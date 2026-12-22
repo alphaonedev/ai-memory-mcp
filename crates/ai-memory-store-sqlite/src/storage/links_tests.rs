@@ -523,7 +523,7 @@ fn supersession_drift_counts_only_live_undemoted_targets_10816() {
             namespace: "global".into(),
             title: id.into(),
             content: "body".into(),
-            tier: crate::models::Tier::Mid,
+            tier: crate::models::Tier::Long,
             priority,
             confidence,
             lifecycle_state: state,
@@ -562,4 +562,98 @@ fn supersession_drift_counts_only_live_undemoted_targets_10816() {
     assert_eq!(sample[0].winner_id, "w1");
     assert_eq!(sample[0].target_id, "t-drift");
     assert_eq!(sample[0].priority, 3);
+
+    // TB-S7/M1 — expired live row awaiting GC must NOT trigger drift warning.
+    let mut expired = mk("t-expired", 5, 0.9, crate::models::LifecycleState::Active);
+    expired.tier = crate::models::Tier::Mid;
+    expired.expires_at = Some("2020-01-01T00:00:00+00:00".into());
+    crate::storage::insert(&conn, &expired).unwrap();
+    create_link(&conn, "w1", "t-expired", "supersedes").unwrap();
+    assert_eq!(crate::storage::count_supersession_drift(&conn).unwrap(), 1);
+}
+
+#[test]
+fn resolve_link_atomic_refuses_forensic_states_10816() {
+    let (_dir, conn) = fresh_conn("resolve-forensic-10816-");
+    let mk = |id: &str, state: crate::models::LifecycleState| crate::models::Memory {
+        id: id.into(),
+        namespace: "global".into(),
+        title: id.into(),
+        content: "body".into(),
+        tier: crate::models::Tier::Mid,
+        priority: 3,
+        confidence: 0.9,
+        lifecycle_state: state,
+        created_at: "2026-07-14T00:00:00+00:00".into(),
+        updated_at: "2026-07-14T00:00:00+00:00".into(),
+        ..crate::models::Memory::default()
+    };
+    crate::storage::insert(&conn, &mk("w-ok", crate::models::LifecycleState::Active)).unwrap();
+    crate::storage::insert(
+        &conn,
+        &mk("l-tomb", crate::models::LifecycleState::Tombstoned),
+    )
+    .unwrap();
+    crate::storage::insert(
+        &conn,
+        &mk("l-quar", crate::models::LifecycleState::Quarantined),
+    )
+    .unwrap();
+    crate::storage::insert(
+        &conn,
+        &mk("l-cont", crate::models::LifecycleState::Contaminated),
+    )
+    .unwrap();
+    crate::storage::insert(
+        &conn,
+        &mk("w-quar", crate::models::LifecycleState::Quarantined),
+    )
+    .unwrap();
+    crate::storage::insert(&conn, &mk("l-ok", crate::models::LifecycleState::Active)).unwrap();
+
+    assert!(
+        resolve_link_atomic(
+            &conn,
+            "w-ok",
+            "l-tomb",
+            crate::models::ResolveMode::Demote,
+            3600,
+            86400
+        )
+        .is_err()
+    );
+    assert!(
+        resolve_link_atomic(
+            &conn,
+            "w-ok",
+            "l-quar",
+            crate::models::ResolveMode::Archive,
+            3600,
+            86400
+        )
+        .is_err()
+    );
+    assert!(
+        resolve_link_atomic(
+            &conn,
+            "w-quar",
+            "l-ok",
+            crate::models::ResolveMode::Demote,
+            3600,
+            86400
+        )
+        .is_err()
+    );
+    assert!(
+        resolve_link_atomic(
+            &conn,
+            "w-ok",
+            "l-cont",
+            crate::models::ResolveMode::Archive,
+            3600,
+            86400
+        )
+        .is_err()
+    );
+    assert!(crate::storage::get_any(&conn, "l-cont").unwrap().is_some());
 }

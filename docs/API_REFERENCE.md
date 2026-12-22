@@ -2082,12 +2082,12 @@ This is the write-side twin of the `AI_MEMORY_SKILLS_IMPORT_ROOT` register jail
 (#1923). The process working directory is deliberately NOT the fallback root: a
 daemon's CWD is arbitrary — frequently `/` or `$HOME` — which is not a jail.
 
-> **Total HTTP surface at v1.0.0: 97 unique URL paths across 111
+> **Total HTTP surface: 98 unique URL paths across 112
 > production route registrations** (several paths carry more than one
 > method), on the sqlite-backed daemon and on the postgres-backed daemon
 > under `--features sal-postgres`. Both numbers are pinned in
-> `src/lib.rs` as `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT = 97` and
-> `EXPECTED_PRODUCTION_ROUTES_COUNT = 111`, asserted by
+> `src/lib.rs` as `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT = 98` and
+> `EXPECTED_PRODUCTION_ROUTES_COUNT = 112`, asserted by
 > `tests/route_count_invariant.rs`. Three further routes are
 > `#[cfg(test)]`-gated and never registered in a production build
 > (`EXPECTED_TEST_ROUTES_COUNT = 3`).
@@ -2098,7 +2098,7 @@ daemon's CWD is arbitrary — frequently `/` or `$HOME` — which is not a jail.
 > grep -oE '"/[^"]*"' src/handlers/routes.rs | sort -u | wc -l
 > ```
 >
-> That count is `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT` (97): the
+> That count is `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT` (98): the
 > `/api/v1/*` paths plus the bare `/metrics`. Do not count `.route(`
 > occurrences in `src/lib.rs` to get the registration total — the
 > router also registers test-only routes under `#[cfg(test)]`, so a
@@ -2107,7 +2107,7 @@ daemon's CWD is arbitrary — frequently `/` or `$HOME` — which is not a jail.
 > **Postgres caveat.** Not every registered route is served on the
 > Postgres backend. `postgres_endpoint_supported()`
 > (`src/handlers/postgres_gate/route_allowlist.rs`) is an explicit allowlist covering
-> **84 of the 97 unique production URL paths** (`97` of `111` route
+> **85 of the 98 unique production URL paths** (`98` of `112` route
 > registrations); the remaining **13 paths** outside it answer a uniform
 > **501 NOT IMPLEMENTED** on a Postgres-backed daemon. Check the gate
 > before assuming parity.

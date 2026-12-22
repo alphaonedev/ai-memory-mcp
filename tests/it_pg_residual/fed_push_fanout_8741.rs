@@ -1541,6 +1541,7 @@ const ROWS: &[(&str, &str, Fed)] = &[
     ("post", "EXPAND_QUERY", Fed::ReadOnly),
     ("post", "MEMORY_LOAD_FAMILY", Fed::ReadOnly),
     ("post", "LINKS", Fed::Fanout),
+    ("post", "MEMORIES_RESOLVE", Fed::Fanout),
     ("delete", "LINKS", Fed::Pending(9154)),
     ("post", "NAMESPACES", Fed::Fanout),
     ("delete", "NAMESPACES", Fed::Fanout),

@@ -5,7 +5,7 @@
 
 #[path = "link/helpers.rs"]
 mod helpers;
-pub(crate) use helpers::{check_link_owner_and_target_gates, run_post_link_hooks};
+pub(crate) use helpers::{check_link_owner_and_target_gates, run_post_link_hooks_with_endpoints};
 
 use crate::models::field_names;
 use crate::param_names;
@@ -442,98 +442,6 @@ mod tests {
         assert_eq!(out["relation"].as_str(), Some("related_to"));
         assert_eq!(out["attest_level"].as_str(), Some("unsigned"));
         assert!(out.get("warning").is_none());
-    }
-
-    #[test]
-    fn supersedes_warns_when_target_active_and_silent_when_demoted_10816() {
-        let _agent_env = crate::identity::agent_id_env_unset_guard();
-        let conn = fresh_conn();
-        let db_path = db_path();
-
-        let mut src = make_mem("src-active-10816");
-        src.id = "src-active-10816".into();
-        let mut active_target = make_mem("tgt-active-10816");
-        active_target.id = "tgt-active-10816".into();
-        active_target.priority = 3;
-        active_target.confidence = 0.8;
-        let mut demoted_target = make_mem("tgt-demoted-10816");
-        demoted_target.id = "tgt-demoted-10816".into();
-        demoted_target.priority = 1;
-        demoted_target.confidence = 0.1;
-        db::insert(&conn, &src).expect("insert src");
-        db::insert(&conn, &active_target).expect("insert active target");
-        db::insert(&conn, &demoted_target).expect("insert demoted target");
-
-        let warned = handle_link(
-            &conn,
-            &db_path,
-            &json!({
-                "source_id": "src-active-10816",
-                "target_id": "tgt-active-10816",
-                "relation": SUPERSEDES,
-            }),
-            None,
-        )
-        .expect("supersedes active ok");
-        assert_eq!(warned["linked"].as_bool(), Some(true));
-        assert_eq!(
-            warned["warning"].as_str(),
-            Some(crate::models::MemoryLinkRelation::SUPERSEDES_TARGET_ACTIVE_WARNING)
-        );
-        assert_eq!(warned["target_priority"].as_i64(), Some(3));
-        assert_eq!(warned["target_confidence"].as_f64(), Some(0.8));
-
-        let quiet = handle_link(
-            &conn,
-            &db_path,
-            &json!({
-                "source_id": "src-active-10816",
-                "target_id": "tgt-demoted-10816",
-                "relation": SUPERSEDES,
-            }),
-            None,
-        )
-        .expect("supersedes demoted ok");
-        assert_eq!(quiet["linked"].as_bool(), Some(true));
-        assert!(quiet.get("warning").is_none());
-        assert!(quiet.get("target_priority").is_none());
-        assert!(quiet.get("target_confidence").is_none());
-
-        // Expired target awaiting GC must NOT emit target_still_active.
-        let mut expired_target = make_mem("tgt-expired-10816");
-        expired_target.id = "tgt-expired-10816".into();
-        expired_target.priority = 5;
-        expired_target.confidence = 0.95;
-        expired_target.expires_at = Some("2020-01-01T00:00:00+00:00".into());
-        db::insert(&conn, &expired_target).expect("insert expired target");
-        let expired_out = handle_link(
-            &conn,
-            &db_path,
-            &json!({
-                "source_id": "src-active-10816",
-                "target_id": "tgt-expired-10816",
-                "relation": SUPERSEDES,
-            }),
-            None,
-        )
-        .expect("supersedes expired ok");
-        assert_eq!(expired_out["linked"].as_bool(), Some(true));
-        assert!(expired_out.get("warning").is_none());
-        assert!(expired_out.get("target_priority").is_none());
-        assert!(expired_out.get("target_confidence").is_none());
-
-        // Cross-owner scope=private target must not be readable to caller and
-        // therefore must never leak warning / target_priority / target_confidence.
-        let mut private_target = make_mem("tgt-private-10816");
-        private_target.id = "tgt-private-10816".into();
-        private_target.priority = 4;
-        private_target.confidence = 0.9;
-        private_target.metadata = json!({"scope": "private", "agent_id": "alice"});
-        assert!(!crate::visibility::is_readable_on_query(
-            &private_target,
-            Some("bob"),
-            Some(&private_target.namespace),
-        ));
     }
 
     // A. happy path — default relation (omitted) → "related_to"

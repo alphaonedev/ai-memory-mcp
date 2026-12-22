@@ -310,6 +310,7 @@ fn dispatch_memory_resolve(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
         ctx.arguments,
         ctx.active_keypair,
         ctx.authority.read_caller(),
+        ctx.vector_index,
     )
 }
 fn dispatch_memory_consolidate(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {

@@ -81,6 +81,7 @@ pub const ROUTE_TABLE: &[RouteRow] = &[
     row!(TOOLS_LIST, "get", AnonymousAllowed),
     row!(MEMORY_LOAD_FAMILY, "post", PrincipalRequired),
     row!(LINKS, "post", PrincipalRequired),
+    row!(MEMORIES_RESOLVE, "post", PrincipalRequired),
     row!(LINKS, "delete", PrincipalRequired),
     row!(LINKS_ID, "get", PrincipalRequired),
     row!(MEMORIES_ID_LINEAGE, "get", PrincipalRequired),

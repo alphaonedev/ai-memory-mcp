@@ -73,6 +73,42 @@ pub fn resolve_link_atomic_signed(
         // inner savepoint releases cleanly inside this outer frame.
         let savepoint = link_savepoint::LinkSavepoint::open(conn)?;
         let res = (|| -> Result<crate::models::ResolveOutcome> {
+            // TB-S1/C3 — fail closed on frozen forensic/audit lifecycle states.
+            let read_state = |id: &str, role: &str| -> Result<crate::models::LifecycleState> {
+                use rusqlite::OptionalExtension as _;
+                let raw: Option<String> = conn
+                    .query_row(
+                        super::lifecycle_write::SQL_SELECT_LIFECYCLE_STATE_BY_ID,
+                        params![id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let Some(s) = raw else {
+                    anyhow::bail!("resolve_link_atomic {role} memory not found");
+                };
+                crate::models::LifecycleState::from_str(&s).ok_or_else(|| {
+                    anyhow::anyhow!("resolve_link_atomic unknown lifecycle_state for {role}")
+                })
+            };
+            let winner_state = read_state(winner_id, "winner")?;
+            let loser_state = read_state(loser_id, "loser")?;
+            if matches!(
+                winner_state,
+                crate::models::LifecycleState::Tombstoned
+                    | crate::models::LifecycleState::Quarantined
+            ) || matches!(
+                loser_state,
+                crate::models::LifecycleState::Tombstoned
+                    | crate::models::LifecycleState::Quarantined
+            ) {
+                anyhow::bail!("resolve_link_atomic refused: endpoint is tombstoned or quarantined");
+            }
+            if mode == crate::models::ResolveMode::Archive
+                && loser_state == crate::models::LifecycleState::Contaminated
+            {
+                anyhow::bail!("resolve_link_atomic archive refused: loser is contaminated");
+            }
+
             let attest_level = create_link_signed(
                 conn,
                 winner_id,

@@ -88,6 +88,42 @@ enum ResponseError {
     BadRequest(serde_json::Value),
 }
 
+fn owner_from_metadata(metadata: &serde_json::Value) -> Option<String> {
+    match crate::identity::owner_stamp::OwnerStamp::of(metadata) {
+        crate::identity::owner_stamp::OwnerStamp::Stamped(s) => Some(s.to_string()),
+        crate::identity::owner_stamp::OwnerStamp::Unstamped
+        | crate::identity::owner_stamp::OwnerStamp::Malformed => None,
+    }
+}
+
+fn build_fanout_link(winner_id: &str, loser_id: &str) -> crate::models::MemoryLink {
+    crate::models::MemoryLink {
+        source_id: winner_id.to_string(),
+        target_id: loser_id.to_string(),
+        relation: MemoryLinkRelation::Supersedes,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        signature: None,
+        observed_by: None,
+        valid_from: None,
+        valid_until: None,
+        attest_level: None,
+        source_cid: None,
+        target_cid: None,
+    }
+}
+
+fn build_endpoint_namespaces(
+    winner_id: &str,
+    winner_ns: &str,
+    loser_id: &str,
+    loser_ns: &str,
+) -> crate::federation::outbound_scope::ItemNamespaces {
+    let mut ns = crate::federation::outbound_scope::ItemNamespaces::new();
+    ns.insert(winner_id, winner_ns);
+    ns.insert(loser_id, loser_ns);
+    ns
+}
+
 /// `POST /api/v1/memories/resolve` — atomically record `winner supersedes loser`,
 /// demote or archive the loser, and extend the winner's TTL.
 #[allow(clippy::too_many_lines)]
@@ -96,41 +132,8 @@ pub async fn resolve_memory(
     headers: IdentityHeaders,
     Json(raw): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    // Consult the PreLink enforcement gate across BOTH endpoint namespaces.
-    let endpoint_ids: Vec<String> = [raw.get("winner_id"), raw.get("loser_id")]
-        .into_iter()
-        .flatten()
-        .filter_map(serde_json::Value::as_str)
-        .map(str::to_owned)
-        .collect();
-    let link_namespaces =
-        crate::handlers::create::resolve_pre_event_namespaces(&app, &headers, &endpoint_ids).await;
-    if let Some(resp) = crate::handlers::create::http_pre_event_gate(
-        crate::hooks::HookEvent::PreLink,
-        link_namespaces,
-        raw.clone(),
-    ) {
-        return resp;
-    }
-
-    let (winner_id, loser_id, mode) = match parse_resolve_body(&raw) {
-        Ok(parsed) => parsed,
-        Err(ResponseError::BadRequest(body)) => {
-            return (StatusCode::BAD_REQUEST, Json(body)).into_response();
-        }
-    };
-
-    if let Err(e) =
-        validate::RequestValidator::validate_link_triple(&winner_id, &loser_id, SUPERSEDES_REL)
-    {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": e.to_string()})),
-        )
-            .into_response();
-    }
-
-    // #2125 / #10040 — enforce bound per-agent identity before any DB probe or write.
+    // #2125 / #10040 — enforce bound per-agent identity BEFORE any DB probe
+    // (including `resolve_pre_event_namespaces` for the PreLink gate).
     if let Some(resp) = crate::handlers::identity_binding::enforce_idor_identity(
         &app.enrolled_agent_keys,
         app.http_identity_mode,
@@ -156,6 +159,35 @@ pub async fn resolve_memory(
             .into_response();
     }
 
+    let (winner_id, loser_id, mode) = match parse_resolve_body(&raw) {
+        Ok(parsed) => parsed,
+        Err(ResponseError::BadRequest(body)) => {
+            return (StatusCode::BAD_REQUEST, Json(body)).into_response();
+        }
+    };
+
+    if let Err(e) =
+        validate::RequestValidator::validate_link_triple(&winner_id, &loser_id, SUPERSEDES_REL)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response();
+    }
+
+    // Consult the PreLink enforcement gate across BOTH endpoint namespaces.
+    let endpoint_ids = vec![winner_id.clone(), loser_id.clone()];
+    let link_namespaces =
+        crate::handlers::create::resolve_pre_event_namespaces(&app, &headers, &endpoint_ids).await;
+    if let Some(resp) = crate::handlers::create::http_pre_event_gate(
+        crate::hooks::HookEvent::PreLink,
+        link_namespaces,
+        raw.clone(),
+    ) {
+        return resp;
+    }
+
     let caller = match crate::handlers::parity::resolve_caller_agent_id(None, &headers, None) {
         Ok(c) => c,
         Err(err) => {
@@ -169,19 +201,27 @@ pub async fn resolve_memory(
             Ok(ctx) => ctx,
             Err(refusal) => return refusal,
         };
-        // Pre-check winner visibility so hidden rows return 404 identically to absent rows.
-        if caller != sentinels::DAEMON_PRINCIPAL
-            && let Err(e) = app.store.get(&ctx, &winner_id).await
-        {
-            return match e {
-                crate::store::StoreError::NotFound { .. } => {
-                    crate::handlers::parity::not_visible_refusal(
-                        crate::handlers::parity::RefusedResource::SourceMemory(&winner_id),
-                    )
-                }
-                other => store_err_to_response(other),
-            };
-        }
+        // Pre-check BOTH endpoints before the atomic write so hidden rows
+        // return 404 identically to absent rows (no 403/404 oracle) and we
+        // retain namespace/owner metadata even if `Archive` deletes the loser.
+        let winner_mem = match app.store.get(&ctx, &winner_id).await {
+            Ok(m) => m,
+            Err(crate::store::StoreError::NotFound { .. }) => {
+                return crate::handlers::parity::not_visible_refusal(
+                    crate::handlers::parity::RefusedResource::SourceMemory(&winner_id),
+                );
+            }
+            Err(other) => return store_err_to_response(other),
+        };
+        let loser_mem = match app.store.get(&ctx, &loser_id).await {
+            Ok(m) => m,
+            Err(crate::store::StoreError::NotFound { .. }) => {
+                return crate::handlers::parity::not_visible_refusal(
+                    crate::handlers::parity::RefusedResource::Memory(&loser_id),
+                );
+            }
+            Err(other) => return store_err_to_response(other),
+        };
         return match app
             .store
             .resolve_link_atomic(
@@ -196,13 +236,19 @@ pub async fn resolve_memory(
             .await
         {
             Ok(outcome) => {
+                if outcome.loser_archived {
+                    let mut idx_lock = app.vector_index.lock().await;
+                    if let Some(idx) = idx_lock.as_mut() {
+                        idx.remove(&loser_id);
+                    }
+                }
                 if crate::audit::is_enabled() {
                     crate::audit::emit(crate::audit::EventBuilder::new(
                         crate::audit::AuditAction::Link,
                         crate::audit::actor(sentinels::AI_HTTP, "http_body", None),
                         crate::audit::target_memory(
                             winner_id.clone(),
-                            String::new(),
+                            winner_mem.namespace.clone(),
                             Some(format!(
                                 "{loser_id} -> {SUPERSEDES_REL} ({})",
                                 mode.as_str()
@@ -212,57 +258,82 @@ pub async fn resolve_memory(
                         ),
                     ));
                 }
-                if let Ok(m) = app.store.get(&ctx, &winner_id).await {
-                    let owner = m
-                        .metadata
-                        .get("agent_id")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string);
-                    let details =
-                        serde_json::to_value(crate::subscriptions::LinkCreatedEventDetails {
-                            target_id: loser_id.clone(),
-                            relation: SUPERSEDES_REL.to_string(),
-                        })
-                        .ok();
-                    crate::handlers::dispatch_event_postgres(
-                        &app,
-                        crate::subscriptions::webhook_events::MEMORY_LINK_CREATED,
-                        &winner_id,
-                        &m.namespace,
-                        owner.as_deref(),
-                        details,
-                    )
-                    .await;
-                }
-                (
-                    StatusCode::OK,
-                    Json(json!({
-                        "resolved": true,
-                        "winner_id": winner_id,
-                        "loser_id": loser_id,
-                        "relation": SUPERSEDES_REL,
-                        "mode": outcome.mode.as_str(),
-                        (field_names::LOSER_DEMOTED): outcome.loser_demoted,
-                        (field_names::LOSER_ARCHIVED): outcome.loser_archived,
-                        (field_names::ATTEST_LEVEL): outcome.attest_level,
-                    })),
+                let owner = owner_from_metadata(&winner_mem.metadata);
+                let details = serde_json::to_value(crate::subscriptions::LinkCreatedEventDetails {
+                    target_id: loser_id.clone(),
+                    relation: SUPERSEDES_REL.to_string(),
+                })
+                .ok();
+                crate::handlers::dispatch_event_postgres(
+                    &app,
+                    crate::subscriptions::webhook_events::MEMORY_LINK_CREATED,
+                    &winner_id,
+                    &winner_mem.namespace,
+                    owner.as_deref(),
+                    details,
                 )
-                    .into_response()
+                .await;
+                let mut receipt = json!({
+                    "resolved": true,
+                    "winner_id": winner_id,
+                    "loser_id": loser_id,
+                    "relation": SUPERSEDES_REL,
+                    "mode": outcome.mode.as_str(),
+                    (field_names::LOSER_DEMOTED): outcome.loser_demoted,
+                    (field_names::LOSER_ARCHIVED): outcome.loser_archived,
+                    (field_names::ATTEST_LEVEL): outcome.attest_level,
+                });
+                if app.federation.as_ref().is_some() {
+                    let link_ns = build_endpoint_namespaces(
+                        &winner_id,
+                        &winner_mem.namespace,
+                        &loser_id,
+                        &loser_mem.namespace,
+                    );
+                    let link = build_fanout_link(&winner_id, &loser_id);
+                    if let Err(resp) = crate::handlers::fed_fanout::fanout_into(
+                        &app,
+                        crate::handlers::fed_fanout::FanoutEffect::Link(&link, &link_ns),
+                        &mut receipt,
+                    )
+                    .await
+                    {
+                        return resp;
+                    }
+                    if outcome.loser_archived {
+                        let mut loser_ns = crate::federation::outbound_scope::ItemNamespaces::new();
+                        loser_ns.insert(&loser_id, &loser_mem.namespace);
+                        if let Err(resp) = crate::handlers::fed_fanout::fanout_into(
+                            &app,
+                            crate::handlers::fed_fanout::FanoutEffect::Archive(
+                                &loser_id, &loser_ns,
+                            ),
+                            &mut receipt,
+                        )
+                        .await
+                        {
+                            return resp;
+                        }
+                    }
+                }
+                (StatusCode::OK, Json(receipt)).into_response()
             }
             Err(e) => store_err_to_response(e),
         };
     }
 
-    let lock = app.db.lock().await;
-    let load_visible =
-        |id: &str, resource: crate::handlers::parity::RefusedResource<'_>| match db::get(
-            &lock.0, id,
-        ) {
+    fn load_visible_sqlite(
+        conn: &rusqlite::Connection,
+        caller: &str,
+        id: &str,
+        resource: crate::handlers::parity::RefusedResource<'_>,
+    ) -> Result<crate::models::Memory, axum::response::Response> {
+        match db::get(conn, id) {
             Ok(Some(m))
                 if caller == sentinels::DAEMON_PRINCIPAL
                     || crate::visibility::is_readable_on_query(
                         &m,
-                        Some(&caller),
+                        Some(caller),
                         Some(&m.namespace),
                     ) =>
             {
@@ -277,129 +348,146 @@ pub async fn resolve_memory(
                 )
                     .into_response())
             }
-        };
-    let winner_mem = match load_visible(
-        &winner_id,
-        crate::handlers::parity::RefusedResource::SourceMemory(&winner_id),
-    ) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
-    let loser_mem = match load_visible(
-        &loser_id,
-        crate::handlers::parity::RefusedResource::Memory(&loser_id),
-    ) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
-
-    // #1786 / #1929 — caller must own BOTH winner and loser (daemon principal exempt).
-    if caller != sentinels::DAEMON_PRINCIPAL {
-        if !crate::identity::owner_stamp::metadata_admits_mutation(
-            &winner_mem.metadata,
-            &winner_id,
-            &caller,
-            true,
-            crate::identity::owner_stamp::MutationSite::sqlite(
-                crate::identity::owner_stamp::funnel::LINK,
-            ),
-        ) {
-            return crate::handlers::parity::owner_gate_refusal(
-                crate::errors::msg::CALLER_NOT_SOURCE_MEMORY_OWNER,
-                Some(caller.as_str()),
-                crate::handlers::parity::RefusedResource::SourceMemory(&winner_id),
-            );
-        }
-        if !crate::identity::owner_stamp::metadata_admits_mutation(
-            &loser_mem.metadata,
-            &loser_id,
-            &caller,
-            false,
-            crate::identity::owner_stamp::MutationSite::sqlite(
-                crate::identity::owner_stamp::funnel::LINK,
-            ),
-        ) {
-            return crate::handlers::parity::owner_gate_refusal(
-                crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY,
-                Some(caller.as_str()),
-                crate::handlers::parity::RefusedResource::Memory(&loser_id),
-            );
         }
     }
 
-    if !caller.is_empty()
-        && let Err(e) = crate::storage::quotas_sqlite::check_and_record(
+    let (outcome, winner_mem, loser_mem) = {
+        let lock = app.db.lock().await;
+        let winner_mem = match load_visible_sqlite(
             &lock.0,
             &caller,
-            &winner_mem.namespace,
-            crate::quotas::QuotaOp::Link,
-        )
-    {
-        return match e {
-            crate::quotas::QuotaCheckError::Quota(qe) => {
-                crate::handlers::errors::quota_exceeded_response(&qe)
-            }
-            crate::quotas::QuotaCheckError::Sql(se) => {
-                tracing::error!("resolve_memory: quota substrate error: {se}");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": crate::errors::msg::QUOTA_CHECK_FAILED})),
-                )
-                    .into_response()
-            }
+            &winner_id,
+            crate::handlers::parity::RefusedResource::SourceMemory(&winner_id),
+        ) {
+            Ok(m) => m,
+            Err(resp) => return resp,
         };
-    }
+        let loser_mem = match load_visible_sqlite(
+            &lock.0,
+            &caller,
+            &loser_id,
+            crate::handlers::parity::RefusedResource::Memory(&loser_id),
+        ) {
+            Ok(m) => m,
+            Err(resp) => return resp,
+        };
 
-    let outcome = match db::resolve_link_atomic_signed(
-        &lock.0,
-        &winner_id,
-        &loser_id,
-        mode,
-        app.active_keypair.as_ref().as_ref(),
-        SHORT_TTL_EXTEND_SECS,
-        MID_TTL_EXTEND_SECS,
-    ) {
-        Ok(outcome) => outcome,
-        Err(e) => {
-            if !caller.is_empty() {
-                let _ = crate::quotas::refund_op(
-                    &lock.0,
-                    &caller,
-                    &winner_mem.namespace,
-                    crate::quotas::QuotaOp::Link,
+        // #1786 / #1929 — caller must own BOTH winner and loser (daemon principal exempt).
+        if caller != sentinels::DAEMON_PRINCIPAL {
+            if !crate::identity::owner_stamp::metadata_admits_mutation(
+                &winner_mem.metadata,
+                &winner_id,
+                &caller,
+                true,
+                crate::identity::owner_stamp::MutationSite::sqlite(
+                    crate::identity::owner_stamp::funnel::LINK,
+                ),
+            ) {
+                return crate::handlers::parity::owner_gate_refusal(
+                    crate::errors::msg::CALLER_NOT_SOURCE_MEMORY_OWNER,
+                    Some(caller.as_str()),
+                    crate::handlers::parity::RefusedResource::SourceMemory(&winner_id),
                 );
             }
-            return crate::handlers::errors::handler_error_500(&e);
+            if !crate::identity::owner_stamp::metadata_admits_mutation(
+                &loser_mem.metadata,
+                &loser_id,
+                &caller,
+                false,
+                crate::identity::owner_stamp::MutationSite::sqlite(
+                    crate::identity::owner_stamp::funnel::LINK,
+                ),
+            ) {
+                return crate::handlers::parity::owner_gate_refusal(
+                    crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY,
+                    Some(caller.as_str()),
+                    crate::handlers::parity::RefusedResource::Memory(&loser_id),
+                );
+            }
         }
+
+        if !caller.is_empty()
+            && let Err(e) = crate::storage::quotas_sqlite::check_and_record(
+                &lock.0,
+                &caller,
+                &winner_mem.namespace,
+                crate::quotas::QuotaOp::Link,
+            )
+        {
+            return match e {
+                crate::quotas::QuotaCheckError::Quota(qe) => {
+                    crate::handlers::errors::quota_exceeded_response(&qe)
+                }
+                crate::quotas::QuotaCheckError::Sql(se) => {
+                    tracing::error!("resolve_memory: quota substrate error: {se}");
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error": crate::errors::msg::QUOTA_CHECK_FAILED})),
+                    )
+                        .into_response()
+                }
+            };
+        }
+
+        let outcome = match db::resolve_link_atomic_signed(
+            &lock.0,
+            &winner_id,
+            &loser_id,
+            mode,
+            app.active_keypair.as_ref().as_ref(),
+            SHORT_TTL_EXTEND_SECS,
+            MID_TTL_EXTEND_SECS,
+        ) {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                if !caller.is_empty() {
+                    let _ = crate::quotas::refund_op(
+                        &lock.0,
+                        &caller,
+                        &winner_mem.namespace,
+                        crate::quotas::QuotaOp::Link,
+                    );
+                }
+                return crate::handlers::errors::anyhow_error_response(&e);
+            }
+        };
+
+        // Post-commit webhook fanout + #3324 contamination hook (using pre-captured
+        // endpoint rows so Archive mode still evaluates reflection/taint rules).
+        let owner = owner_from_metadata(&winner_mem.metadata);
+        let details = serde_json::to_value(crate::subscriptions::LinkCreatedEventDetails {
+            target_id: loser_id.clone(),
+            relation: SUPERSEDES_REL.to_string(),
+        })
+        .ok();
+        crate::subscriptions::dispatch_event_with_details(
+            &lock.0,
+            crate::subscriptions::webhook_events::MEMORY_LINK_CREATED,
+            &winner_id,
+            &winner_mem.namespace,
+            owner.as_deref(),
+            &lock.1,
+            details,
+        );
+        let _ =
+            crate::storage::contamination_marker::stamp_on_reflection_supersedes_with_rows_sqlite(
+                &lock.0,
+                &winner_id,
+                &loser_id,
+                SUPERSEDES_REL,
+                crate::storage::StampAuthority::Caller(&caller),
+                Some(&winner_mem),
+                Some(&loser_mem),
+            );
+        (outcome, winner_mem, loser_mem)
     };
 
-    // Post-commit webhook fanout + #3324 contamination hook.
-    let owner = winner_mem
-        .metadata
-        .get("agent_id")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let details = serde_json::to_value(crate::subscriptions::LinkCreatedEventDetails {
-        target_id: loser_id.clone(),
-        relation: SUPERSEDES_REL.to_string(),
-    })
-    .ok();
-    crate::subscriptions::dispatch_event_with_details(
-        &lock.0,
-        crate::subscriptions::webhook_events::MEMORY_LINK_CREATED,
-        &winner_id,
-        &winner_mem.namespace,
-        owner.as_deref(),
-        &lock.1,
-        details,
-    );
-    let _ = crate::storage::contamination_marker::stamp_on_reflection_supersedes_sqlite(
-        &lock.0,
-        &winner_id,
-        &loser_id,
-        SUPERSEDES_REL,
-        crate::storage::StampAuthority::Caller(&caller),
-    );
+    if outcome.loser_archived {
+        let mut idx_lock = app.vector_index.lock().await;
+        if let Some(idx) = idx_lock.as_mut() {
+            idx.remove(&loser_id);
+        }
+    }
     if crate::audit::is_enabled() {
         crate::audit::emit(crate::audit::EventBuilder::new(
             crate::audit::AuditAction::Link,
@@ -417,20 +505,48 @@ pub async fn resolve_memory(
         ));
     }
 
-    (
-        StatusCode::OK,
-        Json(json!({
-            "resolved": true,
-            "winner_id": winner_id,
-            "loser_id": loser_id,
-            "relation": SUPERSEDES_REL,
-            "mode": outcome.mode.as_str(),
-            (field_names::LOSER_DEMOTED): outcome.loser_demoted,
-            (field_names::LOSER_ARCHIVED): outcome.loser_archived,
-            (field_names::ATTEST_LEVEL): outcome.attest_level,
-        })),
-    )
-        .into_response()
+    let mut receipt = json!({
+        "resolved": true,
+        "winner_id": winner_id,
+        "loser_id": loser_id,
+        "relation": SUPERSEDES_REL,
+        "mode": outcome.mode.as_str(),
+        (field_names::LOSER_DEMOTED): outcome.loser_demoted,
+        (field_names::LOSER_ARCHIVED): outcome.loser_archived,
+        (field_names::ATTEST_LEVEL): outcome.attest_level,
+    });
+    if app.federation.as_ref().is_some() {
+        let link_ns = build_endpoint_namespaces(
+            &winner_id,
+            &winner_mem.namespace,
+            &loser_id,
+            &loser_mem.namespace,
+        );
+        let link = build_fanout_link(&winner_id, &loser_id);
+        if let Err(resp) = crate::handlers::fed_fanout::fanout_into(
+            &app,
+            crate::handlers::fed_fanout::FanoutEffect::Link(&link, &link_ns),
+            &mut receipt,
+        )
+        .await
+        {
+            return resp;
+        }
+        if outcome.loser_archived {
+            let mut loser_ns = crate::federation::outbound_scope::ItemNamespaces::new();
+            loser_ns.insert(&loser_id, &loser_mem.namespace);
+            if let Err(resp) = crate::handlers::fed_fanout::fanout_into(
+                &app,
+                crate::handlers::fed_fanout::FanoutEffect::Archive(&loser_id, &loser_ns),
+                &mut receipt,
+            )
+            .await
+            {
+                return resp;
+            }
+        }
+    }
+    (StatusCode::OK, Json(receipt)).into_response()
 }
 
 #[cfg(test)]

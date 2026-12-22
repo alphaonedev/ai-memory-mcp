@@ -339,7 +339,7 @@ pub fn swarm_rewind_with_options(
         for node in &descendants {
             let st: Option<String> = conn
                 .query_row(
-                    "SELECT lifecycle_state FROM memories WHERE id = ?1",
+                    super::lifecycle_write::SQL_SELECT_LIFECYCLE_STATE_BY_ID,
                     params![node.id],
                     |r| r.get(0),
                 )

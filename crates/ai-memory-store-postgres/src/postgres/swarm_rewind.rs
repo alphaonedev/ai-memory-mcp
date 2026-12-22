@@ -828,9 +828,6 @@ impl PostgresStore {
         if policy == ai_memory_sal::sal_quarantine::AutoContaminatePolicy::Off {
             return;
         }
-        let is_reflection = |m: Option<&ai_memory_core::models::Memory>| {
-            m.is_some_and(|m| m.memory_kind == ai_memory_core::models::MemoryKind::Reflection)
-        };
         let (src, tgt) = match (
             self.get_any(&link.source_id).await,
             self.get_any(&link.target_id).await,
@@ -846,10 +843,38 @@ impl PostgresStore {
                 return;
             }
         };
+        self.stamp_on_reflection_supersedes_with_rows_pg(ctx, link, src.as_ref(), tgt.as_ref())
+            .await;
+    }
+
+    /// `#10816` — variant accepting pre-captured endpoint rows so
+    /// `ResolveMode::Archive` still evaluates reflection kind & ownership
+    /// after deleting the live loser row.
+    pub(super) async fn stamp_on_reflection_supersedes_with_rows_pg(
+        &self,
+        ctx: &CallerContext,
+        link: &ai_memory_core::models::MemoryLink,
+        src: Option<&ai_memory_core::models::Memory>,
+        tgt: Option<&ai_memory_core::models::Memory>,
+    ) {
+        if !matches!(
+            link.relation,
+            ai_memory_core::models::MemoryLinkRelation::Supersedes
+                | ai_memory_core::models::MemoryLinkRelation::Contradicts
+        ) {
+            return;
+        }
+        let policy = ai_memory_sal::sal_quarantine::AutoContaminatePolicy::from_env();
+        if policy == ai_memory_sal::sal_quarantine::AutoContaminatePolicy::Off {
+            return;
+        }
+        let is_reflection = |m: Option<&ai_memory_core::models::Memory>| {
+            m.is_some_and(|m| m.memory_kind == ai_memory_core::models::MemoryKind::Reflection)
+        };
         if !policy.should_stamp(
             link.relation.as_str(),
-            is_reflection(src.as_ref()),
-            is_reflection(tgt.as_ref()),
+            is_reflection(src),
+            is_reflection(tgt),
         ) {
             return;
         }

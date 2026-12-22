@@ -240,7 +240,7 @@ fn test_resolve_creates_supersedes_link() {
     };
     {
         let mut out = env.output();
-        cmd_resolve(&db, &args, false, &mut out).unwrap();
+        cmd_resolve(&db, &args, false, None, &mut out).unwrap();
     }
     let conn = db::open(&db).unwrap();
     let links = db::get_links(&conn, &winner).unwrap();
@@ -266,7 +266,7 @@ fn test_resolve_demotes_loser_priority_and_confidence() {
     };
     {
         let mut out = env.output();
-        cmd_resolve(&db, &args, true, &mut out).unwrap();
+        cmd_resolve(&db, &args, true, None, &mut out).unwrap();
     }
     let conn = db::open(&db).unwrap();
     let mem = db::get(&conn, &loser).unwrap().unwrap();
@@ -292,7 +292,7 @@ fn test_resolve_touches_winner() {
     };
     {
         let mut out = env.output();
-        cmd_resolve(&db, &args, true, &mut out).unwrap();
+        cmd_resolve(&db, &args, true, None, &mut out).unwrap();
     }
     let conn = db::open(&db).unwrap();
     let post = db::get(&conn, &winner).unwrap().unwrap();
@@ -319,7 +319,7 @@ fn test_resolve_self_resolve_validation_error() {
         archive: false,
     };
     let mut out = env.output();
-    let err = cmd_resolve(&db, &args, false, &mut out).unwrap_err();
+    let err = cmd_resolve(&db, &args, false, None, &mut out).unwrap_err();
     assert!(
         err.to_string().to_lowercase().contains("self"),
         "self-resolve must be refused by validate_link: {err}"
@@ -365,7 +365,7 @@ fn test_resolve_missing_ids_create_link_error() {
         archive: false,
     };
     let mut out = env.output();
-    let res = cmd_resolve(&db, &args, false, &mut out);
+    let res = cmd_resolve(&db, &args, false, None, &mut out);
     assert!(res.is_err());
     let msg = res.unwrap_err().to_string();
     assert!(
@@ -396,7 +396,7 @@ fn test_resolve_update_failure_propagates() {
         archive: false,
     };
     let mut out = env.output();
-    let res = cmd_resolve(&db, &args, false, &mut out);
+    let res = cmd_resolve(&db, &args, false, None, &mut out);
     assert!(res.is_err());
     // storage::update maps the RAISE(ABORT) into its canonical
     // constraint-violation wrap; the raw trigger prose may be
@@ -430,7 +430,7 @@ fn test_resolve_touch_failure_propagates() {
         archive: false,
     };
     let mut out = env.output();
-    let res = cmd_resolve(&db, &args, true, &mut out);
+    let res = cmd_resolve(&db, &args, true, None, &mut out);
     assert!(res.is_err());
     let msg = res.unwrap_err().to_string();
     assert!(msg.contains("winner touch refused"), "got: {msg}");
@@ -495,7 +495,7 @@ fn test_resolve_json_output_broken_pipe_propagates() {
         stdout: &mut failing,
         stderr: &mut stderr,
     };
-    let res = cmd_resolve(&db, &args, true, &mut out);
+    let res = cmd_resolve(&db, &args, true, None, &mut out);
     assert!(res.is_err(), "broken pipe must propagate, not panic");
 }
 
@@ -516,6 +516,6 @@ fn test_resolve_human_output_broken_pipe_propagates() {
         stdout: &mut failing,
         stderr: &mut stderr,
     };
-    let res = cmd_resolve(&db, &args, false, &mut out);
+    let res = cmd_resolve(&db, &args, false, None, &mut out);
     assert!(res.is_err(), "broken pipe must propagate, not panic");
 }

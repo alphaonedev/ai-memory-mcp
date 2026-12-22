@@ -25,6 +25,7 @@ mod kg;
 mod owner_gate;
 mod quarantine_archive;
 mod recall_notify;
+mod resolve_atomic;
 mod swarm_cognition;
 mod trait_impl;
 mod wal_pool;

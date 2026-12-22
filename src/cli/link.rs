@@ -209,6 +209,7 @@ pub fn cmd_resolve(
     db_path: &Path,
     args: &ResolveArgs,
     json_out: bool,
+    cli_agent_id: Option<&str>,
     out: &mut CliOutput<'_>,
 ) -> Result<()> {
     // v1.0.0 #2572 — REFUSE this write on a Postgres store (see `refuse_pg_store`).
@@ -225,13 +226,17 @@ pub fn cmd_resolve(
     } else {
         models::ResolveMode::Demote
     };
+    let winner_row = db::get(&conn, &args.winner_id).ok().flatten();
+    let loser_row = db::get(&conn, &args.loser_id).ok().flatten();
+    let keypair = resolve_active_link_keypair(cli_agent_id, out);
     // #10816 / #8913 — run supersedes link + loser demote/archive + winner TTL touch
     // inside one BEGIN IMMEDIATE transaction BEFORE post-commit hooks fire.
-    let outcome = db::resolve_link_atomic(
+    let outcome = db::resolve_link_atomic_signed(
         &conn,
         &args.winner_id,
         &args.loser_id,
         mode,
+        keypair.as_ref(),
         models::SHORT_TTL_EXTEND_SECS,
         models::MID_TTL_EXTEND_SECS,
     )?;
@@ -258,20 +263,26 @@ pub fn cmd_resolve(
         );
     }
     // #10646 (G-09a) / #3324 — `resolve` writes a `supersedes` edge; apply the
-    // same reflection-supersedes auto-contamination parity as `cmd_link` / MCP.
+    // same reflection-supersedes auto-contamination parity as `cmd_link` / MCP,
+    // using pre-captured endpoint rows so `--archive` still triggers the stamp.
     {
-        let stamp_caller = crate::identity::resolve_read_visibility_caller();
+        let stamp_caller = cli_agent_id
+            .map(str::to_string)
+            .or_else(crate::identity::resolve_read_visibility_caller);
         let authority = stamp_caller.as_deref().map_or(
             crate::storage::StampAuthority::Admin,
             crate::storage::StampAuthority::Caller,
         );
-        let _ = crate::storage::contamination_marker::stamp_on_reflection_supersedes_sqlite(
-            &conn,
-            &args.winner_id,
-            &args.loser_id,
-            crate::models::MemoryLinkRelation::Supersedes.as_str(),
-            authority,
-        );
+        let _ =
+            crate::storage::contamination_marker::stamp_on_reflection_supersedes_with_rows_sqlite(
+                &conn,
+                &args.winner_id,
+                &args.loser_id,
+                crate::models::MemoryLinkRelation::Supersedes.as_str(),
+                authority,
+                winner_row.as_ref(),
+                loser_row.as_ref(),
+            );
     }
     if json_out {
         writeln!(

@@ -367,11 +367,18 @@ ceiling: `CONSOLIDATE_MAX_CLUSTER_SIZE = 8` (per `src/autonomy.rs`).
 
 ### `resolve`
 
-Mark one memory as superseding another (adds `supersedes` link +
-archives loser).
+Atomically mark one memory as superseding another (adds a `supersedes` link,
+demotes loser to `priority = 1, confidence = 0.1` by default — or archives the
+loser with links preserved in `archived_memory_links` when `--archive` is
+passed — and refreshes the winner's TTL in one transaction).
+
+| Flag | Type | Default | Notes |
+|------|------|---------|-------|
+| `--archive` | bool | `false` | Archive the superseded loser instead of demoting in place. |
 
 ```bash
 ai-memory resolve winner-id loser-id
+ai-memory resolve winner-id loser-id --archive
 ```
 
 ### `gc`, `stats`, `namespaces`

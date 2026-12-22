@@ -136,6 +136,7 @@ fn all_registered_paths() -> Vec<&'static str> {
         routes::MEMORIES_ID_CORROBORATE,
         routes::MEMORIES_ID_LINEAGE,
         routes::MEMORIES_ID_PROMOTE,
+        routes::MEMORIES_RESOLVE,
         routes::MEMORY_ATOMISE,
         routes::MEMORY_CALIBRATE_CONFIDENCE,
         routes::MEMORY_CHECK_AGENT_ACTION,
@@ -408,9 +409,12 @@ fn expected_fully_501_paths() -> BTreeSet<&'static str> {
 // through `app.store.corroborate_memory` (`PostgresStore` impl in
 // `store::postgres::corroboration`), never `app.db.lock()`.
 // Proof: `tests/boid_w2b_corroboration_gate_10646.rs`.
-const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 84;
+// 2026-12-22 (#10816 Track B) — +1 pg-supported / +1 total (501 count UNCHANGED):
+// `POST /api/v1/memories/resolve`. Dispatches through `app.store.resolve_link_atomic`
+// (`PostgresStore` impl in `store::postgres::resolve_atomic`), never `app.db.lock()`.
+const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 85;
 const EXPECTED_FULLY_501_PATHS: usize = 13;
-const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 97;
+const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 98;
 
 /// Source-level membership freeze: the exact route-const + path-matcher
 /// names the allow-list body references. A silent match-arm add/remove
@@ -463,6 +467,7 @@ const EXPECTED_ALLOWLIST_CONSTS: &[&str] = &[
     "LINKS_VERIFY",
     "MEMORIES",
     "MEMORIES_BULK",
+    "MEMORIES_RESOLVE",
     // #3064 family F3 — SAL `calibrate_confidence_report` over the pg
     // `confidence_shadow_observations` table.
     // #3064 family F5 — storage-free tier-locked envelope on both backends.

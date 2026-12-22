@@ -11,7 +11,6 @@
 use crate::models::{
     MID_TTL_EXTEND_SECS, MemoryLinkRelation, ResolveMode, SHORT_TTL_EXTEND_SECS, field_names,
 };
-use crate::param_names;
 use crate::tool_schema::McpTool;
 use crate::{db, validate};
 use schemars::JsonSchema;
@@ -63,6 +62,7 @@ impl McpTool for ResolveTool {
 
 const SUPERSEDES_REL: &str = MemoryLinkRelation::Supersedes.as_str();
 const SOURCE_LOOKUP_FAILED: &str = "memory_resolve winner lookup failed";
+const LOSER_LOOKUP_FAILED: &str = "memory_resolve loser lookup failed";
 
 pub(super) fn handle_resolve(
     conn: &rusqlite::Connection,
@@ -70,6 +70,7 @@ pub(super) fn handle_resolve(
     params: &Value,
     active_keypair: Option<&crate::identity::keypair::AgentKeypair>,
     read_caller: Option<&str>,
+    vector_index: Option<&dyn crate::hnsw::VectorSearchIndex>,
 ) -> Result<Value, String> {
     let winner_id = params["winner_id"]
         .as_str()
@@ -97,12 +98,8 @@ pub(super) fn handle_resolve(
 
     let winner_mem = db::get(conn, winner_id)
         .map_err(|e| crate::error_text::mcp_foreign_err(SOURCE_LOOKUP_FAILED, e))?;
-    let link_agent_id = winner_mem.as_ref().and_then(|mem| {
-        mem.metadata
-            .get(param_names::AGENT_ID)
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-    });
+    let loser_mem = db::get(conn, loser_id)
+        .map_err(|e| crate::error_text::mcp_foreign_err(LOSER_LOOKUP_FAILED, e))?;
     let link_namespace = winner_mem.as_ref().map_or_else(
         || crate::quotas::GLOBAL_NAMESPACE.to_string(),
         |mem| mem.namespace.clone(),
@@ -122,7 +119,8 @@ pub(super) fn handle_resolve(
         )?;
     }
 
-    if let Some(ref aid) = link_agent_id {
+    // Charge QuotaOp::Link to the authenticated caller (not the winner row's stored owner).
+    if let Some(ref aid) = caller_owned {
         if let Err(e) = crate::storage::quotas_sqlite::check_and_record(
             conn,
             aid,
@@ -144,7 +142,7 @@ pub(super) fn handle_resolve(
     ) {
         Ok(o) => o,
         Err(e) => {
-            if let Some(ref aid) = link_agent_id {
+            if let Some(ref aid) = caller_owned {
                 if let Err(re) = crate::quotas::refund_op(
                     conn,
                     aid,
@@ -158,6 +156,12 @@ pub(super) fn handle_resolve(
         }
     };
 
+    if outcome.loser_archived {
+        if let Some(idx) = vector_index {
+            idx.remove(loser_id);
+        }
+    }
+
     let (event_namespace, event_agent_id) = crate::write_events::link_event_origin(conn, winner_id);
     crate::write_events::link_created(
         conn,
@@ -170,15 +174,18 @@ pub(super) fn handle_resolve(
             relation: SUPERSEDES_REL.to_string(),
         },
     );
-    let (invalidation_notified, contaminated_stamped) = crate::link::run_post_link_hooks(
-        conn,
-        winner_id,
-        loser_id,
-        SUPERSEDES_REL,
-        agent_id_hint,
-        event_agent_id.as_deref(),
-        || caller_owned.clone(),
-    );
+    let (invalidation_notified, contaminated_stamped) =
+        crate::link::run_post_link_hooks_with_endpoints(
+            conn,
+            winner_id,
+            loser_id,
+            SUPERSEDES_REL,
+            agent_id_hint,
+            event_agent_id.as_deref(),
+            winner_mem.as_ref(),
+            loser_mem.as_ref(),
+            || caller_owned.clone(),
+        );
 
     Ok(json!({
         "resolved": true,
@@ -236,6 +243,7 @@ mod tests {
             &json!({"winner_id": "w-dem", "loser_id": "l-dem"}),
             None,
             Some("alice"),
+            None,
         )
         .expect("demote resolve succeeds");
         assert_eq!(resp["resolved"], true);
@@ -254,6 +262,7 @@ mod tests {
             &json!({"winner_id": "w-arch", "loser_id": "l-arch", "mode": "archive"}),
             None,
             Some("alice"),
+            None,
         )
         .expect("archive resolve succeeds");
         assert_eq!(arch["mode"], "archive");
@@ -273,6 +282,7 @@ mod tests {
                 &json!({"winner_id": "w-own", "loser_id": "l-bob"}),
                 None,
                 Some("alice"),
+                None,
             )
             .is_err(),
             "cross-owner resolve must fail closed"
@@ -285,6 +295,7 @@ mod tests {
                 &json!({"winner_id": "w-own", "loser_id": "l-bob", "mode": "nuke"}),
                 None,
                 Some("alice"),
+                None,
             )
             .is_err(),
             "invalid mode must be rejected"

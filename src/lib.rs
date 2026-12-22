@@ -475,7 +475,9 @@ pub const META_KEY_FAMILY: &str = "family";
 // EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 1 as well.
 // 2026-12-06 (#10646 G-03b) - bumped 110 -> 111: `POST /api/v1/memories/{id}/corroborate`
 // (`handlers::corroborate_memory`), multi-writer corroboration gate; one new PATH.
-pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 111;
+// 2026-12-22 (#10816 Track B) - bumped 111 -> 112: `POST /api/v1/memories/resolve`
+// (`handlers::resolve_memory`), atomic supersede+demote/archive+TTL touch; one new PATH.
+pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 112;
 // 2026-06-22 (#1718 Commit C) — bumped 89 → 90: the coordination
 // action-transition write surface `POST /api/v1/actions/{id}/transition`
 // (`handlers::transition_action`) — local CAS write + W-of-N federation fanout.
@@ -525,7 +527,8 @@ pub const EXPECTED_TEST_ROUTES_COUNT: usize = 3;
 // 2026-12-06 (#10646 G-07 / #3806) - bumped 94 -> 95: `/api/v1/memories/detect-contradiction`.
 // 2026-12-06 (#3323, G-12) - bumped 95 -> 96: `/api/v1/cost`.
 // 2026-12-06 (#10646 G-03b) - bumped 96 -> 97: `/api/v1/memories/{id}/corroborate`.
-pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 97;
+// 2026-12-22 (#10816 Track B) - bumped 97 -> 98: `/api/v1/memories/resolve`.
+pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 98;
 
 // ---------------------------------------------------------------------------
 // v0.7.0 multi-agent literal-sweep (scanner A, finding F-A3.1) —

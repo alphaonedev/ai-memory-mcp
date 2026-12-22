@@ -2,30 +2,118 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `#10816` — Postgres atomic resolve (`winner supersedes loser` + loser
-//! `Demote | Archive` + winner TTL touch) in a single transaction, matching
-//! SQLite `storage::links::resolve_link_atomic_signed`.
+//! `Demote | Archive` + winner TTL touch + link quota) in a single
+//! transaction, matching SQLite `storage::links::resolve_link_atomic_signed`.
 
 use super::*;
 use ai_memory_core::models::{
-    MemoryLinkRelation, RESOLVE_DEMOTE_CONFIDENCE, RESOLVE_DEMOTE_PRIORITY, ResolveMode,
-    ResolveOutcome, field_names,
+    LifecycleState, MemoryKind, MemoryLinkRelation, RESOLVE_DEMOTE_CONFIDENCE,
+    RESOLVE_DEMOTE_PRIORITY, ResolveMode, ResolveOutcome, field_names,
 };
 
 const RESOLVE_LINK_FUNNEL: &str = "resolve_link_atomic";
 
+/// Atomically check and increment `agent_quotas.current_links_today` inside
+/// `tx` with UTC midnight day-roll parity to SQLite `quotas::check_and_record`.
+async fn check_and_record_link_quota_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    agent_id: &str,
+    namespace: &str,
+) -> StoreResult<()> {
+    if agent_id.is_empty() {
+        return Ok(());
+    }
+    let now = Utc::now();
+    let defaults = quota_defaults();
+    sqlx::query(
+        "INSERT INTO agent_quotas (
+             agent_id, namespace,
+             max_memories_per_day, max_storage_bytes, max_links_per_day,
+             current_memories_today, current_storage_bytes, current_links_today,
+             day_started_at, created_at, updated_at
+         ) VALUES ($1, $2, $3, $4, $5, 0, 0, 0, $6, $6, $6)
+         ON CONFLICT (agent_id, namespace) DO NOTHING",
+    )
+    .bind(agent_id)
+    .bind(namespace)
+    .bind(defaults.max_memories_per_day)
+    .bind(defaults.max_storage_bytes)
+    .bind(defaults.max_links_per_day)
+    .bind(now)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| to_store_err("ensure agent_quotas row for resolve link", e))?;
+
+    let updated = sqlx::query(
+        "UPDATE agent_quotas SET
+             current_links_today = CASE
+                 WHEN date_trunc('day', day_started_at) = date_trunc('day', $3)
+                     THEN current_links_today + 1
+                 ELSE 1
+             END,
+             current_memories_today = CASE
+                 WHEN date_trunc('day', day_started_at) = date_trunc('day', $3)
+                     THEN current_memories_today
+                 ELSE 0
+             END,
+             day_started_at = CASE
+                 WHEN date_trunc('day', day_started_at) = date_trunc('day', $3)
+                     THEN day_started_at
+                 ELSE $3
+             END
+         WHERE agent_id = $1 AND namespace = $2
+           AND (
+               CASE WHEN date_trunc('day', day_started_at) = date_trunc('day', $3)
+                   THEN current_links_today ELSE 0 END
+           ) + 1 <= max_links_per_day",
+    )
+    .bind(agent_id)
+    .bind(namespace)
+    .bind(now)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| to_store_err("check and record resolve link quota", e))?;
+
+    if updated.rows_affected() == 0 {
+        let (current, max): (i64, i64) = sqlx::query_as(
+            "SELECT
+                 CASE WHEN date_trunc('day', day_started_at) = date_trunc('day', $3)
+                     THEN current_links_today ELSE 0 END,
+                 max_links_per_day
+             FROM agent_quotas WHERE agent_id = $1 AND namespace = $2",
+        )
+        .bind(agent_id)
+        .bind(namespace)
+        .bind(now)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| to_store_err("read link quota ceiling", e))?;
+        return Err(StoreError::QuotaExceeded {
+            agent_id: agent_id.to_string(),
+            namespace: namespace.to_string(),
+            limit: "links_per_day".to_string(),
+            current: current.saturating_add(1),
+            max,
+        });
+    }
+    Ok(())
+}
+
 impl PostgresStore {
     /// Atomically insert `winner_id supersedes loser_id`, apply `mode` to the
-    /// loser (`Demote` sets `priority = 1, confidence = 0.1`; `Archive`
-    /// snapshots `memory_links` into `archived_memory_links`, snapshots the
-    /// loser into `archived_memories` with `archive_reason = "superseded"`, and
-    /// deletes the live loser row), and refresh the winner's TTL inside a
-    /// single transaction.
+    /// loser (`Demote` sets `priority = 1, confidence = 0.1, version = version + 1`;
+    /// `Archive` snapshots `memory_links`, severs `namespace_meta.standard_id`,
+    /// emits `#1823 G6` archive revision leaf when enabled, snapshots into
+    /// `archived_memories`, and deletes the live loser row), enforce link quota
+    /// and forensic lifecycle immutability, and refresh the winner's TTL inside
+    /// a single transaction.
     ///
     /// # Errors
     ///
-    /// Fails closed on active record-stop, missing endpoints, caller
-    /// ownership/visibility refusal, link validation/signing failure, or any
-    /// SQL error (rolling back the whole transaction).
+    /// Fails closed on active record-stop, missing endpoints, forensic states
+    /// (`Tombstoned`/`Quarantined`, or `Archive` on `Contaminated`), caller
+    /// ownership/visibility refusal, quota exceeded, link validation/signing
+    /// failure, or any SQL error (rolling back the whole transaction).
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub(super) async fn resolve_link_atomic_inner(
         &self,
@@ -65,23 +153,62 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("lock resolve_link_atomic endpoints", e))?;
 
-        let rows: Vec<(String, String, serde_json::Value)> =
-            sqlx::query_as("SELECT id, namespace, metadata FROM memories WHERE id = ANY($1)")
-                .bind(&[winner_id, loser_id][..])
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(|e| to_store_err("load resolve_link_atomic endpoints", e))?;
+        type EndpointRow = (String, String, serde_json::Value, String, String, i64);
+        let rows: Vec<EndpointRow> = sqlx::query_as(
+            "SELECT id, namespace, metadata, lifecycle_state, memory_kind, version
+             FROM memories WHERE id = ANY($1)",
+        )
+        .bind(&[winner_id, loser_id][..])
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("load resolve_link_atomic endpoints", e))?;
 
-        let find_ep = |id: &str, role: &str| -> StoreResult<(String, serde_json::Value)> {
-            rows.iter()
-                .find(|(rid, _, _)| rid == id)
-                .map(|(_, ns, meta)| (ns.clone(), meta.clone()))
-                .ok_or_else(|| StoreError::NotFound {
+        let find_ep = |id: &str,
+                       role: &str|
+         -> StoreResult<(
+            String,
+            serde_json::Value,
+            LifecycleState,
+            MemoryKind,
+            i64,
+        )> {
+            let Some((_, ns, meta, state_raw, kind_raw, ver)) =
+                rows.iter().find(|(rid, _, _, _, _, _)| rid == id)
+            else {
+                return Err(StoreError::NotFound {
                     id: format!("{role} memory not found: {id}"),
-                })
+                });
+            };
+            let state =
+                LifecycleState::from_str(state_raw).ok_or_else(|| StoreError::IntegrityFailed {
+                    detail: format!("unknown lifecycle_state for {role}"),
+                })?;
+            let kind = MemoryKind::from_str(kind_raw).unwrap_or(MemoryKind::Observation);
+            Ok((ns.clone(), meta.clone(), state, kind, *ver))
         };
-        let (winner_ns, winner_meta) = find_ep(winner_id, "winner")?;
-        let (loser_ns, loser_meta) = find_ep(loser_id, "loser")?;
+        let (winner_ns, winner_meta, winner_state, winner_kind, _winner_ver) =
+            find_ep(winner_id, "winner")?;
+        let (loser_ns, loser_meta, loser_state, loser_kind, loser_ver) =
+            find_ep(loser_id, "loser")?;
+
+        // TB-S1/C3 — fail closed on frozen forensic/audit lifecycle states.
+        if matches!(
+            winner_state,
+            LifecycleState::Tombstoned | LifecycleState::Quarantined
+        ) || matches!(
+            loser_state,
+            LifecycleState::Tombstoned | LifecycleState::Quarantined
+        ) {
+            return Err(StoreError::InvalidInput {
+                detail: "resolve_link_atomic refused: endpoint is tombstoned or quarantined"
+                    .to_string(),
+            });
+        }
+        if mode == ResolveMode::Archive && loser_state == LifecycleState::Contaminated {
+            return Err(StoreError::InvalidInput {
+                detail: "resolve_link_atomic archive refused: loser is contaminated".to_string(),
+            });
+        }
 
         // Enforce owner gates on BOTH winner (source) and loser (target) inside
         // the locked transaction so a non-owner cannot demote/archive another
@@ -95,6 +222,9 @@ impl PostgresStore {
         )?;
         write_locks::pg_owner_gate(ctx, &loser_meta, loser_id, RESOLVE_LINK_FUNNEL, &loser_ns)?;
 
+        // Enforce per-agent daily link quota inside the same transaction.
+        check_and_record_link_quota_in_tx(&mut tx, ctx.effective_principal(), &winner_ns).await?;
+
         // #7101 — preserve configured schema search_path across `link_internal_in_tx`
         // in case its tail AGE projection calls `SET LOCAL search_path`.
         let saved_search_path: String = sqlx::query_scalar("SELECT current_setting('search_path')")
@@ -102,7 +232,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("read search_path before resolve link", e))?;
 
-        let (attest_level, _outcome, audit_anchor) = self
+        let (attest_level, _outcome, mut audit_anchor) = self
             .link_internal_in_tx(&mut tx, ctx, &link, PgLinkWrite::Sign(keypair))
             .await?;
 
@@ -114,9 +244,10 @@ impl PostgresStore {
 
         let (loser_demoted, loser_archived) = match mode {
             ResolveMode::Demote => {
+                // TB-C5 — bump version on Demote to preserve optimistic concurrency.
                 let res = sqlx::query(
                     "UPDATE memories
-                     SET priority = $1, confidence = $2, updated_at = NOW()
+                     SET priority = $1, confidence = $2, updated_at = NOW(), version = version + 1
                      WHERE id = $3",
                 )
                 .bind(RESOLVE_DEMOTE_PRIORITY)
@@ -161,6 +292,32 @@ impl PostgresStore {
                     RESOLVE_LINK_FUNNEL,
                 )
                 .await?;
+
+                // #2503 — sever any namespace_meta.standard_id pointing at the archived loser.
+                let (_, severed) = erasure::pg_sever_namespace_standards_in_tx(&mut tx, loser_id)
+                    .await
+                    .map_err(|e| to_store_err("resolve_link_atomic sever standard", e))?;
+                audit_anchor = audit_anchor.merge(severed);
+
+                // #1823 G6 — append identity-only ARCHIVE revision leaf before DELETE.
+                if ai_memory_security::config::append_only_enabled() {
+                    let now_iso = ai_memory_core::models::write_clock::WriteClock::now()
+                        .map_or_else(
+                            |_| Utc::now().to_rfc3339(),
+                            ai_memory_core::models::write_clock::WriteClock::canonical,
+                        );
+                    pg_emit_revision_leaf_if_enabled(
+                        &mut tx,
+                        loser_id,
+                        ai_memory_security::revisions::RecordKind::Archive,
+                        Some(loser_ver),
+                        &loser_ns,
+                        None,
+                        &now_iso,
+                    )
+                    .await
+                    .map_err(|e| to_store_err("resolve_link_atomic archive leaf", e))?;
+                }
 
                 let del = sqlx::query("DELETE FROM memories WHERE id = $1")
                     .bind(loser_id)
@@ -207,8 +364,29 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit resolve_link_atomic tx", e))?;
 
-        // Best-effort post-commit #3324 contamination hook (parity with `link_signed_inner`).
-        self.stamp_on_reflection_supersedes_pg(ctx, &link).await;
+        // Best-effort post-commit #3324 contamination hook using pre-captured
+        // endpoint rows so Archive mode still evaluates reflection lineage.
+        let pre_src = Memory {
+            id: winner_id.to_string(),
+            namespace: winner_ns,
+            memory_kind: winner_kind,
+            metadata: winner_meta,
+            ..Memory::default()
+        };
+        let pre_tgt = Memory {
+            id: loser_id.to_string(),
+            namespace: loser_ns,
+            memory_kind: loser_kind,
+            metadata: loser_meta,
+            ..Memory::default()
+        };
+        self.stamp_on_reflection_supersedes_with_rows_pg(
+            ctx,
+            &link,
+            Some(&pre_src),
+            Some(&pre_tgt),
+        )
+        .await;
 
         Ok(ResolveOutcome {
             attest_level,

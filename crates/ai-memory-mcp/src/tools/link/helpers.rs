@@ -204,14 +204,42 @@ pub(crate) fn run_post_link_hooks(
     event_agent_id: Option<&str>,
     resolve_stamp_caller: impl FnOnce() -> Option<String>,
 ) -> (Vec<String>, usize) {
+    let src_mem = db::get(conn, source_id).ok().flatten();
+    let tgt_mem = db::get(conn, target_id).ok().flatten();
+    run_post_link_hooks_with_endpoints(
+        conn,
+        source_id,
+        target_id,
+        relation,
+        agent_id_hint,
+        event_agent_id,
+        src_mem.as_ref(),
+        tgt_mem.as_ref(),
+        resolve_stamp_caller,
+    )
+}
+
+/// `#10816` — variant of [`run_post_link_hooks`] accepting pre-captured
+/// endpoint rows so `ResolveMode::Archive` still runs `#668` invalidation and
+/// `#3324`/`#10646` contamination hooks after deleting the live loser row.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_post_link_hooks_with_endpoints(
+    conn: &rusqlite::Connection,
+    source_id: &str,
+    target_id: &str,
+    relation: &str,
+    agent_id_hint: Option<&str>,
+    event_agent_id: Option<&str>,
+    src_mem: Option<&Memory>,
+    tgt_mem: Option<&Memory>,
+    resolve_stamp_caller: impl FnOnce() -> Option<String>,
+) -> (Vec<String>, usize) {
     let mut invalidation_notified: Vec<String> = Vec::new();
     let mut contaminated_stamped: usize = 0;
     if relation != SUPERSEDES && relation != crate::models::MemoryLinkRelation::Contradicts.as_str()
     {
         return (invalidation_notified, contaminated_stamped);
     }
-    let src_mem = db::get(conn, source_id).ok().flatten();
-    let tgt_mem = db::get(conn, target_id).ok().flatten();
     if relation == crate::models::MemoryLinkRelation::Contradicts.as_str() {
         let ns = src_mem.as_ref().map_or("default", |m| m.namespace.as_str());
         if let Some(snap) =
@@ -251,12 +279,7 @@ pub(crate) fn run_post_link_hooks(
     }
 
     // v1.0.0 #3324 (#3266 MVG) + G-09b (#10646) — AUTO-PROPAGATE the
-    // `contaminated` lifecycle taint downstream of `target_id` according
-    // to `AI_MEMORY_AUTO_CONTAMINATE_LINKS` (default: reflection-to-
-    // reflection `supersedes`; configurable to `supersedes`, `all`, or
-    // `off`). Runs under the CALLER's authority (f1-review F1): trust-all
-    // (no `AI_MEMORY_AGENT_ID`) is Admin, else only descendants the caller
-    // owns (and only when the caller also owns `target_id`).
+    // `contaminated` lifecycle taint downstream of `target_id`.
     if crate::storage::contamination_marker::AutoContaminatePolicy::from_env().should_stamp(
         relation,
         source_is_reflection,

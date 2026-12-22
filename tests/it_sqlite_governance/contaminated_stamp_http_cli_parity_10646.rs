@@ -349,6 +349,7 @@ fn cli_resolve_reflection_supersedes_stamps_descendants_and_demotes_loser() {
             archive: false,
         },
         true,
+        None,
         &mut out,
     )
     .expect("cli resolve");
@@ -390,4 +391,107 @@ fn cli_link_non_reflection_supersedes_does_not_contaminate() {
     .expect("cli link");
 
     assert_eq!(lifecycle_state(&conn, &child), "open");
+}
+
+#[test]
+fn supersedes_warns_when_target_active_and_silent_when_demoted_10816() {
+    let dir = scratch_dir("mcp-warn-10816");
+    let db_path = dir.path().join("warn.db");
+    let conn = db::open(&db_path).expect("open");
+    let _agent_env = ai_memory::identity::agent_id_env_unset_guard();
+
+    let src = seed(&conn, OWNER, MemoryKind::Observation, false);
+    let mut active_target = Memory {
+        id: "tgt-active-10816".into(),
+        namespace: "default".into(),
+        title: "active".into(),
+        content: "active".into(),
+        tier: ai_memory::models::Tier::Long,
+        priority: 3,
+        confidence: 0.8,
+        metadata: json!({"agent_id": OWNER}),
+        created_at: "2026-07-14T00:00:00+00:00".into(),
+        updated_at: "2026-07-14T00:00:00+00:00".into(),
+        ..Memory::default()
+    };
+    db::insert(&conn, &active_target).expect("insert active target");
+
+    let mut demoted_target = active_target.clone();
+    demoted_target.id = "tgt-demoted-10816".into();
+    demoted_target.title = "demoted".into();
+    demoted_target.content = "demoted".into();
+    demoted_target.priority = 1;
+    demoted_target.confidence = 0.1;
+    db::insert(&conn, &demoted_target).expect("insert demoted target");
+
+    let warned = ai_memory::mcp::dispatch_handle_link_for_test(
+        &conn,
+        &db_path,
+        &json!({
+            "source_id": src,
+            "target_id": "tgt-active-10816",
+            "relation": "supersedes",
+        }),
+        None,
+    )
+    .expect("supersedes active ok");
+    assert_eq!(warned["linked"].as_bool(), Some(true));
+    assert_eq!(
+        warned["warning"].as_str(),
+        Some(ai_memory::models::MemoryLinkRelation::SUPERSEDES_TARGET_ACTIVE_WARNING)
+    );
+    assert_eq!(warned["target_priority"].as_i64(), Some(3));
+    assert_eq!(warned["target_confidence"].as_f64(), Some(0.8));
+
+    let quiet = ai_memory::mcp::dispatch_handle_link_for_test(
+        &conn,
+        &db_path,
+        &json!({
+            "source_id": src,
+            "target_id": "tgt-demoted-10816",
+            "relation": "supersedes",
+        }),
+        None,
+    )
+    .expect("supersedes demoted ok");
+    assert_eq!(quiet["linked"].as_bool(), Some(true));
+    assert!(quiet.get("warning").is_none());
+    assert!(quiet.get("target_priority").is_none());
+    assert!(quiet.get("target_confidence").is_none());
+
+    // Expired target awaiting GC must NOT emit target_still_active.
+    active_target.id = "tgt-expired-10816".into();
+    active_target.title = "expired".into();
+    active_target.content = "expired".into();
+    active_target.tier = ai_memory::models::Tier::Mid;
+    active_target.priority = 5;
+    active_target.confidence = 0.95;
+    active_target.expires_at = Some("2020-01-01T00:00:00+00:00".into());
+    db::insert(&conn, &active_target).expect("insert expired target");
+    let expired_out = ai_memory::mcp::dispatch_handle_link_for_test(
+        &conn,
+        &db_path,
+        &json!({
+            "source_id": src,
+            "target_id": "tgt-expired-10816",
+            "relation": "supersedes",
+        }),
+        None,
+    )
+    .expect("supersedes expired ok");
+    assert_eq!(expired_out["linked"].as_bool(), Some(true));
+    assert!(expired_out.get("warning").is_none());
+    assert!(expired_out.get("target_priority").is_none());
+    assert!(expired_out.get("target_confidence").is_none());
+
+    // Cross-owner scope=private target must never leak warning metadata.
+    let mut private_target = active_target;
+    private_target.id = "tgt-private-10816".into();
+    private_target.expires_at = None;
+    private_target.metadata = json!({"scope": "private", "agent_id": "alice"});
+    assert!(!ai_memory::visibility::is_readable_on_query(
+        &private_target,
+        Some("bob"),
+        Some(&private_target.namespace),
+    ));
 }
