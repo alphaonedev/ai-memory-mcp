@@ -10,24 +10,26 @@ telemetry with strict fail-closed pass/fail gates:
 
   * p50 / p95 / p99 / max latency (ms) per operation (succeeded ops only)
   * sustained throughput (ops/sec)
-  * error_count == 0 (status 0, non-2xx, or malformed response)
+  * error_count == 0 (status 0, non-2xx, malformed JSON, or JSON-RPC error)
   * sqlite_busy_count == 0 (SQLITE_BUSY / database is locked detection)
   * RSS memory ceiling check (/proc/<pid>/status VmRSS / VmHWM on Linux)
   * open FD delta check (/proc/<pid>/fd on Linux)
-  * audit hash-chain integrity check (`ai-memory verify-signed-events-chain`)
-  * zero /tmp / /dev/shm / tmpfs writes (strict disk-backed --work-dir guard)
-  * zero leaked child PIDs on teardown
+  * audit hash-chain integrity check (`ai-memory verify-signed-events-chain`,
+    requiring chain_holds=true, signature_failures=[], fully_verified=true)
+  * zero /tmp / /dev/shm / tmpfs / ramfs writes (mountinfo + statfs + prefix)
+  * zero leaked child PIDs (tracked subprocesses + /proc/<pid>/task/*/children)
 
-Credentials are loaded ONLY from `--api-key-file` or `AI_MEMORY_API_KEY`
-(never argv). Optional `#10040` Ed25519 attested writes replay pre-signed raw
-JSONL request bodies verbatim from `--attest-pool` so client signing does not
-distort server-side latency measurements.
+Credentials are loaded ONLY from owner-only `--api-key-file` (mode & 0o077 == 0)
+or `AI_MEMORY_API_KEY` (never argv). Optional `#10040` Ed25519 attested writes
+replay pre-signed raw JSONL request bodies verbatim from `--attest-pool` so
+client signing does not distort server-side latency measurements.
 """
 
 from __future__ import annotations
 
 import argparse
-from collections import Counter
+from collections import Counter, deque
+import ctypes
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import http.client
@@ -41,14 +43,15 @@ import platform
 import random
 import re
 import signal
-import socket
 import ssl
+import stat
 import subprocess
 import sys
 import threading
 import time
 from typing import Any
 import urllib.parse
+import uuid
 
 EXIT_OK = 0
 EXIT_GATE_FAIL = 1
@@ -63,15 +66,18 @@ DEFAULT_FD_DELTA_MAX = 64
 DEFAULT_TIMEOUT_SECS = 30.0
 DEFAULT_NAMESPACE_PREFIX = "soak-v104"
 DEFAULT_API_KEY_ENV = "AI_MEMORY_API_KEY"
+DEFAULT_AUDIT_PUBKEY_ENV = "AI_MEMORY_AUDIT_PUBKEY"
 DEFAULT_CHAIN_TIMEOUT_SECS = 120
+STORED_IDS_RING_LEN = 64
 
 ROUTE_MEMORIES = "/api/v1/memories"
 ROUTE_RECALL = "/api/v1/recall"
 ROUTE_LINKS = "/api/v1/links"
 ROUTE_A2A = "/api/v1/a2a"
 ROUTE_NOTIFY = "/api/v1/notify"
-A2A_VERSION_HEADER = "a2a-version"
+A2A_VERSION_HEADER = "A2A-Version"
 A2A_VERSION_VALUE = "1.0"
+A2A_ROLE_USER = "ROLE_USER"
 MIME_JSON = "application/json"
 
 FORBIDDEN_TMP_PREFIXES = (
@@ -81,10 +87,13 @@ FORBIDDEN_TMP_PREFIXES = (
     "/dev/shm",
     "/run",
 )
+FORBIDDEN_FS_TYPES = frozenset({"tmpfs", "ramfs"})
+TMPFS_MAGIC = 0x01021994
+RAMFS_MAGIC = 0x858458F6
 SQLITE_BUSY_RE = re.compile(
     r"(sqlite_busy|database is locked|database table is locked)", re.IGNORECASE
 )
-LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+PG_URL_RE = re.compile(r"^postgres(ql)?://", re.IGNORECASE)
 MAX_ERROR_SNIPPET_BYTES = 512
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 ROLE_KEY_ENV_SUBDIRS = (
@@ -95,30 +104,116 @@ ROLE_KEY_ENV_SUBDIRS = (
     ("AI_MEMORY_STOPPER_KEY_DIR", "stopper-keys"),
 )
 
+_LIBC_STATFS = None
+if platform.system() == "Linux":
+    try:
+        _libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        _LIBC_STATFS = _libc.statfs
+        _LIBC_STATFS.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
+        _LIBC_STATFS.restype = ctypes.c_int
+    except OSError:
+        _LIBC_STATFS = None
+
+
+def _unescape_mountinfo_path(raw: str) -> str:
+    return (
+        raw.replace(r"\040", " ")
+        .replace(r"\011", "\t")
+        .replace(r"\012", "\n")
+        .replace(r"\134", "\\")
+    )
+
+
+def _mountinfo_fstype(target_path: str) -> str | None:
+    """Return the Linux filesystem type backing `target_path` from mountinfo."""
+    mountinfo = Path("/proc/self/mountinfo")
+    try:
+        lines = mountinfo.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    best_len = -1
+    best_fs: str | None = None
+    norm = os.path.normpath(target_path)
+    for line in lines:
+        if " - " not in line:
+            continue
+        left, right = line.split(" - ", 1)
+        left_parts = left.split()
+        right_parts = right.split()
+        if len(left_parts) < 5 or not right_parts:
+            continue
+        mp = _unescape_mountinfo_path(left_parts[4])
+        fstype = right_parts[0]
+        if norm == mp or (mp == "/" and norm.startswith("/")) or norm.startswith(mp + "/"):
+            if len(mp) > best_len:
+                best_len = len(mp)
+                best_fs = fstype
+    return best_fs
+
+
+def _statfs_magic(target_path: str) -> int | None:
+    """Return Linux f_type magic for the nearest existing ancestor of `target_path`."""
+    if _LIBC_STATFS is None:
+        return None
+    probe = Path(target_path)
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    if not probe.exists():
+        return None
+    # struct statfs on 64-bit Linux starts with f_type (c_long).
+    buf = ctypes.create_string_buffer(128)
+    rc = _LIBC_STATFS(os.fsencode(str(probe)), buf)
+    if rc != 0:
+        return None
+    return int(ctypes.c_long.from_buffer(buf).value)
+
 
 def is_forbidden_tmp_path(path: Path) -> bool:
-    """Return True if `path` (or its resolved realpath) lies under tmpfs/tmp."""
+    """Return True if `path` (or realpath) is under tmp/tmpfs/ramfs."""
     candidates = [os.path.normpath(str(path)), os.path.realpath(str(path))]
     for raw in candidates:
         for prefix in FORBIDDEN_TMP_PREFIXES:
             if raw == prefix or raw.startswith(prefix + "/"):
                 return True
+        fstype = _mountinfo_fstype(raw)
+        if fstype in FORBIDDEN_FS_TYPES:
+            return True
+        magic = _statfs_magic(raw)
+        if magic in (TMPFS_MAGIC, RAMFS_MAGIC):
+            return True
     return False
 
 
+def validate_non_tmp_path(raw_path: str, flag_name: str, *, must_exist: bool = False) -> Path:
+    """Verify a caller-supplied path is non-tmpfs and never symlinks into /tmp."""
+    p = Path(raw_path).expanduser()
+    if p.is_symlink():
+        target = os.path.realpath(str(p))
+        if is_forbidden_tmp_path(Path(target)):
+            raise ValueError(f"{flag_name} {raw_path!r} symlinks into forbidden tmp/tmpfs")
+    if is_forbidden_tmp_path(p):
+        raise ValueError(
+            f"{flag_name} {raw_path!r} resolves under a forbidden tmp/tmpfs/ramfs location; "
+            "pass a disk-backed path"
+        )
+    if must_exist and not p.exists():
+        raise ValueError(f"{flag_name} {raw_path!r} does not exist")
+    return Path(os.path.realpath(str(p)))
+
+
 def validate_work_dir(raw_path: str) -> Path:
-    """Resolve and verify `--work-dir` is disk-backed and never under /tmp or /dev/shm."""
+    """Resolve and verify `--work-dir` is disk-backed and never under tmpfs/ramfs."""
     p = Path(raw_path).expanduser()
     if is_forbidden_tmp_path(p):
         raise ValueError(
-            f"--work-dir {raw_path!r} resolves under a forbidden tmp/tmpfs location "
+            f"--work-dir {raw_path!r} resolves under a forbidden tmp/tmpfs/ramfs location "
             f"{FORBIDDEN_TMP_PREFIXES}; pass a disk-backed directory"
         )
     p.mkdir(parents=True, exist_ok=True, mode=0o700)
     resolved = p.resolve()
     if is_forbidden_tmp_path(resolved):
         raise ValueError(
-            f"--work-dir resolved path {str(resolved)!r} is under a forbidden tmp/tmpfs location"
+            f"--work-dir resolved path {str(resolved)!r} is under a forbidden tmp/tmpfs/ramfs location"
         )
     return resolved
 
@@ -154,12 +249,27 @@ def validate_target_url(base_url: str) -> urllib.parse.SplitResult:
     )
 
 
+def _check_owner_only_file(path: Path, flag_name: str) -> None:
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise ValueError(f"{flag_name} {str(path)!r} cannot be stat'd: {exc}") from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"{flag_name} {str(path)!r} must be a regular non-symlink file")
+    if (st.st_mode & 0o077) != 0:
+        raise ValueError(
+            f"{flag_name} {str(path)!r} permissions are too open "
+            f"({oct(stat.S_IMODE(st.st_mode))}); require owner-only (0600 or stricter)"
+        )
+
+
 def load_api_key(api_key_file: str | None) -> str | None:
-    """Load API key from owner-only file or AI_MEMORY_API_KEY env var (never argv)."""
+    """Load API key from owner-only file (mode & 0o077 == 0) or AI_MEMORY_API_KEY."""
     if api_key_file:
         p = Path(api_key_file)
-        if not p.is_file() or p.is_symlink():
-            raise ValueError(f"--api-key-file {api_key_file!r} must be a regular non-symlink file")
+        if is_forbidden_tmp_path(p):
+            raise ValueError(f"--api-key-file {api_key_file!r} must not reside on tmp/tmpfs")
+        _check_owner_only_file(p, "--api-key-file")
         val = p.read_text(encoding="utf-8").strip()
         if not val:
             raise ValueError("--api-key-file is empty")
@@ -170,6 +280,42 @@ def load_api_key(api_key_file: str | None) -> str | None:
     if env_val and ("\n" in env_val or "\r" in env_val):
         raise ValueError(f"{DEFAULT_API_KEY_ENV} must not contain CR/LF")
     return env_val or None
+
+
+def build_ssl_context(
+    ca_cert: str | None,
+    client_cert: str | None = None,
+    client_key: str | None = None,
+) -> ssl.SSLContext:
+    """Build a TLS 1.2+ verified SSLContext, optionally with mTLS client identity."""
+    if bool(client_cert) != bool(client_key):
+        raise ValueError("--client-cert and --client-key must be supplied together")
+    resolved_ca: str | None = None
+    if ca_cert:
+        ca_path = validate_non_tmp_path(ca_cert, "--ca-cert", must_exist=True)
+        if not ca_path.is_file() or Path(ca_cert).is_symlink():
+            raise ValueError(f"--ca-cert {ca_cert!r} must be a regular non-symlink file")
+        resolved_ca = str(ca_path)
+    try:
+        ctx = ssl.create_default_context(cafile=resolved_ca)
+    except (OSError, ssl.SSLError) as exc:
+        raise ValueError(f"failed to load --ca-cert {ca_cert!r}: {exc}") from exc
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.check_hostname = True
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    if client_cert and client_key:
+        cert_path = validate_non_tmp_path(client_cert, "--client-cert", must_exist=True)
+        key_path = Path(client_key).expanduser()
+        if is_forbidden_tmp_path(key_path):
+            raise ValueError(f"--client-key {client_key!r} must not reside on tmp/tmpfs")
+        _check_owner_only_file(key_path, "--client-key")
+        if not cert_path.is_file() or Path(client_cert).is_symlink():
+            raise ValueError(f"--client-cert {client_cert!r} must be a regular non-symlink file")
+        try:
+            ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+        except (OSError, ssl.SSLError) as exc:
+            raise ValueError(f"failed to load mTLS client cert/key: {exc}") from exc
+    return ctx
 
 
 def parse_weights(spec: str) -> dict[str, int]:
@@ -246,6 +392,55 @@ def read_proc_fd_count(pid: int) -> int | None:
         return None
 
 
+def scan_child_pids(pid: int) -> list[int]:
+    """Return live child PIDs found under `/proc/<pid>/task/*/children`."""
+    children: set[int] = set()
+    task_dir = Path(f"/proc/{pid}/task")
+    try:
+        for entry in task_dir.iterdir():
+            ch_file = entry / "children"
+            try:
+                raw = ch_file.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                continue
+            for tok in raw.split():
+                try:
+                    children.add(int(tok))
+                except ValueError:
+                    continue
+    except OSError:
+        return []
+    return sorted(children)
+
+
+class ChildProcessTracker:
+    """Track spawned subprocess PIDs and combine with live `/proc` child scan."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._spawned: set[int] = set()
+
+    def register(self, pid: int) -> None:
+        with self._lock:
+            self._spawned.add(pid)
+
+    def unregister(self, pid: int) -> None:
+        with self._lock:
+            self._spawned.discard(pid)
+
+    def find_leaked(self, owner_pid: int | None = None) -> list[int]:
+        pid = owner_pid if owner_pid is not None else os.getpid()
+        leaked = set(scan_child_pids(pid))
+        with self._lock:
+            for spawned_pid in self._spawned:
+                try:
+                    os.kill(spawned_pid, 0)
+                    leaked.add(spawned_pid)
+                except OSError:
+                    continue
+        return sorted(leaked)
+
+
 def collect_host_facts(work_dir: Path) -> dict[str, Any]:
     """Capture non-sensitive host facts required for reproducible soak reports."""
     mem_total_kib: int | None = None
@@ -272,7 +467,12 @@ def collect_host_facts(work_dir: Path) -> dict[str, Any]:
     }
 
 
-def isolated_child_env(work_dir: Path) -> dict[str, str]:
+def isolated_child_env(
+    work_dir: Path,
+    *,
+    key_dir: Path | None = None,
+    audit_pubkey: str | None = None,
+) -> dict[str, str]:
     """Build a strict disk-backed env map isolated from real HOME and /tmp."""
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -285,11 +485,18 @@ def isolated_child_env(work_dir: Path) -> dict[str, str]:
         "HF_HUB_OFFLINE": "1",
     }
     for var, subdir in ROLE_KEY_ENV_SUBDIRS:
-        env[var] = str(work_dir / subdir)
+        if var == "AI_MEMORY_KEY_DIR" and key_dir is not None:
+            env[var] = str(key_dir)
+        else:
+            env[var] = str(work_dir / subdir)
     for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "TMPDIR"):
         Path(env[key]).mkdir(parents=True, exist_ok=True, mode=0o700)
     for var, _ in ROLE_KEY_ENV_SUBDIRS:
+        if var == "AI_MEMORY_KEY_DIR" and key_dir is not None:
+            continue
         Path(env[var]).mkdir(parents=True, exist_ok=True, mode=0o700)
+    if audit_pubkey:
+        env[DEFAULT_AUDIT_PUBKEY_ENV] = audit_pubkey
     return env
 
 
@@ -301,6 +508,8 @@ def parse_chain_verification_output(stdout: str, returncode: int) -> dict[str, A
             "checked": True,
             "ok": False,
             "chain_holds": None,
+            "signature_failures": None,
+            "fully_verified": False,
             "returncode": returncode,
             "reason": "empty stdout from verify-signed-events-chain",
         }
@@ -311,15 +520,37 @@ def parse_chain_verification_output(stdout: str, returncode: int) -> dict[str, A
             "checked": True,
             "ok": False,
             "chain_holds": None,
+            "signature_failures": None,
+            "fully_verified": False,
             "returncode": returncode,
             "reason": f"invalid JSON from verify-signed-events-chain: {exc}",
         }
+    if not isinstance(payload, dict):
+        return {
+            "checked": True,
+            "ok": False,
+            "chain_holds": None,
+            "signature_failures": None,
+            "fully_verified": False,
+            "returncode": returncode,
+            "reason": "verify-signed-events-chain JSON must be an object",
+        }
     chain_holds = payload.get("chain_holds")
-    ok = returncode == 0 and chain_holds is True
+    sig_failures = payload.get("signature_failures")
+    fully_verified = payload.get("fully_verified")
+    sig_clean = isinstance(sig_failures, list) and len(sig_failures) == 0
+    ok = (
+        returncode == 0
+        and chain_holds is True
+        and sig_clean
+        and fully_verified is True
+    )
     return {
         "checked": True,
         "ok": ok,
         "chain_holds": chain_holds,
+        "signature_failures": sig_failures,
+        "fully_verified": fully_verified,
         "returncode": returncode,
         "details": payload,
     }
@@ -329,39 +560,112 @@ def run_chain_verification(
     binary: str,
     db_path: str | None,
     work_dir: Path,
+    *,
+    key_dir: Path | None = None,
+    audit_pubkey: str | None = None,
+    tracker: ChildProcessTracker | None = None,
     timeout_secs: int = DEFAULT_CHAIN_TIMEOUT_SECS,
 ) -> dict[str, Any]:
-    """Invoke `ai-memory verify-signed-events-chain --format json` without shell=True."""
+    """Invoke `ai-memory verify-signed-events-chain --format json` fail-closed.
+
+    Never passes PostgreSQL URLs on child argv.
+    """
     cmd = [binary, "verify-signed-events-chain", "--format", "json"]
     if db_path:
-        cmd.extend(["--db", db_path])
-    env = isolated_child_env(work_dir)
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=timeout_secs,
-        env=env,
-        check=False,
-    )
-    return parse_chain_verification_output(proc.stdout, proc.returncode)
+        if PG_URL_RE.match(db_path.strip()):
+            return {
+                "checked": True,
+                "ok": False,
+                "chain_holds": None,
+                "signature_failures": None,
+                "fully_verified": False,
+                "returncode": None,
+                "reason": "refusing to pass postgres URL on child argv; verify PG via verify-audit-trail",
+            }
+        validated_db = validate_non_tmp_path(db_path, "--db", must_exist=True)
+        if not validated_db.is_file() or Path(db_path).is_symlink():
+            return {
+                "checked": True,
+                "ok": False,
+                "chain_holds": None,
+                "signature_failures": None,
+                "fully_verified": False,
+                "returncode": None,
+                "reason": f"--db {db_path!r} must be a regular non-symlink local SQLite file",
+            }
+        cmd.extend(["--db", str(validated_db)])
+
+    env = isolated_child_env(work_dir, key_dir=key_dir, audit_pubkey=audit_pubkey)
+    proc: subprocess.Popen[str] | None = None
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        if tracker is not None:
+            tracker.register(proc.pid)
+        stdout, _stderr = proc.communicate(timeout=timeout_secs)
+        return parse_chain_verification_output(stdout, proc.returncode)
+    except subprocess.TimeoutExpired:
+        if proc is not None:
+            proc.kill()
+            proc.communicate()
+        return {
+            "checked": True,
+            "ok": False,
+            "chain_holds": None,
+            "signature_failures": None,
+            "fully_verified": False,
+            "returncode": None,
+            "reason": f"verify-signed-events-chain timed out after {timeout_secs}s",
+        }
+    except OSError as exc:
+        return {
+            "checked": True,
+            "ok": False,
+            "chain_holds": None,
+            "signature_failures": None,
+            "fully_verified": False,
+            "returncode": None,
+            "reason": f"failed to execute verify-signed-events-chain: {exc}",
+        }
+    finally:
+        if proc is not None and tracker is not None:
+            tracker.unregister(proc.pid)
+
+
+def _extract_attest_agent_id(obj: dict[str, Any]) -> str | None:
+    top = obj.get("agent_id")
+    if isinstance(top, str) and top.strip():
+        return top.strip()
+    meta = obj.get("metadata")
+    if isinstance(meta, dict):
+        nested = meta.get("agent_id")
+        if isinstance(nested, str) and nested.strip():
+            return nested.strip()
+    return None
 
 
 class AttestBodyPool:
     """Thread-safe pool of pre-signed raw JSONL store bodies (#10040).
 
-    Each body is consumed at most once verbatim so Ed25519 signatures stay
-    intact and driver signing never pollutes measured server latency.
+    Each body must carry `signature`, `created_at`, and `agent_id` (top-level
+    or under `metadata.agent_id`), and is consumed at most once verbatim.
     """
 
     def __init__(self, path: str | None) -> None:
         self._lock = threading.Lock()
-        self._items: list[tuple[str | None, bytes]] = []
+        self._items: list[tuple[str, bytes]] = []
         self._cursor = 0
         self.exhausted = False
         if path is None:
             return
         p = Path(path)
+        if is_forbidden_tmp_path(p):
+            raise ValueError(f"--attest-pool {path!r} must not reside on tmp/tmpfs")
         if not p.is_file() or p.is_symlink():
             raise ValueError(f"--attest-pool {path!r} must be a regular non-symlink file")
         for line_no, line in enumerate(p.read_text(encoding="utf-8").splitlines(), start=1):
@@ -374,8 +678,19 @@ class AttestBodyPool:
                 raise ValueError(f"--attest-pool line {line_no} is not valid JSON: {exc}") from exc
             if not isinstance(obj, dict):
                 raise ValueError(f"--attest-pool line {line_no} must be a JSON object")
-            agent = obj.get("agent_id")
-            self._items.append((agent if isinstance(agent, str) else None, stripped.encode("utf-8")))
+            sig = obj.get("signature")
+            created_at = obj.get("created_at")
+            agent = _extract_attest_agent_id(obj)
+            if not isinstance(sig, str) or not sig.strip():
+                raise ValueError(f"--attest-pool line {line_no} missing non-empty 'signature'")
+            if not isinstance(created_at, str) or not created_at.strip():
+                raise ValueError(f"--attest-pool line {line_no} missing non-empty 'created_at'")
+            if not agent:
+                raise ValueError(
+                    f"--attest-pool line {line_no} missing non-empty 'agent_id' "
+                    "(top-level or metadata.agent_id)"
+                )
+            self._items.append((agent, stripped.encode("utf-8")))
         if not self._items:
             raise ValueError("--attest-pool contained zero usable request bodies")
 
@@ -387,7 +702,7 @@ class AttestBodyPool:
         with self._lock:
             return max(0, len(self._items) - self._cursor)
 
-    def next_body(self) -> tuple[str | None, bytes] | None:
+    def next_body(self) -> tuple[str, bytes] | None:
         with self._lock:
             if self._cursor >= len(self._items):
                 self.exhausted = True
@@ -405,7 +720,7 @@ class AgentHttpSession:
         parsed_url: urllib.parse.SplitResult,
         agent_id: str,
         api_key: str | None,
-        ca_cert: str | None,
+        ssl_ctx: ssl.SSLContext | None,
         timeout: float,
     ) -> None:
         self.scheme = parsed_url.scheme
@@ -415,11 +730,7 @@ class AgentHttpSession:
         self.agent_id = agent_id
         self.api_key = api_key
         self.timeout = timeout
-        self._ssl_ctx: ssl.SSLContext | None = None
-        if self.scheme == "https":
-            self._ssl_ctx = ssl.create_default_context(cafile=ca_cert)
-            self._ssl_ctx.check_hostname = True
-            self._ssl_ctx.verify_mode = ssl.CERT_REQUIRED
+        self._ssl_ctx = ssl_ctx
         self._conn: http.client.HTTPConnection | None = None
 
     def _connect(self) -> http.client.HTTPConnection:
@@ -449,6 +760,8 @@ class AgentHttpSession:
         body: dict[str, Any] | None = None,
         raw_body: bytes | None = None,
         extra_headers: dict[str, str] | None = None,
+        *,
+        idempotent: bool = False,
     ) -> tuple[int, bytes, float]:
         full_path = f"{self.base_prefix}{route}"
         headers = {
@@ -467,21 +780,34 @@ class AgentHttpSession:
             payload = json.dumps(body).encode("utf-8")
             headers["content-type"] = MIME_JSON
 
+        is_signed_post = method == "POST" and raw_body is not None
         for attempt in (0, 1):
             conn = self._connect()
             t0 = time.perf_counter()
+            response_started = False
             try:
                 conn.request(method, full_path, body=payload, headers=headers)
+                response_started = True
                 resp = conn.getresponse()
                 data = resp.read(MAX_RESPONSE_BYTES + 1)
                 if len(data) > MAX_RESPONSE_BYTES:
                     self.close()
                     return 0, b"response exceeded cap", (time.perf_counter() - t0) * 1000.0
                 return resp.status, data, (time.perf_counter() - t0) * 1000.0
+            except http.client.RemoteDisconnected:
+                self.close()
+                # Retry non-signed POST only on pre-send RemoteDisconnected (or idempotent ops).
+                can_retry = attempt == 0 and (
+                    idempotent or (not is_signed_post and not response_started)
+                )
+                if can_retry:
+                    continue
+                return 0, b"remote disconnected", (time.perf_counter() - t0) * 1000.0
             except (http.client.HTTPException, OSError):
                 self.close()
-                if attempt == 1:
-                    return 0, b"transport error", (time.perf_counter() - t0) * 1000.0
+                if attempt == 0 and idempotent:
+                    continue
+                return 0, b"transport error", (time.perf_counter() - t0) * 1000.0
         return 0, b"", 0.0
 
 
@@ -501,9 +827,17 @@ class SoakMetrics:
     pool_exhausted: bool = False
 
     def record(self, op: str, status: int, body: bytes, elapsed_ms: float) -> None:
+        is_ok = False
+        if 200 <= status < 300:
+            try:
+                decoded = json.loads(body.decode("utf-8", errors="strict"))
+                if isinstance(decoded, dict) and decoded.get("error") is None:
+                    is_ok = True
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                is_ok = False
         with self.lock:
             self.status_counts[str(status)] += 1
-            if 200 <= status < 300:
+            if is_ok:
                 self.succeeded[op] += 1
                 self.latencies_ms[op].append(elapsed_ms)
                 return
@@ -554,12 +888,11 @@ def build_report(
             err_count = metrics.errors[op]
             total_ok += ok_count
             total_err += err_count
-            entry = {
+            per_op[op] = {
                 "succeeded": ok_count,
                 "errors": err_count,
                 **percentiles(metrics.latencies_ms[op]),
             }
-            per_op[op] = entry
         status_counts = dict(sorted(metrics.status_counts.items()))
         shed_503 = metrics.shed_503
         sqlite_busy = metrics.sqlite_busy
@@ -589,7 +922,7 @@ def build_report(
     if pool_exhausted:
         failures.append("attest_pool exhausted before duration completed")
     if chain_result is not None and not chain_result.get("ok", False):
-        failures.append("verify-signed-events-chain failed or chain_holds != true")
+        failures.append("verify-signed-events-chain failed or not fully verified")
     elif thresholds.require_chain_check and chain_result is None:
         failures.append("audit hash-chain verification was required but not run")
 
@@ -669,20 +1002,41 @@ def render_markdown_report(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _choose_op(rng: random.Random, weights: dict[str, int], has_two_ids: bool) -> str:
+def _pick_distinct_link_pair(
+    stored: deque[tuple[str, str]],
+) -> tuple[str, str, str] | None:
+    """Pick two distinct (mem_id, owner_agent) entries, preferring shared owner."""
+    items = list(stored)
+    if len(items) < 2:
+        return None
+    for i in range(len(items) - 1, -1, -1):
+        src_id, src_owner = items[i]
+        for j in range(i - 1, -1, -1):
+            dst_id, dst_owner = items[j]
+            if dst_id != src_id and dst_owner == src_owner:
+                return src_id, dst_id, src_owner
+    dst_id, _ = items[-2]
+    src_id, src_owner = items[-1]
+    if src_id == dst_id:
+        return None
+    return src_id, dst_id, src_owner
+
+
+def _choose_op(rng: random.Random, weights: dict[str, int], can_link: bool) -> str:
     choices = list(OPERATIONS)
     w = [weights[op] for op in choices]
     op = rng.choices(choices, weights=w, k=1)[0]
-    if op == "link" and not has_two_ids:
+    if op == "link" and not can_link:
         return "recall" if weights["recall"] > 0 else "store"
     return op
 
 
 def _worker_loop(
     idx: int,
+    total_agents: int,
     parsed_url: urllib.parse.SplitResult,
     api_key: str | None,
-    ca_cert: str | None,
+    ssl_ctx: ssl.SSLContext | None,
     weights: dict[str, int],
     deadline: float,
     stop_event: threading.Event,
@@ -693,15 +1047,17 @@ def _worker_loop(
     timeout_secs: float,
     think_ms: float,
 ) -> None:
-    agent_id = f"ai:soak-{idx:03d}@example.invalid"
+    agent_id = f"soak-nhi-{idx:03d}"
+    peer_id = f"soak-nhi-{(idx + 1) % max(1, total_agents):03d}"
     namespace = f"{namespace_prefix}/{idx:02d}"
     rng = random.Random(10400 + idx)
-    session = AgentHttpSession(parsed_url, agent_id, api_key, ca_cert, timeout_secs)
-    stored_ids: list[str] = []
+    session = AgentHttpSession(parsed_url, agent_id, api_key, ssl_ctx, timeout_secs)
+    stored_ids: deque[tuple[str, str]] = deque(maxlen=STORED_IDS_RING_LEN)
     seq = 0
     try:
         while not stop_event.is_set() and time.monotonic() < deadline:
-            op = _choose_op(rng, weights, len(stored_ids) >= 2)
+            link_pair = _pick_distinct_link_pair(stored_ids)
+            op = _choose_op(rng, weights, link_pair is not None)
             seq += 1
             if op == "store":
                 if pool.enabled:
@@ -710,10 +1066,12 @@ def _worker_loop(
                         metrics.mark_pool_exhausted()
                         break
                     pool_agent, raw = item
-                    if pool_agent:
+                    try:
                         session.agent_id = pool_agent
-                    status, body, ms = session.request("POST", ROUTE_MEMORIES, raw_body=raw)
-                    session.agent_id = agent_id
+                        status, body, ms = session.request("POST", ROUTE_MEMORIES, raw_body=raw)
+                    finally:
+                        session.agent_id = agent_id
+                    owner = pool_agent
                 else:
                     payload = {
                         "title": f"soak-{idx:03d}-{seq}",
@@ -722,12 +1080,12 @@ def _worker_loop(
                         "tags": ["soak", "v104"],
                     }
                     status, body, ms = session.request("POST", ROUTE_MEMORIES, body=payload)
+                    owner = agent_id
                 if 200 <= status < 300:
                     try:
                         mem_id = json.loads(body).get("id")
                         if isinstance(mem_id, str) and mem_id:
-                            if len(stored_ids) < 64:
-                                stored_ids.append(mem_id)
+                            stored_ids.append((mem_id, owner))
                     except json.JSONDecodeError:
                         pass
             elif op == "recall":
@@ -737,20 +1095,26 @@ def _worker_loop(
                     "limit": 5,
                     "format": "toon_compact",
                 }
-                status, body, ms = session.request("POST", ROUTE_RECALL, body=payload)
-            elif op == "link":
-                src_id = stored_ids[-2]
-                dst_id = stored_ids[-1]
+                status, body, ms = session.request(
+                    "POST", ROUTE_RECALL, body=payload, idempotent=True
+                )
+            elif op == "link" and link_pair is not None:
+                src_id, dst_id, owner = link_pair
                 payload = {
                     "source_id": src_id,
                     "target_id": dst_id,
                     "relation": "related_to",
                 }
-                status, body, ms = session.request("POST", ROUTE_LINKS, body=payload)
+                try:
+                    session.agent_id = owner
+                    status, body, ms = session.request("POST", ROUTE_LINKS, body=payload)
+                finally:
+                    session.agent_id = agent_id
             else:
                 if signal_mode == "notify":
                     payload = {
-                        "namespace": namespace,
+                        "target_agent_id": peer_id,
+                        "title": f"soak-notify-{idx:03d}-{seq}",
                         "payload": f"soak-signal-{idx:03d}-{seq}",
                     }
                     status, body, ms = session.request("POST", ROUTE_NOTIFY, body=payload)
@@ -761,7 +1125,8 @@ def _worker_loop(
                         "method": "SendMessage",
                         "params": {
                             "message": {
-                                "role": "user",
+                                "messageId": str(uuid.uuid4()),
+                                "role": A2A_ROLE_USER,
                                 "parts": [{"text": f"soak-signal-{idx:03d}-{seq}"}],
                             }
                         },
@@ -781,6 +1146,15 @@ def _worker_loop(
 
 def run_soak(args: argparse.Namespace) -> dict[str, Any]:
     work_dir = validate_work_dir(args.work_dir)
+    if args.output:
+        out_path: Path | None = validate_non_tmp_path(args.output, "--output")
+    else:
+        out_path = None
+    if args.report_md:
+        md_path: Path | None = validate_non_tmp_path(args.report_md, "--report-md")
+    else:
+        md_path = None
+
     parsed_url = validate_target_url(args.base_url)
     api_key = load_api_key(args.api_key_file)
     weights = parse_weights(args.weights)
@@ -790,11 +1164,27 @@ def run_soak(args: argparse.Namespace) -> dict[str, Any]:
     if args.duration_secs <= 0:
         raise ValueError("--duration-secs must be > 0")
 
+    ssl_ctx: ssl.SSLContext | None = None
+    if parsed_url.scheme == "https" or args.ca_cert or args.client_cert or args.client_key:
+        ssl_ctx = build_ssl_context(args.ca_cert, args.client_cert, args.client_key)
+
+    key_dir: Path | None = None
+    if getattr(args, "key_dir", None):
+        kd = validate_non_tmp_path(args.key_dir, "--key-dir", must_exist=True)
+        if not kd.is_dir():
+            raise ValueError(f"--key-dir {args.key_dir!r} must be a directory")
+        key_dir = kd
+
     target_pid = args.server_pid
-    rss_start = read_proc_memory_kib(target_pid) if target_pid else {"vm_rss_kib": None, "vm_hwm_kib": None}
+    rss_start = (
+        read_proc_memory_kib(target_pid)
+        if target_pid
+        else {"vm_rss_kib": None, "vm_hwm_kib": None}
+    )
     fd_start = read_proc_fd_count(target_pid) if target_pid else None
     rss_peak_kib = rss_start.get("vm_rss_kib")
 
+    tracker = ChildProcessTracker()
     stop_event = threading.Event()
     metrics = SoakMetrics()
     start = time.monotonic()
@@ -816,9 +1206,10 @@ def run_soak(args: argparse.Namespace) -> dict[str, Any]:
                 target=_worker_loop,
                 args=(
                     idx,
+                    args.agents,
                     parsed_url,
                     api_key,
-                    args.ca_cert,
+                    ssl_ctx,
                     weights,
                     deadline,
                     stop_event,
@@ -855,8 +1246,16 @@ def run_soak(args: argparse.Namespace) -> dict[str, Any]:
 
     chain_result: dict[str, Any] | None = None
     if args.ai_memory_bin:
-        chain_result = run_chain_verification(args.ai_memory_bin, args.db, work_dir)
+        chain_result = run_chain_verification(
+            args.ai_memory_bin,
+            args.db,
+            work_dir,
+            key_dir=key_dir,
+            audit_pubkey=getattr(args, "audit_pubkey", None),
+            tracker=tracker,
+        )
 
+    leaked_pids = tracker.find_leaked()
     thresholds = GateThresholds(
         max_errors=args.max_errors,
         max_sqlite_busy=args.max_sqlite_busy,
@@ -875,24 +1274,22 @@ def run_soak(args: argparse.Namespace) -> dict[str, Any]:
         rss_peak_kib=rss_peak_kib,
         fd_start=fd_start,
         fd_end=fd_end,
-        leaked_child_pids=[],
+        leaked_child_pids=leaked_pids,
         chain_result=chain_result,
         signal_mode=args.signal_mode,
         attest_enabled=pool.enabled,
     )
-    if args.output:
-        out_path = Path(args.output)
+    if out_path is not None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    if args.report_md:
-        md_path = Path(args.report_md)
+    if md_path is not None:
         md_path.parent.mkdir(parents=True, exist_ok=True)
         md_path.write_text(render_markdown_report(report), encoding="utf-8")
     return report
 
 
 class _MockSoakHandler(BaseHTTPRequestHandler):
-    """Minimal loopback HTTP daemon stub for `--self-test`."""
+    """Minimal loopback HTTP daemon stub for `--self-test` validating live contracts."""
 
     protocol_version = "HTTP/1.1"
     _seq = 0
@@ -921,14 +1318,41 @@ class _MockSoakHandler(BaseHTTPRequestHandler):
             self.__class__._seq += 1
             seq = self.__class__._seq
         if self.path == ROUTE_MEMORIES:
-            self._send_json(201, {"id": f"mock-{seq}", "namespace": body.get("namespace", "global")})
+            self._send_json(
+                201, {"id": f"mock-{seq}", "namespace": body.get("namespace", "global")}
+            )
         elif self.path == ROUTE_RECALL:
             self._send_json(200, {"count": 1, "memories": [{"id": f"mock-{seq}"}]})
         elif self.path == ROUTE_LINKS:
-            self._send_json(200, {"source_id": body.get("source_id"), "target_id": body.get("target_id")})
+            if body.get("source_id") == body.get("target_id"):
+                self._send_json(400, {"error": "self-link rejected"})
+                return
+            self._send_json(
+                200,
+                {"source_id": body.get("source_id"), "target_id": body.get("target_id")},
+            )
         elif self.path == ROUTE_A2A:
-            self._send_json(200, {"jsonrpc": "2.0", "id": body.get("id"), "result": {"task": {"id": f"t-{seq}"}}})
+            msg = (body.get("params") or {}).get("message") or {}
+            if not msg.get("messageId") or msg.get("role") != A2A_ROLE_USER:
+                self._send_json(
+                    200,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": body.get("id"),
+                        "error": {"code": -32602, "message": "missing messageId or role"},
+                    },
+                )
+                return
+            self._send_json(
+                200,
+                {"jsonrpc": "2.0", "id": body.get("id"), "result": {"task": {"id": f"t-{seq}"}}},
+            )
         elif self.path == ROUTE_NOTIFY:
+            if not body.get("target_agent_id") or not body.get("title") or not isinstance(
+                body.get("payload"), str
+            ):
+                self._send_json(400, {"error": "invalid NotifyBody"})
+                return
             self._send_json(200, {"ok": True})
         else:
             self._send_json(404, {"error": "not found"})
@@ -937,7 +1361,11 @@ class _MockSoakHandler(BaseHTTPRequestHandler):
 def run_self_test(work_dir_raw: str) -> int:
     """Fast local loopback smoke driving 25 concurrent agents for 1.5 s."""
     work_dir = validate_work_dir(work_dir_raw)
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _MockSoakHandler)
+
+    class _BacklogServer(ThreadingHTTPServer):
+        request_queue_size = 128
+
+    server = _BacklogServer(("127.0.0.1", 0), _MockSoakHandler)
     port = server.server_address[1]
     srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
     srv_thread.start()
@@ -951,6 +1379,8 @@ def run_self_test(work_dir_raw: str) -> int:
             work_dir=str(work_dir),
             api_key_file=None,
             ca_cert=None,
+            client_cert=None,
+            client_key=None,
             attest_pool=None,
             namespace_prefix="self-test",
             signal_mode="a2a",
@@ -959,6 +1389,8 @@ def run_self_test(work_dir_raw: str) -> int:
             server_pid=os.getpid(),
             ai_memory_bin=None,
             db=None,
+            key_dir=None,
+            audit_pubkey=None,
             max_errors=0,
             max_sqlite_busy=0,
             rss_ceiling_kib=4 * 1024 * 1024,
@@ -977,7 +1409,9 @@ def run_self_test(work_dir_raw: str) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     p.add_argument("--base-url", default="", help="Target daemon URL (https:// or loopback http://)")
     p.add_argument("--backend", choices=("sqlite", "postgres"), default="sqlite")
     p.add_argument("--agents", type=int, default=DEFAULT_AGENTS)
@@ -990,18 +1424,32 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--work-dir",
         required=True,
-        help="Disk-backed scratch/output directory (never under /tmp or /dev/shm)",
+        help="Disk-backed scratch/output directory (never tmpfs/ramfs)",
     )
-    p.add_argument("--api-key-file", default=None, help="Owner-only file holding API key")
+    p.add_argument("--api-key-file", default=None, help="Owner-only (0600) file holding API key")
     p.add_argument("--ca-cert", default=None, help="CA certificate PEM for HTTPS verification")
-    p.add_argument("--attest-pool", default=None, help="JSONL pool of pre-signed #10040 store bodies")
+    p.add_argument("--client-cert", default=None, help="Optional mTLS client certificate PEM")
+    p.add_argument("--client-key", default=None, help="Optional owner-only mTLS client key PEM")
+    p.add_argument(
+        "--attest-pool", default=None, help="JSONL pool of pre-signed #10040 store bodies"
+    )
     p.add_argument("--namespace-prefix", default=DEFAULT_NAMESPACE_PREFIX)
     p.add_argument("--signal-mode", choices=("a2a", "notify"), default="a2a")
     p.add_argument("--timeout-secs", type=float, default=DEFAULT_TIMEOUT_SECS)
     p.add_argument("--think-ms", type=float, default=0.0, help="Optional per-agent think time (ms)")
     p.add_argument("--server-pid", type=int, default=None, help="Daemon PID for RSS/FD checks")
-    p.add_argument("--ai-memory-bin", default=None, help="Path to ai-memory binary for chain verify")
-    p.add_argument("--db", default=None, help="Database path/URL for verify-signed-events-chain")
+    p.add_argument(
+        "--ai-memory-bin", default=None, help="Path to ai-memory binary for chain verify"
+    )
+    p.add_argument(
+        "--db", default=None, help="Local SQLite DB path for verify-signed-events-chain (no PG URLs)"
+    )
+    p.add_argument("--key-dir", default=None, help="Daemon key dir passed via AI_MEMORY_KEY_DIR")
+    p.add_argument(
+        "--audit-pubkey",
+        default=None,
+        help="Base64 Ed25519 audit pubkey passed via AI_MEMORY_AUDIT_PUBKEY",
+    )
     p.add_argument("--max-errors", type=int, default=0)
     p.add_argument("--max-sqlite-busy", type=int, default=0)
     p.add_argument("--rss-ceiling-kib", type=int, default=DEFAULT_RSS_CEILING_KIB)
