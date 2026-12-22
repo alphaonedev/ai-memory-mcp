@@ -252,7 +252,7 @@ fn governance_pre_action_oncelock_has_no_replace_api() {
     // / `.replace()` appears on the global.
     let body = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/governance/wire_check.rs"
+        "/crates/ai-memory-security/src/governance/wire_check.rs"
     ))
     .expect("read wire_check.rs");
 

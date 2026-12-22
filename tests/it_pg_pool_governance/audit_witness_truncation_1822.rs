@@ -612,7 +612,7 @@ fn pg_append_chokepoint_references_witness_and_watermark_emitters() {
     );
     let audit_src = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/governance/audit.rs"
+        "/crates/ai-memory-security/src/governance/audit.rs"
     ))
     .expect("read audit.rs");
     assert!(

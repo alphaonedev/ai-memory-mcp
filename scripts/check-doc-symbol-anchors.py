@@ -411,10 +411,18 @@ def analyse(root):
         if src_rel not in per_file:
             per_file[src_rel] = set(per_file[crate_rel])
             line_count[src_rel] = line_count[crate_rel]
-        elif line_count[src_rel] <= 20 and (root / src_rel).exists():
-            # Thin `pub use <crate>::<mod>::*;` shim: expose target symbols/lines.
+        elif (root / src_rel).exists():
+            # Thin `pub use <crate>::<mod>::*;` shim (including shims that keep
+            # inline tests past 20 lines): expose target symbols/lines.
             shim_text = read_text(root / src_rel, src_rel)
-            if "pub use " in shim_text:
+            if (
+                (line_count[src_rel] <= 20 and "pub use " in shim_text)
+                or re.search(
+                    r"^\s*pub\s+use\s+ai_memory_[a-z0-9_]+::[a-z0-9_:]+::\*;",
+                    shim_text,
+                    re.MULTILINE,
+                )
+            ):
                 per_file[src_rel] |= per_file[crate_rel]
                 line_count[src_rel] = max(line_count[src_rel], line_count[crate_rel])
 

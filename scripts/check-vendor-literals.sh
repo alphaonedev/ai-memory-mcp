@@ -77,7 +77,7 @@ source "${ROOT}/scripts/lib/production-lines.sh"
 # AI-NHI defer).
 ALLOWED_FILES=(
     "crates/ai-memory-ml/src/llm.rs"
-    "src/config.rs"
+    "crates/ai-memory-security/src/config.rs"
     "crates/ai-memory-security/src/config/backend_models.rs"
     "crates/ai-memory-security/src/config/capabilities_core.rs"
     "crates/ai-memory-security/src/config/env_consts.rs"
