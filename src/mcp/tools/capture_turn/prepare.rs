@@ -11,7 +11,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -72,15 +72,11 @@ pub struct MemoryCaptureTurnRequest {
     #[serde(default)]
     pub host_version: Option<String>,
 
-    /// **IGNORED** (#3171). Each entry is `{tool: string, brief: string}`.
-    /// The field is parsed and wire-stable so hosts can populate it without
-    /// breakage, but it is NOT persisted anywhere — the earlier claim that
-    /// "the substrate preserves the list verbatim" was false; nothing reads
-    /// it after deserialization. Reserved for the atom-per-tool indexing
-    /// that will give it meaning; until then, anything you send here is
-    /// dropped.
+    /// Summaries of tool calls made during this turn. Each entry is
+    /// `{tool: string, brief: string}`. Non-empty lists are persisted
+    /// verbatim under `metadata.tool_calls` (matching L2/L3 recovery
+    /// in `recover::mod`).
     #[serde(default)]
-    #[allow(dead_code)]
     pub tool_calls: Vec<ToolCallSummary>,
 
     /// RFC339 instant the host emitted the turn. Used as the
@@ -131,9 +127,7 @@ pub struct MemoryCaptureTurnRequest {
 /// `crate::recover::parsers::ToolCallSummary` shape so L2/L3 +
 /// L4 capture surfaces produce the same downstream memory shape.
 // Wire-truthful permissive per #1052 (see MemoryCaptureTurnRequest).
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[allow(dead_code)] // Skeleton phase — fields read by the storage
-// transaction landing in the follow-up slice.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct ToolCallSummary {
     /// Tool name (e.g. `"Bash"`, `"Read"`,
     /// `"mcp__memory__memory_store"`).
@@ -228,6 +222,13 @@ pub(super) fn prepare_capture_turn_with_enrolled(
         // and both backends share this builder).
         crate::role_grounding::strip_content_principal(&mut m);
         if let Some(obj) = m.as_object_mut() {
+            // #10787 — persist non-empty `tool_calls` under `metadata.tool_calls`
+            // matching L2/L3 `recover::mod`. Empty lists leave metadata untouched.
+            if !req.tool_calls.is_empty() {
+                let serialized = serde_json::to_value(&req.tool_calls)
+                    .map_err(|e| format!("INVALID_INPUT: failed to serialize tool_calls: {e}"))?;
+                obj.insert("tool_calls".to_string(), serialized);
+            }
             obj.entry("agent_id".to_string())
                 .or_insert_with(|| Value::String(caller.to_string()));
             // #3548 — persist the L4 write attestation this path COMPUTES

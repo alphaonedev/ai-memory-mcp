@@ -120,6 +120,68 @@ fn handler_accepts_full_request_with_tool_calls() {
     assert_eq!(resp["layer"].as_str(), Some("L4"));
     let memory_id = resp["memory_id"].as_str().expect("memory_id is a string");
     assert!(!memory_id.is_empty(), "memory_id must be non-empty");
+    let stored = crate::db::get(&conn, memory_id)
+        .expect("get stored memory")
+        .expect("memory must exist");
+    assert_eq!(
+        stored.metadata["tool_calls"],
+        json!([{"tool": "Bash", "brief": "list files"}]),
+        "#10787: tool_calls must be persisted verbatim under metadata.tool_calls"
+    );
+}
+
+#[test]
+fn handler_persists_tool_calls_roundtrip_10787() {
+    let conn = fresh_conn();
+    let calls = json!([
+        {"tool": "Read", "brief": "src/lib.rs"},
+        {"tool": "Bash", "brief": "cargo test"}
+    ]);
+    let resp = call_handler(
+        &conn,
+        &json!({
+            "host_session_id": "session-10787",
+            "host_turn_index": 1,
+            "role": "assistant",
+            "content": "inspected and tested",
+            "tool_calls": calls,
+            "metadata": {"custom_key": "keep-me"}
+        }),
+    )
+    .expect("capture ok");
+    let memory_id = resp["memory_id"].as_str().expect("memory_id");
+    let stored = crate::db::get(&conn, memory_id)
+        .expect("get")
+        .expect("stored");
+    assert_eq!(stored.metadata["tool_calls"], calls);
+    assert_eq!(stored.metadata["custom_key"], json!("keep-me"));
+    assert!(stored.metadata["agent_id"].as_str().is_some());
+
+    // Empty / omitted tool_calls does not inject an empty metadata key.
+    for (idx, extra) in [json!({}), json!({"tool_calls": []})]
+        .into_iter()
+        .enumerate()
+    {
+        let mut params = json!({
+            "host_session_id": "session-10787-empty",
+            "host_turn_index": idx,
+            "role": "user",
+            "content": "plain text"
+        });
+        if let (Some(dst), Some(src)) = (params.as_object_mut(), extra.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        let r = call_handler(&conn, &params).expect("empty tool_calls ok");
+        let id = r["memory_id"].as_str().expect("memory_id");
+        let m = crate::db::get(&conn, id).expect("get").expect("stored");
+        assert!(
+            m.metadata.get("tool_calls").is_none(),
+            "empty/omitted tool_calls must not inject metadata.tool_calls; got {}",
+            m.metadata
+        );
+    }
 }
 
 #[test]

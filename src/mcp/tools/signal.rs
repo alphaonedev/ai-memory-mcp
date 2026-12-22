@@ -636,6 +636,153 @@ mod handler_tests {
             handle_signal_ack(&conn, &json!({ "id": "sig-nope" }), None).expect("absent is Ok");
         assert_eq!(absent["acknowledged"].as_bool(), Some(false));
     }
+
+    /// #10785 — `memory_signal_inbox` `unread_only` actually excludes read
+    /// signals (`read_at IS NOT NULL`) and refuses non-boolean values.
+    #[test]
+    fn signal_inbox_unread_only_filters_read_signals_10785() {
+        let conn = fresh();
+        let me = caller_id();
+        let unread_id = send_to(&conn, json!(me));
+        let read_id = send_to(&conn, json!(me));
+
+        // Reading marks read_at on read_id.
+        let _ = handle_signal_read(&conn, &json!({ "id": read_id })).expect("read ok");
+
+        // Omitted / false returns both unacked signals.
+        for params in [
+            json!({ "namespace": "_ack", "to_agent": me }),
+            json!({ "namespace": "_ack", "to_agent": me, "unread_only": false }),
+        ] {
+            let inbox = handle_signal_inbox(&conn, &params).expect("inbox ok");
+            let ids: Vec<&str> = inbox["signals"]
+                .as_array()
+                .expect("signals array")
+                .iter()
+                .filter_map(|s| s["id"].as_str())
+                .collect();
+            assert_eq!(ids.len(), 2, "params={params}: {ids:?}");
+            assert!(ids.contains(&unread_id.as_str()));
+            assert!(ids.contains(&read_id.as_str()));
+        }
+
+        // unread_only=true excludes the read signal and keeps only the unread one.
+        let filtered = handle_signal_inbox(
+            &conn,
+            &json!({ "namespace": "_ack", "to_agent": me, "unread_only": true }),
+        )
+        .expect("filtered inbox ok");
+        let filtered_ids: Vec<&str> = filtered["signals"]
+            .as_array()
+            .expect("signals array")
+            .iter()
+            .filter_map(|s| s["id"].as_str())
+            .collect();
+        assert_eq!(filtered_ids, vec![unread_id.as_str()]);
+
+        // Non-boolean unread_only fails closed instead of silently becoming false.
+        let err = handle_signal_inbox(
+            &conn,
+            &json!({ "namespace": "_ack", "to_agent": me, "unread_only": "yes" }),
+        )
+        .expect_err("non-boolean unread_only must be refused");
+        assert!(err.contains("unread_only must be a boolean"), "got: {err}");
+    }
+
+    /// #10786 — `from_agent` is optional in the schema and always resolved
+    /// server-side (keypair agent_id or durable caller identity), never forged.
+    #[test]
+    fn signal_send_allows_omitted_from_agent_and_resolves_server_side_10786() {
+        let conn = fresh();
+        let me = caller_id();
+
+        // Unsigned without from_agent -> bound to resolved caller identity.
+        let unsigned = handle_signal_send(
+            &conn,
+            &json!({ "namespace": "_sig", "subject": "no-from-unsigned" }),
+            None,
+        )
+        .expect("omitting from_agent must succeed");
+        assert_eq!(unsigned["signal"]["from_agent"].as_str(), Some(me.as_str()));
+
+        // Signed without from_agent -> bound to signing keypair agent_id.
+        let kp = crate::identity::keypair::generate("ai:signer-10786").expect("keypair");
+        let signed = handle_signal_send(
+            &conn,
+            &json!({ "namespace": "_sig", "subject": "no-from-signed" }),
+            Some(&kp),
+        )
+        .expect("omitting from_agent with keypair must succeed");
+        assert_eq!(
+            signed["signal"]["from_agent"].as_str(),
+            Some("ai:signer-10786")
+        );
+        assert_eq!(signed["attest_level"].as_str(), Some("self_signed"));
+
+        // Forged from_agent with keypair -> discarded, bound to keypair.
+        let forged = handle_signal_send(
+            &conn,
+            &json!({
+                "namespace": "_sig",
+                "from_agent": "ai:forged-10786",
+                "subject": "forged-from"
+            }),
+            Some(&kp),
+        )
+        .expect("forged from_agent is discarded");
+        assert_eq!(
+            forged["signal"]["from_agent"].as_str(),
+            Some("ai:signer-10786")
+        );
+    }
+
+    /// #10800 — `memory_signal_send` schema `required` set matches exactly the
+    /// fields the handler refuses when absent (`namespace`, `subject`).
+    #[test]
+    fn signal_send_schema_required_matches_handler_refusals_10800() {
+        let schema = SignalSendTool::input_schema();
+        let mut required: Vec<&str> = schema["required"]
+            .as_array()
+            .expect("required array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        required.sort_unstable();
+        assert_eq!(required, vec!["namespace", "subject"]);
+
+        let conn = fresh();
+        // Missing namespace -> refused.
+        assert!(
+            handle_signal_send(&conn, &json!({ "subject": "hello" }), None).is_err(),
+            "missing namespace must be refused"
+        );
+        // Missing, null, blank, or non-string subject -> refused with fixed error.
+        for bad in [
+            json!({ "namespace": "_sig" }),
+            json!({ "namespace": "_sig", "subject": null }),
+            json!({ "namespace": "_sig", "subject": "" }),
+            json!({ "namespace": "_sig", "subject": "   " }),
+            json!({ "namespace": "_sig", "subject": 123 }),
+            json!({ "namespace": "_sig", "subject": true }),
+        ] {
+            let err = handle_signal_send(&conn, &bad, None)
+                .expect_err(&format!("must refuse bad subject: {bad}"));
+            assert_eq!(err, "subject is required", "bad={bad}");
+        }
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM signals", [], |r| r.get(0))
+            .expect("count signals");
+        assert_eq!(rows, 0, "refused calls must not persist rows");
+
+        // Control: providing ONLY the schema-required fields succeeds.
+        let ok = handle_signal_send(
+            &conn,
+            &json!({ "namespace": "_sig", "subject": "valid" }),
+            None,
+        )
+        .expect("required fields alone must succeed");
+        assert_eq!(ok["signal"]["subject"].as_str(), Some("valid"));
+    }
 }
 
 #[cfg(test)]

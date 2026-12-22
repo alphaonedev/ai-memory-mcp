@@ -64,11 +64,14 @@ pub fn handle_signal_send_with_hooks(
             .map_err(|e| format!("resolve caller agent_id: {e}"))?,
     };
     crate::validate::validate_agent_id_shape(&from_agent).map_err(|e| e.to_string())?;
-    let mut subject = params
-        .get(param_names::SUBJECT)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
+    // #10800 — `subject` is schema-REQUIRED; refuse missing, null, non-string,
+    // or blank values with a fixed error before any hook, signing, quota, or
+    // insert. The raw non-blank string is preserved for `require_text`'s
+    // control-char and size checks below.
+    let mut subject = match params.get(param_names::SUBJECT) {
+        Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
+        _ => return Err("subject is required".to_string()),
+    };
     // #4408 — a present-but-non-string `to_agent` used to read as ABSENT and
     // silently turned a direct signal into a namespace broadcast; refuse the
     // wrong TYPE with the fixed (non-echoing) recipient refusal. Absent / null
@@ -307,13 +310,16 @@ pub fn handle_signal_read(conn: &rusqlite::Connection, params: &Value) -> Result
 
 /// MCP handler for `memory_signal_inbox`. Lists signals for a namespace,
 /// optionally narrowed to a recipient (direct messages + namespace
-/// broadcasts), newest-first, capped at `limit` (default 50).
+/// broadcasts) and/or unread-only (`read_at IS NULL`, #10785), newest-first,
+/// capped at `limit` (default 50).
 ///
 /// # Errors
 /// Returns `"namespace is required"` when the schema-required `namespace` is
 /// missing/blank/non-string, `"invalid to_agent: .."` when the recipient
-/// filter is present but is not a non-empty string (#3365), or the
-/// stringified `rusqlite` error on query failure.
+/// filter is present but is not a non-empty string (#3365),
+/// `"unread_only must be a boolean"` when `unread_only` is present with a
+/// non-boolean value (#10785), or the stringified `rusqlite` error on query
+/// failure.
 pub fn handle_signal_inbox(conn: &rusqlite::Connection, params: &Value) -> Result<Value, String> {
     // #3365 (#3171 residue) — `namespace` is schema-REQUIRED; the `""`
     // fallback answered `memory_signal_inbox {}` with an empty `signals` list,
@@ -332,11 +338,14 @@ pub fn handle_signal_inbox(conn: &rusqlite::Connection, params: &Value) -> Resul
     // than it asked for. Refuse a non-integer / negative limit instead; an
     // ABSENT limit still defaults to 50, and `limit: 0` still honestly means
     // "no rows".
+    let unread_only =
+        crate::mcp::param_guard::optional_bool(params, param_names::UNREAD_ONLY)?.unwrap_or(false);
     let limit = crate::mcp::param_guard::optional_non_negative_u64(params, param_names::LIMIT)?
         .map_or(50, |n| usize::try_from(n).unwrap_or(usize::MAX));
 
-    let signals = crate::signals::list_inbox(conn, namespace, to_agent, limit)
-        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("list_inbox", e))?;
+    let signals =
+        crate::signals::list_inbox_filtered(conn, namespace, to_agent, unread_only, limit)
+            .map_err(|e| crate::mcp::error_text::mcp_foreign_err("list_inbox", e))?;
     Ok(json!({
         "signals": serde_json::to_value(&signals).map_err(|e| e.to_string())?,
     }))

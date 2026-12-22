@@ -16,14 +16,13 @@ use serde_json::Value;
 pub struct SignalSendRequest {
     pub namespace: String,
 
-    /// **IGNORED** (#3171 / #2996). Still schema-required for wire
-    /// compatibility, but the value you send is DISCARDED: authorship is
-    /// bound to the signing keypair's own `agent_id` (or the durable process
-    /// identity when no keypair is loaded), because a caller-asserted
-    /// `from_agent` combined with a shared daemon key would let a co-located
-    /// agent forge `self_signed` authorship for anyone. Send your own id or a
-    /// placeholder — either way the stored signal names the signer.
-    pub from_agent: String,
+    /// Optional and **IGNORED** for authorship (#2996 / #10786): authorship is
+    /// resolved server-side from the signing keypair's own `agent_id` (or the
+    /// durable process identity when no keypair is loaded), so a caller can
+    /// never forge `from_agent`. Omit this field (on HTTP forwarding #8496, a
+    /// mismatching value is refused).
+    #[serde(default)]
+    pub from_agent: Option<String>,
 
     pub subject: String,
 
@@ -83,6 +82,12 @@ pub struct SignalInboxRequest {
     /// namespace.
     #[serde(default)]
     pub to_agent: Option<String>,
+
+    #[schemars(
+        description = "When true, return only unread signals (read_at IS NULL). Acknowledged signals remain excluded."
+    )]
+    #[serde(default)]
+    pub unread_only: Option<bool>,
 
     #[serde(default)]
     pub limit: Option<i64>,
@@ -160,7 +165,8 @@ impl McpTool for SignalInboxTool {
     fn docs() -> &'static str {
         "Pillar 1 (#1709): the recipient inbox — direct messages plus namespace broadcasts, \
          newest-first. #3171: UNACKED ONLY (`acknowledged_at IS NULL`); an acked signal never \
-         reappears here — read it back with memory_signal_thread or memory_signal_read."
+         reappears here — read it back with memory_signal_thread or memory_signal_read. \
+         #10785: set `unread_only: true` to exclude signals already stamped with `read_at`."
     }
     fn input_schema() -> Value {
         crate::mcp::tool_schema::input_schema_for::<SignalInboxRequest>()
