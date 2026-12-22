@@ -10,13 +10,13 @@ None of the ad-hoc fleet scripts listed below were merged into `ai-memory-mcp`; 
 
 | Retired Ad-Hoc Script | Issue | Replacement (`ai-memory a2a` CLI) | Notes |
 | --- | --- | --- | --- |
-| `a2a_lane.py send` | `#10784`, `#10804` | `ai-memory a2a send --to <agent> --body-file <path> --api-key-file <path>` | Zero secrets or bodies on argv; also supports `--stdin` |
-| `send_file.py`, `send_verified.py` | `#10784`, `#10804` | `ai-memory a2a send --body-file <path> --thread <ctx> --api-key-file <path>` | Enforces CV-A2 attestation header & strict Ed25519 verification |
+| `a2a_lane.py send` | `#10784`, `#10804` | `ai-memory a2a send --to <agent> --body-file <path> --api-key-file <path>` | Zero secrets or bodies on argv; also supports `--stdin`; `--to` is a client metadata hint (server enforces credential identity) |
+| `send_file.py`, `send_verified.py` | `#10784`, `#10804` | `ai-memory a2a send --body-file <path> --thread <ctx> --api-key-file <path>` | Unattested interop uses `claimed` (`M-13` weight `0.0`); use HTTP/gRPC client with `x-a2a-attestation` header for attested sends (enforced under `asi-hard` / `AI_MEMORY_A2A_CROSS_ORG_SOVEREIGN`) |
 | `a2a-deliver-since.sh`, `a2a-deliver-jev.py`, `a2a-notify-zsg.py` | `#10804` | `ai-memory a2a send --stdin --api-key-file <path>` | Replaces untracked shell sender copies |
-| `inbox-read.py`, `inbox-read-zsg.py`, `a2a_inbox_poll_once.py` | `#10784`, `#10795` | `ai-memory a2a inbox --since-seq <n> [--unread-only] --json` | Backed by content-free `a2a_delivery_events` (`v110`) |
-| `a2a_inbox_watcher.py` | `#10795` | `ai-memory a2a watch --since-seq <n> [--once] --api-key-file <path>` | Sub-10ms local SSE push (`GET /api/v1/a2a/stream`), `Last-Event-ID` replay + `lagged` detection |
-| Ad-hoc ack helpers | `#10784` | `ai-memory a2a ack --id <task_id> [--json]` | Appends `message_acknowledged` delivery event |
-| Ad-hoc card curls | `#10792` | `ai-memory a2a card [--url <url>] [--extended] [--pubkey-b64 <b64>]` | Fetches public leak-free JCS+JWS card or authenticated `GetExtendedAgentCard` |
+| `inbox-read.py`, `inbox-read-zsg.py`, `a2a_inbox_poll_once.py` | `#10784`, `#10795` | `ai-memory a2a inbox --since-seq <n> [--unread-only] --json` | Backed by content-free `a2a_delivery_events` (`v110`); `--unread-only` filters within the returned page |
+| `a2a_inbox_watcher.py` | `#10795` | `ai-memory a2a watch --since-seq <n> [--once] --api-key-file <path>` | Local SSE push (`GET /api/v1/a2a/stream`), `Last-Event-ID` replay + `lagged` detection |
+| Ad-hoc ack helpers | `#10784` | `ai-memory a2a ack --id <task_id> [--json]` | Verifies task ownership (`a2a_tasks.agent_id == caller`) and appends `message_acknowledged` |
+| Ad-hoc card curls | `#10792` | `ai-memory a2a card [--url <url>] [--extended] [--pubkey-b64 <b64>]` | Fetches public leak-free JCS+JWS card (raw-byte duplicate-key-checked) or authenticated `GetExtendedAgentCard` |
 
 ## SDK Equivalents
 

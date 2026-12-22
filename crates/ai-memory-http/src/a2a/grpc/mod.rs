@@ -7,51 +7,52 @@
 //!
 //! Security & parity contract:
 //! * Zero `unsafe`, zero `build.rs`, zero build-time `protoc`.
-//! * Enforces rustls mTLS (`WebPkiClientVerifier`) via [`build_mtls_server_config`]
-//!   and [`serve_grpc_mtls`], attaching [`PeerCertInfo`] on every connection.
-//!   When `require_mtls = true`, RPCs lacking a verified client certificate
-//!   fail closed with `Status::unauthenticated`.
-//! * Authenticates callers identically to HTTP (`x-api-key` metadata hashed and
-//!   resolved via `app.enrolled_agent_keys`).
-//! * Enforces CV-A2 attestation (`x-a2a-attestation` metadata header via
-//!   `ai_memory_a2a::verify_request_attestation`), returning
-//!   `Status::permission_denied` on forged, malformed, or missing-when-required
-//!   envelopes.
+//! * Enforces rustls mTLS (`WebPkiClientVerifier`, explicit `aws-lc-rs`
+//!   provider) via [`build_mtls_server_config`] and [`serve_grpc_mtls`], with
+//!   bounded concurrent handshakes and strict 10s per-handshake timeouts.
+//! * Enforces explicit decoding/encoding message caps, HTTP/2 concurrency,
+//!   keepalive, and request timeout limits on `tonic::transport::Server`.
+//! * Authenticates callers via `x-api-key` and enforces CV-A2 attestation over
+//!   unambiguous length-prefixed canonical bytes (`message_id`, `context_id`,
+//!   `task_id`, `role`, `text`).
 //! * Bridges `SendMessage`, `GetTask`, `SubscribeToTask`, and
-//!   `GetExtendedAgentCard` directly into the SAME SAL store and
-//!   `tokio::sync::broadcast` push bus ([`super::stream`]) as Tier 1 SSE, so a
-//!   gRPC delivery wakes SSE subscribers and vice versa.
+//!   `GetExtendedAgentCard` onto the shared SAL store and broadcast push bus.
 
-use std::collections::BTreeMap;
-use std::pin::Pin;
+mod client;
+mod convert;
+mod mtls;
+
+pub use client::{A2aGrpcClient, DEFAULT_GRPC_CONNECT_TIMEOUT, DEFAULT_GRPC_REQUEST_TIMEOUT};
+pub use convert::{DeliveryGrpcStream, MAX_FLATTENED_PART_BYTES, MAX_PB_JSON_DEPTH};
+pub use mtls::{
+    MAX_CONCURRENT_TLS_HANDSHAKES, MtlsIo, PeerCertInfo, TLS_HANDSHAKE_TIMEOUT,
+    build_mtls_client_config, build_mtls_server_config,
+};
+
 use std::sync::Arc;
-use std::task::{Context, Poll};
-
-#[path = "grpc_client.rs"]
-mod grpc_client;
-pub use grpc_client::A2aGrpcClient;
+use std::time::Duration;
 
 use ai_memory_a2a_grpc::lf::a2a::v1::a2a_service_server::{A2aService, A2aServiceServer};
+#[cfg(test)]
+use ai_memory_a2a_grpc::lf::a2a::v1::{self as pb, TaskState, part, stream_response};
 use ai_memory_a2a_grpc::lf::a2a::v1::{
-    self as pb, AgentCapabilities, AgentCard, AgentInterface, AgentSkill, CancelTaskRequest,
+    AgentCapabilities, AgentCard, AgentInterface, AgentSkill, CancelTaskRequest,
     DeleteTaskPushNotificationConfigRequest, GetExtendedAgentCardRequest,
     GetTaskPushNotificationConfigRequest, GetTaskRequest, ListTaskPushNotificationConfigsRequest,
     ListTaskPushNotificationConfigsResponse, ListTasksRequest, ListTasksResponse,
-    SendMessageRequest, SendMessageResponse, StreamResponse, SubscribeToTaskRequest, Task,
-    TaskPushNotificationConfig, TaskState, TaskStatus, TaskStatusUpdateEvent, part,
-    send_message_response, stream_response,
+    SendMessageRequest, SendMessageResponse, SubscribeToTaskRequest, Task,
+    TaskPushNotificationConfig, send_message_response,
 };
-use futures_core::Stream;
-use prost_types::{Struct as PbStruct, Timestamp, Value as PbValue, value::Kind as PbKind};
-use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+#[cfg(test)]
+use convert::pb_value_to_json;
+use convert::{flatten_pb_parts, map_a2a_err, role_wire_string, row_to_pb_task};
+#[cfg(test)]
+use prost_types::{Value as PbValue, value::Kind as PbKind};
+use serde_json::json;
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
-use tokio_rustls::server::TlsStream;
 use tokio_stream::wrappers::BroadcastStream;
-use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tonic::transport::Server;
-use tonic::transport::server::Connected;
 use tonic::{Request, Response, Status};
 
 use super::super::AppState;
@@ -59,99 +60,54 @@ use super::{
     a2a_complete_message, lookup_attestation_key, publish_delivery_event,
     resolve_runtime_attestation_policy, store_ops, subscribe_delivery_events,
 };
-use crate::a2a::{self, A2aDeliveryEvent, state};
+use crate::a2a::{self, state};
 use crate::storage::a2a_tasks::{A2aHistoryEntry, A2aTaskRow, A2aTaskUpdate};
+
+/// Maximum decoded/encoded gRPC message frame size (4 MiB).
+pub const MAX_GRPC_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 
 const ERR_ID_REQUIRED: &str = "id is required";
 const ERR_PUSH_UNSUPPORTED: &str = "push notification configs are not supported";
 const ERR_TASK_NOT_FOUND: &str = "task not found";
 
-/// Verified peer client certificates extracted from a rustls mTLS handshake.
-#[derive(Debug, Clone, Default)]
-pub struct PeerCertInfo {
-    /// DER-encoded peer certificate chain presented during mTLS.
-    pub peer_certs_der: Vec<Vec<u8>>,
+/// Build the unambiguous length-prefixed canonical attestation preimage for a
+/// gRPC `SendMessage` call (includes `message_id`, `context_id`, `task_id`,
+/// `role`, and `text` so field boundaries cannot collide).
+#[must_use]
+pub fn canonical_grpc_attest_payload(
+    message_id: &str,
+    context_id: &str,
+    task_id: &str,
+    role: &str,
+    text: &str,
+) -> Vec<u8> {
+    fn push_lp(out: &mut Vec<u8>, bytes: &[u8]) {
+        let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(bytes);
+    }
+    let mut out = Vec::with_capacity(
+        message_id.len() + context_id.len() + task_id.len() + role.len() + text.len() + 20,
+    );
+    push_lp(&mut out, message_id.as_bytes());
+    push_lp(&mut out, context_id.as_bytes());
+    push_lp(&mut out, task_id.as_bytes());
+    push_lp(&mut out, role.as_bytes());
+    push_lp(&mut out, text.as_bytes());
+    out
 }
 
-/// Wrapper implementing [`Connected`] for rustls TLS streams so `tonic`
-/// exposes [`PeerCertInfo`] on every incoming RPC request.
-pub struct MtlsIo {
-    inner: TlsStream<tokio::net::TcpStream>,
-    peer_certs: PeerCertInfo,
-}
-
-impl MtlsIo {
-    /// Construct an [`MtlsIo`] capturing peer certificates from `inner`.
-    #[must_use]
-    pub fn new(inner: TlsStream<tokio::net::TcpStream>) -> Self {
-        let (_, conn) = inner.get_ref();
-        let peer_certs_der = conn
-            .peer_certificates()
-            .map(|chain| chain.iter().map(|c| c.as_ref().to_vec()).collect())
-            .unwrap_or_default();
-        Self {
-            inner,
-            peer_certs: PeerCertInfo { peer_certs_der },
-        }
-    }
-}
-
-impl Connected for MtlsIo {
-    type ConnectInfo = PeerCertInfo;
-
-    fn connect_info(&self) -> Self::ConnectInfo {
-        self.peer_certs.clone()
-    }
-}
-
-impl AsyncRead for MtlsIo {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_read(cx, buf)
-    }
-}
-
-impl AsyncWrite for MtlsIo {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
-
-/// Build a strict rustls mTLS [`rustls::ServerConfig`] requiring client
-/// certificates signed by `client_ca_roots` (ALPN `h2`).
-///
-/// # Errors
-///
-/// Returns an error if the client verifier or certificate/key chain is invalid.
-pub fn build_mtls_server_config(
-    server_certs: Vec<rustls::pki_types::CertificateDer<'static>>,
-    server_key: rustls::pki_types::PrivateKeyDer<'static>,
-    client_ca_roots: Arc<rustls::RootCertStore>,
-) -> anyhow::Result<rustls::ServerConfig> {
-    let verifier = rustls::server::WebPkiClientVerifier::builder(client_ca_roots)
-        .build()
-        .map_err(|e| anyhow::anyhow!("build mTLS client verifier: {e}"))?;
-    let mut cfg = rustls::ServerConfig::builder()
-        .with_client_cert_verifier(verifier)
-        .with_single_cert(server_certs, server_key)
-        .map_err(|e| anyhow::anyhow!("build mTLS server config: {e}"))?;
-    cfg.alpn_protocols = vec![b"h2".to_vec()];
-    Ok(cfg)
+/// Build a hardened `tonic` [`Server`] with explicit HTTP/2 concurrency,
+/// keepalive, and timeout limits.
+#[must_use]
+pub fn configured_grpc_server_builder() -> Server {
+    Server::builder()
+        .concurrency_limit_per_connection(64)
+        .max_concurrent_streams(Some(64))
+        .http2_keepalive_interval(Some(Duration::from_secs(30)))
+        .http2_keepalive_timeout(Some(Duration::from_secs(10)))
+        .tcp_keepalive(Some(Duration::from_secs(60)))
+        .timeout(Duration::from_secs(60))
 }
 
 /// Server implementation bridging Tier 2 A2A gRPC RPCs onto the shared SAL and
@@ -176,10 +132,12 @@ impl A2aGrpcServer {
         }
     }
 
-    /// Wrap this handler in the generated [`A2aServiceServer`].
+    /// Wrap this handler in [`A2aServiceServer`] with explicit message size caps.
     #[must_use]
     pub fn into_service(self) -> A2aServiceServer<Self> {
         A2aServiceServer::new(self)
+            .max_decoding_message_size(MAX_GRPC_MESSAGE_BYTES)
+            .max_encoding_message_size(MAX_GRPC_MESSAGE_BYTES)
     }
 
     fn auth_caller<T>(&self, req: &Request<T>) -> Result<String, Status> {
@@ -209,178 +167,6 @@ impl A2aGrpcServer {
     }
 }
 
-fn map_a2a_err(err: &a2a::A2aError) -> Status {
-    match err.http_status {
-        400 => Status::invalid_argument(err.message.clone()),
-        401 => Status::unauthenticated(err.message.clone()),
-        403 => Status::permission_denied(err.message.clone()),
-        404 => Status::not_found(err.message.clone()),
-        409 => Status::failed_precondition(err.message.clone()),
-        _ => Status::internal(err.message.clone()),
-    }
-}
-
-fn pb_value_to_json(v: &PbValue) -> Value {
-    match &v.kind {
-        None | Some(PbKind::NullValue(_)) => Value::Null,
-        Some(PbKind::NumberValue(n)) => {
-            serde_json::Number::from_f64(*n).map_or(Value::Null, Value::Number)
-        }
-        Some(PbKind::StringValue(s)) => Value::String(s.clone()),
-        Some(PbKind::BoolValue(b)) => Value::Bool(*b),
-        Some(PbKind::StructValue(s)) => {
-            let mut map = serde_json::Map::with_capacity(s.fields.len());
-            for (k, val) in &s.fields {
-                map.insert(k.clone(), pb_value_to_json(val));
-            }
-            Value::Object(map)
-        }
-        Some(PbKind::ListValue(l)) => Value::Array(l.values.iter().map(pb_value_to_json).collect()),
-    }
-}
-
-fn flatten_pb_parts(parts: &[pb::Part]) -> Result<String, Status> {
-    if parts.is_empty() {
-        return Err(Status::invalid_argument("message.parts must not be empty"));
-    }
-    let mut chunks = Vec::with_capacity(parts.len());
-    for p in parts {
-        match &p.content {
-            Some(part::Content::Text(t)) => chunks.push(t.clone()),
-            Some(part::Content::Data(d)) => chunks.push(pb_value_to_json(d).to_string()),
-            Some(part::Content::Raw(_) | part::Content::Url(_)) => {
-                return Err(Status::invalid_argument(
-                    "file/raw/url parts are not supported",
-                ));
-            }
-            None => return Err(Status::invalid_argument("empty part content")),
-        }
-    }
-    Ok(chunks.concat())
-}
-
-fn role_wire_string(role: i32) -> &'static str {
-    match pb::Role::try_from(role).unwrap_or(pb::Role::Unspecified) {
-        pb::Role::User => "ROLE_USER",
-        pb::Role::Agent => "ROLE_AGENT",
-        pb::Role::Unspecified => "ROLE_UNSPECIFIED",
-    }
-}
-
-fn parse_pb_timestamp(rfc3339: &str) -> Option<Timestamp> {
-    let dt = chrono::DateTime::parse_from_rfc3339(rfc3339).ok()?;
-    Some(Timestamp {
-        seconds: dt.timestamp(),
-        nanos: i32::try_from(dt.timestamp_subsec_nanos()).unwrap_or(0),
-    })
-}
-
-fn state_to_pb(raw: &str) -> i32 {
-    match raw {
-        state::SUBMITTED => TaskState::Submitted as i32,
-        state::WORKING => TaskState::Working as i32,
-        state::COMPLETED => TaskState::Completed as i32,
-        state::FAILED => TaskState::Failed as i32,
-        state::CANCELED => TaskState::Canceled as i32,
-        _ => TaskState::Unspecified as i32,
-    }
-}
-
-fn row_to_pb_task(row: &A2aTaskRow) -> Task {
-    Task {
-        id: row.id.clone(),
-        context_id: row.context_id.clone(),
-        status: Some(TaskStatus {
-            state: state_to_pb(&row.state),
-            message: None,
-            timestamp: parse_pb_timestamp(&row.status_timestamp),
-        }),
-        artifacts: Vec::new(),
-        history: Vec::new(),
-        metadata: None,
-    }
-}
-
-fn delivery_event_to_stream_response(evt: &A2aDeliveryEvent) -> StreamResponse {
-    let mut fields = BTreeMap::new();
-    fields.insert(
-        "seq".to_string(),
-        PbValue {
-            kind: Some(PbKind::StringValue(evt.seq.to_string())),
-        },
-    );
-    fields.insert(
-        "message_id".to_string(),
-        PbValue {
-            kind: Some(PbKind::StringValue(evt.message_id.clone())),
-        },
-    );
-    fields.insert(
-        "event_kind".to_string(),
-        PbValue {
-            kind: Some(PbKind::StringValue(evt.event_kind.clone())),
-        },
-    );
-    fields.insert(
-        "namespace".to_string(),
-        PbValue {
-            kind: Some(PbKind::StringValue(evt.namespace.clone())),
-        },
-    );
-    StreamResponse {
-        payload: Some(stream_response::Payload::StatusUpdate(
-            TaskStatusUpdateEvent {
-                task_id: evt.task_id.clone(),
-                context_id: String::new(),
-                status: Some(TaskStatus {
-                    state: TaskState::Completed as i32,
-                    message: None,
-                    timestamp: parse_pb_timestamp(&evt.created_at),
-                }),
-                metadata: Some(PbStruct { fields }),
-            },
-        )),
-    }
-}
-
-/// Server-streaming wrapper bridging `tokio::sync::broadcast` delivery events
-/// into `tonic::Status`-framed [`StreamResponse`] items with strict recipient
-/// and optional task-id filtering.
-pub struct DeliveryGrpcStream {
-    inner: BroadcastStream<A2aDeliveryEvent>,
-    subscriber_agent: String,
-    task_id_filter: Option<String>,
-}
-
-impl Stream for DeliveryGrpcStream {
-    type Item = Result<StreamResponse, Status>;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        loop {
-            match Pin::new(&mut self.inner).poll_next(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(None) => return Poll::Ready(None),
-                Poll::Ready(Some(Ok(evt))) => {
-                    if evt.recipient_agent_id != self.subscriber_agent {
-                        continue;
-                    }
-                    if let Some(ref tid) = self.task_id_filter
-                        && &evt.task_id != tid
-                    {
-                        continue;
-                    }
-                    return Poll::Ready(Some(Ok(delivery_event_to_stream_response(&evt))));
-                }
-                Poll::Ready(Some(Err(BroadcastStreamRecvError::Lagged(_)))) => {
-                    return Poll::Ready(Some(Err(Status::resource_exhausted(
-                        "delivery stream lagged; resync via GetTask or inbox",
-                    ))));
-                }
-            }
-        }
-    }
-}
-
 #[tonic::async_trait]
 impl A2aService for A2aGrpcServer {
     async fn send_message(
@@ -405,12 +191,28 @@ impl A2aService for A2aGrpcServer {
         if msg.message_id.is_empty() || msg.message_id.len() > a2a::MAX_ID_LEN {
             return Err(Status::invalid_argument("message.message_id is required"));
         }
+        if msg.task_id.len() > a2a::MAX_ID_LEN {
+            return Err(Status::invalid_argument(
+                "message.task_id exceeds max length",
+            ));
+        }
+        if msg.context_id.len() > a2a::MAX_ID_LEN {
+            return Err(Status::invalid_argument(
+                "message.context_id exceeds max length",
+            ));
+        }
         let text = flatten_pb_parts(&msg.parts)?;
         crate::validate::validate_content(&text)
             .map_err(|_| Status::invalid_argument("message text is invalid or too large"))?;
 
-        // Enforce CV-A2 attestation over deterministic canonical message payload.
-        let att_payload = format!("{}|{}|{}", msg.message_id, msg.context_id, text);
+        let role = role_wire_string(msg.role);
+        let att_payload = canonical_grpc_attest_payload(
+            &msg.message_id,
+            &msg.context_id,
+            &msg.task_id,
+            role,
+            &text,
+        );
         let env = a2a::parse_attestation_header(raw_attest.as_deref())
             .map_err(|e| Status::permission_denied(e.to_string()))?;
         let policy = resolve_runtime_attestation_policy();
@@ -418,27 +220,22 @@ impl A2aService for A2aGrpcServer {
             policy,
             &agent,
             env.as_ref(),
-            att_payload.as_bytes(),
+            &att_payload,
             lookup_attestation_key,
         )
         .map_err(|e| Status::permission_denied(e.to_string()))?;
 
         let now = a2a::now_timestamp();
-        let task_id = if msg.task_id.is_empty() {
-            uuid::Uuid::new_v4().to_string()
-        } else {
-            msg.task_id.clone()
-        };
-        let context_id = if msg.context_id.is_empty() {
-            uuid::Uuid::new_v4().to_string()
-        } else {
-            msg.context_id.clone()
-        };
-
-        if msg.task_id.is_empty() {
+        let (task_id, context_id) = if msg.task_id.is_empty() {
+            let tid = uuid::Uuid::new_v4().to_string();
+            let cid = if msg.context_id.is_empty() {
+                uuid::Uuid::new_v4().to_string()
+            } else {
+                msg.context_id.clone()
+            };
             let row = A2aTaskRow {
-                id: task_id.clone(),
-                context_id: context_id.clone(),
+                id: tid.clone(),
+                context_id: cid.clone(),
                 agent_id: agent.clone(),
                 state: state::SUBMITTED.to_string(),
                 status_timestamp: now.clone(),
@@ -451,21 +248,28 @@ impl A2aService for A2aGrpcServer {
             store_ops::store_insert(&self.app, &row)
                 .await
                 .map_err(|e| map_a2a_err(&e))?;
+            (tid, cid)
         } else {
-            let existing = store_ops::store_get(&self.app, &agent, &task_id)
+            let existing = store_ops::store_get(&self.app, &agent, &msg.task_id)
                 .await
                 .map_err(|e| map_a2a_err(&e))?
                 .ok_or_else(|| Status::not_found(ERR_TASK_NOT_FOUND))?;
             if state::is_terminal(&existing.state) {
                 return Err(Status::failed_precondition("task is already terminal"));
             }
-        }
+            if !msg.context_id.is_empty() && msg.context_id != existing.context_id {
+                return Err(Status::invalid_argument(
+                    "message.context_id does not match existing task",
+                ));
+            }
+            (msg.task_id.clone(), existing.context_id)
+        };
 
         let working = A2aTaskUpdate {
             status_timestamp: a2a::now_timestamp(),
             ..A2aTaskUpdate::default()
         };
-        let _ = store_ops::store_cas(
+        let started = store_ops::store_cas(
             &self.app,
             &agent,
             &task_id,
@@ -475,8 +279,21 @@ impl A2aService for A2aGrpcServer {
         )
         .await
         .map_err(|e| map_a2a_err(&e))?;
+        if !started {
+            let row = store_ops::store_get(&self.app, &agent, &task_id)
+                .await
+                .map_err(|e| map_a2a_err(&e))?
+                .ok_or_else(|| Status::not_found(ERR_TASK_NOT_FOUND))?;
+            if row.state != state::COMPLETED {
+                let reason = if state::is_terminal(&row.state) {
+                    "task transitioned to terminal state concurrently"
+                } else {
+                    "task changed concurrently"
+                };
+                return Err(Status::failed_precondition(reason));
+            }
+        }
 
-        let role = role_wire_string(msg.role);
         let mut stamp = a2a::system_stamp(&agent, role);
         stamp.insert(
             a2a::META_A2A_ATTESTATION.to_string(),
@@ -490,14 +307,44 @@ impl A2aService for A2aGrpcServer {
             stamp.insert(a2a::META_A2A_ATTEST_KID.to_string(), json!(kid));
         }
 
-        let (memory_id, _pending) = store_ops::store_message(&self.app, &agent, &text, &stamp)
+        let (memory_id, _pending) = match store_ops::store_message(&self.app, &agent, &text, &stamp)
             .await
-            .map_err(|e| map_a2a_err(&e))?;
+        {
+            Ok(stored) => stored,
+            Err(e) => {
+                let failed = A2aTaskUpdate {
+                    status_timestamp: a2a::now_timestamp(),
+                    ..A2aTaskUpdate::default()
+                };
+                match store_ops::store_cas(
+                    &self.app,
+                    &agent,
+                    &task_id,
+                    &[state::WORKING],
+                    state::FAILED,
+                    &failed,
+                )
+                .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => tracing::info!(
+                        target: "a2a_grpc",
+                        "a2a task {task_id} left WORKING before storage error could mark it failed"
+                    ),
+                    Err(cas_err) => tracing::warn!(
+                        target: "a2a_grpc",
+                        "could not mark a2a task failed after storage error: {}",
+                        cas_err.message
+                    ),
+                }
+                return Err(map_a2a_err(&e));
+            }
+        };
 
         let entry = A2aHistoryEntry {
             message_id: msg.message_id.clone(),
             role: role.to_string(),
-            context_id: context_id.clone(),
+            context_id,
             task_id: task_id.clone(),
             memory_id,
         };
@@ -505,7 +352,6 @@ impl A2aService for A2aGrpcServer {
             .await
             .map_err(|e| map_a2a_err(&e))?;
 
-        // Append content-free delivery event and broadcast to BOTH Tier 1 SSE and Tier 2 gRPC.
         let delivery = a2a::NewA2aDeliveryEvent {
             message_id: msg.message_id,
             task_id: task_id.clone(),
@@ -514,8 +360,13 @@ impl A2aService for A2aGrpcServer {
             event_kind: a2a::A2aDeliveryEventKind::MessageDelivered,
             created_at: a2a::now_timestamp(),
         };
-        if let Ok(evt) = store_ops::store_delivery_append(&self.app, &delivery).await {
-            publish_delivery_event(&evt);
+        match store_ops::store_delivery_append(&self.app, &delivery).await {
+            Ok(evt) => publish_delivery_event(&evt),
+            Err(e) => tracing::warn!(
+                target: "a2a_grpc",
+                "a2a task {task_id}: delivery event append failed (push skipped): {}",
+                e.message
+            ),
         }
 
         let final_row = store_ops::store_get(&self.app, &agent, &task_id)
@@ -575,7 +426,9 @@ impl A2aService for A2aGrpcServer {
     ) -> Result<Response<Self::SubscribeToTaskStream>, Status> {
         let agent = self.auth_caller(&request)?;
         let task_id = request.into_inner().id;
-        // Subscribe BEFORE any store read so no delivery event is missed.
+        if task_id.len() > a2a::MAX_ID_LEN {
+            return Err(Status::invalid_argument("id exceeds max length"));
+        }
         let rx = subscribe_delivery_events();
         let task_id_filter = if task_id.is_empty() || task_id == "*" {
             None
@@ -685,7 +538,8 @@ impl A2aService for A2aGrpcServer {
     }
 }
 
-/// Serve [`A2aGrpcServer`] over rustls mTLS until `shutdown` completes.
+/// Serve [`A2aGrpcServer`] over concurrent, bounded, timeout-enforced rustls
+/// mTLS until `shutdown` completes.
 ///
 /// # Errors
 ///
@@ -700,56 +554,12 @@ where
     F: std::future::Future<Output = ()> + Send,
 {
     let acceptor = TlsAcceptor::from(tls_config);
-    let incoming = async_stream_incoming(listener, acceptor);
-    Server::builder()
+    let incoming = mtls::MtlsIncoming::new(listener, acceptor);
+    configured_grpc_server_builder()
         .add_service(service.into_service())
         .serve_with_incoming_shutdown(incoming, shutdown)
         .await
 }
 
-struct MtlsIncoming {
-    listener: TcpListener,
-    acceptor: TlsAcceptor,
-    in_flight: Option<Pin<Box<dyn std::future::Future<Output = std::io::Result<MtlsIo>> + Send>>>,
-}
-
-impl Stream for MtlsIncoming {
-    type Item = std::io::Result<MtlsIo>;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        loop {
-            if let Some(fut) = self.in_flight.as_mut() {
-                match fut.as_mut().poll(cx) {
-                    Poll::Pending => return Poll::Pending,
-                    Poll::Ready(res) => {
-                        self.in_flight = None;
-                        return Poll::Ready(Some(res));
-                    }
-                }
-            }
-            match self.listener.poll_accept(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Err(e)) => return Poll::Ready(Some(Err(e))),
-                Poll::Ready(Ok((tcp, _))) => {
-                    let acceptor = self.acceptor.clone();
-                    self.in_flight = Some(Box::pin(async move {
-                        let tls = acceptor.accept(tcp).await?;
-                        Ok(MtlsIo::new(tls))
-                    }));
-                }
-            }
-        }
-    }
-}
-
-fn async_stream_incoming(listener: TcpListener, acceptor: TlsAcceptor) -> MtlsIncoming {
-    MtlsIncoming {
-        listener,
-        acceptor,
-        in_flight: None,
-    }
-}
-
 #[cfg(test)]
-#[path = "grpc_tests.rs"]
 mod tests;

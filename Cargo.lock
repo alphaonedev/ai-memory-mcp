@@ -314,9 +314,11 @@ dependencies = [
  "futures-core",
  "hex",
  "http-body-util",
+ "hyper-util",
  "prometheus",
  "prost-types",
  "rand_core 0.6.4",
+ "rcgen",
  "rusqlite",
  "rustls",
  "serde",
@@ -334,6 +336,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "wiremock",
+ "zeroize",
 ]
 
 [[package]]
