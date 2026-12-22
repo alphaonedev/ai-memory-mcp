@@ -40,10 +40,11 @@ pub fn valid_public_url(raw: &str) -> Option<String> {
 /// `host[:port]` of a public base URL (RFC 3986 `host [ ":" port ]`). The
 /// host is non-empty: a bracketed IPv6 literal (parsed as an
 /// [`std::net::Ipv6Addr`], with an optional `%25` zone of unreserved or
-/// percent-encoded characters), or a `reg-name` (ALPHA, DIGIT, `-._~`,
-/// sub-delims and `%HH` escapes, so an IPv4 address is a `reg-name`). The
-/// port, when a colon follows the host, is 1 to 5 digits in 1..=65535 with no
-/// leading zero, so the published URL never echoes a non-canonical port.
+/// percent-encoded characters), or a `reg-name` restricted to ALPHA, DIGIT,
+/// `-._~`, and sub-delims (percent-escapes are refused fail-closed, #8681, so
+/// WHATWG URL parsers never reject an advertised host). The port, when a colon
+/// follows the host, is 1 to 5 digits in 1..=65535 with no leading zero, so the
+/// published URL never echoes a non-canonical port.
 ///
 /// decision: the RFC 3986 grammar over the earlier "any byte but a bracket"
 /// predicate because a host with angle brackets, quotes or a non-ASCII letter
@@ -87,9 +88,12 @@ fn valid_ipv6_literal(literal: &str) -> bool {
         && zone.is_none_or(|z| !z.is_empty() && escaped_text(z, is_unreserved))
 }
 
-/// A non-empty RFC 3986 `reg-name`: unreserved, sub-delims and `%HH` only.
+/// A non-empty host name safe for both RFC 3986 and WHATWG URL parsers:
+/// unreserved and sub-delims ASCII bytes only. Percent-escapes are rejected
+/// fail-closed (#8681) because WHATWG host parsing refuses forbidden host code
+/// points and control bytes encoded as `%HH`.
 fn valid_reg_name(host: &str) -> bool {
-    !host.is_empty() && escaped_text(host, |b| is_unreserved(b) || is_sub_delim(b))
+    !host.is_empty() && host.bytes().all(|b| is_unreserved(b) || is_sub_delim(b))
 }
 
 /// RFC 3986 `unreserved`: ALPHA, DIGIT and `-._~`.

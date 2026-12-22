@@ -31,18 +31,54 @@ use serde_json::{Value, json};
 /// reach without affecting their write capacity in unrelated
 /// namespaces.
 pub fn handle_quota_status(conn: &rusqlite::Connection, params: &Value) -> Result<Value, String> {
-    let agent_id = params.get(param_names::AGENT_ID).and_then(Value::as_str);
+    let caller =
+        crate::identity::resolve_mcp_read_visibility_caller().map_err(|e| e.to_string())?;
+    let is_admin = caller
+        .as_deref()
+        .is_some_and(crate::identity::is_admin_agent);
+    handle_quota_status_with_caller(conn, params, caller.as_deref(), is_admin)
+}
+
+/// #10788 — caller-bound entry point for `memory_quota_status`.
+///
+/// When `caller` is `Some(bound)` and `!is_admin` (non-operator caller), an
+/// explicit `agent_id` that differs from `bound` is refused fail-closed, and an
+/// omitted `agent_id` is bound strictly to `bound` so no other agent's quota
+/// rows can be enumerated. Operators (`caller.is_none()` local single-operator
+/// stdio or `is_admin == true`) retain cross-agent and full-list reads.
+pub(crate) fn handle_quota_status_with_caller(
+    conn: &rusqlite::Connection,
+    params: &Value,
+    caller: Option<&str>,
+    is_admin: bool,
+) -> Result<Value, String> {
+    let requested_agent_id = params.get(param_names::AGENT_ID).and_then(Value::as_str);
     let namespace = params.get(param_names::NAMESPACE).and_then(Value::as_str);
 
     // #3171 — VALIDATE at the boundary. Pre-fix both were passed straight into
     // the quota lookup unvalidated, so an arbitrary string (control chars,
     // 100 KB, path-traversal) became a durable `agent_quotas` key.
-    if let Some(aid) = agent_id {
+    if let Some(aid) = requested_agent_id {
         crate::validate::validate_agent_id_shape(aid).map_err(|e| e.to_string())?;
     }
     if let Some(ns) = namespace {
         crate::validate::validate_namespace(ns).map_err(|e| e.to_string())?;
     }
+
+    // #10788 — bind non-operator callers strictly to their resolved agent_id.
+    let agent_id = if let Some(bound) = caller.filter(|_| !is_admin) {
+        if let Some(aid) = requested_agent_id
+            && aid != bound
+        {
+            return Err(format!(
+                "agent_id mismatch: caller '{bound}' may only inspect quota status for itself \
+                 (requested '{aid}')"
+            ));
+        }
+        Some(bound)
+    } else {
+        requested_agent_id
+    };
 
     match (agent_id, namespace) {
         // Single (agent, namespace) row.
@@ -134,8 +170,9 @@ impl McpTool for QuotaStatusTool {
          for the aggregate view (sum across namespaces). Supply both for \
          the single row. #3171: a pure READ — it materialises no quota row for an \
          (agent_id, namespace) pair that has never been written to; an unwritten pair \
-         reports the configured defaults with zero usage. Not access-gated on the MCP \
-         path: any caller may read any agent's usage."
+         reports the configured defaults with zero usage. Non-operator callers \
+         are bound to their resolved agent_id (cross-agent reads are refused); \
+         operators may read any agent or list all."
     }
     fn input_schema() -> Value {
         crate::mcp::tool_schema::input_schema_for::<QuotaStatusRequest>()
@@ -270,5 +307,91 @@ mod tests {
             one["quota"]["max_memories_per_day"],
             two["quota"]["max_memories_per_day"]
         );
+    }
+
+    #[test]
+    fn non_operator_cannot_read_other_agent_10788() {
+        let conn = fresh_conn();
+        seed_quota_row(&conn, "ai:alice", "team/alpha");
+        seed_quota_row(&conn, "ai:bob", "team/alpha");
+
+        for params in [
+            json!({"agent_id": "ai:bob"}),
+            json!({"agent_id": "ai:bob", "namespace": "team/alpha"}),
+        ] {
+            let err = handle_quota_status_with_caller(&conn, &params, Some("ai:alice"), false)
+                .unwrap_err();
+            assert!(
+                err.contains("agent_id mismatch"),
+                "expected mismatch refusal, got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_operator_omitted_agent_id_scoped_to_self_10788() {
+        let conn = fresh_conn();
+        seed_quota_row(&conn, "ai:alice", "team/alpha");
+        seed_quota_row(&conn, "ai:bob", "team/alpha");
+
+        let agg = handle_quota_status_with_caller(&conn, &json!({}), Some("ai:alice"), false)
+            .expect("scoped aggregate ok");
+        assert_eq!(agg["agent_id"].as_str(), Some("ai:alice"));
+        assert_eq!(agg["namespace"].as_str(), Some("_global"));
+        assert!(agg["quotas"].is_null(), "must not return bulk list");
+        assert_eq!(agg["quota"]["current_memories_today"].as_i64(), Some(1));
+
+        let ns_row = handle_quota_status_with_caller(
+            &conn,
+            &json!({"namespace": "team/alpha"}),
+            Some("ai:alice"),
+            false,
+        )
+        .expect("scoped namespace row ok");
+        assert_eq!(ns_row["agent_id"].as_str(), Some("ai:alice"));
+        assert_eq!(ns_row["namespace"].as_str(), Some("team/alpha"));
+        assert!(ns_row["quotas"].is_null(), "must not return bulk list");
+    }
+
+    #[test]
+    fn non_operator_can_read_own_agent_10788() {
+        let conn = fresh_conn();
+        seed_quota_row(&conn, "ai:alice", "team/alpha");
+
+        let resp = handle_quota_status_with_caller(
+            &conn,
+            &json!({"agent_id": "ai:alice", "namespace": "team/alpha"}),
+            Some("ai:alice"),
+            false,
+        )
+        .expect("self read ok");
+        assert_eq!(resp["agent_id"].as_str(), Some("ai:alice"));
+        assert_eq!(resp["quota"]["current_memories_today"].as_i64(), Some(1));
+    }
+
+    #[test]
+    fn operator_retains_cross_agent_and_list_reads_10788() {
+        let conn = fresh_conn();
+        seed_quota_row(&conn, "ai:alice", "team/alpha");
+        seed_quota_row(&conn, "ai:bob", "team/alpha");
+
+        // Enrolled admin with resolved caller retains cross-agent + list reads.
+        let bob = handle_quota_status_with_caller(
+            &conn,
+            &json!({"agent_id": "ai:bob"}),
+            Some("ai:ops"),
+            true,
+        )
+        .expect("admin cross-agent read ok");
+        assert_eq!(bob["agent_id"].as_str(), Some("ai:bob"));
+
+        let list = handle_quota_status_with_caller(&conn, &json!({}), Some("ai:ops"), true)
+            .expect("admin list ok");
+        assert_eq!(list["count"].as_u64(), Some(2));
+
+        // Local single-operator posture (caller = None) retains list reads.
+        let local_list = handle_quota_status_with_caller(&conn, &json!({}), None, false)
+            .expect("local operator list ok");
+        assert_eq!(local_list["count"].as_u64(), Some(2));
     }
 }

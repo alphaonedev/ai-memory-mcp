@@ -409,7 +409,12 @@ fn dispatch_memory_subscription_dlq_list(ctx: &ToolDispatchCtx<'_>) -> Result<Va
     pending::handle_subscription_dlq_list(ctx.conn, ctx.arguments, ctx.mcp_client)
 }
 fn dispatch_memory_quota_status(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    quota_status::handle_quota_status(ctx.conn, ctx.arguments)
+    quota_status::handle_quota_status_with_caller(
+        ctx.conn,
+        ctx.arguments,
+        ctx.authority.read_caller(),
+        ctx.authority.is_admin(),
+    )
 }
 fn dispatch_memory_capture_turn(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     governance::capture_turn(&args(ctx))

@@ -129,7 +129,7 @@ pub(crate) fn handle_subscribe_as_created_by(
     if secret.is_none_or(str::is_empty) && crate::config::active_hooks_hmac_secret().is_none() {
         return Err(MemoryError::ValidationFailed(
             "HMAC secret required: configure per-subscription `hmac_secret` or \
-             server-wide `[security] hmac_secret`. Pass `secret: <value>` in the \
+             server-wide `[hooks.subscription] hmac_secret`. Pass `secret: <value>` in the \
              tool call, OR set [hooks.subscription] hmac_secret in the daemon \
              config. Unsigned subscription dispatch was disabled in v0.7.0 \
              (fix campaign R3-S1.HMAC, 2026-05-13)."
@@ -449,6 +449,14 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("HMAC secret required"), "got: {err}");
+        assert!(
+            err.contains("[hooks.subscription] hmac_secret"),
+            "expected [hooks.subscription] hmac_secret in error, got: {err}"
+        );
+        assert!(
+            !err.contains("[security] hmac_secret"),
+            "stale [security] hmac_secret reference must be gone, got: {err}"
+        );
     }
 
     // Per-subscription secret allowed → registration proceeds.
