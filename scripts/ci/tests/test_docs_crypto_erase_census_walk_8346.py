@@ -2234,6 +2234,7 @@ LIVE_PATH_DEPENDENCIES = {
 ALLOWED_WORKSPACE_MEMBERS = (
     ".",
     "crates/ai-memory-a2a",
+    "crates/ai-memory-a2a-grpc",
     "crates/ai-memory-core",
     "crates/ai-memory-engine",
     "crates/ai-memory-federation",

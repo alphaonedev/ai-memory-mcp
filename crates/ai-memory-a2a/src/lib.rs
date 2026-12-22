@@ -50,9 +50,10 @@ pub mod delivery;
 pub mod jcs;
 pub mod task_dto;
 pub use agent_card_jws::{
-    CardJwsError, ExtendedAgentCardResponse, JWS_ALG_EDDSA, MAX_JWS_KID_LEN, PUBLIC_CARD_ALLOWLIST,
-    attach_agent_card_signature, extended_agent_card, public_agent_card, public_agent_card_jcs,
-    sign_agent_card, verify_agent_card_signature, verify_signed_agent_card,
+    CardJwsError, ExtendedAgentCardResponse, JWS_ALG_EDDSA, MAX_AGENT_CARD_SIGNATURES,
+    MAX_JWS_KID_LEN, PUBLIC_CARD_ALLOWLIST, attach_agent_card_signature, extended_agent_card,
+    public_agent_card, public_agent_card_jcs, sign_agent_card, verify_agent_card_signature,
+    verify_raw_agent_card_jws, verify_signed_agent_card,
 };
 pub use attestation::{
     A2A_ATTEST_DOMAIN, A2aAttestationEnvelope, A2aAttestationError, A2aAttestationOutcome,
@@ -64,7 +65,7 @@ pub use delivery::{
     A2A_DELIVERY_DEFAULT_LIMIT, A2A_DELIVERY_DEFAULT_RETENTION, A2A_DELIVERY_MAX_LIMIT,
     A2aDeliveryEvent, A2aDeliveryEventKind, A2aDeliveryPage, NewA2aDeliveryEvent,
 };
-pub use jcs::{JcsError, canonical_jcs_bytes, to_jcs_bytes};
+pub use jcs::{JcsError, MAX_JCS_DEPTH, canonical_jcs_bytes, to_jcs_bytes};
 pub use task_dto::{A2A_HISTORY_ENTRY_MAX_BYTES, A2aHistoryEntry, A2aTaskRow};
 
 const MIME_JSON: &str = "application/json";
@@ -87,6 +88,12 @@ use wire::{
 pub const HEADER_A2A_VERSION: &str = "A2A-Version";
 /// JSON-RPC endpoint path.
 pub const A2A_RPC_PATH: &str = "/api/v1/a2a";
+
+/// Build the full A2A JSON-RPC endpoint URL for a normalized `base` origin.
+#[must_use]
+pub fn rpc_url(base: &str) -> String {
+    format!("{base}{A2A_RPC_PATH}")
+}
 /// Agent Card well-known path.
 pub const AGENT_CARD_PATH: &str = "/.well-known/agent-card.json";
 /// Inbox subject every inbound A2A message is stored under. The role and the
@@ -388,7 +395,7 @@ pub fn agent_card(base: &str) -> AgentCard {
         description: "Persistent memory for AI agents. Messages sent to this agent are stored in the authenticated caller's memory inbox.".to_string(),
         version: PKG_VERSION.to_string(),
         supported_interfaces: vec![AgentInterface::new(
-            format!("{base}{A2A_RPC_PATH}"),
+            rpc_url(base),
             wire::TRANSPORT_PROTOCOL_JSONRPC,
         )],
         capabilities: AgentCapabilities {

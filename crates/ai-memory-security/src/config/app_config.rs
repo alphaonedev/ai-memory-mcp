@@ -485,6 +485,7 @@ impl std::fmt::Debug for AppConfig {
             .field("audit", &self.audit)
             .field("boot", &self.boot)
             .field("mcp", &self.mcp)
+            .field("a2a", &self.a2a)
             .field("permissions", &self.permissions)
             .field(crate::models::field_names::CAPABILITIES, &self.capabilities)
             .field("transcripts", &self.transcripts)

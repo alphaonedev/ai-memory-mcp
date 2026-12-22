@@ -453,8 +453,14 @@ mod tests {
         // G-01 added `[swarm_guard]` (9 leaves -> 184); #10646 G-07 / #3806
         // added `[decision]` (5 leaves: provider, abstain_threshold,
         // timeout_ms, endpoint, model -> 189); #10646 G-03b added
-        // `[corroboration]` (5 leaves -> 194).
-        assert_eq!(accepted_leaf_count(), 194, "{:#?}", accepted_leaf_keys());
+        // `[corroboration]` (5 leaves -> 194); #10813 CV-A4 added
+        // `a2a.public_agent_card` (1 leaf -> 195).
+        let leaves = accepted_leaf_keys();
+        assert!(
+            leaves.iter().any(|k| k == "a2a.public_agent_card"),
+            "missing a2a.public_agent_card in accepted schema leaves"
+        );
+        assert_eq!(accepted_leaf_count(), 195, "{leaves:#?}");
     }
 
     #[test]

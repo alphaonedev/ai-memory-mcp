@@ -88,7 +88,7 @@ HDR
     cat "$RAW"
 } > "$OUT_RS"
 
-rustfmt --edition 2024 "$OUT_RS"
+rustfmt +1.100.1 --edition 2024 "$OUT_RS"
 
 if [[ "$CHECK_ONLY" -eq 1 ]]; then
     if ! diff -u "$GEN_FILE" "$OUT_RS"; then
@@ -99,5 +99,10 @@ if [[ "$CHECK_ONLY" -eq 1 ]]; then
 else
     mkdir -p "$(dirname "$GEN_FILE")"
     cp "$OUT_RS" "$GEN_FILE"
-    echo "a2a-proto-regen: wrote $GEN_FILE"
+    NEW_HASH="$(sha256sum "$GEN_FILE" | awk '{print $1}')"
+    TMP_SHA="$WORK/a2a.proto.sha256"
+    grep -v 'crates/ai-memory-a2a-grpc/src/gen/lf\.a2a\.v1\.rs$' "$SHA_FILE" > "$TMP_SHA"
+    printf '%s  crates/ai-memory-a2a-grpc/src/gen/lf.a2a.v1.rs\n' "$NEW_HASH" >> "$TMP_SHA"
+    mv "$TMP_SHA" "$SHA_FILE"
+    echo "a2a-proto-regen: wrote $GEN_FILE and updated $SHA_FILE"
 fi

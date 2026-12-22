@@ -5,16 +5,18 @@
 //! signing/verification pinned to `EdDSA` + enrolled `kid`, and
 //! `GetExtendedAgentCard` response model (CV-A4 Option B, `#10792`).
 
+use std::collections::HashSet;
 use std::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ed25519_dalek::{Signature, Signer as _, SigningKey, Verifier as _, VerifyingKey};
-use serde::{Deserialize, Serialize};
+use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use super::error::A2aError;
-use super::jcs::{JcsError, canonical_jcs_bytes, to_jcs_bytes};
+use super::jcs::{JcsError, MAX_JCS_DEPTH, canonical_jcs_bytes, to_jcs_bytes};
 use super::public_url::valid_public_url;
 use super::wire::{AgentCard, AgentCardSignature, AgentSkill};
 use super::{agent_card, to_value};
@@ -23,6 +25,19 @@ use super::{agent_card, to_value};
 pub const JWS_ALG_EDDSA: &str = "EdDSA";
 /// Longest accepted JWS `kid` value.
 pub const MAX_JWS_KID_LEN: usize = 128;
+/// Maximum number of detached signatures accepted on a single Agent Card.
+pub const MAX_AGENT_CARD_SIGNATURES: usize = 16;
+
+const FIELD_DESCRIPTION: &str = "description";
+const FIELD_CAPABILITIES: &str = "capabilities";
+const FIELD_SUPPORTED_INTERFACES: &str = "supportedInterfaces";
+const FIELD_SKILLS: &str = "skills";
+const FIELD_SIGNATURES: &str = "signatures";
+const FIELD_HEADER: &str = "header";
+const FIELD_PROTECTED: &str = "protected";
+const FIELD_SIGNATURE: &str = "signature";
+const FIELD_ALG: &str = "alg";
+const FIELD_KID: &str = "kid";
 
 /// Strict allowlist of top-level keys permitted in the signed public Agent Card
 /// payload. `signatures` is stripped before signing/verifying; deployment-only
@@ -30,13 +45,13 @@ pub const MAX_JWS_KID_LEN: usize = 128;
 /// rejected fail-closed.
 pub const PUBLIC_CARD_ALLOWLIST: &[&str] = &[
     "name",
-    "description",
+    FIELD_DESCRIPTION,
     "version",
-    "supportedInterfaces",
-    "capabilities",
+    FIELD_SUPPORTED_INTERFACES,
+    FIELD_CAPABILITIES,
     "defaultInputModes",
     "defaultOutputModes",
-    "skills",
+    FIELD_SKILLS,
     "securitySchemes",
     "securityRequirements",
 ];
@@ -48,13 +63,13 @@ const PUBLIC_CAPABILITIES_ALLOWLIST: &[&str] = &[
     "extensions",
     "extendedAgentCard",
 ];
-const PUBLIC_SKILL_ALLOWLIST: &[&str] = &["id", "name", "description", "tags"];
-const JWS_PROTECTED_ALLOWLIST: &[&str] = &["alg", "kid"];
+const PUBLIC_SKILL_ALLOWLIST: &[&str] = &["id", "name", FIELD_DESCRIPTION, "tags"];
+const JWS_PROTECTED_ALLOWLIST: &[&str] = &[FIELD_ALG, FIELD_KID];
 
 /// Errors returned by public Agent Card canonicalization and JWS operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CardJwsError {
-    /// JCS canonicalization failed (including float rejection).
+    /// JCS canonicalization failed (including float or depth rejection).
     Jcs(JcsError),
     /// Public card contained a non-allowlisted or structurally invalid field.
     AllowlistViolation(String),
@@ -68,12 +83,18 @@ pub enum CardJwsError {
     UnsupportedAlgorithm(String),
     /// Base64url decoding failed or used non-canonical encoding/padding.
     InvalidBase64(String),
-    /// Signature bytes were not 64 bytes or failed Ed25519 verification.
+    /// Signature bytes were not 64 bytes or failed strict Ed25519 verification.
     InvalidSignature,
     /// Key resolver did not recognize the `kid`.
     UnknownKeyId(String),
     /// Signed card had no `signatures` entries.
     MissingSignature,
+    /// Signed card carried more than [`MAX_AGENT_CARD_SIGNATURES`] entries.
+    TooManySignatures(usize),
+    /// Multiple signatures referenced the same `kid`.
+    DuplicateKeyId(String),
+    /// Raw JSON input contained a duplicate object key.
+    DuplicateJsonKey(String),
     /// Base URL failed strict RFC 3986 validation.
     InvalidPublicUrl,
 }
@@ -95,6 +116,14 @@ impl fmt::Display for CardJwsError {
             Self::InvalidSignature => write!(f, "Ed25519 JWS signature verification failed"),
             Self::UnknownKeyId(kid) => write!(f, "unknown enrolled JWS kid: {kid}"),
             Self::MissingSignature => write!(f, "signed agent card has no signatures"),
+            Self::TooManySignatures(n) => {
+                write!(
+                    f,
+                    "signed agent card has {n} signatures (max {MAX_AGENT_CARD_SIGNATURES})"
+                )
+            }
+            Self::DuplicateKeyId(kid) => write!(f, "duplicate JWS kid on agent card: {kid}"),
+            Self::DuplicateJsonKey(key) => write!(f, "duplicate JSON key in agent card: {key}"),
             Self::InvalidPublicUrl => write!(f, "invalid public agent card base URL"),
         }
     }
@@ -176,10 +205,13 @@ pub fn public_agent_card_jcs(card: &AgentCard) -> Result<Vec<u8>, CardJwsError> 
             "card must serialize to a JSON object".to_string(),
         ));
     };
-    obj.remove("signatures");
+    obj.remove(FIELD_SIGNATURES);
     check_allowed_keys(obj, PUBLIC_CARD_ALLOWLIST, "card")?;
 
-    if let Some(ifaces) = obj.get("supportedInterfaces").and_then(Value::as_array) {
+    if let Some(ifaces) = obj
+        .get(FIELD_SUPPORTED_INTERFACES)
+        .and_then(Value::as_array)
+    {
         for iface in ifaces {
             let Some(iobj) = iface.as_object() else {
                 return Err(CardJwsError::AllowlistViolation(
@@ -198,10 +230,10 @@ pub fn public_agent_card_jcs(card: &AgentCard) -> Result<Vec<u8>, CardJwsError> 
             }
         }
     }
-    if let Some(caps) = obj.get("capabilities").and_then(Value::as_object) {
-        check_allowed_keys(caps, PUBLIC_CAPABILITIES_ALLOWLIST, "capabilities")?;
+    if let Some(caps) = obj.get(FIELD_CAPABILITIES).and_then(Value::as_object) {
+        check_allowed_keys(caps, PUBLIC_CAPABILITIES_ALLOWLIST, FIELD_CAPABILITIES)?;
     }
-    if let Some(skills) = obj.get("skills").and_then(Value::as_array) {
+    if let Some(skills) = obj.get(FIELD_SKILLS).and_then(Value::as_array) {
         for skill in skills {
             let Some(sobj) = skill.as_object() else {
                 return Err(CardJwsError::AllowlistViolation(
@@ -292,16 +324,138 @@ pub fn attach_agent_card_signature(
     Ok(sig)
 }
 
+/// Strict JSON value deserializer that rejects duplicate object keys at any
+/// nesting depth and bounds container depth at [`MAX_JCS_DEPTH`].
+impl<'de> serde::de::DeserializeSeed<'de> for NoDupSeed {
+    type Value = Value;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(NoDupVisitor { depth: self.depth })
+    }
+}
+
+struct NoDupSeed {
+    depth: usize,
+}
+
+struct NoDupVisitor {
+    depth: usize,
+}
+
+impl<'de> Visitor<'de> for NoDupVisitor {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("any valid JSON value without duplicate object keys")
+    }
+
+    fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+        Ok(Value::Bool(v))
+    }
+
+    fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+        Ok(Value::Number(v.into()))
+    }
+
+    fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+        Ok(Value::Number(v.into()))
+    }
+
+    fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        serde_json::Number::from_f64(v)
+            .map(Value::Number)
+            .ok_or_else(|| E::custom("non-finite JSON number"))
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+        Ok(Value::String(v.to_string()))
+    }
+
+    fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+        Ok(Value::String(v))
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        if self.depth >= MAX_JCS_DEPTH {
+            return Err(de::Error::custom(format!(
+                "JSON nesting depth exceeded maximum of {MAX_JCS_DEPTH}"
+            )));
+        }
+        let mut items = Vec::new();
+        while let Some(elem) = seq.next_element_seed(NoDupSeed {
+            depth: self.depth + 1,
+        })? {
+            items.push(elem);
+        }
+        Ok(Value::Array(items))
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        if self.depth >= MAX_JCS_DEPTH {
+            return Err(de::Error::custom(format!(
+                "JSON nesting depth exceeded maximum of {MAX_JCS_DEPTH}"
+            )));
+        }
+        let mut out = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if out.contains_key(&key) {
+                return Err(de::Error::custom(format!("DUP_KEY:{key}")));
+            }
+            let val = map.next_value_seed(NoDupSeed {
+                depth: self.depth + 1,
+            })?;
+            out.insert(key, val);
+        }
+        Ok(Value::Object(out))
+    }
+}
+
+fn parse_json_no_duplicates(raw: &[u8]) -> Result<Value, CardJwsError> {
+    let mut de = serde_json::Deserializer::from_slice(raw);
+    let seed = NoDupSeed { depth: 0 };
+    let val = serde::de::DeserializeSeed::deserialize(seed, &mut de).map_err(|e| {
+        let msg = e.to_string();
+        if let Some(rest) = msg.strip_prefix("DUP_KEY:") {
+            let key = rest.split(" at line ").next().unwrap_or(rest);
+            CardJwsError::DuplicateJsonKey(key.to_string())
+        } else if msg.contains("depth exceeded") {
+            CardJwsError::Jcs(JcsError::MaxDepthExceeded(MAX_JCS_DEPTH))
+        } else {
+            CardJwsError::InvalidProtectedHeader(msg)
+        }
+    })?;
+    de.end()
+        .map_err(|e| CardJwsError::InvalidProtectedHeader(e.to_string()))?;
+    Ok(val)
+}
+
 /// Verify a detached JWS [`AgentCardSignature`] over `card`'s strict JCS bytes.
 ///
 /// Fail-closed checks:
-/// - Unprotected `header` MUST be absent or empty.
+/// - Unprotected `header` MUST be absent (`None`; even an empty `{}` is rejected).
 /// - `protected` MUST be canonical unpadded base64url of an RFC 8785 JCS JSON
-///   object containing ONLY `alg` (`"EdDSA"`) and valid `kid`.
+///   object without duplicate keys containing ONLY `alg` (`"EdDSA"`) and valid `kid`.
 /// - Explicitly rejects `alg: "none"`, `jwk`, `jku`, `x5u`, `x5c`, `x5t`,
 ///   `x5t#S256`, `crit`, `b64`, and any unknown parameter.
 /// - `kid` MUST resolve to an enrolled Ed25519 [`VerifyingKey`].
-/// - `signature` MUST be canonical unpadded base64url of a 64-byte valid Ed25519 signature.
+/// - `signature` MUST be canonical unpadded base64url of a 64-byte signature
+///   passing [`VerifyingKey::verify_strict`].
 ///
 /// # Errors
 ///
@@ -311,14 +465,16 @@ pub fn verify_agent_card_signature(
     sig: &AgentCardSignature,
     resolve_key: impl Fn(&str) -> Option<VerifyingKey>,
 ) -> Result<String, CardJwsError> {
-    if let Some(hdr) = &sig.header
-        && let Some(bad) = hdr.keys().next()
-    {
-        return Err(CardJwsError::ForbiddenHeaderParameter(bad.clone()));
+    if let Some(hdr) = &sig.header {
+        let key = hdr
+            .keys()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| FIELD_HEADER.to_string());
+        return Err(CardJwsError::ForbiddenHeaderParameter(key));
     }
-    let protected_bytes = decode_b64url_strict(&sig.protected, "protected")?;
-    let protected_val: Value = serde_json::from_slice(&protected_bytes)
-        .map_err(|e| CardJwsError::InvalidProtectedHeader(e.to_string()))?;
+    let protected_bytes = decode_b64url_strict(&sig.protected, FIELD_PROTECTED)?;
+    let protected_val = parse_json_no_duplicates(&protected_bytes)?;
     let Some(protected_obj) = protected_val.as_object() else {
         return Err(CardJwsError::InvalidProtectedHeader(
             "protected header must be a JSON object".to_string(),
@@ -337,37 +493,38 @@ pub fn verify_agent_card_signature(
         ));
     }
     let alg = protected_obj
-        .get("alg")
+        .get(FIELD_ALG)
         .and_then(Value::as_str)
         .ok_or_else(|| CardJwsError::UnsupportedAlgorithm("<missing>".to_string()))?;
     if alg != JWS_ALG_EDDSA {
         return Err(CardJwsError::UnsupportedAlgorithm(alg.to_string()));
     }
     let kid = protected_obj
-        .get("kid")
+        .get(FIELD_KID)
         .and_then(Value::as_str)
         .ok_or(CardJwsError::InvalidKid)?;
     validate_kid(kid)?;
     let key = resolve_key(kid).ok_or_else(|| CardJwsError::UnknownKeyId(kid.to_string()))?;
-    let sig_bytes = decode_b64url_strict(&sig.signature, "signature")?;
+    let sig_bytes = decode_b64url_strict(&sig.signature, FIELD_SIGNATURE)?;
     let sig_arr: [u8; 64] = sig_bytes
         .try_into()
         .map_err(|_| CardJwsError::InvalidSignature)?;
     let signature = Signature::from_bytes(&sig_arr);
     let payload_jcs = public_agent_card_jcs(card)?;
     let input = signing_input(&sig.protected, &payload_jcs);
-    key.verify(&input, &signature)
+    key.verify_strict(&input, &signature)
         .map_err(|_| CardJwsError::InvalidSignature)?;
     Ok(kid.to_string())
 }
 
-/// Verify every detached JWS entry in `card.signatures` (must be non-empty)
-/// and return the verified `kid` values.
+/// Verify every detached JWS entry in `card.signatures` (must be non-empty,
+/// bounded by [`MAX_AGENT_CARD_SIGNATURES`], with unique `kid` values) and
+/// return the verified `kid` values.
 ///
 /// # Errors
 ///
-/// Returns [`CardJwsError::MissingSignature`] when `card.signatures` is absent
-/// or empty, or the first verification failure.
+/// Returns [`CardJwsError::MissingSignature`], [`CardJwsError::TooManySignatures`],
+/// [`CardJwsError::DuplicateKeyId`], or the first verification failure.
 pub fn verify_signed_agent_card(
     card: &AgentCard,
     resolve_key: impl Fn(&str) -> Option<VerifyingKey>,
@@ -377,11 +534,39 @@ pub fn verify_signed_agent_card(
         .as_deref()
         .filter(|s| !s.is_empty())
         .ok_or(CardJwsError::MissingSignature)?;
+    if sigs.len() > MAX_AGENT_CARD_SIGNATURES {
+        return Err(CardJwsError::TooManySignatures(sigs.len()));
+    }
+    let mut seen = HashSet::with_capacity(sigs.len());
     let mut kids = Vec::with_capacity(sigs.len());
     for sig in sigs {
-        kids.push(verify_agent_card_signature(card, sig, &resolve_key)?);
+        let kid = verify_agent_card_signature(card, sig, &resolve_key)?;
+        if !seen.insert(kid.clone()) {
+            return Err(CardJwsError::DuplicateKeyId(kid));
+        }
+        kids.push(kid);
     }
     Ok(kids)
+}
+
+/// Parse raw JSON Agent Card bytes rejecting duplicate keys at any nesting
+/// depth (before [`AgentCard`] deserialization), then verify every detached JWS
+/// signature strictly.
+///
+/// # Errors
+///
+/// Returns [`CardJwsError::DuplicateJsonKey`] on duplicate JSON keys,
+/// [`CardJwsError::Jcs`] if nesting exceeds [`MAX_JCS_DEPTH`], or any error
+/// from [`verify_signed_agent_card`].
+pub fn verify_raw_agent_card_jws(
+    raw: &[u8],
+    resolve_key: impl Fn(&str) -> Option<VerifyingKey>,
+) -> Result<(AgentCard, Vec<String>), CardJwsError> {
+    let value = parse_json_no_duplicates(raw)?;
+    let card: AgentCard = serde_json::from_value(value)
+        .map_err(|e| CardJwsError::AllowlistViolation(format!("invalid AgentCard JSON: {e}")))?;
+    let kids = verify_signed_agent_card(&card, resolve_key)?;
+    Ok((card, kids))
 }
 
 #[cfg(test)]
@@ -556,5 +741,83 @@ mod tests {
         assert_eq!(resp.card.capabilities.extended_agent_card, Some(true));
         assert_eq!(resp.card.skills.len(), 2);
         assert_eq!(resp.card.skills[1].id, "tenant-fleet");
+    }
+
+    #[test]
+    fn rejects_empty_unprotected_header_sig_cap_and_duplicate_kid() {
+        let sk1 = test_key(11);
+        let vk1 = sk1.verifying_key();
+        let sk2 = test_key(22);
+        let vk2 = sk2.verifying_key();
+        let mut card = public_agent_card("https://agent.example").expect("card");
+        let mut sig = attach_agent_card_signature(&mut card, "k1", &sk1).expect("sign");
+
+        // Even an empty unprotected header `{}` must be rejected.
+        sig.header = Some(std::collections::HashMap::new());
+        let err = verify_agent_card_signature(&card, &sig, |_| Some(vk1))
+            .expect_err("empty header must fail");
+        assert_eq!(
+            err,
+            CardJwsError::ForbiddenHeaderParameter("header".to_string())
+        );
+
+        // Duplicate kid across two signatures must be rejected.
+        let mut dup = public_agent_card("https://agent.example").expect("card");
+        attach_agent_card_signature(&mut dup, "k1", &sk1).expect("s1");
+        attach_agent_card_signature(&mut dup, "k1", &sk1).expect("s2");
+        let err = verify_signed_agent_card(&dup, |k| (k == "k1").then_some(vk1))
+            .expect_err("duplicate kid must fail");
+        assert_eq!(err, CardJwsError::DuplicateKeyId("k1".to_string()));
+
+        // Signature count > MAX_AGENT_CARD_SIGNATURES must be rejected.
+        let mut many = public_agent_card("https://agent.example").expect("card");
+        for i in 0..=MAX_AGENT_CARD_SIGNATURES {
+            attach_agent_card_signature(&mut many, &format!("k-{i}"), &sk2).expect("s");
+        }
+        let err = verify_signed_agent_card(&many, |_| Some(vk2))
+            .expect_err("exceeding sig cap must fail");
+        assert_eq!(
+            err,
+            CardJwsError::TooManySignatures(MAX_AGENT_CARD_SIGNATURES + 1)
+        );
+    }
+
+    #[test]
+    fn verify_raw_agent_card_jws_accepts_valid_and_rejects_duplicate_keys() {
+        let sk = test_key(33);
+        let vk = sk.verifying_key();
+        let mut card = public_agent_card("https://agent.example").expect("card");
+        attach_agent_card_signature(&mut card, "k-raw", &sk).expect("sign");
+        let raw = serde_json::to_vec(&card).expect("serialize");
+
+        let (parsed, kids) =
+            verify_raw_agent_card_jws(&raw, |k| (k == "k-raw").then_some(vk)).expect("valid raw");
+        assert_eq!(parsed.name, "ai-memory");
+        assert_eq!(kids, vec!["k-raw"]);
+
+        // Inject duplicate top-level key before deserialization.
+        let raw_str = String::from_utf8(raw).expect("utf8");
+        let dup_raw = raw_str.replacen(
+            r#""name":"ai-memory""#,
+            r#""name":"evil","name":"ai-memory""#,
+            1,
+        );
+        let err = verify_raw_agent_card_jws(dup_raw.as_bytes(), |_| Some(vk))
+            .expect_err("duplicate key must fail");
+        assert_eq!(err, CardJwsError::DuplicateJsonKey("name".to_string()));
+
+        // Duplicate key inside protected header must also fail.
+        let mut dup_hdr_card = public_agent_card("https://agent.example").expect("card");
+        let bad_prot = URL_SAFE_NO_PAD.encode(br#"{"alg":"none","alg":"EdDSA","kid":"k-raw"}"#);
+        let payload_jcs = public_agent_card_jcs(&dup_hdr_card).expect("jcs");
+        let input = signing_input(&bad_prot, &payload_jcs);
+        dup_hdr_card.signatures = Some(vec![AgentCardSignature {
+            protected: bad_prot,
+            signature: URL_SAFE_NO_PAD.encode(sk.sign(&input).to_bytes()),
+            header: None,
+        }]);
+        let err = verify_signed_agent_card(&dup_hdr_card, |_| Some(vk))
+            .expect_err("dup protected key must fail");
+        assert_eq!(err, CardJwsError::DuplicateJsonKey("alg".to_string()));
     }
 }

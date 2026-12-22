@@ -533,6 +533,19 @@ failing `validate_agent_id` are logged at `warn` and dropped so a typo
 cannot lock the operator out. The role gate runs **after**
 `api_key_auth` — set `api_key` too for sensitive corpora.
 
+### `[a2a]` — Agent2Agent (A2A 1.0) discovery (CV-A4 Option B, #10813)
+
+```toml
+[a2a]
+public_agent_card = true   # default true; set false to return 404 on /.well-known/agent-card.json
+```
+
+Controls whether the strict-allowlist, RFC 8785 JCS + detached JWS (`EdDSA`)
+public Agent Card endpoint `GET /.well-known/agent-card.json` is served
+unauthenticated. Set `public_agent_card = false` to opt out (the endpoint
+returns `404 Not Found`); authenticated `GetExtendedAgentCard` on
+`POST /api/v1/a2a` remains available to credential-bound callers.
+
 ## Canonical resolver
 
 Every LLM / embedder / reranker / storage decision in the binary

@@ -16,7 +16,7 @@ a2a-lf = "=0.4.4"
 anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["clock", "serde"] }
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"

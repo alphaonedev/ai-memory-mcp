@@ -141,7 +141,7 @@ impl PostgresStore {
     pub(super) async fn a2a_delivery_min_retained_seq_pg(&self) -> StoreResult<i64> {
         const CTX: &str = "a2a_delivery_min_retained_seq";
         let row: Option<(i64,)> =
-            sqlx::query_as("SELECT min_retained_seq FROM a2a_delivery_meta WHERE singleton = 1")
+            sqlx::query_as(ai_memory_sal::sal_a2a::SQL_SELECT_MIN_RETAINED_SEQ)
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(|e| to_store_err(CTX, e))?;
@@ -171,13 +171,12 @@ impl PostgresStore {
             .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err(CTX, e))?;
-        let min_retained_seq: i64 = sqlx::query_as::<_, (i64,)>(
-            "SELECT min_retained_seq FROM a2a_delivery_meta WHERE singleton = 1",
-        )
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| to_store_err(CTX, e))?
-        .map_or(0, |r| r.0);
+        let min_retained_seq: i64 =
+            sqlx::query_as::<_, (i64,)>(ai_memory_sal::sal_a2a::SQL_SELECT_MIN_RETAINED_SEQ)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| to_store_err(CTX, e))?
+                .map_or(0, |r| r.0);
         let lagged = min_retained_seq > 0 && clamped_since < min_retained_seq;
         let rows: Vec<DeliveryTuple> = sqlx::query_as(
             "SELECT seq, message_id, task_id, recipient_agent_id, namespace, event_kind, created_at \

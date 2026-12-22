@@ -101,7 +101,7 @@ pub fn a2a_delivery_min_retained_seq(conn: &Connection) -> Result<i64> {
     use rusqlite::OptionalExtension as _;
     let seq: Option<i64> = conn
         .query_row(
-            "SELECT min_retained_seq FROM a2a_delivery_meta WHERE singleton = 1",
+            ai_memory_sal::sal_a2a::SQL_SELECT_MIN_RETAINED_SEQ,
             [],
             |r| r.get(0),
         )

@@ -24,6 +24,7 @@ pub mod lf {
             missing_docs,
             dead_code
         )]
+        #[deny(clippy::disallowed_methods)]
         pub mod v1 {
             include!("gen/lf.a2a.v1.rs");
         }

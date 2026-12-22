@@ -22,9 +22,8 @@ use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 
 use crate::a2a::{
-    A2A_DELIVERY_DEFAULT_LIMIT, A2A_PROTOCOL_VERSION, A2A_RPC_PATH, A2aDeliveryEventKind,
-    AGENT_CARD_PATH, HEADER_A2A_VERSION, NewA2aDeliveryEvent, now_timestamp,
-    verify_signed_agent_card,
+    A2A_DELIVERY_DEFAULT_LIMIT, A2A_PROTOCOL_VERSION, A2aDeliveryEventKind, AGENT_CARD_PATH,
+    HEADER_A2A_VERSION, NewA2aDeliveryEvent, now_timestamp, verify_signed_agent_card,
 };
 use crate::cli::CliOutput;
 
@@ -258,7 +257,7 @@ fn cmd_send(args: &A2aSendArgs, out: &mut CliOutput<'_>) -> Result<i32> {
     });
     let client = http_client(30)?;
     let resp = client
-        .post(format!("{base}{A2A_RPC_PATH}"))
+        .post(crate::a2a::rpc_url(&base))
         .header(HEADER_A2A_VERSION, A2A_PROTOCOL_VERSION)
         .header(crate::HEADER_API_KEY, key)
         .json(&payload)
@@ -420,7 +419,7 @@ fn cmd_card(args: &A2aCardArgs, out: &mut CliOutput<'_>) -> Result<i32> {
             "params": {},
         });
         client
-            .post(format!("{base}{A2A_RPC_PATH}"))
+            .post(crate::a2a::rpc_url(&base))
             .header(HEADER_A2A_VERSION, A2A_PROTOCOL_VERSION)
             .header(crate::HEADER_API_KEY, key)
             .json(&payload)

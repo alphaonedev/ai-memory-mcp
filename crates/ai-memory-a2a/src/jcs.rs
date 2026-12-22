@@ -14,11 +14,16 @@ use std::fmt;
 use serde::Serialize;
 use serde_json::{Number, Value};
 
+/// Maximum JSON container nesting depth accepted by [`canonical_jcs_bytes`].
+pub const MAX_JCS_DEPTH: usize = 64;
+
 /// Errors produced by [`canonical_jcs_bytes`] and [`to_jcs_bytes`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JcsError {
     /// A JSON number was floating-point or outside `i64`/`u64` integer range.
     NonIntegerNumber(String),
+    /// Nesting depth exceeded [`MAX_JCS_DEPTH`].
+    MaxDepthExceeded(usize),
     /// `serde_json::to_value` failed while converting a typed struct.
     Serialize(String),
 }
@@ -28,6 +33,9 @@ impl fmt::Display for JcsError {
         match self {
             Self::NonIntegerNumber(n) => {
                 write!(f, "JCS rejects non-integer JSON number: {n}")
+            }
+            Self::MaxDepthExceeded(max) => {
+                write!(f, "JCS nesting depth exceeded maximum of {max}")
             }
             Self::Serialize(msg) => write!(f, "JCS serialization failed: {msg}"),
         }
@@ -41,7 +49,8 @@ impl std::error::Error for JcsError {}
 ///
 /// # Errors
 ///
-/// Returns [`JcsError::Serialize`] if `value` fails to convert to JSON, or
+/// Returns [`JcsError::Serialize`] if `value` fails to convert to JSON,
+/// [`JcsError::MaxDepthExceeded`] if nesting exceeds [`MAX_JCS_DEPTH`], or
 /// [`JcsError::NonIntegerNumber`] if any nested number is floating-point or
 /// outside integer range.
 pub fn to_jcs_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, JcsError> {
@@ -54,14 +63,17 @@ pub fn to_jcs_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, JcsError> {
 /// - Object keys sorted by UTF-16 code unit sequence (RFC 8785 §3.2.3).
 /// - Minimal JSON string escaping (RFC 8785 §3.2.2.2).
 /// - Strictly integer numbers only (rejects all floats).
+/// - Container nesting depth bounded at [`MAX_JCS_DEPTH`].
 ///
 /// # Errors
 ///
-/// Returns [`JcsError::NonIntegerNumber`] if any number in `value` is not an
-/// exact `i64` or `u64` integer (including `1.0`, `1.5`, `-0.0`, or `1e5`).
+/// Returns [`JcsError::MaxDepthExceeded`] when nesting exceeds
+/// [`MAX_JCS_DEPTH`], or [`JcsError::NonIntegerNumber`] if any number in
+/// `value` is not an exact `i64` or `u64` integer (including `1.0`, `1.5`,
+/// `-0.0`, or `1e5`).
 pub fn canonical_jcs_bytes(value: &Value) -> Result<Vec<u8>, JcsError> {
     let mut out = Vec::new();
-    write_jcs_value(value, &mut out)?;
+    write_jcs_value(value, &mut out, 0)?;
     Ok(out)
 }
 
@@ -82,7 +94,7 @@ fn cmp_utf16(a: &str, b: &str) -> Ordering {
     }
 }
 
-fn write_jcs_value(value: &Value, out: &mut Vec<u8>) -> Result<(), JcsError> {
+fn write_jcs_value(value: &Value, out: &mut Vec<u8>, depth: usize) -> Result<(), JcsError> {
     match value {
         Value::Null => out.extend_from_slice(b"null"),
         Value::Bool(true) => out.extend_from_slice(b"true"),
@@ -90,16 +102,22 @@ fn write_jcs_value(value: &Value, out: &mut Vec<u8>) -> Result<(), JcsError> {
         Value::Number(n) => write_jcs_number(n, out)?,
         Value::String(s) => write_jcs_string(s, out),
         Value::Array(items) => {
+            if depth >= MAX_JCS_DEPTH {
+                return Err(JcsError::MaxDepthExceeded(MAX_JCS_DEPTH));
+            }
             out.push(b'[');
             for (idx, item) in items.iter().enumerate() {
                 if idx > 0 {
                     out.push(b',');
                 }
-                write_jcs_value(item, out)?;
+                write_jcs_value(item, out, depth + 1)?;
             }
             out.push(b']');
         }
         Value::Object(map) => {
+            if depth >= MAX_JCS_DEPTH {
+                return Err(JcsError::MaxDepthExceeded(MAX_JCS_DEPTH));
+            }
             let mut entries: Vec<(&String, &Value)> = map.iter().collect();
             entries.sort_by(|(ka, _), (kb, _)| cmp_utf16(ka, kb));
             out.push(b'{');
@@ -109,7 +127,7 @@ fn write_jcs_value(value: &Value, out: &mut Vec<u8>) -> Result<(), JcsError> {
                 }
                 write_jcs_string(k, out);
                 out.push(b':');
-                write_jcs_value(v, out)?;
+                write_jcs_value(v, out, depth + 1)?;
             }
             out.push(b'}');
         }
@@ -223,5 +241,19 @@ mod tests {
 
         let err = to_jcs_bytes(&1.25_f64).expect_err("float rejected");
         assert!(matches!(err, JcsError::NonIntegerNumber(_)));
+    }
+
+    #[test]
+    fn rejects_nesting_beyond_max_jcs_depth() {
+        let mut at_limit = Value::Null;
+        for _ in 0..MAX_JCS_DEPTH {
+            at_limit = Value::Array(vec![at_limit]);
+        }
+        assert!(canonical_jcs_bytes(&at_limit).is_ok());
+
+        let too_deep = Value::Array(vec![at_limit]);
+        let err = canonical_jcs_bytes(&too_deep).expect_err("depth 65 must fail");
+        assert_eq!(err, JcsError::MaxDepthExceeded(MAX_JCS_DEPTH));
+        assert!(err.to_string().contains("64"));
     }
 }
