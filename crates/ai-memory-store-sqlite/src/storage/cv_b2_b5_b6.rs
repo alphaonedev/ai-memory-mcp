@@ -4,19 +4,19 @@
 //! v1.1.0 `v110` (#10765, #10806) — SQLite storage implementation for:
 //! - `CV-B2` Option B: additive metadata columns on `memories` + 1:1
 //!   `memory_payloads` BLOB sidecar (keeping `memories.content TEXT NOT NULL DEFAULT ''`
-//!   intact) + validation triggers + `#10040` attestation fold over
+//!   intact) + validation/orphan-sidecar triggers + `#10040` attestation fold over
 //!   `(payload_encoding, payload_blake3_digest)`.
-//! - `CV-B5` Option A: `sovereign_clearance_grants` table + `BEFORE UPDATE`
-//!   monotonic `sovereign_class` downgrade refusal trigger.
+//! - `CV-B5` Option A: append-only `sovereign_clearance_grants` + single-use
+//!   `sovereign_clearance_consumptions` ledger + `BEFORE UPDATE` monotonic
+//!   `sovereign_class` downgrade refusal trigger.
 //! - `CV-B6` Option A: forward-only append rollback persistence cloning
 //!   `v1` → new `v3` row (`rollback_of = v1`, `superseded_by = NULL`,
-//!   `v2.superseded_by = v3`) with visited-set cycle safety and `M-15`
-//!   `operator_signed` constitutional protection.
+//!   `v2.superseded_by = v3`) with visited-set cycle safety, skipping rolled-back
+//!   predecessors, and `M-15` `operator_signed` constitutional protection.
 
 use std::collections::HashSet;
 
 use anyhow::{Context, Result, anyhow};
-use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use uuid::Uuid;
 
@@ -25,6 +25,7 @@ use ai_memory_core::models::payload_encoding::{
 };
 use ai_memory_core::models::sovereign_class::ClassificationLevel;
 use ai_memory_core::models::verifier_kind::{QuorumProfile, VerifierKind};
+use ai_memory_core::models::write_clock::WriteClock;
 use ai_memory_sal::sal_v110::{
     COL_OPERATOR_SIGNED, COL_PAYLOAD_BLAKE3_DIGEST, COL_PAYLOAD_ENCODING, COL_QUARANTINED_UNTIL,
     COL_ROLLBACK_OF, COL_SOVEREIGN_CLASS, COL_VERIFIER_KIND, COL_VERIFIER_MODEL_FAMILY,
@@ -116,11 +117,13 @@ pub(super) fn migrate_v110(conn: &Connection) -> Result<()> {
 /// sidecar (`CV-B2`), returning the record including its `#10040` attestation
 /// fold over `(payload_encoding, payload_blake3_digest)`.
 ///
-/// Keeps `memories.content TEXT NOT NULL DEFAULT ''` intact (`""` for sidecar
-/// encodings, UTF-8 text for [`MemoryPayload::Text`]).
+/// Runs atomically inside `BEGIN IMMEDIATE` so any trigger refusal (e.g. a
+/// silent `sovereign_class` downgrade) rolls back the sidecar `DELETE` and
+/// leaves the prior sidecar intact (`W2-S2/C3`).
 ///
 /// # Errors
-/// Propagates JSON-encoding, SQLite trigger validation, or I/O errors.
+/// Propagates record-stop refusal, JSON-encoding, SQLite trigger validation,
+/// or I/O errors.
 pub fn store_memory_payload(
     conn: &Connection,
     memory_id: &str,
@@ -129,6 +132,7 @@ pub fn store_memory_payload(
     verifier_kind: Option<VerifierKind>,
     verifier_model_family: Option<&str>,
 ) -> Result<MemoryPayloadRecord> {
+    super::record_stop::gate_storage_conn_rusqlite(conn)?;
     let rec = build_memory_payload_record(
         memory_id,
         payload,
@@ -138,16 +142,20 @@ pub fn store_memory_payload(
     )?;
     let vk_int = rec.verifier_kind.map(|k| i64::from(k.as_byte()));
 
+    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let c: &Connection = &tx;
+
     // Clear any prior sidecar row BEFORE updating `payload_encoding` back to
-    // `utf8_text` so the sidecar validation trigger never sees a stale blob.
+    // `utf8_text` so the sidecar validation and orphan triggers never fire on
+    // a legitimate transition; rolls back automatically if `UPDATE` refuses.
     if rec.sidecar_bytes.is_none() {
-        conn.execute(
+        c.execute(
             "DELETE FROM memory_payloads WHERE memory_id = ?1",
             params![memory_id],
         )?;
     }
 
-    let updated = conn.execute(
+    let updated = c.execute(
         "UPDATE memories SET \
              content = ?1, \
              payload_encoding = ?2, \
@@ -171,18 +179,19 @@ pub fn store_memory_payload(
     }
 
     if let Some(ref bytes) = rec.sidecar_bytes {
-        conn.execute(
+        c.execute(
             "INSERT INTO memory_payloads (memory_id, payload_bytes) VALUES (?1, ?2) \
              ON CONFLICT(memory_id) DO UPDATE SET payload_bytes = excluded.payload_bytes",
             params![memory_id, bytes.as_slice()],
         )?;
     }
+    tx.commit()?;
     Ok(rec)
 }
 
 /// Load and BLAKE3-verify a typed [`MemoryPayload`] and its `#10040`
-/// attestation fold (`CV-B2`). Fails closed on unknown encoding, missing
-/// sidecar blob, or digest mismatch.
+/// attestation fold (`CV-B2`). Fails closed on unknown encoding, non-canonical
+/// classification token, missing sidecar blob, or digest mismatch.
 ///
 /// # Errors
 /// Propagates SQLite, decode, or digest-verification errors.
@@ -219,7 +228,7 @@ pub fn load_memory_payload(
     };
 
     let encoding = PayloadEncoding::from_str_strict(&enc_raw)?;
-    let sovereign_class = ClassificationLevel::from_str_strict(&class_raw)?;
+    let sovereign_class = ClassificationLevel::from_str_canonical(&class_raw)?;
     let verifier_kind = match vk_opt {
         None => None,
         Some(v) => {
@@ -291,13 +300,14 @@ pub fn load_memory_payload(
     Ok(Some((payload, rec)))
 }
 
-/// Record a dual-operator clearance grant in `sovereign_clearance_grants`
-/// linking a non-empty `audit_event_id` so the `CV-B5` SQL `BEFORE UPDATE`
-/// trigger permits a reviewed classification downgrade.
+/// Record an append-only, single-use dual-operator clearance grant in
+/// `sovereign_clearance_grants` linking a non-empty `audit_event_id` so the
+/// `CV-B5` SQL `BEFORE UPDATE` trigger permits one reviewed classification
+/// downgrade.
 ///
 /// # Errors
-/// Fails closed if `op1_pubkey == op2_pubkey`, any key is empty, or
-/// `audit_event_id` is blank.
+/// Fails closed on record-stop, if `op1_pubkey == op2_pubkey`, any key is
+/// empty, or `audit_event_id` is blank.
 pub fn record_clearance_grant(
     conn: &Connection,
     grant_id: &str,
@@ -307,6 +317,7 @@ pub fn record_clearance_grant(
     op2_pubkey: &[u8],
     audit_event_id: &str,
 ) -> Result<()> {
+    super::record_stop::gate_storage_conn_rusqlite(conn)?;
     if op1_pubkey.is_empty() || op2_pubkey.is_empty() || op1_pubkey == op2_pubkey {
         return Err(anyhow!(
             "sovereign clearance grant requires two distinct non-empty operator pubkeys"
@@ -317,7 +328,7 @@ pub fn record_clearance_grant(
             "sovereign clearance grant requires a non-empty audit_event_id"
         ));
     }
-    let now = Utc::now().to_rfc3339();
+    let now = WriteClock::now()?.canonical();
     conn.execute(
         "INSERT INTO sovereign_clearance_grants \
              (id, memory_id, target_class, op1_pubkey, op2_pubkey, audit_event_id, created_at) \
@@ -338,7 +349,7 @@ pub fn record_clearance_grant(
 /// Append a `D7` outcome row into the append-only `skill_outcomes` table (`CV-B6`).
 ///
 /// # Errors
-/// Propagates SQLite constraint/foreign-key errors.
+/// Propagates record-stop refusal or SQLite constraint/foreign-key errors.
 #[allow(clippy::too_many_arguments)]
 pub fn record_skill_outcome(
     conn: &Connection,
@@ -351,7 +362,8 @@ pub fn record_skill_outcome(
     suite_tag: i64,
     signature: Option<&[u8]>,
 ) -> Result<()> {
-    let now = Utc::now().to_rfc3339();
+    super::record_stop::gate_storage_conn_rusqlite(conn)?;
+    let now = WriteClock::now()?.canonical();
     conn.execute(
         "INSERT INTO skill_outcomes \
              (id, skill_id, skill_version, verifier_kind, pass, metric_ref, \
@@ -379,20 +391,33 @@ pub fn record_skill_outcome(
 }
 
 /// Walk `superseded_by` backward from `head_id` with a `HashSet` visited-set
-/// cycle guard (`CV-B6`) and return the immediate predecessor id if any.
+/// cycle guard (`CV-B6`), skipping rolled-back predecessors (`rollback_of IS NOT NULL`)
+/// so chained rollbacks target the last original non-rollback version.
 fn immediate_predecessor_cycle_safe(conn: &Connection, head_id: &str) -> Option<String> {
     let mut visited = HashSet::new();
     visited.insert(head_id.to_string());
-    let prev: Option<String> = conn
-        .query_row(
-            "SELECT id FROM skills WHERE superseded_by = ?1 LIMIT 1",
-            params![head_id],
-            |r| r.get(0),
-        )
-        .ok();
-    match prev {
-        Some(p) if visited.insert(p.clone()) => Some(p),
-        _ => None,
+    let mut cursor = head_id.to_string();
+    loop {
+        let prev: Option<(String, Option<String>)> = conn
+            .query_row(
+                "SELECT id, rollback_of FROM skills \
+                 WHERE superseded_by = ?1 \
+                 ORDER BY created_at DESC, id DESC \
+                 LIMIT 1",
+                params![cursor],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        let Some((prev_id, rollback_of)) = prev else {
+            return None;
+        };
+        if !visited.insert(prev_id.clone()) {
+            return None;
+        }
+        if rollback_of.is_none() {
+            return Some(prev_id);
+        }
+        cursor = prev_id;
     }
 }
 
@@ -404,7 +429,7 @@ fn immediate_predecessor_cycle_safe(conn: &Connection, head_id: &str) -> Option<
 /// [`SkillRollbackPersistence::Refused`] with zero database mutations.
 ///
 /// # Errors
-/// Propagates SQLite transaction or I/O errors.
+/// Propagates record-stop refusal or SQLite transaction / I/O errors.
 pub fn append_skill_rollback_v3(
     conn: &Connection,
     namespace: &str,
@@ -414,6 +439,7 @@ pub fn append_skill_rollback_v3(
     cooldown_secs: u64,
     clamp_abs_fixed: i64,
 ) -> Result<SkillRollbackPersistence> {
+    super::record_stop::gate_storage_conn_rusqlite(conn)?;
     let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let c: &Connection = &tx;
 
@@ -422,6 +448,7 @@ pub fn append_skill_rollback_v3(
             "SELECT id, operator_signed, quarantined_until \
              FROM skills \
              WHERE namespace = ?1 AND name = ?2 AND superseded_by IS NULL \
+             ORDER BY created_at DESC, id DESC \
              LIMIT 1",
             params![namespace, name],
             |r| {
@@ -554,491 +581,5 @@ pub fn append_skill_rollback_v3(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use ai_memory_sal::sal_v110::{DEFAULT_DELTA_CLAMP_FIXED, DEFAULT_QUARANTINE_COOLDOWN_SECS};
-
-    fn open_memory() -> Result<Connection> {
-        let conn = Connection::open_in_memory()?;
-        conn.execute_batch(crate::storage::migrations::SCHEMA)?;
-        conn.execute("DELETE FROM schema_version", [])?;
-        conn.execute("INSERT INTO schema_version (version) VALUES (0)", [])?;
-        crate::storage::migrations::migrate(&conn)?;
-        Ok(conn)
-    }
-
-    fn insert_base_memory(conn: &Connection, id: &str, content: &str) {
-        conn.execute(
-            "INSERT INTO memories (id, tier, namespace, title, content, created_at, updated_at) \
-             VALUES (?1, 'long', 'global', ?1, ?2, '2026-12-22T00:00:00Z', '2026-12-22T00:00:00Z')",
-            params![id, content],
-        )
-        .unwrap();
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn insert_skill(
-        conn: &Connection,
-        id: &str,
-        ns: &str,
-        name: &str,
-        desc: &str,
-        body: &[u8],
-        operator_signed: bool,
-        superseded_by: Option<&str>,
-    ) {
-        conn.execute(
-            "INSERT INTO skills \
-                 (id, namespace, name, description, body_blob, digest, created_at, \
-                  superseded_by, operator_signed) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1000, ?7, ?8)",
-            params![
-                id,
-                ns,
-                name,
-                desc,
-                body,
-                &[0xaa_u8; 32][..],
-                superseded_by,
-                i64::from(operator_signed)
-            ],
-        )
-        .unwrap();
-    }
-
-    fn llm_sample(
-        family: Option<&str>,
-        pk: &[u8],
-        attested: bool,
-        pass: bool,
-        delta: i64,
-    ) -> SkillOutcomeSample {
-        SkillOutcomeSample {
-            verifier_kind: VerifierKind::DistinctModelFamily,
-            model_family: family.map(ToOwned::to_owned),
-            verifier_pubkey: pk.to_vec(),
-            family_attested: attested,
-            pass,
-            score_delta_fixed: delta,
-        }
-    }
-
-    #[test]
-    fn v110_migration_is_idempotent_and_keeps_content_column() {
-        let conn = open_memory().unwrap();
-        // Re-running migrate_v110 must succeed idempotently.
-        migrate_v110(&conn).unwrap();
-        migrate_v110(&conn).unwrap();
-
-        let cols = existing_columns(&conn, "memories").unwrap();
-        for required in [
-            "content",
-            COL_PAYLOAD_ENCODING,
-            COL_PAYLOAD_BLAKE3_DIGEST,
-            COL_SOVEREIGN_CLASS,
-            COL_VERIFIER_KIND,
-            COL_VERIFIER_MODEL_FAMILY,
-        ] {
-            assert!(cols.contains(required), "missing memories.{required}");
-        }
-    }
-
-    #[test]
-    fn cv_b2_payload_sidecar_cascade_triggers_and_attestation_fold() {
-        let conn = open_memory().unwrap();
-        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        insert_base_memory(&conn, "m-bin", "old");
-
-        let raw = vec![0xde, 0xad, 0xbe, 0xef];
-        let payload = MemoryPayload::BinaryBlob(raw.clone());
-        let stored = store_memory_payload(
-            &conn,
-            "m-bin",
-            &payload,
-            ClassificationLevel::Restricted,
-            Some(VerifierKind::DistinctModelFamily),
-            Some("anthropic/claude-opus-4"),
-        )
-        .unwrap();
-        assert_eq!(stored.content_projection, "");
-        assert_eq!(
-            stored.attestation_fold,
-            compute_payload_attest_fold(PayloadEncoding::BinaryBlob, &stored.payload_blake3_digest)
-        );
-
-        let (loaded, lrec) = load_memory_payload(&conn, "m-bin").unwrap().unwrap();
-        assert_eq!(loaded, payload);
-        assert_eq!(lrec.content_projection, "");
-        assert_eq!(lrec.verifier_model_family.as_deref(), Some("claude"));
-        assert_eq!(lrec.attestation_fold, stored.attestation_fold);
-
-        // Tampered sidecar bytes must fail closed on load (BLAKE3 mismatch).
-        conn.execute(
-            "UPDATE memory_payloads SET payload_bytes = ?1 WHERE memory_id = 'm-bin'",
-            params![&[0xde_u8, 0xad, 0xbe, 0x00][..]],
-        )
-        .unwrap();
-        assert!(load_memory_payload(&conn, "m-bin").is_err());
-
-        // ON DELETE CASCADE drops the 1:1 sidecar row automatically.
-        conn.execute("DELETE FROM memories WHERE id = 'm-bin'", [])
-            .unwrap();
-        let sidecar_count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM memory_payloads WHERE memory_id = 'm-bin'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(sidecar_count, 0);
-
-        // Trigger refuses attaching a sidecar row to a utf8_text memory.
-        insert_base_memory(&conn, "m-txt", "plain");
-        assert!(
-            conn.execute(
-                "INSERT INTO memory_payloads (memory_id, payload_bytes) VALUES ('m-txt', X'0102')",
-                [],
-            )
-            .is_err()
-        );
-        // Trigger refuses invalid verifier_kind and digest length.
-        assert!(
-            conn.execute(
-                "UPDATE memories SET verifier_kind = 9 WHERE id = 'm-txt'",
-                [],
-            )
-            .is_err()
-        );
-        assert!(
-            conn.execute(
-                "UPDATE memories SET payload_blake3_digest = X'0102' WHERE id = 'm-txt'",
-                [],
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn cv_b5_sovereign_class_trigger_blocks_silent_downgrade_and_allows_dual_op() {
-        let conn = open_memory().unwrap();
-        insert_base_memory(&conn, "m-sov", "secret");
-
-        // Default is restricted; silent downgrade to internal MUST abort.
-        assert!(
-            conn.execute(
-                "UPDATE memories SET sovereign_class = 'internal' WHERE id = 'm-sov'",
-                [],
-            )
-            .is_err()
-        );
-
-        // Same-key or empty-audit clearance grant MUST be rejected.
-        assert!(
-            record_clearance_grant(
-                &conn,
-                "g-bad-1",
-                "m-sov",
-                ClassificationLevel::Internal,
-                b"pk-1",
-                b"pk-1",
-                "evt-1",
-            )
-            .is_err()
-        );
-        assert!(
-            record_clearance_grant(
-                &conn,
-                "g-bad-2",
-                "m-sov",
-                ClassificationLevel::Internal,
-                b"pk-1",
-                b"pk-2",
-                "   ",
-            )
-            .is_err()
-        );
-
-        // Valid dual-operator clearance grant allows ONLY that target class.
-        record_clearance_grant(
-            &conn,
-            "g-ok",
-            "m-sov",
-            ClassificationLevel::Internal,
-            b"pk-1",
-            b"pk-2",
-            "audit-evt-42",
-        )
-        .unwrap();
-        assert!(
-            conn.execute(
-                "UPDATE memories SET sovereign_class = 'public' WHERE id = 'm-sov'",
-                [],
-            )
-            .is_err()
-        );
-        conn.execute(
-            "UPDATE memories SET sovereign_class = 'internal' WHERE id = 'm-sov'",
-            [],
-        )
-        .unwrap();
-
-        // Upgrades (internal -> restricted) are always permitted without a grant.
-        conn.execute(
-            "UPDATE memories SET sovereign_class = 'restricted' WHERE id = 'm-sov'",
-            [],
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn cv_b6_forward_only_rollback_clones_v1_protects_m15_and_handles_cycles() {
-        let conn = open_memory().unwrap();
-        insert_skill(
-            &conn, "sk-v1", "global", "deploy", "v1-desc", b"v1-body", false, None,
-        );
-        conn.execute(
-            "INSERT INTO skill_resources (skill_id, resource_path, resource_kind, content_blob) \
-             VALUES ('sk-v1', 'scripts/run.sh', 'script', X'aabb')",
-            [],
-        )
-        .unwrap();
-        insert_skill(
-            &conn, "sk-v2", "global", "deploy", "v2-desc", b"v2-body", false, None,
-        );
-        conn.execute(
-            "UPDATE skills SET superseded_by = 'sk-v2' WHERE id = 'sk-v1'",
-            [],
-        )
-        .unwrap();
-
-        // Only 2 independent outcomes -> refused, zero writes.
-        record_skill_outcome(
-            &conn,
-            "o1",
-            "sk-v2",
-            2,
-            &llm_sample(Some("claude"), b"k1", true, false, -5_000),
-            "bench",
-            "gen-1",
-            0,
-            None,
-        )
-        .unwrap();
-        record_skill_outcome(
-            &conn,
-            "o2",
-            "sk-v2",
-            2,
-            &llm_sample(Some("claude-haiku-4"), b"k2", true, false, -5_000), // echo!
-            "bench",
-            "gen-1",
-            0,
-            None,
-        )
-        .unwrap();
-        record_skill_outcome(
-            &conn,
-            "o3",
-            "sk-v2",
-            2,
-            &llm_sample(Some("gemini"), b"k3", true, false, -5_000),
-            "bench",
-            "gen-1",
-            0,
-            None,
-        )
-        .unwrap();
-
-        // skill_outcomes is append-only (UPDATE/DELETE refused by trigger).
-        assert!(
-            conn.execute("UPDATE skill_outcomes SET pass = 1 WHERE id = 'o1'", [])
-                .is_err()
-        );
-        assert!(
-            conn.execute("DELETE FROM skill_outcomes WHERE id = 'o1'", [])
-                .is_err()
-        );
-
-        let refused = append_skill_rollback_v3(
-            &conn,
-            "global",
-            "deploy",
-            QuorumProfile::HardEnforced,
-            2_000,
-            DEFAULT_QUARANTINE_COOLDOWN_SECS,
-            DEFAULT_DELTA_CLAMP_FIXED,
-        )
-        .unwrap();
-        assert_eq!(
-            refused,
-            SkillRollbackPersistence::Refused(RollbackDecision::InsufficientIndependentEvidence {
-                independent_count: 2,
-                required: 3,
-            })
-        );
-
-        // Add 3rd independent outcome (deterministic tool) -> forward-only append v3.
-        record_skill_outcome(
-            &conn,
-            "o4",
-            "sk-v2",
-            2,
-            &SkillOutcomeSample {
-                verifier_kind: VerifierKind::DeterministicTool,
-                model_family: None,
-                verifier_pubkey: b"tool-1".to_vec(),
-                family_attested: false,
-                pass: true,
-                score_delta_fixed: 1_000,
-            },
-            "bench",
-            "gen-1",
-            0,
-            None,
-        )
-        .unwrap();
-
-        let rolled = append_skill_rollback_v3(
-            &conn,
-            "global",
-            "deploy",
-            QuorumProfile::HardEnforced,
-            2_000,
-            DEFAULT_QUARANTINE_COOLDOWN_SECS,
-            DEFAULT_DELTA_CLAMP_FIXED,
-        )
-        .unwrap();
-        let SkillRollbackPersistence::RolledBack {
-            new_skill_id,
-            rollback_of,
-            prior_head_id,
-            independent_count,
-            negative_count,
-            net_delta_fixed,
-            quarantine_until_epoch_secs,
-        } = rolled
-        else {
-            panic!("expected RolledBack, got {rolled:?}");
-        };
-        assert_eq!(rollback_of, "sk-v1");
-        assert_eq!(prior_head_id, "sk-v2");
-        assert_eq!(independent_count, 3);
-        assert_eq!(negative_count, 2);
-        assert_eq!(net_delta_fixed, -9_000);
-        assert_eq!(quarantine_until_epoch_secs, 5_600);
-
-        // Verify v3 clones v1 verbatim, v3.superseded_by IS NULL, v2.superseded_by = v3,
-        // and v1 is untouched.
-        let (v3_desc, v3_body, v3_sup, v3_rb): (String, Vec<u8>, Option<String>, Option<String>) =
-            conn.query_row(
-                "SELECT description, body_blob, superseded_by, rollback_of FROM skills WHERE id = ?1",
-                params![new_skill_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .unwrap();
-        assert_eq!(v3_desc, "v1-desc");
-        assert_eq!(v3_body, b"v1-body");
-        assert_eq!(v3_sup, None);
-        assert_eq!(v3_rb.as_deref(), Some("sk-v1"));
-
-        let v2_sup: Option<String> = conn
-            .query_row(
-                "SELECT superseded_by FROM skills WHERE id = 'sk-v2'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(v2_sup.as_deref(), Some(new_skill_id.as_str()));
-
-        let v1_sup: Option<String> = conn
-            .query_row(
-                "SELECT superseded_by FROM skills WHERE id = 'sk-v1'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(v1_sup.as_deref(), Some("sk-v2"));
-
-        // v1 resources were copied to v3.
-        let v3_res_count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM skill_resources WHERE skill_id = ?1",
-                params![new_skill_id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(v3_res_count, 1);
-
-        // Cooldown refuses immediate re-rollback on v3.
-        let cooling = append_skill_rollback_v3(
-            &conn,
-            "global",
-            "deploy",
-            QuorumProfile::HardEnforced,
-            2_500,
-            DEFAULT_QUARANTINE_COOLDOWN_SECS,
-            DEFAULT_DELTA_CLAMP_FIXED,
-        )
-        .unwrap();
-        assert_eq!(
-            cooling,
-            SkillRollbackPersistence::Refused(RollbackDecision::InCooldown {
-                quarantined_until_epoch_secs: 5_600
-            })
-        );
-
-        // M-15: operator_signed skill is NEVER rolled back.
-        insert_skill(
-            &conn,
-            "op-v1",
-            "global",
-            "const-skill",
-            "v1",
-            b"1",
-            true,
-            None,
-        );
-        insert_skill(
-            &conn,
-            "op-v2",
-            "global",
-            "const-skill",
-            "v2",
-            b"2",
-            true,
-            None,
-        );
-        conn.execute(
-            "UPDATE skills SET superseded_by = 'op-v2' WHERE id = 'op-v1'",
-            [],
-        )
-        .unwrap();
-        let m15 = append_skill_rollback_v3(
-            &conn,
-            "global",
-            "const-skill",
-            QuorumProfile::HardEnforced,
-            2_000,
-            DEFAULT_QUARANTINE_COOLDOWN_SECS,
-            DEFAULT_DELTA_CLAMP_FIXED,
-        )
-        .unwrap();
-        assert_eq!(
-            m15,
-            SkillRollbackPersistence::Refused(RollbackDecision::ProtectedConstitutional)
-        );
-
-        // Cycle safety: self-loop returns None instead of looping.
-        insert_skill(
-            &conn,
-            "cyc-1",
-            "global",
-            "cyc",
-            "c",
-            b"c",
-            false,
-            Some("cyc-1"),
-        );
-        assert_eq!(immediate_predecessor_cycle_safe(&conn, "cyc-1"), None);
-    }
-}
+#[path = "cv_b2_b5_b6_tests.rs"]
+mod tests;

@@ -2810,3 +2810,10 @@ ruling, ratified under adversarial review.
 - path: src/handlers/federation_signing_check/push_types.rs
 - path: src/handlers/federation_signing_check/sal_boundary_961_tests.rs
 - path: src/handlers/federation_signing_check/verify.rs
+
+### Amendment 2026-12-22
+
+- path: crates/ai-memory-federation/src/erasure_receipt_d12.rs
+- path: crates/ai-memory-federation/src/lib.rs
+- path: crates/ai-memory-federation/src/sovereign_gate_e1.rs
+- path: crates/ai-memory-federation/src/sync/broadcast_memory.rs

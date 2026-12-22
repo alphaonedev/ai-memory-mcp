@@ -850,8 +850,10 @@ mod tests {
     use ai_memory_security::envelopes::d12_crypto_erase::sign_crypto_erase_receipt_v1;
     use ed25519_dalek::SigningKey;
 
-    fn open_migrated_sqlite() -> Connection {
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+    fn open_migrated_sqlite() -> (tempfile::TempDir, Connection) {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let conn = crate::storage::open_armed(&dir.path().join("http_v110_test.db"))
+            .expect("open_armed sqlite");
         conn.execute_batch(ai_memory_store_sqlite::storage::migrations::schema::SCHEMA)
             .expect("schema");
         conn.execute("DELETE FROM schema_version", [])
@@ -859,7 +861,7 @@ mod tests {
         conn.execute("INSERT INTO schema_version (version) VALUES (0)", [])
             .expect("seed version");
         crate::storage::migrations::migrate(&conn).expect("migrate");
-        conn
+        (dir, conn)
     }
 
     fn seed_memory(conn: &Connection, id: &str, content: &str) {
@@ -895,7 +897,7 @@ mod tests {
 
     #[test]
     fn payload_put_and_get_roundtrip_and_refusals() {
-        let conn = open_migrated_sqlite();
+        let (_dir, conn) = open_migrated_sqlite();
         seed_memory(&conn, "m-v110-1", "legacy");
 
         // TypedJson keeps content == "" and writes sidecar + attestation fold.
@@ -997,7 +999,7 @@ mod tests {
 
     #[test]
     fn skill_outcome_and_rollback_v3_http_paths() {
-        let conn = open_migrated_sqlite();
+        let (_dir, conn) = open_migrated_sqlite();
         seed_skill(&conn, "sk-2", 2, None, false);
         seed_skill(&conn, "sk-1", 1, Some("sk-2"), false);
 
@@ -1065,7 +1067,7 @@ mod tests {
         assert_eq!(cd_val["code"], "in_cooldown");
 
         // Protected M-15 skill returns 403.
-        let conn2 = open_migrated_sqlite();
+        let (_dir2, conn2) = open_migrated_sqlite();
         seed_skill(&conn2, "sk-p2", 2, None, true);
         seed_skill(&conn2, "sk-p1", 1, Some("sk-p2"), false);
         let (p_status, p_val) = rollback_skill_sqlite(

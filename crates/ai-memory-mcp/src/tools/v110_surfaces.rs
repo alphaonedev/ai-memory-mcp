@@ -625,8 +625,10 @@ mod tests {
     use ai_memory_security::envelopes::d12_crypto_erase::sign_crypto_erase_receipt_v1;
     use ed25519_dalek::SigningKey;
 
-    fn open_migrated() -> Connection {
-        let conn = Connection::open_in_memory().expect("open");
+    fn open_migrated() -> (tempfile::TempDir, Connection) {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let conn = crate::storage::open_armed(&dir.path().join("mcp_v110_test.db"))
+            .expect("open_armed sqlite");
         conn.execute_batch(ai_memory_store_sqlite::storage::migrations::schema::SCHEMA)
             .expect("schema");
         conn.execute("DELETE FROM schema_version", [])
@@ -634,12 +636,12 @@ mod tests {
         conn.execute("INSERT INTO schema_version (version) VALUES (0)", [])
             .expect("seed version");
         crate::storage::migrations::migrate(&conn).expect("migrate");
-        conn
+        (dir, conn)
     }
 
     #[test]
     fn mcp_payload_outcome_rollback_d11_d12_roundtrip_and_refusals() {
-        let conn = open_migrated();
+        let (_dir, conn) = open_migrated();
         conn.execute(
             "INSERT INTO memories (id, tier, namespace, title, content, created_at, updated_at, sovereign_class) \
              VALUES ('mcp-m1', 'long', 'default', 'mcp-m1', 'old', '2026-12-22T00:00:00Z', '2026-12-22T00:00:00Z', 'internal')",

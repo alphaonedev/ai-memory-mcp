@@ -30,6 +30,46 @@ CREATE TABLE IF NOT EXISTS sovereign_clearance_grants (
 CREATE INDEX IF NOT EXISTS idx_sovereign_clearance_grants_mem_class
     ON sovereign_clearance_grants(memory_id, target_class);
 
+CREATE OR REPLACE FUNCTION sovereign_clearance_grants_append_only_v110() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'sovereign_clearance_grants is append-only';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS sovereign_clearance_grants_no_update_v110 ON sovereign_clearance_grants;
+CREATE TRIGGER sovereign_clearance_grants_no_update_v110
+BEFORE UPDATE ON sovereign_clearance_grants
+FOR EACH ROW EXECUTE FUNCTION sovereign_clearance_grants_append_only_v110();
+
+DROP TRIGGER IF EXISTS sovereign_clearance_grants_no_delete_v110 ON sovereign_clearance_grants;
+CREATE TRIGGER sovereign_clearance_grants_no_delete_v110
+BEFORE DELETE ON sovereign_clearance_grants
+FOR EACH ROW EXECUTE FUNCTION sovereign_clearance_grants_append_only_v110();
+
+-- Single-use consumption ledger preventing replay of a clearance grant.
+CREATE TABLE IF NOT EXISTS sovereign_clearance_consumptions (
+    grant_id     TEXT PRIMARY KEY REFERENCES sovereign_clearance_grants(id),
+    memory_id    TEXT NOT NULL,
+    target_class TEXT NOT NULL CHECK (target_class IN ('public', 'internal', 'confidential', 'restricted')),
+    consumed_at  TEXT NOT NULL
+);
+
+CREATE OR REPLACE FUNCTION sovereign_clearance_consumptions_append_only_v110() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'sovereign_clearance_consumptions is append-only';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS sovereign_clearance_consumptions_no_update_v110 ON sovereign_clearance_consumptions;
+CREATE TRIGGER sovereign_clearance_consumptions_no_update_v110
+BEFORE UPDATE ON sovereign_clearance_consumptions
+FOR EACH ROW EXECUTE FUNCTION sovereign_clearance_consumptions_append_only_v110();
+
+DROP TRIGGER IF EXISTS sovereign_clearance_consumptions_no_delete_v110 ON sovereign_clearance_consumptions;
+CREATE TRIGGER sovereign_clearance_consumptions_no_delete_v110
+BEFORE DELETE ON sovereign_clearance_consumptions
+FOR EACH ROW EXECUTE FUNCTION sovereign_clearance_consumptions_append_only_v110();
+
 -- CV-B2: validate additive metadata columns on INSERT/UPDATE.
 CREATE OR REPLACE FUNCTION memories_v110_validate() RETURNS trigger AS $$
 BEGIN
@@ -63,6 +103,23 @@ CREATE TRIGGER memories_v110_validate_update
 BEFORE UPDATE OF payload_encoding, sovereign_class, verifier_kind, payload_blake3_digest ON memories
 FOR EACH ROW EXECUTE FUNCTION memories_v110_validate();
 
+-- CV-B2: refuse switching `payload_encoding` to `utf8_text` while a sidecar row exists.
+CREATE OR REPLACE FUNCTION memories_payload_encoding_no_sidecar_orphan_v110_fn() RETURNS trigger AS $$
+BEGIN
+    IF NEW.payload_encoding = 'utf8_text' AND EXISTS (
+        SELECT 1 FROM memory_payloads p WHERE p.memory_id = NEW.id
+    ) THEN
+        RAISE EXCEPTION 'cannot change payload_encoding to utf8_text while memory_payloads sidecar exists';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS memories_payload_encoding_no_sidecar_orphan_v110 ON memories;
+CREATE TRIGGER memories_payload_encoding_no_sidecar_orphan_v110
+BEFORE UPDATE OF payload_encoding ON memories
+FOR EACH ROW EXECUTE FUNCTION memories_payload_encoding_no_sidecar_orphan_v110_fn();
+
 -- CV-B2: refuse attaching a binary sidecar row to a `utf8_text` memory.
 CREATE OR REPLACE FUNCTION memory_payloads_v110_validate() RETURNS trigger AS $$
 BEGIN
@@ -86,8 +143,8 @@ CREATE TRIGGER memory_payloads_v110_validate_update
 BEFORE UPDATE ON memory_payloads
 FOR EACH ROW EXECUTE FUNCTION memory_payloads_v110_validate();
 
--- CV-B5: refuse silent `sovereign_class` downgrade without a dual-operator
--- clearance grant recorded with a non-empty `audit_event_id`.
+-- CV-B5: refuse silent or replayed `sovereign_class` downgrade without an
+-- unconsumed dual-operator clearance grant with a non-empty `audit_event_id`.
 CREATE OR REPLACE FUNCTION memories_sovereign_class_monotonic_v110_fn() RETURNS trigger AS $$
 DECLARE
     old_rank INT;
@@ -113,6 +170,10 @@ BEGIN
           AND g.target_class = NEW.sovereign_class
           AND g.op1_pubkey <> g.op2_pubkey
           AND length(g.audit_event_id) > 0
+          AND NOT EXISTS (
+              SELECT 1 FROM sovereign_clearance_consumptions c
+              WHERE c.grant_id = g.id
+          )
     ) THEN
         RAISE EXCEPTION 'sovereign_class downgrade refused without dual-operator clearance grant';
     END IF;
@@ -125,7 +186,51 @@ CREATE TRIGGER memories_sovereign_class_monotonic_v110
 BEFORE UPDATE OF sovereign_class ON memories
 FOR EACH ROW EXECUTE FUNCTION memories_sovereign_class_monotonic_v110_fn();
 
--- CV-B6: parity `skills` + `skill_resources` + append-only `skill_outcomes`.
+-- CV-B5: consume the oldest matching clearance grant atomically on downgrade.
+CREATE OR REPLACE FUNCTION memories_sovereign_class_consume_grant_v110_fn() RETURNS trigger AS $$
+DECLARE
+    old_rank INT;
+    new_rank INT;
+BEGIN
+    old_rank := CASE OLD.sovereign_class
+        WHEN 'public' THEN 0
+        WHEN 'internal' THEN 1
+        WHEN 'confidential' THEN 2
+        WHEN 'restricted' THEN 3
+        ELSE 3
+    END;
+    new_rank := CASE NEW.sovereign_class
+        WHEN 'public' THEN 0
+        WHEN 'internal' THEN 1
+        WHEN 'confidential' THEN 2
+        WHEN 'restricted' THEN 3
+        ELSE -1
+    END;
+    IF new_rank < old_rank THEN
+        INSERT INTO sovereign_clearance_consumptions (grant_id, memory_id, target_class, consumed_at)
+        SELECT g.id, NEW.id, NEW.sovereign_class, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        FROM sovereign_clearance_grants g
+        WHERE g.memory_id = NEW.id
+          AND g.target_class = NEW.sovereign_class
+          AND g.op1_pubkey <> g.op2_pubkey
+          AND length(g.audit_event_id) > 0
+          AND NOT EXISTS (
+              SELECT 1 FROM sovereign_clearance_consumptions c
+              WHERE c.grant_id = g.id
+          )
+        ORDER BY g.created_at ASC, g.id ASC
+        LIMIT 1;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS memories_sovereign_class_consume_grant_v110 ON memories;
+CREATE TRIGGER memories_sovereign_class_consume_grant_v110
+AFTER UPDATE OF sovereign_class ON memories
+FOR EACH ROW EXECUTE FUNCTION memories_sovereign_class_consume_grant_v110_fn();
+
+-- CV-B6: parity `skills` (incl. v82 retire columns) + `skill_resources` + append-only `skill_outcomes`.
 CREATE TABLE IF NOT EXISTS skills (
     id                TEXT PRIMARY KEY,
     namespace         TEXT NOT NULL,
@@ -143,8 +248,15 @@ CREATE TABLE IF NOT EXISTS skills (
     superseded_by     TEXT REFERENCES skills(id),
     rollback_of       TEXT REFERENCES skills(id),
     operator_signed   SMALLINT NOT NULL DEFAULT 0 CHECK (operator_signed IN (0, 1)),
-    quarantined_until BIGINT
+    quarantined_until BIGINT,
+    retired_at        BIGINT,
+    retired_by        TEXT,
+    retire_reason     TEXT
 );
+
+ALTER TABLE skills ADD COLUMN IF NOT EXISTS retired_at BIGINT;
+ALTER TABLE skills ADD COLUMN IF NOT EXISTS retired_by TEXT;
+ALTER TABLE skills ADD COLUMN IF NOT EXISTS retire_reason TEXT;
 
 CREATE INDEX IF NOT EXISTS skills_namespace_name
     ON skills(namespace, name);
@@ -164,7 +276,7 @@ CREATE TABLE IF NOT EXISTS skill_resources (
 
 CREATE TABLE IF NOT EXISTS skill_outcomes (
     id                TEXT PRIMARY KEY,
-    skill_id          TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+    skill_id          TEXT NOT NULL REFERENCES skills(id) ON DELETE RESTRICT,
     skill_version     BIGINT NOT NULL,
     verifier_kind     SMALLINT NOT NULL CHECK (verifier_kind IN (1, 2, 3, 4)),
     pass              SMALLINT NOT NULL CHECK (pass IN (0, 1)),
