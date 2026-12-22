@@ -169,6 +169,20 @@ fn same_model_family_discount_blocks_monoculture_established() {
 }
 
 #[test]
+fn missing_author_model_family_earns_zero_weight_m13() {
+    let init = CorroborationRecord::initial(Some("ai:no-fam"), None, 2, 0.5);
+    assert_eq!(init.effective_weight, 0.0);
+    assert!(init.distinct_model_families.is_empty());
+
+    let boot = CorroborationRecord::from_metadata_or_bootstrap(
+        &json!({ "agent_id": "ai:no-fam" }),
+        ResolvedCorroborationConfig::default(),
+    );
+    assert_eq!(boot.effective_weight, 0.0);
+    assert!(boot.distinct_model_families.is_empty());
+}
+
+#[test]
 fn operator_endorsement_promotes_directly_to_established() {
     let mut rec = CorroborationRecord::initial(Some("ai:worker"), Some("claude"), 3, 0.5);
     let (prev, next) = rec

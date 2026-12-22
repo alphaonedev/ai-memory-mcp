@@ -520,8 +520,13 @@ pub(super) fn run_local_with_hooks(
     // hard-on under asi-hard or federated/multi-node; loud Warning notice on
     // local singleton SQLite.
     let m13_asi_hard = crate::security_profile::is_asi_hard();
+    let m13_pg_multi_node = crate::store_url::resolve_store_url(None)
+        .ok()
+        .flatten()
+        .is_some_and(|u| crate::store_url::is_postgres_url(&u));
     let m13_federated =
         crate::enterprise_federation_posture::enterprise_federation_posture_required()
+            || m13_pg_multi_node
             || peer_report.outbound_peers == crate::federation::peer_posture::Observation::Present
             || peer_report.inbound_bindings
                 == crate::federation::peer_posture::Observation::Present;

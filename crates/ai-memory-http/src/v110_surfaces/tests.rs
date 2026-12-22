@@ -1,0 +1,459 @@
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Unit and negative security tests for hardened HTTP `v110_surfaces`.
+
+use axum::http::StatusCode;
+use ed25519_dalek::SigningKey;
+use rusqlite::Connection;
+use serde_json::json;
+
+use ai_memory_core::models::sovereign_class::ClassificationLevel;
+use ai_memory_core::models::verifier_kind::VerifierKind;
+use ai_memory_sal::sal_v110::{
+    ERR_FORBIDDEN_OWNER, ERR_INVALID_CBOR, ERR_INVALID_SIGNATURE, ERR_MISSING_EXPECTED_ROOT,
+    ERR_MISSING_SIGNATURE, ERR_PAYLOAD_TOO_LARGE, ERR_SKILL_MISMATCH, ERR_UNENROLLED_PEER,
+    MAX_PAYLOAD_BYTES, ServerV110TrustContext, server_now_epoch_secs,
+};
+use ai_memory_security::envelopes::d7_skill_outcome::{SkillOutcomeV1, sign_skill_outcome_v1};
+use ai_memory_security::envelopes::d11_cross_org::{
+    CrossOrgAgreementV1, sign_cross_org_agreement_v1,
+};
+use ai_memory_security::envelopes::d12_crypto_erase::{
+    CryptoEraseReceiptV1, sign_crypto_erase_receipt_v1,
+};
+use ai_memory_security::identity::suite::SuiteId;
+
+use super::{
+    D11VerifyHttpRequest, D12VerifyHttpRequest, MemoryPayloadPutRequest, OperatorSignatureDto,
+    SkillOutcomeHttpRequest, SkillRollbackHttpRequest, load_payload_sqlite, record_outcome_sqlite,
+    rollback_skill_sqlite, store_payload_sqlite, verify_d11_agreement_json,
+    verify_d12_receipt_json,
+};
+
+fn open_migrated_sqlite() -> (tempfile::TempDir, Connection) {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let conn = crate::storage::open_armed(&dir.path().join("http_v110_test.db"))
+        .expect("open_armed sqlite");
+    conn.execute_batch(ai_memory_store_sqlite::storage::migrations::schema::SCHEMA)
+        .expect("schema");
+    conn.execute("DELETE FROM schema_version", [])
+        .expect("clear version");
+    conn.execute("INSERT INTO schema_version (version) VALUES (0)", [])
+        .expect("seed version");
+    crate::storage::migrations::migrate(&conn).expect("migrate");
+    (dir, conn)
+}
+
+fn seed_memory(conn: &Connection, id: &str, owner: &str, content: &str) {
+    let meta = json!({ "agent_id": owner }).to_string();
+    conn.execute(
+        "INSERT INTO memories (id, tier, namespace, title, content, metadata, created_at, updated_at, sovereign_class) \
+         VALUES (?1, 'long', 'default', ?1, ?2, ?3, '2026-12-22T00:00:00Z', '2026-12-22T00:00:00Z', 'internal')",
+        rusqlite::params![id, content, meta],
+    )
+    .expect("seed memory");
+}
+
+fn seed_skill(conn: &Connection, id: &str, name: &str, superseded_by: Option<&str>, signed: bool) {
+    conn.execute(
+        "INSERT INTO skills (id, namespace, name, description, body_blob, digest, created_at, \
+             superseded_by, operator_signed) \
+         VALUES (?1, 'default', ?2, 'desc', ?3, ?4, 1000, ?5, ?6)",
+        rusqlite::params![
+            id,
+            name,
+            b"body".as_slice(),
+            &[0xaa_u8; 32][..],
+            superseded_by,
+            i64::from(signed)
+        ],
+    )
+    .expect("seed skill");
+}
+
+fn seed_model_attestation(conn: &Connection, family: &str) {
+    conn.execute(
+        "INSERT INTO model_attestations (id, provider, model_ref, model_family, attest_level, agent_id, created_at) \
+         VALUES (?1, 'prov', 'm-1', ?2, 'loader_observed', 'agent-a', '2026-12-22T00:00:00Z')",
+        rusqlite::params![format!("att-{family}"), family],
+    )
+    .expect("seed model_attestations");
+}
+
+fn signed_outcome(
+    outcome_id: &str,
+    skill_id: &str,
+    sk: &SigningKey,
+    family: &str,
+) -> SkillOutcomeHttpRequest {
+    let created_at = "2026-12-22T00:00:00Z";
+    let rec = SkillOutcomeV1 {
+        skill_id,
+        skill_version: 2,
+        verifier_kind: VerifierKind::DistinctModelFamily,
+        pass: false,
+        metric_ref: "bench",
+        score_delta_fixed: -500,
+        model_generation: "gen-2",
+        suite_tag: SuiteId::Ed25519Sha256.tag(),
+        created_at,
+    };
+    let sig = sign_skill_outcome_v1(sk, &rec);
+    SkillOutcomeHttpRequest {
+        outcome_id: outcome_id.into(),
+        skill_version: 2,
+        verifier_kind: 4,
+        pass: false,
+        metric_ref: "bench".into(),
+        score_delta_fixed: -500,
+        model_family: Some(family.into()),
+        verifier_pubkey_hex: hex::encode(sk.verifying_key().to_bytes()),
+        model_generation: "gen-2".into(),
+        suite_tag: i64::try_from(SuiteId::Ed25519Sha256.tag()).expect("tag"),
+        created_at: created_at.into(),
+        signature_hex: hex::encode(sig),
+    }
+}
+
+#[test]
+fn payload_owner_check_caps_cbor_and_roundtrip() {
+    let (_dir, conn) = open_migrated_sqlite();
+    seed_memory(&conn, "m-v110-1", "alice", "legacy");
+
+    // Cross-owner IDOR refused with 403 on BOTH put and get.
+    let idor_put = store_payload_sqlite(
+        &conn,
+        "m-v110-1",
+        "mallory",
+        false,
+        &MemoryPayloadPutRequest {
+            encoding: "utf8_text".into(),
+            text: Some("pwn".into()),
+            json: None,
+            bytes_hex: None,
+            sovereign_class: "internal".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(idor_put.0, StatusCode::FORBIDDEN);
+    assert_eq!(idor_put.1, ERR_FORBIDDEN_OWNER);
+
+    let idor_get = load_payload_sqlite(&conn, "m-v110-1", "mallory", false).unwrap_err();
+    assert_eq!(idor_get.0, StatusCode::FORBIDDEN);
+
+    // Oversized hex rejected BEFORE hex::decode with 413.
+    let too_big = store_payload_sqlite(
+        &conn,
+        "m-v110-1",
+        "alice",
+        false,
+        &MemoryPayloadPutRequest {
+            encoding: "binary_blob".into(),
+            text: None,
+            json: None,
+            bytes_hex: Some("aa".repeat(MAX_PAYLOAD_BYTES + 1)),
+            sovereign_class: "internal".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(too_big.0, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(too_big.1, ERR_PAYLOAD_TOO_LARGE);
+
+    // Malformed / trailing StructuredCbor refused with 400.
+    let bad_cbor = store_payload_sqlite(
+        &conn,
+        "m-v110-1",
+        "alice",
+        false,
+        &MemoryPayloadPutRequest {
+            encoding: "structured_cbor".into(),
+            text: None,
+            json: None,
+            bytes_hex: Some("0102".into()), // two CBOR items -> trailing byte
+            sovereign_class: "internal".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(bad_cbor.0, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_cbor.1, ERR_INVALID_CBOR);
+
+    // Owner happy path + admin read.
+    let put = store_payload_sqlite(
+        &conn,
+        "m-v110-1",
+        "alice",
+        false,
+        &MemoryPayloadPutRequest {
+            encoding: "typed_json".into(),
+            text: None,
+            json: Some(json!({"k": "v"})),
+            bytes_hex: None,
+            sovereign_class: "restricted".into(),
+            verifier_kind: Some(4),
+            verifier_model_family: Some("claude-opus-4".into()),
+        },
+    )
+    .expect("store typed_json");
+    assert_eq!(put.content, "");
+    assert_eq!(put.verifier_model_family.as_deref(), Some("claude"));
+
+    let got = load_payload_sqlite(&conn, "m-v110-1", "admin", true).expect("admin read");
+    assert_eq!(got.payload_blake3_digest_hex, put.payload_blake3_digest_hex);
+
+    // Silent downgrade refused by trigger (409).
+    let downgrade = store_payload_sqlite(
+        &conn,
+        "m-v110-1",
+        "alice",
+        false,
+        &MemoryPayloadPutRequest {
+            encoding: "utf8_text".into(),
+            text: Some("down".into()),
+            json: None,
+            bytes_hex: None,
+            sovereign_class: "internal".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(downgrade.0, StatusCode::CONFLICT);
+}
+
+#[test]
+fn skill_outcome_sig_server_attest_and_rollback_lineage_bind() {
+    let (_dir, conn) = open_migrated_sqlite();
+    seed_skill(&conn, "sk-2", "s-http", None, false);
+    seed_skill(&conn, "sk-1", "s-http", Some("sk-2"), false);
+    seed_skill(&conn, "sk-other", "other", None, false);
+
+    let keys = [
+        SigningKey::from_bytes(&[0x01; 32]),
+        SigningKey::from_bytes(&[0x02; 32]),
+        SigningKey::from_bytes(&[0x03; 32]),
+    ];
+    let fams = ["claude-opus-4", "gemini-2.5-pro", "gpt-5"];
+
+    // Missing signature -> 403.
+    let mut missing_sig = signed_outcome("oc-miss", "sk-2", &keys[0], fams[0]);
+    missing_sig.signature_hex = String::new();
+    let e_miss = record_outcome_sqlite(&conn, "sk-2", &missing_sig).unwrap_err();
+    assert_eq!(e_miss.0, StatusCode::FORBIDDEN);
+    assert_eq!(e_miss.1, ERR_MISSING_SIGNATURE);
+
+    // Forged signature -> 403.
+    let mut forged = signed_outcome("oc-bad", "sk-2", &keys[0], fams[0]);
+    forged.score_delta_fixed = -999;
+    let e_bad = record_outcome_sqlite(&conn, "sk-2", &forged).unwrap_err();
+    assert_eq!(e_bad.0, StatusCode::FORBIDDEN);
+    assert_eq!(e_bad.1, ERR_INVALID_SIGNATURE);
+
+    // Unattested family is persisted as family_attested == false (server lookup).
+    let unatt = record_outcome_sqlite(
+        &conn,
+        "sk-2",
+        &signed_outcome("oc-unatt", "sk-2", &keys[0], "claude-opus-4"),
+    )
+    .expect("record unattested");
+    assert_eq!(unatt["family_attested"], false);
+
+    // Now seed server-side model_attestations for all 3 canonical families.
+    for canon in ["claude", "gemini", "gpt"] {
+        seed_model_attestation(&conn, canon);
+    }
+    for (i, (sk, mf)) in keys.iter().zip(fams).enumerate() {
+        let rec = record_outcome_sqlite(
+            &conn,
+            "sk-2",
+            &signed_outcome(&format!("oc-{i}"), "sk-2", sk, mf),
+        )
+        .expect("record attested");
+        assert_eq!(rec["family_attested"], true);
+    }
+
+    let trust = ServerV110TrustContext {
+        is_asi_hard: true,
+        is_federated: false,
+        cooldown_secs: 3_600,
+        clamp_abs_fixed: 10_000,
+        ..ServerV110TrustContext::default()
+    };
+
+    // Mismatched Path(id) vs (namespace, name) refused with 404.
+    let mismatch = rollback_skill_sqlite(
+        &conn,
+        "sk-other",
+        &SkillRollbackHttpRequest {
+            namespace: "default".into(),
+            name: "s-http".into(),
+        },
+        &trust,
+    )
+    .unwrap_err();
+    assert_eq!(mismatch.0, StatusCode::NOT_FOUND);
+    assert_eq!(mismatch.1, ERR_SKILL_MISMATCH);
+
+    let (st, val) = rollback_skill_sqlite(
+        &conn,
+        "sk-2",
+        &SkillRollbackHttpRequest {
+            namespace: "default".into(),
+            name: "s-http".into(),
+        },
+        &trust,
+    )
+    .expect("rollback ok");
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val["status"], "rolled_back");
+    assert_eq!(val["rollback_of"], "sk-1");
+
+    // Re-running immediately hits server-clock cooldown (409).
+    let (cd_st, cd_val) = rollback_skill_sqlite(
+        &conn,
+        "sk-2",
+        &SkillRollbackHttpRequest {
+            namespace: "default".into(),
+            name: "s-http".into(),
+        },
+        &trust,
+    )
+    .expect("cooldown");
+    assert_eq!(cd_st, StatusCode::CONFLICT);
+    assert_eq!(cd_val["code"], "in_cooldown");
+
+    // M-15 protected skill returns 403.
+    let (_dir2, conn2) = open_migrated_sqlite();
+    seed_skill(&conn2, "sk-p2", "s-http", None, true);
+    seed_skill(&conn2, "sk-p1", "s-http", Some("sk-p2"), false);
+    let (p_st, p_val) = rollback_skill_sqlite(
+        &conn2,
+        "sk-p2",
+        &SkillRollbackHttpRequest {
+            namespace: "default".into(),
+            name: "s-http".into(),
+        },
+        &trust,
+    )
+    .expect("m15 refusal");
+    assert_eq!(p_st, StatusCode::FORBIDDEN);
+    assert_eq!(p_val["code"], "protected_constitutional");
+}
+
+#[test]
+fn d11_and_d12_require_server_trust_registries() {
+    let sk1 = SigningKey::from_bytes(&[0x11; 32]);
+    let sk2 = SigningKey::from_bytes(&[0x22; 32]);
+    let expires = server_now_epoch_secs() + 86_400;
+    let agr = CrossOrgAgreementV1 {
+        agreement_id: "agr-http-1",
+        origin_domain: "org:alpha",
+        recipient_domain: "org:beta",
+        max_data_class: ClassificationLevel::Confidential,
+        expires_at_epoch_secs: expires,
+        suite_tag: SuiteId::Ed25519Sha256.tag(),
+    };
+    let d11_req = D11VerifyHttpRequest {
+        agreement_id: "agr-http-1".into(),
+        origin_domain: "org:alpha".into(),
+        recipient_domain: "org:beta".into(),
+        max_data_class: "confidential".into(),
+        expires_at_epoch_secs: expires,
+        suite_tag: SuiteId::Ed25519Sha256.tag(),
+        op1: OperatorSignatureDto {
+            suite_tag: SuiteId::Ed25519Sha256.tag(),
+            pubkey_hex: hex::encode(sk1.verifying_key().to_bytes()),
+            signature_hex: hex::encode(sign_cross_org_agreement_v1(&sk1, &agr)),
+        },
+        op2: OperatorSignatureDto {
+            suite_tag: SuiteId::Ed25519Sha256.tag(),
+            pubkey_hex: hex::encode(sk2.verifying_key().to_bytes()),
+            signature_hex: hex::encode(sign_cross_org_agreement_v1(&sk2, &agr)),
+        },
+    };
+
+    // Empty server registry fails closed (403).
+    let empty_trust = ServerV110TrustContext::default();
+    assert_eq!(
+        verify_d11_agreement_json(&d11_req, &empty_trust)
+            .unwrap_err()
+            .0,
+        StatusCode::FORBIDDEN
+    );
+
+    let root = [0x42u8; 32];
+    let er = CryptoEraseReceiptV1 {
+        receipt_id: "er-1",
+        outbox_id: "ob-1",
+        peer_id: "peer-x",
+        erased_count: 5,
+        cold_merkle_root: &root,
+        key_destroyed: true,
+        suite_tag: SuiteId::Ed25519Sha256.tag(),
+        recorded_at: "2026-12-22T00:00:00Z",
+    };
+    let d12_req = D12VerifyHttpRequest {
+        signature_hex: hex::encode(sign_crypto_erase_receipt_v1(&sk1, &er)),
+        receipt_id: "er-1".into(),
+        outbox_id: "ob-1".into(),
+        peer_id: "peer-x".into(),
+        erased_count: 5,
+        cold_merkle_root_hex: hex::encode(root),
+        key_destroyed: true,
+        suite_tag: SuiteId::Ed25519Sha256.tag(),
+        recorded_at: "2026-12-22T00:00:00Z".into(),
+    };
+
+    // Unenrolled peer fails closed (403).
+    let e_peer = verify_d12_receipt_json(&d12_req, &empty_trust).unwrap_err();
+    assert_eq!(e_peer.0, StatusCode::FORBIDDEN);
+    assert_eq!(e_peer.1, ERR_UNENROLLED_PEER);
+
+    // Enrolled peer but missing expected root fails closed (409).
+    let mut trust = ServerV110TrustContext {
+        enrolled_operators: vec![
+            (
+                SuiteId::Ed25519Sha256,
+                sk1.verifying_key().to_bytes().to_vec(),
+            ),
+            (
+                SuiteId::Ed25519Sha256,
+                sk2.verifying_key().to_bytes().to_vec(),
+            ),
+        ],
+        ..ServerV110TrustContext::default()
+    };
+    trust.enrolled_peers.insert(
+        "peer-x".into(),
+        (
+            SuiteId::Ed25519Sha256,
+            sk1.verifying_key().to_bytes().to_vec(),
+        ),
+    );
+    let e_root = verify_d12_receipt_json(&d12_req, &trust).unwrap_err();
+    assert_eq!(e_root.0, StatusCode::CONFLICT);
+    assert_eq!(e_root.1, ERR_MISSING_EXPECTED_ROOT);
+
+    // Fully enrolled server trust succeeds for both D11 & D12.
+    trust.expected_merkle_roots.insert("ob-1".into(), root);
+    assert_eq!(
+        verify_d11_agreement_json(&d11_req, &trust).expect("d11 ok")["status"],
+        "verified"
+    );
+    let (st, body) = verify_d12_receipt_json(&d12_req, &trust).expect("d12 ok");
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["status"], "verified");
+
+    // Forged D12 signature returns 409 pending_unresolved.
+    let mut bad_d12 = d12_req;
+    bad_d12.signature_hex = hex::encode([0u8; 64]);
+    let (st_bad, body_bad) = verify_d12_receipt_json(&bad_d12, &trust).expect("d12 forged");
+    assert_eq!(st_bad, StatusCode::CONFLICT);
+    assert_eq!(body_bad["status"], "pending_unresolved");
+}

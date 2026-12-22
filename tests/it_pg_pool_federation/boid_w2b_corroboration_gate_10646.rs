@@ -500,8 +500,8 @@ async fn sqlite_http_corroboration_lifecycle_sybil_caps_and_record_stop_10646() 
         1
     );
 
-    // 6. Distinct writer Bob with SAME model family (`claude-opus-4`) -> discounted (0.5),
-    //    effective_weight = 1.5, promotes `asserted -> corroborated` (NOT `established`).
+    // 6. Distinct writer Bob with SAME model family (`claude-opus-4`) -> CV-B1/M-13 collapses
+    //    same model family to 0.0 added weight (effective_weight = 1.0, `asserted -> corroborated`).
     let (bst, bbody) = send_json(
         &router,
         Method::POST,
@@ -519,7 +519,7 @@ async fn sqlite_http_corroboration_lifecycle_sybil_caps_and_record_stop_10646() 
         (bbody["corroboration"]["effective_weight"]
             .as_f64()
             .expect("w")
-            - 1.5)
+            - 1.0)
             .abs()
             < 1e-6
     );
@@ -547,7 +547,7 @@ async fn assert_cross_family_promotion_and_record_stop(
     admin_id: &str,
 ) {
     // 7. Distinct writer Carol with DISTINCT model family (`gemini-2.5-pro`) + source_memory_id
-    //    -> full weight 1.0 (total 2.5), distinct_model_families = 2 -> `established`!
+    //    -> full weight 1.0 (total 2.0), distinct_model_families = 2 -> `established`!
     let (src_st, src_created) = send_json(
         router,
         Method::POST,

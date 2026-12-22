@@ -54,6 +54,232 @@ pub const KEY_INDEPENDENT_COUNT: &str = "independent_count";
 pub const KEY_NEGATIVE_COUNT: &str = "negative_count";
 pub const ERR_UNSUPPORTED_ENCODING: &str = "unsupported_encoding";
 pub const MSG_UNSUPPORTED_ENCODING: &str = "encoding reserved for a later wave";
+pub const ERR_PAYLOAD_TOO_LARGE: &str = "payload_too_large";
+pub const MSG_PAYLOAD_TOO_LARGE: &str = "payload exceeds maximum allowed size";
+pub const ERR_INVALID_CBOR: &str = "invalid_cbor_payload";
+pub const MSG_INVALID_CBOR: &str = "structured_cbor payload failed strict CBOR decoding";
+pub const ERR_INVALID_SKILL_ID: &str = "invalid_skill_id";
+pub const MSG_INVALID_SKILL_ID: &str = "invalid skill id";
+pub const ERR_FORBIDDEN_OWNER: &str = "forbidden_not_owner";
+pub const MSG_FORBIDDEN_OWNER: &str = "caller does not own target memory";
+pub const ERR_MISSING_SIGNATURE: &str = "missing_signature";
+pub const MSG_MISSING_SIGNATURE: &str = "D7 Ed25519 signature required";
+pub const ERR_INVALID_SIGNATURE: &str = "skill_outcome_signature_invalid";
+pub const MSG_INVALID_SIGNATURE: &str = "D7 Ed25519 signature verification failed";
+pub const ERR_SKILL_MISMATCH: &str = "skill_id_mismatch";
+pub const MSG_SKILL_MISMATCH: &str = "skill id does not match requested namespace/name head";
+pub const ERR_UNENROLLED_PEER: &str = "peer_not_enrolled";
+pub const MSG_UNENROLLED_PEER: &str = "peer is not enrolled in server trust registry";
+pub const ERR_MISSING_EXPECTED_ROOT: &str = "expected_merkle_root_missing";
+pub const MSG_MISSING_EXPECTED_ROOT: &str = "expected Merkle root not registered on server";
+pub const ERR_INVALID_MAX_CLASS: &str = "invalid_max_data_class";
+pub const MSG_INVALID_MAX_CLASS: &str = "max_data_class must be lowercase canonical token";
+pub const ERR_INVALID_OUTCOME_INPUT: &str = "invalid_outcome_input";
+pub const MSG_INVALID_OUTCOME_INPUT: &str =
+    "outcome_id, metric_ref, model_generation must be non-blank and skill_version >= 1";
+pub const ERR_INVALID_SOVEREIGN_CLASS: &str = "invalid_sovereign_class";
+pub const MSG_INVALID_SOVEREIGN_CLASS: &str = "invalid sovereign classification level";
+pub const ERR_INVALID_ENCODING: &str = "invalid_encoding";
+pub const MSG_INVALID_ENCODING: &str = "invalid payload encoding";
+pub const ERR_MISSING_TEXT: &str = "missing_text_payload";
+pub const ERR_MISSING_JSON: &str = "missing_json_payload";
+pub const ERR_STORAGE_INTEGRITY: &str = "payload_integrity_error";
+pub const MSG_STORAGE_INTEGRITY: &str = "memory payload failed integrity verification";
+pub const ERR_PAYLOAD_STORE_REFUSED: &str = "payload_store_refused";
+pub const MSG_PAYLOAD_STORE_REFUSED: &str = "memory payload store failed or refused by trigger";
+pub const ERR_OUTCOME_RECORD_FAILED: &str = "skill_outcome_record_failed";
+pub const MSG_OUTCOME_RECORD_FAILED: &str = "skill outcome insert refused";
+pub const ERR_ROLLBACK_STORAGE: &str = "skill_rollback_storage_error";
+pub const MSG_ROLLBACK_STORAGE: &str = "skill rollback storage operation failed";
+pub const ERR_UNEXPECTED_ROLLBACK: &str = "unexpected_rollback_state";
+pub const MSG_UNEXPECTED_ROLLBACK: &str = "unexpected eligible refusal state";
+pub const ERR_PROTECTED_CONSTITUTIONAL: &str = "protected_constitutional";
+pub const MSG_PROTECTED_CONSTITUTIONAL: &str =
+    "operator_signed skill cannot be automatically rolled back (M-15)";
+pub const ERR_NO_ROLLBACK_TARGET: &str = "no_rollback_target";
+pub const ERR_IN_COOLDOWN: &str = "in_cooldown";
+pub const ERR_INSUFFICIENT_EVIDENCE: &str = "insufficient_independent_evidence";
+pub const ERR_NOT_MAJORITY_NEGATIVE: &str = "not_majority_negative";
+pub const KEY_QUARANTINED_UNTIL: &str = "quarantined_until_epoch_secs";
+pub const KEY_PAYLOAD_DIGEST_HEX: &str = "payload_blake3_digest_hex";
+pub const KEY_ATTESTATION_FOLD_HEX: &str = "attestation_fold_hex";
+pub const KEY_VERIFIER_MODEL_FAMILY: &str = "verifier_model_family";
+pub const KEY_AUDIT_EVENT_TYPE: &str = "audit_event_type";
+pub const KEY_SCORE_DELTA_FIXED: &str = "score_delta_fixed";
+pub const KEY_ROLLBACK_OF: &str = "rollback_of";
+pub const KEY_NEW_SKILL_ID: &str = "new_skill_id";
+pub const KEY_PRIOR_HEAD_ID: &str = "prior_head_id";
+pub const KEY_NET_DELTA_FIXED: &str = "net_delta_fixed";
+pub const KEY_PENDING_UNRESOLVED: &str = "pending_unresolved";
+pub const ERR_MEMORY_NOT_FOUND: &str = "memory_not_found";
+pub const ERR_INVALID_SKILL_TARGET: &str = "invalid_skill_target";
+pub const MSG_INVALID_SKILL_TARGET: &str = "namespace and name must be non-blank";
+pub const MSG_INVALID_BYTES_HEX: &str = "invalid bytes_hex";
+pub const MSG_MISSING_BYTES_HEX: &str = "missing bytes_hex";
+pub const MSG_PG_FEATURE_DISABLED: &str = "postgres backend feature not enabled";
+pub const KEY_FAMILY_ATTESTED: &str = "family_attested";
+pub const KEY_OUTCOME_ID: &str = "outcome_id";
+pub const KEY_SKILL_VERSION: &str = "skill_version";
+
+/// Hard upper bound on decoded `CV-B2` binary/CBOR sidecar bytes (`1 MiB`).
+pub const MAX_PAYLOAD_BYTES: usize = 1_048_576;
+
+/// Hard upper bound on raw Ed25519 signature / pubkey hex input bytes (`128` bytes).
+pub const MAX_KEY_OR_SIG_BYTES: usize = 128;
+
+/// Decode hex strictly AFTER enforcing `raw.len() <= max_bytes * 2` (`W3-S6`).
+///
+/// # Errors
+/// Returns [`ERR_PAYLOAD_TOO_LARGE`] if oversized or [`ERR_INVALID_BYTES_HEX`] on bad hex.
+pub fn decode_hex_capped(raw: &str, max_bytes: usize) -> Result<Vec<u8>, &'static str> {
+    if raw.len() > max_bytes.saturating_mul(2) {
+        return Err(ERR_PAYLOAD_TOO_LARGE);
+    }
+    hex::decode(raw).map_err(|_| ERR_INVALID_BYTES_HEX)
+}
+
+/// Strictly validate that `bytes` decodes to a single CBOR item with zero
+/// trailing bytes (`W3-S6`).
+///
+/// # Errors
+/// Returns [`ERR_INVALID_CBOR`] on empty, truncated, malformed, or trailing input.
+pub fn validate_structured_cbor(bytes: &[u8]) -> Result<(), &'static str> {
+    if bytes.is_empty() {
+        return Err(ERR_INVALID_CBOR);
+    }
+    let mut cursor = std::io::Cursor::new(bytes);
+    ciborium::de::from_reader::<ciborium::Value, _>(&mut cursor).map_err(|_| ERR_INVALID_CBOR)?;
+    let consumed = usize::try_from(cursor.position()).map_err(|_| ERR_INVALID_CBOR)?;
+    if consumed != bytes.len() {
+        return Err(ERR_INVALID_CBOR);
+    }
+    Ok(())
+}
+
+/// Enforce fail-closed memory ownership: only the exact owner or a trusted
+/// admin caller may read/overwrite a `CV-B2` payload (`W3-S1/C1`).
+///
+/// # Errors
+/// Returns [`ERR_FORBIDDEN_OWNER`] when caller is neither admin nor exact owner.
+pub fn check_memory_owner_access(
+    owner_agent_id: Option<&str>,
+    caller: &str,
+    is_admin: bool,
+) -> Result<(), &'static str> {
+    if is_admin {
+        return Ok(());
+    }
+    match owner_agent_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(owner) if owner == caller => Ok(()),
+        _ => Err(ERR_FORBIDDEN_OWNER),
+    }
+}
+
+/// Server-owned trust registry and policy parameters for `v110` surfaces (`W3-S1/C1`).
+///
+/// NEVER populated from untrusted request bodies — callers must supply this
+/// from daemon `AppState` / configuration / enrolled key directories.
+#[derive(Debug, Clone)]
+pub struct ServerV110TrustContext {
+    /// Active `asi-hard` posture flag derived from server config.
+    pub is_asi_hard: bool,
+    /// Active federated/multi-node posture flag derived from server config.
+    pub is_federated: bool,
+    /// Server-enforced post-rollback cooldown window in seconds.
+    pub cooldown_secs: u64,
+    /// Server-enforced per-outcome fixed-point delta clamp.
+    pub clamp_abs_fixed: i64,
+    /// Enrolled operator keys authorized to co-sign `D11` agreements.
+    pub enrolled_operators: Vec<(ai_memory_security::identity::suite::SuiteId, Vec<u8>)>,
+    /// Enrolled peer keys authorized to sign `D12` crypto-erase receipts (`peer_id -> (suite, pk)`).
+    pub enrolled_peers:
+        std::collections::BTreeMap<String, (ai_memory_security::identity::suite::SuiteId, Vec<u8>)>,
+    /// Server-tracked expected 32-byte cold Merkle roots (`outbox_id -> root`).
+    pub expected_merkle_roots: std::collections::BTreeMap<String, [u8; 32]>,
+}
+
+impl Default for ServerV110TrustContext {
+    fn default() -> Self {
+        Self {
+            is_asi_hard: false,
+            is_federated: false,
+            cooldown_secs: DEFAULT_QUARANTINE_COOLDOWN_SECS,
+            clamp_abs_fixed: DEFAULT_DELTA_CLAMP_FIXED,
+            enrolled_operators: Vec::new(),
+            enrolled_peers: std::collections::BTreeMap::new(),
+            expected_merkle_roots: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+impl ServerV110TrustContext {
+    /// Active [`QuorumProfile`] strictly derived from server posture.
+    #[must_use]
+    pub const fn quorum_profile(&self) -> QuorumProfile {
+        QuorumProfile::for_deployment(self.is_asi_hard, self.is_federated)
+    }
+}
+
+/// Current Unix epoch seconds from the server wall clock (`W3-S1/C1`).
+#[must_use]
+pub fn server_now_epoch_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Current RFC3339 timestamp from [`ai_memory_core::models::write_clock::WriteClock`].
+///
+/// # Errors
+/// Returns [`ERR_INVALID_OUTCOME_INPUT`] if the clock cannot format.
+pub fn server_now_rfc3339() -> Result<String, &'static str> {
+    ai_memory_core::models::write_clock::WriteClock::now()
+        .map(ai_memory_core::models::write_clock::WriteClock::canonical)
+        .map_err(|_| ERR_INVALID_OUTCOME_INPUT)
+}
+
+/// Strictly verify a `D7` Ed25519 signature over the canonical CBOR envelope (`W3-S1/C1`).
+///
+/// # Errors
+/// Returns [`ERR_INVALID_SIGNATURE`] on malformed pubkey/sig, suite mismatch, or bad signature.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_d7_outcome_signature(
+    skill_id: &str,
+    skill_version: u64,
+    verifier_kind: VerifierKind,
+    pass: bool,
+    metric_ref: &str,
+    score_delta_fixed: i64,
+    model_generation: &str,
+    suite_tag: u64,
+    created_at: &str,
+    verifier_pubkey: &[u8],
+    signature: &[u8],
+) -> Result<(), &'static str> {
+    use ai_memory_security::envelopes::d7_skill_outcome::{
+        SkillOutcomeV1, verify_skill_outcome_v1,
+    };
+    use ai_memory_security::identity::suite::SuiteId;
+
+    let pk_arr: [u8; ed25519_dalek::PUBLIC_KEY_LENGTH] = verifier_pubkey
+        .try_into()
+        .map_err(|_| ERR_INVALID_SIGNATURE)?;
+    let vk = ed25519_dalek::VerifyingKey::from_bytes(&pk_arr).map_err(|_| ERR_INVALID_SIGNATURE)?;
+    let rec = SkillOutcomeV1 {
+        skill_id,
+        skill_version,
+        verifier_kind,
+        pass,
+        metric_ref,
+        score_delta_fixed,
+        model_generation,
+        suite_tag,
+        created_at,
+    };
+    verify_skill_outcome_v1(&vk, SuiteId::Ed25519Sha256, &rec, signature)
+        .map_err(|_| ERR_INVALID_SIGNATURE)
+}
 
 /// Backend-neutral metadata envelope persisted on `memories` + 1:1
 /// `memory_payloads` (`CV-B2`).

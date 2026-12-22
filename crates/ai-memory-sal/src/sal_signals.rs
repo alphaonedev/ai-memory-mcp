@@ -655,14 +655,17 @@ impl CorroborationRecord {
         );
         let discount = sanitize_discount(same_model_family_discount);
         let mut distinct_writers = Vec::new();
-        let mut effective_weight = 0.0;
-        if let Some(author) = author_id.map(str::trim).filter(|s| !s.is_empty()) {
-            distinct_writers.push(author.to_string());
-            effective_weight = FULL_CORROBORATION_WEIGHT;
-        }
         let mut distinct_model_families = Vec::new();
+        let mut effective_weight = 0.0;
         if let Some(mf) = author_model_family.and_then(normalize_model_family) {
             distinct_model_families.push(mf);
+        }
+        if let Some(author) = author_id.map(str::trim).filter(|s| !s.is_empty()) {
+            distinct_writers.push(author.to_string());
+            // CV-B1 / M-13: missing author_model_family earns weight 0.0 everywhere.
+            if !distinct_model_families.is_empty() {
+                effective_weight = FULL_CORROBORATION_WEIGHT;
+            }
         }
         Self {
             status: CorroborationStatus::Asserted,
@@ -725,11 +728,13 @@ impl CorroborationRecord {
 
         // Ensure original author is always represented in `distinct_writers`
         // so self-corroboration cannot bypass via a partial record.
+        // CV-B1 / M-13: missing author_model_family earns weight 0.0 everywhere.
+        let has_author_family = author_model.is_some();
         if let Some(a) = author
             && !record.distinct_writers.iter().any(|w| w == a)
         {
             record.distinct_writers.insert(0, a.to_string());
-            if record.effective_weight < FULL_CORROBORATION_WEIGHT {
+            if has_author_family && record.effective_weight < FULL_CORROBORATION_WEIGHT {
                 record.effective_weight += FULL_CORROBORATION_WEIGHT;
             }
         }

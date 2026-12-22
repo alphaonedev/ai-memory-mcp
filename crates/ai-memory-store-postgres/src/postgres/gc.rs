@@ -563,7 +563,7 @@ impl PostgresStore {
                         // twin DELETEd outright — leaving an encrypted row's key
                         // intact and no federation resurrection guard.
                         let evict_agent: Option<String> =
-                            sqlx::query_scalar("SELECT metadata->>'agent_id' FROM memories WHERE id = $1")
+                            sqlx::query_scalar(super::cv_b2_b5_b6::SQL_SELECT_MEMORY_OWNER_AGENT_ID)
                                 .bind(&id)
                                 .fetch_optional(&mut *tx)
                                 .await

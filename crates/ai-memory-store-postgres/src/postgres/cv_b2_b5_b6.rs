@@ -33,6 +33,9 @@ pub const MIGRATION_V110_POSTGRES: &str = include_str!(concat!(
     "/migrations/postgres/0066_v110_cv_b2_b5_b6_storage.sql"
 ));
 
+pub(super) const SQL_SELECT_MEMORY_OWNER_AGENT_ID: &str =
+    "SELECT metadata->>'agent_id' FROM memories WHERE id = $1";
+
 /// Apply schema migration `v110` on PostgreSQL (additive, idempotent).
 ///
 /// # Errors
@@ -217,12 +220,46 @@ impl super::PostgresStore {
         suite_tag: i64,
         signature: Option<&[u8]>,
     ) -> StoreResult<()> {
+        self.record_skill_outcome_at(
+            outcome_id,
+            skill_id,
+            skill_version,
+            sample,
+            metric_ref,
+            model_generation,
+            suite_tag,
+            signature,
+            None,
+        )
+        .await
+    }
+
+    /// Append a `D7` outcome row with an explicit signed `created_at` RFC3339 timestamp (`W3-S1/C1`).
+    ///
+    /// # Errors
+    /// Propagates record-stop refusal or `sqlx` constraint/foreign-key errors.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_skill_outcome_at(
+        &self,
+        outcome_id: &str,
+        skill_id: &str,
+        skill_version: i64,
+        sample: &SkillOutcomeSample,
+        metric_ref: &str,
+        model_generation: &str,
+        suite_tag: i64,
+        signature: Option<&[u8]>,
+        created_at: Option<&str>,
+    ) -> StoreResult<()> {
         self.gate_record_stop().await?;
-        let now = WriteClock::now()
-            .map_err(|e| StoreError::InvalidInput {
-                detail: e.to_string(),
-            })?
-            .canonical();
+        let now = match created_at {
+            Some(ts) => ts.to_string(),
+            None => WriteClock::now()
+                .map_err(|e| StoreError::InvalidInput {
+                    detail: e.to_string(),
+                })?
+                .canonical(),
+        };
         sqlx::query(
             "INSERT INTO skill_outcomes \
                  (id, skill_id, skill_version, verifier_kind, pass, metric_ref, \
@@ -456,6 +493,70 @@ impl super::PostgresStore {
             net_delta_fixed,
             quarantine_until_epoch_secs,
         })
+    }
+
+    /// Load and BLAKE3-verify a typed [`MemoryPayload`] via this store handle.
+    ///
+    /// # Errors
+    /// Propagates `sqlx`, decode, non-canonical classification, or digest-verification errors.
+    pub async fn load_memory_payload_pg(
+        &self,
+        memory_id: &str,
+    ) -> StoreResult<Option<(MemoryPayload, MemoryPayloadRecord)>> {
+        load_memory_payload(&self.pool, memory_id).await
+    }
+
+    /// Look up `metadata->>'agent_id'` for fail-closed `CV-B2` owner checks.
+    /// Returns `Ok(None)` when the memory row does not exist.
+    ///
+    /// # Errors
+    /// Propagates `sqlx` query errors.
+    pub async fn memory_owner_agent_id(
+        &self,
+        memory_id: &str,
+    ) -> StoreResult<Option<Option<String>>> {
+        let row: Option<(Option<String>,)> = sqlx::query_as(SQL_SELECT_MEMORY_OWNER_AGENT_ID)
+            .bind(memory_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| super::to_store_err("select memory owner agent_id", e))?;
+        Ok(row.map(|(owner,)| owner))
+    }
+
+    /// Check server-side `model_attestations` for `model_family` (`W3-S1/C1`).
+    ///
+    /// # Errors
+    /// Propagates database probe errors.
+    pub async fn model_family_is_attested(&self, model_family: &str) -> StoreResult<bool> {
+        self.pg_model_family_row_exists(model_family)
+            .await
+            .map_err(|e| StoreError::BackendUnavailable {
+                backend: "postgres".to_string(),
+                detail: e.to_string(),
+                sqlstate: None,
+            })
+    }
+
+    /// Verify that `skill_id` belongs to `(namespace, name)` before rollback (`W3-S1/C1`).
+    ///
+    /// # Errors
+    /// Propagates `sqlx` query errors.
+    pub async fn skill_matches_lineage(
+        &self,
+        skill_id: &str,
+        namespace: &str,
+        name: &str,
+    ) -> StoreResult<bool> {
+        let found: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM skills WHERE id = $1 AND namespace = $2 AND name = $3 LIMIT 1",
+        )
+        .bind(skill_id)
+        .bind(namespace)
+        .bind(name)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| super::to_store_err("check skill lineage match", e))?;
+        Ok(found.is_some())
     }
 }
 

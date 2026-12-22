@@ -362,8 +362,46 @@ pub fn record_skill_outcome(
     suite_tag: i64,
     signature: Option<&[u8]>,
 ) -> Result<()> {
+    record_skill_outcome_at(
+        conn,
+        outcome_id,
+        skill_id,
+        skill_version,
+        sample,
+        metric_ref,
+        model_generation,
+        suite_tag,
+        signature,
+        None,
+    )
+}
+
+/// Append a `D7` outcome row with an explicit signed `created_at` RFC3339 timestamp (`W3-S1/C1`).
+///
+/// # Errors
+/// Propagates record-stop refusal or SQLite constraint/foreign-key errors.
+#[allow(clippy::too_many_arguments)]
+pub fn record_skill_outcome_at(
+    conn: &Connection,
+    outcome_id: &str,
+    skill_id: &str,
+    skill_version: i64,
+    sample: &SkillOutcomeSample,
+    metric_ref: &str,
+    model_generation: &str,
+    suite_tag: i64,
+    signature: Option<&[u8]>,
+    created_at: Option<&str>,
+) -> Result<()> {
     super::record_stop::gate_storage_conn_rusqlite(conn)?;
-    let now = WriteClock::now()?.canonical();
+    let now_owned;
+    let now = match created_at {
+        Some(ts) => ts,
+        None => {
+            now_owned = WriteClock::now()?.canonical();
+            &now_owned
+        }
+    };
     conn.execute(
         "INSERT INTO skill_outcomes \
              (id, skill_id, skill_version, verifier_kind, pass, metric_ref, \
@@ -388,6 +426,41 @@ pub fn record_skill_outcome(
         ],
     )?;
     Ok(())
+}
+
+/// Look up `json_extract(metadata, '$.agent_id')` for fail-closed `CV-B2` owner checks.
+/// Returns `Ok(None)` when the memory row does not exist.
+///
+/// # Errors
+/// Propagates SQLite query errors.
+pub fn memory_owner_agent_id(conn: &Connection, memory_id: &str) -> Result<Option<Option<String>>> {
+    conn.query_row(
+        "SELECT json_extract(metadata, '$.agent_id') FROM memories WHERE id = ?1",
+        params![memory_id],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+/// Verify that `skill_id` belongs to `(namespace, name)` before rollback (`W3-S1/C1`).
+///
+/// # Errors
+/// Propagates SQLite query errors.
+pub fn skill_matches_lineage(
+    conn: &Connection,
+    skill_id: &str,
+    namespace: &str,
+    name: &str,
+) -> Result<bool> {
+    let found: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM skills WHERE id = ?1 AND namespace = ?2 AND name = ?3 LIMIT 1",
+            params![skill_id, namespace, name],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
 }
 
 /// Walk `superseded_by` backward from `head_id` with a `HashSet` visited-set
