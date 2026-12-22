@@ -173,6 +173,10 @@ mod pg_parity_3064;
     clippy::uninlined_format_args
 )]
 mod pg_parity_batch_2;
+#[cfg(feature = "sal-postgres")]
+mod postgres_cross_crate_parity_tests;
+#[cfg(feature = "sal-postgres")]
+mod postgres_decay_parity_1572;
 #[allow(clippy::doc_markdown)]
 #[cfg(feature = "sal-postgres")]
 mod postgres_schema_parity;

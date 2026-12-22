@@ -7,5 +7,4 @@ failure_hook_tests
 mcp::store::transport::forward_key_daemon_9367_tests::postgres_daemon_keyed_forward_9367
 pg_test_pool
 store::postgres
-store::update_atomicity_3152_tests
 test_support

@@ -181,7 +181,7 @@ fn remove_stale(directory: &File, name: &CStr, now: SystemTime) -> io::Result<()
         return Ok(());
     }
     drop(file);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         super::STALE_REMOVAL_ATTEMPTED.set(true);
         if super::FAIL_STALE_REMOVAL.get() {
@@ -197,7 +197,7 @@ fn remove_stale(directory: &File, name: &CStr, now: SystemTime) -> io::Result<()
 }
 
 pub(super) fn sweep(directory: &File) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     super::STAGING_SWEEP_COUNT.set(super::STAGING_SWEEP_COUNT.get().strict_add(1));
     let mut stream = match open_stream(directory) {
         Ok(stream) => stream,

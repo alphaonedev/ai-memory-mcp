@@ -807,6 +807,15 @@ pub use visibility::{
 pub(crate) use visibility::{
     VisibilityPrefixes, compute_visibility_prefixes, escape_like_pattern, visibility_clause,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub fn visibility_clause_for_test(
+    style: crate::visibility::SqlParamStyle,
+    start: usize,
+    caller_param: usize,
+    alias: &str,
+) -> String {
+    visibility_clause(style, start, caller_param, alias)
+}
 use visibility::{archived_source_clause, is_archived_source, is_visible};
 
 #[cfg(test)]

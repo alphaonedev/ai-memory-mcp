@@ -1,9 +1,8 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-#![cfg(test)]
-
-use super::*;
+use ai_memory::errors::*;
+use axum::http::StatusCode;
 
 #[test]
 fn error_codes() {
@@ -66,7 +65,7 @@ fn from_anyhow() {
     assert!(err.message().contains("db broke"));
 }
 
-/// #963 Phase 2 — a typed `crate::governance::GovernanceRefusal`
+/// #963 Phase 2 — a typed `ai_memory::governance::GovernanceRefusal`
 /// wrapped in `anyhow::Error` MUST downcast through
 /// `From<anyhow::Error>` into the new `RefusedByGovernanceGate`
 /// variant (NOT the pre-write-hook `RefusedByGovernance`), preserve
@@ -75,8 +74,8 @@ fn from_anyhow() {
 /// for downstream JSON projection.
 #[test]
 fn from_anyhow_downcasts_governance_gate_refusal() {
-    use crate::governance::GovernanceRefusal;
-    use crate::models::{GovernanceLevel, GovernedAction};
+    use ai_memory::governance::GovernanceRefusal;
+    use ai_memory::models::{GovernanceLevel, GovernedAction};
 
     let refusal = GovernanceRefusal::new(
         GovernedAction::Store,
@@ -112,14 +111,14 @@ fn from_anyhow_downcasts_governance_gate_refusal() {
 }
 
 /// The substrate pre-write hook refusal
-/// (`crate::storage::GovernanceRefusal`, a *different type* with the
+/// (`ai_memory::storage::GovernanceRefusal`, a *different type* with the
 /// same name in a different module) still downcasts into the legacy
 /// `RefusedByGovernance(String)` variant. Pins the disambiguation —
 /// the new `From<anyhow::Error>` arm for the gate-evaluator refusal
 /// MUST NOT cannibalise the pre-write-hook path.
 #[test]
 fn from_anyhow_preserves_pre_write_hook_refusal_variant() {
-    let hook_refusal = crate::storage::GovernanceRefusal {
+    let hook_refusal = ai_memory::storage::GovernanceRefusal {
         reason: "rule R1 denies write".to_string(),
     };
     let anyhow_err = anyhow::Error::new(hook_refusal);
@@ -257,8 +256,8 @@ fn reflection_depth_exceeded_message_contains_triple() {
         namespace: "ai-memory/research".into(),
     };
     let msg = err.message();
-    assert!(msg.contains("7"));
-    assert!(msg.contains("3"));
+    assert!(msg.contains('7'));
+    assert!(msg.contains('3'));
     assert!(msg.contains("ai-memory/research"));
     assert!(msg.contains("max_reflection_depth"));
 }
@@ -321,8 +320,8 @@ fn synthesis_depth_exceeded_message_contains_triple() {
         namespace: "ai-memory/research".into(),
     };
     let msg = err.message();
-    assert!(msg.contains("7"));
-    assert!(msg.contains("3"));
+    assert!(msg.contains('7'));
+    assert!(msg.contains('3'));
     assert!(msg.contains("ai-memory/research"));
     assert!(msg.contains("max_synthesis_depth"));
 }
@@ -473,7 +472,7 @@ fn from_anyhow_promotes_governance_refusal() {
     // back to the typed `RefusedByGovernance` variant — that's the
     // contract the pre-write hook callers rely on for the 403
     // status mapping.
-    let refusal = crate::storage::GovernanceRefusal {
+    let refusal = ai_memory::storage::GovernanceRefusal {
         reason: "test reason".to_string(),
     };
     let any_err: anyhow::Error = anyhow::Error::new(refusal);
@@ -500,14 +499,14 @@ fn from_anyhow_unrelated_falls_through_to_database_error() {
 // pre-#962 bail!() strings).
 // ---------------------------------------------------------------
 
-fn map_storage(se: crate::storage::StorageError) -> MemoryError {
+fn map_storage(se: ai_memory::storage::StorageError) -> MemoryError {
     let any_err: anyhow::Error = anyhow::Error::new(se);
     MemoryError::from(any_err)
 }
 
 #[test]
 fn from_anyhow_storage_memory_not_found_maps_to_notfound() {
-    let mapped = map_storage(crate::storage::StorageError::MemoryNotFound {
+    let mapped = map_storage(ai_memory::storage::StorageError::MemoryNotFound {
         id: "m1".into(),
         role: None,
     });
@@ -518,7 +517,7 @@ fn from_anyhow_storage_memory_not_found_maps_to_notfound() {
 
 #[test]
 fn from_anyhow_storage_pending_action_not_found_maps_to_notfound() {
-    let mapped = map_storage(crate::storage::StorageError::PendingActionNotFound {
+    let mapped = map_storage(ai_memory::storage::StorageError::PendingActionNotFound {
         pending_id: "pa-1".into(),
     });
     assert_eq!(mapped.status(), StatusCode::NOT_FOUND);
@@ -527,7 +526,7 @@ fn from_anyhow_storage_pending_action_not_found_maps_to_notfound() {
 
 #[test]
 fn from_anyhow_storage_ambiguous_id_prefix_maps_to_validation() {
-    let mapped = map_storage(crate::storage::StorageError::AmbiguousIdPrefix {
+    let mapped = map_storage(ai_memory::storage::StorageError::AmbiguousIdPrefix {
         prefix: "ab".into(),
         candidates: vec!["abc1".into(), "abc2".into()],
     });
@@ -540,7 +539,7 @@ fn from_anyhow_storage_ambiguous_id_prefix_maps_to_validation() {
 
 #[test]
 fn from_anyhow_storage_invalid_argument_maps_to_validation() {
-    let mapped = map_storage(crate::storage::StorageError::InvalidArgument {
+    let mapped = map_storage(ai_memory::storage::StorageError::InvalidArgument {
         reason: "max_depth must be >= 1".into(),
     });
     assert_eq!(mapped.status(), StatusCode::BAD_REQUEST);
@@ -549,17 +548,19 @@ fn from_anyhow_storage_invalid_argument_maps_to_validation() {
 
 #[test]
 fn from_anyhow_storage_pending_action_state_invalid_maps_to_conflict() {
-    let mapped = map_storage(crate::storage::StorageError::PendingActionStateInvalid {
-        pending_id: "pa-9".into(),
-        status: "rejected".into(),
-    });
+    let mapped = map_storage(
+        ai_memory::storage::StorageError::PendingActionStateInvalid {
+            pending_id: "pa-9".into(),
+            status: "rejected".into(),
+        },
+    );
     assert_eq!(mapped.code(), "CONFLICT");
     assert_eq!(mapped.status(), StatusCode::CONFLICT);
 }
 
 #[test]
 fn from_anyhow_storage_unique_conflict_maps_to_conflict() {
-    let mapped = map_storage(crate::storage::StorageError::UniqueConflict {
+    let mapped = map_storage(ai_memory::storage::StorageError::UniqueConflict {
         reason: "title 'X' already exists".into(),
     });
     assert_eq!(mapped.status(), StatusCode::CONFLICT);
@@ -568,14 +569,14 @@ fn from_anyhow_storage_unique_conflict_maps_to_conflict() {
 #[test]
 fn from_anyhow_storage_archive_restore_collision_maps_to_conflict() {
     let mapped =
-        map_storage(crate::storage::StorageError::ArchiveRestoreCollision { id: "m1".into() });
+        map_storage(ai_memory::storage::StorageError::ArchiveRestoreCollision { id: "m1".into() });
     assert_eq!(mapped.status(), StatusCode::CONFLICT);
     assert!(mapped.message().contains("already exists in active table"));
 }
 
 #[test]
 fn from_anyhow_storage_link_reflection_cycle_maps_to_conflict() {
-    let mapped = map_storage(crate::storage::StorageError::LinkReflectionCycle {
+    let mapped = map_storage(ai_memory::storage::StorageError::LinkReflectionCycle {
         source_id: "a".into(),
         target_id: "b".into(),
     });
@@ -585,14 +586,14 @@ fn from_anyhow_storage_link_reflection_cycle_maps_to_conflict() {
     assert!(
         mapped
             .message()
-            .starts_with(crate::storage::LINK_CYCLE_ERR_PREFIX),
+            .starts_with(ai_memory::storage::LINK_CYCLE_ERR_PREFIX),
         "wire body must preserve the canonical cycle prefix"
     );
 }
 
 #[test]
 fn from_anyhow_storage_link_permission_denied_maps_to_governance() {
-    let mapped = map_storage(crate::storage::StorageError::LinkPermissionDenied {
+    let mapped = map_storage(ai_memory::storage::StorageError::LinkPermissionDenied {
         reason: "rule R7".into(),
     });
     assert_eq!(mapped.code(), "GOVERNANCE_REFUSED");
@@ -603,18 +604,18 @@ fn from_anyhow_storage_link_permission_denied_maps_to_governance() {
     // — the typed prefix survives the layered wrap, and the
     // `handlers/links.rs` 403 path that bypasses `MemoryError`
     // serialises `StorageError::Display` directly (see the dedicated
-    // unit test in `src/storage/error.rs`).
+    // unit test in `storage::error`).
     assert!(
         mapped
             .message()
-            .contains(crate::storage::LINK_PERMISSION_DENIED_ERR_PREFIX),
+            .contains(ai_memory::storage::LINK_PERMISSION_DENIED_ERR_PREFIX),
         "wire body must preserve the canonical denial prefix as a substring"
     );
 }
 
 #[test]
 fn from_anyhow_storage_approver_laundering_maps_to_governance() {
-    let mapped = map_storage(crate::storage::StorageError::ApproverLaundering {
+    let mapped = map_storage(ai_memory::storage::StorageError::ApproverLaundering {
         pending_id: "pa-1".into(),
         claimed: "x".into(),
         requester: "y".into(),
@@ -625,7 +626,7 @@ fn from_anyhow_storage_approver_laundering_maps_to_governance() {
 
 #[test]
 fn from_anyhow_storage_archive_supersede_failed_maps_to_database_error() {
-    let mapped = map_storage(crate::storage::StorageError::ArchiveSupersedeFailed {
+    let mapped = map_storage(ai_memory::storage::StorageError::ArchiveSupersedeFailed {
         archived_id: "arch-1".into(),
     });
     assert_eq!(mapped.code(), "DATABASE_ERROR");
@@ -634,7 +635,7 @@ fn from_anyhow_storage_archive_supersede_failed_maps_to_database_error() {
 
 #[test]
 fn from_anyhow_storage_sqlcipher_missing_passphrase_maps_to_database_error() {
-    let mapped = map_storage(crate::storage::StorageError::SqlcipherMissingPassphrase);
+    let mapped = map_storage(ai_memory::storage::StorageError::SqlcipherMissingPassphrase);
     assert_eq!(mapped.code(), "DATABASE_ERROR");
     assert!(mapped.message().contains("AI_MEMORY_DB_PASSPHRASE"));
 }
@@ -723,7 +724,7 @@ fn from_anyhow_storage_governance_refusal_still_wins_when_chained() {
     // first; pinning here so a future refactor can't silently move
     // it past the new StorageError branch and demote a refusal to
     // an internal DB error.
-    let refusal = crate::storage::GovernanceRefusal {
+    let refusal = ai_memory::storage::GovernanceRefusal {
         reason: "policy".into(),
     };
     let mapped: MemoryError = anyhow::Error::new(refusal).into();
@@ -740,39 +741,39 @@ fn remaining_memory_error_variants_and_foreign_class_contract() {
     assert!(notify_conflict.message().contains("notif-42"));
     assert!(!notify_conflict.is_foreign_class());
 
-    let quota_err = crate::quotas::QuotaError {
+    let quota_err = ai_memory::quotas::QuotaError {
         agent_id: "ai:a".into(),
         namespace: "ns".into(),
-        limit: crate::quotas::QuotaLimit::MemoriesPerDay,
+        limit: ai_memory::quotas::QuotaLimit::MemoriesPerDay,
         current: 5,
         max: 5,
     };
-    let q_mapped: MemoryError = crate::quotas::QuotaCheckError::Quota(quota_err).into();
+    let q_mapped: MemoryError = ai_memory::quotas::QuotaCheckError::Quota(quota_err).into();
     assert_eq!(q_mapped.code(), error_codes::QUOTA_EXCEEDED);
     assert_eq!(q_mapped.status(), StatusCode::TOO_MANY_REQUESTS);
     assert!(q_mapped.message().contains("QUOTA_EXCEEDED"));
     assert!(!q_mapped.is_foreign_class());
 
     let q_sql: MemoryError =
-        crate::quotas::QuotaCheckError::Sql(anyhow::anyhow!("quota read err")).into();
+        ai_memory::quotas::QuotaCheckError::Sql(anyhow::anyhow!("quota read err")).into();
     assert_eq!(q_sql.code(), error_codes::DATABASE_ERROR);
     assert!(q_sql.is_foreign_class());
 
-    let audit_err = map_storage(crate::storage::StorageError::AuditTrailUnavailable {
+    let audit_err = map_storage(ai_memory::storage::StorageError::AuditTrailUnavailable {
         reason: "disk full".into(),
     });
     assert_eq!(audit_err.code(), error_codes::AUDIT_TRAIL_UNAVAILABLE);
     assert_eq!(audit_err.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(audit_err.message().contains("disk full"));
 
-    let schema_err = map_storage(crate::storage::StorageError::SchemaAheadOfBinary {
+    let schema_err = map_storage(ai_memory::storage::StorageError::SchemaAheadOfBinary {
         detail: "schema 999 > 109".into(),
     });
     assert_eq!(schema_err.code(), error_codes::SCHEMA_AHEAD_OF_BINARY);
     assert_eq!(schema_err.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(schema_err.message().contains("999"));
 
-    let trav = map_storage(crate::storage::StorageError::TraversalBudgetExceeded);
+    let trav = map_storage(ai_memory::storage::StorageError::TraversalBudgetExceeded);
     assert_eq!(trav.code(), error_codes::VALIDATION_FAILED);
     assert_eq!(trav.status(), StatusCode::BAD_REQUEST);
 
@@ -826,6 +827,6 @@ fn typed_anyhow_roots_and_from_conversions_preserve_classes() {
     let codec_err: MemoryError = json_err.into();
     assert_eq!(codec_err.code(), error_codes::CODEC_ERROR);
 
-    let patch_err: MemoryError = crate::content_patch::PatchError::Empty.into();
+    let patch_err: MemoryError = ai_memory::content_patch::PatchError::Empty.into();
     assert_eq!(patch_err.code(), error_codes::VALIDATION_FAILED);
 }

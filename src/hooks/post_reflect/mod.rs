@@ -14,5 +14,8 @@ pub mod auto_persona;
 pub(crate) mod export_helpers;
 pub(crate) mod private_file;
 
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use private_file::test_hooks as private_file_test_hooks;
+
 pub use auto_export::{AutoExportConfig, build_post_reflect_hook};
 pub use auto_persona::{AutoPersonaConfig, run_auto_persona};

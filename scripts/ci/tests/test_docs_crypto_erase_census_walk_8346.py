@@ -2251,7 +2251,7 @@ NEXTEST_PINNED_OVERRIDES = (
     ),
     (
         "[[profile.ci.overrides]]\n"
-        "filter = 'kind(lib) & (test(~store::postgres) | test(~store::update_atomicity_3152_tests) | "
+        "filter = 'kind(lib) & (test(~store::postgres) | "
         "test(~background::auto_tag_worker) | test(~cli::schema_init) | "
         "test(~curator::bench_6043_tests::bench_6043_postgres_default_threshold_shrinks_and_rolls_back) | "
         "test(~curator::compaction) | "

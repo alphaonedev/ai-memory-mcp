@@ -42,7 +42,7 @@ run_check() { # $1 = END revision (tests read there; or WORKTREE); $2 = START re
   # SCRIPT from stdin, so the heredoc would otherwise swallow the piped diff.
   mkdir -p .local-runs; local df=.local-runs/stale-contract-diff.$$; cat > "$df"
   python3 -I - "$1" "$df" "$2" <<'PY'
-import re, sys, subprocess
+import os, re, sys, subprocess
 endrev = sys.argv[1]
 diff = open(sys.argv[2], encoding='utf-8', errors='replace').read()
 def inline_test_line_ranges(text):
@@ -158,35 +158,187 @@ def inline_test_line_ranges(text):
         i = end + 1
     return ranges
 _batch = None
-def read_at(path):
-    """File text at endrev. One `git cat-file --batch` process serves every read."""
+_read_cache = {}
+def read_at_rev(path, rev):
+    """File text at `rev` (or WORKTREE). One `git cat-file --batch` process serves every git read."""
     global _batch
-    if endrev == 'WORKTREE':
-        try: return open(path, encoding='utf-8', errors='replace').read()
-        except OSError: return ''
+    key = (rev, path)
+    if key in _read_cache: return _read_cache[key]
+    if rev == 'WORKTREE':
+        try: text = open(path, encoding='utf-8', errors='replace').read()
+        except OSError: text = ''
+        _read_cache[key] = text
+        return text
     if _batch is None:
         _batch = subprocess.Popen(['git','cat-file','--batch'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    _batch.stdin.write(f'{endrev}:{path}\n'.encode()); _batch.stdin.flush()
+    _batch.stdin.write(f'{rev}:{path}\n'.encode()); _batch.stdin.flush()
     hdr = _batch.stdout.readline().decode().split()
-    if len(hdr) < 3 or hdr[1] == 'missing': return ''
+    if len(hdr) < 3 or hdr[1] == 'missing':
+        _read_cache[key] = ''
+        return ''
     n = int(hdr[2]); body = _batch.stdout.read(n); _batch.stdout.read(1)
-    return body.decode('utf-8', errors='replace')
+    text = body.decode('utf-8', errors='replace')
+    _read_cache[key] = text
+    return text
+def read_at(path):
+    return read_at_rev(path, endrev)
 def is_crate_subpath(p, sub):
     if not p.startswith('crates/'): return False
     parts = p.split('/')
     return len(parts) >= 4 and bool(parts[1]) and parts[1] not in ('.', '..') and parts[2] == sub
 def is_src_tree(p):
     return p.startswith('src/') or is_crate_subpath(p, 'src')
-def is_test_path(p):
+def _cfg_requires_test(body):
+    """True iff a `cfg(...)` predicate body strictly requires `test` (quote- and paren-aware)."""
+    s = body.strip()
+    if s == 'test':
+        return True
+    if not (s.startswith('all(') and s.endswith(')')):
+        return False
+    inner = s[4:-1]
+    parts = []; buf = []; depth = 0; in_str = False; esc = False
+    for ch in inner:
+        if in_str:
+            buf.append(ch)
+            if esc: esc = False
+            elif ch == '\\': esc = True
+            elif ch == '"': in_str = False
+        else:
+            if ch == '"':
+                in_str = True; buf.append(ch)
+            elif ch == '(':
+                depth += 1; buf.append(ch)
+            elif ch == ')':
+                depth -= 1
+                if depth < 0: return False
+                buf.append(ch)
+            elif ch == ',' and depth == 0:
+                parts.append(''.join(buf)); buf = []
+            else:
+                buf.append(ch)
+    if in_str or depth != 0:
+        return False
+    parts.append(''.join(buf))
+    return any(_cfg_requires_test(part) for part in parts)
+def _extract_leading_attrs(ln, inner=False):
+    """Parse consecutive leading `#[...]` (or `#![...]`) attributes, returning `(attrs, rest)`."""
+    prefix = '#![' if inner else '#['
+    n = len(ln); i = 0; attrs = []
+    while i < n and ln[i].isspace(): i += 1
+    while ln.startswith(prefix, i):
+        j = i + len(prefix); depth = 1; in_str = False; esc = False
+        while j < n and depth > 0:
+            ch = ln[j]
+            if in_str:
+                if esc: esc = False
+                elif ch == '\\': esc = True
+                elif ch == '"': in_str = False
+            else:
+                if ch == '"': in_str = True
+                elif ch == '[': depth += 1
+                elif ch == ']': depth -= 1
+            j += 1
+        if depth != 0 or in_str:
+            return [], ln
+        attrs.append(ln[i + len(prefix):j - 1])
+        i = j
+        while i < n and ln[i].isspace(): i += 1
+    return attrs, ln[i:]
+def _attr_is_cfg_test(attr):
+    s = attr.strip()
+    return s.startswith('cfg(') and s.endswith(')') and _cfg_requires_test(s[4:-1])
+def _is_inner_cfg_test(ln):
+    attrs, _ = _extract_leading_attrs(ln, inner=True)
+    return any(_attr_is_cfg_test(a) for a in attrs)
+def _is_outer_cfg_test(ln):
+    attrs, rest = _extract_leading_attrs(ln, inner=False)
+    r = rest.strip()
+    return (not r or r.startswith('//')) and any(_attr_is_cfg_test(a) for a in attrs)
+_INLINE_MOD_HEAD_RE = re.compile(r'^(?:pub(?:\([^)]*\))?\s+)?mod\s+')
+def _is_inline_cfg_test_mod(ln):
+    attrs, rest = _extract_leading_attrs(ln, inner=False)
+    return any(_attr_is_cfg_test(a) for a in attrs) and bool(_INLINE_MOD_HEAD_RE.match(rest))
+_gated_cache = {}
+def _parent_candidates(p):
+    d = os.path.dirname(p)
+    cands = []
+    if d and d not in ('src', '.') and not d.endswith('/src'):
+        cands.append(d + '.rs')
+        cands.append(d + '/mod.rs')
+        pd = os.path.dirname(d)
+        if pd and pd not in ('.',):
+            cands.append(pd + '.rs')
+            cands.append(pd + '/mod.rs')
+            if pd == 'src' or pd.endswith('/src'):
+                cands.append(pd + '/lib.rs')
+                cands.append(pd + '/main.rs')
+    elif d == 'src' or d.endswith('/src'):
+        cands.append(d + '/lib.rs')
+        cands.append(d + '/main.rs')
+    return cands
+def is_cfg_test_gated_tests_prefix(p, rev):
+    """True iff `p` is a `tests_*.rs` basename under a source tree AND proven `#[cfg(test)]`-gated."""
+    key = (rev, p)
+    if key in _gated_cache: return _gated_cache[key]
+    base = os.path.basename(p)
+    if not (is_src_tree(p) and base.startswith('tests_') and base.endswith('.rs')):
+        _gated_cache[key] = False
+        return False
+    # Inner `#![cfg(test)]` / `#![cfg(all(test, ...))]` at top of the file itself.
+    self_txt = read_at_rev(p, rev)
+    if self_txt:
+        for ln in self_txt.splitlines():
+            s = ln.strip()
+            if not s or s.startswith('//'): continue
+            if _is_inner_cfg_test(ln):
+                _gated_cache[key] = True
+                return True
+            if not s.startswith('#!['): break
+    stem = base[:-3]
+    mod_head_re = re.compile(rf'^(?:pub(?:\([^)]*\))?\s+)?mod\s+{re.escape(stem)}\s*;')
+    path_re = re.compile(rf'^\s*#\[(?:cfg_attr\([^,]+,\s*)?path\s*=\s*"(?:[^"]*/)?{re.escape(base)}"')
+    found_gated = False
+    for c in _parent_candidates(p):
+        txt = read_at_rev(c, rev)
+        if not txt: continue
+        ranges = inline_test_line_ranges(txt)
+        lines = txt.splitlines()
+        for idx, ln in enumerate(lines):
+            _, rest = _extract_leading_attrs(ln, inner=False)
+            if mod_head_re.match(rest) or path_re.match(ln):
+                ln_no = idx + 1
+                if any(lo <= ln_no <= hi for lo, hi in ranges) or _is_inline_cfg_test_mod(ln):
+                    found_gated = True
+                    continue
+                j = idx - 1
+                gated = False
+                while j >= 0:
+                    s = lines[j].strip()
+                    if not s or s.startswith('//'):
+                        j -= 1; continue
+                    if s.startswith('#['):
+                        if _is_outer_cfg_test(lines[j]): gated = True
+                        j -= 1; continue
+                    break
+                if gated:
+                    found_gated = True
+                else:
+                    _gated_cache[key] = False
+                    return False
+    _gated_cache[key] = found_gated
+    return found_gated
+def is_test_path(p, rev=None):
     intra = '/'.join(p.split('/')[2:]) if p.startswith('crates/') else p
-    return (
+    if (
         p.startswith('tests/')
         or is_crate_subpath(p, 'tests')
         or '/tests/' in intra
         or p.endswith(('/tests.rs', '_test.rs', '_tests.rs'))
-    )
-def is_prod_source_path(p):
-    return p.endswith('.rs') and is_src_tree(p) and not is_test_path(p)
+    ):
+        return True
+    return is_cfg_test_gated_tests_prefix(p, endrev if rev is None else rev)
+def is_prod_source_path(p, rev=None):
+    return p.endswith('.rs') and is_src_tree(p) and not is_test_path(p, rev)
 def is_eligible_path(p):
     return p.endswith('.rs') and (is_src_tree(p) or p.startswith('tests/') or is_crate_subpath(p, 'tests'))
 def listing():
@@ -220,12 +372,12 @@ def fragments(lit):
     return out
 # 1. literals on REMOVED production lines of src/ in the diff
 startrev = sys.argv[3]
+old_git_rev = 'HEAD' if startrev == 'WORKTREE' else startrev
 def old_test_ranges(path):
     """1-based inclusive line ranges where the OLD file's inline test blocks live."""
-    if startrev == 'WORKTREE': r = subprocess.run(['git','show',f'HEAD:{path}'], capture_output=True, text=True)
-    else: r = subprocess.run(['git','show',f'{startrev}:{path}'], capture_output=True, text=True)
-    if r.returncode != 0: return []
-    return inline_test_line_ranges(r.stdout)
+    txt = read_at_rev(path, old_git_rev)
+    if not txt: return []
+    return inline_test_line_ranges(txt)
 def in_ranges(line_no, ranges):
     return any(lo <= line_no <= hi for lo, hi in ranges)
 cur = None; old_path = None; removed = {}; oldno = 0; test_ranges = []
@@ -240,7 +392,7 @@ for ln in diff.splitlines():
     if cur is None or ln.startswith('---'): continue
     if ln.startswith('-'):
         # a removed line at OLD line `oldno`: skip it if it sat in an inline test block
-        if not (is_test_path(cur) or in_ranges(oldno, test_ranges)):
+        if not (is_test_path(cur, old_git_rev) or in_ranges(oldno, test_ranges)):
             removed.setdefault(cur, []).append(ln[1:])
         oldno += 1
     elif ln.startswith('+'):
@@ -249,7 +401,7 @@ for ln in diff.splitlines():
         oldno += 1
 frags = {}
 for f, lines in removed.items():
-    if not is_prod_source_path(f): continue
+    if not is_prod_source_path(f, old_git_rev): continue
     keep = [ln for ln in lines if not (ln.strip().startswith('//') or ln.strip().startswith('#[') or 'assert' in ln)]
     # A `\`-continued string literal spans several physical lines; glue ONLY
     # those continuations back together so the literal is seen whole (the
@@ -495,6 +647,78 @@ if [ "$SELF_TEST" -eq 1 ]; then
     echo "stale-contract-assertions self-test: FAIL — space-containing path diff header trailing tab broke stale pin detection (rc=$cspacerc): $cspace"; rm -rf "$T2"; exit 1
   fi
   rm -rf "$T2"
+  # #10749 PR-A12 Sec M-1: strict basename + parent `#[cfg(test)]`-gating for `tests_*.rs` files.
+  # (a) #[cfg(test)]-gated foo/tests_part1.rs -> treated as test (rc=0 when literal moves)
+  # (b) intermediate tests_engine/real_prod.rs -> stays prod (rc=1)
+  # (c) un-gated foo/tests_evil.rs -> stays prod (rc=1)
+  # (d) un-gated crates/alpha/src/tests_bypass.rs -> stays prod (rc=1)
+  # (e) #[cfg(all(feature = "test-support", unix))] mod tests_feat_evil; -> stays prod (rc=1)
+  # (f) #[cfg(all(test, not(windows)))] mod tests_nested; -> treated as test (rc=0)
+  T3=.local-runs/stale-selftest-tests-prefix.$$; rm -rf "$T3"; mkdir -p "$T3" || { echo "self-test: cannot create $T3"; exit 1; }
+  (
+    cd "$T3" || exit 1
+    git init -q . && git config user.name g && git config user.email g@x && git config commit.gpgsign false
+    sdir=src; cdir=crates
+    mkdir -p "$sdir/foo" "$sdir/tests_engine" "$cdir/alpha/$sdir" tests
+    printf '#[cfg(test)]\nmod tests_part1;\nmod tests_evil;\n#[cfg(all(feature = "test-support", unix))] mod tests_feat_evil;\n#[cfg(all(test, not(windows)))] mod tests_nested;\n' > "$sdir/foo.rs"
+    printf 'fn h() { let _ = "gated test helper wording alpha"; }\n' > "$sdir/foo/tests_part1.rs"
+    printf 'pub fn evil() -> String { "ungated tests prefix wording beta".into() }\n' > "$sdir/foo/tests_evil.rs"
+    printf 'pub fn feat_evil() -> String { "feature test-support wording epsilon".into() }\n' > "$sdir/foo/tests_feat_evil.rs"
+    printf 'fn nested() { let _ = "nested all cfg test wording zeta"; }\n' > "$sdir/foo/tests_nested.rs"
+    printf 'pub fn prod() -> String { "intermediate tests dir wording gamma".into() }\n' > "$sdir/tests_engine/real_prod.rs"
+    printf 'pub mod tests_bypass;\n' > "$cdir/alpha/$sdir/lib.rs"
+    printf 'pub fn bypass() -> String { "workspace crate tests prefix wording delta".into() }\n' > "$cdir/alpha/$sdir/tests_bypass.rs"
+    printf 'fn t_a() { assert!("gated test helper wording alpha".len() > 0); }\n' > tests/t_a.rs
+    printf 'fn t_b() { assert!("intermediate tests dir wording gamma".len() > 0); }\n' > tests/t_b.rs
+    printf 'fn t_c() { assert!("ungated tests prefix wording beta".len() > 0); }\n' > tests/t_c.rs
+    printf 'fn t_d() { assert!("workspace crate tests prefix wording delta".len() > 0); }\n' > tests/t_d.rs
+    printf 'fn t_e() { assert!("feature test-support wording epsilon".len() > 0); }\n' > tests/t_e.rs
+    printf 'fn t_f() { assert!("nested all cfg test wording zeta".len() > 0); }\n' > tests/t_f.rs
+    git add -A && git commit -q -m "base tests-prefix fixtures"
+    # HEAD~6..HEAD~5 (a): edit #[cfg(test)]-gated foo/tests_part1.rs -> MUST pass (rc=0)
+    printf 'fn h() { let _ = "rewritten gated test helper"; }\n' > "$sdir/foo/tests_part1.rs"
+    git commit -q -am "edit gated tests_part1"
+    # HEAD~5..HEAD~4 (b): edit tests_engine/real_prod.rs -> MUST flag (rc=1)
+    printf 'pub fn prod() -> String { "rewritten intermediate dir prod".into() }\n' > "$sdir/tests_engine/real_prod.rs"
+    git commit -q -am "edit tests_engine/real_prod"
+    # HEAD~4..HEAD~3 (c): edit un-gated foo/tests_evil.rs -> MUST flag (rc=1)
+    printf 'pub fn evil() -> String { "rewritten ungated tests evil".into() }\n' > "$sdir/foo/tests_evil.rs"
+    git commit -q -am "edit ungated tests_evil"
+    # HEAD~3..HEAD~2 (d): edit un-gated crates/alpha/src/tests_bypass.rs -> MUST flag (rc=1)
+    printf 'pub fn bypass() -> String { "rewritten workspace tests bypass".into() }\n' > "$cdir/alpha/$sdir/tests_bypass.rs"
+    git commit -q -am "edit ungated crate tests_bypass"
+    # HEAD~2..HEAD~1 (e): edit #[cfg(all(feature = "test-support", unix))] foo/tests_feat_evil.rs -> MUST flag (rc=1)
+    printf 'pub fn feat_evil() -> String { "rewritten feature test-support prod".into() }\n' > "$sdir/foo/tests_feat_evil.rs"
+    git commit -q -am "edit feature-gated tests_feat_evil"
+    # HEAD~1..HEAD (f): edit #[cfg(all(test, not(windows)))] foo/tests_nested.rs -> MUST pass (rc=0)
+    printf 'fn nested() { let _ = "rewritten nested cfg test helper"; }\n' > "$sdir/foo/tests_nested.rs"
+    git commit -q -am "edit nested cfg test tests_nested"
+  ) || { echo "stale-contract-assertions self-test: FAIL — tests-prefix fixture setup"; rm -rf "$T3"; exit 1; }
+  tp_a=$( cd "$T3" && git diff HEAD~6..HEAD~5 | run_check HEAD~5 HEAD~6 ); rc_a=$?
+  if [ $rc_a -ne 0 ]; then
+    echo "stale-contract-assertions self-test: FAIL — #[cfg(test)]-gated tests_part1.rs was flagged as prod (rc=$rc_a): $tp_a"; rm -rf "$T3"; exit 1
+  fi
+  tp_b=$( cd "$T3" && git diff HEAD~5..HEAD~4 | run_check HEAD~4 HEAD~5 ); rc_b=$?
+  if [ $rc_b -ne 1 ] || ! printf '%s' "$tp_b" | grep -q 'intermediate tests dir wording gamma'; then
+    echo "stale-contract-assertions self-test: FAIL — tests_engine/real_prod.rs evaded prod scan (rc=$rc_b): $tp_b"; rm -rf "$T3"; exit 1
+  fi
+  tp_c=$( cd "$T3" && git diff HEAD~4..HEAD~3 | run_check HEAD~3 HEAD~4 ); rc_c=$?
+  if [ $rc_c -ne 1 ] || ! printf '%s' "$tp_c" | grep -q 'ungated tests prefix wording beta'; then
+    echo "stale-contract-assertions self-test: FAIL — un-gated foo/tests_evil.rs evaded prod scan (rc=$rc_c): $tp_c"; rm -rf "$T3"; exit 1
+  fi
+  tp_d=$( cd "$T3" && git diff HEAD~3..HEAD~2 | run_check HEAD~2 HEAD~3 ); rc_d=$?
+  if [ $rc_d -ne 1 ] || ! printf '%s' "$tp_d" | grep -q 'workspace crate tests prefix wording delta'; then
+    echo "stale-contract-assertions self-test: FAIL — un-gated crate tests_bypass.rs evaded prod scan (rc=$rc_d): $tp_d"; rm -rf "$T3"; exit 1
+  fi
+  tp_e=$( cd "$T3" && git diff HEAD~2..HEAD~1 | run_check HEAD~1 HEAD~2 ); rc_e=$?
+  if [ $rc_e -ne 1 ] || ! printf '%s' "$tp_e" | grep -q 'feature test-support wording epsilon'; then
+    echo "stale-contract-assertions self-test: FAIL — feature=\"test-support\" tests_feat_evil.rs evaded prod scan (rc=$rc_e): $tp_e"; rm -rf "$T3"; exit 1
+  fi
+  tp_f=$( cd "$T3" && git diff HEAD~1..HEAD | run_check HEAD HEAD~1 ); rc_f=$?
+  if [ $rc_f -ne 0 ]; then
+    echo "stale-contract-assertions self-test: FAIL — #[cfg(all(test, not(windows)))] tests_nested.rs was flagged as prod (rc=$rc_f): $tp_f"; rm -rf "$T3"; exit 1
+  fi
+  rm -rf "$T3"
   # REFUSAL LEGS (Conductor ruling, #3688 c5660422072): "clean" must mean examined-and-found-nothing,
   # never could-not-look. Re-invoke this script with (a) a range whose start does not resolve and
   # (b) GIT_DIR pointed at a non-repository (the git-less-export shape): both must REFUSE, exit 2,

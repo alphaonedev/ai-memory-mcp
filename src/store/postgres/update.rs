@@ -535,7 +535,7 @@ impl PostgresStore {
         // #1726 / #3152 — the lifecycle transition joins THIS transaction:
         // an illegal edge rolls the patch back with it, and the returned
         // version counts the transition's bump too.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         crate::recover::in_tx_fault::patched_before_lifecycle(id);
         let transitioned =
             lifecycle_tx_3152::apply_lifecycle_patch_in_tx(&mut tx, id, lifecycle_target).await?;

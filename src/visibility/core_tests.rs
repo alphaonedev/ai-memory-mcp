@@ -326,21 +326,6 @@ fn scope_agent_private_arm_is_keyed_on_the_caller_3386() {
 }
 
 #[test]
-fn scope_agent_preserves_legacy_inbox_recipient_3386() {
-    let mut m = mem_with_metadata(json!({
-        "agent_id": "ai:alice",
-        "recipient_agent_id": "ai:bob",
-    }));
-    m.namespace = format!("{}ai:bob", crate::LEGACY_INBOX_NAMESPACE_PREFIX);
-    assert!(is_visible_to_scope_agent(&m, "ai:bob", Some("ai:bob")));
-    assert!(!is_visible_to_scope_agent(&m, "ai:bob", Some("ai:eve")));
-    assert!(!is_visible_to_scope_agent(&m, "ai:bob", None));
-    // The existing private-inbox fallback is namespace-bound.
-    m.namespace = "team/notes".to_string();
-    assert!(!is_visible_to_scope_agent(&m, "ai:bob", Some("ai:bob")));
-}
-
-#[test]
 fn scope_agent_broad_arms_need_no_caller_3386() {
     // `collective` and the closed legacy `shared` token stay broadly
     // visible with no caller at all — the private-arm tightening above

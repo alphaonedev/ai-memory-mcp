@@ -3236,6 +3236,12 @@ const ALLOWED_FRAGMENTS: &[FragmentRow] = &[
         reason: PREFIX_GUARD,
     },
     FragmentRow {
+        file: "tests/common/sandboxed_child.rs",
+        site: "mod sandboxed_child::fn spawn_test_child_with_passthrough",
+        text: "@K@",
+        reason: PREFIX_GUARD,
+    },
+    FragmentRow {
         file: "tests/it_sqlite_auth_identity/recovery_rebind_10112.rs",
         site: "mod recovery_rebind_10112::fn cf14_direct_append_recovery_refused_when_key_dir_unset_10112",
         text: "@K@",
@@ -6152,7 +6158,7 @@ const TREE_WALL_CLOCK_CEILING: Duration = Duration::from_secs(300);
 /// Rows of `ALLOWED_SITES`; a new row changes this pin in the same commit.
 const ALLOWED_SITES_COUNT: usize = 456;
 /// Rows of `ALLOWED_FRAGMENTS`.
-const ALLOWED_FRAGMENTS_COUNT: usize = 47;
+const ALLOWED_FRAGMENTS_COUNT: usize = 48;
 /// Rows of `NON_RUST`.
 const NON_RUST_COUNT: usize = 37;
 /// Rows of `known_green_rows`, the forms tracked at `KNOWN_GREEN_TRACKER`.

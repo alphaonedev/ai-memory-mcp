@@ -335,25 +335,6 @@ fn validate_create_propagates_source_error() {
     assert!(validate_create(&m).is_err());
 }
 
-// --- v1.0.0 R22 (#1947) — reserved-namespace write refusal (CI-pinned) --
-
-/// A normal caller memory write to the reserved
-/// `_peer_head_entanglement` namespace is REFUSED (the entanglement lane
-/// owns it; a caller may never author rows under it). This is the
-/// mechanical pin for the spec §5.2 "reserved namespace write-reserved
-/// (CI-pinned)" requirement.
-#[test]
-fn validate_create_refuses_reserved_entanglement_namespace() {
-    let mut m = cm_valid();
-    m.namespace = crate::identity::equivocation::PEER_HEAD_ENTANGLEMENT_NAMESPACE.to_string();
-    let err = validate_create(&m).unwrap_err();
-    let msg = format!("{err}");
-    assert!(
-        msg.contains("reserved") && msg.contains("_peer_head_entanglement"),
-        "refusal must name the reserved namespace; got: {msg}"
-    );
-}
-
 /// #3362 — caller memory writes cannot mint inbox or agent-registry rows;
 /// those namespaces belong exclusively to their purpose-built funnels.
 #[test]
@@ -597,17 +578,6 @@ fn validate_update_propagates_namespace_error() {
     let mut u = upd();
     u.namespace = Some("has space".to_string());
     assert!(validate_update(&u).is_err());
-}
-
-/// #2357 (W1A4-08) — an update that MOVES a row into the write-reserved
-/// namespace is refused at the shared `validate_update` funnel (covers
-/// the HTTP PUT surface via `RequestValidator::validate_update`).
-#[test]
-fn validate_update_rejects_reserved_namespace_move() {
-    let mut u = upd();
-    u.namespace = Some(crate::identity::equivocation::PEER_HEAD_ENTANGLEMENT_NAMESPACE.into());
-    let err = validate_update(&u).expect_err("reserved namespace move must be refused");
-    assert!(err.to_string().contains("reserved"), "got: {err}");
 }
 
 #[test]

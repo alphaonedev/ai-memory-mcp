@@ -255,48 +255,4 @@ mod tests {
             now - chrono::TimeDelta::days(3)
         );
     }
-
-    #[allow(deprecated)]
-    fn config(section: Option<i64>, flat: Option<i64>) -> crate::config::AppConfig {
-        crate::config::AppConfig {
-            archive_max_days: flat,
-            storage: Some(crate::config::StorageSection {
-                archive_max_days: section,
-                ..crate::config::StorageSection::default()
-            }),
-            ..crate::config::AppConfig::default()
-        }
-    }
-
-    /// `[storage].archive_max_days` wins over the flat key; the flat key
-    /// alone still applies; neither set is no bound. Hand-written table:
-    /// (section, flat, effective days, retention days).
-    #[test]
-    fn config_precedence_and_retention_table_9945() {
-        let table: [(Option<i64>, Option<i64>, Option<i64>, Option<u32>); 9] = [
-            (None, None, None, None),
-            (Some(7), None, Some(7), Some(7)),
-            (None, Some(9), Some(9), Some(9)),
-            (Some(7), Some(9), Some(7), Some(7)),
-            (Some(0), Some(9), Some(0), None),
-            (Some(-1), None, Some(-1), None),
-            (None, Some(0), Some(0), None),
-            (Some(36_501), None, Some(36_501), None),
-            (Some(36_500), Some(1), Some(36_500), Some(36_500)),
-        ];
-        for (section, flat, effective, retention) in table {
-            let cfg = config(section, flat);
-            let row = format!("section={section:?} flat={flat:?}");
-            assert_eq!(cfg.effective_archive_max_days(), effective, "{row}");
-            assert_eq!(
-                cfg.archive_retention().map(RetentionDays::get),
-                retention,
-                "{row}"
-            );
-        }
-        assert_eq!(
-            crate::config::AppConfig::default().archive_retention(),
-            None
-        );
-    }
 }

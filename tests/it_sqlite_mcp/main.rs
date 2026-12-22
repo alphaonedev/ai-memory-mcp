@@ -17,6 +17,14 @@ pub(crate) use common::tmp_retain;
 mod cfg_test_modules;
 
 #[allow(unused_imports)]
+#[path = "../common/sandboxed_child.rs"]
+mod sandboxed_child;
+
+#[allow(unused_imports)]
+#[path = "../common/forward_key_daemon_9367_harness.rs"]
+mod forward_key_daemon_9367_harness;
+
+#[allow(unused_imports)]
 #[path = "../common/pathpin.rs"]
 mod pathpin;
 
@@ -31,6 +39,7 @@ mod capabilities_v3_l3_5;
 #[allow(clippy::doc_markdown)]
 mod capabilities_v3_provenance_layer;
 mod cov_ga_mcp_store_mod;
+mod forward_key_daemon_9367;
 #[allow(clippy::type_complexity)]
 #[allow(clippy::doc_lazy_continuation)]
 mod issue_1168_capabilities_resolver_drift;

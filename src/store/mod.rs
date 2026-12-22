@@ -526,12 +526,6 @@ pub async fn run_embedding_backfill_on_store(
     total
 }
 
-/// v1.0.0 #3152 — one commit per logical `update` (patch + lifecycle
-/// transition), proven by refusal, visibility and crash tests on both
-/// backends.
-#[cfg(all(test, feature = "sal"))]
-mod update_atomicity_3152_tests;
-
 #[cfg(all(test, feature = "sal"))]
 mod mod_tests;
 
