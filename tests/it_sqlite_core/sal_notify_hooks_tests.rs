@@ -18,7 +18,7 @@ fn sample_event(row_id: &'static str) -> AgentNotified<'static> {
     }
 }
 
-fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(s) = payload.downcast_ref::<&str>() {
         (*s).to_string()
     } else if let Some(s) = payload.downcast_ref::<String>() {
@@ -81,7 +81,7 @@ fn unset_slot_is_noop_and_first_writer_wins() {
     })
     .expect_err("first_wake must be dispatched");
     assert!(
-        panic_message(wake_err).contains("first_wake_dispatched"),
+        panic_message(wake_err.as_ref()).contains("first_wake_dispatched"),
         "expected first_wake_dispatched sentinel"
     );
     slot.emit_sqlite(&conn, path, &sample_event("row-1"));
@@ -94,7 +94,7 @@ fn unset_slot_is_noop_and_first_writer_wins() {
     })
     .expect_err("first_wake must remain installed after second register");
     assert!(
-        panic_message(wake_still_first).contains("first_wake_dispatched"),
+        panic_message(wake_still_first.as_ref()).contains("first_wake_dispatched"),
         "expected first_wake_dispatched sentinel after second register"
     );
     slot.emit_sqlite(&conn, path, &sample_event("row-2"));
@@ -118,15 +118,16 @@ fn unset_slot_is_noop_and_first_writer_wins() {
 
 #[test]
 fn unset_slot_warns_metadata_only_when_subscriptions_active() {
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct BufWriter(Arc<Mutex<Vec<u8>>>);
+
     if crate::sandboxed_child::run_env_isolated_child_or_spawn(
         "sal_notify_hooks_tests::unset_slot_warns_metadata_only_when_subscriptions_active",
     ) {
         return;
     }
-    use std::sync::{Arc, Mutex};
-
-    #[derive(Clone)]
-    struct BufWriter(Arc<Mutex<Vec<u8>>>);
     impl std::io::Write for BufWriter {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
             self.0

@@ -12,6 +12,7 @@ use ai_memory::federation::shared_source::{
 const PEER_A: &str = "https://user:pw@peer-a.example.org:9077/fed";
 const PEER_B: &str = "https://peer-b.example.org:9077";
 
+#[allow(clippy::unnecessary_wraps)]
 fn os(s: &str) -> Option<OsString> {
     Some(OsString::from(s))
 }
@@ -41,18 +42,17 @@ fn divergence_names_the_flag_of_each_entry_point_10065() {
         assert_eq!(err.to_string(), text(shown), "{flag_name}");
     }
     // The clap definitions take their long names from the same constants.
-    use clap::Args as _;
     let longs = |cmd: clap::Command| -> Vec<String> {
         cmd.get_arguments()
             .filter_map(|a| a.get_long().map(str::to_string))
             .collect()
     };
-    let sync = longs(ai_memory::cli::sync::SyncDaemonArgs::augment_args(
-        clap::Command::default(),
-    ));
+    let sync = longs(
+        <ai_memory::cli::sync::SyncDaemonArgs as clap::Args>::augment_args(clap::Command::default()),
+    );
     assert!(sync.contains(&"peers".to_string()), "{sync:?}");
-    let serve = longs(ai_memory::daemon_runtime::ServeArgs::augment_args(
-        clap::Command::default(),
-    ));
+    let serve = longs(
+        <ai_memory::daemon_runtime::ServeArgs as clap::Args>::augment_args(clap::Command::default()),
+    );
     assert!(serve.contains(&"quorum-peers".to_string()), "{serve:?}");
 }

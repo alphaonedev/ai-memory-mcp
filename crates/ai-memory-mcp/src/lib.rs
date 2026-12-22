@@ -23,6 +23,7 @@
 // explicit `// SAFETY:` comments with narrowly scoped `#[allow(unsafe_code)]`.
 #![deny(unsafe_code)]
 #![allow(clippy::pedantic, clippy::all)]
+#![allow(unused_imports, dead_code)]
 #![deny(clippy::disallowed_methods)]
 
 // Shared L0/L1/L2/L3 constants re-exported under `crate::`.

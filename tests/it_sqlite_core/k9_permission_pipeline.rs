@@ -20,9 +20,7 @@
 use ai_memory::config::PermissionsMode;
 use ai_memory::hooks::decision::{HookDecision, ModifyPayload};
 use ai_memory::hooks::events::MemoryDelta;
-use ai_memory::permissions::{
-    Decision, Op, PermissionContext, PermissionRule, Permissions, RuleDecision,
-};
+use ai_memory::permissions::{Decision, Op, PermissionContext, PermissionRule, RuleDecision};
 
 fn ctx(op: Op, ns: &str, agent: &str) -> PermissionContext {
     PermissionContext {

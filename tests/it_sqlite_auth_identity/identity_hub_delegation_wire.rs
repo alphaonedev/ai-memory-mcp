@@ -61,7 +61,7 @@ fn the_producer_row_binds_the_reserved_name_to_the_daemon_public_key_3469() {
         "bound_at must never be later than the snapshot instant, or the hub refuses \
          the whole file"
     );
-    assert!(row.revoked_keys.is_empty());
+    assert_eq!(row.revoked_keys, Vec::<String>::new());
     let authority = RootBindAuthority::from_column(&row.bind_authority);
     assert!(authority.may_delegate_for(&row.agent_id));
     assert!(!authority.may_delegate_for("ai:alice"));

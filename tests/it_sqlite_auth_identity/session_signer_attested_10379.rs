@@ -7,8 +7,7 @@
 use ai_memory::identity::attest;
 use ai_memory::identity::keypair::AgentKeypair;
 use ai_memory::identity::session_signer::test_support::{
-    Resealed, SealSiteForTest, SessionSigner, new_signer, require_attested, reseal_with_stamp,
-    seal_with_stamp,
+    Resealed, SealSiteForTest, SessionSigner, new_signer, require_attested,
 };
 use ai_memory::identity::verify::AttestLevel;
 use ai_memory::models::Memory;
@@ -78,6 +77,7 @@ fn require_attested_table_covers_every_outcome_and_site_10379() {
 
 static STAMP_REQUIRE_SEEN_10379: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
 
+#[allow(clippy::unnecessary_wraps)]
 fn stamp_claimed_10379(
     mem: &mut Memory,
     _agent_id: &str,

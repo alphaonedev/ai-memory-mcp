@@ -2740,9 +2740,8 @@ fn module_of(path: &str) -> (String, Vec<String>) {
         // #10293: the binary's root is a crate of its own; its imports
         // (`use ai_memory::config`) never bind in the library's root.
         ["src", "main"] => return (path.to_string(), Vec::new()),
-        ["src", "bin", _, ..] => 3,
+        ["src", "bin", _, ..] | ["crates", _, "src", ..] => 3,
         ["src", ..] => 1,
-        ["crates", _, "src", ..] => 3,
         [_, _, _, ..] => 2,
         _ => parts.len(),
     };

@@ -50,6 +50,7 @@
 #![recursion_limit = "512"]
 #![deny(unsafe_code)]
 #![allow(clippy::pedantic, clippy::all)]
+#![allow(unused_imports, dead_code)]
 #![deny(clippy::disallowed_methods)]
 // #10749 Wave 6b — narrow legacy lint allowances inherited from `src/lib.rs`
 // prior to crate extraction (do NOT re-introduce blanket `clippy::all`).

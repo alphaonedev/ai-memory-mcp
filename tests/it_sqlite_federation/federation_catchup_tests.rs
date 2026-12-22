@@ -274,7 +274,7 @@ fn with_scoped_catchup_env(
 }
 
 /// Build a `FederationConfig` whose peer's `id` matches the segment we
-/// pull from sync_state — `peer-0`. This mirrors the production
+/// pull from `sync_state` — `peer-0`. This mirrors the production
 /// invariant: the catchup loop keys vector-clock entries by peer.id.
 /// We intentionally use the W9-shape (id = "peer-0") here rather than
 /// the W3-shape ("peer-0:<url>") because `catchup_once`'s url-trim path
@@ -672,7 +672,7 @@ fn test_spawn_catchup_loop_aborts_cleanly_on_handle_drop() {
 /// (no `/api/v1/sync/push` suffix) — `trim_end_matches` no-ops, so
 /// the constructed `since` URL appends `/api/v1/sync/since` to the
 /// raw base. Exercises the trim-noop branch at the start of
-/// catchup_once.
+/// `catchup_once`.
 #[test]
 fn catchup_once_peer_url_without_push_suffix_still_builds_since() {
     with_scoped_catchup_env(
@@ -723,7 +723,7 @@ fn catchup_once_peer_url_without_push_suffix_still_builds_since() {
 /// W12-G #13: `catchup_once` skips memories that fail
 /// `validate_memory` (e.g. invalid `source` enum). The valid memory
 /// IS applied; the invalid one is refused and recorded (#8789) and
-/// sync_state passes it. Exercises the validate-fail refusal branch
+/// `sync_state` passes it. Exercises the validate-fail refusal branch
 /// which the F9 happy-path tests don't trigger.
 #[test]
 fn catchup_once_skips_invalid_memory_but_applies_valid_neighbour() {
@@ -775,7 +775,7 @@ fn catchup_once_skips_invalid_memory_but_applies_valid_neighbour() {
     );
 }
 
-/// L11 (v0.7.0.1) — federation-replicate-then-read agent_id preservation.
+/// L11 (v0.7.0.1) — federation-replicate-then-read `agent_id` preservation.
 ///
 /// Scenario (NHI-D-fed-agentid-mutation):
 ///   1. openclaw-1 writes memory M with `metadata.agent_id="ai:alice@plan-c"`.
@@ -855,7 +855,7 @@ fn l11_catchup_preserves_original_agent_id_through_replication() {
 /// W12-G #15a: `catchup_once` against a peer whose 200 body lacks
 /// a `memories` key — `body.get("memories")` returns None and the
 /// loop `continue`s without applying anything or advancing
-/// sync_state. Hits the `None => continue` arm at line ~1478
+/// `sync_state`. Hits the `None => continue` arm at line ~1478
 /// (the existing F9 tests always include the `memories` array).
 #[test]
 fn catchup_once_body_without_memories_key_is_skipped() {
@@ -1001,7 +1001,7 @@ fn catchup_once_with_store_applies_via_sal_handle() {
 }
 
 /// `catchup_once_with_store` with `None` store falls back to the
-/// legacy rusqlite insert_if_newer path. Pin parity so the
+/// legacy rusqlite `insert_if_newer` path. Pin parity so the
 /// `else` branch (line 219-247 of receive.rs) is exercised by
 /// the SAL build.
 #[cfg(feature = "sal")]

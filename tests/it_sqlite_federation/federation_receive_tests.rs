@@ -681,8 +681,10 @@ mod cov_catchup_helpers_and_sal {
                 }
 
                 // Forged signature row to exercise RefusalReason::Attestation.
-                use base64::Engine as _;
-                let bad_sig = base64::engine::general_purpose::STANDARD.encode([0xAAu8; 64]);
+                let bad_sig = base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    [0xAAu8; 64],
+                );
                 let mut forged = valid_mem("forged-1", &now, 1);
                 forged.metadata["agent_id"] = serde_json::json!("ai:forged");
                 forged.metadata["write_signature"] = serde_json::json!(bad_sig);
@@ -750,14 +752,14 @@ mod cov_catchup_helpers_and_sal {
                 }
 
                 // Malformed next_seq short-circuits before applying anything.
-                let addr_seq = spawn_raw_peer(
+                let bad_seq_addr = spawn_raw_peer(
                     "200 OK",
                     r#"{"memories":[],"next_seq":"not-an-integer"}"#.into(),
                 )
                 .await;
-                let cfg_seq = build_cfg(addr_seq, None);
-                let seq_out = catchup_pass_for_tests(&cfg_seq, &db).await;
-                assert!(seq_out.is_empty());
+                let bad_seq_cfg = build_cfg(bad_seq_addr, None);
+                let bad_seq_out = catchup_pass_for_tests(&bad_seq_cfg, &db).await;
+                assert_eq!(bad_seq_out.len(), 0);
             });
     }
 }

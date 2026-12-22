@@ -68,8 +68,8 @@ async fn resolve_llm_unknown_has_no_default_and_builders_refuse_3860() {
                 .unwrap();
         let parent = cfg.resolve_llm(None, None, None);
         let auto_tag = cfg.resolve_llm_auto_tag();
-        assert!(parent.base_url.is_empty());
-        assert!(auto_tag.base_url.is_empty());
+        assert_eq!(parent.base_url, "");
+        assert_eq!(auto_tag.base_url, "");
         let explicit = cfg.resolve_llm(None, None, Some("https://example.invalid/v1"));
         assert_eq!(explicit.base_url, "https://example.invalid/v1");
         [parent, auto_tag, explicit]

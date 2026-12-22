@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use ai_memory::mcp::tool_sizes::*;
-use ai_memory::sizes::*;
 
 /// CI gate per v0.6.4-005 acceptance criteria. If any tool's schema
 /// crosses 1500 tokens, the whole build fails. The number is roughly

@@ -8,7 +8,7 @@
 use ai_memory::identity::attest;
 use ai_memory::identity::keypair::AgentKeypair;
 use ai_memory::identity::session_signer::test_support::{
-    Resealed, SessionSigner, install_for_test, new_signer, reseal_with, signer_keypair,
+    Resealed, SessionSigner, install_for_test, new_signer, signer_keypair,
 };
 use ai_memory::identity::session_signer::{
     MERGE_RESEAL_REFUSAL, MERGE_UNSEALED_PRIOR_REFUSAL, SEAL_REFUSAL_PREFIX, session_signer,
