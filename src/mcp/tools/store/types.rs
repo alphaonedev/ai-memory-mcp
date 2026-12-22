@@ -35,7 +35,7 @@ impl IncomingAttestation {
     /// # Errors
     ///
     /// The exact refusal of
-    /// [`crate::identity::session_signer::reseal_row_sync`].
+    /// [`crate::storage::session_signer::reseal_row_sync`].
     pub(super) fn reseal_merged_row(
         self,
         conn: &rusqlite::Connection,
@@ -44,7 +44,7 @@ impl IncomingAttestation {
     ) -> Result<Option<crate::identity::session_signer::Resealed>, String> {
         match self {
             Self::SessionSealed | Self::CallerSigned => {
-                crate::identity::session_signer::reseal_row_sync(conn, id, agent_id).map(Some)
+                crate::storage::session_signer::reseal_row_sync(conn, id, agent_id).map(Some)
             }
             Self::Unsigned => Ok(None),
         }

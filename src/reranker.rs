@@ -62,23 +62,23 @@ use scoring::{
     build_batch_tokenizer, degrade_to_hybrid_ordering, lexical_score, rerank_pairs_core,
 };
 
-impl crate::runtime_context::RuntimeContext {
-    /// #1691 — install the process-global cross-encoder reranker. First
-    /// writer wins (`OnceLock` semantics); subsequent installs are
-    /// silently ignored.
-    pub fn install_reranker(&self, reranker: Arc<BatchedReranker>) {
-        let _ = self.reranker_slot.set(Box::new(reranker));
-    }
+/// #1691 — install the process-global cross-encoder reranker. First writer
+/// wins (`OnceLock` semantics); subsequent installs are silently ignored.
+pub fn install_runtime_reranker(
+    ctx: &crate::runtime_context::RuntimeContext,
+    reranker: Arc<BatchedReranker>,
+) {
+    let _ = ctx.reranker_slot.set(Box::new(reranker));
+}
 
-    /// #1691 — borrow the installed cross-encoder reranker, if any.
-    /// `None` on non-autonomous tiers and in tests, where HTTP recall
-    /// runs without the neural rerank stage.
-    #[must_use]
-    pub fn reranker(&self) -> Option<&Arc<BatchedReranker>> {
-        self.reranker_slot
-            .get()?
-            .downcast_ref::<Arc<BatchedReranker>>()
-    }
+/// #1691 — borrow the installed cross-encoder reranker, if any.
+#[must_use]
+pub fn runtime_reranker(
+    ctx: &crate::runtime_context::RuntimeContext,
+) -> Option<&Arc<BatchedReranker>> {
+    ctx.reranker_slot
+        .get()?
+        .downcast_ref::<Arc<BatchedReranker>>()
 }
 
 /// Process-global [`SessionRecallTracker`] used by every recall hot

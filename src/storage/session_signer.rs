@@ -13,9 +13,11 @@ use crate::identity::session_signer::{
 };
 use crate::models::Memory;
 
-impl SessionResealStore for rusqlite::Connection {
+use crate::storage::attest_admission::SqliteAttestConn;
+
+impl SessionResealStore for SqliteAttestConn<'_> {
     fn get_any_memory(&self, id: &str) -> Result<Option<Memory>> {
-        crate::db::get_any(self, id)
+        crate::db::get_any(self.0, id)
     }
 
     fn set_memory_row_attestation(
@@ -25,7 +27,7 @@ impl SessionResealStore for rusqlite::Connection {
         write_signature_b64: &str,
     ) -> Result<()> {
         crate::storage::row_attestation::set_row_attestation(
-            self,
+            self.0,
             id,
             attest_level,
             write_signature_b64,
@@ -41,7 +43,7 @@ impl SessionResealStore for rusqlite::Connection {
 /// Registering the SQL functions or creating the TEMP triggers failed.
 pub fn install_write_seal_funnel(conn: &rusqlite::Connection) -> Result<FunnelState> {
     install_write_seal_funnel_with(conn, crate::db::get_any, |c, id, signer, proof| {
-        reseal_with(c, id, signer, proof)
+        reseal_with(&SqliteAttestConn(c), id, signer, proof)
     })
 }
 
@@ -93,4 +95,62 @@ fn arm_boot_connection(conn: &rusqlite::Connection) -> Result<()> {
         FunnelState::Installed => Ok(()),
         FunnelState::NoSigner => Err(crate::errors::refusal(REFUSE_FUNNEL_NOT_INSTALLED)),
     }
+}
+
+/// Root wrapper matching the pre-Wave-2 `reseal_row_sync(&conn, ..)` signature.
+///
+/// # Errors
+/// Returns a refusal string when the row cannot be verified or resealed.
+pub fn reseal_row_sync(
+    conn: &rusqlite::Connection,
+    id: &str,
+    agent_id: &str,
+) -> std::result::Result<ai_memory_security::identity::session_signer::Resealed, String> {
+    ai_memory_security::identity::session_signer::reseal_row_sync(
+        &SqliteAttestConn(conn),
+        id,
+        agent_id,
+    )
+}
+
+/// Root wrapper matching the pre-Wave-2 `seal_sync(&conn, ..)` signature.
+pub fn seal_sync(
+    conn: &rusqlite::Connection,
+    mem: &mut Memory,
+    agent_id: &str,
+) -> ai_memory_security::identity::session_signer::SealOutcome {
+    ai_memory_security::identity::session_signer::seal_sync(&SqliteAttestConn(conn), mem, agent_id)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn seal_with_stamp_sqlite(
+    conn: &rusqlite::Connection,
+    mem: &mut Memory,
+    signer: &ai_memory_security::identity::session_signer::SessionSigner,
+    stamp: fn(&mut Memory, &str, Option<&str>, Option<&[u8]>, bool) -> anyhow::Result<ai_memory_security::identity::verify::AttestLevel>,
+) -> std::result::Result<(), String> {
+    ai_memory_security::identity::session_signer::test_support::seal_with_stamp(&SqliteAttestConn(conn), mem, signer, stamp)
+        .map(|_| ())
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn reseal_with_stamp_sqlite(
+    conn: &rusqlite::Connection,
+    id: &str,
+    signer: &ai_memory_security::identity::session_signer::SessionSigner,
+    stamp: fn(&mut Memory, &str, Option<&str>, Option<&[u8]>, bool) -> anyhow::Result<ai_memory_security::identity::verify::AttestLevel>,
+) -> std::result::Result<ai_memory_security::identity::session_signer::Resealed, String> {
+    ai_memory_security::identity::session_signer::test_support::reseal_with_stamp(&SqliteAttestConn(conn), id, signer, stamp)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn reseal_with_sqlite(
+    conn: &rusqlite::Connection,
+    id: &str,
+    signer: &ai_memory_security::identity::session_signer::SessionSigner,
+) -> std::result::Result<ai_memory_security::identity::session_signer::Resealed, String> {
+    ai_memory_security::identity::session_signer::test_support::reseal_with(&SqliteAttestConn(conn), id, signer)
 }

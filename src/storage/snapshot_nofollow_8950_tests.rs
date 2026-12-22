@@ -352,9 +352,9 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     // create/truncate/write flag): it creates and replaces nothing, so the
     // no-follow write primitive does not fit. Guard:
     // `agent_key_file::k1_shared_checks_9367_tests::key_file_open_is_read_only_8950_9367`.
-    ("src/agent_key_file.rs", 1),
-    ("src/audit.rs", 5),
-    ("src/audit/sink.rs", 2),
+    ("crates/ai-memory-security/src/agent_key_file.rs", 1),
+    ("crates/ai-memory-security/src/audit.rs", 5),
+    ("crates/ai-memory-security/src/audit/sink.rs", 2),
     ("src/background/fts_integrity.rs", 4),
     ("src/bench.rs", 2),
     ("src/cli/agents.rs", 5),
@@ -373,13 +373,13 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("src/cli/offload.rs", 5),
     ("src/cli/rules.rs", 13),
     ("src/cli/wake_hub.rs", 1),
-    ("src/config.rs", 2),
+    ("crates/ai-memory-security/src/config.rs", 2),
     ("src/daemon_runtime.rs", 8),
     ("src/embeddings.rs", 1),
-    ("src/encryption/escrow.rs", 3),
-    ("src/encryption/mod.rs", 8),
-    ("src/encryption/scope/store.rs", 3),
-    ("src/enterprise_federation_posture.rs", 2),
+    ("crates/ai-memory-security/src/encryption/escrow.rs", 3),
+    ("crates/ai-memory-security/src/encryption/mod.rs", 8),
+    ("crates/ai-memory-security/src/encryption/scope/store.rs", 3),
+    ("crates/ai-memory-security/src/enterprise_federation_posture.rs", 2),
     ("src/erasure/archive_sync.rs", 1),
     ("src/erasure/store.rs", 8),
     ("src/federation/erasure_outbox.rs", 1),
@@ -390,40 +390,40 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("src/federation/peer.rs", 1),
     ("src/federation/peer_posture.rs", 1),
     ("src/forensic/bundle.rs", 6),
-    ("src/governance/audit/chain.rs", 1),
-    ("src/governance/audit/forensic_io.rs", 2),
-    ("src/governance/audit/tail.rs", 1),
-    ("src/governance/capability.rs", 3),
-    ("src/governance/deferred_audit.rs", 1),
-    ("src/governance/deferred_audit/spool_fs.rs", 5),
-    ("src/governance/rules_store.rs", 2),
+    ("crates/ai-memory-security/src/governance/audit/chain.rs", 1),
+    ("crates/ai-memory-security/src/governance/audit/forensic_io.rs", 2),
+    ("crates/ai-memory-security/src/governance/audit/tail.rs", 1),
+    ("crates/ai-memory-security/src/governance/capability.rs", 3),
+    ("crates/ai-memory-security/src/governance/deferred_audit.rs", 1),
+    ("crates/ai-memory-security/src/governance/deferred_audit/spool_fs.rs", 5),
+    ("crates/ai-memory-security/src/governance/rules_store.rs", 2),
     ("src/hooks/config.rs", 1),
     ("src/hooks/post_reflect/auto_export.rs", 2),
     ("src/hooks/pre_store/auto_atomise.rs", 1),
-    ("src/identity/key_inventory.rs", 4),
-    ("src/identity/keypair/fs_ops.rs", 6),
+    ("crates/ai-memory-security/src/identity/key_inventory.rs", 4),
+    ("crates/ai-memory-security/src/identity/keypair/fs_ops.rs", 6),
     // #9953 / #9926 / #10083 M2: the one site is the READ-only key-file open of
     // `read_session_key` (src/identity/session_signer.rs, `.read(true)` +
     // `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | O_NOCTTY`, no create/truncate/write
     // flag): it creates and replaces nothing. Guard:
     // `identity::session_signer::tests::read_session_key_refuses_wrong_lengths_9926`
     // and `tests/mcp_stdio_session_signer_9926.rs::boot_refuses_symlinked_key_file_9926`.
-    ("src/identity/session_signer.rs", 1),
+    ("crates/ai-memory-security/src/identity/session_signer.rs", 1),
     ("src/inference/mod.rs", 3),
-    ("src/keys/roles.rs", 1),
+    ("crates/ai-memory-security/src/keys/roles.rs", 1),
     // #10749 (5 -> 6): the sixth site is the READ-only `O_DIRECTORY` open of
     // `open_dir_readonly` (moved from `src/storage/snapshot_file.rs` 3 -> 2,
     // `.read(true)`, no create/truncate/write flag): it fsyncs a directory and
     // creates or replaces nothing. Guard:
     // `storage::snapshot_dir_sync_10214_tests::sync_dir_opens_read_only_and_creates_nothing_10214`.
     ("src/log_paths.rs", 6),
-    ("src/logging.rs", 2),
+    ("crates/ai-memory-security/src/logging.rs", 2),
     // #7251: production key creation routes through
     // `snapshot_file::open_new_private_io` (`O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC`,
     // mode `0o600`); the 2 sites are `fs::write` fixtures inside
     // `#[cfg(test)] mod tests`. Guard:
     // `loopback_key_bootstrap::tests::refuses_symlink_at_key_path_or_key_dir`.
-    ("src/loopback_key_bootstrap.rs", 2),
+    ("crates/ai-memory-security/src/loopback_key_bootstrap.rs", 2),
     ("src/main.rs", 2),
     ("src/mcp/shutdown.rs", 1),
     ("src/mcp/tools/skill_export.rs", 3),
@@ -449,20 +449,20 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     // `sync_dir` (`.read(true)`, no create/truncate/write flag): it fsyncs a
     // directory and creates or replaces nothing. Guard:
     // `storage::snapshot_dir_sync_10214_tests::sync_dir_opens_read_only_and_creates_nothing_10214`.
-    ("src/models/fs_durability.rs", 2),
+    ("crates/ai-memory-security/src/models/fs_durability.rs", 2),
     ("src/storage/snapshot_file.rs", 1),
     ("src/storage/sqlite_integrity.rs", 1),
-    ("src/store_url.rs", 1),
+    ("crates/ai-memory-security/src/store_url.rs", 1),
     ("src/test_support.rs", 6),
     // #9954: 7 -> 8 (READ-only pin-file open in `read_pin_file_capped`).
     // #10378: 8 -> 9 (new `std::fs::write` test fixture inside `#[cfg(test)]`
     // at line 2152; 0 new production raw writes).
-    ("src/tls.rs", 9),
+    ("crates/ai-memory-security/src/tls.rs", 9),
     // #9954: the one site is the `std::fs::write` of the cfg(test)-only
     // fixture writer `write` (the module is `#[cfg(test)]` in tls.rs; its
     // name does not end in `_tests`, so the walk counts it).
-    ("src/tls/pin_file_cases.rs", 1),
-    ("src/tls_bootstrap.rs", 1),
+    ("crates/ai-memory-security/src/tls/pin_file_cases.rs", 1),
+    ("crates/ai-memory-security/src/tls_bootstrap.rs", 1),
     ("src/wake_client/bundle.rs", 4),
     ("src/wake_client/session.rs", 1),
     // Phase 3B split: read-only `O_NOFOLLOW | O_NONBLOCK` open in `open_checked`.

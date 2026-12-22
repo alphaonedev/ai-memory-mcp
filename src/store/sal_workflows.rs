@@ -624,7 +624,7 @@ pub(crate) fn evaluate_link_permission(
     relation: &str,
     agent_id: &str,
 ) -> Result<(), StorageError> {
-    use crate::permissions::{Decision, Op, PermissionContext, Permissions};
+    use crate::permissions::{Decision, Op, PermissionContext};
     let ctx = PermissionContext {
         op: Op::MemoryLink,
         namespace: link_ns.to_string(),
@@ -635,7 +635,7 @@ pub(crate) fn evaluate_link_permission(
             "relation": relation,
         }),
     };
-    match Permissions::evaluate(&ctx, &[]) {
+    match crate::governance::Permissions::evaluate_outcomes(&ctx, &[]) {
         Decision::Allow | Decision::Modify(_) => Ok(()),
         Decision::Deny(reason) => Err(StorageError::LinkPermissionDenied { reason }),
         Decision::Ask(prompt) => Err(StorageError::LinkPermissionDenied {

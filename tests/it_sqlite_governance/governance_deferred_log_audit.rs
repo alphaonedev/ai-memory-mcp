@@ -268,7 +268,7 @@ async fn drainer_does_not_block_inserts() {
         receiver,
         move || GatedSink {
             gate: gate_for_factory.clone(),
-            inner: SqliteSignedEventsSink::with_metrics(
+            inner: ai_memory::storage::deferred_audit::new_sqlite_signed_events_sink_with_metrics(
                 db_for_factory.clone(),
                 metrics_for_factory.clone(),
             ),
@@ -1004,7 +1004,7 @@ async fn direct_drainer_task_drains_to_completion() {
     {
         let _ = db::open(&db_path).expect("init schema");
     }
-    let sink = SqliteSignedEventsSink::new(&db_path);
+    let sink = ai_memory::storage::deferred_audit::new_sqlite_signed_events_sink(&db_path);
     let handle = spawn_drainer_task(rx, sink, metrics.clone());
 
     for i in 0..7 {

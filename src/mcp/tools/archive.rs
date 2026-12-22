@@ -154,7 +154,7 @@ pub(super) fn handle_archive_purge(
     // evaluate against the global namespace + caller's agent_id.
     // Operators can still scope rules via `namespace_pattern = "**"`.
     {
-        use crate::permissions::{Op, PermissionContext, Permissions};
+        use crate::permissions::{Op, PermissionContext};
         let agent_id = caller.clone();
         let ctx = PermissionContext {
             op: Op::MemoryArchive,
@@ -165,7 +165,7 @@ pub(super) fn handle_archive_purge(
                 "as_admin": as_admin,
             }),
         };
-        match Permissions::evaluate(&ctx, &[]) {
+        match crate::hooks::permission_eval::evaluate_permissions(&ctx, &[]) {
             crate::permissions::Decision::Allow | crate::permissions::Decision::Modify(_) => {}
             crate::permissions::Decision::Deny(reason) => {
                 return Err(crate::governance::deny_message(
@@ -258,7 +258,7 @@ fn gate_gc_sweep(
     caller: &str,
     owner: Option<&str>,
 ) -> Result<(), String> {
-    use crate::permissions::{Op, PermissionContext, Permissions};
+    use crate::permissions::{Op, PermissionContext};
     let op = if archive {
         Op::MemoryArchive
     } else {
@@ -270,7 +270,7 @@ fn gate_gc_sweep(
         agent_id: caller.to_string(),
         payload: json!({ "archived": archive, (field_names::OWNER_SCOPE): owner }),
     };
-    match Permissions::evaluate(&ctx, &[]) {
+    match crate::hooks::permission_eval::evaluate_permissions(&ctx, &[]) {
         crate::permissions::Decision::Allow | crate::permissions::Decision::Modify(_) => {}
         crate::permissions::Decision::Deny(reason) => {
             return Err(crate::governance::deny_message(

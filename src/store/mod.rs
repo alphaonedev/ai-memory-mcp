@@ -74,7 +74,7 @@ pub(crate) mod sal_types;
 pub(crate) mod sal_workflows;
 
 #[cfg(feature = "sal")]
-mod identity_sal;
+pub mod identity_sal;
 #[cfg(feature = "sal")]
 pub mod sqlite;
 

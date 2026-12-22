@@ -702,7 +702,7 @@ async fn session_rule_in_registry_auto_decides_next_call_h10() {
         agent_id: "alice".into(),
         payload: serde_json::json!({}),
     };
-    let decision = Permissions::evaluate(&ctx, &[]);
+    let decision = ai_memory::hooks::permission_eval::evaluate_permissions(&ctx, &[]);
     assert_eq!(
         decision,
         Decision::Allow,
@@ -725,7 +725,7 @@ async fn evaluate_without_synthetic_rule_does_not_auto_allow() {
         agent_id: "alice".into(),
         payload: serde_json::json!({}),
     };
-    let decision = Permissions::evaluate(&ctx, &[]);
+    let decision = ai_memory::hooks::permission_eval::evaluate_permissions(&ctx, &[]);
     // No rule, no hook, no synthetic entry → mode default. Both
     // Enforce and Advisory default to `Allow` for un-policied
     // namespaces (per `mode_default_for`), so we can't simply
@@ -740,7 +740,7 @@ async fn evaluate_without_synthetic_rule_does_not_auto_allow() {
         decision: ai_memory::permissions::RuleDecision::Deny,
         reason: Some("explicit deny".into()),
     };
-    let d2 = Permissions::evaluate_with(
+    let d2 = ai_memory::hooks::permission_eval::evaluate_permissions_with(
         &ctx,
         &[],
         &[denying_rule],

@@ -275,7 +275,7 @@ fn evaluate(rules: &[PermissionRule], namespace: &str, caller: &str) -> Decision
         agent_id: caller.to_string(),
         payload: json!({}),
     };
-    Permissions::evaluate_with(&ctx, &[], rules, PermissionsMode::Enforce)
+    ai_memory::hooks::permission_eval::evaluate_permissions_with(&ctx, &[], rules, PermissionsMode::Enforce)
 }
 
 fn assert_cell(rules: &[PermissionRule], cell: &Cell, caller: &str) {

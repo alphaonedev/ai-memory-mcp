@@ -22,7 +22,6 @@
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 
-use crate::identity::attest::ImportedLinkClaim;
 use crate::models::MemoryLink;
 use crate::portability::dto::ArchivedMemoryLinkDto;
 
@@ -42,7 +41,7 @@ impl<'a> RestoredLink<'a> {
     #[must_use]
     pub fn of_archived(link: &'a ArchivedMemoryLinkDto) -> Self {
         Self {
-            claim: ImportedLinkClaim::of_archived(link),
+            claim: crate::portability::archived_link_claim::imported_link_claim_of_archived(link),
             source_cid: link.source_cid.as_deref(),
             target_cid: link.target_cid.as_deref(),
         }

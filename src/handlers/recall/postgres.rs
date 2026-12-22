@@ -148,7 +148,7 @@ pub(super) async fn execute_postgres_recall(
             // #4089 (rust-1.98 CONCURRENCY-22) — the rerank is
             // CPU-bound, so it runs on the blocking pool.
             let (scored_pairs, mode) = maybe_apply_rerank_on_blocking_pool(
-                app.runtime.reranker().cloned(),
+                crate::reranker::runtime_reranker(&app.runtime).cloned(),
                 mode,
                 context.to_string(),
                 scored_pairs,

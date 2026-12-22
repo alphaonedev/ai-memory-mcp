@@ -1093,6 +1093,13 @@ jobs:
         run: cargo clippy --locked -p ai-memory-core --all-targets -- -D warnings
       - name: Test (ai-memory-core lib)
         run: cargo test --locked -p ai-memory-core --lib
+      # #10749 Wave 2 — lint and test the extracted L1 security crate.
+      - name: Clippy (ai-memory-security)
+        env:
+          CLIPPY_CONF_DIR: ${{ github.workspace }}
+        run: cargo clippy --locked -p ai-memory-security --all-targets -- -D warnings
+      - name: Test (ai-memory-security lib)
+        run: cargo test --locked -p ai-memory-security --lib
       # (#2635) The build-script vetting gate used to run HERE, as a step of
       # this job. It now has its own job below — see the note there for why a
       # step of `lint` was the wrong place for it.

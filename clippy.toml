@@ -76,6 +76,8 @@ disallowed-methods = [
     { path = "assert_cmd::cargo::CommandCargoExt::cargo_bin", reason = "process start: needs an expect attribute and a row in tests/test_child_spawner_isolation_10176.rs (#10176)" },
     { path = "ai_memory::spawn_audit::audited_command", reason = "process start through the #1937 chokepoint: needs an expect attribute and a row in tests/test_child_spawner_isolation_10176.rs (#10176)" },
     { path = "ai_memory::spawn_audit::audited_tokio_command", reason = "process start through the #1937 chokepoint: needs an expect attribute and a row in tests/test_child_spawner_isolation_10176.rs (#10176)" },
+    { path = "ai_memory_security::spawn_audit::audited_command", reason = "process start through the #1937 chokepoint (Wave 2 ai-memory-security): needs an expect attribute and a row in tests/test_child_spawner_isolation_10176.rs (#10176)" },
+    { path = "ai_memory_security::spawn_audit::audited_tokio_command", reason = "process start through the #1937 chokepoint (Wave 2 ai-memory-security): needs an expect attribute and a row in tests/test_child_spawner_isolation_10176.rs (#10176)" },
     { path = "libc::fork", reason = "process start: needs an expect attribute and a row in tests/test_child_spawner_isolation_10176.rs (#10176)" },
     { path = "libc::vfork", reason = "process start: needs an expect attribute and a row in tests/test_child_spawner_isolation_10176.rs (#10176)" },
     { path = "libc::clone", reason = "process start: needs an expect attribute and a row in tests/test_child_spawner_isolation_10176.rs (#10176)" },

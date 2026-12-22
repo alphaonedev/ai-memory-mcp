@@ -132,7 +132,7 @@ pub fn handle_kg_invalidate(
     // — so the same `[permissions.rules] action_type = "link"` rule
     // applies to both create-link and invalidate-link.
     {
-        use crate::permissions::{Op, PermissionContext, Permissions};
+        use crate::permissions::{Op, PermissionContext};
         let link_ns = source_mem.as_ref().map_or_else(
             || crate::DEFAULT_NAMESPACE.to_string(),
             |m| m.namespace.clone(),
@@ -159,7 +159,7 @@ pub fn handle_kg_invalidate(
                 "operation": "invalidate",
             }),
         };
-        match Permissions::evaluate(&ctx, &[]) {
+        match crate::hooks::permission_eval::evaluate_permissions(&ctx, &[]) {
             crate::permissions::Decision::Allow | crate::permissions::Decision::Modify(_) => {}
             crate::permissions::Decision::Deny(reason) => {
                 return Err(crate::governance::deny_message(

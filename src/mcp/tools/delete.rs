@@ -151,7 +151,7 @@ pub(super) fn handle_delete(
 
     // v0.7.0 K9 — unified permission pipeline (delete-side).
     {
-        use crate::permissions::{Op, PermissionContext, Permissions};
+        use crate::permissions::{Op, PermissionContext};
         // #3171 — bind the permission/governance/capability SUBJECT to the
         // enforced-read caller. `resolve_agent_id` gives the WIRE value
         // precedence over the env identity, while the #1772 owner gate below
@@ -171,7 +171,7 @@ pub(super) fn handle_delete(
             agent_id,
             payload,
         };
-        match Permissions::evaluate(&ctx, &[]) {
+        match crate::hooks::permission_eval::evaluate_permissions(&ctx, &[]) {
             crate::permissions::Decision::Allow | crate::permissions::Decision::Modify(_) => {}
             crate::permissions::Decision::Deny(reason) => {
                 return Err(crate::governance::deny_message(

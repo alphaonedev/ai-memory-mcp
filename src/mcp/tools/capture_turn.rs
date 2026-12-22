@@ -291,14 +291,14 @@ fn capture_turn_write(
             "namespace": gate_namespace,
         });
 
-        use crate::permissions::{Op, PermissionContext, Permissions};
+        use crate::permissions::{Op, PermissionContext};
         let ctx = PermissionContext {
             op: Op::MemoryStore,
             namespace: gate_namespace.clone(),
             agent_id: caller.to_string(),
             payload: gate_payload.clone(),
         };
-        match Permissions::evaluate(&ctx, &[]) {
+        match crate::hooks::permission_eval::evaluate_permissions(&ctx, &[]) {
             crate::permissions::Decision::Allow | crate::permissions::Decision::Modify(_) => {}
             crate::permissions::Decision::Deny(reason) => {
                 return Err(anyhow::Error::msg(crate::governance::deny_message(

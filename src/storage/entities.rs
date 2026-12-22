@@ -219,10 +219,10 @@ pub fn entity_register_as(
                 lifecycle_state: crate::models::LifecycleState::Open,
             };
             if let Some(agent) = session_agent {
-                use crate::identity::session_signer::{SealOutcome, seal_sync};
+                use crate::identity::session_signer::{SealOutcome};
                 // The unsigned gate was skipped because the signer covers this
                 // agent, so anything but `Signed` refuses (fail closed).
-                match seal_sync(conn, &mut mem, agent) {
+                match crate::storage::session_signer::seal_sync(conn, &mut mem, agent) {
                     SealOutcome::Signed => {}
                     SealOutcome::UnsignedOtherAgent => {
                         return Err(crate::errors::refusal(

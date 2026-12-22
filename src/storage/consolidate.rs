@@ -406,11 +406,11 @@ pub fn consolidate_with_expected_versions(
         // inserted ones. The replay-ledger admission runs inside this write
         // transaction and rolls back with it.
         let session_row = if session_sealed {
-            use crate::identity::session_signer::{SealOutcome, seal_sync};
+            use crate::identity::session_signer::{SealOutcome};
             let mut row = projected.clone().unwrap_or_else(|| candidate.clone());
             // The unsigned gate was skipped because the signer covers this
             // agent, so anything but `Signed` refuses (fail closed).
-            match seal_sync(conn, &mut row, consolidator_agent_id) {
+            match crate::storage::session_signer::seal_sync(conn, &mut row, consolidator_agent_id) {
                 SealOutcome::Signed => {}
                 SealOutcome::UnsignedOtherAgent => {
                     return Err(crate::errors::refusal(

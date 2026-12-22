@@ -109,6 +109,9 @@ impl PostgresStore {
                     sqlstate: None,
                     detail: format!("parse url: {detail}"),
                 },
+                other => StoreError::InvalidInput {
+                    detail: other.to_string(),
+                },
             })?,
         );
         // v0.7.0 M4/M7 — `after_connect` hook fires the moment a new

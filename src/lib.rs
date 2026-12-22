@@ -108,7 +108,7 @@ pub const RECALL_COSINE_GATE: f64 = 0.2;
 /// `HooksSubscriptionConfig.hmac_secret`, x25519 `Keypair.secret`,
 /// `RuntimeContext.hooks_hmac_secret`). One spelling, hoist-only;
 /// `src/llm.rs` keeps its own site per the vendor carve-out.
-pub const REDACTED_PLACEHOLDER: &str = "<redacted>";
+pub use ai_memory_security::REDACTED_PLACEHOLDER;
 
 /// Canonical "how many memories carry a non-NULL embedding" COUNT query.
 /// Backend-agnostic (the text is identical on sqlite + postgres), so it is
@@ -230,7 +230,7 @@ pub const MIME_JSON: &str = "application/json";
 // (`"x-peer-id"` in `federation/peer_attestation.rs`).
 // ---------------------------------------------------------------------------
 
-pub const HEADER_AGENT_ID: &str = "x-agent-id";
+pub use ai_memory_security::HEADER_AGENT_ID;
 
 /// API-key auth header consumed by the HTTP daemon's auth middleware
 /// (`handlers/transport.rs`) and SENT by every internal client
@@ -961,6 +961,7 @@ pub use crate::models::workspace_paths;
 /// Test-only process-lifetime temp retention that unlinks at exit (#6122),
 /// provided by the internal `ai-memory-test-support` workspace crate (#10749).
 #[cfg(any(test, feature = "test-support"))]
+#[allow(unused_imports)]
 pub(crate) use ai_memory_test_support::tmp_retain as test_tmp_retain;
 // #9367 — the lib's ONE include of the cfg(test) resolver (#4198/#4200).
 #[cfg(test)]
@@ -1041,6 +1042,7 @@ pub mod reranker;
 pub mod retention;
 pub mod revisions;
 pub mod role_grounding;
+pub use ai_memory_security::role_grounding_placeholder;
 pub mod secret_screen;
 // v1.0.0 #1961 (R23/R7) — the `asi-hard` hardened, no-disable security posture.
 pub mod security_profile;

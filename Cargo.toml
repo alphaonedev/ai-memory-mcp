@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/ai-memory-a2a", "crates/ai-memory-core", "crates/ai-memory-ffi", "crates/ai-memory-test-support"]
+members = [".", "crates/ai-memory-a2a", "crates/ai-memory-core", "crates/ai-memory-ffi", "crates/ai-memory-security", "crates/ai-memory-test-support"]
 resolver = "3"
 
 [package]
@@ -306,6 +306,7 @@ notify = { version = "8.2.0", optional = true }
 ai-memory-a2a = { path = "crates/ai-memory-a2a" }
 # #10749 Phase 3C Wave 1 — pure L0 domain core (`publish = false` under Stage A).
 ai-memory-core = { path = "crates/ai-memory-core", default-features = false }
+ai-memory-security = { path = "crates/ai-memory-security", default-features = false }
 # #10749 Phase 3C — C-ABI FFI surface workspace crate (0 transitive deps;
 # `publish = false` under Stage A).
 ai-memory-ffi = { path = "crates/ai-memory-ffi" }
@@ -322,7 +323,7 @@ ai-memory-test-support = { path = "crates/ai-memory-test-support", optional = tr
 # Operators who want encryption at rest also supply
 # `--db-passphrase-file <path>` at daemon startup to unlock the DB.
 [features]
-test-support = ["dep:ai-memory-test-support", "ai-memory-core/test-support"]
+test-support = ["dep:ai-memory-test-support", "ai-memory-core/test-support", "ai-memory-security/test-support"]
 # ARCH-11 (FX-C4-batch2, 2026-05-26) — every flag listed below MUST
 # have at least one `cfg(feature = "<name>")` consumer in `src/` or
 # `tests/`, OR be enumerated in the carve-out list in
@@ -332,16 +333,16 @@ test-support = ["dep:ai-memory-test-support", "ai-memory-core/test-support"]
 # least one `cfg(feature = ...)` consumer + (if it's a meta or
 # Cargo-composition flag) a carve-out entry in the audit test.
 default = ["sqlite-bundled"]
-sqlite-bundled = ["rusqlite/bundled", "ai-memory-core/sqlite-bundled"]
-sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl", "ai-memory-core/sqlcipher"]
+sqlite-bundled = ["rusqlite/bundled", "ai-memory-core/sqlite-bundled", "ai-memory-security/sqlite-bundled"]
+sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl", "ai-memory-core/sqlcipher", "ai-memory-security/sqlcipher"]
 # v0.7 — Storage Abstraction Layer. `sal` brings in the trait + SqliteStore
 # adapter. `sal-postgres` layers on the Postgres/pgvector backend.
-sal = ["dep:bitflags", "dep:thiserror", "ai-memory-core/sal"]
-sal-postgres = ["sal", "dep:sqlx", "dep:pgvector", "ai-memory-test-support?/sal-postgres", "ai-memory-core/sal-postgres"]
+sal = ["dep:bitflags", "dep:thiserror", "ai-memory-core/sal", "ai-memory-security/sal"]
+sal-postgres = ["sal", "dep:sqlx", "dep:pgvector", "ai-memory-test-support?/sal-postgres", "ai-memory-core/sal-postgres", "ai-memory-security/sal-postgres"]
 # W11/S11b — opt-in feature for tests that pull large model weights at runtime
 # (BERT cross-encoder, MiniLM, etc.). Off by default so CI doesn't download
 # 80MB+ on every run.
-test-with-models = ["ai-memory-core/test-with-models"]
+test-with-models = ["ai-memory-core/test-with-models", "ai-memory-security/test-with-models"]
 # Issue #487 PR-3 — gated live-agent smoke tests. Off by default; enabled
 # explicitly by the local runner script (`scripts/run-session-boot-
 # lifetime-tests.sh`) when `E2E_AGENT_TESTS=1` AND the host has a `claude`
@@ -349,7 +350,7 @@ test-with-models = ["ai-memory-core/test-with-models"]
 # tests under `tests/boot_*` and `tests/recipe_contract.rs` stay
 # unconditional and load-bearing; this feature is for the optional
 # end-to-end "did Claude actually see the seeded memory?" smoke.
-e2e = ["ai-memory-core/e2e"]
+e2e = ["ai-memory-core/e2e", "ai-memory-security/e2e"]
 # #1765 (v0.8.0) — OS-agnostic remote syslog sink: RFC 5424 over TCP, with
 # optional rustls TLS (RFC 5425), to a collector/SIEM. Pure network I/O so it
 # behaves identically on Linux/macOS/mobile. OFF by default and
@@ -358,7 +359,7 @@ e2e = ["ai-memory-core/e2e"]
 # 0.23 + chrono + gethostname deps — NO new dependency (the re-scope dropped the
 # Linux-only journald sink, avoiding the operator-gated dep additions of the
 # original #1765). cfg(feature) consumer: `src/logging.rs` (arch-11 audit).
-syslog = ["ai-memory-core/syslog"]
+syslog = ["ai-memory-core/syslog", "ai-memory-security/syslog"]
 # #1978 (v1.0.0) — OPT-IN inotify/FSEvents/ReadDirectoryChangesW-backed L3
 # watch path (the `notify` crate, notify-rs org, CC0-1.0). OFF by default:
 # the std-only `std::fs::metadata` poll loop stays the portable default and
@@ -368,7 +369,7 @@ syslog = ["ai-memory-core/syslog"]
 # watch-limit exhaustion, no watchable dir) so capture never silently stops
 # (North Star: DEGRADE, never corrupt). cfg(feature) consumer:
 # `src/recover/watcher.rs` (arch-11 audit).
-fs-notify = ["dep:notify", "ai-memory-core/fs-notify"]
+fs-notify = ["dep:notify", "ai-memory-core/fs-notify", "ai-memory-security/fs-notify"]
 # v1.0.0 #1860 — OPT-IN vectorlite ANN backend scaffolding. OFF by
 # default and deliberately NOT in any CI job or release channel: the
 # vectorlite native library (an Apache-2.0 C++ SQLite loadable
@@ -383,7 +384,7 @@ fs-notify = ["dep:notify", "ai-memory-core/fs-notify"]
 # pure-Rust HNSW backend on any load/smoke failure. cfg(feature)
 # consumers: `src/vectorlite.rs`, `src/lib.rs`, `src/hnsw.rs`,
 # `tests/vectorlite_1860.rs` (arch-11 audit).
-vectorlite = ["rusqlite/load_extension"]
+vectorlite = ["rusqlite/load_extension", "ai-memory-security/vectorlite"]
 
 [dev-dependencies]
 ai-memory = { path = ".", features = ["test-support"] }

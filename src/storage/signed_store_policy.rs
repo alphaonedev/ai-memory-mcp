@@ -6,7 +6,7 @@
 //! carries no upward `storage`/`store` edges).
 
 use crate::identity::attest::{
-    WriteSurface, redact_before_sign, resolve_write_attest_level, stamp_attestation_sync,
+    WriteSurface, redact_before_sign, resolve_write_attest_level,
 };
 use crate::identity::signed_store_policy::{SignedAttestOutcome, clamp_unredacted_signer_mode};
 use crate::identity::verify::AttestLevel;
@@ -29,14 +29,14 @@ pub fn verify_signed_store_sync(
     redact_before_sign(mem);
     let daemon_redacted = mem.content != raw_mem.content || mem.title != raw_mem.title;
 
-    match stamp_attestation_sync(conn, mem, agent_id, Some(sig_bytes), surface) {
+    match crate::storage::attest_admission::stamp_attestation_sync(conn, mem, agent_id, Some(sig_bytes), surface) {
         Ok(level) => SignedAttestOutcome::Verified(level),
         Err(primary_err) => {
             if daemon_mode == SecretScreenMode::Off
                 && signer_mode.is_none_or(|sm| sm.strictness() >= daemon_mode.strictness())
                 && let Some(mut redacted_mem) =
                     crate::secret_screen::redact_memory_for_storage_forced(&raw_mem)
-                && let Ok(level) = stamp_attestation_sync(
+                && let Ok(level) = crate::storage::attest_admission::stamp_attestation_sync(
                     conn,
                     &mut redacted_mem,
                     agent_id,
@@ -86,7 +86,7 @@ pub async fn verify_signed_store_async(
     redact_before_sign(mem);
     let daemon_redacted = mem.content != raw_mem.content || mem.title != raw_mem.title;
 
-    match crate::identity::attest::stamp_attestation_async(
+    match crate::store::identity_sal::stamp_attestation_async(
         store,
         mem,
         agent_id,
@@ -101,7 +101,7 @@ pub async fn verify_signed_store_async(
                 && signer_mode.is_none_or(|sm| sm.strictness() >= daemon_mode.strictness())
                 && let Some(mut redacted_mem) =
                     crate::secret_screen::redact_memory_for_storage_forced(&raw_mem)
-                && let Ok(level) = crate::identity::attest::stamp_attestation_async(
+                && let Ok(level) = crate::store::identity_sal::stamp_attestation_async(
                     store,
                     &mut redacted_mem,
                     agent_id,

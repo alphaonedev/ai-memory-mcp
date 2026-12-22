@@ -127,7 +127,7 @@ pub(super) fn handle_consolidate(
 
     // v0.7.0 K9 — unified permission pipeline (consolidate-side).
     {
-        use crate::permissions::{Op, PermissionContext, Permissions};
+        use crate::permissions::{Op, PermissionContext};
         // #3171 — bind the K9 permission SUBJECT to the enforced-read caller;
         // single-operator default unchanged.
         let agent_id = crate::identity::resolve_governance_subject(
@@ -146,7 +146,7 @@ pub(super) fn handle_consolidate(
                 (field_names::SOURCE_IDS): ids,
             }),
         };
-        match Permissions::evaluate(&ctx, &[]) {
+        match crate::hooks::permission_eval::evaluate_permissions(&ctx, &[]) {
             crate::permissions::Decision::Allow | crate::permissions::Decision::Modify(_) => {}
             crate::permissions::Decision::Deny(reason) => {
                 return Err(crate::governance::deny_message(

@@ -332,7 +332,7 @@ pub(super) fn run_synthesis_pass(
 /// here so the call sites stay aligned with the pre-#881 trace
 /// output.
 fn k9_allows_synthesis_delete(namespace: &str, agent_id: &str, candidate_id: &str) -> bool {
-    use crate::permissions::{Decision, Op, PermissionContext, Permissions};
+    use crate::permissions::{Decision, Op, PermissionContext};
     let payload = json!({
         "id": candidate_id,
         "via": "synthesis_verdict",
@@ -343,7 +343,7 @@ fn k9_allows_synthesis_delete(namespace: &str, agent_id: &str, candidate_id: &st
         agent_id: agent_id.to_string(),
         payload,
     };
-    match Permissions::evaluate(&ctx, &[]) {
+    match crate::hooks::permission_eval::evaluate_permissions(&ctx, &[]) {
         Decision::Allow | Decision::Modify(_) => true,
         Decision::Deny(reason) => {
             tracing::warn!(

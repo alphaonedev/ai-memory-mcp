@@ -263,7 +263,7 @@ pub(super) fn execute_pending_effect(
                     mem.updated_at = now;
                     connection::in_write_txn(conn, || {
                         use crate::identity::session_signer::{
-                            SEAL_REFUSAL_PREFIX, SealOutcome, reseal_row_sync, seal_sync,
+                            SEAL_REFUSAL_PREFIX, SealOutcome, 
                         };
                         // #10408 (P3-SEC-3): redact before title lookup so idempotent pending
                         // replay matches the already-redacted row under secret-screen redact mode.
@@ -303,11 +303,11 @@ pub(super) fn execute_pending_effect(
                                 None,
                                 Some(&preserved),
                             )?;
-                            let _ = reseal_row_sync(conn, &dup.id, agent)
+                            let _ = crate::storage::session_signer::reseal_row_sync(conn, &dup.id, agent)
                                 .map_err(crate::errors::refusal)?;
                             return Ok(dup.id);
                         }
-                        match seal_sync(conn, &mut mem, agent) {
+                        match crate::storage::session_signer::seal_sync(conn, &mut mem, agent) {
                             SealOutcome::Signed => {}
                             SealOutcome::UnsignedOtherAgent => {
                                 return Err(crate::errors::refusal(SEAL_REFUSAL_PREFIX));

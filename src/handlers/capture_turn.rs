@@ -248,7 +248,7 @@ fn http_capture_turn_k9_gate(
     write: &crate::models::CaptureTurnWrite,
     agent_id: &str,
 ) -> Option<Response> {
-    use crate::permissions::{Op, PermissionContext, Permissions};
+    use crate::permissions::{Op, PermissionContext};
     let gate_namespace = write.memory.namespace.clone();
     let payload = json!({
         "id": write.memory.id,
@@ -261,7 +261,7 @@ fn http_capture_turn_k9_gate(
         agent_id: agent_id.to_string(),
         payload,
     };
-    match Permissions::evaluate(&ctx, &[]) {
+    match crate::hooks::permission_eval::evaluate_permissions(&ctx, &[]) {
         crate::permissions::Decision::Allow | crate::permissions::Decision::Modify(_) => None,
         crate::permissions::Decision::Deny(reason) => Some(
             (

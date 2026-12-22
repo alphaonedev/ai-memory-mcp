@@ -8,7 +8,7 @@
 //! `crate::db::agent_pubkey` used to collapse its `query_row` with
 //! `.ok().flatten()`, so `SQLITE_BUSY` / lock timeout / I/O error / corrupt
 //! page all became `Ok(None)` = "this agent has no bound key". The callers
-//! (`identity::attest::stamp_attestation_sync` → the CLI/direct-connection
+//! (`crate::storage::attest_admission::stamp_attestation_sync` → the CLI/direct-connection
 //! write funnel, and `store::sqlite::SqliteStore::agent_pubkey` → the SAL +
 //! sync funnels) then stamped a genuinely-signed write as bare `claimed`, or
 //! under required attestation flipped it to `AttestationRequired`.
@@ -29,7 +29,7 @@
 //! `busy_timeout = 0` on the probe, the read is refused immediately with
 //! `SQLITE_BUSY` — a real, deterministic backend fault, no sleeps, no races.
 
-use ai_memory::identity::attest::{WriteSurface, stamp_attestation_sync};
+use ai_memory::identity::attest::{WriteSurface};
 use ai_memory::identity::verify::AttestLevel;
 use ai_memory::models::Memory;
 use rusqlite::Connection;
@@ -104,7 +104,7 @@ fn locked_db_makes_stamp_attestation_sync_fail_not_demote_to_claimed_3145() {
 
     // Control: with no lock held, the signed write attests.
     let (mut mem, sig) = signed_memory(&kp);
-    let level = stamp_attestation_sync(&probe, &mut mem, AGENT, Some(&sig), WriteSurface::Cli)
+    let level = ai_memory::storage::attest_admission::stamp_attestation_sync(&probe, &mut mem, AGENT, Some(&sig), WriteSurface::Cli)
         .expect("unlocked control must succeed");
     assert_eq!(
         level,
@@ -123,7 +123,7 @@ fn locked_db_makes_stamp_attestation_sync_fail_not_demote_to_claimed_3145() {
         .expect("take the write lock");
 
     let (mut mem, sig) = signed_memory(&kp);
-    let err = stamp_attestation_sync(&probe, &mut mem, AGENT, Some(&sig), WriteSurface::Cli)
+    let err = ai_memory::storage::attest_admission::stamp_attestation_sync(&probe, &mut mem, AGENT, Some(&sig), WriteSurface::Cli)
         .expect_err("a locked database must FAIL the bound-key lookup, not report 'no key'");
     let rendered = format!("{err:#}");
     assert!(
@@ -160,7 +160,7 @@ fn locked_db_error_names_the_db_fault_not_attestation_required_3145() {
         .expect("take the write lock");
 
     let (mut mem, sig) = signed_memory(&kp);
-    let err = stamp_attestation_sync(
+    let err = ai_memory::storage::attest_admission::stamp_attestation_sync(
         &probe,
         &mut mem,
         AGENT,

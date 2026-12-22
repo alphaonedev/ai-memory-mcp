@@ -564,6 +564,8 @@ const CLIPPY_ENTRIES: &[&str] = &[
     "assert_cmd::cargo::CommandCargoExt::cargo_bin",
     "ai_memory::spawn_audit::audited_command",
     "ai_memory::spawn_audit::audited_tokio_command",
+    "ai_memory_security::spawn_audit::audited_command",
+    "ai_memory_security::spawn_audit::audited_tokio_command",
     "libc::fork",
     "libc::vfork",
     "libc::clone",
@@ -645,6 +647,10 @@ const OTHER_CRATES: &[(&str, &str)] = &[
     (
         "crates/ai-memory-ffi",
         "publish=false Stage-A C-ABI FFI workspace crate; linted separately under --workspace (#10749)",
+    ),
+    (
+        "crates/ai-memory-security",
+        "publish=false Wave-2 L1 security workspace crate; linted and tested separately under -p ai-memory-security and --workspace (#10749)",
     ),
     (
         "crates/ai-memory-test-support",

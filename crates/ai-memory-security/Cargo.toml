@@ -1,0 +1,86 @@
+[package]
+name = "ai-memory-security"
+version = "1.0.2"
+edition = "2024"
+rust-version = "1.98"
+authors = ["AlphaOne LLC"]
+license = "Apache-2.0"
+publish = false
+description = "L1 identity, crypto, encryption, governance, config, posture, secret screening, signed events, audit, logging, metrics, and cost for ai-memory"
+
+[features]
+default = ["sqlite-bundled"]
+e2e = ["ai-memory-core/e2e"]
+fs-notify = ["ai-memory-core/fs-notify"]
+sal = ["ai-memory-core/sal"]
+sal-postgres = ["sal", "dep:sqlx", "ai-memory-core/sal-postgres", "ai-memory-test-support?/sal-postgres"]
+sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl", "ai-memory-core/sqlcipher"]
+sqlite-bundled = ["rusqlite/bundled", "ai-memory-core/sqlite-bundled"]
+syslog = ["ai-memory-core/syslog"]
+test-support = ["dep:ai-memory-test-support", "ai-memory-core/test-support"]
+test-with-models = ["ai-memory-core/test-with-models"]
+vectorlite = ["ai-memory-core/vectorlite"]
+
+[dependencies]
+ai-memory-core = { path = "../ai-memory-core", default-features = false }
+ai-memory-test-support = { path = "../ai-memory-test-support", optional = true }
+anyhow = "1"
+axum = { version = "0.8", features = ["json"] }
+axum-server = { version = "0.8", features = ["tls-rustls"] }
+base64 = "0.22"
+blake3 = "1.5"
+chacha20poly1305 = "0.10"
+chrono = { version = "0.4", features = ["clock", "serde"] }
+ciborium = "0.2"
+dirs = "6"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+fs2 = "0.4"
+gethostname = "0.5"
+hex = "0.4"
+hkdf = "0.12"
+hmac = "0.12"
+pem = "3"
+prometheus = { version = "0.13", default-features = false }
+rand_core = { version = "0.6", features = ["std"] }
+rcgen = { version = "=0.14.7", default-features = false, features = ["pem", "ring", "x509-parser"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["functions"] }
+rustls = { version = "0.23", features = ["ring"] }
+same-file = "1"
+schemars = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+sha2 = "0.10"
+sqlx = { version = "0.8", optional = true, default-features = false, features = ["runtime-tokio-rustls", "postgres", "chrono", "uuid", "json", "macros"] }
+subtle = "2"
+tempfile = "3"
+time = "0.3"
+tokio = { version = "1.52.1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+toml = "0.8"
+tower-service = "0.3"
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+uuid = { version = "1", features = ["v4", "v7"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+x509-parser = "0.18"
+zeroize = { version = "1", features = ["derive"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+ai-memory-core = { path = "../ai-memory-core", default-features = false, features = ["test-support"] }
+ai-memory-test-support = { path = "../ai-memory-test-support", features = ["proptest"] }
+proptest = "1"
+serde_json = "1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "chrono"] }
+tempfile = "3"
+tokio = { version = "1.52.1", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }
+uuid = { version = "1", features = ["v4", "v7"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

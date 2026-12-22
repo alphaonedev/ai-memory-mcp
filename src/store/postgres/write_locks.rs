@@ -87,10 +87,10 @@ pub(super) fn pg_owner_gate(
     target: &str,
 ) -> StoreResult<()> {
     use crate::identity::object_owner::{
-        MutationPrincipal, OWNER_GATE_ACTION, authorize_owner_mutation_on,
+        OWNER_GATE_ACTION, authorize_owner_mutation_on,
     };
     authorize_owner_mutation_on(
-        &MutationPrincipal::from_context(ctx),
+        &crate::store::identity_sal::mutation_principal_from_context(ctx),
         owner_metadata,
         object_id,
         crate::identity::owner_stamp::MutationSite::postgres(funnel),

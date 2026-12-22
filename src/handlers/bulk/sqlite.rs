@@ -168,7 +168,7 @@ pub(super) async fn bulk_create_sqlite(
                             };
                         // #3419 + #9510 — admit to replay ledger and persist
                         // `metadata.write_signature` ONLY when `attest_level == AgentAttested`.
-                        match crate::identity::attest::finalize_signed_write_sync(
+                        match crate::storage::attest_admission::finalize_signed_write_sync(
                             &lock.0,
                             &mut row.mem,
                             caller,
@@ -196,7 +196,7 @@ pub(super) async fn bulk_create_sqlite(
                     }
                 }
             } else if require_attest
-                && let Err(e) = crate::identity::attest::stamp_attestation_sync(
+                && let Err(e) = crate::storage::attest_admission::stamp_attestation_sync(
                     &lock.0,
                     &mut row.mem,
                     caller,

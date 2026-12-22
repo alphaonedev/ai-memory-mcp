@@ -78,14 +78,14 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "55de24bb4a4578ded8b946683a3c9ced",
         "ec9e59b22d9ef0114a03f98aa1391f5d",
     ]),
-    ("src/agent_key_file.rs", &[
+    ("crates/ai-memory-security/src/agent_key_file.rs", &[
         "77db6a75783e4d07a78325d14c379f22",
         "77db6a75783e4d07a78325d14c379f22",
         "77db6a75783e4d07a78325d14c379f22",
         "705a28be98461bff822ab9101b77e233",
         "c873f0e713ace6983e71c15937425667",
     ]),
-    ("src/audit.rs", &[
+    ("crates/ai-memory-security/src/audit.rs", &[
         "6dbe8ff0a756dcab03bfe95afa473941",
         "6dbe8ff0a756dcab03bfe95afa473941",
         "1f1fc2026930432381807b87ed5ef5bd",
@@ -99,7 +99,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "a69dabef60a993eb13154ef5128bc05f",
         "a69dabef60a993eb13154ef5128bc05f",
     ]),
-    ("src/audit/append_only_scratch_5752_tests.rs", &[
+    ("crates/ai-memory-security/src/audit/append_only_scratch_5752_tests.rs", &[
         "6e96830600777c28ba1e654d8d08ab72",
         "1f1fc2026930432381807b87ed5ef5bd",
         "2a3a04739944e8fee8442d07b7941120",
@@ -112,7 +112,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "6336dfe2c9e8fdbf08ff02248daf15dc",
         "20edfce37913a9b8bb7dc490031507bf",
     ]),
-    ("src/audit/seq_mark_dir_sync_10214_tests.rs", &[
+    ("crates/ai-memory-security/src/audit/seq_mark_dir_sync_10214_tests.rs", &[
         "f010bc7a7541d74c392fd0c902cbcd3a",
         "255134caf9f355af6d6dab39afa2b392",
         "6d4b342a23e97ef6bdeb493e16ca59e8",
@@ -417,10 +417,10 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "04d8138bb691f7e68aa67e77004abc91",
         "09ba49c5104cf1cefbf886ad493a33fa",
     ]),
-    ("src/config/default_config_write_tests.rs", &[
+    ("crates/ai-memory-security/src/config/default_config_write_tests.rs", &[
         "5c86c329dfb129daa8cc10b6e18bcdf9",
     ]),
-    ("src/config/env_consts.rs", &[
+    ("crates/ai-memory-security/src/config/env_consts.rs", &[
         "39e1cf33d12be3789b8fe6d065db89d7",
         "6e226757abbbee1ed19aff65dba0989e",
         "f638929b8ae58f88c1beadd56317ccf5",
@@ -744,21 +744,21 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "138f23f7d749caa3b0f2ded88d72ede0",
         "fb9897e86ca5d82781b0228125956fa3",
     ]),
-    ("src/encryption/escrow.rs", &[
+    ("crates/ai-memory-security/src/encryption/escrow.rs", &[
         "a6580e9398086bbe8cfed890ef918f89",
         "a6580e9398086bbe8cfed890ef918f89",
         "a6580e9398086bbe8cfed890ef918f89",
         "a6580e9398086bbe8cfed890ef918f89",
         "a6580e9398086bbe8cfed890ef918f89",
     ]),
-    ("src/encryption/mod.rs", &[
+    ("crates/ai-memory-security/src/encryption/mod.rs", &[
         "cb82d60e2e149afeab03a50a3ba7c718",
         "b9367d407e7a7d4d3c1ffdb9bf769ece",
         "5875419824cb75c691d2faea236c21fe",
         "dca3a737b5337af992e5631c4c1386e0",
         "dca3a737b5337af992e5631c4c1386e0",
     ]),
-    ("src/encryption/scope/store.rs", &[
+    ("crates/ai-memory-security/src/encryption/scope/store.rs", &[
         "ee5f71f7f7ae925925134decaed9a686",
         "ee5f71f7f7ae925925134decaed9a686",
         "ee5f71f7f7ae925925134decaed9a686",
@@ -766,12 +766,12 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "ee5f71f7f7ae925925134decaed9a686",
         "ee5f71f7f7ae925925134decaed9a686",
     ]),
-    ("src/encryption/scope/store/tests.rs", &[
+    ("crates/ai-memory-security/src/encryption/scope/store/tests.rs", &[
         "02cd1fc23fed4b44f030c59c4a958645",
         "a6580e9398086bbe8cfed890ef918f89",
         "23209e694abed853b0c90e7aa8e0dad5",
     ]),
-    ("src/encryption/scope/tests.rs", &[
+    ("crates/ai-memory-security/src/encryption/scope/tests.rs", &[
         "4b34eae04e5b75753855ede08ed40749",
         "4b34eae04e5b75753855ede08ed40749",
         "52f3b58189518abd0c8eeaeacb49d08b",
@@ -784,7 +784,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "fbfd1a34787fb554c100aae9b6209a35",
         "fbfd1a34787fb554c100aae9b6209a35",
     ]),
-    ("src/enterprise_federation_posture.rs", &[
+    ("crates/ai-memory-security/src/enterprise_federation_posture.rs", &[
         "61f539b71bdb88701e919003a442bda5",
         "d43bab67a6067075ae06061c45c39033",
         "e16ab3d1e306cff5653e96341b78de2e",
@@ -828,17 +828,17 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "fc509c5a02d92b966a8ed9593f6c40ae",
         "a62a2350bcb7dd91822851cccef452a8",
     ]),
-    ("src/governance/agent_action/matcher.rs", &[
+    ("crates/ai-memory-security/src/governance/agent_action/matcher.rs", &[
         "6fe7782c88578e81c10a679e99ebd850",
         "9eb40546981ac1d9caa89b603b267288",
     ]),
-    ("src/governance/audit/ack_barrier.rs", &[
+    ("crates/ai-memory-security/src/governance/audit/ack_barrier.rs", &[
         "c2e1aa2db9a38c7ce439c93d8ce6db59",
     ]),
-    ("src/governance/audit/chain_4304_tests.rs", &[
+    ("crates/ai-memory-security/src/governance/audit/chain_4304_tests.rs", &[
         "5c6144f3471e5a310de7e9d05f5fec61",
     ]),
-    ("src/governance/audit/forensic_io.rs", &[
+    ("crates/ai-memory-security/src/governance/audit/forensic_io.rs", &[
         "a2efe2c2d79903a58afda52669410a1d",
         "a2efe2c2d79903a58afda52669410a1d",
         "a2efe2c2d79903a58afda52669410a1d",
@@ -852,7 +852,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "b6c4bbd6a36e9983be22af08b151da9a",
         "6e226757abbbee1ed19aff65dba0989e",
     ]),
-    ("src/governance/deferred_audit/spool_fs.rs", &[
+    ("crates/ai-memory-security/src/governance/deferred_audit/spool_fs.rs", &[
         "705a28be98461bff822ab9101b77e233",
         "705a28be98461bff822ab9101b77e233",
         "4e9f74c559c69f5bccf0af2a23fe125b",
@@ -1010,7 +1010,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "63a42e553d4977f3f9ab5636550c15d4",
         "d861b9fd57b7767e53859c2576ce8a6e",
     ]),
-    ("src/identity/key_inventory.rs", &[
+    ("crates/ai-memory-security/src/identity/key_inventory.rs", &[
         "8df01c83a754818c3d6f9c3417ab56ae",
         "8df01c83a754818c3d6f9c3417ab56ae",
         "8df01c83a754818c3d6f9c3417ab56ae",
@@ -1033,12 +1033,12 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "054b44b2a9a4d1b1447f72ed74bd0a53",
         "c90c2563dff57d8b073a047e8eff3081",
     ]),
-    ("src/identity/keypair/fs_ops.rs", &[
+    ("crates/ai-memory-security/src/identity/keypair/fs_ops.rs", &[
         "705a28be98461bff822ab9101b77e233",
         "0a20821dad748a79b81c2210c8799934",
         "325572fb3a825e67d2cdde7d09efaf64",
     ]),
-    ("src/identity/keypair_daemon_10291_tests.rs", &[
+    ("crates/ai-memory-security/src/identity/keypair_daemon_10291_tests.rs", &[
         "a6580e9398086bbe8cfed890ef918f89",
         "a6580e9398086bbe8cfed890ef918f89",
         "a6580e9398086bbe8cfed890ef918f89",
@@ -1046,7 +1046,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "b398d57eea78a153748eb6ec7b07d60d",
         "6e5c18bf5282316ea3fe73162862d47f",
     ]),
-    ("src/identity/keypair_not_durable_10254_tests.rs", &[
+    ("crates/ai-memory-security/src/identity/keypair_not_durable_10254_tests.rs", &[
         "a6580e9398086bbe8cfed890ef918f89",
         "a6580e9398086bbe8cfed890ef918f89",
         "a6580e9398086bbe8cfed890ef918f89",
@@ -1059,10 +1059,10 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "ff237e24a59786fcd54dc4840d8f7454",
         "b99dba7b50980077fdefdb96c1fa5a0b",
     ]),
-    ("src/identity/mod.rs", &[
+    ("crates/ai-memory-security/src/identity/mod.rs", &[
         "8e5d534abf76743688c66d88fbb708fa",
     ]),
-    ("src/identity/session_signer.rs", &[
+    ("crates/ai-memory-security/src/identity/session_signer.rs", &[
         "7a8aad68eb2ae0fb4500fb69e347ea86",
         "7a8aad68eb2ae0fb4500fb69e347ea86",
         "7a8aad68eb2ae0fb4500fb69e347ea86",
@@ -1071,7 +1071,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "efd232e7a2b780d012c31a936396fbe8",
         "efd232e7a2b780d012c31a936396fbe8",
     ]),
-    ("src/identity/test_key_dir.rs", &[
+    ("crates/ai-memory-security/src/identity/test_key_dir.rs", &[
         "5b77f9587a972990052244d6b5487006",
         "ffc9ff0ff38b88e75ab59d873517e70c",
         "f2336c9e28f376f70ed94d4cca57a210",
@@ -1095,7 +1095,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "f1d9d485eac5a5a686d9a417b7acf154",
         "6e226757abbbee1ed19aff65dba0989e",
     ]),
-    ("src/logging.rs", &[
+    ("crates/ai-memory-security/src/logging.rs", &[
         "e2c1f167b45b7fc04118e2e1cd421e6a",
         "978acaff4a0eba8d60775bbc4547ecb0",
         "74ab3da4c256332747de510d47004414",
@@ -1248,7 +1248,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/models/embedding_contract.rs", &[
         "f04968adc603a99417d3daeb10bfc257",
     ]),
-    ("src/models/fs_durability.rs", &[
+    ("crates/ai-memory-security/src/models/fs_durability.rs", &[
         "11457fa537c1555fb41dc524b5c3b099",
         "11457fa537c1555fb41dc524b5c3b099",
         "6b79bd268752784fca98840811523119",
@@ -1286,7 +1286,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "279d3f33831c7f9e48599d5a13a0fe33",
         "5c78c8612245111eb6acb250f69f1d56",
     ]),
-    ("src/security_profile.rs", &[
+    ("crates/ai-memory-security/src/security_profile.rs", &[
         "5aeebf9c5a37aef23a1fa475cb176b42",
         "6e6b87c5df4ab53e9a8141da726edf77",
         "6e6b87c5df4ab53e9a8141da726edf77",
@@ -1296,7 +1296,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "2446a94c0d767aaccd70aa134d43ab5a",
         "2446a94c0d767aaccd70aa134d43ab5a",
     ]),
-    ("src/spawn_audit.rs", &[
+    ("crates/ai-memory-security/src/spawn_audit.rs", &[
         "5816cee3926751766c3682cd08e9440b",
         "5816cee3926751766c3682cd08e9440b",
         "5816cee3926751766c3682cd08e9440b",
@@ -1434,13 +1434,13 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "4409149c9b92a1adc0290ea40dea27b0",
         "868ae203a7aad1b6a01d78b00184c509",
     ]),
-    ("src/tls.rs", &[
+    ("crates/ai-memory-security/src/tls.rs", &[
         "b0b611867a089225ee1a8bd3811b8168",
     ]),
-    ("src/tls/pin_file_cases.rs", &[
+    ("crates/ai-memory-security/src/tls/pin_file_cases.rs", &[
         "5af8f8b42e07660129c1e0f1130104fa",
     ]),
-    ("src/tls_bootstrap.rs", &[
+    ("crates/ai-memory-security/src/tls_bootstrap.rs", &[
         "a6580e9398086bbe8cfed890ef918f89",
         "a6580e9398086bbe8cfed890ef918f89",
         "a6580e9398086bbe8cfed890ef918f89",
@@ -1455,7 +1455,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "e2fb0938a0087882685aaf2bf427de84",
         "e2fb0938a0087882685aaf2bf427de84",
     ]),
-    ("src/transit_encryption.rs", &[
+    ("crates/ai-memory-security/src/transit_encryption.rs", &[
         "22761753e9ac4052ce0be3c5ed99a741",
     ]),
     ("src/validate/validate_tests/proptest_and_temporal_tests.rs", &[
