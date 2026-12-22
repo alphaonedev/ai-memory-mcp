@@ -695,7 +695,7 @@ pub use link_validate::{StoredMemoryCid, read_memory_cid, read_memory_cid_presen
 pub use links::{
     LinkClaimWindow, LinkVerifyRecord, create_link, create_link_inbound, create_link_signed,
     create_link_signed_with_window, delete_link, get_link_for_verify, get_links,
-    strongest_attest_level_for_source,
+    resolve_link_atomic, strongest_attest_level_for_source,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use list_search::hierarchy_cache_clear_for_tests;

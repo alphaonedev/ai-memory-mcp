@@ -153,7 +153,12 @@ pub fn touch(conn: &Connection, id: &str, short_extend: i64, mid_extend: i64) ->
     let mid_expires =
         crate::validate::render_canonical_utc(now + chrono::Duration::seconds(mid_extend));
 
-    let write_txn = connection::WriteTxn::begin(conn)?;
+    let owns_tx = conn.is_autocommit();
+    let write_txn = if owns_tx {
+        Some(connection::WriteTxn::begin(conn)?)
+    } else {
+        None
+    };
 
     let result = (|| -> Result<()> {
         // #1596 — the per-access TTL window is an extension FLOOR, not a
@@ -183,11 +188,15 @@ pub fn touch(conn: &Connection, id: &str, short_extend: i64, mid_extend: i64) ->
 
     match result {
         Ok(()) => {
-            write_txn.commit()?;
+            if let Some(txn) = write_txn {
+                txn.commit()?;
+            }
             Ok(())
         }
         Err(e) => {
-            write_txn.rollback();
+            if let Some(txn) = write_txn {
+                txn.rollback();
+            }
             Err(e)
         }
     }

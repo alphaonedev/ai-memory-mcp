@@ -385,6 +385,15 @@ pub async fn create_link(
                     "relation": relation,
                     (field_names::ATTEST_LEVEL): attest_level,
                 });
+                if link.relation == crate::models::MemoryLinkRelation::Supersedes
+                    && let Ok(target) = app.store.get(&ctx, &target_id).await
+                {
+                    crate::models::MemoryLinkRelation::insert_target_active_warning(
+                        &mut receipt,
+                        target.priority,
+                        target.confidence,
+                    );
+                }
                 // #9996 — both endpoint namespaces admit the link.
                 let link_ns = crate::handlers::fed_fanout::link_namespaces_store(
                     &app, &ctx, &source_id, &target_id,
@@ -607,12 +616,31 @@ pub async fn create_link(
     } else {
         crate::federation::outbound_scope::ItemNamespaces::new()
     };
+    // #10816 — capture target (priority, confidence) under the held lock for
+    // the non-breaking bare-`supersedes` advisory warning.
+    let supersedes_target = if create_result.is_ok()
+        && relation == crate::models::MemoryLinkRelation::Supersedes.as_str()
+    {
+        db::get(&lock.0, &target_id)
+            .ok()
+            .flatten()
+            .map(|m| (m.priority, m.confidence))
+    } else {
+        None
+    };
     // Drop DB lock before fanning out — peers POST back to our sync_push
     // and we'd deadlock on the shared Mutex if we held it.
     drop(lock);
     match create_result {
         Ok(attest_level) => {
             let mut receipt = json!({"linked": true, (field_names::ATTEST_LEVEL): attest_level});
+            if let Some((priority, confidence)) = supersedes_target {
+                crate::models::MemoryLinkRelation::insert_target_active_warning(
+                    &mut receipt,
+                    priority,
+                    confidence,
+                );
+            }
             // v0.6.2 (#325): propagate link to peers.
             if app.federation.as_ref().is_some() {
                 // v0.7.0 fix campaign R1-M4 — `validate_link` already
