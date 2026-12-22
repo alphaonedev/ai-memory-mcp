@@ -24,8 +24,8 @@ src/cli/stop.rs:AI_OPERATOR
 # #8758 / #9220 — `ConsolidationPass` never calls `store.list`; its admin ctx is
 # used only for substrate-maintenance writes (`consolidate`, `_curator/rollback`
 # write-ahead, Stage-6 rollback) over caller-supplied, partition-checked clusters.
-src/curator/compaction.rs:CONSOLIDATOR_AGENT_ID
-src/curator/reflection_pass.rs:agent_id
+crates/ai-memory-engine/src/curator/compaction.rs:CONSOLIDATOR_AGENT_ID
+crates/ai-memory-engine/src/curator/reflection_pass.rs:agent_id
 # FBL-22 (#2342) — postgres serve maintenance loop (spawn_postgres_maintenance_
 # loop_if_enabled): the periodic archive_purge must cover EVERY owner's stale
 # archives, mirroring the sqlite loop's unscoped db::auto_purge_archive. The
@@ -85,13 +85,13 @@ src/cli/stop.rs:AI_OPERATOR
 # session + session boot only; never a tenant-facing handler). The bypass
 # ctx keys the covenant clause-1 substrate why_trace stamp, matching the
 # direct-sqlite path's substrate_authored=true.
-src/recover/mod.rs:opts.agent_id
+crates/ai-memory-engine/src/recover/mod.rs:opts.agent_id
 # #3587 U2 — L3 line-file ingest (`ingest_line_file_store`): the watch CLI
 # SAL twin of recover_from_transcript_store. Operator-owned line files
 # (outbox/inbox), never a tenant-facing handler; bypass keys the covenant
 # why_trace stamp so sqlite (`substrate_authored=true`) and postgres agree
 # under AI_MEMORY_REQUIRE_WHY_TRACE=1.
-src/recover/line_file.rs:cfg_agent_id
+crates/ai-memory-engine/src/recover/line_file.rs:cfg_agent_id
 # #3498 follow-up — read-only anchor admission probes. The binding #944/#941
 # decision requires inspecting the row before applying the handler's gate:
 # timeline hides inaccessible substrate anchors but returns 403 for ordinary
@@ -116,9 +116,9 @@ src/handlers/links/mutate.rs:caller
 # this entry records.
 crates/ai-memory-store-postgres/src/postgres/governance_policy.rs:GOVERNANCE_INTERNAL
 # #6043 consolidation benchmark (PR 8469, round 2) — reviewed test-only
-# exception. src/curator/bench_6043_tests.rs is compiled only under
-# all(test, feature = "sal") (src/curator/mod.rs). The benchmark must read the
+# exception. crates/ai-memory-engine/src/curator/bench_6043_tests.rs is compiled only under
+# all(test, feature = "sal") (crates/ai-memory-engine/src/curator/mod.rs). The benchmark must read the
 # consolidator-owned summary rows and the `_curator/rollback` rows it measures;
 # a for_agent principal cannot see them (tried first: rows_after 20 instead of
 # 26 at the rows_after pin in assert_result). Every row it seeds lives in a throwaway namespace.
-src/curator/bench_6043_tests.rs:BENCH_AGENT
+crates/ai-memory-engine/src/curator/bench_6043_tests.rs:BENCH_AGENT

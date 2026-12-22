@@ -15,6 +15,7 @@ pub fn tool_examples(name: &str) -> Vec<crate::config::ToolExample> {
     use crate::models::Tier;
     use crate::tool_schema::tool_names as tn;
     use serde_json::json;
+    const EXAMPLE_NAMESPACE: &str = "team/alpha";
     let ex = |call: serde_json::Value, desc: &str| ToolExample {
         call,
         description: desc.to_string(),
@@ -63,7 +64,7 @@ pub fn tool_examples(name: &str) -> Vec<crate::config::ToolExample> {
         )],
         tn::MEMORY_PERSONA_GENERATE => vec![
             ex(
-                json!({"entity_id": "alice", "namespace": "team/alpha"}),
+                json!({"entity_id": "alice", "namespace": EXAMPLE_NAMESPACE}),
                 "Single-namespace scope.",
             ),
             ex(
@@ -75,7 +76,7 @@ pub fn tool_examples(name: &str) -> Vec<crate::config::ToolExample> {
             // #1644 — the parser contract is `ids[]` + `title`
             // (`handle_consolidate`); there is no namespace-sweep
             // form and no `into_namespace`/`limit` params.
-            json!({"ids": ["<uuid-a>", "<uuid-b>"], "title": "Distilled summary", "namespace": "team/alpha"}),
+            json!({"ids": ["<uuid-a>", "<uuid-b>"], "title": "Distilled summary", "namespace": EXAMPLE_NAMESPACE}),
             "Curator distils the listed memories into one consolidated memory.",
         )],
         tn::MEMORY_ATOMISE => vec![ex(

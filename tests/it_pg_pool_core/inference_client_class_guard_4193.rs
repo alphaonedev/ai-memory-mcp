@@ -248,7 +248,7 @@ const ALLOWLIST: [Allowed; 11] = [
         proxy: Proxy::HonoursEnv,
     },
     Allowed {
-        file: concat!("src", "/decision/mod.rs"),
+        file: "crates/ai-memory-engine/src/decision/mod.rs",
         func: "build_gated_decision_client",
         count: 1,
         reason: "policy-routed: calibrated [decision] provider client; enforces #1963 admit_inference_target, DNS-pinned resolve_to_addrs, Policy::none(), and no_proxy on restricted postures (#10646 G-07)",

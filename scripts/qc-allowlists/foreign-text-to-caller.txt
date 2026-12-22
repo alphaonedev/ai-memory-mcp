@@ -80,7 +80,7 @@ src/handlers/share.rs:share_memory:http-body:db=pending:#3707
 
 # ---- #3708 — hook / governance Deny.reason (deny-reason) (2 keys) ----
 src/cli/governance_check_action.rs:run_from_pretool_stdin:deny-reason:db=pending:#3708
-src/hooks/chain.rs:fire_scoped:deny-reason:proc=pending:#3708
+crates/ai-memory-engine/src/hooks/chain.rs:fire_scoped:deny-reason:proc=pending:#3708
 
 # ---- #3674 — store_err_to_response schema arms carrying a path / DSN label (funnel-arm) (3 keys) ----
 src/handlers/postgres_gate/store_err.rs:store_err_to_response:funnel-arm:StoreError::SchemaAheadOfBinary.detail=pending:#3674
