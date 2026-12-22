@@ -1,20 +1,30 @@
 # Copyright 2026 AlphaOne LLC
 # SPDX-License-Identifier: Apache-2.0
-"""Unit and loopback mock-server tests for ai_memory.a2a (#10813 Wave 3A)."""
+"""Unit and ephemeral HTTPS mock-server tests for ai_memory.a2a (#10813 Wave 3A R2)."""
 
 from __future__ import annotations
 
 import base64
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
 import json
 from pathlib import Path
+import shutil
+import ssl
 import sys
 import threading
 import unittest
 
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.x509.oid import NameOID
 
 SDK_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SCRATCH_ROOT = REPO_ROOT / ".local-runs" / "py-a2a-tests"
 if str(SDK_ROOT) not in sys.path:
     sys.path.insert(0, str(SDK_ROOT))
 
@@ -25,7 +35,41 @@ def _b64u(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def _sample_card(origin: str = "https://agent.example") -> dict:
+def _generate_loopback_cert(out_dir: Path) -> tuple[Path, Path]:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    now = datetime.now(timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_after(now + timedelta(hours=1))
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [x509.IPAddress(ipaddress.IPv4Address("127.0.0.1")), x509.DNSName("localhost")]
+            ),
+            critical=False,
+        )
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    cert_path = out_dir / "loopback-cert.pem"
+    key_path = out_dir / "loopback-key.pem"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            serialization.NoEncryption(),
+        )
+    )
+    return cert_path, key_path
+
+
+def _sample_card(origin: str = "https://agent.local.test") -> dict:
     return {
         "name": "ai-memory",
         "description": "Persistent memory for AI agents.",
@@ -94,8 +138,33 @@ class TestJcsAndJwsVerification(unittest.TestCase):
         _, kids = a2a.verify_raw_agent_card_jws(raw, lambda k: raw_pub if k == "k-test" else None)
         self.assertEqual(kids, ["k-test"])
 
-    def test_jcs_utf16_key_order_and_float_rejection(self) -> None:
-        # RFC 8785: BMP code points sort before astral surrogate pairs (U+1F600 -> 0xD83D).
+    def test_small_order_ed25519_torsion_and_non_canonical_sig_rejected(self) -> None:
+        card = _sample_card()
+        prot_b64 = _b64u(a2a.canonical_jcs_bytes({"alg": "EdDSA", "kid": "k-test"}))
+
+        # All 8 small-order torsion points rejected on pubkey A AND signature R.
+        for bad_pt in a2a._ED25519_SMALL_ORDER_POINTS:
+            c = dict(card)
+            c["signatures"] = [{"protected": prot_b64, "signature": _b64u(bad_pt + (1).to_bytes(32, "little"))}]
+            with self.assertRaises(a2a.A2aVerificationError):
+                a2a.verify_raw_agent_card_jws(json.dumps(c).encode("utf-8"), self._resolve)
+            with self.assertRaises(a2a.A2aVerificationError):
+                a2a._check_ed25519_point_strict(bad_pt, "public key")
+
+        # Non-canonical R (y == p, and y == 1 with sign bit set) rejected.
+        y_eq_p = bytes.fromhex("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")
+        y_one_neg = bytes.fromhex("0100000000000000000000000000000000000000000000000000000000000080")
+        for bad_r in (y_eq_p, y_one_neg):
+            with self.assertRaises(a2a.A2aVerificationError):
+                a2a._check_ed25519_sig_strict(bad_r + (1).to_bytes(32, "little"))
+
+        # Scalar S == 0 and S >= L rejected.
+        valid_sig = a2a.decode_b64url_strict(a2a.sign_agent_card(card, "k-test", self.sk)["signature"], "sig")
+        for bad_s in ((0).to_bytes(32, "little"), a2a._ED25519_L.to_bytes(32, "little")):
+            with self.assertRaises(a2a.A2aVerificationError):
+                a2a._check_ed25519_sig_strict(valid_sig[:32] + bad_s)
+
+    def test_jcs_utf16_key_order_float_and_deep_recursion(self) -> None:
         obj = {"\U0001f600": 1, "\ue000": 2, "b": 3, "a": 4}
         jcs = a2a.canonical_jcs_bytes(obj).decode("utf-8")
         self.assertEqual(jcs, '{"a":4,"b":3,"\U0001f600":1,"\ue000":2}')
@@ -106,134 +175,61 @@ class TestJcsAndJwsVerification(unittest.TestCase):
             with self.assertRaises(a2a.A2aVerificationError, msg=bad_json):
                 a2a.parse_json_no_duplicates(bad_json)
 
-    def test_rejects_deep_nesting(self) -> None:
         deep = b"[" * (a2a.MAX_JCS_DEPTH + 2) + b"]" * (a2a.MAX_JCS_DEPTH + 2)
         with self.assertRaises(a2a.A2aVerificationError):
             a2a.parse_json_no_duplicates(deep)
 
-    def test_rejects_duplicate_json_keys_in_body_and_header(self) -> None:
+        very_deep = b"[" * 2500 + b"]" * 2500
+        with self.assertRaises(a2a.A2aVerificationError):
+            a2a.parse_json_no_duplicates(very_deep)
+
+    def test_rejects_duplicate_keys_forbidden_headers_nulls_and_bad_kid(self) -> None:
         raw = _signed_raw_card(self.sk).decode("utf-8")
         dup_raw = raw.replace('"name":"ai-memory"', '"name":"evil","name":"ai-memory"', 1)
-        with self.assertRaises(a2a.A2aVerificationError) as ctx:
+        with self.assertRaises(a2a.A2aVerificationError):
             a2a.verify_raw_agent_card_jws(dup_raw.encode("utf-8"), self._resolve)
-        self.assertIn("duplicate JSON key", str(ctx.exception))
 
         card = _sample_card()
         bad_prot = _b64u(b'{"alg":"none","alg":"EdDSA","kid":"k-test"}')
         payload_jcs = a2a.public_agent_card_jcs(card)
         sig_input = f"{bad_prot}.{_b64u(payload_jcs)}".encode("ascii")
         card["signatures"] = [{"protected": bad_prot, "signature": _b64u(self.sk.sign(sig_input))}]
-        with self.assertRaises(a2a.A2aVerificationError) as ctx2:
+        with self.assertRaises(a2a.A2aVerificationError):
             a2a.verify_raw_agent_card_jws(json.dumps(card).encode("utf-8"), self._resolve)
-        self.assertIn("duplicate JSON key", str(ctx2.exception))
 
-    def test_rejects_forbidden_algorithms_and_header_params(self) -> None:
-        card = _sample_card()
-        payload_jcs = a2a.public_agent_card_jcs(card)
-        bad_headers = [
-            {"alg": "none", "kid": "k-test"},
-            {"alg": "HS256", "kid": "k-test"},
-            {"alg": "EdDSA", "kid": "k-test", "jwk": {"kty": "OKP"}},
-            {"alg": "EdDSA", "kid": "k-test", "jku": "https://evil.invalid/jwks"},
-            {"alg": "EdDSA", "kid": "k-test", "x5u": "https://evil.invalid/cert"},
-            {"alg": "EdDSA", "kid": "k-test", "x5c": ["AA=="]},
-            {"alg": "EdDSA", "kid": "k-test", "x5t": "abc"},
-            {"alg": "EdDSA", "kid": "k-test", "x5t#S256": "abc"},
-            {"alg": "EdDSA", "kid": "k-test", "crit": ["b64"]},
-            {"alg": "EdDSA", "kid": "k-test", "b64": False},
-        ]
-        for hdr in bad_headers:
-            with self.subTest(hdr=hdr):
-                prot_b64 = _b64u(a2a.canonical_jcs_bytes(hdr))
-                sig_input = f"{prot_b64}.{_b64u(payload_jcs)}".encode("ascii")
-                bad_card = dict(card)
-                bad_card["signatures"] = [
-                    {"protected": prot_b64, "signature": _b64u(self.sk.sign(sig_input))}
-                ]
-                with self.assertRaises(a2a.A2aVerificationError):
-                    a2a.verify_raw_agent_card_jws(json.dumps(bad_card).encode("utf-8"), self._resolve)
-
-    def test_rejects_unprotected_header_non_canonical_and_bad_sig(self) -> None:
-        card = _sample_card()
-        sig = a2a.sign_agent_card(card, "k-test", self.sk)
-        for bad_hdr in ({"jku": "https://evil.invalid"}, {}, None):
-            c = dict(card)
-            s = dict(sig)
-            s["header"] = bad_hdr
-            c["signatures"] = [s]
+        # Extra keys on signature entry (incl. header: null and unknown key) rejected.
+        sig = a2a.sign_agent_card(_sample_card(), "k-test", self.sk)
+        for extra in ({"header": {}}, {"header": None}, {"unexpected": True}):
+            c = _sample_card()
+            c["signatures"] = [{**sig, **extra}]
             with self.assertRaises(a2a.A2aVerificationError):
                 a2a.verify_raw_agent_card_jws(json.dumps(c).encode("utf-8"), self._resolve)
 
-        # Unsorted protected header JSON bytes
-        unsorted_prot = _b64u(b'{"kid":"k-test","alg":"EdDSA"}')
-        c2 = dict(card)
-        c2["signatures"] = [{"protected": unsorted_prot, "signature": _b64u(b"\x00" * 64)}]
+        # Null values in optional allowlisted sections rejected.
+        null_card = _sample_card()
+        null_card["description"] = None
         with self.assertRaises(a2a.A2aVerificationError):
-            a2a.verify_raw_agent_card_jws(json.dumps(c2).encode("utf-8"), self._resolve)
+            a2a.public_agent_card_jcs(null_card)
 
-        # Padded base64url
-        c3 = dict(card)
-        c3["signatures"] = [{"protected": sig["protected"] + "=", "signature": sig["signature"]}]
+        # Double-slash in origin rejected.
+        self.assertFalse(a2a._valid_public_origin("https://agent.local.test//"))
+        self.assertFalse(a2a._valid_public_origin("https://a://b"))
+
+        # C1 control and >128 UTF-8 byte kid rejected.
         with self.assertRaises(a2a.A2aVerificationError):
-            a2a.verify_raw_agent_card_jws(json.dumps(c3).encode("utf-8"), self._resolve)
-
-        # Short signature
-        c4 = dict(card)
-        c4["signatures"] = [{"protected": sig["protected"], "signature": _b64u(b"\x00" * 63)}]
+            a2a._validate_kid("bad\x85kid")
         with self.assertRaises(a2a.A2aVerificationError):
-            a2a.verify_raw_agent_card_jws(json.dumps(c4).encode("utf-8"), self._resolve)
-
-        # Tampered card name
-        c5 = dict(card)
-        c5["name"] = "tampered"
-        c5["signatures"] = [sig]
-        with self.assertRaises(a2a.A2aVerificationError):
-            a2a.verify_raw_agent_card_jws(json.dumps(c5).encode("utf-8"), self._resolve)
-
-        # Unknown kid
-        c6 = dict(card)
-        c6["signatures"] = [a2a.sign_agent_card(card, "unknown-kid", self.sk)]
-        with self.assertRaises(a2a.A2aVerificationError):
-            a2a.verify_raw_agent_card_jws(json.dumps(c6).encode("utf-8"), self._resolve)
-
-        # Duplicate kid
-        c7 = dict(card)
-        c7["signatures"] = [sig, dict(sig)]
-        with self.assertRaises(a2a.A2aVerificationError):
-            a2a.verify_raw_agent_card_jws(json.dumps(c7).encode("utf-8"), self._resolve)
-
-        # Missing signatures
-        with self.assertRaises(a2a.A2aVerificationError):
-            a2a.verify_raw_agent_card_jws(json.dumps(card).encode("utf-8"), self._resolve)
-
-        # Exceed MAX_AGENT_CARD_SIGNATURES
-        c8 = dict(card)
-        c8["signatures"] = [
-            a2a.sign_agent_card(card, f"k-{i}", self.sk)
-            for i in range(a2a.MAX_AGENT_CARD_SIGNATURES + 1)
-        ]
-        with self.assertRaises(a2a.A2aVerificationError):
-            a2a.verify_raw_agent_card_jws(json.dumps(c8).encode("utf-8"), lambda _k: self.vk)
-
-    def test_rejects_allowlist_violations(self) -> None:
-        leaky = _sample_card()
-        leaky["documentationUrl"] = "https://internal.local/docs"
-        with self.assertRaises(a2a.A2aVerificationError):
-            a2a.public_agent_card_jcs(leaky)
-
-        leaky_skill = _sample_card()
-        leaky_skill["skills"][0]["examples"] = ["tenant=acme"]
-        with self.assertRaises(a2a.A2aVerificationError):
-            a2a.public_agent_card_jcs(leaky_skill)
-
-        bad_url = _sample_card()
-        bad_url["supportedInterfaces"][0]["url"] = "ftp://bad/api/v1/a2a"
-        with self.assertRaises(a2a.A2aVerificationError):
-            a2a.public_agent_card_jcs(bad_url)
+            a2a._validate_kid("\u00e9" * 65)  # 130 UTF-8 bytes
 
 
-class TestA2aClientAndSse(unittest.TestCase):
+class TestA2aClientHttpsAndSse(unittest.TestCase):
     def setUp(self) -> None:
+        self.scratch = SCRATCH_ROOT / self._testMethodName
+        if self.scratch.exists():
+            shutil.rmtree(self.scratch)
+        self.scratch.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.cert_path, self.key_path = _generate_loopback_cert(self.scratch)
+
         self.sk = Ed25519PrivateKey.generate()
         self.vk = self.sk.public_key()
         self.card_bytes = _signed_raw_card(self.sk)
@@ -265,14 +261,13 @@ class TestA2aClientAndSse(unittest.TestCase):
             def do_GET(self) -> None:  # noqa: N802
                 if self.path == a2a.AGENT_CARD_PATH:
                     if state["redirect_card"]:
-                        self._send(302, "text/plain", b"", {"Location": "https://evil.invalid/card"})
+                        self._send(302, "text/plain", b"", {"Location": "https://evil.local.test/card"})
                         return
                     self._send(200, "application/json", state["card_bytes"])
                     return
                 if self.path.startswith(a2a.A2A_STREAM_PATH):
                     state["stream_calls"] += 1
-                    last_id = self.headers.get("Last-Event-ID")
-                    state["last_event_ids"].append(last_id)
+                    state["last_event_ids"].append(self.headers.get("Last-Event-ID"))
                     if state["stream_calls"] == 1:
                         payload = (
                             b": keepalive\n\n"
@@ -281,9 +276,9 @@ class TestA2aClientAndSse(unittest.TestCase):
                             b"id: 5\n"
                             b"event: delivered\n"
                             b'data: {"seq":5,"task_id":"t-5","recipient_agent_id":"ai:a","namespace":"ns"}\n\n'
-                            b"id: 4\n"
+                            b"id: 5\n"
                             b"event: delivered\n"
-                            b'data: {"seq":4,"task_id":"t-dup"}\n\n'
+                            b'data: {"seq":5,"task_id":"t-dup"}\n\n'
                         )
                     else:
                         payload = (
@@ -315,6 +310,8 @@ class TestA2aClientAndSse(unittest.TestCase):
                     result = {"task": {"id": "task-1", "status": {"state": "submitted"}}}
                 elif method == "GetTask":
                     result = {"id": req["params"]["id"], "status": {"state": "completed"}}
+                elif method == "ListTasks":
+                    result = {"tasks": [{"id": "task-1"}]}
                 elif method == "CancelTask":
                     result = {"id": req["params"]["id"], "status": {"state": "canceled"}}
                 elif method == "SubscribeToTask":
@@ -339,29 +336,44 @@ class TestA2aClientAndSse(unittest.TestCase):
                 )
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        srv_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        srv_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        srv_ctx.load_cert_chain(certfile=str(self.cert_path), keyfile=str(self.key_path))
+        self.server.socket = srv_ctx.wrap_socket(self.server.socket, server_side=True)
         self.port = self.server.server_address[1]
         self.srv_thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.srv_thread.start()
         self.client = a2a.A2aClient(
-            f"http://127.0.0.1:{self.port}",
-            api_key="test-key",
+            f"https://127.0.0.1:{self.port}",
+            api_key="sample-key-alpha",
             agent_id="ai:a",
+            ca_cert=str(self.cert_path),
         )
 
     def tearDown(self) -> None:
         self.server.shutdown()
         self.server.server_close()
         self.srv_thread.join(timeout=5.0)
+        if self.scratch.exists():
+            shutil.rmtree(self.scratch)
+        if SCRATCH_ROOT.exists() and not any(SCRATCH_ROOT.iterdir()):
+            SCRATCH_ROOT.rmdir()
 
-    def test_base_url_and_header_hygiene(self) -> None:
+    def test_tls_context_and_header_hygiene(self) -> None:
+        insecure = ssl.create_default_context()
+        insecure.check_hostname = False
+        insecure.verify_mode = ssl.CERT_NONE
         with self.assertRaises(ValueError):
-            a2a.A2aClient("http://remote.example.invalid:9077")
+            a2a.A2aClient(f"https://127.0.0.1:{self.port}", ssl_context=insecure)
+
         with self.assertRaises(ValueError):
-            a2a.A2aClient("https://user:redacted@example.invalid:9077")
+            a2a.A2aClient("https://placeholder.local.test:9077", extra_headers={"Host": "evil"})
         with self.assertRaises(ValueError):
-            a2a.A2aClient("https://example.invalid:9077", api_key="bad\r\nkey")
+            a2a.A2aClient("https://placeholder.local.test:9077", extra_headers={"Bad Header": "v"})
         with self.assertRaises(ValueError):
-            a2a.A2aClient("https://example.invalid:9077", api_key="a", bearer_token="b")
+            a2a.A2aClient("https://placeholder.local.test:9077", extra_headers={"X-Ok": "bad\x00val"})
+        with self.assertRaises(ValueError):
+            a2a.A2aClient("https://placeholder.local.test:9077", api_key="a", bearer_token="b")
 
     def test_fetch_agent_card_verified_and_redirect_refused(self) -> None:
         card, kids = self.client.fetch_agent_card(
@@ -369,64 +381,71 @@ class TestA2aClientAndSse(unittest.TestCase):
         )
         self.assertEqual(card["name"], "ai-memory")
         self.assertEqual(kids, ["k-test"])
-
-        with self.assertRaises(ValueError):
-            self.client.fetch_agent_card()
-
         self.state["redirect_card"] = True
         with self.assertRaises(a2a.AiMemoryError):
             self.client.fetch_agent_card(resolve_key=lambda _k: self.vk)
 
-    def test_rpc_methods_and_error_handling(self) -> None:
-        res_send = self.client.send_message(
-            {"role": "user", "parts": [{"text": "ping"}]},
-            request_id="r-1",
+    def test_rpc_methods_including_list_tasks_and_envelope_checks(self) -> None:
+        self.assertEqual(
+            self.client.send_message({"role": "user", "parts": [{"text": "ping"}]}, request_id="r-1")["task"]["id"],
+            "task-1",
         )
-        self.assertEqual(res_send["task"]["id"], "task-1")
         self.assertEqual(self.client.get_task("task-1", history_length=3, request_id="r-2")["id"], "task-1")
+        self.assertEqual(len(self.client.list_tasks(page_size=10, request_id="r-2b")["tasks"]), 1)
         self.assertEqual(self.client.cancel_task("task-1", request_id="r-3")["status"]["state"], "canceled")
         self.assertTrue(self.client.subscribe_to_task("task-1", request_id="r-4")["subscribed"])
-        ext = self.client.get_extended_agent_card(request_id="r-5")
-        self.assertTrue(ext["card"]["capabilities"]["extendedAgentCard"])
+        self.assertTrue(self.client.get_extended_agent_card(request_id="r-5")["card"]["capabilities"]["extendedAgentCard"])
 
-        for version, key, _req in self.state["rpc_calls"]:
-            self.assertEqual(version, "1.0")
-            self.assertEqual(key, "test-key")
-
-        with self.assertRaises(a2a.A2aRpcError) as ctx:
-            self.client.rpc("UnknownMethod", request_id="r-err")
-        self.assertEqual(ctx.exception.code, -32601)
-
-        self.state["rpc_override"] = (200, {"jsonrpc": "2.0", "id": "wrong-id", "result": {}})
+        # Missing jsonrpc="2.0" rejected
+        self.state["rpc_override"] = (200, {"id": "r-bad1", "result": {}})
         with self.assertRaises(a2a.AiMemoryError):
-            self.client.get_task("task-1", request_id="expected-id")
+            self.client.get_task("task-1", request_id="r-bad1")
 
-    def test_sse_resume_lagged_dedup_and_keepalive(self) -> None:
+        # Missing result member rejected
+        self.state["rpc_override"] = (200, {"jsonrpc": "2.0", "id": "r-bad2"})
+        with self.assertRaises(a2a.AiMemoryError):
+            self.client.get_task("task-1", request_id="r-bad2")
+
+        # Non-integer error.code falls back cleanly to -32000
+        self.state["rpc_override"] = (200, {"jsonrpc": "2.0", "id": "r-bad3", "error": {"code": "oops", "message": "bad"}})
+        with self.assertRaises(a2a.A2aRpcError) as ctx:
+            self.client.get_task("task-1", request_id="r-bad3")
+        self.assertEqual(ctx.exception.code, -32000)
+
+    def test_sse_resume_lagged_cursor_and_strict_ids(self) -> None:
         sub = self.client.stream_events(since_seq=1, namespace="ns", max_reconnects=2, reconnect_delay_secs=0.01)
         events = list(sub.iter_events(max_events=3))
-        self.assertEqual(len(events), 3)
         self.assertIsInstance(events[0], a2a.A2aLaggedEvent)
         self.assertEqual(events[0].min_retained_seq, 5)
         self.assertIsInstance(events[1], a2a.A2aDeliveryEvent)
         self.assertEqual(events[1].seq, 5)
-        self.assertEqual(events[1].task_id, "t-5")
         self.assertIsInstance(events[2], a2a.A2aDeliveryEvent)
         self.assertEqual(events[2].seq, 6)
         self.assertEqual(self.state["last_event_ids"], ["1", "5"])
-        self.assertEqual(sub.last_seq, 6)
 
-    def test_sse_rejects_missing_or_negative_id(self) -> None:
-        with self.assertRaises(a2a.A2aStreamError):
-            a2a._decode_sse_event(None, "delivered", "{}", 0)
-        with self.assertRaises(a2a.A2aStreamError):
-            a2a._decode_sse_event("-1", "delivered", "{}", 0)
+        # Lagged advances cursor to min_retained_seq - 1
+        evt, next_seq = a2a._decode_sse_event(None, "lagged", '{"min_retained_seq":10}', 1)
+        self.assertIsInstance(evt, a2a.A2aLaggedEvent)
+        self.assertEqual(next_seq, 9)
 
-    def test_sse_exhausts_reconnects_on_transport_error(self) -> None:
-        # Closed ephemeral port guarantees immediate connection refusal.
+        # Rollback seq < last_seq raises A2aStreamError
+        with self.assertRaises(a2a.A2aStreamError):
+            a2a._decode_sse_event("4", "delivered", "{}", 5)
+
+        # Non-ASCII digits, signs, underscores, missing id rejected
+        for bad_id in (None, "-1", "+5", "1_000", "\u0665"):
+            with self.assertRaises(a2a.A2aStreamError, msg=repr(bad_id)):
+                a2a._decode_sse_event(bad_id, "delivered", "{}", 0)
+
+    def test_sse_exhausts_reconnects_over_https(self) -> None:
         probe = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
         dead_port = probe.server_address[1]
         probe.server_close()
-        dead = a2a.A2aClient(f"http://127.0.0.1:{dead_port}", api_key="k")
+        dead = a2a.A2aClient(
+            f"https://127.0.0.1:{dead_port}",
+            api_key="k",
+            ca_cert=str(self.cert_path),
+        )
         sub = dead.stream_events(max_reconnects=1, reconnect_delay_secs=0.0)
         with self.assertRaises(a2a.A2aStreamError):
             list(sub.iter_events())

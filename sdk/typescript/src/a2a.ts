@@ -2,112 +2,50 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Google/LF A2A v1.0.1 client, RFC 8785 JCS + detached-JWS EdDSA Agent Card
- * verifier, and resumable SSE push subscriber (`#10813` Wave 3A).
+ * Google/LF A2A v1.0.1 HTTP client and resumable SSE push subscriber
+ * (`#10813` Wave 3A). Re-exports JCS/JWS helpers from `./a2a_jws.js`.
  *
  * Lives in the `./a2a` subpath (alongside `./webhooks` and `./wake`) so
  * browser builds do not pull in `node:crypto`, `node:http`, or `node:https`.
  */
 
-import {
-  createPublicKey,
-  randomUUID,
-  sign as cryptoSign,
-  verify as cryptoVerify,
-  type KeyObject,
-} from "node:crypto";
+import { randomUUID } from "node:crypto";
 import * as http from "node:http";
 import * as https from "node:https";
 
-export const A2A_RPC_PATH = "/api/v1/a2a";
+import {
+  A2A_RPC_PATH,
+  A2aVerificationError,
+  isPlainObject,
+  parseJsonNoDuplicates,
+  verifyRawAgentCardJws,
+  type AgentCard,
+  type KeyResolver,
+} from "./a2a_jws.js";
+
+export * from "./a2a_jws.js";
+
 export const A2A_STREAM_PATH = "/api/v1/a2a/stream";
 export const AGENT_CARD_PATH = "/.well-known/agent-card.json";
 export const A2A_VERSION_HEADER = "A2A-Version";
 export const A2A_VERSION = "1.0";
 export const LAST_EVENT_ID_HEADER = "Last-Event-ID";
-
-export const JWS_ALG_EDDSA = "EdDSA";
-export const MAX_JWS_KID_LEN = 128;
-export const MAX_AGENT_CARD_SIGNATURES = 16;
-export const MAX_JCS_DEPTH = 64;
 export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 export const MAX_SSE_FRAME_BYTES = 1024 * 1024;
 export const DEFAULT_TIMEOUT_MS = 30_000;
 
-export const PUBLIC_CARD_ALLOWLIST = new Set([
-  "name",
-  "description",
-  "version",
-  "supportedInterfaces",
-  "capabilities",
-  "defaultInputModes",
-  "defaultOutputModes",
-  "skills",
-  "securitySchemes",
-  "securityRequirements",
+const RFC9110_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const FORBIDDEN_EXTRA_HEADERS = new Set([
+  "host",
+  "content-length",
+  "transfer-encoding",
+  "x-api-key",
+  "authorization",
+  "a2a-version",
+  "last-event-id",
+  "content-type",
+  "accept",
 ]);
-const PUBLIC_INTERFACE_ALLOWLIST = new Set([
-  "url",
-  "protocolBinding",
-  "protocolVersion",
-]);
-const PUBLIC_CAPABILITIES_ALLOWLIST = new Set([
-  "streaming",
-  "pushNotifications",
-  "extensions",
-  "extendedAgentCard",
-]);
-const PUBLIC_SKILL_ALLOWLIST = new Set(["id", "name", "description", "tags"]);
-const JWS_PROTECTED_ALLOWLIST = new Set(["alg", "kid"]);
-
-// ASN.1 SPKI DER prefix for raw 32-byte Ed25519 public keys (RFC 8410).
-const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
-
-export type StrictJsonValue =
-  | string
-  | number
-  | bigint
-  | boolean
-  | null
-  | StrictJsonValue[]
-  | { [key: string]: StrictJsonValue };
-
-export interface AgentCardSignature {
-  protected: string;
-  signature: string;
-  header?: Record<string, unknown> | null;
-}
-
-export interface AgentCard {
-  name: string;
-  description?: string;
-  version?: string;
-  supportedInterfaces?: Array<{
-    url: string;
-    protocolBinding?: string;
-    protocolVersion?: string;
-  }>;
-  capabilities?: {
-    streaming?: boolean;
-    pushNotifications?: boolean;
-    extensions?: unknown[];
-    extendedAgentCard?: boolean;
-  };
-  defaultInputModes?: string[];
-  defaultOutputModes?: string[];
-  skills?: Array<{
-    id: string;
-    name: string;
-    description?: string;
-    tags?: string[];
-  }>;
-  securitySchemes?: Record<string, unknown>;
-  securityRequirements?: unknown[];
-  signatures?: AgentCardSignature[];
-  [key: string]: unknown;
-}
-
-export type KeyResolver = (kid: string) => KeyObject | Uint8Array | null | undefined;
 
 export interface A2aDeliveryEvent {
   type: "delivery";
@@ -125,14 +63,6 @@ export interface A2aLaggedEvent {
 }
 
 export type A2aStreamEvent = A2aDeliveryEvent | A2aLaggedEvent;
-
-export class A2aVerificationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "A2aVerificationError";
-    Object.setPrototypeOf(this, new.target.prototype);
-  }
-}
 
 export class A2aRpcError extends Error {
   public readonly code: number;
@@ -163,10 +93,6 @@ export class A2aStreamError extends Error {
   }
 }
 
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
 function isLoopbackHost(hostname: string): boolean {
   const lower = hostname.toLowerCase().replace(/^\[|\]$/g, "");
   return (
@@ -185,495 +111,40 @@ function validateBaseUrl(baseUrl: string): URL {
   if (parsed.search !== "" || parsed.hash !== "") {
     throw new Error("baseUrl must not include query or fragment components");
   }
-  if (parsed.protocol === "https:" && parsed.hostname !== "") {
-    return parsed;
-  }
-  if (parsed.protocol === "http:" && isLoopbackHost(parsed.hostname)) {
-    return parsed;
-  }
+  if (parsed.protocol === "https:" && parsed.hostname !== "") return parsed;
+  if (parsed.protocol === "http:" && isLoopbackHost(parsed.hostname)) return parsed;
   throw new Error(
     `insecure or unsupported baseUrl ${JSON.stringify(baseUrl)}: use https:// (plaintext http:// is allowed on loopback hosts only)`,
   );
 }
 
-function isValidPublicOrigin(origin: string): boolean {
-  let u: URL;
-  try {
-    u = new URL(origin);
-  } catch {
-    return false;
+function validateHeaderName(name: string): string {
+  if (typeof name !== "string" || !RFC9110_TOKEN_RE.test(name)) {
+    throw new Error(`invalid HTTP header name ${JSON.stringify(name)}`);
   }
-  if (u.protocol !== "http:" && u.protocol !== "https:") return false;
-  if (!u.hostname || u.username !== "" || u.password !== "") return false;
-  if ((u.pathname !== "" && u.pathname !== "/") || u.search !== "" || u.hash !== "") {
-    return false;
+  if (FORBIDDEN_EXTRA_HEADERS.has(name.toLowerCase())) {
+    throw new Error(`extraHeaders must not override reserved header ${JSON.stringify(name)}`);
   }
-  return true;
+  return name;
 }
 
 function validateHeaderValue(name: string, value: string): string {
-  if (value.includes("\r") || value.includes("\n")) {
-    throw new Error(`header ${JSON.stringify(name)} must not contain CR/LF`);
+  if (typeof value !== "string") {
+    throw new Error(`header ${JSON.stringify(name)} value must be a string`);
+  }
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      throw new Error(`header ${JSON.stringify(name)} must not contain control characters or NUL`);
+    }
   }
   return value;
 }
 
-/**
- * Recursive-descent UTF-8 JSON parser that rejects duplicate object keys at
- * any depth, rejects floating-point/exponent numbers, and enforces `maxDepth`.
- */
-export function parseJsonNoDuplicates(
-  input: string | Buffer | Uint8Array,
-  maxDepth: number = MAX_JCS_DEPTH,
-): StrictJsonValue {
-  let text: string;
-  if (typeof input === "string") {
-    text = input;
-  } else {
-    try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(input);
-    } catch (err) {
-      throw new A2aVerificationError(`invalid UTF-8 JSON: ${String(err)}`);
-    }
-  }
-
-  let pos = 0;
-  const len = text.length;
-
-  const skipWs = (): void => {
-    while (pos < len) {
-      const ch = text.charCodeAt(pos);
-      if (ch === 0x20 || ch === 0x09 || ch === 0x0a || ch === 0x0d) {
-        pos += 1;
-      } else {
-        break;
-      }
-    }
-  };
-
-  const parseString = (): string => {
-    if (text[pos] !== '"') {
-      throw new A2aVerificationError(`expected '"' at offset ${pos}`);
-    }
-    const start = pos;
-    pos += 1;
-    while (pos < len) {
-      const ch = text.charCodeAt(pos);
-      if (ch === 0x22) {
-        const raw = text.slice(start, pos + 1);
-        pos += 1;
-        try {
-          return JSON.parse(raw) as string;
-        } catch (err) {
-          throw new A2aVerificationError(`invalid JSON string at ${start}: ${String(err)}`);
-        }
-      }
-      if (ch < 0x20) {
-        throw new A2aVerificationError(`unescaped control character in string at ${pos}`);
-      }
-      if (ch === 0x5c) {
-        pos += 1;
-        if (pos >= len) {
-          throw new A2aVerificationError("unterminated escape sequence");
-        }
-      }
-      pos += 1;
-    }
-    throw new A2aVerificationError("unterminated JSON string");
-  };
-
-  const parseNumber = (): number | bigint => {
-    const start = pos;
-    if (text[pos] === "-") pos += 1;
-    if (pos >= len) throw new A2aVerificationError(`invalid number at ${start}`);
-    if (text[pos] === "0") {
-      pos += 1;
-    } else if (text[pos] >= "1" && text[pos] <= "9") {
-      while (pos < len && text[pos] >= "0" && text[pos] <= "9") pos += 1;
-    } else {
-      throw new A2aVerificationError(`invalid number at ${start}`);
-    }
-    if (pos < len && (text[pos] === "." || text[pos] === "e" || text[pos] === "E")) {
-      throw new A2aVerificationError(
-        `floating-point number forbidden in A2A JCS payload at offset ${start}`,
-      );
-    }
-    const raw = text.slice(start, pos);
-    const big = BigInt(raw);
-    if (big >= BigInt(Number.MIN_SAFE_INTEGER) && big <= BigInt(Number.MAX_SAFE_INTEGER)) {
-      return Number(big);
-    }
-    return big;
-  };
-
-  const parseValue = (depth: number): StrictJsonValue => {
-    if (depth > maxDepth) {
-      throw new A2aVerificationError(`JSON nesting depth exceeds maximum ${maxDepth}`);
-    }
-    skipWs();
-    if (pos >= len) throw new A2aVerificationError("unexpected end of JSON input");
-    const ch = text[pos];
-    if (ch === "{") {
-      pos += 1;
-      skipWs();
-      const obj: Record<string, StrictJsonValue> = Object.create(null);
-      if (pos < len && text[pos] === "}") {
-        pos += 1;
-        return obj;
-      }
-      while (true) {
-        skipWs();
-        const key = parseString();
-        if (Object.prototype.hasOwnProperty.call(obj, key)) {
-          throw new A2aVerificationError(`duplicate JSON key in agent card: ${key}`);
-        }
-        skipWs();
-        if (text[pos] !== ":") {
-          throw new A2aVerificationError(`expected ':' at offset ${pos}`);
-        }
-        pos += 1;
-        obj[key] = parseValue(depth + 1);
-        skipWs();
-        if (text[pos] === ",") {
-          pos += 1;
-          continue;
-        }
-        if (text[pos] === "}") {
-          pos += 1;
-          return obj;
-        }
-        throw new A2aVerificationError(`expected ',' or '}' at offset ${pos}`);
-      }
-    }
-    if (ch === "[") {
-      pos += 1;
-      skipWs();
-      const arr: StrictJsonValue[] = [];
-      if (pos < len && text[pos] === "]") {
-        pos += 1;
-        return arr;
-      }
-      while (true) {
-        arr.push(parseValue(depth + 1));
-        skipWs();
-        if (text[pos] === ",") {
-          pos += 1;
-          continue;
-        }
-        if (text[pos] === "]") {
-          pos += 1;
-          return arr;
-        }
-        throw new A2aVerificationError(`expected ',' or ']' at offset ${pos}`);
-      }
-    }
-    if (ch === '"') return parseString();
-    if (ch === "t" && text.startsWith("true", pos)) {
-      pos += 4;
-      return true;
-    }
-    if (ch === "f" && text.startsWith("false", pos)) {
-      pos += 5;
-      return false;
-    }
-    if (ch === "n" && text.startsWith("null", pos)) {
-      pos += 4;
-      return null;
-    }
-    if (ch === "-" || (ch >= "0" && ch <= "9")) return parseNumber();
-    throw new A2aVerificationError(`unexpected token ${JSON.stringify(ch)} at offset ${pos}`);
-  };
-
-  const result = parseValue(0);
-  skipWs();
-  if (pos !== len) {
-    throw new A2aVerificationError(`trailing characters after JSON at offset ${pos}`);
-  }
-  return result;
-}
-
-function writeJcsValue(value: unknown, out: string[], depth: number): void {
-  if (depth > MAX_JCS_DEPTH) {
-    throw new A2aVerificationError(`JCS nesting depth exceeds maximum ${MAX_JCS_DEPTH}`);
-  }
-  if (value === null) {
-    out.push("null");
-  } else if (typeof value === "boolean") {
-    out.push(value ? "true" : "false");
-  } else if (typeof value === "bigint") {
-    out.push(value.toString(10));
-  } else if (typeof value === "number") {
-    if (!Number.isFinite(value) || !Number.isInteger(value) || !Number.isSafeInteger(value)) {
-      throw new A2aVerificationError(`floating-point or unsafe number forbidden in A2A JCS: ${value}`);
-    }
-    out.push(Object.is(value, -0) ? "0" : String(value));
-  } else if (typeof value === "string") {
-    out.push(JSON.stringify(value));
-  } else if (Array.isArray(value)) {
-    out.push("[");
-    for (let i = 0; i < value.length; i += 1) {
-      if (i > 0) out.push(",");
-      writeJcsValue(value[i], out, depth + 1);
-    }
-    out.push("]");
-  } else if (isPlainObject(value)) {
-    out.push("{");
-    // JS string sort compares UTF-16 code units, matching RFC 8785 §3.2.3.
-    const keys = Object.keys(value).sort();
-    for (let i = 0; i < keys.length; i += 1) {
-      const k = keys[i];
-      if (i > 0) out.push(",");
-      out.push(JSON.stringify(k));
-      out.push(":");
-      writeJcsValue(value[k], out, depth + 1);
-    }
-    out.push("}");
-  } else {
-    throw new A2aVerificationError(`unsupported JCS value type: ${typeof value}`);
-  }
-}
-
-export function canonicalJcsBytes(value: unknown): Buffer {
-  const out: string[] = [];
-  writeJcsValue(value, out, 0);
-  return Buffer.from(out.join(""), "utf8");
-}
-
-function encodeB64UrlNoPad(data: Uint8Array): string {
-  return Buffer.from(data)
-    .toString("base64")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "");
-}
-
-export function decodeBase64UrlStrict(raw: string, field: string): Buffer {
-  if (typeof raw !== "string" || raw.length === 0) {
-    throw new A2aVerificationError(`invalid canonical base64url in ${field}`);
-  }
-  if (!/^[A-Za-z0-9_-]+$/.test(raw)) {
-    throw new A2aVerificationError(`invalid canonical base64url in ${field}`);
-  }
-  const pad = "=".repeat((4 - (raw.length % 4)) % 4);
-  const std = raw.replace(/-/g, "+").replace(/_/g, "/") + pad;
-  const decoded = Buffer.from(std, "base64");
-  if (encodeB64UrlNoPad(decoded) !== raw) {
-    throw new A2aVerificationError(`non-canonical base64url in ${field}`);
-  }
-  return decoded;
-}
-
-function validateKid(kid: unknown): string {
-  if (typeof kid !== "string" || kid.length === 0 || kid.length > MAX_JWS_KID_LEN) {
-    throw new A2aVerificationError("invalid JWS kid");
-  }
-  for (let i = 0; i < kid.length; i += 1) {
-    const code = kid.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) {
-      throw new A2aVerificationError("invalid JWS kid");
-    }
-  }
-  return kid;
-}
-
-function checkAllowedKeys(
-  obj: Record<string, unknown>,
-  allowed: Set<string>,
-  ctx: string,
-): void {
-  for (const key of Object.keys(obj)) {
-    if (!allowed.has(key)) {
-      throw new A2aVerificationError(`public agent card allowlist: disallowed field ${ctx}.${key}`);
-    }
-  }
-}
-
-export function publicAgentCardJcs(card: Record<string, unknown>): Buffer {
-  if (!isPlainObject(card)) {
-    throw new A2aVerificationError("public agent card must be a JSON object");
-  }
-  const stripped: Record<string, unknown> = Object.create(null);
-  for (const [k, v] of Object.entries(card)) {
-    if (k !== "signatures") {
-      stripped[k] = v;
-    }
-  }
-  checkAllowedKeys(stripped, PUBLIC_CARD_ALLOWLIST, "card");
-
-  const ifaces = stripped.supportedInterfaces;
-  if (ifaces !== undefined) {
-    if (!Array.isArray(ifaces)) {
-      throw new A2aVerificationError("supportedInterfaces must be an array");
-    }
-    for (const iface of ifaces) {
-      if (!isPlainObject(iface)) {
-        throw new A2aVerificationError("supportedInterfaces[] entry must be an object");
-      }
-      checkAllowedKeys(iface, PUBLIC_INTERFACE_ALLOWLIST, "supportedInterfaces[]");
-      const url = iface.url;
-      if (typeof url !== "string" || !url.endsWith(A2A_RPC_PATH)) {
-        throw new A2aVerificationError("invalid public agent card interface URL");
-      }
-      const origin = url.slice(0, url.length - A2A_RPC_PATH.length);
-      if (!isValidPublicOrigin(origin)) {
-        throw new A2aVerificationError("invalid public agent card origin URL");
-      }
-    }
-  }
-
-  const caps = stripped.capabilities;
-  if (caps !== undefined) {
-    if (!isPlainObject(caps)) {
-      throw new A2aVerificationError("capabilities must be an object");
-    }
-    checkAllowedKeys(caps, PUBLIC_CAPABILITIES_ALLOWLIST, "capabilities");
-  }
-
-  const skills = stripped.skills;
-  if (skills !== undefined) {
-    if (!Array.isArray(skills)) {
-      throw new A2aVerificationError("skills must be an array");
-    }
-    for (const skill of skills) {
-      if (!isPlainObject(skill)) {
-        throw new A2aVerificationError("skills[] entry must be an object");
-      }
-      checkAllowedKeys(skill, PUBLIC_SKILL_ALLOWLIST, "skills[]");
-    }
-  }
-
-  return canonicalJcsBytes(stripped);
-}
-
-function signingInput(protectedB64: string, payloadJcs: Buffer): Buffer {
-  return Buffer.from(`${protectedB64}.${encodeB64UrlNoPad(payloadJcs)}`, "ascii");
-}
-
-function coerceVerifyKey(key: KeyObject | Uint8Array): KeyObject {
-  if (key instanceof Uint8Array) {
-    if (key.length !== 32) {
-      throw new A2aVerificationError("raw Ed25519 public key must be 32 bytes");
-    }
-    return createPublicKey({
-      key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(key)]),
-      format: "der",
-      type: "spki",
-    });
-  }
-  if (key.asymmetricKeyType !== "ed25519") {
-    throw new A2aVerificationError("enrolled JWS key must be Ed25519");
-  }
-  return key;
-}
-
-export function signAgentCard(
-  card: Record<string, unknown>,
-  kid: string,
-  privateKey: KeyObject,
-): AgentCardSignature {
-  const validKid = validateKid(kid);
-  const payloadJcs = publicAgentCardJcs(card);
-  const protectedJcs = canonicalJcsBytes({ alg: JWS_ALG_EDDSA, kid: validKid });
-  const protectedB64 = encodeB64UrlNoPad(protectedJcs);
-  const input = signingInput(protectedB64, payloadJcs);
-  const sig = cryptoSign(null, input, privateKey);
-  return {
-    protected: protectedB64,
-    signature: encodeB64UrlNoPad(sig),
-  };
-}
-
-export function verifyAgentCardSignature(
-  card: Record<string, unknown>,
-  sig: unknown,
-  resolveKey: KeyResolver,
-): string {
-  if (!isPlainObject(sig)) {
-    throw new A2aVerificationError("signature entry must be an object");
-  }
-  if (Object.prototype.hasOwnProperty.call(sig, "header")) {
-    const hdr = sig.header;
-    if (isPlainObject(hdr)) {
-      const firstKey = Object.keys(hdr)[0] ?? "header";
-      throw new A2aVerificationError(`forbidden JWS header parameter: ${firstKey}`);
-    }
-    throw new A2aVerificationError("forbidden JWS header parameter: header");
-  }
-
-  const protectedB64 = sig.protected;
-  if (typeof protectedB64 !== "string") {
-    throw new A2aVerificationError("missing protected JWS header");
-  }
-  const protectedBytes = decodeBase64UrlStrict(protectedB64, "protected");
-  const protectedVal = parseJsonNoDuplicates(protectedBytes);
-  if (!isPlainObject(protectedVal)) {
-    throw new A2aVerificationError("protected header must be a JSON object");
-  }
-  for (const key of Object.keys(protectedVal)) {
-    if (!JWS_PROTECTED_ALLOWLIST.has(key)) {
-      throw new A2aVerificationError(`forbidden JWS header parameter: ${key}`);
-    }
-  }
-  if (!canonicalJcsBytes(protectedVal).equals(protectedBytes)) {
-    throw new A2aVerificationError("protected header must be RFC 8785 JCS canonical");
-  }
-  if (protectedVal.alg !== JWS_ALG_EDDSA) {
-    throw new A2aVerificationError(
-      `unsupported JWS alg ${JSON.stringify(protectedVal.alg)}; only EdDSA is allowed`,
-    );
-  }
-  const kid = validateKid(protectedVal.kid);
-  const resolved = resolveKey(kid);
-  if (resolved === null || resolved === undefined) {
-    throw new A2aVerificationError(`unknown enrolled JWS kid: ${kid}`);
-  }
-  const pubKey = coerceVerifyKey(resolved);
-
-  const sigB64 = sig.signature;
-  if (typeof sigB64 !== "string") {
-    throw new A2aVerificationError("missing JWS signature");
-  }
-  const sigBytes = decodeBase64UrlStrict(sigB64, "signature");
-  if (sigBytes.length !== 64) {
-    throw new A2aVerificationError("Ed25519 JWS signature must be 64 bytes");
-  }
-  const payloadJcs = publicAgentCardJcs(card);
-  const input = signingInput(protectedB64, payloadJcs);
-  const ok = cryptoVerify(null, input, pubKey, sigBytes);
-  if (!ok) {
-    throw new A2aVerificationError("Ed25519 JWS signature verification failed");
-  }
-  return kid;
-}
-
-export function verifyRawAgentCardJws(
-  raw: string | Buffer | Uint8Array,
-  resolveKey: KeyResolver,
-): { card: AgentCard; verifiedKids: string[] } {
-  const parsed = parseJsonNoDuplicates(raw);
-  if (!isPlainObject(parsed)) {
-    throw new A2aVerificationError("agent card must be a JSON object");
-  }
-  const sigs = parsed.signatures;
-  if (!Array.isArray(sigs) || sigs.length === 0) {
-    throw new A2aVerificationError("signed agent card has no signatures");
-  }
-  if (sigs.length > MAX_AGENT_CARD_SIGNATURES) {
-    throw new A2aVerificationError(
-      `signed agent card has ${sigs.length} signatures (max ${MAX_AGENT_CARD_SIGNATURES})`,
-    );
-  }
-  const seenKids = new Set<string>();
-  const verifiedKids: string[] = [];
-  for (const entry of sigs) {
-    const kid = verifyAgentCardSignature(parsed, entry, resolveKey);
-    if (seenKids.has(kid)) {
-      throw new A2aVerificationError(`duplicate JWS kid on agent card: ${kid}`);
-    }
-    seenKids.add(kid);
-    verifiedKids.push(kid);
-  }
-  return { card: parsed as AgentCard, verifiedKids };
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === "/") end -= 1;
+  return end === value.length ? value : value.slice(0, end);
 }
 
 function parseSseFrame(lines: string[]): { id: string | null; event: string; data: string } | null {
@@ -721,17 +192,21 @@ export function decodeSseEvent(
     if (typeof minSeq !== "number" || !Number.isInteger(minSeq) || minSeq < 0) {
       throw new A2aStreamError("lagged SSE min_retained_seq must be a non-negative integer");
     }
-    return { event: { type: "lagged", minRetainedSeq: minSeq }, lastSeq };
+    const nextCursor = Math.max(lastSeq, Math.max(0, minSeq - 1));
+    return { event: { type: "lagged", minRetainedSeq: minSeq }, lastSeq: nextCursor };
   }
 
-  if (frame.id === null || frame.id.trim() === "" || !/^\d+$/.test(frame.id.trim())) {
-    throw new A2aStreamError(`delivery SSE id must be a non-negative integer: ${String(frame.id)}`);
+  if (frame.id === null || !/^[0-9]+$/.test(frame.id.trim())) {
+    throw new A2aStreamError(`delivery SSE id must be ASCII digits: ${String(frame.id)}`);
   }
   const seq = Number(frame.id.trim());
   if (!Number.isSafeInteger(seq)) {
     throw new A2aStreamError(`delivery SSE id exceeds safe integer range: ${frame.id}`);
   }
-  if (seq <= lastSeq) {
+  if (seq < lastSeq) {
+    throw new A2aStreamError(`non-monotonic SSE seq rollback: ${seq} < ${lastSeq}`);
+  }
+  if (seq === lastSeq) {
     return { event: null, lastSeq };
   }
   let raw: unknown = {};
@@ -800,19 +275,32 @@ export class A2aClient {
   private readonly headers: Record<string, string>;
   private readonly caCert?: string | Buffer;
   private readonly timeoutMs: number;
+  private readonly httpsAgent?: https.Agent;
 
   constructor(opts: A2aClientOptions) {
     this.baseUrl = validateBaseUrl(opts.baseUrl);
-    let end = this.baseUrl.pathname.length;
-    while (end > 0 && this.baseUrl.pathname[end - 1] === "/") {
-      end -= 1;
-    }
-    this.basePrefix =
-      end === this.baseUrl.pathname.length
-        ? this.baseUrl.pathname
-        : this.baseUrl.pathname.slice(0, end);
-    this.caCert = opts.caCert;
+    this.basePrefix = trimTrailingSlashes(this.baseUrl.pathname);
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+
+    if (opts.caCert !== undefined) {
+      const caStr =
+        typeof opts.caCert === "string"
+          ? opts.caCert.trim()
+          : Buffer.from(opts.caCert).toString("utf8").trim();
+      if (caStr.length === 0) {
+        throw new Error("caCert must not be empty");
+      }
+      this.caCert = opts.caCert;
+    }
+
+    if (this.baseUrl.protocol === "https:") {
+      this.httpsAgent = new https.Agent({
+        keepAlive: false,
+        rejectUnauthorized: true,
+        minVersion: "TLSv1.2",
+        ...(this.caCert !== undefined ? { ca: this.caCert } : {}),
+      });
+    }
 
     if (opts.apiKey && opts.bearerToken) {
       throw new Error("pass either apiKey or bearerToken, not both");
@@ -832,7 +320,7 @@ export class A2aClient {
     }
     if (opts.extraHeaders) {
       for (const [k, v] of Object.entries(opts.extraHeaders)) {
-        headers[validateHeaderValue("header-name", k)] = validateHeaderValue(k, v);
+        headers[validateHeaderName(k)] = validateHeaderValue(k, v);
       }
     }
     this.headers = headers;
@@ -849,6 +337,31 @@ export class A2aClient {
     return joined;
   }
 
+  private buildRequestOptions(
+    method: "GET" | "POST",
+    path: string,
+    headers: Record<string, string>,
+  ): https.RequestOptions {
+    const isHttps = this.baseUrl.protocol === "https:";
+    return {
+      protocol: this.baseUrl.protocol,
+      hostname: this.baseUrl.hostname.replace(/^\[|\]$/g, ""),
+      port: this.baseUrl.port ? Number(this.baseUrl.port) : isHttps ? 443 : 80,
+      path,
+      method,
+      headers,
+      timeout: this.timeoutMs,
+      agent: isHttps ? this.httpsAgent : false,
+      ...(isHttps
+        ? {
+            rejectUnauthorized: true,
+            minVersion: "TLSv1.2",
+            ...(this.caCert !== undefined ? { ca: this.caCert } : {}),
+          }
+        : {}),
+    };
+  }
+
   private requestRaw(
     method: "GET" | "POST",
     path: string,
@@ -856,26 +369,9 @@ export class A2aClient {
     body?: Buffer,
   ): Promise<{ status: number; body: Buffer }> {
     return new Promise((resolve, reject) => {
-      const isHttps = this.baseUrl.protocol === "https:";
-      const reqOpts: https.RequestOptions = {
-        protocol: this.baseUrl.protocol,
-        hostname: this.baseUrl.hostname.replace(/^\[|\]$/g, ""),
-        port: this.baseUrl.port ? Number(this.baseUrl.port) : isHttps ? 443 : 80,
-        path,
-        method,
-        headers: body
-          ? { ...headers, "Content-Length": String(body.length) }
-          : headers,
-        timeout: this.timeoutMs,
-        ...(isHttps
-          ? {
-              ca: this.caCert,
-              rejectUnauthorized: true,
-            }
-          : {}),
-      };
-      const transport = isHttps ? https : http;
-      const req = transport.request(reqOpts, (res) => {
+      const reqHeaders = body ? { ...headers, "Content-Length": String(body.length) } : headers;
+      const transport = this.baseUrl.protocol === "https:" ? https : http;
+      const req = transport.request(this.buildRequestOptions(method, path, reqHeaders), (res) => {
         const status = res.statusCode ?? 0;
         const chunks: Buffer[] = [];
         let total = 0;
@@ -887,9 +383,7 @@ export class A2aClient {
           }
           chunks.push(chunk);
         });
-        res.on("end", () => {
-          resolve({ status, body: Buffer.concat(chunks) });
-        });
+        res.on("end", () => resolve({ status, body: Buffer.concat(chunks) }));
         res.on("error", reject);
       });
       req.on("timeout", () => {
@@ -965,10 +459,18 @@ export class A2aClient {
     if (!isPlainObject(decoded)) {
       throw new Error(`A2A RPC response must be a JSON object (HTTP ${status})`);
     }
+    if (decoded.jsonrpc !== "2.0") {
+      throw new Error(
+        `A2A RPC response missing jsonrpc='2.0' (got ${JSON.stringify(decoded.jsonrpc)})`,
+      );
+    }
     if (decoded.error !== undefined && decoded.error !== null) {
       if (isPlainObject(decoded.error)) {
+        const rawCode = decoded.error.code;
+        const code =
+          typeof rawCode === "number" && Number.isSafeInteger(rawCode) ? rawCode : -32000;
         throw new A2aRpcError(String(decoded.error.message ?? "A2A RPC error"), {
-          code: Number(decoded.error.code ?? -32000),
+          code,
           data: decoded.error.data,
           statusCode: status,
         });
@@ -982,6 +484,9 @@ export class A2aClient {
       throw new Error(
         `A2A RPC response id mismatch: expected ${JSON.stringify(reqId)}, got ${JSON.stringify(decoded.id)}`,
       );
+    }
+    if (!Object.prototype.hasOwnProperty.call(decoded, "result")) {
+      throw new Error("A2A RPC response missing required 'result' member");
     }
     return decoded.result as T;
   }
@@ -1009,6 +514,21 @@ export class A2aClient {
     return this.rpc<T>("GetTask", params, { requestId: opts?.requestId });
   }
 
+  listTasks<T = unknown>(opts?: {
+    pageSize?: number;
+    pageToken?: string;
+    contextId?: string;
+    status?: string;
+    requestId?: string;
+  }): Promise<T> {
+    const params: Record<string, unknown> = {};
+    if (opts?.pageSize !== undefined) params.pageSize = opts.pageSize;
+    if (opts?.pageToken !== undefined) params.pageToken = opts.pageToken;
+    if (opts?.contextId !== undefined) params.contextId = opts.contextId;
+    if (opts?.status !== undefined) params.status = opts.status;
+    return this.rpc<T>("ListTasks", params, { requestId: opts?.requestId });
+  }
+
   cancelTask<T = unknown>(taskId: string, opts?: { requestId?: string }): Promise<T> {
     return this.rpc<T>("CancelTask", { id: taskId }, { requestId: opts?.requestId });
   }
@@ -1027,27 +547,19 @@ export class A2aClient {
     signal?: AbortSignal,
   ): Promise<http.IncomingMessage> {
     return new Promise((resolve, reject) => {
-      const isHttps = this.baseUrl.protocol === "https:";
-      const reqOpts: https.RequestOptions = {
-        protocol: this.baseUrl.protocol,
-        hostname: this.baseUrl.hostname.replace(/^\[|\]$/g, ""),
-        port: this.baseUrl.port ? Number(this.baseUrl.port) : isHttps ? 443 : 80,
-        path,
-        method: "GET",
-        headers: {
-          ...this.headers,
-          Accept: "text/event-stream",
-          [A2A_VERSION_HEADER]: A2A_VERSION,
-          [LAST_EVENT_ID_HEADER]: String(lastSeq),
-        },
-        ...(isHttps ? { ca: this.caCert, rejectUnauthorized: true } : {}),
-      };
-      const transport = isHttps ? https : http;
-      const req = transport.request(reqOpts, (res) => {
-        resolve(res);
+      const transport = this.baseUrl.protocol === "https:" ? https : http;
+      const reqOpts = this.buildRequestOptions("GET", path, {
+        ...this.headers,
+        Accept: "text/event-stream",
+        [A2A_VERSION_HEADER]: A2A_VERSION,
+        [LAST_EVENT_ID_HEADER]: String(lastSeq),
       });
+      const req = transport.request(reqOpts, resolve);
       const onAbort = () => req.destroy(new Error("aborted"));
       signal?.addEventListener("abort", onAbort, { once: true });
+      req.on("timeout", () => {
+        req.destroy(new Error(`SSE request timed out after ${this.timeoutMs} ms`));
+      });
       req.on("close", () => signal?.removeEventListener("abort", onAbort));
       req.on("error", reject);
       req.end();
@@ -1100,11 +612,10 @@ export class A2aClient {
       }
       if (status !== 200) {
         res.destroy();
-        throw new A2aStreamError(`A2A stream returned HTTP ${status}`, {
-          statusCode: status,
-        });
+        throw new A2aStreamError(`A2A stream returned HTTP ${status}`, { statusCode: status });
       }
 
+      const decoder = new TextDecoder("utf-8", { fatal: true });
       let remainder = "";
       let frameLines: string[] = [];
       let frameBytes = 0;
@@ -1116,9 +627,18 @@ export class A2aClient {
             res.destroy();
             return;
           }
-          const text = remainder + Buffer.from(rawChunk as Buffer).toString("utf8");
+          let chunkText: string;
+          try {
+            chunkText = decoder.decode(rawChunk as Buffer, { stream: true });
+          } catch (err) {
+            throw new A2aStreamError(`invalid UTF-8 in SSE stream: ${String(err)}`);
+          }
+          const text = remainder + chunkText;
           const parts = text.split("\n");
           remainder = parts.pop() ?? "";
+          if (Buffer.byteLength(remainder, "utf8") + frameBytes > MAX_SSE_FRAME_BYTES) {
+            throw new A2aStreamError("SSE frame exceeded maximum allowed size");
+          }
           for (const rawLine of parts) {
             const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
             if (line === "") {
@@ -1129,7 +649,7 @@ export class A2aClient {
               const decoded = decodeSseEvent(parsedFrame, lastSeq);
               if (!decoded.event) continue;
               lastSeq = decoded.lastSeq;
-              reconnectsUsed = 0;
+              if (decoded.event.type === "delivery") reconnectsUsed = 0;
               emitted += 1;
               yield decoded.event;
               if (maxEvents !== undefined && emitted >= maxEvents) {
@@ -1138,7 +658,6 @@ export class A2aClient {
               }
               continue;
             }
-            // Keepalive comments must not accumulate frameBytes across idle heartbeats.
             if (line.startsWith(":")) continue;
             frameBytes += Buffer.byteLength(line, "utf8") + 1;
             if (frameBytes > MAX_SSE_FRAME_BYTES) {
@@ -1153,9 +672,7 @@ export class A2aClient {
         res.destroy();
       }
 
-      if (streamErr instanceof A2aStreamError) {
-        throw streamErr;
-      }
+      if (streamErr instanceof A2aStreamError) throw streamErr;
       if (streamErr !== undefined) {
         if (signal?.aborted) return;
         reconnectsUsed += 1;
@@ -1169,9 +686,7 @@ export class A2aClient {
       }
 
       reconnectsUsed += 1;
-      if (reconnectsUsed > maxReconnects) {
-        return;
-      }
+      if (reconnectsUsed > maxReconnects) return;
       await sleep(reconnectDelayMs, signal);
     }
   }

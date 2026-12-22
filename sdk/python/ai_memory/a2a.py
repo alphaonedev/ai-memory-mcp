@@ -6,20 +6,18 @@ Matches the daemon's live wire contract (``#10813``, CV-A4 & CV-A3 Option B):
 
 * ``GET /.well-known/agent-card.json`` — leak-free public Agent Card signed
   with RFC 8785 JCS + detached JWS pinned to ``alg = "EdDSA"`` and an enrolled
-  ``kid`` (rejects ``alg: "none"``, ``jwk``, ``jku``, ``x5u``, ``x5c``,
-  ``x5t``, ``x5t#S256``, ``crit``, ``b64``, unprotected ``header``, floats, and
-  duplicate JSON keys at any depth).
+  ``kid`` with strict Ed25519 verification matching
+  ``ed25519_dalek::VerifyingKey::verify_strict``.
 * ``POST /api/v1/a2a`` — JSON-RPC 2.0 endpoint with ``A2A-Version: 1.0``
-  supporting ``SendMessage``, ``GetTask``, ``CancelTask``,
+  supporting ``SendMessage``, ``GetTask``, ``ListTasks``, ``CancelTask``,
   ``SubscribeToTask``, and ``GetExtendedAgentCard``.
 * ``GET /api/v1/a2a/stream`` — authenticated SSE push plane with
   ``Last-Event-ID`` monotonic cursor recovery, ``lagged`` watermark handling
   (``min_retained_seq``), strict monotonic ``seq`` enforcement, and keepalive
   comment isolation.
 
-Uses Python stdlib only for HTTP/SSE transport (no extra runtime dependency).
-Ed25519 verification/signing lazy-imports ``cryptography`` (included in the
-``ai-memory-mcp[attestation]`` extra).
+TLS verification is delegated exclusively to :func:`ai_memory._tls.build_owned_context`
+so unverified contexts, hostname disabling, and TLS < 1.2 are always refused.
 """
 
 from __future__ import annotations
@@ -29,6 +27,7 @@ from dataclasses import dataclass
 import http.client
 import ipaddress
 import json
+import re
 import ssl
 import threading
 import time
@@ -36,6 +35,7 @@ from typing import Any, Callable, Iterator
 import urllib.parse
 import uuid
 
+import ai_memory._tls as _tls  # noqa: PLR0402 - keep submodule DAG acyclic (#10749)
 from .errors import AiMemoryError
 
 A2A_RPC_PATH = "/api/v1/a2a"
@@ -54,6 +54,39 @@ MAX_JCS_DEPTH = 64
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_SSE_FRAME_BYTES = 1024 * 1024
 DEFAULT_TIMEOUT_SECS = 30.0
+
+_ED25519_P = (1 << 255) - 19
+_ED25519_L = (1 << 252) + 27742317777372353535851937790883648493
+# Exact canonical compressed encodings of all 8 Ed25519 small-order torsion points.
+_ED25519_SMALL_ORDER_POINTS = frozenset(
+    bytes.fromhex(h)
+    for h in (
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000080",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+    )
+)
+
+_ASCII_DIGITS_RE = re.compile(r"^[0-9]+$")
+_RFC9110_TOKEN_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+_FORBIDDEN_EXTRA_HEADERS = frozenset(
+    {
+        "host",
+        "content-length",
+        "transfer-encoding",
+        "x-api-key",
+        "authorization",
+        "a2a-version",
+        "last-event-id",
+        "content-type",
+        "accept",
+    }
+)
 
 PUBLIC_CARD_ALLOWLIST = frozenset(
     {
@@ -75,6 +108,7 @@ PUBLIC_CAPABILITIES_ALLOWLIST = frozenset(
 )
 PUBLIC_SKILL_ALLOWLIST = frozenset({"id", "name", "description", "tags"})
 JWS_PROTECTED_ALLOWLIST = frozenset({"alg", "kid"})
+JWS_SIGNATURE_ENTRY_ALLOWLIST = frozenset({"protected", "signature"})
 
 __all__ = [
     "A2A_RPC_PATH",
@@ -160,6 +194,31 @@ def _require_cryptography() -> tuple[Any, Any]:
     return Ed25519PublicKey, InvalidSignature
 
 
+def _check_ed25519_point_strict(point_bytes: bytes, label: str) -> None:
+    """Reject non-canonical encodings and all 8 small-order Ed25519 torsion points."""
+    if len(point_bytes) != 32:
+        raise A2aVerificationError(f"invalid Ed25519 {label} length")
+    y = int.from_bytes(point_bytes, "little") & ((1 << 255) - 1)
+    sign = (point_bytes[31] >> 7) & 1
+    if y >= _ED25519_P:
+        raise A2aVerificationError(f"non-canonical Ed25519 {label} (y >= p)")
+    # For x == 0 (y == 1 or y == p - 1), sign bit 1 is non-canonical per RFC 8032.
+    if sign == 1 and y in (1, _ED25519_P - 1):
+        raise A2aVerificationError(f"non-canonical Ed25519 {label} sign bit")
+    if point_bytes in _ED25519_SMALL_ORDER_POINTS:
+        raise A2aVerificationError(f"small-order Ed25519 torsion {label} rejected")
+
+
+def _check_ed25519_sig_strict(sig_bytes: bytes) -> None:
+    """Enforce ed25519_dalek::verify_strict parity on (R, S) before verify()."""
+    if len(sig_bytes) != 64:
+        raise A2aVerificationError("Ed25519 JWS signature must be 64 bytes")
+    _check_ed25519_point_strict(sig_bytes[:32], "signature R")
+    s_val = int.from_bytes(sig_bytes[32:], "little")
+    if s_val == 0 or s_val >= _ED25519_L:
+        raise A2aVerificationError("non-canonical or zero Ed25519 signature scalar S")
+
+
 def _is_loopback_host(host: str | None) -> bool:
     if not host:
         return False
@@ -189,10 +248,14 @@ def _validate_base_url(base_url: str) -> urllib.parse.SplitResult:
 
 
 def _valid_public_origin(origin: str) -> bool:
+    if origin.count("://") != 1:
+        return False
     u = urllib.parse.urlsplit(origin)
     if u.scheme not in ("http", "https"):
         return False
     if not u.hostname or u.username is not None or u.password is not None:
+        return False
+    if "//" in (u.path or ""):
         return False
     if u.path not in ("", "/") or u.query or u.fragment:
         return False
@@ -207,15 +270,20 @@ def _reject_constant(raw: str) -> Any:
     raise A2aVerificationError(f"non-finite JSON constant forbidden: {raw}")
 
 
-def _check_depth(value: Any, depth: int, max_depth: int) -> None:
-    if depth > max_depth:
-        raise A2aVerificationError(f"JSON nesting depth exceeds maximum {max_depth}")
-    if isinstance(value, dict):
-        for v in value.values():
-            _check_depth(v, depth + 1, max_depth)
-    elif isinstance(value, list):
-        for item in value:
-            _check_depth(item, depth + 1, max_depth)
+def _check_depth_iterative(root: Any, max_depth: int) -> None:
+    stack: list[tuple[Any, int]] = [(root, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > max_depth:
+            raise A2aVerificationError(f"JSON nesting depth exceeds maximum {max_depth}")
+        if isinstance(node, dict):
+            for v in node.values():
+                if isinstance(v, (dict, list)):
+                    stack.append((v, depth + 1))
+        elif isinstance(node, list):
+            for item in node:
+                if isinstance(item, (dict, list)):
+                    stack.append((item, depth + 1))
 
 
 def _object_pairs_no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -245,9 +313,11 @@ def parse_json_no_duplicates(raw: bytes | str, max_depth: int = MAX_JCS_DEPTH) -
         )
     except A2aVerificationError:
         raise
+    except RecursionError as exc:
+        raise A2aVerificationError(f"JSON nesting depth exceeds maximum {max_depth}") from exc
     except ValueError as exc:
         raise A2aVerificationError(f"invalid JSON: {exc}") from exc
-    _check_depth(value, 0, max_depth)
+    _check_depth_iterative(value, max_depth)
     return value
 
 
@@ -325,9 +395,11 @@ def _encode_b64url_nopad(data: bytes) -> str:
 
 
 def _validate_kid(kid: Any) -> str:
-    if not isinstance(kid, str) or not kid or len(kid) > MAX_JWS_KID_LEN:
+    if not isinstance(kid, str) or not kid:
         raise A2aVerificationError("invalid JWS kid")
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in kid):
+    if len(kid.encode("utf-8")) > MAX_JWS_KID_LEN:
+        raise A2aVerificationError("invalid JWS kid")
+    if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in kid):
         raise A2aVerificationError("invalid JWS kid")
     return kid
 
@@ -338,21 +410,29 @@ def _check_allowed_keys(obj: dict[str, Any], allowed: frozenset[str], ctx: str) 
             raise A2aVerificationError(f"public agent card allowlist: disallowed field {ctx}.{key}")
 
 
+def _reject_null_fields(obj: dict[str, Any], ctx: str) -> None:
+    for key, val in obj.items():
+        if val is None:
+            raise A2aVerificationError(f"public agent card allowlist: null value in {ctx}.{key}")
+
+
 def public_agent_card_jcs(card: dict[str, Any]) -> bytes:
     """Validate ``card`` against the strict public allowlist and return JCS bytes."""
     if not isinstance(card, dict):
         raise A2aVerificationError("public agent card must be a JSON object")
     stripped = {k: v for k, v in card.items() if k != "signatures"}
     _check_allowed_keys(stripped, PUBLIC_CARD_ALLOWLIST, "card")
+    _reject_null_fields(stripped, "card")
 
-    ifaces = stripped.get("supportedInterfaces")
-    if ifaces is not None:
+    if "supportedInterfaces" in stripped:
+        ifaces = stripped["supportedInterfaces"]
         if not isinstance(ifaces, list):
             raise A2aVerificationError("supportedInterfaces must be a list")
         for iface in ifaces:
             if not isinstance(iface, dict):
                 raise A2aVerificationError("supportedInterfaces[] entry must be an object")
             _check_allowed_keys(iface, PUBLIC_INTERFACE_ALLOWLIST, "supportedInterfaces[]")
+            _reject_null_fields(iface, "supportedInterfaces[]")
             url = iface.get("url")
             if not isinstance(url, str) or not url.endswith(A2A_RPC_PATH):
                 raise A2aVerificationError("invalid public agent card interface URL")
@@ -360,20 +440,22 @@ def public_agent_card_jcs(card: dict[str, Any]) -> bytes:
             if not _valid_public_origin(origin):
                 raise A2aVerificationError("invalid public agent card origin URL")
 
-    caps = stripped.get("capabilities")
-    if caps is not None:
+    if "capabilities" in stripped:
+        caps = stripped["capabilities"]
         if not isinstance(caps, dict):
             raise A2aVerificationError("capabilities must be an object")
         _check_allowed_keys(caps, PUBLIC_CAPABILITIES_ALLOWLIST, "capabilities")
+        _reject_null_fields(caps, "capabilities")
 
-    skills = stripped.get("skills")
-    if skills is not None:
+    if "skills" in stripped:
+        skills = stripped["skills"]
         if not isinstance(skills, list):
             raise A2aVerificationError("skills must be a list")
         for skill in skills:
             if not isinstance(skill, dict):
                 raise A2aVerificationError("skills[] entry must be an object")
             _check_allowed_keys(skill, PUBLIC_SKILL_ALLOWLIST, "skills[]")
+            _reject_null_fields(skill, "skills[]")
 
     return canonical_jcs_bytes(stripped)
 
@@ -383,12 +465,14 @@ def _signing_input(protected_b64: str, payload_jcs: bytes) -> bytes:
     return f"{protected_b64}.{payload_b64}".encode("ascii")
 
 
-def _coerce_verify_key(key: Any) -> Any:
+def _coerce_verify_key(key: Any) -> tuple[Any, bytes]:
     ed25519_pub_cls, _ = _require_cryptography()
     if isinstance(key, ed25519_pub_cls):
-        return key
+        return key, key.public_bytes_raw()
     if isinstance(key, (bytes, bytearray)) and len(key) == 32:
-        return ed25519_pub_cls.from_public_bytes(bytes(key))
+        raw = bytes(key)
+        _check_ed25519_point_strict(raw, "public key")
+        return ed25519_pub_cls.from_public_bytes(raw), raw
     raise A2aVerificationError("resolved key must be an Ed25519PublicKey or 32-byte raw key")
 
 
@@ -417,15 +501,12 @@ def verify_agent_card_signature(
     """Verify one detached JWS entry over ``card``'s strict public JCS bytes."""
     if not isinstance(sig, dict):
         raise A2aVerificationError("signature entry must be an object")
-    if "header" in sig and sig["header"] is not None:
-        hdr = sig["header"]
-        if isinstance(hdr, dict) and hdr:
-            bad_key = next(iter(hdr.keys()))
-            raise A2aVerificationError(f"forbidden JWS header parameter: {bad_key}")
-        raise A2aVerificationError("forbidden JWS header parameter: header")
-    if "header" in sig:
-        # Reject explicit `"header": null` as well for strictness.
-        raise A2aVerificationError("forbidden JWS header parameter: header")
+    for key in sig:
+        if key not in JWS_SIGNATURE_ENTRY_ALLOWLIST:
+            if key == "header" and isinstance(sig["header"], dict) and sig["header"]:
+                bad_key = next(iter(sig["header"].keys()))
+                raise A2aVerificationError(f"forbidden JWS header parameter: {bad_key}")
+            raise A2aVerificationError(f"forbidden JWS header parameter: {key}")
 
     protected_b64 = sig.get("protected")
     if not isinstance(protected_b64, str):
@@ -448,14 +529,14 @@ def verify_agent_card_signature(
     resolved = resolve_key(kid)
     if resolved is None:
         raise A2aVerificationError(f"unknown enrolled JWS kid: {kid}")
-    pub_key = _coerce_verify_key(resolved)
+    pub_key, pub_raw = _coerce_verify_key(resolved)
+    _check_ed25519_point_strict(pub_raw, "public key")
 
     sig_b64 = sig.get("signature")
     if not isinstance(sig_b64, str):
         raise A2aVerificationError("missing JWS signature")
     sig_bytes = decode_b64url_strict(sig_b64, "signature")
-    if len(sig_bytes) != 64:
-        raise A2aVerificationError("Ed25519 JWS signature must be 64 bytes")
+    _check_ed25519_sig_strict(sig_bytes)
 
     payload_jcs = public_agent_card_jcs(card)
     raw_input = _signing_input(protected_b64, payload_jcs)
@@ -493,17 +574,30 @@ def verify_raw_agent_card_jws(
     return card, verified_kids
 
 
+def _validate_header_name(name: str) -> str:
+    if not isinstance(name, str) or not _RFC9110_TOKEN_RE.match(name):
+        raise ValueError(f"invalid HTTP header name {name!r}")
+    if name.lower() in _FORBIDDEN_EXTRA_HEADERS:
+        raise ValueError(f"extra_headers must not override reserved header {name!r}")
+    return name
+
+
 def _validate_header_value(name: str, value: str) -> str:
-    if "\r" in value or "\n" in value:
-        raise ValueError(f"header {name!r} must not contain CR/LF")
+    if not isinstance(value, str):
+        raise ValueError(f"header {name!r} value must be a string")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        raise ValueError(f"header {name!r} must not contain control characters or NUL")
     return value
 
 
-def _build_ssl_context(ca_cert: str | None) -> ssl.SSLContext:
-    ctx = ssl.create_default_context(cafile=ca_cert)
-    ctx.check_hostname = True
-    ctx.verify_mode = ssl.CERT_REQUIRED
-    return ctx
+def _build_owned_ssl_context(
+    ca_cert: str | None,
+    ssl_context: ssl.SSLContext | None,
+) -> ssl.SSLContext:
+    if ssl_context is not None and ca_cert is not None:
+        raise ValueError("pass either ca_cert or ssl_context, not both")
+    verify_arg: object = ssl_context if ssl_context is not None else (ca_cert if ca_cert is not None else True)
+    return _tls.build_owned_context(verify_arg)
 
 
 def _read_bounded(resp: http.client.HTTPResponse, limit: int = MAX_RESPONSE_BYTES) -> bytes:
@@ -574,17 +668,18 @@ def _decode_sse_event(
         min_seq = payload.get("min_retained_seq", 0)
         if not isinstance(min_seq, int) or isinstance(min_seq, bool) or min_seq < 0:
             raise A2aStreamError("lagged SSE min_retained_seq must be a non-negative integer")
-        return A2aLaggedEvent(min_retained_seq=min_seq), last_seq
+        next_cursor = max(last_seq, max(0, min_seq - 1))
+        return A2aLaggedEvent(min_retained_seq=min_seq), next_cursor
 
-    if event_id is None or not event_id.strip():
+    if event_id is None:
         raise A2aStreamError("delivery SSE event is missing monotonic id")
-    try:
-        seq = int(event_id.strip())
-    except ValueError as exc:
-        raise A2aStreamError(f"delivery SSE id is not an integer: {event_id!r}") from exc
-    if seq < 0:
-        raise A2aStreamError(f"delivery SSE id must be non-negative, got {seq}")
-    if seq <= last_seq:
+    id_text = event_id.strip()
+    if not _ASCII_DIGITS_RE.match(id_text):
+        raise A2aStreamError(f"delivery SSE id must be ASCII digits: {event_id!r}")
+    seq = int(id_text)
+    if seq < last_seq:
+        raise A2aStreamError(f"non-monotonic SSE seq rollback: {seq} < {last_seq}")
+    if seq == last_seq:
         return None, last_seq
     try:
         raw = json.loads(data) if data else {}
@@ -672,11 +767,25 @@ class A2aSseSubscriber:
                     )
                 frame_lines: list[str] = []
                 frame_bytes = 0
+                in_comment_overflow = False
                 while stop_event is None or not stop_event.is_set():
                     raw_line = resp.readline(MAX_SSE_FRAME_BYTES + 1)
                     if not raw_line:
                         break
-                    line = raw_line.decode("utf-8", errors="strict").rstrip("\r\n")
+                    if in_comment_overflow:
+                        if raw_line.endswith(b"\n"):
+                            in_comment_overflow = False
+                        continue
+                    if len(raw_line) > MAX_SSE_FRAME_BYTES and raw_line.startswith(b":"):
+                        if not raw_line.endswith(b"\n"):
+                            in_comment_overflow = True
+                        continue
+                    if len(raw_line) > MAX_SSE_FRAME_BYTES:
+                        raise A2aStreamError("SSE line exceeded maximum allowed size")
+                    try:
+                        line = raw_line.decode("utf-8", errors="strict").rstrip("\r\n")
+                    except UnicodeDecodeError as exc:
+                        raise A2aStreamError(f"invalid UTF-8 in SSE stream: {exc}") from exc
                     if line == "":
                         parsed_frame = _parse_sse_frame(frame_lines)
                         frame_lines = []
@@ -687,7 +796,8 @@ class A2aSseSubscriber:
                         if evt is None:
                             continue
                         self.last_seq = new_seq
-                        reconnects_used = 0
+                        if isinstance(evt, A2aDeliveryEvent):
+                            reconnects_used = 0
                         emitted += 1
                         yield evt
                         if max_events is not None and emitted >= max_events:
@@ -700,10 +810,9 @@ class A2aSseSubscriber:
                     if frame_bytes > MAX_SSE_FRAME_BYTES:
                         raise A2aStreamError("SSE frame exceeded maximum allowed size")
                     frame_lines.append(line)
-                # Graceful EOF before caller limit — reconnect unless stopped.
             except (A2aStreamError, ValueError):
                 raise
-            except (http.client.HTTPException, OSError, UnicodeDecodeError) as exc:
+            except (http.client.HTTPException, OSError) as exc:
                 reconnects_used += 1
                 if reconnects_used > self._max_reconnects:
                     raise A2aStreamError(
@@ -745,8 +854,8 @@ class A2aClient:
         self._base_prefix = self._parsed.path.rstrip("/")
         self._timeout_secs = timeout_secs
         self._ssl_ctx: ssl.SSLContext | None = None
-        if self._parsed.scheme == "https":
-            self._ssl_ctx = ssl_context if ssl_context is not None else _build_ssl_context(ca_cert)
+        if self._parsed.scheme == "https" or ca_cert is not None or ssl_context is not None:
+            self._ssl_ctx = _build_owned_ssl_context(ca_cert, ssl_context)
 
         if api_key and bearer_token:
             raise ValueError("pass either api_key or bearer_token, not both")
@@ -761,7 +870,7 @@ class A2aClient:
             headers["X-Agent-Id"] = _validate_header_value("X-Agent-Id", agent_id)
         if extra_headers:
             for k, v in extra_headers.items():
-                headers[_validate_header_value("header-name", k)] = _validate_header_value(k, v)
+                headers[_validate_header_name(k)] = _validate_header_value(k, v)
         self._headers = headers
 
     def _join_path(self, route: str) -> str:
@@ -857,12 +966,23 @@ class A2aClient:
             ) from exc
         if not isinstance(decoded, dict):
             raise AiMemoryError("A2A RPC response must be a JSON object", status_code=resp.status)
+        if decoded.get("jsonrpc") != "2.0":
+            raise AiMemoryError(
+                f"A2A RPC response missing jsonrpc='2.0' (got {decoded.get('jsonrpc')!r})",
+                status_code=resp.status,
+            )
         if "error" in decoded and decoded["error"] is not None:
             err = decoded["error"]
             if isinstance(err, dict):
+                raw_code = err.get("code")
+                code = (
+                    raw_code
+                    if isinstance(raw_code, int) and not isinstance(raw_code, bool)
+                    else -32000
+                )
                 raise A2aRpcError(
                     str(err.get("message", "A2A RPC error")),
-                    code=int(err.get("code", -32000)),
+                    code=code,
                     data=err.get("data"),
                     status_code=resp.status,
                 )
@@ -874,7 +994,12 @@ class A2aClient:
                 f"A2A RPC response id mismatch: expected {req_id!r}, got {decoded.get('id')!r}",
                 status_code=resp.status,
             )
-        return decoded.get("result")
+        if "result" not in decoded:
+            raise AiMemoryError(
+                "A2A RPC response missing required 'result' member",
+                status_code=resp.status,
+            )
+        return decoded["result"]
 
     def send_message(
         self,
@@ -902,6 +1027,26 @@ class A2aClient:
         if history_length is not None:
             params["historyLength"] = history_length
         return self.rpc("GetTask", params, request_id=request_id)
+
+    def list_tasks(
+        self,
+        *,
+        page_size: int | None = None,
+        page_token: str | None = None,
+        context_id: str | None = None,
+        status: str | None = None,
+        request_id: str | None = None,
+    ) -> Any:
+        params: dict[str, Any] = {}
+        if page_size is not None:
+            params["pageSize"] = page_size
+        if page_token is not None:
+            params["pageToken"] = page_token
+        if context_id is not None:
+            params["contextId"] = context_id
+        if status is not None:
+            params["status"] = status
+        return self.rpc("ListTasks", params, request_id=request_id)
 
     def cancel_task(self, task_id: str, *, request_id: str | None = None) -> Any:
         return self.rpc("CancelTask", {"id": task_id}, request_id=request_id)
