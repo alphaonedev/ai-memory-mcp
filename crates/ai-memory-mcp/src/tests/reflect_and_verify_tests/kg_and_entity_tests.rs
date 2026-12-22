@@ -140,6 +140,10 @@ fn handle_kg_invalidate_malformed_source_id_rejected() {
 /// gone) — the orphan path.
 #[test]
 fn handle_kg_invalidate_orphan_link_uses_global_namespace_fallback() {
+    let _perm_guard = crate::config::lock_permissions_mode_for_test();
+    let _env_guard = crate::identity::agent_id_env_test_lock();
+    crate::permissions::clear_active_permission_rules_for_test();
+    crate::approvals::clear_synthetic_rules_for_test();
     let conn = db::open(std::path::Path::new(":memory:")).unwrap();
     let src = Memory {
         cid: None,

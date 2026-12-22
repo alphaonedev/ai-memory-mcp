@@ -130,6 +130,10 @@ fn handle_kg_timeline_invalid_since_returns_error() {
 
 #[test]
 fn handle_kg_invalidate_no_match_returns_found_false() {
+    let _perm_guard = crate::config::lock_permissions_mode_for_test();
+    let _env_guard = crate::identity::agent_id_env_test_lock();
+    crate::permissions::clear_active_permission_rules_for_test();
+    crate::approvals::clear_synthetic_rules_for_test();
     let conn = db::open(std::path::Path::new(":memory:")).unwrap();
     let req = make_tools_call(
         "memory_kg_invalidate",

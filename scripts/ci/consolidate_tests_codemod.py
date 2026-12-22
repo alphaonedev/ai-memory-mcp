@@ -1198,12 +1198,10 @@ def render_nextest_cov_toml(
         "pg-serial = { max-threads = 1 }\n"
         "\n"
         "[scripts.wrapper.pg-pool-slot]\n"
-        'command = ["python3", "-I", "scripts/ci/pg_pool_slot_exec.py", "--reset"]\n'
-        'relative-to = "workspace-root"\n'
+        'command = { command-line = ["scripts/ci/pg_pool_slot_exec.py", "--reset"], relative-to = "workspace-root" }\n'
         "\n"
         "[scripts.wrapper.pg-serial-base]\n"
-        'command = ["python3", "-I", "scripts/ci/pg_pool_slot_exec.py", "--serial-base"]\n'
-        'relative-to = "workspace-root"\n'
+        'command = { command-line = ["scripts/ci/pg_pool_slot_exec.py", "--serial-base"], relative-to = "workspace-root" }\n'
         "\n"
         "[[profile.default.overrides]]\n"
         f"filter = '{lib_pg_filter}'\n"

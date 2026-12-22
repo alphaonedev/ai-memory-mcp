@@ -2268,8 +2268,7 @@ NEXTEST_PINNED_OVERRIDES = (
     'experimental = ["wrapper-scripts"]',
     (
         '[scripts.wrapper.pg-pool-slot]\n'
-        'command = ["scripts/ci/pg_pool_slot_exec.py", "--reset"]\n'
-        'relative-to = "workspace-root"'
+        'command = { command-line = ["scripts/ci/pg_pool_slot_exec.py", "--reset"], relative-to = "workspace-root" }'
     ),
     (
         "[[profile.ci.overrides]]\n"
