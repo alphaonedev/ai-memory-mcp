@@ -387,11 +387,19 @@ pub async fn create_link(
                 });
                 if link.relation == crate::models::MemoryLinkRelation::Supersedes
                     && let Ok(target) = app.store.get(&ctx, &target_id).await
+                    && (ctx.agent_id == crate::models::sentinels::DAEMON_PRINCIPAL
+                        || crate::visibility::is_readable_on_query(
+                            &target,
+                            Some(&ctx.agent_id),
+                            Some(&target.namespace),
+                        ))
                 {
                     crate::models::MemoryLinkRelation::insert_target_active_warning(
                         &mut receipt,
                         target.priority,
                         target.confidence,
+                        target.expires_at.as_deref(),
+                        Utc::now(),
                     );
                 }
                 // #9996 — both endpoint namespaces admit the link.
@@ -616,15 +624,20 @@ pub async fn create_link(
     } else {
         crate::federation::outbound_scope::ItemNamespaces::new()
     };
-    // #10816 — capture target (priority, confidence) under the held lock for
-    // the non-breaking bare-`supersedes` advisory warning.
+    // #10816 — capture target (priority, confidence, expires_at) under the held
+    // lock for the non-breaking bare-`supersedes` advisory warning, gated by
+    // caller visibility so private cross-owner targets never leak metadata.
     let supersedes_target = if create_result.is_ok()
         && relation == crate::models::MemoryLinkRelation::Supersedes.as_str()
     {
         db::get(&lock.0, &target_id)
             .ok()
             .flatten()
-            .map(|m| (m.priority, m.confidence))
+            .filter(|m| {
+                caller == crate::models::sentinels::DAEMON_PRINCIPAL
+                    || crate::visibility::is_readable_on_query(m, Some(&caller), Some(&m.namespace))
+            })
+            .map(|m| (m.priority, m.confidence, m.expires_at))
     } else {
         None
     };
@@ -634,11 +647,13 @@ pub async fn create_link(
     match create_result {
         Ok(attest_level) => {
             let mut receipt = json!({"linked": true, (field_names::ATTEST_LEVEL): attest_level});
-            if let Some((priority, confidence)) = supersedes_target {
+            if let Some((priority, confidence, expires_at)) = supersedes_target {
                 crate::models::MemoryLinkRelation::insert_target_active_warning(
                     &mut receipt,
                     priority,
                     confidence,
+                    expires_at.as_deref(),
+                    Utc::now(),
                 );
             }
             // v0.6.2 (#325): propagate link to peers.

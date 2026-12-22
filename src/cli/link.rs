@@ -155,13 +155,26 @@ pub fn cmd_link(
         "linked": true,
         (crate::models::field_names::ATTEST_LEVEL): attest_level,
     });
+    let warning_caller = cli_agent_id
+        .map(str::to_string)
+        .or_else(crate::identity::resolve_read_visibility_caller);
     if args.relation == crate::models::MemoryLinkRelation::Supersedes.as_str()
         && let Ok(Some(target)) = db::get(&conn, &args.target_id)
+        && warning_caller.as_deref().is_none_or(|c| {
+            c == models::sentinels::DAEMON_PRINCIPAL
+                || crate::visibility::is_readable_on_query(
+                    &target,
+                    Some(c),
+                    Some(&target.namespace),
+                )
+        })
     {
         crate::models::MemoryLinkRelation::insert_target_active_warning(
             &mut receipt,
             target.priority,
             target.confidence,
+            target.expires_at.as_deref(),
+            chrono::Utc::now(),
         );
     }
     if json_out {
