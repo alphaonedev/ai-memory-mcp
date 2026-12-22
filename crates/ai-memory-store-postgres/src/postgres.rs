@@ -118,6 +118,8 @@ mod federation_by_id_4447; // #9018 archive-first consolidate source (qual_10 bu
 mod merge_barrier_9147;
 // #8542 — v109 pending_actions at-rest decision signature (own module: qual_10 budget).
 mod pending_decision_sig_8542;
+// #10813 — v110 content-free A2A delivery event log with FORCE RLS.
+mod a2a_delivery_events;
 // v1.0.0 #3124 R4 — audited `reown` sweep (own module: qual_10 budget).
 pub mod contradiction_10646;
 mod corroboration;
@@ -830,8 +832,11 @@ static SQL_MERGE_INBOUND_FULL_ROW_UPDATE: std::sync::LazyLock<String> =
 // v109 — #8542: `pending_actions.decision_sig` + `decision_sig_version`
 //       (at-rest daemon Ed25519 signature over stored approval decisions).
 //       Doc twin: migrations/postgres/0065_v109_pending_decision_sig.sql.
+// v110 — #10813 (CV-A3 Option B): `a2a_delivery_events` (FORCE RLS) +
+//       `a2a_delivery_meta` (bounded-retention watermark for SSE replay).
+//       Doc twin: migrations/postgres/0066_v110_a2a_delivery_events.sql.
 //       CURRENT_SCHEMA_VERSION stays pinned in lockstep with sqlite.
-const CURRENT_SCHEMA_VERSION: i32 = 109;
+const CURRENT_SCHEMA_VERSION: i32 = 110;
 
 /// Test-only accessor for [`CURRENT_SCHEMA_VERSION`] used by relocated schema
 /// parity integration tests (`tests/it_pg_pool_parity/postgres_cross_crate_parity_tests.rs`, #10749).

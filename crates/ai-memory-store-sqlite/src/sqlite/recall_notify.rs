@@ -651,6 +651,58 @@ impl SqliteStore {
         .await
     }
 
+    pub(super) async fn a2a_delivery_append_impl(
+        &self,
+        event: &ai_memory_sal::sal_a2a::NewA2aDeliveryEvent,
+    ) -> StoreResult<ai_memory_sal::sal_a2a::A2aDeliveryEvent> {
+        let event = event.clone();
+        self.with_write(move |conn| {
+            crate::storage::a2a_delivery_events::a2a_delivery_append(conn, &event).map_err(box_err)
+        })
+        .await
+    }
+
+    pub(super) async fn a2a_delivery_query_since_impl(
+        &self,
+        recipient_agent_id: &str,
+        since_seq: i64,
+        namespace: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<ai_memory_sal::sal_a2a::A2aDeliveryPage> {
+        let recipient_agent_id = recipient_agent_id.to_string();
+        let namespace = namespace.map(str::to_string);
+        self.with_read(move |conn| {
+            crate::storage::a2a_delivery_events::a2a_delivery_query_since(
+                conn,
+                recipient_agent_id.as_str(),
+                since_seq,
+                namespace.as_deref(),
+                limit,
+            )
+            .map_err(box_err)
+        })
+        .await
+    }
+
+    pub(super) async fn a2a_delivery_min_retained_seq_impl(&self) -> StoreResult<i64> {
+        self.with_read(move |conn| {
+            crate::storage::a2a_delivery_events::a2a_delivery_min_retained_seq(conn)
+                .map_err(box_err)
+        })
+        .await
+    }
+
+    pub(super) async fn a2a_delivery_prune_before_impl(
+        &self,
+        cutoff_seq: i64,
+    ) -> StoreResult<usize> {
+        self.with_write(move |conn| {
+            crate::storage::a2a_delivery_events::a2a_delivery_prune_before(conn, cutoff_seq)
+                .map_err(box_err)
+        })
+        .await
+    }
+
     pub(super) async fn notify_stamped_impl(
         &self,
         ctx: &CallerContext,

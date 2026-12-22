@@ -24,11 +24,11 @@ fn parse_rpc_distinguishes_malformed_json_from_invalid_request() {
 #[test]
 fn classify_method_table() {
     assert_eq!(classify_method("SendMessage"), Ok(Method::SendMessage));
-    for m in [
-        "SendStreamingMessage",
-        "SubscribeToTask",
-        "GetExtendedAgentCard",
-    ] {
+    assert_eq!(
+        classify_method("GetExtendedAgentCard"),
+        Ok(Method::GetExtendedAgentCard)
+    );
+    for m in ["SendStreamingMessage", "SubscribeToTask"] {
         assert_eq!(classify_method(m).expect_err("unsupported").code, -32004);
     }
     for m in [

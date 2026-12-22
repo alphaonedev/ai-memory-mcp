@@ -517,6 +517,13 @@ pub(super) async fn dispatch_ops_command(
         Command::Reflect(a) => {
             dispatch::with_cli_output(|out| cli::commands::reflect::cmd_reflect(&db_path, &a, out))
         }
+        Command::A2a(a) => dispatch::with_cli_output(|out| {
+            let rc = cli::commands::a2a::cmd_a2a(&db_path, &a, cli_agent_id.as_deref(), out)?;
+            if rc != 0 {
+                anyhow::bail!("ai-memory a2a exited with status {rc}");
+            }
+            Ok(())
+        }),
         Command::Subscribe(a) => {
             // routed via dispatch::with_cli_output
             dispatch::with_cli_output(|out| {

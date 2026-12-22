@@ -44,7 +44,7 @@ pub(super) fn init_banner_hooks_and_reload(
     tls_explicit: bool,
     addr: &str,
     bootstrap: &mut ServeBootstrap,
-) {
+) -> Result<()> {
     // Round-2 F8 + Round-3 F12 — startup banner. Surfaces the effective
     // permissions mode (and the v0.7.0 enforce-default migration warning
     // when the operator has no `[permissions]` block in config) plus the
@@ -126,6 +126,11 @@ pub(super) fn init_banner_hooks_and_reload(
 
     // #8444 r2: the Agent Card URL is configured or daemon-derived, never from headers.
     crate::a2a::init_card_base_url(tls_explicit, &addr);
+    // #10813 (v1.1.0, CV-A4 Option B): honor `[a2a].public_agent_card` (default true, false = 404).
+    crate::handlers::a2a::set_public_agent_card_enabled(app_config.effective_public_agent_card());
+    // #10813 (v1.1.0, CV-A2 Option B): fail closed under asi-hard / cross-org sovereign without keys.
+    crate::handlers::a2a::validate_a2a_attestation_startup()
+        .map_err(|e| anyhow::anyhow!("A2A attestation startup refused: {e}"))?;
     crate::write_events::ensure_store_notify_hooks_installed();
     tracing::info!("database: {}", db_path_display(db_path));
 
@@ -192,6 +197,7 @@ pub(super) fn init_banner_hooks_and_reload(
             }
         }));
     }
+    Ok(())
 }
 
 /// Prepared TLS / mTLS listener configuration ready for `axum_server::bind`.

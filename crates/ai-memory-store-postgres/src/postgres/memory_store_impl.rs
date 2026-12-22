@@ -1382,6 +1382,34 @@ impl ai_memory_sal::MemoryStoreArchivePortability for PostgresStore {
         self.a2a_task_export_pg().await
     }
 
+    async fn a2a_delivery_append(
+        &self,
+        event: &ai_memory_sal::sal_a2a::NewA2aDeliveryEvent,
+    ) -> StoreResult<ai_memory_sal::sal_a2a::A2aDeliveryEvent> {
+        self.gate_record_stop().await?;
+        self.a2a_delivery_append_pg(event).await
+    }
+
+    async fn a2a_delivery_query_since(
+        &self,
+        recipient_agent_id: &str,
+        since_seq: i64,
+        namespace: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<ai_memory_sal::sal_a2a::A2aDeliveryPage> {
+        self.a2a_delivery_query_since_pg(recipient_agent_id, since_seq, namespace, limit)
+            .await
+    }
+
+    async fn a2a_delivery_min_retained_seq(&self) -> StoreResult<i64> {
+        self.a2a_delivery_min_retained_seq_pg().await
+    }
+
+    async fn a2a_delivery_prune_before(&self, cutoff_seq: i64) -> StoreResult<usize> {
+        self.gate_record_stop().await?;
+        self.a2a_delivery_prune_before_pg(cutoff_seq).await
+    }
+
     async fn notify_stamped(
         &self,
         ctx: &CallerContext,

@@ -680,6 +680,8 @@ pub enum Command {
     /// v1.0.0 #3323 (G-12) — `ai-memory cost`. Live per-namespace and
     /// per-lineage token/cost rollups + optional LLM spend attribution.
     Cost(crate::cli::commands::cost::CostArgs),
+    /// #10813 (v1.1.0, Wave 2) — `ai-memory a2a <send|inbox|watch|ack|card>`.
+    A2a(crate::cli::commands::a2a::A2aArgs),
     /// #2676 / Gate 3 — report cargo features compiled into this binary.
     ///
     /// Prints `version:` + `features:` (comma-separated, sorted). Use

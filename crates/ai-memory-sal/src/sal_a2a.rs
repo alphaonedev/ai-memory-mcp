@@ -8,7 +8,11 @@
 
 use serde_json::Value;
 
-pub use ai_memory_a2a::{A2A_HISTORY_ENTRY_MAX_BYTES, A2aHistoryEntry, A2aTaskRow};
+pub use ai_memory_a2a::{
+    A2A_DELIVERY_DEFAULT_LIMIT, A2A_DELIVERY_DEFAULT_RETENTION, A2A_DELIVERY_MAX_LIMIT,
+    A2A_HISTORY_ENTRY_MAX_BYTES, A2aDeliveryEvent, A2aDeliveryEventKind, A2aDeliveryPage,
+    A2aHistoryEntry, A2aTaskRow, NewA2aDeliveryEvent,
+};
 
 /// `ListTasks` filter. `limit` is already clamped by the caller (1..=100).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

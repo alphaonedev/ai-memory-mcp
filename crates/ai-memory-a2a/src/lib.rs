@@ -45,12 +45,24 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 pub mod agent_card_jws;
+pub mod attestation;
+pub mod delivery;
 pub mod jcs;
 pub mod task_dto;
 pub use agent_card_jws::{
     CardJwsError, ExtendedAgentCardResponse, JWS_ALG_EDDSA, MAX_JWS_KID_LEN, PUBLIC_CARD_ALLOWLIST,
     attach_agent_card_signature, extended_agent_card, public_agent_card, public_agent_card_jcs,
     sign_agent_card, verify_agent_card_signature, verify_signed_agent_card,
+};
+pub use attestation::{
+    A2A_ATTEST_DOMAIN, A2aAttestationEnvelope, A2aAttestationError, A2aAttestationOutcome,
+    A2aAttestationPolicy, HEADER_A2A_ATTESTATION, META_A2A_ATTEST_KID, META_A2A_ATTESTATION,
+    META_A2A_M13_WEIGHT, canonical_attestation_bytes, parse_attestation_header,
+    validate_startup_policy, verify_request_attestation,
+};
+pub use delivery::{
+    A2A_DELIVERY_DEFAULT_LIMIT, A2A_DELIVERY_DEFAULT_RETENTION, A2A_DELIVERY_MAX_LIMIT,
+    A2aDeliveryEvent, A2aDeliveryEventKind, A2aDeliveryPage, NewA2aDeliveryEvent,
 };
 pub use jcs::{JcsError, canonical_jcs_bytes, to_jcs_bytes};
 pub use task_dto::{A2A_HISTORY_ENTRY_MAX_BYTES, A2aHistoryEntry, A2aTaskRow};

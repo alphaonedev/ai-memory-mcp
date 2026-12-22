@@ -106,7 +106,10 @@ pub const NAMESPACES_NS_STANDARD: &str = "/api/v1/namespaces/{ns}/standard";
 pub const NOTIFY: &str = "/api/v1/notify";
 /// #8444: the Agent2Agent (A2A 1.0) JSON-RPC endpoint.
 pub const A2A: &str = "/api/v1/a2a";
-/// #8444: the A2A Agent Card (served behind `api_key_auth`, not public).
+/// #10813 (v1.1.0, CV-A3 Option B): authenticated SSE push plane for A2A deliveries.
+pub const A2A_STREAM: &str = "/api/v1/a2a/stream";
+/// #8444 / #10813 (CV-A4 Option B): leak-free signed public A2A Agent Card
+/// (`404` when `[a2a].public_agent_card = false`).
 pub const AGENT_CARD: &str = "/.well-known/agent-card.json";
 pub const PENDING: &str = "/api/v1/pending";
 pub const PENDING_ID_APPROVE: &str = "/api/v1/pending/{id}/approve";

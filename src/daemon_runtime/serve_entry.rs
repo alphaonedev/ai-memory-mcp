@@ -222,7 +222,7 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
         args.tls_cert.is_some() && args.tls_key.is_some(),
         &addr,
         &mut bootstrap,
-    );
+    )?;
 
     let checkpoint_state = bootstrap.db_state.clone();
     let drain_metrics = bootstrap.deferred_audit_metrics.clone();

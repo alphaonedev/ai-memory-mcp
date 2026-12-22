@@ -196,9 +196,12 @@ pub async fn api_key_auth(
         return next.run(req).await.into_response();
     }
 
-    // Exempt health endpoint
+    // Exempt health endpoint and public A2A Agent Card discovery (CV-A4 Option B;
+    // the handler itself returns 404 when `[a2a].public_agent_card = false`).
     if req.uri().path() == super::routes::HEALTH
         || super::monitoring::is_health_path(req.uri().path())
+        || (req.method() == axum::http::Method::GET
+            && req.uri().path() == super::routes::AGENT_CARD)
     {
         return next.run(req).await.into_response();
     }

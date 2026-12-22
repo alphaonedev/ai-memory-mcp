@@ -144,6 +144,60 @@ pub(super) async fn store_cas(
     .map_err(|e| sqlite_failure(&e))
 }
 
+pub(super) async fn store_delivery_append(
+    app: &AppState,
+    event: &crate::a2a::NewA2aDeliveryEvent,
+) -> A2aResult<crate::a2a::A2aDeliveryEvent> {
+    #[cfg(feature = "sal")]
+    if is_postgres(app) {
+        return app
+            .store
+            .a2a_delivery_append(event)
+            .await
+            .map_err(|e| store_failure(&e));
+    }
+    let event_owned = event.clone();
+    super::super::transport::flatten_db_op(
+        super::super::transport::db_op(app.db.clone(), move |lock| {
+            crate::storage::a2a_delivery_events::a2a_delivery_append(&lock.0, &event_owned)
+        })
+        .await,
+    )
+    .map_err(|e| sqlite_failure(&e))
+}
+
+pub(super) async fn store_delivery_query_since(
+    app: &AppState,
+    recipient_agent_id: &str,
+    since_seq: i64,
+    namespace: Option<&str>,
+    limit: usize,
+) -> A2aResult<crate::a2a::A2aDeliveryPage> {
+    #[cfg(feature = "sal")]
+    if is_postgres(app) {
+        return app
+            .store
+            .a2a_delivery_query_since(recipient_agent_id, since_seq, namespace, limit)
+            .await
+            .map_err(|e| store_failure(&e));
+    }
+    let recipient_owned = recipient_agent_id.to_string();
+    let ns_owned = namespace.map(str::to_string);
+    super::super::transport::flatten_db_op(
+        super::super::read_pool::db_read_op(app.db.clone(), move |conn| {
+            crate::storage::a2a_delivery_events::a2a_delivery_query_since(
+                conn,
+                &recipient_owned,
+                since_seq,
+                ns_owned.as_deref(),
+                limit,
+            )
+        })
+        .await,
+    )
+    .map_err(|e| sqlite_failure(&e))
+}
+
 /// Store the message in the authenticated caller's inbox through the native
 /// notify path (quota, TTL, wake bus, webhooks, federation fan-out), with the
 /// system stamp applied at memory formation. Returns the stored memory id and

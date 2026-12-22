@@ -1,0 +1,593 @@
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+
+//! #10813 (v1.1.0, Wave 2) — first-party `ai-memory a2a` CLI subcommands
+//! (`send`, `inbox`, `watch`, `ack`, `card`).
+//!
+//! Security hygiene:
+//! * **Zero secrets on argv:** API keys are loaded solely via
+//!   `--api-key-file` (reusing [`crate::agent_key_file::read_api_key_token_file`])
+//!   or the `AI_MEMORY_API_KEY` environment variable.
+//! * **Zero message bodies on argv:** `send` reads message payloads exclusively
+//!   from `--body-file <PATH>` or `--stdin`.
+//! * Legacy `tools/a2a` scripts remain in place until Wave 3 retirement.
+
+use std::io::{BufRead as _, BufReader, Read as _};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, bail};
+use base64::Engine as _;
+use clap::{Args, Subcommand};
+use serde_json::{Value, json};
+
+use crate::a2a::{
+    A2A_DELIVERY_DEFAULT_LIMIT, A2A_PROTOCOL_VERSION, A2A_RPC_PATH, A2aDeliveryEventKind,
+    AGENT_CARD_PATH, HEADER_A2A_VERSION, NewA2aDeliveryEvent, now_timestamp,
+    verify_signed_agent_card,
+};
+use crate::cli::CliOutput;
+
+/// Default daemon base URL when `--url` is omitted on network subcommands.
+pub const DEFAULT_A2A_BASE_URL: &str = "http://127.0.0.1:8787";
+/// Environment variable holding an optional API key (fallback when `--api-key-file` is omitted).
+pub const ENV_A2A_API_KEY: &str = "AI_MEMORY_API_KEY";
+
+/// Top-level arguments for `ai-memory a2a`.
+#[derive(Args, Debug, Clone)]
+pub struct A2aArgs {
+    /// Subcommand to execute.
+    #[command(subcommand)]
+    pub action: A2aAction,
+}
+
+/// Supported `ai-memory a2a` subcommands.
+#[derive(Subcommand, Debug, Clone)]
+pub enum A2aAction {
+    /// Send an A2A `SendMessage` RPC request (`--body-file` or `--stdin`; never on argv).
+    Send(A2aSendArgs),
+    /// List A2A delivery events from the local store or daemon HTTP endpoint.
+    Inbox(A2aInboxArgs),
+    /// Stream content-free A2A delivery events over SSE (`GET /api/v1/a2a/stream`).
+    Watch(A2aWatchArgs),
+    /// Record an acknowledgement delivery event for a task.
+    Ack(A2aAckArgs),
+    /// Fetch (and optionally JWS-verify) the public or extended A2A Agent Card.
+    Card(A2aCardArgs),
+}
+
+/// Arguments for `ai-memory a2a send`.
+#[derive(Args, Debug, Clone)]
+pub struct A2aSendArgs {
+    /// Logical recipient hint (logged in client envelope metadata; server enforces credential identity).
+    #[arg(long, value_name = "AGENT_ID")]
+    pub to: Option<String>,
+    /// Read message text from this file (zero bodies on argv).
+    #[arg(long = "body-file", value_name = "PATH", conflicts_with = "stdin")]
+    pub body_file: Option<PathBuf>,
+    /// Read message text from standard input (zero bodies on argv).
+    #[arg(long)]
+    pub stdin: bool,
+    /// Optional A2A `contextId` thread identifier.
+    #[arg(long, value_name = "CONTEXT_ID")]
+    pub thread: Option<String>,
+    /// Optional non-terminal A2A `taskId` to continue.
+    #[arg(long = "reply-to", value_name = "TASK_ID")]
+    pub reply_to: Option<String>,
+    /// Daemon base URL (default: `http://127.0.0.1:8787`).
+    #[arg(long, value_name = "URL")]
+    pub url: Option<String>,
+    /// Path to a private file containing the per-agent `x-api-key`.
+    #[arg(long = "api-key-file", value_name = "PATH")]
+    pub api_key_file: Option<PathBuf>,
+    /// Emit raw JSON response.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `ai-memory a2a inbox`.
+#[derive(Args, Debug, Clone)]
+pub struct A2aInboxArgs {
+    /// Filter to unread/unacknowledged events only.
+    #[arg(long = "unread-only")]
+    pub unread_only: bool,
+    /// Replay delivery events strictly after this monotonic sequence number.
+    #[arg(long = "since-seq", value_name = "SEQ", default_value_t = 0)]
+    pub since_seq: i64,
+    /// Optional namespace filter.
+    #[arg(long, value_name = "NS")]
+    pub namespace: Option<String>,
+    /// Maximum number of events to return (1..=500).
+    #[arg(long, value_name = "N", default_value_t = A2A_DELIVERY_DEFAULT_LIMIT)]
+    pub limit: usize,
+    /// Emit raw JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `ai-memory a2a watch`.
+#[derive(Args, Debug, Clone)]
+pub struct A2aWatchArgs {
+    /// Replay from this `Last-Event-ID` monotonic sequence cursor.
+    #[arg(long = "since-seq", value_name = "SEQ", default_value_t = 0)]
+    pub since_seq: i64,
+    /// Optional namespace filter.
+    #[arg(long, value_name = "NS")]
+    pub namespace: Option<String>,
+    /// Stop after printing the first SSE event frame.
+    #[arg(long)]
+    pub once: bool,
+    /// Daemon base URL (default: `http://127.0.0.1:8787`).
+    #[arg(long, value_name = "URL")]
+    pub url: Option<String>,
+    /// Path to a private file containing the per-agent `x-api-key`.
+    #[arg(long = "api-key-file", value_name = "PATH")]
+    pub api_key_file: Option<PathBuf>,
+    /// Emit raw JSON lines.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `ai-memory a2a ack`.
+#[derive(Args, Debug, Clone)]
+pub struct A2aAckArgs {
+    /// Task id to acknowledge.
+    #[arg(long, value_name = "TASK_ID")]
+    pub id: String,
+    /// Optional message id associated with the acknowledgement.
+    #[arg(long = "message-id", value_name = "MSG_ID")]
+    pub message_id: Option<String>,
+    /// Optional namespace (default: `default`).
+    #[arg(long, value_name = "NS")]
+    pub namespace: Option<String>,
+    /// Emit raw JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `ai-memory a2a card`.
+#[derive(Args, Debug, Clone)]
+pub struct A2aCardArgs {
+    /// Daemon base URL (default: `http://127.0.0.1:8787`).
+    #[arg(long, value_name = "URL")]
+    pub url: Option<String>,
+    /// Fetch authenticated `GetExtendedAgentCard` instead of the public card.
+    #[arg(long)]
+    pub extended: bool,
+    /// Path to a private file containing the per-agent `x-api-key` (for `--extended`).
+    #[arg(long = "api-key-file", value_name = "PATH")]
+    pub api_key_file: Option<PathBuf>,
+    /// Optional base64-encoded 32-byte Ed25519 verifying key to verify the card JWS.
+    #[arg(long = "pubkey-b64", value_name = "B64")]
+    pub pubkey_b64: Option<String>,
+    /// Emit raw JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+fn resolve_base_url(raw: Option<&str>) -> String {
+    raw.unwrap_or(DEFAULT_A2A_BASE_URL)
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn load_api_key(api_key_file: Option<&Path>) -> Result<Option<String>> {
+    if let Some(path) = api_key_file {
+        let key = crate::agent_key_file::read_api_key_token_file(path)
+            .with_context(|| format!("failed to read api-key file {}", path.display()))?;
+        return Ok(Some(key));
+    }
+    Ok(std::env::var(ENV_A2A_API_KEY)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty()))
+}
+
+fn read_send_body(args: &A2aSendArgs) -> Result<String> {
+    let raw = if let Some(path) = &args.body_file {
+        std::fs::read_to_string(path)
+            .with_context(|| format!("failed to read body file {}", path.display()))?
+    } else if args.stdin {
+        let mut buf = String::new();
+        std::io::stdin()
+            .read_to_string(&mut buf)
+            .context("failed to read message body from stdin")?;
+        buf
+    } else {
+        bail!(
+            "either --body-file <PATH> or --stdin is required (message bodies are never passed on argv)"
+        );
+    };
+    if raw.trim().is_empty() {
+        bail!("message body must not be empty");
+    }
+    Ok(raw)
+}
+
+fn http_client(timeout_secs: u64) -> Result<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .context("failed to build HTTP client")
+}
+
+/// Dispatch entry for `ai-memory a2a`.
+///
+/// # Errors
+///
+/// Propagates I/O, validation, authentication, HTTP, or JWS verification errors.
+pub fn cmd_a2a(
+    db_path: &Path,
+    args: &A2aArgs,
+    cli_agent_id: Option<&str>,
+    out: &mut CliOutput<'_>,
+) -> Result<i32> {
+    match &args.action {
+        A2aAction::Send(a) => cmd_send(a, out),
+        A2aAction::Inbox(a) => cmd_inbox(db_path, a, cli_agent_id, out),
+        A2aAction::Watch(a) => cmd_watch(a, out),
+        A2aAction::Ack(a) => cmd_ack(db_path, a, cli_agent_id, out),
+        A2aAction::Card(a) => cmd_card(a, out),
+    }
+}
+
+fn cmd_send(args: &A2aSendArgs, out: &mut CliOutput<'_>) -> Result<i32> {
+    let text = read_send_body(args)?;
+    let base = resolve_base_url(args.url.as_deref());
+    let key = load_api_key(args.api_key_file.as_deref())?
+        .context("an API key is required via --api-key-file or AI_MEMORY_API_KEY")?;
+    let mut message = json!({
+        "messageId": uuid::Uuid::new_v4().to_string(),
+        "role": "ROLE_USER",
+        "parts": [{ "text": text }],
+    });
+    if let Some(ctx) = &args.thread {
+        message["contextId"] = Value::String(ctx.clone());
+    }
+    if let Some(task_id) = &args.reply_to {
+        message["taskId"] = Value::String(task_id.clone());
+    }
+    if let Some(to) = &args.to {
+        message["metadata"] = json!({ "recipient_hint": to });
+    }
+    let payload = json!({
+        "jsonrpc": "2.0",
+        "id": uuid::Uuid::new_v4().to_string(),
+        "method": "SendMessage",
+        "params": { "message": message },
+    });
+    let client = http_client(30)?;
+    let resp = client
+        .post(format!("{base}{A2A_RPC_PATH}"))
+        .header(HEADER_A2A_VERSION, A2A_PROTOCOL_VERSION)
+        .header(crate::HEADER_API_KEY, key)
+        .json(&payload)
+        .send()
+        .context("A2A SendMessage request failed")?;
+    let status = resp.status();
+    let body: Value = resp
+        .json()
+        .context("A2A SendMessage returned non-JSON body")?;
+    if args.json {
+        writeln!(out.stdout, "{}", serde_json::to_string_pretty(&body)?)?;
+    } else {
+        writeln!(out.stdout, "{status}: {}", serde_json::to_string(&body)?)?;
+    }
+    Ok(i32::from(!status.is_success()))
+}
+
+fn cmd_inbox(
+    db_path: &Path,
+    args: &A2aInboxArgs,
+    cli_agent_id: Option<&str>,
+    out: &mut CliOutput<'_>,
+) -> Result<i32> {
+    let conn = crate::db::open(db_path)?;
+    let agent = crate::identity::resolve_agent_id(cli_agent_id, None)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let page = crate::storage::a2a_delivery_events::a2a_delivery_query_since(
+        &conn,
+        &agent,
+        args.since_seq,
+        args.namespace.as_deref(),
+        args.limit,
+    )?;
+    let events: Vec<_> = if args.unread_only {
+        let acked_tasks: std::collections::HashSet<&str> = page
+            .events
+            .iter()
+            .filter(|e| e.event_kind == A2aDeliveryEventKind::MessageAcknowledged.as_str())
+            .map(|e| e.task_id.as_str())
+            .collect();
+        page.events
+            .iter()
+            .filter(|e| {
+                e.event_kind != A2aDeliveryEventKind::MessageAcknowledged.as_str()
+                    && !acked_tasks.contains(e.task_id.as_str())
+            })
+            .cloned()
+            .collect()
+    } else {
+        page.events
+    };
+    if args.json {
+        let body = json!({
+            "events": events,
+            "min_retained_seq": page.min_retained_seq,
+            "lagged": page.lagged,
+        });
+        writeln!(out.stdout, "{}", serde_json::to_string_pretty(&body)?)?;
+    } else {
+        if page.lagged {
+            writeln!(
+                out.stderr,
+                "warning: cursor {} < min_retained_seq {}; older events evicted",
+                args.since_seq, page.min_retained_seq
+            )?;
+        }
+        for evt in &events {
+            writeln!(
+                out.stdout,
+                "seq={} kind={} task={} msg={} ns={}",
+                evt.seq, evt.event_kind, evt.task_id, evt.message_id, evt.namespace
+            )?;
+        }
+    }
+    Ok(0)
+}
+
+fn cmd_watch(args: &A2aWatchArgs, out: &mut CliOutput<'_>) -> Result<i32> {
+    let base = resolve_base_url(args.url.as_deref());
+    let key = load_api_key(args.api_key_file.as_deref())?
+        .context("an API key is required via --api-key-file or AI_MEMORY_API_KEY")?;
+    let mut url = format!("{base}{}", crate::handlers::routes::A2A_STREAM);
+    if let Some(ns) = &args.namespace {
+        url.push_str(&format!("?namespace={ns}"));
+    }
+    let client = http_client(0)?;
+    let resp = client
+        .get(&url)
+        .header(crate::HEADER_API_KEY, key)
+        .header("last-event-id", args.since_seq.to_string())
+        .send()
+        .context("A2A stream connection failed")?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().unwrap_or_default();
+        bail!("A2A stream refused ({status}): {text}");
+    }
+    let reader = BufReader::new(resp);
+    let mut emitted = false;
+    for line in reader.lines() {
+        let line = line.context("failed reading SSE line")?;
+        if line.starts_with("data:") {
+            let payload = line.trim_start_matches("data:").trim();
+            writeln!(out.stdout, "{payload}")?;
+            emitted = true;
+            if args.once {
+                break;
+            }
+        }
+    }
+    let _ = emitted;
+    Ok(0)
+}
+
+fn cmd_ack(
+    db_path: &Path,
+    args: &A2aAckArgs,
+    cli_agent_id: Option<&str>,
+    out: &mut CliOutput<'_>,
+) -> Result<i32> {
+    let conn = crate::db::open(db_path)?;
+    let agent = crate::identity::resolve_agent_id(cli_agent_id, None)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let evt = crate::storage::a2a_delivery_events::a2a_delivery_append(
+        &conn,
+        &NewA2aDeliveryEvent {
+            message_id: args
+                .message_id
+                .clone()
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            task_id: args.id.clone(),
+            recipient_agent_id: agent,
+            namespace: args
+                .namespace
+                .clone()
+                .unwrap_or_else(|| "default".to_string()),
+            event_kind: A2aDeliveryEventKind::MessageAcknowledged,
+            created_at: now_timestamp(),
+        },
+    )?;
+    if args.json {
+        writeln!(out.stdout, "{}", serde_json::to_string_pretty(&evt)?)?;
+    } else {
+        writeln!(out.stdout, "acked task={} seq={}", evt.task_id, evt.seq)?;
+    }
+    Ok(0)
+}
+
+fn cmd_card(args: &A2aCardArgs, out: &mut CliOutput<'_>) -> Result<i32> {
+    let base = resolve_base_url(args.url.as_deref());
+    let client = http_client(15)?;
+    let resp = if args.extended {
+        let key = load_api_key(args.api_key_file.as_deref())?
+            .context("--extended requires an API key via --api-key-file or AI_MEMORY_API_KEY")?;
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "GetExtendedAgentCard",
+            "params": {},
+        });
+        client
+            .post(format!("{base}{A2A_RPC_PATH}"))
+            .header(HEADER_A2A_VERSION, A2A_PROTOCOL_VERSION)
+            .header(crate::HEADER_API_KEY, key)
+            .json(&payload)
+            .send()
+            .context("GetExtendedAgentCard request failed")?
+    } else {
+        client
+            .get(format!("{base}{AGENT_CARD_PATH}"))
+            .send()
+            .context("Agent Card fetch failed")?
+    };
+    let status = resp.status();
+    let body: Value = resp.json().context("Agent Card returned non-JSON body")?;
+    if !status.is_success() {
+        writeln!(out.stderr, "{status}: {}", serde_json::to_string(&body)?)?;
+        return Ok(1);
+    }
+    if !args.extended
+        && let Some(pk_b64) = &args.pubkey_b64
+    {
+        let raw_pk = base64::engine::general_purpose::STANDARD
+            .decode(pk_b64.trim())
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(pk_b64.trim()))
+            .context("invalid --pubkey-b64 encoding")?;
+        let arr: [u8; 32] = raw_pk
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("--pubkey-b64 must decode to 32 bytes"))?;
+        let vk =
+            ed25519_dalek::VerifyingKey::from_bytes(&arr).context("invalid Ed25519 public key")?;
+        let card: crate::a2a::wire::AgentCard =
+            serde_json::from_value(body.clone()).context("invalid AgentCard shape")?;
+        verify_signed_agent_card(&card, |_| Some(vk))
+            .map_err(|e| anyhow::anyhow!("Agent Card JWS verification failed: {e}"))?;
+    }
+    writeln!(out.stdout, "{}", serde_json::to_string_pretty(&body)?)?;
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Wrapper {
+        #[command(flatten)]
+        a2a: A2aArgs,
+    }
+
+    #[test]
+    fn cli_rejects_secret_and_body_on_argv() {
+        assert!(Wrapper::try_parse_from(["test", "send", "--api-key", "secret"]).is_err());
+        assert!(Wrapper::try_parse_from(["test", "send", "--body", "hello"]).is_err());
+        assert!(Wrapper::try_parse_from(["test", "watch", "--api-key", "secret"]).is_err());
+    }
+
+    #[test]
+    fn all_five_subcommands_parse_cleanly() {
+        assert!(Wrapper::try_parse_from(["test", "send", "--stdin", "--to", "bob"]).is_ok());
+        assert!(Wrapper::try_parse_from(["test", "send", "--body-file", "msg.txt"]).is_ok());
+        assert!(
+            Wrapper::try_parse_from(["test", "send", "--stdin", "--body-file", "msg.txt"]).is_err()
+        );
+        assert!(Wrapper::try_parse_from(["test", "inbox", "--unread-only", "--json"]).is_ok());
+        assert!(Wrapper::try_parse_from(["test", "watch", "--since-seq", "7", "--once"]).is_ok());
+        assert!(Wrapper::try_parse_from(["test", "ack", "--id", "task-1"]).is_ok());
+        assert!(Wrapper::try_parse_from(["test", "card", "--extended"]).is_ok());
+    }
+
+    #[test]
+    fn local_inbox_and_ack_round_trip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("a2a_cli.db");
+        let conn = crate::db::open(&db_path).expect("open db");
+        let now = now_timestamp();
+        let agent = crate::identity::resolve_agent_id(Some("alice"), None).expect("agent");
+        crate::storage::a2a_tasks::a2a_task_insert(
+            &conn,
+            &crate::storage::a2a_tasks::A2aTaskRow {
+                id: "t-cli-1".to_string(),
+                context_id: "ctx".to_string(),
+                agent_id: agent.clone(),
+                state: "TASK_STATE_COMPLETED".to_string(),
+                status_timestamp: now.clone(),
+                history: json!([]),
+                artifacts: json!([]),
+                metadata: json!({}),
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            },
+        )
+        .expect("insert task");
+        crate::storage::a2a_delivery_events::a2a_delivery_append(
+            &conn,
+            &NewA2aDeliveryEvent {
+                message_id: "m-cli-1".to_string(),
+                task_id: "t-cli-1".to_string(),
+                recipient_agent_id: agent,
+                namespace: "default".to_string(),
+                event_kind: A2aDeliveryEventKind::MessageDelivered,
+                created_at: now,
+            },
+        )
+        .expect("append event");
+        drop(conn);
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+        let rc = cmd_a2a(
+            &db_path,
+            &A2aArgs {
+                action: A2aAction::Inbox(A2aInboxArgs {
+                    unread_only: true,
+                    since_seq: 0,
+                    namespace: None,
+                    limit: 50,
+                    json: true,
+                }),
+            },
+            Some("alice"),
+            &mut out,
+        )
+        .expect("inbox");
+        assert_eq!(rc, 0);
+        let val: Value = serde_json::from_slice(&stdout).expect("json");
+        assert_eq!(val["events"].as_array().unwrap().len(), 1);
+
+        // Ack the task and verify --unread-only filters it out.
+        let mut stdout2 = Vec::new();
+        let mut stderr2 = Vec::new();
+        let mut out2 = CliOutput::from_std(&mut stdout2, &mut stderr2);
+        let rc2 = cmd_a2a(
+            &db_path,
+            &A2aArgs {
+                action: A2aAction::Ack(A2aAckArgs {
+                    id: "t-cli-1".to_string(),
+                    message_id: None,
+                    namespace: Some("default".to_string()),
+                    json: true,
+                }),
+            },
+            Some("alice"),
+            &mut out2,
+        )
+        .expect("ack");
+        assert_eq!(rc2, 0);
+
+        let mut stdout3 = Vec::new();
+        let mut stderr3 = Vec::new();
+        let mut out3 = CliOutput::from_std(&mut stdout3, &mut stderr3);
+        cmd_a2a(
+            &db_path,
+            &A2aArgs {
+                action: A2aAction::Inbox(A2aInboxArgs {
+                    unread_only: true,
+                    since_seq: 0,
+                    namespace: None,
+                    limit: 50,
+                    json: true,
+                }),
+            },
+            Some("alice"),
+            &mut out3,
+        )
+        .expect("inbox unread");
+        let val3: Value = serde_json::from_slice(&stdout3).expect("json");
+        assert!(val3["events"].as_array().unwrap().is_empty());
+    }
+}

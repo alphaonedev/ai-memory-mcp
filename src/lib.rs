@@ -163,6 +163,7 @@ pub const ROUTE_SYNC_PUSH: &str = handlers::routes::SYNC_PUSH;
 pub const ROUTE_SYNC_SINCE: &str = handlers::routes::SYNC_SINCE;
 pub const ROUTE_NOTIFY: &str = handlers::routes::NOTIFY;
 pub const ROUTE_A2A: &str = handlers::routes::A2A;
+pub const ROUTE_A2A_STREAM: &str = handlers::routes::A2A_STREAM;
 pub const ROUTE_AGENT_CARD: &str = handlers::routes::AGENT_CARD;
 pub const ROUTE_INBOX: &str = handlers::routes::INBOX;
 pub const ROUTE_SUBSCRIPTIONS: &str = handlers::routes::SUBSCRIPTIONS;
@@ -1541,6 +1542,7 @@ pub fn build_router_with_timeout(
         )
         .route(handlers::routes::NOTIFY, post(handlers::notify))
         .route(handlers::routes::A2A, post(handlers::a2a_rpc))
+        .route(handlers::routes::A2A_STREAM, get(handlers::a2a_stream_sse))
         .route(handlers::routes::AGENT_CARD, get(handlers::agent_card))
         .route(handlers::routes::INBOX, get(handlers::get_inbox))
         // v1.0.0 #3465 — the agent-facing push side of `memory_notify`.

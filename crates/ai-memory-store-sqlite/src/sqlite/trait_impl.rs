@@ -1340,6 +1340,32 @@ impl crate::store::MemoryStoreArchivePortability for SqliteStore {
         self.a2a_task_export_impl().await
     }
 
+    async fn a2a_delivery_append(
+        &self,
+        event: &ai_memory_sal::sal_a2a::NewA2aDeliveryEvent,
+    ) -> StoreResult<ai_memory_sal::sal_a2a::A2aDeliveryEvent> {
+        self.a2a_delivery_append_impl(event).await
+    }
+
+    async fn a2a_delivery_query_since(
+        &self,
+        recipient_agent_id: &str,
+        since_seq: i64,
+        namespace: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<ai_memory_sal::sal_a2a::A2aDeliveryPage> {
+        self.a2a_delivery_query_since_impl(recipient_agent_id, since_seq, namespace, limit)
+            .await
+    }
+
+    async fn a2a_delivery_min_retained_seq(&self) -> StoreResult<i64> {
+        self.a2a_delivery_min_retained_seq_impl().await
+    }
+
+    async fn a2a_delivery_prune_before(&self, cutoff_seq: i64) -> StoreResult<usize> {
+        self.a2a_delivery_prune_before_impl(cutoff_seq).await
+    }
+
     async fn notify_stamped(
         &self,
         ctx: &CallerContext,

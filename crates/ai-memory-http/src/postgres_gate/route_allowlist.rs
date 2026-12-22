@@ -120,6 +120,10 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
     if path == crate::handlers::routes::INBOX_STREAM && method == Method::GET {
         return true;
     }
+    // #10813 (v1.1.0, CV-A3): A2A delivery SSE stream rides SAL `a2a_delivery_*`.
+    if path == crate::handlers::routes::A2A_STREAM && method == Method::GET {
+        return true;
+    }
 
     match (method.as_str(), path) {
         // Wave-3 phase 3 — core CRUD (commit c049500).
@@ -677,6 +681,7 @@ pub fn path_is_registered_route(method: &axum::http::Method, path: &str) -> bool
         // Notify / inbox / subscriptions.
         ("POST", crate::handlers::routes::NOTIFY) => true,
         ("POST", crate::handlers::routes::A2A) => true,
+        ("GET", crate::handlers::routes::A2A_STREAM) => true,
         ("GET", crate::handlers::routes::AGENT_CARD) => true,
         ("GET", crate::handlers::routes::INBOX) => true,
         ("POST", crate::handlers::routes::SUBSCRIPTIONS) => true,

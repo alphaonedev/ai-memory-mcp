@@ -129,6 +129,14 @@ pub const MIGRATE_OMITTED_TABLES_ALLOWLIST: &[(&str, &str)] = &[
         "tracked in #10036: A2A task-to-memory association rows",
     ),
     (
+        "a2a_delivery_events",
+        "v110 #10813: content-free append-only A2A SSE delivery event log",
+    ),
+    (
+        "a2a_delivery_meta",
+        "v110 #10813: bounded-retention watermark for A2A SSE delivery replay",
+    ),
+    (
         "archived_memory_links",
         "tracked in #10392: archive link snapshots",
     ),

@@ -101,23 +101,26 @@ pub enum Method {
     ListTasks,
     /// `CancelTask`.
     CancelTask,
+    /// `GetExtendedAgentCard` (authenticated extended Agent Card).
+    GetExtendedAgentCard,
 }
 
 /// Map a method name to a served method, or the typed refusal.
 ///
 /// # Errors
 ///
-/// `-32004` for streaming / subscribe / extended card, `-32003` for the push
-/// notification config methods, `-32601` for anything else.
+/// `-32004` for streaming / subscribe, `-32003` for the push notification
+/// config methods, `-32601` for anything else.
 pub fn classify_method(name: &str) -> Result<Method, A2aError> {
     match name {
         methods::SEND_MESSAGE => Ok(Method::SendMessage),
         methods::GET_TASK => Ok(Method::GetTask),
         methods::LIST_TASKS => Ok(Method::ListTasks),
         methods::CANCEL_TASK => Ok(Method::CancelTask),
-        methods::SEND_STREAMING_MESSAGE
-        | methods::SUBSCRIBE_TO_TASK
-        | methods::GET_EXTENDED_AGENT_CARD => Err(A2aError::unsupported_operation()),
+        methods::GET_EXTENDED_AGENT_CARD => Ok(Method::GetExtendedAgentCard),
+        methods::SEND_STREAMING_MESSAGE | methods::SUBSCRIBE_TO_TASK => {
+            Err(A2aError::unsupported_operation())
+        }
         methods::CREATE_PUSH_CONFIG
         | methods::GET_PUSH_CONFIG
         | methods::LIST_PUSH_CONFIGS

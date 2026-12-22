@@ -9,6 +9,8 @@
 //! matches `src/cli/export.rs` (forensic bundle) so the dispatch arm
 //! in `daemon_runtime::run` stays a one-liner.
 
+/// #10813 (v1.1.0, Wave 2) — `ai-memory a2a <send|inbox|watch|ack|card>`.
+pub mod a2a;
 /// v0.7.0 WT-1-F — `ai-memory atomise` CLI subcommand.
 pub mod atomise;
 /// v0.7.x (#1146) — `ai-memory config <subcommand>` CLI surface.
