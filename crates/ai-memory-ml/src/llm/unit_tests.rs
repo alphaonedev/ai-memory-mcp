@@ -249,3 +249,88 @@ fn alias_api_key_env_vars_per_alias_pins_1067() {
         );
     }
 }
+
+#[test]
+fn provider_label_distinguishes_ollama_and_openai_compatible() {
+    let ollama = OllamaClient::new_with_url_no_health_check("http://127.0.0.1:11434", "gemma4:e4b")
+        .expect("ollama client builds");
+    assert_eq!(ollama.provider_label(), BACKEND_OLLAMA);
+
+    let compat = OllamaClient::new_openai_compatible(
+        "https://api.example.invalid/v1",
+        "model-test",
+        "placeholder",
+    )
+    .expect("openai-compatible client builds");
+    assert_eq!(compat.provider_label(), BACKEND_OPENAI_COMPATIBLE);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn generate_with_body_async_covers_success_http_error_parse_error_and_breaker() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let body = json!({"model": "gemma4:e4b", "prompt": "hi", "stream": false});
+
+    // 1. Happy path: 200 OK complete reply.
+    let ok_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/generate"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "response": "ok-reply",
+            "done": true,
+            "done_reason": "stop"
+        })))
+        .mount(&ok_server)
+        .await;
+    let ok_client = OllamaClient::new_with_url_no_health_check(&ok_server.uri(), "gemma4:e4b")
+        .expect("client builds");
+    let reply = ok_client
+        .generate_with_body_async(&body)
+        .await
+        .expect("200 complete reply succeeds");
+    assert_eq!(reply, "ok-reply");
+
+    // 2. Invalid JSON parse error path.
+    let bad_json_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/generate"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("{not-json"))
+        .mount(&bad_json_server)
+        .await;
+    let bad_json_client =
+        OllamaClient::new_with_url_no_health_check(&bad_json_server.uri(), "gemma4:e4b")
+            .expect("client builds");
+    assert!(
+        bad_json_client
+            .generate_with_body_async(&body)
+            .await
+            .is_err(),
+        "malformed JSON must return Err"
+    );
+
+    // 3. HTTP 500 server-error path opens circuit breaker after threshold failures.
+    let err_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/generate"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&err_server)
+        .await;
+    let err_client = OllamaClient::new_with_url_no_health_check(&err_server.uri(), "gemma4:e4b")
+        .expect("client builds");
+    for _ in 0..CIRCUIT_BREAKER_THRESHOLD {
+        assert!(
+            err_client.generate_with_body_async(&body).await.is_err(),
+            "HTTP 500 must return Err"
+        );
+    }
+    let breaker_err = err_client
+        .generate_with_body_async(&body)
+        .await
+        .expect_err("open circuit breaker must fast-fail")
+        .to_string();
+    assert!(
+        breaker_err.contains("circuit breaker open"),
+        "expected open-breaker error, got: {breaker_err}"
+    );
+}
