@@ -27,7 +27,7 @@ use std::fs;
 /// attribute lines (`    #[...]`), doc-comments (`    ///`),
 /// continuation lines (deeper indent), and the close-brace line.
 fn count_memory_fields() -> usize {
-    let src = fs::read_to_string("src/models/memory.rs")
+    let src = fs::read_to_string("crates/ai-memory-core/src/models/memory.rs")
         .expect("read src/models/memory.rs")
         .replace("\r\n", "\n");
 

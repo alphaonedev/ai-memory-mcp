@@ -1,7 +1,7 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Relocated from `src/stop_signal.rs` (#10749 Wave 1) because it uses
+//! Relocated from `crates/ai-memory-core` `stop_signal` (#10749 Wave 1) because it uses
 //! `unsafe { libc::raise(signal) }` and `config::run_env_isolated_child_or_spawn`.
 
 #[cfg(unix)]
@@ -26,7 +26,7 @@ mod unix_tests {
 
     #[tokio::test]
     async fn sigint_and_sigterm_resolve_the_same_wait_8193() {
-        if ai_memory::config::run_env_isolated_child_or_spawn(
+        if crate::sandboxed_child::run_env_isolated_child_or_spawn(
             "stop_signal_tests::unix_tests::sigint_and_sigterm_resolve_the_same_wait_8193",
         ) {
             return;
