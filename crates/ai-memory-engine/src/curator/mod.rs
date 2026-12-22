@@ -67,6 +67,8 @@ pub mod decorrelation_probe;
 pub mod issue_8758_tests;
 mod passes;
 pub mod reflection_pass;
+/// #10817 (v1.1.0) — deterministic zero-LLM parked-note review trigger sweep.
+pub mod review_due;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
