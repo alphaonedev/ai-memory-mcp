@@ -79,7 +79,7 @@ pub(crate) use ai_memory_test_support::pg_test_pool;
 /// env-mutating test must not wedge the others, and the panicking test's
 /// [`EnvGuard`] already restored the environment on its way out — the
 /// recovery lives in `config::test_env_lock`.
-pub(crate) fn env_lock() -> MutexGuard<'static, ()> {
+pub fn env_lock() -> MutexGuard<'static, ()> {
     crate::config::test_env_lock()
 }
 
@@ -89,7 +89,7 @@ pub(crate) fn env_lock() -> MutexGuard<'static, ()> {
 /// Exposed so the singleton can be proven by OBSERVATION (a probe thread's
 /// `try_lock` must fail while a wrapper guard is held) rather than only by
 /// reading the source.
-pub(crate) fn env_mutex() -> &'static Mutex<()> {
+pub fn env_mutex() -> &'static Mutex<()> {
     crate::config::test_env_mutex()
 }
 
@@ -97,14 +97,14 @@ pub(crate) fn env_mutex() -> &'static Mutex<()> {
 /// test never leaks its mutation into a sibling test in the same binary.
 ///
 /// Hold [`env_lock`] for the enclosing test body while this guard is live.
-pub(crate) struct EnvGuard {
+pub struct EnvGuard {
     key: &'static str,
     prev: Option<OsString>,
 }
 
 impl EnvGuard {
     /// Capture `key`'s current value; it is restored on `Drop`.
-    pub(crate) fn capture(key: &'static str) -> Self {
+    pub fn capture(key: &'static str) -> Self {
         Self {
             key,
             prev: std::env::var_os(key),
@@ -112,7 +112,7 @@ impl EnvGuard {
     }
 
     /// Set `key` to `v`. The caller must hold [`env_lock`].
-    pub(crate) fn set(&self, v: &str) {
+    pub fn set(&self, v: &str) {
         // SAFETY: the enclosing test holds `env_lock()`, so no other thread is
         // reading or writing the environment concurrently (UNSAFE-01/03).
         unsafe {
@@ -121,7 +121,7 @@ impl EnvGuard {
     }
 
     /// Remove `key`. The caller must hold [`env_lock`].
-    pub(crate) fn unset(&self) {
+    pub fn unset(&self) {
         // SAFETY: same as `set` — serialised by `env_lock()`.
         unsafe {
             std::env::remove_var(self.key);
@@ -1087,8 +1087,7 @@ pub(crate) const TEST_ENV_ISOLATION_ROLE_ENV: &str = "AI_MEMORY_TEST_ENV_ISOLATI
 /// the cache location from here instead of the ambient, possibly leaked,
 /// variable.
 #[cfg(any(test, feature = "test-support"))]
-pub fn pristine_home_env()
--> &'static (Option<std::ffi::OsString>, Option<std::ffi::OsString>) {
+pub fn pristine_home_env() -> &'static (Option<std::ffi::OsString>, Option<std::ffi::OsString>) {
     static PRISTINE: std::sync::OnceLock<(Option<std::ffi::OsString>, Option<std::ffi::OsString>)> =
         std::sync::OnceLock::new();
     PRISTINE.get_or_init(|| (std::env::var_os("HOME"), std::env::var_os("HF_HOME")))

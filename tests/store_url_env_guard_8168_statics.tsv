@@ -55,7 +55,7 @@ src/cli/test_utils.rs	INIT	once: value computed once; no lock is held after init
 crates/ai-memory-core/src/color.rs	COLOR_ENABLED	once: value computed once; no lock is held after init (One-shot snapshot of the boot-time `stdout` is-a-terminal probe.)
 crates/ai-memory-core/src/color.rs	OVERRIDE	thread-local: thread-local state; orders nothing across threads
 crates/ai-memory-sal/src/sal_signals.rs	NAMESPACE_HALF_LIFE	once: value computed once; no lock is held after init (n15 — process-global per-namespace confidence-decay half-life overrides (days), seeded once at boot from ...)
-src/confidence/shadow.rs	SHADOW_CONFIG	once: value computed once; no lock is held after init
+crates/ai-memory-store-sqlite/src/confidence/shadow.rs	SHADOW_CONFIG	once: value computed once; no lock is held after init
 crates/ai-memory-security/src/config.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (The ONE process-env `Mutex<()>` in this crate (#3523).)
 crates/ai-memory-security/src/config.rs	WARNED	once: value computed once; no lock is held after init
 crates/ai-memory-security/src/config/auto_tag_endpoint.rs	WARN_ONCE	once: value computed once; no lock is held after init
@@ -83,7 +83,7 @@ crates/ai-memory-security/src/config/shape/detector.rs	BOOT_ASSESSMENT	lock: sha
 crates/ai-memory-security/src/config/shape/detector.rs	PROMOTION_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment
 crates/ai-memory-security/src/config/unknown_keys.rs	KEYS	once: value computed once; no lock is held after init (Every accepted dotted key path (leaves only), derived from the schema.)
 crates/ai-memory-security/src/config/unknown_keys.rs	SCHEMA	once: value computed once; no lock is held after init (The parsed `AppConfig` schema, built once per process.)
-src/corroboration/config.rs	BOOT_CONFIG	lock: shared state behind a lock; guards data, not the process environment (Process-wide corroboration policy config seeded at daemon boot (#10646).)
+crates/ai-memory-store-sqlite/src/corroboration/config.rs	BOOT_CONFIG	lock: shared state behind a lock; guards data, not the process environment (Process-wide corroboration policy config seeded at daemon boot (#10646).)
 crates/ai-memory-core/src/durability/snapshot_fs.rs	DIR_SYNCS	thread-local: thread-local state; orders nothing across threads
 crates/ai-memory-core/src/durability/snapshot_fs.rs	HOOK	thread-local: thread-local state; orders nothing across threads
 crates/ai-memory-core/src/durability/snapshot_fs.rs	LINK_CALLS	thread-local: thread-local state; orders nothing across threads
@@ -106,13 +106,13 @@ crates/ai-memory-ml/src/embeddings.rs	WARN_ONCE	once: value computed once; no lo
 crates/ai-memory-ml/src/embeddings/test_hold_hook.rs	HOLDS	lock: shared state behind a lock; guards data, not the process environment
 crates/ai-memory-security/src/encryption/mod.rs	CONFIG_AT_REST	atomic: atomic value; single atomic operations, not a lock over the environment (Process-wide snapshot of `[encryption].at_rest = true` from config.toml, seeded at boot by ...)
 src/enterprise_federation_posture/hardened_env_fixture_tests.rs	POSTURE_AUDIT_DIR	once: value computed once; no lock is held after init
-src/erasure/archive_sync.rs	CURSORS	lock: shared state behind a lock; guards data, not the process environment (Per-store in-process cache for the durable rotating reconcile cursor.)
-src/erasure/archive_sync.rs	FRONTIER	lock: shared state behind a lock; guards data, not the process environment (In-process cache of the DURABLE keyset resume frontier per store dir:)
-src/erasure/archive_sync.rs	REG	lock: shared state behind a lock; guards data, not the process environment (Process-static poison registry, keyed by store dir (the [`sweep_frontier`] precedent).)
-src/erasure/archive_sync.rs	TEST_PAUSE_BEFORE_PUBLISH_LOCK	atomic: atomic value; single atomic operations, not a lock over the environment
-src/erasure/archive_sync.rs	TEST_REACHED_BEFORE_PUBLISH_LOCK	atomic: atomic value; single atomic operations, not a lock over the environment
-src/erasure/mod.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Env-var tests are process-global;)
-src/erasure/store.rs	TEST_LOCK_ATTEMPTS	atomic: atomic value; single atomic operations, not a lock over the environment
+crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs	CURSORS	lock: shared state behind a lock; guards data, not the process environment (Per-store in-process cache for the durable rotating reconcile cursor.)
+crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs	FRONTIER	lock: shared state behind a lock; guards data, not the process environment (In-process cache of the DURABLE keyset resume frontier per store dir:)
+crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs	REG	lock: shared state behind a lock; guards data, not the process environment (Process-static poison registry, keyed by store dir (the [`sweep_frontier`] precedent).)
+crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs	TEST_PAUSE_BEFORE_PUBLISH_LOCK	atomic: atomic value; single atomic operations, not a lock over the environment
+crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs	TEST_REACHED_BEFORE_PUBLISH_LOCK	atomic: atomic value; single atomic operations, not a lock over the environment
+crates/ai-memory-store-sqlite/src/erasure/mod.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Env-var tests are process-global;)
+crates/ai-memory-store-sqlite/src/erasure/store.rs	TEST_LOCK_ATTEMPTS	atomic: atomic value; single atomic operations, not a lock over the environment
 src/federation/capped_body.rs	PUSH_CAP_OVERRIDE	atomic: atomic value; single atomic operations, not a lock over the environment
 src/federation/capped_body.rs	SYNC_CAP_OVERRIDE	atomic: atomic value; single atomic operations, not a lock over the environment
 src/federation/freshness.rs	LOOPS	lock: shared state behind a lock; guards data, not the process environment
@@ -274,39 +274,39 @@ crates/ai-memory-security/src/security_profile.rs	BOOT_ENFORCEMENT	once: value c
 crates/ai-memory-security/src/signed_events.rs	ROLLBACK_AFTER_GENESIS_ERROR	thread-local: thread-local state; orders nothing across threads
 crates/ai-memory-security/src/spawn_audit.rs	SPAWN_AUDIT_DB_PATH	once: value computed once; no lock is held after init (Process-wide audit DB path, seeded once at boot by [`seed_spawn_audit_db_path`].)
 crates/ai-memory-sal/src/sal_admission_hook.rs	HOOK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
-src/storage/agent_projection.rs	PROJECTION_SQL	once: value computed once; no lock is held after init
-src/storage/agent_projection.rs	RESTORE_CONTENT	once: value computed once; no lock is held after init (The projected `content` column for a restore `INSERT ...)
-src/storage/agent_projection.rs	RESTORE_METADATA	once: value computed once; no lock is held after init (The projected `metadata` column for a restore `INSERT ...)
-src/storage/connection.rs	DB_MMAP_SIZE_BYTES	once: value computed once; no lock is held after init (Process-wide resolved `PRAGMA mmap_size`, seeded once at boot from `AppConfig::resolve_storage()` (the ...)
-src/storage/connection.rs	DB_PASSPHRASE	lock: shared state behind a lock; guards data, not the process environment
-src/storage/connection.rs	OPEN_TRACE_5084	thread-local: thread-local state; orders nothing across threads
-src/storage/consolidate_dest.rs	CONSOLIDATE_UPSERT_SQL	once: value computed once; no lock is held after init
-src/storage/embed_cas.rs	AFTER_PREREAD	lock: thread-local RefCell holding a test-hook trait object; orders nothing across threads
+crates/ai-memory-store-sqlite/src/storage/agent_projection.rs	PROJECTION_SQL	once: value computed once; no lock is held after init
+crates/ai-memory-store-sqlite/src/storage/agent_projection.rs	RESTORE_CONTENT	once: value computed once; no lock is held after init (The projected `content` column for a restore `INSERT ...)
+crates/ai-memory-store-sqlite/src/storage/agent_projection.rs	RESTORE_METADATA	once: value computed once; no lock is held after init (The projected `metadata` column for a restore `INSERT ...)
+crates/ai-memory-store-sqlite/src/storage/connection.rs	DB_MMAP_SIZE_BYTES	once: value computed once; no lock is held after init (Process-wide resolved `PRAGMA mmap_size`, seeded once at boot from `AppConfig::resolve_storage()` (the ...)
+crates/ai-memory-store-sqlite/src/storage/connection.rs	DB_PASSPHRASE	lock: shared state behind a lock; guards data, not the process environment
+crates/ai-memory-store-sqlite/src/storage/connection.rs	OPEN_TRACE_5084	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-store-sqlite/src/storage/consolidate_dest.rs	CONSOLIDATE_UPSERT_SQL	once: value computed once; no lock is held after init
+crates/ai-memory-store-sqlite/src/storage/embed_cas.rs	AFTER_PREREAD	lock: thread-local RefCell holding a test-hook trait object; orders nothing across threads
 crates/ai-memory-sal/src/sal_embed.rs	LOGGED	atomic: atomic value; single atomic operations, not a lock over the environment (Log the remembered-skip count ONCE per process (INFO, not per-row WARN).)
-src/storage/escalation_deferral.rs	FORCE_PROBE_PANIC	thread-local: thread-local state; orders nothing across threads (Test seam (#8707):)
-src/storage/escalation_deferral.rs	FORCE_QUEUE_FAILURE	thread-local: thread-local state; orders nothing across threads (Test seam:)
-src/storage/escalation_deferral.rs	FORCE_REPORT_WRITE_FAILURE	thread-local: thread-local state; orders nothing across threads (Test seam:)
-src/storage/escalation_deferral.rs	FRAMELESS_ANCHOR_DROPS	atomic: atomic value; single atomic operations, not a lock over the environment (#7281 - audit anchors dropped unrecorded because their append ran in a raw transaction with no `WriteTxn` ...)
-src/storage/escalation_deferral.rs	NEXT_FRAME_ID	atomic: atomic value; single atomic operations, not a lock over the environment
-src/storage/escalation_deferral.rs	TXN_FRAMES	thread-local: thread-local state; orders nothing across threads (The write transactions open on this thread, innermost last.)
-src/storage/escalation_frame_reporting_8184_tests.rs	WRITE_PAUSE	thread-local: thread-local state; orders nothing across threads
-src/storage/link_savepoint.rs	FAIL_ENCODE	thread-local: thread-local state; orders nothing across threads
-src/storage/link_savepoint.rs	FAIL_ROLLBACK_TO	thread-local: thread-local state; orders nothing across threads
-src/storage/migrations_attested_fixture_tests.rs	DDL	once: value computed once; no lock is held after init
+crates/ai-memory-store-sqlite/src/storage/escalation_deferral.rs	FORCE_PROBE_PANIC	thread-local: thread-local state; orders nothing across threads (Test seam (#8707):)
+crates/ai-memory-store-sqlite/src/storage/escalation_deferral.rs	FORCE_QUEUE_FAILURE	thread-local: thread-local state; orders nothing across threads (Test seam:)
+crates/ai-memory-store-sqlite/src/storage/escalation_deferral.rs	FORCE_REPORT_WRITE_FAILURE	thread-local: thread-local state; orders nothing across threads (Test seam:)
+crates/ai-memory-store-sqlite/src/storage/escalation_deferral.rs	FRAMELESS_ANCHOR_DROPS	atomic: atomic value; single atomic operations, not a lock over the environment (#7281 - audit anchors dropped unrecorded because their append ran in a raw transaction with no `WriteTxn` ...)
+crates/ai-memory-store-sqlite/src/storage/escalation_deferral.rs	NEXT_FRAME_ID	atomic: atomic value; single atomic operations, not a lock over the environment
+crates/ai-memory-store-sqlite/src/storage/escalation_deferral.rs	TXN_FRAMES	thread-local: thread-local state; orders nothing across threads (The write transactions open on this thread, innermost last.)
+crates/ai-memory-store-sqlite/src/storage/escalation_frame_reporting_8184_tests.rs	WRITE_PAUSE	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-store-sqlite/src/storage/link_savepoint.rs	FAIL_ENCODE	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-store-sqlite/src/storage/link_savepoint.rs	FAIL_ROLLBACK_TO	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-store-sqlite/src/storage/migrations_attested_fixture_tests.rs	DDL	once: value computed once; no lock is held after init
 crates/ai-memory-core/src/models/tokens.rs	BPE	once: value computed once; no lock is held after init (Phase P6 (R1) — count tokens in `text` using OpenAI's `cl100k_base` BPE encoding.)
-src/storage/list_search.rs	CACHE	lock: shared state behind a lock; guards data, not the process environment
+crates/ai-memory-store-sqlite/src/storage/list_search.rs	CACHE	lock: shared state behind a lock; guards data, not the process environment
 crates/ai-memory-sal/src/sal_types/governance_helpers.rs	GOVERNANCE_PRE_WRITE	once: value computed once; no lock is held after init (Optional governance pre-write hook.)
-src/storage/federation_merge.rs	INSERT_IF_NEWER_SQL	once: value computed once; no lock is held after init (#3690 — the ONE federation newer-wins literal, built ONCE:)
-src/storage/insert_sql.rs	INSERT_UPSERT_SQL	once: value computed once; no lock is held after init (#1579 B6 / #3690 — the ONE `insert` upsert literal, built ONCE:)
+crates/ai-memory-store-sqlite/src/storage/federation_merge.rs	INSERT_IF_NEWER_SQL	once: value computed once; no lock is held after init (#3690 — the ONE federation newer-wins literal, built ONCE:)
+crates/ai-memory-store-sqlite/src/storage/insert_sql.rs	INSERT_UPSERT_SQL	once: value computed once; no lock is held after init (#1579 B6 / #3690 — the ONE `insert` upsert literal, built ONCE:)
 crates/ai-memory-security/src/signed_events/record_stop_gate.rs	SQLITE_FLAGS	lock: shared state behind a lock; guards data, not the process environment (Per-DB-path record-stop flags for the sqlite funnel.)
 src/storage/row_attest/recall_cost_10144.rs	STATEMENTS_10144	thread-local: thread-local state; orders nothing across threads
-src/storage/row_attest/seal.rs	REFUSE_SEAL_LOCK_FOR_TEST	thread-local: thread-local state; orders nothing across threads
-src/storage/row_attest/sqlite.rs	TEST_INJECT_DISARM_FAILURE	thread-local: thread-local state; orders nothing across threads (Test hook: simulated disarm failure for #10375 poison path)
-src/storage/row_attest/sqlite.rs	TEST_INJECT_RECONCILE_FAILURE	thread-local: thread-local state; orders nothing across threads (Test hook: simulated reconcile failure for #10375 poison path)
-src/storage/row_attest/stream.rs	CEILINGS	thread-local: thread-local state; orders nothing across threads
-src/storage/row_attest/stream.rs	COUNTS	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-store-sqlite/src/storage/row_attest/seal.rs	REFUSE_SEAL_LOCK_FOR_TEST	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-store-sqlite/src/storage/row_attest/sqlite.rs	TEST_INJECT_DISARM_FAILURE	thread-local: thread-local state; orders nothing across threads (Test hook: simulated disarm failure for #10375 poison path)
+crates/ai-memory-store-sqlite/src/storage/row_attest/sqlite.rs	TEST_INJECT_RECONCILE_FAILURE	thread-local: thread-local state; orders nothing across threads (Test hook: simulated reconcile failure for #10375 poison path)
+crates/ai-memory-store-sqlite/src/storage/row_attest/stream.rs	CEILINGS	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-store-sqlite/src/storage/row_attest/stream.rs	COUNTS	thread-local: thread-local state; orders nothing across threads
 crates/ai-memory-sal/src/sal_schema.rs	LIVE_HATCH_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment
-src/storage/schema_guard.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Shared serialisation for tests that mutate [`ENV_ALLOW_SCHEMA_AHEAD`] — process-wide state, so every in-crate ...)
+crates/ai-memory-store-sqlite/src/storage/schema_guard.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Shared serialisation for tests that mutate [`ENV_ALLOW_SCHEMA_AHEAD`] — process-wide state, so every in-crate ...)
 src/storage/txn_immediate_5084_tests.rs	HOOK_5084	thread-local: thread-local state; orders nothing across threads
 src/storage/txn_immediate_5084_tests.rs	SKIP_INSERTS_5084	thread-local: thread-local state; orders nothing across threads (`None`:)
 src/store/delete_link_owner_9466_tests.rs	READ_FAULTS	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment

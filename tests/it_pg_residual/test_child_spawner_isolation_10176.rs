@@ -661,6 +661,10 @@ const OTHER_CRATES: &[(&str, &str)] = &[
         "publish=false Wave-2 L1 security workspace crate; linted and tested separately under -p ai-memory-security and --workspace (#10749)",
     ),
     (
+        "crates/ai-memory-store-sqlite",
+        "publish=false Wave-4a L3b SQLite storage workspace crate; linted and tested separately under -p ai-memory-store-sqlite and --workspace (#10749)",
+    ),
+    (
         "crates/ai-memory-test-support",
         "internal publish=false Stage-A test-support workspace crate; linted separately under --workspace (#10749)",
     ),

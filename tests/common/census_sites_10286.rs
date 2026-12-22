@@ -81,6 +81,21 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "d44ee9d250790f9ba5d9b1ef45fcc0f0",
         "5ddeda4237f3b9488b1896dbf7e7fe76",
     ]),
+    ("crates/ai-memory-ml/src/embeddings.rs", &[
+        "4841b47f2ad5c2249e6508c91f98d959",
+        "674acfab181c37667143d69af4092519",
+        "674acfab181c37667143d69af4092519",
+        "138f23f7d749caa3b0f2ded88d72ede0",
+        "fb9897e86ca5d82781b0228125956fa3",
+    ]),
+    ("crates/ai-memory-ml/src/llm.rs", &[
+        "3cd3215da72bbe7c017f058132319393",
+        "6593acf831f3c9c4225b11aea1a43d2b",
+    ]),
+    ("crates/ai-memory-ml/src/reranker.rs", &[
+        "279d3f33831c7f9e48599d5a13a0fe33",
+        "5c78c8612245111eb6acb250f69f1d56",
+    ]),
     ("crates/ai-memory-security/src/agent_key_file.rs", &[
         "77db6a75783e4d07a78325d14c379f22",
         "77db6a75783e4d07a78325d14c379f22",
@@ -371,7 +386,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "2b489940ec9ae32d0717adbc93b9e643",
         "61f0f13e3b24fa671b156b640f6d2f11",
         "be4ca8b58c25fefc459e2eab2a6d485c",
-        "0b38e8d8322a200802a43a6f2c9a4d4c",
+        "25123071d72f8825915a5e935c8698fe",
         "f394fe97bd83b546b844d4d3da94807b",
         "10a53fbe61d1bbc27b5f1837f9141328",
         "d39a95c756c0069142ae29993de67b64",
@@ -423,6 +438,59 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ]),
     ("crates/ai-memory-security/src/transit_encryption.rs", &[
         "22761753e9ac4052ce0be3c5ed99a741",
+    ]),
+    ("crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs", &[
+        "7a4e6cb38770fda874e23d49d19ce2c6",
+        "f8aa11ae577de715ad91ae63129738d3",
+        "f8aa11ae577de715ad91ae63129738d3",
+    ]),
+    ("crates/ai-memory-store-sqlite/src/erasure/mod.rs", &[
+        "ff5f3a51c75761fdffe05e3f9e10cc4a",
+        "a83eeab2b18af12d52eccd61c98e8eda",
+    ]),
+    ("crates/ai-memory-store-sqlite/src/erasure/store.rs", &[
+        "ee5f71f7f7ae925925134decaed9a686",
+        "ee5f71f7f7ae925925134decaed9a686",
+        "c51d391e528116263816c1b726f6c271",
+        "f8aa11ae577de715ad91ae63129738d3",
+        "f8aa11ae577de715ad91ae63129738d3",
+        "f8aa11ae577de715ad91ae63129738d3",
+        "f8aa11ae577de715ad91ae63129738d3",
+        "d3eaad8ee61a8608faf109f49209f137",
+        "f8aa11ae577de715ad91ae63129738d3",
+        "f8aa11ae577de715ad91ae63129738d3",
+    ]),
+    ("crates/ai-memory-store-sqlite/src/storage/escalation_frame_reporting_8184_tests.rs", &[
+        "ebe2900f3f65dbed0528e518c0653cfa",
+        "ebe2900f3f65dbed0528e518c0653cfa",
+        "6f3f9453795dea78c4e6fe2e3a4ee640",
+        "6f3f9453795dea78c4e6fe2e3a4ee640",
+        "6f3f9453795dea78c4e6fe2e3a4ee640",
+        "c132e965ca149dcd17543a8c2d96ffa3",
+        "c132e965ca149dcd17543a8c2d96ffa3",
+        "c132e965ca149dcd17543a8c2d96ffa3",
+        "c132e965ca149dcd17543a8c2d96ffa3",
+    ]),
+    ("crates/ai-memory-store-sqlite/src/storage/row_attest/seal.rs", &[
+        "ee5f71f7f7ae925925134decaed9a686",
+        "ee5f71f7f7ae925925134decaed9a686",
+    ]),
+    ("crates/ai-memory-store-sqlite/src/storage/row_attest/seal_tests.rs", &[
+        "5de90993a52abbe3a83c15a29db0974b",
+        "1581ba51fcedde947edb5a5288a38d9e",
+        "2c034ed2070dad9b4c20e79f48913754",
+        "f7943b0006f2521ef0683c9a3af42e2e",
+        "f7943b0006f2521ef0683c9a3af42e2e",
+        "f7943b0006f2521ef0683c9a3af42e2e",
+        "a96b2be682710d8c9524c56586fb382d",
+        "23209e694abed853b0c90e7aa8e0dad5",
+        "abe6f565f3d9e08c92bbfefb996a939d",
+        "8a9647c44c7260001795a62b34e0f00d",
+    ]),
+    ("crates/ai-memory-store-sqlite/src/storage/schema_guard.rs", &[
+        "2a1623f748fa98057d854d9296c93d2c",
+        "2a1623f748fa98057d854d9296c93d2c",
+        "56f1504e5da97bba74c9837114eb1501",
     ]),
     ("crates/ai-memory-test-support/src/proptest_guard.rs", &[
         "9a4c9e04fdce166621b29519f488e7dc",
@@ -1077,13 +1145,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/daemon_runtime_10292_tests.rs", &[
         "a6580e9398086bbe8cfed890ef918f89",
     ]),
-    ("src/embeddings.rs", &[
-        "4841b47f2ad5c2249e6508c91f98d959",
-        "674acfab181c37667143d69af4092519",
-        "674acfab181c37667143d69af4092519",
-        "138f23f7d749caa3b0f2ded88d72ede0",
-        "fb9897e86ca5d82781b0228125956fa3",
-    ]),
     ("src/enterprise_federation_posture.rs", &[
         "61f539b71bdb88701e919003a442bda5",
         "d43bab67a6067075ae06061c45c39033",
@@ -1094,27 +1155,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "062ce5dda8422008273dd0b5923b61d6",
         "c410a919b168064880a52a6b2aeeebce",
         "7578cbac85b1a089716479a0579741d2",
-    ]),
-    ("src/erasure/archive_sync.rs", &[
-        "7a4e6cb38770fda874e23d49d19ce2c6",
-        "f8aa11ae577de715ad91ae63129738d3",
-        "f8aa11ae577de715ad91ae63129738d3",
-    ]),
-    ("src/erasure/mod.rs", &[
-        "ff5f3a51c75761fdffe05e3f9e10cc4a",
-        "a83eeab2b18af12d52eccd61c98e8eda",
-    ]),
-    ("src/erasure/store.rs", &[
-        "ee5f71f7f7ae925925134decaed9a686",
-        "ee5f71f7f7ae925925134decaed9a686",
-        "c51d391e528116263816c1b726f6c271",
-        "f8aa11ae577de715ad91ae63129738d3",
-        "f8aa11ae577de715ad91ae63129738d3",
-        "f8aa11ae577de715ad91ae63129738d3",
-        "f8aa11ae577de715ad91ae63129738d3",
-        "d3eaad8ee61a8608faf109f49209f137",
-        "f8aa11ae577de715ad91ae63129738d3",
-        "f8aa11ae577de715ad91ae63129738d3",
     ]),
     ("src/failure_hook_tests/mod.rs", &[
         "124f2f498ed99de31d940f972a9aa885",
@@ -1237,10 +1277,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "f177c03f9ad4d72d80f4d4b63cc81f85",
         "63a42e553d4977f3f9ab5636550c15d4",
         "d861b9fd57b7767e53859c2576ce8a6e",
-    ]),
-    ("src/llm.rs", &[
-        "3cd3215da72bbe7c017f058132319393",
-        "6593acf831f3c9c4225b11aea1a43d2b",
     ]),
     ("src/log_paths.rs", &[
         "6e226757abbbee1ed19aff65dba0989e",
@@ -1409,44 +1445,8 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/recover/nag.rs", &[
         "157ccf7e32bc7bd4c0309465ed230c2b",
     ]),
-    ("src/reranker.rs", &[
-        "279d3f33831c7f9e48599d5a13a0fe33",
-        "5c78c8612245111eb6acb250f69f1d56",
-    ]),
-    ("src/storage/escalation_frame_reporting_8184_tests.rs", &[
-        "ebe2900f3f65dbed0528e518c0653cfa",
-        "ebe2900f3f65dbed0528e518c0653cfa",
-        "6f3f9453795dea78c4e6fe2e3a4ee640",
-        "6f3f9453795dea78c4e6fe2e3a4ee640",
-        "6f3f9453795dea78c4e6fe2e3a4ee640",
-        "c132e965ca149dcd17543a8c2d96ffa3",
-        "c132e965ca149dcd17543a8c2d96ffa3",
-        "c132e965ca149dcd17543a8c2d96ffa3",
-        "c132e965ca149dcd17543a8c2d96ffa3",
-    ]),
     ("src/storage/migrations/migrations_tests/mid_ladder_tests.rs", &[
         "9e64a637a30f24e7aa3d7bbd86aaef23",
-    ]),
-    ("src/storage/row_attest/seal.rs", &[
-        "ee5f71f7f7ae925925134decaed9a686",
-        "ee5f71f7f7ae925925134decaed9a686",
-    ]),
-    ("src/storage/row_attest/seal_tests.rs", &[
-        "5de90993a52abbe3a83c15a29db0974b",
-        "1581ba51fcedde947edb5a5288a38d9e",
-        "2c034ed2070dad9b4c20e79f48913754",
-        "8d373dec6b90b0acf63a0e28bb641295",
-        "8d373dec6b90b0acf63a0e28bb641295",
-        "8d373dec6b90b0acf63a0e28bb641295",
-        "a96b2be682710d8c9524c56586fb382d",
-        "23209e694abed853b0c90e7aa8e0dad5",
-        "abe6f565f3d9e08c92bbfefb996a939d",
-        "8a9647c44c7260001795a62b34e0f00d",
-    ]),
-    ("src/storage/schema_guard.rs", &[
-        "2a1623f748fa98057d854d9296c93d2c",
-        "2a1623f748fa98057d854d9296c93d2c",
-        "56f1504e5da97bba74c9837114eb1501",
     ]),
     ("src/storage/snapshot_dir_sync_10214_tests.rs", &[
         "24ace0ac31b31912655e43c76fc27652",

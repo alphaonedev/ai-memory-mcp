@@ -105,14 +105,14 @@ fn forget_receipt_1832_verify_round_trip() {
     let (id, ns, at) = ("mem-abc", "team/eng", "2026-07-15T00:00:00Z");
     let sig = sk.sign(&forget_tombstone_signable_bytes(id, ns, at));
 
-    let receipt = ForgetReceipt {
-        memory_id: id.to_string(),
-        namespace: ns.to_string(),
-        forgotten_at: at.to_string(),
-        agent_id: Some("ai:owner".to_string()),
-        signature: Some(sig.to_bytes().to_vec()),
-        signed: true,
-    };
+    let receipt = ForgetReceipt::for_test(
+        id.to_string(),
+        ns.to_string(),
+        at.to_string(),
+        Some("ai:owner".to_string()),
+        Some(sig.to_bytes().to_vec()),
+        true,
+    );
     assert_eq!(
         verify_forget_receipt(&receipt, &vk),
         ForgetReceiptVerdict::Valid,
@@ -137,11 +137,9 @@ fn forget_receipt_1832_verify_round_trip() {
     );
 
     // Unsigned receipt is never Valid.
-    let unsigned = ForgetReceipt {
-        signature: None,
-        signed: false,
-        ..receipt.clone()
-    };
+    let mut unsigned = receipt.clone();
+    unsigned.signature = None;
+    unsigned.signed = false;
     assert_eq!(
         verify_forget_receipt(&unsigned, &vk),
         ForgetReceiptVerdict::Unsigned,

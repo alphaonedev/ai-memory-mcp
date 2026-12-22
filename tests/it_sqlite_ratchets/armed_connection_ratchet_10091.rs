@@ -171,7 +171,7 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         WHY_TEST_FILE,
     ),
     (
-        "src/storage/migrations_attested_fixture_tests.rs",
+        "crates/ai-memory-store-sqlite/src/storage/migrations_attested_fixture_tests.rs",
         3,
         3,
         WHY_TEST_FILE,

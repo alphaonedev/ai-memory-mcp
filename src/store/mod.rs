@@ -23,6 +23,7 @@ pub(crate) mod sal_notify_hooks;
 pub(crate) use ai_memory_sal::sal_portability;
 pub(crate) use ai_memory_sal::sal_portability_dto;
 pub(crate) use ai_memory_sal::sal_quarantine;
+#[allow(unused_imports)]
 pub(crate) use ai_memory_sal::sal_record_stop;
 pub(crate) use ai_memory_sal::sal_reflect;
 pub(crate) use ai_memory_sal::sal_routine_plan;

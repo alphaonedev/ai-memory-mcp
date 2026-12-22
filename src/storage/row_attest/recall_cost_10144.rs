@@ -6,7 +6,7 @@
 
 #![cfg(test)]
 
-use super::*;
+use crate::storage::row_attest::{Count, probe};
 use std::cell::Cell;
 
 /// The isolated child this test runs in (the session signer is process-wide).
@@ -164,7 +164,7 @@ fn armed_recall_statement_cost_10144() {
     let path = dir.path().join("armed-10144.db");
     {
         let boot = crate::db::open(&path).expect("boot open");
-        register_and_bind_for_test(&boot, RECALL_COST_AGENT_10144, &kp);
+        super::register_and_bind_for_test(&boot, RECALL_COST_AGENT_10144, &kp);
     }
     assert_eq!(
         crate::identity::session_signer::install_for_lib_test(RECALL_COST_AGENT_10144, kp),
