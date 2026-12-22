@@ -476,12 +476,17 @@ impl PostgresStore {
         // supply explicit values on the input record. Federation
         // replays (peer-attested links) carry their own stamps so we
         // honour them when present so signatures still verify.
-        let now_utc = Utc::now();
+        let to_clock_err =
+            |e: ai_memory_core::models::write_clock::WriteClockError| StoreError::IntegrityFailed {
+                detail: e.to_string(),
+            };
+        let now_clock =
+            ai_memory_core::models::write_clock::WriteClock::now().map_err(to_clock_err)?;
 
         // #10414 N-1: a restored link with no `created_at` is refused with
         // the exact reason the SQLite write gives; it never lands "now". The
         // open transaction is dropped unwritten.
-        let created_at_dt = match (link.created_at.is_empty(), write) {
+        let created_at_clock = match (link.created_at.is_empty(), write) {
             (true, PgLinkWrite::Restore(..)) => {
                 return Ok((
                     ai_memory_core::models::AttestLevel::Unsigned.as_str(),
@@ -491,45 +496,51 @@ impl PostgresStore {
                     ai_memory_security::governance::audit::PendingAuditAnchor::none(),
                 ));
             }
-            (true, PgLinkWrite::Sign(_)) => now_utc,
-            (false, _) => parse_rfc3339_required(&link.created_at)?,
+            (true, PgLinkWrite::Sign(_)) => now_clock,
+            (false, _) => ai_memory_core::models::write_clock::WriteClock::from_caller(
+                ai_memory_core::models::field_names::CREATED_AT,
+                &link.created_at,
+            )
+            .map_err(to_clock_err)?,
         };
         // #10388 — a restored link keeps an absent valid_from absent; a fresh
         // link stamps now, as before.
-        let valid_from_dt = match (link.valid_from.as_deref(), write) {
-            (Some(s), _) if !s.is_empty() => Some(parse_rfc3339_required(s)?),
-            (_, PgLinkWrite::Sign(_)) => Some(now_utc),
+        let valid_from_clock = match (link.valid_from.as_deref(), write) {
+            (Some(s), _) if !s.is_empty() => Some(
+                ai_memory_core::models::write_clock::WriteClock::from_caller(
+                    ai_memory_core::models::field_names::VALID_FROM,
+                    s,
+                )
+                .map_err(to_clock_err)?,
+            ),
+            (_, PgLinkWrite::Sign(_)) => Some(now_clock),
             (_, PgLinkWrite::Restore(..)) => None,
         };
-        let valid_until_dt = match link.valid_until.as_deref() {
-            Some(s) if !s.is_empty() => Some(parse_rfc3339_required(s)?),
+        let valid_until_clock = match link.valid_until.as_deref() {
+            Some(s) if !s.is_empty() => Some(
+                ai_memory_core::models::write_clock::WriteClock::from_caller(
+                    ai_memory_core::models::field_names::VALID_UNTIL,
+                    s,
+                )
+                .map_err(to_clock_err)?,
+            ),
             _ => None,
         };
 
-        // v0.7.0.1 G3 — normalize the temporal-validity timestamps to
-        // microsecond precision BEFORE we both sign over them and
-        // commit them to PostgreSQL. PostgreSQL's `TIMESTAMPTZ` column
-        // stores microseconds since epoch — sub-microsecond digits are
-        // silently dropped at write time. If the canonical CBOR
-        // payload commits to a nanosecond-precision RFC3339 string,
-        // the verify path's `to_rfc3339()` of the read-back
-        // `DateTime<Utc>` produces a microsecond-precision string,
-        // changing the canonical CBOR bytes and invalidating the
-        // signature (HALT R1b S52). Truncating both ends to the same
-        // precision the column round-trips makes sign/verify byte-
-        // stable across the storage layer. SQLite stores TIMESTAMPTZ
-        // as RFC3339 TEXT and round-trips losslessly so the SQLite
-        // path is unaffected — the truncation is a no-op when the
-        // input is already microsecond-aligned.
-        // #3291 — `created_at` is now in the SignableLink pre-image, so
-        // it MUST be truncated before sign AND INSERT for the same
-        // round-trip reason as `valid_from`.
-        let created_at_dt = truncate_to_microseconds(created_at_dt);
-        let valid_from_dt = valid_from_dt.map(truncate_to_microseconds);
-        let valid_until_dt = valid_until_dt.map(truncate_to_microseconds);
-        let created_at_str = created_at_dt.to_rfc3339();
-        let valid_from_str = valid_from_dt.map(|t| t.to_rfc3339());
-        let valid_until_str = valid_until_dt.map(|t| t.to_rfc3339());
+        // v0.7.0.1 G3 / #10430 — WriteClock folds leap seconds, checks
+        // RFC3339_YEARS (0000..=9999), enforces the 64-byte cap, and floors
+        // to microsecond precision BEFORE signing and committing so the
+        // CBOR pre-image survives both SQLite and PostgreSQL round-trips.
+        let created_at_dt = created_at_clock.instant();
+        let valid_from_dt =
+            valid_from_clock.map(ai_memory_core::models::write_clock::WriteClock::instant);
+        let valid_until_dt =
+            valid_until_clock.map(ai_memory_core::models::write_clock::WriteClock::instant);
+        let created_at_str = created_at_clock.canonical();
+        let valid_from_str =
+            valid_from_clock.map(ai_memory_core::models::write_clock::WriteClock::canonical);
+        let valid_until_str =
+            valid_until_clock.map(ai_memory_core::models::write_clock::WriteClock::canonical);
 
         // Branch on the keypair: signed vs. unsigned. The signed path
         // computes the canonical CBOR + Ed25519 signature BEFORE the

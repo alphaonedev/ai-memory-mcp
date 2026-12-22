@@ -534,3 +534,103 @@ fn unknown_record_class_is_refused_at_parse_2210() {
         "an unknown top-level class must refuse to parse, not be dropped"
     );
 }
+
+#[test]
+fn import_refuses_bad_archived_and_namespace_meta_clocks_and_keeps_legacy_bytes_10417() {
+    let src = fresh_conn("wc10417-src-");
+    let dst = fresh_conn("wc10417-dst-");
+
+    // Bad archived_memories.archived_at is skipped (never lands).
+    let mut env = build_full_envelope(&src, "src", "2026-07-14T00:00:00Z").expect("export");
+    let bad_mem = memory_fixture("arch-bad-10417", "bad", "alice");
+    env.archived_memories
+        .push(crate::portability::dto::ArchivedMemoryDto {
+            memory: bad_mem.clone(),
+            archived_at: "not-a-clock".into(),
+            archive_reason: "ttl".into(),
+            embedding: None,
+            embedding_dim: None,
+            embedding_space: None,
+            original_tier: None,
+            original_expires_at: None,
+            atomised_into: None,
+            atom_of: None,
+            mentioned_entity_id: None,
+            kind_provenance: None,
+        });
+    let report = import_full_envelope(&dst, &env, &opts_trusted()).expect("per-row skip");
+    assert_eq!(report.invalid_skipped, 1);
+    assert_eq!(report.archived_memories, 0);
+
+    // Valid legacy Z bytes are preserved verbatim on archived_memories and namespace_meta.
+    let mut good_env = build_full_envelope(&src, "src", "2026-07-14T00:00:00Z").expect("export");
+    let mut legacy_mem = memory_fixture("arch-ok-10417", "ok", "alice");
+    legacy_mem.created_at = "2026-07-14T00:00:00Z".into();
+    legacy_mem.updated_at = "2026-07-14T00:00:00Z".into();
+    good_env
+        .archived_memories
+        .push(crate::portability::dto::ArchivedMemoryDto {
+            memory: legacy_mem,
+            archived_at: "2026-07-15T00:00:00Z".into(),
+            archive_reason: "ttl".into(),
+            embedding: None,
+            embedding_dim: None,
+            embedding_space: None,
+            original_tier: None,
+            original_expires_at: None,
+            atomised_into: None,
+            atom_of: None,
+            mentioned_entity_id: None,
+            kind_provenance: None,
+        });
+    good_env
+        .namespace_meta
+        .push(crate::portability::dto::NamespaceMetaDto {
+            namespace: "ns-legacy-10417".into(),
+            standard_id: None,
+            parent_namespace: None,
+            updated_at: "2026-07-14T00:00:00Z".into(),
+        });
+    let good_report = import_full_envelope(&dst, &good_env, &opts_trusted()).expect("good import");
+    assert_eq!(good_report.archived_memories, 1);
+    assert_eq!(good_report.namespace_meta, 1);
+    let stored_arch: (String, String) = dst
+        .query_row(
+            "SELECT created_at, archived_at FROM archived_memories WHERE id = 'arch-ok-10417'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("read archived");
+    assert_eq!(stored_arch.0, "2026-07-14T00:00:00Z");
+    assert_eq!(stored_arch.1, "2026-07-15T00:00:00Z");
+    let stored_ns: String = dst
+        .query_row(
+            "SELECT updated_at FROM namespace_meta WHERE namespace = 'ns-legacy-10417'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("read namespace_meta");
+    assert_eq!(stored_ns, "2026-07-14T00:00:00Z");
+
+    // Bad namespace_meta.updated_at refuses the import naming the namespace.
+    let mut bad_ns_env = build_full_envelope(&src, "src", "2026-07-14T00:00:00Z").expect("export");
+    bad_ns_env
+        .namespace_meta
+        .push(crate::portability::dto::NamespaceMetaDto {
+            namespace: "ns-bad-10417".into(),
+            standard_id: None,
+            parent_namespace: None,
+            updated_at: "garbage".into(),
+        });
+    let err = import_full_envelope(&dst, &bad_ns_env, &opts_trusted())
+        .expect_err("garbage namespace_meta updated_at must refuse");
+    assert!(err.to_string().contains("ns-bad-10417"), "got {err}");
+    let bad_count: i64 = dst
+        .query_row(
+            "SELECT COUNT(*) FROM namespace_meta WHERE namespace = 'ns-bad-10417'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count bad ns");
+    assert_eq!(bad_count, 0);
+}

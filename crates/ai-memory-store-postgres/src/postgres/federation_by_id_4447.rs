@@ -95,9 +95,27 @@ impl PostgresStore {
         // (source_id, target_id, relation) index makes duplicate
         // pushes a no-op (ON CONFLICT DO NOTHING), so retries and
         // peer-to-peer fanouts converge cleanly.
-        let created_at = parse_rfc3339_required(&link.created_at)?;
-        let valid_from = parse_rfc3339_opt(link.valid_from.as_deref());
-        let valid_until = parse_rfc3339_opt(link.valid_until.as_deref());
+        let parse_link_clock = |field: &'static str, raw: &str| {
+            ai_memory_core::models::write_clock::WriteClock::from_caller(field, raw)
+                .map(ai_memory_core::models::write_clock::WriteClock::instant)
+                .map_err(|e| StoreError::IntegrityFailed {
+                    detail: e.to_string(),
+                })
+        };
+        let created_at = parse_link_clock(
+            ai_memory_core::models::field_names::CREATED_AT,
+            &link.created_at,
+        )?;
+        let valid_from = link
+            .valid_from
+            .as_deref()
+            .map(|raw| parse_link_clock(ai_memory_core::models::field_names::VALID_FROM, raw))
+            .transpose()?;
+        let valid_until = link
+            .valid_until
+            .as_deref()
+            .map(|raw| parse_link_clock(ai_memory_core::models::field_names::VALID_UNTIL, raw))
+            .transpose()?;
 
         // v0.7.0.1 G4 — federation replay must keep the AGE
         // projection in sync with the SQL `memory_links` table the

@@ -249,9 +249,10 @@ WAKE_HUB_STALE_CLAUSE_LINKED = "lands in [#3468]"
 WAKE_HUB_FALLBACK_VERIFIER = "DenyAllVerifier"
 WAKE_HUB_LIB_MARKER = "Identity verification is a trait boundary"
 WAKE_HUB_HUBDEPS_MARKER = "Both default to the"
+WAKE_HUB_MOD_REL = ("crates", "ai-memory-engine", SRC_DIR, "wake_hub", "mod.rs")
 WAKE_HUB_SITES = (
     (SRC_DIR, "lib.rs"),
-    (SRC_DIR, "wake_hub", "mod.rs"),
+    WAKE_HUB_MOD_REL,
     ARCH_REF_REL,
 )
 
@@ -264,10 +265,11 @@ WAKE_SINK_OWN_INBOX_SENTENCE = (
     "the recipient's own inbox, which the delegation verifier (#3468) always grants; "
     "the namespace topics #3505 added are never used by the sink."
 )
+WAKE_SINK_MOD_REL = ("crates", "ai-memory-engine", SRC_DIR, "wake_sink", "mod.rs")
 WAKE_SINK_SITES = (
     ARCH_REF_REL,
-    (SRC_DIR, "wake_sink", "mod.rs"),
-    (SRC_DIR, "wake_sink", "uds.rs"),
+    WAKE_SINK_MOD_REL,
+    ("crates", "ai-memory-engine", SRC_DIR, "wake_sink", "uds.rs"),
 )
 
 # ---------------------------------------------------------------------------
@@ -340,13 +342,14 @@ STEM_MIN_LEN = 3
 
 
 def _rust_lines(text: str) -> List[str]:
-    """Mirror Rust ``str::lines()``: split strictly on LF and strip one trailing CR per line."""
+    """Mirror Rust ``str::lines()``: split strictly on LF and strip one trailing CR only from LF-terminated lines."""
     if not text:
         return []
     parts = text.split("\n")
-    if parts and parts[-1] == "":
+    if text.endswith("\n"):
         parts.pop()
-    return [p[:-1] if p.endswith("\r") else p for p in parts]
+        return [p[:-1] if p.endswith("\r") else p for p in parts]
+    return [p[:-1] if p.endswith("\r") else p for p in parts[:-1]] + [parts[-1]]
 
 
 def _reject_duplicate_json_keys(pairs: List[Tuple[str, object]]) -> Dict[str, object]:
@@ -832,7 +835,7 @@ def check_wake_hub_verifier_wording_7786(root: Path) -> None:
         if tok not in lib_para:
             raise GateFailure(f"lib.rs wake_hub doc missing {tok!r}: {lib_para}")
 
-    hubdeps_para = _paragraph_after(read_regular_text(root, (SRC_DIR, "wake_hub", "mod.rs")), WAKE_HUB_HUBDEPS_MARKER)
+    hubdeps_para = _paragraph_after(read_regular_text(root, WAKE_HUB_MOD_REL), WAKE_HUB_HUBDEPS_MARKER)
     for tok in (WAKE_HUB_FALLBACK_VERIFIER, "scoped", "fallback"):
         if tok not in hubdeps_para:
             raise GateFailure(f"HubDeps doc missing {tok!r}: {hubdeps_para}")
@@ -861,7 +864,7 @@ def check_wake_sink_scope_wording_7790(root: Path) -> None:
             if stale in collapsed:
                 raise GateFailure(f"{rel} still contains the stale clause {stale!r}")
 
-    mod_collapsed = _collapse_comment_text(read_regular_text(root, (SRC_DIR, "wake_sink", "mod.rs")))
+    mod_collapsed = _collapse_comment_text(read_regular_text(root, WAKE_SINK_MOD_REL))
     if WAKE_SINK_OWN_INBOX_SENTENCE not in mod_collapsed:
         raise GateFailure(
             f"wake_sink/mod.rs lacks the own-inbox sentence {WAKE_SINK_OWN_INBOX_SENTENCE!r}"
@@ -967,10 +970,20 @@ def check_fit_docs_b_false_claims_4000_4009(root: Path) -> None:
             raise GateFailure(f"#9017: {_rel_display(rel)} carries the false default claim form {found!r}")
 
     # #4000
-    storage_dir = Path(os.path.realpath(str(root))) / SRC_DIR / "storage"
-    if not storage_dir.is_dir():
+    real_root = Path(os.path.realpath(str(root)))
+    storage_dirs = [
+        real_root / rel
+        for rel in (Path(SRC_DIR) / "storage", Path("crates") / "ai-memory-store-sqlite" / SRC_DIR / "storage")
+        if (real_root / rel).is_dir()
+    ]
+    if not storage_dirs:
         raise UnusableInputError("storage source directory missing")
-    storage_rs = sorted(p for p in storage_dir.rglob("*.rs") if p.is_file() and not p.is_symlink())
+    storage_rs = sorted(
+        p
+        for d in storage_dirs
+        for p in d.rglob("*.rs")
+        if p.is_file() and not p.is_symlink()
+    )
     if not storage_rs:
         raise UnusableInputError("storage source directory holds zero .rs files")
     link_audit_warn = _flat_text("failed to append memory_link.created audit row")

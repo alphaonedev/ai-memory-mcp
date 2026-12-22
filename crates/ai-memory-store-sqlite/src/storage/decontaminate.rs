@@ -165,12 +165,13 @@ pub fn operator_dequarantine_with_key_sqlite(
         }
         Observed::NotContained => return Ok(false),
     }
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     let changed = tx.execute(
         "UPDATE memories SET lifecycle_state = ?1, updated_at = ?2, version = MIN(version, 9223372036854775806) + 1 \
          WHERE id = ?3 AND lifecycle_state = ?4",
         rusqlite::params![
             LifecycleState::Open.as_str(),
-            chrono::Utc::now().to_rfc3339(),
+            &now,
             id,
             LifecycleState::Quarantined.as_str(),
         ],
@@ -186,7 +187,7 @@ pub fn operator_dequarantine_with_key_sqlite(
         ph,
         agent_id.to_string(),
         action_kind.to_string(),
-        chrono::Utc::now().to_rfc3339(),
+        now,
         Some(&cause),
     );
     let anchor = crate::signed_events::append_signed_event_no_tx(&tx, &event)?;

@@ -4,7 +4,6 @@
 //! The caller-facing lifecycle transition writer ([`set_lifecycle_state`]),
 //! kept out of `storage/mod.rs` for its `qual_10` budget (f1 goal4 FC, #3266).
 
-use chrono::Utc;
 use rusqlite::{Connection, params};
 
 use super::{InvalidTransition, Result};
@@ -83,7 +82,12 @@ pub fn set_lifecycle_state(
         let n = conn.execute(
             "UPDATE memories SET lifecycle_state = ?1, updated_at = ?2, version = MIN(version, 9223372036854775806) + 1 \
              WHERE id = ?3 AND lifecycle_state = ?4",
-            params![state.as_str(), Utc::now().to_rfc3339(), id, current_str],
+            params![
+                state.as_str(),
+                crate::models::write_clock::WriteClock::now()?.canonical(),
+                id,
+                current_str
+            ],
         )?;
         if n == 0 {
             let moved_to: Option<String> = conn
@@ -101,4 +105,77 @@ pub fn set_lifecycle_state(
         }
         Ok(true)
     })
+}
+
+#[cfg(test)]
+mod write_clock_10416_tests {
+    use super::*;
+
+    fn fresh_conn(tag: &str) -> (tempfile::TempDir, Connection) {
+        let root = std::env::current_dir()
+            .unwrap_or_else(|_| std::path::PathBuf::from("."))
+            .join(".local-runs")
+            .join("w1-write-clock-10416");
+        std::fs::create_dir_all(&root).ok();
+        let dir = tempfile::Builder::new()
+            .prefix(tag)
+            .tempdir_in(&root)
+            .expect("tempdir");
+        let conn = crate::storage::connection::open(&dir.path().join("db.sqlite")).expect("open");
+        (dir, conn)
+    }
+
+    #[test]
+    fn server_minted_lifecycle_updated_at_is_microsecond_utc_10416() {
+        let (_dir, conn) = fresh_conn("lc-");
+        let mut mem = crate::models::Memory {
+            id: "m-10416".into(),
+            namespace: "global".into(),
+            title: "t".into(),
+            content: "c".into(),
+            created_at: "2026-07-14T00:00:00+00:00".into(),
+            updated_at: "2026-07-14T00:00:00+00:00".into(),
+            ..crate::models::Memory::default()
+        };
+        mem.lifecycle_state = crate::models::LifecycleState::Open;
+        crate::storage::insert(&conn, &mem).expect("insert");
+        assert!(
+            set_lifecycle_state(&conn, "m-10416", crate::models::LifecycleState::Active)
+                .expect("update")
+        );
+        let stored: String = conn
+            .query_row(
+                "SELECT updated_at FROM memories WHERE id = 'm-10416'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("select updated_at");
+        assert!(stored.ends_with("+00:00"), "expected +00:00, got {stored}");
+        let body = stored.strip_suffix("+00:00").expect("suffix");
+        if let Some((_, frac)) = body.split_once('.') {
+            assert!(
+                frac.len() <= 6,
+                "expected <= 6 fraction digits, got {stored}"
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_10416_storage_sites_do_not_call_raw_now_to_rfc3339() {
+        for (name, src) in [
+            (
+                "versioned_update_txn.rs",
+                include_str!("versioned_update_txn.rs"),
+            ),
+            ("decontaminate.rs", include_str!("decontaminate.rs")),
+            ("lifecycle_write.rs", include_str!("lifecycle_write.rs")),
+            ("update_delete.rs", include_str!("update_delete.rs")),
+        ] {
+            let needle = concat!("Utc::now().", "to_rfc3339()");
+            assert!(
+                !src.contains(needle),
+                "#10416 regression: {name} must use WriteClock::now()?.canonical(), not {needle}"
+            );
+        }
+    }
 }
