@@ -237,18 +237,21 @@ pub fn evaluate_skill_rollback(
     let Some(ref rollback_of) = target.rollback_target_id else {
         return RollbackDecision::NoRollbackTarget;
     };
+    let rb_trimmed = rollback_of.trim();
+    if rb_trimmed.is_empty() || rb_trimmed == target.current_skill_id.trim() {
+        return RollbackDecision::NoRollbackTarget;
+    }
 
     let bound = clamp_abs_fixed.saturating_abs();
-    let mut seen_family_keys: BTreeSet<(String, Vec<u8>)> = BTreeSet::new();
+    let mut seen_pubkeys: BTreeSet<Vec<u8>> = BTreeSet::new();
     let mut seen_families: BTreeSet<String> = BTreeSet::new();
-    let mut seen_non_llm: BTreeSet<(VerifierKind, Vec<u8>)> = BTreeSet::new();
 
     let mut independent_count: usize = 0;
     let mut negative_count: usize = 0;
     let mut net_delta_fixed: i64 = 0;
 
     for sample in samples {
-        if sample.verifier_pubkey.is_empty() {
+        if sample.verifier_pubkey.is_empty() || seen_pubkeys.contains(&sample.verifier_pubkey) {
             continue;
         }
         let counted = match sample.verifier_kind {
@@ -260,12 +263,16 @@ pub fn evaluate_skill_rollback(
                 if profile.is_hard_enforced() && !sample.family_attested {
                     continue;
                 }
-                let pair = (family.clone(), sample.verifier_pubkey.clone());
-                seen_family_keys.insert(pair) && seen_families.insert(family)
+                if !seen_families.insert(family) {
+                    continue;
+                }
+                seen_pubkeys.insert(sample.verifier_pubkey.clone());
+                true
             }
-            kind @ (VerifierKind::DeterministicTool
-            | VerifierKind::Sensor
-            | VerifierKind::Human) => seen_non_llm.insert((kind, sample.verifier_pubkey.clone())),
+            VerifierKind::DeterministicTool | VerifierKind::Sensor | VerifierKind::Human => {
+                seen_pubkeys.insert(sample.verifier_pubkey.clone());
+                true
+            }
         };
         if !counted {
             continue;
@@ -284,14 +291,14 @@ pub fn evaluate_skill_rollback(
             required: MIN_INDEPENDENT_OUTCOMES,
         };
     }
-    if negative_count * 2 <= independent_count {
+    if negative_count.saturating_mul(2) <= independent_count || net_delta_fixed >= 0 {
         return RollbackDecision::NotMajorityNegative {
             negative_count,
             independent_count,
         };
     }
     RollbackDecision::EligibleForwardAppend {
-        rollback_of: rollback_of.clone(),
+        rollback_of: rb_trimmed.to_string(),
         new_row_superseded_by_is_none: true,
         prior_row_superseded_by_new: true,
         independent_count,
@@ -336,5 +343,108 @@ mod tests {
         assert_eq!(brec.content_projection, "");
         assert_eq!(brec.sidecar_bytes.as_deref(), Some(&[1, 2, 3, 4][..]));
         assert_eq!(brec.verifier_model_family.as_deref(), Some("claude"));
+    }
+
+    #[test]
+    fn w1_s3_m2_single_pubkey_replay_blank_self_rollback_and_positive_net_delta_refused() {
+        let base = SkillEvolutionTarget {
+            current_skill_id: "sk-v2".to_string(),
+            rollback_target_id: Some("sk-v1".to_string()),
+            operator_signed: false,
+            quarantined_until_epoch_secs: None,
+        };
+        // Blank and self-rollback targets fail closed.
+        for bad in [Some("   "), Some("sk-v2")] {
+            let t = SkillEvolutionTarget {
+                rollback_target_id: bad.map(ToOwned::to_owned),
+                ..base.clone()
+            };
+            assert_eq!(
+                evaluate_skill_rollback(&t, &[], QuorumProfile::HardEnforced, 1_000, 60, 10_000),
+                RollbackDecision::NoRollbackTarget
+            );
+        }
+        // Single pubkey replaying across kinds & families only counts as 1.
+        let replay = [
+            SkillOutcomeSample {
+                verifier_kind: VerifierKind::DistinctModelFamily,
+                model_family: Some("claude".to_string()),
+                verifier_pubkey: b"pk-1".to_vec(),
+                family_attested: true,
+                pass: false,
+                score_delta_fixed: -1_000,
+            },
+            SkillOutcomeSample {
+                verifier_kind: VerifierKind::DistinctModelFamily,
+                model_family: Some("gemini".to_string()),
+                verifier_pubkey: b"pk-1".to_vec(),
+                family_attested: true,
+                pass: false,
+                score_delta_fixed: -1_000,
+            },
+            SkillOutcomeSample {
+                verifier_kind: VerifierKind::Human,
+                model_family: None,
+                verifier_pubkey: b"pk-1".to_vec(),
+                family_attested: false,
+                pass: false,
+                score_delta_fixed: -1_000,
+            },
+        ];
+        assert_eq!(
+            evaluate_skill_rollback(
+                &base,
+                &replay,
+                QuorumProfile::HardEnforced,
+                1_000,
+                60,
+                10_000
+            ),
+            RollbackDecision::InsufficientIndependentEvidence {
+                independent_count: 1,
+                required: 3,
+            }
+        );
+        // 2/3 fail but net_delta_fixed >= 0 MUST refuse rollback (W1-M2).
+        let pos_net = [
+            SkillOutcomeSample {
+                verifier_kind: VerifierKind::DistinctModelFamily,
+                model_family: Some("claude".to_string()),
+                verifier_pubkey: b"pk-a".to_vec(),
+                family_attested: true,
+                pass: false,
+                score_delta_fixed: -100,
+            },
+            SkillOutcomeSample {
+                verifier_kind: VerifierKind::DistinctModelFamily,
+                model_family: Some("gemini".to_string()),
+                verifier_pubkey: b"pk-b".to_vec(),
+                family_attested: true,
+                pass: false,
+                score_delta_fixed: -100,
+            },
+            SkillOutcomeSample {
+                verifier_kind: VerifierKind::DeterministicTool,
+                model_family: None,
+                verifier_pubkey: b"pk-c".to_vec(),
+                family_attested: false,
+                pass: true,
+                score_delta_fixed: 500,
+            },
+        ];
+        assert_eq!(
+            evaluate_skill_rollback(
+                &base,
+                &pos_net,
+                QuorumProfile::HardEnforced,
+                1_000,
+                60,
+                10_000
+            ),
+            RollbackDecision::NotMajorityNegative {
+                negative_count: 2,
+                independent_count: 3,
+            }
+        );
     }
 }

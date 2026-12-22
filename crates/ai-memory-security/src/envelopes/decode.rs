@@ -55,8 +55,8 @@ pub enum EnvelopeDecodeError {
     InvalidPresence,
     /// Boolean encoded as a value other than `0` or `1`.
     InvalidBool,
-    /// Unrecognized `VerifierKind` byte (`0x01..=0x04`).
-    UnknownVerifierKind(u8),
+    /// Unrecognized `VerifierKind` integer value (`1..=4`; full `u64` preserved).
+    UnknownVerifierKind(u64),
     /// Unrecognized `ClassificationLevel` token.
     UnknownClassification(String),
     /// Unconsumed trailing bytes remained after the record.

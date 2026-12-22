@@ -172,9 +172,10 @@ pub fn decode_skill_outcome_v1(bytes: &[u8]) -> Result<SkillOutcomeRecord, Envel
     let skill_id = r.read_text()?;
     let skill_version = r.read_uint()?;
     let vk_raw = r.read_uint()?;
-    let vk_byte = u8::try_from(vk_raw).map_err(|_| EnvelopeDecodeError::UnknownVerifierKind(0))?;
+    let vk_byte =
+        u8::try_from(vk_raw).map_err(|_| EnvelopeDecodeError::UnknownVerifierKind(vk_raw))?;
     let verifier_kind = VerifierKind::from_byte(vk_byte)
-        .map_err(|_| EnvelopeDecodeError::UnknownVerifierKind(vk_byte))?;
+        .map_err(|_| EnvelopeDecodeError::UnknownVerifierKind(vk_raw))?;
     let pass = r.read_bool()?;
     let metric_ref = r.read_text()?;
     let score_delta_fixed = r.read_i64()?;
@@ -332,6 +333,24 @@ mod tests {
         assert_eq!(
             decode_skill_outcome_v1(&raw),
             Err(EnvelopeDecodeError::UnknownVerifierKind(0x09))
+        );
+
+        // W1-S4: u64 > 255 must preserve full value (never conflated with 0).
+        let big_vk = encode(&CborItem::Array(vec![
+            CborItem::Text(SKILL_OUTCOME_V1_DOMAIN),
+            CborItem::Text("sk-1"),
+            CborItem::Uint(2),
+            CborItem::Uint(300),
+            CborItem::Uint(0),
+            CborItem::Text("bench"),
+            CborItem::int(-10),
+            CborItem::Text("gen-a"),
+            CborItem::Uint(0),
+            CborItem::Text("2026-12-22T00:00:00Z"),
+        ]));
+        assert_eq!(
+            decode_skill_outcome_v1(&big_vk),
+            Err(EnvelopeDecodeError::UnknownVerifierKind(300))
         );
     }
 }

@@ -145,9 +145,10 @@ pub fn decode_quorum_attest_v1(bytes: &[u8]) -> Result<QuorumAttestRecord, Envel
     let subject_kind = r.read_text()?;
     let subject_id = r.read_text()?;
     let vk_raw = r.read_uint()?;
-    let vk_byte = u8::try_from(vk_raw).map_err(|_| EnvelopeDecodeError::UnknownVerifierKind(0))?;
+    let vk_byte =
+        u8::try_from(vk_raw).map_err(|_| EnvelopeDecodeError::UnknownVerifierKind(vk_raw))?;
     let verifier_kind = VerifierKind::from_byte(vk_byte)
-        .map_err(|_| EnvelopeDecodeError::UnknownVerifierKind(vk_byte))?;
+        .map_err(|_| EnvelopeDecodeError::UnknownVerifierKind(vk_raw))?;
     let canonical_model_family = r.read_optional_text()?;
     let suite_tag = r.read_uint()?;
     let created_at = r.read_text()?;

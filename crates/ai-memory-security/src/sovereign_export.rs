@@ -82,8 +82,10 @@ pub struct ExportPermit {
 /// Fail-closed refusal reasons returned by [`sovereign_export_allowed`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportRefusal {
-    /// Row is `LOCAL-ONLY` and may not cross domain boundaries.
+    /// Row is `LOCAL-ONLY` and may not cross domain boundaries (or non-E1 channels).
     LocalOnlyBlocked,
+    /// Non-`LOCAL-ONLY` row jurisdiction does not match `target.origin_domain`.
+    JurisdictionOriginMismatch,
     /// Destination clearance does not dominate the row's `data_class`.
     InsufficientClearance,
     /// Cross-org export attempted without a `D11` agreement.
@@ -104,6 +106,7 @@ impl ExportRefusal {
     pub const fn tag(self) -> &'static str {
         match self {
             Self::LocalOnlyBlocked => "sovereign_local_only_blocked",
+            Self::JurisdictionOriginMismatch => "sovereign_jurisdiction_origin_mismatch",
             Self::InsufficientClearance => "sovereign_insufficient_clearance",
             Self::CrossOrgAgreementRequired => "sovereign_d11_required",
             Self::CrossOrgAgreementUnverified => "sovereign_d11_unverified",
@@ -123,16 +126,13 @@ impl fmt::Display for ExportRefusal {
 impl std::error::Error for ExportRefusal {}
 
 /// Returns `true` when `origin` and `target` are non-empty and identify the
-/// exact same `org:<trust_domain>` (case-insensitive ASCII).
+/// exact same `org:<trust_domain>` (symmetric ASCII case-insensitive prefix).
 #[must_use]
 pub fn is_intra_org(origin: &str, target: &str) -> bool {
     let o = origin.trim();
     let t = target.trim();
-    !o.is_empty()
-        && !t.is_empty()
-        && o.starts_with("org:")
-        && o.len() > 4
-        && o.eq_ignore_ascii_case(t)
+    let has_org_prefix = o.len() > 4 && o.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("org:"));
+    !o.is_empty() && !t.is_empty() && has_org_prefix && o.eq_ignore_ascii_case(t)
 }
 
 fn evaluate_strict(
@@ -146,12 +146,27 @@ fn evaluate_strict(
     }
 
     let intra_org = is_intra_org(target.origin_domain, target.target_domain);
-    if intra_org {
-        return Ok(true);
+    if row_class.is_local_only() {
+        // Legacy LOCAL-ONLY intra-org migration clearance is scoped strictly
+        // to E1Sync — never permitted on E2/E3/E4 or any cross-org export.
+        if intra_org && target.channel == ExportChannel::E1Sync {
+            return Ok(true);
+        }
+        return Err(ExportRefusal::LocalOnlyBlocked);
     }
 
-    if row_class.is_local_only() {
-        return Err(ExportRefusal::LocalOnlyBlocked);
+    // W1-S2/C2: a tagged row's jurisdiction MUST match target.origin_domain
+    // on BOTH intra-org and cross-org D11 paths (fail closed).
+    if !row_class
+        .jurisdiction
+        .trim()
+        .eq_ignore_ascii_case(target.origin_domain.trim())
+    {
+        return Err(ExportRefusal::JurisdictionOriginMismatch);
+    }
+
+    if intra_org {
+        return Ok(true);
     }
 
     let grant = agreement.ok_or(ExportRefusal::CrossOrgAgreementRequired)?;
@@ -373,5 +388,62 @@ mod tests {
             sovereign_export_allowed(&row, &t_e1_shadow, None, 1_800_000_000).unwrap();
         assert!(shadow_permit.shadow_would_deny);
         assert!(!shadow_permit.intra_org);
+    }
+
+    #[test]
+    fn w1_s2_blocks_cross_jurisdiction_and_local_only_non_e1_and_case_folds_org_prefix() {
+        // Symmetric ASCII case-insensitive org prefix matching.
+        assert!(is_intra_org("ORG:acme", "org:ACME"));
+        assert!(is_intra_org("Org:acme", "ORG:acme"));
+        assert!(!is_intra_org("ORG:", "org:"));
+        assert!(!is_intra_org("éé:x", "éé:x"));
+
+        // LOCAL-ONLY intra-org migration clearance is strictly E1Sync-only.
+        let local = ClassificationTuple::local_only_default();
+        for ch in [
+            ExportChannel::E2LatentA2a,
+            ExportChannel::E3ArrowFlight,
+            ExportChannel::E4ColdTier,
+        ] {
+            let same_org = make_target(
+                ch,
+                "ORG:acme",
+                "org:acme",
+                ClassificationLevel::Restricted,
+                false,
+            );
+            assert_eq!(
+                sovereign_export_allowed(&local, &same_org, None, 1_800_000_000),
+                Err(ExportRefusal::LocalOnlyBlocked)
+            );
+        }
+
+        // Non-LOCAL-ONLY row with mismatched jurisdiction MUST fail closed on
+        // BOTH intra-org and cross-org D11 paths.
+        let gamma_row =
+            ClassificationTuple::new("org:gamma", ClassificationLevel::Confidential, "standard");
+        let intra_mismatch = make_target(
+            ExportChannel::E1Sync,
+            "org:acme",
+            "org:acme",
+            ClassificationLevel::Restricted,
+            false,
+        );
+        assert_eq!(
+            sovereign_export_allowed(&gamma_row, &intra_mismatch, None, 1_800_000_000),
+            Err(ExportRefusal::JurisdictionOriginMismatch)
+        );
+        let cross_mismatch = make_target(
+            ExportChannel::E2LatentA2a,
+            "org:acme",
+            "org:beta",
+            ClassificationLevel::Restricted,
+            false,
+        );
+        let grant = valid_grant();
+        assert_eq!(
+            sovereign_export_allowed(&gamma_row, &cross_mismatch, Some(&grant), 1_800_000_000),
+            Err(ExportRefusal::JurisdictionOriginMismatch)
+        );
     }
 }

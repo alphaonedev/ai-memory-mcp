@@ -97,6 +97,10 @@ ALLOWED_FILES=(
     # mistral/gemini/…) ARE the routing key of the normalization,
     # exactly the `src/mine.rs::Format::Claude` vendor-keyed-enum precedent.
     "crates/ai-memory-security/src/identity/model_family.rs"
+    # v1.1.0 CV-B1 (#10765/#10806) — L0 SSOT `canonical_model_family` lifted
+    # from `model_family.rs` (which re-exports it). Same vendor-keyed routing
+    # table precedent.
+    "crates/ai-memory-core/src/models/verifier_kind.rs"
 )
 
 # Vendor identifiers to gate. Keep this list narrow — over-broad gates

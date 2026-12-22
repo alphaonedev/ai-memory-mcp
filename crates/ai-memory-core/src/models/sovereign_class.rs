@@ -113,6 +113,19 @@ impl ClassificationLevel {
         }
     }
 
+    /// Canonical wire parser matching ONLY the exact lowercase tokens
+    /// (`"public"`, `"internal"`, `"confidential"`, `"restricted"`) with zero
+    /// trimming, case-folding, or aliases (`W1-S4/C4`, `D11`).
+    ///
+    /// # Errors
+    /// Returns [`ClassificationError::UnknownLevel`] for any non-canonical input.
+    pub fn from_str_canonical(raw: &str) -> Result<Self, ClassificationError> {
+        Self::ALL
+            .into_iter()
+            .find(|lvl| lvl.as_str() == raw)
+            .ok_or_else(|| ClassificationError::UnknownLevel(raw.to_string()))
+    }
+
     /// Fail-closed parser mapping unknown/empty/typo tokens to
     /// [`Self::Restricted`] (`CV-B5`).
     #[must_use]

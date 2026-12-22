@@ -227,10 +227,11 @@ pub fn verify_crypto_erase_receipt_v1(
     signature: &[u8],
 ) -> Result<(), CryptoEraseReceiptError> {
     verify_suite_binding(enrolled_suite, r.suite_tag)?;
-    if r.cold_merkle_root.len() != ERASE_MERKLE_ROOT_LEN {
-        return Err(CryptoEraseReceiptError::InvalidMerkleRootLen);
-    }
-    if r.cold_merkle_root != expected_merkle_root {
+    let actual_root: [u8; ERASE_MERKLE_ROOT_LEN] = r
+        .cold_merkle_root
+        .try_into()
+        .map_err(|_| CryptoEraseReceiptError::InvalidMerkleRootLen)?;
+    if blake3::Hash::from(actual_root) != blake3::Hash::from(*expected_merkle_root) {
         return Err(CryptoEraseReceiptError::MerkleRootMismatch);
     }
     if !r.key_destroyed {

@@ -109,6 +109,10 @@ impl CrossOrgAgreementRecord {
 pub enum CrossOrgAgreementError {
     /// Agreement expired at `now_epoch_secs`.
     Expired,
+    /// Required field (`agreement_id`, `origin_domain`, `recipient_domain`) is blank.
+    InvalidAgreementField,
+    /// Origin and recipient domains match (cross-org agreement must be distinct orgs).
+    SelfOrgAgreement,
     /// Both signatures came from the same public key (dual distinct required).
     DuplicateOperatorKey,
     /// An operator key is not in the enrolled operator allowlist.
@@ -129,6 +133,8 @@ impl CrossOrgAgreementError {
     pub fn tag(&self) -> &'static str {
         match self {
             Self::Expired => "cross_org_agreement_expired",
+            Self::InvalidAgreementField => "cross_org_agreement_invalid_field",
+            Self::SelfOrgAgreement => "cross_org_agreement_self_org",
             Self::DuplicateOperatorKey => "cross_org_agreement_duplicate_operator",
             Self::OperatorNotEnrolled => "cross_org_agreement_operator_not_enrolled",
             Self::Suite(e) => e.tag(),
@@ -189,7 +195,7 @@ pub fn decode_cross_org_agreement_v1(
     let origin_domain = r.read_text()?;
     let recipient_domain = r.read_text()?;
     let class_str = r.read_text()?;
-    let max_data_class = ClassificationLevel::from_str_strict(&class_str)
+    let max_data_class = ClassificationLevel::from_str_canonical(&class_str)
         .map_err(|_| EnvelopeDecodeError::UnknownClassification(class_str))?;
     let expires_at_epoch_secs = r.read_uint()?;
     let suite_tag = r.read_uint()?;
@@ -251,8 +257,9 @@ fn verify_one_operator(
 /// operators** (`CV-B4`, ratified `3-0`).
 ///
 /// # Errors
-/// Returns [`CrossOrgAgreementError`] if expired, duplicate operator key,
-/// unenrolled operator, suite mismatch, malformed key/sig, or invalid sig.
+/// Returns [`CrossOrgAgreementError`] if expired, blank field, self-org,
+/// empty/duplicate operator key, unenrolled operator, suite mismatch,
+/// malformed key/sig, or invalid sig.
 pub fn verify_cross_org_agreement_v1(
     r: &CrossOrgAgreementV1<'_>,
     op1: &OperatorSignature<'_>,
@@ -260,10 +267,25 @@ pub fn verify_cross_org_agreement_v1(
     enrolled: &[EnrolledOperator<'_>],
     now_epoch_secs: u64,
 ) -> Result<(), CrossOrgAgreementError> {
+    if r.agreement_id.trim().is_empty()
+        || r.origin_domain.trim().is_empty()
+        || r.recipient_domain.trim().is_empty()
+    {
+        return Err(CrossOrgAgreementError::InvalidAgreementField);
+    }
+    if r.origin_domain
+        .trim()
+        .eq_ignore_ascii_case(r.recipient_domain.trim())
+    {
+        return Err(CrossOrgAgreementError::SelfOrgAgreement);
+    }
     if now_epoch_secs >= r.expires_at_epoch_secs {
         return Err(CrossOrgAgreementError::Expired);
     }
-    if op1.pubkey.is_empty() || op1.pubkey == op2.pubkey {
+    if op1.pubkey.is_empty() || op2.pubkey.is_empty() {
+        return Err(CrossOrgAgreementError::MalformedPublicKey);
+    }
+    if op1.pubkey == op2.pubkey {
         return Err(CrossOrgAgreementError::DuplicateOperatorKey);
     }
     let preimage = canonical_cbor_cross_org_agreement_v1(r);
@@ -372,5 +394,51 @@ mod tests {
                 .tag(),
             "suite_unknown_tag"
         );
+
+        // W1-S4: empty op2.pubkey, blank fields, and self-org fail closed.
+        let empty_op2 = OperatorSignature {
+            pubkey: &[],
+            ..op2.clone()
+        };
+        assert_eq!(
+            verify_cross_org_agreement_v1(&s, &op1, &empty_op2, &enrolled, 1_800_000_000),
+            Err(CrossOrgAgreementError::MalformedPublicKey)
+        );
+        let blank_id = CrossOrgAgreementV1 {
+            agreement_id: "   ",
+            ..s.clone()
+        };
+        assert_eq!(
+            verify_cross_org_agreement_v1(&blank_id, &op1, &op2, &enrolled, 1_800_000_000),
+            Err(CrossOrgAgreementError::InvalidAgreementField)
+        );
+        let self_org = CrossOrgAgreementV1 {
+            recipient_domain: "ORG:ALPHA",
+            ..s.clone()
+        };
+        assert_eq!(
+            verify_cross_org_agreement_v1(&self_org, &op1, &op2, &enrolled, 1_800_000_000),
+            Err(CrossOrgAgreementError::SelfOrgAgreement)
+        );
+
+        // W1-S4: D11 class token decode rejects whitespace, uppercase, and aliases.
+        for bad_class in ["sovereign", "CONFIDENTIAL", " public ", "public "] {
+            let mut arr = vec![
+                CborItem::Text(CROSS_ORG_AGREEMENT_V1_DOMAIN),
+                CborItem::Text("agr-1"),
+                CborItem::Text("org:alpha"),
+                CborItem::Text("org:beta"),
+                CborItem::Text(bad_class),
+                CborItem::Uint(1_900_000_000),
+                CborItem::Uint(SuiteId::Ed25519Sha256.tag()),
+            ];
+            let enc = encode(&CborItem::Array(arr.drain(..).collect()));
+            assert_eq!(
+                decode_cross_org_agreement_v1(&enc),
+                Err(EnvelopeDecodeError::UnknownClassification(
+                    bad_class.to_string()
+                ))
+            );
+        }
     }
 }

@@ -295,9 +295,8 @@ pub fn fold_independent_corroboration(
     claims: &[CorroborationClaim<'_>],
     profile: QuorumProfile,
 ) -> AntiEchoFoldResult {
-    let mut seen_family_keys: BTreeSet<(String, Vec<u8>)> = BTreeSet::new();
+    let mut seen_pubkeys: BTreeSet<Vec<u8>> = BTreeSet::new();
     let mut seen_families: BTreeSet<String> = BTreeSet::new();
-    let mut seen_non_llm: BTreeSet<(VerifierKind, Vec<u8>)> = BTreeSet::new();
 
     let mut effective_count: usize = 0;
     let mut collapsed_echo_count: usize = 0;
@@ -310,6 +309,10 @@ pub fn fold_independent_corroboration(
             collapsed_echo_count += 1;
             continue;
         }
+        if seen_pubkeys.contains(claim.verifier_pubkey) {
+            collapsed_echo_count += 1;
+            continue;
+        }
         match claim.verifier_kind {
             VerifierKind::DistinctModelFamily => {
                 let Some(family) = normalize_optional_model_family(claim.model_family) else {
@@ -317,28 +320,23 @@ pub fn fold_independent_corroboration(
                     missing_family_zero_weight_count += 1;
                     continue;
                 };
-                if !claim.family_attested {
-                    if profile.is_hard_enforced() {
-                        rejected_unattested_count += 1;
-                        continue;
-                    }
-                    unattested_family_advisory_count += 1;
+                if !claim.family_attested && profile.is_hard_enforced() {
+                    rejected_unattested_count += 1;
+                    continue;
                 }
-                let pair = (family.clone(), claim.verifier_pubkey.to_vec());
-                if !seen_family_keys.insert(pair) || !seen_families.insert(family) {
+                if !seen_families.insert(family) {
                     collapsed_echo_count += 1;
                     continue;
+                }
+                seen_pubkeys.insert(claim.verifier_pubkey.to_vec());
+                if !claim.family_attested {
+                    // W1-M1: count advisory acceptance only after echo dedup.
+                    unattested_family_advisory_count += 1;
                 }
                 effective_count += 1;
             }
-            kind @ (VerifierKind::DeterministicTool
-            | VerifierKind::Sensor
-            | VerifierKind::Human) => {
-                let key = (kind, claim.verifier_pubkey.to_vec());
-                if !seen_non_llm.insert(key) {
-                    collapsed_echo_count += 1;
-                    continue;
-                }
+            VerifierKind::DeterministicTool | VerifierKind::Sensor | VerifierKind::Human => {
+                seen_pubkeys.insert(claim.verifier_pubkey.to_vec());
                 effective_count += 1;
             }
         }
@@ -529,5 +527,56 @@ mod tests {
         assert_eq!(advisory.rejected_unattested_count, 0);
         assert_eq!(advisory.unattested_family_advisory_count, 1);
         assert!(advisory.requires_doctor_notice);
+    }
+
+    #[test]
+    fn w1_s3_single_pubkey_cannot_ballot_stuff_across_kinds_or_families_and_w1_m1() {
+        let claims = [
+            CorroborationClaim {
+                verifier_kind: VerifierKind::DistinctModelFamily,
+                model_family: Some("claude-opus-4"),
+                verifier_pubkey: b"same-pk",
+                family_attested: false,
+            },
+            // Same pubkey replaying as a different model family -> collapsed.
+            CorroborationClaim {
+                verifier_kind: VerifierKind::DistinctModelFamily,
+                model_family: Some("gemini-2.5-pro"),
+                verifier_pubkey: b"same-pk",
+                family_attested: false,
+            },
+            // Same pubkey replaying across non-LLM VerifierKinds -> collapsed.
+            CorroborationClaim {
+                verifier_kind: VerifierKind::Human,
+                model_family: None,
+                verifier_pubkey: b"same-pk",
+                family_attested: false,
+            },
+            CorroborationClaim {
+                verifier_kind: VerifierKind::DeterministicTool,
+                model_family: None,
+                verifier_pubkey: b"same-pk",
+                family_attested: false,
+            },
+            CorroborationClaim {
+                verifier_kind: VerifierKind::Sensor,
+                model_family: None,
+                verifier_pubkey: b"same-pk",
+                family_attested: false,
+            },
+            // Distinct key but same unattested family -> collapsed, NOT counted in advisory!
+            CorroborationClaim {
+                verifier_kind: VerifierKind::DistinctModelFamily,
+                model_family: Some("claude-haiku-4"),
+                verifier_pubkey: b"other-pk",
+                family_attested: false,
+            },
+        ];
+        let advisory =
+            fold_independent_corroboration(&claims, QuorumProfile::AdvisoryLocalSingleton);
+        assert_eq!(advisory.effective_count, 1);
+        assert_eq!(advisory.collapsed_echo_count, 5);
+        // W1-M1: only the 1 accepted non-echo unattested claim counts.
+        assert_eq!(advisory.unattested_family_advisory_count, 1);
     }
 }
