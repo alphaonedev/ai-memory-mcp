@@ -211,7 +211,7 @@ impl PostgresStore {
         }
         let now = Utc::now().timestamp();
         let plan =
-            crate::routines::materialization::plan(&routine, arguments, now, Some(&ctx.agent_id))
+            crate::store::sal_routine_plan::plan(&routine, arguments, now, Some(&ctx.agent_id))
                 .map_err(|detail| StoreError::IntegrityFailed { detail })?;
         super::pg_advisory_lock_action_edges(&mut tx)
             .await

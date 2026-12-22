@@ -300,10 +300,6 @@ pub fn record_sqlite_best_effort(
 /// closed the same way).
 pub use crate::models::sal_pure::agent_id_from_metadata_json;
 
-#[cfg(feature = "sal-postgres")]
-#[allow(unused_imports)]
-pub use crate::store::postgres::embed_skip as postgres;
-
 #[cfg(test)]
 mod tests {
     use super::*;

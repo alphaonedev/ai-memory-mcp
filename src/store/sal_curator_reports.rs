@@ -164,7 +164,7 @@ pub fn daily_rollup_memory(date: &str, bodies: &[Value], now: DateTime<Utc>) -> 
         // #2110 — substrate-authored write through a direct `db::insert`.
         metadata: serde_json::json!({
             "agent_id": crate::identity::sentinels::AI_CURATOR,
-            "why_trace": crate::storage::WHY_TRACE_SUBSTRATE_SYSTEM,
+            "why_trace": crate::models::vocab::WHY_TRACE_SUBSTRATE_SYSTEM,
         }),
         confidence_source: ConfidenceSource::CallerProvided,
         version: 1,
