@@ -4957,7 +4957,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "crates/ai-memory-store-sqlite/src/storage/escalation_deferral.rs",
         "TXN_FRAMES",
-        "type=4af0ce2f src::governance::audit::PendingAuditAnchor=22b1d5e1 src::governance::audit::PendingGenesisSkip=cf48d724 src::governance::audit::PendingWatermark=7061bdc8 src::storage::escalation_deferral::DeferredEscalation=75a03a25 src::storage::escalation_deferral::Frames=a5a77e15 src::storage::escalation_deferral::TxnFrame=13954030",
+        "type=4af0ce2f src::governance::audit::PendingAuditAnchor=22b1d5e1 src::governance::audit::PendingGenesisSkip=cf48d724 src::governance::audit::PendingWatermark=7061bdc8 crates/ai-memory-store-sqlite::src::storage::escalation_deferral::DeferredEscalation=75a03a25 crates/ai-memory-store-sqlite::src::storage::escalation_deferral::Frames=a5a77e15 crates/ai-memory-store-sqlite::src::storage::escalation_deferral::TxnFrame=13954030",
         r#"Foreign { root: "ai_memory_core", name: "Checkpoint" }"#,
         "a thread-local RefCell of frames; Checkpoint moved to ai_memory_core (pure L0, no lock)",
     ),

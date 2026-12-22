@@ -78,7 +78,7 @@ src/handlers/admin/agents.rs:issuer
 src/handlers/hook_subscribers.rs:AI_HTTP_INTERNAL
 src/handlers/http.rs:AI_HTTP_INTERNAL
 src/handlers/subscriptions.rs:SUBSCRIPTION_DISPATCH
-src/migrate.rs:AI_MIGRATE
+crates/ai-memory-store-sqlite/src/migrate.rs:AI_MIGRATE
 src/cli/stop.rs:AI_OPERATOR
 # #2121 — L2 transcript-recovery walker (recover_from_transcript_store): a
 # substrate re-store reading LOCAL host transcripts (CLI recover-previous-
