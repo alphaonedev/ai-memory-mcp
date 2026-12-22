@@ -65,8 +65,10 @@ fn sig_b64(kp: &keypair::AgentKeypair, mem: &Memory, agent_id: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(sign_for(kp, mem, agent_id))
 }
 
-fn legacy_attestation_key(pubkey_b64: String) -> crate::storage::AttestationPubkeyAt {
-    crate::storage::AttestationPubkeyAt {
+fn legacy_attestation_key(
+    pubkey_b64: String,
+) -> crate::models::pubkey_history::AttestationPubkeyAt {
+    crate::models::pubkey_history::AttestationPubkeyAt {
         candidate_pubkeys_b64: vec![pubkey_b64],
         history_exists: false,
     }
@@ -78,7 +80,7 @@ fn historical_candidate_verifier_requires_exactly_one_cryptographic_match_3464()
     let other = keypair::generate("ai:alice-other").expect("other");
     let mem = make_memory("candidate selection");
     let signature = sign_for(&signer, &mem, "ai:alice");
-    let candidates = crate::storage::AttestationPubkeyAt {
+    let candidates = crate::models::pubkey_history::AttestationPubkeyAt {
         candidate_pubkeys_b64: vec![other.public_base64(), signer.public_base64()],
         history_exists: true,
     };
@@ -94,7 +96,7 @@ fn historical_candidate_verifier_requires_exactly_one_cryptographic_match_3464()
         AttestLevel::AgentAttested
     );
 
-    let no_match = crate::storage::AttestationPubkeyAt {
+    let no_match = crate::models::pubkey_history::AttestationPubkeyAt {
         candidate_pubkeys_b64: vec![other.public_base64()],
         history_exists: true,
     };
@@ -108,7 +110,7 @@ fn historical_candidate_verifier_requires_exactly_one_cryptographic_match_3464()
         )
         .is_err()
     );
-    let ambiguous = crate::storage::AttestationPubkeyAt {
+    let ambiguous = crate::models::pubkey_history::AttestationPubkeyAt {
         candidate_pubkeys_b64: vec![signer.public_base64(), signer.public_base64()],
         history_exists: true,
     };
@@ -124,7 +126,7 @@ fn historical_candidate_verifier_requires_exactly_one_cryptographic_match_3464()
         .to_string()
         .contains("ambiguous")
     );
-    let corrupt = crate::storage::AttestationPubkeyAt {
+    let corrupt = crate::models::pubkey_history::AttestationPubkeyAt {
         candidate_pubkeys_b64: vec!["not-a-key".to_string(), signer.public_base64()],
         history_exists: true,
     };

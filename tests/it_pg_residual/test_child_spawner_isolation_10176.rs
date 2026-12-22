@@ -104,6 +104,7 @@ const SPAWNER_ALLOWLIST_10176: &[(&str, usize, &str)] = &[
         1,
         WHY_INTEGRATION_CHILD,
     ),
+    ("tests/common/isolated_child.rs", 1, WHY_INTEGRATION_CHILD),
     ("tests/common/pg_isolate.rs", 1, WHY_INTEGRATION_CHILD),
     ("tests/common/sandboxed_child.rs", 1, WHY_INTEGRATION_CHILD),
     (
@@ -857,6 +858,11 @@ const SILENCE_ROWS: &[Row] = &[
         path: "tests/acceptance/acceptance_nhi_sqlite.rs",
         count: 3,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/common/isolated_child.rs",
+        count: 1,
+        reason: "integration child: re-runs this test binary inside an env-cleared disk-backed sandbox (#7321, #10176, #10183)",
     },
     Row {
         path: "tests/common/legacy_cutoff_cli.rs",

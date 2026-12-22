@@ -16,7 +16,7 @@
 //! the test seam).
 
 use super::*;
-use crate::storage::snapshot_file::seam;
+use crate::durability::snapshot_fs::seam;
 use tempfile::TempDir;
 
 /// The words every not-durable report carries (the funnel's message).
@@ -274,8 +274,8 @@ fn ensure_error_10318(cause: EnsureCause10318, dir: &Path) -> anyhow::Error {
     match cause {
         EnsureCause10318::NotDurable => {
             let mut report = NotDurableReport::new();
-            report.note(crate::storage::snapshot_file::Durability::NotDurable(
-                crate::storage::snapshot_file::NotDurable::new(
+            report.note(crate::models::fs_durability::Durability::NotDurable(
+                crate::models::fs_durability::NotDurable::new(
                     "signing key",
                     &dir.join("ledger.key"),
                     dir,

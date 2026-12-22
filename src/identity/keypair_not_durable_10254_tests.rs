@@ -15,7 +15,7 @@
 //! the test seam).
 
 use super::*;
-use crate::storage::snapshot_file::seam;
+use crate::durability::snapshot_fs::seam;
 use tempfile::TempDir;
 
 /// The words every not-durable report carries (the funnel's message).

@@ -390,34 +390,4 @@ mod tests {
         // on its result — it is best-effort observability).
         tokio::task::yield_now().await;
     }
-
-    #[test]
-    fn emit_writes_one_verifiable_row() {
-        let dir = tempfile::Builder::new()
-            .prefix("spawn-audit-")
-            .tempdir()
-            .expect("tempdir");
-        let path = dir.path().join("audit.db");
-        {
-            let conn = crate::db::open(&path).expect("init db");
-            emit_spawn_audit(&conn, "git", CALLER_CLI_NAMESPACE_GIT).expect("emit");
-        }
-        let conn = crate::db::open(&path).expect("reopen");
-        let count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM signed_events WHERE event_type = ?1",
-                [PROCESS_SPAWN_AUDITED],
-                |r| r.get(0),
-            )
-            .expect("count spawn rows");
-        assert_eq!(count, 1, "exactly one process.spawn_audited row expected");
-        // The row is a first-class member of the chain — verify_audit_trail
-        // walks it and reports a clean, intact chain.
-        let report = crate::signed_events::verify_audit_trail(&conn, None, None).expect("verify");
-        assert!(report.chain_intact, "chain must be intact: {report:?}");
-        assert_eq!(
-            report.total_events, 1,
-            "the spawn row is counted: {report:?}"
-        );
-    }
 }

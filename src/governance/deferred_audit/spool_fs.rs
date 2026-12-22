@@ -710,7 +710,7 @@ fn apply_no_follow(options: &mut OpenOptions) {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 pub(super) fn current_euid_for_test() -> u32 {
     // SAFETY: geteuid has no preconditions and only reads credentials.
     unsafe { libc::geteuid() }

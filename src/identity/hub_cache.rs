@@ -301,7 +301,6 @@ const HUB_SNAPSHOT_WHAT: &str = "hub allowlist snapshot";
 mod tests {
     use super::*;
     use crate::models::wake_hub_allowlist::ALLOWLIST_FILE_VERSION;
-    use crate::wake_hub::allowlist_cache::RootBindAuthority;
 
     fn key_dir_with_daemon_key() -> tempfile::TempDir {
         use std::os::unix::fs::PermissionsExt as _;
@@ -312,53 +311,6 @@ mod tests {
             .expect("generate");
         crate::identity::keypair::save(&kp, dir.path()).expect("save");
         dir
-    }
-
-    /// ALLOWED: the producer row names the reserved principal, carries THIS
-    /// host's daemon public key, and states its provenance honestly.
-    #[test]
-    fn the_producer_row_binds_the_reserved_name_to_the_daemon_public_key_3469() {
-        let dir = key_dir_with_daemon_key();
-        let expected = crate::identity::keypair::load_public(
-            crate::identity::keypair::DAEMON_KEYPAIR_LABEL,
-            dir.path(),
-        )
-        .expect("load public");
-        let now = chrono::Utc::now().to_rfc3339();
-
-        let row = daemon_producer_entry(dir.path(), &now).expect("derive the producer row");
-        assert_eq!(row.agent_id, crate::identity::sentinels::WAKE_HUB_PRODUCER);
-        assert_eq!(
-            row.pubkey_b64,
-            crate::identity::keypair::encode_public_base64(&expected)
-        );
-        assert_eq!(row.bind_authority, DAEMON_KEY_DIR_AUTHORITY);
-        // #3540 — the stamp is the KEY's bind instant, not the publish
-        // instant, and it never runs past the snapshot it rides in.
-        assert_eq!(
-            row.bound_at,
-            crate::identity::keypair::public_key_bound_at(
-                crate::identity::keypair::DAEMON_KEYPAIR_LABEL,
-                dir.path()
-            )
-            .expect("the staged key has a bind instant")
-            .to_rfc3339()
-        );
-        assert!(
-            chrono::DateTime::parse_from_rfc3339(&row.bound_at).expect("RFC3339 bound_at")
-                <= chrono::DateTime::parse_from_rfc3339(&now).expect("RFC3339 now"),
-            "bound_at must never be later than the snapshot instant, or the hub refuses \
-             the whole file"
-        );
-        assert!(row.revoked_keys.is_empty());
-        // And the hub accepts that authority for this principal only.
-        let authority = RootBindAuthority::from_column(&row.bind_authority);
-        assert!(authority.may_delegate_for(&row.agent_id));
-        assert!(!authority.may_delegate_for("ai:alice"));
-        assert!(
-            !authority.may_delegate(),
-            "the row must not claim a proven authority it does not have"
-        );
     }
 
     /// DENIED: no daemon key on this host means no row — an operator asking to

@@ -627,7 +627,7 @@ mod tests {
 
     /// How many directory fsyncs `op` makes on a clean run (#10254).
     fn dir_syncs_of_10254(op: impl FnOnce()) -> u32 {
-        use crate::storage::snapshot_file::seam;
+        use crate::durability::snapshot_fs::seam;
         seam::reset();
         op();
         u32::try_from(seam::take_dir_syncs().len()).expect("a handful of directory syncs")
@@ -639,7 +639,7 @@ mod tests {
     /// durable"; the minted key loads with its escrow beside it.
     #[test]
     fn mint_dir_sync_failure_finishes_priv_escrow_and_pub_10254() {
-        use crate::storage::snapshot_file::seam;
+        use crate::durability::snapshot_fs::seam;
         let clean = dir_syncs_of_10254(|| {
             let dir = sandbox();
             mint_recovery_keypair(dir.path(), &dir.path().join("recovery.key")).expect("mint");
@@ -689,7 +689,7 @@ mod tests {
     /// writes the `.pub`, then reports; the restored key loads byte-identical.
     #[test]
     fn recovery_dir_sync_failure_finishes_priv_and_pub_10254() {
-        use crate::storage::snapshot_file::seam;
+        use crate::durability::snapshot_fs::seam;
         let setup = |dir: &Path| -> (String, [u8; 32]) {
             let out = dir.join("recovery.key");
             mint_recovery_keypair(dir, &out).expect("mint recovery key");
@@ -766,7 +766,7 @@ mod tests {
     /// rerun sees it enrolled.
     #[test]
     fn enroll_dir_sync_failure_reports_and_keeps_the_key_10214() {
-        use crate::storage::snapshot_file::seam;
+        use crate::durability::snapshot_fs::seam;
         let public = foreign_recovery_pub_10214();
         let clean = dir_syncs_of_10254(|| {
             let dir = sandbox();
@@ -800,7 +800,7 @@ mod tests {
     /// disk and a rerun sees it present.
     #[test]
     fn ensure_escrow_dir_sync_failure_reports_and_keeps_the_escrow_10214() {
-        use crate::storage::snapshot_file::seam;
+        use crate::durability::snapshot_fs::seam;
         let setup = |dir: &Path| -> String {
             let agent = format!("ai:escrow-10214-{}", uuid::Uuid::new_v4().simple());
             drop(get_or_create_keypair_in(&agent, dir).expect("mint without recovery key"));
@@ -844,7 +844,7 @@ mod tests {
     /// matches the `.priv` and a rerun has nothing to repair.
     #[test]
     fn repair_public_half_dir_sync_failure_reports_and_keeps_the_pub_10214() {
-        use crate::storage::snapshot_file::seam;
+        use crate::durability::snapshot_fs::seam;
         let setup = |dir: &Path| -> (String, Vec<u8>) {
             let agent = format!("ai:escrow-10214-p-{}", uuid::Uuid::new_v4().simple());
             let kp = get_or_create_keypair_in(&agent, dir).expect("mint");

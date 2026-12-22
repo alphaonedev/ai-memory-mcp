@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{support_tests::*, *};
-use crate::storage::record_forensic_sink_unavailable;
 
 #[test]
 fn a_future_dated_file_is_never_the_chain_tail_4203() {
@@ -552,71 +551,6 @@ fn init_returns_the_typed_error_and_installs_no_sink_4199() {
     );
     assert_eq!(std::fs::read(&p).unwrap(), b"not a forensic row\n");
     assert!(!is_enabled(), "no sink is installed");
-}
-
-/// #4199 (f2r review of 15fde1499) — a stuck tail appends ONE row, not
-/// one per invocation; a different `(path, cause)` is a new outage.
-#[test]
-fn outage_row_is_deduplicated_per_path_and_cause_4199() {
-    let tmp = TempDir::new().unwrap();
-    let db = tmp.path().join("m.db");
-    drop(crate::storage::open(&db).unwrap());
-    let a = outage("/x/forensic-2026-07-31.jsonl", "no parseable row");
-    assert_eq!(
-        record_forensic_sink_unavailable(&db, &a).unwrap(),
-        OutageRecord::Recorded
-    );
-    assert_eq!(
-        record_forensic_sink_unavailable(&db, &a).unwrap(),
-        OutageRecord::Duplicate
-    );
-    let b = outage("/x/forensic-2026-07-31.jsonl", "permission denied");
-    assert_eq!(
-        record_forensic_sink_unavailable(&db, &b).unwrap(),
-        OutageRecord::Recorded
-    );
-    let conn = crate::storage::open_unmigrated(&db).unwrap();
-    assert_eq!(outage_rows(&conn), 2);
-}
-
-/// f2r review of 36253cab6 — the dedupe window is one UTC day: a recurrence
-/// of the same `(path, cause)` on a later day is attested again.
-#[test]
-fn outage_dedupe_does_not_outlive_its_day_4199() {
-    let tmp = TempDir::new().unwrap();
-    let db = tmp.path().join("m.db");
-    let conn = crate::storage::open(&db).unwrap();
-    let a = outage("/x/forensic-2026-07-31.jsonl", "no parseable row");
-    assert!(emit_forensic_sink_unavailable_on(&conn, &a, "2026-07-31").unwrap());
-    assert!(!emit_forensic_sink_unavailable_on(&conn, &a, "2026-07-31").unwrap());
-    assert!(emit_forensic_sink_unavailable_on(&conn, &a, "2026-08-01").unwrap());
-    assert_eq!(outage_rows(&conn), 2);
-}
-
-/// #4199 (f2r review of 15fde1499) — the recorder never creates,
-/// bootstraps or migrates a store: an absent file stays absent and an
-/// un-bootstrapped one gains no table.
-#[test]
-fn outage_recorder_never_creates_or_migrates_a_store_4199() {
-    let tmp = TempDir::new().unwrap();
-    let err = outage("/x/f.jsonl", "unreadable");
-    let absent = tmp.path().join("absent.db");
-    assert!(matches!(
-        record_forensic_sink_unavailable(&absent, &err).unwrap(),
-        OutageRecord::Skipped(_)
-    ));
-    assert!(!absent.exists(), "an absent store is not created");
-    let empty = tmp.path().join("empty.db");
-    std::fs::write(&empty, b"").unwrap();
-    assert!(matches!(
-        record_forensic_sink_unavailable(&empty, &err).unwrap(),
-        OutageRecord::Skipped(_)
-    ));
-    let conn = crate::storage::open_unmigrated(&empty).unwrap();
-    let tables: i64 = conn
-        .query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(tables, 0, "an un-bootstrapped store is not bootstrapped");
 }
 
 #[test]

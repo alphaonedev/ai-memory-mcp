@@ -203,6 +203,7 @@ const START_ROWS: &[(&str, usize)] = &[
     ("src/spawn_audit.rs", 6),
     ("src/test_support.rs", 1),
     ("tests/acceptance/acceptance_nhi_sqlite.rs", 3),
+    ("tests/common/isolated_child.rs", 1),
     ("tests/common/legacy_cutoff_cli.rs", 1),
     ("tests/common/mcp_stdio_child.rs", 1),
     ("tests/common/sandboxed_child.rs", 1),

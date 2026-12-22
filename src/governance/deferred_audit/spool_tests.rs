@@ -258,50 +258,6 @@ fn journal_rejects_symlink_ancestor_inside_sticky_directory() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn recovery_rejects_nonprivate_legacy_journal_without_import_or_repair() {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let dir = fresh_tempdir();
-    let db_path = dir.path().join("nonprivate-legacy.db");
-    let _ = crate::db::open(&db_path).expect("init db");
-    let journal_path = deferred_audit_journal_path(&db_path);
-    let mut planted = DeferredAuditEvent::from_refusal(
-        "agent:planted-legacy",
-        &refusal_action(),
-        &refusal_decision(),
-    )
-    .unwrap();
-    planted.occurrence_id = None;
-    std::fs::write(
-        &journal_path,
-        journal_frame(&planted.canonical_bytes().unwrap()).unwrap(),
-    )
-    .unwrap();
-    std::fs::set_permissions(&journal_path, std::fs::Permissions::from_mode(0o666)).unwrap();
-
-    assert!(recover_deferred_audit(&journal_path, &db_path).is_err());
-    assert_eq!(
-        std::fs::metadata(&journal_path)
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o666,
-        "an exposed journal must fail closed, not be repaired and replayed"
-    );
-    let conn = crate::db::open(&db_path).unwrap();
-    let imported: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM signed_events WHERE event_type = ?1 AND agent_id = ?2",
-            rusqlite::params![GOVERNANCE_REFUSAL_EVENT_TYPE, planted.agent_id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(imported, 0);
-}
-
 #[test]
 fn journal_quota_refuses_unjournaled_queue_delivery() {
     let dir = fresh_tempdir();

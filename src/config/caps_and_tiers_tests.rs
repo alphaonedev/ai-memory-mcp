@@ -94,7 +94,7 @@ fn tier_llm_model_is_agnostic_gate() {
     // model-named identifier.
     assert_eq!(
         default_tier_llm_model(),
-        backend_default_model(crate::llm::BACKEND_OLLAMA)
+        backend_default_model(crate::config::backend_models::BACKEND_OLLAMA)
     );
 }
 

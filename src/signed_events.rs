@@ -146,6 +146,56 @@ pub(crate) mod checkpoint_sql;
 mod cutoff_mint;
 pub(crate) mod lineage_sql;
 pub(crate) mod record_stop_gate;
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod record_stop_gate_test_support {
+    pub use super::checkpoint_sql::insert_gated as insert_checkpoint_gated;
+    use std::path::{Path, PathBuf};
+
+    pub use super::record_stop_gate::{
+        SCOPE_RECORD_AND_READ_PLANE, SCOPE_RECORD_PLANE, WriteGateError,
+    };
+
+    #[must_use]
+    pub fn conn_key(conn: &rusqlite::Connection) -> PathBuf {
+        super::record_stop_gate::conn_key(conn)
+    }
+
+    pub fn engage_flag_for_key(key: &Path, issued_by: &str, scope: &str) {
+        super::record_stop_gate::flag_for_key(key).engage(issued_by, scope);
+    }
+
+    pub fn release_flag_for_key(key: &Path) {
+        super::record_stop_gate::flag_for_key(key).release();
+    }
+
+    pub fn gate_storage_conn_rusqlite(
+        conn: &rusqlite::Connection,
+        map_gate_err: fn(WriteGateError) -> rusqlite::Error,
+    ) -> rusqlite::Result<()> {
+        super::record_stop_gate::gate_storage_conn_rusqlite(conn, map_gate_err)
+    }
+
+    #[must_use]
+    pub fn write_gate_err_to_rusqlite(e: WriteGateError) -> rusqlite::Error {
+        super::record_stop_gate::write_gate_err_to_rusqlite(e)
+    }
+
+    pub fn gate_read_conn_l1(conn: &rusqlite::Connection) -> Result<(), WriteGateError> {
+        super::record_stop_gate::gate_read_conn_l1(conn)
+    }
+
+    pub fn gate_l1_write_conn(conn: &rusqlite::Connection) -> Result<(), WriteGateError> {
+        super::record_stop_gate::gate_l1_write_conn(conn)
+    }
+
+    pub fn gate_l1_write_conn_without_schema_gate(
+        conn: &rusqlite::Connection,
+    ) -> Result<(), WriteGateError> {
+        super::record_stop_gate::gate_l1_write_conn_with_schema_gate(conn, None)
+    }
+}
 mod row_signature;
 mod verdicts;
 mod witness_emit;

@@ -629,43 +629,4 @@ mod tests {
             Some(ForbiddenExportClass::MasterThresholdSecret)
         );
     }
-
-    #[test]
-    fn screen_audited_emits_refusal_and_returns_class() {
-        let conn = crate::storage::open(std::path::Path::new(":memory:")).expect("open");
-        let v = json!({"content": "-----BEGIN RSA PRIVATE KEY-----\nx\n-----END"});
-        let class = screen_export_value_audited(&conn, "memories/x.json", "daemon", &v);
-        assert_eq!(class, Some(ForbiddenExportClass::PrivateKeyMaterial));
-
-        let count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM signed_events WHERE event_type = ?1",
-                rusqlite::params![
-                    crate::signed_events::event_types::EXPORT_FORBIDDEN_CLASS_REFUSED
-                ],
-                |r| r.get(0),
-            )
-            .expect("count refusal rows");
-        assert_eq!(count, 1, "exactly one signed refusal row emitted");
-    }
-
-    #[test]
-    fn screen_audited_clean_record_emits_nothing() {
-        let conn = crate::storage::open(std::path::Path::new(":memory:")).expect("open");
-        let v = json!({"content": "ordinary memory"});
-        assert_eq!(
-            screen_export_value_audited(&conn, "memories/y.json", "daemon", &v),
-            None
-        );
-        let count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM signed_events WHERE event_type = ?1",
-                rusqlite::params![
-                    crate::signed_events::event_types::EXPORT_FORBIDDEN_CLASS_REFUSED
-                ],
-                |r| r.get(0),
-            )
-            .expect("count refusal rows");
-        assert_eq!(count, 0, "clean record emits no refusal row");
-    }
 }

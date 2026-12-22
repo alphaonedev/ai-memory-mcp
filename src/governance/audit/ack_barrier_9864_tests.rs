@@ -281,16 +281,6 @@ fn a_forgotten_failure_still_refuses_an_older_mark_9864() {
     assert_eq!(ledger.wait(later, Duration::ZERO).map(drop), Ok(()));
 }
 
-/// The barrier deadline sits between the forensic lock budget (a healthy
-/// append that met a contended lock still confirms) and the `mcp` stop's
-/// in-flight budget (a refused request is answered before it is fenced).
-#[test]
-fn the_deadline_sits_between_the_lock_budget_and_the_stop_budget() {
-    assert!(FORENSIC_LOCK_BUDGET < ACK_BARRIER_DEADLINE);
-    assert!(ACK_BARRIER_DEADLINE < crate::mcp::shutdown::IN_FLIGHT_BUDGET);
-    assert_eq!(ACK_BARRIER_DEADLINE, Duration::from_secs(5));
-}
-
 /// Inline mode (every process but `serve` and `mcp`): the row is in the file
 /// when `append_row` returns, so a kill right after it loses nothing.
 #[test]

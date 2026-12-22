@@ -740,8 +740,12 @@ pub fn audit_watermark_exoneration_authenticated(
     false
 }
 
-#[cfg(test)]
-pub(crate) fn forensic_sink_test_lock() -> &'static std::sync::Mutex<()> {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn forensic_sink_test_lock() -> &'static std::sync::Mutex<()> {
     static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| std::sync::Mutex::new(()))
 }
@@ -774,11 +778,10 @@ use {
     self::keys::{LAST_WITNESSED_SEQ, signing_key_load_is_absent},
     self::payload::{FORENSIC_IDENT_MAX_LEN, ident_downgrade_reason},
     self::roles::{role_key_dir, witness_resolution_json},
-    self::rollback::{AnchorScan, anchor_log_has_a_line, scan_head_anchor_log},
+    self::rollback::anchor_log_has_a_line,
     self::tail::{
-        CHAIN_TAIL_WINDOW_BYTES, FileTail, emit_forensic_sink_unavailable_on, read_chain_tail,
-        read_chain_tail_as_of, read_chain_tail_from_suffix, read_chain_tail_full_scan,
-        read_file_tail,
+        CHAIN_TAIL_WINDOW_BYTES, FileTail, read_chain_tail, read_chain_tail_as_of,
+        read_chain_tail_from_suffix, read_chain_tail_full_scan, read_file_tail,
     },
     self::writer::{
         WriteOp, background_writer_enabled, drain_writer, exit_drain_follow_up, write_batch,
@@ -793,8 +796,6 @@ use {
     std::path::PathBuf,
 };
 
-#[cfg(test)]
-mod head_anchor_scan_bound_10384_tests;
 #[cfg(test)]
 mod payload_tests;
 #[cfg(test)]

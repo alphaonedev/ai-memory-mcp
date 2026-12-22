@@ -49,6 +49,9 @@ use crate::runtime_context::RuntimeContext;
 
 mod fail_closed;
 mod sink;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support;
 mod types;
 mod verify;
 
@@ -691,17 +694,48 @@ pub(super) fn crash_snapshot(point: &str, trail: Option<&Path>) {
     }
 }
 
-/// Process-wide lock serialising any test that installs or removes the
-/// global audit sink. The sink lives on the shared [`RuntimeContext`],
-/// so tests across modules (audit's own + the `mcp` dispatch tests that
-/// exercise `capture_lag` emission) MUST hold this for their duration or
-/// they stomp each other's buffers and hash chains.
-#[cfg(test)]
-pub(crate) fn sink_test_lock() -> std::sync::MutexGuard<'static, ()> {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use fail_closed::{force_on_for_test, reset_probe_clock_for_test};
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn sink_test_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| std::sync::Mutex::new(()))
         .lock()
         .unwrap_or_else(|p| p.into_inner())
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn init_for_test_with_writer_for_it(writer: Box<dyn std::io::Write + Send>) {
+    let sink = sink::AuditSink {
+        inner: std::sync::Mutex::new(sink::SinkInner {
+            writer,
+            last_hash: CHAIN_HEAD_PREV_HASH.to_string(),
+            path: None,
+            seq_mark: None,
+            trail: None,
+            torn: None,
+        }),
+        redact_content: true,
+    };
+    let audit = &crate::runtime_context::RuntimeContext::global().audit;
+    audit.sequence.store(0, std::sync::atomic::Ordering::SeqCst);
+    if let Ok(mut guard) = audit.sink.write() {
+        *guard = Some(std::sync::Arc::new(sink));
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn shutdown_for_test_for_it() {
+    let audit = &crate::runtime_context::RuntimeContext::global().audit;
+    if let Ok(mut guard) = audit.sink.write() {
+        *guard = None;
+    }
+    audit.sequence.store(0, std::sync::atomic::Ordering::SeqCst);
 }
 
 #[cfg(all(test, unix))]
@@ -723,9 +757,6 @@ mod write_ahead_4299_tests;
 
 #[cfg(test)]
 mod verify_snapshot_4332_tests;
-
-#[cfg(test)]
-mod fail_closed_4400_tests;
 
 #[cfg(test)]
 mod latch_isolation_7321_tests;

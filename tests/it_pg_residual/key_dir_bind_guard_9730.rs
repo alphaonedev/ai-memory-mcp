@@ -1330,6 +1330,12 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: SANDBOX_USER,
     },
     SiteRow {
+        file: "tests/common/isolated_child.rs",
+        site: "mod isolated_child::fn spawn_inner",
+        op: Op::Child,
+        reason: CHILD,
+    },
+    SiteRow {
         file: "tests/common/key_dir_sandbox.rs",
         site: "#[cfg(feature = \"sal\")] mod key_dir_sandbox::fn pin",
         op: Op::Use,
@@ -2314,6 +2320,12 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: CHILD,
     },
     SiteRow {
+        file: "tests/it_sqlite_auth_identity/identity_hub_delegation_wire.rs",
+        site: "mod identity_hub_delegation_wire::fn key_dir_with_daemon_key",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
         file: "tests/it_sqlite_core/security_profile_prerun_2386.rs",
         site: "mod security_profile_prerun_2386::fn below_floor_abort_still_fires_after_relocation_2386",
         op: Op::Child,
@@ -3040,6 +3052,12 @@ const ALLOWED_FRAGMENTS: &[FragmentRow] = &[
     FragmentRow {
         file: "src/governance/audit.rs",
         site: "mod governance::mod audit::fn last_audit_watermark",
+        text: "AI_MEMORY_WITNESS_@K@",
+        reason: SIBLING,
+    },
+    FragmentRow {
+        file: "tests/common/isolated_child.rs",
+        site: "mod isolated_child::fn spawn_inner",
         text: "AI_MEMORY_WITNESS_@K@",
         reason: SIBLING,
     },
@@ -6156,7 +6174,7 @@ fn every_row_has_a_reason_9730() {
 /// Wall-clock ceiling for one scan of the whole tracked tree.
 const TREE_WALL_CLOCK_CEILING: Duration = Duration::from_secs(300);
 /// Rows of `ALLOWED_SITES`; a new row changes this pin in the same commit.
-const ALLOWED_SITES_COUNT: usize = 456;
+const ALLOWED_SITES_COUNT: usize = 458;
 /// Rows of `ALLOWED_FRAGMENTS`.
 const ALLOWED_FRAGMENTS_COUNT: usize = 48;
 /// Rows of `NON_RUST`.
