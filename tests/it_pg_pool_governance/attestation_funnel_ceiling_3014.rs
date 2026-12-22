@@ -118,7 +118,7 @@ const INVENTORY: &[(&str, &str, usize, &str)] = &[
         "handle_reflect — MCP + HTTP-sqlite (which delegates to it) (#3014).",
     ),
     (
-        "src/store/sqlite/swarm_cognition.rs",
+        "crates/ai-memory-store-sqlite/src/sqlite/swarm_cognition.rs",
         "gate_unsigned_surface_attestation(",
         1,
         "SqliteStore::reflect tenant branch — defense-in-depth; the production \

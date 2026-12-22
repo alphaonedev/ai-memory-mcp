@@ -4,7 +4,7 @@
 //! #1845 (security review S3, CWE-312) — forensic-transcript egress
 //! redaction regression test.
 //!
-//! The fix lives in `src/forensic/bundle.rs` (~lines 591-604): when a
+//! The fix lives in `crates/ai-memory-engine/src/forensic/bundle.rs` (~lines 591-604): when a
 //! forensic bundle is generated with `include_transcripts:true`, the raw
 //! transcript body fetched from `transcripts::storage::fetch` is passed
 //! through `secret_screen::redact_for_storage` BEFORE it is written into

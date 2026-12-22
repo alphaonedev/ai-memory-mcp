@@ -1746,7 +1746,7 @@ fn envelope_of(rows: &[SignedEvent]) -> ai_memory::portability::emit::ExportEnve
     }
 }
 
-/// #10106 — the import guard (`src/portability/import.rs`): a bundle that
+/// #10106 — the import guard (`crates/ai-memory-engine/src/portability/import.rs`): a bundle that
 /// carries a DIFFERENT cutoff row into a database that already holds one is
 /// refused with the exact reason and writes no second cutoff; the same
 /// cutoff row (a restore of this database) is accepted.

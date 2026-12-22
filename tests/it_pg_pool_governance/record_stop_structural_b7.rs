@@ -2025,17 +2025,17 @@ fn cfg_test_declared_modules_are_skipped_and_nothing_else_4149() {
     let files = vec![
         // Declared test-only (the #3957 shape, incl. visibility + blank line).
         f(
-            "src/store/sqlite.rs",
+            "crates/ai-memory-store-sqlite/src/sqlite.rs",
             "fn a() {}\n#[cfg(test)]\n\npub(crate) mod owner_gate_txn_3957;\n#[cfg(test)]\nmod dir_mod;\n",
         ),
         f(
-            "src/store/sqlite/owner_gate_txn_3957.rs",
+            "crates/ai-memory-store-sqlite/src/sqlite/owner_gate_txn_3957.rs",
             "fn arm() { \"UPDATE memories SET x\"; }",
         ),
         f("src/store/sqlite/dir_mod/mod.rs", "mod inner;"),
         f("src/store/sqlite/dir_mod/inner.rs", "fn i() {}"),
         // NOT declared test-only: a test-looking NAME must not be skipped.
-        f("src/store/sqlite.rs.bak", ""),
+        f("crates/ai-memory-store-sqlite/src/sqlite.rs.bak", ""),
         f("src/store/sqlite/looks_like_test_hook.rs", "fn prod() {}"),
         // A `cfg(test)` attribute on something that is NOT an out-of-line mod.
         f("src/lib.rs", "#[cfg(test)]\nfn helper() {}\nmod store;\n"),
@@ -2043,7 +2043,7 @@ fn cfg_test_declared_modules_are_skipped_and_nothing_else_4149() {
     ];
     let got = cfg_test_declared_files(&files);
     assert!(
-        got.contains("src/store/sqlite/owner_gate_txn_3957.rs"),
+        got.contains("crates/ai-memory-store-sqlite/src/sqlite/owner_gate_txn_3957.rs"),
         "{got:?}"
     );
     assert!(got.contains("src/store/sqlite/dir_mod/mod.rs"), "{got:?}");

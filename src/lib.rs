@@ -240,11 +240,11 @@ pub const HEADER_API_KEY: &str = "x-api-key";
 
 /// HMAC signature header on signed webhook/approval callbacks
 /// (`subscriptions.rs` dispatch ⇄ `handlers/approvals.rs` verify).
-pub const HEADER_AI_MEMORY_SIGNATURE: &str = "x-ai-memory-signature";
+pub use ai_memory_core::HEADER_AI_MEMORY_SIGNATURE;
 
 /// Timestamp header paired with [`HEADER_AI_MEMORY_SIGNATURE`] for
 /// HMAC replay-window checks.
-pub const HEADER_AI_MEMORY_TIMESTAMP: &str = "x-ai-memory-timestamp";
+pub use ai_memory_core::HEADER_AI_MEMORY_TIMESTAMP;
 
 // ---------------------------------------------------------------------------
 // v0.7.0 multi-agent literal-sweep (scanner B finding F-B7.x) —
@@ -667,14 +667,14 @@ pub use ai_memory_core::DEFAULT_NAMESPACE;
 /// one named const (pm-v3.1 no-scattered-literals) so the string lives once.
 pub(crate) use ai_memory_core::OP_KG_TIMELINE;
 
+/// Per-user ai-memory data directory name (`~/.ai-memory`) — home of
+/// reflection exports + persona artefacts (#1558 batch 6).
+pub use ai_memory_core::AI_MEMORY_HOME_DIR_NAME;
 /// Canonical operation identifier for the `clear_namespace_standard` surface —
 /// the shared tag used by the HTTP handler's #2131 identity gate AND the
 /// postgres SAL adapter's `PermissionDenied` action / `to_store_err` op tag.
 /// Hoisted to one named const (pm-v3.1 no-scattered-literals).
 pub(crate) use ai_memory_core::OP_CLEAR_NAMESPACE_STANDARD;
-/// Per-user ai-memory data directory name (`~/.ai-memory`) — home of
-/// reflection exports + persona artefacts (#1558 batch 6).
-pub const AI_MEMORY_HOME_DIR_NAME: &str = ".ai-memory";
 
 /// v0.7.x (issue #1174 PR5) — re-export of the system-reserved
 /// namespace constant defined originally at `src/quotas.rs:70`.
@@ -716,9 +716,9 @@ pub mod approvals;
 // (atom_of FK, derives_from edge, signed_events trail). The first
 // downstream consumer landing on the WT-1-A schema v36 foundation.
 pub mod actions;
-pub mod atomisation;
+pub use ai_memory_engine::atomisation;
 pub mod audit;
-pub mod autonomy;
+pub use ai_memory_engine::autonomy;
 pub mod bench;
 /// L10 (Wave-2) relevance-at-scale measurement harness — a sibling of
 /// [`bench`] that scores recall ranking quality (`precision@k` / `nDCG@k`
@@ -729,11 +729,11 @@ pub mod bench_relevance;
 /// #3352 — cluster near-duplicate rows in `boot` / `session_start`
 /// payloads so a slot budget prefers distinct facts. Display-only
 /// (never deletes or merges stored rows).
-pub mod boot_cluster;
+pub use ai_memory_engine::boot_cluster;
 // v0.7.0 QW-3 — daemon-side background tasks. Carries the TTL sweep
 // loop for `offloaded_blobs`; future v0.8.0 substrate tasks land
 // here without churning `daemon_runtime`.
-pub mod background;
+pub use ai_memory_engine::background;
 pub mod build_features;
 // v0.8.0 Pillar 1 (#1709) — attested-checkpoint sqlite free-functions
 // (mirrors `crate::signals`); backs the SAL `checkpoint_*` surface + the
@@ -780,9 +780,9 @@ pub mod corroboration;
 /// v1.0.0 #3323 — per-lineage + per-namespace token/cost accounting
 /// (advisory, self-contained; gives a runaway cascade a dollar figure).
 pub mod cost;
-pub mod curator;
+pub use ai_memory_engine::curator;
 pub mod daemon_runtime;
-pub mod decision;
+pub use ai_memory_engine::decision;
 pub mod durability;
 pub mod effective_policy;
 /// Durability evidence carried by write receipts (#3555).
@@ -857,7 +857,7 @@ pub mod errors;
 pub mod federation;
 // v0.7.0 L2-5 (issue #670) — forensic evidence bundle assembly +
 // verification. OSS surface for the AgenticMem Attest tier.
-pub mod forensic;
+pub use ai_memory_engine::forensic;
 pub mod handlers;
 // v0.7 Track B — harness detection. B4 reads the MCP `clientInfo.name`
 // captured at the JSON-RPC `initialize` handshake and maps it to a
@@ -894,7 +894,7 @@ pub mod export_paging;
 // v1.0.0 #10028 / #10032 / #10033 — the export boundary refuses a row sealed
 // at rest (no export format carries the at-rest envelope).
 pub mod export_sealed;
-pub mod hooks;
+pub use ai_memory_engine::hooks;
 pub mod identity;
 // v1.0.0 #3465 — the in-process agent WAKE bus for `memory_notify`.
 // Feeds `GET /api/v1/inbox/stream` (SSE) and the fire-and-forget
@@ -902,7 +902,7 @@ pub mod identity;
 // to. Deliberately NOT the webhook lane (`subscriptions`), whose global
 // semaphore + subscription-scan cliff must never gate a recipient's
 // wake latency.
-pub mod inbox_wake;
+pub use ai_memory_engine::inbox_wake;
 // v0.7.0 L1-2 — knowledge-graph substrate helpers (anti-cycle check).
 pub mod kg;
 // v1.0.0 #3717 — the key-role table: every role a deployment needs, its
@@ -928,7 +928,7 @@ pub mod log_paths;
 pub mod logging;
 pub mod mcp;
 pub mod metrics;
-pub mod mine;
+pub use ai_memory_engine::mine;
 pub mod models;
 // #7029: active fault evidence lives only in the private library test harness.
 #[cfg(all(test, unix))]
@@ -955,12 +955,12 @@ mod test_resolver;
 // classifier), then LLM stages prepend a SHARED PREFIX and consume
 // helper outputs through explicit-trust slots. Stages within a run
 // share the prompt-cache key so reasoning-class LLMs hit the cache.
-pub mod multistep_ingest;
+pub use ai_memory_engine::multistep_ingest;
 // v0.7.0 L2-3 (issue #668) — reflection invalidation propagation.
 // Notification (not cascade) when a Reflection→Reflection supersedes
 // edge lands: walks `reflects_on` edges from dependents and writes
 // notification memories into `<namespace>/_invalidations`.
-pub mod notification;
+pub use ai_memory_engine::notification;
 // v0.7.0 Gap 3 (#886) — recall-consumption observation tier. Writes
 // one row per returned candidate at recall time and flips the
 // `consumed` flag when a subsequent store/link request cites the
@@ -975,13 +975,13 @@ pub mod offload;
 // generated Markdown profile of an entity, derived from a cluster
 // of Reflection-kind memories. First-class MemoryKind variant +
 // MCP tools + namespace-policy cadence + optional filesystem export.
-pub mod persona;
+pub use ai_memory_engine::persona;
 pub(crate) mod yaml_frontmatter;
 // v0.7.0 L1-5 — SKILL.md parser and structured-document ingestion pipelines.
 pub mod parsing;
 // v1.0.0 #2006 — the integrity-complete Portability-v2 exporter + importer
 // (`ai-memory export --full` / the symmetric `import`).
-pub mod portability;
+pub use ai_memory_engine::portability;
 // v0.7.0 K9 — unified permission system. Composes declarative
 // `[permissions.rules]` matchers, the K3 `[permissions].mode`
 // knob, and G1-G11 hook decisions into a single `Decision`.
@@ -1017,8 +1017,8 @@ pub mod quotas;
 // `memory_store`. SessionStart-hook calls the CLI verb; in-session
 // agents call the MCP tool; both route through the canonical
 // `recover_from_transcript` handler in this module.
-pub mod recover;
-pub mod reload;
+pub use ai_memory_engine::recover;
+pub use ai_memory_engine::reload;
 pub mod replication;
 pub mod reranker;
 // v1.0.0 #1829 (TRACT-gap G15) — retention-model anchor (discrete TTL tiers; no
@@ -1057,15 +1057,15 @@ pub mod stop_signal;
 // helper so a new un-audited spawn site fails the CI gate.
 mod eval_clock;
 pub mod spawn_audit;
-pub mod subscriptions;
-pub mod synthesis;
+pub use ai_memory_engine::subscriptions;
+pub use ai_memory_engine::synthesis;
 pub mod tls;
 // v1.0.0 #3705 — the operator mandate "only encrypted data in transit": the
 // one floor every transit surface consults (daemon listener, federation
 // peers, webhook targets, the PostgreSQL DSN, the MCP forward URL), the one
 // truthy grammar, and the refusals. Plaintext is impossible to select.
 pub mod toon;
-pub mod transcripts;
+pub use ai_memory_engine::transcripts;
 pub mod transit_encryption;
 // v1.0.0 #3709 item 1 — zero-config TLS: local CA + server certificate
 // generated into the key directory on first boot, renewed automatically.
@@ -1102,8 +1102,8 @@ pub mod visibility;
 /// the agent's enrolled key, or outside its window — with no flag that skips
 /// any of it. The `<=60 s` backstop poll is always armed, so a hub that is
 /// down, refusing, or absent costs LATENCY and nothing else.
-pub mod wake_client;
-pub mod wake_hub;
+pub use ai_memory_engine::wake_client;
+pub use ai_memory_engine::wake_hub;
 /// v1.0.0 #3469 (EPIC #3466) — the bridge from the #3465 `agent_notified`
 /// wake bus to the #3467 wake-hub: an in-process sink when the hub is
 /// co-hosted with the daemon, and a Unix-domain-socket forwarder when it runs
@@ -1113,12 +1113,12 @@ pub mod wake_hub;
 /// lane), carry `{inbox_row_id, namespace, sender, digest, seq_high_watermark}`
 /// and never a body, and a lost wake self-heals through the watermark plus the
 /// normative `<=60 s` backstop poll.
-pub mod wake_sink;
+pub use ai_memory_engine::wake_sink;
 /// v1.0.0 #3403 — the shared memory-write EVENT funnel: one typed emitter
 /// per lifecycle event, binding the canonical event name to the canonical
 /// details type in ONE place, so every write surface (MCP, CLI) dispatches
 /// the same event with the same shape instead of re-pairing them per site.
-pub mod write_events;
+pub use ai_memory_engine::write_events;
 
 #[cfg(feature = "sal")]
 pub mod migrate;

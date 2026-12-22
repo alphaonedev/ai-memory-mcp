@@ -64,7 +64,7 @@ use ai_memory::subscriptions::{self, NewSubscription};
 /// #1478 — upper bound on how long each lifecycle-parity test waits for
 /// the dispatched POST to land at the wiremock sink. Generous so a slow
 /// host under full-suite `--features sal` HTTP contention — where the
-/// `std::thread::spawn`-detached dispatch (`src/subscriptions.rs`) plus
+/// `std::thread::spawn`-detached dispatch (`crates/ai-memory-engine/src/subscriptions.rs`) plus
 /// the `Connection::open` reopen and first-call cold root-cert TLS init
 /// can take several seconds — still observes the POST within it. A
 /// genuine dispatch-drop never reaches the sink and still trips this
@@ -220,7 +220,7 @@ fn subscribe_all(db_path: &Path, mock_url: &str) -> String {
 /// `event == expected_event` AND whose URL path matches `expected_path`.
 /// Tolerates cross-test bleed: dispatch from prior `#[tokio::test]`
 /// runs `std::thread::spawn`-detached
-/// (`src/subscriptions.rs:738`), so a slow dispatch from a prior test
+/// (`crates/ai-memory-engine/src/subscriptions.rs:738`), so a slow dispatch from a prior test
 /// can land on this test's mock if port reuse aligns under wiremock's
 /// internal `MOCK_SERVER_POOL`
 /// (`wiremock-0.6.5/src/mock_server/pool.rs`). #1201 — the per-test

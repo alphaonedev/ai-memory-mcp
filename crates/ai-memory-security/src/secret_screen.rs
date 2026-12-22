@@ -33,3 +33,43 @@ use crate::validate::{KIND_OPENAI_KEY, KIND_XAI_KEY, XAI_KEY_PREFIX};
 #[cfg(test)]
 #[path = "secret_screen_linear_9599_tests.rs"]
 mod linear_9599_tests;
+
+/// Screen an inbound memory before attestation and drop any presented
+/// `write_signature` if the signed surface (`content` / `title`) was redacted
+/// (#2340 / #2353 / #10749 Wave 5b).
+pub fn redact_inbound_before_attestation(mem: &mut crate::models::Memory) -> bool {
+    let Ok(screened) = redact_memory_for_receive_checked(mem) else {
+        return false;
+    };
+    apply_screened_inbound(mem, screened)
+}
+
+/// Pure core of [`redact_inbound_before_attestation`].
+pub fn apply_screened_inbound(
+    mem: &mut crate::models::Memory,
+    screened: Option<crate::models::Memory>,
+) -> bool {
+    let Some(screened) = screened else {
+        return false;
+    };
+    let signed_surface_mutated = screened.content != mem.content || screened.title != mem.title;
+    *mem = screened;
+    if !signed_surface_mutated {
+        return false;
+    }
+    let dropped = mem.metadata.as_object_mut().is_some_and(|obj| {
+        obj.remove(crate::models::field_names::WRITE_SIGNATURE)
+            .is_some()
+    });
+    if dropped {
+        tracing::warn!(
+            target: ai_memory_core::ATTESTATION_TRACE_TARGET,
+            memory_id = %mem.id,
+            "sync_push: secret screen redacted the SIGNED surface of an inbound \
+             relayed memory; dropping the presented write_signature (it covers raw \
+             bytes this node will not persist) so the row cannot land falsely \
+             agent_attested (#2340). Origin should redact-before-sign (#1801)."
+        );
+    }
+    signed_surface_mutated
+}

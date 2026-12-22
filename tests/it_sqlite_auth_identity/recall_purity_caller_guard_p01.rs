@@ -85,7 +85,10 @@ fn touch_many_call_sites_are_pinned() {
         // phase-2 writer + storage/mod.rs's db::recall /
         // apply_recall_post_ops), which were gated on the
         // now-deleted recall_touch_sync_enabled().
-        ("src/store/sqlite/recall_notify.rs".to_string(), 1),
+        (
+            "crates/ai-memory-store-sqlite/src/sqlite/recall_notify.rs".to_string(),
+            1,
+        ),
         // Note: `read_snapshot_guard_5235_tests.rs` moved into
         // `tests/it_sqlite_governance/read_snapshot_guard_5235.rs` (this census
         // scans library sources only).
@@ -116,7 +119,8 @@ fn touch_after_recall_call_sites_are_pinned() {
         ),
         // store/sqlite/sqlite_tests/federation_and_archive_tests.rs — explicit-verb unit tests (2 calls).
         (
-            "src/store/sqlite/sqlite_tests/federation_and_archive_tests.rs".to_string(),
+            "crates/ai-memory-store-sqlite/src/sqlite/sqlite_tests/federation_and_archive_tests.rs"
+                .to_string(),
             2,
         ),
     ]

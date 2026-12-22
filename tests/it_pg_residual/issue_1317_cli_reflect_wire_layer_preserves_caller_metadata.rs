@@ -18,7 +18,7 @@
 //! json>` subcommand at v0.7.0 — the only CLI surface that reaches
 //! `db::reflect` programmatically is `ai-memory curator --reflect`,
 //! which synthesises its own `metadata: {}` from the cluster summary
-//! (see `src/curator/reflection_pass.rs:357`) and has no operator-
+//! (see `crates/ai-memory-engine/src/curator/reflection_pass.rs:357`) and has no operator-
 //! supplied-metadata input. The CLI binary's substantive
 //! `memory_reflect` surface is therefore the `ai-memory mcp` stdio
 //! JSON-RPC sub-command (`src/daemon_runtime.rs::Command::Mcp`).

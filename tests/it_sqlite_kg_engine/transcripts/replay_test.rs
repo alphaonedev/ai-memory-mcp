@@ -9,7 +9,7 @@
 //! storage via `transcripts::store`, real `memory_links` rows for the
 //! `reflects_on` adjacency, and real `memory_transcript_links` rows for
 //! the I2 provenance edges. The substrate unit tests in
-//! `src/transcripts/replay.rs::tests` already pin the walker invariants
+//! `crates/ai-memory-engine/src/transcripts/replay.rs::tests` already pin the walker invariants
 //! (BFS, depth cap, cycle safety, dedup, dangling drop); these
 //! integration tests pin the wire shape the MCP handler emits so a
 //! future refactor of the JSON envelope is caught by a failing

@@ -1830,7 +1830,7 @@ const MIN_REASON_CHARS: usize = 10;
 
 /// #10251: the number of rows of [`STATICS_TABLE`], pinned exactly, so a
 /// row cannot be swapped or added without a change to this file.
-const STATICS_TABLE_ROWS: usize = 762;
+const STATICS_TABLE_ROWS: usize = 763;
 
 /// #10251: the closed vocabulary a row's reason starts with, as
 /// `<category>: <reason>`.
@@ -4925,9 +4925,9 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "an ed25519 SigningKey: key bytes, no lock",
     ),
     (
-        "src/inbox_wake.rs",
+        "crates/ai-memory-engine/src/inbox_wake.rs",
         "INBOX_WAKE_BUS",
-        "type=deb19289 src::inbox_wake::InboxEvent=109e5130",
+        "type=deb19289 crates/ai-memory-engine/src::inbox_wake::InboxEvent=109e5130",
         r#"Foreign { root: "tokio", name: "Sender" }"#,
         "a tokio broadcast Sender: a channel handle, never acquired as a lock",
     ),
@@ -4962,7 +4962,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "crates/ai-memory-store-sqlite/src/storage/escalation_deferral.rs",
         "TXN_FRAMES",
-        "type=4af0ce2f src::storage::escalation_deferral::DeferredEscalation=75a03a25 src::storage::escalation_deferral::Frames=a5a77e15 src::storage::escalation_deferral::TxnFrame=6a65fe5d",
+        "type=4af0ce2f crates/ai-memory-store-sqlite/src::storage::escalation_deferral::DeferredEscalation=75a03a25 crates/ai-memory-store-sqlite/src::storage::escalation_deferral::Frames=a5a77e15 crates/ai-memory-store-sqlite/src::storage::escalation_deferral::TxnFrame=6a65fe5d",
         r#"Foreign { root: "ai_memory_core", name: "GovernedAction" }"#,
         "a thread-local RefCell of frames; GovernedAction moved to ai_memory_core (pure L0, no lock)",
     ),
@@ -4990,7 +4990,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "crates/ai-memory-store-sqlite/src/storage/escalation_frame_reporting_8184_tests.rs",
         "WRITE_PAUSE",
-        "type=dc90c7c0 crates/ai-memory-store-sqlite::src::storage::escalation_frame_reporting_8184_tests::WritePause=0a6b82f0",
+        "type=dc90c7c0 crates/ai-memory-store-sqlite/src::storage::escalation_frame_reporting_8184_tests::WritePause=0a6b82f0",
         r#"StdNotProven("Receiver")"#,
         "a thread-local pair of std mpsc channel ends: a test pause, not a lock",
     ),
@@ -5009,23 +5009,23 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "a boxed dyn Fn hook installed once by serve; the closures read config, they hold no lock",
     ),
     (
-        "src/storage/txn_immediate_5084_tests.rs",
+        "crates/ai-memory-store-sqlite/src/storage/txn_immediate_5084_tests.rs",
         "HOOK_5084",
         "type=e9493773",
         "TraitObject",
         "a thread-local boxed dyn FnOnce test seam, set by one test on its own thread",
     ),
     (
-        "src/subscriptions.rs",
+        "crates/ai-memory-engine/src/subscriptions.rs",
         "DISPATCH_ROOT_CA",
         "type=9f706e3e",
         r#"Foreign { root: "reqwest", name: "Certificate" }"#,
         "a reqwest Certificate: certificate bytes, no lock",
     ),
     (
-        "src/subscriptions/webhook_ssrf_8203_tests.rs",
+        "crates/ai-memory-engine/src/subscriptions/webhook_ssrf_8203_tests.rs",
         "DNS_ANSWER",
-        "type=d3c053c6 src::subscriptions::webhook_ssrf_8203_tests::DnsAnswer=4a0413d0",
+        "type=d3c053c6 crates/ai-memory-engine/src::subscriptions::webhook_ssrf_8203_tests::DnsAnswer=4a0413d0",
         r#"StdNotProven("SocketAddr")"#,
         "a thread-local one-shot DNS answer: a String and an io Result of SocketAddr",
     ),
@@ -7120,7 +7120,10 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "crates/ai-memory-security/src/audit.rs",
         "VERIFY_AFTER_SNAPSHOT_FOR_TEST",
     ),
-    ("src/background/atomise_worker.rs", "LOCK"),
+    (
+        "crates/ai-memory-engine/src/background/atomise_worker.rs",
+        "LOCK",
+    ),
     ("src/cli/boot.rs", "LOCK"),
     ("src/cli/governance_install_defaults.rs", "LOCK"),
     ("src/cli/helpers.rs", "LOCK"),
@@ -7229,15 +7232,18 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/handlers/tests/harness.rs", "APPROVE_HMAC_TEST_LOCK"),
     ("src/handlers/tests/harness.rs", "LOCK"),
     ("crates/ai-memory-ml/src/hnsw.rs", "EVICTION_RATE_RING"),
-    ("src/hooks/timeouts.rs", "LOCK"),
+    ("crates/ai-memory-engine/src/hooks/timeouts.rs", "LOCK"),
     ("crates/ai-memory-security/src/identity/keypair.rs", "LOCK"),
     (
         "crates/ai-memory-security/src/identity/lineage.rs",
         "TEST_RECOVERY_POLICY_OVERRIDE",
     ),
     ("crates/ai-memory-security/src/identity/mod.rs", "LOCK"),
-    ("src/inbox_wake.rs", "LOCK"),
-    ("src/inbox_wake.rs", "RECIPIENT_SEQS"),
+    ("crates/ai-memory-engine/src/inbox_wake.rs", "LOCK"),
+    (
+        "crates/ai-memory-engine/src/inbox_wake.rs",
+        "RECIPIENT_SEQS",
+    ),
     ("crates/ai-memory-ml/src/llm.rs", "ENV_GUARD_1143"),
     ("src/main.rs", "LOCK"),
     ("src/mcp/backfill.rs", "MCP_EMBED_SKIP_AMORT"),
@@ -7248,10 +7254,19 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/mcp/tools/capture_turn.rs", "LOCK"),
     ("src/mcp/tools/recall_tests.rs", "M"),
     ("src/mcp/tools/rule_list.rs", "ENV_LOCK"),
-    ("src/portability/import.rs", "IMPORT_TRACE_GUARD"),
-    ("src/portability/import.rs", "IMPORT_TRACE_LOG"),
-    ("src/recover/durability.rs", "LOCK"),
-    ("src/recover/in_tx_fault.rs", "ARMED"),
+    (
+        "crates/ai-memory-engine/src/portability/import.rs",
+        "IMPORT_TRACE_GUARD",
+    ),
+    (
+        "crates/ai-memory-engine/src/portability/import.rs",
+        "IMPORT_TRACE_LOG",
+    ),
+    ("crates/ai-memory-engine/src/recover/durability.rs", "LOCK"),
+    (
+        "crates/ai-memory-engine/src/recover/in_tx_fault.rs",
+        "ARMED",
+    ),
     ("crates/ai-memory-ml/src/reranker.rs", "BUDGET_LOCK"),
     ("crates/ai-memory-security/src/runtime_context.rs", "GLOBAL"),
     (
@@ -7283,16 +7298,31 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "crates/ai-memory-store-postgres/src/postgres.rs",
         "PG_BOOTSTRAP_TEST_LOCK",
     ),
-    ("src/store/sqlite.rs", "OWNER_GATE_TEST_HOOK"),
     (
-        "src/store/sqlite/reclassify_txn_5084_tests.rs",
+        "crates/ai-memory-store-sqlite/src/sqlite.rs",
+        "OWNER_GATE_TEST_HOOK",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/sqlite/reclassify_txn_5084_tests.rs",
         "RECLASSIFY_HOOK_5084",
     ),
     ("src/store_url/env_guard.rs", "LOCK"),
-    ("src/subscriptions.rs", "DISPATCH_IDLE"),
-    ("src/subscriptions.rs", "DISPATCH_SEMAPHORE"),
-    ("src/subscriptions.rs", "SSRF_ENV_GUARD"),
-    ("src/subscriptions/unstarted.rs", "REGISTRY"),
+    (
+        "crates/ai-memory-engine/src/subscriptions.rs",
+        "DISPATCH_IDLE",
+    ),
+    (
+        "crates/ai-memory-engine/src/subscriptions.rs",
+        "DISPATCH_SEMAPHORE",
+    ),
+    (
+        "crates/ai-memory-engine/src/subscriptions.rs",
+        "SSRF_ENV_GUARD",
+    ),
+    (
+        "crates/ai-memory-engine/src/subscriptions/unstarted.rs",
+        "REGISTRY",
+    ),
     ("crates/ai-memory-security/src/swarm_guard/mod.rs", "GLOBAL"),
     ("crates/ai-memory-security/src/test_support.rs", "LOCK"),
     ("crates/ai-memory-security/src/tls.rs", "LOCK"),

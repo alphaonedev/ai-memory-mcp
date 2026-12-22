@@ -8,7 +8,7 @@
 //! synthesis dispatch path would silently tolerate (a) update verdicts
 //! WITHOUT `merged_content` and (b) verdicts referencing fabricated
 //! `candidate_id`s. Both assumptions were wrong — `synthesis::
-//! parse_response` (src/synthesis/mod.rs L387-407) **rejects** the
+//! parse_response` (crates/ai-memory-engine/src/synthesis/mod.rs L387-407) **rejects** the
 //! entire batch in either case. The substrate-side arms those tests
 //! targeted (handle_store L523-524 `unwrap_or_else` fallback and
 //! L623-628 "target not found" loop continue) are therefore **dead
@@ -40,7 +40,7 @@
 //! Cross-reference: parent issue #827 (per-module coverage residuum)
 //! splits into #838 (store.rs), #839 (curator/mod.rs — closed by
 //! `run_once_persona_sweep_dry_run_counts_without_writing` in
-//! src/curator/mod.rs), and #840 (daemon_runtime.rs — closed by
+//! crates/ai-memory-engine/src/curator/mod.rs), and #840 (daemon_runtime.rs — closed by
 //! `test_build_vector_index_returns_some_when_embedder_present_and_db_empty`
 //! in src/daemon_runtime.rs).
 

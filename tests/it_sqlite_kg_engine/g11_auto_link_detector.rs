@@ -9,7 +9,7 @@
 // `ai-memory` cargo package) so this test builds it on the fly via
 // `cargo build --manifest-path tools/auto-link-detector/Cargo.toml`
 // and then exercises the same stdio contract the production
-// executor (`src/hooks/executor.rs::FireEnvelope`) writes.
+// executor (`crates/ai-memory-engine/src/hooks/executor.rs::FireEnvelope`) writes.
 
 // consolidated: promoted inner attribute to parent module
 

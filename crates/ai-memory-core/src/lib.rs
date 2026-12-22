@@ -30,6 +30,10 @@ pub const INBOX_TITLE_ID_CHARS: usize = 8;
 pub const OP_CLEAR_NAMESPACE_STANDARD: &str = "clear_namespace_standard";
 pub const OP_SET_NAMESPACE_STANDARD: &str = "set_namespace_standard";
 pub const OP_KG_TIMELINE: &str = "kg_timeline";
+pub const HEADER_AI_MEMORY_SIGNATURE: &str = "x-ai-memory-signature";
+pub const HEADER_AI_MEMORY_TIMESTAMP: &str = "x-ai-memory-timestamp";
+pub const AI_MEMORY_HOME_DIR_NAME: &str = ".ai-memory";
+pub const ATTESTATION_TRACE_TARGET: &str = "federation::attestation";
 pub const SQL_COUNT_EMBEDDED_MEMORIES: &str =
     "SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL";
 

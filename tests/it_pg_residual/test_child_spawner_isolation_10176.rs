@@ -645,6 +645,10 @@ const OTHER_CRATES: &[(&str, &str)] = &[
         "publish=false Wave-1 L0 domain core workspace crate; linted and tested separately under -p ai-memory-core and --workspace (#10749)",
     ),
     (
+        "crates/ai-memory-engine",
+        "publish=false Wave-5b L4 engine workspace crate; linted and tested separately under -p ai-memory-engine and --workspace (#10749)",
+    ),
+    (
         "crates/ai-memory-ffi",
         "publish=false Stage-A C-ABI FFI workspace crate; linted separately under --workspace (#10749)",
     ),
@@ -829,11 +833,6 @@ const SILENCE_ROWS: &[Row] = &[
         path: "src/cli/wrap.rs",
         count: 2,
         reason: "audited #1937 spawn of the agent program the operator names on the command line, a program not built from this repo, so outside the #10176 isolation gate; runs the system tool false, true, a binary not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
-        path: "src/hooks/executor.rs",
-        count: 5,
-        reason: "audited #1937 spawn of the operator's configured daemon hook command, a program not built from this repo, so outside the #10176 isolation gate; audited #1937 spawn of the operator's configured hook command, a program not built from this repo, so outside the #10176 isolation gate; names a path that does not exist, so no process starts; pins the non-transient spawn error; runs the system tool true, a binary not built from this repo, so outside the #10176 isolation gate",
     },
     Row {
         path: "tests/acceptance/acceptance_nhi_sqlite.rs",

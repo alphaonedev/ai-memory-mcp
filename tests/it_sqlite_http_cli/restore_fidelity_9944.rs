@@ -137,12 +137,12 @@ const NOT_CONVENIENCE_CLASS: &str =
     "by design: the convenience export carries memories and links only";
 /// Why both export paths drop the memory vectors: the vector is a derived,
 /// regenerable artifact the destination re-embeds from the durable text
-/// (`src/portability/import.rs` module doc, `embedding_space`).
+/// (`crates/ai-memory-engine/src/portability/import.rs` module doc, `embedding_space`).
 const VECTOR_NOT_EXPORTED: &str =
     "by design: memory vectors are regenerable artifacts the destination re-embeds from the text";
 /// Why `export --full` drops an archived row's content address: a bundle's cid
 /// is remote-asserted, and admitting it would launder it onto a live row via
-/// archive then restore (`src/portability/import.rs`, #2385 comment).
+/// archive then restore (`crates/ai-memory-engine/src/portability/import.rs`, #2385 comment).
 const ARCHIVED_CID_NOT_TRUSTED: &str = "a bundle cid is remote-asserted; the archived lane leaves it NULL so restore re-mints it (#2385)";
 /// The convenience export writes `a2a_tasks` (`src/cli/io.rs` export), but
 /// `import` never reads the key, so every task is lost with exit 0 (#10024).

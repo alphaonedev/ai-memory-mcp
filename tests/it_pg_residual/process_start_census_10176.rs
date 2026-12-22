@@ -207,7 +207,7 @@ const START_ROWS: &[(&str, usize)] = &[
     ("src/cli/identity/succession_txn_10141_tests.rs", 1),
     ("src/cli/wake_listen.rs", 1),
     ("src/cli/wrap.rs", 3),
-    ("src/hooks/executor.rs", 5),
+    ("crates/ai-memory-engine/src/hooks/executor.rs", 5),
     ("tests/acceptance/acceptance_nhi_sqlite.rs", 3),
     ("tests/common/isolated_child.rs", 1),
     ("tests/common/legacy_cutoff_cli.rs", 1),

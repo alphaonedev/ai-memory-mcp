@@ -4,7 +4,7 @@
 //! RQ-PARITY-01 (#1872, v0.9 slice) — live-Postgres decorrelation-probe
 //! cycle-parity proof.
 //!
-//! The decorrelation VISIBILITY probe (`src/curator/decorrelation_probe.rs`)
+//! The decorrelation VISIBILITY probe (`crates/ai-memory-engine/src/curator/decorrelation_probe.rs`)
 //! is backend-blind: it consumes only `MemoryStore::list_namespaces` + `list`
 //! through the SAL trait. This suite proves it produces byte-identical
 //! [`DecorrelationProbeReport`]s on a fresh `SqliteStore` and a live

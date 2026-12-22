@@ -3,7 +3,7 @@
 
 //! v0.7.0 K7 — `memory_subscription_replay` MCP-tool wiring test.
 //!
-//! K6 implemented the handler in `src/subscriptions.rs` but deferred the
+//! K6 implemented the handler in `crates/ai-memory-engine/src/subscriptions.rs` but deferred the
 //! MCP registration (and dispatch wiring) to K7 to avoid colliding with
 //! the v0.7 B1 tool-count cascade. K7 ships the registration; this
 //! integration test pins the wired surface end-to-end:

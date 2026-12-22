@@ -4,7 +4,7 @@
 //! PERF-3 (fix campaign 2026-05-26, FX-10) — regression test pinning
 //! the bounded-concurrency invariant on webhook dispatch.
 //!
-//! Pre-fix posture at `src/subscriptions.rs:717`: every matching
+//! Pre-fix posture at `crates/ai-memory-engine/src/subscriptions.rs:717`: every matching
 //! subscriber span on every store event minted a fresh
 //! `std::thread::spawn` worker that opened its own `SQLite` handle. At
 //! 1000 subscribers this peaked at 1000 OS threads (~1 MB stack each)
@@ -69,7 +69,7 @@ async fn dispatch_to_50_subscribers_caps_inflight_at_semaphore_bound() {
 
     // The receiver binds on 127.0.0.1; the SSRF guard rejects loopback
     // by default. Opt in for the duration of the test (the project
-    // already documents this opt-in at `src/subscriptions.rs:1638`).
+    // already documents this opt-in at `crates/ai-memory-engine/src/subscriptions.rs:1638`).
     set_allow_loopback_webhooks(true);
 
     // Spin up the receiver — TLS (#3705: every `http://` target is refused,

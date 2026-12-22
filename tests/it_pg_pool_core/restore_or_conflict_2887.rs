@@ -360,7 +360,8 @@ fn callers_route_restore_through_atomic_cas_2887() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
 
     let compaction =
-        std::fs::read_to_string(root.join("src/curator/compaction.rs")).expect("read compaction");
+        std::fs::read_to_string(root.join("crates/ai-memory-engine/src/curator/compaction.rs"))
+            .expect("read compaction");
     assert!(
         compaction.contains("restore_or_conflict(&self.ctx, m)"),
         "curator rollback must write via the atomic restore_or_conflict"
@@ -370,7 +371,8 @@ fn callers_route_restore_through_atomic_cas_2887() {
         "curator rollback must NOT retain the racy probe-then-store shape"
     );
 
-    let autonomy = std::fs::read_to_string(root.join("src/autonomy.rs")).expect("read autonomy");
+    let autonomy = std::fs::read_to_string(root.join("crates/ai-memory-engine/src/autonomy.rs"))
+        .expect("read autonomy");
     // The SAL rollback (`reverse_rollback_entry_store`) routes restores through
     // the atomic CAS and dropped the racy `guard_no_collision` probe helper.
     assert!(

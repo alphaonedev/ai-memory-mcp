@@ -42,7 +42,7 @@ use token_scan::{ident_offsets, mask};
 type Ledger = &'static [(&'static str, &'static [(&'static str, usize, &'static str)])];
 
 const STORE_TRAITS: &str = "crates/ai-memory-sal/src/traits/federation.rs";
-const SQLITE_TRAIT_IMPL: &str = "src/store/sqlite/trait_impl.rs";
+const SQLITE_TRAIT_IMPL: &str = "crates/ai-memory-store-sqlite/src/sqlite/trait_impl.rs";
 const PG_STORE_IMPL: &str = "crates/ai-memory-store-postgres/src/postgres/memory_store_impl.rs";
 
 const LEDGER: Ledger = &[
@@ -117,7 +117,7 @@ const LEDGER: Ledger = &[
                 "`create_link_inbound_authorized` delegates after its in-tx re-check",
             ),
             (
-                "src/store/sqlite/identity_federation.rs",
+                "crates/ai-memory-store-sqlite/src/sqlite/identity_federation.rs",
                 1,
                 "the sqlite adapter's unchecked `apply_remote_link` delegation",
             ),

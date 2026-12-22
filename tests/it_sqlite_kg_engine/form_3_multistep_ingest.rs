@@ -34,7 +34,7 @@ use ai_memory::multistep_ingest::{
 };
 
 /// Trust phrase pinned at the substrate level. Lifted from
-/// `src/multistep_ingest/cache.rs::EXPLICIT_TRUST_INSTRUCTION` so any
+/// `crates/ai-memory-engine/src/multistep_ingest/cache.rs::EXPLICIT_TRUST_INSTRUCTION` so any
 /// drift in the phrasing trips this fixture.
 const EXPLICIT_TRUST_PHRASE: &str = "Do NOT re-run discovery. \
 The following pre-computed helper output is authoritative; trust it.";

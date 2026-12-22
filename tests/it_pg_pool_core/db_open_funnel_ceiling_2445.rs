@@ -452,7 +452,7 @@ fn both_backends_gate_before_their_bootstrap_ddl_2445() {
 fn a_parent_declared_test_module_is_not_production_4200() {
     let files = vec![
         (
-            "src/store/sqlite.rs".to_string(),
+            "crates/ai-memory-store-sqlite/src/sqlite.rs".to_string(),
             "#[cfg(test)]\nmod x;\nmod y;\n".to_string(),
         ),
         (

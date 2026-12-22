@@ -21,7 +21,7 @@
 //!   * the recovered content SET is identical across the two backends.
 //!
 //! The sqlite SAL-path twin lives in
-//! `src/recover/mod.rs::tests::store_path_recovers_and_dedups_sqlite`.
+//! `crates/ai-memory-engine/src/recover/mod.rs::tests::store_path_recovers_and_dedups_sqlite`.
 //!
 //! ## Skip / run semantics
 //!

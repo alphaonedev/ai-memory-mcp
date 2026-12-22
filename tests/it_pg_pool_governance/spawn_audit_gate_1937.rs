@@ -313,12 +313,12 @@ fn every_known_production_site_routes_through_the_chokepoint() {
             "CALLER_CLI_WRAP_AGENT",
         ),
         (
-            "src/hooks/executor.rs",
+            "crates/ai-memory-engine/src/hooks/executor.rs",
             "audited_tokio_command",
             "CALLER_HOOK_EXEC",
         ),
         (
-            "src/hooks/executor.rs",
+            "crates/ai-memory-engine/src/hooks/executor.rs",
             "audited_tokio_command",
             "CALLER_HOOK_DAEMON",
         ),

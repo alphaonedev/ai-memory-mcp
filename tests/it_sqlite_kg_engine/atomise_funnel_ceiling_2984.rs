@@ -235,7 +235,10 @@ fn the_process_global_atomise_dispatch_stays_abolished_2983() {
     // symbol by name (that history is exactly what stops the next reader
     // re-adding it), and a gate that forbade naming the defect would be
     // the wrong gate.
-    let hook = production_text(&read(&root, "src/hooks/pre_store/auto_atomise.rs"));
+    let hook = production_text(&read(
+        &root,
+        "crates/ai-memory-engine/src/hooks/pre_store/auto_atomise.rs",
+    ));
     for banned in [
         "AUTO_ATOMISE_DISPATCH",
         "install_auto_atomise_dispatch",
@@ -266,7 +269,10 @@ fn the_process_global_atomise_dispatch_stays_abolished_2983() {
 #[test]
 fn the_unbounded_per_store_spawn_stays_deleted_2986() {
     let root = repo_root();
-    let hook = production_text(&read(&root, "src/hooks/pre_store/auto_atomise.rs"));
+    let hook = production_text(&read(
+        &root,
+        "crates/ai-memory-engine/src/hooks/pre_store/auto_atomise.rs",
+    ));
     assert!(
         !hook.contains("std::thread::spawn"),
         "#2986: the deferred atomise path must NOT spawn a detached thread per store. \
@@ -274,7 +280,10 @@ fn the_unbounded_per_store_spawn_stays_deleted_2986() {
          exhaustion; route through the bounded single-consumer \
          `crate::background::atomise_worker` instead."
     );
-    let worker = read(&root, "src/background/atomise_worker.rs");
+    let worker = read(
+        &root,
+        "crates/ai-memory-engine/src/background/atomise_worker.rs",
+    );
     assert!(
         worker.contains("sync_channel"),
         "#2986: the atomise worker must use a BOUNDED channel"

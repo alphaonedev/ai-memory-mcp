@@ -453,7 +453,7 @@ MAP=(
   # of the run and can lose no durable row, because the inbox row is committed
   # before any hint is minted. The #3119 trap/start-guard/end-assertion substrate
   # covers it identically to every other row.
-  "wake_backstop_always_armed_3472|subst|backstop_loop(interval, tx, read_done, metrics).await;>>>let _ = (interval, tx, read_done, metrics); // CERT-REMOVAL-PROOF-MUTATION|src/wake_client/mod.rs|wake_client_3470|inbox_wait_returns_on_the_bounded_backstop_with_no_hub_3470"
+  "wake_backstop_always_armed_3472|subst|backstop_loop(interval, tx, read_done, metrics).await;>>>let _ = (interval, tx, read_done, metrics); // CERT-REMOVAL-PROOF-MUTATION|crates/ai-memory-engine/src/wake_client/mod.rs|wake_client_3470|inbox_wait_returns_on_the_bounded_backstop_with_no_hub_3470"
 )
 
 # Apply MUTATION to function CTL in TARGET, per SHAPE.

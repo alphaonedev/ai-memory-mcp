@@ -72,7 +72,12 @@ const WHY_TEST_FIXTURE: &str = "integration test fixture: seeds or tampers a san
 
 /// `(path, sites before the first #[cfg(test)] module, all sites, reason)`.
 const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
-    ("src/background/memories_gauge.rs", 0, 1, WHY_TEST_FIXTURE),
+    (
+        "crates/ai-memory-engine/src/background/memories_gauge.rs",
+        0,
+        1,
+        WHY_TEST_FIXTURE,
+    ),
     ("src/cli/backup.rs", 1, 1, WHY_LOCK),
     (
         concat!("src", "/cli/backup/tests/restore_tests.rs"),
@@ -170,8 +175,18 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
     ("src/mcp/tools/notify.rs", 0, 1, WHY_TEST_FIXTURE),
     ("src/mcp/tools/rule_list.rs", 0, 1, WHY_TEST_FIXTURE),
     ("src/migrate/migrate_extra_tests.rs", 2, 2, WHY_TEST_FILE),
-    ("src/portability/atom_columns.rs", 0, 2, WHY_TEST_FIXTURE),
-    ("src/portability/import.rs", 0, 1, WHY_TEST_FIXTURE),
+    (
+        "crates/ai-memory-engine/src/portability/atom_columns.rs",
+        0,
+        2,
+        WHY_TEST_FIXTURE,
+    ),
+    (
+        "crates/ai-memory-engine/src/portability/import.rs",
+        0,
+        1,
+        WHY_TEST_FIXTURE,
+    ),
     (
         "crates/ai-memory-security/src/revisions.rs",
         0,
@@ -269,19 +284,29 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         WHY_TEST_FILE,
     ),
     (
-        "src/store/sqlite/delete_link_owner_9466.rs",
+        "crates/ai-memory-store-sqlite/src/sqlite/delete_link_owner_9466.rs",
         2,
         2,
         WHY_TEST_FILE,
     ),
     (
-        "src/store/sqlite/owner_gate_txn_3957.rs",
+        "crates/ai-memory-store-sqlite/src/sqlite/owner_gate_txn_3957.rs",
         2,
         2,
         WHY_TEST_FILE,
     ),
-    ("src/subscriptions/audit_status.rs", 0, 6, WHY_TEST_FIXTURE),
-    ("src/subscriptions/unstarted.rs", 0, 1, WHY_TEST_FIXTURE),
+    (
+        "crates/ai-memory-engine/src/subscriptions/audit_status.rs",
+        0,
+        6,
+        WHY_TEST_FIXTURE,
+    ),
+    (
+        "crates/ai-memory-engine/src/subscriptions/unstarted.rs",
+        0,
+        1,
+        WHY_TEST_FIXTURE,
+    ),
     (
         "crates/ai-memory-ml/src/vectorlite.rs",
         2,

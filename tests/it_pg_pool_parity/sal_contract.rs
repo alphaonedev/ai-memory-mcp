@@ -666,7 +666,7 @@ async fn contract_agent_registration_roundtrip(store: &dyn MemoryStore) {
 // ===========================================================================
 // SQLite adapter wrappers — runs every contract above against a fresh
 // temp-DB SqliteStore. Matches the per-test-fresh-store pattern from
-// the existing `src/store/sqlite.rs::tests` module.
+// the existing `crates/ai-memory-store-sqlite/src/sqlite.rs::tests` module.
 // ===========================================================================
 
 mod sqlite_contract {

@@ -1053,7 +1053,7 @@ fn coordination_sal_write_methods_gate_record_stop_b6() {
             ][..],
         ),
         (
-            "src/store/sqlite/trait_impl.rs",
+            "crates/ai-memory-store-sqlite/src/sqlite/trait_impl.rs",
             &[
                 "async fn action_create",
                 "async fn signal_send",
@@ -1242,8 +1242,10 @@ fn b9_pg_reflect_embedding_and_sqlite_lease_source_pin() {
         window.contains("gate_record_stop_actions"),
         "sweep_expired_leases_audited must call gate_record_stop_actions"
     );
-    let sqlite = std::fs::read_to_string(root.join("src/store/sqlite/trait_impl.rs"))
-        .expect("trait_impl.rs");
+    let sqlite = std::fs::read_to_string(
+        root.join("crates/ai-memory-store-sqlite/src/sqlite/trait_impl.rs"),
+    )
+    .expect("trait_impl.rs");
     let idx = sqlite
         .find("async fn lease_sweep_expired(")
         .expect("missing sqlite lease_sweep_expired");
@@ -1272,8 +1274,10 @@ fn b10_fold_recall_accesses_gates_source_pin() {
         window.contains("gate_storage_conn"),
         "db::fold_recall_accesses must call gate_storage_conn"
     );
-    let sqlite = std::fs::read_to_string(root.join("src/store/sqlite/trait_impl.rs"))
-        .expect("trait_impl.rs");
+    let sqlite = std::fs::read_to_string(
+        root.join("crates/ai-memory-store-sqlite/src/sqlite/trait_impl.rs"),
+    )
+    .expect("trait_impl.rs");
     let idx = sqlite
         .find("async fn fold_recall_accesses(")
         .expect("missing sqlite SAL fold_recall_accesses");

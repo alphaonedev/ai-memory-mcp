@@ -22,7 +22,7 @@
 //!      per-subscription path produces, so receiver verification is
 //!      identical regardless of which path configured the secret.
 //!
-//! The K7 wiring lives in `src/subscriptions.rs::dispatch_event_with_details`
+//! The K7 wiring lives in `crates/ai-memory-engine/src/subscriptions.rs::dispatch_event_with_details`
 //! (the `signature = match secret_hash {...}` block).
 
 use crate::tmp_retain::SidecarTempFile;

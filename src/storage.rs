@@ -62,8 +62,8 @@ mod migrations_tests;
 #[path = "storage/row_attest/recall_cost_10144.rs"]
 mod recall_cost_10144;
 #[cfg(test)]
-#[path = "storage/txn_immediate_5084_tests.rs"]
-pub(crate) mod txn_immediate_5084_tests;
+#[path = "storage/txn_immediate_5084_cli_tests.rs"]
+mod txn_immediate_5084_cli_tests;
 
 #[cfg(test)]
 fn register_and_bind_for_test(

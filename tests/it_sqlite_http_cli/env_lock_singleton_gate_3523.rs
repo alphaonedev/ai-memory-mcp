@@ -132,7 +132,10 @@ const SANCTIONED_OWNERS: [(&str, &str); 8] = [
         "crates/ai-memory-store-sqlite/src/erasure/mod.rs",
         "env_lock",
     ),
-    ("src/recover/durability.rs", "env_lock"),
+    (
+        "crates/ai-memory-engine/src/recover/durability.rs",
+        "env_lock",
+    ),
 ];
 
 /// The two entry points #3523 unified, each with the token its body MUST cite

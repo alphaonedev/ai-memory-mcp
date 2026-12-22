@@ -28,10 +28,13 @@ fn the_real_src_tree_has_one_production_view_4198() {
     let view = production_sources(&root());
     let has = |rel: &str| view.iter().any(|(r, _)| r == rel);
     assert!(
-        !has("src/store/sqlite/owner_gate_txn_3957.rs"),
+        !has("crates/ai-memory-store-sqlite/src/sqlite/owner_gate_txn_3957.rs"),
         "a module its parent declares #[cfg(test)] is not production"
     );
-    assert!(has("src/store/sqlite.rs"), "its parent is production");
+    assert!(
+        has("crates/ai-memory-store-sqlite/src/sqlite.rs"),
+        "its parent is production"
+    );
     assert!(has("src/lib.rs"));
     // No inline cfg(test) module header survives in the production view.
     for (rel, text) in &view {
@@ -116,7 +119,7 @@ fn every_parent_declared_test_module_in_src_is_test_only_4198() {
         "src/cli/backup/tests/publish_3550.rs",
         "src/cli/backup/tests/signed_manifest_3199.rs",
         // the #4149 / #4200 shape
-        "src/store/sqlite/owner_gate_txn_3957.rs",
+        "crates/ai-memory-store-sqlite/src/sqlite/owner_gate_txn_3957.rs",
     ] {
         assert!(
             std::path::Path::new(&root().join(rel)).exists(),

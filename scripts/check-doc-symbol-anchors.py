@@ -396,12 +396,16 @@ def analyse(root):
     src_pfx = "src" + "/"
     pg_store_pfx = src_pfx + "store/"
     pg_rel_re = re.compile(r"^" + src_pfx + r"postgres(?:[_./].*)?$")
+    sqlite_rel_re = re.compile(r"^" + src_pfx + r"(?:sqlite(?:[./].*)?|sal_notify_hooks\.rs)$")
     crate_by_src_rel = {}
     for rel in sorted(per_file):
         m = re.match(r"^crates/([a-z0-9_-]+)/(" + src_pfx + r".+)$", rel)
         if m:
             crate_by_src_rel.setdefault(m.group(2), []).append(rel)
             if m.group(1) == "ai-memory-store-postgres" and pg_rel_re.match(m.group(2)):
+                alias = pg_store_pfx + m.group(2)[len(src_pfx):]
+                crate_by_src_rel.setdefault(alias, []).append(rel)
+            elif m.group(1) == "ai-memory-store-sqlite" and sqlite_rel_re.match(m.group(2)):
                 alias = pg_store_pfx + m.group(2)[len(src_pfx):]
                 crate_by_src_rel.setdefault(alias, []).append(rel)
     for src_rel, matches in crate_by_src_rel.items():
@@ -490,6 +494,10 @@ def analyse(root):
                         if target.startswith(pg_store_pfx + "postgres"):
                             pg_target = "crates/ai-memory-store-postgres/" + src_pfx + target[len(pg_store_pfx):]
                             if cited_file_exists(root, pg_target):
+                                continue
+                        if target.startswith((pg_store_pfx + "sqlite", pg_store_pfx + "sal_notify_hooks.rs")):
+                            sq_target = "crates/ai-memory-store-sqlite/" + src_pfx + target[len(pg_store_pfx):]
+                            if cited_file_exists(root, sq_target):
                                 continue
                         mapped = resolve_consolidated_test_path(target, test_exact_map, test_stem_to_bin)
                         if mapped is not None and cited_file_exists(root, mapped):

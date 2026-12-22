@@ -2600,3 +2600,12 @@ ruling, ratified under adversarial review.
 - path: src/handlers/federation_signing_check/verify.rs
 - path: src/storage/sqlite_federation_helpers.rs
 - path: src/store/sal_reflect/fed_helpers.rs
+
+### Amendment 2026-12-22 (Wave 5b)
+
+- path: crates/ai-memory-engine/src/curator/reflection_pass.rs
+- path: crates/ai-memory-engine/src/inbox_wake.rs
+- path: crates/ai-memory-engine/src/wake_client/mod.rs
+- path: src/curator/reflection_pass.rs
+- path: src/inbox_wake.rs
+- path: src/wake_client/mod.rs

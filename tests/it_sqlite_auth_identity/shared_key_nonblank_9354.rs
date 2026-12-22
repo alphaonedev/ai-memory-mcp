@@ -262,7 +262,7 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
         "unrelated: metadata row",
     ),
     (
-        "src/store/sqlite/crud.rs",
+        "crates/ai-memory-store-sqlite/src/sqlite/crud.rs",
         ".map(|m| (m.key.as_str(), m.value.as_str()));",
         "unrelated: metadata row",
     ),

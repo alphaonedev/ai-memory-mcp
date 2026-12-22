@@ -9,7 +9,7 @@
 // `ai-memory` cargo package) so this test builds it on the fly via
 // `cargo build --manifest-path tools/transcript-extractor/Cargo.toml`
 // and then exercises the same stdio contract the production
-// executor (`src/hooks/executor.rs::FireEnvelope`) writes.
+// executor (`crates/ai-memory-engine/src/hooks/executor.rs::FireEnvelope`) writes.
 //
 // We also assert the namespace opt-in flag the I5 task added —
 // `TranscriptsConfig::auto_extract_for` — so a regression that
@@ -421,7 +421,7 @@ fn enabled_hook_extracts_memories_from_transcript() {
         User: what's the per-event-class timeout?\n\
         Assistant: G6 lets operators name a timeout per event family in hooks.toml.\n\n\
         User: where does the daemon executor live?\n\
-        Assistant: src/hooks/executor.rs houses both ExecExecutor and DaemonExecutor.";
+        Assistant: crates/ai-memory-engine/src/hooks/executor.rs houses both ExecExecutor and DaemonExecutor.";
 
     let envelope = json!({
         "event": "pre_store",

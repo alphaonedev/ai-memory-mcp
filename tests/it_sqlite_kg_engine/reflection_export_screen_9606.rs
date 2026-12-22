@@ -134,8 +134,8 @@ mod tests {
     /// Sink-bearing files at the chain tip (the measured census).
     const CENSUS_KNOWN_WRITERS: [&str; 3] = [
         "src/cli/commands/export_reflections.rs",
-        "src/hooks/post_reflect/auto_export.rs",
-        "src/hooks/post_reflect/auto_persona.rs",
+        "crates/ai-memory-engine/src/hooks/post_reflect/auto_export.rs",
+        "crates/ai-memory-engine/src/hooks/post_reflect/auto_persona.rs",
     ];
 
     #[derive(Clone, Copy, Debug)]

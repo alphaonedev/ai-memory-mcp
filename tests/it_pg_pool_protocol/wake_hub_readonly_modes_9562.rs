@@ -58,7 +58,7 @@ const ADMITTED_AGENT: &str = "agent-admitted-9562";
 /// `EXIT_ADMITS_NOBODY` of `src/cli/wake_hub.rs` (#3643).
 const EXIT_ADMITS_NOBODY: i32 = 3;
 
-/// `EXIT_UNREACHABLE` of `src/wake_hub/health.rs`.
+/// `EXIT_UNREACHABLE` of `crates/ai-memory-engine/src/wake_hub/health.rs`.
 const EXIT_UNREACHABLE: i32 = 2;
 
 /// The packaged unit whose three command lines T-6 runs.

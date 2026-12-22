@@ -16,16 +16,16 @@ const DIAL_PATTERNS: [&str; 3] = [
 ];
 
 /// The one file that may dial: the shared preflight helper.
-const HELPER: &str = "src/wake_client/dial.rs";
+const HELPER: &str = "crates/ai-memory-engine/src/wake_client/dial.rs";
 
 /// Reviewed exceptions: (file, exact count). Each opens a connection to a hub
 /// socket and sends NOTHING on it (a liveness probe), so the preflight has no
 /// frame to protect.
 const SEND_NOTHING_PROBES: [(&str, usize); 2] = [
-    // The health probe: connect, then drop (`src/wake_hub/health.rs`).
-    ("src/wake_hub/health.rs", 1),
+    // The health probe: connect, then drop (`crates/ai-memory-engine/src/wake_hub/health.rs`).
+    ("crates/ai-memory-engine/src/wake_hub/health.rs", 1),
     // The hub's own stale-socket probe before it unlinks (`startup.rs`).
-    ("src/wake_hub/startup.rs", 1),
+    ("crates/ai-memory-engine/src/wake_hub/startup.rs", 1),
 ];
 
 /// Strip `//` line comments and `/* ... */` block comments (respecting string
