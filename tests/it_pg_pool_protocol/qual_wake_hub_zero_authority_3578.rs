@@ -303,7 +303,9 @@ fn public_decoder_body_stays_pure_and_reviewed() {
 
 #[test]
 fn public_decoder_dependencies_stay_public_verification_only() {
-    let t = production_tokens(include_str!("../../crates/ai-memory-core/src/models/pubkey.rs"));
+    let t = production_tokens(include_str!(
+        "../../crates/ai-memory-core/src/models/pubkey.rs"
+    ));
     let expected = [
         "anyhow::Context",
         "anyhow::Result",

@@ -387,6 +387,28 @@ def analyse(root):
                 if sub_rel.startswith(sub_prefix):
                     per_file[rel] |= sub_names
 
+    # #10749 Phase 3C: resolve `src/<rel>` doc anchors against moved
+    # workspace crate files (`crates/<crate>/src/<rel>`) when unambiguous
+    # (fail-closed: skip if multiple crates define the same `src/<rel>`).
+    crate_by_src_rel = {}
+    for rel in sorted(per_file):
+        m = re.match(r"^crates/[a-z0-9_-]+/(src/.+)$", rel)
+        if m:
+            crate_by_src_rel.setdefault(m.group(1), []).append(rel)
+    for src_rel, matches in crate_by_src_rel.items():
+        if len(matches) != 1:
+            continue
+        crate_rel = matches[0]
+        if src_rel not in per_file:
+            per_file[src_rel] = set(per_file[crate_rel])
+            line_count[src_rel] = line_count[crate_rel]
+        elif line_count[src_rel] <= 20 and (root / src_rel).exists():
+            # Thin `pub use <crate>::<mod>::*;` shim: expose target symbols/lines.
+            shim_text = read_text(root / src_rel, src_rel)
+            if "pub use " in shim_text:
+                per_file[src_rel] |= per_file[crate_rel]
+                line_count[src_rel] = max(line_count[src_rel], line_count[crate_rel])
+
     out = []
     for doc in scoped_docs(root):
         lines = read_text(root / doc, doc).splitlines()

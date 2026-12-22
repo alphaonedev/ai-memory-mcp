@@ -50,7 +50,6 @@ use crate::identity::{ENV_ANONYMIZE, ENV_REQUIRE_OWNED_ROWS};
 use crate::models::vocab::{ENV_ALLOW_SCHEMA_AHEAD, ENV_STRICT_DECRYPT_READS};
 use crate::mtls_agent_binding::MTLS_AGENT_BINDING_ENV;
 use crate::runtime_context::RuntimeContext;
-use crate::secret_screen::SecretScreenMode;
 use crate::security_profile::{
     ENV_SECURITY_PROFILE, KNOBS, PinAction, PinReport, SecurityPosture, is_falsy, is_truthy,
     loosening_refusal,
@@ -60,6 +59,7 @@ use crate::tls::{
     CertPeerBindingMode, FED_ALLOW_PLAINTEXT_PEERS_ENV, FED_CERT_PEER_BINDING_ENV,
     FED_REQUIRE_SERVER_VERIFY_ENV,
 };
+use ai_memory_core::validate::screen::SecretScreenMode;
 
 pub(super) const ENV_ALLOW_LOOPBACK_WEBHOOKS: &str = "AI_MEMORY_ALLOW_LOOPBACK_WEBHOOKS";
 pub(super) const ENV_ADMIN_AGENT_IDS: &str = "AI_MEMORY_ADMIN_AGENT_IDS";

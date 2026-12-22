@@ -62,7 +62,11 @@ pub fn warn_corrupt_governance_standards(backend: &str, corrupt: &[CorruptStanda
 /// bootstrap is the only caller in production. Re-exported from
 /// `crate::storage::GOVERNANCE_PRE_WRITE`.
 pub static GOVERNANCE_PRE_WRITE: std::sync::OnceLock<
-    Box<dyn Fn(&crate::models::memory::Memory) -> std::result::Result<(), String> + Send + Sync>,
+    Box<
+        dyn Fn(&ai_memory_core::models::memory::Memory) -> std::result::Result<(), String>
+            + Send
+            + Sync,
+    >,
 > = std::sync::OnceLock::new();
 
 /// Internal helper consulted by every substrate write path BEFORE

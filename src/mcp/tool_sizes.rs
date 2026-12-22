@@ -8,7 +8,7 @@
 
 use std::sync::OnceLock;
 
-pub use crate::sizes::{ToolSize, VERBOSE_FULL_PROFILE_CEILING_TOKENS};
+pub use ai_memory_core::sizes::{ToolSize, VERBOSE_FULL_PROFILE_CEILING_TOKENS};
 
 /// pm-v3.1 PR8 (issue #1174) — shared one-shot cache for the verbose
 /// table. Replaces the prior pair of function-local `static TABLE`

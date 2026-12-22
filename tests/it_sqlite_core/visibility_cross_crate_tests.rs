@@ -16,8 +16,9 @@
 //!    disagreeing about visibility, which is the #951 drift this crate
 //!    treats as a defect.
 
+use ai_memory::identity::owner_stamp::caller_owns_for_mutation;
 use ai_memory::models::{ConfidenceSource, LifecycleState, Memory, MemoryKind, Tier};
-use ai_memory::visibility::{SqlParamStyle, caller_owns_for_mutation, is_visible_to_scope_agent};
+use ai_memory::visibility::{SqlParamStyle, is_visible_to_scope_agent};
 use serde_json::json;
 
 /// The verbatim pre-#3507 SQLite rendering for `(start = 4, caller = 8,
