@@ -180,7 +180,7 @@ pub(crate) fn a2a_system_stamp(
 }
 
 pub(crate) mod a2a {
-    pub use crate::a2a_system_stamp as system_stamp;
+    pub(crate) use crate::a2a_system_stamp as system_stamp;
     pub use ai_memory_a2a::*;
 }
 pub(crate) use ai_memory_engine::background;
