@@ -329,10 +329,10 @@ fn metadata_carries_all_four_required_fields() {
 #[test]
 fn webhook_event_consts_appear_in_array() {
     let mut found = Vec::new();
-    let root = ai_memory::workspace_paths::workspace_root().join("src");
+    let root = ai_memory::workspace_paths::workspace_root();
     for full in [
-        root.join("subscriptions.rs"),
-        root.join("models").join("config_defaults.rs"),
+        root.join("crates/ai-memory-engine/src/subscriptions.rs"),
+        root.join("crates/ai-memory-core/src/models/config_defaults.rs"),
     ] {
         let src = std::fs::read_to_string(&full)
             .unwrap_or_else(|e| panic!("read {}: {e}", full.display()))

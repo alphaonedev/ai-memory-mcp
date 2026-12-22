@@ -184,6 +184,7 @@ pub const WEBHOOK_EVENT_TYPES: &[&str] = &[
     webhook_events::MEMORY_CONSOLIDATED,
     webhook_events::APPROVAL_REQUESTED,
     webhook_events::AGENT_NOTIFIED,
+    webhook_events::MEMORY_REVIEW_DUE,
 ];
 
 /// v0.7.0 multi-agent literal-sweep (scanner B finding F-B10.x) —
@@ -199,6 +200,7 @@ pub const WEBHOOK_EVENT_TYPES: &[&str] = &[
 pub mod webhook_events {
     pub use crate::models::config_defaults::webhook_events::{
         APPROVAL_REQUESTED, MEMORY_CONSOLIDATED, MEMORY_LINK_CREATED, MEMORY_LINK_INVALIDATED,
+        MEMORY_REVIEW_DUE,
     };
 
     /// v1.0.0 #3465 — fired after a `memory_notify` inbox row commits,

@@ -57,4 +57,8 @@ pub mod webhook_events {
     /// Fired by the Approval API after a governance `Pending` decision queues
     /// a pending action.
     pub const APPROVAL_REQUESTED: &str = "approval_requested";
+
+    /// `#10817` — fired by the deterministic zero-LLM `review_due_sweep` when a
+    /// live parked note passes its canonical `review_due_at` instant.
+    pub const MEMORY_REVIEW_DUE: &str = "memory_review_due";
 }
