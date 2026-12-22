@@ -102,7 +102,7 @@ def schema_claims(ref, mb):
         if m:
             body = show(ref, p); out['rungs'].append((m.group(1), int(m.group(2)), int(m.group(3)), p, hashlib.sha256(body.encode()).hexdigest()[:12]))
     return out
-TUPLE = re.compile(r'\("(src/[^"]+\.rs)", *([0-9_]+)\)')
+TUPLE = re.compile(r'\(\s*"((?:crates/[^"/]+/)?src/[^"]+\.rs)",\s*([0-9_]+),?\s*\)')
 def ceiling_table(ref):
     s = (
         show(ref, 'tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs')
@@ -311,7 +311,7 @@ SH
   esac
   CPASS=$(_grp $((_N + 94 + 16))); CRED=$(_grp $((_N + 94 - 55)))   # P+16 PASSES, P-55 WOULD RED
   # a fixture value equal to the base's own ceiling would be a no-op commit: nudge it one line
-  _BC=$(git show "$B:tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs" | grep -oE '"crates/ai-memory-store-sqlite/src/storage/migrations.rs", *[0-9_]+' | grep -oE '[0-9_]+$')
+  _BC=$(git show "$B:tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs" | python3 -c 'import re,sys; m=re.search(r"\"crates/ai-memory-store-sqlite/src/storage/migrations\.rs\",\s*([0-9_]+)", sys.stdin.read()); print(m.group(1) if m else "")')
   [ "$CRED" = "$_BC" ] && CRED=$(_grp $((_N + 94 - 56))); [ "$CPASS" = "$_BC" ] && CPASS=$(_grp $((_N + 94 + 17)))
   # the C4 negative control rewrites the llm.rs entry to $CRED: when the base's own llm.rs ceiling equals CRED or
   # CPASS that commit is a no-op and the control is vacuous, so abort by name instead of passing silently
@@ -329,9 +329,10 @@ SH
   out=$(run_check "$B" "$A1" "$A3"); rc=$?
   if [ $rc -ne 0 ]; then echo "self-test FAIL (1b): different versions flagged: $out"; ok=0; fi
   # (2) ceiling: identical pair on one file + a third different value -> FAIL naming the pair and both verdicts
-  C1=$(printf 'sed_i "s/(\\"crates\\/ai-memory-store-sqlite\\/src\\/storage\\/migrations.rs\\", *[0-9_]*)/(\\"crates\\/ai-memory-store-sqlite\\/src\\/storage\\/migrations.rs\\", %s)/" tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs; for i in $(seq 69); do echo "// pad $i" >> crates/ai-memory-store-sqlite/src/storage/migrations.rs; done\n' "$CRED" | mk c1 "$B"); need c1 "$C1"
-  C2=$(printf 'sed_i "s/(\\"crates\\/ai-memory-store-sqlite\\/src\\/storage\\/migrations.rs\\", *[0-9_]*)/(\\"crates\\/ai-memory-store-sqlite\\/src\\/storage\\/migrations.rs\\", %s)/" tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs\n' "$CRED" | mk c2 "$B"); need c2 "$C2"
-  C3=$(printf 'sed_i "s/(\\"crates\\/ai-memory-store-sqlite\\/src\\/storage\\/migrations.rs\\", *[0-9_]*)/(\\"crates\\/ai-memory-store-sqlite\\/src\\/storage\\/migrations.rs\\", %s)/" tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs; for i in $(seq 25); do echo "// pad $i" >> crates/ai-memory-store-sqlite/src/storage/migrations.rs; done\n' "$CPASS" | mk c3 "$B"); need c3 "$C3"
+  _set_mig_ceil='import re,sys; p="tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs"; s=open(p).read(); s2,n=re.subn(r"(\"crates/ai-memory-store-sqlite/src/storage/migrations\.rs\",\s*)[0-9_]+", lambda m: m.group(1)+sys.argv[1], s, count=1); assert n==1; open(p,"w").write(s2)'
+  C1=$(printf 'python3 -c '\''%s'\'' "%s"; for i in $(seq 69); do echo "// pad $i" >> crates/ai-memory-store-sqlite/src/storage/migrations.rs; done\n' "$_set_mig_ceil" "$CRED" | mk c1 "$B"); need c1 "$C1"
+  C2=$(printf 'python3 -c '\''%s'\'' "%s"\n' "$_set_mig_ceil" "$CRED" | mk c2 "$B"); need c2 "$C2"
+  C3=$(printf 'python3 -c '\''%s'\'' "%s"; for i in $(seq 25); do echo "// pad $i" >> crates/ai-memory-store-sqlite/src/storage/migrations.rs; done\n' "$_set_mig_ceil" "$CPASS" | mk c3 "$B"); need c3 "$C3"
   out=$(run_check "$B" "$C1" "$C2" "$C3"); rc=$?
   # tied per fixture (#8301 security I3): the identical pair must be c1 + c2 at CRED, c3 must be the one at CPASS
   if [ $rc -ne 1 ] || ! printf '%s' "$out" | grep -qF "IDENTICAL PAIR $C1 + $C2 both write $CRED" || ! printf '%s' "$out" | grep -qF "$C3=$CPASS" || ! printf '%s' "$out" | grep -qF "$CPASS PASSES" || ! printf '%s' "$out" | grep -qF "$CRED WOULD RED"; then echo "self-test FAIL (2): ceiling triple not reported with verdicts: $out"; ok=0; fi
