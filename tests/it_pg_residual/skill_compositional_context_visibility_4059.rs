@@ -181,9 +181,10 @@ fn compositional_context_is_funnelled_not_allowlisted_4059() {
         "memory_skill_compositional_context reads memory rows and must not be \
          exempted from the #3549 read funnel"
     );
-    let handler =
-        std::fs::read_to_string(root.join("src/mcp/tools/skill_compositional_context.rs"))
-            .expect("read handler");
+    let handler = std::fs::read_to_string(
+        root.join("crates/ai-memory-mcp/src/tools/skill_compositional_context.rs"),
+    )
+    .expect("read handler");
     let production = cfg_test_modules::strip_cfg_test_inline_mods(&handler)
         .lines()
         .filter(|l| !l.trim_start().starts_with("//"))
@@ -194,7 +195,8 @@ fn compositional_context_is_funnelled_not_allowlisted_4059() {
         "the compositional handler must call the canonical read funnel"
     );
     // The MCP dispatch must hand the resolved read caller to the handler.
-    let mcp = std::fs::read_to_string(root.join("src/mcp/dispatch_wrappers.rs")).expect("read mcp");
+    let mcp = std::fs::read_to_string(root.join("crates/ai-memory-mcp/src/dispatch_wrappers.rs"))
+        .expect("read mcp");
     let arm = mcp
         .split("fn dispatch_memory_skill_compositional_context(")
         .nth(1)

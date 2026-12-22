@@ -75,27 +75,27 @@ fn operator_log_escapes_caller_controls_6822() {
 fn operator_contexts_name_operations_6894() {
     let sites = [
         (
-            include_str!("../../src/mcp/tools/subscribe.rs"),
+            include_str!("../../crates/ai-memory-mcp/src/tools/subscribe.rs"),
             "log_foreign(\"subscription_insert\"",
         ),
         (
-            include_str!("../../src/mcp/tools/kg_invalidate.rs"),
+            include_str!("../../crates/ai-memory-mcp/src/tools/kg_invalidate.rs"),
             "mcp_foreign_err(\"invalidate_link\"",
         ),
         (
-            include_str!("../../src/mcp/tools/action.rs"),
+            include_str!("../../crates/ai-memory-mcp/src/tools/action.rs"),
             "mcp_foreign_err(\"transition\"",
         ),
         (
-            include_str!("../../src/mcp/tools/store/validation.rs"),
+            include_str!("../../crates/ai-memory-mcp/src/tools/store/validation.rs"),
             "mcp_foreign_err(\"find_by_title_namespace\"",
         ),
         (
-            include_str!("../../src/mcp/tools/get_taxonomy.rs"),
+            include_str!("../../crates/ai-memory-mcp/src/tools/get_taxonomy.rs"),
             "mcp_foreign_err(\"get_taxonomy\"",
         ),
         (
-            include_str!("../../src/mcp/tools/skill_promote.rs"),
+            include_str!("../../crates/ai-memory-mcp/src/tools/skill_promote.rs"),
             "mcp_foreign_err(\"skill_promote_from_reflection\"",
         ),
     ];

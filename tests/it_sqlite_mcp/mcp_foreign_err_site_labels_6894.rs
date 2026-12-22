@@ -1,7 +1,7 @@
 //! #6894 - the context label passed to `mcp_foreign_err` / `log_foreign` is the
 //! operator-log line's only statement of WHICH operation failed. A Rust method
 //! name left behind by a codemod (`as_deref`, `as_ref`, ...) names no
-//! operation. This source scan walks `src/mcp/tools` and fails on any such
+//! operation. This source scan walks `crates/ai-memory-mcp/src/tools` and fails on any such
 //! label, printing every offending `file:line`.
 
 use std::fs;
@@ -37,7 +37,7 @@ fn first_literal(rest: &str) -> Option<&str> {
 
 #[test]
 fn no_foreign_err_label_is_a_codemod_method_name_6894() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mcp/tools");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/ai-memory-mcp/src/tools");
     let mut files = Vec::new();
     rs_files(&root, &mut files);
     files.sort();

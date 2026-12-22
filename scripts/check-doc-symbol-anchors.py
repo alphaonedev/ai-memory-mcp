@@ -395,6 +395,7 @@ def analyse(root):
     # (fail-closed: skip if multiple crates define the same `src/<rel>`).
     src_pfx = "src" + "/"
     pg_store_pfx = src_pfx + "store/"
+    mcp_pfx = src_pfx + "mcp/"
     pg_rel_re = re.compile(r"^" + src_pfx + r"postgres(?:[_./].*)?$")
     sqlite_rel_re = re.compile(r"^" + src_pfx + r"(?:sqlite(?:[./].*)?|sal_notify_hooks\.rs)$")
     crate_by_src_rel = {}
@@ -407,6 +408,10 @@ def analyse(root):
                 crate_by_src_rel.setdefault(alias, []).append(rel)
             elif m.group(1) == "ai-memory-store-sqlite" and sqlite_rel_re.match(m.group(2)):
                 alias = pg_store_pfx + m.group(2)[len(src_pfx):]
+                crate_by_src_rel.setdefault(alias, []).append(rel)
+            elif m.group(1) == "ai-memory-mcp":
+                mcp_rel = m.group(2)[len(src_pfx):]
+                alias = mcp_pfx + ("mod.rs" if mcp_rel == "lib.rs" else mcp_rel)
                 crate_by_src_rel.setdefault(alias, []).append(rel)
     for src_rel, matches in crate_by_src_rel.items():
         if len(matches) != 1:
@@ -528,6 +533,11 @@ def analyse(root):
                         if target.startswith((pg_store_pfx + "sqlite", pg_store_pfx + "sal_notify_hooks.rs")):
                             sq_target = "crates/ai-memory-store-sqlite/" + src_pfx + target[len(pg_store_pfx):]
                             if cited_file_exists(root, sq_target):
+                                continue
+                        if target.startswith(mcp_pfx):
+                            mcp_rel = target[len(mcp_pfx):]
+                            mcp_target = "crates/ai-memory-mcp/" + src_pfx + ("lib.rs" if mcp_rel == "mod.rs" else mcp_rel)
+                            if cited_file_exists(root, mcp_target):
                                 continue
                         mapped = resolve_consolidated_test_path(target, test_exact_map, test_stem_to_bin)
                         if mapped is not None and cited_file_exists(root, mapped):

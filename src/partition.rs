@@ -3,4 +3,5 @@
 
 //! Re-export shim for `ai_memory_core::partition` (#10749 Wave 1).
 
+#[allow(unused_imports)]
 pub use ai_memory_core::partition::*;

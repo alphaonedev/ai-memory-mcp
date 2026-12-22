@@ -963,7 +963,7 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     }
 
     let expected_seal: std::collections::BTreeMap<String, usize> = [
-        ("src/mcp/tools/store/mod.rs".to_string(), 2),
+        ("crates/ai-memory-mcp/src/tools/store/mod.rs".to_string(), 2),
         ("src/storage/consolidate.rs".to_string(), 1),
         ("src/storage/entities.rs".to_string(), 1),
         ("src/storage/pending_execute.rs".to_string(), 1),
@@ -977,7 +977,10 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     );
 
     let expected_reseal_raw: std::collections::BTreeMap<String, usize> = [
-        ("src/mcp/tools/store/types.rs".to_string(), 1),
+        (
+            "crates/ai-memory-mcp/src/tools/store/types.rs".to_string(),
+            1,
+        ),
         ("src/storage/pending_execute.rs".to_string(), 1),
     ]
     .into_iter()
@@ -988,8 +991,11 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     );
 
     let expected_reseal_wrap: std::collections::BTreeMap<String, usize> = [
-        ("src/mcp/tools/store/mod.rs".to_string(), 2),
-        ("src/mcp/tools/store/synthesis.rs".to_string(), 2),
+        ("crates/ai-memory-mcp/src/tools/store/mod.rs".to_string(), 2),
+        (
+            "crates/ai-memory-mcp/src/tools/store/synthesis.rs".to_string(),
+            2,
+        ),
     ]
     .into_iter()
     .collect();
@@ -1038,7 +1044,7 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
         "#10408: execute_pending_effect store arm must call reseal_row_sync inside in_write_txn"
     );
 
-    let store_types_prod = read_prod("mcp/tools/store/types.rs");
+    let store_types_prod = read_prod("tools/store/types.rs");
     let reseal_wrapper_fn = extract_fn_body(&store_types_prod, "reseal_merged_row");
     assert!(
         matches!(
@@ -1047,7 +1053,7 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
         ),
         "#10408: store/types.rs's single reseal_row_sync( call must live inside reseal_merged_row"
     );
-    let store_prod = read_prod("mcp/tools/store/mod.rs");
+    let store_prod = read_prod("tools/store/mod.rs");
     let exact_dup_fn = extract_fn_body(&store_prod, "apply_exact_dup_merge");
     assert!(
         check_txn_enclosure_in_write_txn(exact_dup_fn, "reseal_merged_row(", 1),
@@ -1084,7 +1090,8 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     );
 
     let synth_prod = prod_code_only(
-        &fs::read_to_string(root.join("src/mcp/tools/store/synthesis.rs")).expect("synthesis.rs"),
+        &fs::read_to_string(root.join("crates/ai-memory-mcp/src/tools/store/synthesis.rs"))
+            .expect("synthesis.rs"),
     );
     let synth_fn = extract_fn_body(&synth_prod, "apply_synthesis_updates_and_deletes");
     assert!(

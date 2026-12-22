@@ -959,13 +959,15 @@ fn mutating_ssot_funnels_refuse_under_record_stop_b6() {
 #[test]
 fn mcp_dispatch_fail_closed_record_stop_b6() {
     let src = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mcp/dispatch.rs"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates/ai-memory-mcp/src/dispatch.rs"),
     )
     .expect("read mcp/dispatch.rs");
     // #3549 moved the read-only allowlist into its own QUAL-10 submodule
-    // (`src/mcp/read_only_tools.rs`); the dispatch fence stays in mod.rs.
+    // (`crates/ai-memory-mcp/src/read_only_tools.rs`); the dispatch fence stays in mod.rs.
     let allow_src = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mcp/read_only_tools.rs"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates/ai-memory-mcp/src/read_only_tools.rs"),
     )
     .expect("read mcp/read_only_tools.rs");
     let start = allow_src

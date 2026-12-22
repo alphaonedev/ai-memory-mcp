@@ -490,8 +490,14 @@ fn all_sites_share_one_skip_config_helper_3167() {
             "crates/ai-memory-security/src/config.rs",
             include_str!("../../crates/ai-memory-security/src/config.rs") as &str,
         ),
-        ("mcp/mod.rs", include_str!("../../src/mcp/mod.rs")),
-        ("mcp/server.rs", include_str!("../../src/mcp/server.rs")),
+        (
+            "mcp/lib.rs",
+            include_str!("../../crates/ai-memory-mcp/src/lib.rs"),
+        ),
+        (
+            "mcp/server.rs",
+            include_str!("../../crates/ai-memory-mcp/src/server.rs"),
+        ),
     ] {
         assert!(
             !src.contains("var(\"AI_MEMORY_NO_CONFIG\").is_ok()"),

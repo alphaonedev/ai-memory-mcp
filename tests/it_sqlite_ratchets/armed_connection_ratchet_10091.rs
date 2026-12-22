@@ -171,19 +171,29 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         WHY_TEST_FIXTURE,
     ),
     (
-        "src/mcp/tools/calibrate_confidence.rs",
+        "crates/ai-memory-mcp/src/tools/calibrate_confidence.rs",
         0,
         1,
         WHY_TEST_FIXTURE,
     ),
     (
-        "src/mcp/tools/check_agent_action.rs",
+        "crates/ai-memory-mcp/src/tools/check_agent_action.rs",
         0,
         1,
         WHY_TEST_FIXTURE,
     ),
-    ("src/mcp/tools/notify.rs", 0, 1, WHY_TEST_FIXTURE),
-    ("src/mcp/tools/rule_list.rs", 0, 1, WHY_TEST_FIXTURE),
+    (
+        "crates/ai-memory-mcp/src/tools/notify.rs",
+        0,
+        1,
+        WHY_TEST_FIXTURE,
+    ),
+    (
+        "crates/ai-memory-mcp/src/tools/rule_list.rs",
+        0,
+        1,
+        WHY_TEST_FIXTURE,
+    ),
     ("src/migrate/migrate_extra_tests.rs", 2, 2, WHY_TEST_FILE),
     (
         "crates/ai-memory-engine/src/portability/atom_columns.rs",

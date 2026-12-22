@@ -112,7 +112,7 @@ const INVENTORY: &[(&str, &str, usize, &str)] = &[
         "approve_pending_action unsigned branch (#9953; 2026-12-04).",
     ),
     (
-        "src/mcp/tools/reflect.rs",
+        "crates/ai-memory-mcp/src/tools/reflect.rs",
         "gate_unsigned_surface_attestation(",
         1,
         "handle_reflect — MCP + HTTP-sqlite (which delegates to it) (#3014).",
@@ -165,7 +165,10 @@ fn every_tenant_memory_creating_funnel_crosses_the_attestation_gate_3014() {
 #[test]
 fn store_funnels_still_cross_the_attestation_gate_3014() {
     for (file, marker) in [
-        ("src/mcp/tools/store/mod.rs", "stamp_attestation_sync"),
+        (
+            "crates/ai-memory-mcp/src/tools/store/mod.rs",
+            "stamp_attestation_sync",
+        ),
         ("src/cli/store.rs", "stamp_attestation_sync"),
         ("src/handlers/create.rs", "stamp_attestation_async"),
         ("src/handlers/bulk/sqlite.rs", "stamp_attestation_sync"),

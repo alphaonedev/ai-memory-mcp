@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 /// shared primitive and the fail-closed `mcp` stop listeners.
 const CTRL_C_ALLOWED: [&str; 2] = [
     "crates/ai-memory-core/src/stop_signal.rs",
-    "src/mcp/shutdown.rs",
+    "crates/ai-memory-mcp/src/shutdown.rs",
 ];
 
 /// Needle for a direct interrupt registration.

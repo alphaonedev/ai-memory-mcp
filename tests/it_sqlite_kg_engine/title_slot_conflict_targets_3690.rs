@@ -297,13 +297,16 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
         ),
         (
             (
-                "src/mcp/tools/store/validation.rs",
+                "crates/ai-memory-mcp/src/tools/store/validation.rs",
                 "conflict_error_message",
             ),
             "renders the id `parse_and_build_memory` obtained from the viewer-scoped probe",
         ),
         (
-            ("src/mcp/tools/store/mod.rs", "handle_store_inner"),
+            (
+                "crates/ai-memory-mcp/src/tools/store/mod.rs",
+                "handle_store_inner",
+            ),
             "maps the typed error `db::insert_as` / `insert_no_overwrite_as` (routed) returned",
         ),
         (

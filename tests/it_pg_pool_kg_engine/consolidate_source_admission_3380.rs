@@ -353,7 +353,7 @@ async fn live_pg_source_admission_3380() {
 
 #[test]
 fn mcp_and_cli_consolidation_remain_sqlite_only_3380() {
-    let source = include_str!("../../src/mcp/dispatch_wrappers.rs");
+    let source = include_str!("../../crates/ai-memory-mcp/src/dispatch_wrappers.rs");
     let dispatch = source
         .split("fn dispatch_memory_consolidate(")
         .nth(1)
@@ -363,7 +363,7 @@ fn mcp_and_cli_consolidation_remain_sqlite_only_3380() {
         .expect("next dispatch");
     assert!(dispatch.contains("ctx.conn"));
     assert!(!dispatch.contains("ctx.store"));
-    let handler = include_str!("../../src/mcp/tools/consolidate.rs");
+    let handler = include_str!("../../crates/ai-memory-mcp/src/tools/consolidate.rs");
     assert!(handler.contains("conn: &rusqlite::Connection"));
     assert!(!handler.contains("Postgres"));
     let cli = include_str!("../../src/cli/consolidate.rs");

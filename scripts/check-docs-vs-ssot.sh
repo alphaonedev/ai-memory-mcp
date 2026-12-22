@@ -248,6 +248,16 @@ resolve_src_file() {
         if [[ -f "$target" ]]; then
             matches+=("$target")
         fi
+        if [[ "$sub" == mcp/* && -d crates/ai-memory-mcp/src ]]; then
+            cand="crates/ai-memory-mcp/src/${sub#mcp/}"
+            if _has_symlink_component "$cand"; then
+                printf 'FAIL: check-docs-vs-ssot: symlink refused at %s\n' "$cand" >&2
+                return 2
+            fi
+            if [[ -f "$cand" ]]; then
+                matches+=("$cand")
+            fi
+        fi
         if [[ -d crates ]]; then
             while IFS= read -r -d '' member; do
                 cand="${member}/src/${sub}"
