@@ -95,7 +95,7 @@ th{background:var(--accent-soft);font-weight:700}
   <ul>
     <li><b>Atomic Work Queue:</b> Query <code>memory_action_frontier</code> / <code>memory_action_next</code>, claim via single-winner CAS <code>memory_lease_acquire</code>, renew with <code>memory_lease_renew</code>, and advance via <code>memory_action_transition</code>.</li>
     <li><b>Signed Handoffs &amp; Checkpoints:</b> Use <code>memory_signal_send</code> / <code>memory_signal_inbox</code> for threaded Ed25519-signed messages, <code>memory_checkpoint_create</code> / <code>memory_checkpoint_verify</code> for approval gates, and <code>memory_routine_freeze</code> for immutable playbooks.</li>
-    <li><b>Google A2A 1.0:</b> Discover peers at <code>GET /.well-known/agent-card.json</code> and exchange attested tasks at <code>POST /api/v1/a2a</code> (<code>SendMessage</code>, <code>GetTask</code>, <code>ListTasks</code>, <code>CancelTask</code>).</li>
+    <li><b>Google A2A 1.0:</b> Discover peers at <code>GET /.well-known/agent-card.json</code> (requires <code>x-api-key</code>; <code>401</code> unauthenticated under Posture P1) and exchange attested tasks at <code>POST /api/v1/a2a</code> (<code>SendMessage</code>, <code>GetTask</code>, <code>ListTasks</code>, <code>CancelTask</code>).</li>
   </ul>
 
   <h2>4. Dual-Surface Routing (Full Profile + Enterprise Federation PG 19)</h2>

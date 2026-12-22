@@ -1143,6 +1143,20 @@ async fn card_is_authenticated_only(router: &axum::Router, _global: &str) {
         !String::from_utf8_lossy(&anon.body).contains("supportedInterfaces"),
         "an unauthenticated GET must not leak the card"
     );
+    // #10792: invalid API key is likewise refused without leaking card metadata.
+    let bad_key = send(
+        router,
+        "GET",
+        AGENT_CARD_PATH,
+        &[(ai_memory::HEADER_API_KEY, "invalid-key-10792")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(bad_key.status, StatusCode::UNAUTHORIZED);
+    assert!(
+        !String::from_utf8_lossy(&bad_key.body).contains("supportedInterfaces"),
+        "an invalid-key GET must not leak the card"
+    );
 
     let ok = send(
         router,

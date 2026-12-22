@@ -359,6 +359,8 @@ thousands of lines of Rust); the architectural North Star is
 long-term code-base manageability so the codebase lasts for a
 very long time.
 
+> *Historical snapshot at `9019c504d`; do not treat these literals as live. Current SSOT counts are derived by `scripts/check-docs-vs-ssot.sh` and reflected in `CLAUDE.md` (`#10790`).*
+
 **Mechanics.**
 - Discovery → tracker entry → fix → close is one non-divisible
   workflow. The discoverer is responsible for all three steps

@@ -555,7 +555,7 @@ server, authentication, dispatch and storage are first-party (`src/a2a.rs`,
 
 | Route | Purpose |
 |---|---|
-| `GET /.well-known/agent-card.json` | the Agent Card |
+| `GET /.well-known/agent-card.json` | the Agent Card (requires `x-api-key`; Posture P1 — `401` unauthenticated) |
 | `POST /api/v1/a2a` | one JSON-RPC 2.0 endpoint |
 
 Methods served on the endpoint: `SendMessage`, `GetTask`, `ListTasks`,

@@ -235,3 +235,35 @@ fn inbox_stored_title_is_unique_and_bounded_3639() {
     assert!(stored.ends_with(" [01234567]"));
     assert!(validate::validate_title(&stored).is_ok());
 }
+
+#[test]
+fn notify_and_inbox_tool_docs_use_live_inbox_prefix_10805() {
+    for (name, desc, docs) in [
+        (
+            NotifyTool::name(),
+            NotifyTool::description(),
+            NotifyTool::docs(),
+        ),
+        (
+            InboxTool::name(),
+            InboxTool::description(),
+            InboxTool::docs(),
+        ),
+    ] {
+        assert!(
+            docs.contains(crate::INBOX_NAMESPACE_PREFIX),
+            "{name} docs must name live prefix {}: {docs:?}",
+            crate::INBOX_NAMESPACE_PREFIX
+        );
+        assert!(
+            !docs.contains(crate::LEGACY_INBOX_NAMESPACE_PREFIX),
+            "{name} docs must not name legacy prefix {}: {docs:?}",
+            crate::LEGACY_INBOX_NAMESPACE_PREFIX
+        );
+        assert!(
+            !desc.contains(crate::LEGACY_INBOX_NAMESPACE_PREFIX),
+            "{name} description must not name legacy prefix {}: {desc:?}",
+            crate::LEGACY_INBOX_NAMESPACE_PREFIX
+        );
+    }
+}
