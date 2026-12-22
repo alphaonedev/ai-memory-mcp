@@ -7,11 +7,11 @@
 # macro type, a raw pointer, a foreign or unproven std type, an undefined name, an alias cycle)
 # match a row, and every row a static; a key that occurs twice in one file has two rows.
 # says `lock` or is named with its reason in EXCEPTIONS of the test file.
+crates/ai-memory-a2a/src/lib.rs	CARD_BASE_URL	once: value computed once; no lock is held after init
+crates/ai-memory-a2a/src/lib.rs	REPLICATION_PENDING	atomic: atomic value; single atomic operations, not a lock over the environment (Process-wide count of A2A messages whose federation fan-out missed quorum.)
 crates/ai-memory-test-support/src/pg_test_pool.rs	PROCESS_SLOT_URL	once: value computed once; no lock is held after init
 crates/ai-memory-test-support/src/tmp_retain.rs	HOOK	once: value computed once; no lock is held after init
 crates/ai-memory-test-support/src/tmp_retain.rs	REGISTRY	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
-src/a2a.rs	CARD_BASE_URL	once: value computed once; no lock is held after init
-src/a2a.rs	REPLICATION_PENDING	atomic: atomic value; single atomic operations, not a lock over the environment (Process-wide count of A2A messages whose federation fan-out missed quorum.)
 src/approvals.rs	APPROVAL_BUS	once: value computed once; no lock is held after init (Process-wide broadcast channel for [`ApprovalEvent`].)
 src/approvals.rs	EXECUTION_EXEMPTIONS	lock: shared state behind a lock; guards data, not the process environment (Process-wide single-use execution-exemption registry (R40 #2991).)
 src/approvals.rs	LOCK	lock: lib serialisation lock in a file that writes no env variable (Serialise the unit tests that mutate the global registry — `cargo test` runs tests in parallel by default and ...)

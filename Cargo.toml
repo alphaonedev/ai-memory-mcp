@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/ai-memory-ffi", "crates/ai-memory-test-support"]
+members = [".", "crates/ai-memory-a2a", "crates/ai-memory-ffi", "crates/ai-memory-test-support"]
 resolver = "3"
 
 [package]
@@ -42,10 +42,6 @@ rcgen = { version = "=0.14.7", default-features = false, features = ["pem", "rin
 x509-parser = "0.18"
 pem = "3"
 time = "0.3"
-# #8444 - the official Linux Foundation A2A crate, WIRE TYPES and ERROR CODES
-# only (operator-approved Option B, memory 9d72176d). Exact pin, default
-# features; dispatch, auth and storage stay first-party.
-a2a-lf = "=0.4.2"
 anyhow = "1"
 axum = { version = "0.8", features = ["json"] }
 chrono = { version = "0.4", features = ["clock", "serde"] }
@@ -305,6 +301,9 @@ thiserror = { version = "2", optional = true }
 sqlx = { version = "0.8", optional = true, default-features = false, features = ["runtime-tokio-rustls", "postgres", "chrono", "uuid", "json", "macros"] }
 pgvector = { version = "0.4", optional = true, features = ["sqlx"] }
 notify = { version = "8.2.0", optional = true }
+# #10749 Phase 3C Wave 0 — pure A2A 1.0 protocol layer (`publish = false`
+# under Stage A).
+ai-memory-a2a = { path = "crates/ai-memory-a2a" }
 # #10749 Phase 3C — C-ABI FFI surface workspace crate (0 transitive deps;
 # `publish = false` under Stage A).
 ai-memory-ffi = { path = "crates/ai-memory-ffi" }
