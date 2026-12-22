@@ -38,7 +38,7 @@ macOS / Linux (Homebrew):
 brew install alphaonedev/tap/ai-memory
 ```
 
-Cross-platform (Cargo, Rust 1.98+):
+Cross-platform (Cargo, Rust 1.98+ MSRV / 1.100.1 pinned toolchain):
 
 ```bash
 cargo install ai-memory --locked

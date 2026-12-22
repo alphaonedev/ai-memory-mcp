@@ -24,7 +24,7 @@ Open a feature request at [GitHub Issues](https://github.com/alphaonedev/ai-memo
 
 ### Prerequisites
 
-- **Rust 1.98+** (install via [rustup](https://rustup.rs/))
+- **Rust 1.100.1** pinned dev/CI/release toolchain (Edition 2024; **MSRV floor: Rust 1.98+**, install via [rustup](https://rustup.rs/))
 - **C compiler** (gcc, clang, or MSVC)
 - Git
 

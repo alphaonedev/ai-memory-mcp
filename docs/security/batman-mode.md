@@ -5,7 +5,7 @@ layout: doc
 
 # Batman Mode — Security Architecture & Operational Guide (v1.0.0)
 
-> **Open Source · Apache License 2.0 · v1.0.0 GA (schema `v109`, Rust `1.99.1`)**
+> **Open Source · Apache License 2.0 · v1.0.0 GA (schema `v109`, Rust `1.100.1` toolchain, MSRV `1.98`)**
 > Licensed under the [Apache License, Version 2.0](https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE) ([`NOTICE`](https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE)). Provided **"AS IS"** without warranty (Apache-2.0 §§7–8). Security and governance controls operate only when properly deployed, configured, signed, monitored, and maintained by the operator; acceptance checks and posture reports are self-assessed engineering measurements, not third-party accreditation or legal advice.
 
 This standalone guide documents the security architecture, threat model, Form-7 cryptographic invariants, enforcement boundaries, quarantine/record-stop containment, fail-closed denials, audit/forensic verification chain, exact step-by-step activation ceremony, and incident recovery procedures for **Batman Mode** in `ai-memory` v1.0.0 (schema `v109`). Every command, flag, error code, and boundary below is verified directly against `src/`.

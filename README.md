@@ -51,7 +51,7 @@
 
 | Global Line Coverage | Test Suite & Codebase | Fail-Closed CI Gates | GA Trust Standards | 3-Continent Cloud V&V |
 |---|---|---|---|---|
-| **`92.72%`** (`708/708` module floors PASS; ratchet >=90%) | **`22,578`** passing tests across **`1.50M`** lines of Rust (`1.99.1`) | **`43 / 43`** required CI, security & supply-chain checks GREEN | **`5 / 5`** GA Standards PASS + **AI NHI Certified YES** (`#10684`) | **`1,000` NHIs** (`#10687`, `0` server errs) + **`17/17`** Boid (`#10646`) |
+| **`92.72%`** (`708/708` module floors PASS; ratchet >=90%) | **`22,578`** passing tests across **`1.50M`** lines of Rust (`1.100.1` toolchain, `1.98` MSRV) | **`43 / 43`** required CI, security & supply-chain checks GREEN | **`5 / 5`** GA Standards PASS + **AI NHI Certified YES** (`#10684`) | **`1,000` NHIs** (`#10687`, `0` server errs) + **`17/17`** Boid (`#10646`) |
 
 > **High-assurance infrastructure grade — published and signed:** Annotated SSH-signed tag [`v1.0.2`](https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.2) (Patch 2 on the `v1.0.0` GA schema `v109` baseline) is live across GitHub Releases (23 signed/attested assets + CycloneDX SBOM), `crates.io`, Homebrew (`alphaonedev/tap/ai-memory`), Fedora/EPEL COPR, GHCR Docker (`ghcr.io/alphaonedev/ai-memory:1.0.2`), PyPI (`ai-memory-mcp`), and npm (`@alphaone/ai-memory`). Every metric above is self-assessed and reproducible from source in CI.
 
