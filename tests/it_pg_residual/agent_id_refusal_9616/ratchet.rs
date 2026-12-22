@@ -359,12 +359,6 @@ const ALLOW: &[Allow] = &[
          inbound header",
     ),
     allow(
-        "src/mcp/tools/store/forward_key_daemon_9367_tests.rs",
-        HeaderName,
-        Exactly(1),
-        "cfg(test): writes the header on a raw loopback request; reads no inbound header",
-    ),
-    allow(
         "examples/fed_issue.rs",
         Fragment,
         Exactly(1),

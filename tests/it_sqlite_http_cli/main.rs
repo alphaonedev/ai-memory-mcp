@@ -27,6 +27,10 @@ mod operator_log_capture;
 pub(crate) use operator_log_capture as operator_capture;
 
 #[allow(unused_imports)]
+#[path = "../common/sandboxed_child.rs"]
+mod sandboxed_child;
+
+#[allow(unused_imports)]
 #[path = "../common/pathpin.rs"]
 mod pathpin;
 
@@ -202,6 +206,8 @@ mod portability_import_archived_version_clamp_4390;
 #[allow(clippy::missing_panics_doc)]
 #[allow(clippy::similar_names)]
 mod portability_roundtrip_2006;
+#[cfg(unix)]
+mod private_file_export_tests;
 mod readonly_config_write_9620;
 mod recall_stderr_lock_deadlock_4284;
 mod reembed_cli_1598;

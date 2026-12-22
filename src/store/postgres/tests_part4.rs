@@ -506,37 +506,6 @@ async fn live_get_taxonomy_assembles_hierarchical_tree() {
 }
 
 #[tokio::test]
-async fn live_list_agents_roundtrip() {
-    let Some(url) = postgres_url() else {
-        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-        return;
-    };
-    let store = PostgresStore::connect(&url).await.expect("connect");
-    let ctx = CallerContext::for_agent("daemon");
-    let unique = uuid::Uuid::new_v4();
-    let agent_id = format!("ai:fxc2-tester-{unique}");
-    let agent = AgentRegistration {
-        agent_id: agent_id.clone(),
-        agent_type: "test".to_string(),
-        capabilities: vec!["recall".to_string()],
-        registered_at: String::new(),
-        last_seen_at: String::new(),
-    };
-    store
-        .register_agent(&ctx, &agent)
-        .await
-        .expect("register_agent");
-    let listed = store
-        .list_agents()
-        .await
-        .expect(crate::models::mcp_site_labels::LIST_AGENTS);
-    assert!(
-        listed.iter().any(|r| r.agent_id == agent_id),
-        "registered agent must surface in list_agents"
-    );
-}
-
-#[tokio::test]
 async fn live_list_pending_actions_returns_seeded_row() {
     let Some(url) = postgres_url() else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");

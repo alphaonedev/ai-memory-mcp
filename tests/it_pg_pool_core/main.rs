@@ -21,6 +21,10 @@ pub(crate) use common::tmp_retain;
 mod cfg_test_modules;
 
 #[allow(unused_imports)]
+#[path = "../common/sandboxed_child.rs"]
+mod sandboxed_child;
+
+#[allow(unused_imports)]
 #[path = "../common/key_dir_sandbox.rs"]
 mod key_dir_sandbox;
 
@@ -296,6 +300,8 @@ mod store_url_channels_siblings_4600;
 mod store_url_env_guard_8168;
 #[allow(clippy::doc_markdown)]
 mod store_url_fail_closed_2679;
+#[cfg(feature = "sal-postgres")]
+mod update_atomicity_3152_pg;
 mod url_allowlist_render_3667;
 #[allow(
     clippy::needless_update,

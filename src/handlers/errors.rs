@@ -85,6 +85,9 @@ pub(crate) fn internal_error_response(
 pub(crate) const ACTION_GET_FAILED: &str = "action_get failed";
 pub(crate) const ACTION_TRANSITION_FAILED: &str = "action_transition failed";
 pub(crate) const ATTESTATION_FAILED_MSG: &str = "attestation failed";
+
+#[cfg(any(test, feature = "test-support"))]
+pub const ATTESTATION_FAILED_MSG_FOR_TEST: &str = ATTESTATION_FAILED_MSG;
 pub(crate) const CHECKPOINT_RESOLVE_FAILED: &str = "checkpoint resolve failed";
 /// Re-exported from L0 `crate::errors::auth_messages` (#9367 K-5).
 pub(crate) use crate::errors::auth_messages::{

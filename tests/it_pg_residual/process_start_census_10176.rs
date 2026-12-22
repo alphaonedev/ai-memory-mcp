@@ -205,6 +205,7 @@ const START_ROWS: &[(&str, usize)] = &[
     ("tests/acceptance/acceptance_nhi_sqlite.rs", 3),
     ("tests/common/legacy_cutoff_cli.rs", 1),
     ("tests/common/mcp_stdio_child.rs", 1),
+    ("tests/common/sandboxed_child.rs", 1),
     ("tests/common/tls_serve.rs", 1),
     ("tests/it_pg_pool_core/archive_on_gc_config_3385.rs", 1),
     ("tests/it_pg_pool_core/backup_fail_closed_2444.rs", 1),

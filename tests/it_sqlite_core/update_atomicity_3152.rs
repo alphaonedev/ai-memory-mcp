@@ -21,21 +21,21 @@
 //!   reads the row directly from the store and finds it fully unchanged.
 //!
 //! The fault point itself is test-only
-//! ([`crate::recover::in_tx_fault`]); it does not exist in a
+//! ([`ai_memory::recover::in_tx_fault`]); it does not exist in a
 //! shipped binary.
 
-#![cfg(test)]
+#![cfg(feature = "sal")]
 
-use crate::store::MemoryStoreCore;
+use ai_memory::store::MemoryStoreCore;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::models::{LifecycleState, Memory, Tier};
-use crate::recover::in_tx_fault;
-use crate::recover::in_tx_fault::{
+use ai_memory::models::{LifecycleState, Memory, Tier};
+use ai_memory::recover::in_tx_fault;
+use ai_memory::recover::in_tx_fault::{
     CHILD_DB_ENV, CHILD_ID_ENV, CHILD_MARKER_ENV, child_role_is, child_var,
 };
-use crate::store::{CallerContext, StoreError, UpdatePatch};
+use ai_memory::store::{CallerContext, StoreError, UpdatePatch};
 
 /// The owner every fixture row is stamped with (and the caller that edits it).
 const OWNER: &str = "ai:atomicity-3152";
@@ -93,13 +93,13 @@ fn assert_unchanged(mem: &Memory, why: &str) {
 /// (every path `env` names lives there, #10176).
 #[cfg(unix)]
 fn spawn_child(
-    sandbox: &crate::test_support::TestSandbox,
+    sandbox: &crate::sandboxed_child::TestSandbox,
     test: &str,
     env: &[(&str, &str)],
 ) -> std::process::Output {
-    crate::test_support::spawn_test_child(
+    crate::sandboxed_child::spawn_test_child(
         sandbox,
-        &format!("store::update_atomicity_3152_tests::{test}"),
+        &format!("update_atomicity_3152::{test}"),
         env,
     )
 }
@@ -108,22 +108,23 @@ fn spawn_child(
 // sqlite SAL
 // ------------------------------------------------------------------
 
-fn sqlite_store(dir: &Path) -> (crate::store::sqlite::SqliteStore, PathBuf) {
+fn sqlite_store(dir: &Path) -> (ai_memory::store::sqlite::SqliteStore, PathBuf) {
     let path = dir.join("atomicity-3152.db");
-    let store = crate::store::sqlite::SqliteStore::open(path.clone()).expect("open sqlite store");
+    let store =
+        ai_memory::store::sqlite::SqliteStore::open(path.clone()).expect("open sqlite store");
     (store, path)
 }
 
 /// Read the row back through a FRESH connection: what is committed.
 fn sqlite_committed_row(path: &Path, id: &str) -> Memory {
-    let conn = crate::storage::open_read_only(path).expect("open read-only");
-    crate::storage::get(&conn, id)
+    let conn = ai_memory::storage::open_read_only(path).expect("open read-only");
+    ai_memory::storage::get(&conn, id)
         .expect("read row")
         .expect("row present")
 }
 
 fn sqlite_in_place_snapshots(path: &Path, id: &str) -> i64 {
-    let conn = crate::storage::open_read_only(path).expect("open read-only");
+    let conn = ai_memory::storage::open_read_only(path).expect("open read-only");
     conn.query_row(
         "SELECT COUNT(*) FROM archived_memories WHERE id = ?1",
         [id],
@@ -236,7 +237,7 @@ async fn sqlite_sal_crash_child_3152() {
     }
     let path = PathBuf::from(child_var(CHILD_DB_ENV));
     let id = child_var(CHILD_ID_ENV);
-    let store = crate::store::sqlite::SqliteStore::open(path).expect("child open");
+    let store = ai_memory::store::sqlite::SqliteStore::open(path).expect("child open");
     in_tx_fault::arm(
         &id,
         in_tx_fault::Action::Abort {
@@ -256,7 +257,7 @@ async fn sqlite_sal_crash_child_3152() {
 #[cfg(unix)]
 #[tokio::test]
 async fn sqlite_sal_crash_between_patch_and_transition_leaves_row_unchanged_3152() {
-    let sandbox = std::sync::Arc::new(crate::test_support::TestSandbox::new());
+    let sandbox = std::sync::Arc::new(crate::sandboxed_child::TestSandbox::new());
     let (store, path) = sqlite_store(&sandbox.work());
     let mem = fixture("atomicity-3152-sqlite-crash");
     store.store(&owner_ctx(), &mem).await.expect("seed");
@@ -284,7 +285,7 @@ async fn sqlite_sal_crash_between_patch_and_transition_leaves_row_unchanged_3152
     in_tx_fault::assert_aborted_at_fault_point(&out, &marker, &mem.id);
 
     // Direct store read after the crash: the row is fully unchanged.
-    let reopened = crate::store::sqlite::SqliteStore::open(path.clone()).expect("reopen");
+    let reopened = ai_memory::store::sqlite::SqliteStore::open(path.clone()).expect("reopen");
     assert_unchanged(
         &reopened
             .get(&owner_ctx(), &mem.id)
@@ -293,204 +294,9 @@ async fn sqlite_sal_crash_between_patch_and_transition_leaves_row_unchanged_3152
         "a crash between the patch and the transition",
     );
     assert_eq!(sqlite_in_place_snapshots(&path, &mem.id), 0);
-    let conn = crate::storage::open_read_only(&path).expect("open read-only");
+    let conn = ai_memory::storage::open_read_only(&path).expect("open read-only");
     assert!(
-        crate::recover::durability::integrity_ok(&conn).expect("integrity check"),
+        ai_memory::recover::durability::integrity_ok(&conn).expect("integrity check"),
         "the database must be sound after the crash"
     );
-}
-
-// ------------------------------------------------------------------
-// postgres: trait `update` and If-Match `update_with_expected_version`
-// ------------------------------------------------------------------
-
-#[cfg(feature = "sal-postgres")]
-mod pg {
-    use super::*;
-    use crate::store::MemoryStoreCore;
-    use crate::store::postgres::PostgresStore;
-
-    /// The live-postgres URL the pg children connect with (the house var).
-    const PG_URL_ENV: &str = "AI_MEMORY_TEST_POSTGRES_URL";
-    const ROLE_PG_TRAIT: &str = "pg-trait";
-    const ROLE_PG_IF_MATCH: &str = "pg-if-match";
-
-    fn pg_url(test: &str) -> Option<String> {
-        let url = std::env::var(PG_URL_ENV).ok();
-        if url.is_none() {
-            eprintln!("SKIP {test}: {PG_URL_ENV} unset");
-        }
-        url
-    }
-
-    /// Seed one fixture row in a namespace unique to THIS run. The live
-    /// database outlives a run, and `store` upserts on `(title, namespace)`:
-    /// a fixed namespace would land on a previous run's row (under ITS id)
-    /// and the patched title could collide with a row an earlier run already
-    /// patched. The returned id must be the seeded one.
-    async fn seeded(url: &str, namespace: &str) -> (PostgresStore, Memory) {
-        let store = PostgresStore::connect(url).await.expect("connect");
-        let run = uuid::Uuid::new_v4().simple().to_string();
-        let mem = fixture(&format!("{namespace}-{run}"));
-        let stored_id = store.store(&owner_ctx(), &mem).await.expect("seed");
-        assert_eq!(stored_id, mem.id, "the seed must insert, not upsert");
-        (store, mem)
-    }
-
-    async fn pg_in_place_snapshots(store: &PostgresStore, id: &str) -> i64 {
-        sqlx::query_scalar("SELECT COUNT(*) FROM archived_memories WHERE id = $1")
-            .bind(id)
-            .fetch_one(store.pool())
-            .await
-            .expect("count archive snapshots")
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn pg_trait_update_illegal_edge_rolls_the_patch_back_3152() {
-        let Some(url) = pg_url("pg_trait_update_illegal_edge_rolls_the_patch_back_3152") else {
-            return;
-        };
-        let (store, mem) = seeded(&url, "atomicity-3152-pg-trait-refuse").await;
-        let err = store
-            .update(
-                &owner_ctx(),
-                &mem.id,
-                content_and_lifecycle(LifecycleState::Done),
-            )
-            .await
-            .expect_err("an illegal edge must refuse the whole update");
-        assert!(
-            matches!(err, StoreError::InvalidTransition { .. }),
-            "expected InvalidTransition, got {err:?}"
-        );
-        assert_unchanged(
-            &store.get(&owner_ctx(), &mem.id).await.expect("read"),
-            "pg trait update: a refused transition must roll the patch back",
-        );
-        assert_eq!(pg_in_place_snapshots(&store, &mem.id).await, 0);
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn pg_if_match_illegal_edge_rolls_the_patch_back_3152() {
-        let Some(url) = pg_url("pg_if_match_illegal_edge_rolls_the_patch_back_3152") else {
-            return;
-        };
-        let (store, mem) = seeded(&url, "atomicity-3152-pg-if-match-refuse").await;
-        let err = store
-            .update_with_expected_version(
-                &owner_ctx(),
-                &mem.id,
-                content_and_lifecycle(LifecycleState::Done),
-                Some(1),
-            )
-            .await
-            .expect_err("an illegal edge must refuse the whole update");
-        assert!(
-            matches!(err, StoreError::InvalidTransition { .. }),
-            "expected InvalidTransition, got {err:?}"
-        );
-        assert_unchanged(
-            &store.get(&owner_ctx(), &mem.id).await.expect("read"),
-            "pg If-Match update: a refused transition must roll the patch back",
-        );
-        assert_eq!(pg_in_place_snapshots(&store, &mem.id).await, 0);
-    }
-
-    /// The legal case commits both, and the If-Match path now reports the
-    /// version the row actually carries (the transition's bump included).
-    #[tokio::test(flavor = "multi_thread")]
-    async fn pg_if_match_legal_edge_commits_both_and_reports_the_stored_version_3152() {
-        let Some(url) =
-            pg_url("pg_if_match_legal_edge_commits_both_and_reports_the_stored_version_3152")
-        else {
-            return;
-        };
-        let (store, mem) = seeded(&url, "atomicity-3152-pg-if-match-legal").await;
-        let reported = store
-            .update_with_expected_version(
-                &owner_ctx(),
-                &mem.id,
-                content_and_lifecycle(LifecycleState::Active),
-                Some(1),
-            )
-            .await
-            .expect("open -> active is legal");
-        let row = store.get(&owner_ctx(), &mem.id).await.expect("read");
-        assert_eq!(row.content, PATCHED_CONTENT);
-        assert_eq!(row.lifecycle_state, LifecycleState::Active);
-        assert_eq!(row.version, 3, "one bump for the patch, one for the edge");
-        assert_eq!(
-            reported, row.version,
-            "the returned version is the stored one"
-        );
-    }
-
-    /// Child half of both pg crash tests: a no-op unless re-executed.
-    #[test]
-    fn pg_crash_child_3152() {
-        let if_match = child_role_is(ROLE_PG_IF_MATCH);
-        if !if_match && !child_role_is(ROLE_PG_TRAIT) {
-            return;
-        }
-        let url = child_var(PG_URL_ENV);
-        let id = child_var(CHILD_ID_ENV);
-        let marker = PathBuf::from(child_var(CHILD_MARKER_ENV));
-        let rt = tokio::runtime::Runtime::new().expect("child runtime");
-        let res = rt.block_on(async {
-            let store = PostgresStore::connect(&url).await.expect("child connect");
-            in_tx_fault::arm(&id, in_tx_fault::Action::Abort { marker });
-            let patch = content_and_lifecycle(LifecycleState::Active);
-            if if_match {
-                store
-                    .update_with_expected_version(&owner_ctx(), &id, patch, Some(1))
-                    .await
-                    .map(|_| ())
-            } else {
-                store.update(&owner_ctx(), &id, patch).await
-            }
-        });
-        panic!("the #3152 fault point was never reached; update returned {res:?}");
-    }
-
-    #[cfg(unix)]
-    fn pg_crash_between_patch_and_transition(role: &str, namespace: &str) {
-        let Some(url) = pg_url(namespace) else {
-            return;
-        };
-        let rt = tokio::runtime::Runtime::new().expect("runtime");
-        let (store, mem) = rt.block_on(seeded(&url, namespace));
-        let sandbox = crate::test_support::TestSandbox::new();
-        let marker = sandbox.work().join("reached-3152");
-        let out = spawn_child(
-            &sandbox,
-            "pg::pg_crash_child_3152",
-            &[
-                // The child inherits PG_URL_ENV through the sandbox's
-                // test-tier passthrough (#10176); it is not set here.
-                (in_tx_fault::CHILD_ROLE_ENV, role),
-                (CHILD_ID_ENV, &mem.id),
-                (CHILD_MARKER_ENV, &marker.to_string_lossy()),
-            ],
-        );
-        in_tx_fault::assert_aborted_at_fault_point(&out, &marker, &mem.id);
-        // Direct store read after the crash: the child's transaction died
-        // with its connection, so the row is fully unchanged.
-        let row = rt
-            .block_on(store.get(&owner_ctx(), &mem.id))
-            .expect("store read");
-        assert_unchanged(&row, &format!("pg {role}: a crash between the statements"));
-        assert_eq!(rt.block_on(pg_in_place_snapshots(&store, &mem.id)), 0);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn pg_trait_update_crash_between_patch_and_transition_leaves_row_unchanged_3152() {
-        pg_crash_between_patch_and_transition(ROLE_PG_TRAIT, "atomicity-3152-pg-trait-crash");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn pg_if_match_crash_between_patch_and_transition_leaves_row_unchanged_3152() {
-        pg_crash_between_patch_and_transition(ROLE_PG_IF_MATCH, "atomicity-3152-pg-if-match-crash");
-    }
 }

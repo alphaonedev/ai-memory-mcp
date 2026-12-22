@@ -2245,14 +2245,12 @@ NEXTEST_PINNED_OVERRIDES = (
     ),
     (
         "[[profile.ci.overrides]]\n"
-        "filter = 'kind(lib) & (test(~store::postgres) | test(~store::update_atomicity_3152_tests) | "
+        "filter = 'kind(lib) & (test(~store::postgres) | "
         "test(~background::auto_tag_worker) | test(~cli::schema_init) | "
         "test(~curator::bench_6043_tests::bench_6043_postgres_default_threshold_shrinks_and_rolls_back) | "
         "test(~curator::compaction) | "
         "test(~daemon_runtime::cov_boot_degrade_arms_3521::curator_store_handle_connects_postgres_without_an_embedder) | "
         "test(~failure_hook_tests) | "
-        "test(~mcp::store::transport::forward_key_daemon_9367_tests::postgres_daemon_keyed_forward_9367) | "
-        "test(~pg_test_pool) | "
         "test(~test_support))'\n"
         "test-group = 'pg-lib-serial'"
     ),

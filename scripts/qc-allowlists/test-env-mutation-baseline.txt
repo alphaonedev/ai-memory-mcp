@@ -97,7 +97,6 @@
 0 1 src/storage/mod_tests/part_10_tests.rs
 1 4 src/storage/mod_tests/part_11_tests.rs
 0 3 src/storage/schema_guard.rs
-0 2 src/store/postgres/tests_part5.rs
 0 10 src/store_url.rs
 0 2 src/subscriptions.rs
 0 4 src/test_support.rs

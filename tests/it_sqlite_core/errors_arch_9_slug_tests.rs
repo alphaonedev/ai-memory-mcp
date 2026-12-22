@@ -1,9 +1,7 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-#![cfg(test)]
-
-use super::error_codes::*;
+use ai_memory::errors::error_codes::*;
 
 #[test]
 fn arch_9_canonical_slugs_have_stable_string_values() {
@@ -47,8 +45,8 @@ fn arch_9_canonical_slugs_have_stable_string_values() {
     assert_eq!(TRAVERSAL_BUDGET_EXCEEDED, "TRAVERSAL_BUDGET_EXCEEDED");
 }
 
-// FX-E1 (2026-05-27) — `crate::store` is gated behind
-// `#[cfg(feature = "sal")]` in `src/lib.rs:336`. Without this
+// FX-E1 (2026-05-27) — `ai_memory::store` is gated behind
+// `#[cfg(feature = "sal")]` in the crate root `lib.rs`. Without this
 // matching gate the test fails to compile under the default
 // feature set (the `cargo build --tests` invocation used by
 // `token-budget.yml`, `mobile-cross-compile`, etc.), which
@@ -60,7 +58,7 @@ fn arch_9_canonical_slugs_have_stable_string_values() {
 #[cfg(feature = "sal")]
 #[test]
 fn arch_9_store_error_slug_round_trip() {
-    use crate::store::{BoxBackendError, StoreError};
+    use ai_memory::store::{BoxBackendError, StoreError};
     let variants = [
         StoreError::NotFound { id: "x".into() },
         StoreError::Conflict { id: "x".into() },
@@ -90,8 +88,8 @@ fn arch_9_store_error_slug_round_trip() {
         StoreError::SchemaVersionPoisoned { detail: "d".into() },
         StoreError::TraversalBudgetExceeded { detail: "d".into() },
         StoreError::AuditTrailUnavailable { reason: "r".into() },
-        StoreError::SealedExportRefused(crate::export_sealed::SealedExportRefused {
-            table: crate::export_sealed::tables::MEMORIES,
+        StoreError::SealedExportRefused(ai_memory::export_sealed::SealedExportRefused {
+            table: ai_memory::export_sealed::tables::MEMORIES,
             count: 1,
             first_id: "x".into(),
         }),
@@ -134,7 +132,7 @@ fn arch_9_store_error_slug_round_trip() {
 fn arch_9_storage_error_slug_round_trip() {
     // Walk every StorageError variant and confirm `code()` returns
     // one of the canonical slugs from the const set.
-    use crate::storage::{LinkEnd, StorageError};
+    use ai_memory::storage::{LinkEnd, StorageError};
     let variants = [
         StorageError::MemoryNotFound {
             id: "x".into(),

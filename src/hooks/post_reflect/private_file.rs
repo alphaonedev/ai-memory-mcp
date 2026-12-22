@@ -14,7 +14,7 @@ pub(crate) fn namespace_context(path: &Path) -> String {
 }
 
 /// Validate a single component, rejecting empty names, dot names, and separators.
-pub(crate) fn validate_component(component: &str) -> io::Result<()> {
+pub fn validate_component(component: &str) -> io::Result<()> {
     if component.is_empty()
         || component == "."
         || component == ".."
@@ -28,15 +28,15 @@ pub(crate) fn validate_component(component: &str) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 thread_local! {
-    static DIRECTORY_SYNC_CALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static STAGING_SWEEP_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static FAIL_STALE_REMOVAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static STALE_REMOVAL_ATTEMPTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static FAIL_DIRECTORY_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static FAIL_BEFORE_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static FAIL_STAGE_CLEANUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static DIRECTORY_SYNC_CALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static STAGING_SWEEP_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static FAIL_STALE_REMOVAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static STALE_REMOVAL_ATTEMPTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static FAIL_DIRECTORY_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static FAIL_BEFORE_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static FAIL_STAGE_CLEANUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(unix)]
@@ -66,7 +66,7 @@ mod platform {
     const OPEN_DIRECTORY: libc::c_int =
         libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
 
-    pub(crate) struct PrivateExportDir(File);
+    pub struct PrivateExportDir(File);
 
     fn name(value: &str) -> io::Result<CString> {
         validate_component(value)?;
@@ -84,9 +84,9 @@ mod platform {
     }
 
     fn sync_directory(directory: &File) -> io::Result<()> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         DIRECTORY_SYNC_CALLED.set(true);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if FAIL_DIRECTORY_SYNC.get() {
             return Err(io::Error::other(
                 "private export directory sync injected failure",
@@ -96,7 +96,7 @@ mod platform {
     }
 
     fn remove_stage(directory: &File, stage: &CStr) -> io::Result<()> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if FAIL_STAGE_CLEANUP.get() {
             return Err(io::Error::other(
                 "private export stage cleanup injected failure",
@@ -111,7 +111,7 @@ mod platform {
     }
 
     impl PrivateExportDir {
-        pub(crate) fn open(root: &Path) -> io::Result<Self> {
+        pub fn open(root: &Path) -> io::Result<Self> {
             // Remove trailing separators and normalized dot segments so a
             // root written as "link/" cannot bypass final-component NOFOLLOW.
             let root: std::path::PathBuf = root.components().collect();
@@ -142,7 +142,7 @@ mod platform {
             Ok(Self(directory))
         }
 
-        pub(crate) fn namespace(&self, relative: &Path) -> io::Result<Self> {
+        pub fn namespace(&self, relative: &Path) -> io::Result<Self> {
             let mut current = Self::checked(self.0.try_clone()?)?;
             for component in relative.components() {
                 let Component::Normal(component) = component else {
@@ -216,13 +216,13 @@ mod platform {
 
         /// Best-effort cleanup through this checked directory descriptor.
         /// Call once per destination directory per export operation, before writes.
-        pub(crate) fn sweep_stale_staging(&self) {
+        pub fn sweep_stale_staging(&self) {
             stale::sweep(&self.0);
         }
 
         /// Replaces the inode, never truncates an existing file or follows links.
         /// A directory-sync error is reported after publication without rollback.
-        pub(crate) fn write(&self, filename: &str, body: &[u8]) -> io::Result<()> {
+        pub fn write(&self, filename: &str, body: &[u8]) -> io::Result<()> {
             let destination = name(filename)?;
             self.check_destination(&destination)?;
             let stage = name(&format!(".private-export-{}.stage", uuid::Uuid::new_v4()))?;
@@ -246,7 +246,7 @@ mod platform {
                 file.sync_all()?;
                 // OWNERSHIP-24: close the staging descriptor before publication.
                 drop(file);
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 if FAIL_BEFORE_RENAME.get() {
                     return Err(io::Error::other(
                         "private export before rename injected failure",
@@ -284,8 +284,43 @@ mod platform {
 #[cfg(unix)]
 pub(crate) use platform::PrivateExportDir;
 
-#[cfg(all(test, unix))]
-mod tests;
+/// Test-only seams for relocated `tests/it_sqlite_http_cli/private_file_export_tests.rs` (#10749).
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub mod test_hooks {
+    pub use super::platform::PrivateExportDir;
+    pub use super::validate_component;
+
+    pub fn set_directory_sync_called(v: bool) {
+        super::DIRECTORY_SYNC_CALLED.set(v);
+    }
+    pub fn directory_sync_called() -> bool {
+        super::DIRECTORY_SYNC_CALLED.get()
+    }
+    pub fn set_staging_sweep_count(v: usize) {
+        super::STAGING_SWEEP_COUNT.set(v);
+    }
+    pub fn staging_sweep_count() -> usize {
+        super::STAGING_SWEEP_COUNT.get()
+    }
+    pub fn set_fail_stale_removal(v: bool) {
+        super::FAIL_STALE_REMOVAL.set(v);
+    }
+    pub fn set_stale_removal_attempted(v: bool) {
+        super::STALE_REMOVAL_ATTEMPTED.set(v);
+    }
+    pub fn stale_removal_attempted() -> bool {
+        super::STALE_REMOVAL_ATTEMPTED.get()
+    }
+    pub fn set_fail_directory_sync(v: bool) {
+        super::FAIL_DIRECTORY_SYNC.set(v);
+    }
+    pub fn set_fail_before_rename(v: bool) {
+        super::FAIL_BEFORE_RENAME.set(v);
+    }
+    pub fn set_fail_stage_cleanup(v: bool) {
+        super::FAIL_STAGE_CLEANUP.set(v);
+    }
+}
 
 #[cfg(not(unix))]
 pub(crate) struct PrivateExportDir;

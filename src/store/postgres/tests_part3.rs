@@ -482,57 +482,6 @@ fn init_schema_never_inlines_a_ladder_owned_index_2424() {
     }
 }
 
-#[test]
-fn current_schema_version_matches_sqlite_ladder() {
-    // Pin the parity invariant: Postgres tracks the SQLite
-    // CURRENT_SCHEMA_VERSION except for the postgres-only ladder
-    // steps below. v29 is Postgres-only (in-place `vector(N)`
-    // conversion helper); v30 is Postgres-only too (M15 —
-    // `memories_metadata_is_object` CHECK; SQLite doesn't carry an
-    // analogue because the SQLite metadata column has no JSON
-    // type-checking primitive equivalent to `jsonb_typeof`). v31
-    // mirrors SQLite v29 (`memories.reflection_depth`, v0.7.0
-    // Task 1/8 — recursive learning). v32 mirrors SQLite v33 — the
-    // v0.7.1-fold (#687/#688) SQL-side CHECK constraint on
-    // `memory_links.relation`. v33 mirrors SQLite v34 — V-4
-    // closeout (#698) signed_events cross-row hash chain.
-    //
-    // v42-v46 land via #894 (PG+AGE parity for provenance Gaps 1-7):
-    //   v42 = memories.version BIGINT (Gap 1 #884)
-    //   v43 = memories.source_uri upgrade-path + partial index (Gap 2 #885)
-    //   v44 = recall_observations table (Gap 3 #886)
-    //   v45 = edit_source archive metadata + lookup indexes (Gap 5 #888)
-    //   v46 = memory_links temporal columns (Gap 7 / #860)
-    //   v47 = memory_links persona-signing atomicity CHECK (#902)
-    //   v48 = federation_push_dlq table (Track D #933)
-    //   v49 = archived_memories full v0.7.0 column carry (#1025) —
-    //         adds 14 columns (reflection_depth, atomised_into, atom_of,
-    //         memory_kind, entity_id, persona_version, citations,
-    //         source_uri, source_span, confidence_source,
-    //         confidence_signals, confidence_decayed_at,
-    //         mentioned_entity_id, version) so archive → restore is
-    //         lossless for the full v0.7.0 Memory shape.
-    //   v50 = per-namespace K8 quota dimension (#1156) — extends
-    //         `agent_quotas` PRIMARY KEY from `(agent_id)` to
-    //         `(agent_id, namespace)` so per-namespace allotments
-    //         hold even when a single agent operates across many
-    //         namespaces.
-    //
-    // A future bump on either side without the corresponding port
-    // re-trips this assertion before the migration runner gets a
-    // chance to write a partial schema to disk. No hardcoded
-    // literal — the cross-adapter SSOT tripwire pins
-    // `postgres::CURRENT_SCHEMA_VERSION` against the sqlite
-    // `storage::migrations::current_schema_version()` accessor.
-    assert_eq!(
-        i64::from(CURRENT_SCHEMA_VERSION),
-        crate::storage::migrations::current_schema_version(),
-        "postgres CURRENT_SCHEMA_VERSION must track the sqlite SSOT \
-         (storage::migrations::CURRENT_SCHEMA_VERSION). A bump on either \
-         side without the corresponding port re-trips this assertion."
-    );
-}
-
 #[tokio::test]
 async fn live_migration_reaches_current_schema_version() {
     let Some(url) = postgres_url() else {
