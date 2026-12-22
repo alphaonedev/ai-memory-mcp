@@ -1,6 +1,6 @@
 # v1.1.0 Epic #10813 — Native-Rust Google/LF A2A v1.0.1 Crate Audit & Crossroads Vote Brief
 
-> **Status:** Spec / Crossroads Vote brief (docs-only — zero Rust or `Cargo.lock` changes in this branch).
+> **Status:** **Crossroads Vote LOCKED — 3-0 unanimous (`CV-A1`–`CV-A6`, 2026-12-22)** (docs-only — zero Rust or `Cargo.lock` changes in this branch).
 > **Base:** `cloud/v103-p3c-wave6b-http` (`f5a76177c8151a67aaec47e34d736eaf9eb1d667`).
 > **Audit date:** 2026-12-22.
 > **Claims discipline:** All latency figures below are **design targets**, not measured results. Real p50/p95/p99 numbers require the Day 14 benchmark gate (`docs/v1.0.0/perfect-endpoint-assessment/waves/w7-a3-claims-discipline.md`).
@@ -11,12 +11,12 @@
 ## Executive Summary
 
 1. **Immediate safe bump (`a2a-lf`):** `a2a-lf` `=0.4.2` → `=0.4.4` is a **zero-new-dependency, zero-`unsafe`, drop-in bump** (`edition = "2024"`, `rust-version = "1.85"`, `Apache-2.0`, `build = false`, all transitive deps already in `Cargo.lock`). It delivers deterministic Agent Card map serialization (`#361`/`#566`), required-extension refusal (`#495`), UTC `Z` timestamps (`#500`), and gRPC error detail preservation (`#508`/`#515`).
-2. **Do NOT blindly pull `a2a-server-lf`, `a2a-client-lf`, `a2a-pb`, or `a2a-grpc` into root:** All four introduce **duplicate major versions and supply-chain deltas** against our current `Cargo.lock`:
+2. **Do NOT pull `a2a-server-lf`, `a2a-client-lf`, `a2a-pb`, or `a2a-grpc`:** All four introduce **duplicate major versions and supply-chain deltas** against our current `Cargo.lock`:
    - `reqwest ^0.13` (vs. our `0.12.28`) **with `system-proxy` enabled unconditionally** — conflicts with our `#4193` SSRF/proxy-redirect posture if used for untrusted egress.
    - `axum-server ^0.9` (vs. our `0.8.0`, optional on `a2a-server-lf` TLS features).
    - `a2a-pb 0.4.1` has a `build.rs` containing **1 `unsafe` block** (`build.rs:104`, `std::env::set_var("PROTOC", protoc_path)`) and pulls `protoc-bin-vendored ^3` + `tonic 0.14` + `prost 0.14` + `pbjson 0.9` (all new in `Cargo.lock`, requiring `#2635` build-script vetting ledger review against `supply-chain/build-script-vetting.json`, currently `packages = 91`, `inventoried_ceiling = 88`).
    - `a2a-grpc 0.4.1` unconditionally depends on both `a2a-client-lf` and `a2a-server-lf`, so adopting `a2a-grpc` drags in `reqwest ^0.13` (`system-proxy`) and `a2a-pb` (`build.rs` + `protoc-bin-vendored`) even with `default-features = false`.
-3. **Recommended path (Crossroads Vote CV-1 Option B):** Bump `a2a-lf = "=0.4.4"` in `crates/ai-memory-a2a` immediately; keep dispatch, auth, TLS, SSRF egress (`#8203`/`#4193`), and storage first-party behind a thin `A2aTransportAdapter` trait. Isolate Tier 2 `GRPC` (`A2AService`) in a dedicated optional workspace crate (`crates/ai-memory-a2a-grpc`, gated behind a non-default feature) after upgrading workspace `reqwest` → `0.13` / `axum-server` → `0.9` (or compiling `a2a.proto` directly with pinned `tonic 0.14` + `prost 0.14` and a vetted `build.rs`).
+3. **Locked decision (`CV-A1` Option B, 3-0 unanimous):** Bump `a2a-lf = "=0.4.4"` in `crates/ai-memory-a2a` (0 new deps, 0 `unsafe`); keep dispatch, auth, TLS, and SSRF `#4193` first-party behind a thin `A2aTransportAdapter` trait; isolate optional Tier 2 gRPC in `crates/ai-memory-a2a-grpc` using **checked-in `prost`/`tonic` bindings** generated offline from SHA-256-pinned `a2a.proto v1.0.1` — **ZERO `a2a-pb`, ZERO `a2a-server-lf`, ZERO `a2a-client-lf`, ZERO `a2a-grpc`, ZERO `reqwest 0.13` `system-proxy`, ZERO `protoc-bin-vendored`** (supersedes Blueprint `CV-6(A)`).
 
 ---
 
@@ -158,7 +158,7 @@ Identical behavior across SQLite, PostgreSQL, and remote HTTPS+mTLS daemons (tra
 
 ### 2. SDK Parity Matrix
 
-Current repo state: **`sdk/python/`** and **`sdk/typescript/`** exist; **`sdk/rust/` does not exist yet** (verify creation in CV-6). All three SDKs will expose identical contracts:
+Current repo state: **`sdk/python/`** and **`sdk/typescript/`** exist; **`sdk/rust/` does not exist yet** (approved under **`CV-A6` Option A**). All three SDKs will expose identical contracts:
 
 - `a2a.send()`, `a2a.reply()`, `a2a.ack()`, `a2a.inbox()`, `a2a.thread()`, `a2a.tasks()`, `a2a.card()`, and `a2a.watch()` (async iterator over resumable stream with cursor persistence, auto-reconnect, `lagged` handling, Ed25519 envelope signing, and mTLS config).
 - Shared cross-SDK golden fixtures under `sdk/fixtures/` (extend existing `wake_meta_3578.json`, `write_attestation_vector.json`, `webhook_hmac_vector.json` with `a2a_envelope_v1_vector.json` and `agent_card_jws_vector.json`).
@@ -180,16 +180,18 @@ Once Pillars 1–4 pass SQLite+PG parity and live 3-node dogfooding (`f2`/`b29`/
 
 ---
 
-## (d) Crossroads Vote Options (Irreversible Wire / Persisted Decisions)
+## (d) Crossroads Vote Record (`CV-A1`–`CV-A6`, 3-0 Unanimous)
 
-| Vote | Decision | Options | Recommendation |
+> **Recorded:** 2026-12-22 — all six irreversible wire/persisted/supply-chain decisions passed **3-0 unanimous**.
+
+| Vote | Decision | Tally | Binding Specification |
 | --- | --- | --- | --- |
-| **CV-1** | **`a2aproject/a2a-rs` adoption scope** | **A:** Bump `a2a-lf = "=0.4.4"` only; hand-roll REST/SSE/gRPC bindings from `a2a.proto`. **B:** Bump `a2a-lf = "=0.4.4"` in `crates/ai-memory-a2a`; add isolated optional `crates/ai-memory-a2a-grpc` wrapping `a2a-pb 0.4.1` + `tonic 0.14` (no `reqwest 0.13` `system-proxy`). **C:** Upgrade workspace `reqwest` → `0.13` + `axum-server` → `0.9` and adopt `a2a-server-lf` / `a2a-client-lf` / `a2a-grpc`. | **Option B** (zero `#4193` proxy-redirect regression, minimal build-script blast radius, clean feature gate) |
-| **CV-2** | **`A2aEnvelopeV1` & extension strictness** | **A:** `required: false` globally. **B:** `required: false` on general interop endpoints, `required: true` configurable / default-on under `asi-hard` and cross-org sovereign policies (using `a2a-lf 0.4.3+` `#495` refusal). | **Option B** (preserves unmodified third-party A2A client interop while failing closed under `asi-hard`) |
-| **CV-3** | **Persisted `a2a_tasks` cursor & delivery sub-state schema (SQLite + PG additive migration)** | **A:** Add nullable columns (`recipient_agent_id`, `delivery_state`, `seq`, `thread_id`, `envelope_sig`, `origin_trust_domain`, `sovereign_tags_json`) directly to `a2a_tasks`. **B:** Sidecar `a2a_delivery_events` append-only table keyed by monotonic `seq` + FK to `a2a_tasks` (exact replay log for `Last-Event-ID`). | **Option B** (append-only replay log avoids mutating history rows, keeps `D12` crypto-erase cleanly scoped to content rows, matches PG `LISTEN/NOTIFY` payload `{seq, task_id}`) |
-| **CV-4** | **Agent Card signing & public/extended split (`#10792`)** | **A:** Keep `GET /.well-known/agent-card.json` behind `api_key_auth`. **B:** Public unauthenticated minimal card (zero tenant/namespace/host leaks) signed with **RFC 8785 JCS + RFC 7515/7797 detached JWS (`EdDSA`)** + authenticated `GetExtendedAgentCard`. | **Option B** (matches A2A v1.0.1 discovery + `#10792` leak-free split + existing Ed25519 key infra) |
-| **CV-5** | **Proto codegen & `build.rs` supply chain (`#2635`)** | **A:** Pull `a2a-pb 0.4.1` with `protoc-bin-vendored ^3` (requires vetting `a2a-pb/build.rs:104` `unsafe` + `protoc-bin-vendored` precompiled binary in `supply-chain/build-script-vetting.json`). **B:** Check in generated `prost`/`tonic` `.rs` bindings regenerated offline via pinned `protoc` + CI drift check (zero `protoc-bin-vendored` in `Cargo.lock`, zero runtime/build `unsafe`). | **Option B** (strictly smaller supply-chain surface, offline-reproducible, zero new precompiled binary in `build-script-vetting.json`) |
-| **CV-6** | **Rust SDK package layout** | **A:** New `sdk/rust/` (`ai-memory-sdk`, `publish = true` later). **B:** Re-export client module from `crates/ai-memory-a2a-client` (workspace-only `publish = false`). | **Option A** (clean parity with `sdk/python` & `sdk/typescript` without pulling daemon internals) |
+| **CV-A1** | **Option B** | **3-0** | Bump `a2a-lf = "=0.4.4"` in `crates/ai-memory-a2a` (`0` new deps, `0` `unsafe`). Keep dispatch, auth, TLS, and SSRF `#4193` first-party. Isolate optional Tier 2 gRPC in `crates/ai-memory-a2a-grpc` using checked-in `prost`/`tonic` bindings — **ZERO `a2a-pb`, ZERO `a2a-server-lf`, ZERO `a2a-client-lf`, ZERO `a2a-grpc`, ZERO `reqwest 0.13` `system-proxy`, ZERO `protoc-bin-vendored`** *(supersedes Blueprint `CV-6(A)`)*. |
+| **CV-A2** | **Option B** | **3-0** | `required: false` on general interop endpoints (`403` on forged/malformed; unattested = `claimed` with `0.0` `M-13` weight and barred from Gate `E2`). `required: true` under `asi-hard` and cross-org sovereign policies (2-phase rolling upgrade + startup fail-closed). |
+| **CV-A3** | **Option B** | **3-0** | Content-free append-only `a2a_delivery_events` sidecar keyed by monotonic non-reusable `seq` (`AUTOINCREMENT` / `IDENTITY`), `ON DELETE CASCADE`, PostgreSQL `FORCE RLS` + snapshot visibility, and bounded retention with `min_retained_seq` `lagged` watermark. |
+| **CV-A4** | **Option B** | **3-0** | Strict-allowlist, leak-free public `GET /.well-known/agent-card.json` signed with RFC 8785 JCS + RFC 7515/7797 detached JWS pinned to `EdDSA` + enrolled `kid` (reject `alg:none` / `jwk` / `jku` / `x5u`, reject floats, rate-limited + cached, `[a2a].public_agent_card = false` toggle) + authenticated `GetExtendedAgentCard`. |
+| **CV-A5** | **Option B** | **3-0** | Checked-in `prost`/`tonic` `.rs` bindings generated from SHA-256-pinned `a2a.proto v1.0.1` via offline `protoc` + CI drift check + `#![forbid(unsafe_code)]` + `#2635` build-script vetting. |
+| **CV-A6** | **Option A** | **3-0** | New `sdk/rust/` (`ai-memory-sdk`), `publish = false` in `v1.1.0`, `#![forbid(unsafe_code)]`, `#4193` no-proxy / no-redirect, zero daemon deps, excluded from root crates.io tarball, golden vectors verified in CI. |
 
 ---
 
