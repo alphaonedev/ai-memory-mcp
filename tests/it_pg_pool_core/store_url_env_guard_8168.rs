@@ -1830,7 +1830,7 @@ const MIN_REASON_CHARS: usize = 10;
 
 /// #10251: the number of rows of [`STATICS_TABLE`], pinned exactly, so a
 /// row cannot be swapped or added without a change to this file.
-const STATICS_TABLE_ROWS: usize = 765;
+const STATICS_TABLE_ROWS: usize = 766;
 
 /// #10251: the closed vocabulary a row's reason starts with, as
 /// `<category>: <reason>`.
@@ -4913,9 +4913,9 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "src/handlers/federation_signing_check.rs",
         "BUNDLE",
-        "type=948eda2d crates/ai-memory-federation/src::identity::trust_bundle::TrustBundle=64fb7356",
-        r#"Foreign { root: "ed25519_dalek", name: "VerifyingKey" }"#,
-        "a TrustBundle whose only foreign leaf is an ed25519 VerifyingKey (key bytes)",
+        "type=948eda2d",
+        r#"Foreign { root: "ai_memory_federation", name: "TrustBundle" }"#,
+        "a TrustBundle from ai_memory_federation whose only foreign leaf is an ed25519 VerifyingKey (key bytes)",
     ),
     (
         "crates/ai-memory-security/src/identity/session_signer.rs",

@@ -5,7 +5,6 @@
 mod tests {
     use crate::federation::push_lanes::*;
     use crate::federation::receive_auth::*;
-    use crate::handlers::federation_receive::SyncPushBody;
     use std::collections::HashSet;
 
     // (gate1_census_is_derived_from_sync_push_body relocated to

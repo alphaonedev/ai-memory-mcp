@@ -82,12 +82,12 @@ use serde_json::json;
 
 use crate::federation::identity::chain::{CHAIN_HEADER, CertChain, DEFAULT_MAX_CHAIN_DEPTH};
 use crate::federation::identity::credential::{CREDENTIAL_HEADER, SignedCredential};
-use crate::federation::identity::trust_bundle::TrustBundle;
 use crate::federation::signing as fed_signing;
 #[cfg(feature = "sal")]
 use crate::models::field_names;
 #[cfg(feature = "sal")]
 use crate::validate;
+use ai_memory_federation::identity_fed::trust_bundle::TrustBundle;
 
 #[cfg(feature = "sal")]
 use super::AppState;

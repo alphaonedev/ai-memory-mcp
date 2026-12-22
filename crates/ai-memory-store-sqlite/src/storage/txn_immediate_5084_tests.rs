@@ -20,10 +20,12 @@
 //! Each test asserts the tip outcome AND that `B` was excluded, so a function
 //! that regresses to DEFERRED fails on both counts.
 
+use super::{Connection, Result, insert, open};
+#[cfg(test)]
 use super::{
-    Connection, Result, StampAuthority, create_link, insert, lineage_descendants, open,
-    set_embeddings_batch, set_embeddings_batch_reembed, stamp_contaminated_descendants_as,
-    sweep_pending_action_timeouts, sync_state_observe, sync_state_rekey,
+    StampAuthority, create_link, lineage_descendants, set_embeddings_batch,
+    set_embeddings_batch_reembed, stamp_contaminated_descendants_as, sweep_pending_action_timeouts,
+    sync_state_observe, sync_state_rekey,
 };
 use crate::models::{Memory, Tier};
 use std::cell::{Cell, RefCell};

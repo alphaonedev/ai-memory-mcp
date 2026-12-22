@@ -24,13 +24,13 @@ mod tests {
         mem.metadata = serde_json::json!({ "attest_level": "agent_attested" });
         // Strict default: refused fail-closed.
         assert!(
-            !crate::handlers::federation_receive::attest_inbound_pull_memory_with_policy(
+            !crate::handlers::federation_receive::attest_inbound_pull_memory_with_policy_for_test(
                 &mut mem, None, true
             )
         );
         // Staged rollout: downgraded to claimed, then quarantined when knob is on.
         assert!(
-            crate::handlers::federation_receive::attest_inbound_pull_memory_with_policy(
+            crate::handlers::federation_receive::attest_inbound_pull_memory_with_policy_for_test(
                 &mut mem, None, false
             )
         );

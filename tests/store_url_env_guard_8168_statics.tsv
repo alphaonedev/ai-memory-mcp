@@ -29,6 +29,46 @@ crates/ai-memory-core/src/validate/screen.rs	SCREEN_MODE	atomic: atomic value; s
 crates/ai-memory-core/src/validate/screen.rs	THREAD_SCREEN_MODE_OVERRIDE	thread-local: thread-local state; orders nothing across threads
 crates/ai-memory-core/src/visibility.rs	SQL_AND_NOT_SUBSTRATE	once: value computed once; no lock is held after init (v1.0.0 #3345 — the SQL form of [`is_substrate_namespace`], as a trailing ` AND NOT (...)` fragment over an ...)
 crates/ai-memory-core/src/visibility.rs	SQL_IS_SUBSTRATE	once: value computed once; no lock is held after init (v1.0.0 #3345 — the POSITIVE SQL twin of [`is_substrate_namespace`]:)
+crates/ai-memory-engine/src/atomisation/mod.rs	ATOMISATION_DEPTH	thread-local: thread-local state; orders nothing across threads (Per-thread counter tracking how deep into the atomisation-pass call stack the current `atomise_sync*` ...)
+crates/ai-memory-engine/src/background/atomise_worker.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (These three tests mutate the same process-global env var.)
+crates/ai-memory-engine/src/hooks/chain.rs	CLOCK	atomic: atomic value; single atomic operations, not a lock over the environment
+crates/ai-memory-engine/src/hooks/chain.rs	HOOK_TICK	atomic: atomic value; single atomic operations, not a lock over the environment
+crates/ai-memory-engine/src/hooks/chain.rs	SUB_TICK	atomic: atomic value; single atomic operations, not a lock over the environment
+crates/ai-memory-engine/src/hooks/config.rs	NO_CONFIG_DIR_NOTED	atomic: atomic value; single atomic operations, not a lock over the environment
+crates/ai-memory-engine/src/hooks/executor.rs	INIT	once: value computed once; no lock is held after init (Lazy-init from env on first call per process.)
+crates/ai-memory-engine/src/hooks/executor.rs	REMAINING	atomic: atomic value; single atomic operations, not a lock over the environment (Fault-injection hook for `spawn_with_transient_retry` unit tests.)
+crates/ai-memory-engine/src/hooks/post_reflect/private_file.rs	DIRECTORY_SYNC_CALLED	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-engine/src/hooks/post_reflect/private_file.rs	FAIL_BEFORE_RENAME	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-engine/src/hooks/post_reflect/private_file.rs	FAIL_DIRECTORY_SYNC	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-engine/src/hooks/post_reflect/private_file.rs	FAIL_STAGE_CLEANUP	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-engine/src/hooks/post_reflect/private_file.rs	FAIL_STALE_REMOVAL	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-engine/src/hooks/post_reflect/private_file.rs	STAGING_SWEEP_COUNT	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-engine/src/hooks/post_reflect/private_file.rs	STALE_REMOVAL_ATTEMPTED	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-engine/src/hooks/timeouts.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (The multiplier env var is process-global;)
+crates/ai-memory-engine/src/hooks/timeouts.rs	TIMEOUT_VIOLATIONS	atomic: atomic value; single atomic operations, not a lock over the environment (Process-wide count of class-deadline trips.)
+crates/ai-memory-engine/src/inbox_wake.rs	INBOX_WAKE_BUS	once: value computed once; no lock is held after init (Process-wide broadcast channel for [`InboxEvent`].)
+crates/ai-memory-engine/src/inbox_wake.rs	LOCK	lock: lib serialisation lock in a file that writes no env variable (Serialises the tests that touch the process-wide `SINK_INSTALLED` / bus statics.)
+crates/ai-memory-engine/src/inbox_wake.rs	RECIPIENT_SEQS	lock: shared state behind a lock; guards data, not the process environment
+crates/ai-memory-engine/src/inbox_wake.rs	SINK_INSTALLED	atomic: atomic value; single atomic operations, not a lock over the environment (Guards [`install_sink`] against a second installation.)
+crates/ai-memory-engine/src/inbox_wake.rs	WAKE_SEQ	atomic: atomic value; single atomic operations, not a lock over the environment (Monotonic wake sequence, assigned at publish time.)
+crates/ai-memory-engine/src/portability/import.rs	IMPORT_TRACE_GUARD	lock: lib serialisation lock in a file that writes no env variable
+crates/ai-memory-engine/src/portability/import.rs	IMPORT_TRACE_LOG	lock: shared state behind a lock; guards data, not the process environment
+crates/ai-memory-engine/src/recover/durability.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
+crates/ai-memory-engine/src/subscriptions.rs	DISPATCH_IDLE	lock: a tokio Notify, woken when the last admitted webhook worker drops; it holds no lock over the process environment
+crates/ai-memory-engine/src/subscriptions.rs	DISPATCH_IN_FLIGHT	atomic: atomic value; single atomic operations, not a lock over the environment
+crates/ai-memory-engine/src/subscriptions.rs	DISPATCH_ROOT_CA	once: value computed once; no lock is held after init (SSRF guard.)
+crates/ai-memory-engine/src/subscriptions.rs	DISPATCH_SEMAPHORE	lock: value computed once that holds a lock; guards data, not the process environment (PERF-3 (FX-10) — module-level shared semaphore that bounds the in-flight webhook delivery count across every ...)
+crates/ai-memory-engine/src/subscriptions.rs	KICK	once: value computed once; no lock is held after init
+crates/ai-memory-engine/src/subscriptions.rs	SSRF_ENV_GUARD	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serializes the two #1053 tests that mutate the process-global `AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL` env var.)
+crates/ai-memory-engine/src/subscriptions.rs	TEST_DISPATCH_CONCURRENCY_OVERRIDE	once: value computed once; no lock is held after init (Test-only override for the dispatch concurrency bound.)
+crates/ai-memory-engine/src/subscriptions.rs	WARM	once: value computed once; no lock is held after init (v0.7.0 K6 — dispatcher driver.)
+crates/ai-memory-engine/src/subscriptions/audit_status.rs	COUNTERS	crate-type: value of a crate type; holds program state, not a lock over the process environment (The process-wide set every production caller reaches.)
+crates/ai-memory-engine/src/subscriptions/scan_failure.rs	BACKGROUND_RETRIES	atomic: atomic value; single atomic operations, not a lock over the environment
+crates/ai-memory-engine/src/subscriptions/unstarted.rs	REGISTRY	lock: value of a crate type that holds a lock; guards program state, not the process environment
+crates/ai-memory-engine/src/subscriptions/webhook_ssrf_8203_tests.rs	DNS_ANSWER	thread-local: thread-local state; orders nothing across threads (Only the current synchronous send thread can consume this one-shot answer.)
+crates/ai-memory-engine/src/subscriptions/webhook_tls_receiver_6401_tests.rs	RECEIVER_PORT	atomic: atomic value; single atomic operations, not a lock over the environment
+crates/ai-memory-engine/src/synthesis/mod.rs	SYNTHESIS_DEPTH	thread-local: thread-local state; orders nothing across threads (Per-thread counter tracking how deep into the synthesis-pass call stack the current `memory_store` invocation ...)
+crates/ai-memory-engine/src/synthesis/mod.rs	SYNTHESIS_PROMPT_MAX_CHARS	atomic: atomic value; single atomic operations, not a lock over the environment (v0.7.0 Cluster-B (issue #767, PERF-7) — running maximum prompt size (in characters) seen across all ...)
 crates/ai-memory-federation/src/capped_body.rs	PUSH_CAP_OVERRIDE	atomic: atomic value; single atomic operations, not a lock over the environment
 crates/ai-memory-federation/src/capped_body.rs	SYNC_CAP_OVERRIDE	atomic: atomic value; single atomic operations, not a lock over the environment
 crates/ai-memory-federation/src/freshness.rs	LOOPS	lock: shared state behind a lock; guards data, not the process environment
@@ -55,47 +95,29 @@ crates/ai-memory-federation/src/rewind_intent.rs	FLEET_CONTROL_STATE	lock: share
 crates/ai-memory-federation/src/signing.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (`REQUIRE_SIG_ENV` is a PROCESS-WIDE env var;)
 crates/ai-memory-federation/src/sync_daemon_push.rs	RESCAN	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 crates/ai-memory-federation/src/sync_daemon_push.rs	TIE_CURSORS	lock: shared state behind a lock; guards boundary tie-group push cursors per peer lane, not the store-url environment
-crates/ai-memory-engine/src/atomisation/mod.rs	ATOMISATION_DEPTH	thread-local: thread-local state; orders nothing across threads (Per-thread counter tracking how deep into the atomisation-pass call stack the current `atomise_sync*` ...)
-crates/ai-memory-engine/src/background/atomise_worker.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (These three tests mutate the same process-global env var.)
-crates/ai-memory-engine/src/hooks/chain.rs	CLOCK	atomic: atomic value; single atomic operations, not a lock over the environment
-crates/ai-memory-engine/src/hooks/chain.rs	HOOK_TICK	atomic: atomic value; single atomic operations, not a lock over the environment
-crates/ai-memory-engine/src/hooks/chain.rs	SUB_TICK	atomic: atomic value; single atomic operations, not a lock over the environment
-crates/ai-memory-engine/src/hooks/config.rs	NO_CONFIG_DIR_NOTED	atomic: atomic value; single atomic operations, not a lock over the environment
-crates/ai-memory-engine/src/hooks/executor.rs	INIT	once: value computed once; no lock is held after init (Lazy-init from env on first call per process.)
-crates/ai-memory-engine/src/hooks/executor.rs	REMAINING	atomic: atomic value; single atomic operations, not a lock over the environment (Fault-injection hook for `spawn_with_transient_retry` unit tests.)
-crates/ai-memory-engine/src/hooks/post_reflect/private_file.rs	DIRECTORY_SYNC_CALLED	thread-local: thread-local state; orders nothing across threads
-crates/ai-memory-engine/src/hooks/post_reflect/private_file.rs	FAIL_BEFORE_RENAME	thread-local: thread-local state; orders nothing across threads
-crates/ai-memory-engine/src/hooks/post_reflect/private_file.rs	FAIL_DIRECTORY_SYNC	thread-local: thread-local state; orders nothing across threads
-crates/ai-memory-engine/src/hooks/post_reflect/private_file.rs	FAIL_STAGE_CLEANUP	thread-local: thread-local state; orders nothing across threads
-crates/ai-memory-engine/src/hooks/post_reflect/private_file.rs	FAIL_STALE_REMOVAL	thread-local: thread-local state; orders nothing across threads
-crates/ai-memory-engine/src/hooks/post_reflect/private_file.rs	STAGING_SWEEP_COUNT	thread-local: thread-local state; orders nothing across threads
-crates/ai-memory-engine/src/hooks/post_reflect/private_file.rs	STALE_REMOVAL_ATTEMPTED	thread-local: thread-local state; orders nothing across threads
-crates/ai-memory-engine/src/hooks/timeouts.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (The multiplier env var is process-global;)
-crates/ai-memory-engine/src/hooks/timeouts.rs	TIMEOUT_VIOLATIONS	atomic: atomic value; single atomic operations, not a lock over the environment (Process-wide count of class-deadline trips.)
-crates/ai-memory-engine/src/inbox_wake.rs	INBOX_WAKE_BUS	once: value computed once; no lock is held after init (Process-wide broadcast channel for [`InboxEvent`].)
-crates/ai-memory-engine/src/inbox_wake.rs	LOCK	lock: lib serialisation lock in a file that writes no env variable (Serialises the tests that touch the process-wide `SINK_INSTALLED` / bus statics.)
-crates/ai-memory-engine/src/inbox_wake.rs	RECIPIENT_SEQS	lock: shared state behind a lock; guards data, not the process environment
-crates/ai-memory-engine/src/inbox_wake.rs	SINK_INSTALLED	atomic: atomic value; single atomic operations, not a lock over the environment (Guards [`install_sink`] against a second installation.)
-crates/ai-memory-engine/src/inbox_wake.rs	WAKE_SEQ	atomic: atomic value; single atomic operations, not a lock over the environment (Monotonic wake sequence, assigned at publish time.)
-crates/ai-memory-engine/src/portability/import.rs	IMPORT_TRACE_GUARD	lock: lib serialisation lock in a file that writes no env variable
-crates/ai-memory-engine/src/portability/import.rs	IMPORT_TRACE_LOG	lock: shared state behind a lock; guards data, not the process environment
-crates/ai-memory-engine/src/recover/durability.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
-crates/ai-memory-engine/src/recover/in_tx_fault.rs	ARMED	lock: shared state behind a lock; guards data, not the process environment (Armed ids with their actions.)
-crates/ai-memory-engine/src/subscriptions.rs	DISPATCH_IDLE	lock: a tokio Notify, woken when the last admitted webhook worker drops; it holds no lock over the process environment
-crates/ai-memory-engine/src/subscriptions.rs	DISPATCH_IN_FLIGHT	atomic: atomic value; single atomic operations, not a lock over the environment
-crates/ai-memory-engine/src/subscriptions.rs	DISPATCH_ROOT_CA	once: value computed once; no lock is held after init (SSRF guard.)
-crates/ai-memory-engine/src/subscriptions.rs	DISPATCH_SEMAPHORE	lock: value computed once that holds a lock; guards data, not the process environment (PERF-3 (FX-10) — module-level shared semaphore that bounds the in-flight webhook delivery count across every ...)
-crates/ai-memory-engine/src/subscriptions.rs	KICK	once: value computed once; no lock is held after init
-crates/ai-memory-engine/src/subscriptions.rs	SSRF_ENV_GUARD	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serializes the two #1053 tests that mutate the process-global `AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL` env var.)
-crates/ai-memory-engine/src/subscriptions.rs	TEST_DISPATCH_CONCURRENCY_OVERRIDE	once: value computed once; no lock is held after init (Test-only override for the dispatch concurrency bound.)
-crates/ai-memory-engine/src/subscriptions.rs	WARM	once: value computed once; no lock is held after init (v0.7.0 K6 — dispatcher driver.)
-crates/ai-memory-engine/src/subscriptions/audit_status.rs	COUNTERS	crate-type: value of a crate type; holds program state, not a lock over the process environment (The process-wide set every production caller reaches.)
-crates/ai-memory-engine/src/subscriptions/scan_failure.rs	BACKGROUND_RETRIES	atomic: atomic value; single atomic operations, not a lock over the environment
-crates/ai-memory-engine/src/subscriptions/unstarted.rs	REGISTRY	lock: value of a crate type that holds a lock; guards program state, not the process environment
-crates/ai-memory-engine/src/subscriptions/webhook_ssrf_8203_tests.rs	DNS_ANSWER	thread-local: thread-local state; orders nothing across threads (Only the current synchronous send thread can consume this one-shot answer.)
-crates/ai-memory-engine/src/subscriptions/webhook_tls_receiver_6401_tests.rs	RECEIVER_PORT	atomic: atomic value; single atomic operations, not a lock over the environment
-crates/ai-memory-engine/src/synthesis/mod.rs	SYNTHESIS_DEPTH	thread-local: thread-local state; orders nothing across threads (Per-thread counter tracking how deep into the synthesis-pass call stack the current `memory_store` invocation ...)
-crates/ai-memory-engine/src/synthesis/mod.rs	SYNTHESIS_PROMPT_MAX_CHARS	atomic: atomic value; single atomic operations, not a lock over the environment (v0.7.0 Cluster-B (issue #767, PERF-7) — running maximum prompt size (in characters) seen across all ...)
+crates/ai-memory-mcp/src/backfill.rs	MCP_EMBED_SKIP_AMORT	lock: EmbedSkipAmortisation holds last_walk, a Mutex (#3344 rusqlite MCP backfill skip-walk timer)
+crates/ai-memory-mcp/src/dispatch.rs	DOWNGRADE_DIAGNOSTIC_EMITTED	atomic: atomic value; single atomic operations, not a lock over the environment
+crates/ai-memory-mcp/src/dispatch_wrappers.rs	MAP	once: value computed once; no lock is held after init (v0.7.0 #1105 — O(1) HashMap-based lookup against [`TOOL_DISPATCH_TABLE`].)
+crates/ai-memory-mcp/src/dispatch_wrappers.rs	TOOL_DISPATCH_TABLE	immutable: immutable data; holds no lock (The canonical `tools/call` dispatch table.)
+crates/ai-memory-mcp/src/governance_gates.rs	PRE_EVENT_ENFORCE_GATE	lock: value computed once that holds a lock; guards data, not the process environment
+crates/ai-memory-mcp/src/lib.rs	SHARED_PERMISSION_RULES_GUARD	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (L0.7-3 Tier B chunk-A — shared test-only mutex serialising tests across submodules that mutate the ...)
+crates/ai-memory-mcp/src/registry_wire.rs	CACHE	lock: shared state behind a lock; guards data, not the process environment (v0.7.0 #1077 — memoize per-Profile so repeat `tools/list` calls are a single `Value::clone()` of the cached ...)
+crates/ai-memory-mcp/src/registry_wire.rs	CACHE	lock: value computed once that holds a lock; guards data, not the process environment (v0.7.0 #1077 — cache the deterministic catalog Value in a `OnceLock<Value>`.)
+crates/ai-memory-mcp/src/registry_wire.rs	CACHED	once: value computed once; no lock is held after init (Round-4 — process-level escape hatch from the C4 trim used by [`tool_definitions_for_profile`].)
+crates/ai-memory-mcp/src/shutdown.rs	GATE	crate-type: value of a crate type; holds program state, not a lock over the process environment
+crates/ai-memory-mcp/src/shutdown.rs	GATE_STUCK	crate-type: value of a crate type; holds program state, not a lock over the process environment (A request that never finishes is fenced at the budget:)
+crates/ai-memory-mcp/src/shutdown.rs	GATE_UNDER_TEST	crate-type: value of a crate type; holds program state, not a lock over the process environment (A stop with a request in flight waits for that request, then drains once, then reports the signal exit.)
+crates/ai-memory-mcp/src/shutdown.rs	SPEC	once: value computed once; no lock is held after init (#4347 — test seam:)
+crates/ai-memory-mcp/src/signal_hooks.rs	POST_SIGNAL_ACK_SINK	once: value computed once; no lock is held after init (Process-global send-half of the `PostSignalAck` observer bridge (#1714).)
+crates/ai-memory-mcp/src/signal_hooks.rs	PRE_SIGNAL_SEND_GATE	lock: value computed once that holds a lock; guards data, not the process environment
+crates/ai-memory-mcp/src/tests/passphrase_window_8659.rs	OBSERVED	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-mcp/src/tests/passphrase_window_8659.rs	OPEN_OBSERVED	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-mcp/src/tests/passphrase_window_8659.rs	PRE_OPEN_ARMED	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-mcp/src/tool_sizes.rs	TRIMMED_TABLE	once: value computed once; no lock is held after init (pm-v3.1 PR8 (issue #1174) — shared cache for the trimmed (wire- form) table, matching `VERBOSE_TABLE` above.)
+crates/ai-memory-mcp/src/tool_sizes.rs	VERBOSE_TABLE	once: value computed once; no lock is held after init (pm-v3.1 PR8 (issue #1174) — shared one-shot cache for the verbose table.)
+crates/ai-memory-mcp/src/tools/capture_turn.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialize the allowlist-env mutations across these tests.)
+crates/ai-memory-mcp/src/tools/recall_tests.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Process-wide serial guard for the env-mutating `scheduled_validity` decorator tests, so toggling ...)
+crates/ai-memory-mcp/src/tools/rule_list.rs	ENV_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Lock the process-wide env state for the duration of the test so a sibling test can't race the env var.)
 crates/ai-memory-ml/src/embeddings.rs	CACHE_TEST_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialises query-embed-cache unit tests that mutate QUERY_EMBED_CACHE or capacity override (#10749).)
 crates/ai-memory-ml/src/embeddings.rs	QUERY_EMBED_CACHE	lock: shared state behind a lock; guards data, not the process environment
 crates/ai-memory-ml/src/embeddings.rs	QUERY_EMBED_CACHE_ENTRIES	atomic: atomic value; single atomic operations, not a lock over the environment (Cached resolution of [`ENV_QUERY_EMBED_CACHE_ENTRIES`].)
@@ -299,7 +321,7 @@ crates/ai-memory-store-sqlite/src/storage/row_attest/stream.rs	COUNTS	thread-loc
 crates/ai-memory-store-sqlite/src/storage/schema_guard.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Shared serialisation for tests that mutate [`ENV_ALLOW_SCHEMA_AHEAD`] — process-wide state, so every in-crate ...)
 crates/ai-memory-store-sqlite/src/storage/txn_immediate_5084_tests.rs	HOOK_5084	thread-local: thread-local state; orders nothing across threads
 crates/ai-memory-store-sqlite/src/storage/txn_immediate_5084_tests.rs	SKIP_INSERTS_5084	thread-local: thread-local state; orders nothing across threads (`None`:)
-crates/ai-memory-store-sqlite/src/test_hooks.rs	IN_TX_FAULT_HOOK	once: value computed once; no lock is held after init
+crates/ai-memory-store-sqlite/src/test_hooks.rs	IN_TX_FAULT_HOOK	once: value computed once; no lock is held after init (Test-only #3152 in-transaction fault hook slot.)
 crates/ai-memory-test-support/src/pg_test_pool.rs	PROCESS_SLOT_URL	once: value computed once; no lock is held after init
 crates/ai-memory-test-support/src/tmp_retain.rs	HOOK	once: value computed once; no lock is held after init
 crates/ai-memory-test-support/src/tmp_retain.rs	REGISTRY	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
@@ -319,13 +341,6 @@ src/cli/logs/tail_tests.rs	PROD	once: value computed once; no lock is held after
 src/cli/shell.rs	STDIN_LOCK	lock: lib serialisation lock in a file that writes no env variable (Pipe-driven stdin redirect for unit-testing `run()`.)
 src/cli/test_utils.rs	INIT	once: value computed once; no lock is held after init (TEST-5 — Pin `AI_MEMORY_NO_CONFIG=1` for the lifetime of the test process before any test calls ...)
 src/enterprise_federation_posture/hardened_env_fixture_tests.rs	POSTURE_AUDIT_DIR	once: value computed once; no lock is held after init
-crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs	CURSORS	lock: shared state behind a lock; guards data, not the process environment (Per-store in-process cache for the durable rotating reconcile cursor.)
-crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs	FRONTIER	lock: shared state behind a lock; guards data, not the process environment (In-process cache of the DURABLE keyset resume frontier per store dir:)
-crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs	REG	lock: shared state behind a lock; guards data, not the process environment (Process-static poison registry, keyed by store dir (the [`sweep_frontier`] precedent).)
-crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs	TEST_PAUSE_BEFORE_PUBLISH_LOCK	atomic: atomic value; single atomic operations, not a lock over the environment
-crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs	TEST_REACHED_BEFORE_PUBLISH_LOCK	atomic: atomic value; single atomic operations, not a lock over the environment
-crates/ai-memory-store-sqlite/src/erasure/mod.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Env-var tests are process-global;)
-crates/ai-memory-store-sqlite/src/erasure/store.rs	TEST_LOCK_ATTEMPTS	atomic: atomic value; single atomic operations, not a lock over the environment
 src/handlers/admin_role.rs	REQUEST_AUTHN_CONFIGURED	atomic: atomic value; single atomic operations, not a lock over the environment (#1570 — process-wide marker:)
 src/handlers/advisory_identity_report.rs	ADVISORY_UNPROVEN_SEEN	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/handlers/advisory_identity_report.rs	ADVISORY_UNPROVEN_TOTAL	atomic: atomic value; single atomic operations, not a lock over the environment
@@ -342,52 +357,8 @@ src/handlers/tests/harness.rs	APPROVE_HMAC_TEST_LOCK	lock: lib test lock in a fi
 src/handlers/tests/harness.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
 src/handlers/tests/harness.rs	SECURITY_BYPASS_INIT	once: value computed once; no lock is held after init (v0.7.0 #238/#239 (security hardening):)
 src/handlers/transport.rs	QUERY_KEY_REJECT_WARN_ONCE	once: value computed once; no lock is held after init
-src/hooks/chain.rs	CLOCK	atomic: atomic value; single atomic operations, not a lock over the environment
-src/hooks/chain.rs	HOOK_TICK	atomic: atomic value; single atomic operations, not a lock over the environment
-src/hooks/chain.rs	SUB_TICK	atomic: atomic value; single atomic operations, not a lock over the environment
-src/hooks/config.rs	NO_CONFIG_DIR_NOTED	atomic: atomic value; single atomic operations, not a lock over the environment
-src/hooks/executor.rs	INIT	once: value computed once; no lock is held after init (Lazy-init from env on first call per process.)
-src/hooks/executor.rs	REMAINING	atomic: atomic value; single atomic operations, not a lock over the environment (Fault-injection hook for `spawn_with_transient_retry` unit tests.)
-src/hooks/post_reflect/private_file.rs	DIRECTORY_SYNC_CALLED	thread-local: thread-local state; orders nothing across threads
-src/hooks/post_reflect/private_file.rs	FAIL_BEFORE_RENAME	thread-local: thread-local state; orders nothing across threads
-src/hooks/post_reflect/private_file.rs	FAIL_DIRECTORY_SYNC	thread-local: thread-local state; orders nothing across threads
-src/hooks/post_reflect/private_file.rs	FAIL_STAGE_CLEANUP	thread-local: thread-local state; orders nothing across threads
-src/hooks/post_reflect/private_file.rs	FAIL_STALE_REMOVAL	thread-local: thread-local state; orders nothing across threads
-src/hooks/post_reflect/private_file.rs	STAGING_SWEEP_COUNT	thread-local: thread-local state; orders nothing across threads
-src/hooks/post_reflect/private_file.rs	STALE_REMOVAL_ATTEMPTED	thread-local: thread-local state; orders nothing across threads
-src/hooks/timeouts.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (The multiplier env var is process-global;)
-src/hooks/timeouts.rs	TIMEOUT_VIOLATIONS	atomic: atomic value; single atomic operations, not a lock over the environment (Process-wide count of class-deadline trips.)
-src/inbox_wake.rs	INBOX_WAKE_BUS	once: value computed once; no lock is held after init (Process-wide broadcast channel for [`InboxEvent`].)
-src/inbox_wake.rs	LOCK	lock: lib serialisation lock in a file that writes no env variable (Serialises the tests that touch the process-wide `SINK_INSTALLED` / bus statics.)
-src/inbox_wake.rs	RECIPIENT_SEQS	lock: shared state behind a lock; guards data, not the process environment
-src/inbox_wake.rs	SINK_INSTALLED	atomic: atomic value; single atomic operations, not a lock over the environment (Guards [`install_sink`] against a second installation.)
-src/inbox_wake.rs	WAKE_SEQ	atomic: atomic value; single atomic operations, not a lock over the environment (Monotonic wake sequence, assigned at publish time.)
 src/lib.rs	MAX_INFLIGHT_REQUESTS	atomic: atomic value; single atomic operations, not a lock over the environment (Build the daemon's HTTP `axum::Router` from the API-key middleware state and the composite app state.)
 src/main.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
-crates/ai-memory-mcp/src/backfill.rs	MCP_EMBED_SKIP_AMORT	lock: EmbedSkipAmortisation holds last_walk, a Mutex (#3344 rusqlite MCP backfill skip-walk timer)
-crates/ai-memory-mcp/src/dispatch.rs	DOWNGRADE_DIAGNOSTIC_EMITTED	atomic: atomic value; single atomic operations, not a lock over the environment
-crates/ai-memory-mcp/src/dispatch_wrappers.rs	MAP	once: value computed once; no lock is held after init (v0.7.0 #1105 — O(1) HashMap-based lookup against [`TOOL_DISPATCH_TABLE`].)
-crates/ai-memory-mcp/src/dispatch_wrappers.rs	TOOL_DISPATCH_TABLE	immutable: immutable data; holds no lock (The canonical `tools/call` dispatch table.)
-crates/ai-memory-mcp/src/governance_gates.rs	PRE_EVENT_ENFORCE_GATE	lock: value computed once that holds a lock; guards data, not the process environment
-crates/ai-memory-mcp/src/lib.rs	SHARED_PERMISSION_RULES_GUARD	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (L0.7-3 Tier B chunk-A — shared test-only mutex serialising tests across submodules that mutate the ...)
-crates/ai-memory-mcp/src/registry_wire.rs	CACHE	lock: shared state behind a lock; guards data, not the process environment (v0.7.0 #1077 — memoize per-Profile so repeat `tools/list` calls are a single `Value::clone()` of the cached ...)
-crates/ai-memory-mcp/src/registry_wire.rs	CACHED	once: value computed once; no lock is held after init (Round-4 — process-level escape hatch from the C4 trim used by [`tool_definitions_for_profile`].)
-crates/ai-memory-mcp/src/shutdown.rs	GATE	crate-type: value of a crate type; holds program state, not a lock over the process environment
-crates/ai-memory-mcp/src/shutdown.rs	GATE_STUCK	crate-type: value of a crate type; holds program state, not a lock over the process environment (A request that never finishes is fenced at the budget:)
-crates/ai-memory-mcp/src/shutdown.rs	GATE_UNDER_TEST	crate-type: value of a crate type; holds program state, not a lock over the process environment (A stop with a request in flight waits for that request, then drains once, then reports the signal exit.)
-crates/ai-memory-mcp/src/shutdown.rs	SPEC	once: value computed once; no lock is held after init (#4347 — test seam:)
-crates/ai-memory-mcp/src/signal_hooks.rs	POST_SIGNAL_ACK_SINK	once: value computed once; no lock is held after init (Process-global send-half of the `PostSignalAck` observer bridge (#1714).)
-crates/ai-memory-mcp/src/signal_hooks.rs	PRE_SIGNAL_SEND_GATE	lock: value computed once that holds a lock; guards data, not the process environment
-crates/ai-memory-mcp/src/tests/passphrase_window_8659.rs	OBSERVED	thread-local: thread-local state; orders nothing across threads
-crates/ai-memory-mcp/src/tests/passphrase_window_8659.rs	OPEN_OBSERVED	thread-local: thread-local state; orders nothing across threads
-crates/ai-memory-mcp/src/tests/passphrase_window_8659.rs	PRE_OPEN_ARMED	thread-local: thread-local state; orders nothing across threads
-crates/ai-memory-mcp/src/tool_sizes.rs	TRIMMED_TABLE	once: value computed once; no lock is held after init (pm-v3.1 PR8 (issue #1174) — shared cache for the trimmed (wire- form) table, matching `VERBOSE_TABLE` above.)
-crates/ai-memory-mcp/src/tool_sizes.rs	VERBOSE_TABLE	once: value computed once; no lock is held after init (pm-v3.1 PR8 (issue #1174) — shared one-shot cache for the verbose table.)
-crates/ai-memory-mcp/src/tools/capture_turn.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialize the allowlist-env mutations across these tests.)
-crates/ai-memory-mcp/src/tools/recall_tests.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Process-wide serial guard for the env-mutating `scheduled_validity` decorator tests, so toggling ...)
-crates/ai-memory-mcp/src/tools/rule_list.rs	ENV_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Lock the process-wide env state for the duration of the test so a sibling test can't race the env var.)
-src/store/sqlite.rs	OWNER_GATE_TEST_HOOK	lock: shared state behind a lock; guards data, not the process environment (Keyed by row id so concurrently running cells never replace each other's armed hook.)
-src/store/sqlite/reclassify_txn_5084_tests.rs	RECLASSIFY_HOOK_5084	lock: shared state behind a lock; guards data, not the process environment (Cross-thread trace hook for #5084 reclassify_memory_kind spawn_blocking test (#10749).)
 src/store_url/env_guard.rs	LOCK	lock: the store-url env lock; taken only through StoreUrlEnvGuard::acquire (Process-global lock for every test (and test-only caller) that reads or mutates `AI_MEMORY_STORE_URL` / ...)
 tests/common/home_sandbox.rs	REAL_HOME	once: value computed once; no lock is held after init
 tests/common/home_sandbox.rs	SANDBOX	lock: foreign TempDir type held in OnceLock; guards test home sandbox, not the store-url environment

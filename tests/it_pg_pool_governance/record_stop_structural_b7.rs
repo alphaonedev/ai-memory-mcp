@@ -423,6 +423,7 @@ fn skip_path(rel: &str) -> bool {
     // behind an entry gate (MCP dispatch / federation chokepoint /
     // schema). A new write-SQL fn in a NON-skipped path still fails.
     rel.contains("/mcp/tools/")
+        || rel.starts_with("crates/ai-memory-mcp/src/tools/")
         || rel.ends_with("tests.rs")
         || rel.ends_with("/migrations.rs")
         || rel.contains("/migrations/")

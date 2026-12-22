@@ -28,13 +28,13 @@
 pub(crate) const SCORE_DISPLAY_ROUND_FACTOR: f64 = 1000.0;
 pub(crate) const RECALL_PRIMARY_CTX_BLEND: f32 = 0.7;
 pub(crate) const HEADER_API_KEY: &str = "x-api-key";
-#[cfg(test)]
-pub(crate) use ai_memory_core::META_KEY_TARGET_AGENT_ID;
 pub(crate) use ai_memory_core::{
     DEFAULT_NAMESPACE, INBOX_SUBJECT_META_KEY, LEGACY_INBOX_NAMESPACE_PREFIX, META_KEY_AGENT_ID,
     META_KEY_GOVERNANCE, META_KEY_RECIPIENT_AGENT_ID, META_KEY_SCOPE, OP_CLEAR_NAMESPACE_STANDARD,
     SECS_PER_DAY, SECS_PER_HOUR, inbox_namespace, inbox_stored_title,
 };
+#[cfg(test)]
+pub(crate) use ai_memory_core::{INBOX_NAMESPACE_PREFIX, META_KEY_TARGET_AGENT_ID};
 #[cfg(test)]
 pub(crate) use ai_memory_ml::{HEADER_CONTENT_TYPE, MIME_JSON};
 pub(crate) use ai_memory_security::{HEADER_AGENT_ID, PKG_VERSION};

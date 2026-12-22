@@ -191,6 +191,7 @@ const START_ROWS: &[(&str, usize)] = &[
     // START_ROWS_BEGIN
     ("benches/harness_bench.rs", 3),
     ("benches/recall.rs", 9),
+    ("crates/ai-memory-engine/src/hooks/executor.rs", 5),
     ("crates/ai-memory-security/src/encryption/mod.rs", 1),
     (
         "crates/ai-memory-security/src/governance/audit/forensic_io.rs",
@@ -207,7 +208,6 @@ const START_ROWS: &[(&str, usize)] = &[
     ("src/cli/identity/succession_txn_10141_tests.rs", 1),
     ("src/cli/wake_listen.rs", 1),
     ("src/cli/wrap.rs", 3),
-    ("crates/ai-memory-engine/src/hooks/executor.rs", 5),
     ("tests/acceptance/acceptance_nhi_sqlite.rs", 3),
     ("tests/common/isolated_child.rs", 1),
     ("tests/common/legacy_cutoff_cli.rs", 1),
@@ -2533,7 +2533,9 @@ fn census(tree: &Tree) -> Vec<String> {
             joined.insert(rel.clone(), n);
         }
         let sites = starts(toks, &aliases, &names);
-        let pkg = in_package(rel, &tree.packages) && !rel.starts_with("crates/ai-memory-security/");
+        let pkg = in_package(rel, &tree.packages)
+            && !rel.starts_with("crates/ai-memory-security/")
+            && !rel.starts_with("crates/ai-memory-engine/");
         if !sites.is_empty() {
             counts.insert(rel.clone(), sites.len());
             if pkg {

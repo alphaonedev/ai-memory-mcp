@@ -18,12 +18,14 @@ pub use ai_memory_sal::sal_attest;
 pub(crate) use ai_memory_sal::sal_bulk_row_error;
 pub use ai_memory_sal::sal_curator_reports;
 pub(crate) use ai_memory_sal::sal_embed;
+#[allow(unused_imports)]
 pub(crate) use ai_memory_sal::sal_hooks;
 pub use ai_memory_sal::sal_portability;
 pub use ai_memory_sal::sal_portability_dto;
 pub use ai_memory_sal::sal_quarantine;
 #[allow(unused_imports)]
 pub(crate) use ai_memory_sal::sal_record_stop;
+#[allow(unused_imports)]
 pub(crate) use ai_memory_sal::sal_reflect;
 pub use ai_memory_sal::sal_routine_plan;
 pub use ai_memory_sal::sal_schema;
@@ -36,6 +38,7 @@ pub use ai_memory_sal::sal_sync_seq;
 pub use ai_memory_sal::sal_transcript;
 pub use ai_memory_sal::sal_types;
 pub use ai_memory_sal::sal_workflows;
+#[allow(unused_imports)]
 pub(crate) use ai_memory_store_sqlite::sal_notify_hooks;
 #[cfg(all(feature = "sal", any(test, feature = "test-support")))]
 #[doc(hidden)]

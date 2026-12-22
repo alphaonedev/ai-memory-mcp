@@ -167,11 +167,11 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
         1,
     ),
     (
-        "store/sqlite/embeddings_meta.rs",
+        "sqlite/embeddings_meta.rs",
         "reclassify_memory_kind_impl",
         1,
     ),
-    ("store/sqlite/owner_gate_txn_3957.rs", "arm_interloper", 1),
+    ("sqlite/owner_gate_txn_3957.rs", "arm_interloper", 1),
 ];
 /// Total of [`PINNED_WRITE_SITES_8341`]; a second pin so a table edit that
 /// drops a row is visible in review.

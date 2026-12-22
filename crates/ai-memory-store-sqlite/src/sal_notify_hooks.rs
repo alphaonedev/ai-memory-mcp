@@ -29,13 +29,6 @@ fn register_in(slot: &OnceLock<NotifyEventHooks>, hooks: NotifyEventHooks) {
     let _ = slot.set(hooks);
 }
 
-#[cfg(test)]
-fn emit_wake_in(slot: &OnceLock<NotifyEventHooks>, ev: &AgentNotified<'_>) {
-    if let Some(hooks) = slot.get() {
-        (hooks.on_wake)(ev);
-    }
-}
-
 fn has_active_subscription(conn: &rusqlite::Connection) -> bool {
     use rusqlite::OptionalExtension as _;
     conn.query_row("SELECT 1 FROM subscriptions LIMIT 1", [], |r| {
@@ -119,7 +112,9 @@ pub mod test_api {
         }
 
         pub fn emit_wake(&self, ev: &AgentNotified<'_>) {
-            emit_wake_in(&self.0, ev);
+            if let Some(hooks) = self.0.get() {
+                (hooks.on_wake)(ev);
+            }
         }
 
         pub fn emit_sqlite(

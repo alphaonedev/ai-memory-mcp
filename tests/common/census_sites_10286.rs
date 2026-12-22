@@ -87,10 +87,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "d44ee9d250790f9ba5d9b1ef45fcc0f0",
         "5ddeda4237f3b9488b1896dbf7e7fe76",
     ]),
-    ("crates/ai-memory-federation/src/receive_auth/flags.rs", &[
-        "0a633fb06134cf7fa0bf2f520f3b8506",
-        "7dacaf18abaacd3b8a52ae842d956caa",
-    ]),
     ("crates/ai-memory-engine/src/background/fts_integrity.rs", &[
         "7d3dade133e7fc180348890fbd4596aa",
     ]),
@@ -193,12 +189,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("crates/ai-memory-engine/src/recover/durability.rs", &[
         "b56a25524f25de5591d2212ef4f4baa0",
     ]),
-    ("crates/ai-memory-engine/src/recover/in_tx_fault.rs", &[
-        "b56a25524f25de5591d2212ef4f4baa0",
-        "ca3f1836421dd99a23eb02ec9c9394bf",
-        "89c95ecdfad1f3d4b763762d926fed63",
-        "84d689e70724f8043376feb961cfd39d",
-    ]),
     ("crates/ai-memory-engine/src/recover/line_file.rs", &[
         "705a28be98461bff822ab9101b77e233",
         "ee5f71f7f7ae925925134decaed9a686",
@@ -277,6 +267,10 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "78c4aeaaaae559cad781a6253b20dc5c",
         "78c4aeaaaae559cad781a6253b20dc5c",
         "c770e2056f5e938025423dca48f2008e",
+    ]),
+    ("crates/ai-memory-federation/src/receive_auth/flags.rs", &[
+        "0a633fb06134cf7fa0bf2f520f3b8506",
+        "7dacaf18abaacd3b8a52ae842d956caa",
     ]),
     ("crates/ai-memory-mcp/src/shutdown.rs", &[
         "2603732017be2609a61004dd506d623d",

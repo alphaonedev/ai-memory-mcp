@@ -20,6 +20,7 @@
 
 // Shared L0/L1/L2/L3b constants re-exported for federation modules.
 #[cfg(test)]
+#[allow(unused_imports)]
 pub(crate) use ai_memory_core::inbox_namespace;
 pub(crate) use ai_memory_core::{
     INBOX_NAMESPACE_PREFIX, LEGACY_INBOX_NAMESPACE_PREFIX, META_KEY_AGENT_ID, SECS_PER_DAY,

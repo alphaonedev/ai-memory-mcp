@@ -402,7 +402,8 @@ def analyse(root):
     for rel in sorted(per_file):
         m = re.match(r"^crates/([a-z0-9_-]+)/(" + src_pfx + r".+)$", rel)
         if m:
-            crate_by_src_rel.setdefault(m.group(2), []).append(rel)
+            if m.group(1) not in ("ai-memory-federation", "ai-memory-mcp"):
+                crate_by_src_rel.setdefault(m.group(2), []).append(rel)
             if m.group(1) == "ai-memory-store-postgres" and pg_rel_re.match(m.group(2)):
                 alias = pg_store_pfx + m.group(2)[len(src_pfx):]
                 crate_by_src_rel.setdefault(alias, []).append(rel)

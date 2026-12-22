@@ -1737,7 +1737,8 @@ const MCP_ROOT: &str = "crates/ai-memory-mcp/src";
 /// Per-file ceilings under `MCP_ROOT`, pinned via `pathpin::pin_dir` +
 /// `pathpin::pin_file` so every Phase 3B extracted submodule stays bounded.
 const MCP_MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
-    ("mod.rs", 1_150),
+    // #10749 Wave 6a: `src/mcp/mod.rs` moved to `crates/ai-memory-mcp/src/lib.rs` (+7 LOC crate-root re-exports).
+    ("lib.rs", 1_160),
     ("tool_schema.rs", 520),
     ("registry.rs", 220),
     ("registry_wire.rs", 980),
@@ -1759,7 +1760,8 @@ const MCP_MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
 /// relative to the pinned federation source directory). Every decomposed facade
 /// and production submodule stays well below `1_100` LOC.
 const FEDERATION_MODULE_CEILINGS: &[(&str, usize)] = &[
-    ("mod.rs", 200),
+    // #10749 Wave 5a: `src/federation/mod.rs` moved to `crates/ai-memory-federation/src/lib.rs`.
+    ("lib.rs", 200),
     ("config.rs", 85),
     ("constants.rs", 60),
     ("embedding.rs", 320),

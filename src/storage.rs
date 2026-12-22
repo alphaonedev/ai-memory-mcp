@@ -55,4 +55,3 @@ mod migrations_rebuild_tests;
 #[cfg(test)]
 #[path = "storage/migrations/migrations_tests.rs"]
 mod migrations_tests;
-#[cfg(test)]

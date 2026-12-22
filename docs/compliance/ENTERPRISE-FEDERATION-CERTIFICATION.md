@@ -2669,6 +2669,7 @@ ruling, ratified under adversarial review.
 - path: crates/ai-memory-federation/src/push_lanes.rs
 - path: crates/ai-memory-federation/src/quorum.rs
 - path: crates/ai-memory-federation/src/receive/helpers.rs
+- path: crates/ai-memory-federation/src/receive/helpers_for_test.rs
 - path: crates/ai-memory-federation/src/receive/legacy.rs
 - path: crates/ai-memory-federation/src/receive/mod.rs
 - path: crates/ai-memory-federation/src/receive/sal.rs
@@ -2746,10 +2747,10 @@ ruling, ratified under adversarial review.
 - path: src/federation/push_lanes.rs
 - path: src/federation/quorum.rs
 - path: src/federation/receive/helpers.rs
+- path: src/federation/receive/helpers_for_test.rs
 - path: src/federation/receive/legacy.rs
 - path: src/federation/receive/mod.rs
 - path: src/federation/receive/sal.rs
-- path: src/federation/receive/tests.rs
 - path: src/federation/receive_auth/flags.rs
 - path: src/federation/receive_auth/lanes.rs
 - path: src/federation/receive_auth/mod.rs
@@ -2767,19 +2768,10 @@ ruling, ratified under adversarial review.
 - path: src/federation/sync/mod.rs
 - path: src/federation/sync/transport.rs
 - path: src/federation/sync_daemon_push.rs
-- path: src/federation/tests/catchup.rs
 - path: src/federation/tests/config_and_mtls.rs
 - path: src/federation/tests/mod.rs
 - path: src/federation/tests/quorum_broadcast.rs
 - path: src/federation/tests/quorum_drift_retry.rs
 - path: src/federation/vector_clock.rs
 - path: src/federation/wire_consts.rs
-
-### Amendment 2026-12-22 (Wave 5b)
-
-- path: src/federation/receive_auth/transition.rs
-- path: src/federation/wire_consts.rs
-
-### Amendment 2026-12-22
-- path: crates/ai-memory-federation/src/lib.rs
-- path: crates/ai-memory-federation/src/wire_consts.rs
+- path: src/handlers/federation_signing_check.rs

@@ -5,12 +5,12 @@
 //! tests (#10749 Phase 3C A13). Kept in its own file so
 //! `federation/receive/mod.rs` stays under the QUAL-10 module size ceiling.
 
-pub const MAX_SYNC_RESPONSE_BYTES: usize = crate::federation::capped_body::MAX_SYNC_RESPONSE_BYTES;
+pub const MAX_SYNC_RESPONSE_BYTES: usize = crate::capped_body::MAX_SYNC_RESPONSE_BYTES;
 pub use super::helpers::catchup_row_valid;
-pub use crate::federation::pull_cursor::PullCursorTracker;
+pub use crate::pull_cursor::PullCursorTracker;
 
 pub fn catchup_memory_namespace_authorized(
-    cfg: &crate::federation::peer_attestation::PeerAttestationConfig,
+    cfg: &crate::peer_attestation::PeerAttestationConfig,
     required: bool,
     peer_id: &str,
     mem: &crate::models::Memory,
@@ -31,7 +31,7 @@ pub fn catchup_take_ns_probe<T, E: std::fmt::Display>(
     probe: Result<Option<T>, E>,
     peer_id: &str,
     memory_id: &str,
-    tracker: &mut crate::federation::pull_cursor::PullCursorTracker,
+    tracker: &mut crate::pull_cursor::PullCursorTracker,
     row_ts: &str,
 ) -> Option<Option<T>> {
     super::helpers::catchup_take_ns_probe(probe, peer_id, memory_id, tracker, row_ts)
@@ -58,7 +58,7 @@ pub fn sync_since_url(
 }
 
 pub fn catchup_admit_row(
-    tracker: &mut crate::federation::pull_cursor::PullCursorTracker,
+    tracker: &mut crate::pull_cursor::PullCursorTracker,
     raw: &serde_json::Value,
     peer_id: &str,
 ) -> Option<String> {
@@ -70,11 +70,11 @@ pub fn catchup_page_limit(body: &serde_json::Value) -> usize {
 }
 
 pub fn catchup_refuse(
-    tracker: &mut crate::federation::pull_cursor::PullCursorTracker,
+    tracker: &mut crate::pull_cursor::PullCursorTracker,
     raw: &serde_json::Value,
     peer_id: &str,
     row_ts: &str,
-    reason: crate::federation::pull_cursor::RefusalReason,
+    reason: crate::pull_cursor::RefusalReason,
 ) {
     super::helpers::catchup_refuse(tracker, raw, peer_id, row_ts, reason);
 }
@@ -90,7 +90,7 @@ pub fn log_catchup_contact_stamp_failed(peer_id: &str, e: impl std::fmt::Display
     super::helpers::log_catchup_contact_stamp_failed(peer_id, e);
 }
 
-pub fn log_catchup_window(peer_id: &str, outcome: &crate::federation::pull_cursor::PullOutcome) {
+pub fn log_catchup_window(peer_id: &str, outcome: &crate::pull_cursor::PullOutcome) {
     super::helpers::log_catchup_window(peer_id, outcome);
 }
 

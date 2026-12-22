@@ -404,7 +404,7 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("crates/ai-memory-security/src/governance/audit/tail.rs", 1),
     ("crates/ai-memory-security/src/governance/capability.rs", 3),
     (
-        "crates/ai-memory-security/src/governance/deferred_audit.rs",
+        "crates/ai-memory-security/src/governance/deferred_audit/test_support.rs",
         1,
     ),
     (
@@ -473,7 +473,7 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("crates/ai-memory-security/src/models/fs_durability.rs", 2),
     ("src/storage/snapshot_file.rs", 1),
     ("src/storage/sqlite_integrity.rs", 1),
-    ("crates/ai-memory-security/src/store_url.rs", 1),
+    ("src/store_url.rs", 1),
     ("src/test_support.rs", 6),
     // #9954: 7 -> 8 (READ-only pin-file open in `read_pin_file_capped`).
     // #10378: 8 -> 9 (new `std::fs::write` test fixture inside `#[cfg(test)]`
@@ -574,7 +574,10 @@ fn raw_write_primitives_do_not_grow_8950() {
             ));
             continue;
         }
-        match RAW_WRITE_CENSUS_8950.iter().find(|(p, _)| *p == logical) {
+        match RAW_WRITE_CENSUS_8950
+            .iter()
+            .find(|(p, _)| *p == repo_rel || *p == logical)
+        {
             None => violations.push(format!(
                 "{repo_rel}: {n} raw write site(s), file not in the census"
             )),
