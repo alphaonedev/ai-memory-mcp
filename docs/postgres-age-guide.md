@@ -11,7 +11,7 @@ layout: doc
 >
 > **It is not a parity backend, and this guide does not claim it is.** At
 > v1.0.0 postgres serves **84 of the 97** unique production HTTP paths
-> (`97` of `111` route registrations);
+> (`97` of `112` route registrations);
 > the other **13 return `501 NOT IMPLEMENTED`**, and the **stdio MCP path
 > is SQLite-only** (`ai-memory mcp` always opens a local rusqlite
 > connection, so a postgres deployment serves MCP clients through the
@@ -60,7 +60,7 @@ ladder ends at `migrate_v110()`).
 version-stamp no-ops rather than real DDL, so a matching version number
 does not mean a matching set of tables: postgres ships no `skills` table
 (`migrate_v82` is a no-op) and no `governance_rules` table. Concretely,
-**84 of the 97 unique production HTTP paths (97 of 111 route registrations)
+**84 of the 97 unique production HTTP paths (97 of 112 route registrations)
 are served on postgres and 13 paths return a uniform `501 NOT IMPLEMENTED`**
 (fail-closed — never a silent read/write against the wrong database), and
 the **stdio MCP path is SQLite-only**. All 5 `#10646` Boid Poisoning routes
@@ -367,7 +367,7 @@ What it does (see `src/cli/schema_init.rs`):
    `migrate` verb uses — the open itself runs `INIT_SCHEMA` (the
    bundled `src/store/postgres_schema.sql`, idempotent `CREATE TABLE
    IF NOT EXISTS` throughout) plus the in-process upgrade ladder up to
-   schema v109 (the current `CURRENT_SCHEMA_VERSION`) as a side effect. The
+   schema v110 (the current `CURRENT_SCHEMA_VERSION`) as a side effect. The
    `vector` (pgvector) extension is
    **required** — `CREATE EXTENSION IF NOT EXISTS vector` failing
    aborts the bootstrap.
@@ -389,7 +389,7 @@ What it does (see `src/cli/schema_init.rs`):
    true` in the JSON report).
 4. Enumerates the resulting catalog and prints the human summary
    (tables / indices / views / functions / extensions /
-   `schema_version: 109`) or the `--json` report.
+   `schema_version: 110`) or the `--json` report.
 
 Idempotent on rerun — safe to invoke from a deploy script. Exit code
 0 on success, non-zero on connection / bootstrap failure.
@@ -713,7 +713,7 @@ The eight remaining sqlite-only surfaces land here.
 > standard endpoints" — the 501 being merely a safety net for unknown
 > or future routes. That OVERSTATED the delivered surface and is
 > **RETRACTED**. The measured, gate-pinned inventory is **84
-> pg-supported unique paths, 13 fully-501 paths, 97 unique paths
+> pg-supported unique paths, 13 fully-501 paths, 98 unique paths
 > total** (`EXPECTED_PG_SUPPORTED_UNIQUE_PATHS = 84` /
 > `EXPECTED_FULLY_501_PATHS = 13` / `EXPECTED_TOTAL_UNIQUE_PATHS = 97`,
 > `tests/pg_supported_route_inventory_gate_2799.rs`), and the
@@ -1459,7 +1459,7 @@ parity test is the gate that prevents it.
 | | sqlite | postgres |
 |---|---|---|
 | Live daemon | ✓ (default) | ✓ (Wave 3) |
-| Schema parity | v109 | v109 (`CURRENT_SCHEMA_VERSION` pinned in lockstep) |
+| Schema parity | v110 | v110 (`CURRENT_SCHEMA_VERSION` pinned in lockstep) |
 | `link()` | ✓ | ✓ (Wave 1 Stream A) |
 | `register_agent()` | ✓ | ✓ (Wave 1 Stream A) |
 | Recall 6-factor scoring (SAL `search`) | ✓ | ✓ (Wave 1 Stream A) |

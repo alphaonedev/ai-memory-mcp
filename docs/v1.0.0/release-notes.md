@@ -82,7 +82,7 @@ AGE + pgvector storage backend.
 > **Certified-backend scope — read this before choosing Postgres.** The
 > two backends are **not one identical API**: **Postgres supports at least
 > one registered method on 84 of the 97 unique production HTTP paths (97
-> of 111 route registrations); 13 paths are wholly unsupported on Postgres
+> of 112 route registrations); 13 paths are wholly unsupported on Postgres
 > and fail closed with a uniform `501 NOT IMPLEMENTED`** (the eight Agent
 > Skills paths, `/api/v1/share`, and four `memory_*` MCP-parity routes with
 > no pg SAL trait method yet). All 5 new `#10646` Boid Poisoning routes
@@ -137,10 +137,10 @@ CLI subcommands):
 |---|---|
 | MCP tools (`--profile full`) | **106 advertised** (105 callable + the always-on `memory_capabilities` bootstrap; 54 read-only / 52 mutating) |
 | MCP tools (`--profile core`) | **7** (original 5 + `memory_load_family` + `memory_smart_load`) + the `memory_capabilities` bootstrap |
-| HTTP routes | **111 production `.route(...)` registrations** / 97 unique URL paths |
+| HTTP routes | **112 production `.route(...)` registrations** / 98 unique URL paths |
 | CLI subcommands | **99 default build** / **101 under `--features sal`** (the `capability init` sub-verb rides the existing `Capability` command, so the top-level count is unchanged) |
 | `MemoryKind` variants | **16** (adds v1.0.0 epistemic typing `Told` / `Instruction` / `Intervention`, [#1945](https://github.com/alphaonedev/ai-memory-mcp/issues/1945)) |
-| Schema | **v109** (`CURRENT_SCHEMA_VERSION`, both adapters). Not uniformly additive: v79–v85 are additive, **v86 and v87 rewrite stored rows**, v88 is index-only, v89 redefines the postgres FTS `tsv` generated column (derived data, no stored-row rewrite), v90–v97 add tables/columns, except that **v97 also rewrites existing `_agents` registration rows in `memories`** (removes `metadata.write_signature`, sets `attest_level=claimed`; sqlite `0081_v97_agent_pubkey_history.sql:118-140`, postgres `0054_v97_agent_pubkey_history.sql:118-132` — take a backup first) and v92 rebuilds SQLite's `schema_version` table (create + copy + drop + rename) to add its `version <= 100000` bound (postgres: `ADD CONSTRAINT`) — a version-table rebuild, not a `memories` rewrite; v98 adds legacy inbox namespace aliases; v99 (#3655) adds the per-peer contact stamp; v100 (#3690) makes the `(title, namespace)` unique index PARTIAL (`WHERE lifecycle_state <> 'tombstoned'`) so a consolidation tombstone gives its slot up — index-only, no stored-row rewrite; v101 (#8444) adds the `a2a_tasks` table; v102 (#8341) replaces the SQLite v97 `_agents` projection triggers with RAISE(ABORT) guards and **reconciles drifted `_agents` registration rows** to the open `agent_pubkey_history` row, then rebuilds `memories_fts` (postgres: version stamp only); v103–v109 complete the GA ladder through `pending_actions` decision signatures (`0092_v109_pending_decision_sig.sql`). Per-rung detail + the true bound of the migration evidence: §"Schema ladder v78 → v109" |
+| Schema | **v110** (`CURRENT_SCHEMA_VERSION`, both adapters). Not uniformly additive: v79–v85 are additive, **v86 and v87 rewrite stored rows**, v88 is index-only, v89 redefines the postgres FTS `tsv` generated column (derived data, no stored-row rewrite), v90–v97 add tables/columns, except that **v97 also rewrites existing `_agents` registration rows in `memories`** (removes `metadata.write_signature`, sets `attest_level=claimed`; sqlite `0081_v97_agent_pubkey_history.sql:118-140`, postgres `0054_v97_agent_pubkey_history.sql:118-132` — take a backup first) and v92 rebuilds SQLite's `schema_version` table (create + copy + drop + rename) to add its `version <= 100000` bound (postgres: `ADD CONSTRAINT`) — a version-table rebuild, not a `memories` rewrite; v98 adds legacy inbox namespace aliases; v99 (#3655) adds the per-peer contact stamp; v100 (#3690) makes the `(title, namespace)` unique index PARTIAL (`WHERE lifecycle_state <> 'tombstoned'`) so a consolidation tombstone gives its slot up — index-only, no stored-row rewrite; v101 (#8444) adds the `a2a_tasks` table; v102 (#8341) replaces the SQLite v97 `_agents` projection triggers with RAISE(ABORT) guards and **reconciles drifted `_agents` registration rows** to the open `agent_pubkey_history` row, then rebuilds `memories_fts` (postgres: version stamp only); v103–v110 complete the GA ladder through `pending_actions` decision signatures (`0092_v109_pending_decision_sig.sql`). Per-rung detail + the true bound of the migration evidence: §"Schema ladder v78 → v110" |
 
 ## Before upgrading — run `ai-memory config check` (#3715)
 
@@ -757,7 +757,7 @@ those two review lanes raised, and no tag has been cut.
 
 ## Schema ladder v78 → v109
 
-`CURRENT_SCHEMA_VERSION = 109` on both adapters
+`CURRENT_SCHEMA_VERSION = 110` on both adapters
 (`src/storage/migrations.rs`, `src/store/postgres.rs`); the "Database" subsection of
 `docs/reference/ARCHITECTURE_REFERENCE.md` is the SSOT. Both adapters mirror via
 `src/store/postgres.rs::{migrate_v79 … migrate_v109}`.

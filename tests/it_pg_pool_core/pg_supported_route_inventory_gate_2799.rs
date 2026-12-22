@@ -77,9 +77,10 @@ use ai_memory::handlers::{path_is_registered_route, postgres_endpoint_supported}
 fn all_registered_paths() -> Vec<&'static str> {
     vec![
         routes::ACTIONS_ID_TRANSITION,
-        // v1.0.0 #8444 - the Agent2Agent standard binding pair (served on postgres).
+        // v1.0.0 #8444 + v1.1.0 #10813 - the Agent2Agent standard binding + SSE stream (served on postgres).
         routes::A2A,
         routes::AGENT_CARD,
+        routes::A2A_STREAM,
         // v1.0.0 #2402 + #10646 G-13b — operator quarantine route-OUT + subtree decontamination.
         routes::ADMIN_QUARANTINE,
         routes::ADMIN_QUARANTINE_ID_RELEASE,
@@ -408,9 +409,11 @@ fn expected_fully_501_paths() -> BTreeSet<&'static str> {
 // through `app.store.corroborate_memory` (`PostgresStore` impl in
 // `store::postgres::corroboration`), never `app.db.lock()`.
 // Proof: `tests/boid_w2b_corroboration_gate_10646.rs`.
-const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 84;
+// 2026-12-22 (#10813, v1.1.0 Wave 2) — +1 pg-supported / +1 total (501 count UNCHANGED):
+// `GET /api/v1/a2a/stream` (authenticated SSE push plane over `a2a_delivery_events`).
+const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 85;
 const EXPECTED_FULLY_501_PATHS: usize = 13;
-const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 97;
+const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 98;
 
 /// Source-level membership freeze: the exact route-const + path-matcher
 /// names the allow-list body references. A silent match-arm add/remove
@@ -422,8 +425,9 @@ const EXPECTED_ALLOWLIST_CONSTS: &[&str] = &[
     "ADMIN_QUARANTINE",
     // #10646 (G-02 Wave 2A) — admin-gated HTTP record-stop (+ read-freeze + fleet).
     "ADMIN_RECORD_STOP",
-    // v1.0.0 #8444 - the Agent2Agent standard binding pair.
+    // v1.0.0 #8444 + v1.1.0 #10813 - the Agent2Agent standard binding + SSE stream.
     "A2A",
+    "A2A_STREAM",
     "AGENT_CARD",
     "AGENTS",
     "APPROVALS_STREAM",

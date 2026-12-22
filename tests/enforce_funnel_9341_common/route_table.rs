@@ -133,7 +133,8 @@ pub const ROUTE_TABLE: &[RouteRow] = &[
     row!(CAPABILITIES, "get", AnonymousAllowed),
     row!(NOTIFY, "post", PrincipalRequired),
     row!(A2A, "post", PrincipalRequired),
-    row!(AGENT_CARD, "get", AnonymousAllowed),
+    row!(AGENT_CARD, "get", Exempt),
+    row!(A2A_STREAM, "get", PrincipalRequired),
     row!(INBOX, "get", PrincipalRequired),
     row!(INBOX_STREAM, "get", PrincipalRequired),
     row!(SUBSCRIPTIONS, "post", PrincipalRequired),
@@ -196,6 +197,7 @@ pub const EXEMPT_ROUTE_NAMES: &[&str] = &[
     "METRICS",
     "SYNC_PUSH",
     "SYNC_SINCE",
+    "AGENT_CARD",
 ];
 
 /// The placeholder substituted for every `{param}` path segment.

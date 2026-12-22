@@ -1138,10 +1138,15 @@ pub async fn run_suite(app: AppState, mover: ScopeMover) {
 
 async fn card_is_authenticated_only(router: &axum::Router, _global: &str) {
     let anon = send(router, "GET", AGENT_CARD_PATH, &[], Vec::new()).await;
-    assert_eq!(anon.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(anon.status, StatusCode::OK);
+    assert_eq!(anon.version.as_deref(), Some("1.0"));
+    ai_memory::handlers::a2a::set_public_agent_card_enabled(false);
+    let disabled = send(router, "GET", AGENT_CARD_PATH, &[], Vec::new()).await;
+    ai_memory::handlers::a2a::set_public_agent_card_enabled(true);
+    assert_eq!(disabled.status, StatusCode::NOT_FOUND);
     assert!(
-        !String::from_utf8_lossy(&anon.body).contains("supportedInterfaces"),
-        "an unauthenticated GET must not leak the card"
+        !String::from_utf8_lossy(&disabled.body).contains("supportedInterfaces"),
+        "a disabled public card must not leak supportedInterfaces"
     );
 
     let ok = send(
@@ -1329,16 +1334,19 @@ async fn task_access_is_caller_scoped(router: &axum::Router) {
 }
 
 async fn unsupported_and_error_codes(router: &axum::Router) {
-    for m in [
-        "SendStreamingMessage",
-        "SubscribeToTask",
-        "GetExtendedAgentCard",
-    ] {
+    for m in ["SendStreamingMessage", "SubscribeToTask"] {
         let r = rpc(router, ALICE_KEY, m, &json!({})).await;
         assert_eq!(error_code(&r), -32004, "{m}");
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{m}");
         assert_eq!(r.version.as_deref(), Some("1.0"));
     }
+    let ext = rpc(router, ALICE_KEY, "GetExtendedAgentCard", &json!({})).await;
+    assert_eq!(ext.status, StatusCode::OK, "{}", ext.json());
+    assert_eq!(ext.version.as_deref(), Some("1.0"));
+    assert_eq!(
+        ext.json()["result"]["card"]["capabilities"]["extendedAgentCard"],
+        true
+    );
     for m in [
         "CreateTaskPushNotificationConfig",
         "GetTaskPushNotificationConfig",

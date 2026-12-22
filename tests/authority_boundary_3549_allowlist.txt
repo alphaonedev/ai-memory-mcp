@@ -59,3 +59,4 @@ read	memory_namespace_get_standard	the bound standard row is gated by is_readabl
 
 http	/api/v1/monitoring/status	metadata-only; enrolled-key/mTLS authentication and scope enforced by outer monitoring::access (#3646)
 http	/api/v1/monitoring/metrics	metadata-only; enrolled-key/mTLS authentication and scope enforced by outer monitoring::access (#3646)
+http	/.well-known/agent-card.json	public leak-free JCS+JWS Agent Card discovery endpoint; opt-out via [a2a].public_agent_card = false returns 404 (#10813 CV-A4)

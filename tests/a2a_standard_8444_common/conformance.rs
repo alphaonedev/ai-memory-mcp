@@ -518,17 +518,19 @@ pub async fn only_declared_capabilities_are_served(router: &Router) {
     assert_eq!(caps["streaming"], false);
     assert_eq!(caps["pushNotifications"], false);
     assert_eq!(caps["extendedAgentCard"], false);
-    for m in [
-        "SendStreamingMessage",
-        "SubscribeToTask",
-        "GetExtendedAgentCard",
-    ] {
+    for m in ["SendStreamingMessage", "SubscribeToTask"] {
         assert_eq!(
             error_code(&rpc(router, ALICE_KEY, m, &json!({})).await),
             -32004,
             "{m}"
         );
     }
+    let ext = rpc(router, ALICE_KEY, "GetExtendedAgentCard", &json!({})).await;
+    assert_eq!(ext.status, StatusCode::OK, "{}", ext.json());
+    assert_eq!(
+        ext.json()["result"]["card"]["capabilities"]["extendedAgentCard"],
+        true
+    );
 }
 
 /// 195

@@ -12,7 +12,7 @@
 //!   from `--body-file <PATH>` or `--stdin`.
 //! * Legacy `tools/a2a` scripts remain in place until Wave 3 retirement.
 
-use std::io::{BufRead as _, BufReader, Read as _};
+use std::io::{BufRead, BufReader, Read as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -165,8 +165,41 @@ pub struct A2aCardArgs {
 }
 
 const MAX_CARD_BYTES: usize = 1024 * 1024;
+const MAX_SSE_LINE_BYTES: u64 = 64 * 1024;
 const HTTP_CONNECT_TIMEOUT_SECS: u64 = 15;
 const HTTP_SEND_TIMEOUT_SECS: u64 = 30;
+
+fn is_loopback_host(authority: &str) -> bool {
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split_once(']').map_or(rest, |(h, _)| h)
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn read_bounded_sse_line<R: BufRead>(reader: &mut R, cap: u64) -> Result<Option<String>> {
+    let mut line = String::new();
+    let n = reader
+        .by_ref()
+        .take(cap.saturating_add(1))
+        .read_line(&mut line)
+        .context("failed reading SSE line")?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if line.len() as u64 > cap {
+        bail!("SSE line exceeded {cap} byte limit");
+    }
+    while line.ends_with(['\n', '\r']) {
+        line.pop();
+    }
+    Ok(Some(line))
+}
 
 fn resolve_base_url(raw: Option<&str>) -> Result<String> {
     let url = raw
@@ -174,7 +207,8 @@ fn resolve_base_url(raw: Option<&str>) -> Result<String> {
         .trim()
         .trim_end_matches('/');
     if !(url.starts_with("http://") || url.starts_with("https://")) {
-        bail!("--url must use http:// or https:// scheme (got {url})");
+        let origin = crate::url_display::url_origin(url);
+        bail!("--url must use https:// (or loopback http://) scheme (got {origin})");
     }
     let rest = url.split_once("://").map_or("", |(_, r)| r);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -186,6 +220,13 @@ fn resolve_base_url(raw: Option<&str>) -> Result<String> {
         .any(|b| b < 0x20 || b == 0x7f || b.is_ascii_whitespace())
     {
         bail!("--url must not contain control characters or whitespace");
+    }
+    // #4193: forbid cleartext http:// to non-loopback hosts.
+    if url.starts_with("http://") && !is_loopback_host(authority) {
+        let origin = crate::url_display::url_origin(url);
+        bail!(
+            "cleartext http:// is forbidden for non-loopback host {origin}; use https:// (#4193)"
+        );
     }
     Ok(url.to_string())
 }
@@ -410,10 +451,9 @@ fn cmd_watch(args: &A2aWatchArgs, out: &mut CliOutput<'_>) -> Result<i32> {
         let text = String::from_utf8_lossy(&raw);
         bail!("A2A stream refused ({status}): {text}");
     }
-    let reader = BufReader::new(resp);
+    let mut reader = BufReader::new(resp);
     let mut emitted = false;
-    for line in reader.lines() {
-        let line = line.context("failed reading SSE line")?;
+    while let Some(line) = read_bounded_sse_line(&mut reader, MAX_SSE_LINE_BYTES)? {
         if line.starts_with("data:") {
             let payload = line.trim_start_matches("data:").trim();
             writeln!(out.stdout, "{payload}")?;
@@ -538,14 +578,39 @@ mod tests {
     #[test]
     fn url_validation_and_query_encoding_reject_unsafe_inputs() {
         assert!(resolve_base_url(Some("http://127.0.0.1:8787")).is_ok());
+        assert!(resolve_base_url(Some("http://localhost:8787")).is_ok());
+        assert!(resolve_base_url(Some("http://[::1]:8787")).is_ok());
         assert!(resolve_base_url(Some("https://example.com/")).is_ok());
+        assert!(resolve_base_url(Some("http://peer.example:8787")).is_err());
         assert!(resolve_base_url(Some("file:///etc/passwd")).is_err());
         assert!(resolve_base_url(Some("ftp://example.com")).is_err());
-        assert!(resolve_base_url(Some("http://user:pass@example.com")).is_err());
+        assert!(resolve_base_url(Some("http://user:pw@127.0.0.1")).is_err());
         assert!(resolve_base_url(Some("http://example.com\r\nX: y")).is_err());
         assert_eq!(percent_encode_query_value("a/b c&d=1"), "a%2Fb%20c%26d%3D1");
         assert!(http_client(None).is_ok());
         assert!(http_client(Some(Duration::from_secs(5))).is_ok());
+    }
+
+    #[test]
+    fn sse_line_reader_enforces_byte_cap() {
+        let mut ok_reader = BufReader::new(&b"data: hello\r\n\n"[..]);
+        assert_eq!(
+            read_bounded_sse_line(&mut ok_reader, 64)
+                .unwrap()
+                .as_deref(),
+            Some("data: hello")
+        );
+        assert_eq!(
+            read_bounded_sse_line(&mut ok_reader, 64)
+                .unwrap()
+                .as_deref(),
+            Some("")
+        );
+        assert_eq!(read_bounded_sse_line(&mut ok_reader, 64).unwrap(), None);
+
+        let oversized = vec![b'x'; 128];
+        let mut bad_reader = BufReader::new(oversized.as_slice());
+        assert!(read_bounded_sse_line(&mut bad_reader, 64).is_err());
     }
 
     #[test]
