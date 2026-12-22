@@ -36,6 +36,14 @@
 //! upgrade too.
 
 pub(crate) mod snapshot_fs;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use snapshot_fs::seam as snapshot_fs_seam_for_test;
+#[cfg(test)]
+pub(crate) mod test_faults;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_in_tx_fault;
 
 /// The durability postures the substrate ACTUALLY provides today.
 ///
@@ -139,7 +147,6 @@ pub fn resolve_durability_model(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::connection::DEFAULT_DB_SYNCHRONOUS;
 
     /// Every variant, for exhaustive-property tests. Extending this list is
     /// part of consciously wiring a new tier.
@@ -149,15 +156,6 @@ mod tests {
         DurabilityModel::QuorumReplicated,
         DurabilityModel::ErasureCodedColdTier,
     ];
-
-    #[test]
-    fn default_config_resolves_local_single_node() {
-        // The compiled default posture: NORMAL sync, no quorum, no peers,
-        // erasure cold tier OFF (opt-in).
-        let m = resolve_durability_model(DEFAULT_DB_SYNCHRONOUS, 0, false, false);
-        assert_eq!(m, DurabilityModel::LocalSingleNode);
-        assert!(!m.is_multi_node(), "default posture is single-node");
-    }
 
     #[test]
     fn full_sync_upgrades_to_power_loss_safe() {

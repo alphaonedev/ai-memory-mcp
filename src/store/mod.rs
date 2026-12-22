@@ -58,6 +58,9 @@ pub(crate) mod sal_curator_reports;
 pub(crate) mod sal_embed;
 pub(crate) mod sal_hooks;
 pub(crate) mod sal_notify_hooks;
+#[cfg(all(feature = "sal", any(test, feature = "test-support")))]
+#[doc(hidden)]
+pub use sal_notify_hooks::test_api as sal_notify_hooks_test_api;
 pub(crate) mod sal_portability;
 pub(crate) mod sal_portability_dto;
 pub(crate) mod sal_quarantine;
@@ -525,12 +528,6 @@ pub async fn run_embedding_backfill_on_store(
     }
     total
 }
-
-/// v1.0.0 #3152 — one commit per logical `update` (patch + lifecycle
-/// transition), proven by refusal, visibility and crash tests on both
-/// backends.
-#[cfg(all(test, feature = "sal"))]
-mod update_atomicity_3152_tests;
 
 #[cfg(all(test, feature = "sal"))]
 mod mod_tests;

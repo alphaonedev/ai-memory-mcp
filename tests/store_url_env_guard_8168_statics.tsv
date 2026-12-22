@@ -212,8 +212,6 @@ src/identity/mod.rs	DISCRIMINATOR	once: value computed once; no lock is held aft
 src/identity/mod.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (#1772 — crate-wide, test-only process serialization guard for any test that mutates `AI_MEMORY_AGENT_ID` ...)
 src/identity/mod.rs	OVERRIDE	thread-local: thread-local state; orders nothing across threads (`None` = seam DISARMED (fall through to the real environment).)
 src/identity/session_signer.rs	SESSION_SIGNER	once: value computed once; no lock is held after init (The process-global signer.)
-src/identity/session_signer_attested_10379_tests.rs	SERIAL_10379	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
-src/identity/session_signer_attested_10379_tests.rs	STAMP_REQUIRE_SEEN_10379	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/identity/test_key_dir.rs	ARMED	atomic: atomic value; single atomic operations, not a lock over the environment
 src/identity/test_key_dir.rs	CLI_BINARY	atomic: atomic value; single atomic operations, not a lock over the environment
 src/identity/test_key_dir.rs	DIRECTORY	once: value computed once; no lock is held after init
@@ -268,7 +266,7 @@ src/portability/import.rs	IMPORT_TRACE_GUARD	lock: lib serialisation lock in a f
 src/portability/import.rs	IMPORT_TRACE_LOG	lock: shared state behind a lock; guards data, not the process environment
 src/quotas.rs	QUOTA_DEFAULTS	once: value computed once; no lock is held after init
 src/recover/durability.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
-src/recover/in_tx_fault.rs	ARMED	lock: shared state behind a lock; guards data, not the process environment (Armed ids with their actions.)
+src/durability/test_in_tx_fault.rs	ARMED	lock: shared state behind a lock; guards data, not the process environment (Armed ids with their actions.)
 src/reranker.rs	BUDGET_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (The budget lives in a process-global atomic (`set_rerank_budget_for_test`);)
 src/reranker.rs	RERANK_BUDGET_MS	atomic: atomic value; single atomic operations, not a lock over the environment (Cached resolution of [`ENV_RERANK_BUDGET_MS`].)
 src/reranker.rs	RERANK_MAX_SEQ	once: value computed once; no lock is held after init (Process-wide resolved rerank sequence cap, seeded once at boot from `AppConfig::resolve_reranker()` (the ...)
@@ -303,7 +301,7 @@ src/store/sal_types/governance_helpers.rs	GOVERNANCE_PRE_WRITE	once: value compu
 src/storage/federation_merge.rs	INSERT_IF_NEWER_SQL	once: value computed once; no lock is held after init (#3690 — the ONE federation newer-wins literal, built ONCE:)
 src/storage/insert_sql.rs	INSERT_UPSERT_SQL	once: value computed once; no lock is held after init (#1579 B6 / #3690 — the ONE `insert` upsert literal, built ONCE:)
 src/signed_events/record_stop_gate.rs	SQLITE_FLAGS	lock: shared state behind a lock; guards data, not the process environment (Per-DB-path record-stop flags for the sqlite funnel.)
-src/storage/row_attest/recall_cost_10144.rs	STATEMENTS_10144	thread-local: thread-local state; orders nothing across threads
+tests/it_sqlite_mcp/row_attest_recall_cost_10144.rs	STATEMENTS_10144	thread-local: thread-local state; orders nothing across threads
 src/storage/row_attest/seal.rs	REFUSE_SEAL_LOCK_FOR_TEST	thread-local: thread-local state; orders nothing across threads
 src/storage/row_attest/sqlite.rs	TEST_INJECT_DISARM_FAILURE	thread-local: thread-local state; orders nothing across threads (Test hook: simulated disarm failure for #10375 poison path)
 src/storage/row_attest/sqlite.rs	TEST_INJECT_RECONCILE_FAILURE	thread-local: thread-local state; orders nothing across threads (Test hook: simulated reconcile failure for #10375 poison path)
@@ -574,6 +572,8 @@ tests/it_sqlite_auth_identity/principal_binding_3363.rs	ENV_GUARD	lock: test-bin
 tests/it_sqlite_auth_identity/role_grounding_http_8443.rs	ENV_LOCK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 tests/it_sqlite_auth_identity/security_admin_wildcard_980.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-wide guard for env-var mutations under parallel cargo test.)
 tests/it_sqlite_auth_identity/security_authz_isolation_cluster.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-global async mutex — several tests mutate process-wide env vars (attestation-required, peer ...)
+tests/it_sqlite_auth_identity/session_signer_attested_10379.rs	SERIAL_10379	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
+tests/it_sqlite_auth_identity/session_signer_attested_10379.rs	STAMP_REQUIRE_SEEN_10379	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 tests/it_sqlite_auth_identity/tls_import_daemon_3709.rs	SANDBOX_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Both cells write into the ONE process sandbox:)
 tests/it_sqlite_auth_identity/transit_encryption_3709_lib.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-wide lock for the env-reading token matrix.)
 tests/it_sqlite_auth_identity/trust_propagation_1958_1959.rs	FLAG_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
@@ -610,6 +610,8 @@ tests/it_sqlite_core/store_legacy_classifier_paths.rs	ONCE	once: value computed 
 tests/it_sqlite_core/store_legacy_classifier_paths.rs	RT	once: value computed once; no lock is held after init
 tests/it_sqlite_core/store_synthesis_error_paths.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this test binary (and any spawned `ai-memory` child, which inherits the process env) to the ...)
 tests/it_sqlite_core/store_synthesis_error_paths.rs	RT	once: value computed once; no lock is held after init
+tests/it_sqlite_core/txn_immediate_5084_cli_tests.rs	HOOK_5084	thread-local: thread-local state; orders nothing across threads
+tests/it_sqlite_core/txn_immediate_5084_cli_tests.rs	SKIP_INSERTS_5084	thread-local: thread-local state; orders nothing across threads
 tests/it_sqlite_federation/atomise_async_http_write_2984.rs	ONCE	once: value computed once; no lock is held after init (#1751 — permissive attestation opt-out, the same pin `tests/autotag_async_write_2587.rs` carries.)
 tests/it_sqlite_federation/autotag_async_write_2587.rs	ONCE	once: value computed once; no lock is held after init (#1751 — permissive attestation opt-out, the same pin `tests/cov_handlers_llm_wired_1660.rs` carries (unsigned ...)
 tests/it_sqlite_federation/cluster_f_perf_regressions.rs	TRACE_GUARD	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
@@ -625,6 +627,7 @@ tests/it_sqlite_federation/federation_1566_embed_ship.rs	LOCK	lock: test-binary 
 tests/it_sqlite_federation/federation_1936_checkpoint_fed.rs	DIR	once: value computed once; no lock is held after init (Shared key dir for the process (leaked so the path stays valid for every request).)
 tests/it_sqlite_federation/federation_1936_checkpoint_fed.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-global async mutex — the funnel reads env vars this test mutates.)
 tests/it_sqlite_federation/federation_2168_embed_fingerprint.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
+tests/it_sqlite_federation/federation_catchup_tests.rs	PKI_PEM	once: value computed once; no lock is held after init (In-process test PKI PEMs for federation catchup mocks.)
 tests/it_sqlite_federation/federation_checkpoint_ns_scope_2708.rs	DIR	once: value computed once; no lock is held after init (Shared key dir for the process (leaked so the path stays valid for every request).)
 tests/it_sqlite_federation/federation_checkpoint_ns_scope_2708.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-global async mutex — the funnel reads env vars these tests mutate.)
 tests/it_sqlite_federation/federation_delete_ns_scope_2488.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-global async mutex — these tests mutate process-wide env vars, so they must not race each other.)

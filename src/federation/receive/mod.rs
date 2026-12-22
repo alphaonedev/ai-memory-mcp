@@ -9,8 +9,11 @@ mod helpers;
 mod legacy;
 #[cfg(feature = "sal")]
 mod sal;
-#[cfg(test)]
-mod tests;
+// (receive/tests.rs relocated to tests/it_sqlite_federation/federation_receive_tests.rs.)
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod helpers_for_test;
 
 #[cfg(feature = "sal")]
 use std::sync::Arc;

@@ -119,52 +119,166 @@ pub fn with_effective_policy<R>(policy: Arc<EffectivePolicy>, f: impl FnOnce() -
     f()
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support {
+    #[must_use]
+    pub fn agent_api_key_file_allow_lax_perms_env() -> &'static str {
+        crate::agent_key_file::AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV
+    }
+    #[must_use]
+    pub fn allow_unenrolled_peers_env() -> &'static str {
+        super::env_knobs::ALLOW_UNENROLLED_PEERS_ENV
+    }
+    #[must_use]
+    pub fn env_admin_agent_ids() -> &'static str {
+        super::policy::ENV_ADMIN_AGENT_IDS
+    }
+    #[must_use]
+    pub fn env_allow_loopback_webhooks() -> &'static str {
+        super::policy::ENV_ALLOW_LOOPBACK_WEBHOOKS
+    }
+    #[must_use]
+    pub fn env_governance_fail_open() -> &'static str {
+        super::env_knobs::ENV_GOVERNANCE_FAIL_OPEN
+    }
+    #[must_use]
+    pub fn fed_quarantine_unattributed_env() -> &'static str {
+        super::env_knobs::FED_QUARANTINE_UNATTRIBUTED_ENV
+    }
+    pub const FED_REQUIRE_SIGNAL_SIG_DEFAULT: bool =
+        super::env_knobs::FED_REQUIRE_SIGNAL_SIG_DEFAULT;
+    pub const FED_REQUIRE_WRITE_SIG_DEFAULT: bool = super::env_knobs::FED_REQUIRE_WRITE_SIG_DEFAULT;
+    #[must_use]
+    pub fn peer_attestation_env() -> &'static str {
+        super::env_knobs::PEER_ATTESTATION_ENV
+    }
+    #[must_use]
+    pub fn require_checkpoint_sig_env() -> &'static str {
+        super::env_knobs::REQUIRE_CHECKPOINT_SIG_ENV
+    }
+    #[must_use]
+    pub fn require_nonce_env() -> &'static str {
+        super::env_knobs::REQUIRE_NONCE_ENV
+    }
+    #[must_use]
+    pub fn require_peer_enrollment_env() -> &'static str {
+        super::env_knobs::REQUIRE_PEER_ENROLLMENT_ENV
+    }
+    #[must_use]
+    pub fn require_policy_current_env() -> &'static str {
+        super::env_knobs::REQUIRE_POLICY_CURRENT_ENV
+    }
+    #[must_use]
+    pub fn require_push_namespace_scope_env() -> &'static str {
+        super::env_knobs::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV
+    }
+    #[must_use]
+    pub fn require_sig_env() -> &'static str {
+        super::env_knobs::REQUIRE_SIG_ENV
+    }
+    #[must_use]
+    pub fn require_signal_sig_env() -> &'static str {
+        super::env_knobs::REQUIRE_SIGNAL_SIG_ENV
+    }
+    #[must_use]
+    pub fn require_transition_sig_env() -> &'static str {
+        super::env_knobs::REQUIRE_TRANSITION_SIG_ENV
+    }
+    #[must_use]
+    pub fn require_write_sig_env() -> &'static str {
+        super::env_knobs::REQUIRE_WRITE_SIG_ENV
+    }
+    #[must_use]
+    pub fn sync_trust_peer_env() -> &'static str {
+        super::env_knobs::SYNC_TRUST_PEER_ENV
+    }
+    #[must_use]
+    pub fn trust_body_agent_id_env() -> &'static str {
+        super::env_knobs::TRUST_BODY_AGENT_ID_ENV
+    }
+    #[must_use]
+    pub fn trust_domain_env() -> &'static str {
+        super::env_knobs::TRUST_DOMAIN_ENV
+    }
+
+    #[must_use]
+    pub fn allow_unenrolled_peers_value_enabled(v: &str) -> bool {
+        super::env_knobs::allow_unenrolled_peers_value_enabled(v)
+    }
+
+    #[must_use]
+    pub fn flag_value_default_on(v: &str) -> bool {
+        super::env_knobs::flag_value_default_on(v)
+    }
+
+    #[must_use]
+    pub fn governance_fail_open_value_enabled(v: &str) -> bool {
+        super::env_knobs::governance_fail_open_value_enabled(v)
+    }
+
+    #[must_use]
+    pub fn peer_enrollment_value_enabled(v: &str) -> bool {
+        super::env_knobs::peer_enrollment_value_enabled(v)
+    }
+
+    #[must_use]
+    pub fn resolve_admin_agent_ids_from_raw(
+        raw_env: Option<&str>,
+        admin_cfg: Option<&crate::config::AdminConfig>,
+    ) -> Vec<String> {
+        super::env_knobs::resolve_admin_agent_ids_from_raw(raw_env, admin_cfg)
+    }
+
+    #[must_use]
+    pub fn resolve_fed_sig_flag_value(raw: Option<&str>, default_on: bool) -> bool {
+        super::env_knobs::resolve_fed_sig_flag_value(raw, default_on)
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RetainedEnvView<'a> {
+        Present(&'a str),
+        Unset,
+        NotRetained,
+    }
+
+    #[must_use]
+    pub fn lookup_retained_env<'a>(
+        policy: &'a super::EffectivePolicy,
+        key: &str,
+    ) -> RetainedEnvView<'a> {
+        match policy.lookup_retained_env(key) {
+            super::RetainedEnv::Present(v) => RetainedEnvView::Present(v),
+            super::RetainedEnv::Unset => RetainedEnvView::Unset,
+            super::RetainedEnv::NotRetained => RetainedEnvView::NotRetained,
+        }
+    }
+
+    #[must_use]
+    pub fn thread_policy_override_is_none() -> bool {
+        super::THREAD_POLICY_OVERRIDE.with(|slot| slot.borrow().is_none())
+    }
+
+    #[must_use]
+    pub fn audit_env_flag_enabled(key: &str) -> bool {
+        crate::governance::audit::env_flag_enabled(key)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::policy::{ENV_ADMIN_AGENT_IDS, ENV_ALLOW_LOOPBACK_WEBHOOKS};
+    use super::env_knobs::FED_QUARANTINE_UNATTRIBUTED_ENV;
     use super::*;
-    use crate::cli::agents::AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV;
     use crate::config::shape::{DeploymentSection, DeploymentShape};
-    use crate::config::{
-        AgeProjectionMode, AppConfig, ENV_AGE_PROJECTION_MODE, ENV_APPEND_ONLY, ENV_CID_ENFORCE,
-        ENV_COMPACTION_ENABLED, ENV_CONSOLIDATE_TOMBSTONE_SOURCES, ENV_HTTP_ATTESTED_IDENTITY,
-        ENV_LINEAGE_DAG, ENV_MIGRATION_REQUIRE_CORE_TABLES, ENV_SECRET_SCREEN_MODE,
-        EncryptionSection, HttpIdentityMode, IdentityConfig, PermissionsConfig, PermissionsMode,
-        SecurityConfig,
-    };
-    use crate::daemon_runtime::ENV_GOVERNANCE_FAIL_OPEN;
+    use crate::config::{AppConfig, ENV_SECRET_SCREEN_MODE, IdentityConfig, PermissionsMode};
     use crate::enterprise_federation_posture::ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE;
-    use crate::federation::peer_attestation::{SYNC_TRUST_PEER_ENV, TRUST_BODY_AGENT_ID_ENV};
-    use crate::federation::receive_auth::{
-        FED_QUARANTINE_UNATTRIBUTED_ENV, REQUIRE_CHECKPOINT_SIG_ENV, REQUIRE_POLICY_CURRENT_ENV,
-        REQUIRE_PUSH_NAMESPACE_SCOPE_ENV, REQUIRE_SIGNAL_SIG_ENV, REQUIRE_TRANSITION_SIG_ENV,
-        REQUIRE_WRITE_SIG_ENV,
-    };
-    use crate::federation::signing::{REQUIRE_NONCE_ENV, REQUIRE_SIG_ENV};
-    use crate::governance::audit::{
-        REQUIRE_CAUSE_BINDING_ENV, REQUIRE_FORENSIC_SINK_ENV, REQUIRE_ROLE_SEPARATION_ENV,
-        REQUIRE_ROLLBACK_CHECK_ENV, REQUIRE_WITNESS_ENV,
-    };
-    use crate::handlers::federation_signing_check::{
-        ALLOW_UNENROLLED_PEERS_ENV, REQUIRE_PEER_ENROLLMENT_ENV,
-    };
-    use crate::identity::attest::{ENV_REQUIRE_AGENT_ATTESTATION, WriteSurface};
-    use crate::identity::lineage::REQUIRE_IDENTITY_LINEAGE_ENV;
+    use crate::identity::ENV_ANONYMIZE;
+    use crate::identity::attest::WriteSurface;
     use crate::identity::owner_stamp::{ENV_UNSTAMPED_MUTATION, UnstampedMutationMode};
-    use crate::identity::{ENV_ANONYMIZE, ENV_REQUIRE_OWNED_ROWS};
-    use crate::mtls_agent_binding::MTLS_AGENT_BINDING_ENV;
+    use crate::models::security_floor_flags::SynchronousLevel;
     use crate::secret_screen::SecretScreenMode;
-    use crate::security_profile::{
-        ENV_SECURITY_PROFILE, KNOBS, PINNED_KNOB_COUNT, SecurityPosture, loosening_refusal,
-    };
-    use crate::storage::ENV_STRICT_DECRYPT_READS;
-    use crate::storage::connection::ENV_DB_SYNCHRONOUS;
-    use crate::storage::schema_guard::ENV_ALLOW_SCHEMA_AHEAD;
-    use crate::store_url::STORE_URL_FILE_ALLOW_LAX_PERMS_ENV;
-    use crate::tls::{
-        CertPeerBindingMode, FED_ALLOW_PLAINTEXT_PEERS_ENV, FED_CERT_PEER_BINDING_ENV,
-        FED_REQUIRE_SERVER_VERIFY_ENV,
-    };
+    use crate::security_profile::{ENV_SECURITY_PROFILE, PINNED_KNOB_COUNT, SecurityPosture};
+    use crate::tls::CertPeerBindingMode;
 
     fn cfg_with_shape(shape: DeploymentShape) -> AppConfig {
         AppConfig {
@@ -202,10 +316,7 @@ mod tests {
             std_policy.fed_cert_peer_binding_mode,
             CertPeerBindingMode::Warn
         );
-        assert_eq!(
-            std_policy.db_synchronous.level,
-            crate::storage::SynchronousLevel::Normal
-        );
+        assert_eq!(std_policy.db_synchronous.level, SynchronousLevel::Normal);
 
         let hard_env = EnvSnapshot::from_pairs([(ENV_SECURITY_PROFILE, "asi-hard")]);
         let hard_policy = EffectivePolicy::resolve(&AppConfig::default(), &hard_env).unwrap();
@@ -247,10 +358,7 @@ mod tests {
         );
         assert_eq!(hard_policy.permissions_mode, PermissionsMode::Enforce);
         assert!(!hard_policy.governance_fail_open_on_error);
-        assert_eq!(
-            hard_policy.db_synchronous.level,
-            crate::storage::SynchronousLevel::Full
-        );
+        assert_eq!(hard_policy.db_synchronous.level, SynchronousLevel::Full);
         assert!(hard_policy.migration_require_core_tables);
         assert!(hard_policy.require_rollback_check);
         assert!(hard_policy.require_witness);
@@ -264,62 +372,6 @@ mod tests {
             hard_policy.mtls_agent_binding_raw.as_deref(),
             Some("enforce")
         );
-    }
-
-    #[test]
-    fn asi_hard_refuses_every_pinned_knob_below_floor_with_exact_loosening_refusal() {
-        let loosening_samples: &[(&str, &str)] = &[
-            (ENV_SECRET_SCREEN_MODE, "off"),
-            (ENV_ALLOW_SCHEMA_AHEAD, "99"),
-            (ENV_REQUIRE_AGENT_ATTESTATION, "0"),
-            (REQUIRE_WRITE_SIG_ENV, "0"),
-            (REQUIRE_SIGNAL_SIG_ENV, "0"),
-            (REQUIRE_TRANSITION_SIG_ENV, "0"),
-            (REQUIRE_CHECKPOINT_SIG_ENV, "0"),
-            (REQUIRE_SIG_ENV, "0"),
-            (REQUIRE_NONCE_ENV, "0"),
-            (REQUIRE_PEER_ENROLLMENT_ENV, "0"),
-            (REQUIRE_PUSH_NAMESPACE_SCOPE_ENV, "0"),
-            (FED_QUARANTINE_UNATTRIBUTED_ENV, "0"),
-            (ENV_CID_ENFORCE, "0"),
-            (REQUIRE_ROLLBACK_CHECK_ENV, "0"),
-            (REQUIRE_WITNESS_ENV, "0"),
-            (REQUIRE_CAUSE_BINDING_ENV, "0"),
-            (REQUIRE_ROLE_SEPARATION_ENV, "0"),
-            (REQUIRE_IDENTITY_LINEAGE_ENV, "0"),
-            (FED_REQUIRE_SERVER_VERIFY_ENV, "0"),
-            (FED_ALLOW_PLAINTEXT_PEERS_ENV, "1"),
-            (ENV_DB_SYNCHRONOUS, "NORMAL"),
-            (ENV_MIGRATION_REQUIRE_CORE_TABLES, "0"),
-            (AppConfig::ENV_PERMISSIONS_MODE, "advisory"),
-            (ENV_GOVERNANCE_FAIL_OPEN, "1"),
-            (REQUIRE_POLICY_CURRENT_ENV, "0"),
-            (ALLOW_UNENROLLED_PEERS_ENV, "1"),
-            (FED_CERT_PEER_BINDING_ENV, "warn"),
-            (ENV_UNSTAMPED_MUTATION, "warn"),
-            (STORE_URL_FILE_ALLOW_LAX_PERMS_ENV, "1"),
-            (AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV, "1"),
-            (REQUIRE_FORENSIC_SINK_ENV, "0"),
-            (MTLS_AGENT_BINDING_ENV, "warn"),
-        ];
-        assert_eq!(
-            loosening_samples.len(),
-            PINNED_KNOB_COUNT,
-            "test must cover every single entry in security_profile::KNOBS"
-        );
-        for &(env_key, bad_val) in loosening_samples {
-            let knob = KNOBS
-                .iter()
-                .find(|k| k.env == env_key)
-                .unwrap_or_else(|| panic!("knob {env_key} missing from KNOBS"));
-            let expected = loosening_refusal(knob, bad_val).to_string();
-            let snap =
-                EnvSnapshot::from_pairs([(ENV_SECURITY_PROFILE, "asi-hard"), (env_key, bad_val)]);
-            let actual = EffectivePolicy::resolve(&AppConfig::default(), &snap)
-                .expect_err(&format!("{env_key}={bad_val:?} must refuse under asi-hard"))
-                .to_string();
-            assert_eq!(actual, expected, "refusal text drifted for {env_key}");
-        }
     }
 
     #[test]
@@ -399,186 +451,6 @@ mod tests {
         )
         .unwrap();
         assert!(p_env_on.anonymize_default);
-    }
-
-    #[test]
-    fn with_effective_policy_overrides_all_migrated_hot_path_readers_and_restores_on_exit() {
-        let mut custom_cfg = AppConfig::default();
-        custom_cfg.encryption = Some(EncryptionSection {
-            at_rest: Some(true),
-        });
-        custom_cfg.security = Some(SecurityConfig {
-            secret_screen_mode: Some(SecretScreenMode::Redact),
-            ..SecurityConfig::default()
-        });
-        custom_cfg.permissions = Some(PermissionsConfig {
-            mode: Some(PermissionsMode::Advisory),
-            rules: Vec::new(),
-        });
-        custom_cfg.identity = Some(IdentityConfig {
-            anonymize_default: true,
-        });
-
-        let custom_env = EnvSnapshot::from_pairs([
-            (ENV_CID_ENFORCE, "1"),
-            (ENV_HTTP_ATTESTED_IDENTITY, "enforce"),
-            (ENV_REQUIRE_OWNED_ROWS, "1"),
-            (ENV_STRICT_DECRYPT_READS, "1"),
-            (ENV_UNSTAMPED_MUTATION, "refuse"),
-            (ENV_REQUIRE_AGENT_ATTESTATION, "1"),
-            (REQUIRE_WRITE_SIG_ENV, "0"),
-            (REQUIRE_SIGNAL_SIG_ENV, "0"),
-            (REQUIRE_TRANSITION_SIG_ENV, "0"),
-            (REQUIRE_CHECKPOINT_SIG_ENV, "0"),
-            (REQUIRE_SIG_ENV, "0"),
-            (REQUIRE_NONCE_ENV, "0"),
-            (REQUIRE_PUSH_NAMESPACE_SCOPE_ENV, "0"),
-            (FED_QUARANTINE_UNATTRIBUTED_ENV, "1"),
-            (REQUIRE_POLICY_CURRENT_ENV, "0"),
-            (REQUIRE_PEER_ENROLLMENT_ENV, "0"),
-            (ALLOW_UNENROLLED_PEERS_ENV, "1"),
-            (TRUST_BODY_AGENT_ID_ENV, "1"),
-            (SYNC_TRUST_PEER_ENV, "1"),
-            (FED_CERT_PEER_BINDING_ENV, "enforce"),
-            (FED_REQUIRE_SERVER_VERIFY_ENV, "0"),
-            (ENV_GOVERNANCE_FAIL_OPEN, "1"),
-            (ENV_ALLOW_SCHEMA_AHEAD, "99"),
-            (ENV_DB_SYNCHRONOUS, "EXTRA"),
-            (ENV_MIGRATION_REQUIRE_CORE_TABLES, "1"),
-            (REQUIRE_WITNESS_ENV, "1"),
-            (REQUIRE_CAUSE_BINDING_ENV, "1"),
-            (REQUIRE_ROLE_SEPARATION_ENV, "1"),
-            (REQUIRE_ROLLBACK_CHECK_ENV, "1"),
-            (REQUIRE_IDENTITY_LINEAGE_ENV, "1"),
-            (REQUIRE_FORENSIC_SINK_ENV, "1"),
-            (ENV_APPEND_ONLY, "1"),
-            (ENV_AGE_PROJECTION_MODE, "deferred"),
-            (ENV_LINEAGE_DAG, "1"),
-            (ENV_CONSOLIDATE_TOMBSTONE_SOURCES, "1"),
-            (ENV_COMPACTION_ENABLED, "1"),
-            (ENV_ALLOW_LOOPBACK_WEBHOOKS, "1"),
-            (ENV_ADMIN_AGENT_IDS, "alice,bob"),
-        ]);
-        let policy = EffectivePolicy::resolve(&custom_cfg, &custom_env).unwrap();
-
-        with_effective_policy(Arc::clone(&policy), || {
-            assert_eq!(
-                crate::secret_screen::screen_mode(),
-                SecretScreenMode::Redact
-            );
-            assert!(crate::encryption::encryption_enabled(None));
-            assert_eq!(
-                crate::identity::owner_stamp::mode(),
-                UnstampedMutationMode::Refuse
-            );
-            assert!(crate::identity::attest::require_agent_attestation_for(
-                WriteSurface::Mcp
-            ));
-            assert!(crate::identity::attest::global_strict_attestation_enabled());
-            assert!(crate::config::cid_enforce_enabled());
-            assert_eq!(
-                crate::config::http_attested_identity_mode(),
-                HttpIdentityMode::Enforce
-            );
-            assert_eq!(
-                crate::config::active_permissions_mode(),
-                PermissionsMode::Advisory
-            );
-            assert!(crate::identity::anonymize_default_enabled());
-            assert!(crate::identity::require_owned_rows_enabled());
-            assert!(crate::storage::strict_decrypt_reads_enabled());
-            assert!(
-                crate::storage::schema_guard::evaluate(99, 50, "sqlite", "mem").is_ok(),
-                "schema_guard::evaluate must honour EffectivePolicy allow_schema_ahead"
-            );
-            assert!(
-                crate::storage::schema_guard::live_write_verdict(99, 50, "sqlite").is_ok(),
-                "schema_guard::live_write_verdict must honour EffectivePolicy allow_schema_ahead"
-            );
-            assert!(!crate::federation::signing::require_sig());
-            assert!(!crate::federation::signing::require_nonce());
-            assert!(!crate::federation::receive_auth::require_write_sig_enabled());
-            assert!(!crate::federation::receive_auth::require_signal_sig_enabled());
-            assert!(!crate::federation::receive_auth::require_transition_sig_enabled());
-            assert!(!crate::federation::receive_auth::require_checkpoint_sig_enabled());
-            assert!(!crate::federation::receive_auth::require_push_namespace_scope_enabled());
-            assert!(crate::federation::receive_auth::quarantine_unattributed_enabled());
-            assert!(!crate::federation::receive_auth::require_policy_current_enabled());
-            assert!(!crate::handlers::federation_signing_check::require_peer_enrollment_enabled());
-            assert!(crate::handlers::federation_signing_check::allow_unenrolled_peers_enabled());
-            assert!(crate::federation::peer_attestation::trust_body_agent_id_bypass());
-            assert!(crate::federation::peer_attestation::sync_trust_peer_bypass());
-            assert_eq!(
-                crate::tls::cert_peer_binding_mode(),
-                CertPeerBindingMode::Enforce
-            );
-            assert!(!crate::tls::server_verify_required());
-            assert!(!crate::tls::plaintext_peers_allowed());
-            assert!(crate::daemon_runtime::governance_fail_open_on_error());
-            assert_eq!(crate::storage::db_synchronous(), "EXTRA");
-            assert!(crate::config::migration_require_core_tables());
-            assert!(crate::governance::audit::require_witness_enabled());
-            assert!(crate::governance::audit::require_cause_binding_enabled());
-            assert!(crate::governance::audit::require_role_separation_enabled());
-            assert!(crate::governance::audit::require_rollback_check_enabled());
-            assert!(crate::identity::lineage::require_identity_lineage_enabled());
-            assert!(crate::governance::audit::require_forensic_sink_enabled());
-            assert!(crate::config::append_only_enabled());
-            assert_eq!(
-                crate::config::age_projection_mode(),
-                AgeProjectionMode::Deferred
-            );
-            assert!(crate::config::lineage_dag_enabled());
-            assert!(crate::config::consolidate_tombstone_sources_enabled());
-            assert!(crate::config::compaction_enabled());
-            assert!(crate::config::allow_loopback_webhooks());
-            assert_eq!(
-                crate::identity::admin_agent_ids(),
-                vec!["alice".to_string(), "bob".to_string()]
-            );
-            assert_eq!(
-                crate::daemon_runtime::resolve_admin_agent_ids(None),
-                vec!["alice".to_string(), "bob".to_string()]
-            );
-        });
-
-        // Nested override + panic unwind restores cleanly (including `validate::screen::screen_mode`).
-        let inner = EffectivePolicy::resolve(
-            &AppConfig::default(),
-            &EnvSnapshot::from_pairs([(ENV_SECRET_SCREEN_MODE, "redact")]),
-        )
-        .unwrap();
-        let before_screen = crate::validate::screen::screen_mode();
-        let panic_res = std::panic::catch_unwind(|| {
-            with_effective_policy(policy, || {
-                assert!(crate::config::cid_enforce_enabled());
-                assert_eq!(
-                    crate::validate::screen::screen_mode(),
-                    SecretScreenMode::Refuse
-                );
-                let _ = std::panic::catch_unwind(|| {
-                    with_effective_policy(inner, || {
-                        assert!(!crate::config::cid_enforce_enabled());
-                        assert_eq!(
-                            crate::validate::screen::screen_mode(),
-                            SecretScreenMode::Redact
-                        );
-                        panic!("intentional unwind test");
-                    });
-                });
-                // Outer override restored after inner panic!
-                assert!(crate::config::cid_enforce_enabled());
-                assert_eq!(
-                    crate::validate::screen::screen_mode(),
-                    SecretScreenMode::Refuse
-                );
-                panic!("outer unwind test");
-            });
-        });
-        assert!(panic_res.is_err());
-        // Thread-local slots are completely clean after outer panic!
-        assert!(THREAD_POLICY_OVERRIDE.with(|slot| slot.borrow().is_none()));
-        assert_eq!(crate::validate::screen::screen_mode(), before_screen);
     }
 
     #[test]
@@ -676,65 +548,6 @@ mod tests {
                     && ef_err.contains("UTF-8"),
                 "{ef_err}"
             );
-        });
-    }
-
-    #[test]
-    fn retained_env_distinguishes_unset_retained_keys_from_unretained_keys() {
-        let policy =
-            EffectivePolicy::resolve(&AppConfig::default(), &EnvSnapshot::default()).unwrap();
-        assert_eq!(
-            policy.lookup_retained_env(REQUIRE_SIG_ENV),
-            RetainedEnv::Unset
-        );
-        assert_eq!(
-            policy.lookup_retained_env(REQUIRE_WITNESS_ENV),
-            RetainedEnv::Unset
-        );
-        assert_eq!(
-            policy.lookup_retained_env("AI_MEMORY_UNRETAINED_TEST_KEY_10749"),
-            RetainedEnv::NotRetained
-        );
-
-        let present_policy = EffectivePolicy::resolve(
-            &AppConfig::default(),
-            &EnvSnapshot::from_pairs([(REQUIRE_SIG_ENV, "0"), (REQUIRE_WITNESS_ENV, "1")]),
-        )
-        .unwrap();
-        assert_eq!(
-            present_policy.lookup_retained_env(REQUIRE_SIG_ENV),
-            RetainedEnv::Present("0")
-        );
-        assert_eq!(
-            present_policy.lookup_retained_env(REQUIRE_WITNESS_ENV),
-            RetainedEnv::Present("1")
-        );
-
-        // Under scoped standard policy, retained-and-unset keys honour the policy's
-        // unset state (default-ON true for env_flag_default_on, false for env_flag_enabled),
-        // while unretained keys fall through cleanly.
-        with_effective_policy(Arc::clone(&policy), || {
-            assert!(crate::federation::receive_auth::env_flag_default_on(
-                REQUIRE_SIG_ENV
-            ));
-            assert!(!crate::governance::audit::env_flag_enabled(
-                REQUIRE_WITNESS_ENV
-            ));
-            // Unretained key unset in process env uses each helper's normal default.
-            assert!(crate::federation::receive_auth::env_flag_default_on(
-                "AI_MEMORY_UNRETAINED_TEST_KEY_10749"
-            ));
-            assert!(!crate::governance::audit::env_flag_enabled(
-                "AI_MEMORY_UNRETAINED_TEST_KEY_10749"
-            ));
-        });
-        with_effective_policy(present_policy, || {
-            assert!(!crate::federation::receive_auth::env_flag_default_on(
-                REQUIRE_SIG_ENV
-            ));
-            assert!(crate::governance::audit::env_flag_enabled(
-                REQUIRE_WITNESS_ENV
-            ));
         });
     }
 

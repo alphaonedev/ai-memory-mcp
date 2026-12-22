@@ -315,8 +315,8 @@ fn keypair_write_with_mode_dir_sync_failure_is_returned_10214() {
     assert_eq!(entries(dir.path()), vec![DEST_NAME.to_owned()]);
 }
 
-fn empty_allowlist() -> crate::wake_hub::delegation_verifier::AllowlistFile {
-    crate::wake_hub::delegation_verifier::AllowlistFile {
+fn empty_allowlist() -> crate::models::wake_hub_allowlist::AllowlistFile {
+    crate::models::wake_hub_allowlist::AllowlistFile {
         version: 1,
         refreshed_at: None,
         agents: Vec::new(),

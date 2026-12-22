@@ -967,6 +967,12 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn migrate_v98_for_test(conn: &Connection) -> Result<()> {
+    sql_consts::migrate_v98(conn)
+}
+
 #[cfg(test)]
 #[path = "migrations_rollback_tests.rs"]
 mod rollback_tests;

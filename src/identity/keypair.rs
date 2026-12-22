@@ -108,6 +108,11 @@ mod fs_ops;
 mod store;
 
 pub use fs_ops::{KEY_DIR_ENV, default_key_dir, key_dir_env_override, write_with_mode};
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn resolved_default_key_dir_path_for_test() -> Result<PathBuf> {
+    resolved_default_key_dir_path()
+}
 use fs_ops::{
     KEYPAIR_TRACE_TARGET, PUBLIC_KEY_WHAT, claim_new_with_mode, writing_public_key_context,
 };

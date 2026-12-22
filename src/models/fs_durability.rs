@@ -6,8 +6,8 @@
 //! `src/store/sal_snapshot_file.rs` and `src/storage/snapshot_file.rs`.
 //!
 //! Zero `rusqlite`/`sqlx` dependencies and zero process-global statics (test
-//! seams remain in `crate::storage::snapshot_file::seam`, referenced only under
-//! `#[cfg(test)]`). Both `src/store/sal_snapshot_file.rs` and
+//! seams live in `crate::durability::snapshot_fs::seam`, referenced only under
+//! `#[cfg(any(test, feature = "test-support"))]`). Both `src/store/sal_snapshot_file.rs` and
 //! `src/storage/snapshot_file.rs` re-export these items so existing callers
 //! compile unchanged.
 
@@ -53,14 +53,14 @@ impl NotDurable {
     }
 
     /// The written file.
-    #[cfg(test)]
-    pub(crate) fn dest(&self) -> &Path {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn dest(&self) -> &Path {
         &self.dest
     }
 
     /// The OS error code of the failed directory fsync, when it has one.
-    #[cfg(test)]
-    pub(crate) fn raw_os_error(&self) -> Option<i32> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn raw_os_error(&self) -> Option<i32> {
         self.source.raw_os_error()
     }
 }
@@ -295,8 +295,8 @@ fn open_new_private(path: &Path) -> Result<std::fs::File> {
 
 /// The ONE `link(2)` call of the publish (the test seam sees every call).
 fn link_no_replace(staged: &Path, dest: &Path) -> std::io::Result<()> {
-    #[cfg(test)]
-    if let Some(injected) = crate::storage::snapshot_file::seam::on_link(dest) {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(injected) = crate::durability::snapshot_fs::seam::on_link(dest) {
         return Err(injected);
     }
     std::fs::hard_link(staged, dest)
@@ -450,9 +450,9 @@ pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     {
-        #[cfg(test)]
-        if let Some(injected) = crate::storage::snapshot_file::seam::on_step(
-            crate::storage::snapshot_file::seam::Step::DirSync,
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(injected) = crate::durability::snapshot_fs::seam::on_step(
+            crate::durability::snapshot_fs::seam::Step::DirSync,
             dir,
         ) {
             return Err(injected);
@@ -467,14 +467,14 @@ pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
 /// included, takes exactly the path a real one takes (#10265).
 #[cfg(unix)]
 fn fsync_dir_handle(handle: &std::fs::File, dir: &Path) -> std::io::Result<()> {
-    #[cfg(test)]
-    if let Some(injected) = crate::storage::snapshot_file::seam::on_step(
-        crate::storage::snapshot_file::seam::Step::DirSync,
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(injected) = crate::durability::snapshot_fs::seam::on_step(
+        crate::durability::snapshot_fs::seam::Step::DirSync,
         dir,
     ) {
         return Err(injected);
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     let _ = dir;
     handle.sync_all()
 }
@@ -560,10 +560,10 @@ impl NoFollowStage {
     /// The fsync fails.
     pub(crate) fn sync_file(&self) -> Result<()> {
         let res = {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             {
-                if let Some(injected) = crate::storage::snapshot_file::seam::on_step(
-                    crate::storage::snapshot_file::seam::Step::FileSync,
+                if let Some(injected) = crate::durability::snapshot_fs::seam::on_step(
+                    crate::durability::snapshot_fs::seam::Step::FileSync,
                     &self.name.path,
                 ) {
                     Err(injected)
@@ -571,7 +571,7 @@ impl NoFollowStage {
                     self.file.sync_all()
                 }
             }
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "test-support")))]
             {
                 self.file.sync_all()
             }
@@ -669,9 +669,9 @@ impl NoFollowStage {
             Ok(()) => {
                 // X-5: the file is published; a staging name that will not go
                 // away now is retried by Drop and never fails the publish.
-                #[cfg(test)]
-                crate::storage::snapshot_file::seam::fire(
-                    crate::storage::snapshot_file::seam::Point::Linked,
+                #[cfg(any(test, feature = "test-support"))]
+                crate::durability::snapshot_fs::seam::fire(
+                    crate::durability::snapshot_fs::seam::Point::Linked,
                     &self.name.path,
                 );
                 if std::fs::remove_file(&self.name.path).is_ok() {

@@ -104,7 +104,9 @@ const SPAWNER_ALLOWLIST_10176: &[(&str, usize, &str)] = &[
         1,
         WHY_INTEGRATION_CHILD,
     ),
+    ("tests/common/isolated_child.rs", 1, WHY_INTEGRATION_CHILD),
     ("tests/common/pg_isolate.rs", 1, WHY_INTEGRATION_CHILD),
+    ("tests/common/sandboxed_child.rs", 1, WHY_INTEGRATION_CHILD),
     (
         "tests/it_sqlite_auth_identity/contaminated_stamp_authz_sqlite_item3_f1.rs",
         2,
@@ -850,6 +852,11 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
+        path: "tests/common/isolated_child.rs",
+        count: 1,
+        reason: "integration child: re-runs this test binary inside an env-cleared disk-backed sandbox (#7321, #10176, #10183)",
+    },
+    Row {
         path: "tests/common/legacy_cutoff_cli.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
@@ -858,6 +865,11 @@ const SILENCE_ROWS: &[Row] = &[
         path: "tests/common/mcp_stdio_child.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/common/sandboxed_child.rs",
+        count: 1,
+        reason: "integration-test sandboxed self-reexec child spawner with env_clear + 0700 TestSandbox (#10176/#10749)",
     },
     Row {
         path: "tests/common/tls_serve.rs",

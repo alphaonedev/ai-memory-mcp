@@ -17,6 +17,14 @@ pub(crate) use common::tmp_retain;
 mod cfg_test_modules;
 
 #[allow(unused_imports)]
+#[path = "../common/sandboxed_child.rs"]
+mod sandboxed_child;
+
+#[allow(unused_imports)]
+#[path = "../common/forward_key_daemon_9367_harness.rs"]
+mod forward_key_daemon_9367_harness;
+
+#[allow(unused_imports)]
 #[path = "../common/pathpin.rs"]
 mod pathpin;
 
@@ -31,6 +39,8 @@ mod capabilities_v3_l3_5;
 #[allow(clippy::doc_markdown)]
 mod capabilities_v3_provenance_layer;
 mod cov_ga_mcp_store_mod;
+mod forensic_ident_namespace_3774;
+mod forward_key_daemon_9367;
 #[allow(clippy::type_complexity)]
 #[allow(clippy::doc_lazy_continuation)]
 mod issue_1168_capabilities_resolver_drift;
@@ -61,7 +71,9 @@ mod mcp_store_form4_provenance_round_trips;
 mod mcp_tools_list_schema_discovery;
 mod mcp_tools_list_snapshots;
 mod mcp_tools_own_refusals_have_typed_roots_3713;
+mod migration_inbox_compat;
 mod round2_f13_capabilities;
+mod row_attest_recall_cost_10144;
 #[cfg(feature = "sal")]
 #[allow(clippy::doc_markdown)]
 mod s75_capabilities_db_schema_version;

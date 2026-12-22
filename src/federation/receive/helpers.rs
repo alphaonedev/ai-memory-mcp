@@ -423,9 +423,6 @@ pub(super) fn sign_catchup_get(
 /// sets only a wall-clock timeout, NOT a byte bound). #4033 — the value and the
 /// accumulator now live in [`super::capped_body`], the ONE capped reader every
 /// federation response body (pull AND push) goes through.
-#[cfg(test)]
-pub(super) const MAX_SYNC_RESPONSE_BYTES: usize =
-    crate::federation::capped_body::MAX_SYNC_RESPONSE_BYTES;
 
 /// #1928 — buffer a federation catchup response, aborting as soon as the
 /// accumulated body would exceed the `/sync/since` cap, then parse JSON.

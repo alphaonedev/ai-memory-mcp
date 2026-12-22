@@ -386,8 +386,14 @@ fn resolve_embeddings_1598_compiled_defaults() {
     scrub_embed_env();
     let cfg = empty_app_config();
     let resolved = cfg.resolve_embeddings();
-    assert_eq!(resolved.backend, crate::llm::BACKEND_OLLAMA);
-    assert_eq!(resolved.url, crate::llm::DEFAULT_OLLAMA_URL);
+    assert_eq!(
+        resolved.backend,
+        crate::config::backend_models::BACKEND_OLLAMA
+    );
+    assert_eq!(
+        resolved.url,
+        crate::config::backend_models::DEFAULT_OLLAMA_URL
+    );
     assert_eq!(resolved.model, DEFAULT_EMBED_MODEL);
     assert_eq!(resolved.source, ConfigSource::CompiledDefault);
     assert_eq!(resolved.api_key(), None);
@@ -493,7 +499,10 @@ fn resolve_embeddings_1709_vllm_alias_default_base_url() {
     scrub_llm_env();
     scrub_embed_env();
     unsafe {
-        std::env::set_var(ENV_EMBED_BACKEND, crate::llm::BACKEND_VLLM);
+        std::env::set_var(
+            ENV_EMBED_BACKEND,
+            crate::config::backend_models::BACKEND_VLLM,
+        );
     }
     let cfg = empty_app_config();
     let resolved = cfg.resolve_embeddings();
@@ -504,7 +513,7 @@ fn resolve_embeddings_1709_vllm_alias_default_base_url() {
     }
     assert_eq!(
         resolved.backend,
-        crate::llm::BACKEND_VLLM,
+        crate::config::backend_models::BACKEND_VLLM,
         "AI_MEMORY_EMBED_BACKEND=vllm must resolve the vllm backend"
     );
     assert_eq!(

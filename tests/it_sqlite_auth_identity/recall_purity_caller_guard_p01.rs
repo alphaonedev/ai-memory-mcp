@@ -80,12 +80,9 @@ fn touch_many_call_sites_are_pinned() {
         // apply_recall_post_ops), which were gated on the
         // now-deleted recall_touch_sync_enabled().
         ("src/store/sqlite/recall_notify.rs".to_string(), 1),
-        // governance/read_snapshot_guard_5235_tests.rs — cfg(test) module
-        // testing the read-snapshot guard, not a recall path.
-        (
-            "src/governance/read_snapshot_guard_5235_tests.rs".to_string(),
-            1,
-        ),
+        // Note: `read_snapshot_guard_5235_tests.rs` moved into
+        // `tests/it_sqlite_governance/read_snapshot_guard_5235.rs` (this census
+        // scans library sources only).
     ]
     .into();
     assert_eq!(
@@ -105,8 +102,9 @@ fn touch_after_recall_call_sites_are_pinned() {
             "src/store/mod_tests/trait_defaults_core_tests.rs".to_string(),
             1,
         ),
-        // store/postgres/tests_part5.rs — live_ explicit-verb tests (4 calls).
-        ("src/store/postgres/tests_part5.rs".to_string(), 4),
+        // store/postgres/tests_part5.rs — live_ explicit-verb tests (2 calls;
+        // 2 decay-parity calls relocated to tests/it_pg_pool_parity/postgres_decay_parity_1572.rs, #10749).
+        ("src/store/postgres/tests_part5.rs".to_string(), 2),
         // store/sqlite/sqlite_tests/federation_and_archive_tests.rs — explicit-verb unit tests (2 calls).
         (
             "src/store/sqlite/sqlite_tests/federation_and_archive_tests.rs".to_string(),

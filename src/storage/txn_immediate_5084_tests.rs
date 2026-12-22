@@ -121,21 +121,7 @@ fn take_hook_fired_5084() -> bool {
     HOOK_5084.with(|h| h.borrow_mut().take()).is_none()
 }
 
-/// Arm the interleaving for a function that OPENS ITS OWN connection from a
-/// path (`mine`, `doctor --repair-schema-version`): the connection-open test
-/// seam traces every connection opened on this thread until disarmed.
-fn arm_on_open_5084(path: &std::path::Path, skip_inserts: Option<usize>) -> Rc<Cell<bool>> {
-    SKIP_INSERTS_5084.with(|c| c.set(skip_inserts));
-    let committed = install_hook_5084(path);
-    super::connection::OPEN_TRACE_5084.with(|c| c.set(Some(trace_cb_5084)));
-    committed
-}
-
-#[must_use = "assert the hook fired, or the race test can pass vacuously"]
-fn disarm_on_open_5084() -> bool {
-    super::connection::OPEN_TRACE_5084.with(|c| c.set(None));
-    take_hook_fired_5084()
-}
+// (CLI-path #5084 race tests relocated to tests/it_sqlite_core/txn_immediate_5084_cli_tests.rs.)
 
 /// Run `f` on a fresh file-backed connection with the interleaver armed.
 /// `seed` prepares the database (and returns fixture ids) on a separate,
@@ -254,23 +240,7 @@ fn action_5084(id: &str) -> crate::models::Action {
     }
 }
 
-/// Like [`run_race`] for a function that opens its own connection from a path.
-fn run_path_race<T>(
-    skip_inserts: Option<usize>,
-    seed: impl FnOnce(&std::path::Path),
-    f: impl FnOnce(&std::path::Path) -> T,
-) -> (T, bool) {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("race-5084.db");
-    seed(&path);
-    let committed = arm_on_open_5084(&path, skip_inserts);
-    let out = f(&path);
-    assert!(
-        disarm_on_open_5084(),
-        "#5084: the interleaving hook never fired, so this race test proved nothing"
-    );
-    (out, committed.get())
-}
+// (run_path_race + CLI-path tests relocated to tests/it_sqlite_core/txn_immediate_5084_cli_tests.rs.)
 
 #[test]
 fn create_guarded_is_immediate_5084() {
@@ -394,125 +364,4 @@ fn sweep_pending_action_timeouts_is_immediate_5084() {
     );
     assert_immediate("sweep_pending_action_timeouts", &out, b_committed);
     assert_eq!(out.expect("expired").len(), 1);
-}
-
-#[test]
-fn run_repair_schema_version_is_immediate_5084() {
-    let (out, b_committed) = run_path_race(
-        None,
-        |path| {
-            let Ok(conn) = open(path) else {
-                panic!("#5084: seed open failed");
-            };
-            drop(conn);
-        },
-        |path| {
-            let mut so: Vec<u8> = Vec::new();
-            let mut se: Vec<u8> = Vec::new();
-            let code = {
-                let mut cli_out = crate::cli::CliOutput::from_std(&mut so, &mut se);
-                crate::cli::doctor::run_repair_schema_version(
-                    path,
-                    crate::storage::migrations::current_schema_version(),
-                    &mut cli_out,
-                )
-            };
-            (code, String::from_utf8_lossy(&se).into_owned())
-        },
-    );
-    assert!(
-        matches!(out.0, Ok(0)) && !b_committed,
-        "#5084 run_repair_schema_version: stderr={} b_committed={b_committed}",
-        out.1
-    );
-}
-
-fn write_claude_export_5084(dir: &std::path::Path, conversations: usize) -> std::path::PathBuf {
-    let mut body = String::new();
-    for i in 0..conversations {
-        let conv = serde_json::json!({
-            "uuid": format!("conv-{i}"),
-            "name": format!("Conversation number {i}"),
-            "created_at": "2026-01-01T00:00:00.000Z",
-            "updated_at": "2026-01-01T00:00:00.000Z",
-            "chat_messages": [
-                {"uuid": format!("a{i}"), "text": "hello", "sender": "human", "created_at": "2026-01-01T00:00:00.000Z"},
-                {"uuid": format!("b{i}"), "text": "hi", "sender": "assistant", "created_at": "2026-01-01T00:00:00.000Z"},
-                {"uuid": format!("c{i}"), "text": "bye", "sender": "human", "created_at": "2026-01-01T00:00:00.000Z"}
-            ]
-        });
-        body.push_str(&conv.to_string());
-        body.push('\n');
-    }
-    let path = dir.join("claude.jsonl");
-    std::fs::write(&path, body).expect("write export");
-    path
-}
-
-/// Run `mine` over `conversations` conversations with the interleaver firing at
-/// the `(skip_inserts + 1)`th memory INSERT. `mine` counts a failed store as a
-/// warning and returns Ok, so the failure shows up on stderr and in the count.
-fn mine_race_5084(conversations: usize, skip_inserts: usize) -> (String, i64, bool) {
-    let mut env = crate::cli::test_utils::TestEnv::fresh();
-    let db_path = env.db_path.clone();
-    let export_dir = tempfile::tempdir().expect("export dir");
-    let export = write_claude_export_5084(export_dir.path(), conversations);
-    let cfg = crate::config::AppConfig::default();
-    let committed = arm_on_open_5084(&db_path, Some(skip_inserts));
-    let result = {
-        let mut out = env.output();
-        crate::cli::io::mine(
-            &db_path,
-            crate::cli::io::MineArgs {
-                path: export,
-                format: "claude".to_string(),
-                namespace: Some("mine-5084".to_string()),
-                tier: "mid".to_string(),
-                min_messages: 3,
-                dry_run: false,
-                on_conflict: crate::cli::io::OnConflict::Version,
-            },
-            false,
-            &cfg,
-            Some("miner"),
-            &mut out,
-        )
-    };
-    assert!(
-        disarm_on_open_5084(),
-        "#5084: the interleaving hook never fired, so this race test proved nothing"
-    );
-    assert!(result.is_ok(), "#5084: mine must succeed");
-    let stderr = env.stderr_str().to_string();
-    let Ok(reopened) = open(&db_path) else {
-        panic!("#5084: reopen failed");
-    };
-    let stored: i64 = reopened
-        .query_row(
-            "SELECT COUNT(*) FROM memories WHERE namespace = 'mine-5084'",
-            [],
-            |r| r.get(0),
-        )
-        .expect("count");
-    (stderr, stored, committed.get())
-}
-
-#[test]
-fn mine_first_chunk_is_immediate_5084() {
-    let (stderr, stored, b_committed) = mine_race_5084(2, 0);
-    assert!(
-        !b_committed && stored == 2 && !stderr.contains("failed to store"),
-        "#5084 mine (first chunk): b_committed={b_committed} stored={stored} stderr={stderr}"
-    );
-}
-
-#[test]
-fn mine_second_chunk_is_immediate_5084() {
-    // The chunk is closed and reopened after every 100 imports; the interleaver
-    // fires at the 101st INSERT, i.e. inside the REOPENED transaction.
-    let (stderr, stored, b_committed) = mine_race_5084(101, 100);
-    assert!(
-        !b_committed && stored == 101 && !stderr.contains("failed to store"),
-        "#5084 mine (second chunk): b_committed={b_committed} stored={stored} stderr={stderr}"
-    );
 }

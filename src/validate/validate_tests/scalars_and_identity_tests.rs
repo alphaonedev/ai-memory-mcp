@@ -314,35 +314,6 @@ fn test_agent_id_spiffe_still_ok_after_1251() {
 // #626 Layer-3 (Task 1.3) — validate_agent_pubkey_b64
 // -----------------------------------------------------------------
 
-/// A freshly generated keypair's exported base64 (the URL-safe-no-pad
-/// flavor) must pass the wire validator — this is the exact string an
-/// agent-registration request carries.
-#[test]
-fn test_agent_pubkey_b64_accepts_generated_key() {
-    let kp = crate::identity::keypair::generate("ai:curator").expect("generate");
-    let b64 = kp.public_base64();
-    assert!(
-        validate_agent_pubkey_b64(&b64).is_ok(),
-        "exported pubkey base64 must validate; got: {b64}",
-    );
-    // Surrounding whitespace (paste artifact) is tolerated.
-    let padded = format!("  {b64}\n");
-    assert!(validate_agent_pubkey_b64(&padded).is_ok());
-}
-
-/// Standard-padded base64 (the other flavor an operator might paste)
-/// must also validate — `decode_public_base64` accepts both.
-#[test]
-fn test_agent_pubkey_b64_accepts_standard_padded() {
-    use base64::Engine as _;
-    let kp = crate::identity::keypair::generate("ai:curator").expect("generate");
-    let padded = base64::engine::general_purpose::STANDARD.encode(kp.public.to_bytes());
-    assert!(
-        validate_agent_pubkey_b64(&padded).is_ok(),
-        "standard-padded pubkey base64 must validate; got: {padded}",
-    );
-}
-
 #[test]
 fn test_agent_pubkey_b64_rejects_empty() {
     assert!(validate_agent_pubkey_b64("").is_err());

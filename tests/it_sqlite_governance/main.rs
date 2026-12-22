@@ -15,6 +15,10 @@ pub(crate) use common::tmp_retain;
 mod cfg_test_modules;
 
 #[allow(unused_imports)]
+#[path = "../common/isolated_child.rs"]
+mod isolated_child;
+
+#[allow(unused_imports)]
 #[path = "../common/key_dir_sandbox.rs"]
 mod key_dir_sandbox;
 
@@ -35,6 +39,7 @@ mod signed_forward_p1_8;
 #[allow(unused_imports)]
 pub(crate) use signed_forward_p1_8 as fx;
 
+mod agent_action_gate_sqlite;
 mod append_only_boot_seed;
 mod append_only_spine_guard_g7;
 #[allow(
@@ -44,10 +49,13 @@ mod append_only_spine_guard_g7;
 )]
 mod append_only_upsert_supersede_2948;
 mod archive_gc_3383;
+mod audit_ack_barrier_budget;
+mod audit_checkpoint_verify;
 #[allow(clippy::too_many_lines)]
 mod audit_cli_honors_db_3429;
 #[allow(clippy::missing_panics_doc)]
 mod audit_exoneration_asymmetry_l7;
+mod audit_fail_closed_4400;
 #[allow(clippy::missing_panics_doc)]
 mod audit_truncation_anchor_1850;
 mod auth_failure_backoff_2502;
@@ -66,18 +74,27 @@ mod cli_pending_reject_3448;
 mod contaminated_lifecycle_3324;
 #[allow(clippy::doc_markdown, clippy::missing_panics_doc)]
 mod contaminated_stamp_http_cli_parity_10646;
+mod coordination_audit_sqlite;
+mod cost_sqlite_tests;
 #[cfg(feature = "sal")]
 #[allow(clippy::await_holding_lock)]
 #[allow(clippy::redundant_closure_for_method_calls)]
 mod cov_fupb_approvals;
+mod deferred_audit_sink_recovery;
 mod deferred_audit_soak;
+mod deferred_audit_workers_sqlite;
 mod delete_governance_strip_2503;
 mod deploy_templates;
 mod deployment_shape_posture_3700;
 mod doctor_posture_exit_code_3003;
 mod doctor_synchronous_posture_3553;
+mod effective_policy_env_knobs_parity;
+mod effective_policy_parity;
+mod egress_audit_sqlite;
+mod egress_sqlite_audit;
 mod embed_budget_funnel_ceiling_2577;
 mod export_namespace_leak_3427_head;
+mod export_taxonomy_sqlite;
 mod feature_flag_audit_arch_11;
 #[cfg(feature = "sal")]
 #[allow(clippy::missing_panics_doc, clippy::uninlined_format_args)]
@@ -98,9 +115,11 @@ mod forget_governance_gate_1849;
 mod fts_corrupt_vtab_9273;
 #[allow(clippy::needless_update)]
 mod g_phase_e_2_namespace_set_standard_governance_passthrough;
+mod governance_audit_tail_sqlite;
 #[allow(clippy::missing_panics_doc, clippy::await_holding_lock)]
 mod governance_audit_verdict_2634;
 mod governance_deferred_log_audit;
+mod governance_hook_decision;
 mod governance_host_canon_4300;
 mod governance_immutability;
 mod governance_inert_matcher_failclosed_3031;
@@ -131,6 +150,7 @@ mod governance_seed_ceremony_3430;
 mod governance_singleton;
 mod governance_wire_check_fail_closed;
 mod governance_wire_points;
+mod head_anchor_scan_bound_10384;
 #[cfg(feature = "sal")]
 #[allow(clippy::missing_panics_doc, clippy::too_many_lines)]
 mod http_approvals_sse_idor_2154;
@@ -176,13 +196,20 @@ mod proptest_embeddings;
 mod proptest_namespace;
 #[allow(clippy::bool_assert_comparison, clippy::useless_vec)]
 mod proptest_validate;
+mod quotas_sqlite_tests;
 mod r40_airgapped_approval;
+mod read_snapshot_guard_5235;
 mod recall_embed_budget_2577;
 mod record_stop_gate_fail_closed_3877;
 mod record_stop_read_only_property_3818;
 mod rerank_budget_seam_2608;
 mod rules_store_isolation_pin;
+mod security_profile_enforcement;
 mod share_sqlite_posture_3379;
+mod signed_events_checkpoint_sql;
+mod signed_events_record_stop_gate;
+mod spawn_audit_sqlite;
+mod swarm_guard_sqlite;
 mod token_budget_guard;
 #[allow(clippy::missing_panics_doc, clippy::too_many_lines)]
 mod unstamped_policy_3124;

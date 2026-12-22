@@ -400,38 +400,7 @@ fn insert_if_newer_updates() {
     assert_eq!(got.content, "Updated via sync");
 }
 
-/// #1757 / #1719 item 2b — populate-on-write. A LOCAL `insert`
-/// advances THIS node's own component of the per-memory vector clock;
-/// the federation RECEIVE write (`insert_if_newer`) does NOT stamp, so
-/// a remote row the receiver did not author never gains a fabricated
-/// clock component (it only learns peers' components via merge).
-#[test]
-fn insert_stamps_local_clock_but_insert_if_newer_does_not_1757() {
-    let conn = test_db();
-
-    // Local authorship → this node's entry is stamped = updated_at.
-    let local = make_memory("VV local", "test", Tier::Long, 5);
-    let id = insert(&conn, &local).unwrap();
-    let stored = get(&conn, &id).unwrap().unwrap();
-    let node = crate::federation::identity::resolver::local_node_identity();
-    assert_eq!(
-        stored.metadata["version_vector"]["entries"][node].as_str(),
-        Some(stored.updated_at.as_str()),
-        "local insert advances this node's version_vector entry"
-    );
-
-    // Federation receive (insert_if_newer) on a remote row that
-    // carries NO clock → no stamp (receiver does not fabricate a
-    // component for a row it did not author).
-    let mut remote = make_memory("VV remote", "test", Tier::Long, 5);
-    remote.id = "remote-id-1757".to_string();
-    let rid = insert_if_newer(&conn, &remote).unwrap();
-    let got_remote = get(&conn, &rid).unwrap().unwrap();
-    assert!(
-        got_remote.metadata.get("version_vector").is_none(),
-        "federation receive must NOT stamp the receiver's node"
-    );
-}
+// (insert_stamps_local_clock_but_insert_if_newer_does_not_1757 relocated to tests/it_sqlite_federation/storage_node_identity.rs.)
 
 // --- v0.8.0 Pillar-3 (#1709 / #224) merge_inbound tests ---
 

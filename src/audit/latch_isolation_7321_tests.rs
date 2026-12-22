@@ -87,11 +87,16 @@ const ALLOWLIST: [Permit; 7] = [
     },
     Permit {
         path: "src/audit.rs",
-        names: &["latch_for_test", "fail_closed_latch_for_test"],
-        reason: "the cfg(test) re-export that gives the other modules' tests one alias",
+        names: &[
+            "latch_for_test",
+            "fail_closed_latch_for_test",
+            "force_on_for_test",
+            "reset_probe_clock_for_test",
+        ],
+        reason: "the cfg(test)/test-support re-export that gives the other modules' tests one alias",
     },
     Permit {
-        path: "src/audit/fail_closed_4400_tests.rs",
+        path: "tests/it_sqlite_governance/audit_fail_closed_4400.rs",
         names: &["force_on_for_test", "reset_probe_clock_for_test"],
         reason: "end-to-end cells; each runs in an isolated child (the setters assert it)",
     },

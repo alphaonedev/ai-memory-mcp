@@ -4,8 +4,6 @@
 use super::*;
 
 pub use crate::models::vocab::REQUIRE_IMMUTABLE_AUTHORSHIP_ENV;
-#[cfg(test)]
-pub(crate) use crate::store::sal_types::emit_why_trace_signal;
 pub(crate) use crate::store::sal_types::{
     VisibilityPrefixes, compute_visibility_prefixes, visibility_clause,
 };

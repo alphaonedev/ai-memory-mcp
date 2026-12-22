@@ -32,22 +32,25 @@ pub(crate) const SEQ_EPOCH: &str = "seq_epoch";
 /// The longest `seq_epoch` accepted from a peer (the serving node mints 32
 /// hex characters; the bound keeps a hostile peer from storing an unbounded
 /// string in `sync_pull_seq`).
-pub(crate) const SEQ_EPOCH_MAX_LEN: usize = 64;
+#[doc(hidden)]
+pub const SEQ_EPOCH_MAX_LEN: usize = 64;
 
 /// A peer's answer on the sequence walk.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SeqReply {
+#[doc(hidden)]
+pub struct SeqReply {
     /// The `after_seq` the peer walked from.
-    pub(crate) effective_after: i64,
+    pub effective_after: i64,
     /// The highest sequence the peer examined for this page.
-    pub(crate) next_seq: i64,
+    pub next_seq: i64,
     /// The peer's numbering epoch.
-    pub(crate) epoch: String,
+    pub epoch: String,
 }
 
 /// How a `/sync/since` reply relates to the sequence walk.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SeqParse {
+#[doc(hidden)]
+pub enum SeqParse {
     /// No `next_seq`: an older peer, pull on the timestamp path.
     Absent,
     /// A well-formed sequence answer.
@@ -69,7 +72,7 @@ impl SeqReply {
     /// any other `after_seq`, a negative or non-integer value, a `next_seq`
     /// below the walked `after_seq`, or an epoch that is empty, longer than
     /// [`SEQ_EPOCH_MAX_LEN`] or not ASCII alphanumeric is `Malformed`.
-    pub(crate) fn parse(body: &serde_json::Value, sent_after: i64) -> SeqParse {
+    pub fn parse(body: &serde_json::Value, sent_after: i64) -> SeqParse {
         let Some(raw_next) = body.get(NEXT_SEQ).filter(|v| !v.is_null()) else {
             return SeqParse::Absent;
         };
@@ -105,7 +108,7 @@ impl SeqReply {
     /// peer walked from a non-zero `after_seq`: the rows between 0 and that
     /// value in the NEW numbering were never offered, so the walk restarts
     /// at 0.
-    pub(crate) fn needs_rewalk(&self, stored: &PullSeqCursor) -> bool {
+    pub fn needs_rewalk(&self, stored: &PullSeqCursor) -> bool {
         self.effective_after != 0 && stored.seq_epoch.as_deref().is_some_and(|e| e != self.epoch)
     }
 }
@@ -227,103 +230,10 @@ pub(crate) fn persist_cursor(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{SEQ_EPOCH_MAX_LEN, SeqParse, SeqReply};
-    use crate::storage::sync_seq::PullSeqCursor;
-    use serde_json::json;
-
-    const EPOCH: &str = "0123456789abcdef0123456789abcdef";
-
-    fn reply(after: i64, next: i64) -> SeqReply {
-        SeqReply {
-            effective_after: after,
-            next_seq: next,
-            epoch: EPOCH.to_string(),
-        }
-    }
-
-    #[test]
-    fn parse_table_9082() {
-        let long = "a".repeat(SEQ_EPOCH_MAX_LEN + 1);
-        let cases: Vec<(serde_json::Value, i64, SeqParse)> = vec![
-            (json!({"next_since": null}), 5, SeqParse::Absent),
-            (json!({"next_seq": null}), 5, SeqParse::Absent),
-            (
-                json!({"next_seq": 9, "after_seq": 5, "seq_epoch": EPOCH}),
-                5,
-                SeqParse::Seq(reply(5, 9)),
-            ),
-            (
-                json!({"next_seq": 3, "after_seq": 0, "seq_epoch": EPOCH}),
-                5,
-                SeqParse::Seq(reply(0, 3)),
-            ),
-            (
-                json!({"next_seq": -1, "after_seq": 0, "seq_epoch": EPOCH}),
-                0,
-                SeqParse::Malformed("next_seq is not an integer >= 0"),
-            ),
-            (
-                json!({"next_seq": "9", "after_seq": 0, "seq_epoch": EPOCH}),
-                0,
-                SeqParse::Malformed("next_seq is not an integer >= 0"),
-            ),
-            (
-                json!({"next_seq": 9, "seq_epoch": EPOCH}),
-                0,
-                SeqParse::Malformed("after_seq is missing or not an integer >= 0"),
-            ),
-            (
-                json!({"next_seq": 9, "after_seq": 4, "seq_epoch": EPOCH}),
-                5,
-                SeqParse::Malformed("after_seq is neither the sent value nor 0"),
-            ),
-            (
-                json!({"next_seq": 4, "after_seq": 5, "seq_epoch": EPOCH}),
-                5,
-                SeqParse::Malformed("next_seq is below the walked after_seq"),
-            ),
-            (
-                json!({"next_seq": 9, "after_seq": 5}),
-                5,
-                SeqParse::Malformed("seq_epoch is missing or not a string"),
-            ),
-            (
-                json!({"next_seq": 9, "after_seq": 5, "seq_epoch": ""}),
-                5,
-                SeqParse::Malformed("seq_epoch is not 1..=64 ASCII alphanumerics"),
-            ),
-            (
-                json!({"next_seq": 9, "after_seq": 5, "seq_epoch": long}),
-                5,
-                SeqParse::Malformed("seq_epoch is not 1..=64 ASCII alphanumerics"),
-            ),
-            (
-                json!({"next_seq": 9, "after_seq": 5, "seq_epoch": "ab\ncd"}),
-                5,
-                SeqParse::Malformed("seq_epoch is not 1..=64 ASCII alphanumerics"),
-            ),
-        ];
-        for (body, sent, want) in cases {
-            assert_eq!(SeqReply::parse(&body, sent), want, "body {body}");
-        }
-    }
-
-    #[test]
-    fn foreign_epoch_rewalks_from_zero_9082() {
-        let stored = PullSeqCursor {
-            last_seq: Some(5),
-            seq_epoch: Some("other".to_string()),
-        };
-        assert!(reply(5, 9).needs_rewalk(&stored));
-        // The peer already walked from 0 under its new epoch: keep the walk.
-        assert!(!reply(0, 3).needs_rewalk(&stored));
-        let same = PullSeqCursor {
-            last_seq: Some(5),
-            seq_epoch: Some(EPOCH.to_string()),
-        };
-        assert!(!reply(5, 9).needs_rewalk(&same));
-        assert!(!reply(5, 9).needs_rewalk(&PullSeqCursor::default()));
-    }
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_api {
+    pub use super::{SEQ_EPOCH_MAX_LEN, SeqParse, SeqReply};
 }
+
+// (tests relocated to tests/it_sqlite_federation/federation_pull_seq_tests.rs.)

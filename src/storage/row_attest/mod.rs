@@ -1224,5 +1224,11 @@ pub fn memory_id_of_key(key: &[u8]) -> Option<String> {
     (body.len() == len).then(|| String::from_utf8(body.to_vec()).ok())?
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod probe_for_test {
+    pub use super::stream::{Count, get, reset};
+}
+
 #[cfg(test)]
 mod tests;

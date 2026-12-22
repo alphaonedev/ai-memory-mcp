@@ -74,7 +74,9 @@ fn validate_secret_handling_1598_rejects_embeddings_env_and_file_both_set() {
 #[test]
 fn is_api_embed_backend_1598_classification() {
     // "ollama" is the ONLY non-API backend (case/space tolerant).
-    assert!(!is_api_embed_backend(crate::llm::BACKEND_OLLAMA));
+    assert!(!is_api_embed_backend(
+        crate::config::backend_models::BACKEND_OLLAMA
+    ));
     assert!(!is_api_embed_backend(" Ollama "));
     // Every #1067 alias + the generic escape hatch is an API backend.
     for api in ["openrouter", "openai", "gemini", "openai-compatible"] {
@@ -108,7 +110,7 @@ fn resolve_storage_1579_mmap_compiled_default() {
     let resolved = cfg.resolve_storage();
     assert_eq!(
         resolved.db_mmap_size_bytes,
-        crate::storage::DEFAULT_DB_MMAP_SIZE_BYTES,
+        crate::models::config_defaults::DEFAULT_DB_MMAP_SIZE_BYTES,
         "no env + no section must bottom out on the compiled 256 MiB default"
     );
 }
@@ -188,7 +190,7 @@ fn resolve_storage_1579_mmap_garbage_falls_through() {
     let resolved = cfg.resolve_storage();
     assert_eq!(
         resolved.db_mmap_size_bytes,
-        crate::storage::DEFAULT_DB_MMAP_SIZE_BYTES,
+        crate::models::config_defaults::DEFAULT_DB_MMAP_SIZE_BYTES,
         "unparseable env + negative section value must both fall through to the compiled default"
     );
     unsafe {
@@ -394,59 +396,13 @@ fn resolve_reranker_1146_folds_legacy_cross_encoder() {
 }
 
 #[test]
-fn curator_reflection_namespace_enabled_1671() {
-    use std::collections::HashMap;
-    // No [curator] section → conservative default false (the
-    // pre-#1671 inert-but-safe --all-namespaces posture).
-    let bare = AppConfig::default();
-    assert!(!bare.reflection_namespace_enabled("team/eng"));
-
-    let mut ns_map = HashMap::new();
-    ns_map.insert(
-        "team/eng".to_string(),
-        crate::curator::reflection_pass::ReflectionPassConfig {
-            enabled: true,
-            max_depth: None,
-        },
-    );
-    ns_map.insert(
-        "team/ops".to_string(),
-        crate::curator::reflection_pass::ReflectionPassConfig {
-            enabled: false,
-            max_depth: None,
-        },
-    );
-    let cfg = AppConfig {
-        curator: Some(CuratorSection {
-            transcript_classify_enabled: None,
-            reflection_namespaces: Some(ns_map),
-            confidence_decay_half_life_days: None,
-            compaction: None,
-        }),
-        ..AppConfig::default()
-    };
-    assert!(
-        cfg.reflection_namespace_enabled("team/eng"),
-        "#1671: enabled=true namespace participates"
-    );
-    assert!(
-        !cfg.reflection_namespace_enabled("team/ops"),
-        "#1671: enabled=false namespace is skipped"
-    );
-    assert!(
-        !cfg.reflection_namespace_enabled("team/unlisted"),
-        "#1671: namespace with no entry is skipped"
-    );
-}
-
-#[test]
 fn curator_confidence_decay_half_life_resolver_n15() {
     use std::collections::HashMap;
     // No config → compiled default.
     let bare = AppConfig::default();
     assert!(
         (bare.confidence_decay_half_life_for("team/eng")
-            - crate::confidence::DEFAULT_HALF_LIFE_DAYS)
+            - crate::models::vocab::DEFAULT_HALF_LIFE_DAYS)
             .abs()
             < f64::EPSILON
     );
@@ -467,14 +423,14 @@ fn curator_confidence_decay_half_life_resolver_n15() {
     assert!((cfg.confidence_decay_half_life_for("team/eng") - 14.0).abs() < f64::EPSILON);
     assert!(
         (cfg.confidence_decay_half_life_for("team/bad")
-            - crate::confidence::DEFAULT_HALF_LIFE_DAYS)
+            - crate::models::vocab::DEFAULT_HALF_LIFE_DAYS)
             .abs()
             < f64::EPSILON,
         "n15: non-positive override falls through to the default"
     );
     assert!(
         (cfg.confidence_decay_half_life_for("team/nan")
-            - crate::confidence::DEFAULT_HALF_LIFE_DAYS)
+            - crate::models::vocab::DEFAULT_HALF_LIFE_DAYS)
             .abs()
             < f64::EPSILON,
         "n15: non-finite override falls through to the default"
@@ -611,7 +567,7 @@ fn curator_compaction_cosine_threshold_resolver_1750() {
     let default_cfg = AppConfig::default();
     assert!(
         (default_cfg.resolve_compaction_cosine_threshold()
-            - crate::curator::cluster::DEFAULT_COSINE_THRESHOLD)
+            - crate::models::subsystem_consts::DEFAULT_COSINE_THRESHOLD)
             .abs()
             < f32::EPSILON,
         "default → DEFAULT_COSINE_THRESHOLD (0.75)"
@@ -650,7 +606,7 @@ fn curator_compaction_cosine_threshold_resolver_1750() {
     };
     assert!(
         (bad.resolve_compaction_cosine_threshold()
-            - crate::curator::cluster::DEFAULT_COSINE_THRESHOLD)
+            - crate::models::subsystem_consts::DEFAULT_COSINE_THRESHOLD)
             .abs()
             < f32::EPSILON,
         "out-of-range config → default"
@@ -669,7 +625,7 @@ fn resolve_reranker_1604_max_seq_ladder() {
     let cfg = AppConfig::default();
     assert_eq!(
         cfg.resolve_reranker().max_seq_tokens,
-        crate::reranker::RERANK_MAX_SEQ_DEFAULT
+        crate::models::config_defaults::RERANK_MAX_SEQ_DEFAULT
     );
 
     // Config layer wins over the compiled default.
@@ -696,7 +652,7 @@ fn resolve_reranker_1604_max_seq_ladder() {
     unsafe {
         std::env::set_var(
             ENV_RERANK_MAX_SEQ,
-            (crate::reranker::CROSS_ENCODER_MAX_SEQ + 1).to_string(),
+            (crate::models::config_defaults::CROSS_ENCODER_MAX_SEQ + 1).to_string(),
         );
     }
     assert_eq!(cfg.resolve_reranker().max_seq_tokens, 128);
@@ -706,12 +662,12 @@ fn resolve_reranker_1604_max_seq_ladder() {
     unsafe { std::env::remove_var(ENV_RERANK_MAX_SEQ) };
     let mut cfg = AppConfig::default();
     cfg.reranker = Some(RerankerSection {
-        max_seq_tokens: Some(crate::reranker::CROSS_ENCODER_MAX_SEQ + 1),
+        max_seq_tokens: Some(crate::models::config_defaults::CROSS_ENCODER_MAX_SEQ + 1),
         ..RerankerSection::default()
     });
     assert_eq!(
         cfg.resolve_reranker().max_seq_tokens,
-        crate::reranker::RERANK_MAX_SEQ_DEFAULT
+        crate::models::config_defaults::RERANK_MAX_SEQ_DEFAULT
     );
 
     unsafe { std::env::remove_var(ENV_RERANK_MAX_SEQ) };

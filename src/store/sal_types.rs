@@ -505,7 +505,7 @@ pub(crate) use pubkey_helpers::{
     strip_unproven_agent_pubkey_binding, validate_agent_pubkey_transition_time,
 };
 pub use storage_error::StorageError;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use visibility_gates::emit_why_trace_signal;
 pub use visibility_gates::{
     consult_authorship_immutable_gate, consult_why_trace_gate, consult_why_trace_gate_inbound,

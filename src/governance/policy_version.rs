@@ -241,7 +241,7 @@ impl std::fmt::Display for ReadSnapshotGuardRefusal {
 impl std::error::Error for ReadSnapshotGuardRefusal {}
 
 /// #5235 test seam: `true` when a test armed `fault` on this thread.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn guard_fault(fault: GuardFault5235) -> bool {
     GUARD_FAULT_5235.with(|c| c.get() == Some(fault))
 }
@@ -251,7 +251,7 @@ const READONLY_TEXT: &str = "attempt to write a readonly database";
 
 /// Read `PRAGMA query_only` (`0` or `1`).
 fn query_only_value(conn: &Connection) -> rusqlite::Result<i64> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if guard_fault(GuardFault5235::ReadPrior) {
         return Err(rusqlite::Error::InvalidQuery);
     }
@@ -261,7 +261,7 @@ fn query_only_value(conn: &Connection) -> rusqlite::Result<i64> {
 /// Set `PRAGMA query_only`. The ONLY place that can turn it OFF, and only
 /// to restore a prior OFF (the static gate's R7 allowlists this fn alone).
 fn set_query_only(conn: &Connection, on: bool) -> rusqlite::Result<()> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if guard_fault(if on {
         GuardFault5235::SetOn
     } else {
@@ -569,7 +569,7 @@ pub fn verify_policy_digest_advisory(conn: &Connection) -> Result<bool> {
 /// #5235 test seam: a fault a test can inject into the read-snapshot guard
 /// (read the prior `query_only`, set it ON, restore it) on this thread. The
 /// guard has no other failure a unit test can reach on demand.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GuardFault5235 {
     ReadPrior,
@@ -577,15 +577,33 @@ pub(crate) enum GuardFault5235 {
     Restore,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     pub(crate) static GUARD_FAULT_5235: std::cell::Cell<Option<GuardFault5235>> =
         const { std::cell::Cell::new(None) };
 }
 
-#[cfg(test)]
-#[path = "read_snapshot_guard_5235_tests.rs"]
-mod read_snapshot_guard_5235_tests;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support {
+    pub const READONLY_TEXT_FOR_TEST: &str = super::READONLY_TEXT;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum GuardFaultForTest {
+        ReadPrior,
+        SetOn,
+        Restore,
+    }
+
+    pub fn set_guard_fault(fault: Option<GuardFaultForTest>) {
+        let mapped = fault.map(|f| match f {
+            GuardFaultForTest::ReadPrior => super::GuardFault5235::ReadPrior,
+            GuardFaultForTest::SetOn => super::GuardFault5235::SetOn,
+            GuardFaultForTest::Restore => super::GuardFault5235::Restore,
+        });
+        super::GUARD_FAULT_5235.with(|c| c.set(mapped));
+    }
+}
 
 #[cfg(test)]
 mod tests {

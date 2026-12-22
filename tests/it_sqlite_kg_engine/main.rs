@@ -110,6 +110,7 @@ mod confidence_source_curator_derived_1242;
 mod confidence_tier;
 #[allow(clippy::doc_markdown)]
 mod config_auto_tag_endpoint_3808_3819;
+mod config_reflection_pass_defaults;
 mod curator;
 #[allow(
     clippy::missing_panics_doc,
@@ -318,6 +319,7 @@ mod reflect_read_visibility_caller_3282;
 mod reflection_export_screen_9606;
 #[allow(clippy::needless_update)]
 mod reranker_reflection_test;
+mod runtime_context_reranker_install;
 #[allow(
     clippy::doc_markdown,
     clippy::missing_panics_doc,
@@ -346,6 +348,7 @@ mod skills_handler_error_sanitize_1261;
 #[allow(clippy::too_many_lines)]
 #[allow(clippy::doc_markdown)]
 mod skills_owner_gate_949;
+mod sqlite_transcript_fetch_tests;
 mod swarm_rewind_3322;
 #[allow(clippy::doc_markdown, clippy::missing_panics_doc)]
 mod swarm_rewind_sqlite_concurrency_item3_f1;

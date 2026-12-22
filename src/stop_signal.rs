@@ -331,7 +331,7 @@ mod tests {
     async fn sigint_and_sigterm_resolve_the_same_wait_8193() {
         // A raised signal reaches every listener in the process, so run alone
         // in a child (the curator tests kick the same signals).
-        if crate::config::run_env_isolated_child_or_spawn(
+        if crate::test_support::run_env_isolated_child_or_spawn(
             "stop_signal::tests::sigint_and_sigterm_resolve_the_same_wait_8193",
         ) {
             return;

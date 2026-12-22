@@ -248,11 +248,11 @@ pub fn resolve_operator_pubkey() -> Option<ed25519_dalek::VerifyingKey> {
     // unsigned rules and the assertions fail.
     //
     // The thread-local guard below — only compiled in under
-    // `#[cfg(test)]` — lets a specific test scope force this
-    // function to return `None` so the dev-host posture matches the
-    // clean-HOME CI posture. Production code paths are entirely
-    // unaffected.
-    #[cfg(test)]
+    // `#[cfg(any(test, feature = "test-support"))]` — lets a specific
+    // test scope force this function to return `None` so the dev-host
+    // posture matches the clean-HOME CI posture. Production code paths
+    // are entirely unaffected.
+    #[cfg(any(test, feature = "test-support"))]
     if force_no_operator_pubkey_active() {
         return None;
     }
@@ -313,14 +313,14 @@ pub fn resolve_operator_pubkey() -> Option<ed25519_dalek::VerifyingKey> {
 ///
 /// Returns true when the current thread has an active
 /// [`ForceNoOperatorPubkeyGuard`] in scope. Production code does
-/// not call this (the `#[cfg(test)]` gate strips it from non-test
-/// builds entirely).
-#[cfg(test)]
+/// not call this (the `#[cfg(any(test, feature = "test-support"))]` gate
+/// strips it from non-test builds entirely).
+#[cfg(any(test, feature = "test-support"))]
 fn force_no_operator_pubkey_active() -> bool {
     FORCE_NO_OPERATOR_PUBKEY.with(std::cell::Cell::get)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static FORCE_NO_OPERATOR_PUBKEY: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
@@ -341,7 +341,8 @@ thread_local! {
 /// // ... assertions ...
 /// // `_no_pubkey` drops at end of scope, restoring resolver behavior.
 /// ```
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
 #[must_use = "the guard must be held for its scope to suppress pubkey resolution"]
 pub fn force_no_operator_pubkey_for_test() -> ForceNoOperatorPubkeyGuard {
     let prior = FORCE_NO_OPERATOR_PUBKEY.with(|c| c.replace(true));
@@ -350,12 +351,13 @@ pub fn force_no_operator_pubkey_for_test() -> ForceNoOperatorPubkeyGuard {
 
 /// RAII guard returned by [`force_no_operator_pubkey_for_test`].
 /// Restores the prior value on drop so nested scopes compose.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
 pub struct ForceNoOperatorPubkeyGuard {
     prior: bool,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for ForceNoOperatorPubkeyGuard {
     fn drop(&mut self) {
         FORCE_NO_OPERATOR_PUBKEY.with(|c| c.set(self.prior));

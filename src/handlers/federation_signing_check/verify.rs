@@ -133,10 +133,6 @@ pub(crate) use crate::federation::peer_enrollment_policy::{
     ALLOW_UNENROLLED_PEERS_ENV, REQUIRE_PEER_ENROLLMENT_ENV, allow_unenrolled_peers_enabled,
     require_peer_enrollment_enabled,
 };
-#[cfg(test)]
-pub(crate) use crate::federation::peer_enrollment_policy::{
-    allow_unenrolled_peers_value_enabled, peer_enrollment_value_enabled,
-};
 
 // ---------------------------------------------------------------------------
 // #1031 (Agent-5 #2) — verify per-message signature on GET /sync/since

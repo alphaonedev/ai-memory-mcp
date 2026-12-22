@@ -1381,10 +1381,7 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
                 migrate_calls += 1;
             }
             let forwards = text[..at].trim_end().ends_with("self.inner");
-            let allowed = rel == LINK_RESTORE_RS
-                || forwards
-                || in_migrate_phase
-                || rel == "src/store/mod_tests/trait_defaults_extended_tests.rs";
+            let allowed = rel == LINK_RESTORE_RS || forwards || in_migrate_phase;
             assert!(
                 allowed,
                 "{rel}: `{line}` reaches restore mode outside the admin import"

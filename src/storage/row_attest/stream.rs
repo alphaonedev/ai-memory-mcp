@@ -18,7 +18,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// One counted verifier operation (#10116).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Count {
+#[doc(hidden)]
+pub enum Count {
     /// One `row_attestations` row decoded from the database.
     AttRead,
     /// One live base-table row read from the database.
@@ -42,8 +43,8 @@ pub(crate) enum Count {
 
 impl Count {
     /// Every counter, in index order.
-    #[cfg(test)]
-    pub(crate) const ALL_COUNTERS: [Self; COUNTERS] = [
+    #[cfg(any(test, feature = "test-support"))]
+    pub const ALL_COUNTERS: [Self; COUNTERS] = [
         Self::AttRead,
         Self::RowRead,
         Self::AttVisit,
@@ -55,7 +56,7 @@ impl Count {
         Self::SealWrite,
     ];
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     const fn index(self) -> usize {
         match self {
             Self::AttRead => 0,
@@ -72,10 +73,10 @@ impl Count {
 }
 
 /// How many counters [`Count`] has.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const COUNTERS: usize = 9;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static COUNTS: [std::cell::Cell<u64>; COUNTERS] = Default::default();
     static CEILINGS: [std::cell::Cell<u64>; COUNTERS] =
@@ -85,7 +86,7 @@ thread_local! {
 /// Count one `c` (a no-op outside test builds).
 #[inline]
 pub(crate) fn tick(c: Count) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         let i = c.index();
         let n = COUNTS.with(|k| {
@@ -96,19 +97,20 @@ pub(crate) fn tick(c: Count) {
         let ceiling = CEILINGS.with(|k| k[i].get());
         assert!(n <= ceiling, "op-count ceiling exceeded: {c:?} > {ceiling}");
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     let _ = c;
 }
 
 /// The count of `c` on this thread since the last [`reset`].
-#[cfg(test)]
-pub(crate) fn get(c: Count) -> u64 {
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn get(c: Count) -> u64 {
     COUNTS.with(|k| k[c.index()].get())
 }
 
 /// Zero every counter and lift every ceiling on this thread.
-#[cfg(test)]
-pub(crate) fn reset() {
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset() {
     for c in Count::ALL_COUNTERS {
         COUNTS.with(|k| k[c.index()].set(0));
         CEILINGS.with(|k| k[c.index()].set(u64::MAX));

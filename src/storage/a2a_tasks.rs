@@ -345,18 +345,22 @@ mod tests {
         crate::db::open(std::path::Path::new(":memory:")).expect("open migrated db")
     }
 
+    fn test_now_timestamp() -> String {
+        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    }
+
     fn task(id: &str, agent: &str, state: &str) -> A2aTaskRow {
         A2aTaskRow {
             id: id.to_string(),
             context_id: "ctx".to_string(),
             agent_id: agent.to_string(),
             state: state.to_string(),
-            status_timestamp: crate::a2a::now_timestamp(),
+            status_timestamp: test_now_timestamp(),
             history: serde_json::json!([]),
             artifacts: serde_json::json!([]),
             metadata: serde_json::json!({}),
-            created_at: crate::a2a::now_timestamp(),
-            updated_at: crate::a2a::now_timestamp(),
+            created_at: test_now_timestamp(),
+            updated_at: test_now_timestamp(),
         }
     }
 
@@ -409,7 +413,7 @@ mod tests {
         // An active task is kept only while it is younger than the abandoned
         // cutoff, so the active fixture carries the current time.
         let mut fresh = task("fresh", "alice", "TASK_STATE_WORKING");
-        fresh.updated_at = crate::a2a::now_timestamp();
+        fresh.updated_at = test_now_timestamp();
         a2a_task_insert(&c, &fresh).unwrap();
         assert_eq!(a2a_task_prune_terminal(&c, "alice", 2).unwrap(), 3);
         assert!(a2a_task_get(&c, "alice", "done-4").unwrap().is_some());
@@ -430,7 +434,7 @@ mod tests {
         stale_s.updated_at = "2026-01-01T00:00:00.000Z".to_string();
         a2a_task_insert(&c, &stale_s).unwrap();
         let mut fresh = task("fresh", "alice", "TASK_STATE_WORKING");
-        fresh.updated_at = crate::a2a::now_timestamp();
+        fresh.updated_at = test_now_timestamp();
         a2a_task_insert(&c, &fresh).unwrap();
         a2a_task_insert(&c, &task("bobs", "bob", "TASK_STATE_WORKING")).unwrap();
         // Every insert retires the inserting agent's own abandoned rows; the

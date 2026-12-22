@@ -712,7 +712,33 @@ pub async fn skill_delete_route(
     }
 }
 
-#[cfg(test)]
-mod promote_status_4622_tests;
-#[cfg(test)]
-mod skill_read_error_8834_tests;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_api {
+    use super::*;
+
+    pub fn promote_error_message(e: anyhow::Error) -> String {
+        super::promote_error_message(e)
+    }
+
+    pub fn promote_error_status(e: &anyhow::Error) -> StatusCode {
+        super::promote_error_status(e)
+    }
+
+    pub fn skill_read_status_text(
+        route: &'static str,
+        raw: &str,
+        skill_id: &str,
+        path: Option<&str>,
+    ) -> (StatusCode, String) {
+        super::skill_read_status_text(route, raw, skill_id, path)
+    }
+
+    pub fn skill_export_failure_status(
+        failure: &crate::mcp::SkillExportFailure,
+    ) -> (StatusCode, String) {
+        super::skill_export_failure_status(failure)
+    }
+}
+
+// (promote_status_4622_tests and skill_read_error_8834_tests relocated to tests/it_sqlite_http_cli/.)

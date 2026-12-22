@@ -97,45 +97,6 @@ impl DeferredAuditSink for AlwaysErrorSink {
     }
 }
 
-pub(super) struct PanicAfterCommitSqliteSink {
-    pub(super) inner: SqliteSignedEventsSink,
-    pub(super) calls: Arc<AtomicU64>,
-}
-
-pub(super) struct PanicBeforeCommitSqliteSink {
-    pub(super) inner: SqliteSignedEventsSink,
-    pub(super) calls: Arc<AtomicU64>,
-}
-
-impl DeferredAuditSink for PanicBeforeCommitSqliteSink {
-    fn append(&mut self, event: &DeferredAuditEvent) -> Result<AppendOutcome> {
-        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
-            panic!("injected panic before SQLite commit");
-        }
-        self.inner.append(event)
-    }
-
-    fn append_retry(&mut self, event: &DeferredAuditEvent) -> Result<AppendOutcome> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.inner.append_retry(event)
-    }
-}
-
-impl DeferredAuditSink for PanicAfterCommitSqliteSink {
-    fn append(&mut self, event: &DeferredAuditEvent) -> Result<AppendOutcome> {
-        let outcome = self.inner.append(event)?;
-        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
-            panic!("injected panic after durable SQLite commit");
-        }
-        Ok(outcome)
-    }
-
-    fn append_retry(&mut self, event: &DeferredAuditEvent) -> Result<AppendOutcome> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.inner.append_retry(event)
-    }
-}
-
 /// #7281 (TEST-01): the first ancestor of `start` (itself included) that the
 /// production spool guard would reject, with its mode. Uses
 /// `spool_ancestor_permissions_trusted`, the production predicate, so the
@@ -228,27 +189,4 @@ pub(super) fn fresh_tempdir() -> tempfile::TempDir {
             .expect("secure repository-owned deferred-audit tempdir");
     }
     dir
-}
-
-pub(super) fn signed_refusal_for_test(event: &DeferredAuditEvent) -> SignedEvent {
-    SignedEvent {
-        id: event.occurrence_id.clone().unwrap(),
-        agent_id: event.agent_id.clone(),
-        event_type: GOVERNANCE_REFUSAL_EVENT_TYPE.to_string(),
-        payload_hash: payload_hash(&event.canonical_bytes().unwrap()),
-        attest_level: crate::models::AttestLevel::Unsigned.as_str().to_string(),
-        timestamp: event.timestamp.to_rfc3339(),
-        ..SignedEvent::default()
-    }
-}
-
-pub(super) fn wait_for_test_path(path: &Path) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !path.exists() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "marker timeout: {path:?}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
 }

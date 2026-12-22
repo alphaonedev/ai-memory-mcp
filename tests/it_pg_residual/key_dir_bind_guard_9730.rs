@@ -1330,6 +1330,12 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: SANDBOX_USER,
     },
     SiteRow {
+        file: "tests/common/isolated_child.rs",
+        site: "mod isolated_child::fn spawn_inner",
+        op: Op::Child,
+        reason: CHILD,
+    },
+    SiteRow {
         file: "tests/common/key_dir_sandbox.rs",
         site: "#[cfg(feature = \"sal\")] mod key_dir_sandbox::fn pin",
         op: Op::Use,
@@ -2314,6 +2320,12 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: CHILD,
     },
     SiteRow {
+        file: "tests/it_sqlite_auth_identity/identity_hub_delegation_wire.rs",
+        site: "mod identity_hub_delegation_wire::fn key_dir_with_daemon_key",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
         file: "tests/it_sqlite_core/security_profile_prerun_2386.rs",
         site: "mod security_profile_prerun_2386::fn below_floor_abort_still_fires_after_relocation_2386",
         op: Op::Child,
@@ -2776,8 +2788,8 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: SANDBOX_USER,
     },
     SiteRow {
-        file: "src/storage/row_attest/recall_cost_10144.rs",
-        site: "mod storage::mod row_attest::#[cfg(test)] mod tests::mod recall_cost_10144::fn armed_recall_statement_cost_10144",
+        file: "tests/it_sqlite_mcp/row_attest_recall_cost_10144.rs",
+        site: "mod row_attest_recall_cost_10144::fn armed_recall_statement_cost_10144",
         op: Op::Use,
         reason: SANDBOX_USER,
     },
@@ -3044,6 +3056,12 @@ const ALLOWED_FRAGMENTS: &[FragmentRow] = &[
         reason: SIBLING,
     },
     FragmentRow {
+        file: "tests/common/isolated_child.rs",
+        site: "mod isolated_child::fn spawn_inner",
+        text: "AI_MEMORY_WITNESS_@K@",
+        reason: SIBLING,
+    },
+    FragmentRow {
         file: "tests/it_sqlite_governance/boot_posture_banner_2908.rs",
         site: "mod boot_posture_banner_2908::fn cli_one_shot_still_installs_no_console_subscriber_2908",
         text: "AI_MEMORY_WITNESS_@K@",
@@ -3232,6 +3250,12 @@ const ALLOWED_FRAGMENTS: &[FragmentRow] = &[
     FragmentRow {
         file: "src/test_support.rs",
         site: "#[cfg(test)] mod test_support::fn child_env_name_is_custody",
+        text: "@K@",
+        reason: PREFIX_GUARD,
+    },
+    FragmentRow {
+        file: "tests/common/sandboxed_child.rs",
+        site: "mod sandboxed_child::fn spawn_test_child_with_passthrough",
         text: "@K@",
         reason: PREFIX_GUARD,
     },
@@ -6150,9 +6174,9 @@ fn every_row_has_a_reason_9730() {
 /// Wall-clock ceiling for one scan of the whole tracked tree.
 const TREE_WALL_CLOCK_CEILING: Duration = Duration::from_secs(300);
 /// Rows of `ALLOWED_SITES`; a new row changes this pin in the same commit.
-const ALLOWED_SITES_COUNT: usize = 456;
+const ALLOWED_SITES_COUNT: usize = 458;
 /// Rows of `ALLOWED_FRAGMENTS`.
-const ALLOWED_FRAGMENTS_COUNT: usize = 47;
+const ALLOWED_FRAGMENTS_COUNT: usize = 49;
 /// Rows of `NON_RUST`.
 const NON_RUST_COUNT: usize = 37;
 /// Rows of `known_green_rows`, the forms tracked at `KNOWN_GREEN_TRACKER`.

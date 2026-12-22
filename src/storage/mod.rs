@@ -798,8 +798,6 @@ pub use update_delete::{
     reverse_conserve_contradiction, update, update_with_archive_on_supersede,
     update_with_expected_version,
 };
-#[cfg(test)]
-use visibility::emit_why_trace_signal;
 pub use visibility::{
     REQUIRE_IMMUTABLE_AUTHORSHIP_ENV, consult_authorship_immutable_gate, consult_why_trace_gate,
     consult_why_trace_gate_inbound, require_immutable_authorship_enabled,
@@ -807,10 +805,42 @@ pub use visibility::{
 pub(crate) use visibility::{
     VisibilityPrefixes, compute_visibility_prefixes, escape_like_pattern, visibility_clause,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub fn visibility_clause_for_test(
+    style: crate::visibility::SqlParamStyle,
+    start: usize,
+    caller_param: usize,
+    alias: &str,
+) -> String {
+    visibility_clause(style, start, caller_param, alias)
+}
 use visibility::{archived_source_clause, is_archived_source, is_visible};
 
-#[cfg(test)]
-mod forensic_ident_namespace_3774_tests;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use connection::set_open_trace_5084 as set_open_trace_5084_for_test;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn zstd_decompress_for_test(input: &[u8]) -> Result<Vec<u8>> {
+    sqlite_transcript_fetch::zstd_decompress(input)
+}
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn emit_why_trace_signal_for_test(mem: &Memory, refused: bool) {
+    crate::store::sal_types::emit_why_trace_signal(mem, refused);
+}
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn symlink_refusal_for_test(dest: &Path) -> String {
+    snapshot_file::symlink_refusal(dest)
+}
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn not_durable_info_for_test(err: &anyhow::Error) -> Option<(Option<i32>, std::path::PathBuf)> {
+    err.downcast_ref::<snapshot_file::NotDurable>()
+        .map(|nd| (nd.raw_os_error(), nd.dest().to_path_buf()))
+}
+
 #[cfg(test)]
 mod governance_read_fault_4043_tests;
 #[cfg(test)]

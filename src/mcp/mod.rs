@@ -265,6 +265,17 @@ mod cost;
 pub mod share;
 #[path = "tools/store/mod.rs"]
 mod store;
+/// Test-only re-export of the #9367 HTTP forwarder helpers for relocated
+/// integration tests (`tests/it_sqlite_mcp/forward_key_daemon_9367.rs` and
+/// `tests/it_pg_pool_protocol/forward_key_daemon_9367_pg.rs`, #10749).
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_forward_9367 {
+    pub use super::store::transport::{
+        forward_action_transition_to_http, forward_signal_send_to_http, forward_store_to_http,
+    };
+}
+#[cfg(any(test, feature = "test-support"))]
+pub use registry::tool_names as test_tool_names;
 #[path = "tools/subscribe.rs"]
 mod subscribe;
 #[path = "tools/swarm_rewind.rs"]
@@ -481,6 +492,25 @@ pub use skill_integrity::reseal_skill_digest_for_tests;
 pub(crate) use skill_integrity::RegisterMetadataRefusal;
 pub use skill_list::{SKILL_LIST_PAGE_LIMIT, handle_skill_list};
 pub(crate) use skill_promote::handle_skill_promote_for_caller;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn handle_skill_promote_for_caller_for_test(
+    conn: &rusqlite::Connection,
+    params: &serde_json::Value,
+    active_keypair: Option<&crate::identity::keypair::AgentKeypair>,
+    caller: &str,
+    read_caller: Option<&str>,
+    principal: &crate::identity::object_owner::MutationPrincipal,
+) -> anyhow::Result<serde_json::Value> {
+    skill_promote::handle_skill_promote_for_caller(
+        conn,
+        params,
+        active_keypair,
+        caller,
+        read_caller,
+        principal,
+    )
+}
 pub use skill_promote::handle_skill_promote_from_reflection;
 pub use skill_read_text::SkillReadClass;
 pub use skill_register::handle_skill_register;

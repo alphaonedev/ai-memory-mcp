@@ -432,7 +432,7 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("src/daemon_runtime/enterprise_posture/peer_pins.rs", 3),
     ("src/mcp/tools/skill_register.rs", 8),
     ("src/mine.rs", 10),
-    ("src/recover/in_tx_fault.rs", 1),
+    ("src/durability/test_in_tx_fault.rs", 1),
     ("src/recover/line_file.rs", 9),
     ("src/recover/mod.rs", 3),
     ("src/recover/transcript_paths.rs", 7),

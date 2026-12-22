@@ -557,13 +557,19 @@ pub fn open_armed(path: &Path) -> Result<Connection> {
 // Test seam (#5243): lets a race test trace a connection that a function under
 // test opens for itself (`mine`, `doctor --repair-schema-version`), where the
 // test has no handle to arm it. A no-op unless a test armed it on this thread.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     pub(crate) static OPEN_TRACE_5084: std::cell::Cell<Option<fn(&str)>> =
         const { std::cell::Cell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn set_open_trace_5084(cb: Option<fn(&str)>) {
+    OPEN_TRACE_5084.with(|c| c.set(cb));
+}
+
+#[cfg(any(test, feature = "test-support"))]
 fn test_trace_on_open(mut conn: Connection) -> Connection {
     if let Some(cb) = OPEN_TRACE_5084.with(std::cell::Cell::get) {
         conn.trace(Some(cb));
@@ -571,7 +577,7 @@ fn test_trace_on_open(mut conn: Connection) -> Connection {
     conn
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 #[inline]
 fn test_trace_on_open(conn: Connection) -> Connection {
     conn

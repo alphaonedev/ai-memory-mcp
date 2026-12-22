@@ -250,10 +250,9 @@ fn asi_hard_pins_documented_set() {
     );
     // Every pin's env name is non-empty and the durability pin is FULL.
     assert!(pins.iter().all(|(e, _)| !e.is_empty()));
-    assert!(
-        pins.iter()
-            .any(|(e, v)| *e == crate::storage::ENV_DB_SYNCHRONOUS && *v == "FULL")
-    );
+    assert!(pins.iter().any(|(e, v)| *e
+        == crate::models::security_floor_flags::ENV_DB_SYNCHRONOUS
+        && *v == "FULL"));
     // #2448 — the hardened posture pins a NETWORK access-control knob:
     // outbound federation TLS must verify the peer's SERVER cert. Before
     // #2448 the pinned set was 100% crypto/attestation/durability, so an
@@ -299,13 +298,14 @@ fn asi_hard_pins_documented_set() {
         "asi-hard must pin AI_MEMORY_PERMISSIONS_MODE to enforce (#3168)"
     );
     assert!(
-        pins.iter()
-            .any(|(e, v)| *e == crate::daemon_runtime::ENV_GOVERNANCE_FAIL_OPEN && v.is_empty()),
+        pins.iter().any(|(e, v)| *e
+            == crate::models::security_floor_flags::ENV_GOVERNANCE_FAIL_OPEN
+            && v.is_empty()),
         "asi-hard must pin the governance fail-OPEN hatch OFF (#3168)"
     );
     assert!(
         pins.iter().any(|(e, v)| {
-            *e == crate::federation::receive_auth::REQUIRE_POLICY_CURRENT_ENV && *v == "1"
+            *e == crate::models::security_floor_flags::REQUIRE_POLICY_CURRENT_ENV && *v == "1"
         }),
         "asi-hard must pin AI_MEMORY_FED_REQUIRE_POLICY_CURRENT ON (#3168)"
     );
@@ -313,8 +313,7 @@ fn asi_hard_pins_documented_set() {
     // REQUIRE_PEER_ENROLLMENT, and cert↔peer-id binding Enforce.
     assert!(
         pins.iter().any(|(e, v)| {
-            *e == crate::handlers::federation_signing_check::ALLOW_UNENROLLED_PEERS_ENV
-                && v.is_empty()
+            *e == crate::models::security_floor_flags::ALLOW_UNENROLLED_PEERS_ENV && v.is_empty()
         }),
         "asi-hard must pin the unenrolled-peer hatch OFF (#3201)"
     );
@@ -331,10 +330,10 @@ fn asi_hard_pins_documented_set() {
     // still set e.g. `AI_MEMORY_FED_REQUIRE_SIG=0` and accept UNSIGNED
     // inbound federation requests while advertising the no-disable posture.
     for env in [
-        crate::federation::signing::REQUIRE_SIG_ENV,
-        crate::federation::signing::REQUIRE_NONCE_ENV,
-        crate::handlers::federation_signing_check::REQUIRE_PEER_ENROLLMENT_ENV,
-        crate::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+        crate::models::security_floor_flags::REQUIRE_SIG_ENV,
+        crate::models::security_floor_flags::REQUIRE_NONCE_ENV,
+        crate::models::security_floor_flags::REQUIRE_PEER_ENROLLMENT_ENV,
+        crate::models::security_floor_flags::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
     ] {
         assert!(
             pins.iter().any(|(e, v)| *e == env && *v == "1"),

@@ -347,15 +347,17 @@ mod k1_shared_checks_9367_tests {
     }
 
     /// The fixture goes through the #8950 no-follow write primitive (a staged,
-    /// owner-only file renamed into place; a symlink at the name is refused),
+    /// owner-only file published into place; a symlink at the name is refused),
     /// never a raw by-name write.
     fn file_0600(path: &Path, contents: &[u8]) -> std::path::PathBuf {
+        use crate::models::fs_durability::{refuse_symlink, require_durable, stage_in_private_dir};
         use std::os::unix::fs::PermissionsExt as _;
-        crate::storage::snapshot_file::require_durable(
-            crate::storage::snapshot_file::write_replacing(path, "key fixture", contents)
-                .expect("no-follow fixture write"),
-        )
-        .expect("durable fixture write");
+        refuse_symlink(path).expect("no-follow fixture target");
+        let mut stage = stage_in_private_dir(path, "key fixture").expect("private fixture stage");
+        stage.write_all(contents).expect("write fixture");
+        stage.sync_file().expect("sync fixture");
+        let (_file, durability) = stage.publish().expect("no-follow fixture publish");
+        require_durable(durability).expect("durable fixture write");
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
         path.to_path_buf()
     }

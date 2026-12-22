@@ -34,7 +34,7 @@ pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(injected) = seam::on_step(seam::Step::DirSync, dir) {
             return Err(injected);
         }
@@ -48,27 +48,28 @@ pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
 /// included, takes exactly the path a real one takes (#10265).
 #[cfg(unix)]
 fn fsync_dir_handle(handle: &std::fs::File, dir: &Path) -> std::io::Result<()> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(injected) = seam::on_step(seam::Step::DirSync, dir) {
         return Err(injected);
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     let _ = dir;
     handle.sync_all()
 }
 
-/// Test-only seam (`cfg(test)`, absent from every non-test build): a hook a
-/// test runs at a named point of a snapshot write, a `link(2)` errno to
-/// inject, and the log of every link call. All three are per thread.
-#[cfg(test)]
-pub(crate) mod seam {
+/// Test-only seam (`cfg(any(test, feature = "test-support"))`, absent from
+/// shipped builds): a hook a test runs at a named point of a snapshot write, a
+/// `link(2)` errno to inject, and the log of every link call. All are per thread.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod seam {
     use std::cell::{Cell, RefCell};
     use std::path::{Path, PathBuf};
 
     /// Where the hook runs: before the writer fills the snapshot, after, and
     /// (with the STAGING name as the path) right after a successful link.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(crate) enum Point {
+    pub enum Point {
         Fill,
         Filled,
         Linked,
@@ -78,7 +79,7 @@ pub(crate) mod seam {
     /// file's fsync, the rename over the destination, and the fsync of the
     /// destination's directory.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(crate) enum Step {
+    pub enum Step {
         FileSync,
         Rename,
         DirSync,
@@ -96,18 +97,20 @@ pub(crate) mod seam {
     }
 
     /// Test-seam errno constants shared with sibling unit-test modules (#10355).
+    #[cfg(test)]
     pub(crate) const ERRNO_EIO: i32 = crate::log_paths::ERRNO_EIO;
+    #[cfg(test)]
     pub(crate) const ERRNO_ENOSPC: i32 = crate::log_paths::ERRNO_ENOSPC;
 
     /// Fail every later `step` of this thread with `errno` (#10214).
-    pub(crate) fn inject_step_errno(step: Step, errno: i32) {
+    pub fn inject_step_errno(step: Step, errno: i32) {
         STEP_ERRNO.with(|e| e.set(Some((step, errno))));
     }
 
     /// Fail only the `nth` (1-based) later `step` of this thread with
     /// `errno`; every other one succeeds (#10253: a failure point inside a
     /// multi-file sequence).
-    pub(crate) fn inject_step_errno_at(step: Step, errno: i32, nth: u32) {
+    pub fn inject_step_errno_at(step: Step, errno: i32, nth: u32) {
         STEP_AT.with(|e| e.set(Some((step, errno, nth))));
     }
 
@@ -126,12 +129,12 @@ pub(crate) mod seam {
     }
 
     /// The directories fsynced so far on this thread (and forget them).
-    pub(crate) fn take_dir_syncs() -> Vec<PathBuf> {
+    pub fn take_dir_syncs() -> Vec<PathBuf> {
         DIR_SYNCS.with(|c| std::mem::take(&mut *c.borrow_mut()))
     }
 
     /// Record `step` at `path` and return the injected failure, if any.
-    pub(crate) fn on_step(step: Step, path: &Path) -> Option<std::io::Error> {
+    pub fn on_step(step: Step, path: &Path) -> Option<std::io::Error> {
         if step == Step::DirSync {
             DIR_SYNCS.with(|c| c.borrow_mut().push(path.to_path_buf()));
         }
@@ -147,22 +150,22 @@ pub(crate) mod seam {
     }
 
     /// Run `hook(point, dest)` at every [`fire`] of this thread.
-    pub(crate) fn set_hook(hook: impl FnMut(Point, &Path) + 'static) {
+    pub fn set_hook(hook: impl FnMut(Point, &Path) + 'static) {
         HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
     }
 
     /// Fail every later link call of this thread with `errno`.
-    pub(crate) fn inject_link_errno(errno: Option<i32>) {
+    pub fn inject_link_errno(errno: Option<i32>) {
         LINK_ERRNO.with(|e| e.set(errno));
     }
 
     /// The destinations of the link calls so far (and forget them).
-    pub(crate) fn take_link_calls() -> Vec<PathBuf> {
+    pub fn take_link_calls() -> Vec<PathBuf> {
         LINK_CALLS.with(|c| std::mem::take(&mut *c.borrow_mut()))
     }
 
     /// Clear the hook, the injected errno and the call log.
-    pub(crate) fn reset() {
+    pub fn reset() {
         HOOK.with(|h| h.borrow_mut().take());
         inject_link_errno(None);
         drop(take_link_calls());
@@ -171,7 +174,7 @@ pub(crate) mod seam {
         drop(take_dir_syncs());
     }
 
-    pub(crate) fn fire(point: Point, dest: &Path) {
+    pub fn fire(point: Point, dest: &Path) {
         let hook = HOOK.with(|h| h.borrow_mut().take());
         if let Some(mut hook) = hook {
             hook(point, dest);
@@ -179,7 +182,7 @@ pub(crate) mod seam {
         }
     }
 
-    pub(crate) fn on_link(dest: &Path) -> Option<std::io::Error> {
+    pub fn on_link(dest: &Path) -> Option<std::io::Error> {
         LINK_CALLS.with(|c| c.borrow_mut().push(dest.to_path_buf()));
         LINK_ERRNO
             .with(Cell::get)
