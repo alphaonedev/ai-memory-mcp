@@ -294,6 +294,7 @@ name = "ai-memory-http"
 version = "1.0.2"
 dependencies = [
  "ai-memory-a2a",
+ "ai-memory-a2a-grpc",
  "ai-memory-core",
  "ai-memory-engine",
  "ai-memory-federation",
@@ -314,8 +315,10 @@ dependencies = [
  "hex",
  "http-body-util",
  "prometheus",
+ "prost-types",
  "rand_core 0.6.4",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -323,7 +326,9 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
+ "tonic",
  "tower",
  "tracing",
  "tracing-subscriber",

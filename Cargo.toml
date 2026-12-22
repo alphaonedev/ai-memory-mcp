@@ -398,6 +398,8 @@ fs-notify = ["dep:notify", "ai-memory-core/fs-notify", "ai-memory-ml/fs-notify",
 # pure-Rust HNSW backend on any load/smoke failure. cfg(feature)
 # consumers: `src/vectorlite.rs`, `src/lib.rs`, `src/hnsw.rs`,
 # `tests/vectorlite_1860.rs` (arch-11 audit).
+# #10813 (v1.1.0, Wave 3B) — optional Tier 2 gRPC server/client wiring (OFF by default).
+a2a-grpc = ["ai-memory-http/a2a-grpc"]
 vectorlite = ["rusqlite/load_extension", "ai-memory-core/vectorlite", "ai-memory-ml/vectorlite", "ai-memory-sal/vectorlite", "ai-memory-security/vectorlite", "ai-memory-store-sqlite/vectorlite", "ai-memory-engine/vectorlite", "ai-memory-federation/vectorlite", "ai-memory-http/vectorlite", "ai-memory-mcp/vectorlite"]
 
 [dev-dependencies]

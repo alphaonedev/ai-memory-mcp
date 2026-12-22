@@ -25,6 +25,9 @@ mod store_ops;
 #[path = "a2a/stream.rs"]
 pub mod stream;
 pub use stream::{a2a_stream_sse, publish_delivery_event, subscribe_delivery_events};
+#[cfg(feature = "a2a-grpc")]
+#[path = "a2a/grpc.rs"]
+pub mod grpc;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
