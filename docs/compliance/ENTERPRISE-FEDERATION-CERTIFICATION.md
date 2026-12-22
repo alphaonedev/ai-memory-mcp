@@ -2577,10 +2577,13 @@ ruling, ratified under adversarial review.
 - path: crates/ai-memory-core/src/models/peer_posture.rs
 - path: crates/ai-memory-core/src/models/reflection_cap.rs
 - path: crates/ai-memory-core/src/models/security_floor_flags.rs
+- path: src/federation/identity/renewal.rs
 - path: src/federation/outbound_scope/policy.rs
 - path: src/federation/outbound_scope_tests.rs
 - path: src/federation/peer_posture.rs
 - path: src/federation/quorum.rs
+- path: src/handlers/federation_receive/push_memories.rs
+- path: src/handlers/federation_signing_check/push_memories.rs
 - path: src/models/federation_store_dto.rs
 - path: src/models/peer_posture.rs
 - path: src/models/reflection_cap.rs

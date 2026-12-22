@@ -26,7 +26,7 @@ mod unix_tests {
 
     #[tokio::test]
     async fn sigint_and_sigterm_resolve_the_same_wait_8193() {
-        if ai_memory::config::run_env_isolated_child_or_spawn(
+        if crate::sandboxed_child::run_env_isolated_child_or_spawn(
             "stop_signal_tests::unix_tests::sigint_and_sigterm_resolve_the_same_wait_8193",
         ) {
             return;

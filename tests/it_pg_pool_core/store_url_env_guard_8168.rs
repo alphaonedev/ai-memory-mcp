@@ -4866,7 +4866,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "crates/ai-memory-core/src/durability/snapshot_fs.rs",
         "HOOK",
-        "type=71d95840 src::durability::snapshot_fs::seam::Hook=8a434667 src::durability::snapshot_fs::seam::Point=3f4c9617",
+        "type=71d95840 crates/ai-memory-core::src::durability::snapshot_fs::seam::Hook=8a434667 crates/ai-memory-core::src::durability::snapshot_fs::seam::Point=3f4c9617",
         "TraitObject",
         "a thread-local boxed dyn FnMut test seam, set by one test on its own thread",
     ),
@@ -4957,9 +4957,30 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "src/storage/escalation_deferral.rs",
         "TXN_FRAMES",
-        "type=4af0ce2f src::governance::audit::PendingAuditAnchor=9153be09 src::governance::audit::PendingGenesisSkip=cf48d724 src::governance::audit::PendingWatermark=7061bdc8 src::models::checkpoint::Checkpoint=d8fee8d3 src::models::checkpoint::CheckpointState=2990ace0 src::models::checkpoint::ConditionType=7cebdbd3 src::models::namespace::GovernedAction=0991cec5 src::storage::escalation_deferral::DeferredEscalation=75a03a25 src::storage::escalation_deferral::Frames=a5a77e15 src::storage::escalation_deferral::TxnFrame=13954030",
-        r#"Foreign { root: "serde_json", name: "Value" }"#,
-        "a thread-local RefCell of frames; the foreign leaf is a serde_json Value",
+        "type=4af0ce2f src::governance::audit::PendingAuditAnchor=22b1d5e1 src::governance::audit::PendingGenesisSkip=cf48d724 src::governance::audit::PendingWatermark=7061bdc8 src::storage::escalation_deferral::DeferredEscalation=75a03a25 src::storage::escalation_deferral::Frames=a5a77e15 src::storage::escalation_deferral::TxnFrame=13954030",
+        r#"Foreign { root: "ai_memory_core", name: "Checkpoint" }"#,
+        "a thread-local RefCell of frames; Checkpoint moved to ai_memory_core (pure L0, no lock)",
+    ),
+    (
+        "src/effective_policy.rs",
+        "THREAD_POLICY_OVERRIDE",
+        "type=4bc5e3df src::config::runtime_modes::AgeProjectionMode=abc24044 src::config::runtime_modes::HttpIdentityMode=caafa0f0 src::config::runtime_modes::PermissionsMode=215b2807 src::config::shape::DeploymentShape=7a3f506c src::config::shape::ShapeBootReport=c7558e41 src::effective_policy::policy::EffectivePolicy=ef5c9d5e src::effective_policy::synchronous_level::ResolvedSynchronous=2b8df3c2 src::effective_policy::synchronous_level::SynchronousSource=e1aa3b19 src::governance::PermissionRule=034139c4 src::governance::RuleDecision=bdf14d74 src::identity::owner_stamp::UnstampedMutationMode=4f2cff78 src::security_profile::posture::PinAction=a5de2f70 src::security_profile::posture::PinReport=060a9864 src::security_profile::posture::SecurityPosture=73195b6f src::tls::CertPeerBindingMode=ee237853",
+        r#"Foreign { root: "ai_memory_core", name: "SecretScreenMode" }"#,
+        "a thread-local RefCell of Arc<EffectivePolicy>; SecretScreenMode moved to ai_memory_core (pure L0 enum)",
+    ),
+    (
+        "src/mcp/tool_sizes.rs",
+        "VERBOSE_TABLE",
+        "type=5b41614d",
+        r#"Foreign { root: "ai_memory_core", name: "ToolSize" }"#,
+        "a OnceLock cache of pure L0 ToolSize data from ai_memory_core; holds no lock after init",
+    ),
+    (
+        "src/mcp/tool_sizes.rs",
+        "TRIMMED_TABLE",
+        "type=5b41614d",
+        r#"Foreign { root: "ai_memory_core", name: "ToolSize" }"#,
+        "a OnceLock cache of pure L0 ToolSize data from ai_memory_core; holds no lock after init",
     ),
     (
         "src/storage/escalation_frame_reporting_8184_tests.rs",
@@ -4978,7 +4999,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "src/store/sal_types/governance_helpers.rs",
         "GOVERNANCE_PRE_WRITE",
-        "type=cb90d06c src::models::memory::confidence::Citation=08fa7958 src::models::memory::confidence::ConfidenceSignals=0158db0c src::models::memory::confidence::ConfidenceSource=df4862e7 src::models::memory::lifecycle::LifecycleState=d4d75c03 src::models::memory::Memory=9c680e1a src::models::memory::kinds::MemoryKind=5c963448 src::models::memory::confidence::SourceSpan=299aecab src::models::memory::tier::Tier=7773f0eb",
+        "type=423c5c90",
         "TraitObject",
         "a boxed dyn Fn hook installed once by serve; the closures read config, they hold no lock",
     ),

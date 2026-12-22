@@ -13,7 +13,7 @@
 // Governance fail-open knob (canonical L0 SSOT in `models::security_floor_flags`)
 // ---------------------------------------------------------------------------
 
-pub(crate) use crate::models::security_floor_flags::{
+pub(crate) use ai_memory_core::models::security_floor_flags::{
     ENV_GOVERNANCE_FAIL_OPEN, governance_fail_open_value_enabled,
 };
 

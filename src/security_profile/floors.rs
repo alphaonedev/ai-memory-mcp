@@ -4,7 +4,7 @@
 //! House truthy/falsy grammar and per-knob hard-floor predicates for
 //! `asi-hard` enforcement.
 
-use crate::models::security_floor_flags::SynchronousLevel;
+use ai_memory_core::models::security_floor_flags::SynchronousLevel;
 
 /// A truthy env token (the affirmative half of the substrate-wide
 /// `1`/`true`/`yes`/`on` convention).
