@@ -186,7 +186,7 @@ fn store_funnels_still_cross_the_attestation_gate_3014() {
 /// distinguisher of global-strict from the surface default.
 #[test]
 fn gate_primitive_shape_is_stable_3014() {
-    let attest = read("src/identity/attest.rs");
+    let attest = read("crates/ai-memory-security/src/identity/attest.rs");
     assert!(
         attest.contains("pub fn gate_unsigned_surface_attestation("),
         "the #3014 no-signature-surface gate helper must exist in attest.rs"

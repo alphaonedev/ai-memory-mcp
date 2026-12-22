@@ -2583,19 +2583,19 @@ ruling, ratified under adversarial review.
 - path: src/federation/peer_posture.rs
 - path: src/federation/quorum.rs
 - path: src/handlers/federation_receive/push_memories.rs
-- path: src/handlers/federation_signing_check.rs
-- path: src/handlers/federation_signing_check/nonce.rs
 - path: src/handlers/federation_signing_check/push_memories.rs
-- path: src/handlers/federation_signing_check/verify.rs
 - path: src/models/federation_store_dto.rs
 - path: src/models/peer_posture.rs
 - path: src/models/reflection_cap.rs
 - path: src/models/security_floor_flags.rs
-- path: src/store/sal_reflect/fed_helpers.rs
 
 ### Amendment 2026-12-22
 
 - path: crates/ai-memory-store-sqlite/src/checkpoints/reserved_kind.rs
 - path: crates/ai-memory-store-sqlite/src/storage/sqlite_federation_helpers.rs
 - path: src/checkpoints/reserved_kind.rs
+- path: src/handlers/federation_signing_check.rs
+- path: src/handlers/federation_signing_check/nonce.rs
+- path: src/handlers/federation_signing_check/verify.rs
 - path: src/storage/sqlite_federation_helpers.rs
+- path: src/store/sal_reflect/fed_helpers.rs

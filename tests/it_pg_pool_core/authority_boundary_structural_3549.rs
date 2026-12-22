@@ -66,7 +66,7 @@ const MCP_DISPATCH: &str = "dispatch.rs";
 const LIB: &str = "src/lib.rs";
 const ROUTES: &str = "src/handlers/routes.rs";
 const VISIBILITY: &str = "crates/ai-memory-core/src/visibility.rs";
-const AUTHORITY: &str = "src/identity/authority.rs";
+const AUTHORITY: &str = "crates/ai-memory-security/src/identity/authority.rs";
 const ALLOWLIST: &str = "tests/authority_boundary_3549_allowlist.txt";
 
 const TABLE_START: &str = "pub(crate) static TOOL_DISPATCH_TABLE: &[(&str, DispatchFn)] = {";
