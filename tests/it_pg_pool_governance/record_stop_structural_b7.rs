@@ -454,7 +454,7 @@ fn skip_path(rel: &str) -> bool {
             && !rel.ends_with("/audit_status.rs")
             && !rel.ends_with("/scan_failure.rs"))
         || rel.starts_with("src/vectorlite.rs")
-        || rel.starts_with("src/revisions.rs")
+        || rel.starts_with("crates/ai-memory-security/src/revisions.rs")
 }
 
 fn is_test_fn(lines: &[&str], start: usize) -> bool {
@@ -1803,6 +1803,14 @@ fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
     let src_root = pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN);
     let mut files = Vec::new();
     walk_rs(&src_root, &mut files);
+    if let Ok(entries) = fs::read_dir(root.join("crates")) {
+        for entry in entries.flatten() {
+            let crate_src = entry.path().join("src");
+            if crate_src.is_dir() {
+                walk_rs(&crate_src, &mut files);
+            }
+        }
+    }
     let sources: Vec<(String, String)> = files
         .iter()
         .filter_map(|p| Some((rel_src(p, root), fs::read_to_string(p).ok()?)))
@@ -2176,6 +2184,14 @@ fn repair_call_sites_are_migrate_only_4324() {
         &pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN),
         &mut files,
     );
+    if let Ok(entries) = fs::read_dir(root.join("crates")) {
+        for entry in entries.flatten() {
+            let crate_src = entry.path().join("src");
+            if crate_src.is_dir() {
+                walk_rs(&crate_src, &mut files);
+            }
+        }
+    }
     let mut sites: Vec<String> = Vec::new();
     for f in &files {
         let Ok(text) = fs::read_to_string(f) else {
@@ -2761,7 +2777,7 @@ const B7_MAP_ERR_ROWS_9414: &[(u8, &str, &str, &str, &str)] = &[
     ),
     (
         1,
-        "real body src/quotas.rs check_and_record_storage_only_in_transaction (verbatim)",
+        "real body crates/ai-memory-security/src/quotas.rs check_and_record_storage_only_in_transaction (verbatim)",
         "    crate::storage::record_stop::gate_storage_conn(conn)\n        .map_err(|e| QuotaCheckError::Sql(e.into()))?;\n    conn.execute(\"UPDATE t SET a = 1\", [])?;",
         "w",
         "credited",

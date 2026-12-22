@@ -826,7 +826,7 @@ fn no_production_site_renders_a_url_through_the_userinfo_maskers_3711() {
             .strip_prefix(root)
             .expect("under the crate")
             .to_path_buf();
-        if rel == Path::new("src/logging.rs") {
+        if rel == Path::new("crates/ai-memory-security/src/logging.rs") {
             continue;
         }
         let text = std::fs::read_to_string(&file).expect("read source");

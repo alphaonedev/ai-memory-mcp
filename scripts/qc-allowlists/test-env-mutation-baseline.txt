@@ -49,7 +49,7 @@
 0 20 src/daemon_runtime/security_posture_tests.rs
 0 5 src/egress.rs
 0 2 src/embeddings.rs
-0 34 src/enterprise_federation_posture.rs
+0 4 src/enterprise_federation_posture/tests.rs
 0 2 src/enterprise_federation_posture/hardened_env_fixture_tests.rs
 0 11 src/erasure/mod.rs
 0 1 src/federation/identity/credential.rs

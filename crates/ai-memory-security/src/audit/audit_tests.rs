@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #![cfg(any(test, feature = "test-support"))]
-
 #![allow(dead_code)]
 use std::io::Write;
 use std::sync::Mutex;

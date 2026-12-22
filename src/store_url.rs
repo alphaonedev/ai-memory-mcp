@@ -5,7 +5,6 @@
 
 pub use ai_memory_security::store_url::*;
 
-
 /// Test-only: the store-url env lock proof (#8168 R3-3). The lock itself
 /// is private to the child module; see `store_url/env_guard.rs`.
 #[cfg(test)]

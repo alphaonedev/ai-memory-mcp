@@ -4,15 +4,15 @@
 //! L3 SAL adapters for `ai_memory_security::identity` (L1) types and port traits
 //! so `identity` carries zero upward dependency on `crate::store` (L3).
 
-use ai_memory_security::identity::attest::{
-    AttestedWriteAdmission, AsyncAttestedWriteLedger, AsyncPubkeyLookup, WriteSurface,
-};
 use crate::identity::object_owner::MutationPrincipal;
 use crate::identity::replay::{
     FederationNonceCache, NonceClaimKey, ReplayDecision, log_store_unavailable,
 };
 use crate::models::Memory;
 use crate::store::{CallerContext, MemoryStore};
+use ai_memory_security::identity::attest::{
+    AsyncAttestedWriteLedger, AsyncPubkeyLookup, AttestedWriteAdmission, WriteSurface,
+};
 
 /// Local newtype wrapping `&T` (`T: MemoryStore + ?Sized`) for Rust orphan rules (#10749 Wave 2).
 pub(crate) struct SalStoreAdapter<'a, T: MemoryStore + ?Sized>(pub(crate) &'a T);

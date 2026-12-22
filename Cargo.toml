@@ -388,6 +388,7 @@ vectorlite = ["rusqlite/load_extension", "ai-memory-core/vectorlite", "ai-memory
 
 [dev-dependencies]
 ai-memory = { path = ".", features = ["test-support"] }
+ai-memory-security = { path = "crates/ai-memory-security", default-features = false, features = ["test-support"] }
 ai-memory-test-support = { path = "crates/ai-memory-test-support", features = ["proptest"] }
 proptest = "1"
 criterion = { version = "0.5", features = ["html_reports"] }

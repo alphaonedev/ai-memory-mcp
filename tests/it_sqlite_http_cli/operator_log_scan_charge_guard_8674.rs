@@ -3,27 +3,27 @@
 
 //! #8674: every search an operator-log scanner makes is charged to the
 //! cfg(test) work counter, so the op-count bounds in
-//! `src/logging/scan_work_tests.rs` see all scanner work. A search that is not
+//! `crates/ai-memory-security/src/logging/scan_work_tests.rs` see all scanner work. A search that is not
 //! the first argument of a charged call, and is not named in [`ALLOWED_SCAN_CHARGE_8674`] with
 //! the charge that covers it, fails here with its exact `file:line`.
 //! Deterministic: this reads source text and never measures time.
 
 use std::path::Path;
 
-const URL_SCAN: &str = "src/logging/url_scan.rs";
-const CREDENTIAL_SCAN: &str = "src/logging/credential_scan.rs";
-const SCAN_CONSTANTS: &str = "src/logging/scan_constants.rs";
+const URL_SCAN: &str = "crates/ai-memory-security/src/logging/url_scan.rs";
+const CREDENTIAL_SCAN: &str = "crates/ai-memory-security/src/logging/credential_scan.rs";
+const SCAN_CONSTANTS: &str = "crates/ai-memory-security/src/logging/scan_constants.rs";
 
 /// Scanner files read whole.
 const SCANNER_FILES: &[&str] = &[
     URL_SCAN,
     CREDENTIAL_SCAN,
-    "src/logging/bare_target_scan.rs",
-    "src/logging/scan_charge.rs",
+    "crates/ai-memory-security/src/logging/bare_target_scan.rs",
+    "crates/ai-memory-security/src/logging/scan_charge.rs",
     SCAN_CONSTANTS,
 ];
 /// The file whose named scanner functions are read; the rest of it is not a scanner.
-const LOGGING_FILE: &str = "src/logging.rs";
+const LOGGING_FILE: &str = "crates/ai-memory-security/src/logging.rs";
 const LOGGING_SCANNERS: &[&str] = &[
     "redact_url_password",
     "redact_urls_in_message",

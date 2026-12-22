@@ -302,8 +302,7 @@ impl std::error::Error for ForwardKeyFileError {}
 /// # Errors
 ///
 /// Every [`ForwardKeyFileError`] form; the caller sends no request on any.
-pub fn forward_key_from_env()
--> Result<Option<zeroize::Zeroizing<String>>, ForwardKeyFileError> {
+pub fn forward_key_from_env() -> Result<Option<zeroize::Zeroizing<String>>, ForwardKeyFileError> {
     match std::env::var_os(AGENT_API_KEY_FILE_ENV) {
         None => Ok(None),
         Some(v) if v.is_empty() => Ok(None),

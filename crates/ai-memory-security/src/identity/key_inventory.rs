@@ -19,9 +19,7 @@ pub struct Inventory {
     pub deleted_files: Vec<String>,
 }
 
-pub fn registered_ids(
-    metadata: impl IntoIterator<Item = String>,
-) -> Result<BTreeSet<String>> {
+pub fn registered_ids(metadata: impl IntoIterator<Item = String>) -> Result<BTreeSet<String>> {
     metadata
         .into_iter()
         .map(|raw| {

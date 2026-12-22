@@ -128,10 +128,21 @@ pub fn seal_with_stamp_sqlite(
     conn: &rusqlite::Connection,
     mem: &mut Memory,
     signer: &ai_memory_security::identity::session_signer::SessionSigner,
-    stamp: fn(&mut Memory, &str, Option<&str>, Option<&[u8]>, bool) -> anyhow::Result<ai_memory_security::identity::verify::AttestLevel>,
+    stamp: fn(
+        &mut Memory,
+        &str,
+        Option<&str>,
+        Option<&[u8]>,
+        bool,
+    ) -> anyhow::Result<ai_memory_security::identity::verify::AttestLevel>,
 ) -> std::result::Result<(), String> {
-    ai_memory_security::identity::session_signer::test_support::seal_with_stamp(&SqliteAttestConn(conn), mem, signer, stamp)
-        .map(|_| ())
+    ai_memory_security::identity::session_signer::test_support::seal_with_stamp(
+        &SqliteAttestConn(conn),
+        mem,
+        signer,
+        stamp,
+    )
+    .map(|_| ())
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -140,9 +151,20 @@ pub fn reseal_with_stamp_sqlite(
     conn: &rusqlite::Connection,
     id: &str,
     signer: &ai_memory_security::identity::session_signer::SessionSigner,
-    stamp: fn(&mut Memory, &str, Option<&str>, Option<&[u8]>, bool) -> anyhow::Result<ai_memory_security::identity::verify::AttestLevel>,
+    stamp: fn(
+        &mut Memory,
+        &str,
+        Option<&str>,
+        Option<&[u8]>,
+        bool,
+    ) -> anyhow::Result<ai_memory_security::identity::verify::AttestLevel>,
 ) -> std::result::Result<ai_memory_security::identity::session_signer::Resealed, String> {
-    ai_memory_security::identity::session_signer::test_support::reseal_with_stamp(&SqliteAttestConn(conn), id, signer, stamp)
+    ai_memory_security::identity::session_signer::test_support::reseal_with_stamp(
+        &SqliteAttestConn(conn),
+        id,
+        signer,
+        stamp,
+    )
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -152,5 +174,9 @@ pub fn reseal_with_sqlite(
     id: &str,
     signer: &ai_memory_security::identity::session_signer::SessionSigner,
 ) -> std::result::Result<ai_memory_security::identity::session_signer::Resealed, String> {
-    ai_memory_security::identity::session_signer::test_support::reseal_with(&SqliteAttestConn(conn), id, signer)
+    ai_memory_security::identity::session_signer::test_support::reseal_with(
+        &SqliteAttestConn(conn),
+        id,
+        signer,
+    )
 }

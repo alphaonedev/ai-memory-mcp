@@ -436,10 +436,7 @@ impl Permissions {
     /// `hooks` adapter) which maps `&[HookDecision]` into `&[Decision]` and
     /// delegates here.
     #[must_use]
-    pub fn evaluate_outcomes(
-        ctx: &PermissionContext,
-        hook_outcomes: &[Decision],
-    ) -> Decision {
+    pub fn evaluate_outcomes(ctx: &PermissionContext, hook_outcomes: &[Decision]) -> Decision {
         // Review #628 H10: K10's `remember=forever` writes a
         // [`crate::approvals::SyntheticPermissionRule`] into a
         // separate registry that the v0.7.0-ship evaluator did not

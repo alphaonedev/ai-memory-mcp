@@ -1,6 +1,3 @@
-#![allow(dead_code)]
-#![allow(unused_imports)]
-#![allow(unsafe_code)]
 //! Crate-internal, test-only environment-isolation helpers shared across the
 //! unit-test modules that mutate process-global environment variables.
 //!
@@ -43,13 +40,13 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 /// #10176 — the proptest fork and timeout refusal, shared with the
 /// integration tests: every lib `proptest!` block opens with
 /// `#![proptest_config(crate::test_support::proptest_guard::proptest_guarded(..))]`.
-pub(crate) use ai_memory_test_support::proptest_guard;
+pub use ai_memory_test_support::proptest_guard;
 
 /// #10749 Phase 2.3 — native Rust `PgTestPool` harness shared with integration
 /// tests (`live_pg()`, `live_pg_ddl_isolated()`, fast `TRUNCATE + AGE` resets).
 #[cfg(feature = "sal-postgres")]
 #[allow(unused_imports)]
-pub(crate) use ai_memory_test_support::pg_test_pool;
+pub use ai_memory_test_support::pg_test_pool;
 
 /// Process-wide lock serialising every test that mutates an environment
 /// variable in-process, so `set_var`'s single-threaded contract holds and no
@@ -79,7 +76,7 @@ pub(crate) use ai_memory_test_support::pg_test_pool;
 /// env-mutating test must not wedge the others, and the panicking test's
 /// [`EnvGuard`] already restored the environment on its way out — the
 /// recovery lives in `config::test_env_lock`.
-pub(crate) fn env_lock() -> MutexGuard<'static, ()> {
+pub fn env_lock() -> MutexGuard<'static, ()> {
     crate::config::test_env_lock()
 }
 
@@ -89,7 +86,7 @@ pub(crate) fn env_lock() -> MutexGuard<'static, ()> {
 /// Exposed so the singleton can be proven by OBSERVATION (a probe thread's
 /// `try_lock` must fail while a wrapper guard is held) rather than only by
 /// reading the source.
-pub(crate) fn env_mutex() -> &'static Mutex<()> {
+pub fn env_mutex() -> &'static Mutex<()> {
     crate::config::test_env_mutex()
 }
 
@@ -97,14 +94,14 @@ pub(crate) fn env_mutex() -> &'static Mutex<()> {
 /// test never leaks its mutation into a sibling test in the same binary.
 ///
 /// Hold [`env_lock`] for the enclosing test body while this guard is live.
-pub(crate) struct EnvGuard {
+pub struct EnvGuard {
     key: &'static str,
     prev: Option<OsString>,
 }
 
 impl EnvGuard {
     /// Capture `key`'s current value; it is restored on `Drop`.
-    pub(crate) fn capture(key: &'static str) -> Self {
+    pub fn capture(key: &'static str) -> Self {
         Self {
             key,
             prev: std::env::var_os(key),
@@ -112,7 +109,7 @@ impl EnvGuard {
     }
 
     /// Set `key` to `v`. The caller must hold [`env_lock`].
-    pub(crate) fn set(&self, v: &str) {
+    pub fn set(&self, v: &str) {
         // SAFETY: the enclosing test holds `env_lock()`, so no other thread is
         // reading or writing the environment concurrently (UNSAFE-01/03).
         unsafe {
@@ -121,7 +118,7 @@ impl EnvGuard {
     }
 
     /// Remove `key`. The caller must hold [`env_lock`].
-    pub(crate) fn unset(&self) {
+    pub fn unset(&self) {
         // SAFETY: same as `set` — serialised by `env_lock()`.
         unsafe {
             std::env::remove_var(self.key);
@@ -164,7 +161,7 @@ fn lineage_dag_lock() -> MutexGuard<'static, ()> {
 /// pre-guard values even on panic (OWNERSHIP-24; Drop is infallible —
 /// OWNERSHIP-25).
 #[must_use]
-pub(crate) struct LineageDagIsolation {
+pub struct LineageDagIsolation {
     _lock: MutexGuard<'static, ()>,
     prev_dag: bool,
     prev_tombstone: bool,
@@ -175,7 +172,7 @@ impl LineageDagIsolation {
     /// change them — seeders call [`set_lineage_dag`] /
     /// [`set_consolidate_tombstone_sources`] next; readers use
     /// [`no_lineage_dag_guard`] which asserts OFF.
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         let lock = lineage_dag_lock();
         let (prev_dag, prev_tombstone) = crate::config::lineage_flags_snapshot();
         Self {
@@ -188,13 +185,13 @@ impl LineageDagIsolation {
     /// Seed the master flag. The caller must hold this guard; the
     /// script gate forbids a bare `config::set_lineage_dag(` outside this
     /// module and `daemon_runtime.rs` (the production boot seed).
-    pub(crate) fn set_lineage_dag(&self, enabled: bool) {
+    pub fn set_lineage_dag(&self, enabled: bool) {
         let _held = &self._lock;
         crate::config::set_lineage_dag(enabled);
     }
 
     /// Seed the tombstone sub-flag. Same funnel as [`Self::set_lineage_dag`].
-    pub(crate) fn set_consolidate_tombstone_sources(&self, enabled: bool) {
+    pub fn set_consolidate_tombstone_sources(&self, enabled: bool) {
         let _held = &self._lock;
         crate::config::set_consolidate_tombstone_sources(enabled);
     }
@@ -213,16 +210,16 @@ impl LineageDagIsolation {
 /// Pinned RFC3339 stamps for cycle-test fixtures so Pass 0
 /// (`lineage_edge_is_forward`) sees a strict newer→older pre-seed even
 /// when two inserts would otherwise share one `Utc::now()` tick.
-pub(crate) const LINEAGE_FIXTURE_OLDER_AT: &str = "2026-01-01T00:00:00+00:00";
+pub const LINEAGE_FIXTURE_OLDER_AT: &str = "2026-01-01T00:00:00+00:00";
 /// Newer sibling of [`LINEAGE_FIXTURE_OLDER_AT`].
-pub(crate) const LINEAGE_FIXTURE_NEWER_AT: &str = "2026-03-01T00:00:00+00:00";
+pub const LINEAGE_FIXTURE_NEWER_AT: &str = "2026-03-01T00:00:00+00:00";
 
 /// Seeder funnel that simulates the production boot seed (`lineage_dag`
 /// compiled default ON, tombstone sub-flag tracking it). Lib-test
 /// `bootstrap_serve` skips the real seed (`#[cfg(not(test))]`); daemon-boot
 /// tests must opt in through this helper so a leaked ON restores on drop.
 #[must_use]
-pub(crate) fn simulate_production_lineage_seed() -> LineageDagIsolation {
+pub fn simulate_production_lineage_seed() -> LineageDagIsolation {
     let g = LineageDagIsolation::new();
     g.set_lineage_dag(true);
     g.set_consolidate_tombstone_sources(true);
@@ -244,7 +241,7 @@ impl Drop for LineageDagIsolation {
 /// asserts loudly instead of failing later inside `create_link` as a
 /// flake.
 #[must_use]
-pub(crate) fn no_lineage_dag_guard() -> LineageDagIsolation {
+pub fn no_lineage_dag_guard() -> LineageDagIsolation {
     let g = LineageDagIsolation::new();
     assert!(
         !crate::config::lineage_dag_enabled(),
@@ -270,7 +267,7 @@ pub(crate) fn no_lineage_dag_guard() -> LineageDagIsolation {
 /// the SAN `ai-memory-test.local` and a PKCS#8 ECDSA key. Enough for
 /// `ServeArgs` in `bootstrap_serve`-based tests, which only need both paths
 /// PRESENT to pass the #3705 bind guard and never bind a socket.
-pub(crate) fn tls_fixture_paths() -> (PathBuf, PathBuf) {
+pub fn tls_fixture_paths() -> (PathBuf, PathBuf) {
     let dir = crate::workspace_paths::workspace_root().join("tests/fixtures/tls");
     (dir.join("valid_cert.pem"), dir.join("valid_key_pkcs8.pem"))
 }
@@ -283,24 +280,24 @@ pub(crate) fn tls_fixture_paths() -> (PathBuf, PathBuf) {
 /// on Unix the directory is created with mode 0700 and an exit hook removes
 /// only this PKI's owned directory. See the
 /// module documentation for abnormal-exit and non-Unix limitations.
-pub(crate) struct TlsTestPki {
+pub struct TlsTestPki {
     #[cfg(unix)]
     dir: tempfile::TempDir,
     // Non-Unix retains ownership without an exit hook or a field read.
     #[cfg(not(unix))]
     _dir: tempfile::TempDir,
     /// The CA certificate (PEM) a client adds as its root.
-    pub(crate) ca_pem: PathBuf,
+    pub ca_pem: PathBuf,
     /// The leaf certificate (PEM) a mock listener presents.
-    pub(crate) leaf_pem: PathBuf,
+    pub leaf_pem: PathBuf,
     /// The leaf's PKCS#8 private key (PEM, created with mode 0600 on Unix).
-    pub(crate) leaf_key_pem: PathBuf,
+    pub leaf_key_pem: PathBuf,
 }
 
 static TLS_TEST_PKI: OnceLock<TlsTestPki> = OnceLock::new();
 
 /// The process-wide [`TlsTestPki`] (generated on first use).
-pub(crate) fn tls_test_pki() -> &'static TlsTestPki {
+pub fn tls_test_pki() -> &'static TlsTestPki {
     let pki = TLS_TEST_PKI.get_or_init(generate_tls_test_pki);
     register_tls_test_pki_cleanup();
     pki
@@ -420,7 +417,7 @@ fn generate_tls_test_pki() -> TlsTestPki {
 /// port. Returns the `https://127.0.0.1:<port>` base URL. The server task is
 /// detached and ends with the runtime, like the plaintext `axum::serve`
 /// mocks it replaces.
-pub(crate) async fn spawn_tls_mock(app: axum::Router) -> String {
+pub async fn spawn_tls_mock(app: axum::Router) -> String {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let pki = tls_test_pki();
     let config = crate::tls::load_rustls_config(&pki.leaf_pem, &pki.leaf_key_pem)
@@ -445,7 +442,7 @@ pub(crate) async fn spawn_tls_mock(app: axum::Router) -> String {
 
 /// A verifying `reqwest` client that trusts the [`tls_test_pki`] CA, so a
 /// [`spawn_tls_mock`] listener is accepted the way a production peer is.
-pub(crate) fn tls_test_client(timeout: std::time::Duration) -> reqwest::Client {
+pub fn tls_test_client(timeout: std::time::Duration) -> reqwest::Client {
     let pki = tls_test_pki();
     let ca_pem = std::fs::read(&pki.ca_pem).expect("read the test CA");
     let ca = reqwest::Certificate::from_pem(&ca_pem).expect("parse the test CA");
@@ -461,7 +458,7 @@ pub(crate) fn tls_test_client(timeout: std::time::Duration) -> reqwest::Client {
 /// spinning or stalled child is killed and surfaces a named failure instead of
 /// hanging the suite.
 #[cfg(any(test, unix))]
-pub(crate) const TEST_CHILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+pub const TEST_CHILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[cfg(any(test, unix))]
 const TEST_CHILD_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
@@ -469,7 +466,7 @@ const TEST_CHILD_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_
 /// #10122 — canonical error prefix returned by [`run_command_with_timeout`]
 /// when a child exceeds its wall-clock bound.
 #[cfg(any(test, unix))]
-pub(crate) const TEST_CHILD_TIMEOUT_PREFIX: &str = "test child timed out";
+pub const TEST_CHILD_TIMEOUT_PREFIX: &str = "test child timed out";
 
 /// #10122 (C-F4, ERRORS-19) — read a child capture file, surfacing any I/O
 /// failure verbatim instead of collapsing it into empty output.
@@ -485,7 +482,7 @@ fn read_child_capture(
 /// #10176 — the directory every child sandbox and run capture is created in.
 /// It is fixed at first use (the off-HOME temporary root of `test_key_dir`), so
 /// a later change of this process's `TMPDIR` cannot move a sandbox.
-pub(crate) fn child_sandbox_base() -> &'static Path {
+pub fn child_sandbox_base() -> &'static Path {
     static BASE: OnceLock<PathBuf> = OnceLock::new();
     BASE.get_or_init(crate::identity::test_key_dir::isolated_temp_root)
 }
@@ -584,7 +581,7 @@ const CHILD_ENV_URL_SCHEMES: &[&str] = &["http://", "https://", "postgres://", "
 
 /// #10176 — why [`SandboxedTestChild::try_env`] refused a variable.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ChildEnvRefusal {
+pub enum ChildEnvRefusal {
     /// Empty, or holds `=` or NUL.
     InvalidName(String),
     /// Set by the sandbox builder (sandbox paths, passthrough, `XDG_*`).
@@ -710,7 +707,7 @@ fn check_child_env(
 /// directories, runtime and temporary directories, and a `work` directory for
 /// the caller's own files (databases, markers, journals). Removed on drop, so
 /// keep it alive until every child built on it has exited.
-pub(crate) struct TestSandbox {
+pub struct TestSandbox {
     dir: tempfile::TempDir,
     root: PathBuf,
 }
@@ -718,7 +715,7 @@ pub(crate) struct TestSandbox {
 impl TestSandbox {
     /// # Panics
     /// Panics if the sandbox cannot be allocated (test setup).
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         let dir = private_dir_in_base(".ai-memory-child-").expect("#10176 allocate child sandbox");
         let root = dir
             .path()
@@ -743,18 +740,18 @@ impl TestSandbox {
     }
 
     /// The sandbox root (resolved); the child's working directory.
-    pub(crate) fn root(&self) -> &Path {
+    pub fn root(&self) -> &Path {
         &self.root
     }
 
     /// The child's `TMPDIR`.
-    pub(crate) fn tmp(&self) -> PathBuf {
+    pub fn tmp(&self) -> PathBuf {
         self.root.join(SANDBOX_TMP)
     }
 
     /// A directory for the caller's own files; values under it pass
     /// [`SandboxedTestChild::try_env`].
-    pub(crate) fn work(&self) -> PathBuf {
+    pub fn work(&self) -> PathBuf {
         self.root.join(SANDBOX_WORK)
     }
 }
@@ -788,7 +785,7 @@ impl std::fmt::Debug for TestSandbox {
 /// The spawn goes through the #1937 audited chokepoint; the whole-tree ratchet
 /// `tests/test_child_spawner_isolation_10176.rs` fails when any other file
 /// under `src/` builds a process outside its exact allowlist.
-pub(crate) struct SandboxedTestChild<'s> {
+pub struct SandboxedTestChild<'s> {
     command: std::process::Command,
     sandbox: &'s TestSandbox,
 }
@@ -803,7 +800,7 @@ impl<'s> SandboxedTestChild<'s> {
         clippy::disallowed_methods,
         reason = "the one #10176 sandboxed test child: re-runs this test binary with an env built from nothing inside a TestSandbox (#10176 gate row)"
     )]
-    pub(crate) fn new(caller: &str, sandbox: &'s TestSandbox) -> Self {
+    pub fn new(caller: &str, sandbox: &'s TestSandbox) -> Self {
         let mut command = crate::spawn_audit::audited_command(
             std::env::current_exe().expect("current_exe for sandboxed test child"),
             caller,
@@ -824,7 +821,7 @@ impl<'s> SandboxedTestChild<'s> {
 
     /// Append arguments.
     #[must_use]
-    pub(crate) fn args<I, S>(mut self, args: I) -> Self
+    pub fn args<I, S>(mut self, args: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
@@ -838,7 +835,7 @@ impl<'s> SandboxedTestChild<'s> {
     /// # Errors
     /// The exact [`ChildEnvRefusal`] when the name is reserved or custody, or
     /// the value is a path outside the sandbox.
-    pub(crate) fn try_env(
+    pub fn try_env(
         mut self,
         name: &str,
         value: impl AsRef<std::ffi::OsStr>,
@@ -853,21 +850,21 @@ impl<'s> SandboxedTestChild<'s> {
     /// # Panics
     /// Panics with the refusal text when [`Self::try_env`] refuses.
     #[must_use]
-    pub(crate) fn env(self, name: &str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+    pub fn env(self, name: &str, value: impl AsRef<std::ffi::OsStr>) -> Self {
         self.try_env(name, value)
             .unwrap_or_else(|refusal| panic!("#10176: {refusal}"))
     }
 
     /// The child's stdout ([`Self::run_bounded`] replaces it with a capture).
     #[must_use]
-    pub(crate) fn stdout(mut self, cfg: impl Into<std::process::Stdio>) -> Self {
+    pub fn stdout(mut self, cfg: impl Into<std::process::Stdio>) -> Self {
         self.command.stdout(cfg);
         self
     }
 
     /// The child's stderr ([`Self::run_bounded`] replaces it with a capture).
     #[must_use]
-    pub(crate) fn stderr(mut self, cfg: impl Into<std::process::Stdio>) -> Self {
+    pub fn stderr(mut self, cfg: impl Into<std::process::Stdio>) -> Self {
         self.command.stderr(cfg);
         self
     }
@@ -877,7 +874,7 @@ impl<'s> SandboxedTestChild<'s> {
     ///
     /// # Errors
     /// The spawn error.
-    pub(crate) fn spawn(mut self) -> std::io::Result<SpawnedTestChild<'s>> {
+    pub fn spawn(mut self) -> std::io::Result<SpawnedTestChild<'s>> {
         let child = self.command.spawn()?;
         Ok(SpawnedTestChild {
             child,
@@ -894,7 +891,7 @@ impl<'s> SandboxedTestChild<'s> {
     /// # Errors
     /// A capture, spawn, poll or reap failure, or the timeout, each naming
     /// `label`.
-    pub(crate) fn run_bounded(
+    pub fn run_bounded(
         mut self,
         timeout: std::time::Duration,
         label: &str,
@@ -905,7 +902,7 @@ impl<'s> SandboxedTestChild<'s> {
 
 /// #10176 — a running [`SandboxedTestChild`]. Borrowing the sandbox keeps it
 /// alive while the child runs; drop kills and reaps a child nobody waited on.
-pub(crate) struct SpawnedTestChild<'s> {
+pub struct SpawnedTestChild<'s> {
     child: std::process::Child,
     reaped: bool,
     _sandbox: std::marker::PhantomData<&'s TestSandbox>,
@@ -913,7 +910,7 @@ pub(crate) struct SpawnedTestChild<'s> {
 
 impl SpawnedTestChild<'_> {
     /// The child's process id.
-    pub(crate) fn id(&self) -> u32 {
+    pub fn id(&self) -> u32 {
         self.child.id()
     }
 
@@ -921,7 +918,7 @@ impl SpawnedTestChild<'_> {
     ///
     /// # Errors
     /// The poll error.
-    pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+    pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
         let polled = self.child.try_wait();
         if matches!(polled, Ok(Some(_))) {
             self.reaped = true;
@@ -934,7 +931,7 @@ impl SpawnedTestChild<'_> {
     ///
     /// # Errors
     /// A poll or reap failure, or the timeout, each naming `label`.
-    pub(crate) fn wait_bounded(
+    pub fn wait_bounded(
         &mut self,
         timeout: std::time::Duration,
         label: &str,
@@ -1064,7 +1061,7 @@ fn spawn_test_child_with_timeout(
 /// # Panics
 /// Panics with the refusal, spawn or timeout text.
 #[cfg(unix)]
-pub(crate) fn spawn_test_child(
+pub fn spawn_test_child(
     sandbox: &TestSandbox,
     test: &str,
     env: &[(&str, &str)],
@@ -1075,7 +1072,7 @@ pub(crate) fn spawn_test_child(
 
 /// Role env marker for [`run_env_isolated_child_or_spawn`] (#2905).
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) const TEST_ENV_ISOLATION_ROLE_ENV: &str = "AI_MEMORY_TEST_ENV_ISOLATION_ROLE";
+pub const TEST_ENV_ISOLATION_ROLE_ENV: &str = "AI_MEMORY_TEST_ENV_ISOLATION_ROLE";
 
 /// #9509 - the `HOME` / `HF_HOME` the lib-test process started with.
 ///
@@ -1087,8 +1084,7 @@ pub(crate) const TEST_ENV_ISOLATION_ROLE_ENV: &str = "AI_MEMORY_TEST_ENV_ISOLATI
 /// the cache location from here instead of the ambient, possibly leaked,
 /// variable.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pristine_home_env()
--> &'static (Option<std::ffi::OsString>, Option<std::ffi::OsString>) {
+pub fn pristine_home_env() -> &'static (Option<std::ffi::OsString>, Option<std::ffi::OsString>) {
     static PRISTINE: std::sync::OnceLock<(Option<std::ffi::OsString>, Option<std::ffi::OsString>)> =
         std::sync::OnceLock::new();
     PRISTINE.get_or_init(|| (std::env::var_os("HOME"), std::env::var_os("HF_HOME")))
@@ -1130,7 +1126,7 @@ pub(crate) fn pristine_home_env()
 /// `scrub` is absent in the child. [`SandboxedTestChild::new`] starts from
 /// `env_clear()` and only forwards [`CHILD_ENV_PASSTHROUGH`], so all
 /// application-level variables are already scrubbed.
-pub(crate) fn run_env_isolated_child_or_spawn_scrubbing(exact_path: &str, _scrub: &[&str]) -> bool {
+pub fn run_env_isolated_child_or_spawn_scrubbing(exact_path: &str, _scrub: &[&str]) -> bool {
     run_env_isolated_child_or_spawn(exact_path)
 }
 
@@ -2504,7 +2500,7 @@ mod tests {
 
 /// Captures formatted tracing output (no ANSI, no timestamps).
 #[derive(Clone, Default)]
-pub(crate) struct CapturedLines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+pub struct CapturedLines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 impl std::io::Write for CapturedLines {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
         self.0
@@ -2530,7 +2526,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
 /// a test guarded by `run_env_isolated_child_or_spawn`, so the install is
 /// visible to the isolation census; the install is deliberately not hidden in
 /// this shared helper where no guard can precede it.
-pub(crate) fn error_debug_capture() -> (impl tracing::Subscriber + Send + Sync, CapturedLines) {
+pub fn error_debug_capture() -> (impl tracing::Subscriber + Send + Sync, CapturedLines) {
     let sink = CapturedLines::default();
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::DEBUG)
@@ -2542,7 +2538,7 @@ pub(crate) fn error_debug_capture() -> (impl tracing::Subscriber + Send + Sync, 
 }
 
 /// Everything a [`error_debug_capture`] sink received, as text.
-pub(crate) fn captured_text(sink: &CapturedLines) -> String {
+pub fn captured_text(sink: &CapturedLines) -> String {
     String::from_utf8_lossy(
         &sink
             .0
@@ -2553,7 +2549,7 @@ pub(crate) fn captured_text(sink: &CapturedLines) -> String {
 }
 
 /// The (ERROR, DEBUG) line counts a [`error_debug_capture`] sink received.
-pub(crate) fn count_error_and_debug_lines(sink: &CapturedLines) -> (usize, usize) {
+pub fn count_error_and_debug_lines(sink: &CapturedLines) -> (usize, usize) {
     let text = captured_text(sink);
     let count = |level: &str| text.lines().filter(|l| l.contains(level)).count();
     (count("ERROR"), count("DEBUG"))
@@ -2565,7 +2561,7 @@ pub(crate) fn count_error_and_debug_lines(sink: &CapturedLines) -> (usize, usize
 /// CodeQL fix; shared by the `config` key-resolution tests (#8179).
 #[cold]
 #[track_caller]
-pub(crate) fn key_panic(expected: &str, got: &crate::config::KeySource) -> ! {
+pub fn key_panic(expected: &str, got: &crate::config::KeySource) -> ! {
     panic!("expected {expected}, got {}", got.as_str())
 }
 

@@ -115,7 +115,7 @@ mod tests {
         for nth in 1..=u32::try_from(clean).expect("a handful of directory syncs") {
             let tmp = sandbox();
             seam::reset();
-            seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, nth);
+            seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, nth);
             let err = ensure_local_tls(tmp.path(), "127.0.0.1")
                 .expect_err("a file not confirmed durable is reported");
             seam::reset();
@@ -186,7 +186,7 @@ mod tests {
             let reload = local_listener(tmp.path()).await;
             let before = served(&reload);
             seam::reset();
-            seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, nth);
+            seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, nth);
             let tick = renewal_tick(&reload, tmp.path(), "10.1.2.3").await;
             seam::reset();
             assert_eq!(tick, RenewalTick::ReloadedNotDurable, "sync {nth}");
@@ -277,7 +277,7 @@ mod tests {
         for nth in 1..=u32::try_from(clean).expect("a handful of directory syncs") {
             let tmp = sandbox();
             seam::reset();
-            seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, nth);
+            seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, nth);
             let got = import(tmp.path());
             seam::reset();
             let err = got.expect_err("a file not confirmed durable is reported");
@@ -312,7 +312,7 @@ mod tests {
                 "server certificate",
                 &dir.join(SERVER_CERT_FILE),
                 dir,
-                std::io::Error::from_raw_os_error(libc::EIO),
+                std::io::Error::from_raw_os_error(crate::durability::snapshot_fs::seam::ERRNO_EIO),
             ),
         ));
         report

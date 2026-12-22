@@ -2203,7 +2203,7 @@ LIVE_DEPENDENCIES = {
         zeroize zstd
     """.split()),
     ("dev-dependencies",): frozenset("""
-        ai-memory ai-memory-test-support assert_cmd criterion http-body-util predicates proptest rusqlite serde_json
+        ai-memory ai-memory-security ai-memory-test-support assert_cmd criterion http-body-util predicates proptest rusqlite serde_json
         sqlx tempfile tokio tower uuid wiremock
     """.split()),
     ("build-dependencies",): frozenset(),
@@ -2218,6 +2218,7 @@ LIVE_PATH_DEPENDENCIES = {
     ("dependencies", "ai-memory-security"): "crates/ai-memory-security",
     ("dependencies", "ai-memory-test-support"): "crates/ai-memory-test-support",
     ("dev-dependencies", "ai-memory"): ".",
+    ("dev-dependencies", "ai-memory-security"): "crates/ai-memory-security",
     ("dev-dependencies", "ai-memory-test-support"): "crates/ai-memory-test-support",
 }
 # Exact pinned Stage-A [workspace] table in Cargo.toml: no `default-members`, `exclude`, or `[workspace.*]` subtables.
@@ -3116,7 +3117,8 @@ def local_import_targets(lib_clean, overrides):
                 if path[1] not in LIB_PINNED_MODS:
                     raise AssertionError("%s imports from `crate::%s`, which has no pinned declaration in %s"
                                          % (RUST_SRC, path[1], LIB_SRC))
-                rel = local_module_file("src", path[1], overrides, LIB_SRC)
+                target_dir = "crates/ai-memory-security/src" if path[1] == "test_support" else "src"
+                rel = local_module_file(target_dir, path[1], overrides, LIB_SRC)
             elif path[0] in REEXPORT_PATH_ROOTS and len(path) >= 2:
                 rel = local_module_file(ENCRYPTION_DIR, path[0], overrides, RUST_SRC)
             elif path[0] in ("super", "self", "crate"):
@@ -3204,15 +3206,16 @@ TARGET_ATTRIBUTES = frozenset("cfg derive must_use test track_caller cold non_ex
 # The derives the live use-target files use (std derives plus the two `zeroize` ones); another derive is a proc macro.
 TARGET_DERIVES = frozenset("""Clone Copy Debug Default PartialEq Eq Hash PartialOrd Ord Zeroize ZeroizeOnDrop""".split())
 # The `mod` items a use-target file may hold at the top level, as compact headers (attributes included).
+SUPPORT_SRC = "crates/ai-memory-security/src/test_support.rs"
 TARGET_MODULES = {
-    "src/test_support.rs": ("#[cfg(test)]modtests{",),
+    SUPPORT_SRC: ("#[cfg(test)]modtests{",),
     SCOPE_SRC: ("pubmodstore;", "#[cfg(test)]modtests;"),
 }
 # Exact pinned workspace test-support re-exports in a use-target file (unrelated to the imported names, #10176, #10749).
 TARGET_ALLOWED_PATH_DECLS = {
-    "src/test_support.rs": (
-        'pub(crate) use ai_memory_test_support::proptest_guard;',
-        '#[cfg(feature = "sal-postgres")]\n#[allow(unused_imports)]\npub(crate) use ai_memory_test_support::pg_test_pool;',
+    SUPPORT_SRC: (
+        'pub use ai_memory_test_support::proptest_guard;',
+        '#[cfg(feature = "sal-postgres")]\n#[allow(unused_imports)]\npub use ai_memory_test_support::pg_test_pool;',
     ),
 }
 # The only traits and top-level macro invocations below src/encryption: pinned per file, none anywhere else.
@@ -4831,7 +4834,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
 
     def test_crate_local_use_target_declaring_a_trait_is_rejected_and_named(self):
         """code r10 L1: a trait next to the imported item rides in with the pinned `use` line (blanket `to_lowercase`)."""
-        support = "src/test_support.rs"
+        support = "crates/ai-memory-security/src/test_support.rs"
         self.assertTrue((REPO / support).is_file())
         for trait in ("pub(crate) trait env_lock { fn to_lowercase(self) -> Self; }\n"
                       "impl<T> env_lock for T { fn to_lowercase(self) -> T { self } }\n",
@@ -4840,7 +4843,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
                       "pub(crate) unsafe trait Marker8346 {}\n",
                       "pub(crate) trait r#Raw8346 {}\n"):
             with self.subTest(trait=trait):
-                with self.assertRaisesRegex(AssertionError, r"src/test_support\.rs declares `trait \w+`"):
+                with self.assertRaisesRegex(AssertionError, r"crates/ai-memory-security/src/test_support\.rs declares `trait \w+`"):
                     Census(self.text, overrides=self.with_module(support, "", "\n" + trait))
         scope = "crates/ai-memory-security/src/encryption/scope.rs"
         for trait in ("pub trait RecordBinding { fn any(self, other: bool) -> bool; }\n",
@@ -4851,7 +4854,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
 
     def test_crate_local_use_target_must_declare_each_imported_name_once_at_top_level(self):
         """code r10 L1: a second top-level declaration, a re-export with `as` or a glob in the use target is loud."""
-        support = "src/test_support.rs"
+        support = "crates/ai-memory-security/src/test_support.rs"
         for code, shown in (("pub(crate) struct EnvGuard;", r"imported name `EnvGuard` exactly once.*found 2"),
                             ("pub(crate) fn env_lock() {}", r"imported name `env_lock` exactly once.*found 2"),
                             ("pub use std::string::String as env_lock;", r"re-export"),
@@ -4868,10 +4871,10 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
         anchor = "#[cfg(test)]\nmod test_support;"
         with self.assertRaisesRegex(AssertionError, r"mod test_support;.*exactly once"):
             Census(self.text, overrides={LIB_SRC: self.lib_mutated(anchor, anchor + "\nmod test_support;")})
-        with self.assertRaisesRegex(AssertionError, r"src/test_support\.rs"):
-            Census(self.text, overrides={"src/test_support.rs": None})
+        with self.assertRaisesRegex(AssertionError, r"crates/ai-memory-security/src/test_support\.rs"):
+            Census(self.text, overrides={"crates/ai-memory-security/src/test_support.rs": None})
         with self.assertRaisesRegex(AssertionError, r"crate-local module `test_support`"):
-            Census(self.text, overrides={"src/test_support/mod.rs": "\n"})
+            Census(self.text, overrides={"crates/ai-memory-security/src/test_support/mod.rs": "\n"})
         with self.assertRaisesRegex(AssertionError, r"src/lib\.rs has the attribute `#\[path=\]`"):
             Census(self.text, overrides={LIB_SRC: self.lib_mutated(anchor, '#[path = "sibling_8346.rs"]\n' + anchor)})
 
@@ -5018,7 +5021,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
 
     def test_use_target_reexport_in_every_spelling_is_rejected_and_named(self):
         """security r11 N2/N8b/N9/N10 and code r11 L1: any `pub use` of a use-target file is a re-export, named."""
-        support, scope = "src/test_support.rs", SCOPE_SRC
+        support, scope = "crates/ai-memory-security/src/test_support.rs", SCOPE_SRC
         for rel in (support, scope):
             for code in ("pub use std::fmt::{Debug as Alias8346};", "pub use std::fmt::{Debug};",
                          "pub(crate)use std::fmt::Debug;", "pub use{std::fmt::Debug};",
@@ -5035,23 +5038,23 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
                      self.with_module(scope, "", "\npub mod extra_8346;\n"))
         self.refused(r"crates/ai-memory-security/src/encryption/scope\.rs has the module item `modextra_8346\{`",
                      self.with_module(scope, "", "\nmod extra_8346 { pub use super::RecordBinding as X; }\n"))
-        self.refused(r"src/test_support\.rs has the module item",
-                     self.with_module("src/test_support.rs", "", "\npub mod chain_8346 { pub struct EnvGuard; }\n"))
+        self.refused(r"crates/ai-memory-security/src/test_support\.rs has the module item",
+                     self.with_module("crates/ai-memory-security/src/test_support.rs", "", "\npub mod chain_8346 { pub struct EnvGuard; }\n"))
         # a nested trait is rejected wherever it sits (any depth), by name
-        self.refused(r"src/test_support\.rs declares `trait Hidden8346`",
-                     self.with_module("src/test_support.rs", "", "\nfn f_8346() { trait Hidden8346 {} }\n"))
+        self.refused(r"crates/ai-memory-security/src/test_support\.rs declares `trait Hidden8346`",
+                     self.with_module("crates/ai-memory-security/src/test_support.rs", "", "\nfn f_8346() { trait Hidden8346 {} }\n"))
 
     def test_use_target_reexport_next_to_a_same_named_trait_is_rejected(self):
         """security r11 N4: `pub use` of a trait next to the real item, the trait named like an imported name."""
-        support = "src/test_support.rs"
-        self.refused(r"src/test_support\.rs declares `trait EnvGuard`",
+        support = "crates/ai-memory-security/src/test_support.rs"
+        self.refused(r"crates/ai-memory-security/src/test_support\.rs declares `trait EnvGuard`",
                      self.with_module(support, "", "\ntrait EnvGuard { fn any(self) -> bool; }\n"))
-        self.refused(r"src/test_support\.rs has the re-export",
+        self.refused(r"crates/ai-memory-security/src/test_support\.rs has the re-export",
                      self.with_module(support, "", "\npub use other_8346::EnvGuard as Guard8346;\n"))
 
     def test_use_target_macros_and_include_are_rejected_in_every_shape(self):
         """code r11 L2, security r11 N5/N6/N7: a macro can emit a trait or a second declaration of an imported name."""
-        support = "src/test_support.rs"
+        support = "crates/ai-memory-security/src/test_support.rs"
         for code, shown in (
                 ("macro_rules! m_8346 { ($n:ident) => { pub trait $n {} }; }\n", r"`macro_rules!`|declares `trait"),
                 ("macro_rules! m_8346 { ($t:tt) => { $t }; }\nm_8346!(pub trait EnvGuard {});\n", r"`macro_rules!`|declares `trait"),
@@ -5063,7 +5066,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
                 ('include ! ("sibling_8346.rs");\n', r"`include!`"),
                 ('const X_8346: &str = include_str!("sibling_8346.rs");\n', r"`include!`")):
             with self.subTest(code=code):
-                self.refused(r"src/test_support\.rs .*" + shown, self.with_module(support, "", "\n" + code))
+                self.refused(r"crates/ai-memory-security/src/test_support\.rs .*" + shown, self.with_module(support, "", "\n" + code))
         scope_macro = "macro_rules! m_8346 { () => {}; }\n"
         self.refused(r"crates/ai-memory-security/src/encryption/scope\.rs .*`macro_rules!`", self.with_module(SCOPE_SRC, "", "\n" + scope_macro))
 
@@ -5085,17 +5088,17 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
 
     def test_use_binding_is_not_the_declaration_and_the_scope_exemption_stays_in_mod_rs(self):
         """code r11 L1: a `use` binding must not count as the one declaration; `scope::NAME` is exempt in mod.rs only."""
-        support = "src/test_support.rs"
+        support = "crates/ai-memory-security/src/test_support.rs"
         text = read(support)
-        self.assertIn("pub(crate) struct EnvGuard {", text)
+        self.assertIn("pub struct EnvGuard {", text)
         renamed = re.sub(r"\bEnvGuard\b", "Renamed8346", text)
-        self.refused(r"src/test_support\.rs declares the imported name `EnvGuard` as a `use`, expected a `struct`",
+        self.refused(r"crates/ai-memory-security/src/test_support\.rs declares the imported name `EnvGuard` as a `use`, expected a `struct`",
                      {support: renamed + "\nuse other_8346::EnvGuard;\n"})
-        self.refused(r"src/test_support\.rs declares the imported name `EnvGuard` as a `use`, expected a `struct`",
+        self.refused(r"crates/ai-memory-security/src/test_support\.rs declares the imported name `EnvGuard` as a `use`, expected a `struct`",
                      {support: renamed + "\nuse other_8346::{Foo, EnvGuard};\n"})
-        self.refused(r"src/test_support\.rs must declare the imported name `EnvGuard` exactly once of any kind, found 0",
+        self.refused(r"crates/ai-memory-security/src/test_support\.rs must declare the imported name `EnvGuard` exactly once of any kind, found 0",
                      {support: renamed})
-        self.refused(r"src/test_support\.rs must declare the imported name `EnvGuard` exactly once of any kind, found 2",
+        self.refused(r"crates/ai-memory-security/src/test_support\.rs must declare the imported name `EnvGuard` exactly once of any kind, found 2",
                      self.with_module(support, "", "\nuse scope::EnvGuard;\n"))
         scope = read(SCOPE_SRC)
         self.refused(r"crates/ai-memory-security/src/encryption/scope\.rs must declare the imported name `RecordBinding` exactly once of any kind, "
@@ -5109,7 +5112,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
 
     def test_use_target_allow_list_rejects_every_other_top_level_shape(self):
         """security r11 N31/N33 and the allow-list posture: a shape nobody listed fails closed, named."""
-        support = "src/test_support.rs"
+        support = "crates/ai-memory-security/src/test_support.rs"
         for code, shown in (
                 ('extern "C" { fn x_8346(); }\n', r"top-level `extern` item"),
                 ("extern crate alloc as alloc_8346;\n", r"`extern crate`"),
@@ -5128,11 +5131,11 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
                 ("#[cfg(test)]\nmod extra_8346 {}\n", r"has the module item"),
                 ("unknown_8346 foo bar;\n", r"top-level item the allow-list does not name")):
             with self.subTest(code=code):
-                self.refused(r"src/test_support\.rs .*" + shown, self.with_module(support, "", "\n" + code))
+                self.refused(r"crates/ai-memory-security/src/test_support\.rs .*" + shown, self.with_module(support, "", "\n" + code))
 
     def test_use_target_allow_list_accepts_what_cannot_change_a_name(self):
         """self-adversarial decoys: each shape returns the live bytes (it cannot change what an imported name means)."""
-        support = "src/test_support.rs"
+        support = "crates/ai-memory-security/src/test_support.rs"
         for code in ("struct Local8346;\nimpl Local8346 { fn to_lowercase(self) -> Self { self } }\n",
                      "struct Local8346;\nimpl std::fmt::Debug for Local8346 { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) "
                      "-> std::fmt::Result { Ok(()) } }\n",
@@ -5189,7 +5192,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
         for rel in (".cargo/config.toml", ".cargo/config"):
             with self.subTest(rel=rel):
                 self.refused(re.escape(rel) + " " + shown, {rel: bom + "[build]\njobs = 1\n"})
-        for rel in (LIB_SRC, SCOPE_SRC, "src/test_support.rs", "crates/ai-memory-security/src/encryption/escrow.rs", "crates/ai-memory-security/src/encryption/scope/store.rs"):
+        for rel in (LIB_SRC, SCOPE_SRC, "crates/ai-memory-security/src/test_support.rs", "crates/ai-memory-security/src/encryption/escrow.rs", "crates/ai-memory-security/src/encryption/scope/store.rs"):
             with self.subTest(rel=rel):
                 self.refused(re.escape(rel) + " " + shown, {rel: bom + read(rel)})
         with self.assertRaisesRegex(AssertionError, r"crates/ai-memory-security/src/encryption/mod\.rs " + shown):
@@ -5222,7 +5225,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
 
     def test_errors_name_the_file_that_holds_the_problem(self):
         """security r11 I1: an unclosed comment, a stray `*/` or an unclosed attribute names its own file, not mod.rs."""
-        for rel in (SCOPE_SRC, LIB_SRC, "src/test_support.rs", "crates/ai-memory-security/src/encryption/escrow.rs", "crates/ai-memory-security/src/encryption/scope/store.rs"):
+        for rel in (SCOPE_SRC, LIB_SRC, "crates/ai-memory-security/src/test_support.rs", "crates/ai-memory-security/src/encryption/escrow.rs", "crates/ai-memory-security/src/encryption/scope/store.rs"):
             for tail, shown in (("\n/* never closed\n", r"has a block comment that never closes"),
                                 ("\nfn x_8346() {} */\n", r"has a `\*/` outside any block comment"),
                                 ("\n#[cfg(test\n", r"has an attribute that never closes")):
@@ -5290,7 +5293,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
 
     def test_use_target_use_that_binds_an_allow_listed_name_is_rejected(self):
         """security r12 LOW-1: `use X as Debug;`, a glob or `use proc::test;` turns an allow-listed derive into a proc macro."""
-        support, scope = "src/test_support.rs", SCOPE_SRC
+        support, scope = "crates/ai-memory-security/src/test_support.rs", SCOPE_SRC
         for rel, code, shown in (
                 (support, "use other_8346::Hijack as Debug;\n#[derive(Debug)]\nstruct S_8346;\n", r"aliases to .*`Debug`"),
                 (scope, "use zeroize::Zeroize as Zeroize;\n", r"aliases to .*`Zeroize`"),
@@ -5331,12 +5334,12 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
 
     def test_blanket_impl_on_an_own_generic_is_rejected_and_named(self):
         """security r12 INFO-1: `impl<T> Trait for T` was read as an impl of a local struct named `T`."""
-        support = "src/test_support.rs"
+        support = "crates/ai-memory-security/src/test_support.rs"
         for code in ("impl<T> Marker8346 for T {}\n", "impl<T: Clone> Marker8346 for &T {}\n",
                      "impl<T> Marker8346 for Box<T> {}\n", "struct T;\nimpl<T> Marker8346 for T {}\n",
                      "struct U8346;\nimpl<T, U8346> Marker8346 for U8346 {}\n"):
             with self.subTest(code=code):
-                self.refused(r"src/test_support\.rs .*blanket impl on its own generic", self.with_module(support, "", "\n" + code))
+                self.refused(r"crates/ai-memory-security/src/test_support\.rs .*blanket impl on its own generic", self.with_module(support, "", "\n" + code))
 
     def test_scope_constant_removal_is_reported_against_scope_rs(self):
         """code r12 INFO-1 = security r12 INFO-2: both files are named and `reject_import_targets` runs first."""
@@ -5346,7 +5349,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
 
     def test_raw_identifier_in_a_use_binding_is_the_plain_name(self):
         """code r12 INFO-2: `use x as r#env_lock` binds `env_lock` (rustc reads `r#name` as `name`)."""
-        support = "src/test_support.rs"
+        support = "crates/ai-memory-security/src/test_support.rs"
         for code in ("use std::string::String as r#env_lock;\n", "use std::string::{String as r#env_lock};\n"):
             with self.subTest(code=code):
                 self.refused(r"imported name `env_lock` exactly once of any kind, found 2",
@@ -5412,7 +5415,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
 
     def test_raw_identifier_include_calls_are_rejected_everywhere(self):
         """security r13 LOW-1 #8436: `r#include!` compiles in rustc 1.99.1 and was hidden by the `#` look-behind."""
-        support, store = "src/test_support.rs", "crates/ai-memory-security/src/encryption/scope/store.rs"
+        support, store = "crates/ai-memory-security/src/test_support.rs", "crates/ai-memory-security/src/encryption/scope/store.rs"
         calls = ('r#include!("x_8346.rs");', 'r#include_str!("x_8346.txt");', 'r#include_bytes!("x_8346.bin");',
                  'r # include !("x_8346.rs");')
         for call in calls:
@@ -5423,7 +5426,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
                 for body in bodies:
                     self.refused(r"src/lib\.rs.*include",
                                  {LIB_SRC: self.lib_mutated("pub mod encryption;\n", "pub mod encryption;\n" + body)})
-                    self.refused(r"src/test_support\.rs.*include", self.with_module(support, "", "\n" + body))
+                    self.refused(r"crates/ai-memory-security/src/test_support\.rs.*include", self.with_module(support, "", "\n" + body))
                     self.refused(r"crates/ai-memory-security/src/encryption/scope/store\.rs.*include", self.with_module(store, "", "\n" + body))
         # the plain family is read in every file too (the tree reader used to match `include!` only)
         for call in ('include_str!("x_8346.txt");', 'include_bytes!("x_8346.bin");'):
@@ -5456,7 +5459,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
         self.assertEqual(self.census_signature(census), self.census_signature(self.census))
         self.refused(r"crates/ai-memory-security/src/encryption/scope/tests\.rs invokes the top-level macros",
                      self.with_module(tests, "", "\nr#other_8346! { }\n"))
-        for rel, shown in ((LIB_SRC, r"src/lib\.rs.*macro_rules"), ("src/test_support.rs", r"src/test_support\.rs.*macro_rules")):
+        for rel, shown in ((LIB_SRC, r"src/lib\.rs.*macro_rules"), ("crates/ai-memory-security/src/test_support.rs", r"crates/ai-memory-security/src/test_support\.rs.*macro_rules")):
             with self.subTest(rel=rel):
                 body = "\nr#macro_rules! m_8346 { () => {}; }\n"
                 if rel == LIB_SRC:
@@ -5551,7 +5554,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
             root = Path(scratch)
             shutil.copytree(str(REPO / "src"), str(root / "src"))
             shutil.copytree(str(REPO / "crates/ai-memory-security/src/encryption"), str(root / "crates/ai-memory-security/src/encryption"))
-            for rel in (MANIFEST, TOOLCHAIN_FILE):
+            for rel in (MANIFEST, TOOLCHAIN_FILE, SUPPORT_SRC):
                 shutil.copyfile(str(REPO / rel), str(root / rel))
             for directory in (CARGO_DIR, NEXTEST_DIR):
                 if (REPO / directory).is_dir():
@@ -5578,7 +5581,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
 
     def test_symlinked_inputs_are_rejected_and_named(self):
         """security r13 LOW-3 #8438: a link made the mirror read bytes other than the ones rustc and cargo read."""
-        inputs = (LIB_SRC, MANIFEST, SCOPE_SRC, "src/test_support.rs", TOOLCHAIN_FILE, "crates/ai-memory-security/src/encryption/scope/store.rs",
+        inputs = (LIB_SRC, MANIFEST, SCOPE_SRC, "crates/ai-memory-security/src/test_support.rs", TOOLCHAIN_FILE, "crates/ai-memory-security/src/encryption/scope/store.rs",
                   "crates/ai-memory-security/src/encryption/escrow.rs", NEXTEST_CONFIG)
         for rel in inputs:
             with self.subTest(rel=rel):
@@ -5611,9 +5614,9 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, r"src/lib\.rs.*symbolic link"):
                 Census(self.text)
         with self.scratch_checkout() as root:
-            (root / "src/test_support.rs").unlink()
-            os.mkfifo(str(root / "src/test_support.rs"))
-            with self.assertRaisesRegex(AssertionError, r"src/test_support\.rs is not a regular file"):
+            (root / "crates/ai-memory-security/src/test_support.rs").unlink()
+            os.mkfifo(str(root / "crates/ai-memory-security/src/test_support.rs"))
+            with self.assertRaisesRegex(AssertionError, r"crates/ai-memory-security/src/test_support\.rs is not a regular file"):
                 Census(self.text)
         with self.scratch_checkout() as root:
             os.mkfifo(str(root / "crates/ai-memory-security/src/encryption/fifo_8346.rs"))
@@ -5861,7 +5864,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
         character, in every file class (tree, use target, lib.rs, module declared before `mod encryption;`)."""
         self.assertIn("masked_ascii_source", globals())
         shaped = "macro_rules! x_8346 { () => {}; }\n\u200e\n"
-        for rel in self.TREE_FILES_8346 + (SCOPE_SRC, "src/test_support.rs", "src/approvals.rs"):
+        for rel in self.TREE_FILES_8346 + (SCOPE_SRC, "crates/ai-memory-security/src/test_support.rs", "src/approvals.rs"):
             with self.subTest(rel=rel):
                 self.refused(re.escape(rel) + r" has a .*U\+200E", self.tree_overrides(rel, shaped))
         # r17 (security r16 LOW-1): mod.rs is named through the same helper, with the code point and the offset
@@ -5881,7 +5884,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
                   'const DECOY_8346: &str = "macro_rules! m\u00e9_8346 { () => {}; }";\n',
                   "// #[\u200epath = \"x\"] mod y;\n/* caf\u00e9::m_8346!{} \u200f */\n",
                   'fn decoy_8346() { let _s = r#"caf\u00e9::m_8346!{}"#; }\n')
-        for rel in self.TREE_FILES_8346 + (SCOPE_SRC, "src/test_support.rs"):
+        for rel in self.TREE_FILES_8346 + (SCOPE_SRC, "crates/ai-memory-security/src/test_support.rs"):
             for code in decoys:
                 with self.subTest(rel=rel, code=code):
                     census = Census(self.text, overrides=self.tree_overrides(rel, code))
@@ -6359,7 +6362,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
     # U+2003 (em space), a character of the range U+2000 to U+206F that Python reads as whitespace (a whitespace position)
     NON_ASCII_SPACE_8346 = ("\u00a0", "\u3000", "\u2003", "\u0430", "\u00e9")
     NON_ASCII_ROWS_8346 = (RUST_SRC, LIB_SRC, "crates/ai-memory-security/src/encryption/probe_8346.rs", "crates/ai-memory-security/src/encryption/escrow.rs",
-                           "crates/ai-memory-security/src/encryption/scope/store.rs", SCOPE_SRC, "src/test_support.rs", "src/approvals.rs")
+                           "crates/ai-memory-security/src/encryption/scope/store.rs", SCOPE_SRC, "crates/ai-memory-security/src/test_support.rs", "src/approvals.rs")
     # r22: the row shapes. `item` is a function whose name holds the character (an identifier position) or that is followed
     # by it (a whitespace position); `use` is a `use self::x<c>_8346;` line (every file but mod.rs, whose import surface
     # is pinned by its own check); `attribute` is `#[allow(x<c>_8346)] fn y_8346() {}`; `macro_use` is the `item` row with
@@ -6450,7 +6453,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
         self.assertEqual(self.NON_ASCII_SPACE_8346, (" ", "　", "\u2003", "а", "é"))
         self.assertEqual(self.NON_ASCII_ROWS_8346, (
             "crates/ai-memory-security/src/encryption/mod.rs", "src/lib.rs", "crates/ai-memory-security/src/encryption/probe_8346.rs", "crates/ai-memory-security/src/encryption/escrow.rs",
-            "crates/ai-memory-security/src/encryption/scope/store.rs", "crates/ai-memory-security/src/encryption/scope.rs", "src/test_support.rs",
+            "crates/ai-memory-security/src/encryption/scope/store.rs", "crates/ai-memory-security/src/encryption/scope.rs", "crates/ai-memory-security/src/test_support.rs",
             "src/approvals.rs"))
         self.assertEqual(self.NON_ASCII_SHAPES_8346, (
             ("item", self.NON_ASCII_ROWS_8346), ("use", self.NON_ASCII_ROWS_8346[1:]),
@@ -6753,7 +6756,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
             overrides.update(self.with_module(rel, "", "\n// reader probe 8346\n"))
         with mock.patch.object(sys.modules[__name__], "masked_ascii_source", side_effect=recording):
             Census(self.text, overrides=overrides)
-        for rel in (RUST_SRC, LIB_SRC, SCOPE_SRC, "src/test_support.rs", self.TREE_PROBE, "crates/ai-memory-security/src/encryption/escrow.rs",
+        for rel in (RUST_SRC, LIB_SRC, SCOPE_SRC, "crates/ai-memory-security/src/test_support.rs", self.TREE_PROBE, "crates/ai-memory-security/src/encryption/escrow.rs",
                     "crates/ai-memory-security/src/encryption/scope/store.rs"):
             with self.subTest(read=rel):
                 self.assertIn(rel, seen)
@@ -6782,8 +6785,8 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
                 self.refused(r"src/lib\.rs invokes the macro `(?:r#)?(?:m_8346|a_8346::b_8346)!`",
                              {LIB_SRC: self.lib_mutated("pub mod encryption;\n", "pub mod encryption;\n" + form + "\n")})
             with self.subTest(file="test_support.rs", form=form):
-                self.refused(r"src/test_support\.rs invokes the macro `(?:r#)?(?:m_8346|a_8346::b_8346)!`",
-                             self.with_module("src/test_support.rs", "", "\n" + form + "\n"))
+                self.refused(r"crates/ai-memory-security/src/test_support\.rs invokes the macro `(?:r#)?(?:m_8346|a_8346::b_8346)!`",
+                             self.with_module("crates/ai-memory-security/src/test_support.rs", "", "\n" + form + "\n"))
         live = self.census_signature(self.census)
         census = Census(self.text, overrides=self.with_module("crates/ai-memory-security/src/encryption/escrow.rs", "",
                                                               "\nfn body_8346() { ::m_8346!{}; }\n"))

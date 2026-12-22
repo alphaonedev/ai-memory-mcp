@@ -868,7 +868,16 @@ pub mod encryption;
 // doctor --posture enterprise-federation` and the opt-in
 // `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE` boot gate both
 // consume `evaluate()` here as the single source of truth.
-pub mod enterprise_federation_posture;
+pub mod enterprise_federation_posture {
+    pub use ai_memory_security::enterprise_federation_posture::*;
+
+    /// #10121 — the one hardened-posture test fixture (kept in root shim; refs L4/L5 and #8168 pin).
+    #[cfg(test)]
+    pub(crate) mod hardened_env_fixture_tests;
+
+    #[cfg(test)]
+    mod tests;
+}
 pub mod errors;
 pub mod federation;
 // v0.7.0 L2-5 (issue #670) — forensic evidence bundle assembly +
@@ -1045,7 +1054,7 @@ pub mod role_grounding;
 pub use ai_memory_security::role_grounding_placeholder;
 pub mod secret_screen;
 // v1.0.0 #1961 (R23/R7) — the `asi-hard` hardened, no-disable security posture.
-pub mod security_profile;
+pub use ai_memory_security::security_profile;
 pub mod sequencer;
 // v0.7.x (issue #1174 follow-up #1192 / #1196) — cross-surface
 // substrate state (HMAC override, decompression cap, audit chain,

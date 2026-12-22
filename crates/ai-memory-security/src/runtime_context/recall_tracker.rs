@@ -414,12 +414,7 @@ impl SessionRecallTracker {
     #[cfg(any(test, feature = "test-support"))]
     #[allow(dead_code)]
     #[doc(hidden)]
-    pub fn record_at(
-        &self,
-        session_id: &str,
-        ids: impl IntoIterator<Item = String>,
-        now: Instant,
-    ) {
+    pub fn record_at(&self, session_id: &str, ids: impl IntoIterator<Item = String>, now: Instant) {
         self.record_with_clock(session_id, ids, || now);
     }
 

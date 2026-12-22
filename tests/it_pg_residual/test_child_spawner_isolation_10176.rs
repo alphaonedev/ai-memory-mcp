@@ -49,7 +49,7 @@ use token_scan::{ident_offsets, mask};
 
 /// The one file allowed any number of executable-path calls: it holds the
 /// builder every lib-test child spawner must use.
-const CHOKEPOINT: &str = "src/test_support.rs";
+const CHOKEPOINT: &str = "crates/ai-memory-security/src/test_support.rs";
 
 /// This file: it names the forms it counts, so it cannot pin itself.
 const SELF_FILE: &str = "tests/it_pg_residual/test_child_spawner_isolation_10176.rs";
@@ -755,11 +755,7 @@ const INNER_ROWS: &[Row] = &[Row {
              and the #10176 re-deny of clippy::disallowed_methods after it",
 }];
 
-const EXTERN_ROWS: &[Row] = &[Row {
-    path: "src/governance/deferred_audit/spool_fs.rs",
-    count: 2,
-    reason: "macOS-only ACL reads (acl_get_fd_np, acl_get_entry, acl_free); no process-start symbol",
-}];
+const EXTERN_ROWS: &[Row] = &[];
 
 const ASM_ROWS: &[Row] = &[];
 
@@ -819,37 +815,9 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "audited #1937 spawn of the agent program the operator names on the command line, a program not built from this repo, so outside the #10176 isolation gate; runs the system tool false, true, a binary not built from this repo, so outside the #10176 isolation gate",
     },
     Row {
-        path: "src/encryption/mod.rs",
-        count: 1,
-        reason: "runs the system tool git, a binary not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
-        path: "src/governance/audit/forensic_io.rs",
-        count: 1,
-        reason: "runs the system tool mkfifo, a binary not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
-        path: "src/governance/deferred_audit/spool_fs.rs",
-        count: 2,
-        reason: "runs the system tools mkfifo and chmod, binaries not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
         path: "src/hooks/executor.rs",
         count: 5,
         reason: "audited #1937 spawn of the operator's configured daemon hook command, a program not built from this repo, so outside the #10176 isolation gate; audited #1937 spawn of the operator's configured hook command, a program not built from this repo, so outside the #10176 isolation gate; names a path that does not exist, so no process starts; pins the non-transient spawn error; runs the system tool true, a binary not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
-        path: "src/spawn_audit.rs",
-        count: 4,
-        reason: "the two #1937 audited chokepoints, the only std and tokio Command::new calls of the \
-                 library, with the program a caller argument; and their two unit tests, which build a \
-                 Command for the system tool true and never spawn it. The row proves these four \
-                 expectations exist; it does not prove what a caller's program does once started",
-    },
-    Row {
-        path: "src/test_support.rs",
-        count: 1,
-        reason: "the one #10176 sandboxed test child: re-runs this test binary with an env built from nothing inside a TestSandbox (#10176 gate row)",
     },
     Row {
         path: "tests/acceptance/acceptance_nhi_sqlite.rs",
@@ -1718,8 +1686,8 @@ const SILENCE_ROWS: &[Row] = &[
     },
     Row {
         path: "tests/it_sqlite_http_cli/spawn_gate_pins_10176.rs",
-        count: 9,
-        reason: "pins one libc entry of clippy.toml; names the function, never calls it (#10176); pins the clippy.toml entry ai_memory::spawn_audit::audited_command; names the function, never calls it (#10176); pins the clippy.toml entry ai_memory::spawn_audit::audited_tokio_command; names the function, never calls it (#10176); pins the clippy.toml entry assert_cmd::Command::cargo_bin; names the function, never calls it (#10176); pins the clippy.toml entry assert_cmd::Command::new; names the function, never calls it (#10176); pins the clippy.toml entry assert_cmd::cargo::CommandCargoExt::cargo_bin; names the function, never calls it (#10176); pins the clippy.toml entry libc::vfork; names the function, never calls it (#10176); pins the clippy.toml entry std::process::Command::new; names the function, never calls it (#10176); pins the clippy.toml entry tokio::process::Command::new; names the function, never calls it (#10176)",
+        count: 11,
+        reason: "pins one libc entry of clippy.toml; names the function, never calls it (#10176); pins the clippy.toml entry ai_memory::spawn_audit::audited_command; names the function, never calls it (#10176); pins the clippy.toml entry ai_memory::spawn_audit::audited_tokio_command; names the function, never calls it (#10176); pins the clippy.toml entry ai_memory_security::spawn_audit::audited_command; names the function, never calls it (#10176, Wave 2); pins the clippy.toml entry ai_memory_security::spawn_audit::audited_tokio_command; names the function, never calls it (#10176, Wave 2); pins the clippy.toml entry assert_cmd::Command::cargo_bin; names the function, never calls it (#10176); pins the clippy.toml entry assert_cmd::Command::new; names the function, never calls it (#10176); pins the clippy.toml entry assert_cmd::cargo::CommandCargoExt::cargo_bin; names the function, never calls it (#10176); pins the clippy.toml entry libc::vfork; names the function, never calls it (#10176); pins the clippy.toml entry std::process::Command::new; names the function, never calls it (#10176); pins the clippy.toml entry tokio::process::Command::new; names the function, never calls it (#10176)",
     },
     Row {
         path: "tests/it_sqlite_http_cli/tmp_leak_guard_6122.rs",

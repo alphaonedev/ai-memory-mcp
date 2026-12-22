@@ -114,9 +114,12 @@ const ENV_LOCK_FN_NAMES: [&str; 6] = [
 /// they are already unified. See the module header's scope note.
 const SANCTIONED_OWNERS: [(&str, &str); 8] = [
     // #3523 — THE process-env mutex.
-    ("src/config.rs", "test_env_mutex"),
+    ("crates/ai-memory-security/src/config.rs", "test_env_mutex"),
     // #3517's cohort: AI_MEMORY_AGENT_ID / AI_MEMORY_ADMIN_AGENT_IDS.
-    ("src/identity/mod.rs", "env_var_lock"),
+    (
+        "crates/ai-memory-security/src/identity/mod.rs",
+        "env_var_lock",
+    ),
     ("src/daemon_runtime.rs", "env_var_lock"),
     // Per-module knob cohorts, each disjoint from $HOME.
     ("src/storage/schema_guard.rs", "test_env_lock"),
@@ -129,9 +132,21 @@ const SANCTIONED_OWNERS: [(&str, &str); 8] = [
 /// The two entry points #3523 unified, each with the token its body MUST cite
 /// to prove it delegates one link further down the chain.
 const DELEGATION_CHAIN: [(&str, &str, &str); 3] = [
-    ("src/test_support.rs", "env_lock", "test_env_lock"),
-    ("src/test_support.rs", "env_mutex", "test_env_mutex"),
-    ("src/config.rs", "test_env_lock", "test_env_mutex"),
+    (
+        "crates/ai-memory-security/src/test_support.rs",
+        "env_lock",
+        "test_env_lock",
+    ),
+    (
+        "crates/ai-memory-security/src/test_support.rs",
+        "env_mutex",
+        "test_env_mutex",
+    ),
+    (
+        "crates/ai-memory-security/src/config.rs",
+        "test_env_lock",
+        "test_env_mutex",
+    ),
 ];
 
 fn repo_src_dir() -> PathBuf {
@@ -279,12 +294,20 @@ fn the_two_process_env_lock_paths_delegate_to_one_mutex_3523() {
 /// a `Mutex<()>`; a new owner cannot appear and a converted one cannot revert.
 #[test]
 fn exactly_one_owner_in_the_process_env_lock_family_3523() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let src = repo_src_dir();
     let mut files = Vec::new();
     collect_rs_files(&src, &mut files);
+    if let Ok(entries) = std::fs::read_dir(manifest.join("crates")) {
+        for entry in entries.flatten() {
+            let crate_src = entry.path().join("src");
+            if crate_src.is_dir() {
+                collect_rs_files(&crate_src, &mut files);
+            }
+        }
+    }
     assert!(!files.is_empty(), "no src/**/*.rs files found");
 
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut observed: BTreeSet<String> = BTreeSet::new();
     for file in &files {
         let rel = file
@@ -329,7 +352,7 @@ fn exactly_one_owner_in_the_process_env_lock_family_3523() {
     // the detector matches the defect shape at all) and by the assertion
     // below (which proves the census reached the real tree).
     assert!(
-        observed.contains("src/config.rs::test_env_mutex"),
+        observed.contains("crates/ai-memory-security/src/config.rs::test_env_mutex"),
         "the ONE process-env mutex (`config::test_env_mutex`) was not found; \
          both `config::test_env_lock()` and `test_support::env_lock()` resolve \
          to it (#3523)"

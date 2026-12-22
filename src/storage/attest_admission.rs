@@ -7,10 +7,10 @@
 
 use anyhow::Result;
 
+use crate::models::Memory;
 use ai_memory_security::identity::attest::{
     AttestedWriteAdmission, SyncAttestedWriteLedger, SyncPubkeyLookup, WriteSurface,
 };
-use crate::models::Memory;
 
 /// Local newtype around `&rusqlite::Connection` satisfying the Rust orphan rule
 /// across `ai-memory-security` (L1) and `ai-memory` (L5) (#10749 Wave 2).

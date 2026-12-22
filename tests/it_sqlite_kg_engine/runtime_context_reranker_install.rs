@@ -17,11 +17,23 @@ fn install_and_read_reranker_on_fresh_context() {
     // is first-writer-wins. Exercised on a FRESH instance so it never
     // pollutes the process-global singleton other tests share.
     let ctx = RuntimeContext::default();
-    assert!(ai_memory::reranker::runtime_reranker(&ctx).is_none(), "fresh context has no reranker");
-    ai_memory::reranker::install_runtime_reranker(&ctx, Arc::new(BatchedReranker::new(CrossEncoder::new())));
-    assert!(ai_memory::reranker::runtime_reranker(&ctx).is_some(), "reranker present after install");
+    assert!(
+        ai_memory::reranker::runtime_reranker(&ctx).is_none(),
+        "fresh context has no reranker"
+    );
+    ai_memory::reranker::install_runtime_reranker(
+        &ctx,
+        Arc::new(BatchedReranker::new(CrossEncoder::new())),
+    );
+    assert!(
+        ai_memory::reranker::runtime_reranker(&ctx).is_some(),
+        "reranker present after install"
+    );
     // First-writer-wins (OnceLock): a second install is ignored and
     // does not panic.
-    ai_memory::reranker::install_runtime_reranker(&ctx, Arc::new(BatchedReranker::new(CrossEncoder::new())));
+    ai_memory::reranker::install_runtime_reranker(
+        &ctx,
+        Arc::new(BatchedReranker::new(CrossEncoder::new())),
+    );
     assert!(ai_memory::reranker::runtime_reranker(&ctx).is_some());
 }

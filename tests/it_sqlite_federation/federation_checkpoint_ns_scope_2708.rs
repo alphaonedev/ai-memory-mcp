@@ -59,8 +59,8 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
-use ai_memory::identity::keypair as kp_mod;
 use ai_memory::models::{Checkpoint, CheckpointState, ConditionType};
+use ai_memory_security::identity::keypair as kp_mod;
 
 /// Process-global async mutex — the funnel reads env vars these tests mutate.
 static ENV_LOCK: Mutex<()> = Mutex::const_new(());

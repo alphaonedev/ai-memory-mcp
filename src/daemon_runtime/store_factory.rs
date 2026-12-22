@@ -353,7 +353,10 @@ pub(super) fn maybe_install_cross_encoder(
         // it must never gate the listener coming up.
         let warm = Arc::clone(&reranker);
         std::thread::spawn(move || warm.encoder().warm_up());
-        crate::reranker::install_runtime_reranker(crate::runtime_context::RuntimeContext::global(), reranker);
+        crate::reranker::install_runtime_reranker(
+            crate::runtime_context::RuntimeContext::global(),
+            reranker,
+        );
     } else if cross_encoder_enabled {
         tracing::warn!(
             "serve: tier enables the cross-encoder but no embedder is available — \

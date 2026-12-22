@@ -376,7 +376,9 @@ fn sr3_1087_hnsw_search_caches_valid_ids() {
 #[test]
 fn sr3_1091_session_recency_uses_callback_membership() {
     let source = lf(include_str!("../../src/reranker.rs"));
-    let tracker_source = lf(include_str!("../../src/runtime_context/recall_tracker.rs"));
+    let tracker_source = lf(include_str!(
+        "../../crates/ai-memory-security/src/runtime_context/recall_tracker.rs"
+    ));
     assert!(
         tracker_source.contains("pub fn with_recent_ids<R>("),
         "with_recent_ids callback API must exist post-#1091"

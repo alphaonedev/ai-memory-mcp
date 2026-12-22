@@ -29,7 +29,7 @@
 //! `busy_timeout = 0` on the probe, the read is refused immediately with
 //! `SQLITE_BUSY` — a real, deterministic backend fault, no sleeps, no races.
 
-use ai_memory::identity::attest::{WriteSurface};
+use ai_memory::identity::attest::WriteSurface;
 use ai_memory::identity::verify::AttestLevel;
 use ai_memory::models::Memory;
 use rusqlite::Connection;
@@ -104,8 +104,14 @@ fn locked_db_makes_stamp_attestation_sync_fail_not_demote_to_claimed_3145() {
 
     // Control: with no lock held, the signed write attests.
     let (mut mem, sig) = signed_memory(&kp);
-    let level = ai_memory::storage::attest_admission::stamp_attestation_sync(&probe, &mut mem, AGENT, Some(&sig), WriteSurface::Cli)
-        .expect("unlocked control must succeed");
+    let level = ai_memory::storage::attest_admission::stamp_attestation_sync(
+        &probe,
+        &mut mem,
+        AGENT,
+        Some(&sig),
+        WriteSurface::Cli,
+    )
+    .expect("unlocked control must succeed");
     assert_eq!(
         level,
         AttestLevel::AgentAttested,
@@ -123,8 +129,14 @@ fn locked_db_makes_stamp_attestation_sync_fail_not_demote_to_claimed_3145() {
         .expect("take the write lock");
 
     let (mut mem, sig) = signed_memory(&kp);
-    let err = ai_memory::storage::attest_admission::stamp_attestation_sync(&probe, &mut mem, AGENT, Some(&sig), WriteSurface::Cli)
-        .expect_err("a locked database must FAIL the bound-key lookup, not report 'no key'");
+    let err = ai_memory::storage::attest_admission::stamp_attestation_sync(
+        &probe,
+        &mut mem,
+        AGENT,
+        Some(&sig),
+        WriteSurface::Cli,
+    )
+    .expect_err("a locked database must FAIL the bound-key lookup, not report 'no key'");
     let rendered = format!("{err:#}");
     assert!(
         rendered.contains(AGENT),

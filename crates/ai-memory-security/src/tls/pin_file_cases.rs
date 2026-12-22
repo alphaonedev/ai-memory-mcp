@@ -68,9 +68,7 @@ pub fn valid_pin_line() -> String {
 }
 
 /// Run `f` on a helper thread and give up after [`ROW_DEADLINE`].
-pub fn with_deadline<T: Send + 'static>(
-    f: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
+pub fn with_deadline<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(f());

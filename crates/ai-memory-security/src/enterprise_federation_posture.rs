@@ -15,7 +15,6 @@ use crate::security_profile::{is_falsy, is_truthy};
 pub mod pg_data_tier;
 pub use pg_data_tier::{CONTROL_DATA_TIER, LivePgDataTierObservation};
 
-
 /// The one certified posture name this module (and `doctor --posture`)
 /// recognises.
 pub const POSTURE_ENTERPRISE_FEDERATION: &str = "enterprise-federation";
@@ -153,4 +152,3 @@ pub fn resolve_enterprise_federation_posture_required() -> anyhow::Result<bool> 
 pub fn enterprise_federation_posture_required() -> bool {
     resolve_enterprise_federation_posture_required().unwrap_or(true)
 }
-

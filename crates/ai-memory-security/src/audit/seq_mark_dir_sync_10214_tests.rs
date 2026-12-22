@@ -46,7 +46,7 @@ fn create_seq_mark_dir_sync_failure_is_returned_not_swallowed_10214() {
     let _reset = armed();
     let dir = tempfile::TempDir::new().expect("scratch dir");
     let mark = dir.path().join(MARK_NAME);
-    seam::inject_step_errno(seam::Step::DirSync, libc::EIO);
+    seam::inject_step_errno(seam::Step::DirSync, seam::ERRNO_EIO);
 
     let err = create_seq_mark(&mark, VALUE)
         .err()
@@ -59,13 +59,13 @@ fn create_seq_mark_dir_sync_failure_is_returned_not_swallowed_10214() {
              its directory {} failed ({}), so it may not survive a crash (#10214)",
             mark.display(),
             dir.path().display(),
-            std::io::Error::from_raw_os_error(libc::EIO)
+            std::io::Error::from_raw_os_error(seam::ERRNO_EIO)
         )
     );
     assert_eq!(
         err.downcast_ref::<crate::models::fs_durability::NotDurable>()
             .and_then(crate::models::fs_durability::NotDurable::raw_os_error),
-        Some(libc::EIO)
+        Some(seam::ERRNO_EIO)
     );
     // After state: the complete new record, never a partial file.
     assert_eq!(

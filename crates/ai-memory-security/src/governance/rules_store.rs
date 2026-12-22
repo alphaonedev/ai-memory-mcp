@@ -43,9 +43,7 @@ pub use crud::{
 };
 use rusqlite::{Connection, params};
 pub use signing::{canonical_bytes, canonical_bytes_for_signing, verify_rule_signature};
-pub use types::{
-    ATTEST_OPERATOR_SIGNED, OPERATOR_PUBKEY_KEYGEN_FILE, OPERATOR_PUBKEY_LEGACY_FILE,
-};
+pub use types::{ATTEST_OPERATOR_SIGNED, OPERATOR_PUBKEY_KEYGEN_FILE, OPERATOR_PUBKEY_LEGACY_FILE};
 pub use types::{OPERATOR_SIGNED_ATTEST_LEVEL, Rule, RuleEnforcement};
 
 /// List only the rules of `kind` that are enabled AND pass the L1-6
