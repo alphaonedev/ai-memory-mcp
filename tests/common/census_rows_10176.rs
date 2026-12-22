@@ -458,7 +458,6 @@ pub(crate) const ENV_NAME_ROWS: &[(&str, usize, &str)] = &[
     ("crates/ai-memory-security/src/security_profile.rs", 8, R_ENV_NAME),
     ("crates/ai-memory-security/src/test_support.rs", 17, R_ENV_NAME),
     ("crates/ai-memory-security/src/transit_encryption.rs", 1, R_ENV_NAME),
-    ("crates/ai-memory-store-postgres/src/postgres/delete_link_owner_9466_tests.rs", 1, R_ENV_NAME),
     ("crates/ai-memory-store-sqlite/src/erasure/mod.rs", 2, R_ENV_NAME),
     ("crates/ai-memory-store-sqlite/src/storage/schema_guard.rs", 3, R_ENV_NAME),
     ("crates/ai-memory-test-support/src/proptest_guard.rs", 1, R_ENV_NAME),

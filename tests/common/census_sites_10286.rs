@@ -659,7 +659,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ]),
     ("crates/ai-memory-store-postgres/src/postgres/delete_link_owner_9466_tests.rs", &[
         "17a7196f0e3c32e7374fab53e2e45007",
-        "0cdb8d610d33640c0e33688087443754",
     ]),
     ("crates/ai-memory-store-postgres/src/postgres/tests_part2.rs", &[
         "a989ace46c1e2e2df9900e6b5fb305c0",
