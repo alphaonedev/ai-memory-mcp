@@ -653,6 +653,7 @@ fn resolve_audit_path_with_override_returns_source_tag() {
 
 #[test]
 fn seq_mark_read_open_advance_record_and_boot_refusal_cover_branches() {
+    let _g = super::super::sink_test_lock();
     let msg = super::super::boot_refusal_message(&anyhow::anyhow!("boom"));
     assert!(msg.contains("refusing to start") && msg.contains("boom"));
     super::super::warn_attestation_reserved_once(5);
