@@ -778,11 +778,12 @@ fn every_read_only_tool_calls_the_read_funnel_or_is_allowlisted_3549() {
     // Phase 3A (#10749): `export_reflection.rs` delegates its read funnel to
     // `sqlite_reflection_export::sealed_recheck`, which calls
     // `is_readable_on_query` directly on every member read and re-check.
-    let reflection_export_path = concat!("src", "/storage/sqlite_reflection_export.rs");
+    let reflection_export_path =
+        "crates/ai-memory-store-sqlite/src/storage/sqlite_reflection_export.rs";
     let reflection_export_src =
         strip_line_comments(&production_part(&read(reflection_export_path)));
     assert!(
-        reflection_export_src.contains("pub(crate) fn read_and_recheck_unsealed_default")
+        reflection_export_src.contains("pub fn read_and_recheck_unsealed_default")
             && reflection_export_src.contains("is_readable_on_query"),
         "#3549: {reflection_export_path} must delegate to is_readable_on_query"
     );

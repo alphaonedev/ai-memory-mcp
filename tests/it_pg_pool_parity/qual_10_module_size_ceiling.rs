@@ -488,7 +488,7 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // ceiling. MEASURED 35_221 on the assembled tree. Never lower.
     // Ceiling 35_200 -> 35_300 (+79 headroom, lockstep — the crossing commit
     // bumps).
-    ("src/storage/mod.rs", 950), /* 2026-12-18 (Wave 2 Phase 3B #10749): decomposed storage/mod.rs (35,241 LOC) into 41 cohesive <= 900 LOC domain submodules + storage/mod_tests/ (12 <= 900 LOC test parts); mod.rs facade shrinks from 35,241 -> ~890 LOC (ceiling ratcheted 35,400 -> 950). */
+    ("crates/ai-memory-store-sqlite/src/storage/mod.rs", 950), /* 2026-12-18 (Wave 2 Phase 3B #10749): decomposed storage/mod.rs (35,241 LOC) into 41 cohesive <= 900 LOC domain submodules + storage/mod_tests/ (12 <= 900 LOC test parts); mod.rs facade shrinks from 35,241 -> ~890 LOC (ceiling ratcheted 35,400 -> 950). */
     // 2026-07-21 (#1802 R-05 S1) — NEW submodule extracted from
     // storage/mod.rs (doctor / observability probes). Measured 698;
     // ceiling 800 (+102). 2026-09-12 (#3655 sync watermark probe): the
@@ -497,7 +497,7 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // three cursors against the probe time) replace the 24-line
     // `doctor_max_sync_skew_secs`; MEASURED 816. Never lower the 800 floor.
     // Ceiling 800 -> 900 (+84 headroom, lockstep).
-    ("src/storage/doctor.rs", 1_000),
+    ("crates/ai-memory-store-sqlite/src/storage/doctor.rs", 1_000),
     // 2026-06-10 (#1579 B6/F5.6, storage lane) — the embed-backfill
     // sweep converted from whole-backlog materialisation to a bounded
     // drain loop over `get_unembedded_ids_batch` (+ the no-progress
@@ -1618,7 +1618,10 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // 2026-07-17 (#2167 S1): the v84 embedding_space migration arm + SCHEMA
     // column doc land migrations.rs at 5_446; ceiling 5_450 (+4 headroom).
     // Additive ALTER-ADD-COLUMN migration only.
-    ("src/storage/migrations.rs", 7_400), /* 2026-09-13 (#3655 review rework, v99 `sync_peer_contact`): the v99 include_str const, `migrate_v99`, the literalised v98 arm plus the new tip arm land migrations.rs at MEASURED 7_309 (`wc -l` after `cargo fmt`). Ceiling 7_300 -> 7_400 (+91 headroom, lockstep, never lower). PRIOR: */
+    (
+        "crates/ai-memory-store-sqlite/src/storage/migrations.rs",
+        7_400,
+    ), /* 2026-09-13 (#3655 review rework, v99 `sync_peer_contact`): the v99 include_str const, `migrate_v99`, the literalised v98 arm plus the new tip arm land migrations.rs at MEASURED 7_309 (`wc -l` after `cargo fmt`). Ceiling 7_300 -> 7_400 (+91 headroom, lockstep, never lower). PRIOR: */
     /* 2026-09-03 (#3344 v96 embed_skip rung merged onto the #3419 v95 rung): the merge result lands migrations.rs at 7_007 — neither side alone breached 6_930; 7_300 leaves room for the #3464 v97 rung. Prior: */
     /* 2026-09-02 (#3419 attested-write replay ledger): the v95 `MIGRATION_V95_SQLITE` include + the `attested_write_ledger` bootstrap-SCHEMA table + index + the v95 ladder arm (and the literalisation of the settled v94 arm) grow this file to MEASURED 6_828. Ceiling 6_780 -> 6_930 (+102 headroom, lockstep, never lower). PRIOR: 2026-08-30 (#2555 schema_version poison guard): the `MAX_SCHEMA_VERSION` const + `max_schema_version()` accessor, the bootstrap-SCHEMA CHECK, the poison pre-check in `migrate()`, the v92 rebuild arm + `MIGRATION_V92_SQLITE` const, and the `schema_version_ceiling_ssot_2555` / `fresh_schema_version_is_bounded_2555` unit tests grow this file to MEASURED 6_690. Ceiling 6_640 -> 6_780 (+90 headroom, lockstep, never lower). PRIOR: 2026-08-30 (#3172 schema-masks-data-loss gate): the `lineage_integrity_watermark` bootstrap SCHEMA table grows this file to MEASURED 6_541 (the enforce gate itself lives in db::open/connection.rs + schema_integrity.rs, not here). Ceiling 6_540 -> 6_640 (+99 headroom, lockstep, never lower). PRIOR: 2026-08-25 (#3221 rebase onto 5cb2dc31): MEASURED 6_463. Ceiling 6_400 -> 6_540 (+77 headroom). Never lower a floor. */
     // llm.rs bumped 3_500 → 5_200 by FX-D2 to accommodate PERF-9

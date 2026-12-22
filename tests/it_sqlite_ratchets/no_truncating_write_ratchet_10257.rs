@@ -93,7 +93,7 @@ const ALLOWLIST: &[(&str, usize, &str)] = &[
         "operator CLI `deref --out PATH` writing dereferenced content to operator-chosen output path (src/cli/offload.rs:129)",
     ),
     (
-        "src/erasure/store.rs",
+        "crates/ai-memory-store-sqlite/src/erasure/store.rs",
         2,
         "temp-dir-then-rename erasure bundle publish: writes shard and manifest inside unique tmp_dir, fsyncs both + tmp_dir, then renames dir (src/erasure/store.rs:420,431)",
     ),

@@ -49,7 +49,7 @@ use crate::cfg_test_modules;
 use crate::token_scan;
 use token_scan::{ident_offsets, mask};
 
-const FEDERATION_MERGE: &str = "src/storage/federation_merge.rs";
+const FEDERATION_MERGE: &str = "crates/ai-memory-store-sqlite/src/storage/federation_merge.rs";
 
 /// `(file, pinned count of the bare token `merge_inbound`, disposition)`.
 const ALLOWED: &[(&str, usize, &str)] = &[
@@ -74,7 +74,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "the unchecked `db::merge_inbound` wrapper definition",
     ),
     (
-        "src/storage/mod.rs",
+        "crates/ai-memory-store-sqlite/src/storage/mod.rs",
         1,
         "pub use re-export of `db::merge_inbound` from `storage::federation_merge`",
     ),

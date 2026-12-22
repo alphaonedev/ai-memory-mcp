@@ -122,7 +122,7 @@ ALLOW_FOR_ADMIN = ALLOW_DIR / 'for-admin-bypass.txt'
 CHECKED_LITERAL_SCRIPT = ROOT / 'scripts' / 'tests' / 'for-admin-checked-literal-3943.py'
 WRITE_TXN_SCRIPT = ROOT / 'scripts' / 'check-sqlite-write-txn-immediate.py'
 HARNESS_SCRIPT = ROOT / 'scripts' / 'tests' / 'gate-production-3623.py'
-WRITE_TXN_HOME = 'src/storage/connection.rs'
+WRITE_TXN_HOME = 'crates/ai-memory-store-sqlite/src/storage/connection.rs'
 
 FOR_AGENT = 'CallerContext::for_agent'
 FOR_ADMIN = 'CallerContext::for_admin'

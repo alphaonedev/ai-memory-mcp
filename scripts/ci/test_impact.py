@@ -176,7 +176,7 @@ FOUNDATIONAL_PATTERNS = (
     # being split into src/storage/ submodules - the whole directory
     # stays foundational so the split never weakens the "storage changes
     # force the full suite" invariant.
-    "src/storage/*", "migrations/*",
+    "src/storage/*", "crates/ai-memory-store-sqlite/src/storage/*", "migrations/*",
     # SAL trait AND all adapters/submodules touch store consumers. A
     # basename heuristic cannot track cross-backend security contracts.
     "src/store/*",
@@ -559,7 +559,7 @@ def run_self_test():
     check("src/lib.rs is foundational", "yes", yes_no(is_foundational("src/lib.rs")))
     check("src/validate.rs is foundational", "yes", yes_no(is_foundational("src/validate.rs")))
     check("src/validate/identity.rs is foundational", "yes", yes_no(is_foundational("src/validate/identity.rs")))
-    check("migrations.rs is foundational", "yes", yes_no(is_foundational("src/storage/migrations.rs")))
+    check("migrations.rs is foundational", "yes", yes_no(is_foundational("crates/ai-memory-store-sqlite/src/storage/migrations.rs")))
     check("handlers/memories.rs is NOT foundational", "no", yes_no(is_foundational("src/handlers/memories.rs")))
     check("handlers/admin.rs IS foundational", "yes", yes_no(is_foundational("src/handlers/admin.rs")))
     check(

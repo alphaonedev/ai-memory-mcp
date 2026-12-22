@@ -8,7 +8,7 @@
 # See the arm (d) header in scripts/check-test-env-lock.sh.
 0 6 src/background/atomise_worker.rs
 0 7 src/background/auto_tag_worker.rs
-0 2 src/checkpoints/mod.rs
+0 2 crates/ai-memory-store-sqlite/src/checkpoints/mod.rs
 0 3 src/cli/agents/pending_tests.rs
 0 2 src/cli/audit/witness_isolation_10117_tests.rs
 0 4 src/cli/backup/tests/core_tests.rs
@@ -29,9 +29,9 @@
 0 5 src/cli/store.rs
 0 1 src/cli/test_utils.rs
 0 4 src/cli/verify.rs
-0 3 src/confidence/decay.rs
-0 4 src/confidence/mod.rs
-0 9 src/confidence/shadow.rs
+0 3 crates/ai-memory-store-sqlite/src/confidence/decay.rs
+0 4 crates/ai-memory-store-sqlite/src/confidence/mod.rs
+0 9 crates/ai-memory-store-sqlite/src/confidence/shadow.rs
 0 32 src/config/caps_and_tiers_tests.rs
 0 1 src/config/env_consts.rs
 0 6 src/config/macos_and_boot_tests.rs
@@ -51,7 +51,7 @@
 0 2 src/embeddings.rs
 0 34 src/enterprise_federation_posture.rs
 0 2 src/enterprise_federation_posture/hardened_env_fixture_tests.rs
-0 11 src/erasure/mod.rs
+0 11 crates/ai-memory-store-sqlite/src/erasure/mod.rs
 0 1 src/federation/identity/credential.rs
 0 1 src/federation/identity/inventory.rs
 0 4 src/federation/identity/resolver.rs
@@ -88,7 +88,7 @@
 5 10 src/mcp/tools/promote.rs
 0 9 src/mcp/tools/recall_tests.rs
 0 2 src/mcp/tools/rule_list.rs
-0 1 src/observations/gc.rs
+0 1 crates/ai-memory-store-sqlite/src/observations/gc.rs
 0 6 src/recover/durability.rs
 0 11 src/recover/transcript_paths.rs
 0 25 src/security_profile.rs
@@ -96,7 +96,7 @@
 0 4 src/storage/mod_tests/part_01_tests.rs
 0 1 src/storage/mod_tests/part_10_tests.rs
 1 4 src/storage/mod_tests/part_11_tests.rs
-0 3 src/storage/schema_guard.rs
+0 3 crates/ai-memory-store-sqlite/src/storage/schema_guard.rs
 0 10 src/store_url.rs
 0 2 src/subscriptions.rs
 0 4 src/test_support.rs
