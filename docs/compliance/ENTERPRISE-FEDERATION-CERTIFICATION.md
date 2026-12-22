@@ -2568,3 +2568,20 @@ ruling, ratified under adversarial review.
 ### Amendment 2026-12-21
 
 - path: src/federation/applied_wake.rs
+
+### Amendment 2026-12-21
+
+- id: AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS
+- id: AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT
+- path: crates/ai-memory-core/src/models/federation_store_dto.rs
+- path: crates/ai-memory-core/src/models/peer_posture.rs
+- path: crates/ai-memory-core/src/models/reflection_cap.rs
+- path: crates/ai-memory-core/src/models/security_floor_flags.rs
+- path: src/federation/outbound_scope/policy.rs
+- path: src/federation/outbound_scope_tests.rs
+- path: src/federation/peer_posture.rs
+- path: src/federation/quorum.rs
+- path: src/models/federation_store_dto.rs
+- path: src/models/peer_posture.rs
+- path: src/models/reflection_cap.rs
+- path: src/models/security_floor_flags.rs

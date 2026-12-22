@@ -358,11 +358,17 @@ pub(crate) fn open_dir_readonly(dir: &Path) -> std::io::Result<std::fs::File> {
 }
 
 /// Test-seam errno constants shared with unit-test modules (#10355).
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 pub const ERRNO_EIO: i32 = libc::EIO;
+/// Test-seam errno constant shared with unit-test modules (#10355) (non-Unix fallback).
+#[cfg(all(not(unix), any(test, feature = "test-support")))]
+pub const ERRNO_EIO: i32 = 5;
 /// Test-seam errno constant shared with unit-test modules (#10355).
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 pub const ERRNO_ENOSPC: i32 = libc::ENOSPC;
+/// Test-seam errno constant shared with unit-test modules (#10355) (non-Unix fallback).
+#[cfg(all(not(unix), any(test, feature = "test-support")))]
+pub const ERRNO_ENOSPC: i32 = 28;
 
 /// Reject world-writable directories. Returns `Ok(())` if the path
 /// doesn't exist yet (we'll create it secure) or if it's safely

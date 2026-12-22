@@ -65,7 +65,7 @@ const MCP_DISPATCH_WRAPPERS: &str = "dispatch_wrappers.rs";
 const MCP_DISPATCH: &str = "dispatch.rs";
 const LIB: &str = "src/lib.rs";
 const ROUTES: &str = "src/handlers/routes.rs";
-const VISIBILITY: &str = "src/visibility.rs";
+const VISIBILITY: &str = "crates/ai-memory-core/src/visibility.rs";
 const AUTHORITY: &str = "src/identity/authority.rs";
 const ALLOWLIST: &str = "tests/authority_boundary_3549_allowlist.txt";
 

@@ -1015,9 +1015,9 @@ pub mod governance;
 // `crate::permissions::*` paths used elsewhere in the codebase.
 // To be removed in a future cleanup once all callsites migrate
 // to `crate::governance::*`.
+pub use ai_memory_core::profile;
 #[allow(dead_code)]
 pub use governance as permissions;
-pub mod profile;
 // v0.7 Track K, Task K8 — per-agent rate limits + storage caps.
 // `agent_quotas` table backs three counters (memories/day, storage
 // bytes, links/day) consulted by the store_memory + memory_link write

@@ -383,7 +383,7 @@ fs-notify = ["dep:notify", "ai-memory-core/fs-notify"]
 # pure-Rust HNSW backend on any load/smoke failure. cfg(feature)
 # consumers: `src/vectorlite.rs`, `src/lib.rs`, `src/hnsw.rs`,
 # `tests/vectorlite_1860.rs` (arch-11 audit).
-vectorlite = ["rusqlite/load_extension"]
+vectorlite = ["rusqlite/load_extension", "ai-memory-core/vectorlite"]
 
 [dev-dependencies]
 ai-memory = { path = ".", features = ["test-support"] }

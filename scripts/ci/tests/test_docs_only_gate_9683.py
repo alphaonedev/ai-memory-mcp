@@ -159,9 +159,9 @@ EXPECTED = {
         ]},
         "tests": {
             "per-tool ceiling (1500 tokens cl100k_base)":
-                ["cargo test --locked --lib sizes::tests::no_tool_exceeds_1500_tokens -- --exact"],
+                ["cargo test --locked --test it_sqlite_core sizes_tests::no_tool_exceeds_1500_tokens -- --exact"],
             "full-profile honest range (5K–8K cl100k_base)":
-                ["cargo test --locked --lib sizes::tests::full_profile_total_in_honest_measured_range"],
+                ["cargo test --locked --test it_sqlite_core sizes_tests::full_profile_total_in_honest_measured_range"],
             "doctor --tokens default-profile-is-core":
                 ["cargo test --locked --lib cli::doctor::tests::run_tokens_human_default_profile_is_core"],
         },

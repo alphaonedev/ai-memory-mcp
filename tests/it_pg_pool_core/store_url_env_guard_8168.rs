@@ -4839,7 +4839,7 @@ fn brackets(t: &[Tok]) -> (Vec<Option<usize>>, Vec<bool>) {
 /// [`MACRO_BODY_WHY`]); a static whose live reason is another, or whose
 /// type reaches a name the pin cannot read, does not take the row.
 const PERMISSIONS_STATE_RS: &str = "src/config/permissions_state.rs";
-const DEFAULT_NAMESPACE_RS: &str = "src/models/default_namespace.rs";
+const DEFAULT_NAMESPACE_RS: &str = "crates/ai-memory-core/src/models/default_namespace.rs";
 
 const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
@@ -4864,7 +4864,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "a schemars RootSchema: plain schema data built once",
     ),
     (
-        "src/durability/snapshot_fs.rs",
+        "crates/ai-memory-core/src/durability/snapshot_fs.rs",
         "HOOK",
         "type=71d95840 src::durability::snapshot_fs::seam::Hook=8a434667 src::durability::snapshot_fs::seam::Point=3f4c9617",
         "TraitObject",
@@ -4969,7 +4969,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "a thread-local pair of std mpsc channel ends: a test pause, not a lock",
     ),
     (
-        "src/models/tokens.rs",
+        "crates/ai-memory-core/src/models/tokens.rs",
         "BPE",
         "type=16315d13",
         r#"Foreign { root: "tiktoken_rs", name: "CoreBPE" }"#,
@@ -7107,7 +7107,10 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     (DEFAULT_NAMESPACE_RS, "GATE_LOCK"),
     ("src/config/shape/detector.rs", "BOOT_ASSESSMENT"),
     ("src/corroboration/config.rs", "BOOT_CONFIG"),
-    ("src/models/embedding_contract.rs", "ACTIVE_EMBEDDING_SPACE"),
+    (
+        "crates/ai-memory-core/src/models/embedding_contract.rs",
+        "ACTIVE_EMBEDDING_SPACE",
+    ),
     ("src/embeddings.rs", "CACHE_TEST_LOCK"),
     ("src/embeddings.rs", "QUERY_EMBED_CACHE"),
     ("src/embeddings/test_hold_hook.rs", "HOLDS"),

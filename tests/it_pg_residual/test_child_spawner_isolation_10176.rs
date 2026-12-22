@@ -771,12 +771,12 @@ const PATH_OUTSIDE_ROWS: &[Row] = &[
 
 const DOCTEST_ROWS: &[Row] = &[
     Row {
-        path: "src/harness.rs",
+        path: "crates/ai-memory-core/src/harness.rs",
         count: 1,
         reason: "Harness::detect value asserts; starts no process",
     },
     Row {
-        path: "src/models/namespace.rs",
+        path: "crates/ai-memory-core/src/models/namespace.rs",
         count: 3,
         reason: "namespace_depth, namespace_parent and namespace_ancestors value asserts; start no process",
     },
