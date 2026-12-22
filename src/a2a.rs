@@ -67,10 +67,9 @@ pub const AGENT_CARD_PATH: &str = "/.well-known/agent-card.json";
 pub const A2A_INBOX_SUBJECT: &str = "A2A SendMessage";
 
 /// System metadata key: the AUTHENTICATED agent id the inbound content is
-/// attributed to. Key name and value conventions are defined by #8443 (role
-/// grounding); stamped directly here until that module lands on the chain.
-// #8443/#8449 own the swap to the role-grounding key; whichever lands second does the swap.
-pub const META_CONTENT_PRINCIPAL: &str = "content_principal"; // key defined by #8443
+/// attributed to. Re-exported from [`crate::role_grounding`] (#8443/#8682) so
+/// there is a single source of truth for the key.
+pub use crate::role_grounding::META_CONTENT_PRINCIPAL;
 /// System metadata key: the remote-chosen role string, an UNTRUSTED label.
 pub const META_A2A_ROLE: &str = "a2a_role";
 
@@ -197,14 +196,18 @@ pub use rpc::{
 
 /// The system metadata stamped onto the inbox memory at formation:
 /// `content_principal` is the AUTHENTICATED agent id (from the credential,
-/// never a header or the body) and `a2a_role` the remote-chosen role label.
+/// never a header or the body), validated and stamped via #8443
+/// [`crate::role_grounding`], and `a2a_role` is the remote-chosen role label.
 #[must_use]
 pub fn system_stamp(authenticated_agent: &str, role: &str) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(
-        META_CONTENT_PRINCIPAL.to_string(),
-        Value::String(authenticated_agent.to_string()),
-    );
+    let mut metadata = Value::Object(Map::new());
+    let principal =
+        crate::role_grounding::ContentPrincipal::from_agent_id_or_unknown(authenticated_agent);
+    crate::role_grounding::stamp_content_principal(&mut metadata, &principal);
+    let mut m = match metadata {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    };
     m.insert(META_A2A_ROLE.to_string(), Value::String(role.to_string()));
     m
 }

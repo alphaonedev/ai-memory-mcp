@@ -72,12 +72,6 @@ pub(super) fn persist_notify(
     if let Some(wt) = why_trace {
         metadata[param_names::WHY_TRACE] = json!(wt);
     }
-    // #8444: system stamps win over any same-named key.
-    if let Some(stamp) = system_metadata {
-        for (k, v) in stamp {
-            metadata[k.as_str()] = v.clone();
-        }
-    }
     // #8443 (arXiv 2610.38209) - the payload is the SENDER's content, not
     // the recipient's: record the principal so a quoted "user:" turn inside
     // it can never be read as the recipient owner's instruction. A note a
@@ -87,6 +81,13 @@ pub(super) fn persist_notify(
             &mut metadata,
             &crate::role_grounding::ContentPrincipal::from_agent_id_or_unknown(sender),
         );
+    }
+    // #8444/#8682: system stamps win over any same-named key, including the
+    // #8443 sender stamp above.
+    if let Some(stamp) = system_metadata {
+        for (k, v) in stamp {
+            metadata[k.as_str()] = v.clone();
+        }
     }
 
     let mem = Memory {
