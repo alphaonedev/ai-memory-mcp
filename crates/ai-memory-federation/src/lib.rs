@@ -19,12 +19,12 @@
 #![deny(clippy::disallowed_methods)]
 
 // Shared L0/L1/L2/L3b constants re-exported for federation modules.
+#[cfg(test)]
+pub(crate) use ai_memory_core::inbox_namespace;
 pub(crate) use ai_memory_core::{
     INBOX_NAMESPACE_PREFIX, LEGACY_INBOX_NAMESPACE_PREFIX, META_KEY_AGENT_ID, SECS_PER_DAY,
     SECS_PER_HOUR, SECS_PER_WEEK,
 };
-#[cfg(test)]
-pub(crate) use ai_memory_core::inbox_namespace;
 pub(crate) use ai_memory_ml::{HEADER_CONTENT_TYPE, MIME_JSON};
 pub(crate) use ai_memory_security::HEADER_AGENT_ID;
 pub(crate) const HEADER_API_KEY: &str = "x-api-key";

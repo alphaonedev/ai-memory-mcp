@@ -124,7 +124,10 @@ const SANCTIONED_OWNERS: [(&str, &str); 8] = [
     // Per-module knob cohorts, each disjoint from $HOME.
     ("src/storage/schema_guard.rs", "test_env_lock"),
     ("src/cli/governance_install_defaults.rs", "env_lock"),
-    ("src/federation/push_dlq/tests.rs", "env_lock"),
+    (
+        "crates/ai-memory-federation/src/push_dlq/tests.rs",
+        "env_lock",
+    ),
     ("src/erasure/mod.rs", "env_lock"),
     ("src/recover/durability.rs", "env_lock"),
 ];

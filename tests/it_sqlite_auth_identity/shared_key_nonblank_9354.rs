@@ -267,27 +267,27 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
         "unrelated: metadata row",
     ),
     (
-        "src/federation/shared_source.rs",
+        "crates/ai-memory-federation/src/shared_source.rs",
         "assert_eq!(source.key.peers.len(), 1, \"one peer\");",
         "unrelated: shared-source binding key",
     ),
     (
-        "src/federation/shared_source.rs",
+        "crates/ai-memory-federation/src/shared_source.rs",
         "if !flag_urls.iter().eq(source.key.peers.keys()) {",
         "unrelated: shared-source binding key",
     ),
     (
-        "src/federation/shared_source.rs",
+        "crates/ai-memory-federation/src/shared_source.rs",
         "keys.push((source.key.clone(), source.digest_line()));",
         "unrelated: shared-source binding key",
     ),
     (
-        "src/federation/shared_source.rs",
+        "crates/ai-memory-federation/src/shared_source.rs",
         "let binding = source.key.peers.values().next().expect(\"one peer\");",
         "unrelated: shared-source binding key",
     ),
     (
-        "src/federation/shared_source.rs",
+        "crates/ai-memory-federation/src/shared_source.rs",
         "source: source.key.peers.len(),",
         "unrelated: shared-source binding key",
     ),

@@ -18,7 +18,7 @@
 1 src/coordination_guard.rs
 1 src/daemon_runtime.rs
 7 src/encryption/mod.rs
-3 src/federation/identity/resolver.rs
+3 crates/ai-memory-federation/src/identity/resolver.rs
 4 src/handlers/federation_receive/tests/mod.rs
 3 src/handlers/tests/harness.rs
 1 src/identity/attest.rs

@@ -356,8 +356,8 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "e13cc35fbd4ef9deaddcf7cd62ae2567",
         "bf34a7345d83d8fe27d6db5287065dcc",
         "2b489940ec9ae32d0717adbc93b9e643",
-        "61f0f13e3b24fa671b156b640f6d2f11",
-        "be4ca8b58c25fefc459e2eab2a6d485c",
+        "ad13bfb0fd69b91ac70e2354834e195b",
+        "ae8fa570201fbd68a1346c181dcf5229",
         "25123071d72f8825915a5e935c8698fe",
         "f394fe97bd83b546b844d4d3da94807b",
         "04a2c5ce1ed5198e50a41b8d0f2e8af1",
@@ -1114,16 +1114,16 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/daemon_runtime_10292_tests.rs", &[
         "a6580e9398086bbe8cfed890ef918f89",
     ]),
-    ("src/enterprise_federation_posture.rs", &[
-        "61f539b71bdb88701e919003a442bda5",
-        "d43bab67a6067075ae06061c45c39033",
-        "e16ab3d1e306cff5653e96341b78de2e",
-    ]),
     ("src/enterprise_federation_posture/hardened_env_fixture_tests.rs", &[
         "062ce5dda8422008273dd0b5923b61d6",
         "062ce5dda8422008273dd0b5923b61d6",
         "c410a919b168064880a52a6b2aeeebce",
         "7578cbac85b1a089716479a0579741d2",
+    ]),
+    ("src/enterprise_federation_posture/tests.rs", &[
+        "61f539b71bdb88701e919003a442bda5",
+        "d43bab67a6067075ae06061c45c39033",
+        "e16ab3d1e306cff5653e96341b78de2e",
     ]),
     ("src/failure_hook_tests/mod.rs", &[
         "124f2f498ed99de31d940f972a9aa885",

@@ -588,6 +588,7 @@ fn http_route_registrations_live_only_in_the_router_builder_3549() {
             .unwrap_or_default();
         if r.ends_with("/tests.rs")
             || r.contains("/tests/")
+            || r.contains("/federation_root_tests/")
             || stem.ends_with("_tests")
             || stem.starts_with("tests_")
         {
@@ -606,7 +607,9 @@ fn http_route_registrations_live_only_in_the_router_builder_3549() {
 #[test]
 fn http_exempt_paths_are_exactly_the_allowlist_3549() {
     let mut consts = parse_route_consts(&read(ROUTES));
-    consts.extend(parse_route_consts(&read("src/federation/wire_consts.rs")));
+    consts.extend(parse_route_consts(&read(
+        "crates/ai-memory-federation/src/wire_consts.rs",
+    )));
     let shape = parse_router(&read(LIB));
     let registered: BTreeSet<String> = shape
         .route_consts

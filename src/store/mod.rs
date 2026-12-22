@@ -8,13 +8,10 @@
 //! Concrete `SQLite` / `PostgreSQL` adapters (`sqlite`, `postgres`,
 //! `postgres_*`, `embed_cas`, and `sal_notify_hooks`) remain here in L3b.
 
-#![allow(dead_code, unused_imports)]
+#![allow(dead_code)]
 #![allow(clippy::doc_lazy_continuation)]
 
 // ---- Backend-agnostic Phase 3A SAL leaf modules (always compiled) ----------
-pub(crate) use ai_memory_sal::sal_a2a;
-pub(crate) use ai_memory_sal::sal_admission_hook;
-pub(crate) use ai_memory_sal::sal_attest;
 pub(crate) use ai_memory_sal::sal_bulk_row_error;
 pub(crate) use ai_memory_sal::sal_curator_reports;
 pub(crate) use ai_memory_sal::sal_embed;
@@ -22,21 +19,14 @@ pub(crate) use ai_memory_sal::sal_hooks;
 pub(crate) mod sal_notify_hooks;
 pub(crate) use ai_memory_sal::sal_portability;
 pub(crate) use ai_memory_sal::sal_portability_dto;
-pub(crate) use ai_memory_sal::sal_quarantine;
 #[allow(unused_imports)]
 pub(crate) use ai_memory_sal::sal_record_stop;
 pub(crate) use ai_memory_sal::sal_reflect;
-pub(crate) use ai_memory_sal::sal_routine_plan;
-pub(crate) use ai_memory_sal::sal_schema;
+#[cfg(test)]
 pub(crate) use ai_memory_sal::sal_signals;
-pub(crate) use ai_memory_sal::sal_signing;
 #[allow(unused_imports)]
 pub(crate) use ai_memory_sal::sal_snapshot_file;
-pub(crate) use ai_memory_sal::sal_sql_consts;
-pub(crate) use ai_memory_sal::sal_sync_seq;
 pub(crate) use ai_memory_sal::sal_transcript;
-pub(crate) use ai_memory_sal::sal_types;
-pub(crate) use ai_memory_sal::sal_workflows;
 
 #[cfg(feature = "sal")]
 pub use ai_memory_sal::identity_sal;

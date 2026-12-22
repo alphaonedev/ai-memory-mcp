@@ -134,11 +134,11 @@ const LOADER_SITES: &[(&str, &str)] = &[
          federation domain tag",
     ),
     (
-        "src/federation/peer.rs",
+        "crates/ai-memory-federation/src/peer.rs",
         "federation POST request signing (same wire format and follow-up issue)",
     ),
     (
-        "src/federation/sync_daemon_push.rs",
+        "crates/ai-memory-federation/src/sync_daemon_push.rs",
         "federation push request signing split out of daemon_runtime.rs (same wire format)",
     ),
     (

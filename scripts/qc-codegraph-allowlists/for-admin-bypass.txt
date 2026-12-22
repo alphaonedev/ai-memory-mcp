@@ -33,7 +33,7 @@ src/curator/reflection_pass.rs:agent_id
 # const (never a raw literal); background maintenance, never a tenant handler.
 src/daemon_runtime/serve_entry.rs:DAEMON_PRINCIPAL
 src/daemon_runtime/serve_entry.rs:EMBEDDING_BACKFILL
-src/federation/receive/sal.rs:FEDERATION_CATCHUP
+crates/ai-memory-federation/src/receive/sal.rs:FEDERATION_CATCHUP
 # #2447 (CWE-284) — postgres federation-receive namespace-scope probe
 # (`resolve_stored_namespace`): resolves a row's namespace by id ONLY to render
 # a REFUSAL on the inbound write / delete lanes; the row is never returned to
