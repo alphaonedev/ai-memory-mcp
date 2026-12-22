@@ -112,8 +112,6 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
     ),
     ("src/confidence/decay.rs", 0, 2, WHY_TEST_FIXTURE),
     ("src/confidence/shadow.rs", 0, 2, WHY_TEST_FIXTURE),
-    ("src/cost/mod.rs", 0, 2, WHY_TEST_FIXTURE),
-    ("src/egress.rs", 0, 2, WHY_TEST_FIXTURE),
     ("src/export_sealed.rs", 0, 1, WHY_TEST_FIXTURE),
     ("src/federation/erasure_outbox.rs", 0, 2, WHY_TEST_FIXTURE),
     ("src/federation/identity/renewal.rs", 0, 1, WHY_TEST_FIXTURE),
@@ -122,12 +120,6 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
     ("src/governance/rules_store.rs", 0, 2, WHY_TEST_FIXTURE),
     ("src/handlers/transport.rs", 0, 1, WHY_TEST_FIXTURE),
     ("src/identity/owner_stamp.rs", 0, 1, WHY_TEST_FIXTURE),
-    (
-        "src/identity/session_signer_reseal_10379_tests.rs",
-        1,
-        1,
-        WHY_TEST_FILE,
-    ),
     (
         "src/mcp/tools/calibrate_confidence.rs",
         0,
@@ -145,7 +137,6 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
     ("src/migrate/migrate_extra_tests.rs", 2, 2, WHY_TEST_FILE),
     ("src/portability/atom_columns.rs", 0, 2, WHY_TEST_FIXTURE),
     ("src/portability/import.rs", 0, 1, WHY_TEST_FIXTURE),
-    ("src/quotas/quotas_tests.rs", 1, 1, WHY_TEST_FILE),
     ("src/revisions.rs", 0, 1, WHY_TEST_FIXTURE),
     (
         "src/signed_events/append_and_list_tests.rs",
@@ -385,6 +376,12 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         WHY_TEST_FIXTURE,
     ),
     (
+        "tests/it_sqlite_governance/cost_sqlite_tests.rs",
+        2,
+        2,
+        WHY_TEST_FIXTURE,
+    ),
+    (
         "tests/it_sqlite_http_cli/cov3_handlers_sqlite.rs",
         1,
         1,
@@ -418,6 +415,12 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         "tests/it_pg_pool_protocol/doctor_probe_egress_admission_4121.rs",
         1,
         1,
+        WHY_TEST_FIXTURE,
+    ),
+    (
+        "tests/it_sqlite_governance/egress_sqlite_audit.rs",
+        2,
+        2,
         WHY_TEST_FIXTURE,
     ),
     (
@@ -764,6 +767,18 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         WHY_TEST_FIXTURE,
     ),
     (
+        "tests/it_sqlite_governance/quotas_sqlite_tests.rs",
+        1,
+        1,
+        WHY_TEST_FIXTURE,
+    ),
+    (
+        "tests/it_sqlite_governance/read_snapshot_guard_5235.rs",
+        1,
+        1,
+        WHY_TEST_FIXTURE,
+    ),
+    (
         "tests/it_sqlite_auth_identity/recovery_rebind_10112.rs",
         10,
         10,
@@ -821,6 +836,12 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         "tests/it_sqlite_http_cli/schema_downgrade_guard_parent_probe_2445.rs",
         2,
         2,
+        WHY_TEST_FIXTURE,
+    ),
+    (
+        "tests/it_sqlite_auth_identity/session_signer_reseal_10379.rs",
+        1,
+        1,
         WHY_TEST_FIXTURE,
     ),
     (

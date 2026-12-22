@@ -20,6 +20,10 @@ mod atomise_gate;
 mod cfg_test_modules;
 
 #[allow(unused_imports)]
+#[path = "../common/isolated_child.rs"]
+mod isolated_child;
+
+#[allow(unused_imports)]
 #[path = "../common/key_dir_sandbox.rs"]
 mod key_dir_sandbox;
 
@@ -76,6 +80,7 @@ mod cli_sync_lost_update_8912;
     clippy::cast_sign_loss
 )]
 mod cluster_f_perf_regressions;
+mod config_shape_federation;
 #[allow(
     clippy::doc_markdown,
     clippy::missing_panics_doc,

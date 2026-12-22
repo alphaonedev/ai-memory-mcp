@@ -649,7 +649,7 @@ fn scope_key_record_tamper_and_gaps_fail_closed_8278() {
         store_refusal(&store.load_current(NS).expect_err(what))
     };
     let restore = || {
-        crate::storage::snapshot_file::require_durable(
+        crate::models::fs_durability::require_durable(
             store.write_record(&record).expect("restore"),
         )
         .expect("durable");
@@ -678,7 +678,7 @@ fn scope_key_record_tamper_and_gaps_fail_closed_8278() {
     // envelope key compare.
     let mut forged = record.clone();
     forged.key_id = ScopeKeyId::random().to_hex();
-    crate::storage::snapshot_file::require_durable(
+    crate::models::fs_durability::require_durable(
         store.write_record(&forged).expect("write forged"),
     )
     .expect("durable");
@@ -699,7 +699,7 @@ fn scope_key_record_tamper_and_gaps_fail_closed_8278() {
         kek_fingerprint: kek_fp(&test_node("node-intruder")),
         wrapped: record.recipients[0].wrapped.clone(),
     });
-    crate::storage::snapshot_file::require_durable(
+    crate::models::fs_durability::require_durable(
         store.write_record(&widened).expect("write widened"),
     )
     .expect("durable");
@@ -753,7 +753,7 @@ fn scope_key_record_tamper_and_gaps_fail_closed_8278() {
     // A missing generation is a lost key, never flattened.
     let mut third = record.clone();
     third.epoch = 3;
-    crate::storage::snapshot_file::require_durable(
+    crate::models::fs_durability::require_durable(
         store.write_record(&third).expect("write epoch 3"),
     )
     .expect("durable");
@@ -858,7 +858,7 @@ fn scope_key_audit_refuses_whole_record_substitution_8278() {
         )
         .expect("substitute from public inputs");
         assert_ne!(substitute.key_check, record.key_check);
-        crate::storage::snapshot_file::require_durable(
+        crate::models::fs_durability::require_durable(
             store.write_record(&substitute).expect("write substitute"),
         )
         .expect("durable");
@@ -870,7 +870,7 @@ fn scope_key_audit_refuses_whole_record_substitution_8278() {
             store_refusal(&err),
             ScopeKeyStoreError::AuditChainMismatch { .. }
         ));
-        crate::storage::snapshot_file::require_durable(
+        crate::models::fs_durability::require_durable(
             store.write_record(&record).expect("restore"),
         )
         .expect("durable");
@@ -1179,7 +1179,7 @@ fn scope_key_record_with_another_recovery_fingerprint_is_refused_8278() {
         moved.escrow.recovery_fingerprint,
         record.escrow.recovery_fingerprint
     );
-    crate::storage::snapshot_file::require_durable(
+    crate::models::fs_durability::require_durable(
         store.write_record(&moved).expect("write record"),
     )
     .expect("durable");
@@ -1327,7 +1327,7 @@ struct SeamReset;
 
 impl Drop for SeamReset {
     fn drop(&mut self) {
-        crate::storage::snapshot_file::seam::reset();
+        crate::durability::snapshot_fs::seam::reset();
     }
 }
 
@@ -1338,7 +1338,8 @@ impl Drop for SeamReset {
 /// the new generation from disk.
 #[test]
 fn supersede_dir_sync_failure_finishes_the_commit_10214() {
-    use crate::storage::snapshot_file::{NotDurableReport, seam};
+    use crate::durability::snapshot_fs::seam;
+    use crate::models::fs_durability::NotDurableReport;
     const NOT_DURABLE: &str = "is written but not confirmed durable";
     let _reset = SeamReset;
     let stays = test_node("node-stays-10214");
@@ -1399,7 +1400,7 @@ fn supersede_dir_sync_failure_finishes_the_commit_10214() {
 /// failure and the report of which records are not durable.
 #[test]
 fn audit_line_failure_keeps_the_not_durable_report_10214() {
-    use crate::storage::snapshot_file::seam;
+    use crate::durability::snapshot_fs::seam;
     const NOT_DURABLE: &str = "is written but not confirmed durable";
     const AUDIT_FAILED: &str = "opening scope-key audit log";
     let _reset = SeamReset;

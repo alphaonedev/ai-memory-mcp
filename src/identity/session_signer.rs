@@ -150,13 +150,13 @@ pub fn session_signer() -> Option<&'static SessionSigner> {
     SESSION_SIGNER.get()
 }
 
-/// Lib-test-only: install `keypair` as the session signer of `agent_id`
+/// Test-only: install `keypair` as the session signer of `agent_id`
 /// without the key-file checks of
 /// [`crate::storage::session_signer::install_from_env`] (which reads an env
-/// var lib tests must not set). It covers ONLY `agent_id`, so every other
-/// lib test keeps the unkeyed path. Returns the installed signer's agent:
+/// var unit tests must not set). It covers ONLY `agent_id`, so every other
+/// test keeps the unkeyed path. Returns the installed signer's agent:
 /// a second call is a no-op that reports the first agent.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn install_for_lib_test(agent_id: &str, keypair: AgentKeypair) -> &'static str {
     SESSION_SIGNER
         .get_or_init(|| SessionSigner {
@@ -916,14 +916,7 @@ fn reseal_with_stamp<C: SessionResealStore + ?Sized>(
     Ok(Resealed)
 }
 
-#[cfg(test)]
-#[path = "session_signer_reseal_10379_tests.rs"]
-mod reseal_10379_tests;
-
-#[cfg(test)]
-#[path = "session_signer_attested_10379_tests.rs"]
-mod attested_10379_tests;
-
-#[cfg(test)]
-#[path = "session_signer_tests.rs"]
-mod tests;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+#[path = "session_signer_test_support.rs"]
+pub mod test_support;

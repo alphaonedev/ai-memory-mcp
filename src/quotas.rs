@@ -78,11 +78,6 @@ use serde::{Deserialize, Serialize};
 /// string when the caller omits the optional `namespace` argument.
 mod queries;
 
-#[cfg(test)]
-mod quotas_extra_tests;
-#[cfg(test)]
-mod quotas_tests;
-
 pub use queries::{
     check_memory_quota, default_status, list_status, memory_charge_bytes, peek_status,
 };

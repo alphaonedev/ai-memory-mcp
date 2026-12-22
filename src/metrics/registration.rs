@@ -132,6 +132,12 @@ impl Metrics {
     //           They exist only because the prometheus crate's constructors
     //           return `Result`. See coverage/thresholds.toml and issue #3917;
     //           documented per L0.7 playbook §3c.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn try_new_for_test() -> prometheus::Result<Self> {
+        Self::try_new()
+    }
+
     #[allow(clippy::too_many_lines)]
     pub(crate) fn try_new() -> prometheus::Result<Self> {
         let registry = Registry::new();

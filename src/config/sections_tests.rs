@@ -144,7 +144,10 @@ fn resolve_limits_compiled_default_when_nothing_configured() {
         r.max_links_per_day,
         crate::quotas::DEFAULT_MAX_LINKS_PER_DAY
     );
-    assert_eq!(r.max_page_size, crate::handlers::MAX_BULK_SIZE);
+    assert_eq!(
+        r.max_page_size,
+        crate::models::config_defaults::MAX_BULK_SIZE
+    );
     assert_eq!(r.source, ConfigSource::CompiledDefault);
 }
 
@@ -306,7 +309,10 @@ fn resolve_limits_zero_and_garbage_env_fall_through() {
         r.max_storage_bytes,
         crate::quotas::DEFAULT_MAX_STORAGE_BYTES
     );
-    assert_eq!(r.max_page_size, crate::handlers::MAX_BULK_SIZE);
+    assert_eq!(
+        r.max_page_size,
+        crate::models::config_defaults::MAX_BULK_SIZE
+    );
     assert_eq!(r.source, ConfigSource::CompiledDefault);
     scrub_limits_env();
 }
@@ -321,7 +327,10 @@ fn resolve_limits_zero_config_value_falls_through_to_default() {
         ..LimitsSection::default()
     });
     let r = cfg.resolve_limits();
-    assert_eq!(r.max_page_size, crate::handlers::MAX_BULK_SIZE);
+    assert_eq!(
+        r.max_page_size,
+        crate::models::config_defaults::MAX_BULK_SIZE
+    );
     assert_eq!(r.source, ConfigSource::CompiledDefault);
 }
 
@@ -337,7 +346,7 @@ fn resolve_limits_vector_index_compiled_defaults_1005() {
     let r = cfg.resolve_limits();
     assert_eq!(
         r.vector_index_capacity,
-        crate::hnsw::DEFAULT_MAX_ENTRIES,
+        crate::models::subsystem_consts::DEFAULT_MAX_ENTRIES,
         "unset capacity must fall back to the canonical hnsw default"
     );
     assert!(
@@ -465,16 +474,6 @@ fn scrub_pg_pool_env() {
 
 #[cfg(feature = "sal")]
 #[test]
-fn resolve_pg_pool_compiled_default_when_nothing_configured() {
-    let _g = env_var_lock();
-    scrub_pg_pool_env();
-    let cfg = empty_app_config();
-    let r = cfg.resolve_pg_pool();
-    assert_eq!(r, crate::store::PoolConfig::default());
-}
-
-#[cfg(feature = "sal")]
-#[test]
 fn resolve_pg_pool_config_overrides_default() {
     let _g = env_var_lock();
     scrub_pg_pool_env();
@@ -512,24 +511,6 @@ fn resolve_pg_pool_env_overrides_config() {
 
 #[cfg(feature = "sal")]
 #[test]
-fn resolve_pg_pool_zero_and_garbage_fall_through() {
-    let _g = env_var_lock();
-    scrub_pg_pool_env();
-    unsafe {
-        std::env::set_var(ENV_PG_POOL_MAX, "0"); // non-positive → ignored
-        std::env::set_var(ENV_PG_POOL_MIN, "not-a-number"); // unparseable → ignored
-    }
-    let mut cfg = empty_app_config();
-    // A zero config value must also fall through, never clamp the pool.
-    cfg.postgres_acquire_timeout_secs = Some(0);
-    let r = cfg.resolve_pg_pool();
-    // every stray value falls through to the compiled default.
-    assert_eq!(r, crate::store::PoolConfig::default());
-    scrub_pg_pool_env();
-}
-
-#[cfg(feature = "sal")]
-#[test]
 fn pg_pool_env_const_names_byte_match_documented() {
     // Doc-name-match guard: these byte values are documented in
     // docs/reference/ARCHITECTURE_REFERENCE.md's Environment Variables table + the enterprise
@@ -545,7 +526,7 @@ fn pg_pool_env_const_names_byte_match_documented() {
 /// #3627 — parity between the PREDICATE and the RENDERED vocabulary.
 ///
 /// `is_recognized_llm_backend` is derived from the alias SSOT
-/// (`crate::llm::default_base_url_for_alias`), but
+/// (`crate::config::backend_models::default_base_url_for_alias`), but
 /// [`RECOGNIZED_LLM_BACKENDS`] — the list the refusal prints — is a
 /// hand-maintained fourth copy of that vocabulary, and it had already
 /// drifted: it omitted documented synonyms that the predicate accepts. A refusal that
@@ -619,7 +600,10 @@ fn resolve_llm_vllm_uses_documented_endpoint_3811() {
     scrub_llm_env();
     let cfg: AppConfig = toml::from_str("[llm]\nbackend = 'vllm'\n").unwrap();
     let resolved = cfg.resolve_llm(None, None, None);
-    assert_eq!(resolved.backend, crate::llm::BACKEND_VLLM);
+    assert_eq!(
+        resolved.backend,
+        crate::config::backend_models::BACKEND_VLLM
+    );
     assert_eq!(resolved.base_url, "http://localhost:8000/v1");
 }
 
@@ -628,10 +612,10 @@ fn resolve_llm_alias_url_parity_and_auto_tag_3811() {
     let _g = env_var_lock();
     scrub_llm_env();
     for backend in RECOGNIZED_LLM_BACKENDS.split(", ") {
-        let expected = if backend == crate::llm::BACKEND_OLLAMA {
-            crate::llm::DEFAULT_OLLAMA_URL
+        let expected = if backend == crate::config::backend_models::BACKEND_OLLAMA {
+            crate::config::backend_models::DEFAULT_OLLAMA_URL
         } else {
-            crate::llm::default_base_url_for_alias(backend).unwrap_or_default()
+            crate::config::backend_models::default_base_url_for_alias(backend).unwrap_or_default()
         };
         let cfg: AppConfig = toml::from_str(&format!("[llm]\nbackend = '{backend}'\n")).unwrap();
         assert_eq!(
@@ -656,34 +640,5 @@ fn resolve_llm_alias_url_parity_and_auto_tag_3811() {
             expected,
             "override {backend}"
         );
-    }
-}
-
-#[tokio::test]
-async fn resolve_llm_unknown_has_no_default_and_builders_refuse_3860() {
-    let candidates = {
-        let _g = env_var_lock();
-        scrub_llm_env();
-        let cfg: AppConfig =
-            toml::from_str("[llm]\nbackend = 'opena1'\n[llm.auto_tag]\nbackend = 'vlln'\n")
-                .unwrap();
-        let parent = cfg.resolve_llm(None, None, None);
-        let auto_tag = cfg.resolve_llm_auto_tag();
-        assert!(parent.base_url.is_empty());
-        assert!(auto_tag.base_url.is_empty());
-        let explicit = cfg.resolve_llm(None, None, Some("https://example.invalid/v1"));
-        assert_eq!(explicit.base_url, "https://example.invalid/v1");
-        [parent, auto_tag, explicit]
-    };
-    for resolved in candidates {
-        let err = crate::llm::OllamaClient::build_from_resolved(&resolved)
-            .err()
-            .expect("unknown backend must be refused");
-        assert!(err.to_string().contains("not a recognized backend alias"));
-        let err = crate::llm::OllamaClient::build_from_resolved_async(&resolved)
-            .await
-            .err()
-            .expect("unknown backend must be refused");
-        assert!(err.to_string().contains("not a recognized backend alias"));
     }
 }

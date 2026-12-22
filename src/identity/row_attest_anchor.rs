@@ -645,9 +645,9 @@ impl TrustAnchor {
         })
     }
 
-    /// An anchor built from explicit keys (unit tests only; still no
-    /// database input).
-    #[cfg(test)]
+    /// An anchor built from explicit keys (test / `test-support` builds only;
+    /// still no database input).
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn for_test(
         source: &str,
         keys: &[(&str, VerifyingKey, Option<i64>, Option<i64>)],

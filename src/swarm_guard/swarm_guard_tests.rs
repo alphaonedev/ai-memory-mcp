@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use crate::storage::swarm_guard_stop::emit_trip_audit_sqlite;
 
 fn active_cfg() -> SwarmGuardConfig {
     SwarmGuardConfig {
@@ -121,33 +120,6 @@ fn monoculture_convergence_and_recall_fanout_trip_breaker() {
 }
 
 #[test]
-fn contradiction_storm_trips_breaker_and_emits_signed_audit_event() {
-    let g = SwarmGuard::new(active_cfg());
-    let ns = "ns/storm";
-    assert!(g.record_contradiction_at(ns, Some("r1"), 400).is_none());
-    assert!(g.record_contradiction_at(ns, Some("r1"), 401).is_none());
-    let trip = g
-        .record_contradiction_at(ns, Some("r1"), 402)
-        .expect("3 contradictions > 2");
-    assert_eq!(trip.reason.tag(), "contradiction_storm");
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let conn = crate::db::open(&dir.path().join("sg.db")).expect("open sqlite");
-    emit_trip_audit_sqlite(&conn, &trip);
-    let count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM signed_events WHERE event_type = ?1",
-            rusqlite::params![crate::signed_events::event_types::SWARM_CIRCUIT_BREAKER_TRIPPED],
-            |r| r.get(0),
-        )
-        .expect("count signed_events");
-    assert_eq!(
-        count, 1,
-        "signed swarm.circuit_breaker.tripped event emitted"
-    );
-}
-
-#[test]
 fn enterprise_defaults_and_token_estimator() {
     let cfg = SwarmGuardConfig::enterprise_defaults();
     assert!(cfg.enabled);
@@ -228,27 +200,4 @@ fn half_open_probe_guard_releases_on_failed_write_and_lease_timeout() {
     reclaimed.disarm();
     assert!(g.record_write_at(ns, 5, 200).is_none());
     assert!(g.check_write_allowed_at(ns, 201).is_ok());
-}
-
-#[test]
-fn auto_record_stop_engages_sqlite_record_stop_on_trip() {
-    let mut cfg = active_cfg();
-    cfg.auto_record_stop = true;
-    let g = SwarmGuard::new(cfg);
-    let ns = "ns/auto-stop";
-    let mut trip = None;
-    for i in 0..4_u64 {
-        trip = g.record_write_at(ns, 5, 300 + i);
-    }
-    let snap = trip.expect("write burst trips");
-    assert!(snap.auto_record_stop);
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let conn = crate::db::open(&dir.path().join("autostop.db")).expect("open sqlite");
-    emit_trip_audit_sqlite(&conn, &snap);
-    let st = crate::storage::record_stop::status_sqlite(&conn).expect("record_stop status");
-    assert!(
-        st.stopped,
-        "auto_record_stop=true must engage sqlite record_stop on trip"
-    );
 }

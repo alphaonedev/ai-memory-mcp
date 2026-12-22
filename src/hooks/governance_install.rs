@@ -20,8 +20,6 @@ const WIRE_ACTION_ACTOR: &str = "daemon:wire_action";
 
 pub use crate::effective_policy::governance_fail_open_on_error;
 pub(crate) use crate::models::security_floor_flags::ENV_GOVERNANCE_FAIL_OPEN;
-#[cfg(test)]
-pub(crate) use crate::models::security_floor_flags::governance_fail_open_value_enabled;
 
 // Single-line tracing message segments (#4605/#4607).
 const M_RL: &str = " rule_id=";

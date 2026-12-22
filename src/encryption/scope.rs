@@ -180,6 +180,13 @@ impl ScopeKey {
         }
     }
 
+    /// Test-only wrapper around [`Self::generate`].
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn generate_for_test(namespace: &str, key_ref: ScopeKeyRef) -> Self {
+        Self::generate(namespace, key_ref)
+    }
+
     /// Rebuild a key from unwrapped material. The caller zeroizes its own
     /// copy of `secret` (arrays are `Copy`).
     pub(crate) fn from_parts(

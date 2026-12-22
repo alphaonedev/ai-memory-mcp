@@ -76,24 +76,3 @@ pub(crate) fn install_deferred_audit_drainer_with_shutdown(
 ) -> (DeferredAuditQueue, DeferredAuditShutdown) {
     install_deferred_audit_drainer_with_shutdown_and_opener(db_path, crate::storage::open)
 }
-
-#[cfg(test)]
-mod test_constructors {
-    use std::path::PathBuf;
-    use std::sync::Arc;
-
-    use crate::governance::deferred_audit::{
-        DeferredAuditJournal, DeferredAuditMetrics, SqliteSignedEventsSink,
-    };
-
-    impl SqliteSignedEventsSink {
-        #[must_use]
-        pub(crate) fn with_metrics_and_journal(
-            db_path: impl Into<PathBuf>,
-            metrics: DeferredAuditMetrics,
-            journal: Option<Arc<DeferredAuditJournal>>,
-        ) -> Self {
-            Self::with_metrics_journal_and_opener(db_path, metrics, journal, crate::storage::open)
-        }
-    }
-}

@@ -47,6 +47,7 @@ mod calibration_t0;
 #[allow(clippy::doc_markdown, clippy::too_many_lines)]
 mod capture_turn_security_integrity;
 mod codeql_cleartext_msgs_6581_6587;
+mod config_sections_cross_crate;
 mod core_cross_crate_tests;
 mod cov1100_backfill;
 #[cfg(feature = "sal")]

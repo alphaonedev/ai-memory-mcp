@@ -51,22 +51,6 @@ pub(super) fn write_forensic_file(dir: &Path, date: &str, body: &str) -> PathBuf
     path
 }
 
-pub(super) fn outage(path: &str, cause: &str) -> ForensicTailUnreadable {
-    ForensicTailUnreadable {
-        path: PathBuf::from(path),
-        cause: cause.to_string(),
-    }
-}
-
-pub(super) fn outage_rows(conn: &rusqlite::Connection) -> i64 {
-    conn.query_row(
-        "SELECT COUNT(*) FROM signed_events WHERE event_type = ?1",
-        [crate::signed_events::event_types::FORENSIC_SINK_UNAVAILABLE],
-        |r| r.get(0),
-    )
-    .unwrap()
-}
-
 pub(super) fn cov_role_keypair() -> crate::identity::keypair::AgentKeypair {
     crate::identity::keypair::generate("ai:cov-role-signer").expect("generate role keypair")
 }

@@ -719,11 +719,11 @@ fn schema_derived_accepted_keys_cover_every_appconfig_field() {
         governance: Some(GovernanceConfig::default()),
         confidence: Some(ConfidenceConfig::default()),
         admin: Some(AdminConfig::default()),
-        monitoring: Some(crate::handlers::monitoring::MonitoringConfig::default()),
+        monitoring: Some(crate::models::config_section_types::MonitoringConfig::default()),
         // v0.7.x (#1146) — enterprise configuration sections.
         schema_version: Some(2),
         llm: Some(LlmSection::default()),
-        decision: Some(crate::decision::DecisionSection::default()),
+        decision: Some(crate::models::config_section_types::DecisionSection::default()),
         embeddings: Some(EmbeddingsSection::default()),
         reranker: Some(RerankerSection::default()),
         curator: Some(CuratorSection::default()),
@@ -731,7 +731,7 @@ fn schema_derived_accepted_keys_cover_every_appconfig_field() {
         limits: Some(LimitsSection::default()),
         encryption: Some(EncryptionSection::default()),
         deployment: Some(DeploymentSection::default()),
-        corroboration: Some(crate::corroboration::CorroborationConfig::default()),
+        corroboration: Some(crate::models::config_section_types::CorroborationConfig::default()),
     };
 
     let serialised = toml::to_string(&cfg).expect("serialise AppConfig to TOML");

@@ -7,7 +7,7 @@
 //! rename could bring back an older high-water mark after a crash.
 
 use super::{create_seq_mark, seq_mark_record};
-use crate::storage::snapshot_file::seam;
+use crate::durability::snapshot_fs::seam;
 
 const MARK_NAME: &str = "audit.seq";
 const VALUE: u64 = 10_214;
@@ -63,8 +63,8 @@ fn create_seq_mark_dir_sync_failure_is_returned_not_swallowed_10214() {
         )
     );
     assert_eq!(
-        err.downcast_ref::<crate::storage::snapshot_file::NotDurable>()
-            .and_then(crate::storage::snapshot_file::NotDurable::raw_os_error),
+        err.downcast_ref::<crate::models::fs_durability::NotDurable>()
+            .and_then(crate::models::fs_durability::NotDurable::raw_os_error),
         Some(libc::EIO)
     );
     // After state: the complete new record, never a partial file.

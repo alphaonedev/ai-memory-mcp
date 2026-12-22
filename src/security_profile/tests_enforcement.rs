@@ -4,7 +4,7 @@
 //! Environment-isolated enforcement tests for `asi-hard` posture pinning and
 //! refusal behavior.
 
-use super::tests::{EnvSession, assert_env_not_mutated, assert_env_unset_noop};
+use super::tests::{EnvSession, assert_env_unset_noop};
 use super::*;
 
 #[test]
@@ -67,41 +67,6 @@ fn asi_hard_actually_enables_the_migration_core_relation_gate() {
 }
 
 #[test]
-fn asi_hard_pins_every_unset_knob() {
-    if crate::config::run_env_isolated_child_or_spawn(
-        "security_profile::tests_enforcement::asi_hard_pins_every_unset_knob",
-    ) {
-        return;
-    }
-    let mut session = EnvSession::acquire_clean();
-    session.set_profile_asi_hard();
-    let policy = crate::effective_policy::EffectivePolicy::resolve(
-        &crate::config::AppConfig::default(),
-        &crate::effective_policy::EnvSnapshot::from_process(),
-    )
-    .unwrap();
-    assert_eq!(policy.posture, SecurityPosture::AsiHard);
-    assert_eq!(policy.pin_reports.len(), pinned_knobs().len());
-    for (env, hard) in pinned_knobs() {
-        assert_eq!(
-            policy.effective_env(env),
-            Some(hard),
-            "{env} must be pinned to {hard} in virtual overlay"
-        );
-        assert_env_not_mutated(env);
-    }
-    // Durability is pinned to FULL (part C tie-in).
-    crate::effective_policy::with_effective_policy(policy, || {
-        assert_eq!(
-            crate::storage::db_synchronous(),
-            "FULL",
-            "asi-hard must pin PRAGMA synchronous to FULL"
-        );
-        assert!(is_asi_hard());
-    });
-}
-
-#[test]
 fn asi_hard_accepts_already_compliant_values() {
     if crate::config::run_env_isolated_child_or_spawn(
         "security_profile::tests_enforcement::asi_hard_accepts_already_compliant_values",
@@ -122,7 +87,7 @@ fn asi_hard_accepts_already_compliant_values() {
     assert_eq!(screen.action, PinAction::AlreadyCompliant);
     let sync = reports
         .iter()
-        .find(|r| r.env == crate::storage::ENV_DB_SYNCHRONOUS)
+        .find(|r| r.env == crate::models::security_floor_flags::ENV_DB_SYNCHRONOUS)
         .unwrap();
     assert_eq!(sync.action, PinAction::AlreadyCompliant);
     // EXTRA (stronger than FULL) is preserved, not overwritten.
@@ -177,17 +142,20 @@ fn asi_hard_refuses_disabling_outer_transport_gates() {
     }
     // Each case: (env var, a value that DISABLES the live gate).
     let cases = [
-        (crate::federation::signing::REQUIRE_SIG_ENV, "0"),
-        (crate::federation::signing::REQUIRE_NONCE_ENV, "off"),
+        (crate::models::security_floor_flags::REQUIRE_SIG_ENV, "0"),
         (
-            crate::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+            crate::models::security_floor_flags::REQUIRE_NONCE_ENV,
+            "off",
+        ),
+        (
+            crate::models::security_floor_flags::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
             "false",
         ),
         // Case-INSENSITIVE for the peer-enrollment gate: `FALSE` disables
         // the live reader, so it must refuse boot (a case-sensitive
         // `flag_value_default_on` would MISS this — the grammars differ).
         (
-            crate::handlers::federation_signing_check::REQUIRE_PEER_ENROLLMENT_ENV,
+            crate::models::security_floor_flags::REQUIRE_PEER_ENROLLMENT_ENV,
             "FALSE",
         ),
     ];
@@ -226,14 +194,20 @@ fn asi_hard_refuses_governance_loosening_3168() {
     let cases = [
         (crate::config::AppConfig::ENV_PERMISSIONS_MODE, "off"),
         (crate::config::AppConfig::ENV_PERMISSIONS_MODE, "advisory"),
-        (crate::daemon_runtime::ENV_GOVERNANCE_FAIL_OPEN, "1"),
-        (crate::daemon_runtime::ENV_GOVERNANCE_FAIL_OPEN, "TRUE"),
         (
-            crate::federation::receive_auth::REQUIRE_POLICY_CURRENT_ENV,
+            crate::models::security_floor_flags::ENV_GOVERNANCE_FAIL_OPEN,
+            "1",
+        ),
+        (
+            crate::models::security_floor_flags::ENV_GOVERNANCE_FAIL_OPEN,
+            "TRUE",
+        ),
+        (
+            crate::models::security_floor_flags::REQUIRE_POLICY_CURRENT_ENV,
             "0",
         ),
         (
-            crate::federation::receive_auth::REQUIRE_POLICY_CURRENT_ENV,
+            crate::models::security_floor_flags::REQUIRE_POLICY_CURRENT_ENV,
             "false",
         ),
     ];
@@ -282,55 +256,18 @@ fn asi_hard_accepts_live_compliant_governance_values_3168() {
     );
     assert!(
         reports.iter().any(|r| {
-            r.env == crate::daemon_runtime::ENV_GOVERNANCE_FAIL_OPEN
+            r.env == crate::models::security_floor_flags::ENV_GOVERNANCE_FAIL_OPEN
                 && r.action == PinAction::AlreadyCompliant
         }),
         "yes must NOT be treated as arming the fail-OPEN hatch (live grammar)"
     );
     assert!(
         reports.iter().any(|r| {
-            r.env == crate::federation::receive_auth::REQUIRE_POLICY_CURRENT_ENV
+            r.env == crate::models::security_floor_flags::REQUIRE_POLICY_CURRENT_ENV
                 && r.action == PinAction::AlreadyCompliant
         }),
         "FALSE must keep the default-ON policy-current gate enabled (live grammar)"
     );
-}
-
-/// #3168 END-TO-END. Pinning the env is not the claim; the claim is
-/// that after boot enforcement the LIVE readers report the hard
-/// posture, so a certified (or plain-asi-hard) deployment really
-/// does enforce governance, keep fail-OPEN disarmed, and refuse a
-/// DETECTED-stale inbound policy_version.
-#[test]
-fn asi_hard_actually_enables_governance_floors_3168() {
-    if crate::config::run_env_isolated_child_or_spawn(
-        "security_profile::tests_enforcement::asi_hard_actually_enables_governance_floors_3168",
-    ) {
-        return;
-    }
-    let mut session = EnvSession::acquire_clean();
-    session.set_profile_asi_hard();
-    let policy = crate::effective_policy::EffectivePolicy::resolve(
-        &crate::config::AppConfig::default(),
-        &crate::effective_policy::EnvSnapshot::from_process(),
-    )
-    .unwrap();
-    assert_eq!(policy.posture, SecurityPosture::AsiHard);
-    crate::effective_policy::with_effective_policy(policy, || {
-        assert_eq!(
-            crate::config::AppConfig::default().effective_permissions_mode(),
-            crate::config::PermissionsMode::Enforce,
-            "asi-hard must leave the K3/K9 governance gate ENFORCING at its read site"
-        );
-        assert!(
-            !crate::daemon_runtime::governance_fail_open_on_error(),
-            "asi-hard must leave the governance fail-OPEN hatch DISARMED at its read site"
-        );
-        assert!(
-            crate::federation::receive_auth::require_policy_current_enabled(),
-            "asi-hard must leave the stale-policy refusal ON at its read site"
-        );
-    });
 }
 
 /// #3201 — `asi-hard` REFUSES to boot when the unenrolled-peer hatch
@@ -346,11 +283,11 @@ fn asi_hard_refuses_federation_hatches_3201() {
     }
     let cases = [
         (
-            crate::handlers::federation_signing_check::ALLOW_UNENROLLED_PEERS_ENV,
+            crate::models::security_floor_flags::ALLOW_UNENROLLED_PEERS_ENV,
             "1",
         ),
         (
-            crate::handlers::federation_signing_check::ALLOW_UNENROLLED_PEERS_ENV,
+            crate::models::security_floor_flags::ALLOW_UNENROLLED_PEERS_ENV,
             "true",
         ),
         (crate::tls::FED_CERT_PEER_BINDING_ENV, "off"),
@@ -372,36 +309,6 @@ fn asi_hard_refuses_federation_hatches_3201() {
             "asi_hard_below_floor must report the loosened knob {env}"
         );
     }
-}
-
-/// #3201 END-TO-END. After pinning, the live unenrolled-peer hatch
-/// is CLOSED and cert-peer-binding resolves Enforce.
-#[test]
-fn asi_hard_actually_closes_federation_hatches_3201() {
-    if crate::config::run_env_isolated_child_or_spawn(
-        "security_profile::tests_enforcement::asi_hard_actually_closes_federation_hatches_3201",
-    ) {
-        return;
-    }
-    let mut session = EnvSession::acquire_clean();
-    session.set_profile_asi_hard();
-    let policy = crate::effective_policy::EffectivePolicy::resolve(
-        &crate::config::AppConfig::default(),
-        &crate::effective_policy::EnvSnapshot::from_process(),
-    )
-    .unwrap();
-    assert_eq!(policy.posture, SecurityPosture::AsiHard);
-    crate::effective_policy::with_effective_policy(policy, || {
-        assert!(
-            !crate::handlers::federation_signing_check::allow_unenrolled_peers_enabled(),
-            "asi-hard must leave the unenrolled-peer hatch CLOSED at its read site"
-        );
-        assert_eq!(
-            crate::tls::cert_peer_binding_mode(),
-            crate::tls::CertPeerBindingMode::Enforce,
-            "asi-hard must leave cert↔peer-id binding ENFORCING at its read site"
-        );
-    });
 }
 
 #[test]
