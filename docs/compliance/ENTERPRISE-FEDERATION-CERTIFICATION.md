@@ -2609,7 +2609,6 @@ ruling, ratified under adversarial review.
 - path: src/inbox_wake.rs
 - path: src/wake_client/mod.rs
 ### Amendment 2026-12-22
-- id: AI_MEMORY_FED_QUORUM_PEERS
 - id: AI_MEMORY_FED_REQUIRE_SIG
 - path: crates/ai-memory-federation/src/applied_wake.rs
 - path: crates/ai-memory-federation/src/capped_body.rs

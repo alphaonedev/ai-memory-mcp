@@ -427,7 +427,7 @@ fn skip_path(rel: &str) -> bool {
         || rel.ends_with("/migrations.rs")
         || rel.contains("/migrations/")
         || rel.contains("/cli/")
-        || rel.starts_with("src/federation/")
+        || rel.starts_with("crates/ai-memory-federation/src/")
         || rel.starts_with("src/background/")
         || rel.starts_with("crates/ai-memory-store-sqlite/src/confidence/")
         || rel.starts_with("src/atomisation/")

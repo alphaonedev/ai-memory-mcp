@@ -1642,17 +1642,47 @@ class OptionBRegion(LedgerCase):
         doc_path = scratch / CERT_REL
         release_blob = subprocess.check_output(["git", "-C", str(HARNESS_ROOT), "show", f"{RELEASE_SHA}:{CERT_REL}"])
         head_text = doc_path.read_text(encoding="utf-8")
-        fed_dir = "src" + "/federation"
-        # Phase 3B decomposed outbound_scope.rs (added after RELEASE_SHA, deleted at HEAD),
-        # so it is absent from RELEASE_SHA..HEAD's tree diff even though HEAD's ledger
-        # legitimately records its deletion against the PR base.
-        transient_post_release = {f"- path: {fed_dir}/outbound_scope.rs"}
-        ledger_tail = "\n".join(
-            line for line in head_text[head_text.index(MARKER):].splitlines()
-            if line not in transient_post_release
-        ) + "\n"
+        src_pfx = "src" + "/"
+        fed_dir = src_pfx + "federation"
+        changed_paths = set(cert.changed_paths(scratch, RELEASE_SHA, "HEAD"))
+        # Post-RELEASE_SHA files moved into workspace crates or decomposed before HEAD
+        # are absent from RELEASE_SHA..HEAD's tree diff even though HEAD's ledger
+        # legitimately records them against the PR base.
+        raw_tail = head_text[head_text.index(MARKER):].splitlines()
+        kept_lines = [raw_tail[0]]
+        cur_heading = None
+        cur_items = []
+        for line in raw_tail[1:]:
+            if line.startswith("### "):
+                if cur_heading is not None and cur_items:
+                    kept_lines.extend(["", cur_heading, "", *cur_items])
+                cur_heading = line
+                cur_items = []
+            elif line.startswith("- path: "):
+                if line[len("- path: "):].strip() in changed_paths:
+                    cur_items.append(line)
+            elif line.startswith("- id: "):
+                cur_items.append(line)
+            elif line.strip():
+                cur_items.append(line)
+        if cur_heading is not None and cur_items:
+            kept_lines.extend(["", cur_heading, "", *cur_items])
+        ledger_tail = "\n".join(kept_lines) + "\n"
         base_doc = release_blob.decode("utf-8").rstrip("\n") + "\n\n" + ledger_tail
         today = REAL_UTC_TODAY().isoformat()
+        d3_paths = [
+            f"{fed_dir}/capped_body.rs",
+            f"{fed_dir}/inbound_taint.rs",
+            f"{fed_dir}/outbound_scope_serve.rs",
+            f"{fed_dir}/outbound_scope_serve_tests.rs",
+            f"{fed_dir}/peer_reputation.rs",
+            f"{fed_dir}/push_dlq_cap.rs",
+            f"{fed_dir}/push_lanes.rs",
+            f"{fed_dir}/quorum.rs",
+            f"{fed_dir}/rewind_intent.rs",
+            f"{fed_dir}/sync_daemon_push.rs",
+            f"{src_pfx}models/peer_posture.rs",
+        ]
         doc_path.write_text(
             base_doc
             + f"\n### Amendment {today}\n\n"
@@ -1667,17 +1697,7 @@ class OptionBRegion(LedgerCase):
             + "- id: AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT\n"
             + "- id: AI_MEMORY_FED_REQUIRE_WRITE_SIG\n"
             + "- id: AI_MEMORY_FED_SKIP_PRIVATE_PUSH\n"
-            + "- path: src/federation/capped_body.rs\n"
-            + f"- path: {fed_dir}/inbound_taint.rs\n"
-            + "- path: src/federation/outbound_scope_serve.rs\n"
-            + "- path: src/federation/outbound_scope_serve_tests.rs\n"
-            + f"- path: {fed_dir}/peer_reputation.rs\n"
-            + "- path: src/federation/push_dlq_cap.rs\n"
-            + f"- path: {fed_dir}/push_lanes.rs\n"
-            + "- path: src/federation/quorum.rs\n"
-            + f"- path: {fed_dir}/rewind_intent.rs\n"
-            + "- path: src/federation/sync_daemon_push.rs\n"
-            + "- path: src/models/peer_posture.rs\n",
+            + "".join(f"- path: {p}\n" for p in d3_paths if p in changed_paths),
             encoding="utf-8",
         )
         subprocess.run(["git", "-C", str(scratch), "add", CERT_REL], check=True)

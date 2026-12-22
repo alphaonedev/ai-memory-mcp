@@ -8,7 +8,7 @@
 //! Concrete `SQLite` / `PostgreSQL` adapters (`sqlite`, `postgres`,
 //! `postgres_*`, `embed_cas`, and `sal_notify_hooks`) remain here in L3b.
 
-#![allow(dead_code, unused_imports)]
+#![allow(dead_code)]
 #![allow(clippy::doc_lazy_continuation)]
 
 // ---- Backend-agnostic Phase 3A SAL leaf modules (always compiled) ----------

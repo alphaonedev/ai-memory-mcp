@@ -133,8 +133,18 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         1,
         WHY_TEST_FIXTURE,
     ),
-    ("src/federation/erasure_outbox.rs", 0, 2, WHY_TEST_FIXTURE),
-    ("src/federation/identity/renewal.rs", 0, 1, WHY_TEST_FIXTURE),
+    (
+        "crates/ai-memory-federation/src/erasure_outbox.rs",
+        0,
+        2,
+        WHY_TEST_FIXTURE,
+    ),
+    (
+        "crates/ai-memory-federation/src/identity/renewal.rs",
+        0,
+        1,
+        WHY_TEST_FIXTURE,
+    ),
     (
         "crates/ai-memory-security/src/governance/agent_action.rs",
         0,

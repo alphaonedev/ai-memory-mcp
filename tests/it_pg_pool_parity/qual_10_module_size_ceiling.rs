@@ -1856,7 +1856,7 @@ fn all_ceiling_entries() -> Vec<(String, std::path::PathBuf, usize)> {
         ));
     }
     let fed_dir = pathpin::pin_rs_root(
-        manifest_path("src").join("federation"),
+        manifest_path("crates/ai-memory-federation/src"),
         FEDERATION_MODULE_CEILINGS.len(),
     );
     for (sub, ceiling) in FEDERATION_MODULE_CEILINGS {

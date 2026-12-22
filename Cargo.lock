@@ -95,7 +95,7 @@ dependencies = [
  "ed25519-dalek",
  "fs2",
  "futures-core",
- "gethostname 0.5.0",
+ "gethostname",
  "hex",
  "hf-hub",
  "hkdf",
@@ -253,7 +253,7 @@ dependencies = [
  "ciborium",
  "clap",
  "ed25519-dalek",
- "gethostname 1.1.0",
+ "gethostname",
  "hex",
  "rand_core 0.6.4",
  "reqwest",
@@ -392,7 +392,7 @@ dependencies = [
  "dirs",
  "ed25519-dalek",
  "fs2",
- "gethostname 0.5.0",
+ "gethostname",
  "hex",
  "hkdf",
  "hmac",
@@ -2224,16 +2224,6 @@ checksum = "dc3655aa6818d65bc620d6911f05aa7b6aeb596291e1e9f79e52df85583d1e30"
 dependencies = [
  "rustix 0.38.44",
  "windows-targets 0.52.6",
-]
-
-[[package]]
-name = "gethostname"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1bd49230192a3797a9a4d6abe9b3eed6f7fa4c8a8a4947977c6f80025f92cbd8"
-dependencies = [
- "rustix 1.1.6",
- "windows-link",
 ]
 
 [[package]]

@@ -127,7 +127,10 @@ const SANCTIONED_OWNERS: [(&str, &str); 8] = [
         "test_env_lock",
     ),
     ("src/cli/governance_install_defaults.rs", "env_lock"),
-    ("src/federation/push_dlq/tests.rs", "env_lock"),
+    (
+        "crates/ai-memory-federation/src/push_dlq/tests.rs",
+        "env_lock",
+    ),
     (
         "crates/ai-memory-store-sqlite/src/erasure/mod.rs",
         "env_lock",

@@ -95,7 +95,7 @@ const PINNED_READ_SITES: &[(&str, usize, &str)] = &[
     ),
     // --- push (funnelled through admit_recorded) ---
     (
-        "src/federation/sync_daemon_push.rs",
+        "crates/ai-memory-federation/src/sync_daemon_push.rs",
         1,
         "sync-daemon push batch; the body is admitted by outbound_scope::admit_recorded",
     ),

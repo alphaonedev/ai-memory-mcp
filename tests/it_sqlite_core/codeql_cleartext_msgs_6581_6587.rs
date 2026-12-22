@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 
 macro_rules! fed_path {
     ($sub:literal) => {
-        concat!("src/federation/", $sub)
+        concat!("crates/ai-memory-federation/src/", $sub)
     };
 }
 
@@ -62,13 +62,18 @@ const LIFTED_FED_MODEL_DTO: &str = concat!(
     "crates/ai-memory-core/src",
     "/models/federation_store_dto.rs"
 );
-const LIFTED_FED_SQLITE_HELPERS: &str =
-    "crates/ai-memory-store-sqlite/src/storage/sqlite_federation_helpers.rs";
-const LIFTED_FED_STORE_HELPERS: &str = concat!("src", "/store/sal_reflect/fed_helpers.rs");
+const LIFTED_FED_SQLITE_HELPERS: &str = concat!(
+    "crates/ai-memory-store-sqlite/src",
+    "/storage/sqlite_federation_helpers.rs"
+);
+const LIFTED_FED_STORE_HELPERS: &str =
+    concat!("crates/ai-memory-sal/src", "/sal_reflect/fed_helpers.rs");
 /// Lifted federation-wire modules (#10749) kept under the same cleartext-msg
 /// and secret-binding scan coverage as the federation surface.
-const LIFTED_CHECKPOINT_RESERVED_KIND: &str =
-    "crates/ai-memory-store-sqlite/src/checkpoints/reserved_kind.rs";
+const LIFTED_CHECKPOINT_RESERVED_KIND: &str = concat!(
+    "crates/ai-memory-store-sqlite/src",
+    "/checkpoints/reserved_kind.rs"
+);
 
 /// Files whose assertion messages get the full secret-binding check.
 const SCANNED_FILES: &[&str] = &[
@@ -84,7 +89,7 @@ const SCANNED_FILES: &[&str] = &[
     "crates/ai-memory-security/src/config_redact.rs",
     "src/daemon_runtime",
     "src/daemon_runtime.rs",
-    fed_path!("mod.rs"),
+    fed_path!("lib.rs"),
     fed_path!("config.rs"),
     fed_path!("constants.rs"),
     fed_path!("embedding.rs"),
@@ -92,7 +97,7 @@ const SCANNED_FILES: &[&str] = &[
     fed_path!("tests/quorum_broadcast.rs"),
     fed_path!("tests/quorum_drift_retry.rs"),
     fed_path!("tests/config_and_mtls.rs"),
-    fed_path!("tests/catchup.rs"),
+    "src/federation_root_tests/catchup.rs",
     "src/cli/boot.rs",
     cli_boot_path!("manifest.rs"),
     cli_boot_path!("query.rs"),
@@ -146,7 +151,7 @@ const SCANNED_FILES: &[&str] = &[
 /// lane: it needs a classification ruling on `token` / `credential` first.
 const CLASS_ROOTS: &[&str] = &[
     "src/cli",
-    "src/federation",
+    "crates/ai-memory-federation/src",
     LIFTED_FED_MODEL_DTO,
     LIFTED_FED_SQLITE_HELPERS,
     LIFTED_FED_STORE_HELPERS,
@@ -166,7 +171,7 @@ const CLASS_ROOTS: &[&str] = &[
 /// content assertion.
 const STRICT_LEAK_ECHO_ROOTS: &[&str] = &[
     "src/cli/",
-    "src/federation/",
+    "crates/ai-memory-federation/src/",
     LIFTED_FED_MODEL_DTO,
     LIFTED_FED_SQLITE_HELPERS,
     LIFTED_FED_STORE_HELPERS,
@@ -369,12 +374,12 @@ const NON_SECRET_WHOLE_NAMES: &[(&str, &str)] = &[(
 /// secret-named segment after it (`cred.private_key`) still taints.
 const NON_SECRET_SCOPED_NAMES: &[(&str, &str, &str)] = &[
     (
-        "src/federation/identity/",
+        "crates/ai-memory-federation/src/identity/",
         "cred",
         "FederationCredential: the public signed claim set (subject id, pubkey, issuer, validity)",
     ),
     (
-        "src/federation/identity/",
+        "crates/ai-memory-federation/src/identity/",
         "credential",
         "SignedCredential::credential(): the public FederationCredential claim set",
     ),
@@ -1758,7 +1763,7 @@ sibling_cell!(
     cleartext_msgs_sibling_daemon_runtime,
     "src/daemon_runtime.rs"
 );
-sibling_cell!(cleartext_msgs_sibling_federation_mod, fed_path!("mod.rs"));
+sibling_cell!(cleartext_msgs_sibling_federation_mod, fed_path!("lib.rs"));
 sibling_cell!(
     cleartext_msgs_sibling_federation_config,
     fed_path!("config.rs")
@@ -1789,7 +1794,7 @@ sibling_cell!(
 );
 sibling_cell!(
     cleartext_msgs_sibling_federation_tests_catchup,
-    fed_path!("tests/catchup.rs")
+    "src/federation_root_tests/catchup.rs"
 );
 sibling_cell!(cleartext_msgs_sibling_cli_boot, "src/cli/boot.rs");
 sibling_cell!(
@@ -2464,7 +2469,7 @@ const PROBE_ROWS: &[ProbeRow] = &[
     },
     ProbeRow {
         id: "Y-6 scoped whole name clears only its root",
-        rel: "src/federation/identity/issuer.rs",
+        rel: "crates/ai-memory-federation/src/identity/issuer.rs",
         src: r#"assert_eq!(cred.issuer_id, "root");"#,
         want: &[],
     },
@@ -2476,10 +2481,10 @@ const PROBE_ROWS: &[ProbeRow] = &[
     },
     ProbeRow {
         id: "Y-6 scoped whole name keeps a later secret segment",
-        rel: "src/federation/identity/issuer.rs",
+        rel: "crates/ai-memory-federation/src/identity/issuer.rs",
         src: "assert_eq!(cred.private_key, k);",
         want: &[
-            "src/federation/identity/issuer.rs:1: `assert_eq!` operand renders secret-valued `private_key`",
+            "crates/ai-memory-federation/src/identity/issuer.rs:1: `assert_eq!` operand renders secret-valued `private_key`",
         ],
     },
     ProbeRow {

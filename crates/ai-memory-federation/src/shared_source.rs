@@ -1045,6 +1045,30 @@ mod tests {
         assert_eq!(keys[3], keys[4]);
     }
 
+    /// #10079: the divergence text names the flag of the entry point that
+    /// refused, written out here so it cannot drift from the clap spelling.
+    /// (The clap long-flag parity check stays in `src/federation_root_tests/shared_source_tests.rs`.)
+    #[test]
+    fn divergence_names_the_flag_of_each_entry_point_10065() {
+        let text = |flag: &str| {
+            format!(
+                "{flag} names 1 peer(s) that differ from the 1 peer(s) of \
+                 AI_MEMORY_FED_QUORUM_PEERS: under the enterprise-federation posture the daemon \
+                 federates only with that key's peers; set {flag} to exactly the \
+                 AI_MEMORY_FED_QUORUM_PEERS value and restart"
+            )
+        };
+        let cases: [(&'static str, &str); 2] = [
+            (SERVE_PEERS_FLAG, "--quorum-peers"),
+            (SYNC_DAEMON_PEERS_FLAG, "--peers"),
+        ];
+        for (flag_name, shown) in cases {
+            let err =
+                resolve_with(true, flag_name, &list(&[PEER_A]), os(PEER_B), None).unwrap_err();
+            assert_eq!(err.to_string(), text(shown), "{flag_name}");
+        }
+    }
+
     #[test]
     fn posture_absent_text_names_the_signal_and_the_key_10059() {
         assert_eq!(

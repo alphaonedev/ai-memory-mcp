@@ -194,7 +194,7 @@ const ALLOWLIST: [Allowed; 11] = [
         proxy: Proxy::HonoursEnv,
     },
     Allowed {
-        file: "src/federation/peer.rs",
+        file: "crates/ai-memory-federation/src/peer.rs",
         func: "build",
         count: 1,
         reason: "non-inference: federation peer client; Policy::none, missing no_proxy tracked #9315",
