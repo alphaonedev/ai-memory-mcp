@@ -59,14 +59,21 @@ fn src_files() -> Vec<String> {
             }
         }
     }
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut out = Vec::new();
     walk(
-        &pathpin::pin_rs_root(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            pathpin::SRC_RS_MIN,
-        ),
+        &pathpin::pin_rs_root(manifest_dir.join("src"), pathpin::SRC_RS_MIN),
         &mut out,
     );
+    let crates_dir = manifest_dir.join("crates");
+    if crates_dir.is_dir() {
+        for entry in std::fs::read_dir(&crates_dir).expect("read_dir crates") {
+            let src = entry.expect("crate entry").path().join("src");
+            if src.is_dir() {
+                walk(&src, &mut out);
+            }
+        }
+    }
     out.sort();
     out
 }
@@ -340,7 +347,10 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
             "an ID collision (the archived id is already live), not a title collision; the title-key INSERT…SELECT has no ON CONFLICT and surfaces a unique violation",
         ),
         (
-            ("src/store/mod.rs", "consolidation_version_conflict"),
+            (
+                "crates/ai-memory-sal/src/lib.rs",
+                "consolidation_version_conflict",
+            ),
             "#4045 optimistic-concurrency VERSION conflict (a consolidation source's stored version moved after it was summarized); carries only the memory id, never a (title, namespace) slot, so no title-slot admission decision is involved",
         ),
         (
