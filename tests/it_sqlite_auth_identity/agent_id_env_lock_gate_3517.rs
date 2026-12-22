@@ -91,7 +91,8 @@ const CANONICAL_GUARD_TOKENS: [&str; 2] = ["agent_id_env_test_lock", "agent_id_e
 /// value while STILL HOLDING the canonical lock in its own `_lock` field. The
 /// guard is the reason the lock is held, so it cannot re-acquire it
 /// (`std::sync::Mutex` is not reentrant — CONCURRENCY-04).
-const ALLOWLISTED_SITES: [(&str, &str); 1] = [("src/identity/mod.rs", "drop")];
+const ALLOWLISTED_SITES: [(&str, &str); 1] =
+    [("crates/ai-memory-security/src/identity/mod.rs", "drop")];
 
 fn repo_src_dir() -> PathBuf {
     pathpin::pin_rs_root(
@@ -287,7 +288,10 @@ fn caller_identity_env_mutation_is_canonically_locked_3517() {
 #[test]
 fn module_local_env_var_lock_wrappers_delegate_to_the_canonical_lock_3517() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for rel in ["src/identity/mod.rs", "src/daemon_runtime.rs"] {
+    for rel in [
+        "crates/ai-memory-security/src/identity/mod.rs",
+        "src/daemon_runtime.rs",
+    ] {
         let source = std::fs::read_to_string(pathpin::pin_file(manifest.join(rel)))
             .unwrap_or_else(|e| panic!("read {rel}: {e}"));
         let lines: Vec<&str> = source.lines().collect();
