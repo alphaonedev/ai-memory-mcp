@@ -569,9 +569,7 @@ fn apply_remote_memory_wrapper_delegates_9147() {
 /// mutant must fail the assertion.
 fn sqlite_adapter_source() -> String {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src")
-        .join("store")
-        .join("sqlite");
+        .join("crates/ai-memory-store-sqlite/src/sqlite");
     let mut out = String::new();
     for file in ["trait_impl.rs", "identity_federation.rs"] {
         let path = pathpin::pin_file(dir.join(file));

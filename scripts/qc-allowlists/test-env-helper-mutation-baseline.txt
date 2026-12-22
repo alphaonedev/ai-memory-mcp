@@ -45,6 +45,7 @@
 7 src/mcp/tools/store/tests.rs
 1 src/mcp/tools/subscribe.rs
 45 src/mcp/tools/update.rs
+4 crates/ai-memory-store-sqlite/src/storage/connection.rs
 8 crates/ai-memory-store-sqlite/src/storage/connection/connection_tests/txn_and_passphrase_tests.rs
 1 src/storage/migrations/migrations_tests/recent_ladder_tests.rs
 6 src/test_support.rs

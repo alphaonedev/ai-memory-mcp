@@ -83,7 +83,11 @@ fn collect_rust(dir: &Path, paths: &mut BTreeSet<PathBuf>) {
 fn reviewed_boundary_inventory_and_sources_are_exact() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut actual = BTreeSet::new();
-    for dir in ["src/wake_hub", "src/wake_client", "src/wake_sink"] {
+    for dir in [
+        "crates/ai-memory-engine/src/wake_hub",
+        "crates/ai-memory-engine/src/wake_client",
+        "crates/ai-memory-engine/src/wake_sink",
+    ] {
         collect_rust(&pathpin::pin_rs_root(root.join(dir), 1), &mut actual);
     }
     for path in [
