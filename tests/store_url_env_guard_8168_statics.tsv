@@ -329,28 +329,28 @@ src/handlers/tests/harness.rs	SECURITY_BYPASS_INIT	once: value computed once; no
 src/handlers/transport.rs	QUERY_KEY_REJECT_WARN_ONCE	once: value computed once; no lock is held after init
 src/lib.rs	MAX_INFLIGHT_REQUESTS	atomic: atomic value; single atomic operations, not a lock over the environment (Build the daemon's HTTP `axum::Router` from the API-key middleware state and the composite app state.)
 src/main.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
-src/mcp/backfill.rs	MCP_EMBED_SKIP_AMORT	lock: EmbedSkipAmortisation holds last_walk, a Mutex (#3344 rusqlite MCP backfill skip-walk timer)
-src/mcp/dispatch.rs	DOWNGRADE_DIAGNOSTIC_EMITTED	atomic: atomic value; single atomic operations, not a lock over the environment
-src/mcp/dispatch_wrappers.rs	MAP	once: value computed once; no lock is held after init (v0.7.0 #1105 — O(1) HashMap-based lookup against [`TOOL_DISPATCH_TABLE`].)
-src/mcp/dispatch_wrappers.rs	TOOL_DISPATCH_TABLE	immutable: immutable data; holds no lock (The canonical `tools/call` dispatch table.)
-src/mcp/governance_gates.rs	PRE_EVENT_ENFORCE_GATE	lock: value computed once that holds a lock; guards data, not the process environment
-src/mcp/mod.rs	SHARED_PERMISSION_RULES_GUARD	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (L0.7-3 Tier B chunk-A — shared test-only mutex serialising tests across submodules that mutate the ...)
-src/mcp/registry_wire.rs	CACHE	lock: shared state behind a lock; guards data, not the process environment (v0.7.0 #1077 — memoize per-Profile so repeat `tools/list` calls are a single `Value::clone()` of the cached ...)
-src/mcp/registry_wire.rs	CACHED	once: value computed once; no lock is held after init (Round-4 — process-level escape hatch from the C4 trim used by [`tool_definitions_for_profile`].)
-src/mcp/shutdown.rs	GATE	crate-type: value of a crate type; holds program state, not a lock over the process environment
-src/mcp/shutdown.rs	GATE_STUCK	crate-type: value of a crate type; holds program state, not a lock over the process environment (A request that never finishes is fenced at the budget:)
-src/mcp/shutdown.rs	GATE_UNDER_TEST	crate-type: value of a crate type; holds program state, not a lock over the process environment (A stop with a request in flight waits for that request, then drains once, then reports the signal exit.)
-src/mcp/shutdown.rs	SPEC	once: value computed once; no lock is held after init (#4347 — test seam:)
-src/mcp/signal_hooks.rs	POST_SIGNAL_ACK_SINK	once: value computed once; no lock is held after init (Process-global send-half of the `PostSignalAck` observer bridge (#1714).)
-src/mcp/signal_hooks.rs	PRE_SIGNAL_SEND_GATE	lock: value computed once that holds a lock; guards data, not the process environment
-src/mcp/tests/passphrase_window_8659.rs	OBSERVED	thread-local: thread-local state; orders nothing across threads
-src/mcp/tests/passphrase_window_8659.rs	OPEN_OBSERVED	thread-local: thread-local state; orders nothing across threads
-src/mcp/tests/passphrase_window_8659.rs	PRE_OPEN_ARMED	thread-local: thread-local state; orders nothing across threads
-src/mcp/tool_sizes.rs	TRIMMED_TABLE	once: value computed once; no lock is held after init (pm-v3.1 PR8 (issue #1174) — shared cache for the trimmed (wire- form) table, matching `VERBOSE_TABLE` above.)
-src/mcp/tool_sizes.rs	VERBOSE_TABLE	once: value computed once; no lock is held after init (pm-v3.1 PR8 (issue #1174) — shared one-shot cache for the verbose table.)
-src/mcp/tools/capture_turn.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialize the allowlist-env mutations across these tests.)
-src/mcp/tools/recall_tests.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Process-wide serial guard for the env-mutating `scheduled_validity` decorator tests, so toggling ...)
-src/mcp/tools/rule_list.rs	ENV_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Lock the process-wide env state for the duration of the test so a sibling test can't race the env var.)
+crates/ai-memory-mcp/src/backfill.rs	MCP_EMBED_SKIP_AMORT	lock: EmbedSkipAmortisation holds last_walk, a Mutex (#3344 rusqlite MCP backfill skip-walk timer)
+crates/ai-memory-mcp/src/dispatch.rs	DOWNGRADE_DIAGNOSTIC_EMITTED	atomic: atomic value; single atomic operations, not a lock over the environment
+crates/ai-memory-mcp/src/dispatch_wrappers.rs	MAP	once: value computed once; no lock is held after init (v0.7.0 #1105 — O(1) HashMap-based lookup against [`TOOL_DISPATCH_TABLE`].)
+crates/ai-memory-mcp/src/dispatch_wrappers.rs	TOOL_DISPATCH_TABLE	immutable: immutable data; holds no lock (The canonical `tools/call` dispatch table.)
+crates/ai-memory-mcp/src/governance_gates.rs	PRE_EVENT_ENFORCE_GATE	lock: value computed once that holds a lock; guards data, not the process environment
+crates/ai-memory-mcp/src/lib.rs	SHARED_PERMISSION_RULES_GUARD	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (L0.7-3 Tier B chunk-A — shared test-only mutex serialising tests across submodules that mutate the ...)
+crates/ai-memory-mcp/src/registry_wire.rs	CACHE	lock: shared state behind a lock; guards data, not the process environment (v0.7.0 #1077 — memoize per-Profile so repeat `tools/list` calls are a single `Value::clone()` of the cached ...)
+crates/ai-memory-mcp/src/registry_wire.rs	CACHED	once: value computed once; no lock is held after init (Round-4 — process-level escape hatch from the C4 trim used by [`tool_definitions_for_profile`].)
+crates/ai-memory-mcp/src/shutdown.rs	GATE	crate-type: value of a crate type; holds program state, not a lock over the process environment
+crates/ai-memory-mcp/src/shutdown.rs	GATE_STUCK	crate-type: value of a crate type; holds program state, not a lock over the process environment (A request that never finishes is fenced at the budget:)
+crates/ai-memory-mcp/src/shutdown.rs	GATE_UNDER_TEST	crate-type: value of a crate type; holds program state, not a lock over the process environment (A stop with a request in flight waits for that request, then drains once, then reports the signal exit.)
+crates/ai-memory-mcp/src/shutdown.rs	SPEC	once: value computed once; no lock is held after init (#4347 — test seam:)
+crates/ai-memory-mcp/src/signal_hooks.rs	POST_SIGNAL_ACK_SINK	once: value computed once; no lock is held after init (Process-global send-half of the `PostSignalAck` observer bridge (#1714).)
+crates/ai-memory-mcp/src/signal_hooks.rs	PRE_SIGNAL_SEND_GATE	lock: value computed once that holds a lock; guards data, not the process environment
+crates/ai-memory-mcp/src/tests/passphrase_window_8659.rs	OBSERVED	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-mcp/src/tests/passphrase_window_8659.rs	OPEN_OBSERVED	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-mcp/src/tests/passphrase_window_8659.rs	PRE_OPEN_ARMED	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-mcp/src/tool_sizes.rs	TRIMMED_TABLE	once: value computed once; no lock is held after init (pm-v3.1 PR8 (issue #1174) — shared cache for the trimmed (wire- form) table, matching `VERBOSE_TABLE` above.)
+crates/ai-memory-mcp/src/tool_sizes.rs	VERBOSE_TABLE	once: value computed once; no lock is held after init (pm-v3.1 PR8 (issue #1174) — shared one-shot cache for the verbose table.)
+crates/ai-memory-mcp/src/tools/capture_turn.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialize the allowlist-env mutations across these tests.)
+crates/ai-memory-mcp/src/tools/recall_tests.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Process-wide serial guard for the env-mutating `scheduled_validity` decorator tests, so toggling ...)
+crates/ai-memory-mcp/src/tools/rule_list.rs	ENV_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Lock the process-wide env state for the duration of the test so a sibling test can't race the env var.)
 src/storage/row_attest/recall_cost_10144.rs	STATEMENTS_10144	thread-local: thread-local state; orders nothing across threads
 src/store_url/env_guard.rs	LOCK	lock: the store-url env lock; taken only through StoreUrlEnvGuard::acquire (Process-global lock for every test (and test-only caller) that reads or mutates `AI_MEMORY_STORE_URL` / ...)
 src/store/sal_notify_hooks.rs	NOTIFY_EVENT_HOOKS	once: value computed once; no lock is held after init (Agent-notified wake and SQLite webhook hook bundle installed by write_events::ensure_store_notify_hooks_installed.)

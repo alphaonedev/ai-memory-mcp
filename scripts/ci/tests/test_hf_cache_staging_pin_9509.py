@@ -108,7 +108,7 @@ ATTR_RE = re.compile(r"\s*#\[")
 MOD_DECL_RE = re.compile(r"\s*(?:pub(?:\([a-z]+\))?\s+)?mod\s+([A-Za-z0-9_]+)\s*;")
 PATH_ATTR_RE = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
 # Production sites that build the real models: the census must see them as non-test.
-KNOWN_PRODUCTION_FILES = ("src/daemon_runtime/store_factory.rs", "src/mcp/server.rs")
+KNOWN_PRODUCTION_FILES = ("src/daemon_runtime/store_factory.rs", "crates/ai-memory-mcp/src/server.rs")
 
 
 def job_lines(path: Path, job: str) -> list[str]:

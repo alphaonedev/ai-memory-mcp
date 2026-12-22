@@ -63,7 +63,9 @@ dependencies = [
  "ai-memory-a2a",
  "ai-memory-core",
  "ai-memory-engine",
+ "ai-memory-federation",
  "ai-memory-ffi",
+ "ai-memory-mcp",
  "ai-memory-ml",
  "ai-memory-sal",
  "ai-memory-security",
@@ -232,8 +234,86 @@ dependencies = [
 ]
 
 [[package]]
+name = "ai-memory-federation"
+version = "1.0.2"
+dependencies = [
+ "ai-memory-a2a",
+ "ai-memory-core",
+ "ai-memory-ml",
+ "ai-memory-sal",
+ "ai-memory-security",
+ "ai-memory-store-postgres",
+ "ai-memory-store-sqlite",
+ "ai-memory-test-support",
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "ciborium",
+ "clap",
+ "ed25519-dalek",
+ "gethostname 1.1.0",
+ "hex",
+ "rand_core 0.6.4",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "sqlx",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "ai-memory-ffi"
 version = "1.0.2"
+
+[[package]]
+name = "ai-memory-mcp"
+version = "1.0.2"
+dependencies = [
+ "ai-memory-a2a",
+ "ai-memory-core",
+ "ai-memory-engine",
+ "ai-memory-federation",
+ "ai-memory-ml",
+ "ai-memory-sal",
+ "ai-memory-security",
+ "ai-memory-store-postgres",
+ "ai-memory-store-sqlite",
+ "ai-memory-test-support",
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "ciborium",
+ "dirs",
+ "ed25519-dalek",
+ "hex",
+ "libc",
+ "rand_core 0.6.4",
+ "reqwest",
+ "rusqlite",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "tempfile",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "wiremock",
+ "zstd",
+]
 
 [[package]]
 name = "ai-memory-ml"

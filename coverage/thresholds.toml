@@ -166,56 +166,56 @@ min_line_coverage = 90.0
 "crates/ai-memory-engine/src/background/offload_ttl_sweep.rs" = 90  # tier C; uplift TODO
 "crates/ai-memory-engine/src/background/access_fold.rs"       = 95  # tier C, NEW MODULE (2026-07-03, #1869 P0-1 recall-purity): the periodic recall-access FOLD loop (sqlite `spawn` + the postgres SAL `spawn_sal` extracted here from bootstrap_serve for testability). floor=floor(measured-0.5) at the 2026-07-04 fix-forward measurement (95.74% via the mock-adapter + dyn-store-bridge unit tests). Ratchet up toward 98 post-ship.
 "handlers/http.rs"               = 79    # RECALIBRATED 2026-06-12 to measured 79.84% (floor=measured-0.5) after the cov_ga2 GA backfill campaign (~358 behavioral tests, +37pp from historical 42.87); residual is structural (fault-injection Err=>500 arms / LLM bodies / embedder-gated / #519 dead-code / SSE stream) — see coverage/policy.md §"GA-2026-06-12 recalibration". Ratchet up toward 90 post-ship.
-"mcp/mod.rs"               = 90    # tier B, measured 95.89 (CI, post-#886 Gap 3 recall_observations); uplift TODO
-"mcp/registry.rs"          = 90    # tier B, measured 91.65 post-#1148 profile recalibration (was 96.61/96)
-"mcp/tools/agent.rs"       = 90    # tier B, measured 97.98 post-C5, raise to 98 by v0.8.0
-"mcp/tools/archive.rs"     = 90    # tier B, measured 94.62 post-C5 — EXCEPTION: chunk-C defensive map_err closures (see coverage/policy.md); residual gap is unreachable map_err on DB ops
-"mcp/tools/capabilities.rs"= 90    # tier B, measured 93.97 post-#1148 profile recalibration (was 96.63/96)
-"mcp/tools/check_agent_action.rs" = 90  # tier B, measured 99.70 (C-2)
-"mcp/tools/check_duplicate.rs"    = 90  # tier B, measured 98.37 (C-2)
-"mcp/tools/consolidate.rs" = 90    # tier B, measured 95.00 (C-2)
-"mcp/tools/delete.rs"      = 90    # tier B, measured 98.25
-"mcp/tools/entity_get_by_alias.rs" = 90 # tier B, measured 96.77
-"mcp/tools/entity_register.rs"     = 90 # tier B, measured 98.02 post-C5
-"mcp/tools/find_paths.rs"  = 90    # tier B, measured 97.43
-"mcp/tools/forget.rs"      = 90    # tier B, measured 98.31 (C-2)
-"mcp/tools/get.rs"         = 90    # tier B, measured 97.89
-"mcp/tools/get_taxonomy.rs"= 90    # tier B, measured 96.87
-"mcp/tools/kg_invalidate.rs" = 90  # tier B, measured 97.01
-"mcp/tools/kg_query.rs"    = 90    # tier B, measured 73.21 (CI, post-#889 Gap 6 by_source_uri branch); uplift TODO — large new branch added without proportional test coverage — CANARY <0.5pp (#1424)
-"mcp/tools/kg_timeline.rs" = 90    # tier B, measured 96.29
-"mcp/tools/link.rs"        = 90    # tier B, measured 97.37 (C-2)
-"mcp/tools/list.rs"        = 90    # tier B, measured 99.00
-"mcp/tools/load_family.rs" = 90    # tier B, measured 93.13 post-#1148 profile recalibration (was 95.49/94)
-"mcp/tools/namespace.rs"   = 90    # tier B, measured 92.59 (C-2) — auto_register_path_hierarchy walks the filesystem, hermetic floor at this level
-"mcp/tools/notify.rs"      = 90    # tier B, measured 95.96
-"mcp/tools/pending.rs"     = 90    # tier B, measured 93.08 (C-2) — multi-approver quorum path lives in storage tests
-"mcp/tools/promote.rs"     = 90    # tier B, measured 88.48 (CI, post-#831 target_tier param); uplift TODO — EXCEPTION: chunk-C defensive map_err closures preserved — CANARY <0.5pp (#1424)
-"mcp/tools/quota_status.rs"= 90    # tier B, measured 96.08 (C-2)
-"mcp/tools/recall.rs"      = 90    # tier B, measured 94.62 post-#1148 profile recalibration (was 95.74/95)
-"mcp/tools/reflect.rs"     = 90    # tier B, measured 96.59 (C-2)
-"mcp/tools/reflection_origin.rs" = 90   # tier B, measured 96.88 — NEW MODULE
-"mcp/tools/replay.rs"      = 90    # tier B, measured 95.74 (C-2)
-"mcp/tools/rule_list.rs"   = 90    # tier B, measured 95.97 — NEW MODULE
-"mcp/tools/search.rs"      = 90    # tier B, measured 84.62 (CI, post-#889 Gap 6 source_uri filter + post-#886 Gap 3 search-with-source_uri); uplift TODO
-"mcp/tools/session_start.rs" = 90  # tier B, measured 99.48 (C-2)
-"mcp/tools/skill_export.rs"  = 90    # tier B, post-C-1 measured 96.80
-"mcp/tools/skill_get.rs"     = 90    # tier B, post-C-1 measured 99.31
-"mcp/tools/skill_list.rs"    = 90    # tier B, post-C-1 measured 98.17
-"mcp/tools/skill_register.rs" = 90   # tier B, post-C-1 measured 97.58
-"mcp/tools/skill_resource.rs" = 90   # tier B, post-C-1 measured 100.00
+"crates/ai-memory-mcp/src/lib.rs"               = 90    # tier B, measured 95.89 (CI, post-#886 Gap 3 recall_observations); uplift TODO
+"crates/ai-memory-mcp/src/registry.rs"          = 90    # tier B, measured 91.65 post-#1148 profile recalibration (was 96.61/96)
+"crates/ai-memory-mcp/src/tools/agent.rs"       = 90    # tier B, measured 97.98 post-C5, raise to 98 by v0.8.0
+"crates/ai-memory-mcp/src/tools/archive.rs"     = 90    # tier B, measured 94.62 post-C5 — EXCEPTION: chunk-C defensive map_err closures (see coverage/policy.md); residual gap is unreachable map_err on DB ops
+"crates/ai-memory-mcp/src/tools/capabilities.rs"= 90    # tier B, measured 93.97 post-#1148 profile recalibration (was 96.63/96)
+"crates/ai-memory-mcp/src/tools/check_agent_action.rs" = 90  # tier B, measured 99.70 (C-2)
+"crates/ai-memory-mcp/src/tools/check_duplicate.rs"    = 90  # tier B, measured 98.37 (C-2)
+"crates/ai-memory-mcp/src/tools/consolidate.rs" = 90    # tier B, measured 95.00 (C-2)
+"crates/ai-memory-mcp/src/tools/delete.rs"      = 90    # tier B, measured 98.25
+"crates/ai-memory-mcp/src/tools/entity_get_by_alias.rs" = 90 # tier B, measured 96.77
+"crates/ai-memory-mcp/src/tools/entity_register.rs"     = 90 # tier B, measured 98.02 post-C5
+"crates/ai-memory-mcp/src/tools/find_paths.rs"  = 90    # tier B, measured 97.43
+"crates/ai-memory-mcp/src/tools/forget.rs"      = 90    # tier B, measured 98.31 (C-2)
+"crates/ai-memory-mcp/src/tools/get.rs"         = 90    # tier B, measured 97.89
+"crates/ai-memory-mcp/src/tools/get_taxonomy.rs"= 90    # tier B, measured 96.87
+"crates/ai-memory-mcp/src/tools/kg_invalidate.rs" = 90  # tier B, measured 97.01
+"crates/ai-memory-mcp/src/tools/kg_query.rs"    = 90    # tier B, measured 73.21 (CI, post-#889 Gap 6 by_source_uri branch); uplift TODO — large new branch added without proportional test coverage — CANARY <0.5pp (#1424)
+"crates/ai-memory-mcp/src/tools/kg_timeline.rs" = 90    # tier B, measured 96.29
+"crates/ai-memory-mcp/src/tools/link.rs"        = 90    # tier B, measured 97.37 (C-2)
+"crates/ai-memory-mcp/src/tools/list.rs"        = 90    # tier B, measured 99.00
+"crates/ai-memory-mcp/src/tools/load_family.rs" = 90    # tier B, measured 93.13 post-#1148 profile recalibration (was 95.49/94)
+"crates/ai-memory-mcp/src/tools/namespace.rs"   = 90    # tier B, measured 92.59 (C-2) — auto_register_path_hierarchy walks the filesystem, hermetic floor at this level
+"crates/ai-memory-mcp/src/tools/notify.rs"      = 90    # tier B, measured 95.96
+"crates/ai-memory-mcp/src/tools/pending.rs"     = 90    # tier B, measured 93.08 (C-2) — multi-approver quorum path lives in storage tests
+"crates/ai-memory-mcp/src/tools/promote.rs"     = 90    # tier B, measured 88.48 (CI, post-#831 target_tier param); uplift TODO — EXCEPTION: chunk-C defensive map_err closures preserved — CANARY <0.5pp (#1424)
+"crates/ai-memory-mcp/src/tools/quota_status.rs"= 90    # tier B, measured 96.08 (C-2)
+"crates/ai-memory-mcp/src/tools/recall.rs"      = 90    # tier B, measured 94.62 post-#1148 profile recalibration (was 95.74/95)
+"crates/ai-memory-mcp/src/tools/reflect.rs"     = 90    # tier B, measured 96.59 (C-2)
+"crates/ai-memory-mcp/src/tools/reflection_origin.rs" = 90   # tier B, measured 96.88 — NEW MODULE
+"crates/ai-memory-mcp/src/tools/replay.rs"      = 90    # tier B, measured 95.74 (C-2)
+"crates/ai-memory-mcp/src/tools/rule_list.rs"   = 90    # tier B, measured 95.97 — NEW MODULE
+"crates/ai-memory-mcp/src/tools/search.rs"      = 90    # tier B, measured 84.62 (CI, post-#889 Gap 6 source_uri filter + post-#886 Gap 3 search-with-source_uri); uplift TODO
+"crates/ai-memory-mcp/src/tools/session_start.rs" = 90  # tier B, measured 99.48 (C-2)
+"crates/ai-memory-mcp/src/tools/skill_export.rs"  = 90    # tier B, post-C-1 measured 96.80
+"crates/ai-memory-mcp/src/tools/skill_get.rs"     = 90    # tier B, post-C-1 measured 99.31
+"crates/ai-memory-mcp/src/tools/skill_list.rs"    = 90    # tier B, post-C-1 measured 98.17
+"crates/ai-memory-mcp/src/tools/skill_register.rs" = 90   # tier B, post-C-1 measured 97.58
+"crates/ai-memory-mcp/src/tools/skill_resource.rs" = 90   # tier B, post-C-1 measured 100.00
 # mcp/tools/store.rs split per #881 PR-4 into store/{embed,legacy_classifier,mod,
 # synthesis,tests,transport,validation}.rs — single-file floor retired in favor
 # of per-sub-module floors below.
-"mcp/tools/store/mod.rs"        = 87    # RECALIBRATED 2026-06-12 to measured 88.41% (floor=measured-0.5) after the cov_ga2 GA backfill campaign (~358 behavioral tests, +2pp from historical 86.86); residual is structural (fault-injection Err=>500 arms / LLM bodies / embedder-gated / #519 dead-code / SSE stream) — see coverage/policy.md §"GA-2026-06-12 recalibration". Ratchet up toward 90 post-ship.
-"mcp/tools/store/validation.rs" = 90    # tier B, post-#881 split + source_uri validation gate (#892); uplift TODO
-"mcp/tools/store/embed.rs"      = 90    # tier B, post-#881 split; uplift TODO
-"mcp/tools/store/synthesis.rs"  = 90    # tier B, post-#881 split; uplift TODO
-"mcp/tools/store/transport.rs"  = 90    # tier B, post-#881 split; uplift TODO
-"mcp/tools/store/legacy_classifier.rs" = 90    # tier B, post-#881 split; uplift TODO
-"mcp/tools/subscribe.rs"   = 90    # tier B, measured 97.04 (C-2)
-"mcp/tools/update.rs"      = 90    # tier B, measured 83.33 (CI, post-#884 version+expected_version + #888 edit_source split-write + #885 source_uri thread); uplift TODO — CANARY <0.5pp (#1424)
-"mcp/tools/verify.rs"      = 90    # tier B, measured 96.10
+"crates/ai-memory-mcp/src/tools/store/mod.rs"        = 87    # RECALIBRATED 2026-06-12 to measured 88.41% (floor=measured-0.5) after the cov_ga2 GA backfill campaign (~358 behavioral tests, +2pp from historical 86.86); residual is structural (fault-injection Err=>500 arms / LLM bodies / embedder-gated / #519 dead-code / SSE stream) — see coverage/policy.md §"GA-2026-06-12 recalibration". Ratchet up toward 90 post-ship.
+"crates/ai-memory-mcp/src/tools/store/validation.rs" = 90    # tier B, post-#881 split + source_uri validation gate (#892); uplift TODO
+"crates/ai-memory-mcp/src/tools/store/embed.rs"      = 90    # tier B, post-#881 split; uplift TODO
+"crates/ai-memory-mcp/src/tools/store/synthesis.rs"  = 90    # tier B, post-#881 split; uplift TODO
+"crates/ai-memory-mcp/src/tools/store/transport.rs"  = 90    # tier B, post-#881 split; uplift TODO
+"crates/ai-memory-mcp/src/tools/store/legacy_classifier.rs" = 90    # tier B, post-#881 split; uplift TODO
+"crates/ai-memory-mcp/src/tools/subscribe.rs"   = 90    # tier B, measured 97.04 (C-2)
+"crates/ai-memory-mcp/src/tools/update.rs"      = 90    # tier B, measured 83.33 (CI, post-#884 version+expected_version + #888 edit_source split-write + #885 source_uri thread); uplift TODO — CANARY <0.5pp (#1424)
+"crates/ai-memory-mcp/src/tools/verify.rs"      = 90    # tier B, measured 96.10
 "crates/ai-memory-store-sqlite/src/migrate.rs"               = 90    # tier B, measured 95.85
 "crates/ai-memory-engine/src/mine.rs"                  = 90    # tier B, measured 99.30
 # auto_tag / detect_contradiction / expand_query intentionally in Tier D below.
@@ -257,9 +257,9 @@ min_line_coverage = 90.0
 
 # ----- Tier D (target >=85%, LLM-bound — documented rationale) -----
 "crates/ai-memory-ml/src/llm.rs" = 90    # tier D, measured 88.99 post-#1146 build_from_resolved constructor + #1148 profile recalibration (was 96.14/95); uplift TODO with targeted tests for the resolver-driven construct paths
-"mcp/tools/auto_tag.rs"    = 90    # tier D, measured 98.85 (raised materially in L0.7-6)
-"mcp/tools/detect_contradiction.rs" = 90  # tier D, measured 98.79 (raised materially in L0.7-6)
-"mcp/tools/expand_query.rs" = 90   # tier D, measured 100.00 (raised materially in L0.7-6)
+"crates/ai-memory-mcp/src/tools/auto_tag.rs"    = 90    # tier D, measured 98.85 (raised materially in L0.7-6)
+"crates/ai-memory-mcp/src/tools/detect_contradiction.rs" = 90  # tier D, measured 98.79 (raised materially in L0.7-6)
+"crates/ai-memory-mcp/src/tools/expand_query.rs" = 90   # tier D, measured 100.00 (raised materially in L0.7-6)
 
 # ----- Tier E (target >=90%, wire/IO — documented exceptions per coverage/policy.md) -----
 "daemon_runtime.rs"        = 86    # RECALIBRATED 2026-06-12 to measured 86.58% (floor=measured-0.5) after the cov_ga2 GA backfill campaign (~358 behavioral tests, +1pp from historical 85.88); residual is structural (fault-injection Err=>500 arms / LLM bodies / embedder-gated / #519 dead-code / SSE stream) — see coverage/policy.md §"GA-2026-06-12 recalibration". Ratchet up toward 90 post-ship. 2026-07-18 #2167: HELD at 86 (not lowered) — the family-embedding precompute + boot-open Err arm are now unit-tested (extracted helpers) instead of exempted.

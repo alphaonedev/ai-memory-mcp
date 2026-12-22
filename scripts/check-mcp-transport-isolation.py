@@ -50,13 +50,13 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MCP_DIR = "src/mcp"
+MCP_DIR = "crates/ai-memory-mcp/src"
 
 # The ONE allowlisted network-CLIENT file: the documented MCP→HTTP
 # federation-forward bridge (#881/#318). A client to the HTTP daemon, never a
 # server. Repo-root-relative.
 CLIENT_ALLOWLIST = {
-    "src/mcp/tools/store/transport.rs",
+    "crates/ai-memory-mcp/src/tools/store/transport.rs",
 }
 
 # Server-socket construction. Type-qualified only — NEVER bare `.bind(`, which
