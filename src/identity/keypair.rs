@@ -100,9 +100,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
+#[cfg(test)]
 use base64::Engine;
+#[cfg(test)]
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+#[cfg(test)]
 use ed25519_dalek::VerifyingKey;
+#[cfg(test)]
+const PUBLIC_KEY_LEN: usize = ed25519_dalek::PUBLIC_KEY_LENGTH;
 
 mod fs_ops;
 mod store;
@@ -123,33 +128,7 @@ pub use store::{
     public_key_bound_at, read_raw_key_file, rotate, rotate_with_succession, save, save_public_only,
 };
 
-/// Length of an Ed25519 public key in bytes.
-const PUBLIC_KEY_LEN: usize = ed25519_dalek::PUBLIC_KEY_LENGTH;
-
-/// Decode a base64-encoded public key (URL-safe-no-pad **or** standard
-/// padded) into a [`VerifyingKey`]. Used by `identity import` so
-/// operators can paste either flavor of base64 they were sent.
-pub fn decode_public_base64(s: &str) -> Result<VerifyingKey> {
-    let trimmed = s.trim();
-    let bytes = URL_SAFE_NO_PAD
-        .decode(trimmed)
-        .or_else(|_| base64::engine::general_purpose::STANDARD.decode(trimmed))
-        .with_context(|| "decoding base64 public key".to_string())?;
-    if bytes.len() != PUBLIC_KEY_LEN {
-        bail!(
-            "decoded public key has {} bytes, expected {PUBLIC_KEY_LEN}",
-            bytes.len()
-        );
-    }
-    let mut arr = [0u8; PUBLIC_KEY_LEN];
-    arr.copy_from_slice(&bytes);
-    // COVERAGE: with_context closure (line 326+) reachable when the
-    //           32-byte base64-decoded payload is an invalid Edwards-
-    //           curve point. Same class as load() line 218 — coverage
-    //           depends on the dalek 2.x decode policy for specific
-    //           inputs. Documented per L0.7 playbook §3c.
-    VerifyingKey::from_bytes(&arr).with_context(|| "decoding public key bytes".to_string())
-}
+pub use crate::models::pubkey::decode_public_base64;
 
 /// Decode either accepted wire spelling and return its canonical form.
 pub fn canonical_public_base64(s: &str) -> Result<String> {

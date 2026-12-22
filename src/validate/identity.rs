@@ -247,7 +247,7 @@ pub fn validate_notify_target(target: &str) -> std::result::Result<(), InvalidNo
 /// length (DoS guard on the base64 decode) and then confirms the value
 /// decodes to a well-formed 32-byte Ed25519 public key — i.e. a valid
 /// Edwards-curve point — by delegating to
-/// [`crate::identity::keypair::decode_public_base64`] (which accepts
+/// [`crate::models::pubkey::decode_public_base64`] (which accepts
 /// URL-safe-no-pad **or** standard-padded base64, the two flavors an
 /// operator might paste).
 ///
@@ -271,7 +271,7 @@ pub fn validate_agent_pubkey_b64(pubkey_b64: &str) -> Result<()> {
     // Delegate the decode + curve-point check to the single audited
     // decoder so the wire validator and `identity import` agree on what
     // "a valid pubkey" means. Map the error to a stable wire message.
-    crate::identity::keypair::decode_public_base64(trimmed)
+    crate::models::pubkey::decode_public_base64(trimmed)
         .map_err(|e| anyhow::anyhow!("agent_pubkey is not a valid Ed25519 public key: {e:#}"))?;
     Ok(())
 }
