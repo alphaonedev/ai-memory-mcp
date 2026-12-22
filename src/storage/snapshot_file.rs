@@ -46,14 +46,14 @@ pub(super) fn vacuum_into_private(
     source: &Path,
 ) -> Result<()> {
     let stage = stage_beside(dest, PRE_MIGRATION_WHAT)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     seam::fire(seam::Point::Fill, dest);
     // Single-quote-escape the target for the SQL string literal (the path is
     // crate-derived, but doubling quotes is the correct hygiene).
     let staged = stage.path().to_string_lossy().replace('\'', "''");
     conn.execute(&format!("VACUUM INTO '{staged}'"), [])
         .with_context(|| format!("VACUUM INTO the staged {}", stage.path().display()))?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     seam::fire(seam::Point::Filled, dest);
     stage.verify_identity()?;
     settle_mode_to_source(stage.file(), source)?;
@@ -94,10 +94,11 @@ fn settle_mode_to_source(file: &std::fs::File, source: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Test-only seam (`cfg(test)`, absent from every non-test build): single SSOT
-/// re-export from [`crate::durability::snapshot_fs::seam`] so `durability`,
-/// `identity`, `models`, and `storage` share one thread-local hook/errno log.
-#[cfg(test)]
+/// Test-only seam (`cfg(any(test, feature = "test-support"))`, absent from
+/// shipped production builds): single SSOT re-export from
+/// [`crate::durability::snapshot_fs::seam`] so `durability`, `identity`,
+/// `models`, and `storage` share one thread-local hook/errno log.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use crate::durability::snapshot_fs::seam;
 
 /// How many numbered names [`write_new_private_unique`] tries after `dest`.
@@ -223,7 +224,7 @@ pub(crate) fn write_replacing_preserving_mode(
 
 /// The ONE replacing `rename(2)` of the funnel (the test seam sees it).
 fn rename_replacing(staged: &Path, dest: &Path) -> std::io::Result<()> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(injected) = seam::on_step(seam::Step::Rename, dest) {
         return Err(injected);
     }

@@ -226,6 +226,17 @@ pub fn run_repair_schema_version(
 /// # Errors
 ///
 /// Propagates a `VACUUM INTO` failure so the caller refuses the restamp.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn snapshot_before_repair_for_test(
+    conn: &rusqlite::Connection,
+    db_path: &Path,
+    observed: i64,
+    target: i64,
+) -> Result<Option<PathBuf>> {
+    snapshot_before_repair(conn, db_path, observed, target)
+}
+
 pub(crate) fn snapshot_before_repair(
     conn: &rusqlite::Connection,
     db_path: &Path,
@@ -245,7 +256,7 @@ pub(crate) fn snapshot_before_repair(
         format!("{file_name}.pre-repair-schema-version-v{observed}-to-v{target}-{stamp}.sqlite");
     let snapshot_path = parent.join(snapshot_name);
     let stage = crate::storage::snapshot_file::stage_beside(&snapshot_path, "repair snapshot")?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     crate::storage::snapshot_file::seam::fire(
         crate::storage::snapshot_file::seam::Point::Fill,
         &snapshot_path,

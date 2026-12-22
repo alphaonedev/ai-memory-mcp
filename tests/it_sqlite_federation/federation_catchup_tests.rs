@@ -1,9 +1,8 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Catch-up poller (`catchup_once`, `spawn_catchup_loop`, SAL path) unit tests.
-
-#![cfg(test)]
+//! Catch-up poller (`catchup_once`, `spawn_catchup_loop`, SAL path) tests.
+//! Relocated from `ai_memory::federation::tests::catchup` (#10749 Phase 3C A13).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,10 +13,10 @@ use axum::extract::Json as AxumJson;
 use axum::http::StatusCode;
 use tokio::sync::Mutex;
 
-use crate::federation::config::{FederationConfig, PeerEndpoint};
-use crate::federation::receive::{catchup_once, spawn_catchup_loop};
-use crate::models::Memory;
-use crate::replication::QuorumPolicy;
+use ai_memory::federation::receive::{catchup_pass_for_tests as catchup_once, spawn_catchup_loop};
+use ai_memory::federation::{FederationConfig, PeerEndpoint};
+use ai_memory::models::Memory;
+use ai_memory::replication::QuorumPolicy;
 
 // -----------------------------------------------------------------
 // W9 (v0.6.3) — catchup_once + spawn_catchup_loop coverage.
@@ -89,7 +88,7 @@ async fn since_handler(
             // 200 OK but the body is not JSON — `resp.json::<Value>()`
             // will return an Err on the parse step.
             (
-                [(axum::http::header::CONTENT_TYPE, crate::MIME_JSON)],
+                [(axum::http::header::CONTENT_TYPE, ai_memory::MIME_JSON)],
                 "this is not json {{{",
             )
                 .into_response()
@@ -120,20 +119,104 @@ async fn spawn_since_peer(
         .route("/api/v1/sync/since", axum::routing::get(since_handler))
         .with_state(state);
     // #3705 — the mock speaks TLS (test PKI); plaintext peers are refused.
-    let base = crate::test_support::spawn_tls_mock(app).await;
+    let base = spawn_tls_mock(app).await;
     (base, hits, last_since, last_peer)
+}
+
+fn tls_test_pki_pem() -> &'static (String, String, String) {
+    static PKI_PEM: std::sync::OnceLock<(String, String, String)> = std::sync::OnceLock::new();
+    PKI_PEM.get_or_init(|| {
+        let ca_key = rcgen::KeyPair::generate().expect("test CA key");
+        let mut ca_params =
+            rcgen::CertificateParams::new(Vec::<String>::new()).expect("test CA params");
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        ca_params.distinguished_name.push(
+            rcgen::DnType::CommonName,
+            "ai-memory in-process test CA (federation_catchup_tests)",
+        );
+        let ca_cert = ca_params.self_signed(&ca_key).expect("test CA certificate");
+        let issuer = rcgen::Issuer::new(ca_params, ca_key);
+        let leaf_key = rcgen::KeyPair::generate().expect("test leaf key");
+        let leaf_params = rcgen::CertificateParams::new(vec![
+            "127.0.0.1".to_string(),
+            "::1".to_string(),
+            "localhost".to_string(),
+        ])
+        .expect("test leaf params");
+        let leaf_cert = leaf_params
+            .signed_by(&leaf_key, &issuer)
+            .expect("test leaf certificate");
+        (ca_cert.pem(), leaf_cert.pem(), leaf_key.serialize_pem())
+    })
+}
+
+async fn spawn_tls_mock(app: Router) -> String {
+    use std::io::Write as _;
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let (_ca_pem, leaf_pem, leaf_key_pem) = tls_test_pki_pem();
+    #[cfg(unix)]
+    let dir = {
+        use std::os::unix::fs::PermissionsExt as _;
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+    };
+    #[cfg(not(unix))]
+    let dir = tempfile::tempdir();
+    let dir = dir.expect("TMPDIR tempdir for test PKI");
+    let leaf_path = dir.path().join("test-leaf.pem");
+    let key_path = dir.path().join("test-leaf-key.pem");
+    std::fs::write(&leaf_path, leaf_pem).expect("write test leaf");
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    let mut key_file = opts.open(&key_path).expect("create test leaf key");
+    key_file
+        .write_all(leaf_key_pem.as_bytes())
+        .expect("write test leaf key");
+    let config = ai_memory::tls::load_rustls_config(&leaf_path, &key_path)
+        .await
+        .expect("test leaf TLS config");
+    drop(dir);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    listener.set_nonblocking(true).expect("non-blocking");
+    let addr = listener.local_addr().expect("local addr");
+    let acceptor = ai_memory::tls::serve_rustls_acceptor(&config);
+    tokio::spawn(async move {
+        let _ = axum_server::from_tcp(listener)
+            .expect("axum_server from_tcp")
+            .acceptor(acceptor)
+            .serve(app.into_make_service())
+            .await;
+    });
+    format!("https://{addr}")
+}
+
+fn tls_test_client(timeout: Duration) -> reqwest::Client {
+    let (ca_pem, _, _) = tls_test_pki_pem();
+    let ca = reqwest::Certificate::from_pem(ca_pem.as_bytes()).expect("parse test CA");
+    reqwest::Client::builder()
+        .use_rustls_tls()
+        .add_root_certificate(ca)
+        .timeout(timeout)
+        .build()
+        .expect("TLS test client")
 }
 
 /// Build an in-memory `Db` matching `handlers::Db` shape. Catchup only
 /// uses `lock().await.0` (the `Connection`), so the path / TTL / pragma
 /// fields can be defaults.
-fn build_test_db() -> crate::handlers::Db {
-    let conn = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+fn build_test_db() -> ai_memory::handlers::Db {
+    let conn = ai_memory::db::open(std::path::Path::new(":memory:")).unwrap();
     let path = std::path::PathBuf::from(":memory:");
     Arc::new(Mutex::new((
         conn,
         path,
-        crate::config::ResolvedTtl::default(),
+        ai_memory::config::ResolvedTtl::default(),
         true,
     )))
 }
@@ -147,12 +230,12 @@ fn with_scoped_catchup_env(
     test: impl std::future::Future<Output = ()>,
 ) {
     const SCOPE: &str = r#"{"peer-0":{"allowed_namespaces":["catchup"]}}"#;
-    let full_name = format!("federation::tests::catchup::{name}");
+    let full_name = format!("federation_catchup_tests::{name}");
     let args: Vec<String> = std::env::args().collect();
     let isolated = args.iter().any(|arg| arg == "--exact")
         && args.iter().any(|arg| arg == &full_name)
         && args.iter().any(|arg| arg == "--test-threads=1")
-        && std::env::var(crate::federation::peer_attestation::PEER_ATTESTATION_ENV).as_deref()
+        && std::env::var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV).as_deref()
             == Ok(SCOPE);
     if isolated {
         tokio::runtime::Builder::new_current_thread()
@@ -166,22 +249,21 @@ fn with_scoped_catchup_env(
     // Avoid inheriting another parallel test's temporary security posture.
     // Only the short scratch root and explicit fixture authorization cross
     // into the child; no operator config, keys or database are needed.
-    let sandbox = crate::test_support::TestSandbox::new();
-    let output = crate::test_support::SandboxedTestChild::new(
-        "federation::catchup_isolated_child",
+    let sandbox = crate::sandboxed_child::TestSandbox::new();
+    let output = crate::sandboxed_child::spawn_test_child(
         &sandbox,
-    )
-    .args(["--exact", &full_name, "--test-threads=1", "--nocapture"])
-    .env(
-        crate::federation::peer_attestation::PEER_ATTESTATION_ENV,
-        SCOPE,
-    )
-    .env(
-        crate::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
-        "1",
-    )
-    .run_bounded(crate::test_support::TEST_CHILD_TIMEOUT, &full_name)
-    .expect("isolated catchup test child");
+        &full_name,
+        &[
+            (
+                ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV,
+                SCOPE,
+            ),
+            (
+                ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+                "1",
+            ),
+        ],
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success()
@@ -199,7 +281,7 @@ fn with_scoped_catchup_env(
 /// depends on the trailing `/api/v1/sync/push` and the id stays opaque
 /// either way — but the simpler shape is also closer to production.
 fn build_catchup_cfg(peer_url: &str, timeout_ms: u64) -> FederationConfig {
-    let client = crate::test_support::tls_test_client(Duration::from_millis(timeout_ms));
+    let client = tls_test_client(Duration::from_millis(timeout_ms));
     FederationConfig {
         policy: QuorumPolicy::new(
             2,
@@ -211,8 +293,8 @@ fn build_catchup_cfg(peer_url: &str, timeout_ms: u64) -> FederationConfig {
         peers: vec![PeerEndpoint {
             id: "peer-0".to_string(),
             sync_push_url: format!("{peer_url}/api/v1/sync/push"),
-            outbound_scope:
-                crate::federation::outbound_scope::policy::PeerOutboundScope::all_explicit(),
+            outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(
+            ),
         }],
         client,
         sender_agent_id: "ai:catchup-test".to_string(),
@@ -232,7 +314,7 @@ fn catchup_memory(title: &str, updated_at: &str) -> Memory {
         valid_from: None,
         valid_until: None,
         id: format!("cat-{title}"),
-        tier: crate::models::Tier::Mid,
+        tier: ai_memory::models::Tier::Mid,
         namespace: "catchup".to_string(),
         title: title.to_string(),
         content: format!("content for {title}"),
@@ -261,17 +343,17 @@ fn catchup_memory(title: &str, updated_at: &str) -> Memory {
             "scope": "collective",
         }),
         reflection_depth: 0,
-        memory_kind: crate::models::MemoryKind::Observation,
+        memory_kind: ai_memory::models::MemoryKind::Observation,
         entity_id: None,
         persona_version: None,
         citations: Vec::new(),
         source_uri: None,
         source_span: None,
-        confidence_source: crate::models::ConfidenceSource::CallerProvided,
+        confidence_source: ai_memory::models::ConfidenceSource::CallerProvided,
         confidence_signals: None,
         confidence_decayed_at: None,
         version: 1,
-        lifecycle_state: crate::models::LifecycleState::Open,
+        lifecycle_state: ai_memory::models::LifecycleState::Open,
     }
 }
 
@@ -311,8 +393,8 @@ fn test_catchup_once_pulls_since_cursor_advances_state() {
             assert_eq!(last_peer.lock().await.as_deref(), Some("ai:catchup-test"));
             // sync_state advanced to the latest memory's timestamp.
             let lock = db.lock().await;
-            let clock =
-                crate::db::sync_state_load(&lock.0, "ai:catchup-test").expect("load sync state");
+            let clock = ai_memory::db::sync_state_load(&lock.0, "ai:catchup-test")
+                .expect("load sync state");
             assert_eq!(
                 clock.entries.get("peer-0").map(String::as_str),
                 Some(latest_ts.as_str()),
@@ -341,9 +423,9 @@ fn test_catchup_once_no_new_memories_no_op() {
 
         assert_eq!(hits.load(Ordering::Relaxed), 1);
         let lock = db.lock().await;
-        let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
+        let clock = ai_memory::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
         assert!(
-            clock.entries.get("peer-0").is_none(),
+            !clock.entries.contains_key("peer-0"),
             "empty response must not advance sync_state"
         );
         let count: i64 = lock
@@ -371,9 +453,9 @@ fn test_catchup_once_peer_500_error_logged_no_panic() {
 
             assert_eq!(hits.load(Ordering::Relaxed), 1);
             let lock = db.lock().await;
-            let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
+            let clock = ai_memory::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
             assert!(
-                clock.entries.get("peer-0").is_none(),
+                !clock.entries.contains_key("peer-0"),
                 "500 must not advance sync state"
             );
         },
@@ -404,8 +486,8 @@ fn test_catchup_once_peer_timeout_handled() {
         );
         assert_eq!(hits.load(Ordering::Relaxed), 1, "request was sent");
         let lock = db.lock().await;
-        let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
-        assert!(clock.entries.get("peer-0").is_none());
+        let clock = ai_memory::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
+        assert!(!clock.entries.contains_key("peer-0"));
     });
 }
 
@@ -426,9 +508,9 @@ fn test_catchup_once_malformed_response_handled() {
 
             assert_eq!(hits.load(Ordering::Relaxed), 1);
             let lock = db.lock().await;
-            let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
+            let clock = ai_memory::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
             assert!(
-                clock.entries.get("peer-0").is_none(),
+                !clock.entries.contains_key("peer-0"),
                 "malformed body must not advance sync state"
             );
         },
@@ -453,7 +535,7 @@ fn test_catchup_once_inserts_only_newer_memories() {
                 let local = catchup_memory("shared", "2026-04-26T10:00:01Z");
                 // Insert via the test path — this is the "we already have it
                 // locally at a newer timestamp" precondition.
-                crate::db::insert_if_newer(&lock.0, &local).unwrap();
+                ai_memory::db::insert_if_newer(&lock.0, &local).unwrap();
                 // Confirm pre-state.
                 let cnt: i64 = lock
                     .0
@@ -502,7 +584,7 @@ fn test_catchup_once_inserts_only_newer_memories() {
             // sync_state advanced to the LATEST timestamp seen, not to the
             // one we actually applied — function tracks `latest_ts` over the
             // whole batch.
-            let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
+            let clock = ai_memory::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
             assert_eq!(
                 clock.entries.get("peer-0").map(String::as_str),
                 Some("2026-04-26T10:00:02Z"),
@@ -568,8 +650,11 @@ fn test_spawn_catchup_loop_aborts_cleanly_on_handle_drop() {
             let cfg = build_catchup_cfg(&url, 2000);
             let db = build_test_db();
 
-            let handle =
-                spawn_catchup_loop(cfg, db, Duration::from_secs(crate::SECS_PER_HOUR as u64));
+            let handle = spawn_catchup_loop(
+                cfg,
+                db,
+                Duration::from_secs(ai_memory::SECS_PER_HOUR as u64),
+            );
             // Don't let it run a full 5s startup-sleep. Abort and confirm
             // the join future resolves promptly with a Cancelled error.
             handle.abort();
@@ -599,7 +684,7 @@ fn catchup_once_peer_url_without_push_suffix_still_builds_since() {
             // Build a config whose peer.sync_push_url does NOT end in
             // `/api/v1/sync/push`. The trim_end_matches in catchup_once is
             // a no-op for this shape, so the base URL is the raw `url`.
-            let client = crate::test_support::tls_test_client(Duration::from_millis(2000));
+            let client = tls_test_client(Duration::from_millis(2000));
             let cfg = FederationConfig {
                 policy: QuorumPolicy::new(
                     2,
@@ -614,7 +699,7 @@ fn catchup_once_peer_url_without_push_suffix_still_builds_since() {
                     // tolerant of unexpected shapes.
                     sync_push_url: url.clone(),
                     outbound_scope:
-                        crate::federation::outbound_scope::policy::PeerOutboundScope::all_explicit(),
+                        ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(),
                 }],
                 client,
                 sender_agent_id: "ai:no-suffix".to_string(),
@@ -680,7 +765,7 @@ fn catchup_once_skips_invalid_memory_but_applies_valid_neighbour() {
             // (WARN + `federation_pull_rows_refused_total{reason=
             // "invalid_memory"}`), so the cursor may pass it: a page
             // that is not full settles at its newest settled row.
-            let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
+            let clock = ai_memory::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
             assert_eq!(
                 clock.entries.get("peer-0").map(String::as_str),
                 Some("2026-04-26T10:00:01Z"),
@@ -789,7 +874,7 @@ fn catchup_once_body_without_memories_key_is_skipped() {
                 }),
             );
             // #3705 — the mock speaks TLS (test PKI); plaintext peers are refused.
-            let base = crate::test_support::spawn_tls_mock(app).await;
+            let base = spawn_tls_mock(app).await;
             let url = base;
             let cfg = build_catchup_cfg(&url, 2000);
             let db = build_test_db();
@@ -800,9 +885,9 @@ fn catchup_once_body_without_memories_key_is_skipped() {
                 .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
                 .unwrap();
             assert_eq!(count, 0, "no memories key → no inserts");
-            let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
+            let clock = ai_memory::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
             assert!(
-                clock.entries.get("peer-0").is_none(),
+                !clock.entries.contains_key("peer-0"),
                 "no memories key → sync_state untouched"
             );
         },
@@ -838,7 +923,7 @@ fn catchup_once_unparseable_individual_memory_is_skipped() {
                 }),
             );
             // #3705 — the mock speaks TLS (test PKI); plaintext peers are refused.
-            let base = crate::test_support::spawn_tls_mock(app).await;
+            let base = spawn_tls_mock(app).await;
             let url = base;
             let cfg = build_catchup_cfg(&url, 2000);
             let db = build_test_db();
@@ -871,8 +956,7 @@ fn catchup_once_with_store_applies_via_sal_handle() {
         "catchup_once_with_store_applies_via_sal_handle",
         false,
         async {
-            use crate::federation::receive::catchup_once_with_store;
-            use crate::store::MemoryStore;
+            use ai_memory::store::MemoryStore;
 
             let mem = catchup_memory("sal-applied", "2026-04-26T10:00:00Z");
             let (url, hits, _, _) =
@@ -888,14 +972,15 @@ fn catchup_once_with_store_applies_via_sal_handle() {
             let dir = tempfile::tempdir().expect("tempdir");
             let store_path = dir.path().join("store.db");
             let store: Arc<dyn MemoryStore> = Arc::new(
-                crate::store::sqlite::SqliteStore::open(&store_path).expect("open SqliteStore"),
+                ai_memory::store::sqlite::SqliteStore::open(&store_path).expect("open SqliteStore"),
             );
-            catchup_once_with_store(&cfg, &db, Some(&store)).await;
+            ai_memory::federation::receive::catchup_pass_with_store_for_tests(&cfg, &db, &store)
+                .await;
 
             assert_eq!(hits.load(Ordering::Relaxed), 1, "peer must be hit once");
             // The mem must have been applied via the SAL store handle —
             // read it back through the store's get() method.
-            let ctx = crate::store::CallerContext::for_agent("test");
+            let ctx = ai_memory::store::CallerContext::for_agent("test");
             let got = store
                 .get(&ctx, &mem.id)
                 .await
@@ -906,7 +991,7 @@ fn catchup_once_with_store_applies_via_sal_handle() {
             // the Federation Db (sync_state is always tracked via the
             // local rusqlite handle even on SAL builds).
             let lock = db.lock().await;
-            let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
+            let clock = ai_memory::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
             assert_eq!(
                 clock.entries.get("peer-0").map(String::as_str),
                 Some("2026-04-26T10:00:00Z"),
@@ -926,13 +1011,12 @@ fn catchup_once_with_store_none_uses_legacy_rusqlite() {
         "catchup_once_with_store_none_uses_legacy_rusqlite",
         false,
         async {
-            use crate::federation::receive::catchup_once_with_store;
             let mem = catchup_memory("legacy-applied", "2026-04-26T10:00:00Z");
             let (url, hits, _, _) =
                 spawn_since_peer(SinceMockBehaviour::ReturnMemories(vec![mem])).await;
             let cfg = build_catchup_cfg(&url, 2000);
             let db = build_test_db();
-            catchup_once_with_store(&cfg, &db, None).await;
+            catchup_once(&cfg, &db).await;
             assert_eq!(hits.load(Ordering::Relaxed), 1);
             let lock = db.lock().await;
             let count: i64 = lock
@@ -954,7 +1038,6 @@ fn catchup_once_with_store_skips_invalid_memory_via_sal_path() {
         "catchup_once_with_store_skips_invalid_memory_via_sal_path",
         false,
         async {
-            use crate::federation::receive::catchup_once_with_store;
             let valid = catchup_memory("sal-valid", "2026-04-26T10:00:00Z");
             let mut bad = catchup_memory("sal-bad", "2026-04-26T10:00:01Z");
             bad.source = "not-in-allowlist".to_string();
@@ -964,13 +1047,14 @@ fn catchup_once_with_store_skips_invalid_memory_via_sal_path() {
             let cfg = build_catchup_cfg(&url, 2000);
             let db = build_test_db();
             let dir = tempfile::tempdir().expect("tempdir");
-            let store: Arc<dyn crate::store::MemoryStore> = Arc::new(
-                crate::store::sqlite::SqliteStore::open(dir.path().join("store.db"))
+            let store: Arc<dyn ai_memory::store::MemoryStore> = Arc::new(
+                ai_memory::store::sqlite::SqliteStore::open(dir.path().join("store.db"))
                     .expect("open SqliteStore"),
             );
-            catchup_once_with_store(&cfg, &db, Some(&store)).await;
+            ai_memory::federation::receive::catchup_pass_with_store_for_tests(&cfg, &db, &store)
+                .await;
             // Only the valid memory should be in the SAL store.
-            let ctx = crate::store::CallerContext::for_agent("test");
+            let ctx = ai_memory::store::CallerContext::for_agent("test");
             assert!(
                 store.get(&ctx, &valid.id).await.is_ok(),
                 "valid memory must land via SAL store"

@@ -458,7 +458,7 @@ impl PostgresStore {
         // illegal edge or a crash in between leaves the row untouched.
         // `lifecycle_target` was captured before the binds moved `patch`.
         #[cfg(any(test, feature = "test-support"))]
-        crate::recover::in_tx_fault::patched_before_lifecycle(id);
+        crate::durability::test_in_tx_fault::patched_before_lifecycle(id);
         lifecycle_tx_3152::apply_lifecycle_patch_in_tx(&mut tx, id, lifecycle_target).await?;
         tx.commit()
             .await

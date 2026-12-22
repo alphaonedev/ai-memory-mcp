@@ -426,11 +426,12 @@ impl PostgresStore {
         // the signed-event append. Returning here drops `tx` un-committed, so
         // sqlx rolls the whole unit of work back (memories, dedup, chain).
         #[cfg(test)]
-        if crate::recover::durability::fail_before_signed_commit_decision(&inserted_id) {
+        if crate::durability::test_faults::fail_before_signed_commit_decision(&inserted_id) {
             return Err(StoreError::BackendUnavailable {
                 backend: "postgres".to_string(),
                 sqlstate: None,
-                detail: crate::recover::durability::INJECTED_BEFORE_SIGNED_COMMIT_MSG.to_string(),
+                detail: crate::durability::test_faults::INJECTED_BEFORE_SIGNED_COMMIT_MSG
+                    .to_string(),
             });
         }
 

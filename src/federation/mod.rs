@@ -56,6 +56,9 @@
 /// message?" decision, which wakes the local inbox bus so a cross-host
 /// recipient does not wait for its backstop poll.
 pub(crate) mod applied_wake;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use applied_wake::test_api as applied_wake_test_api;
 /// v1.0.0 #4033 — the ONE byte-capped reader for every peer response body
 /// (the `/sync/since` pulls and the `/sync/push` fanout / DLQ replay / bulk
 /// catch-up lanes).
@@ -92,6 +95,9 @@ mod peer_tasks;
 // #8743 — the receiver-clock-bounded `/sync/since` pull cursor.
 pub(crate) mod pull_cursor;
 pub(crate) mod pull_seq;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use pull_seq::test_api as pull_seq_test_api;
 // v0.7.0 Track D #933 — federation push DLQ + replay worker.
 // #2678: the module is ungated on the default (sqlite-only) build so
 // failed fanouts land in `federation_push_dlq` rather than being

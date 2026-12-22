@@ -3,12 +3,11 @@
 
 //! #3774 — the covenant refusal row (`covenant.why_trace`, `record_decision`
 //! keyed by the row's namespace) driven with the minted shared namespace.
-//! A child module of `storage`, so it reaches the private emitter; kept out
-//! of `storage/mod.rs` so that file gains only the fix line (rule (f): no
-//! ceiling bump).
+//! Relocated from `ai_memory::storage::forensic_ident_namespace_3774_tests`
+//! (#10749 Phase 3C A13).
 
-use super::*;
-use crate::models::{Memory, Tier};
+use ai_memory::models::{Memory, Tier};
+use ai_memory::storage::{REQUIRE_WHY_TRACE_ENV, emit_why_trace_signal_for_test};
 
 fn memory_in(title: &str, ns: &str) -> Memory {
     let now = chrono::Utc::now().to_rfc3339();
@@ -34,17 +33,13 @@ fn memory_in(title: &str, ns: &str) -> Memory {
 /// CI). The value MAY be an identifier, so the site declares
 /// `ident_or_commit`: the shared namespace is written as a keyed
 /// COMMITMENT (never the raw text), an ASCII namespace stays verbatim on
-/// the same sink, and neither panics. RED on 436459898: the first call
-/// panics with the #3739 marker.
+/// the same sink, and neither panics.
 #[test]
 fn issue_3774_shared_namespace_refusal_row_commits_and_ascii_stays_verbatim() {
-    use crate::governance::audit::{self, ForensicDecision, forensic_commitment};
+    use ai_memory::governance::audit::{self, ForensicDecision, forensic_commitment};
     let _sink = audit::forensic_sink_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // Read-only hold: the sink and the covenant emitter read no env here,
-    // but a sibling mutator must not flip AI_MEMORY_AUDIT_DIR mid-test.
-    let _env = crate::test_support::env_lock();
     let tmp = tempfile::tempdir().unwrap();
     #[cfg(unix)]
     {
@@ -55,13 +50,13 @@ fn issue_3774_shared_namespace_refusal_row_commits_and_ascii_stays_verbatim() {
     audit::shutdown();
     audit::init(tmp.path(), Some(key.clone())).expect("forensic init");
 
-    let shared_ns = crate::mcp::share::shared_namespace("ai:alice", "ai:bob");
+    let shared_ns = ai_memory::mcp::share::shared_namespace("ai:alice", "ai:bob");
     assert!(shared_ns.contains('\u{2192}'), "{shared_ns}");
     let shared = memory_in("shared copy", &shared_ns);
     let ascii = memory_in("plain row", "ns/3774-ascii");
     // The decision under pin: the enforce-mode refusal row for each.
-    emit_why_trace_signal(&shared, true);
-    emit_why_trace_signal(&ascii, true);
+    emit_why_trace_signal_for_test(&shared, true);
+    emit_why_trace_signal_for_test(&ascii, true);
     audit::shutdown();
 
     let mut rows: Vec<ForensicDecision> = Vec::new();

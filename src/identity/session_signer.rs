@@ -167,6 +167,13 @@ pub(crate) fn install_for_lib_test(agent_id: &str, keypair: AgentKeypair) -> &'s
         .as_str()
 }
 
+/// Integration-test entry point delegating to [`install_for_lib_test`].
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn install_for_test(agent_id: &str, keypair: AgentKeypair) -> &'static str {
+    install_for_lib_test(agent_id, keypair)
+}
+
 /// #10012 — the session signer's keypair, for the signed-row surfaces that
 /// carry their own signature column (links, signals, checkpoints, routines,
 /// skills): with a session signer installed they sign with the session key,
@@ -586,7 +593,7 @@ fn open_key_file_refusal(error: &std::io::Error) -> KeyFileError {
 }
 
 /// Map an open failure to its exact `#9926` refusal string.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn open_refusal(error: &std::io::Error) -> &'static str {
     #[cfg(unix)]
     {

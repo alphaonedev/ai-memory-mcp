@@ -737,6 +737,12 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/daemon_runtime_10292_tests.rs", &[
         "a6580e9398086bbe8cfed890ef918f89",
     ]),
+    ("src/durability/test_in_tx_fault.rs", &[
+        "b56a25524f25de5591d2212ef4f4baa0",
+        "ca3f1836421dd99a23eb02ec9c9394bf",
+        "89c95ecdfad1f3d4b763762d926fed63",
+        "84d689e70724f8043376feb961cfd39d",
+    ]),
     ("src/embeddings.rs", &[
         "4841b47f2ad5c2249e6508c91f98d959",
         "674acfab181c37667143d69af4092519",
@@ -822,11 +828,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/federation/receive_auth/flags.rs", &[
         "0a633fb06134cf7fa0bf2f520f3b8506",
         "7dacaf18abaacd3b8a52ae842d956caa",
-    ]),
-    ("src/federation/shared_source.rs", &[
-        "d7307c0cf7f95e3156f3d20a4cac8865",
-        "fc509c5a02d92b966a8ed9593f6c40ae",
-        "a62a2350bcb7dd91822851cccef452a8",
     ]),
     ("src/governance/agent_action/matcher.rs", &[
         "6fe7782c88578e81c10a679e99ebd850",
@@ -1266,12 +1267,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/recover/durability.rs", &[
         "b56a25524f25de5591d2212ef4f4baa0",
     ]),
-    ("src/recover/in_tx_fault.rs", &[
-        "b56a25524f25de5591d2212ef4f4baa0",
-        "ca3f1836421dd99a23eb02ec9c9394bf",
-        "89c95ecdfad1f3d4b763762d926fed63",
-        "84d689e70724f8043376feb961cfd39d",
-    ]),
     ("src/recover/line_file.rs", &[
         "705a28be98461bff822ab9101b77e233",
         "ee5f71f7f7ae925925134decaed9a686",
@@ -1375,8 +1370,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "285fc4d449472088015d05cbb41778f5",
         "285fc4d449472088015d05cbb41778f5",
         "9b1ef96bb09f17747058f2bb57faab0d",
-        "23209e694abed853b0c90e7aa8e0dad5",
-        "d81c02e209cb644dc0a0b2d4201a54a6",
     ]),
     ("src/store/postgres/delete_link_owner_9466_tests.rs", &[
         "17a7196f0e3c32e7374fab53e2e45007",
@@ -3244,6 +3237,11 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "6e4efd8a45586253af6621605b7cd92c",
         "1a56985173ac49aa279d11da2cf24356",
     ]),
+    ("tests/it_sqlite_federation/federation_shared_source_cli_parity.rs", &[
+        "d7307c0cf7f95e3156f3d20a4cac8865",
+        "5260d0c2c732d83d715202dfe3585c6b",
+        "44dbf27589b720de9375afc04dd80e41",
+    ]),
     ("tests/it_sqlite_federation/inference_egress_dispatch_1963.rs", &[
         "7fe03f7bf9a0408366a07028d71ae896",
         "52dd20b734679fd14d48cf688cf12354",
@@ -3798,6 +3796,10 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "3d2adca9d8b4feddc0b1d4d05d482b01",
         "56f1504e5da97bba74c9837114eb1501",
         "56f1504e5da97bba74c9837114eb1501",
+    ]),
+    ("tests/it_sqlite_http_cli/snapshot_nofollow_8950_cli.rs", &[
+        "23209e694abed853b0c90e7aa8e0dad5",
+        "8d25e1f4f8aca2cd81d0dbed17db7423",
     ]),
     ("tests/it_sqlite_http_cli/spawn_gate_pins_10176.rs", &[
         "29439a4cc4606d03511a925463bef035",

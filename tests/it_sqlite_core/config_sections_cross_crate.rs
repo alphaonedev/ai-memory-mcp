@@ -49,9 +49,11 @@ fn resolve_pg_pool_zero_and_garbage_fall_through() {
         ("AI_MEMORY_PG_POOL_MIN", Some("not-a-number")),
         ("AI_MEMORY_PG_ACQUIRE_TIMEOUT_SECS", None),
     ]);
-    let mut cfg = AppConfig::default();
     // A zero config value must also fall through, never clamp the pool.
-    cfg.postgres_acquire_timeout_secs = Some(0);
+    let cfg = AppConfig {
+        postgres_acquire_timeout_secs: Some(0),
+        ..AppConfig::default()
+    };
     let r = cfg.resolve_pg_pool();
     // every stray value falls through to the compiled default.
     assert_eq!(r, ai_memory::store::PoolConfig::default());

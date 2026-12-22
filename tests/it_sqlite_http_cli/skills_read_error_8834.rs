@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Unit tests for skill read/export error classification (`#8834`,
-//! extracted from `src/handlers/skills.rs` for `#10749` Phase 3B).
+//! extracted from `ai_memory::handlers::skills` for `#10749` Phase 3B).
 
-use crate::errors::msg;
-use crate::mcp::SkillReadClass as SkillReadError;
+use ai_memory::errors::msg;
+use ai_memory::mcp::SkillReadClass as SkillReadError;
 
 const ID: &str = "sk-8834";
 const PATH: &str = "scripts/run.py";
@@ -110,28 +110,40 @@ fn four_read_routes_render_one_status_and_body_per_class_8834() {
             msg::INTERNAL_SERVER_ERROR.to_string(),
         ),
         (
-            crate::mcp::error_text::DB_ERROR_TEXT.to_string(),
+            ai_memory::mcp::error_text::DB_ERROR_TEXT.to_string(),
             StatusCode::INTERNAL_SERVER_ERROR,
             msg::INTERNAL_SERVER_ERROR.to_string(),
         ),
     ];
     for (e, want_status, want_body) in classes {
         let routes = [
-            ("get", super::skill_read_status_text("get", &e, ID, None)),
+            (
+                "get",
+                ai_memory::handlers::skills::test_api::skill_read_status_text("get", &e, ID, None),
+            ),
             (
                 "resource",
-                super::skill_read_status_text("resource", &e, ID, Some(PATH)),
+                ai_memory::handlers::skills::test_api::skill_read_status_text(
+                    "resource",
+                    &e,
+                    ID,
+                    Some(PATH),
+                ),
             ),
             (
                 "export",
-                super::skill_export_failure_status(&crate::mcp::SkillExportFailure::Read {
-                    skill_id: ID.to_owned(),
-                    raw: e.clone(),
-                }),
+                ai_memory::handlers::skills::test_api::skill_export_failure_status(
+                    &ai_memory::mcp::SkillExportFailure::Read {
+                        skill_id: ID.to_owned(),
+                        raw: e.clone(),
+                    },
+                ),
             ),
             (
                 "compose",
-                super::skill_read_status_text("compose", &e, ID, None),
+                ai_memory::handlers::skills::test_api::skill_read_status_text(
+                    "compose", &e, ID, None,
+                ),
             ),
         ];
         for (route, (status, body)) in routes {
@@ -145,16 +157,18 @@ fn four_read_routes_render_one_status_and_body_per_class_8834() {
     // forwarded.
     let own = "target_folder escapes the export root";
     assert_eq!(
-        super::skill_export_failure_status(&crate::mcp::SkillExportFailure::Refused(
-            own.to_owned()
-        )),
+        ai_memory::handlers::skills::test_api::skill_export_failure_status(
+            &ai_memory::mcp::SkillExportFailure::Refused(own.to_owned())
+        ),
         (StatusCode::BAD_REQUEST, own.to_owned())
     );
     assert_eq!(
-        super::skill_export_failure_status(&crate::mcp::SkillExportFailure::Read {
-            skill_id: ID.to_owned(),
-            raw: format!("cannot write resource '{STORED}'"),
-        }),
+        ai_memory::handlers::skills::test_api::skill_export_failure_status(
+            &ai_memory::mcp::SkillExportFailure::Read {
+                skill_id: ID.to_owned(),
+                raw: format!("cannot write resource '{STORED}'"),
+            }
+        ),
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             msg::INTERNAL_SERVER_ERROR.to_owned()

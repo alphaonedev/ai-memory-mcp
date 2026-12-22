@@ -220,7 +220,8 @@ impl PullOutcome {
 
 /// #8743 — tracks one pull window and resolves the cursor from the receiver's
 /// clock and the rows it actually applied.
-pub(crate) struct PullCursorTracker {
+#[doc(hidden)]
+pub struct PullCursorTracker {
     current: Option<String>,
     page_limit: usize,
     now: DateTime<Utc>,
@@ -246,12 +247,12 @@ pub(crate) struct PullCursorTracker {
 impl PullCursorTracker {
     /// A tracker for a window pulled with cursor `current` and a page of at
     /// most `page_limit` rows, judged against the wall clock.
-    pub(crate) fn new(current: Option<String>, page_limit: usize) -> Self {
+    pub fn new(current: Option<String>, page_limit: usize) -> Self {
         Self::new_at(current, page_limit, Utc::now())
     }
 
     /// As [`Self::new`], judged against `now` (unit tests pin the clock).
-    pub(crate) fn new_at(current: Option<String>, page_limit: usize, now: DateTime<Utc>) -> Self {
+    pub fn new_at(current: Option<String>, page_limit: usize, now: DateTime<Utc>) -> Self {
         let admit_ceiling = now + chrono::Duration::seconds(PULL_CURSOR_FUTURE_SKEW_SECS);
         Self {
             current,
@@ -358,7 +359,7 @@ impl PullCursorTracker {
     }
 
     /// The row `memory_id` with timestamp `ts` was durably applied.
-    pub(crate) fn applied(&mut self, ts: &str, memory_id: &str) {
+    pub fn applied(&mut self, ts: &str, memory_id: &str) {
         self.outcome.applied += 1;
         self.settled_ts.push(ts.to_string());
         self.settled_ids.push(memory_id.to_string());
@@ -375,7 +376,7 @@ impl PullCursorTracker {
     /// The admitted row was delivered but not applied for a TRANSIENT reason
     /// (a probe or apply error): the cursor stays strictly below `ts`, until
     /// the row stalls (see [`PULL_HOLD_STALL_PASSES`]).
-    pub(crate) fn deferred(&mut self, ts: &str, memory_id: &str) {
+    pub fn deferred(&mut self, ts: &str, memory_id: &str) {
         self.outcome.deferred += 1;
         self.pending.push((memory_id.to_string(), ts.to_string()));
     }
@@ -442,7 +443,7 @@ impl PullCursorTracker {
     /// `next_since` when it passes every bound, else the newest applied row
     /// that does (strictly below the newest delivered row when the page was
     /// full, so a tie group cut by the page is re-pulled), else no advance.
-    pub(crate) fn resolve(
+    pub fn resolve(
         &mut self,
         next_since: Option<&str>,
         returned: usize,
@@ -533,7 +534,7 @@ impl PullCursorTracker {
     }
 
     /// The window's outcome (call after [`Self::resolve`]).
-    pub(crate) fn outcome(&self) -> PullOutcome {
+    pub fn outcome(&self) -> PullOutcome {
         self.outcome.clone()
     }
 }

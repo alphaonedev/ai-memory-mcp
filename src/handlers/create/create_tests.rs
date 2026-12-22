@@ -4,7 +4,6 @@
 use super::tests::make_body;
 use super::*;
 use crate::embeddings::EmbedStatus;
-use crate::models::Tier;
 use axum::http::HeaderMap;
 use serde_json::json;
 
@@ -31,59 +30,7 @@ fn stage1_agent_id_synthesised_when_no_source_supplied() {
     assert_eq!(metadata["agent_id"], json!(aid));
 }
 
-#[test]
-fn stage2_conflict_error_mode_returns_409_when_title_exists() {
-    let conn = db::open(std::path::Path::new(":memory:")).unwrap();
-    let mut seed = Memory::default();
-    seed.title = "dup-title".to_string();
-    seed.namespace = "ns-x".to_string();
-    seed.tier = Tier::Long;
-    seed.content = "seed content".to_string();
-    seed.source = "test".to_string();
-    seed.created_at = Utc::now().to_rfc3339();
-    seed.updated_at = seed.created_at.clone();
-    db::insert(&conn, &seed).expect("seed insert ok");
-    let mut body = make_body("dup-title");
-    body.namespace = "ns-x".to_string();
-    use crate::mcp::tools::OnConflictMode;
-    let err = resolve_create_conflict_title(&conn, &body, OnConflictMode::Error, None)
-        .expect_err("must return CONFLICT");
-    assert_eq!(err.status(), StatusCode::CONFLICT);
-}
-
-#[test]
-fn stage2_conflict_version_mode_picks_a_free_suffix() {
-    let conn = db::open(std::path::Path::new(":memory:")).unwrap();
-    let mut seed = Memory::default();
-    seed.title = "vers-title".to_string();
-    seed.namespace = "ns-v".to_string();
-    seed.tier = Tier::Long;
-    seed.content = "seed".to_string();
-    seed.source = "test".to_string();
-    seed.created_at = Utc::now().to_rfc3339();
-    seed.updated_at = seed.created_at.clone();
-    db::insert(&conn, &seed).expect("seed insert ok");
-    let mut body = make_body("vers-title");
-    body.namespace = "ns-v".to_string();
-    use crate::mcp::tools::OnConflictMode;
-    let resolved = resolve_create_conflict_title(&conn, &body, OnConflictMode::Version, None)
-        .expect("version path returns Ok");
-    assert_ne!(resolved, "vers-title");
-    assert!(
-        resolved.starts_with("vers-title"),
-        "versioned title must preserve the original base; got {resolved}"
-    );
-}
-
-#[test]
-fn stage2_conflict_merge_mode_passes_title_through_unchanged() {
-    let conn = db::open(std::path::Path::new(":memory:")).unwrap();
-    let body = make_body("merge-title");
-    use crate::mcp::tools::OnConflictMode;
-    let resolved = resolve_create_conflict_title(&conn, &body, OnConflictMode::Merge, None)
-        .expect("merge path returns Ok");
-    assert_eq!(resolved, "merge-title");
-}
+// (stage2_conflict_{error,version,merge}_mode_* relocated to tests/it_sqlite_http_cli/handlers_create_tests.rs.)
 
 #[test]
 fn stage3_embed_no_embedder_reports_indexed() {

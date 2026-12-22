@@ -218,12 +218,14 @@ mod round2_f18_dup_threshold;
 #[allow(clippy::doc_markdown, clippy::manual_let_else)]
 mod round2_f6_llm;
 mod round2_f8_enforce_default;
+#[cfg(feature = "sal")]
+mod sal_notify_hooks_tests;
+#[cfg(feature = "sal")]
 #[allow(
     clippy::doc_markdown,
     clippy::missing_panics_doc,
     clippy::too_many_lines
 )]
-#[cfg(feature = "sal")]
 mod sal_parity_batch_atomicity_3181;
 #[allow(
     clippy::doc_markdown,
@@ -307,6 +309,7 @@ mod store_synthesis_error_paths;
 #[allow(clippy::needless_update)]
 mod tier_fail_closed_3130;
 mod tracing_capture_isolation_4090;
+mod txn_immediate_5084_cli_tests;
 #[cfg(feature = "sal")]
 mod update_atomicity_3152;
 #[cfg(feature = "vectorlite")]

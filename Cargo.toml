@@ -321,7 +321,7 @@ ai-memory-test-support = { path = "crates/ai-memory-test-support", optional = tr
 # Operators who want encryption at rest also supply
 # `--db-passphrase-file <path>` at daemon startup to unlock the DB.
 [features]
-test-support = ["dep:ai-memory-test-support"]
+test-support = ["dep:ai-memory-test-support", "rusqlite/trace"]
 # ARCH-11 (FX-C4-batch2, 2026-05-26) — every flag listed below MUST
 # have at least one `cfg(feature = "<name>")` consumer in `src/` or
 # `tests/`, OR be enumerated in the carve-out list in

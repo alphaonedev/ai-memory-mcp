@@ -492,6 +492,25 @@ pub use skill_integrity::reseal_skill_digest_for_tests;
 pub(crate) use skill_integrity::RegisterMetadataRefusal;
 pub use skill_list::{SKILL_LIST_PAGE_LIMIT, handle_skill_list};
 pub(crate) use skill_promote::handle_skill_promote_for_caller;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn handle_skill_promote_for_caller_for_test(
+    conn: &rusqlite::Connection,
+    params: &serde_json::Value,
+    active_keypair: Option<&crate::identity::keypair::AgentKeypair>,
+    caller: &str,
+    read_caller: Option<&str>,
+    principal: &crate::identity::object_owner::MutationPrincipal,
+) -> anyhow::Result<serde_json::Value> {
+    skill_promote::handle_skill_promote_for_caller(
+        conn,
+        params,
+        active_keypair,
+        caller,
+        read_caller,
+        principal,
+    )
+}
 pub use skill_promote::handle_skill_promote_from_reflection;
 pub use skill_read_text::SkillReadClass;
 pub use skill_register::handle_skill_register;

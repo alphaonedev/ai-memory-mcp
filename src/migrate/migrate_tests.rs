@@ -521,25 +521,7 @@ async fn migrate_reports_source_list_failure_as_error() {
     }
 }
 
-#[cfg(feature = "sal-postgres")]
-#[tokio::test]
-async fn open_store_postgres_url_errors_when_unreachable() {
-    // Drives the `postgres://` branch of `open_store` (lines 112-116).
-    // A non-routable host yields a connect error — the branch is
-    // covered before the error returns.
-    let r = open_store("postgres://nobody:nope@127.0.0.1:1/no_db_here").await;
-    match r {
-        Err(e) => {
-            let msg = format!("{e:#}");
-            assert!(
-                msg.contains(crate::store::postgres::CTX_CONNECT_POSTGRES_ADAPTER)
-                    || msg.contains("postgres"),
-                "got: {msg}"
-            );
-        }
-        Ok(_) => panic!("expected connect-error for unreachable pg"),
-    }
-}
+// (open_store_postgres_url_errors_when_unreachable relocated to tests/it_pg_pool_core/migrate_pg_error_context.rs.)
 
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]

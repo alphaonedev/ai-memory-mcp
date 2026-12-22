@@ -751,5 +751,22 @@ async fn sync_push_write(
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-pub(crate) use attestation::attest_inbound_pull_memory_with_policy;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn attest_inbound_pull_memory_with_policy_for_test(
+    mem: &mut crate::models::Memory,
+    resolved_pubkeys: Option<&crate::storage::AttestationPubkeyAt>,
+    require_write_sig: bool,
+) -> bool {
+    crate::federation::inbound_attest::attest_inbound_pull_memory_with_policy(
+        mem,
+        resolved_pubkeys,
+        require_write_sig,
+    )
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn maybe_quarantine_unattributed_for_test(mem: &mut crate::models::Memory, quarantine: bool) {
+    attestation::maybe_quarantine_unattributed(mem, quarantine);
+}

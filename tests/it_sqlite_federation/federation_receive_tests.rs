@@ -1,22 +1,21 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Unit tests for federation `/sync/since` catch-up admission, cursor tracking,
-//! response caps, and URL construction.
+//! Federation `/sync/since` catch-up admission, cursor tracking, response caps, and URL construction.
+//! Relocated from `ai_memory::federation::receive::tests` (#10749 Phase 3C A13).
 
-use super::helpers::{
+use ai_memory::federation::receive::helpers_for_test::{
     MAX_SYNC_RESPONSE_BYTES, catchup_memory_namespace_authorized, catchup_probe_existing_ns_sqlite,
     catchup_take_ns_probe, log_catchup_sync_state_observe_failed, read_capped_sync_json_inner,
     sync_since_url,
 };
 
-#[cfg(test)]
 mod issue_2480_tests {
     //! #2480 — catchup PULL must refuse out-of-scope namespaces under enrolled
     //! allowlist (admin visibility bypass is not a namespace-scope bypass).
     use super::{catchup_memory_namespace_authorized, catchup_take_ns_probe};
-    use crate::federation::peer_attestation::{PeerAttestationConfig, PeerScope};
-    use crate::models::Memory;
+    use ai_memory::federation::peer_attestation::{PeerAttestationConfig, PeerScope};
+    use ai_memory::models::Memory;
 
     fn mem(ns: &str) -> Memory {
         Memory {
@@ -98,7 +97,8 @@ mod issue_2480_tests {
         // A scope refusal is a different path (recorded, #8788); this pins the
         // helper both SAL and sqlite catch-up branches now share.
         const ROW_TS: &str = "2026-06-15T00:00:01Z";
-        let mut tracker = crate::federation::pull_cursor::PullCursorTracker::new(None, 500);
+        let mut tracker =
+            ai_memory::federation::receive::helpers_for_test::PullCursorTracker::new(None, 500);
         let probe_err: Result<Option<String>, &str> = Err("io timeout");
         assert!(
             catchup_take_ns_probe(probe_err, "peer-1", "mem-1", &mut tracker, ROW_TS).is_none(),
@@ -123,12 +123,11 @@ mod issue_2480_tests {
     }
 }
 
-#[cfg(test)]
 mod issue_1687_2714_2441_tests {
     //! #1687 / #2714 (CB-10) row-loss guard + #2441 / #2715 (CB-11) stall fix
     //! + #3233 skip-halts, now resolved by the #8743 `PullCursorTracker`
-    //! against a pinned clock.
-    use crate::federation::pull_cursor::PullCursorTracker;
+    //!   against a pinned clock.
+    use ai_memory::federation::receive::helpers_for_test::PullCursorTracker;
 
     const NOW: &str = "2026-06-15T00:01:00+00:00";
     const T1: &str = "2026-06-15T00:00:01Z";
@@ -217,7 +216,6 @@ mod issue_1687_2714_2441_tests {
     }
 }
 
-#[cfg(test)]
 mod issue_1928_tests {
     //! #1928 (CWE-770) — ADVERSARIAL: a hostile-but-enrolled federation peer
     //! answers a `/sync/since` pull with a body far larger than any legitimate
@@ -305,7 +303,6 @@ mod issue_1928_tests {
 /// paths share it precisely so a cursor can never be dropped on one path
 /// and kept on another (a dropped `since` silently re-pulls, or worse,
 /// re-anchors, the whole peer corpus).
-#[cfg(test)]
 mod cov_catchup_helpers_3521 {
     use super::{
         catchup_probe_existing_ns_sqlite, log_catchup_sync_state_observe_failed, sync_since_url,
@@ -319,7 +316,7 @@ mod cov_catchup_helpers_3521 {
     fn ns_probe_reads_when_needed_and_reports_no_live_row() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = dir.path().join("catchup-probe-3521.db");
-        let conn = crate::db::open(&db).expect("db::open");
+        let conn = ai_memory::db::open(&db).expect("db::open");
         let got = catchup_probe_existing_ns_sqlite(&conn, "no-such-memory", true)
             .expect("a missing row is not a probe failure");
         assert!(got.is_none(), "no live row must be Ok(None), got {got:?}");
@@ -389,25 +386,27 @@ mod cov_catchup_helpers_3521 {
     }
 }
 
-#[cfg(all(test, feature = "sal"))]
+#[cfg(feature = "sal")]
 mod cov_catchup_helpers_and_sal {
     use std::sync::Arc;
     use std::time::Duration;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    use super::super::helpers::{
+    use ai_memory::federation::outbound_scope::PeerOutboundScope;
+    use ai_memory::federation::receive::helpers_for_test::PullCursorTracker;
+    use ai_memory::federation::receive::helpers_for_test::{
         catchup_admit_row, catchup_page_limit, catchup_refuse, catchup_row_valid,
         fetch_catchup_envelope, log_catchup_contact_stamp_failed, log_catchup_window,
         read_capped_sync_json_inner, sign_catchup_get,
     };
-    use super::super::sal::catchup_once_with_store;
-    use crate::federation::config::{FederationConfig, PeerEndpoint};
-    use crate::federation::outbound_scope::policy::PeerOutboundScope;
-    use crate::federation::pull_cursor::{PullCursorTracker, PullOutcome, RefusalReason};
-    use crate::models::{Memory, Tier};
-    use crate::replication::QuorumPolicy;
-    use crate::store::sqlite::SqliteStore;
+    use ai_memory::federation::receive::{
+        catchup_pass_for_tests, catchup_pass_with_store_for_tests,
+    };
+    use ai_memory::federation::{FederationConfig, PeerEndpoint, PullOutcome, RefusalReason};
+    use ai_memory::models::{Memory, Tier};
+    use ai_memory::replication::QuorumPolicy;
+    use ai_memory::store::sqlite::SqliteStore;
 
     fn test_client() -> reqwest::Client {
         reqwest::Client::builder()
@@ -435,13 +434,13 @@ mod cov_catchup_helpers_and_sal {
         addr
     }
 
-    fn build_db(dir: &tempfile::TempDir, name: &str) -> crate::handlers::Db {
+    fn build_db(dir: &tempfile::TempDir, name: &str) -> ai_memory::handlers::Db {
         let path = dir.path().join(name);
-        let conn = crate::db::open(&path).expect("open db");
+        let conn = ai_memory::db::open(&path).expect("open db");
         Arc::new(tokio::sync::Mutex::new((
             conn,
             path,
-            crate::config::ResolvedTtl::default(),
+            ai_memory::config::ResolvedTtl::default(),
             false,
         )))
     }
@@ -476,7 +475,7 @@ mod cov_catchup_helpers_and_sal {
             version,
             metadata: serde_json::json!({
                 "agent_id": "ai:peer-cov",
-                (crate::META_KEY_SCOPE): "collective",
+                (ai_memory::META_KEY_SCOPE): "collective",
             }),
             ..Memory::default()
         }
@@ -535,7 +534,7 @@ mod cov_catchup_helpers_and_sal {
         assert!(
             unsigned
                 .headers()
-                .get(crate::federation::signing::SIGNATURE_HEADER)
+                .get(ai_memory::federation::signing::SIGNATURE_HEADER)
                 .is_none()
         );
         let sk = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
@@ -549,7 +548,7 @@ mod cov_catchup_helpers_and_sal {
         assert!(
             signed
                 .headers()
-                .get(crate::federation::signing::SIGNATURE_HEADER)
+                .get(ai_memory::federation::signing::SIGNATURE_HEADER)
                 .is_some()
         );
     }
@@ -601,30 +600,30 @@ mod cov_catchup_helpers_and_sal {
     #[test]
     fn catchup_once_with_store_sal_and_sqlite_exercise_refusal_and_drop_paths() {
         const SCOPE: &str = r#"{"peer-cov":{"allowed_namespaces":["cov"]}}"#;
-        let full_name = "federation::receive::tests::cov_catchup_helpers_and_sal::catchup_once_with_store_sal_and_sqlite_exercise_refusal_and_drop_paths";
+        let full_name = "federation_receive_tests::cov_catchup_helpers_and_sal::catchup_once_with_store_sal_and_sqlite_exercise_refusal_and_drop_paths";
         let args: Vec<String> = std::env::args().collect();
         let isolated = args.iter().any(|arg| arg == "--exact")
             && args.iter().any(|arg| arg == full_name)
             && args.iter().any(|arg| arg == "--test-threads=1")
-            && std::env::var(crate::federation::peer_attestation::PEER_ATTESTATION_ENV).as_deref()
+            && std::env::var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV)
+                .as_deref()
                 == Ok(SCOPE);
         if !isolated {
-            let sandbox = crate::test_support::TestSandbox::new();
-            let output = crate::test_support::SandboxedTestChild::new(
-                "federation::catchup_cov_child",
+            let sandbox = crate::sandboxed_child::TestSandbox::new();
+            let output = crate::sandboxed_child::spawn_test_child(
                 &sandbox,
-            )
-            .args(["--exact", full_name, "--test-threads=1", "--nocapture"])
-            .env(
-                crate::federation::peer_attestation::PEER_ATTESTATION_ENV,
-                SCOPE,
-            )
-            .env(
-                crate::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
-                "1",
-            )
-            .run_bounded(crate::test_support::TEST_CHILD_TIMEOUT, full_name)
-            .expect("isolated catchup cov child");
+                full_name,
+                &[
+                    (
+                        ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV,
+                        SCOPE,
+                    ),
+                    (
+                        ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+                        "1",
+                    ),
+                ],
+            );
             let stdout = String::from_utf8_lossy(&output.stdout);
             assert!(
                 output.status.success()
@@ -642,13 +641,13 @@ mod cov_catchup_helpers_and_sal {
                 let dir = tempfile::tempdir().unwrap();
                 let db = build_db(&dir, "sal-catchup.db");
                 let store_path = dir.path().join("sal-store.db");
-                let store: Arc<dyn crate::store::MemoryStore> =
+                let store: Arc<dyn ai_memory::store::MemoryStore> =
                     Arc::new(SqliteStore::open(&store_path).expect("open store"));
                 let now = chrono::Utc::now().to_rfc3339();
                 let older = (chrono::Utc::now() - chrono::Duration::seconds(30)).to_rfc3339();
 
                 // Seed newer rows so an incoming older row hits InboundMergeOutcome::Dropped.
-                let ctx = crate::store::CallerContext::for_admin("seed");
+                let ctx = ai_memory::store::CallerContext::for_admin("seed");
                 let existing = valid_mem("dup-drop", &now, 5);
                 let _ = store
                     .apply_remote_memory_outcome(&ctx, &existing)
@@ -656,25 +655,29 @@ mod cov_catchup_helpers_and_sal {
                     .unwrap();
                 {
                     let lock = db.lock().await;
-                    crate::db::insert(&lock.0, &existing).unwrap();
+                    ai_memory::db::insert(&lock.0, &existing).unwrap();
                 }
 
                 // Seed an enrolled key for "ai:forged" so a 64-byte bad write_signature
                 // deterministically hits RefusalReason::Attestation on both SAL and SQLite.
                 let forged_sk = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
                 {
-                    let store_conn = crate::db::open(&store_path).expect("open store conn");
-                    crate::db::register_agent(&store_conn, "ai:forged", "test", &[]).unwrap();
-                    crate::db::bind_agent_pubkey_with_signing_key(
+                    let store_conn = ai_memory::db::open(&store_path).expect("open store conn");
+                    ai_memory::db::register_agent(&store_conn, "ai:forged", "test", &[]).unwrap();
+                    ai_memory::db::bind_agent_pubkey_with_signing_key(
                         &store_conn,
                         "ai:forged",
                         &forged_sk,
                     )
                     .unwrap();
                     let lock = db.lock().await;
-                    crate::db::register_agent(&lock.0, "ai:forged", "test", &[]).unwrap();
-                    crate::db::bind_agent_pubkey_with_signing_key(&lock.0, "ai:forged", &forged_sk)
-                        .unwrap();
+                    ai_memory::db::register_agent(&lock.0, "ai:forged", "test", &[]).unwrap();
+                    ai_memory::db::bind_agent_pubkey_with_signing_key(
+                        &lock.0,
+                        "ai:forged",
+                        &forged_sk,
+                    )
+                    .unwrap();
                 }
 
                 // Forged signature row to exercise RefusalReason::Attestation.
@@ -709,7 +712,7 @@ mod cov_catchup_helpers_and_sal {
                 // 4 invalid/unauthorized/forged rows are refused.
                 let addr_sal = spawn_raw_peer("200 OK", body.clone()).await;
                 let cfg_sal = build_cfg(addr_sal, Some("test-api-key"));
-                let sal_out = catchup_once_with_store(&cfg_sal, &db, Some(&store)).await;
+                let sal_out = catchup_pass_with_store_for_tests(&cfg_sal, &db, &store).await;
                 assert_eq!(sal_out.len(), 1);
                 assert_eq!(sal_out[0].1.applied, 2);
                 let sal_reasons: Vec<RefusalReason> =
@@ -729,7 +732,7 @@ mod cov_catchup_helpers_and_sal {
                 // SQLite branch (store = None).
                 let addr_sq = spawn_raw_peer("200 OK", body).await;
                 let cfg_sq = build_cfg(addr_sq, Some("test-api-key"));
-                let sq_out = catchup_once_with_store(&cfg_sq, &db, None).await;
+                let sq_out = catchup_pass_for_tests(&cfg_sq, &db).await;
                 assert_eq!(sq_out.len(), 1);
                 assert_eq!(sq_out[0].1.applied, 2);
                 let sq_reasons: Vec<RefusalReason> =
@@ -753,7 +756,7 @@ mod cov_catchup_helpers_and_sal {
                 )
                 .await;
                 let cfg_seq = build_cfg(addr_seq, None);
-                let seq_out = catchup_once_with_store(&cfg_seq, &db, None).await;
+                let seq_out = catchup_pass_for_tests(&cfg_seq, &db).await;
                 assert!(seq_out.is_empty());
             });
     }

@@ -148,6 +148,8 @@ mod memory_find_paths;
 #[cfg(feature = "sal")]
 #[allow(clippy::too_many_lines)]
 mod migrate_archive_9946;
+#[cfg(feature = "sal-postgres")]
+mod migrate_pg_error_context;
 #[cfg(feature = "sal")]
 #[allow(clippy::doc_markdown)]
 mod migrate_sealed_10060;

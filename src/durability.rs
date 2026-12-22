@@ -36,6 +36,14 @@
 //! upgrade too.
 
 pub(crate) mod snapshot_fs;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use snapshot_fs::seam as snapshot_fs_seam_for_test;
+#[cfg(test)]
+pub(crate) mod test_faults;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_in_tx_fault;
 
 /// The durability postures the substrate ACTUALLY provides today.
 ///

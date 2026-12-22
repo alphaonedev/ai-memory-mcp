@@ -1830,7 +1830,7 @@ const MIN_REASON_CHARS: usize = 10;
 
 /// #10251: the number of rows of [`STATICS_TABLE`], pinned exactly, so a
 /// row cannot be swapped or added without a change to this file.
-const STATICS_TABLE_ROWS: usize = 756;
+const STATICS_TABLE_ROWS: usize = 759;
 
 /// #10251: the closed vocabulary a row's reason starts with, as
 /// `<category>: <reason>`.
@@ -7179,7 +7179,7 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/portability/import.rs", "IMPORT_TRACE_GUARD"),
     ("src/portability/import.rs", "IMPORT_TRACE_LOG"),
     ("src/recover/durability.rs", "LOCK"),
-    ("src/recover/in_tx_fault.rs", "ARMED"),
+    ("src/durability/test_in_tx_fault.rs", "ARMED"),
     ("src/reranker.rs", "BUDGET_LOCK"),
     ("src/runtime_context.rs", "GLOBAL"),
     ("src/signed_events/record_stop_gate.rs", "SQLITE_FLAGS"),

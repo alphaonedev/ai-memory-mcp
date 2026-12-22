@@ -587,7 +587,7 @@ impl SqliteStore {
                     patch.valid_until.as_deref(),
                 )?;
                 #[cfg(any(test, feature = "test-support"))]
-                crate::recover::in_tx_fault::patched_before_lifecycle(id);
+                crate::durability::test_in_tx_fault::patched_before_lifecycle(id);
                 // #1726 — apply an optional lifecycle transition through the
                 // self-validating storage primitive (SELECT-current →
                 // can_transition_to → typed InvalidTransition). A request equal

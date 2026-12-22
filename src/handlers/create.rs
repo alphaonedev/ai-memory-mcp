@@ -784,5 +784,16 @@ mod tests {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn resolve_create_conflict_title_for_test(
+    conn: &rusqlite::Connection,
+    body: &CreateMemory,
+    mode: crate::mcp::tools::OnConflictMode,
+    caller_agent_id: Option<&str>,
+) -> Result<String, StatusCode> {
+    resolve_create_conflict_title(conn, body, mode, caller_agent_id).map_err(|e| e.status())
+}
+
 #[cfg(test)]
 mod create_tests;

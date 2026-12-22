@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Unit tests for promote error-status mapping (`#4622`, extracted from
-//! `src/handlers/skills.rs` for `#10749` Phase 3B).
+//! `ai_memory::handlers::skills` for `#10749` Phase 3B).
 
-use super::{promote_error_message, promote_error_status};
-use crate::errors::{MemoryError, ReflectionNotFound};
-use crate::models::{Memory, MemoryKind, Tier};
+use ai_memory::errors::{MemoryError, ReflectionNotFound};
+use ai_memory::handlers::skills::test_api::{promote_error_message, promote_error_status};
+use ai_memory::models::{Memory, MemoryKind, Tier};
 use axum::http::StatusCode;
 use serde_json::json;
 
@@ -27,24 +27,24 @@ fn seed(conn: &rusqlite::Connection, title: &str, kind: MemoryKind) -> String {
         updated_at: now,
         ..Memory::default()
     };
-    crate::db::insert(conn, &memory).expect("seed memory");
+    ai_memory::db::insert(conn, &memory).expect("seed memory");
     memory.id
 }
 
 fn promote(conn: &rusqlite::Connection, id: &str, name: &str) -> anyhow::Result<serde_json::Value> {
-    crate::mcp::handle_skill_promote_for_caller(
+    ai_memory::mcp::handle_skill_promote_for_caller_for_test(
         conn,
         &json!({"reflection_id": id, "skill_name": name, "skill_description": "d"}),
         None,
         CALLER,
         Some(CALLER),
-        &crate::identity::object_owner::MutationPrincipal::Granted,
+        &ai_memory::identity::object_owner::MutationPrincipal::Granted,
     )
 }
 
 fn db() -> (rusqlite::Connection, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let conn = crate::db::open(&dir.path().join("m.db")).expect("open db");
+    let conn = ai_memory::db::open(&dir.path().join("m.db")).expect("open db");
     (conn, dir)
 }
 
@@ -56,10 +56,10 @@ fn issue_4622_mcp_code_and_text_are_unchanged() {
     assert_eq!(err.to_string(), "reflection not found: absent-id");
     assert_eq!(format!("{err:#}"), "reflection not found: absent-id");
     // The pre-fix construction, kept here as the byte-for-byte reference.
-    let legacy = || crate::errors::refusal("reflection not found: absent-id");
+    let legacy = || ai_memory::errors::refusal("reflection not found: absent-id");
     let legacy_code = MemoryError::from(legacy()).code();
-    let legacy_wire = crate::mcp::error_text::mcp_foreign_err("legacy", legacy());
-    let wire = crate::mcp::error_text::mcp_foreign_err("now", err);
+    let legacy_wire = ai_memory::mcp::error_text::mcp_foreign_err("legacy", legacy());
+    let wire = ai_memory::mcp::error_text::mcp_foreign_err("now", err);
     assert_eq!(wire, legacy_wire, "MCP wire text is byte-identical");
     let again = promote(&conn, "absent-id", "good-name").expect_err("again");
     let mapped = MemoryError::from(again);
@@ -84,7 +84,7 @@ fn issue_6115_foreign_error_text_is_withheld_from_the_body() {
     let err = anyhow::anyhow!("no such table: skills (SQLITE_ERROR) at /var/db/x.sqlite");
     assert_eq!(
         promote_error_message(err),
-        crate::mcp::error_text::DB_ERROR_TEXT
+        ai_memory::mcp::error_text::DB_ERROR_TEXT
     );
     let rnf = anyhow::Error::new(ReflectionNotFound::new("abc"));
     assert_eq!(promote_error_message(rnf), "reflection not found: abc");
@@ -95,16 +95,16 @@ fn issue_6115_foreign_error_text_is_withheld_from_the_body() {
 /// path or DSN are replaced by their class constant.
 #[test]
 fn issue_6126_typed_refusal_survives_and_wrapped_foreign_error_is_withheld() {
-    use crate::mcp::error_text::DB_ERROR_TEXT;
+    use ai_memory::mcp::error_text::DB_ERROR_TEXT;
     let cases: Vec<(&str, anyhow::Error, String)> = vec![
         (
             "typed invalid-input refusal",
-            crate::errors::invalid_input("skill 'description' must be <= 1024 characters"),
+            ai_memory::errors::invalid_input("skill 'description' must be <= 1024 characters"),
             "skill 'description' must be <= 1024 characters".to_owned(),
         ),
         (
             "typed own-text refusal",
-            crate::errors::refusal("reflection depth 0 is below the promote minimum 1"),
+            ai_memory::errors::refusal("reflection depth 0 is below the promote minimum 1"),
             "reflection depth 0 is below the promote minimum 1".to_owned(),
         ),
         (
@@ -148,7 +148,7 @@ fn issue_6126_typed_refusal_survives_and_wrapped_foreign_error_is_withheld() {
 /// the chain, so a `format!("{e:#}")` body goes red here.
 #[test]
 fn issue_6125_http_body_text_matches_mcp_wire_text() {
-    let _agent_id_env_lock = crate::identity::agent_id_env_test_lock();
+    let _agent_id_guard = ai_memory::identity::test_agent_id::AgentIdOverride::unset();
     let (conn, _dir) = db();
     let id = seed(&conn, "r", MemoryKind::Reflection);
     let (broken, _broken_dir) = db();
@@ -157,7 +157,7 @@ fn issue_6125_http_body_text_matches_mcp_wire_text() {
         .execute_batch("DROP TABLE namespace_meta;")
         .expect("break the namespace governance table");
     let long = "x".repeat(1025);
-    let db_text = crate::mcp::error_text::DB_ERROR_TEXT;
+    let db_text = ai_memory::mcp::error_text::DB_ERROR_TEXT;
     for (c, rid, name, desc, needle) in [
         (&conn, id.as_str(), "BadName", "d", "spec \u{a7}3.1"),
         (&conn, id.as_str(), "good-name", long.as_str(), "1024"),
@@ -174,15 +174,15 @@ fn issue_6125_http_body_text_matches_mcp_wire_text() {
             "reflection_id": rid, "skill_name": name, "skill_description": desc,
             "agent_id": CALLER
         });
-        let wire = crate::mcp::handle_skill_promote_from_reflection(c, &params, None)
+        let wire = ai_memory::mcp::handle_skill_promote_from_reflection(c, &params, None)
             .expect_err("MCP refused");
-        let http_err = crate::mcp::handle_skill_promote_for_caller(
+        let http_err = ai_memory::mcp::handle_skill_promote_for_caller_for_test(
             c,
             &params,
             None,
             CALLER,
             Some(CALLER),
-            &crate::identity::object_owner::MutationPrincipal::Granted,
+            &ai_memory::identity::object_owner::MutationPrincipal::Granted,
         )
         .expect_err("HTTP refused");
         let body = promote_error_message(http_err);
@@ -238,8 +238,8 @@ fn issue_4622_mapping_to_refused_is_pinned() {
 /// preserves the exact `SEALED_EXPORT_REFUSED` wire text with zero leak.
 #[test]
 fn issue_10142_sealed_export_refused_maps_to_409_conflict_and_exact_text() {
-    let sealed = crate::export_sealed::SealedExportRefused {
-        table: crate::export_sealed::tables::MEMORIES,
+    let sealed = ai_memory::export_sealed::SealedExportRefused {
+        table: ai_memory::export_sealed::tables::MEMORIES,
         count: 1,
         first_id: "mem-sealed-10142".to_string(),
     };

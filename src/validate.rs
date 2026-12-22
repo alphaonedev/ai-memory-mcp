@@ -13,7 +13,7 @@ pub(crate) mod screen;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 #[must_use]
-pub fn screen_mode_for_test() -> crate::secret_screen::SecretScreenMode {
+pub fn screen_mode_for_test() -> screen::SecretScreenMode {
     screen::screen_mode()
 }
 mod temporal;

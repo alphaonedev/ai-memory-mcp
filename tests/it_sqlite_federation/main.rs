@@ -32,6 +32,10 @@ mod key_dir_sandbox;
 mod pathpin;
 
 #[allow(unused_imports)]
+#[path = "../common/sandboxed_child.rs"]
+mod sandboxed_child;
+
+#[allow(unused_imports)]
 #[path = "../common/signed_pull.rs"]
 mod signed_pull;
 
@@ -126,6 +130,7 @@ mod federation_1936_checkpoint_fed;
 #[allow(clippy::needless_update)]
 #[allow(clippy::cast_precision_loss)]
 mod federation_2168_embed_fingerprint;
+mod federation_applied_wake_tests;
 #[allow(clippy::needless_update)]
 mod federation_b2_hardening;
 mod federation_bulk_catchup_governed_egress_3148;
@@ -134,6 +139,7 @@ mod federation_bulk_catchup_identity_headers_3148;
 mod federation_by_id_unchecked_ceiling_4447;
 mod federation_catchup_api_key;
 mod federation_catchup_refusal_logged_4373;
+mod federation_catchup_tests;
 #[cfg(feature = "sal")]
 #[allow(clippy::too_many_lines)]
 #[allow(clippy::doc_markdown)]
@@ -145,6 +151,7 @@ mod federation_delete_ns_scope_2488;
 #[cfg(feature = "sal")]
 mod federation_dlq_error_class_2672;
 mod federation_identity_e2e;
+mod federation_inbound_taint_tests;
 #[allow(clippy::needless_update)]
 mod federation_inbound_verify;
 #[allow(clippy::needless_update)]
@@ -176,6 +183,8 @@ mod federation_pending_reject_ns_2532;
 mod federation_pending_resurrection_2529;
 #[allow(clippy::doc_markdown)]
 mod federation_plaintext_peer_2477;
+mod federation_pull_seq_tests;
+mod federation_push_lanes_wire;
 #[cfg(feature = "sal")]
 mod federation_push_response_cap_4033;
 #[allow(clippy::too_many_lines)]
@@ -183,6 +192,7 @@ mod federation_push_response_cap_4033;
 #[allow(clippy::doc_markdown)]
 #[allow(clippy::missing_panics_doc)]
 mod federation_receive_coord_screen_3049;
+mod federation_receive_tests;
 #[allow(clippy::doc_lazy_continuation)]
 #[allow(clippy::needless_update)]
 #[allow(clippy::doc_markdown, clippy::too_many_lines)]
@@ -197,6 +207,7 @@ mod federation_reserved_anchor_l5;
 #[allow(clippy::cast_possible_wrap)]
 #[allow(clippy::cast_precision_loss)]
 mod federation_scale;
+mod federation_shared_source_cli_parity;
 #[allow(clippy::too_many_lines)]
 #[allow(clippy::await_holding_lock)]
 mod federation_signal_authorship_1843;
@@ -257,6 +268,7 @@ mod qual_fed_broadcast_reachability;
 mod signed_events_dlq_replay_1046;
 #[allow(clippy::doc_markdown)]
 mod sr3_perf_regressions;
+mod storage_node_identity;
 mod sync_contact_stamp_3655;
 mod sync_cycle_refusal_6101;
 mod sync_exempt_enforce_9766;

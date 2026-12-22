@@ -348,6 +348,7 @@ mod skills_handler_error_sanitize_1261;
 #[allow(clippy::too_many_lines)]
 #[allow(clippy::doc_markdown)]
 mod skills_owner_gate_949;
+mod sqlite_transcript_fetch_tests;
 mod swarm_rewind_3322;
 #[allow(clippy::doc_markdown, clippy::missing_panics_doc)]
 mod swarm_rewind_sqlite_concurrency_item3_f1;

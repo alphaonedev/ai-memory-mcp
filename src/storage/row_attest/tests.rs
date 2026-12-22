@@ -227,17 +227,4 @@ use super::stream::{self as probe, Count};
 #[path = "seal_cost_10116_tests.rs"]
 mod seal_cost_10116_tests;
 
-/// Register `agent` and bind its public key in the store (#10144 fixture).
-/// It lives here because the DB key-reader ratchet (#10086) exempts only
-/// this file in `row_attest/`.
-fn register_and_bind_for_test(
-    conn: &rusqlite::Connection,
-    agent: &str,
-    kp: &crate::identity::keypair::AgentKeypair,
-) {
-    crate::db::register_agent(conn, agent, "nhi", &[]).expect("register");
-    crate::db::bind_agent_pubkey_with_keypair(conn, agent, kp).expect("bind");
-}
-
-#[path = "recall_cost_10144.rs"]
-mod recall_cost_10144;
+// (#10144 recall cost test relocated to tests/it_sqlite_mcp/row_attest_recall_cost_10144.rs.)

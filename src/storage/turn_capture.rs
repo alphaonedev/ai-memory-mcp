@@ -141,10 +141,10 @@ pub fn capture_turn_idempotent(
         // #7029 (H1) — test-only fault point between the memories INSERT and
         // the signed-event append; the closure's Err rolls the whole tx back.
         #[cfg(test)]
-        if crate::recover::durability::fail_before_signed_commit_decision(&inserted_id) {
+        if crate::durability::test_faults::fail_before_signed_commit_decision(&inserted_id) {
             return Err(format!(
                 "SIGNED_EVENTS_APPEND_FAILED: {}",
-                crate::recover::durability::INJECTED_BEFORE_SIGNED_COMMIT_MSG
+                crate::durability::test_faults::INJECTED_BEFORE_SIGNED_COMMIT_MSG
             ));
         }
         // #7241 - the anchor is emitted when `write_txn` commits.
@@ -298,10 +298,10 @@ where
         // #7029 (H1) — test-only fault point between the memories INSERT and
         // the signed-event append; the closure's Err rolls the whole tx back.
         #[cfg(test)]
-        if crate::recover::durability::fail_before_signed_commit_decision(&inserted_id) {
+        if crate::durability::test_faults::fail_before_signed_commit_decision(&inserted_id) {
             return Err(format!(
                 "SIGNED_EVENTS_APPEND_FAILED: {}",
-                crate::recover::durability::INJECTED_BEFORE_SIGNED_COMMIT_MSG
+                crate::durability::test_faults::INJECTED_BEFORE_SIGNED_COMMIT_MSG
             ));
         }
         // #7241 - the anchor is emitted when `write_txn` commits.

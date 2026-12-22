@@ -1045,43 +1045,8 @@ mod tests {
         assert_eq!(keys[3], keys[4]);
     }
 
-    /// #10079: the divergence text names the flag of the entry point that
-    /// refused, written out here so it cannot drift from the clap spelling.
-    #[test]
-    fn divergence_names_the_flag_of_each_entry_point_10065() {
-        let text = |flag: &str| {
-            format!(
-                "{flag} names 1 peer(s) that differ from the 1 peer(s) of \
-                 AI_MEMORY_FED_QUORUM_PEERS: under the enterprise-federation posture the daemon \
-                 federates only with that key's peers; set {flag} to exactly the \
-                 AI_MEMORY_FED_QUORUM_PEERS value and restart"
-            )
-        };
-        let cases: [(&'static str, &str); 2] = [
-            (SERVE_PEERS_FLAG, "--quorum-peers"),
-            (SYNC_DAEMON_PEERS_FLAG, "--peers"),
-        ];
-        for (flag_name, shown) in cases {
-            let err =
-                resolve_with(true, flag_name, &list(&[PEER_A]), os(PEER_B), None).unwrap_err();
-            assert_eq!(err.to_string(), text(shown), "{flag_name}");
-        }
-        // The clap definitions take their long names from the same constants.
-        use clap::Args as _;
-        let longs = |cmd: clap::Command| -> Vec<String> {
-            cmd.get_arguments()
-                .filter_map(|a| a.get_long().map(str::to_string))
-                .collect()
-        };
-        let sync = longs(crate::cli::sync::SyncDaemonArgs::augment_args(
-            clap::Command::default(),
-        ));
-        assert!(sync.contains(&"peers".to_string()), "{sync:?}");
-        let serve = longs(crate::daemon_runtime::ServeArgs::augment_args(
-            clap::Command::default(),
-        ));
-        assert!(serve.contains(&"quorum-peers".to_string()), "{serve:?}");
-    }
+    // (divergence_names_the_flag_of_each_entry_point_10065 relocated to
+    // tests/it_sqlite_federation/federation_shared_source_cli_parity.rs.)
 
     #[test]
     fn posture_absent_text_names_the_signal_and_the_key_10059() {

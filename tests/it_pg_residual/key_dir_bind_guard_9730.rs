@@ -2788,8 +2788,8 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: SANDBOX_USER,
     },
     SiteRow {
-        file: "src/storage/row_attest/recall_cost_10144.rs",
-        site: "mod storage::mod row_attest::#[cfg(test)] mod tests::mod recall_cost_10144::fn armed_recall_statement_cost_10144",
+        file: "tests/it_sqlite_mcp/row_attest_recall_cost_10144.rs",
+        site: "mod row_attest_recall_cost_10144::fn armed_recall_statement_cost_10144",
         op: Op::Use,
         reason: SANDBOX_USER,
     },
@@ -6174,9 +6174,9 @@ fn every_row_has_a_reason_9730() {
 /// Wall-clock ceiling for one scan of the whole tracked tree.
 const TREE_WALL_CLOCK_CEILING: Duration = Duration::from_secs(300);
 /// Rows of `ALLOWED_SITES`; a new row changes this pin in the same commit.
-const ALLOWED_SITES_COUNT: usize = 459;
+const ALLOWED_SITES_COUNT: usize = 458;
 /// Rows of `ALLOWED_FRAGMENTS`.
-const ALLOWED_FRAGMENTS_COUNT: usize = 50;
+const ALLOWED_FRAGMENTS_COUNT: usize = 49;
 /// Rows of `NON_RUST`.
 const NON_RUST_COUNT: usize = 37;
 /// Rows of `known_green_rows`, the forms tracked at `KNOWN_GREEN_TRACKER`.

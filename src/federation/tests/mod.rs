@@ -6,7 +6,7 @@
 
 #![cfg(test)]
 
-mod catchup;
+// (catchup tests relocated to tests/it_sqlite_federation/federation_catchup_tests.rs.)
 mod config_and_mtls;
 mod quorum_broadcast;
 mod quorum_drift_retry;
