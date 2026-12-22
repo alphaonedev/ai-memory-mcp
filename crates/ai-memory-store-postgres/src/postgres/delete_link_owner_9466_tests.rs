@@ -145,14 +145,13 @@ async fn pg_store_9466(test: &str) -> Option<IsolatedPg> {
     let url = match std::env::var(PG_URL_ENV) {
         Ok(v) if !v.trim().is_empty() => v,
         _ => {
-            let required = ["CI", "AI_MEMORY_TEST_PG_ISOLATE"].iter().any(|k| {
-                std::env::var(k)
-                    .ok()
-                    .is_some_and(|v| !v.is_empty() && v != "0")
-            });
+            let required = std::env::var("AI_MEMORY_TEST_PG_ISOLATE")
+                .ok()
+                .is_some_and(|v| !v.is_empty() && v != "0")
+                || std::env::var("TIER").ok().as_deref() == Some("enterprise-fed");
             assert!(
                 !required,
-                "{test}: {PG_URL_ENV} must be set when CI or AI_MEMORY_TEST_PG_ISOLATE is active"
+                "{test}: {PG_URL_ENV} must be set when TIER=enterprise-fed or AI_MEMORY_TEST_PG_ISOLATE is active"
             );
             eprintln!("SKIP {test}: {PG_URL_ENV} unset");
             return None;

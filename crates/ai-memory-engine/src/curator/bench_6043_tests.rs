@@ -998,8 +998,9 @@ async fn bench_6043_postgres_default_threshold_shrinks_and_rolls_back() {
     let _dag = crate::test_support::no_lineage_dag_guard();
     let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
         assert!(
-            std::env::var_os("CI").is_none(),
-            "AI_MEMORY_TEST_POSTGRES_URL must be set on CI"
+            std::env::var_os("AI_MEMORY_TEST_PG_ISOLATE").is_none()
+                && std::env::var("TIER").ok().as_deref() != Some("enterprise-fed"),
+            "AI_MEMORY_TEST_POSTGRES_URL must be set under TIER=enterprise-fed / AI_MEMORY_TEST_PG_ISOLATE"
         );
         eprintln!("skip bench_6043_postgres: AI_MEMORY_TEST_POSTGRES_URL unset");
         return;

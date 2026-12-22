@@ -208,8 +208,9 @@ mod tests {
         // whole `sal,sal-postgres` lib suite RED on any host without the env.
         let Ok(admin_url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
             assert!(
-                std::env::var("CI").is_err() && std::env::var("AI_MEMORY_TEST_PG_ISOLATE").is_err(),
-                "AI_MEMORY_TEST_POSTGRES_URL must be set under CI / AI_MEMORY_TEST_PG_ISOLATE"
+                std::env::var("AI_MEMORY_TEST_PG_ISOLATE").is_err()
+                    && std::env::var("TIER").ok().as_deref() != Some("enterprise-fed"),
+                "AI_MEMORY_TEST_POSTGRES_URL must be set under TIER=enterprise-fed / AI_MEMORY_TEST_PG_ISOLATE"
             );
             eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
             return;
@@ -351,8 +352,9 @@ mod tests {
 
         let Ok(admin_url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
             assert!(
-                std::env::var("CI").is_err() && std::env::var("AI_MEMORY_TEST_PG_ISOLATE").is_err(),
-                "AI_MEMORY_TEST_POSTGRES_URL must be set under CI / AI_MEMORY_TEST_PG_ISOLATE"
+                std::env::var("AI_MEMORY_TEST_PG_ISOLATE").is_err()
+                    && std::env::var("TIER").ok().as_deref() != Some("enterprise-fed"),
+                "AI_MEMORY_TEST_POSTGRES_URL must be set under TIER=enterprise-fed / AI_MEMORY_TEST_PG_ISOLATE"
             );
             eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
             return;
@@ -517,8 +519,9 @@ mod tests {
 
         let Ok(admin_url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
             assert!(
-                std::env::var("CI").is_err() && std::env::var("AI_MEMORY_TEST_PG_ISOLATE").is_err(),
-                "AI_MEMORY_TEST_POSTGRES_URL must be set under CI / AI_MEMORY_TEST_PG_ISOLATE"
+                std::env::var("AI_MEMORY_TEST_PG_ISOLATE").is_err()
+                    && std::env::var("TIER").ok().as_deref() != Some("enterprise-fed"),
+                "AI_MEMORY_TEST_POSTGRES_URL must be set under TIER=enterprise-fed / AI_MEMORY_TEST_PG_ISOLATE"
             );
             eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
             return;

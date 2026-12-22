@@ -427,13 +427,21 @@ impl PostgresStore {
         // #7029 (H1) — test-only fault point between the memories INSERT and
         // the signed-event append. Returning here drops `tx` un-committed, so
         // sqlx rolls the whole unit of work back (memories, dedup, chain).
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         if crate::durability::test_faults::fail_before_signed_commit_decision(&inserted_id) {
             return Err(StoreError::BackendUnavailable {
                 backend: "postgres".to_string(),
                 sqlstate: None,
                 detail: crate::durability::test_faults::INJECTED_BEFORE_SIGNED_COMMIT_MSG
                     .to_string(),
+            });
+        }
+        #[cfg(all(not(test), feature = "test-support"))]
+        if crate::test_hooks::fail_before_signed_commit_decision(&inserted_id) {
+            return Err(StoreError::BackendUnavailable {
+                backend: "postgres".to_string(),
+                sqlstate: None,
+                detail: crate::test_hooks::injected_before_signed_commit_msg().to_string(),
             });
         }
 
