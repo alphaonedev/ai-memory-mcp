@@ -472,10 +472,11 @@ async fn run_store_backed_rollback(
     }
 
     if let Some(n) = args.rollback_last {
-        let filter = Filter {
-            namespace: Some("_curator/rollback".to_string()),
-            limit: n.max(1),
-            ..Default::default()
+        let filter = {
+            let mut __f = Filter::default();
+            __f.namespace = Some("_curator/rollback".to_string());
+            __f.limit = n.max(1);
+            __f
         };
         let log = store.list(&ctx, &filter).await?;
         let mut reversed = 0usize;

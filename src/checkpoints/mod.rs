@@ -495,8 +495,13 @@ pub fn apply_inbound_resolution(
 }
 
 #[cfg(test)]
-impl ResolveOutcome {
+trait ResolveOutcomeExt {
     /// Test helper: unwrap the [`ResolveOutcome::Resolved`] row or panic.
+    fn expect_resolved(self) -> Checkpoint;
+}
+
+#[cfg(test)]
+impl ResolveOutcomeExt for ResolveOutcome {
     fn expect_resolved(self) -> Checkpoint {
         match self {
             ResolveOutcome::Resolved(cp) => *cp,

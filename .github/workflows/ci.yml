@@ -1099,6 +1099,11 @@ jobs:
         env:
           CLIPPY_CONF_DIR: ${{ github.workspace }}
         run: cargo clippy --locked -p ai-memory-ml --all-targets -- -D warnings
+      # #10749 Wave 3 — lint the extracted L3a SAL crate (lib tests run in staged sal-feature job, #9509).
+      - name: Clippy (ai-memory-sal)
+        env:
+          CLIPPY_CONF_DIR: ${{ github.workspace }}
+        run: cargo clippy --locked -p ai-memory-sal --all-targets --features sal,sal-postgres -- -D warnings
       # (#2635) The build-script vetting gate used to run HERE, as a step of
       # this job. It now has its own job below — see the note there for why a
       # step of `lint` was the wrong place for it.
@@ -4066,7 +4071,7 @@ jobs:
           path: ${{ env.HF_HOME }}/hub
           key: hf-hub-minilm-l6-v2-1110a243fdf4706b3f48f1d95db1a4f5529b4d41-marco-l6-v2-233902d25c440f23af6f7d6e94d2946bac0bee0a-v3
 
-      # #10749 Wave 0/1/2 — run workspace sub-crate lib tests in a staged job (#9509).
+      # #10749 Wave 0/1/2/3 — run workspace sub-crate lib tests in a staged job (#9509).
       - name: Test (ai-memory-a2a lib)
         run: cargo test --locked -p ai-memory-a2a --lib
       - name: Test (ai-memory-core lib)
@@ -4075,6 +4080,8 @@ jobs:
         run: cargo test --locked -p ai-memory-security --lib
       - name: Test (ai-memory-ml lib)
         run: cargo test --locked -p ai-memory-ml --lib
+      - name: Test (ai-memory-sal lib)
+        run: cargo test --locked -p ai-memory-sal --lib --features sal,sal-postgres
 
       - name: Run lib tests (sal feature)
         shell: bash

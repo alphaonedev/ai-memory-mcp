@@ -677,10 +677,11 @@ async fn phase2_with_vector_index_recall_hybrid_covers_allowlist_unfiltered_and_
     let none_store = SqliteStore::open(tmp.path())
         .expect("reopen")
         .with_vector_index(none_vi);
-    let filter_ns = Filter {
-        namespace: Some("vec-ns".to_string()),
-        limit: 5,
-        ..Filter::default()
+    let filter_ns = {
+        let mut __f = Filter::default();
+        __f.namespace = Some("vec-ns".to_string());
+        __f.limit = 5;
+        __f
     };
     let hits_none = none_store
         .recall_hybrid(&ctx, "unrelated-fts-query", Some(&emb), &filter_ns)
@@ -702,10 +703,11 @@ async fn phase2_with_vector_index_recall_hybrid_covers_allowlist_unfiltered_and_
 
     let mut bypass_ctx = CallerContext::for_agent("admin");
     bypass_ctx.bypass_visibility = true;
-    let filter_all = Filter {
-        namespace: None,
-        limit: 0,
-        ..Filter::default()
+    let filter_all = {
+        let mut __f = Filter::default();
+        __f.namespace = None;
+        __f.limit = 0;
+        __f
     };
     let hits_all = wired
         .recall_hybrid(&bypass_ctx, "unrelated-fts-query", Some(&emb), &filter_all)

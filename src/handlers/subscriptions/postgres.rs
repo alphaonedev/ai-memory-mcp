@@ -268,10 +268,11 @@ pub(super) async fn unsubscribe(
             )
                 .into_response();
         };
-        let filter = crate::store::Filter {
-            namespace: Some(sub_ns),
-            limit: crate::storage::LIST_MAX_LIMIT,
-            ..Default::default()
+        let filter = {
+            let mut __f = crate::store::Filter::default();
+            __f.namespace = Some(sub_ns);
+            __f.limit = crate::storage::LIST_MAX_LIMIT;
+            __f
         };
         match app.store.list(&ctx, &filter).await {
             Ok(rows) => rows
@@ -348,10 +349,11 @@ pub(super) async fn list_subscriptions(
     let namespaces: Vec<String> = vec![sub_ns];
     let mut rows: Vec<serde_json::Value> = Vec::new();
     for ns in namespaces {
-        let filter = crate::store::Filter {
-            namespace: Some(ns),
-            limit: crate::storage::LIST_MAX_LIMIT,
-            ..Default::default()
+        let filter = {
+            let mut __f = crate::store::Filter::default();
+            __f.namespace = Some(ns);
+            __f.limit = crate::storage::LIST_MAX_LIMIT;
+            __f
         };
         match app.store.list(&ctx, &filter).await {
             Ok(memories) => {

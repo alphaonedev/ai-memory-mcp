@@ -469,10 +469,11 @@ pub async fn entity_get_by_alias(
             Ok(ctx) => ctx,
             Err(refusal) => return refusal,
         };
-        let filter = crate::store::Filter {
-            namespace: namespace.map(str::to_string),
-            limit: 1000,
-            ..Default::default()
+        let filter = {
+            let mut __f = crate::store::Filter::default();
+            __f.namespace = namespace.map(str::to_string);
+            __f.limit = 1000;
+            __f
         };
         return match app.store.list(&ctx, &filter).await {
             Ok(memories) => {

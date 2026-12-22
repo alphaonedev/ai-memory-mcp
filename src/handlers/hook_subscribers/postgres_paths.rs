@@ -157,10 +157,11 @@ pub(super) async fn set_namespace_standard_pg(
         id
     } else {
         // Try to find an existing placeholder via list().
-        let filter = crate::store::Filter {
-            namespace: Some(ns.to_string()),
-            limit: 50,
-            ..Default::default()
+        let filter = {
+            let mut __f = crate::store::Filter::default();
+            __f.namespace = Some(ns.to_string());
+            __f.limit = 50;
+            __f
         };
         let existing = match app.store.list(ctx, &filter).await {
             Ok(rows) => rows
@@ -661,26 +662,26 @@ pub(super) async fn session_start_pg(
     let limit = usize::try_from(limit.unwrap_or(10))
         .unwrap_or(usize::MAX)
         .min(crate::boot_cluster::BOOT_PAYLOAD_LIST_CAP);
-    let filter = crate::store::Filter {
-        namespace: namespace.map(str::to_owned),
-        tier: None,
-        tags_any: Vec::new(),
-        agent_id: None,
-        since: None,
-        until: None,
-        valid_at: None,
-        limit: crate::boot_cluster::overfetch_limit(limit),
-        // #1876 — subscription-mirror listing serves the first window.
-        offset: 0,
-        active_embedding_space: None,
-        // #2580 — metadata-equality pushdown axis unused on this path.
-        metadata_eq: None,
-        // #3185/#3127 — keyword-search-only axis; list ignores it.
-        source_uri: None,
-        // Recall-hybrid only; list ignores it (default false).
-        skip_access_ledger: false,
-
-        ..Default::default()
+    let filter = {
+        let mut __f = crate::store::Filter::default();
+        __f.namespace = namespace.map(str::to_owned);
+        __f.tier = None;
+        __f.tags_any = Vec::new();
+        __f.agent_id = None;
+        __f.since = None;
+        __f.until = None;
+        __f.valid_at = None;
+        __f.limit = crate::boot_cluster::overfetch_limit(limit);
+        __f.// #1876 — subscription-mirror listing serves the first window.
+        offset = 0;
+        __f.active_embedding_space = None;
+        __f.// #2580 — metadata-equality pushdown axis unused on this path.
+        metadata_eq = None;
+        __f.// #3185/#3127 — keyword-search-only axis; list ignores it.
+        source_uri = None;
+        __f.// Recall-hybrid only; list ignores it (default false).
+        skip_access_ledger = false;
+        __f
     };
     let ctx = crate::store::CallerContext::for_agent(caller);
     match app.store.list(&ctx, &filter).await {

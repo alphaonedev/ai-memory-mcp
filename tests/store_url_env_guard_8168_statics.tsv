@@ -41,6 +41,12 @@ crates/ai-memory-ml/src/llm.rs	ENV_GUARD_1143	lock: lib test lock in a file whos
 crates/ai-memory-ml/src/reranker.rs	BUDGET_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (The budget lives in a process-global atomic (`set_rerank_budget_for_test`);)
 crates/ai-memory-ml/src/reranker.rs	RERANK_BUDGET_MS	atomic: atomic value; single atomic operations, not a lock over the environment (Cached resolution of [`ENV_RERANK_BUDGET_MS`].)
 crates/ai-memory-ml/src/reranker.rs	RERANK_MAX_SEQ	once: value computed once; no lock is held after init (Process-wide resolved rerank sequence cap, seeded once at boot from `AppConfig::resolve_reranker()` (the ...)
+crates/ai-memory-sal/src/sal_admission_hook.rs	HOOK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
+crates/ai-memory-sal/src/sal_embed.rs	LOGGED	atomic: atomic value; single atomic operations, not a lock over the environment (Log the remembered-skip count ONCE per process (INFO, not per-row WARN).)
+crates/ai-memory-sal/src/sal_hooks.rs	PRE_GOV_DECISION_HOOK	once: value computed once; no lock is held after init (Pre-governance decision gate hook installed by mcp::governance_gates::set_pre_event_enforce_gate.)
+crates/ai-memory-sal/src/sal_schema.rs	LIVE_HATCH_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment
+crates/ai-memory-sal/src/sal_signals.rs	NAMESPACE_HALF_LIFE	once: value computed once; no lock is held after init (n15 — process-global per-namespace confidence-decay half-life overrides (days), seeded once at boot from ...)
+crates/ai-memory-sal/src/sal_types/governance_helpers.rs	GOVERNANCE_PRE_WRITE	once: value computed once; no lock is held after init (Optional governance pre-write hook.)
 crates/ai-memory-security/src/approvals.rs	APPROVAL_BUS	once: value computed once; no lock is held after init (Process-wide broadcast channel for [`ApprovalEvent`].)
 crates/ai-memory-security/src/approvals.rs	EXECUTION_EXEMPTIONS	lock: shared state behind a lock; guards data, not the process environment (Process-wide single-use execution-exemption registry (R40 #2991).)
 crates/ai-memory-security/src/approvals.rs	LOCK	lock: lib serialisation lock in a file that writes no env variable (Serialise the unit tests that mutate the global registry — `cargo test` runs tests in parallel by default and ...)

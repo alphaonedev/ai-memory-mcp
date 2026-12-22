@@ -651,6 +651,8 @@ const OTHER_CRATES: &[(&str, &str)] = &[
     (
         "crates/ai-memory-ml",
         "publish=false Wave-2b L2 ML workspace crate; linted and tested separately under -p ai-memory-ml and --workspace (#10749)",
+        "crates/ai-memory-sal",
+        "publish=false Wave-3 L3a SAL workspace crate; linted and tested separately under -p ai-memory-sal and --workspace (#10749)",
     ),
     (
         "crates/ai-memory-security",

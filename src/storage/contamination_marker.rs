@@ -23,29 +23,7 @@ pub(crate) use crate::store::sal_quarantine::build_contamination_marker as build
 /// a non-admin taints ONLY rows it may mutate. Cross-owner containment is the
 /// admin `swarm_rewind` route's job.
 pub(crate) use crate::store::sal_types::StampAuthority;
-
-impl StampAuthority<'_> {
-    /// `true` when this authority may stamp the row whose `metadata` is
-    /// given — the SAME ownership SSOT every mutation funnel uses
-    /// (`metadata_admits_mutation`, #3124 unstamped knob included; inbox
-    /// recipients are NOT owners here).
-    pub(crate) fn admits(
-        self,
-        metadata: &serde_json::Value,
-        id: &str,
-        site: crate::identity::owner_stamp::MutationSite,
-    ) -> bool {
-        match self {
-            Self::Admin => true,
-            Self::Caller(caller) => {
-                caller == crate::identity::sentinels::DAEMON_PRINCIPAL
-                    || crate::identity::owner_stamp::metadata_admits_mutation(
-                        metadata, id, caller, false, site,
-                    )
-            }
-        }
-    }
-}
+// `impl StampAuthority::admits` moved to `ai_memory_sal::sal_types` (#10749 Wave 3).
 
 /// The ONE structured WARN for rows a non-admin auto-stamp left untouched:
 /// a COUNT only — never ids or content, which the caller cannot see.
@@ -144,31 +122,13 @@ pub(crate) const CONTAMINATED_STAMPED_FIELD: &str = "contaminated_stamped";
 ///   any `contradicts` edge.
 /// - `off` (or `none`): disable automatic link-creation contamination
 ///   (explicit `kg_invalidate --cascade` and `swarm_rewind` still operate).
-pub const ENV_AUTO_CONTAMINATE_LINKS: &str = "AI_MEMORY_AUTO_CONTAMINATE_LINKS";
+#[allow(dead_code)]
+pub const ENV_AUTO_CONTAMINATE_LINKS: &str = AutoContaminatePolicy::ENV_VAR;
 
 /// Configurable `#3324` (`G-09b`) auto-contamination policy on link creation.
 pub type AutoContaminatePolicy = crate::store::sal_quarantine::AutoContaminatePolicy;
 
-impl AutoContaminatePolicy {
-    /// Resolve the active policy from [`ENV_AUTO_CONTAMINATE_LINKS`].
-    ///
-    /// Unknown values fall back safely to [`Self::Reflections`] with a warning
-    /// so a typo never silently disables `#3324` containment.
-    #[must_use]
-    pub fn from_env() -> Self {
-        match std::env::var(ENV_AUTO_CONTAMINATE_LINKS) {
-            Ok(raw) => Self::parse(&raw).unwrap_or_else(|| {
-                tracing::warn!(
-                    target: crate::models::layer_consts::INVALIDATION_TRACE_TARGET,
-                    value = %raw,
-                    "unrecognized AI_MEMORY_AUTO_CONTAMINATE_LINKS value; falling back to `reflections`"
-                );
-                Self::Reflections
-            }),
-            Err(_) => Self::Reflections,
-        }
-    }
-}
+// `impl AutoContaminatePolicy::from_env` moved to `ai_memory_sal::sal_quarantine` (#10749 Wave 3).
 
 #[cfg(test)]
 mod policy_tests {

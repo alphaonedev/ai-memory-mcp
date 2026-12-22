@@ -228,27 +228,27 @@ pub(crate) async fn load_family_rows_via_store(
     k: usize,
 ) -> Result<Vec<Memory>, axum::response::Response> {
     let family_eq = crate::store::MetadataEq::new(crate::META_KEY_FAMILY, family_name);
-    let build_filter = |limit: usize| crate::store::Filter {
-        namespace: namespace.map(str::to_string),
-        tier: None,
-        tags_any: Vec::new(),
-        agent_id: None,
-        since: None,
-        until: None,
-        valid_at: None,
-        limit,
-        // #1876 — load_family listing serves the first window.
-        offset: 0,
-        // #2167 — load_family listing never runs the recall space gate.
-        active_embedding_space: None,
-        // #2580 — GIN-served pushdown of the family predicate.
-        metadata_eq: Some(family_eq.clone()),
-        // #3185/#3127 — keyword-search-only axis; list ignores it.
-        source_uri: None,
-        // Recall-hybrid only; list ignores it (default false).
-        skip_access_ledger: false,
-
-        ..Default::default()
+    let build_filter = |limit: usize| {
+        let mut __f = crate::store::Filter::default();
+        __f.namespace = namespace.map(str::to_string);
+        __f.tier = None;
+        __f.tags_any = Vec::new();
+        __f.agent_id = None;
+        __f.since = None;
+        __f.until = None;
+        __f.valid_at = None;
+        __f.limit = limit;
+        __f.// #1876 — load_family listing serves the first window.
+        offset = 0;
+        __f.// #2167 — load_family listing never runs the recall space gate.
+        active_embedding_space = None;
+        __f.// #2580 — GIN-served pushdown of the family predicate.
+        metadata_eq = Some(family_eq.clone());
+        __f.// #3185/#3127 — keyword-search-only axis; list ignores it.
+        source_uri = None;
+        __f.// Recall-hybrid only; list ignores it (default false).
+        skip_access_ledger = false;
+        __f
     };
     let ctx = crate::handlers::parity::http_caller_ctx_checked(headers, None)?;
     let narrow = |rows: Vec<Memory>| -> Vec<Memory> {
