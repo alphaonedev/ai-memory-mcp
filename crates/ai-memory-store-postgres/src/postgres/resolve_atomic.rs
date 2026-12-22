@@ -60,7 +60,8 @@ async fn check_and_record_link_quota_in_tx(
                  WHEN date_trunc('day', day_started_at) = date_trunc('day', $3)
                      THEN day_started_at
                  ELSE $3
-             END
+             END,
+             updated_at = $3
          WHERE agent_id = $1 AND namespace = $2
            AND (
                CASE WHEN date_trunc('day', day_started_at) = date_trunc('day', $3)
@@ -163,6 +164,12 @@ impl PostgresStore {
         .await
         .map_err(|e| to_store_err("load resolve_link_atomic endpoints", e))?;
 
+        let endpoint_not_found = |role: &str, id: &str| StoreError::NotFound {
+            id: format!(
+                "{role} {}: {id}",
+                ai_memory_core::errors::msg::MEMORY_NOT_FOUND
+            ),
+        };
         let find_ep = |id: &str,
                        role: &str|
          -> StoreResult<(
@@ -175,9 +182,7 @@ impl PostgresStore {
             let Some((_, ns, meta, state_raw, kind_raw, ver)) =
                 rows.iter().find(|(rid, _, _, _, _, _)| rid == id)
             else {
-                return Err(StoreError::NotFound {
-                    id: format!("{role} memory not found: {id}"),
-                });
+                return Err(endpoint_not_found(role, id));
             };
             let state =
                 LifecycleState::from_str(state_raw).ok_or_else(|| StoreError::IntegrityFailed {
@@ -190,6 +195,41 @@ impl PostgresStore {
             find_ep(winner_id, "winner")?;
         let (loser_ns, loser_meta, loser_state, loser_kind, loser_ver) =
             find_ep(loser_id, "loser")?;
+
+        // M1/L2 — enforce visibility (when `!ctx.bypass_visibility`) and owner
+        // gates on BOTH winner and loser BEFORE lifecycle_state checks so a
+        // non-owner cannot probe forensic states (matching `sqlite/resolve_atomic.rs`).
+        if !ctx.bypass_visibility {
+            let caller = ctx.effective_principal();
+            if caller != ai_memory_security::identity::sentinels::DAEMON_PRINCIPAL {
+                for (id, role, ns, meta) in [
+                    (winner_id, "winner", &winner_ns, &winner_meta),
+                    (loser_id, "loser", &loser_ns, &loser_meta),
+                ] {
+                    let probe = Memory {
+                        id: id.to_string(),
+                        namespace: ns.clone(),
+                        metadata: meta.clone(),
+                        ..Memory::default()
+                    };
+                    if !ai_memory_core::visibility::is_readable_on_query(
+                        &probe,
+                        Some(caller),
+                        Some(ns.as_str()),
+                    ) {
+                        return Err(endpoint_not_found(role, id));
+                    }
+                }
+            }
+        }
+        write_locks::pg_owner_gate(
+            ctx,
+            &winner_meta,
+            winner_id,
+            RESOLVE_LINK_FUNNEL,
+            &winner_ns,
+        )?;
+        write_locks::pg_owner_gate(ctx, &loser_meta, loser_id, RESOLVE_LINK_FUNNEL, &loser_ns)?;
 
         // TB-S1/C3 — fail closed on frozen forensic/audit lifecycle states.
         if matches!(
@@ -209,18 +249,6 @@ impl PostgresStore {
                 detail: "resolve_link_atomic archive refused: loser is contaminated".to_string(),
             });
         }
-
-        // Enforce owner gates on BOTH winner (source) and loser (target) inside
-        // the locked transaction so a non-owner cannot demote/archive another
-        // agent's memory via resolve.
-        write_locks::pg_owner_gate(
-            ctx,
-            &winner_meta,
-            winner_id,
-            RESOLVE_LINK_FUNNEL,
-            &winner_ns,
-        )?;
-        write_locks::pg_owner_gate(ctx, &loser_meta, loser_id, RESOLVE_LINK_FUNNEL, &loser_ns)?;
 
         // Enforce per-agent daily link quota inside the same transaction.
         check_and_record_link_quota_in_tx(&mut tx, ctx.effective_principal(), &winner_ns).await?;
@@ -242,6 +270,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("restore search_path after resolve link", e))?;
 
+        let mut pre_descendants: Option<Vec<String>> = None;
         let (loser_demoted, loser_archived) = match mode {
             ResolveMode::Demote => {
                 // TB-C5 — bump version on Demote to preserve optimistic concurrency.
@@ -264,6 +293,38 @@ impl PostgresStore {
                 (true, false)
             }
             ResolveMode::Archive => {
+                // TB-R2-S1 — capture downstream lineage descendant IDs inside the
+                // locked transaction BEFORE deleting `loser_id` cascades live
+                // `memory_links` edges.
+                let p_in_list = super::lineage::lineage_relation_in_list();
+                let depth_cap = i32::try_from(ai_memory_core::models::vocab::LINEAGE_MAX_DEPTH)
+                    .unwrap_or(i32::MAX);
+                let q_hidden = ai_memory_core::models::quarantine_hidden_clause("m");
+                let cte_sql = format!(
+                    "WITH RECURSIVE lineage(node_id, depth, path) AS (
+                         SELECT ml.source_id, 1, ARRAY[ml.target_id, ml.source_id]::TEXT[]
+                         FROM memory_links ml
+                         WHERE ml.target_id = $1 AND ml.relation IN ({p_in_list})
+                         UNION ALL
+                         SELECT ml.source_id, t.depth + 1, t.path || ml.source_id
+                         FROM memory_links ml
+                         JOIN lineage t ON ml.target_id = t.node_id
+                         WHERE t.depth < $2 AND ml.relation IN ({p_in_list})
+                           AND NOT (ml.source_id = ANY(t.path))
+                     )
+                     SELECT DISTINCT t.node_id
+                     FROM lineage t
+                     LEFT JOIN memories m ON m.id = t.node_id
+                     WHERE 1 = 1 {q_hidden}"
+                );
+                let desc_ids: Vec<String> = sqlx::query_scalar(&cte_sql)
+                    .bind(loser_id)
+                    .bind(depth_cap)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(|e| to_store_err("resolve_link_atomic capture descendants", e))?;
+                pre_descendants = Some(desc_ids);
+
                 // Snapshot the loser's edges (including the freshly inserted
                 // `supersedes` edge) into `archived_memory_links` BEFORE the
                 // cascade DELETE reaps live `memory_links`.
@@ -365,7 +426,7 @@ impl PostgresStore {
             .map_err(|e| to_store_err("commit resolve_link_atomic tx", e))?;
 
         // Best-effort post-commit #3324 contamination hook using pre-captured
-        // endpoint rows so Archive mode still evaluates reflection lineage.
+        // endpoint rows AND descendant IDs so Archive mode still stamps lineage.
         let pre_src = Memory {
             id: winner_id.to_string(),
             namespace: winner_ns,
@@ -380,11 +441,12 @@ impl PostgresStore {
             metadata: loser_meta,
             ..Memory::default()
         };
-        self.stamp_on_reflection_supersedes_with_rows_pg(
+        self.stamp_on_reflection_supersedes_with_descendants_pg(
             ctx,
             &link,
             Some(&pre_src),
             Some(&pre_tgt),
+            pre_descendants.as_deref(),
         )
         .await;
 

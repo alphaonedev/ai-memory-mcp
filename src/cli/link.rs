@@ -228,6 +228,15 @@ pub fn cmd_resolve(
     };
     let winner_row = db::get(&conn, &args.winner_id).ok().flatten();
     let loser_row = db::get(&conn, &args.loser_id).ok().flatten();
+    // #10816 (TB-R2-S1) — capture downstream lineage IDs BEFORE `--archive`
+    // deletes `loser_id` and cascades live `memory_links`.
+    let pre_descendants = if mode == models::ResolveMode::Archive {
+        crate::storage::lineage_descendants(&conn, &args.loser_id, db::LINEAGE_MAX_DEPTH)
+            .ok()
+            .map(|nodes| nodes.into_iter().map(|n| n.id).collect::<Vec<_>>())
+    } else {
+        None
+    };
     let keypair = resolve_active_link_keypair(cli_agent_id, out);
     // #10816 / #8913 — run supersedes link + loser demote/archive + winner TTL touch
     // inside one BEGIN IMMEDIATE transaction BEFORE post-commit hooks fire.
@@ -264,7 +273,8 @@ pub fn cmd_resolve(
     }
     // #10646 (G-09a) / #3324 — `resolve` writes a `supersedes` edge; apply the
     // same reflection-supersedes auto-contamination parity as `cmd_link` / MCP,
-    // using pre-captured endpoint rows so `--archive` still triggers the stamp.
+    // using pre-captured endpoint rows and descendant IDs so `--archive` still
+    // triggers the stamp.
     {
         let stamp_caller = cli_agent_id
             .map(str::to_string)
@@ -273,16 +283,16 @@ pub fn cmd_resolve(
             crate::storage::StampAuthority::Admin,
             crate::storage::StampAuthority::Caller,
         );
-        let _ =
-            crate::storage::contamination_marker::stamp_on_reflection_supersedes_with_rows_sqlite(
-                &conn,
-                &args.winner_id,
-                &args.loser_id,
-                crate::models::MemoryLinkRelation::Supersedes.as_str(),
-                authority,
-                winner_row.as_ref(),
-                loser_row.as_ref(),
-            );
+        let _ = crate::storage::contamination_marker::stamp_on_reflection_supersedes_with_descendants_sqlite(
+            &conn,
+            &args.winner_id,
+            &args.loser_id,
+            crate::models::MemoryLinkRelation::Supersedes.as_str(),
+            authority,
+            winner_row.as_ref(),
+            loser_row.as_ref(),
+            pre_descendants.as_deref(),
+        );
     }
     if json_out {
         writeln!(

@@ -112,8 +112,32 @@ pub fn propagate_reflection_invalidation(
     invalidating_id: &str,
     signing_agent_id: &str,
 ) -> Result<Vec<String>> {
-    let timestamp = chrono::Utc::now().to_rfc3339();
     let dependents = list_dependents_of_invalidated_internal(conn, invalidated_id)?;
+    propagate_reflection_invalidation_for_dependents(
+        conn,
+        invalidated_id,
+        invalidating_id,
+        signing_agent_id,
+        dependents,
+    )
+}
+
+/// `#10816` (`TB-R2-S1`) — emit reflection invalidation notifications for an
+/// already-captured list of `(dependent_id, dependent_namespace)` pairs so
+/// `ResolveMode::Archive` still notifies dependents whose `reflects_on` edge
+/// cascaded when `invalidated_id` was deleted.
+///
+/// # Errors
+///
+/// Returns the first SQL error encountered while persisting notifications.
+pub fn propagate_reflection_invalidation_for_dependents(
+    conn: &Connection,
+    invalidated_id: &str,
+    invalidating_id: &str,
+    signing_agent_id: &str,
+    dependents: Vec<(String, String)>,
+) -> Result<Vec<String>> {
+    let timestamp = chrono::Utc::now().to_rfc3339();
     let mut notified_ids: Vec<String> = Vec::with_capacity(dependents.len());
 
     for (dependent_id, dependent_namespace) in dependents {

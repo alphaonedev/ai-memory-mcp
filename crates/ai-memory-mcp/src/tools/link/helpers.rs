@@ -234,6 +234,40 @@ pub(crate) fn run_post_link_hooks_with_endpoints(
     tgt_mem: Option<&Memory>,
     resolve_stamp_caller: impl FnOnce() -> Option<String>,
 ) -> (Vec<String>, usize) {
+    run_post_link_hooks_with_snapshot(
+        conn,
+        source_id,
+        target_id,
+        relation,
+        agent_id_hint,
+        event_agent_id,
+        src_mem,
+        tgt_mem,
+        None,
+        None,
+        resolve_stamp_caller,
+    )
+}
+
+/// `#10816` (`TB-R2-S1`) — variant of [`run_post_link_hooks_with_endpoints`]
+/// accepting pre-captured `reflects_on` dependents and downstream lineage
+/// descendant IDs so `ResolveMode::Archive` still emits `#668` invalidation
+/// notifications and `#3324`/`#10646` contamination stamps after `ON DELETE
+/// CASCADE` removes live edges anchored at `target_id`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_post_link_hooks_with_snapshot(
+    conn: &rusqlite::Connection,
+    source_id: &str,
+    target_id: &str,
+    relation: &str,
+    agent_id_hint: Option<&str>,
+    event_agent_id: Option<&str>,
+    src_mem: Option<&Memory>,
+    tgt_mem: Option<&Memory>,
+    pre_dependents: Option<Vec<(String, String)>>,
+    pre_descendants: Option<&[String]>,
+    resolve_stamp_caller: impl FnOnce() -> Option<String>,
+) -> (Vec<String>, usize) {
     let mut invalidation_notified: Vec<String> = Vec::new();
     let mut contaminated_stamped: usize = 0;
     if relation != SUPERSEDES && relation != crate::models::MemoryLinkRelation::Contradicts.as_str()
@@ -260,12 +294,24 @@ pub(crate) fn run_post_link_hooks_with_endpoints(
         let signing_agent_id = agent_id_hint
             .unwrap_or(event_agent_id.unwrap_or("system"))
             .to_string();
-        match crate::notification::invalidation::propagate_reflection_invalidation(
-            conn,
-            target_id,
-            source_id,
-            &signing_agent_id,
-        ) {
+        let inv_res = match pre_dependents {
+            Some(deps) => {
+                crate::notification::invalidation::propagate_reflection_invalidation_for_dependents(
+                    conn,
+                    target_id,
+                    source_id,
+                    &signing_agent_id,
+                    deps,
+                )
+            }
+            None => crate::notification::invalidation::propagate_reflection_invalidation(
+                conn,
+                target_id,
+                source_id,
+                &signing_agent_id,
+            ),
+        };
+        match inv_res {
             Ok(ids) => invalidation_notified = ids,
             Err(e) => {
                 tracing::warn!(
@@ -301,12 +347,18 @@ pub(crate) fn run_post_link_hooks_with_endpoints(
                 )
             });
         if target_admitted {
-            match crate::storage::stamp_contaminated_descendants_as(
-                conn,
-                target_id,
-                crate::db::LINEAGE_MAX_DEPTH,
-                authority,
-            ) {
+            let stamp_res = match pre_descendants {
+                Some(ids) => {
+                    crate::storage::stamp_contaminated_ids_as(conn, target_id, ids, authority)
+                }
+                None => crate::storage::stamp_contaminated_descendants_as(
+                    conn,
+                    target_id,
+                    crate::db::LINEAGE_MAX_DEPTH,
+                    authority,
+                ),
+            };
+            match stamp_res {
                 Ok(report) => contaminated_stamped = report.stamped,
                 Err(e) => {
                     tracing::warn!(

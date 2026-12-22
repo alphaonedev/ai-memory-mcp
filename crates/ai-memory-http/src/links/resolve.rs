@@ -314,6 +314,27 @@ pub async fn resolve_memory(
                         {
                             return resp;
                         }
+                    } else if outcome.loser_demoted {
+                        match app.store.get(&ctx, &loser_id).await {
+                            Ok(demoted) => {
+                                if let Err(resp) = crate::handlers::fed_fanout::fanout_into(
+                                    &app,
+                                    crate::handlers::fed_fanout::FanoutEffect::Store(&demoted),
+                                    &mut receipt,
+                                )
+                                .await
+                                {
+                                    return resp;
+                                }
+                            }
+                            Err(_) => {
+                                if let Err(resp) =
+                                    crate::handlers::fed_fanout::readback_failed(&app, &loser_id)
+                                {
+                                    return resp;
+                                }
+                            }
+                        }
                     }
                 }
                 (StatusCode::OK, Json(receipt)).into_response()
@@ -351,7 +372,7 @@ pub async fn resolve_memory(
         }
     }
 
-    let (outcome, winner_mem, loser_mem) = {
+    let (outcome, winner_mem, loser_mem, demoted_loser) = {
         let lock = app.db.lock().await;
         let winner_mem = match load_visible_sqlite(
             &lock.0,
@@ -429,6 +450,16 @@ pub async fn resolve_memory(
             };
         }
 
+        // #10816 (TB-R2-S1) — capture downstream lineage IDs BEFORE Archive
+        // deletes `loser_id` and cascades live `memory_links`.
+        let pre_descendants = if mode == ResolveMode::Archive {
+            crate::storage::lineage_descendants(&lock.0, &loser_id, db::LINEAGE_MAX_DEPTH)
+                .ok()
+                .map(|nodes| nodes.into_iter().map(|n| n.id).collect::<Vec<_>>())
+        } else {
+            None
+        };
+
         let outcome = match db::resolve_link_atomic_signed(
             &lock.0,
             &winner_id,
@@ -453,7 +484,7 @@ pub async fn resolve_memory(
         };
 
         // Post-commit webhook fanout + #3324 contamination hook (using pre-captured
-        // endpoint rows so Archive mode still evaluates reflection/taint rules).
+        // endpoint rows AND descendant IDs so Archive mode still stamps lineage).
         let owner = owner_from_metadata(&winner_mem.metadata);
         let details = serde_json::to_value(crate::subscriptions::LinkCreatedEventDetails {
             target_id: loser_id.clone(),
@@ -469,17 +500,22 @@ pub async fn resolve_memory(
             &lock.1,
             details,
         );
-        let _ =
-            crate::storage::contamination_marker::stamp_on_reflection_supersedes_with_rows_sqlite(
-                &lock.0,
-                &winner_id,
-                &loser_id,
-                SUPERSEDES_REL,
-                crate::storage::StampAuthority::Caller(&caller),
-                Some(&winner_mem),
-                Some(&loser_mem),
-            );
-        (outcome, winner_mem, loser_mem)
+        let _ = crate::storage::contamination_marker::stamp_on_reflection_supersedes_with_descendants_sqlite(
+            &lock.0,
+            &winner_id,
+            &loser_id,
+            SUPERSEDES_REL,
+            crate::storage::StampAuthority::Caller(&caller),
+            Some(&winner_mem),
+            Some(&loser_mem),
+            pre_descendants.as_deref(),
+        );
+        let demoted_loser = if outcome.loser_demoted && app.federation.as_ref().is_some() {
+            db::get(&lock.0, &loser_id).ok().flatten()
+        } else {
+            None
+        };
+        (outcome, winner_mem, loser_mem, demoted_loser)
     };
 
     if outcome.loser_archived {
@@ -543,6 +579,26 @@ pub async fn resolve_memory(
             .await
             {
                 return resp;
+            }
+        } else if outcome.loser_demoted {
+            match demoted_loser {
+                Some(ref demoted) => {
+                    if let Err(resp) = crate::handlers::fed_fanout::fanout_into(
+                        &app,
+                        crate::handlers::fed_fanout::FanoutEffect::Store(demoted),
+                        &mut receipt,
+                    )
+                    .await
+                    {
+                        return resp;
+                    }
+                }
+                None => {
+                    if let Err(resp) = crate::handlers::fed_fanout::readback_failed(&app, &loser_id)
+                    {
+                        return resp;
+                    }
+                }
             }
         }
     }

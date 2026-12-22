@@ -395,30 +395,38 @@ pub fn stamp_contaminated_descendants_as(
     max_depth: usize,
     authority: StampAuthority<'_>,
 ) -> Result<ContaminationStampReport> {
+    crate::storage::record_stop::gate_storage_conn(conn)?;
+    let descendant_ids: Vec<String> = lineage_descendants(conn, root_id, max_depth)?
+        .into_iter()
+        .map(|node| node.id)
+        .collect();
+    stamp_contaminated_ids_as(conn, root_id, &descendant_ids, authority)
+}
+
+/// `#10816` (`TB-R2-S1`) — stamp an already-captured slice of downstream
+/// descendant IDs `Contaminated` in one atomic `WriteTxn` (used when
+/// `ResolveMode::Archive` deletes `root_id` and cascades live `memory_links`
+/// before post-commit hooks execute).
+///
+/// # Errors
+///
+/// Propagates record-stop refusal and any `rusqlite` / JSON error raised while
+/// stamping.
+pub fn stamp_contaminated_ids_as(
+    conn: &Connection,
+    root_id: &str,
+    descendant_ids: &[String],
+    authority: StampAuthority<'_>,
+) -> Result<ContaminationStampReport> {
     use rusqlite::OptionalExtension;
-    // #1955 R45 write-funnel fence — this is a lifecycle-mutating write and is
-    // reachable from the CLI-local and HTTP-sqlite lanes that bypass
-    // `SqliteStore::gate_record_stop`; gate here, where every other sqlite
-    // write funnel gates (mirrors `dequarantine` / `operator_dequarantine`).
     crate::storage::record_stop::gate_storage_conn(conn)?;
 
-    // Bounded, cycle-safe downstream lineage set (the read-only suspect walk).
-    let descendants = lineage_descendants(conn, root_id, max_depth)?;
-
     let now = Utc::now().to_rfc3339();
-
     let mut report = ContaminationStampReport {
         root_id: root_id.to_string(),
         ..ContaminationStampReport::default()
     };
 
-    // ONE transaction over the whole sweep so the taint lands all-or-nothing
-    // (atomicity). `WriteTxn` borrows the caller's `&Connection` (the MCP link
-    // path holds a shared borrow) and opens BEGIN IMMEDIATE (#5084, the #2250
-    // class): the per-row read-then-UPDATE never needs a DEFERRED lock
-    // upgrade, which can fail with SQLITE_BUSY_SNAPSHOT (not retried by
-    // busy_timeout) and fail the whole sweep. The per-row CAS guard in
-    // `contaminate_row` still keeps every UPDATE correct.
     let tx = crate::storage::connection::WriteTxn::begin(conn)?;
     {
         let mut read = conn.prepare(SELECT_LIFECYCLE_META_BY_ID_SQL)?;
@@ -427,10 +435,10 @@ pub fn stamp_contaminated_descendants_as(
                 SET lifecycle_state = ?1, metadata = ?2, updated_at = ?3, version = MIN(version, 9223372036854775806) + 1 \
               WHERE id = ?4 AND lifecycle_state = ?5",
         )?;
-        for node in &descendants {
+        for id in descendant_ids {
             if authority != StampAuthority::Admin {
                 let meta: Option<Option<String>> =
-                    read.query_row(params![node.id], |r| r.get(1)).optional()?;
+                    read.query_row(params![id], |r| r.get(1)).optional()?;
                 let meta = meta
                     .flatten()
                     .and_then(|m| serde_json::from_str(&m).ok())
@@ -438,14 +446,12 @@ pub fn stamp_contaminated_descendants_as(
                 let site = crate::identity::owner_stamp::MutationSite::sqlite(
                     crate::identity::owner_stamp::funnel::LINK,
                 );
-                if !authority.admits(&meta, &node.id, site) {
+                if !authority.admits(&meta, id, site) {
                     report.skipped_unauthorized += 1;
                     continue;
                 }
             }
-            // Empty `extra_marker` reproduces the historical #3324 contamination
-            // marker byte-for-byte.
-            match contaminate_row(&mut read, &mut upd, &node.id, root_id, &now, &[])? {
+            match contaminate_row(&mut read, &mut upd, id, root_id, &now, &[])? {
                 ContaminateOutcome::Stamped => report.stamped += 1,
                 ContaminateOutcome::AlreadyContaminated => report.already_contaminated += 1,
                 ContaminateOutcome::SkippedSystemOnly => report.skipped_system_only += 1,

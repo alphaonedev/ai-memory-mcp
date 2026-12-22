@@ -688,7 +688,7 @@ pub use lineage_rewind::{
 use lineage_rewind::{ContaminateOutcome, SELECT_LIFECYCLE_META_BY_ID_SQL, contaminate_row};
 pub use lineage_rewind::{
     SWARM_REWIND_MARKER_KEY, SWARM_REWIND_ROUTINES_FROZEN_KEY, SWARM_REWIND_TARGET_KIND_KEY,
-    stamp_contaminated_descendants_as, swarm_rewind_audit_payload,
+    stamp_contaminated_descendants_as, stamp_contaminated_ids_as, swarm_rewind_audit_payload,
 };
 // Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::store::sal_workflows`.
 #[cfg(feature = "sal-postgres")]

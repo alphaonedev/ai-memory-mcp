@@ -10,8 +10,8 @@ layout: doc
 > is the supported deployment shape.
 >
 > **It is not a parity backend, and this guide does not claim it is.** At
-> v1.0.0 postgres serves **84 of the 97** unique production HTTP paths
-> (`97` of `111` route registrations);
+> v1.0.0 postgres serves **85 of the 98** unique production HTTP paths
+> (`98` of `112` route registrations);
 > the other **13 return `501 NOT IMPLEMENTED`**, and the **stdio MCP path
 > is SQLite-only** (`ai-memory mcp` always opens a local rusqlite
 > connection, so a postgres deployment serves MCP clients through the
@@ -60,7 +60,7 @@ ladder ends at `migrate_v109()`).
 version-stamp no-ops rather than real DDL, so a matching version number
 does not mean a matching set of tables: postgres ships no `skills` table
 (`migrate_v82` is a no-op) and no `governance_rules` table. Concretely,
-**84 of the 97 unique production HTTP paths (97 of 111 route registrations)
+**85 of the 98 unique production HTTP paths (98 of 112 route registrations)
 are served on postgres and 13 paths return a uniform `501 NOT IMPLEMENTED`**
 (fail-closed — never a silent read/write against the wrong database), and
 the **stdio MCP path is SQLite-only**. All 5 `#10646` Boid Poisoning routes
@@ -713,7 +713,7 @@ The eight remaining sqlite-only surfaces land here.
 > standard endpoints" — the 501 being merely a safety net for unknown
 > or future routes. That OVERSTATED the delivered surface and is
 > **RETRACTED**. The measured, gate-pinned inventory is **84
-> pg-supported unique paths, 13 fully-501 paths, 97 unique paths
+> pg-supported unique paths, 13 fully-501 paths, 98 unique paths
 > total** (`EXPECTED_PG_SUPPORTED_UNIQUE_PATHS = 84` /
 > `EXPECTED_FULLY_501_PATHS = 13` / `EXPECTED_TOTAL_UNIQUE_PATHS = 97`,
 > `tests/pg_supported_route_inventory_gate_2799.rs`), and the
@@ -877,7 +877,7 @@ tool names is unaffected. On sqlite nothing changes.
 
 ### What still returns 501 on postgres
 
-Of the **97 unique production URL paths** (over **111 `.route(...)`
+Of the **98 unique production URL paths** (over **111 `.route(...)`
 registrations in `src/lib.rs`**, surfaced through
 `/api/v1/capabilities`), **84 are served on a postgres-backed daemon
 and 13 are fully fail-closed** — every HTTP method on those 13 paths

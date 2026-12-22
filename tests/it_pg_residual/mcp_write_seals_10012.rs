@@ -153,7 +153,7 @@ enum Class {
 
 /// One classification row per registered tool: `(tool, class, side tables
 /// the tool may change without a signature carrier, reason)`.
-const TOOL_CLASS: [(&str, Class, &[&str], &str); 106] = [
+const TOOL_CLASS: [(&str, Class, &[&str], &str); 107] = [
     ("memory_store", Class::Sealed, &[], "inserts memories rows"),
     (
         "memory_recall",
@@ -246,6 +246,12 @@ const TOOL_CLASS: [(&str, Class, &[&str], &str); 106] = [
         Class::Sealed,
         &[],
         "inserts a signed link row",
+    ),
+    (
+        "memory_resolve",
+        Class::Sealed,
+        &[],
+        "inserts a signed supersedes link and demotes/archives loser",
     ),
     ("memory_get_links", Class::ReadOnly, &[], "reads links"),
     ("memory_verify", Class::ReadOnly, &[], "verifies signatures"),
@@ -792,6 +798,22 @@ const STEPS: &[Step] = &[
     step(
         "memory_link",
         || json!({"source_id": "$A", "target_id": "$B", "relation": "related_to"}),
+    ),
+    cap(
+        "memory_store",
+        || store_args("seal resolve winner 10012"),
+        "RES_W",
+        "id",
+    ),
+    cap(
+        "memory_store",
+        || store_args("seal resolve loser 10012"),
+        "RES_L",
+        "id",
+    ),
+    step(
+        "memory_resolve",
+        || json!({"winner_id": "$RES_W", "loser_id": "$RES_L", "mode": "demote"}),
     ),
     cap(
         "memory_reflect",

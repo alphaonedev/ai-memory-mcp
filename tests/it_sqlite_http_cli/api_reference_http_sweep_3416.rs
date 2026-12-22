@@ -64,16 +64,18 @@ fn api_reference_cites_ssot_route_and_tool_counts_3416() {
     // `GET /api/v1/cost` & `memory_cost`, documented in lockstep.
     // 2026-12-06 (#10646 G-03b) — 110/96/105 -> 111/97/106:
     // `POST /api/v1/memories/{id}/corroborate` and `memory_corroborate`.
+    // 2026-12-22 (#10816 Track B) — 111/97/106 -> 112/98/107:
+    // `POST /api/v1/memories/resolve` and `memory_resolve`.
     assert_eq!(
-        routes, 111,
+        routes, 112,
         "SSOT moved; update this pin and the doc together"
     );
     assert_eq!(
-        paths, 97,
+        paths, 98,
         "SSOT moved; update this pin and the doc together"
     );
     assert_eq!(
-        tools, 106,
+        tools, 107,
         "SSOT moved; update this pin and the doc together"
     );
 
@@ -94,8 +96,8 @@ fn api_reference_cites_ssot_route_and_tool_counts_3416() {
         "API_REFERENCE must pin ROUTES const to {routes}"
     );
     assert!(
-        doc.contains("106 advertised entries at `--profile full`"),
-        "API_REFERENCE must cite the full-profile advertised-entry SSOT (106)"
+        doc.contains("107 advertised entries at `--profile full`"),
+        "API_REFERENCE must cite the full-profile advertised-entry SSOT (107)"
     );
 
     // Denied: the three stale counts the sweep found.

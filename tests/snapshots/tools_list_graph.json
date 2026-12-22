@@ -943,6 +943,37 @@
       "name": "memory_replay"
     },
     {
+      "description": "Atomically resolve a superseding",
+      "inputSchema": {
+        "properties": {
+          "agent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "loser_id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "winner_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "loser_id",
+          "winner_id"
+        ],
+        "type": "object"
+      },
+      "name": "memory_resolve"
+    },
+    {
       "description": "Discover runtime capabilities; full per-tool docs: verbose=true",
       "inputSchema": {
         "properties": {

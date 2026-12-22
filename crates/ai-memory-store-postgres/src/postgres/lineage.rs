@@ -601,7 +601,7 @@ fn validate_lineage_depth(max_depth: usize) -> StoreResult<()> {
 /// v0.9.0 G13-mem (#1859) — the SQL `IN (...)` literal list for the
 /// lineage provenance set, built from the typed SSOT
 /// (`MemoryLinkRelation::LINEAGE`) so no traversal re-spells the strings.
-fn lineage_relation_in_list() -> String {
+pub(super) fn lineage_relation_in_list() -> String {
     ai_memory_core::models::MemoryLinkRelation::LINEAGE
         .iter()
         .map(|r| format!("'{}'", r.as_str()))

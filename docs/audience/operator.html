@@ -85,7 +85,7 @@ footer a{color:var(--muted)}
 <header class="hero wrap-mid">
   <div class="eyebrow">For operators / SREs</div>
   <h1>Deploy ai-memory in production.</h1>
-  <p class="lede">ai-memory ships as a single static Rust binary with four operational modes (schema <code>v109</code>, <strong>106</strong> full / <strong>7</strong> core MCP tools, <strong>99</strong> default / <strong>101</strong> sal CLI). <strong>Phase 1 (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10681">#10681</a> + <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10684">#10684</a>) and Phase 2 &amp; Phase 3 3-Continent DigitalOcean Cloud V&amp;V (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10687">#10687</a> CLOSED: 15 droplets / 9 peers, 68/68 PASS, 7,855 Atlas corpus, 1,000-NHI Hive, 9/9 zero-touch CA rotation, 10m+3m soak 0 errors) all passed 100%</strong> — <code>doctor --posture enterprise-federation</code> <strong>25/25 PASS</strong> across Linux x86_64 &amp; macOS arm64, <strong>5/5 GA Standards PASS</strong>, <strong>AI NHI Existence-Bet Certified YES</strong>, and <strong>Boid Poisoning #10646 100% Complete</strong> (<a href="../testing/">Full Test Results &amp; Peer-Review Kit &rarr;</a>).</p>
+  <p class="lede">ai-memory ships as a single static Rust binary with four operational modes (schema <code>v109</code>, <strong>107</strong> full / <strong>7</strong> core MCP tools, <strong>99</strong> default / <strong>101</strong> sal CLI). <strong>Phase 1 (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10681">#10681</a> + <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10684">#10684</a>) and Phase 2 &amp; Phase 3 3-Continent DigitalOcean Cloud V&amp;V (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10687">#10687</a> CLOSED: 15 droplets / 9 peers, 68/68 PASS, 7,855 Atlas corpus, 1,000-NHI Hive, 9/9 zero-touch CA rotation, 10m+3m soak 0 errors) all passed 100%</strong> — <code>doctor --posture enterprise-federation</code> <strong>25/25 PASS</strong> across Linux x86_64 &amp; macOS arm64, <strong>5/5 GA Standards PASS</strong>, <strong>AI NHI Existence-Bet Certified YES</strong>, and <strong>Boid Poisoning #10646 100% Complete</strong> (<a href="../testing/">Full Test Results &amp; Peer-Review Kit &rarr;</a>).</p>
 </header>
 
 <section class="wrap-mid">
@@ -178,7 +178,7 @@ max_page_size        = 1000              # list/bulk/sync page-size cap (OOM gua
     <dt>stdio MCP</dt>
     <dd><code>ai-memory mcp</code> &mdash; long-lived stdio subprocess, launched by the AI client. Best for single-developer local use.</dd>
     <dt>HTTP daemon</dt>
-    <dd><code>ai-memory serve</code> &mdash; Axum REST on port 9077, 111 route registrations / 97 unique URL paths. Best for shared org deployments with mTLS or API-key gating.</dd>
+    <dd><code>ai-memory serve</code> &mdash; Axum REST on port 9077, 112 route registrations / 98 unique URL paths. Best for shared org deployments with mTLS or API-key gating.</dd>
     <dt>autonomous curator</dt>
     <dd><code>ai-memory curator</code> &mdash; long-running consolidation + reflection loop. Provider-agnostic (#1067): backs onto Ollama (local) or any OpenAI-compatible vendor via <code>AI_MEMORY_LLM_BACKEND</code> &mdash; xAI Grok, OpenAI, Anthropic, Gemini, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp-server. Best as a sidecar to the HTTP daemon.</dd>
     <dt>quorum sync</dt>

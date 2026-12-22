@@ -131,6 +131,23 @@ pub(super) fn handle_resolve(
         }
     }
 
+    // #10816 (TB-R2-S1) — capture `reflects_on` dependents and downstream
+    // lineage descendant IDs BEFORE `ResolveMode::Archive` deletes `loser_id`
+    // and cascades live `memory_links`.
+    let (pre_dependents, pre_descendants) = if mode == ResolveMode::Archive {
+        let deps = crate::storage::sqlite_kg_bridges::list_dependents_of_invalidated_internal(
+            conn, loser_id,
+        )
+        .ok();
+        let descs =
+            crate::storage::lineage_descendants(conn, loser_id, crate::db::LINEAGE_MAX_DEPTH)
+                .ok()
+                .map(|nodes| nodes.into_iter().map(|n| n.id).collect::<Vec<_>>());
+        (deps, descs)
+    } else {
+        (None, None)
+    };
+
     let outcome = match db::resolve_link_atomic_signed(
         conn,
         winner_id,
@@ -175,7 +192,7 @@ pub(super) fn handle_resolve(
         },
     );
     let (invalidation_notified, contaminated_stamped) =
-        crate::link::run_post_link_hooks_with_endpoints(
+        crate::link::run_post_link_hooks_with_snapshot(
             conn,
             winner_id,
             loser_id,
@@ -184,6 +201,8 @@ pub(super) fn handle_resolve(
             event_agent_id.as_deref(),
             winner_mem.as_ref(),
             loser_mem.as_ref(),
+            pre_dependents,
+            pre_descendants.as_deref(),
             || caller_owned.clone(),
         );
 
@@ -299,6 +318,81 @@ mod tests {
             )
             .is_err(),
             "invalid mode must be rejected"
+        );
+    }
+
+    #[test]
+    fn memory_resolve_archive_preserves_invalidation_and_contamination_10816() {
+        let (_dir, conn, path) = test_conn("mcp-resolve-arch-cascade-10816-");
+        let mk_kind = |id: &str, kind: crate::models::MemoryKind| crate::models::Memory {
+            id: id.into(),
+            namespace: "global".into(),
+            title: id.into(),
+            content: format!("content-{id}"),
+            tier: crate::models::Tier::Long,
+            priority: 4,
+            confidence: 0.9,
+            memory_kind: kind,
+            metadata: json!({"agent_id": "alice"}),
+            created_at: "2026-07-14T00:00:00+00:00".into(),
+            updated_at: "2026-07-14T00:00:00+00:00".into(),
+            ..crate::models::Memory::default()
+        };
+        db::insert(
+            &conn,
+            &mk_kind("w-ref", crate::models::MemoryKind::Reflection),
+        )
+        .unwrap();
+        db::insert(
+            &conn,
+            &mk_kind("l-ref", crate::models::MemoryKind::Reflection),
+        )
+        .unwrap();
+        db::insert(
+            &conn,
+            &mk_kind("dep-reflects", crate::models::MemoryKind::Observation),
+        )
+        .unwrap();
+        db::insert(
+            &conn,
+            &mk_kind("child-derived", crate::models::MemoryKind::Observation),
+        )
+        .unwrap();
+        db::create_link(&conn, "dep-reflects", "l-ref", "reflects_on").unwrap();
+        db::create_link(&conn, "child-derived", "l-ref", "derived_from").unwrap();
+
+        let resp = handle_resolve(
+            &conn,
+            &path,
+            &json!({"winner_id": "w-ref", "loser_id": "l-ref", "mode": "archive"}),
+            None,
+            Some("alice"),
+            None,
+        )
+        .expect("archive resolve succeeds");
+
+        assert_eq!(resp["loser_archived"], true);
+        assert!(db::get(&conn, "l-ref").unwrap().is_none());
+        let notified: Vec<&str> = resp["invalidation_notified"]
+            .as_array()
+            .expect("invalidation_notified array")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(
+            notified.contains(&"dep-reflects"),
+            "Archive resolve must notify pre-existing reflects_on dependent: {notified:?}"
+        );
+        assert!(
+            resp["contaminated_stamped"].as_u64().unwrap_or(0) >= 1,
+            "Archive resolve must stamp derived_from child contaminated: {resp}"
+        );
+        let child = crate::storage::get_any(&conn, "child-derived")
+            .unwrap()
+            .expect("child row present");
+        assert_eq!(
+            child.lifecycle_state,
+            crate::models::LifecycleState::Contaminated
         );
     }
 }
