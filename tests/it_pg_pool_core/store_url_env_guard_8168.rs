@@ -4997,7 +4997,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "a tiktoken CoreBPE: tokenizer tables built once",
     ),
     (
-        "src/store/sal_types/governance_helpers.rs",
+        "crates/ai-memory-sal/src/sal_types/governance_helpers.rs",
         "GOVERNANCE_PRE_WRITE",
         "type=423c5c90",
         "TraitObject",
@@ -7210,7 +7210,7 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/storage/connection.rs", "DB_PASSPHRASE"),
     ("src/storage/embed_cas.rs", "AFTER_PREREAD"),
     ("src/storage/list_search.rs", "CACHE"),
-    ("src/store/sal_admission_hook.rs", "HOOK"),
+    ("crates/ai-memory-sal/src/sal_admission_hook.rs", "HOOK"),
     ("src/storage/schema_guard.rs", "LOCK"),
     ("src/store/delete_link_owner_9466_tests.rs", "READ_FAULTS"),
     ("src/store/postgres.rs", "PG_BOOTSTRAP_TEST_LOCK"),

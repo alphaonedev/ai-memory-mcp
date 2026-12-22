@@ -149,10 +149,7 @@ impl Ledger {
     ///
     /// # Errors
     /// `send`'s error, or the sequence space is exhausted.
-    pub fn enqueue(
-        &self,
-        send: impl FnOnce(u64) -> anyhow::Result<()>,
-    ) -> anyhow::Result<()> {
+    pub fn enqueue(&self, send: impl FnOnce(u64) -> anyhow::Result<()>) -> anyhow::Result<()> {
         let mut st = self.lock();
         let seq = st
             .enqueued

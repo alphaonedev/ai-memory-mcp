@@ -94,7 +94,9 @@ async fn supervisor_retry_after_commit_is_exactly_once() {
     let supervisor = spawn_supervised_drainer(
         rx,
         move || PanicAfterCommitSqliteSink {
-            inner: ai_memory::storage::deferred_audit::new_sqlite_signed_events_sink(db_for_factory.clone()),
+            inner: ai_memory::storage::deferred_audit::new_sqlite_signed_events_sink(
+                db_for_factory.clone(),
+            ),
             calls: calls_for_factory.clone(),
         },
         metrics.clone(),
@@ -137,7 +139,8 @@ async fn precommit_panic_does_not_collapse_prior_identical_occurrence() {
         &refusal_decision(),
     )
     .unwrap();
-    let mut first_sink = ai_memory::storage::deferred_audit::new_sqlite_signed_events_sink(db_path.clone());
+    let mut first_sink =
+        ai_memory::storage::deferred_audit::new_sqlite_signed_events_sink(db_path.clone());
     assert_eq!(first_sink.append(&event).unwrap(), AppendOutcome::Appended);
 
     let (queue, rx) = DeferredAuditQueue::new();
@@ -148,7 +151,9 @@ async fn precommit_panic_does_not_collapse_prior_identical_occurrence() {
     let supervisor = spawn_supervised_drainer(
         rx,
         move || PanicBeforeCommitSqliteSink {
-            inner: ai_memory::storage::deferred_audit::new_sqlite_signed_events_sink(db_for_factory.clone()),
+            inner: ai_memory::storage::deferred_audit::new_sqlite_signed_events_sink(
+                db_for_factory.clone(),
+            ),
             calls: calls_for_factory.clone(),
         },
         metrics.clone(),

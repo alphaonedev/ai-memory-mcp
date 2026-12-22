@@ -5,9 +5,7 @@
 //! reconciliation (moved from `identity::signed_store_policy` so `identity`
 //! carries no upward `storage`/`store` edges).
 
-use crate::identity::attest::{
-    WriteSurface, redact_before_sign, resolve_write_attest_level,
-};
+use crate::identity::attest::{WriteSurface, redact_before_sign, resolve_write_attest_level};
 use crate::identity::signed_store_policy::{SignedAttestOutcome, clamp_unredacted_signer_mode};
 use crate::identity::verify::AttestLevel;
 use crate::models::Memory;
@@ -29,7 +27,13 @@ pub fn verify_signed_store_sync(
     redact_before_sign(mem);
     let daemon_redacted = mem.content != raw_mem.content || mem.title != raw_mem.title;
 
-    match crate::storage::attest_admission::stamp_attestation_sync(conn, mem, agent_id, Some(sig_bytes), surface) {
+    match crate::storage::attest_admission::stamp_attestation_sync(
+        conn,
+        mem,
+        agent_id,
+        Some(sig_bytes),
+        surface,
+    ) {
         Ok(level) => SignedAttestOutcome::Verified(level),
         Err(primary_err) => {
             if daemon_mode == SecretScreenMode::Off

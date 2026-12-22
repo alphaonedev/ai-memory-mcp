@@ -184,8 +184,7 @@ impl NotDurableReport {
 
 /// #10329 — the head of the stderr note [`NotDurableReport::fail_on`]
 /// prints when a command fails with files written but not confirmed durable.
-pub const KEPT_ON_DISK_NOTE: &str =
-    "note: the command failed, and its files are kept on disk:";
+pub const KEPT_ON_DISK_NOTE: &str = "note: the command failed, and its files are kept on disk:";
 
 /// #10310 — the head of the context [`NotDurableReport::context_on`] puts on
 /// a later error: the files it names are on disk, not confirmed durable.
@@ -222,8 +221,7 @@ impl std::error::Error for NotDurableReport {}
 // ---------------------------------------------------------------------------
 
 /// The tail of every refusal of a symlink planted at a destination.
-pub const SYMLINK_REFUSAL_TAIL: &str =
-    "a symlink sits at that path and would be followed (#8950)";
+pub const SYMLINK_REFUSAL_TAIL: &str = "a symlink sits at that path and would be followed (#8950)";
 
 /// The exact refusal for a symlink at `dest`.
 pub fn symlink_refusal(dest: &Path) -> String {

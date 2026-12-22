@@ -1,0 +1,47 @@
+[package]
+name = "ai-memory-sal"
+version = "1.0.2"
+edition = "2024"
+rust-version = "1.98"
+authors = ["AlphaOne LLC"]
+license = "Apache-2.0"
+publish = false
+description = "L3a backend-agnostic Storage Abstraction Layer (SAL) traits, types, errors, and reports for ai-memory"
+
+[features]
+default = ["sqlite-bundled"]
+e2e = ["ai-memory-core/e2e", "ai-memory-security/e2e"]
+fs-notify = ["ai-memory-core/fs-notify", "ai-memory-security/fs-notify"]
+sal = ["dep:bitflags", "dep:thiserror", "ai-memory-core/sal", "ai-memory-security/sal"]
+sal-postgres = ["sal", "ai-memory-core/sal-postgres", "ai-memory-security/sal-postgres"]
+sqlcipher = ["ai-memory-core/sqlcipher", "ai-memory-security/sqlcipher"]
+sqlite-bundled = ["ai-memory-core/sqlite-bundled", "ai-memory-security/sqlite-bundled"]
+syslog = ["ai-memory-core/syslog", "ai-memory-security/syslog"]
+test-support = ["ai-memory-core/test-support", "ai-memory-security/test-support"]
+test-with-models = ["ai-memory-core/test-with-models", "ai-memory-security/test-with-models"]
+vectorlite = ["ai-memory-core/vectorlite", "ai-memory-security/vectorlite"]
+
+[dependencies]
+ai-memory-a2a = { path = "../ai-memory-a2a" }
+ai-memory-core = { path = "../ai-memory-core", default-features = false }
+ai-memory-security = { path = "../ai-memory-security", default-features = false }
+anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["json"] }
+base64 = "0.22"
+bitflags = { version = "2", optional = true }
+chrono = { version = "0.4", features = ["clock", "serde"] }
+ciborium = "0.2"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = { version = "2", optional = true }
+time = "0.3"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "v7"] }
+zstd = { version = "0.14.3", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"

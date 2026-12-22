@@ -340,10 +340,11 @@ pub async fn run_decorrelation_probe(
     report.namespaces_scanned = namespaces.len();
 
     for ns in &namespaces {
-        let filter = Filter {
-            namespace: Some(ns.clone()),
-            limit: PROBE_SCAN_LIMIT,
-            ..Default::default()
+        let filter = {
+            let mut __f = Filter::default();
+            __f.namespace = Some(ns.clone());
+            __f.limit = PROBE_SCAN_LIMIT;
+            __f
         };
         let memories = match store.list(&ctx, &filter).await {
             Ok(v) => v,

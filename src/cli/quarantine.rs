@@ -159,7 +159,7 @@ fn subtree_release_payload(report: &SubtreeDecontaminateReport) -> Result<serde_
 
 /// Load the optional `--operator-key` fail-closed before touching any store.
 fn load_optional_operator_key(path: Option<&Path>) -> Result<Option<OperatorDecontaminateKey>> {
-    path.map(OperatorDecontaminateKey::load_from_path)
+    path.map(crate::storage::decontaminate::load_operator_decontaminate_key)
         .transpose()
         .context("quarantine: load --operator-key")
 }

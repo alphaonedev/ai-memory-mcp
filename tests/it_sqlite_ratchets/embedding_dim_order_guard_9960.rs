@@ -83,9 +83,12 @@ const ALLOWED: &[Row] = &[
     Row("src/daemon_runtime/store_factory.rs", [3, 4, 0, 0, 0, 0, 0]),
     Row("src/daemon_runtime_1579_tests.rs", [1, 1, 0, 0, 0, 0, 0]),
     // The policy: defines the enum, the order and its argv-only constructor.
-    Row("src/store/embedding_dim_policy.rs", [17, 0, 5, 1, 0, 0, 5]),
     Row(
-        "src/store/embedding_dim_policy_tests.rs",
+        "crates/ai-memory-sal/src/embedding_dim_policy.rs",
+        [17, 0, 5, 1, 0, 0, 5],
+    ),
+    Row(
+        "crates/ai-memory-sal/src/embedding_dim_policy_tests.rs",
         [6, 0, 5, 2, 0, 0, 32],
     ),
     // Declares the policy module.

@@ -199,8 +199,10 @@ fn test_pem_iter_certs_garbage_errors() {
 
 #[test]
 fn test_pem_iter_certs_single_cert() {
-    let pem = std::fs::read(crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_cert.pem"))
-        .expect("regenerate fixtures via tests/fixtures/tls/regenerate.sh");
+    let pem = std::fs::read(
+        crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_cert.pem"),
+    )
+    .expect("regenerate fixtures via tests/fixtures/tls/regenerate.sh");
     let certs = rustls_pki_pem_iter_certs(&pem).unwrap();
     assert_eq!(
         certs.len(),
@@ -211,8 +213,10 @@ fn test_pem_iter_certs_single_cert() {
 
 #[test]
 fn test_pem_iter_certs_chain() {
-    let pem = std::fs::read(crate::workspace_paths::workspace_root().join("tests/fixtures/tls/cert_chain.pem"))
-        .expect("regenerate fixtures via tests/fixtures/tls/regenerate.sh");
+    let pem = std::fs::read(
+        crate::workspace_paths::workspace_root().join("tests/fixtures/tls/cert_chain.pem"),
+    )
+    .expect("regenerate fixtures via tests/fixtures/tls/regenerate.sh");
     let certs = rustls_pki_pem_iter_certs(&pem).unwrap();
     assert!(
         certs.len() >= 2,
@@ -223,8 +227,10 @@ fn test_pem_iter_certs_chain() {
 
 #[test]
 fn test_pem_parse_pkcs8_key() {
-    let pem = std::fs::read(crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_key_pkcs8.pem"))
-        .expect("regenerate fixtures via tests/fixtures/tls/regenerate.sh");
+    let pem = std::fs::read(
+        crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_key_pkcs8.pem"),
+    )
+    .expect("regenerate fixtures via tests/fixtures/tls/regenerate.sh");
     let key = rustls_pki_pem_parse_private_key(&pem).unwrap();
     // PKCS#8 envelopes RSA / ECDSA / Ed25519. The discriminant tells us
     // rustls picked the right branch — any PrivateKeyDer variant is fine.
@@ -233,16 +239,20 @@ fn test_pem_parse_pkcs8_key() {
 
 #[test]
 fn test_pem_parse_rsa_key() {
-    let pem = std::fs::read(crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_key_rsa.pem"))
-        .expect("regenerate fixtures via tests/fixtures/tls/regenerate.sh");
+    let pem = std::fs::read(
+        crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_key_rsa.pem"),
+    )
+    .expect("regenerate fixtures via tests/fixtures/tls/regenerate.sh");
     let key = rustls_pki_pem_parse_private_key(&pem).unwrap();
     let _ = key;
 }
 
 #[test]
 fn test_pem_parse_sec1_key() {
-    let pem = std::fs::read(crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_key_sec1.pem"))
-        .expect("regenerate fixtures via tests/fixtures/tls/regenerate.sh");
+    let pem = std::fs::read(
+        crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_key_sec1.pem"),
+    )
+    .expect("regenerate fixtures via tests/fixtures/tls/regenerate.sh");
     let key = rustls_pki_pem_parse_private_key(&pem).unwrap();
     let _ = key;
 }

@@ -8,11 +8,7 @@ use super::{QuotaCheckError, QuotaError, QuotaLimit, QuotaStatus, quota_defaults
 
 /// Load a quota row by `(agent_id, namespace)`, returning `None` if
 /// the row does not exist. Pure read — does not insert defaults.
-pub fn load_row(
-    conn: &Connection,
-    agent_id: &str,
-    namespace: &str,
-) -> Result<Option<QuotaStatus>> {
+pub fn load_row(conn: &Connection, agent_id: &str, namespace: &str) -> Result<Option<QuotaStatus>> {
     let mut stmt = conn
         .prepare_cached(
             "SELECT agent_id, namespace,

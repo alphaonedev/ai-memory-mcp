@@ -395,7 +395,7 @@ pub(super) fn apply_archived_memory_links(
         // #10387 / #10388 — the ONE admission and the ONE write. The level
         // bound is the one this destination proves, never the bundle claim;
         // a forged archived link is skipped and counted, never stored.
-        let row = crate::portability::link_restore::RestoredLink::of_archived(link);
+        let row = crate::portability::link_restore::restored_link_of_archived(link);
         let table = crate::portability::link_restore::LinkTable::Archived {
             archived_at: &link.archived_at,
         };

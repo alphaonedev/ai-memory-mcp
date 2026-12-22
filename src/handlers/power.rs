@@ -125,10 +125,11 @@ pub async fn detect_contradictions(
             Ok(ctx) => ctx,
             Err(refusal) => return refusal,
         };
-        let filter = crate::store::Filter {
-            namespace: q.namespace.clone(),
-            limit,
-            ..Default::default()
+        let filter = {
+            let mut __f = crate::store::Filter::default();
+            __f.namespace = q.namespace.clone();
+            __f.limit = limit;
+            __f
         };
         let all = match app.store.list(&ctx, &filter).await {
             Ok(v) => v,

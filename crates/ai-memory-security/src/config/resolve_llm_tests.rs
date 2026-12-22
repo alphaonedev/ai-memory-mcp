@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #![allow(deprecated)]
-
 #![allow(unsafe_code)]
 use super::sections_tests::{empty_app_config, scrub_embed_env, scrub_llm_env};
 use super::*;

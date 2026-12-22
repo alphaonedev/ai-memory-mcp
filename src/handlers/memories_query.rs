@@ -135,39 +135,36 @@ pub async fn list_memories(
             .as_deref()
             .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
             .map(|d| d.with_timezone(&chrono::Utc));
-        let filter = crate::store::Filter {
-            namespace: p.namespace.clone(),
-            tier: p.tier.clone(),
-            // #869 audit (Category B — safe default): missing `tags`
-            // querystring collapses to empty `Vec<String>` which the
-            // SAL `Filter` treats as "no tag filter" — documented.
-            tags_any: p
-                .tags
-                .as_deref()
-                .map(|s| s.split(',').map(str::to_string).collect())
-                .unwrap_or_default(),
-            agent_id: p.agent_id.clone(),
-            since,
-            until,
-            // v1.0.0 #1834 — claim-bitemporal AS-OF from the list DTO (RFC3339
-            // validated at the entry guard above).
-            valid_at: p.valid_at.clone(),
-            limit,
-            // #1876 — list DTO paging: this surface serves the first window
-            // (no offset param wired yet); the migrate paginator is the
-            // OFFSET consumer.
-            offset: 0,
-            // #2167 — list/search never runs the recall space gate.
-            active_embedding_space: None,
-            // #2580 — metadata-equality pushdown axis unused on this path.
-            metadata_eq: None,
-            // #3185/#3127 — keyword-search-only axis; list ignores it.
-            source_uri: None,
-            // Recall-hybrid only; list ignores it (default false).
-            skip_access_ledger: false,
-
-            ..Default::default()
-        };
+        let mut filter = crate::store::Filter::default();
+        filter.namespace = p.namespace.clone();
+        filter.tier = p.tier.clone();
+        // #869 audit (Category B — safe default): missing `tags`
+        // querystring collapses to empty `Vec<String>` which the
+        // SAL `Filter` treats as "no tag filter" — documented.
+        filter.tags_any = p
+            .tags
+            .as_deref()
+            .map(|s| s.split(',').map(str::to_string).collect())
+            .unwrap_or_default();
+        filter.agent_id = p.agent_id.clone();
+        filter.since = since;
+        filter.until = until;
+        // v1.0.0 #1834 — claim-bitemporal AS-OF from the list DTO (RFC3339
+        // validated at the entry guard above).
+        filter.valid_at = p.valid_at.clone();
+        filter.limit = limit;
+        // #1876 — list DTO paging: this surface serves the first window
+        // (no offset param wired yet); the migrate paginator is the
+        // OFFSET consumer.
+        filter.offset = 0;
+        // #2167 — list/search never runs the recall space gate.
+        filter.active_embedding_space = None;
+        // #2580 — metadata-equality pushdown axis unused on this path.
+        filter.metadata_eq = None;
+        // #3185/#3127 — keyword-search-only axis; list ignores it.
+        filter.source_uri = None;
+        // Recall-hybrid only; list ignores it (default false).
+        filter.skip_access_ledger = false;
         let ctx = crate::store::CallerContext::for_agent(&caller);
         return match app.store.list(&ctx, &filter).await {
             Ok(mems) => {
@@ -389,39 +386,36 @@ pub async fn search_memories(
             )
                 .into_response();
         }
-        let filter = crate::store::Filter {
-            namespace: p.namespace.clone(),
-            tier: p.tier.clone(),
-            // #869 audit (Category B — safe default): missing `tags`
-            // querystring collapses to empty `Vec<String>` which the
-            // SAL `Filter` treats as "no tag filter" — documented.
-            tags_any: p
-                .tags
-                .as_deref()
-                .map(|s| s.split(',').map(str::to_string).collect())
-                .unwrap_or_default(),
-            agent_id: p.agent_id.clone(),
-            since,
-            until,
-            // v1.0.0 #1834 — the claim-bitemporal AS-OF is scoped to the
-            // recall + list surfaces (design 591608d4); the keyword-search
-            // surface does not expose it, so no as-of filter applies here.
-            valid_at: None,
-            limit,
-            // #1876 — keyword-search surface serves the first window only.
-            offset: 0,
-            // #2167 — list/search never runs the recall space gate.
-            active_embedding_space: None,
-            // #2580 — metadata-equality pushdown axis unused on this path.
-            metadata_eq: None,
-            // #3185/#3127 — compose `q + source_uri + since` lands on
-            // the keyword-search SSOT. None = no URI narrowing.
-            source_uri: source_uri.map(str::to_string),
-            // Recall-hybrid only; search ignores it (default false).
-            skip_access_ledger: false,
-
-            ..Default::default()
-        };
+        let mut filter = crate::store::Filter::default();
+        filter.namespace = p.namespace.clone();
+        filter.tier = p.tier.clone();
+        // #869 audit (Category B — safe default): missing `tags`
+        // querystring collapses to empty `Vec<String>` which the
+        // SAL `Filter` treats as "no tag filter" — documented.
+        filter.tags_any = p
+            .tags
+            .as_deref()
+            .map(|s| s.split(',').map(str::to_string).collect())
+            .unwrap_or_default();
+        filter.agent_id = p.agent_id.clone();
+        filter.since = since;
+        filter.until = until;
+        // v1.0.0 #1834 — the claim-bitemporal AS-OF is scoped to the
+        // recall + list surfaces (design 591608d4); the keyword-search
+        // surface does not expose it, so no as-of filter applies here.
+        filter.valid_at = None;
+        filter.limit = limit;
+        // #1876 — keyword-search surface serves the first window only.
+        filter.offset = 0;
+        // #2167 — list/search never runs the recall space gate.
+        filter.active_embedding_space = None;
+        // #2580 — metadata-equality pushdown axis unused on this path.
+        filter.metadata_eq = None;
+        // #3185/#3127 — compose `q + source_uri + since` lands on
+        // the keyword-search SSOT. None = no URI narrowing.
+        filter.source_uri = source_uri.map(str::to_string);
+        // Recall-hybrid only; search ignores it (default false).
+        filter.skip_access_ledger = false;
         // #942 SECURITY-high (Track A QC sweep, 2026-05-20) — replace
         // the hardcoded `"ai:http"` principal with the header-resolved
         // caller so the SAL #910 scope=private visibility filter

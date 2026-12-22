@@ -55,18 +55,17 @@ pub(crate) use crate::store::sal_quarantine::{
 /// Shared SQLite SELECT of `(lifecycle_state, metadata)` by memory id.
 const SELECT_STATE_META_SQL: &str = "SELECT lifecycle_state, metadata FROM memories WHERE id = ?1";
 
-impl OperatorDecontaminateKey {
-    /// Load an operator Ed25519 signing key from `path` using the hardened
-    /// single-handle `0600` + 32-byte seed loader (`operator_key_load::load_operator_signing_key`).
-    ///
-    /// # Errors
-    ///
-    /// Fails closed when the file is missing, unreadable, has permissions
-    /// looser than `0600` on Unix, or is not exactly 32 bytes.
-    pub fn load_from_path(path: &Path) -> Result<Self> {
-        let signing_key = crate::storage::operator_key_load::load_operator_signing_key(path)?;
-        Ok(Self::from_signing_key(signing_key))
-    }
+/// Load an operator Ed25519 signing key from `path` using the hardened
+/// single-handle `0600` + 32-byte seed loader (`operator_key_load::load_operator_signing_key`).
+/// Free function so `OperatorDecontaminateKey` stays orphan-impl-free (#10749 Wave 3).
+///
+/// # Errors
+///
+/// Fails closed when the file is missing, unreadable, has permissions
+/// looser than `0600` on Unix, or is not exactly 32 bytes.
+pub fn load_operator_decontaminate_key(path: &Path) -> Result<OperatorDecontaminateKey> {
+    let signing_key = crate::storage::operator_key_load::load_operator_signing_key(path)?;
+    Ok(OperatorDecontaminateKey::from_signing_key(signing_key))
 }
 
 /// Lenient parse of the sqlite `metadata` TEXT column (malformed → `None`).

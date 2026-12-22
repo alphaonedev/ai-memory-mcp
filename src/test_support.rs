@@ -40,6 +40,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 /// #10176 — the proptest fork and timeout refusal, shared with the
 /// integration tests: every lib `proptest!` block opens with
 /// `#![proptest_config(crate::test_support::proptest_guard::proptest_guarded(..))]`.
+#[allow(unused_imports)]
 pub(crate) use ai_memory_test_support::proptest_guard;
 
 /// #10749 Phase 2.3 — native Rust `PgTestPool` harness shared with integration
@@ -2655,6 +2656,7 @@ pub(crate) fn captured_text(sink: &CapturedLines) -> String {
 }
 
 /// The (ERROR, DEBUG) line counts a [`error_debug_capture`] sink received.
+#[allow(dead_code)]
 pub(crate) fn count_error_and_debug_lines(sink: &CapturedLines) -> (usize, usize) {
     let text = captured_text(sink);
     let count = |level: &str| text.lines().filter(|l| l.contains(level)).count();

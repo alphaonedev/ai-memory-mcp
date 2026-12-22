@@ -841,9 +841,7 @@ fn handle_store_inner(
                     // insert so any signing, validation, or SQL failure rolls
                     // back both `attested_write_ledger` and `pending_actions`
                     // atomically. `Allow` and `Deny` never seal here.
-                    use crate::identity::session_signer::{
-                        SEAL_REFUSAL_PREFIX, SealOutcome,
-                    };
+                    use crate::identity::session_signer::{SEAL_REFUSAL_PREFIX, SealOutcome};
                     match crate::storage::session_signer::seal_sync(conn, &mut mem, &agent_id) {
                         SealOutcome::Signed => {}
                         SealOutcome::UnsignedOtherAgent => {

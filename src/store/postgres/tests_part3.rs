@@ -171,10 +171,11 @@ async fn live_search_finds_fts_match() {
         "body containing uniquephrase xyzzy42 as a distinctive token",
     );
     store.store(&ctx, &mem).await.unwrap();
-    let filter = Filter {
-        namespace: Some(ns.clone()),
-        limit: 5,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::default();
+        __f.namespace = Some(ns.clone());
+        __f.limit = 5;
+        __f
     };
     let hits = store
         .search(&ctx, "xyzzy42", &filter)
@@ -230,10 +231,11 @@ async fn upserts_by_title_namespace_not_id() {
     let id_second = store.store(&ctx, &second).await.unwrap();
     assert_eq!(id_first, id_second, "upsert should return the same id");
     // Namespace list must contain exactly one row with the shared title.
-    let filter = Filter {
-        namespace: Some(ns.clone()),
-        limit: 10,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::default();
+        __f.namespace = Some(ns.clone());
+        __f.limit = 10;
+        __f
     };
     let listed = store.list(&ctx, &filter).await.unwrap();
     assert_eq!(listed.len(), 1, "expected single upserted row");

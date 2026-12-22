@@ -29,10 +29,7 @@ use super::IDENTITY_LINEAGE_EVENT_TYPES;
 ///
 /// # Errors
 /// SQL query or decode failure.
-pub fn bound_agent_pubkey_sqlite(
-    conn: &Connection,
-    agent_id: &str,
-) -> Result<Option<String>> {
+pub fn bound_agent_pubkey_sqlite(conn: &Connection, agent_id: &str) -> Result<Option<String>> {
     let title = agent_registration_title(agent_id);
     let pubkey = conn
         .query_row(

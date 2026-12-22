@@ -454,11 +454,9 @@ mod sal {
             .expect("run");
         assert_eq!(report.memories_consolidated, 2, "same partition merges");
         let ctx = CallerContext::for_admin(crate::identity::sentinels::AI_CURATOR);
-        let filter = crate::store::Filter {
-            namespace: Some("_curator/rollback".to_string()),
-            limit: 1000,
-            ..crate::store::Filter::default()
-        };
+        let mut filter = crate::store::Filter::default();
+        filter.namespace = Some("_curator/rollback".to_string());
+        filter.limit = 1000;
         let rollback: Vec<Memory> = store
             .list(&ctx, &filter)
             .await

@@ -242,10 +242,11 @@ mod tests {
         for id in &ids {
             assert!(!id.is_empty(), "each batched id is non-empty");
         }
-        let filter = Filter {
-            namespace: Some(ns.clone()),
-            limit: 10,
-            ..Filter::default()
+        let filter = {
+            let mut __f = Filter::default();
+            __f.namespace = Some(ns.clone());
+            __f.limit = 10;
+            __f
         };
         let hits = store
             .recall_hybrid(&ctx, "qwertyzz", None, &filter)
@@ -338,14 +339,12 @@ mod tests {
             "forgot at least the two seeded rows, got {removed}"
         );
         let listed = store
-            .list(
-                &ctx,
-                &Filter {
-                    namespace: Some(ns.clone()),
-                    limit: 10,
-                    ..Filter::default()
-                },
-            )
+            .list(&ctx, &{
+                let mut __f = Filter::default();
+                __f.namespace = Some(ns.clone());
+                __f.limit = 10;
+                __f
+            })
             .await
             .expect("list after forget");
         assert!(listed.is_empty(), "namespace is emptied after forget");

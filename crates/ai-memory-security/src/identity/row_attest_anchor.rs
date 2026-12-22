@@ -648,10 +648,7 @@ impl TrustAnchor {
     /// An anchor built from explicit keys (test / `test-support` builds only;
     /// still no database input).
     #[cfg(any(test, feature = "test-support"))]
-    pub fn for_test(
-        source: &str,
-        keys: &[(&str, VerifyingKey, Option<i64>, Option<i64>)],
-    ) -> Self {
+    pub fn for_test(source: &str, keys: &[(&str, VerifyingKey, Option<i64>, Option<i64>)]) -> Self {
         let by_key_id = keys
             .iter()
             .map(|(agent, key, from, to)| {

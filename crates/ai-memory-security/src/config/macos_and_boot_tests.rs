@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #![allow(deprecated)]
-
 #![allow(unsafe_code)]
 use super::path_resolution::{
     ConfigPathWarning, config_path_choice, gate_config_path_warning, resolve_config_path_choice,

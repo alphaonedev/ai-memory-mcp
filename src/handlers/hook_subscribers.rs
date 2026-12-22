@@ -103,10 +103,11 @@ pub async fn get_inbox(
         // #3463 pushed the narrowing into SQL; both are dissolved, not
         // reverted — there is no marker to derive and no read rows to page past.
         let unread_only = q.unread_only.unwrap_or(false);
-        let filter = crate::store::Filter {
-            namespace: Some(ns.clone()),
-            limit: cap,
-            ..Default::default()
+        let filter = {
+            let mut __f = crate::store::Filter::default();
+            __f.namespace = Some(ns.clone());
+            __f.limit = cap;
+            __f
         };
         return match app.store.list(&ctx, &filter).await {
             Ok(rows) => {

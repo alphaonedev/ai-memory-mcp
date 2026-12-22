@@ -159,7 +159,9 @@ pub(super) fn handle_link(
                 "relation": relation,
             }),
         };
-        if let crate::permissions::Decision::Ask(prompt) = crate::hooks::permission_eval::evaluate_permissions(&ctx, &[]) {
+        if let crate::permissions::Decision::Ask(prompt) =
+            crate::hooks::permission_eval::evaluate_permissions(&ctx, &[])
+        {
             return Ok(json!({
                 "status": "ask",
                 "reason": prompt,

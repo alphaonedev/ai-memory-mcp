@@ -73,7 +73,10 @@ impl<'a> NonceAuthority<'a> {
                 self.cache.check_with_conn(&lock.0, key)
             }
             #[cfg(feature = "sal")]
-            NonceBackend::Store(store) => crate::store::identity_sal::federation_nonce_check_store(&self.cache, store, key).await,
+            NonceBackend::Store(store) => {
+                crate::store::identity_sal::federation_nonce_check_store(&self.cache, store, key)
+                    .await
+            }
         }
     }
 }

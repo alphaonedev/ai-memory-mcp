@@ -604,7 +604,7 @@ fn reflect_with_source_read(
         // internal substrate pass (`BypassInternal`), so an unsigned
         // reflection can never slip past `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`.
         {
-            use crate::identity::session_signer::{SealOutcome};
+            use crate::identity::session_signer::SealOutcome;
             match crate::storage::session_signer::seal_sync(conn, &mut new_mem, &input.agent_id) {
                 SealOutcome::Signed => {}
                 SealOutcome::UnsignedOtherAgent => match attestation_policy {

@@ -508,10 +508,11 @@ async fn recall_at(
     k: usize,
 ) -> Result<Ratio> {
     let ctx = bench_ctx();
-    let filter = Filter {
-        namespace: Some(corpus.namespace.clone()),
-        limit: LIST_LIMIT,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::default();
+        __f.namespace = Some(corpus.namespace.clone());
+        __f.limit = LIST_LIMIT;
+        __f
     };
     let mut pool: Vec<(String, Vec<f32>)> = Vec::new();
     for m in store.list(&ctx, &filter).await? {
@@ -539,10 +540,11 @@ async fn recall_at(
 }
 
 async fn count_rows(store: &dyn MemoryStore, namespace: &str) -> Result<usize> {
-    let filter = Filter {
-        namespace: Some(namespace.to_string()),
-        limit: LIST_LIMIT,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::default();
+        __f.namespace = Some(namespace.to_string());
+        __f.limit = LIST_LIMIT;
+        __f
     };
     Ok(store.list(&bench_ctx(), &filter).await?.len())
 }
@@ -552,10 +554,11 @@ async fn consolidate_entries(
     store: &dyn MemoryStore,
     namespace: &str,
 ) -> Result<Vec<RollbackEntry>> {
-    let filter = Filter {
-        namespace: Some(ROLLBACK_NS.to_string()),
-        limit: LIST_LIMIT,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::default();
+        __f.namespace = Some(ROLLBACK_NS.to_string());
+        __f.limit = LIST_LIMIT;
+        __f
     };
     let mut out = Vec::new();
     for row in store.list(&bench_ctx(), &filter).await? {
@@ -751,10 +754,11 @@ async fn run_flow(
         None => None,
     };
     let ctx = bench_ctx();
-    let filter = Filter {
-        namespace: Some(ns.clone()),
-        limit: LIST_LIMIT,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::default();
+        __f.namespace = Some(ns.clone());
+        __f.limit = LIST_LIMIT;
+        __f
     };
     let candidates = store.list(&ctx, &filter).await?;
     let started = Instant::now();
@@ -1126,10 +1130,11 @@ async fn qa_score(
     client: &crate::llm::OllamaClient,
 ) -> Result<Ratio> {
     let ctx = bench_ctx();
-    let filter = Filter {
-        namespace: Some(corpus.namespace.clone()),
-        limit: LIST_LIMIT,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::default();
+        __f.namespace = Some(corpus.namespace.clone());
+        __f.limit = LIST_LIMIT;
+        __f
     };
     let rows = store.list(&ctx, &filter).await?;
     let mut pool: Vec<(Memory, Vec<f32>)> = Vec::new();

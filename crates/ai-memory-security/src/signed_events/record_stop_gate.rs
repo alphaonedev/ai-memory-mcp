@@ -349,9 +349,7 @@ pub fn read_state_sqlite(conn: &rusqlite::Connection) -> Result<RecordStopStatus
 /// # Errors
 /// Returns [`WriteGateError::RecordStopped`] or
 /// [`WriteGateError::RecordStopIndeterminate`].
-pub fn gate_record_stop(
-    conn: &rusqlite::Connection,
-) -> std::result::Result<(), WriteGateError> {
+pub fn gate_record_stop(conn: &rusqlite::Connection) -> std::result::Result<(), WriteGateError> {
     let key = conn_key(conn);
     if let Some(flag) = flag_registry().flags.get(&key).cloned() {
         return stop_refusal_result(&flag);
@@ -383,9 +381,7 @@ pub fn gate_record_stop(
 /// # Errors
 /// Returns [`WriteGateError::RecordStopped`] or
 /// [`WriteGateError::RecordStopIndeterminate`].
-pub fn gate_read_conn_l1(
-    conn: &rusqlite::Connection,
-) -> std::result::Result<(), WriteGateError> {
+pub fn gate_read_conn_l1(conn: &rusqlite::Connection) -> std::result::Result<(), WriteGateError> {
     let key = conn_key(conn);
     if let Some(flag) = flag_registry().flags.get(&key).cloned() {
         return read_freeze_refusal_result(&flag);

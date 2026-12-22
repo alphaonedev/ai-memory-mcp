@@ -15,7 +15,7 @@
 //!   1. `GOVERNANCE_PRE_ACTION: OnceLock<WireCheckHook>` is declared
 //!      in `src/governance/wire_check.rs`.
 //!   2. `GOVERNANCE_PRE_WRITE: OnceLock<...>` is declared in
-//!      `src/store/sal_types/governance_helpers.rs` and re-exported from
+//!      `crates/ai-memory-sal/src/sal_types/governance_helpers.rs` and re-exported from
 //!      `src/storage/mod.rs`.
 //!   3. `src/hooks/executor.rs` calls `wire_check::check_governed(...)`
 //!      before `Command::new(...).spawn()` (daemon-only `ProcessSpawn`).
@@ -75,10 +75,10 @@ fn governance_pre_action_oncelock_present_in_wire_check() {
 
 #[test]
 fn governance_pre_write_oncelock_present_in_storage() {
-    let helpers_body = src("src/store/sal_types/governance_helpers.rs");
+    let helpers_body = src("crates/ai-memory-sal/src/sal_types/governance_helpers.rs");
     assert!(
         helpers_body.contains("pub static GOVERNANCE_PRE_WRITE"),
-        "expected `pub static GOVERNANCE_PRE_WRITE` in src/store/sal_types/governance_helpers.rs"
+        "expected `pub static GOVERNANCE_PRE_WRITE` in crates/ai-memory-sal/src/sal_types/governance_helpers.rs"
     );
     assert!(
         helpers_body.contains("OnceLock"),

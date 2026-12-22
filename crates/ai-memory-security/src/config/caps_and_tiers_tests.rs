@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #![allow(deprecated)]
-
 #![allow(unsafe_code)]
 use super::capabilities_core::{
     default_hook_events_count, default_recall_mode, default_reflection_boost, default_reranker_mode,

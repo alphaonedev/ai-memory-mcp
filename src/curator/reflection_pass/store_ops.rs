@@ -45,10 +45,11 @@ pub(super) async fn store_list_namespace(
     namespace: &str,
     limit: usize,
 ) -> Result<Vec<Memory>> {
-    let filter = Filter {
-        namespace: Some(namespace.to_string()),
-        limit,
-        ..Default::default()
+    let filter = {
+        let mut __f = Filter::default();
+        __f.namespace = Some(namespace.to_string());
+        __f.limit = limit;
+        __f
     };
     store
         .list(ctx, &filter)
