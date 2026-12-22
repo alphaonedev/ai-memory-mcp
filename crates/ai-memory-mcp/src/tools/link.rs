@@ -299,7 +299,7 @@ pub(super) fn handle_link(
         consuming_caller.as_deref(),
     );
 
-    Ok(json!({
+    let mut receipt = json!({
         "linked": true,
         "source_id": source_id,
         "target_id": target_id,
@@ -321,7 +321,17 @@ pub(super) fn handle_link(
         // when active_keypair was Some + signing succeeded;
         // "unsigned" when no keypair was loaded.
         (field_names::ATTEST_LEVEL): attest_level,
-    }))
+    });
+    if relation == crate::models::MemoryLinkRelation::Supersedes.as_str()
+        && let Ok(Some(target)) = db::get(conn, target_id)
+    {
+        crate::models::MemoryLinkRelation::insert_target_active_warning(
+            &mut receipt,
+            target.priority,
+            target.confidence,
+        );
+    }
+    Ok(receipt)
 }
 
 pub(super) fn handle_get_links(
@@ -421,6 +431,63 @@ mod tests {
         assert_eq!(out["linked"].as_bool(), Some(true));
         assert_eq!(out["relation"].as_str(), Some("related_to"));
         assert_eq!(out["attest_level"].as_str(), Some("unsigned"));
+        assert!(out.get("warning").is_none());
+    }
+
+    #[test]
+    fn supersedes_warns_when_target_active_and_silent_when_demoted_10816() {
+        let _agent_env = crate::identity::agent_id_env_unset_guard();
+        let conn = fresh_conn();
+        let db_path = db_path();
+
+        let mut src = make_mem("src-active-10816");
+        src.id = "src-active-10816".into();
+        let mut active_target = make_mem("tgt-active-10816");
+        active_target.id = "tgt-active-10816".into();
+        active_target.priority = 3;
+        active_target.confidence = 0.8;
+        let mut demoted_target = make_mem("tgt-demoted-10816");
+        demoted_target.id = "tgt-demoted-10816".into();
+        demoted_target.priority = 1;
+        demoted_target.confidence = 0.1;
+        db::insert(&conn, &src).expect("insert src");
+        db::insert(&conn, &active_target).expect("insert active target");
+        db::insert(&conn, &demoted_target).expect("insert demoted target");
+
+        let warned = handle_link(
+            &conn,
+            &db_path,
+            &json!({
+                "source_id": "src-active-10816",
+                "target_id": "tgt-active-10816",
+                "relation": SUPERSEDES,
+            }),
+            None,
+        )
+        .expect("supersedes active ok");
+        assert_eq!(warned["linked"].as_bool(), Some(true));
+        assert_eq!(
+            warned["warning"].as_str(),
+            Some(crate::models::MemoryLinkRelation::SUPERSEDES_TARGET_ACTIVE_WARNING)
+        );
+        assert_eq!(warned["target_priority"].as_i64(), Some(3));
+        assert_eq!(warned["target_confidence"].as_f64(), Some(0.8));
+
+        let quiet = handle_link(
+            &conn,
+            &db_path,
+            &json!({
+                "source_id": "src-active-10816",
+                "target_id": "tgt-demoted-10816",
+                "relation": SUPERSEDES,
+            }),
+            None,
+        )
+        .expect("supersedes demoted ok");
+        assert_eq!(quiet["linked"].as_bool(), Some(true));
+        assert!(quiet.get("warning").is_none());
+        assert!(quiet.get("target_priority").is_none());
+        assert!(quiet.get("target_confidence").is_none());
     }
 
     // A. happy path — default relation (omitted) → "related_to"
