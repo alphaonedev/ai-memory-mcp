@@ -380,19 +380,20 @@ def old_test_ranges(path):
     return inline_test_line_ranges(txt)
 def in_ranges(line_no, ranges):
     return any(lo <= line_no <= hi for lo, hi in ranges)
-cur = None; old_path = None; removed = {}; oldno = 0; test_ranges = []
+cur = None; old_path = None; removed = {}; old_for = {}; oldno = 0; test_ranges = []
 HUNK = re.compile(r'^@@ -(\d+)(?:,\d+)? ')
 for ln in diff.splitlines():
     if ln.startswith('--- a/'): old_path = ln[6:].rstrip('\t'); continue
     if ln.startswith('--- /dev/null'): old_path = None; continue
-    if ln.startswith('+++ b/'): cur = ln[6:].rstrip('\t'); test_ranges = old_test_ranges(old_path or cur); continue
-    if ln.startswith('+++ /dev/null'): cur = old_path; test_ranges = old_test_ranges(old_path) if old_path else []; continue
+    if ln.startswith('+++ b/'): cur = ln[6:].rstrip('\t'); old_for[cur] = old_path or cur; test_ranges = old_test_ranges(old_path or cur); continue
+    if ln.startswith('+++ /dev/null'): cur = old_path; old_for[cur] = old_path; test_ranges = old_test_ranges(old_path) if old_path else []; continue
     m = HUNK.match(ln)
     if m: oldno = int(m.group(1)); continue
     if cur is None or ln.startswith('---'): continue
     if ln.startswith('-'):
         # a removed line at OLD line `oldno`: skip it if it sat in an inline test block
-        if not (is_test_path(cur, old_git_rev) or in_ranges(oldno, test_ranges)):
+        # or if the OLD path was a `#[cfg(test)]`-gated test module before a rename (#10749).
+        if not (is_test_path(old_for.get(cur, cur), old_git_rev) or in_ranges(oldno, test_ranges)):
             removed.setdefault(cur, []).append(ln[1:])
         oldno += 1
     elif ln.startswith('+'):
@@ -401,7 +402,7 @@ for ln in diff.splitlines():
         oldno += 1
 frags = {}
 for f, lines in removed.items():
-    if not is_prod_source_path(f, old_git_rev): continue
+    if not is_prod_source_path(old_for.get(f, f), old_git_rev): continue
     keep = [ln for ln in lines if not (ln.strip().startswith('//') or ln.strip().startswith('#[') or 'assert' in ln)]
     # A `\`-continued string literal spans several physical lines; glue ONLY
     # those continuations back together so the literal is seen whole (the
