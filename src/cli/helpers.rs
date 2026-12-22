@@ -118,6 +118,187 @@ pub fn human_age(iso: &str) -> String {
     format!("{}mo ago", dur.num_days() / 30)
 }
 
+/// Hard byte cap for credential files read via `--secret-file` /
+/// `--api-key-file` (#10791). Matches `FORWARD_KEY_FILE_MAX_BYTES`.
+pub(crate) const SECRET_FILE_MAX_BYTES: usize = 4_096;
+
+/// Open `path` read-only without following symlinks (on Unix) and verify via
+/// `fstat` on the same descriptor that it is a regular file (#10797, #10791).
+///
+/// # Errors
+///
+/// Returns an error if `path` cannot be opened, is a symlink, or is not a
+/// regular file (for example a directory or FIFO).
+pub(crate) fn open_regular_nofollow(
+    path: &std::path::Path,
+    flag: &str,
+) -> anyhow::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
+    }
+    let file = opts.open(path).map_err(|e| {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return anyhow::anyhow!("{flag}: refusing to follow symlink at {}", path.display());
+        }
+        anyhow::Error::new(e).context(format!("open {flag} {}", path.display()))
+    })?;
+    let meta = file
+        .metadata()
+        .map_err(|e| anyhow::Error::new(e).context(format!("stat {flag} {}", path.display())))?;
+    if !meta.is_file() {
+        anyhow::bail!("{flag}: {} is not a regular file", path.display());
+    }
+    Ok(file)
+}
+
+/// Read at most `max_bytes` UTF-8 bytes from `reader` without echoing content
+/// bytes in any error message (#10797).
+///
+/// # Errors
+///
+/// Returns an error on I/O failure, when the stream exceeds `max_bytes`, or
+/// when the bytes are not valid UTF-8.
+pub(crate) fn read_bounded_utf8(
+    reader: impl std::io::Read,
+    max_bytes: usize,
+    source: &str,
+) -> anyhow::Result<String> {
+    use std::io::Read as _;
+
+    let cap = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    let mut buf = Vec::new();
+    reader
+        .take(cap.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| anyhow::Error::new(e).context(format!("read {source}")))?;
+    if buf.len() > max_bytes {
+        anyhow::bail!("{source}: input exceeds maximum size of {max_bytes} bytes");
+    }
+    String::from_utf8(buf).map_err(|_| anyhow::anyhow!("{source}: input is not valid UTF-8"))
+}
+
+/// Read a trimmed, non-empty secret from a regular, non-symlink, owner-only
+/// file (#10791). Never echoes secret bytes in error messages.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be opened, is a symlink or non-regular
+/// file, has group/world permission bits on Unix, exceeds
+/// [`SECRET_FILE_MAX_BYTES`], contains invalid UTF-8, or is empty after trim.
+pub(crate) fn read_secret_file(path: &std::path::Path, flag: &str) -> anyhow::Result<String> {
+    use std::io::Read as _;
+
+    let file = open_regular_nofollow(path, flag)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let meta = file.metadata().map_err(|e| {
+            anyhow::Error::new(e).context(format!(
+                "stat {flag} {} for permission check",
+                path.display()
+            ))
+        })?;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            anyhow::bail!(
+                "{flag}: {} has lax permissions (mode {mode:o}, group/world bits set); \
+                 tighten with `chmod 0600 {}`",
+                path.display(),
+                path.display()
+            );
+        }
+    }
+    let cap = u64::try_from(SECRET_FILE_MAX_BYTES).unwrap_or(u64::MAX);
+    let mut raw = zeroize::Zeroizing::new(Vec::with_capacity(SECRET_FILE_MAX_BYTES + 1));
+    file.take(cap.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| anyhow::Error::new(e).context(format!("read {flag} {}", path.display())))?;
+    if raw.len() > SECRET_FILE_MAX_BYTES {
+        anyhow::bail!(
+            "{flag}: {} exceeds maximum size of {SECRET_FILE_MAX_BYTES} bytes",
+            path.display()
+        );
+    }
+    let text = std::str::from_utf8(&raw)
+        .map_err(|_| anyhow::anyhow!("{flag}: {} is not valid UTF-8", path.display()))?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("{flag}: {} is empty", path.display());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Naming metadata for [`resolve_optional_secret`].
+pub(crate) struct SecretChannelSpec<'a> {
+    pub(crate) verb: &'a str,
+    pub(crate) argv_flag: &'a str,
+    pub(crate) file_flag: &'a str,
+    pub(crate) env_name: &'a str,
+}
+
+/// Resolve an optional credential from `--*-file`, deprecated argv flag, or
+/// environment variable fallback (#10791).
+///
+/// Precedence:
+/// 1. `file` (`--secret-file` / `--api-key-file`) — mutually exclusive with `argv`.
+/// 2. `argv` (`--secret` / `--api-key`) — retained for backward compatibility;
+///    emits a deprecation warning naming `/proc/<pid>/cmdline` exposure.
+/// 3. `env_val` (read via `std::env::var_os` so non-UTF-8 set values fail closed).
+///
+/// # Errors
+///
+/// Returns an error if both `argv` and `file` are supplied, if `file` fails
+/// [`read_secret_file`], or if `env_val` is set to non-UTF-8 bytes.
+pub(crate) fn resolve_optional_secret(
+    spec: &SecretChannelSpec<'_>,
+    argv: Option<&str>,
+    file: Option<&std::path::Path>,
+    env_val: Option<std::ffi::OsString>,
+) -> anyhow::Result<Option<String>> {
+    if argv.is_some() && file.is_some() {
+        anyhow::bail!(
+            "{}: {} and {} are mutually exclusive",
+            spec.verb,
+            spec.argv_flag,
+            spec.file_flag
+        );
+    }
+    if let Some(path) = file {
+        return read_secret_file(path, spec.file_flag).map(Some);
+    }
+    if let Some(secret) = argv {
+        tracing::warn!(
+            "{}: {} places a credential on argv, readable via /proc/<pid>/cmdline \
+             and `ps`; prefer {} <0600 path> or {} (#10791)",
+            spec.verb,
+            spec.argv_flag,
+            spec.file_flag,
+            spec.env_name
+        );
+        return Ok(Some(secret.to_string()));
+    }
+    let Some(os) = env_val else {
+        return Ok(None);
+    };
+    let text = os.into_string().map_err(|_| {
+        anyhow::anyhow!(
+            "{}: environment variable {} contains invalid UTF-8",
+            spec.verb,
+            spec.env_name
+        )
+    })?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

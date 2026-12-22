@@ -64,6 +64,31 @@ pub fn run(
     merge::run_sqlite_sync(db_path.as_path(), args, json_out, cli_agent_id, out)
 }
 
+/// Environment variable fallback for `ai-memory sync-daemon`'s peer
+/// `X-API-Key` (#10791). Distinct from `AI_MEMORY_API_KEY`, which is a
+/// container-entrypoint-only variable not read directly by `src/`.
+pub const SYNC_API_KEY_ENV: &str = "AI_MEMORY_SYNC_API_KEY";
+
+const SYNC_API_KEY_SPEC: crate::cli::helpers::SecretChannelSpec<'static> =
+    crate::cli::helpers::SecretChannelSpec {
+        verb: "sync-daemon",
+        argv_flag: "--api-key",
+        file_flag: "--api-key-file",
+        env_name: SYNC_API_KEY_ENV,
+    };
+
+pub(crate) fn resolve_sync_api_key_from(
+    args: &SyncDaemonArgs,
+    env_val: Option<std::ffi::OsString>,
+) -> Result<Option<String>> {
+    crate::cli::helpers::resolve_optional_secret(
+        &SYNC_API_KEY_SPEC,
+        args.api_key.as_deref(),
+        args.api_key_file.as_deref(),
+        env_val,
+    )
+}
+
 /// `sync-daemon` handler. Delegates the inner loop to `daemon_runtime`.
 pub async fn run_daemon(
     db_path: &Path,
@@ -74,6 +99,7 @@ pub async fn run_daemon(
         anyhow::bail!("at least one --peers URL is required");
     }
     crate::federation::peer_posture::enforce_at_boot(true, None)?;
+    let api_key = resolve_sync_api_key_from(&args, std::env::var_os(SYNC_API_KEY_ENV))?;
     let interval = args.interval.max(1);
     let batch_size = args.batch_size.max(1);
     let local_agent_id = identity::resolve_agent_id(cli_agent_id, None)?;
@@ -110,7 +136,7 @@ pub async fn run_daemon(
         db_path.to_path_buf(),
         local_agent_id,
         args.peers,
-        args.api_key,
+        api_key,
         interval,
         batch_size,
         shutdown,

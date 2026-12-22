@@ -33,9 +33,15 @@ pub struct SyncDaemonArgs {
     /// Seconds between sync cycles. Minimum 1.
     #[arg(long, default_value_t = 2)]
     pub interval: u64,
-    /// Optional `X-API-Key` to present to peers that have api-key auth enabled.
-    #[arg(long)]
+    /// Optional `X-API-Key` to present to peers that have api-key auth enabled
+    /// (deprecated argv form: readable via `/proc/<pid>/cmdline` and `ps`).
+    /// Prefer `--api-key-file` or `AI_MEMORY_SYNC_API_KEY` (#10791).
+    #[arg(long, value_name = "KEY", conflicts_with = "api_key_file")]
     pub api_key: Option<String>,
+    /// Path to a regular, non-symlink `0600` file holding the peer `X-API-Key`
+    /// (#10791). Contents are trimmed. Conflicts with `--api-key`.
+    #[arg(long = "api-key-file", value_name = "PATH", conflicts_with = "api_key")]
+    pub api_key_file: Option<PathBuf>,
     /// Cap on the number of memories transferred per peer per cycle.
     #[arg(long, default_value_t = 500)]
     pub batch_size: usize,

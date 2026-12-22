@@ -19,9 +19,23 @@ use crate::models::field_names;
 use anyhow::Result;
 use clap::Args;
 use serde_json::{Value, json};
+use std::ffi::OsString;
+use std::path::PathBuf;
 
 use crate::cli::CliOutput;
+use crate::cli::helpers::{SecretChannelSpec, resolve_optional_secret};
 use crate::storage as db;
+
+/// Environment variable fallback for `ai-memory subscribe`'s HMAC secret
+/// (#10791). Read only when neither `--secret-file` nor `--secret` is given.
+pub const SUBSCRIBE_SECRET_ENV: &str = "AI_MEMORY_SUBSCRIBE_SECRET";
+
+const SUBSCRIBE_SECRET_SPEC: SecretChannelSpec<'static> = SecretChannelSpec {
+    verb: "subscribe",
+    argv_flag: "--secret",
+    file_flag: "--secret-file",
+    env_name: SUBSCRIBE_SECRET_ENV,
+};
 
 /// CLI args for `ai-memory subscribe`. Mirrors the MCP
 /// `memory_subscribe` `input_schema` shape.
@@ -35,10 +49,17 @@ pub struct SubscribeArgs {
     #[arg(long, value_name = "CSV")]
     pub events: Option<String>,
 
-    /// HMAC secret. Required when no server-wide
-    /// `[hooks.subscription] hmac_secret` is configured.
-    #[arg(long, value_name = "SECRET")]
+    /// HMAC secret (deprecated argv form: readable via `/proc/<pid>/cmdline`
+    /// and `ps`). Prefer `--secret-file` or `AI_MEMORY_SUBSCRIBE_SECRET`
+    /// (#10791). Required when no server-wide `[hooks.subscription]
+    /// hmac_secret` is configured.
+    #[arg(long, value_name = "SECRET", conflicts_with = "secret_file")]
     pub secret: Option<String>,
+
+    /// Path to a regular, non-symlink `0600` file holding the HMAC secret
+    /// (#10791). Contents are trimmed. Conflicts with `--secret`.
+    #[arg(long = "secret-file", value_name = "PATH", conflicts_with = "secret")]
+    pub secret_file: Option<PathBuf>,
 
     /// Optional namespace filter.
     #[arg(long = "namespace-filter", value_name = "NS")]
@@ -57,6 +78,18 @@ pub struct SubscribeArgs {
     pub json: bool,
 }
 
+fn resolve_subscribe_secret_from(
+    args: &SubscribeArgs,
+    env_val: Option<OsString>,
+) -> Result<Option<String>> {
+    resolve_optional_secret(
+        &SUBSCRIBE_SECRET_SPEC,
+        args.secret.as_deref(),
+        args.secret_file.as_deref(),
+        env_val,
+    )
+}
+
 /// `ai-memory subscribe` dispatch entry.
 ///
 /// `cli_agent_id` is the global `--agent-id` flag. The registration
@@ -64,6 +97,9 @@ pub struct SubscribeArgs {
 ///
 /// # Errors
 ///
+/// - Both `--secret` and `--secret-file` were supplied, `--secret-file` failed
+///   validation (missing, symlink, non-regular, lax mode, oversized, invalid
+///   UTF-8, or empty), or `AI_MEMORY_SUBSCRIBE_SECRET` contains invalid UTF-8.
 /// - The DB at `db_path` cannot be opened.
 /// - The substrate refuses the registration (missing HMAC secret,
 ///   unregistered agent, malformed URL, etc.).
@@ -74,6 +110,23 @@ pub fn cmd_subscribe(
     cli_agent_id: Option<&str>,
     out: &mut CliOutput<'_>,
 ) -> Result<()> {
+    cmd_subscribe_with_env(
+        db_path,
+        args,
+        cli_agent_id,
+        std::env::var_os(SUBSCRIBE_SECRET_ENV),
+        out,
+    )
+}
+
+fn cmd_subscribe_with_env(
+    db_path: &std::path::Path,
+    args: &SubscribeArgs,
+    cli_agent_id: Option<&str>,
+    env_secret: Option<OsString>,
+    out: &mut CliOutput<'_>,
+) -> Result<()> {
+    let secret = resolve_subscribe_secret_from(args, env_secret)?;
     let conn = db::open(db_path)?;
     let caller = crate::identity::resolve_agent_id(cli_agent_id, None)
         .map_err(|e| anyhow::anyhow!(crate::errors::msg::subscribe(e)))?;
@@ -82,7 +135,7 @@ pub fn cmd_subscribe(
     if let Some(e) = &args.events {
         params["events"] = json!(e);
     }
-    if let Some(s) = &args.secret {
+    if let Some(s) = secret {
         params["secret"] = json!(s);
     }
     if let Some(ns) = &args.namespace_filter {
@@ -113,19 +166,47 @@ pub fn cmd_subscribe(
 mod tests {
     use super::*;
     use crate::cli::test_utils::TestEnv;
+    use clap::Parser;
+    use std::path::Path;
+
+    #[derive(Parser, Debug)]
+    struct TestCli {
+        #[command(flatten)]
+        args: SubscribeArgs,
+    }
+
+    fn base_args(url: &str) -> SubscribeArgs {
+        SubscribeArgs {
+            url: url.into(),
+            events: None,
+            secret: None,
+            secret_file: None,
+            namespace_filter: None,
+            agent_filter: None,
+            event_types: vec![],
+            json: true,
+        }
+    }
+
+    #[cfg(unix)]
+    fn write_mode_600(path: &Path, content: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::write(path, content).expect("write secret file");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("chmod 0600");
+    }
+
+    #[cfg(not(unix))]
+    fn write_mode_600(path: &Path, content: &str) {
+        std::fs::write(path, content).expect("write secret file");
+    }
 
     #[test]
     fn subscribe_cli_unregistered_agent_returns_err() {
         let mut env = TestEnv::fresh();
         let db = env.db_path.clone();
         let args = SubscribeArgs {
-            url: "https://example.com/hook".into(),
-            events: None,
             secret: Some("topsecret".into()),
-            namespace_filter: None,
-            agent_filter: None,
-            event_types: vec![],
-            json: true,
+            ..base_args("https://example.com/hook")
         };
         let mut out = env.output();
         // The CLI dispatcher caller is not registered in `_agents` →
@@ -151,13 +232,12 @@ mod tests {
             db::register_agent(&conn, &agent_id, "test", &[]).expect("register");
         }
         let args = SubscribeArgs {
-            url: "https://example.com/hook".into(),
             events: Some("memory_store,memory_link_created".into()),
             secret: Some("topsecret".into()),
             namespace_filter: Some("ns".into()),
             agent_filter: Some("ai:other".into()),
             event_types: vec!["memory_store".into()],
-            json: true,
+            ..base_args("https://example.com/hook")
         };
         {
             let mut out = env.output();
@@ -179,13 +259,9 @@ mod tests {
             db::register_agent(&conn, &agent_id, "test", &[]).expect("register");
         }
         let args = SubscribeArgs {
-            url: "https://example.com/hook2".into(),
-            events: None,
             secret: Some("topsecret".into()),
-            namespace_filter: None,
-            agent_filter: None,
-            event_types: vec![],
             json: false,
+            ..base_args("https://example.com/hook2")
         };
         {
             let mut out = env.output();
@@ -207,13 +283,8 @@ mod tests {
         let mut env = TestEnv::fresh();
         let db = env.db_path.clone();
         let args = SubscribeArgs {
-            url: "https://example.com/hook".into(),
-            events: None,
             secret: Some("topsecret".into()),
-            namespace_filter: None,
-            agent_filter: None,
-            event_types: vec![],
-            json: true,
+            ..base_args("https://example.com/hook")
         };
         let mut out = env.output();
         let err = cmd_subscribe(&db, &args, Some("ai:alice"), &mut out).expect_err("must fail");
@@ -233,13 +304,8 @@ mod tests {
             db::register_agent(&conn, "ai:alice", "test", &[]).expect("register");
         }
         let args = SubscribeArgs {
-            url: "https://example.com/hook-alice".into(),
-            events: None,
             secret: Some("topsecret".into()),
-            namespace_filter: None,
-            agent_filter: None,
-            event_types: vec![],
-            json: true,
+            ..base_args("https://example.com/hook-alice")
         };
         {
             let mut out = env.output();
@@ -248,5 +314,162 @@ mod tests {
         let envelope: Value = serde_json::from_str(env.stdout_str().trim()).expect("json");
         assert_eq!(envelope[field_names::CREATED_BY].as_str(), Some("ai:alice"));
         assert_eq!(envelope["url"], "https://example.com/hook-alice");
+    }
+
+    #[test]
+    fn subscribe_cli_secret_file_conflicts_with_argv_secret_10791() {
+        let err = TestCli::try_parse_from([
+            "test",
+            "--url",
+            "https://example.com/hook",
+            "--secret",
+            "argv-secret",
+            "--secret-file",
+            "hmac.key",
+        ])
+        .expect_err("conflict must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("--secret") && msg.contains("--secret-file"),
+            "got: {msg}"
+        );
+
+        let parsed = TestCli::try_parse_from([
+            "test",
+            "--url",
+            "https://example.com/hook",
+            "--secret-file",
+            "hmac.key",
+        ])
+        .expect("secret-file parses cleanly");
+        assert_eq!(
+            parsed.args.secret_file.as_deref(),
+            Some(Path::new("hmac.key"))
+        );
+        assert!(parsed.args.secret.is_none());
+    }
+
+    #[test]
+    fn subscribe_cli_secret_file_and_env_fallback_10791() {
+        crate::config::set_active_hooks_hmac_secret(None);
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        let secret_path = db.parent().expect("db parent").join("hmac.key");
+        write_mode_600(&secret_path, "  file-secret-10791\n");
+        {
+            let conn = db::open(&db).unwrap();
+            db::register_agent(&conn, "ai:alice", "test", &[]).expect("register");
+        }
+
+        let file_args = SubscribeArgs {
+            secret_file: Some(secret_path),
+            ..base_args("https://example.com/hook-file")
+        };
+        {
+            let mut out = env.output();
+            cmd_subscribe_with_env(
+                &db,
+                &file_args,
+                Some("ai:alice"),
+                Some(OsString::from("env-ignored")),
+                &mut out,
+            )
+            .expect("secret-file ok");
+        }
+        assert_eq!(
+            resolve_subscribe_secret_from(&file_args, Some(OsString::from("env-ignored")))
+                .expect("resolve")
+                .as_deref(),
+            Some("file-secret-10791")
+        );
+
+        let env_args = base_args("https://example.com/hook-env");
+        {
+            let mut out = env.output();
+            cmd_subscribe_with_env(
+                &db,
+                &env_args,
+                Some("ai:alice"),
+                Some(OsString::from("  env-secret-10791 \n")),
+                &mut out,
+            )
+            .expect("env fallback ok");
+        }
+        assert_eq!(
+            resolve_subscribe_secret_from(&env_args, Some(OsString::from("  env-secret-10791 \n")))
+                .expect("resolve")
+                .as_deref(),
+            Some("env-secret-10791")
+        );
+        assert!(
+            resolve_subscribe_secret_from(&env_args, Some(OsString::from("   ")))
+                .expect("blank env")
+                .is_none()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn subscribe_cli_secret_file_refuses_lax_perms_symlink_and_bad_env_10791() {
+        use std::os::unix::ffi::OsStringExt as _;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        let dir = db.parent().expect("db parent");
+
+        let lax = dir.join("lax.key");
+        std::fs::write(&lax, "CANARY_SECRET_10791").expect("write lax");
+        std::fs::set_permissions(&lax, std::fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+        let err = cmd_subscribe_with_env(
+            &db,
+            &SubscribeArgs {
+                secret_file: Some(lax.clone()),
+                ..base_args("https://example.com/hook")
+            },
+            Some("ai:alice"),
+            None,
+            &mut env.output(),
+        )
+        .expect_err("lax perms must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("lax permissions"), "got: {msg}");
+        assert!(!msg.contains("CANARY_SECRET_10791"), "must not leak secret");
+
+        let real = dir.join("real.key");
+        write_mode_600(&real, "CANARY_SYMLINK_10791");
+        let link = dir.join("link.key");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+        let err = cmd_subscribe_with_env(
+            &db,
+            &SubscribeArgs {
+                secret_file: Some(link),
+                ..base_args("https://example.com/hook")
+            },
+            Some("ai:alice"),
+            None,
+            &mut env.output(),
+        )
+        .expect_err("symlink must fail");
+        assert!(err.to_string().contains("symlink"), "got: {err}");
+
+        let empty = dir.join("empty.key");
+        write_mode_600(&empty, "   \n");
+        let err = resolve_subscribe_secret_from(
+            &SubscribeArgs {
+                secret_file: Some(empty),
+                ..base_args("https://example.com/hook")
+            },
+            None,
+        )
+        .expect_err("empty file must fail");
+        assert!(err.to_string().contains("empty"), "got: {err}");
+
+        let bad_env = OsString::from_vec(vec![0xff, 0xfe]);
+        let err =
+            resolve_subscribe_secret_from(&base_args("https://example.com/hook"), Some(bad_env))
+                .expect_err("non-UTF-8 env must fail closed");
+        assert!(err.to_string().contains(SUBSCRIBE_SECRET_ENV), "got: {err}");
+        assert!(!db.exists(), "secret validation must happen before DB open");
     }
 }
