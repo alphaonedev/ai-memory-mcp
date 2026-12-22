@@ -812,18 +812,6 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "test cleanup drops its own scratch PG database",
     ),
     (
-        "src/identity/replay.rs",
-        "cache_hit_with_a_lost_row_is_a_replay_9192",
-        1,
-        "test drops replay table in its own temp database (#9192)",
-    ),
-    (
-        "src/identity/replay.rs",
-        "store_outage_is_unavailable_for_cached_and_new_nonces_9192",
-        1,
-        "test drops replay table in its own temp database (#9192)",
-    ),
-    (
         "src/portability/import_lineage_rebind_10027_tests.rs",
         "unreadable_prior_state_source_is_refused_10027",
         1,
@@ -1038,6 +1026,18 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "restore_age_extension",
         1,
         "test drops the AGE graph schema it orphaned",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/identity_replay_sqlite.rs",
+        "cache_hit_with_a_lost_row_is_a_replay_9192",
+        1,
+        "test drops replay table in its own temp database (#9192)",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/identity_replay_sqlite.rs",
+        "store_outage_is_unavailable_for_cached_and_new_nonces_9192",
+        1,
+        "test drops replay table in its own temp database (#9192)",
     ),
     (
         "tests/it_pg_pool_kg_engine/lineage_schema_masks_loss_3172.rs",

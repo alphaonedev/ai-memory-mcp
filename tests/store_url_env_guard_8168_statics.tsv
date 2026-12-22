@@ -209,8 +209,6 @@ src/identity/mod.rs	DISCRIMINATOR	once: value computed once; no lock is held aft
 src/identity/mod.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (#1772 — crate-wide, test-only process serialization guard for any test that mutates `AI_MEMORY_AGENT_ID` ...)
 src/identity/mod.rs	OVERRIDE	thread-local: thread-local state; orders nothing across threads (`None` = seam DISARMED (fall through to the real environment).)
 src/identity/session_signer.rs	SESSION_SIGNER	once: value computed once; no lock is held after init (The process-global signer.)
-src/identity/session_signer_attested_10379_tests.rs	SERIAL_10379	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
-src/identity/session_signer_attested_10379_tests.rs	STAMP_REQUIRE_SEEN_10379	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/identity/test_key_dir.rs	ARMED	atomic: atomic value; single atomic operations, not a lock over the environment
 src/identity/test_key_dir.rs	CLI_BINARY	atomic: atomic value; single atomic operations, not a lock over the environment
 src/identity/test_key_dir.rs	DIRECTORY	once: value computed once; no lock is held after init
@@ -574,6 +572,8 @@ tests/it_sqlite_auth_identity/principal_binding_3363.rs	ENV_GUARD	lock: test-bin
 tests/it_sqlite_auth_identity/role_grounding_http_8443.rs	ENV_LOCK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 tests/it_sqlite_auth_identity/security_admin_wildcard_980.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-wide guard for env-var mutations under parallel cargo test.)
 tests/it_sqlite_auth_identity/security_authz_isolation_cluster.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-global async mutex — several tests mutate process-wide env vars (attestation-required, peer ...)
+tests/it_sqlite_auth_identity/session_signer_attested_10379.rs	SERIAL_10379	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
+tests/it_sqlite_auth_identity/session_signer_attested_10379.rs	STAMP_REQUIRE_SEEN_10379	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 tests/it_sqlite_auth_identity/tls_import_daemon_3709.rs	SANDBOX_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Both cells write into the ONE process sandbox:)
 tests/it_sqlite_auth_identity/transit_encryption_3709_lib.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-wide lock for the env-reading token matrix.)
 tests/it_sqlite_auth_identity/trust_propagation_1958_1959.rs	FLAG_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads

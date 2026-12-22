@@ -97,45 +97,6 @@ impl DeferredAuditSink for AlwaysErrorSink {
     }
 }
 
-pub(super) struct PanicAfterCommitSqliteSink {
-    pub(super) inner: SqliteSignedEventsSink,
-    pub(super) calls: Arc<AtomicU64>,
-}
-
-pub(super) struct PanicBeforeCommitSqliteSink {
-    pub(super) inner: SqliteSignedEventsSink,
-    pub(super) calls: Arc<AtomicU64>,
-}
-
-impl DeferredAuditSink for PanicBeforeCommitSqliteSink {
-    fn append(&mut self, event: &DeferredAuditEvent) -> Result<AppendOutcome> {
-        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
-            panic!("injected panic before SQLite commit");
-        }
-        self.inner.append(event)
-    }
-
-    fn append_retry(&mut self, event: &DeferredAuditEvent) -> Result<AppendOutcome> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.inner.append_retry(event)
-    }
-}
-
-impl DeferredAuditSink for PanicAfterCommitSqliteSink {
-    fn append(&mut self, event: &DeferredAuditEvent) -> Result<AppendOutcome> {
-        let outcome = self.inner.append(event)?;
-        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
-            panic!("injected panic after durable SQLite commit");
-        }
-        Ok(outcome)
-    }
-
-    fn append_retry(&mut self, event: &DeferredAuditEvent) -> Result<AppendOutcome> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.inner.append_retry(event)
-    }
-}
-
 /// #7281 (TEST-01): the first ancestor of `start` (itself included) that the
 /// production spool guard would reject, with its mode. Uses
 /// `spool_ancestor_permissions_trusted`, the production predicate, so the

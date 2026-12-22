@@ -150,6 +150,7 @@ pub(crate) mod record_stop_gate;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod record_stop_gate_test_support {
+    pub use super::checkpoint_sql::insert_gated as insert_checkpoint_gated;
     use std::path::{Path, PathBuf};
 
     pub use super::record_stop_gate::{

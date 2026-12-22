@@ -1987,7 +1987,6 @@ const GOVERNANCE_SPLIT_CEILINGS: &[(&str, usize)] = &[
     ("audit/claimed_ident_9390_tests.rs", 72),
     ("audit/constants.rs", 212),
     ("audit/forensic_io.rs", 360),
-    ("audit/head_anchor_scan_bound_10384_tests.rs", 225),
     ("audit/integrity.rs", 326),
     ("audit/keys.rs", 549),
     ("audit/payload.rs", 521),

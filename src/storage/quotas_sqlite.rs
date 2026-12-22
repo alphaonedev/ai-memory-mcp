@@ -626,6 +626,21 @@ pub(crate) fn check_and_record_storage_only_in_transaction(
     Ok(())
 }
 
+/// Test-only wrapper around [`check_and_record_storage_only_in_transaction`].
+///
+/// # Errors
+/// Returns a quota refusal or a database error. Requires an active transaction.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn check_and_record_storage_only_in_transaction_for_test(
+    conn: &Connection,
+    agent_id: &str,
+    namespace: &str,
+    bytes: i64,
+) -> std::result::Result<(), QuotaCheckError> {
+    check_and_record_storage_only_in_transaction(conn, agent_id, namespace, bytes)
+}
+
 /// FBL-12 (v1.0.0 pre-ship 3x7) — charge the positive storage-byte
 /// GROWTH of a content-growing UPDATE against the row owner's
 /// per-namespace storage cap.

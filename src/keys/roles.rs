@@ -369,59 +369,6 @@ mod tests {
         }
     }
 
-    /// F1 — `owner.priv` present, `owner.pub` absent (the half-state the
-    /// rejected cut's `init_owner … unwrap_or(false)` minted OVER): the
-    /// private half is never overwritten; the public half is re-derived.
-    /// The mirror half-state (`owner.pub` without `owner.priv`) is refused,
-    /// not re-minted, by the primitive itself.
-    #[test]
-    fn f1_owner_priv_half_state_is_never_overwritten_3717() {
-        let tmp = sandbox();
-        let agent = agent("f1");
-        let _env = crate::test_support::env_lock();
-        let (cfg, _) = mint_complete(tmp.path(), &agent);
-        let owner_priv = std::fs::read(tmp.path().join("owner.priv")).unwrap();
-        let owner_pub = std::fs::read(tmp.path().join("owner.pub")).unwrap();
-        std::fs::remove_file(tmp.path().join("owner.pub")).unwrap();
-        let p = singleton(tmp.path(), &agent, &cfg);
-        assert_eq!(
-            p.role(RoleId::CapabilityOwner).state,
-            RoleState::Partial(Partial::Recoverable)
-        );
-        let pl = plan(&p, &PlanOptions::default());
-        assert_eq!(pl.step(RoleId::CapabilityOwner).action, Action::Repair);
-        execute(&p, &pl, &PlanOptions::default()).unwrap();
-        assert_eq!(
-            std::fs::read(tmp.path().join("owner.priv")).unwrap(),
-            owner_priv,
-            "F1: owner.priv untouched"
-        );
-        assert_eq!(
-            std::fs::read(tmp.path().join("owner.pub")).unwrap(),
-            owner_pub,
-            "F1: owner.pub re-derived from the surviving private half"
-        );
-        std::fs::remove_file(tmp.path().join("owner.pub")).unwrap();
-        crate::cli::capability::init_owner(tmp.path()).unwrap();
-        assert_eq!(
-            std::fs::read(tmp.path().join("owner.priv")).unwrap(),
-            owner_priv
-        );
-        assert_eq!(
-            std::fs::read(tmp.path().join("owner.pub")).unwrap(),
-            owner_pub
-        );
-        std::fs::remove_file(tmp.path().join("owner.priv")).unwrap();
-        let err = crate::cli::capability::init_owner(tmp.path())
-            .err()
-            .expect("public-only owner refused");
-        assert!(
-            format!("{err:#}").contains("without its private half"),
-            "{err:#}"
-        );
-        assert!(!tmp.path().join("owner.priv").exists(), "nothing minted");
-    }
-
     /// F2 — `<agent>.x25519.priv` lost, `.pub` (and the escrow) present:
     /// refused before any write; the `.pub` is untouched; the remedy names
     /// `keys recover`.

@@ -130,6 +130,12 @@ use std::sync::OnceLock;
 
 use anyhow::{Result, bail};
 
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+#[must_use]
+pub fn is_truthy_for_test(v: &str) -> bool {
+    is_truthy(v)
+}
 use floors::{
     cert_peer_binding_meets_floor, governance_fail_open_hatch_meets_floor,
     lax_perms_hatch_meets_floor, mtls_agent_binding_meets_floor, permissions_mode_meets_floor,

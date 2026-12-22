@@ -795,10 +795,6 @@ fn journal_replay_preserves_admission_order_not_occurrence_hash_order() {
 }
 
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "integration child: re-runs this test binary inside an env-cleared disk-backed sandbox to prove cross-process recovery serialization (#10176)"
-)]
 fn journal_recovery_serializes_occurrence_and_legacy_claims_across_processes() {
     const ROLE_ENV: &str = "AI_MEMORY_TEST_RECOVERY_ROLE";
     const JOURNAL_ENV: &str = "AI_MEMORY_TEST_RECOVERY_JOURNAL";
@@ -841,145 +837,32 @@ fn journal_recovery_serializes_occurrence_and_legacy_claims_across_processes() {
     journal.append(&legacy).unwrap();
     drop(journal);
 
-    struct ChildGuard(Option<std::process::Child>);
-    impl Drop for ChildGuard {
-        fn drop(&mut self) {
-            if let Some(mut child) = self.0.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
-    }
-    let read_lossy = |path: &Path| {
-        std::fs::read(path)
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default()
-    };
-    let wait_child_bounded =
-        |guard: &mut ChildGuard, what: &str, stdout_path: &Path, stderr_path: &Path| {
-            let timeout = std::time::Duration::from_secs(30);
-            let deadline = std::time::Instant::now() + timeout;
-            loop {
-                let child = guard.0.as_mut().expect("child still owned");
-                match child.try_wait() {
-                    Ok(Some(status)) => {
-                        guard.0.take();
-                        let stdout = read_lossy(stdout_path);
-                        let stderr = read_lossy(stderr_path);
-                        assert!(
-                            status.success(),
-                            "{what} failed ({status}):\nstdout:\n{stdout}\nstderr:\n{stderr}"
-                        );
-                        return;
-                    }
-                    Ok(None) if std::time::Instant::now() < deadline => {
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                    }
-                    Ok(None) => {
-                        let mut child = guard.0.take().expect("child still owned");
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        let stdout = read_lossy(stdout_path);
-                        let stderr = read_lossy(stderr_path);
-                        panic!(
-                            "{what} timed out after {timeout:?} (#3140):\n\
-                             stdout:\n{stdout}\nstderr:\n{stderr}"
-                        );
-                    }
-                    Err(err) => {
-                        let stdout = read_lossy(stdout_path);
-                        let stderr = read_lossy(stderr_path);
-                        panic!(
-                            "{what} try_wait failed: {err}\n\
-                             stdout:\n{stdout}\nstderr:\n{stderr}"
-                        );
-                    }
-                }
-            }
-        };
-
-    let exe = std::env::current_exe().expect("current_exe");
     let spawn_child = |role: &str| {
-        let home = dir.join(format!("home-{role}"));
-        let xdg_config = home.join(".config");
-        let tmp = dir.join(format!("tmp-{role}"));
-        let keys = dir.join(format!("keys-{role}"));
-        let witness = dir.join(format!("witness-{role}"));
-        for p in [&home, &xdg_config, &tmp, &keys, &witness] {
-            crate::key_dir_sandbox::mkdir_0700(p);
-        }
-        let stdout_path = dir.join(format!("stdout-{role}.log"));
-        let stderr_path = dir.join(format!("stderr-{role}.log"));
-        let stdout_file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&stdout_path)
-            .expect("create child stdout log");
-        let stderr_file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&stderr_path)
-            .expect("create child stderr log");
         let ready = dir.join(format!("ready-{role}"));
         let release = dir.join(format!("release-{role}"));
         let result = dir.join(format!("result-{role}"));
         let started = dir.join(format!("started-{role}"));
-        let mut cmd = std::process::Command::new(&exe);
-        cmd.env_clear()
-            .args([
-                "--exact",
-                "deferred_audit_sink_recovery::journal_recovery_serializes_occurrence_and_legacy_claims_across_processes",
-                "--nocapture",
-            ])
-            .env("HOME", &home)
-            .env("XDG_CONFIG_HOME", &xdg_config)
-            .env("TMPDIR", &tmp)
-            .env("AI_MEMORY_KEY_DIR", &keys)
-            .env("AI_MEMORY_WITNESS_KEY_DIR", &witness)
-            .env(ai_memory::identity::test_key_dir::TEST_KEY_GUARD_ENV, "1")
-            .env(ROLE_ENV, role)
-            .env(JOURNAL_ENV, &journal_path)
-            .env(DB_ENV, &db_path)
-            .env(RESULT_ENV, &result)
-            .env(STARTED_ENV, &started)
-            .env(READY_ENV, &ready)
-            .env(RELEASE_ENV, &release)
-            .stdout(stdout_file)
-            .stderr(stderr_file);
-        if let Some(path) = std::env::var_os("PATH") {
-            cmd.env("PATH", path);
-        }
-        let child = ChildGuard(Some(cmd.spawn().unwrap()));
-        (
-            child,
-            started,
-            ready,
-            release,
-            result,
-            stdout_path,
-            stderr_path,
-        )
+        let child = crate::isolated_child::spawn_role_child(
+            "deferred_audit_sink_recovery::journal_recovery_serializes_occurrence_and_legacy_claims_across_processes",
+            dir,
+            ROLE_ENV,
+            role,
+            &[
+                (JOURNAL_ENV, &journal_path),
+                (DB_ENV, &db_path),
+                (RESULT_ENV, &result),
+                (STARTED_ENV, &started),
+                (READY_ENV, &ready),
+                (RELEASE_ENV, &release),
+            ],
+        );
+        (child, started, ready, release, result)
     };
-    let (
-        mut first,
-        first_started,
-        first_ready,
-        first_release,
-        first_result,
-        first_stdout,
-        first_stderr,
-    ) = spawn_child("first");
+    let (mut first, first_started, first_ready, first_release, first_result) = spawn_child("first");
     wait_for_test_path(&first_started);
     wait_for_test_path(&first_ready);
-    let (
-        mut second,
-        second_started,
-        second_ready,
-        second_release,
-        second_result,
-        second_stdout,
-        second_stderr,
-    ) = spawn_child("second");
+    let (mut second, second_started, second_ready, second_release, second_result) =
+        spawn_child("second");
     wait_for_test_path(&second_started);
     std::thread::sleep(std::time::Duration::from_millis(250));
     assert!(
@@ -987,19 +870,15 @@ fn journal_recovery_serializes_occurrence_and_legacy_claims_across_processes() {
         "a second recovery must not snapshot while the first claim is active"
     );
     std::fs::write(&first_release, b"release").unwrap();
-    wait_child_bounded(
-        &mut first,
+    first.wait_success(
+        crate::isolated_child::DEFAULT_CHILD_TIMEOUT,
         "first recovery claim",
-        &first_stdout,
-        &first_stderr,
     );
     wait_for_test_path(&second_ready);
     std::fs::write(&second_release, b"release").unwrap();
-    wait_child_bounded(
-        &mut second,
+    second.wait_success(
+        crate::isolated_child::DEFAULT_CHILD_TIMEOUT,
         "second recovery claim",
-        &second_stdout,
-        &second_stderr,
     );
 
     let recovered: usize = [&first_result, &second_result]

@@ -21,6 +21,10 @@ mod cfg_test_modules;
 mod home_sandbox;
 
 #[allow(unused_imports)]
+#[path = "../common/isolated_child.rs"]
+mod isolated_child;
+
+#[allow(unused_imports)]
 #[path = "../common/key_dir_sandbox.rs"]
 mod key_dir_sandbox;
 
@@ -130,6 +134,7 @@ mod encryption_at_rest;
 mod encryption_at_rest_trim_3621;
 mod encryption_key_absent_3718;
 mod encryption_key_absent_3718_head;
+mod encryption_scope_sqlite;
 #[allow(clippy::needless_update)]
 #[allow(clippy::doc_markdown)]
 mod encryption_upsert_key_2383;
@@ -153,6 +158,9 @@ mod http_per_agent_key_route_gate_2044;
 #[allow(clippy::doc_markdown)]
 mod i4_memory_replay_authz;
 mod identity_attest_v2_sqlite;
+mod identity_hub_delegation_wire;
+mod identity_lockout_sqlite;
+mod identity_replay_sqlite;
 #[cfg(feature = "sal")]
 mod import_attestation_3421;
 #[allow(clippy::needless_pass_by_value)]
@@ -163,7 +171,9 @@ mod key_dir_isolation_3355;
 #[cfg(unix)]
 mod key_dir_posture_3198;
 mod keys_escrow_recovery_3717;
+mod keys_roles_cli;
 mod list_pending_owner_gate_958;
+mod loopback_key_bootstrap_sqlite;
 mod memory_scope_count_invariant;
 mod migration_core_relation_refusal_3113;
 mod mtls_agent_binding_8357;
@@ -217,6 +227,9 @@ mod security_admin_wildcard_980;
 #[allow(clippy::doc_markdown)]
 mod security_authz_isolation_cluster;
 mod security_reserved_agent_ids_977;
+mod session_signer_attested_10379;
+mod session_signer_reseal_10379;
+mod session_signer_sqlite;
 mod shared_key_nonblank_9354;
 mod signable_write_v2_golden;
 #[allow(clippy::needless_update)]

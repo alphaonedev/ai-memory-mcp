@@ -1,22 +1,36 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Unit tests for [`super`] (`#9926`, `#10012`, `#10083` M2 stdio MCP session signer).
-//!
-//! Split into a sibling `*_tests.rs` file so the `#8950` raw-write census
-//! counts only production sites in `src/identity/session_signer.rs`.
+//! Moved from `ai_memory::identity::session_signer::tests` (#10749 Phase 3c):
+//! `#9926`, `#10012`, `#10083` M2 stdio MCP session signer tests.
 
-use super::*;
+use ai_memory::identity::keypair::{AgentKeypair, encode_public_base64};
+use ai_memory::identity::session_signer::test_support::{
+    SealDefect, StoredSealCheck, install_for_test, new_signer, open_refusal, read_session_key,
+    side_row_decision, verify_row_seal_with,
+};
+use ai_memory::identity::session_signer::{
+    REFUSE_LENGTH, REFUSE_MISSING, REFUSE_NOT_REGULAR, REFUSE_OPEN, REFUSE_SYMLINK,
+    SIDE_ROW_STRICT_REFUSAL, SideRowSigner,
+};
+use ai_memory::models::Memory;
+
+pub(super) fn run_isolated_child_or_spawn(exact_path: &str) -> bool {
+    crate::isolated_child::run_isolated_child_or_spawn(
+        exact_path,
+        "session-signer-child-",
+        crate::isolated_child::DEFAULT_CHILD_TIMEOUT,
+        "1 passed; 0 failed",
+    )
+}
 
 /// Per-session key isolation: the signer covers exactly its own agent.
-/// No stdio funnel reaches `covers` with a foreign agent (the identity
-/// layer refuses the mismatch first), so this guard is pinned here.
 #[test]
 fn signer_covers_only_its_session_agent_9926() {
-    let signer = SessionSigner {
-        agent_id: "agent-a-9926".to_string(),
-        keypair: crate::identity::keypair::generate("agent-a-9926").expect("keypair"),
-    };
+    let signer = new_signer(
+        "agent-a-9926",
+        ai_memory::identity::keypair::generate("agent-a-9926").expect("keypair"),
+    );
     assert!(signer.covers("agent-a-9926"));
     for other in [
         "agent-b-9926",
@@ -52,11 +66,7 @@ fn open_refusal_maps_each_kind_9926() {
 
 #[test]
 fn read_session_key_refuses_wrong_lengths_9926() {
-    let dir = tempfile::tempdir_in(
-        std::env::var_os("TMPDIR")
-            .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from),
-    )
-    .expect("tempdir");
+    let dir = crate::isolated_child::scratch_tempdir("session-signer-keylen-");
     for len in [0usize, 1, 31, 33, 64, 4096] {
         let path = dir.path().join(format!("k{len}"));
         std::fs::write(&path, vec![7u8; len]).expect("write");
@@ -95,8 +105,7 @@ enum SideExpect {
 }
 
 /// #10012: the full truth table of the side-row signer decision over
-/// (signer installed?, side row's agent, strict mode). The expected column
-/// is written by hand; the refusal is the exact text.
+/// (signer installed?, side row's agent, strict mode).
 #[test]
 fn side_row_decision_truth_table_10012() {
     const ROWS: [(bool, &str, bool, SideExpect); 8] = [
@@ -124,11 +133,8 @@ fn side_row_decision_truth_table_10012() {
         ),
         (true, SIDE_OTHER_AGENT_10012, true, SideExpect::Refused),
     ];
-    let kp = crate::identity::keypair::generate(SIDE_SESSION_AGENT_10012).expect("keypair");
-    let signer = SessionSigner {
-        agent_id: SIDE_SESSION_AGENT_10012.to_string(),
-        keypair: kp.clone(),
-    };
+    let kp = ai_memory::identity::keypair::generate(SIDE_SESSION_AGENT_10012).expect("keypair");
+    let signer = new_signer(SIDE_SESSION_AGENT_10012, kp.clone());
     let session_public = encode_public_base64(&kp.public);
     for (installed, agent, strict, expected) in ROWS {
         let what = format!("installed={installed} agent={agent} strict={strict}");
@@ -155,20 +161,17 @@ fn side_row_decision_truth_table_10012() {
 
 const OPEN_ARM_AGENT_10012: &str = "agent-open-arm-10012";
 
-/// #10012: a connection opened AFTER the signer is installed (the
-/// governance and backfill connections of the stdio server, any later
-/// `db::open`) is armed by `storage::connection::open` itself, so a
-/// session-agent row written through it is stored sealed. Runs alone in a
-/// child process because the signer is process-wide.
+/// #10012: a connection opened AFTER the signer is installed is armed by
+/// `storage::connection::open` itself, so a session-agent row written through
+/// it is stored sealed.
 #[test]
 fn every_later_db_open_seals_session_rows_10012() {
     use base64::Engine as _;
-    if crate::test_support::run_env_isolated_child_or_spawn(
-        "identity::session_signer::tests::every_later_db_open_seals_session_rows_10012",
+    if run_isolated_child_or_spawn(
+        "session_signer_sqlite::every_later_db_open_seals_session_rows_10012",
     ) {
         return;
     }
-    // Security LOW-1: the child never sees the operator's home.
     let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("child HOME"));
     let config = std::path::PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").expect("child XDG"));
     let sandbox_root = std::env::temp_dir()
@@ -179,27 +182,25 @@ fn every_later_db_open_seals_session_rows_10012() {
         home == sandbox_root.join("home") && config == home.join(".config"),
         "child HOME {home:?} / XDG_CONFIG_HOME {config:?} are not the isolated per-run dir"
     );
-    let kp = crate::identity::keypair::generate(OPEN_ARM_AGENT_10012).expect("keypair");
-    // #10171: provision the agent's public key in the child's isolated
-    // out-of-database trust anchor (empty key dir is now refused fail-closed).
+    let kp = ai_memory::identity::keypair::generate(OPEN_ARM_AGENT_10012).expect("keypair");
     let anchor_dir =
-        crate::identity::keypair::resolved_default_key_dir_path().expect("child key dir");
-    crate::identity::keypair::save(&kp, &anchor_dir).expect("anchor keypair");
-    // Registered and bound before the signer exists, as the stdio boot
-    // requires (REFUSE_UNBOUND); the write goes through a LATER open.
-    let dir = tempfile::tempdir().expect("tempdir");
+        ai_memory::identity::session_signer::test_support::resolved_default_key_dir_path()
+            .expect("child key dir");
+    ai_memory::identity::keypair::save(&kp, &anchor_dir).expect("anchor keypair");
+    let dir = tempfile::tempdir_in(std::env::temp_dir()).expect("tempdir");
     let path = dir.path().join("open-arm-10012.db");
     {
-        let boot = crate::db::open(&path).expect("boot open");
-        crate::db::register_agent(&boot, OPEN_ARM_AGENT_10012, "nhi", &[]).expect("register");
-        crate::db::bind_agent_pubkey_with_keypair(&boot, OPEN_ARM_AGENT_10012, &kp).expect("bind");
+        let boot = ai_memory::db::open(&path).expect("boot open");
+        ai_memory::db::register_agent(&boot, OPEN_ARM_AGENT_10012, "nhi", &[]).expect("register");
+        ai_memory::db::bind_agent_pubkey_with_keypair(&boot, OPEN_ARM_AGENT_10012, &kp)
+            .expect("bind");
     }
     assert_eq!(
-        install_for_lib_test(OPEN_ARM_AGENT_10012, kp.clone()),
+        install_for_test(OPEN_ARM_AGENT_10012, kp.clone()),
         OPEN_ARM_AGENT_10012
     );
-    let conn = crate::db::open(&path).expect("open after install");
-    let now = crate::identity::attest::now_attestable_rfc3339();
+    let conn = ai_memory::db::open(&path).expect("open after install");
+    let now = ai_memory::identity::attest::now_attestable_rfc3339();
     let mem = Memory {
         id: uuid::Uuid::new_v4().to_string(),
         namespace: "open-arm-10012".to_string(),
@@ -207,23 +208,23 @@ fn every_later_db_open_seals_session_rows_10012() {
         content: "written through a later connection".to_string(),
         created_at: now.clone(),
         updated_at: now,
-        metadata: serde_json::json!({ crate::META_KEY_AGENT_ID: OPEN_ARM_AGENT_10012 }),
+        metadata: serde_json::json!({ ai_memory::META_KEY_AGENT_ID: OPEN_ARM_AGENT_10012 }),
         ..Memory::default()
     };
-    let id = crate::db::insert(&conn, &mem).expect("insert");
-    let row = crate::db::get(&conn, &id).expect("read").expect("row");
+    let id = ai_memory::db::insert(&conn, &mem).expect("insert");
+    let row = ai_memory::db::get(&conn, &id).expect("read").expect("row");
     assert_eq!(
-        row.metadata[crate::models::field_names::ATTEST_LEVEL].as_str(),
+        row.metadata[ai_memory::models::field_names::ATTEST_LEVEL].as_str(),
         Some("agent_attested"),
         "attest_level of a row written through a later db::open"
     );
-    let stored = row.metadata[crate::models::field_names::WRITE_SIGNATURE]
+    let stored = row.metadata[ai_memory::models::field_names::WRITE_SIGNATURE]
         .as_str()
         .expect("write_signature");
     let stored = base64::engine::general_purpose::STANDARD
         .decode(stored)
         .expect("base64 signature");
-    let expected = crate::identity::attest::sign_memory_write(&kp, &row, OPEN_ARM_AGENT_10012)
+    let expected = ai_memory::identity::attest::sign_memory_write(&kp, &row, OPEN_ARM_AGENT_10012)
         .expect("re-sign stored row");
     assert_eq!(stored, expected, "signature over the stored row");
 }
@@ -246,203 +247,27 @@ fn sealed_memory_10111(
         created_at: created_at.to_string(),
         updated_at: updated_at.to_string(),
         metadata: serde_json::json!({
-            crate::META_KEY_AGENT_ID: owner,
-            crate::models::field_names::ATTEST_LEVEL:
-                crate::identity::verify::AttestLevel::AgentAttested.as_str(),
+            ai_memory::META_KEY_AGENT_ID: owner,
+            ai_memory::models::field_names::ATTEST_LEVEL:
+                ai_memory::identity::verify::AttestLevel::AgentAttested.as_str(),
         }),
         ..Memory::default()
     };
-    let sig =
-        crate::identity::attest::sign_memory_write(signer, &mem, owner).expect("sign test memory");
-    crate::identity::attest::persist_write_signature(&mut mem, &sig);
+    let sig = ai_memory::identity::attest::sign_memory_write(signer, &mem, owner)
+        .expect("sign test memory");
+    ai_memory::identity::attest::persist_write_signature(&mut mem, &sig);
     mem
 }
 
-/// #10111: `verify_row_seal_with` verifies seals made under a retired key
-/// within its anchored validity window after rotation, accepts lawful
-/// post-rotation re-seals under the new key (where `created_at` stays old
-/// and `updated_at` is in the new key's window), and reports the exact
-/// named [`SealDefect`] for out-of-range retired/pre-activation keys,
-/// missing/unanchored keys, cross-agent keys, bad timestamps, malformed
-/// signatures, and unanchored trust anchors — never falling back to the
-/// current key or any database key.
-#[test]
-fn stored_seal_verifies_retired_key_and_rejects_out_of_range_and_unanchored_10111() {
-    use crate::storage::row_attest::anchor::{AnchorLoad, TrustAnchor, Unanchored};
-    use crate::storage::row_attest::key_id_of;
+fn assert_seal_defect_cases_10111(
+    pre: &Memory,
+    anchor: &ai_memory::storage::row_attest::anchor::AnchorLoad,
+    k_old: &AgentKeypair,
+    id_old: String,
+    ts_before: &str,
+) {
+    use ai_memory::storage::row_attest::anchor::{AnchorLoad, Unanchored};
 
-    const T_ROT: i64 = 1_750_000_000;
-    let ts_before = crate::identity::attest::canonical_created_at_stamp(
-        chrono::DateTime::from_timestamp(T_ROT - 60, 0).expect("ts_before"),
-    );
-    let ts_exact = crate::identity::attest::canonical_created_at_stamp(
-        chrono::DateTime::from_timestamp(T_ROT, 0).expect("ts_exact"),
-    );
-    let ts_after = crate::identity::attest::canonical_created_at_stamp(
-        chrono::DateTime::from_timestamp(T_ROT + 60, 0).expect("ts_after"),
-    );
-    let ts_before = ts_before.as_str();
-    let ts_exact = ts_exact.as_str();
-    let ts_after = ts_after.as_str();
-
-    let k_old = crate::identity::keypair::generate(SEAL_ROT_AGENT_10111).expect("k_old");
-    let k_new = crate::identity::keypair::generate(SEAL_ROT_AGENT_10111).expect("k_new");
-    let k_other = crate::identity::keypair::generate(SEAL_OTHER_AGENT_10111).expect("k_other");
-    let k_unanchored =
-        crate::identity::keypair::generate(SEAL_ROT_AGENT_10111).expect("k_unanchored");
-
-    let id_old = key_id_of(&k_old.public);
-    let id_new = key_id_of(&k_new.public);
-    let id_other = key_id_of(&k_other.public);
-
-    let anchor = AnchorLoad::Anchored(TrustAnchor::for_test(
-        "test-anchor-10111",
-        &[
-            (SEAL_ROT_AGENT_10111, k_old.public, None, Some(T_ROT)),
-            (SEAL_ROT_AGENT_10111, k_new.public, Some(T_ROT), None),
-            (SEAL_OTHER_AGENT_10111, k_other.public, None, None),
-        ],
-    ));
-
-    // 1. Pre-rotation seal under retired K_old verifies after rotation.
-    let pre = sealed_memory_10111(SEAL_ROT_AGENT_10111, &k_old, ts_before, ts_before);
-    assert_eq!(
-        verify_row_seal_with(&pre, &anchor),
-        StoredSealCheck::Verified {
-            key_id: id_old.clone(),
-        },
-        "retired K_old inside [None, T_ROT] must verify"
-    );
-
-    // 2. Exact retirement boundary timestamp is inclusive (matches anchor::key_for).
-    let boundary = sealed_memory_10111(SEAL_ROT_AGENT_10111, &k_old, ts_exact, ts_exact);
-    assert_eq!(
-        verify_row_seal_with(&boundary, &anchor),
-        StoredSealCheck::Verified {
-            key_id: id_old.clone(),
-        },
-        "retired K_old at exact retirement second must verify"
-    );
-
-    // 3. Retired K_old dated AFTER retirement is named OutOfRange defect.
-    let post_retired = sealed_memory_10111(SEAL_ROT_AGENT_10111, &k_old, ts_after, ts_after);
-    let expected_oor = SealDefect::OutOfRange {
-        key_id: id_old.clone(),
-        valid_from: None,
-        valid_to: Some(T_ROT),
-    };
-    assert_eq!(
-        verify_row_seal_with(&post_retired, &anchor),
-        StoredSealCheck::Defect(expected_oor.clone()),
-        "K_old seal dated after retirement must be exact OutOfRange defect"
-    );
-    assert_eq!(
-        expected_oor.to_string(),
-        format!(
-            "write seal key_id {id_old} used outside its anchored validity (from None to Some({T_ROT}))"
-        )
-    );
-
-    // 4. Tampering updated_at backward never lets a post-retirement K_old seal pass.
-    let backdated_upd = sealed_memory_10111(SEAL_ROT_AGENT_10111, &k_old, ts_after, ts_before);
-    assert_eq!(
-        verify_row_seal_with(&backdated_upd, &anchor),
-        StoredSealCheck::Defect(expected_oor),
-        "tampered updated_at < created_at must never bypass retirement bound"
-    );
-
-    // 5. Post-rotation non-signed-column update (updated_at > T_ROT, seal still K_old).
-    let non_signed_upd = sealed_memory_10111(SEAL_ROT_AGENT_10111, &k_old, ts_before, ts_after);
-    assert_eq!(
-        verify_row_seal_with(&non_signed_upd, &anchor),
-        StoredSealCheck::Verified {
-            key_id: id_old.clone(),
-        },
-        "non-signed update after rotation preserves K_old seal validity"
-    );
-
-    // 6. Post-rotation new row under K_new verifies.
-    let fresh_new = sealed_memory_10111(SEAL_ROT_AGENT_10111, &k_new, ts_after, ts_after);
-    assert_eq!(
-        verify_row_seal_with(&fresh_new, &anchor),
-        StoredSealCheck::Verified {
-            key_id: id_new.clone(),
-        },
-        "current K_new inside [T_ROT, None] must verify"
-    );
-
-    // 7. Lawful post-rotation re-seal of a pre-rotation row (`created_at < T_ROT`):
-    // verified regardless of unsigned `updated_at` (#10170 / #10174 — lower bound
-    // `valid_from` is not enforced until reseal instant is inside `SignableWrite`).
-    let resealed_new = sealed_memory_10111(SEAL_ROT_AGENT_10111, &k_new, ts_before, ts_after);
-    assert_eq!(
-        verify_row_seal_with(&resealed_new, &anchor),
-        StoredSealCheck::Verified {
-            key_id: id_new.clone(),
-        },
-        "post-rotation K_new re-seal preserving created_at must verify"
-    );
-    let mut resealed_same_upd = resealed_new;
-    resealed_same_upd.updated_at = ts_before.to_string();
-    assert_eq!(
-        verify_row_seal_with(&resealed_same_upd, &anchor),
-        StoredSealCheck::Verified { key_id: id_new },
-        "verdict must not depend on unsigned updated_at (#10170)"
-    );
-
-    // 9. Retired key removed from anchor (only K_new present): named UnknownKey, no fallback.
-    let current_only = AnchorLoad::Anchored(TrustAnchor::for_test(
-        "current-only-10111",
-        &[(SEAL_ROT_AGENT_10111, k_new.public, Some(T_ROT), None)],
-    ));
-    assert_eq!(
-        verify_row_seal_with(&pre, &current_only),
-        StoredSealCheck::Defect(SealDefect::UnknownKey {
-            agent_id: SEAL_ROT_AGENT_10111.to_string(),
-        }),
-        "missing retired key in anchor must be UnknownKey, never fallback to K_new"
-    );
-
-    // 10. Key not in anchor at all -> UnknownKey.
-    let rogue = sealed_memory_10111(SEAL_ROT_AGENT_10111, &k_unanchored, ts_before, ts_before);
-    assert_eq!(
-        verify_row_seal_with(&rogue, &anchor),
-        StoredSealCheck::Defect(SealDefect::UnknownKey {
-            agent_id: SEAL_ROT_AGENT_10111.to_string(),
-        }),
-        "unanchored signing key must be UnknownKey"
-    );
-
-    // 11. Owner with no keys in anchor -> UnknownAgent.
-    let unknown_owner = sealed_memory_10111(
-        SEAL_UNKNOWN_AGENT_10111,
-        &k_unanchored,
-        ts_before,
-        ts_before,
-    );
-    assert_eq!(
-        verify_row_seal_with(&unknown_owner, &anchor),
-        StoredSealCheck::Defect(SealDefect::UnknownAgent {
-            agent_id: SEAL_UNKNOWN_AGENT_10111.to_string(),
-        }),
-        "agent with no keys in anchor must be UnknownAgent"
-    );
-
-    // 12. Row claiming SEAL_ROT_AGENT_10111 but signed by SEAL_OTHER_AGENT_10111 -> OtherAgent.
-    let cross_agent = sealed_memory_10111(SEAL_ROT_AGENT_10111, &k_other, ts_before, ts_before);
-    assert_eq!(
-        verify_row_seal_with(&cross_agent, &anchor),
-        StoredSealCheck::Defect(SealDefect::OtherAgent {
-            key_id: id_other,
-            agent_id: SEAL_ROT_AGENT_10111.to_string(),
-            anchored_agent: SEAL_OTHER_AGENT_10111.to_string(),
-        }),
-        "signature from another anchored agent's key must be OtherAgent"
-    );
-
-    // 13. Malformed write timestamp -> BadTime.
-    // Build `bad_created` directly with `sign_write` because `sign_memory_write`
-    // refuses non-canonical timestamps at signing time (#3422).
     let mut bad_created = Memory {
         id: uuid::Uuid::new_v4().to_string(),
         namespace: "seal-rot-10111".to_string(),
@@ -451,14 +276,14 @@ fn stored_seal_verifies_retired_key_and_rejects_out_of_range_and_unanchored_1011
         created_at: "not-a-ts".to_string(),
         updated_at: ts_before.to_string(),
         metadata: serde_json::json!({
-            crate::META_KEY_AGENT_ID: SEAL_ROT_AGENT_10111,
-            crate::models::field_names::ATTEST_LEVEL:
-                crate::identity::verify::AttestLevel::AgentAttested.as_str(),
+            ai_memory::META_KEY_AGENT_ID: SEAL_ROT_AGENT_10111,
+            ai_memory::models::field_names::ATTEST_LEVEL:
+                ai_memory::identity::verify::AttestLevel::AgentAttested.as_str(),
         }),
         ..Memory::default()
     };
-    let bad_hash = crate::identity::attest::content_sha256(&bad_created.content);
-    let bad_write = crate::identity::sign::SignableWrite {
+    let bad_hash = ai_memory::identity::attest::content_sha256(&bad_created.content);
+    let bad_write = ai_memory::identity::sign::SignableWrite {
         agent_id: SEAL_ROT_AGENT_10111,
         namespace: &bad_created.namespace,
         title: &bad_created.title,
@@ -466,10 +291,10 @@ fn stored_seal_verifies_retired_key_and_rejects_out_of_range_and_unanchored_1011
         created_at: &bad_created.created_at,
         content_sha256: &bad_hash,
     };
-    let bad_sig = crate::identity::sign::sign_write(&k_old, &bad_write).expect("raw sign_write");
-    crate::identity::attest::persist_write_signature(&mut bad_created, &bad_sig);
+    let bad_sig = ai_memory::identity::sign::sign_write(k_old, &bad_write).expect("raw sign_write");
+    ai_memory::identity::attest::persist_write_signature(&mut bad_created, &bad_sig);
     assert_eq!(
-        verify_row_seal_with(&bad_created, &anchor),
+        verify_row_seal_with(&bad_created, anchor),
         StoredSealCheck::Defect(SealDefect::BadTime {
             key_id: id_old,
             timestamp: "not-a-ts".to_string(),
@@ -477,21 +302,19 @@ fn stored_seal_verifies_retired_key_and_rejects_out_of_range_and_unanchored_1011
         "malformed signed created_at must be BadTime"
     );
 
-    // 14. Unanchored trust anchor -> Unanchored defect (never falls back to DB).
     let unanchored_why = Unanchored::Missing {
         path: std::path::PathBuf::from("/nonexistent-anchor-10111"),
     };
     assert_eq!(
-        verify_row_seal_with(&pre, &AnchorLoad::Unanchored(unanchored_why.clone())),
+        verify_row_seal_with(pre, &AnchorLoad::Unanchored(unanchored_why.clone())),
         StoredSealCheck::Defect(SealDefect::Unanchored(unanchored_why)),
         "unanchored load must be Unanchored defect"
     );
 
-    // 15. Malformed / truncated / missing write_signature under agent_attested -> MalformedSignature.
     let mut bad_sig = pre.clone();
     bad_sig.metadata["write_signature"] = serde_json::json!("not-64-bytes");
     assert_eq!(
-        verify_row_seal_with(&bad_sig, &anchor),
+        verify_row_seal_with(&bad_sig, anchor),
         StoredSealCheck::Defect(SealDefect::MalformedSignature)
     );
     let mut missing_sig = pre.clone();
@@ -501,25 +324,24 @@ fn stored_seal_verifies_retired_key_and_rejects_out_of_range_and_unanchored_1011
         .expect("obj")
         .remove("write_signature");
     assert_eq!(
-        verify_row_seal_with(&missing_sig, &anchor),
+        verify_row_seal_with(&missing_sig, anchor),
         StoredSealCheck::Defect(SealDefect::MalformedSignature)
     );
 
-    // 16. Claimed / ownerless rows -> Unsealed, and all SealDefect Display arms are pinned.
     let mut claimed = pre.clone();
     claimed.metadata["attest_level"] = serde_json::json!("claimed");
     assert_eq!(
-        verify_row_seal_with(&claimed, &anchor),
+        verify_row_seal_with(&claimed, anchor),
         StoredSealCheck::Unsealed
     );
-    let mut ownerless = pre;
+    let mut ownerless = pre.clone();
     ownerless
         .metadata
         .as_object_mut()
         .expect("obj")
-        .remove(crate::META_KEY_AGENT_ID);
+        .remove(ai_memory::META_KEY_AGENT_ID);
     assert_eq!(
-        verify_row_seal_with(&ownerless, &anchor),
+        verify_row_seal_with(&ownerless, anchor),
         StoredSealCheck::Unsealed
     );
     assert!(
@@ -572,32 +394,205 @@ fn stored_seal_verifies_retired_key_and_rejects_out_of_range_and_unanchored_1011
     );
 }
 
+/// #10111: `verify_row_seal_with` verifies seals made under a retired key
+/// within its anchored validity window after rotation, and reports the exact
+/// named [`SealDefect`] for defect cases.
+#[test]
+fn stored_seal_verifies_retired_key_and_rejects_out_of_range_and_unanchored_10111() {
+    use ai_memory::storage::row_attest::anchor::AnchorLoad;
+    use ai_memory::storage::row_attest::key_id_of;
+
+    const T_ROT: i64 = 1_750_000_000;
+    let ts_before = ai_memory::identity::session_signer::test_support::canonical_created_at_stamp(
+        chrono::DateTime::from_timestamp(T_ROT - 60, 0).expect("ts_before"),
+    );
+    let ts_exact = ai_memory::identity::session_signer::test_support::canonical_created_at_stamp(
+        chrono::DateTime::from_timestamp(T_ROT, 0).expect("ts_exact"),
+    );
+    let ts_after = ai_memory::identity::session_signer::test_support::canonical_created_at_stamp(
+        chrono::DateTime::from_timestamp(T_ROT + 60, 0).expect("ts_after"),
+    );
+    let ts_before = ts_before.as_str();
+    let ts_exact = ts_exact.as_str();
+    let ts_after = ts_after.as_str();
+
+    let k_old = ai_memory::identity::keypair::generate(SEAL_ROT_AGENT_10111).expect("k_old");
+    let k_new = ai_memory::identity::keypair::generate(SEAL_ROT_AGENT_10111).expect("k_new");
+    let k_other = ai_memory::identity::keypair::generate(SEAL_OTHER_AGENT_10111).expect("k_other");
+    let k_unanchored =
+        ai_memory::identity::keypair::generate(SEAL_ROT_AGENT_10111).expect("k_unanchored");
+
+    let id_old = key_id_of(&k_old.public);
+    let id_new = key_id_of(&k_new.public);
+    let id_other = key_id_of(&k_other.public);
+
+    let anchor = AnchorLoad::Anchored(
+        ai_memory::identity::session_signer::test_support::trust_anchor_for_test(
+            "test-anchor-10111",
+            &[
+                (SEAL_ROT_AGENT_10111, k_old.public, None, Some(T_ROT)),
+                (SEAL_ROT_AGENT_10111, k_new.public, Some(T_ROT), None),
+                (SEAL_OTHER_AGENT_10111, k_other.public, None, None),
+            ],
+        ),
+    );
+
+    let pre = sealed_memory_10111(SEAL_ROT_AGENT_10111, &k_old, ts_before, ts_before);
+    assert_eq!(
+        verify_row_seal_with(&pre, &anchor),
+        StoredSealCheck::Verified {
+            key_id: id_old.clone(),
+        },
+        "retired K_old inside [None, T_ROT] must verify"
+    );
+
+    let boundary = sealed_memory_10111(SEAL_ROT_AGENT_10111, &k_old, ts_exact, ts_exact);
+    assert_eq!(
+        verify_row_seal_with(&boundary, &anchor),
+        StoredSealCheck::Verified {
+            key_id: id_old.clone(),
+        },
+        "retired K_old at exact retirement second must verify"
+    );
+
+    let post_retired = sealed_memory_10111(SEAL_ROT_AGENT_10111, &k_old, ts_after, ts_after);
+    let expected_oor = SealDefect::OutOfRange {
+        key_id: id_old.clone(),
+        valid_from: None,
+        valid_to: Some(T_ROT),
+    };
+    assert_eq!(
+        verify_row_seal_with(&post_retired, &anchor),
+        StoredSealCheck::Defect(expected_oor.clone()),
+        "K_old seal dated after retirement must be exact OutOfRange defect"
+    );
+    assert_eq!(
+        expected_oor.to_string(),
+        format!(
+            "write seal key_id {id_old} used outside its anchored validity (from None to Some({T_ROT}))"
+        )
+    );
+
+    let backdated_upd = sealed_memory_10111(SEAL_ROT_AGENT_10111, &k_old, ts_after, ts_before);
+    assert_eq!(
+        verify_row_seal_with(&backdated_upd, &anchor),
+        StoredSealCheck::Defect(expected_oor),
+        "tampered updated_at < created_at must never bypass retirement bound"
+    );
+
+    let non_signed_upd = sealed_memory_10111(SEAL_ROT_AGENT_10111, &k_old, ts_before, ts_after);
+    assert_eq!(
+        verify_row_seal_with(&non_signed_upd, &anchor),
+        StoredSealCheck::Verified {
+            key_id: id_old.clone(),
+        },
+        "non-signed update after rotation preserves K_old seal validity"
+    );
+
+    let fresh_new = sealed_memory_10111(SEAL_ROT_AGENT_10111, &k_new, ts_after, ts_after);
+    assert_eq!(
+        verify_row_seal_with(&fresh_new, &anchor),
+        StoredSealCheck::Verified {
+            key_id: id_new.clone(),
+        },
+        "current K_new inside [T_ROT, None] must verify"
+    );
+
+    let resealed_new = sealed_memory_10111(SEAL_ROT_AGENT_10111, &k_new, ts_before, ts_after);
+    assert_eq!(
+        verify_row_seal_with(&resealed_new, &anchor),
+        StoredSealCheck::Verified {
+            key_id: id_new.clone(),
+        },
+        "post-rotation K_new re-seal preserving created_at must verify"
+    );
+    let mut resealed_same_upd = resealed_new;
+    resealed_same_upd.updated_at = ts_before.to_string();
+    assert_eq!(
+        verify_row_seal_with(&resealed_same_upd, &anchor),
+        StoredSealCheck::Verified { key_id: id_new },
+        "verdict must not depend on unsigned updated_at (#10170)"
+    );
+
+    let current_only = AnchorLoad::Anchored(
+        ai_memory::identity::session_signer::test_support::trust_anchor_for_test(
+            "current-only-10111",
+            &[(SEAL_ROT_AGENT_10111, k_new.public, Some(T_ROT), None)],
+        ),
+    );
+    assert_eq!(
+        verify_row_seal_with(&pre, &current_only),
+        StoredSealCheck::Defect(SealDefect::UnknownKey {
+            agent_id: SEAL_ROT_AGENT_10111.to_string(),
+        }),
+        "missing retired key in anchor must be UnknownKey, never fallback to K_new"
+    );
+
+    let rogue = sealed_memory_10111(SEAL_ROT_AGENT_10111, &k_unanchored, ts_before, ts_before);
+    assert_eq!(
+        verify_row_seal_with(&rogue, &anchor),
+        StoredSealCheck::Defect(SealDefect::UnknownKey {
+            agent_id: SEAL_ROT_AGENT_10111.to_string(),
+        }),
+        "unanchored signing key must be UnknownKey"
+    );
+
+    let unknown_owner = sealed_memory_10111(
+        SEAL_UNKNOWN_AGENT_10111,
+        &k_unanchored,
+        ts_before,
+        ts_before,
+    );
+    assert_eq!(
+        verify_row_seal_with(&unknown_owner, &anchor),
+        StoredSealCheck::Defect(SealDefect::UnknownAgent {
+            agent_id: SEAL_UNKNOWN_AGENT_10111.to_string(),
+        }),
+        "agent with no keys in anchor must be UnknownAgent"
+    );
+
+    let cross_agent = sealed_memory_10111(SEAL_ROT_AGENT_10111, &k_other, ts_before, ts_before);
+    assert_eq!(
+        verify_row_seal_with(&cross_agent, &anchor),
+        StoredSealCheck::Defect(SealDefect::OtherAgent {
+            key_id: id_other,
+            agent_id: SEAL_ROT_AGENT_10111.to_string(),
+            anchored_agent: SEAL_OTHER_AGENT_10111.to_string(),
+        }),
+        "signature from another anchored agent's key must be OtherAgent"
+    );
+
+    assert_seal_defect_cases_10111(&pre, &anchor, &k_old, id_old, ts_before);
+}
+
 /// #10170 / #10174 (F1 = S3): changing ONLY the unsigned `updated_at`
 /// column must NEVER change the seal verdict for the same seal bytes.
 #[test]
 fn unsigned_updated_at_never_changes_seal_verdict_10170() {
-    use crate::storage::row_attest::anchor::{AnchorLoad, TrustAnchor};
-    use crate::storage::row_attest::key_id_of;
+    use ai_memory::storage::row_attest::anchor::AnchorLoad;
+    use ai_memory::storage::row_attest::key_id_of;
 
     const T_ROT: i64 = 1_750_000_000;
-    let ts_before = crate::identity::attest::canonical_created_at_stamp(
+    let ts_before = ai_memory::identity::session_signer::test_support::canonical_created_at_stamp(
         chrono::DateTime::from_timestamp(T_ROT - 60, 0).expect("ts_before"),
     );
-    let ts_after = crate::identity::attest::canonical_created_at_stamp(
+    let ts_after = ai_memory::identity::session_signer::test_support::canonical_created_at_stamp(
         chrono::DateTime::from_timestamp(T_ROT + 60, 0).expect("ts_after"),
     );
 
-    let k_old = crate::identity::keypair::generate(SEAL_ROT_AGENT_10111).expect("k_old");
-    let k_new = crate::identity::keypair::generate(SEAL_ROT_AGENT_10111).expect("k_new");
+    let k_old = ai_memory::identity::keypair::generate(SEAL_ROT_AGENT_10111).expect("k_old");
+    let k_new = ai_memory::identity::keypair::generate(SEAL_ROT_AGENT_10111).expect("k_new");
     let id_new = key_id_of(&k_new.public);
 
-    let anchor = AnchorLoad::Anchored(TrustAnchor::for_test(
-        "test-anchor-10170",
-        &[
-            (SEAL_ROT_AGENT_10111, k_old.public, None, Some(T_ROT)),
-            (SEAL_ROT_AGENT_10111, k_new.public, Some(T_ROT), None),
-        ],
-    ));
+    let anchor = AnchorLoad::Anchored(
+        ai_memory::identity::session_signer::test_support::trust_anchor_for_test(
+            "test-anchor-10170",
+            &[
+                (SEAL_ROT_AGENT_10111, k_old.public, None, Some(T_ROT)),
+                (SEAL_ROT_AGENT_10111, k_new.public, Some(T_ROT), None),
+            ],
+        ),
+    );
 
     let row_with_post_upd =
         sealed_memory_10111(SEAL_ROT_AGENT_10111, &k_new, &ts_before, &ts_after);

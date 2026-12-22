@@ -733,24 +733,6 @@ mod tests {
     }
 
     #[test]
-    fn unobservable_is_never_absent_3700() {
-        let peers = crate::federation::peer_posture::observe(None);
-        let r = observe(None, &peers);
-        for name in [
-            SIGNAL_OUTBOUND_PEERS,
-            SIGNAL_LISTENER_MTLS,
-            SIGNAL_MCP_FEDERATION_FORWARD,
-            SIGNAL_MONITORING_PEERS,
-            SIGNAL_WAKE_HUB,
-            SIGNAL_AGENT_REGISTRY,
-        ] {
-            let s = r.signals.iter().find(|s| s.name == name).unwrap();
-            assert_eq!(s.state, SignalState::Unobservable, "{name}");
-        }
-        assert!(r.unobservable().contains(&SIGNAL_AGENT_REGISTRY));
-    }
-
-    #[test]
     fn hardened_refusal_names_every_disabled_knob_3700() {
         let below = vec![
             ("AI_MEMORY_REQUIRE_WITNESS", "0".to_string(), "1"),

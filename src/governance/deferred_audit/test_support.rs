@@ -87,6 +87,10 @@ pub fn current_euid_for_test() -> u32 {
     super::spool_fs::current_euid_for_test()
 }
 
+pub fn journal_frame(payload: &[u8]) -> Result<Vec<u8>> {
+    super::spool_fs::journal_frame(payload)
+}
+
 pub(super) fn recovery_test_barrier() {
     const READY_ENV: &str = "AI_MEMORY_TEST_RECOVERY_SNAPSHOT_READY";
     const RELEASE_ENV: &str = "AI_MEMORY_TEST_RECOVERY_SNAPSHOT_RELEASE";

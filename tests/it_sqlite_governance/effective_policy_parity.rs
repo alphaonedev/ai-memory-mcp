@@ -103,21 +103,22 @@ fn asi_hard_refuses_every_pinned_knob_below_floor_with_exact_loosening_refusal()
 
 #[test]
 fn with_effective_policy_overrides_all_migrated_hot_path_readers_and_restores_on_exit() {
-    let mut custom_cfg = AppConfig::default();
-    custom_cfg.encryption = Some(EncryptionSection {
-        at_rest: Some(true),
-    });
-    custom_cfg.security = Some(SecurityConfig {
-        secret_screen_mode: Some(SecretScreenMode::Redact),
-        ..SecurityConfig::default()
-    });
-    custom_cfg.permissions = Some(PermissionsConfig {
-        mode: Some(PermissionsMode::Advisory),
-        rules: Vec::new(),
-    });
-    custom_cfg.identity = Some(IdentityConfig {
-        anonymize_default: true,
-    });
+    let custom_cfg = AppConfig {
+        encryption: Some(EncryptionSection {
+            at_rest: Some(true),
+        }),
+        security: Some(SecurityConfig {
+            secret_screen_mode: Some(SecretScreenMode::Redact),
+        }),
+        permissions: Some(PermissionsConfig {
+            mode: Some(PermissionsMode::Advisory),
+            rules: Vec::new(),
+        }),
+        identity: Some(IdentityConfig {
+            anonymize_default: true,
+        }),
+        ..AppConfig::default()
+    };
 
     let custom_env = EnvSnapshot::from_pairs([
         (ENV_CID_ENFORCE, "1"),

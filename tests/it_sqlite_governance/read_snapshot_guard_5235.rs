@@ -12,10 +12,64 @@
 //! Decision: 5-agent vote (4d3ea1c5), option A, ai-memory
 //! `665475b3-3e26-4fa4-a356-551f07977c27`.
 
-use super::tests::{fresh_conn_with_audit, make_rule};
-use super::{GUARD_FAULT_5235, GuardFault5235, with_read_snapshot};
-use crate::governance::rules_store;
-use crate::storage::connection::WriteTxn;
+use ai_memory::governance::policy_version::test_support::{
+    GuardFaultForTest as GuardFault5235, READONLY_TEXT_FOR_TEST as READONLY_TEXT, set_guard_fault,
+};
+use ai_memory::governance::policy_version::{
+    ReadSnapshotGuardRefusal, current_policy_version, load_rules_with_policy_version,
+    with_read_snapshot,
+};
+use ai_memory::governance::rules_store;
+use ai_memory::storage::WriteTxn;
+
+fn fresh_conn_with_audit() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE governance_rules (
+             id TEXT PRIMARY KEY,
+             kind TEXT NOT NULL,
+             matcher TEXT NOT NULL,
+             severity TEXT NOT NULL CHECK (severity IN ('refuse','warn','log','escalate')),
+             reason TEXT NOT NULL,
+             namespace TEXT NOT NULL DEFAULT '_global',
+             created_by TEXT NOT NULL,
+             created_at INTEGER NOT NULL,
+             enabled INTEGER NOT NULL DEFAULT 1,
+             signature BLOB,
+             attest_level TEXT NOT NULL DEFAULT 'unsigned'
+         );
+         CREATE TABLE signed_events (
+             id TEXT PRIMARY KEY,
+             agent_id TEXT NOT NULL,
+             event_type TEXT NOT NULL,
+             payload_hash BLOB NOT NULL,
+             signature BLOB,
+             attest_level TEXT NOT NULL DEFAULT 'unsigned',
+             timestamp TEXT NOT NULL,
+             prev_hash BLOB,
+             sequence INTEGER, cause_hash BLOB
+         );
+         CREATE UNIQUE INDEX idx_signed_events_sequence ON signed_events(sequence);",
+    )
+    .unwrap();
+    conn
+}
+
+fn make_rule(id: &str, kind: &str, enabled: bool) -> rules_store::Rule {
+    rules_store::Rule {
+        id: id.to_string(),
+        kind: kind.to_string(),
+        matcher: r#"{"k":"v"}"#.to_string(),
+        severity: "refuse".to_string(),
+        reason: "test".to_string(),
+        namespace: "_global".to_string(),
+        created_by: "test".to_string(),
+        created_at: 12345,
+        enabled,
+        signature: None,
+        attest_level: "unsigned".to_string(),
+    }
+}
 use anyhow::Result;
 use rusqlite::Connection;
 use std::cell::Cell;
@@ -34,13 +88,13 @@ fn query_only(conn: &Connection) -> i64 {
 struct Fault;
 impl Fault {
     fn arm(f: GuardFault5235) -> Self {
-        GUARD_FAULT_5235.with(|c| c.set(Some(f)));
+        set_guard_fault(Some(f));
         Self
     }
 }
 impl Drop for Fault {
     fn drop(&mut self) {
-        GUARD_FAULT_5235.with(|c| c.set(None));
+        set_guard_fault(None);
     }
 }
 
@@ -168,11 +222,12 @@ fn helper_that_writes_inside_scope_is_refused_5235() {
 
 #[test]
 fn policy_readers_still_work_inside_and_after_a_caller_write_txn_5235() {
+    let _no_pubkey = rules_store::force_no_operator_pubkey_for_test();
     let conn = probe_conn();
     let tx = WriteTxn::begin(&conn).unwrap();
     rules_store::insert(&conn, &make_rule("R1", "store", true)).unwrap();
-    let pv = super::current_policy_version(&conn).unwrap();
-    let (rules, pv2) = super::load_rules_with_policy_version(&conn, "store").unwrap();
+    let pv = current_policy_version(&conn).unwrap();
+    let (rules, pv2) = load_rules_with_policy_version(&conn, "store").unwrap();
     assert_eq!(pv, pv2);
     assert_eq!(rules.len(), 1, "the caller's uncommitted write is visible");
     // The caller's transaction is writable again after the scope.
@@ -282,10 +337,12 @@ fn prior_on_stays_on_after_the_scope_on_both_paths_5235() {
 
 #[test]
 fn read_only_pool_connection_stays_query_only_5235() {
-    let dir = tempfile::tempdir().unwrap();
+    let root = ai_memory::workspace_paths::workspace_local_runs();
+    std::fs::create_dir_all(&root).unwrap();
+    let dir = tempfile::tempdir_in(&root).unwrap();
     let db = dir.path().join("ro-5235.db");
-    drop(crate::storage::connection::open(&db).unwrap());
-    let ro = crate::storage::connection::open_read_only(&db).unwrap();
+    drop(ai_memory::storage::open(&db).unwrap());
+    let ro = ai_memory::storage::open_read_only(&db).unwrap();
     assert_eq!(query_only(&ro), 1, "the read pool opens query_only");
     assert_eq!(with_read_snapshot(&ro, |c| Ok(query_only(c))).unwrap(), 1);
     assert_eq!(
@@ -337,26 +394,48 @@ fn restore_failure_after_ok_is_an_error_and_leaves_read_only_5235() {
     }
 }
 
+#[derive(Clone, Default)]
+struct CaptureBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for CaptureBuf {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 #[test]
 fn restore_failure_in_drop_is_logged_and_leaves_read_only_5235() {
-    if crate::config::run_env_isolated_child_or_spawn(
-        "governance::policy_version::read_snapshot_guard_5235_tests::restore_failure_in_drop_is_logged_and_leaves_read_only_5235",
-    ) {
-        return;
-    }
-    let (subscriber, sink) = crate::test_support::error_debug_capture();
+    let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let buf = CaptureBuf(std::sync::Arc::clone(&sink));
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .with_writer(move || buf.clone())
+        .finish();
     let conn = probe_conn();
     tracing::subscriber::with_default(subscriber, || {
         let _f = Fault::arm(GuardFault5235::Restore);
         let r = with_read_snapshot(&conn, |_| -> Result<()> { anyhow::bail!("closure failed") });
         assert!(format!("{:#}", r.unwrap_err()).contains("closure failed"));
     });
-    let (errors, _) = crate::test_support::count_error_and_debug_lines(&sink);
+    let text = String::from_utf8_lossy(
+        &sink
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+    .into_owned();
+    let errors = text.lines().filter(|l| l.contains(" ERROR ")).count();
     assert!(
         errors >= 1,
-        "a failed restore in Drop must be logged at ERROR"
+        "a failed restore in Drop must be logged at ERROR: {text}"
     );
-    let text = crate::test_support::captured_text(&sink);
     assert!(
         text.contains(GUARD_NAME) && text.contains(QO_PRAGMA),
         "the log line names the guard and the pragma: {text}"
@@ -455,8 +534,8 @@ fn neighbour_writes_are_refused_on_both_paths_5235() {
             let err = r.expect_err(&what);
             assert_named(&err, &what);
             assert_eq!(
-                err.downcast_ref::<super::ReadSnapshotGuardRefusal>(),
-                Some(&super::ReadSnapshotGuardRefusal::WriteRefused),
+                err.downcast_ref::<ReadSnapshotGuardRefusal>(),
+                Some(&ReadSnapshotGuardRefusal::WriteRefused),
                 "{what}: typed marker"
             );
             assert_eq!(during, before, "{what}: nothing lands");
@@ -509,10 +588,12 @@ fn nested_begin_and_attach_fail_and_write_nothing_5235() {
 
 #[test]
 fn ordinary_read_only_error_is_not_marked_as_a_guard_refusal_5235() {
-    let dir = tempfile::tempdir().unwrap();
+    let root = ai_memory::workspace_paths::workspace_local_runs();
+    std::fs::create_dir_all(&root).unwrap();
+    let dir = tempfile::tempdir_in(&root).unwrap();
     let db = dir.path().join("ro-mark-5235.db");
-    drop(crate::storage::connection::open(&db).unwrap());
-    let ro = crate::storage::connection::open_read_only(&db).unwrap();
+    drop(ai_memory::storage::open(&db).unwrap());
+    let ro = ai_memory::storage::open_read_only(&db).unwrap();
     let r = with_read_snapshot(&ro, |c| {
         c.execute_batch("CREATE TABLE y5235 (a)")?;
         Ok(())
@@ -520,8 +601,7 @@ fn ordinary_read_only_error_is_not_marked_as_a_guard_refusal_5235() {
     let err = r.expect_err("a read-only pool connection refuses the write itself");
     assert!(format!("{err:#}").contains("readonly"), "{err:#}");
     assert!(
-        err.downcast_ref::<super::ReadSnapshotGuardRefusal>()
-            .is_none(),
+        err.downcast_ref::<ReadSnapshotGuardRefusal>().is_none(),
         "the guard did not cause this refusal, so it must not claim it"
     );
 }
@@ -552,8 +632,8 @@ fn stringified_refusal_is_still_marked_5235() {
     let err = r.expect_err("refused");
     assert!(err.downcast_ref::<rusqlite::Error>().is_none(), "{err:#}");
     assert_eq!(
-        err.downcast_ref::<super::ReadSnapshotGuardRefusal>(),
-        Some(&super::ReadSnapshotGuardRefusal::WriteRefused),
+        err.downcast_ref::<ReadSnapshotGuardRefusal>(),
+        Some(&ReadSnapshotGuardRefusal::WriteRefused),
         "{err:#}"
     );
 }
@@ -571,13 +651,10 @@ fn readonly_code_with_other_text_is_still_marked_5235() {
         .into())
     });
     let err = r.expect_err("refused");
-    assert!(
-        !format!("{err:#}").contains(super::READONLY_TEXT),
-        "{err:#}"
-    );
+    assert!(!format!("{err:#}").contains(READONLY_TEXT), "{err:#}");
     assert_eq!(
-        err.downcast_ref::<super::ReadSnapshotGuardRefusal>(),
-        Some(&super::ReadSnapshotGuardRefusal::WriteRefused),
+        err.downcast_ref::<ReadSnapshotGuardRefusal>(),
+        Some(&ReadSnapshotGuardRefusal::WriteRefused),
         "{err:#}"
     );
 }
@@ -598,8 +675,8 @@ const BYPASS_WRITES: &[(&str, &str)] = &[
 fn assert_tampered(err: &anyhow::Error, what: &str) {
     assert_named(err, what);
     assert_eq!(
-        err.downcast_ref::<super::ReadSnapshotGuardRefusal>(),
-        Some(&super::ReadSnapshotGuardRefusal::ScopeTampered),
+        err.downcast_ref::<ReadSnapshotGuardRefusal>(),
+        Some(&ReadSnapshotGuardRefusal::ScopeTampered),
         "{what}: {err:#}"
     );
 }
@@ -669,7 +746,7 @@ fn off_write_on_in_a_caller_txn_is_refused_but_stays_in_the_caller_txn_5235() {
 fn touch_many_inside_the_scope_is_skipped_silently_5235() {
     let conn = probe_conn();
     let touched = with_read_snapshot(&conn, |c| {
-        crate::storage::touch_many(c, &["no-such-id"], 1, 1)
+        ai_memory::storage::touch_many(c, &["no-such-id"], 1, 1)
     });
     assert_eq!(
         touched.unwrap(),

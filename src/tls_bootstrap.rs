@@ -89,7 +89,7 @@ mod tests {
 
     impl Drop for SeamReset {
         fn drop(&mut self) {
-            crate::storage::snapshot_file::seam::reset();
+            crate::durability::snapshot_fs::seam::reset();
         }
     }
 
@@ -99,7 +99,7 @@ mod tests {
     /// and the next boot reuses the complete material.
     #[test]
     fn first_boot_dir_sync_failure_finishes_ca_and_leaf_10214() {
-        use crate::storage::snapshot_file::seam;
+        use crate::durability::snapshot_fs::seam;
         const NOT_DURABLE: &str = "is written but not confirmed durable";
         let _reset = SeamReset;
         let clean = {
@@ -167,7 +167,7 @@ mod tests {
     /// and the next tick reuses the leaf on disk.
     #[tokio::test(flavor = "current_thread")]
     async fn renewal_not_durable_reloads_the_listener_10292() {
-        use crate::storage::snapshot_file::seam;
+        use crate::durability::snapshot_fs::seam;
         let _reset = SeamReset;
         let clean = {
             let tmp = sandbox();
@@ -250,7 +250,7 @@ mod tests {
     /// installs cleanly.
     #[test]
     fn import_dir_sync_failure_reports_and_installs_10214() {
-        use crate::storage::snapshot_file::seam;
+        use crate::durability::snapshot_fs::seam;
         const NOT_DURABLE: &str = "is written but not confirmed durable";
         let _reset = SeamReset;
         let pki = OperatorPki::new();
@@ -307,8 +307,8 @@ mod tests {
     /// A report holding one leaf file written but not confirmed durable.
     fn not_durable_report_10308(dir: &Path) -> NotDurableReport {
         let mut report = NotDurableReport::new();
-        report.note(crate::storage::snapshot_file::Durability::NotDurable(
-            crate::storage::snapshot_file::NotDurable::new(
+        report.note(crate::models::fs_durability::Durability::NotDurable(
+            crate::models::fs_durability::NotDurable::new(
                 "server certificate",
                 &dir.join(SERVER_CERT_FILE),
                 dir,

@@ -665,7 +665,7 @@ fn ensure_keypair_and_label_loader_cover_self_heal_corrupt_and_seam_errors() {
     assert!(bad_kp.is_none() && matches!(bad_out, Some(EnsureOutcome::AlreadyExists { .. })));
 
     // Seam failures in write_with_mode_durable (FileSync + Rename) and claim_new_with_mode.
-    use crate::storage::snapshot_file::seam;
+    use crate::durability::snapshot_fs::seam;
     let target = dir.path().join("seam.priv");
     seam::reset();
     seam::inject_step_errno(seam::Step::FileSync, 5);

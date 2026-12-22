@@ -476,7 +476,6 @@ use {
     },
     self::types::{JOURNAL_MAX_FRAME_BYTES, JOURNAL_OVERFLOW_PREFIX, JOURNAL_SPOOL_MAX_BYTES},
     crate::governance::agent_action::{AgentAction, Decision},
-    crate::storage::deferred_audit::recover_deferred_audit,
     std::io::Write,
     std::sync::atomic::{AtomicU64, Ordering},
 };

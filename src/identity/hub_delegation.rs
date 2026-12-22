@@ -729,17 +729,6 @@ mod tests {
     }
 
     #[test]
-    fn the_wire_form_roundtrips_and_is_bounded() {
-        let wire = wire();
-        let bytes = wire.encode().expect("encode");
-        assert!(
-            bytes.len() <= crate::wake_hub::limits::MAX_DELEGATION_WIRE_BYTES,
-            "encoded delegation must fit the wire bound"
-        );
-        assert_eq!(DelegationWire::decode(&bytes).expect("decode"), wire);
-    }
-
-    #[test]
     fn the_wire_form_refuses_truncation_trailing_bytes_and_a_wrong_version() {
         let bytes = wire().encode().expect("encode");
         assert_eq!(

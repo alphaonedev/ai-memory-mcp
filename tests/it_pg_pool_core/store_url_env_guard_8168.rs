@@ -7160,14 +7160,6 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/identity/keypair.rs", "LOCK"),
     ("src/identity/lineage.rs", "TEST_RECOVERY_POLICY_OVERRIDE"),
     ("src/identity/mod.rs", "LOCK"),
-    (
-        "src/identity/session_signer_attested_10379_tests.rs",
-        "SERIAL_10379",
-    ),
-    (
-        "src/identity/session_signer_attested_10379_tests.rs",
-        "STAMP_REQUIRE_SEEN_10379",
-    ),
     ("src/inbox_wake.rs", "LOCK"),
     ("src/inbox_wake.rs", "RECIPIENT_SEQS"),
     ("src/llm.rs", "ENV_GUARD_1143"),
@@ -8102,6 +8094,14 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     (
         "tests/it_sqlite_auth_identity/security_authz_isolation_cluster.rs",
         "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/session_signer_attested_10379.rs",
+        "SERIAL_10379",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/session_signer_attested_10379.rs",
+        "STAMP_REQUIRE_SEEN_10379",
     ),
     (
         "tests/it_pg_pool_protocol/serve_postgres_continuation2.rs",

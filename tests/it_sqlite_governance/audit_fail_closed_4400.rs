@@ -4,46 +4,17 @@
 //! Moved from `ai_memory::audit::fail_closed_4400_tests` (#10749 Phase 3c security
 //! test-ref reduction): end-to-end #4400 fail-closed audit trail tests.
 //! Every cell mutating the process-global latch runs in an isolated child
-//! process (#7321) spawned from `current_exe()`.
+//! process (#7321) via `crate::isolated_child`.
 
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use ai_memory::audit::{
     AuditAction, EventBuilder, REQUIRE_AUDIT_TRAIL_ENV, actor, audit_trail_gate,
     audit_trail_latched, emit, force_on_for_test, init_for_test_with_writer_for_it,
     reset_probe_clock_for_test, shutdown_for_test_for_it, sink_test_lock, target_memory,
 };
-
-const ISOLATION_ROLE_ENV: &str = "AI_MEMORY_TEST_ENV_ISOLATION_ROLE";
-const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
-
-struct ChildGuard(Option<Child>);
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
-fn scratch_tempdir(prefix: &str) -> tempfile::TempDir {
-    let runs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
-    let scratch = runs.join("test-tmp");
-    crate::key_dir_sandbox::mkdir_0700(&runs);
-    crate::key_dir_sandbox::mkdir_0700(&scratch);
-    let dir = tempfile::Builder::new()
-        .prefix(prefix)
-        .tempdir_in(&scratch)
-        .expect("create disk-backed test tempdir");
-    crate::key_dir_sandbox::mkdir_0700(dir.path());
-    dir
-}
 
 fn child_tempdir() -> tempfile::TempDir {
     if let Some(base) = std::env::var_os("TMPDIR").filter(|v| !v.is_empty()) {
@@ -56,123 +27,18 @@ fn child_tempdir() -> tempfile::TempDir {
         crate::key_dir_sandbox::mkdir_0700(dir.path());
         return dir;
     }
-    scratch_tempdir("audit-4400-cell-")
+    crate::isolated_child::scratch_tempdir("audit-4400-cell-")
 }
 
-fn create_log_file(path: &Path) -> std::fs::File {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .expect("create child log file")
-}
-
-fn read_lossy(path: &Path) -> String {
-    std::fs::read(path)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default()
-}
-
-fn wait_child_bounded(
-    guard: &mut ChildGuard,
-    what: &str,
-    stdout_path: &Path,
-    stderr_path: &Path,
-) -> ExitStatus {
-    let deadline = Instant::now() + CHILD_TIMEOUT;
-    loop {
-        let child = guard.0.as_mut().expect("child still owned");
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                guard.0.take();
-                return status;
-            }
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Ok(None) => {
-                let mut child = guard.0.take().expect("child still owned");
-                let _ = child.kill();
-                let _ = child.wait();
-                let stdout = read_lossy(stdout_path);
-                let stderr = read_lossy(stderr_path);
-                panic!(
-                    "isolated child {what} timed out after {CHILD_TIMEOUT:?} (#3140):\n\
-                     stdout:\n{stdout}\nstderr:\n{stderr}"
-                );
-            }
-            Err(err) => {
-                let stdout = read_lossy(stdout_path);
-                let stderr = read_lossy(stderr_path);
-                panic!(
-                    "isolated child {what} try_wait failed: {err}\n\
-                     stdout:\n{stdout}\nstderr:\n{stderr}"
-                );
-            }
-        }
-    }
-}
-
-/// Spawn the current integration-test binary running `exact_path` alone inside
-/// an env-cleared disk-backed sandbox with `AI_MEMORY_TEST_ENV_ISOLATION_ROLE=child`
-/// so latch mutations never leak into sibling tests and the child never touches
-/// host `HOME`, `AI_MEMORY_*`, or custody keys (#7321, #10122, #10176, #3140).
-/// Returns `true` in the parent (after asserting the child passed exactly 1 test)
-/// and `false` in the child.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "integration child: re-runs this test binary inside an env-cleared disk-backed sandbox (#7321, #10176)"
-)]
+/// Spawn `exact_path` via the shared env-cleared disk-backed isolated child helper
+/// so latch mutations never leak into sibling tests (#7321, #10122, #10176, #3140).
 fn run_isolated_child_or_spawn(exact_path: &str) -> bool {
-    if std::env::var(ISOLATION_ROLE_ENV).as_deref() == Ok("child") {
-        return false;
-    }
-    let sandbox = scratch_tempdir("audit-4400-child-");
-    let root = sandbox.path();
-    let home = root.join("home");
-    let xdg_config = home.join(".config");
-    let tmp = root.join("tmp");
-    let keys = root.join("keys");
-    let witness = root.join("witness");
-    for p in [&home, &xdg_config, &tmp, &keys, &witness] {
-        crate::key_dir_sandbox::mkdir_0700(p);
-    }
-    let stdout_path = root.join("stdout.log");
-    let stderr_path = root.join("stderr.log");
-    let stdout_file = create_log_file(&stdout_path);
-    let stderr_file = create_log_file(&stderr_path);
-
-    let exe = std::env::current_exe().expect("current_exe");
-    let mut cmd = Command::new(exe);
-    cmd.env_clear()
-        .args(["--exact", exact_path, "--nocapture", "--test-threads=1"])
-        .env("HOME", &home)
-        .env("XDG_CONFIG_HOME", &xdg_config)
-        .env("TMPDIR", &tmp)
-        .env("AI_MEMORY_KEY_DIR", &keys)
-        .env("AI_MEMORY_WITNESS_KEY_DIR", &witness)
-        .env(ai_memory::identity::test_key_dir::TEST_KEY_GUARD_ENV, "1")
-        .env(ISOLATION_ROLE_ENV, "child")
-        .stdout(stdout_file)
-        .stderr(stderr_file);
-    if let Some(path) = std::env::var_os("PATH") {
-        cmd.env("PATH", path);
-    }
-    let mut guard = ChildGuard(Some(
-        cmd.spawn().expect("spawn isolated child test process"),
-    ));
-    let status = wait_child_bounded(&mut guard, exact_path, &stdout_path, &stderr_path);
-    let stdout = read_lossy(&stdout_path);
-    let stderr = read_lossy(&stderr_path);
-    assert!(
-        status.success(),
-        "isolated child {exact_path} failed ({status}):\nstdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    assert!(
-        stdout.contains("1 passed"),
-        "isolated child {exact_path} did not report `1 passed`:\nstdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    true
+    crate::isolated_child::run_isolated_child_or_spawn(
+        exact_path,
+        "audit-4400-child-",
+        crate::isolated_child::DEFAULT_CHILD_TIMEOUT,
+        "1 passed",
+    )
 }
 
 /// A sink whose writes fail (like a full disk) while `fail` is set.

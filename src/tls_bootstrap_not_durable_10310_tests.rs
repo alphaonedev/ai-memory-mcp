@@ -14,7 +14,8 @@
 //! directory fsync (the test seam, per thread).
 
 use super::*;
-use crate::storage::snapshot_file::{NotDurable, seam};
+use crate::durability::snapshot_fs::seam;
+use crate::models::fs_durability::NotDurable;
 
 /// The head of the context a later error carries (written out here, not
 /// taken from the code under test).
@@ -37,7 +38,7 @@ impl Drop for SeamReset {
 /// from the `NotDurable` state the code under test notes.
 fn ca_key_report_10310(dir: &Path) -> NotDurableReport {
     let mut report = NotDurableReport::new();
-    report.note(crate::storage::snapshot_file::Durability::NotDurable(
+    report.note(crate::models::fs_durability::Durability::NotDurable(
         NotDurable::new(
             TLS_MATERIAL_10310,
             &dir.join(LOCAL_CA_KEY_FILE),
