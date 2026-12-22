@@ -1083,6 +1083,11 @@ jobs:
       # pass above and the postgres-feature job's fully-compiled pass.
       - name: Clippy (all targets, sal — cfg-stripped doc-lint class)
         run: cargo clippy --locked --all-targets --features sal -- -D warnings -D clippy::all -D clippy::pedantic
+      # #10749 Wave 0 — lint and test the extracted pure A2A protocol crate.
+      - name: Clippy (ai-memory-a2a)
+        run: cargo clippy --locked -p ai-memory-a2a --all-targets -- -D warnings -D clippy::all -D clippy::pedantic
+      - name: Test (ai-memory-a2a lib)
+        run: cargo test --locked -p ai-memory-a2a --lib
       # (#2635) The build-script vetting gate used to run HERE, as a step of
       # this job. It now has its own job below — see the note there for why a
       # step of `lint` was the wrong place for it.

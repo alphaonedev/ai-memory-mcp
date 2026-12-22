@@ -72,7 +72,7 @@ pub fn parse_rpc(body: &[u8]) -> Result<RpcRequest, (JsonRpcId, A2aError)> {
 ///
 /// The spec (section on service parameters) says: "Agents MUST interpret empty
 /// value as 0.3". This server does not speak 0.3, so an EMPTY value is read as
-/// 0.3 and answered `-32009` VersionNotSupported (HTTP 400), exactly like any
+/// 0.3 and answered `-32009` `VersionNotSupported` (HTTP 400), exactly like any
 /// other unsupported version. An ABSENT header is a different case: the
 /// sentence covers an empty value, not a missing one, and every 1.0 client
 /// that predates the header (or a plain HTTP tool) sends none, so absent is
@@ -225,9 +225,8 @@ pub fn parse_send_message(params: &Value) -> Result<SendInput, A2aError> {
             }
         }
     }
-    let role = match serde_json::to_value(&message.role) {
-        Ok(Value::String(s)) => s,
-        _ => return Err(A2aError::invalid_params("message.role is invalid")),
+    let Ok(Value::String(role)) = serde_json::to_value(&message.role) else {
+        return Err(A2aError::invalid_params("message.role is invalid"));
     };
     Ok(SendInput {
         message,

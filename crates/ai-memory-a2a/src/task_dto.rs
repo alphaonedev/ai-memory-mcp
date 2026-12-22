@@ -8,7 +8,7 @@ use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// One persisted A2A Task. `state` is the A2A TaskState wire string
+/// One persisted A2A Task. `state` is the A2A `TaskState` wire string
 /// (`TASK_STATE_*`); `history` is the content-free entry array and
 /// `artifacts` / `metadata` are the Task's JSON columns.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

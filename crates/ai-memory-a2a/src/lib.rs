@@ -1,7 +1,7 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-//! #8444 - the Google Agent2Agent (A2A 1.0) standard binding, pure protocol
+//! #8444 - the Google `Agent2Agent` (A2A 1.0) standard binding, pure protocol
 //! layer: JSON-RPC 2.0 envelope, the A2A error table, request parsing, the
 //! Agent Card builder and the Task wire shape. No I/O, no auth, no storage -
 //! those live in `handlers::a2a`.
@@ -34,6 +34,9 @@
 //!   status of [`http_status_for`].
 //! * `ListTasks` `pageSize` is capped at [`MAX_PAGE_SIZE`] regardless of the
 //!   caller's value; the response reports the effective size.
+
+#![forbid(unsafe_code)]
+#![deny(clippy::disallowed_methods)]
 
 use std::collections::HashMap;
 
@@ -261,7 +264,8 @@ pub fn history_window(
     history_length: Option<usize>,
 ) -> Vec<A2aHistoryEntry> {
     let keep = history_length.map_or(entries.len(), |n| n.min(entries.len()));
-    entries[entries.len() - keep..].to_vec()
+    let drop_count = entries.len() - keep;
+    entries.into_iter().skip(drop_count).collect()
 }
 
 /// The wire `Message` of one history entry, rendered from the inbox memory's
@@ -271,7 +275,7 @@ pub fn message_from_entry(entry: &A2aHistoryEntry, content: &str) -> Message {
     let role =
         serde_json::from_value(Value::String(entry.role.clone())).unwrap_or(Role::Unspecified);
     let mut m = Message::new(role, vec![Part::text(content.to_string())]);
-    m.message_id = entry.message_id.clone();
+    m.message_id.clone_from(&entry.message_id);
     m.context_id = Some(entry.context_id.clone());
     m.task_id = Some(entry.task_id.clone());
     m
