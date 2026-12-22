@@ -139,14 +139,15 @@ fn kg_query_by_source_uri(
     limit: Option<usize>,
     as_agent: Option<&str>,
     caller: Option<&str>,
-) -> anyhow::Result<Value> {
-    validate::validate_source_uri(uri)?;
+) -> Result<Value, crate::errors::MemoryError> {
+    validate::validate_source_uri(uri)
+        .map_err(|e| crate::errors::MemoryError::ValidationFailed(e.to_string()))?;
     let roots =
         db::list_by_source_uri(conn, uri, namespace, limit, as_agent, caller).map_err(|e| {
-            anyhow::anyhow!(
-                "{}",
-                crate::error_text::mcp_foreign_err("validate_source_uri", e)
-            )
+            crate::errors::MemoryError::DatabaseError(crate::error_text::mcp_foreign_err(
+                "validate_source_uri",
+                e,
+            ))
         })?;
     // #3386 — run the CANONICAL in-process predicate on this path too, so
     // the two traversal paths agree row-for-row. The SQL
@@ -259,8 +260,21 @@ pub fn handle_kg_query(conn: &rusqlite::Connection, params: &Value) -> Result<Va
         .map(str::trim)
         .filter(|s| !s.is_empty());
     if let Some(uri) = by_source_uri {
-        return kg_query_by_source_uri(conn, uri, namespace, limit, as_agent, caller.as_deref())
-            .map_err(|e| e.to_string());
+        return match kg_query_by_source_uri(
+            conn,
+            uri,
+            namespace,
+            limit,
+            as_agent,
+            caller.as_deref(),
+        ) {
+            Ok(v) => Ok(v),
+            Err(
+                crate::errors::MemoryError::ValidationFailed(msg)
+                | crate::errors::MemoryError::DatabaseError(msg),
+            ) => Err(msg),
+            Err(e) => Err(crate::error_text::mcp_foreign_err("validate_source_uri", e)),
+        };
     }
 
     kg_query_from_source(

@@ -963,11 +963,11 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     }
 
     let expected_seal: std::collections::BTreeMap<String, usize> = [
-        ("crates/ai-memory-mcp/src/tools/store/mod.rs".to_string(), 2),
         ("src/storage/consolidate.rs".to_string(), 1),
         ("src/storage/entities.rs".to_string(), 1),
         ("src/storage/pending_execute.rs".to_string(), 1),
         ("src/storage/reflect.rs".to_string(), 1),
+        ("src/tools/store/mod.rs".to_string(), 2),
     ]
     .into_iter()
     .collect();
@@ -977,11 +977,8 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     );
 
     let expected_reseal_raw: std::collections::BTreeMap<String, usize> = [
-        (
-            "crates/ai-memory-mcp/src/tools/store/types.rs".to_string(),
-            1,
-        ),
         ("src/storage/pending_execute.rs".to_string(), 1),
+        ("src/tools/store/types.rs".to_string(), 1),
     ]
     .into_iter()
     .collect();
@@ -991,11 +988,8 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     );
 
     let expected_reseal_wrap: std::collections::BTreeMap<String, usize> = [
-        ("crates/ai-memory-mcp/src/tools/store/mod.rs".to_string(), 2),
-        (
-            "crates/ai-memory-mcp/src/tools/store/synthesis.rs".to_string(),
-            2,
-        ),
+        ("src/tools/store/mod.rs".to_string(), 2),
+        ("src/tools/store/synthesis.rs".to_string(), 2),
     ]
     .into_iter()
     .collect();
