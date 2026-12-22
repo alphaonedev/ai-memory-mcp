@@ -124,8 +124,10 @@ pub const KEY_SKILL_VERSION: &str = "skill_version";
 #[path = "sal_v110_clearance.rs"]
 mod clearance;
 pub use clearance::{
-    CLEARANCE_GRANT_PREIMAGE_TAG, ClearanceGrantAuthorization, canonical_clearance_grant_preimage,
-    sign_clearance_grant, verify_clearance_grant_signatures,
+    CLEARANCE_GRANT_PREIMAGE_TAG, ClearanceGrantAuthorization, ERR_ADMIN_REQUIRED,
+    ERR_FROZEN_FORENSIC_ROW, ERR_UNENROLLED_VERIFIER, MSG_ADMIN_REQUIRED, MSG_FROZEN_FORENSIC_ROW,
+    MSG_UNENROLLED_VERIFIER, canonical_clearance_grant_preimage, check_payload_byte_cap,
+    is_frozen_forensic_lifecycle, sign_clearance_grant, verify_clearance_grant_signatures,
 };
 
 /// Hard upper bound on decoded `CV-B2` binary/CBOR sidecar bytes (`1 MiB`).
@@ -201,6 +203,8 @@ pub struct ServerV110TrustContext {
     /// Enrolled peer keys authorized to sign `D12` crypto-erase receipts (`peer_id -> (suite, pk)`).
     pub enrolled_peers:
         std::collections::BTreeMap<String, (ai_memory_security::identity::suite::SuiteId, Vec<u8>)>,
+    /// Enrolled verifier Ed25519 keys authorized to sign `D7` skill outcomes (`W3-R2-C1`).
+    pub enrolled_verifiers: Vec<Vec<u8>>,
     /// Server-tracked expected 32-byte cold Merkle roots (`outbox_id -> root`).
     pub expected_merkle_roots: std::collections::BTreeMap<String, [u8; 32]>,
 }
@@ -214,6 +218,7 @@ impl Default for ServerV110TrustContext {
             clamp_abs_fixed: DEFAULT_DELTA_CLAMP_FIXED,
             enrolled_operators: Vec::new(),
             enrolled_peers: std::collections::BTreeMap::new(),
+            enrolled_verifiers: Vec::new(),
             expected_merkle_roots: std::collections::BTreeMap::new(),
         }
     }
@@ -224,6 +229,16 @@ impl ServerV110TrustContext {
     #[must_use]
     pub const fn quorum_profile(&self) -> QuorumProfile {
         QuorumProfile::for_deployment(self.is_asi_hard, self.is_federated)
+    }
+
+    /// Return `true` iff `pubkey` is enrolled for `D7` skill outcome verification.
+    #[must_use]
+    pub fn is_verifier_enrolled(&self, pubkey: &[u8]) -> bool {
+        !pubkey.is_empty()
+            && self
+                .enrolled_verifiers
+                .iter()
+                .any(|k| k.as_slice() == pubkey)
     }
 }
 

@@ -13,6 +13,37 @@ use ed25519_dalek::{
 /// Domain-separation tag for dual-operator clearance grant signatures (`CV-B5`).
 pub const CLEARANCE_GRANT_PREIMAGE_TAG: &str = "ai-memory/clearance-grant/v1";
 
+/// Closed-vocabulary error constants for `W3-R2` enforcement.
+pub const ERR_UNENROLLED_VERIFIER: &str = "verifier_not_enrolled";
+pub const MSG_UNENROLLED_VERIFIER: &str =
+    "verifier pubkey is not enrolled in server trust registry";
+pub const ERR_ADMIN_REQUIRED: &str = "admin_required";
+pub const MSG_ADMIN_REQUIRED: &str = "skill rollback requires an authenticated operator/admin";
+pub const ERR_FROZEN_FORENSIC_ROW: &str = "frozen_forensic_row";
+pub const MSG_FROZEN_FORENSIC_ROW: &str =
+    "payload overwrite refused on tombstoned, quarantined, or contaminated memory";
+
+/// Return `true` when `lifecycle_state` denotes a frozen forensic row that
+/// MUST refuse `CV-B2` payload overwrites (`W3-R2-C-M1`).
+#[must_use]
+pub fn is_frozen_forensic_lifecycle(lifecycle_state: &str) -> bool {
+    use ai_memory_core::models::LifecycleState;
+    LifecycleState::from_str(&lifecycle_state.trim().to_ascii_lowercase())
+        .is_some_and(LifecycleState::is_system_only)
+}
+
+/// Enforce the `CV-B2` payload byte cap (`W3-R2-C2`).
+///
+/// # Errors
+/// Returns [`super::ERR_PAYLOAD_TOO_LARGE`] when `len > super::MAX_V110_PAYLOAD_BYTES`.
+pub fn check_payload_byte_cap(len: usize) -> Result<(), &'static str> {
+    if len > super::MAX_V110_PAYLOAD_BYTES {
+        Err(super::ERR_PAYLOAD_TOO_LARGE)
+    } else {
+        Ok(())
+    }
+}
+
 /// Dual-operator signature bundle and enrolled operator allowlist for
 /// `record_clearance_grant` (`W2R2-S3`).
 #[derive(Debug, Clone, Copy)]

@@ -12,14 +12,15 @@ use serde_json::{Value, json};
 
 use ai_memory_core::models::verifier_kind::{VerifierKind, normalize_optional_model_family};
 use ai_memory_sal::sal_v110::{
-    COL_VERIFIER_KIND, ERR_INVALID_OUTCOME_INPUT, ERR_INVALID_SIGNATURE, ERR_INVALID_SKILL_ID,
-    ERR_INVALID_SKILL_TARGET, ERR_INVALID_VERIFIER_KIND, ERR_MISSING_SIGNATURE,
-    ERR_OUTCOME_RECORD_FAILED, ERR_ROLLBACK_STORAGE, ERR_SKILL_MISMATCH, KEY_FAMILY_ATTESTED,
-    KEY_OUTCOME_ID, KEY_SKILL_VERSION, MAX_KEY_OR_SIG_BYTES, MSG_INVALID_OUTCOME_INPUT,
-    MSG_INVALID_SIGNATURE, MSG_INVALID_SKILL_ID, MSG_INVALID_SKILL_TARGET,
-    MSG_INVALID_VERIFIER_KIND, MSG_MISSING_SIGNATURE, MSG_OUTCOME_RECORD_FAILED,
-    MSG_ROLLBACK_STORAGE, MSG_SKILL_MISMATCH, ServerV110TrustContext, SkillOutcomeSample,
-    decode_hex_capped, server_now_epoch_secs, verify_d7_outcome_signature,
+    COL_VERIFIER_KIND, ERR_ADMIN_REQUIRED, ERR_INVALID_OUTCOME_INPUT, ERR_INVALID_SIGNATURE,
+    ERR_INVALID_SKILL_ID, ERR_INVALID_SKILL_TARGET, ERR_INVALID_VERIFIER_KIND,
+    ERR_MISSING_SIGNATURE, ERR_OUTCOME_RECORD_FAILED, ERR_ROLLBACK_STORAGE, ERR_SKILL_MISMATCH,
+    ERR_UNENROLLED_VERIFIER, KEY_FAMILY_ATTESTED, KEY_OUTCOME_ID, KEY_SKILL_VERSION,
+    MAX_KEY_OR_SIG_BYTES, MSG_ADMIN_REQUIRED, MSG_INVALID_OUTCOME_INPUT, MSG_INVALID_SIGNATURE,
+    MSG_INVALID_SKILL_ID, MSG_INVALID_SKILL_TARGET, MSG_INVALID_VERIFIER_KIND,
+    MSG_MISSING_SIGNATURE, MSG_OUTCOME_RECORD_FAILED, MSG_ROLLBACK_STORAGE, MSG_SKILL_MISMATCH,
+    MSG_UNENROLLED_VERIFIER, ServerV110TrustContext, SkillOutcomeSample, decode_hex_capped,
+    server_now_epoch_secs, verify_d7_outcome_signature,
 };
 use ai_memory_store_sqlite::storage::cv_b2_b5_b6::{
     append_skill_rollback_v3, record_skill_outcome_at, skill_matches_lineage,
@@ -28,8 +29,8 @@ use ai_memory_store_sqlite::storage::model_attest;
 
 use super::{
     AppState, HttpV110Err, IdentityHeaders, JsonOrBadRequest, SkillOutcomeHttpRequest,
-    SkillRollbackHttpRequest, err_resp, map_rollback_persistence, resolve_authenticated_caller,
-    server_trust_context_from_app,
+    SkillRollbackHttpRequest, err_resp, map_rollback_persistence, map_sqlite_write_err,
+    resolve_authenticated_caller, server_trust_context_from_app,
 };
 
 struct ValidatedOutcome {
@@ -44,6 +45,7 @@ struct ValidatedOutcome {
 fn validate_and_verify_outcome(
     skill_id: &str,
     req: &SkillOutcomeHttpRequest,
+    trust: &ServerV110TrustContext,
 ) -> Result<ValidatedOutcome, HttpV110Err> {
     if crate::validate::RequestValidator::validate_id(skill_id).is_err() {
         return Err((
@@ -92,6 +94,13 @@ fn validate_and_verify_outcome(
             StatusCode::BAD_REQUEST,
             "empty_verifier_pubkey",
             "verifier_pubkey_hex must be non-empty",
+        ));
+    }
+    if !trust.is_verifier_enrolled(&pubkey) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            ERR_UNENROLLED_VERIFIER,
+            MSG_UNENROLLED_VERIFIER,
         ));
     }
     let sig = decode_hex_capped(&req.signature_hex, MAX_KEY_OR_SIG_BYTES).map_err(|_| {
@@ -148,8 +157,9 @@ fn validate_and_verify_outcome(
 
 /// Core SQLite helper for `POST /api/v1/skills/{id}/outcomes` (`D7`).
 ///
-/// Always verifies the `D7` Ed25519 signature and looks up `model_attestations`
-/// server-side (`W3-S1/C1`).
+/// Requires `verifier_pubkey_hex` to be enrolled in `trust`, verifies the `D7`
+/// Ed25519 signature, and looks up `model_attestations` server-side
+/// (`W3-S1/C1`, `W3-R2-C1`).
 ///
 /// # Errors
 /// Returns closed-vocabulary `(StatusCode, code, message)`.
@@ -157,8 +167,9 @@ pub fn record_outcome_sqlite(
     conn: &Connection,
     skill_id: &str,
     req: &SkillOutcomeHttpRequest,
+    trust: &ServerV110TrustContext,
 ) -> Result<Value, HttpV110Err> {
-    let v = validate_and_verify_outcome(skill_id, req)?;
+    let v = validate_and_verify_outcome(skill_id, req, trust)?;
     let family_attested = match v.canonical_family.as_deref() {
         Some(fam) => model_attest::family_row_exists(conn, fam).map_err(|_| {
             (
@@ -189,8 +200,9 @@ pub fn record_outcome_sqlite(
         Some(&v.sig),
         Some(req.created_at.trim()),
     )
-    .map_err(|_| {
-        (
+    .map_err(|e| {
+        map_sqlite_write_err(
+            &e,
             StatusCode::CONFLICT,
             ERR_OUTCOME_RECORD_FAILED,
             MSG_OUTCOME_RECORD_FAILED,
@@ -260,8 +272,9 @@ pub fn rollback_skill_sqlite(
         trust.cooldown_secs,
         trust.clamp_abs_fixed,
     )
-    .map_err(|_| {
-        (
+    .map_err(|e| {
+        map_sqlite_write_err(
+            &e,
             StatusCode::INTERNAL_SERVER_ERROR,
             ERR_ROLLBACK_STORAGE,
             MSG_ROLLBACK_STORAGE,
@@ -280,11 +293,12 @@ pub async fn record_skill_outcome_http(
     if let Err(resp) = resolve_authenticated_caller(&app, &headers) {
         return resp;
     }
+    let trust = server_trust_context_from_app(&app);
 
     if app.storage_backend == super::super::StorageBackend::Postgres {
         #[cfg(feature = "sal-postgres")]
         {
-            let v = match validate_and_verify_outcome(&id, &body) {
+            let v = match validate_and_verify_outcome(&id, &body, &trust) {
                 Ok(val) => val,
                 Err((s, c, m)) => return err_resp(s, c, m),
             };
@@ -348,11 +362,15 @@ pub async fn record_skill_outcome_http(
                     })),
                 )
                     .into_response(),
-                Err(_) => err_resp(
-                    StatusCode::CONFLICT,
-                    ERR_OUTCOME_RECORD_FAILED,
-                    MSG_OUTCOME_RECORD_FAILED,
-                ),
+                Err(e) => {
+                    let (s, c, m) = super::map_pg_write_err(
+                        &e,
+                        StatusCode::CONFLICT,
+                        ERR_OUTCOME_RECORD_FAILED,
+                        MSG_OUTCOME_RECORD_FAILED,
+                    );
+                    err_resp(s, c, m)
+                }
             };
         }
         #[cfg(not(feature = "sal-postgres"))]
@@ -365,16 +383,10 @@ pub async fn record_skill_outcome_http(
         }
     }
 
-    let db_path = app.db.lock().await.1.clone();
+    let db = std::sync::Arc::clone(&app.db);
     let res = tokio::task::spawn_blocking(move || {
-        let conn = crate::storage::open_armed(&db_path).map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                ERR_OUTCOME_RECORD_FAILED,
-                MSG_OUTCOME_RECORD_FAILED,
-            )
-        })?;
-        record_outcome_sqlite(&conn, &id, &body)
+        let guard = db.blocking_lock();
+        record_outcome_sqlite(&guard.0, &id, &body, &trust)
     })
     .await;
     match res {
@@ -388,15 +400,23 @@ pub async fn record_skill_outcome_http(
     }
 }
 
-/// `POST /api/v1/skills/{id}/rollback` (`CV-B6`).
+/// `POST /api/v1/skills/{id}/rollback` (`CV-B6`, admin/operator only per `W3-R2-C1`).
 pub async fn rollback_skill_v3_http(
     State(app): State<AppState>,
     headers: IdentityHeaders,
     Path(id): Path<String>,
     JsonOrBadRequest(body): JsonOrBadRequest<SkillRollbackHttpRequest>,
 ) -> Response {
-    if let Err(resp) = resolve_authenticated_caller(&app, &headers) {
-        return resp;
+    let (_caller, is_admin) = match resolve_authenticated_caller(&app, &headers) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    if !is_admin {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            ERR_ADMIN_REQUIRED,
+            MSG_ADMIN_REQUIRED,
+        );
     }
     let trust = server_trust_context_from_app(&app);
 
@@ -462,11 +482,15 @@ pub async fn rollback_skill_v3_http(
                     Ok((st, val)) => (st, Json(val)).into_response(),
                     Err((s, c, m)) => err_resp(s, c, m),
                 },
-                Err(_) => err_resp(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    ERR_ROLLBACK_STORAGE,
-                    MSG_ROLLBACK_STORAGE,
-                ),
+                Err(e) => {
+                    let (s, c, m) = super::map_pg_write_err(
+                        &e,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        ERR_ROLLBACK_STORAGE,
+                        MSG_ROLLBACK_STORAGE,
+                    );
+                    err_resp(s, c, m)
+                }
             };
         }
         #[cfg(not(feature = "sal-postgres"))]
@@ -479,16 +503,10 @@ pub async fn rollback_skill_v3_http(
         }
     }
 
-    let db_path = app.db.lock().await.1.clone();
+    let db = std::sync::Arc::clone(&app.db);
     let res = tokio::task::spawn_blocking(move || {
-        let conn = crate::storage::open_armed(&db_path).map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                ERR_ROLLBACK_STORAGE,
-                MSG_ROLLBACK_STORAGE,
-            )
-        })?;
-        rollback_skill_sqlite(&conn, &id, &body, &trust)
+        let guard = db.blocking_lock();
+        rollback_skill_sqlite(&guard.0, &id, &body, &trust)
     })
     .await;
     match res {

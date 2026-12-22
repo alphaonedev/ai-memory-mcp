@@ -11,7 +11,8 @@ use super::{InvalidTransition, Result};
 
 /// The read-under-the-write-lock of [`set_lifecycle_state`] (also used to name
 /// the state a lost CAS moved to).
-const SQL_SELECT_LIFECYCLE_STATE_BY_ID: &str = "SELECT lifecycle_state FROM memories WHERE id = ?1";
+pub(super) const SQL_SELECT_LIFECYCLE_STATE_BY_ID: &str =
+    "SELECT lifecycle_state FROM memories WHERE id = ?1";
 
 /// v0.8.0 Pillar 2 (#1709 / #1726) — persist a lifecycle-state transition
 /// on a single memory, ENFORCING the transition machine

@@ -19,7 +19,7 @@ const SQL_ARCHIVED_WITHOUT_LIVE: &str = "SELECT EXISTS(SELECT 1 FROM archived_me
      AND NOT EXISTS(SELECT 1 FROM memories WHERE id = $1)";
 
 /// The lifecycle state of the live row by id (#9150).
-const SQL_LIFECYCLE_BY_ID: &str = "SELECT lifecycle_state FROM memories WHERE id = $1";
+pub(super) const SQL_LIFECYCLE_BY_ID: &str = "SELECT lifecycle_state FROM memories WHERE id = $1";
 
 /// Probe the receiver merge barrier for an inbound row inside `tx`.
 /// `title_slot` is the `(title, namespace)` an upsert would land on (`None`

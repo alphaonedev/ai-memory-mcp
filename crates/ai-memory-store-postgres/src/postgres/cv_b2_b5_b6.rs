@@ -523,6 +523,18 @@ impl super::PostgresStore {
         Ok(row.map(|(owner,)| owner))
     }
 
+    /// Look up `memories.lifecycle_state` on PostgreSQL (`W3-R2-C-M1`).
+    ///
+    /// # Errors
+    /// Propagates `sqlx` query errors.
+    pub async fn memory_lifecycle_state(&self, memory_id: &str) -> StoreResult<Option<String>> {
+        sqlx::query_scalar(super::merge_barrier_9147::SQL_LIFECYCLE_BY_ID)
+            .bind(memory_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| super::to_store_err("select memory lifecycle_state", e))
+    }
+
     /// Check server-side `model_attestations` for `model_family` (`W3-S1/C1`).
     ///
     /// # Errors

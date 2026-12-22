@@ -444,6 +444,21 @@ pub fn memory_owner_agent_id(conn: &Connection, memory_id: &str) -> Result<Optio
     .map_err(Into::into)
 }
 
+/// Look up `memories.lifecycle_state` so callers refuse `CV-B2` overwrites on
+/// frozen forensic rows (`tombstoned`/`quarantined`/`contaminated`, `W3-R2-C-M1`).
+///
+/// # Errors
+/// Propagates SQLite query errors.
+pub fn memory_lifecycle_state(conn: &Connection, memory_id: &str) -> Result<Option<String>> {
+    conn.query_row(
+        super::lifecycle_write::SQL_SELECT_LIFECYCLE_STATE_BY_ID,
+        params![memory_id],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
 /// Verify that `skill_id` belongs to `(namespace, name)` before rollback (`W3-S1/C1`).
 ///
 /// # Errors

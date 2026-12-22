@@ -11,9 +11,10 @@ use serde_json::json;
 use ai_memory_core::models::sovereign_class::ClassificationLevel;
 use ai_memory_core::models::verifier_kind::VerifierKind;
 use ai_memory_sal::sal_v110::{
-    ERR_FORBIDDEN_OWNER, ERR_INVALID_CBOR, ERR_INVALID_SIGNATURE, ERR_MISSING_EXPECTED_ROOT,
-    ERR_MISSING_SIGNATURE, ERR_PAYLOAD_TOO_LARGE, ERR_SKILL_MISMATCH, ERR_UNENROLLED_PEER,
-    MAX_V110_PAYLOAD_BYTES, ServerV110TrustContext, server_now_epoch_secs,
+    ERR_ADMIN_REQUIRED, ERR_FORBIDDEN_OWNER, ERR_FROZEN_FORENSIC_ROW, ERR_INVALID_CBOR,
+    ERR_INVALID_SIGNATURE, ERR_MISSING_EXPECTED_ROOT, ERR_MISSING_SIGNATURE, ERR_PAYLOAD_TOO_LARGE,
+    ERR_SKILL_MISMATCH, ERR_UNENROLLED_PEER, ERR_UNENROLLED_VERIFIER, MAX_V110_PAYLOAD_BYTES,
+    ServerV110TrustContext, server_now_epoch_secs,
 };
 use ai_memory_security::envelopes::d7_skill_outcome::{SkillOutcomeV1, sign_skill_outcome_v1};
 use ai_memory_security::envelopes::d11_cross_org::{
@@ -241,17 +242,41 @@ fn skill_outcome_sig_server_attest_and_rollback_lineage_bind() {
     ];
     let fams = ["claude-opus-4", "gemini-2.5-pro", "gpt-5"];
 
+    let trust = ServerV110TrustContext {
+        is_asi_hard: true,
+        is_federated: false,
+        cooldown_secs: 3_600,
+        clamp_abs_fixed: 10_000,
+        enrolled_verifiers: keys
+            .iter()
+            .map(|k| k.verifying_key().to_bytes().to_vec())
+            .collect(),
+        ..ServerV110TrustContext::default()
+    };
+
+    // Unenrolled ephemeral verifier key MUST be refused with 403 (W3-R2-C1).
+    let rogue = SigningKey::from_bytes(&[0x99; 32]);
+    let e_rogue = record_outcome_sqlite(
+        &conn,
+        "sk-2",
+        &signed_outcome("oc-rogue", "sk-2", &rogue, "claude-opus-4"),
+        &trust,
+    )
+    .unwrap_err();
+    assert_eq!(e_rogue.0, StatusCode::FORBIDDEN);
+    assert_eq!(e_rogue.1, ERR_UNENROLLED_VERIFIER);
+
     // Missing signature -> 403.
     let mut missing_sig = signed_outcome("oc-miss", "sk-2", &keys[0], fams[0]);
     missing_sig.signature_hex = String::new();
-    let e_miss = record_outcome_sqlite(&conn, "sk-2", &missing_sig).unwrap_err();
+    let e_miss = record_outcome_sqlite(&conn, "sk-2", &missing_sig, &trust).unwrap_err();
     assert_eq!(e_miss.0, StatusCode::FORBIDDEN);
     assert_eq!(e_miss.1, ERR_MISSING_SIGNATURE);
 
     // Forged signature -> 403.
     let mut forged = signed_outcome("oc-bad", "sk-2", &keys[0], fams[0]);
     forged.score_delta_fixed = -999;
-    let e_bad = record_outcome_sqlite(&conn, "sk-2", &forged).unwrap_err();
+    let e_bad = record_outcome_sqlite(&conn, "sk-2", &forged, &trust).unwrap_err();
     assert_eq!(e_bad.0, StatusCode::FORBIDDEN);
     assert_eq!(e_bad.1, ERR_INVALID_SIGNATURE);
 
@@ -260,6 +285,7 @@ fn skill_outcome_sig_server_attest_and_rollback_lineage_bind() {
         &conn,
         "sk-2",
         &signed_outcome("oc-unatt", "sk-2", &keys[0], "claude-opus-4"),
+        &trust,
     )
     .expect("record unattested");
     assert_eq!(unatt["family_attested"], false);
@@ -273,18 +299,11 @@ fn skill_outcome_sig_server_attest_and_rollback_lineage_bind() {
             &conn,
             "sk-2",
             &signed_outcome(&format!("oc-{i}"), "sk-2", sk, mf),
+            &trust,
         )
         .expect("record attested");
         assert_eq!(rec["family_attested"], true);
     }
-
-    let trust = ServerV110TrustContext {
-        is_asi_hard: true,
-        is_federated: false,
-        cooldown_secs: 3_600,
-        clamp_abs_fixed: 10_000,
-        ..ServerV110TrustContext::default()
-    };
 
     // Mismatched Path(id) vs (namespace, name) refused with 404.
     let mismatch = rollback_skill_sqlite(
@@ -456,4 +475,168 @@ fn d11_and_d12_require_server_trust_registries() {
     let (st_bad, body_bad) = verify_d12_receipt_json(&bad_d12, &trust).expect("d12 forged");
     assert_eq!(st_bad, StatusCode::CONFLICT);
     assert_eq!(body_bad["status"], "pending_unresolved");
+}
+
+#[test]
+fn w3_r2_text_json_caps_frozen_rows_and_record_stop_503() {
+    let (_dir, conn) = open_migrated_sqlite();
+    seed_memory(&conn, "m-cap", "alice", "ok");
+
+    // Oversized Utf8Text -> 413.
+    let big_text = store_payload_sqlite(
+        &conn,
+        "m-cap",
+        "alice",
+        false,
+        &MemoryPayloadPutRequest {
+            encoding: "utf8_text".into(),
+            text: Some("x".repeat(MAX_V110_PAYLOAD_BYTES + 1)),
+            json: None,
+            bytes_hex: None,
+            sovereign_class: "internal".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(big_text.0, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(big_text.1, ERR_PAYLOAD_TOO_LARGE);
+
+    // Oversized TypedJson -> 413.
+    let big_json = store_payload_sqlite(
+        &conn,
+        "m-cap",
+        "alice",
+        false,
+        &MemoryPayloadPutRequest {
+            encoding: "typed_json".into(),
+            text: None,
+            json: Some(json!({ "blob": "y".repeat(MAX_V110_PAYLOAD_BYTES + 1) })),
+            bytes_hex: None,
+            sovereign_class: "internal".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(big_json.0, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(big_json.1, ERR_PAYLOAD_TOO_LARGE);
+
+    // Frozen forensic lifecycle_state rows refuse overwrite (409).
+    for (idx, state) in ["tombstoned", "quarantined", "contaminated"]
+        .into_iter()
+        .enumerate()
+    {
+        let id = format!("m-frozen-{idx}");
+        seed_memory(&conn, &id, "alice", "forensic");
+        conn.execute(
+            "UPDATE memories SET lifecycle_state = ?1 WHERE id = ?2",
+            rusqlite::params![state, &id],
+        )
+        .expect("set lifecycle");
+        let err = store_payload_sqlite(
+            &conn,
+            &id,
+            "alice",
+            true,
+            &MemoryPayloadPutRequest {
+                encoding: "utf8_text".into(),
+                text: Some("overwrite".into()),
+                json: None,
+                bytes_hex: None,
+                sovereign_class: "restricted".into(),
+                verifier_kind: None,
+                verifier_model_family: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.0, StatusCode::CONFLICT, "state={state}");
+        assert_eq!(err.1, ERR_FROZEN_FORENSIC_ROW, "state={state}");
+    }
+
+    // RecordStopped maps to 503 RECORD_STOPPED (never 409/500).
+    let stopped = anyhow::Error::new(crate::storage::StorageError::RecordStopped {
+        issued_by: "op".into(),
+        scope: "all".into(),
+    });
+    let mapped = super::map_sqlite_write_err(&stopped, StatusCode::CONFLICT, "fallback", "fb");
+    assert_eq!(mapped.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(mapped.1, crate::errors::error_codes::RECORD_STOPPED);
+}
+
+#[tokio::test]
+async fn w3_r2_async_http_handlers_reuse_memory_app_state_and_gate_rollback_admin() {
+    use axum::extract::{Path, State};
+    use axum::http::HeaderMap;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    let db = crate::test_harness::test_state();
+    {
+        let lock = db.lock().await;
+        seed_memory(&lock.0, "m-async", "alice", "legacy");
+    }
+
+    let mut key_map = HashMap::new();
+    key_map.insert(
+        crate::handlers::identity_binding::api_key_sha256_hex("tok-alice"),
+        "alice".to_string(),
+    );
+    key_map.insert(
+        crate::handlers::identity_binding::api_key_sha256_hex("tok-bob"),
+        "bob".to_string(),
+    );
+    let mut app = crate::handlers::tests::test_app_state(db);
+    app.admin_agent_ids = Arc::new(vec!["alice".to_string()]);
+    app.enrolled_agent_keys =
+        Arc::new(crate::handlers::identity_binding::EnrolledAgentKeys::from_map(key_map));
+
+    let mut hm = HeaderMap::new();
+    hm.insert("x-api-key", "tok-alice".parse().unwrap());
+    hm.insert("x-agent-id", "alice".parse().unwrap());
+    let headers = crate::handlers::identity_binding::IdentityHeaders::from(hm);
+
+    // PUT + GET succeed directly against `:memory:` AppState without reopening.
+    let put_resp = super::store_memory_payload_http(
+        State(app.clone()),
+        headers.clone(),
+        Path("m-async".into()),
+        crate::handlers::JsonOrBadRequest(MemoryPayloadPutRequest {
+            encoding: "utf8_text".into(),
+            text: Some("hello async".into()),
+            json: None,
+            bytes_hex: None,
+            sovereign_class: "restricted".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        }),
+    )
+    .await;
+    assert_eq!(put_resp.status(), StatusCode::OK);
+
+    let get_resp =
+        super::get_memory_payload_http(State(app.clone()), headers, Path("m-async".into())).await;
+    assert_eq!(get_resp.status(), StatusCode::OK);
+
+    // Non-admin caller (bob) MUST be refused with 403 Forbidden on rollback_skill_v3_http.
+    let mut bob_hm = HeaderMap::new();
+    bob_hm.insert("x-api-key", "tok-bob".parse().unwrap());
+    bob_hm.insert("x-agent-id", "bob".parse().unwrap());
+    let bob_headers = crate::handlers::identity_binding::IdentityHeaders::from(bob_hm);
+    let rb_resp = super::rollback_skill_v3_http(
+        State(app),
+        bob_headers,
+        Path("sk-1".into()),
+        crate::handlers::JsonOrBadRequest(SkillRollbackHttpRequest {
+            namespace: "default".into(),
+            name: "s-http".into(),
+        }),
+    )
+    .await;
+    assert_eq!(rb_resp.status(), StatusCode::FORBIDDEN);
+    let body = axum::body::to_bytes(rb_resp.into_body(), 4096)
+        .await
+        .expect("body");
+    let v: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(v["code"], ERR_ADMIN_REQUIRED);
 }

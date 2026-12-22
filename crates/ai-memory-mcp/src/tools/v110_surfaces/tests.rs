@@ -10,9 +10,10 @@ use serde_json::json;
 use ai_memory_core::models::sovereign_class::ClassificationLevel;
 use ai_memory_core::models::verifier_kind::VerifierKind;
 use ai_memory_sal::sal_v110::{
-    ERR_FORBIDDEN_OWNER, ERR_INVALID_CBOR, ERR_INVALID_ENCODING, ERR_INVALID_SIGNATURE,
-    ERR_MISSING_EXPECTED_ROOT, ERR_MISSING_SIGNATURE, ERR_PAYLOAD_TOO_LARGE, ERR_SKILL_MISMATCH,
-    ERR_UNENROLLED_PEER, MAX_V110_PAYLOAD_BYTES, ServerV110TrustContext, server_now_epoch_secs,
+    ERR_FORBIDDEN_OWNER, ERR_FROZEN_FORENSIC_ROW, ERR_INVALID_CBOR, ERR_INVALID_ENCODING,
+    ERR_INVALID_SIGNATURE, ERR_MISSING_EXPECTED_ROOT, ERR_MISSING_SIGNATURE, ERR_PAYLOAD_TOO_LARGE,
+    ERR_SKILL_MISMATCH, ERR_UNENROLLED_PEER, ERR_UNENROLLED_VERIFIER, MAX_V110_PAYLOAD_BYTES,
+    ServerV110TrustContext, server_now_epoch_secs,
 };
 use ai_memory_security::envelopes::d7_skill_outcome::{SkillOutcomeV1, sign_skill_outcome_v1};
 use ai_memory_security::envelopes::d11_cross_org::{
@@ -205,6 +206,63 @@ fn mcp_payload_owner_caps_cbor_and_roundtrip() {
     );
     assert_eq!(bad_enc["ok"], false);
     assert_eq!(bad_enc["code"], ERR_INVALID_ENCODING);
+    // Oversized Utf8Text & TypedJson rejected (W3-R2-C2).
+    let big_txt = handle_memory_payload_put(
+        &conn,
+        "owner-1",
+        false,
+        &MemoryPayloadPutParams {
+            memory_id: "mcp-m1".into(),
+            encoding: "utf8_text".into(),
+            text: Some("t".repeat(MAX_V110_PAYLOAD_BYTES + 1)),
+            json: None,
+            bytes_hex: None,
+            sovereign_class: "confidential".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        },
+    );
+    assert_eq!(big_txt["code"], ERR_PAYLOAD_TOO_LARGE);
+
+    let big_js = handle_memory_payload_put(
+        &conn,
+        "owner-1",
+        false,
+        &MemoryPayloadPutParams {
+            memory_id: "mcp-m1".into(),
+            encoding: "typed_json".into(),
+            text: None,
+            json: Some(json!({ "blob": "j".repeat(MAX_V110_PAYLOAD_BYTES + 1) })),
+            bytes_hex: None,
+            sovereign_class: "confidential".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        },
+    );
+    assert_eq!(big_js["code"], ERR_PAYLOAD_TOO_LARGE);
+
+    // Frozen forensic row refuses overwrite (W3-R2-C-M1).
+    conn.execute(
+        "UPDATE memories SET lifecycle_state = 'quarantined' WHERE id = 'mcp-m1'",
+        [],
+    )
+    .expect("freeze row");
+    let frozen = handle_memory_payload_put(
+        &conn,
+        "owner-1",
+        true,
+        &MemoryPayloadPutParams {
+            memory_id: "mcp-m1".into(),
+            encoding: "utf8_text".into(),
+            text: Some("blocked".into()),
+            json: None,
+            bytes_hex: None,
+            sovereign_class: "restricted".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        },
+    );
+    assert_eq!(frozen["code"], ERR_FROZEN_FORENSIC_ROW);
 }
 
 #[test]
@@ -239,18 +297,40 @@ fn mcp_outcome_sig_rollback_lineage_and_d11_d12_server_trust() {
         SigningKey::from_bytes(&[0x33; 32]),
     ];
 
+    let mut trust = ServerV110TrustContext {
+        is_asi_hard: true,
+        cooldown_secs: 3_600,
+        clamp_abs_fixed: 10_000,
+        enrolled_verifiers: keys
+            .iter()
+            .map(|k| k.verifying_key().to_bytes().to_vec())
+            .collect(),
+        ..ServerV110TrustContext::default()
+    };
+
+    // Unenrolled ephemeral verifier key MUST be refused (W3-R2-C1).
+    let rogue = SigningKey::from_bytes(&[0x88; 32]);
+    assert_eq!(
+        handle_skill_record_outcome(
+            &conn,
+            &signed_mcp_outcome("mo-rogue", "ms-2", &rogue, "claude-opus-4"),
+            &trust,
+        )["code"],
+        ERR_UNENROLLED_VERIFIER
+    );
+
     // Missing & forged signatures fail closed.
     let mut no_sig = signed_mcp_outcome("mo-nosig", "ms-2", &keys[0], "claude-opus-4");
     no_sig.signature_hex = String::new();
     assert_eq!(
-        handle_skill_record_outcome(&conn, &no_sig)["code"],
+        handle_skill_record_outcome(&conn, &no_sig, &trust)["code"],
         ERR_MISSING_SIGNATURE
     );
 
     let mut bad_sig = signed_mcp_outcome("mo-badsig", "ms-2", &keys[0], "claude-opus-4");
     bad_sig.score_delta_fixed = -1;
     assert_eq!(
-        handle_skill_record_outcome(&conn, &bad_sig)["code"],
+        handle_skill_record_outcome(&conn, &bad_sig, &trust)["code"],
         ERR_INVALID_SIGNATURE
     );
 
@@ -262,17 +342,11 @@ fn mcp_outcome_sig_rollback_lineage_and_d11_d12_server_trust() {
         let r = handle_skill_record_outcome(
             &conn,
             &signed_mcp_outcome(&format!("mo-{i}"), "ms-2", sk, mf),
+            &trust,
         );
         assert_eq!(r["ok"], true);
         assert_eq!(r["family_attested"], true);
     }
-
-    let mut trust = ServerV110TrustContext {
-        is_asi_hard: true,
-        cooldown_secs: 3_600,
-        clamp_abs_fixed: 10_000,
-        ..ServerV110TrustContext::default()
-    };
 
     // Lineage mismatch refused.
     let bad_rb = handle_skill_rollback_v3(

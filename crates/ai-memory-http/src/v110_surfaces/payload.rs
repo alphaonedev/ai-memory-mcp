@@ -13,22 +13,25 @@ use ai_memory_core::models::payload_encoding::{MemoryPayload, PayloadEncoding};
 use ai_memory_core::models::sovereign_class::ClassificationLevel;
 use ai_memory_core::models::verifier_kind::VerifierKind;
 use ai_memory_sal::sal_v110::{
-    ERR_FORBIDDEN_OWNER, ERR_INVALID_CBOR, ERR_INVALID_ENCODING, ERR_INVALID_MEMORY_ID,
-    ERR_INVALID_SOVEREIGN_CLASS, ERR_INVALID_VERIFIER_KIND, ERR_MEMORY_NOT_FOUND,
-    ERR_MISSING_BYTES_HEX, ERR_MISSING_JSON, ERR_MISSING_TEXT, ERR_PAYLOAD_STORE_REFUSED,
-    ERR_PAYLOAD_TOO_LARGE, ERR_STORAGE_INTEGRITY, ERR_UNSUPPORTED_ENCODING, MAX_V110_PAYLOAD_BYTES,
-    MSG_FORBIDDEN_OWNER, MSG_INVALID_BYTES_HEX, MSG_INVALID_CBOR, MSG_INVALID_ENCODING,
-    MSG_INVALID_MEMORY_ID, MSG_INVALID_SOVEREIGN_CLASS, MSG_INVALID_VERIFIER_KIND,
-    MSG_MEMORY_NOT_FOUND, MSG_MISSING_BYTES_HEX, MSG_PAYLOAD_STORE_REFUSED, MSG_PAYLOAD_TOO_LARGE,
-    MSG_STORAGE_INTEGRITY, check_memory_owner_access, decode_hex_capped, validate_structured_cbor,
+    ERR_FORBIDDEN_OWNER, ERR_FROZEN_FORENSIC_ROW, ERR_INVALID_CBOR, ERR_INVALID_ENCODING,
+    ERR_INVALID_MEMORY_ID, ERR_INVALID_SOVEREIGN_CLASS, ERR_INVALID_VERIFIER_KIND,
+    ERR_MEMORY_NOT_FOUND, ERR_MISSING_BYTES_HEX, ERR_MISSING_JSON, ERR_MISSING_TEXT,
+    ERR_PAYLOAD_STORE_REFUSED, ERR_PAYLOAD_TOO_LARGE, ERR_STORAGE_INTEGRITY,
+    ERR_UNSUPPORTED_ENCODING, MAX_V110_PAYLOAD_BYTES, MSG_FORBIDDEN_OWNER, MSG_FROZEN_FORENSIC_ROW,
+    MSG_INVALID_BYTES_HEX, MSG_INVALID_CBOR, MSG_INVALID_ENCODING, MSG_INVALID_MEMORY_ID,
+    MSG_INVALID_SOVEREIGN_CLASS, MSG_INVALID_VERIFIER_KIND, MSG_MEMORY_NOT_FOUND,
+    MSG_MISSING_BYTES_HEX, MSG_PAYLOAD_STORE_REFUSED, MSG_PAYLOAD_TOO_LARGE, MSG_STORAGE_INTEGRITY,
+    check_memory_owner_access, check_payload_byte_cap, decode_hex_capped,
+    is_frozen_forensic_lifecycle, validate_structured_cbor,
 };
 use ai_memory_store_sqlite::storage::cv_b2_b5_b6::{
-    load_memory_payload, memory_owner_agent_id, store_memory_payload,
+    load_memory_payload, memory_lifecycle_state, memory_owner_agent_id, store_memory_payload,
 };
 
 use super::{
     AppState, HttpV110Err, IdentityHeaders, JsonOrBadRequest, MemoryPayloadHttpResponse,
-    MemoryPayloadPutRequest, err_resp, map_payload_response, resolve_authenticated_caller,
+    MemoryPayloadPutRequest, err_resp, map_payload_response, map_sqlite_write_err,
+    resolve_authenticated_caller,
 };
 
 fn decode_payload_request(req: &MemoryPayloadPutRequest) -> Result<MemoryPayload, HttpV110Err> {
@@ -46,6 +49,13 @@ fn decode_payload_request(req: &MemoryPayloadPutRequest) -> Result<MemoryPayload
                 ERR_MISSING_TEXT,
                 "missing text payload",
             ))?;
+            check_payload_byte_cap(text.len()).map_err(|_| {
+                (
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    ERR_PAYLOAD_TOO_LARGE,
+                    MSG_PAYLOAD_TOO_LARGE,
+                )
+            })?;
             Ok(MemoryPayload::Text(text))
         }
         PayloadEncoding::TypedJson => {
@@ -54,6 +64,20 @@ fn decode_payload_request(req: &MemoryPayloadPutRequest) -> Result<MemoryPayload
                 ERR_MISSING_JSON,
                 "missing json payload",
             ))?;
+            let encoded = serde_json::to_vec(&val).map_err(|_| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    ERR_INVALID_ENCODING,
+                    MSG_INVALID_ENCODING,
+                )
+            })?;
+            check_payload_byte_cap(encoded.len()).map_err(|_| {
+                (
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    ERR_PAYLOAD_TOO_LARGE,
+                    MSG_PAYLOAD_TOO_LARGE,
+                )
+            })?;
             Ok(MemoryPayload::TypedJson(val))
         }
         PayloadEncoding::StructuredCbor => {
@@ -187,6 +211,23 @@ pub fn store_payload_sqlite(
         )
     })?;
     enforce_owner_row(owner_lookup, caller, is_admin)?;
+    let lifecycle = memory_lifecycle_state(conn, memory_id).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ERR_STORAGE_INTEGRITY,
+            MSG_STORAGE_INTEGRITY,
+        )
+    })?;
+    if lifecycle
+        .as_deref()
+        .is_some_and(is_frozen_forensic_lifecycle)
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            ERR_FROZEN_FORENSIC_ROW,
+            MSG_FROZEN_FORENSIC_ROW,
+        ));
+    }
     let rec = store_memory_payload(
         conn,
         memory_id,
@@ -195,8 +236,9 @@ pub fn store_payload_sqlite(
         vk,
         req.verifier_model_family.as_deref(),
     )
-    .map_err(|_| {
-        (
+    .map_err(|e| {
+        map_sqlite_write_err(
+            &e,
             StatusCode::CONFLICT,
             ERR_PAYLOAD_STORE_REFUSED,
             MSG_PAYLOAD_STORE_REFUSED,
@@ -290,6 +332,26 @@ pub async fn store_memory_payload_http(
             if let Err((s, c, m)) = enforce_owner_row(owner, &caller, is_admin) {
                 return err_resp(s, c, m);
             }
+            let lifecycle = match pg.memory_lifecycle_state(&id).await {
+                Ok(l) => l,
+                Err(_) => {
+                    return err_resp(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        ERR_STORAGE_INTEGRITY,
+                        MSG_STORAGE_INTEGRITY,
+                    );
+                }
+            };
+            if lifecycle
+                .as_deref()
+                .is_some_and(is_frozen_forensic_lifecycle)
+            {
+                return err_resp(
+                    StatusCode::CONFLICT,
+                    ERR_FROZEN_FORENSIC_ROW,
+                    MSG_FROZEN_FORENSIC_ROW,
+                );
+            }
             return match pg
                 .store_memory_payload(
                     &id,
@@ -303,11 +365,15 @@ pub async fn store_memory_payload_http(
                 Ok(rec) => {
                     (StatusCode::OK, Json(map_payload_response(rec, payload))).into_response()
                 }
-                Err(_) => err_resp(
-                    StatusCode::CONFLICT,
-                    ERR_PAYLOAD_STORE_REFUSED,
-                    MSG_PAYLOAD_STORE_REFUSED,
-                ),
+                Err(e) => {
+                    let (s, c, m) = super::map_pg_write_err(
+                        &e,
+                        StatusCode::CONFLICT,
+                        ERR_PAYLOAD_STORE_REFUSED,
+                        MSG_PAYLOAD_STORE_REFUSED,
+                    );
+                    err_resp(s, c, m)
+                }
             };
         }
         #[cfg(not(feature = "sal-postgres"))]
@@ -320,16 +386,10 @@ pub async fn store_memory_payload_http(
         }
     }
 
-    let db_path = app.db.lock().await.1.clone();
+    let db = std::sync::Arc::clone(&app.db);
     let res = tokio::task::spawn_blocking(move || {
-        let conn = crate::storage::open_armed(&db_path).map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                ERR_STORAGE_INTEGRITY,
-                MSG_STORAGE_INTEGRITY,
-            )
-        })?;
-        store_payload_sqlite(&conn, &id, &caller, is_admin, &body)
+        let guard = db.blocking_lock();
+        store_payload_sqlite(&guard.0, &id, &caller, is_admin, &body)
     })
     .await;
     match res {
@@ -414,16 +474,10 @@ pub async fn get_memory_payload_http(
         }
     }
 
-    let db_path = app.db.lock().await.1.clone();
+    let db = std::sync::Arc::clone(&app.db);
     let res = tokio::task::spawn_blocking(move || {
-        let conn = crate::storage::open_armed(&db_path).map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                ERR_STORAGE_INTEGRITY,
-                MSG_STORAGE_INTEGRITY,
-            )
-        })?;
-        load_payload_sqlite(&conn, &id, &caller, is_admin)
+        let guard = db.blocking_lock();
+        load_payload_sqlite(&guard.0, &id, &caller, is_admin)
     })
     .await;
     match res {

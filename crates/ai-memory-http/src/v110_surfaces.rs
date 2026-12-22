@@ -219,6 +219,62 @@ pub(crate) fn err_resp(status: StatusCode, code: &'static str, message: &'static
     (status, Json(json!({ "code": code, "error": message }))).into_response()
 }
 
+/// Map SQLite write errors so `record_stop` / audit-trail refusals propagate
+/// as `503 SERVICE_UNAVAILABLE` with fixed caller-safe messages (`W3-R2-C-M1`).
+pub(crate) fn map_sqlite_write_err(
+    err: &anyhow::Error,
+    fallback_status: StatusCode,
+    fallback_code: &'static str,
+    fallback_msg: &'static str,
+) -> HttpV110Err {
+    use crate::errors::error_codes;
+    use crate::storage::StorageError as SE;
+    match err.downcast_ref::<SE>() {
+        Some(SE::RecordStopped { .. }) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            error_codes::RECORD_STOPPED,
+            "substrate record plane stopped; mutating operations refused until resume",
+        ),
+        Some(SE::RecordStopIndeterminate { .. }) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            error_codes::RECORD_STOP_INDETERMINATE,
+            "record-stop state indeterminate; mutating operations refused",
+        ),
+        Some(SE::AuditTrailUnavailable { .. }) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            error_codes::AUDIT_TRAIL_UNAVAILABLE,
+            "audit trail unavailable; mutating operations refused",
+        ),
+        _ => (fallback_status, fallback_code, fallback_msg),
+    }
+}
+
+/// Map PostgreSQL `StoreError` write failures so `Stopped` and
+/// `AuditTrailUnavailable` propagate as `503 SERVICE_UNAVAILABLE` (`W3-R2-C-M1`).
+#[cfg(feature = "sal-postgres")]
+pub(crate) fn map_pg_write_err(
+    err: &ai_memory_sal::StoreError,
+    fallback_status: StatusCode,
+    fallback_code: &'static str,
+    fallback_msg: &'static str,
+) -> HttpV110Err {
+    use crate::errors::error_codes;
+    use ai_memory_sal::StoreError as SE;
+    match err {
+        SE::Stopped { .. } => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            error_codes::RECORD_STOPPED,
+            "substrate record plane stopped; mutating operations refused until resume",
+        ),
+        SE::AuditTrailUnavailable { .. } => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            error_codes::AUDIT_TRAIL_UNAVAILABLE,
+            "audit trail unavailable; mutating operations refused",
+        ),
+        _ => (fallback_status, fallback_code, fallback_msg),
+    }
+}
+
 fn refused_unauth(msg: &'static str) -> Response {
     err_resp(StatusCode::UNAUTHORIZED, ATTESTED_IDENTITY_REQUIRED, msg)
 }

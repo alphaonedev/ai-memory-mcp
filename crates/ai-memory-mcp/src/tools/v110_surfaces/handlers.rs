@@ -13,30 +13,31 @@ use ai_memory_federation::erasure_receipt_d12::{
     D12ReceiptDisposition, verify_and_classify_d12_receipt,
 };
 use ai_memory_sal::sal_v110::{
-    COL_VERIFIER_KIND, ERR_FORBIDDEN_OWNER, ERR_IN_COOLDOWN, ERR_INSUFFICIENT_EVIDENCE,
-    ERR_INVALID_BYTES_HEX, ERR_INVALID_CBOR, ERR_INVALID_ENCODING, ERR_INVALID_MAX_CLASS,
-    ERR_INVALID_MEMORY_ID, ERR_INVALID_OUTCOME_INPUT, ERR_INVALID_SIGNATURE,
+    COL_VERIFIER_KIND, ERR_FORBIDDEN_OWNER, ERR_FROZEN_FORENSIC_ROW, ERR_IN_COOLDOWN,
+    ERR_INSUFFICIENT_EVIDENCE, ERR_INVALID_BYTES_HEX, ERR_INVALID_CBOR, ERR_INVALID_ENCODING,
+    ERR_INVALID_MAX_CLASS, ERR_INVALID_MEMORY_ID, ERR_INVALID_OUTCOME_INPUT, ERR_INVALID_SIGNATURE,
     ERR_INVALID_SIGNATURE_HEX, ERR_INVALID_SKILL_ID, ERR_INVALID_SKILL_TARGET,
     ERR_INVALID_SOVEREIGN_CLASS, ERR_INVALID_VERIFIER_KIND, ERR_MEMORY_NOT_FOUND,
     ERR_MISSING_BYTES_HEX, ERR_MISSING_EXPECTED_ROOT, ERR_MISSING_JSON, ERR_MISSING_SIGNATURE,
     ERR_MISSING_TEXT, ERR_NO_ROLLBACK_TARGET, ERR_NOT_MAJORITY_NEGATIVE, ERR_OUTCOME_RECORD_FAILED,
     ERR_PAYLOAD_STORE_REFUSED, ERR_PAYLOAD_TOO_LARGE, ERR_PROTECTED_CONSTITUTIONAL,
     ERR_ROLLBACK_STORAGE, ERR_SKILL_MISMATCH, ERR_STORAGE_INTEGRITY, ERR_UNENROLLED_PEER,
-    ERR_UNEXPECTED_ROLLBACK, ERR_UNSUPPORTED_ENCODING, KEY_ATTESTATION_FOLD_HEX,
-    KEY_AUDIT_EVENT_TYPE, KEY_FAMILY_ATTESTED, KEY_INDEPENDENT_COUNT, KEY_NEGATIVE_COUNT,
-    KEY_NET_DELTA_FIXED, KEY_NEW_SKILL_ID, KEY_OUTCOME_ID, KEY_PAYLOAD_DIGEST_HEX,
-    KEY_PENDING_UNRESOLVED, KEY_PRIOR_HEAD_ID, KEY_QUARANTINED_UNTIL, KEY_ROLLBACK_OF,
-    KEY_SCORE_DELTA_FIXED, KEY_SKILL_VERSION, KEY_VERIFIER_MODEL_FAMILY, MAX_KEY_OR_SIG_BYTES,
-    MAX_V110_PAYLOAD_BYTES, MSG_FORBIDDEN_OWNER, MSG_INVALID_BYTES_HEX, MSG_INVALID_CBOR,
-    MSG_INVALID_ENCODING, MSG_INVALID_MAX_CLASS, MSG_INVALID_MEMORY_ID, MSG_INVALID_OUTCOME_INPUT,
-    MSG_INVALID_SIGNATURE, MSG_INVALID_SKILL_ID, MSG_INVALID_SKILL_TARGET,
-    MSG_INVALID_SOVEREIGN_CLASS, MSG_INVALID_VERIFIER_KIND, MSG_MEMORY_NOT_FOUND,
-    MSG_MISSING_BYTES_HEX, MSG_MISSING_EXPECTED_ROOT, MSG_MISSING_SIGNATURE,
+    ERR_UNENROLLED_VERIFIER, ERR_UNEXPECTED_ROLLBACK, ERR_UNSUPPORTED_ENCODING,
+    KEY_ATTESTATION_FOLD_HEX, KEY_AUDIT_EVENT_TYPE, KEY_FAMILY_ATTESTED, KEY_INDEPENDENT_COUNT,
+    KEY_NEGATIVE_COUNT, KEY_NET_DELTA_FIXED, KEY_NEW_SKILL_ID, KEY_OUTCOME_ID,
+    KEY_PAYLOAD_DIGEST_HEX, KEY_PENDING_UNRESOLVED, KEY_PRIOR_HEAD_ID, KEY_QUARANTINED_UNTIL,
+    KEY_ROLLBACK_OF, KEY_SCORE_DELTA_FIXED, KEY_SKILL_VERSION, KEY_VERIFIER_MODEL_FAMILY,
+    MAX_KEY_OR_SIG_BYTES, MAX_V110_PAYLOAD_BYTES, MSG_FORBIDDEN_OWNER, MSG_FROZEN_FORENSIC_ROW,
+    MSG_INVALID_BYTES_HEX, MSG_INVALID_CBOR, MSG_INVALID_ENCODING, MSG_INVALID_MAX_CLASS,
+    MSG_INVALID_MEMORY_ID, MSG_INVALID_OUTCOME_INPUT, MSG_INVALID_SIGNATURE, MSG_INVALID_SKILL_ID,
+    MSG_INVALID_SKILL_TARGET, MSG_INVALID_SOVEREIGN_CLASS, MSG_INVALID_VERIFIER_KIND,
+    MSG_MEMORY_NOT_FOUND, MSG_MISSING_BYTES_HEX, MSG_MISSING_EXPECTED_ROOT, MSG_MISSING_SIGNATURE,
     MSG_OUTCOME_RECORD_FAILED, MSG_PAYLOAD_STORE_REFUSED, MSG_PAYLOAD_TOO_LARGE,
     MSG_PROTECTED_CONSTITUTIONAL, MSG_ROLLBACK_STORAGE, MSG_SKILL_MISMATCH, MSG_STORAGE_INTEGRITY,
-    MSG_UNENROLLED_PEER, MSG_UNEXPECTED_ROLLBACK, MSG_UNSUPPORTED_ENCODING, RollbackDecision,
-    ServerV110TrustContext, SkillOutcomeSample, SkillRollbackPersistence,
-    check_memory_owner_access, decode_hex_capped, server_now_epoch_secs, validate_structured_cbor,
+    MSG_UNENROLLED_PEER, MSG_UNENROLLED_VERIFIER, MSG_UNEXPECTED_ROLLBACK,
+    MSG_UNSUPPORTED_ENCODING, RollbackDecision, ServerV110TrustContext, SkillOutcomeSample,
+    SkillRollbackPersistence, check_memory_owner_access, check_payload_byte_cap, decode_hex_capped,
+    is_frozen_forensic_lifecycle, server_now_epoch_secs, validate_structured_cbor,
     verify_d7_outcome_signature,
 };
 use ai_memory_security::envelopes::d11_cross_org::{
@@ -46,8 +47,8 @@ use ai_memory_security::envelopes::d12_crypto_erase::{
     CryptoEraseReceiptV1, ERASE_MERKLE_ROOT_LEN,
 };
 use ai_memory_store_sqlite::storage::cv_b2_b5_b6::{
-    append_skill_rollback_v3, load_memory_payload, memory_owner_agent_id, record_skill_outcome_at,
-    skill_matches_lineage, store_memory_payload,
+    append_skill_rollback_v3, load_memory_payload, memory_lifecycle_state, memory_owner_agent_id,
+    record_skill_outcome_at, skill_matches_lineage, store_memory_payload,
 };
 use ai_memory_store_sqlite::storage::model_attest;
 
@@ -109,11 +110,24 @@ pub fn handle_memory_payload_put(
     };
     let payload = match enc {
         PayloadEncoding::Utf8Text => match params.text.clone() {
-            Some(t) => MemoryPayload::Text(t),
+            Some(t) => {
+                if check_payload_byte_cap(t.len()).is_err() {
+                    return closed_err(ERR_PAYLOAD_TOO_LARGE, MSG_PAYLOAD_TOO_LARGE);
+                }
+                MemoryPayload::Text(t)
+            }
             None => return closed_err(ERR_MISSING_TEXT, "missing text payload"),
         },
         PayloadEncoding::TypedJson => match params.json.clone() {
-            Some(v) => MemoryPayload::TypedJson(v),
+            Some(v) => {
+                let Ok(encoded) = serde_json::to_vec(&v) else {
+                    return closed_err(ERR_INVALID_ENCODING, MSG_INVALID_ENCODING);
+                };
+                if check_payload_byte_cap(encoded.len()).is_err() {
+                    return closed_err(ERR_PAYLOAD_TOO_LARGE, MSG_PAYLOAD_TOO_LARGE);
+                }
+                MemoryPayload::TypedJson(v)
+            }
             None => return closed_err(ERR_MISSING_JSON, "missing json payload"),
         },
         PayloadEncoding::StructuredCbor => {
@@ -155,6 +169,15 @@ pub fn handle_memory_payload_put(
     };
     if let Err(e) = check_owner_row(conn, &params.memory_id, caller, is_admin) {
         return e;
+    }
+    let Ok(lifecycle) = memory_lifecycle_state(conn, &params.memory_id) else {
+        return closed_err(ERR_STORAGE_INTEGRITY, MSG_STORAGE_INTEGRITY);
+    };
+    if lifecycle
+        .as_deref()
+        .is_some_and(is_frozen_forensic_lifecycle)
+    {
+        return closed_err(ERR_FROZEN_FORENSIC_ROW, MSG_FROZEN_FORENSIC_ROW);
     }
     let Ok(rec) = store_memory_payload(
         conn,
@@ -218,10 +241,15 @@ pub fn handle_memory_payload_get(
     })
 }
 
-/// Handle `skill_record_outcome` (`D7`), requiring Ed25519 signature verification
-/// and looking up `model_attestations` server-side (`W3-S1/C1`).
+/// Handle `skill_record_outcome` (`D7`), requiring an enrolled verifier pubkey
+/// in `trust`, Ed25519 signature verification, and server-side
+/// `model_attestations` lookup (`W3-S1/C1`, `W3-R2-C1`).
 #[must_use]
-pub fn handle_skill_record_outcome(conn: &Connection, params: &SkillRecordOutcomeParams) -> Value {
+pub fn handle_skill_record_outcome(
+    conn: &Connection,
+    params: &SkillRecordOutcomeParams,
+    trust: &ServerV110TrustContext,
+) -> Value {
     if crate::validate::RequestValidator::validate_id(&params.skill_id).is_err() {
         return closed_err(ERR_INVALID_SKILL_ID, MSG_INVALID_SKILL_ID);
     }
@@ -245,6 +273,9 @@ pub fn handle_skill_record_outcome(conn: &Connection, params: &SkillRecordOutcom
     };
     if pubkey.is_empty() {
         return closed_err("empty_verifier_pubkey", "verifier_pubkey must be non-empty");
+    }
+    if !trust.is_verifier_enrolled(&pubkey) {
+        return closed_err(ERR_UNENROLLED_VERIFIER, MSG_UNENROLLED_VERIFIER);
     }
     let Ok(sig) = decode_hex_capped(&params.signature_hex, MAX_KEY_OR_SIG_BYTES) else {
         return closed_err(ERR_INVALID_SIGNATURE, MSG_INVALID_SIGNATURE);

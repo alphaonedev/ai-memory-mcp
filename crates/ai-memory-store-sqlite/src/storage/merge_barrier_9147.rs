@@ -71,7 +71,8 @@ fn held_state(
 ) -> Result<Option<LifecycleState>> {
     let mut states: Vec<String> = Vec::new();
     {
-        let mut stmt = conn.prepare_cached("SELECT lifecycle_state FROM memories WHERE id = ?1")?;
+        let mut stmt =
+            conn.prepare_cached(super::lifecycle_write::SQL_SELECT_LIFECYCLE_STATE_BY_ID)?;
         let rows = stmt.query_map(params![memory_id], |r| r.get::<_, String>(0))?;
         for row in rows {
             states.push(row?);
