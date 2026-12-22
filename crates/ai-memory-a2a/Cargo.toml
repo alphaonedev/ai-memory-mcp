@@ -12,9 +12,11 @@ description = "Pure Google Agent2Agent (A2A 1.0) protocol layer and wire DTOs fo
 # #8444 - the official Linux Foundation A2A crate, WIRE TYPES and ERROR CODES
 # only (operator-approved Option B, memory 9d72176d). Exact pin, default
 # features; dispatch, auth and storage stay first-party.
-a2a-lf = "=0.4.2"
+a2a-lf = "=0.4.4"
 anyhow = "1"
+base64 = "0.22"
 chrono = { version = "0.4", features = ["clock", "serde"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"

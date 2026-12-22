@@ -1,0 +1,560 @@
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Strict-allowlist public Agent Card, RFC 7515 / RFC 7797 detached JWS
+//! signing/verification pinned to `EdDSA` + enrolled `kid`, and
+//! `GetExtendedAgentCard` response model (CV-A4 Option B, `#10792`).
+
+use std::fmt;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ed25519_dalek::{Signature, Signer as _, SigningKey, Verifier as _, VerifyingKey};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use super::error::A2aError;
+use super::jcs::{JcsError, canonical_jcs_bytes, to_jcs_bytes};
+use super::public_url::valid_public_url;
+use super::wire::{AgentCard, AgentCardSignature, AgentSkill};
+use super::{agent_card, to_value};
+
+/// Required JWS `alg` header value (pinned; `none` and all others rejected).
+pub const JWS_ALG_EDDSA: &str = "EdDSA";
+/// Longest accepted JWS `kid` value.
+pub const MAX_JWS_KID_LEN: usize = 128;
+
+/// Strict allowlist of top-level keys permitted in the signed public Agent Card
+/// payload. `signatures` is stripped before signing/verifying; deployment-only
+/// fields (`provider`, `documentationUrl`, `iconUrl`, tenant/host fields) are
+/// rejected fail-closed.
+pub const PUBLIC_CARD_ALLOWLIST: &[&str] = &[
+    "name",
+    "description",
+    "version",
+    "supportedInterfaces",
+    "capabilities",
+    "defaultInputModes",
+    "defaultOutputModes",
+    "skills",
+    "securitySchemes",
+    "securityRequirements",
+];
+
+const PUBLIC_INTERFACE_ALLOWLIST: &[&str] = &["url", "protocolBinding", "protocolVersion"];
+const PUBLIC_CAPABILITIES_ALLOWLIST: &[&str] = &[
+    "streaming",
+    "pushNotifications",
+    "extensions",
+    "extendedAgentCard",
+];
+const PUBLIC_SKILL_ALLOWLIST: &[&str] = &["id", "name", "description", "tags"];
+const JWS_PROTECTED_ALLOWLIST: &[&str] = &["alg", "kid"];
+
+/// Errors returned by public Agent Card canonicalization and JWS operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CardJwsError {
+    /// JCS canonicalization failed (including float rejection).
+    Jcs(JcsError),
+    /// Public card contained a non-allowlisted or structurally invalid field.
+    AllowlistViolation(String),
+    /// `kid` was empty, too long, or contained control characters.
+    InvalidKid,
+    /// Protected JWS header was not valid UTF-8 JSON object or failed checks.
+    InvalidProtectedHeader(String),
+    /// Forbidden header key (`jwk`, `jku`, `x5u`, `x5c`, etc.) or unprotected header.
+    ForbiddenHeaderParameter(String),
+    /// `alg` was missing or anything other than `EdDSA` (including `none`).
+    UnsupportedAlgorithm(String),
+    /// Base64url decoding failed or used non-canonical encoding/padding.
+    InvalidBase64(String),
+    /// Signature bytes were not 64 bytes or failed Ed25519 verification.
+    InvalidSignature,
+    /// Key resolver did not recognize the `kid`.
+    UnknownKeyId(String),
+    /// Signed card had no `signatures` entries.
+    MissingSignature,
+    /// Base URL failed strict RFC 3986 validation.
+    InvalidPublicUrl,
+}
+
+impl fmt::Display for CardJwsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Jcs(e) => write!(f, "{e}"),
+            Self::AllowlistViolation(msg) => write!(f, "public agent card allowlist: {msg}"),
+            Self::InvalidKid => write!(f, "invalid JWS kid"),
+            Self::InvalidProtectedHeader(msg) => write!(f, "invalid JWS protected header: {msg}"),
+            Self::ForbiddenHeaderParameter(key) => {
+                write!(f, "forbidden JWS header parameter: {key}")
+            }
+            Self::UnsupportedAlgorithm(alg) => {
+                write!(f, "unsupported JWS alg {alg:?}; only EdDSA is allowed")
+            }
+            Self::InvalidBase64(field) => write!(f, "invalid canonical base64url in {field}"),
+            Self::InvalidSignature => write!(f, "Ed25519 JWS signature verification failed"),
+            Self::UnknownKeyId(kid) => write!(f, "unknown enrolled JWS kid: {kid}"),
+            Self::MissingSignature => write!(f, "signed agent card has no signatures"),
+            Self::InvalidPublicUrl => write!(f, "invalid public agent card base URL"),
+        }
+    }
+}
+
+impl std::error::Error for CardJwsError {}
+
+impl From<JcsError> for CardJwsError {
+    fn from(value: JcsError) -> Self {
+        Self::Jcs(value)
+    }
+}
+
+/// Model for the authenticated `GetExtendedAgentCard` response carrying
+/// tenant/fleet-specific skills that are never emitted on the public card.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtendedAgentCardResponse {
+    /// Authenticated extended Agent Card.
+    pub card: AgentCard,
+}
+
+/// Build the strict, leak-free public Agent Card for `base`.
+///
+/// # Errors
+///
+/// Returns [`A2aError`] (`-32602`) when `base` fails [`valid_public_url`].
+pub fn public_agent_card(base: &str) -> Result<AgentCard, A2aError> {
+    let valid = valid_public_url(base)
+        .ok_or_else(|| A2aError::invalid_params("public agent card base URL is invalid"))?;
+    Ok(agent_card(&valid))
+}
+
+/// Build the authenticated `GetExtendedAgentCard` card carrying caller-scoped
+/// extra skills without mutating [`public_agent_card`].
+///
+/// # Errors
+///
+/// Returns [`A2aError`] (`-32602`) when `base` fails [`valid_public_url`].
+pub fn extended_agent_card(
+    base: &str,
+    extra_skills: Vec<AgentSkill>,
+) -> Result<AgentCard, A2aError> {
+    let valid = valid_public_url(base)
+        .ok_or_else(|| A2aError::invalid_params("extended agent card base URL is invalid"))?;
+    let mut card = agent_card(&valid);
+    card.capabilities.extended_agent_card = Some(true);
+    card.skills.extend(extra_skills);
+    Ok(card)
+}
+
+fn check_allowed_keys(
+    obj: &Map<String, Value>,
+    allowed: &[&str],
+    ctx: &str,
+) -> Result<(), CardJwsError> {
+    for key in obj.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(CardJwsError::AllowlistViolation(format!(
+                "disallowed field {ctx}.{key}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Validate a card against the strict public allowlist (stripping `signatures`)
+/// and return its RFC 8785 JCS canonical bytes.
+///
+/// # Errors
+///
+/// Returns [`CardJwsError::AllowlistViolation`] if any disallowed field is
+/// present, [`CardJwsError::InvalidPublicUrl`] if any interface URL lacks a
+/// valid `http(s)` origin, or [`CardJwsError::Jcs`] if any float is present.
+pub fn public_agent_card_jcs(card: &AgentCard) -> Result<Vec<u8>, CardJwsError> {
+    let mut value = to_value(card).map_err(|e| JcsError::Serialize(e.message))?;
+    let Some(obj) = value.as_object_mut() else {
+        return Err(CardJwsError::AllowlistViolation(
+            "card must serialize to a JSON object".to_string(),
+        ));
+    };
+    obj.remove("signatures");
+    check_allowed_keys(obj, PUBLIC_CARD_ALLOWLIST, "card")?;
+
+    if let Some(ifaces) = obj.get("supportedInterfaces").and_then(Value::as_array) {
+        for iface in ifaces {
+            let Some(iobj) = iface.as_object() else {
+                return Err(CardJwsError::AllowlistViolation(
+                    "supportedInterfaces entry must be an object".to_string(),
+                ));
+            };
+            check_allowed_keys(iobj, PUBLIC_INTERFACE_ALLOWLIST, "supportedInterfaces[]")?;
+            let url = iobj.get("url").and_then(Value::as_str).ok_or_else(|| {
+                CardJwsError::AllowlistViolation("supportedInterfaces[].url missing".to_string())
+            })?;
+            let origin = url
+                .strip_suffix(super::A2A_RPC_PATH)
+                .ok_or(CardJwsError::InvalidPublicUrl)?;
+            if valid_public_url(origin).is_none() {
+                return Err(CardJwsError::InvalidPublicUrl);
+            }
+        }
+    }
+    if let Some(caps) = obj.get("capabilities").and_then(Value::as_object) {
+        check_allowed_keys(caps, PUBLIC_CAPABILITIES_ALLOWLIST, "capabilities")?;
+    }
+    if let Some(skills) = obj.get("skills").and_then(Value::as_array) {
+        for skill in skills {
+            let Some(sobj) = skill.as_object() else {
+                return Err(CardJwsError::AllowlistViolation(
+                    "skills entry must be an object".to_string(),
+                ));
+            };
+            check_allowed_keys(sobj, PUBLIC_SKILL_ALLOWLIST, "skills[]")?;
+        }
+    }
+    Ok(canonical_jcs_bytes(&value)?)
+}
+
+fn validate_kid(kid: &str) -> Result<(), CardJwsError> {
+    if kid.is_empty() || kid.len() > MAX_JWS_KID_LEN || kid.chars().any(char::is_control) {
+        return Err(CardJwsError::InvalidKid);
+    }
+    Ok(())
+}
+
+fn decode_b64url_strict(raw: &str, field: &str) -> Result<Vec<u8>, CardJwsError> {
+    let bytes = URL_SAFE_NO_PAD
+        .decode(raw)
+        .map_err(|_| CardJwsError::InvalidBase64(field.to_string()))?;
+    // Reject non-canonical trailing bits / alternate encodings.
+    if URL_SAFE_NO_PAD.encode(&bytes) != raw {
+        return Err(CardJwsError::InvalidBase64(field.to_string()));
+    }
+    Ok(bytes)
+}
+
+#[derive(Serialize)]
+struct ProtectedHeader<'a> {
+    alg: &'static str,
+    kid: &'a str,
+}
+
+fn signing_input(protected_b64: &str, payload_jcs: &[u8]) -> Vec<u8> {
+    let payload_b64 = URL_SAFE_NO_PAD.encode(payload_jcs);
+    let mut input = Vec::with_capacity(protected_b64.len() + 1 + payload_b64.len());
+    input.extend_from_slice(protected_b64.as_bytes());
+    input.push(b'.');
+    input.extend_from_slice(payload_b64.as_bytes());
+    input
+}
+
+/// Produce a detached RFC 7515 / RFC 7797 JWS signature over the strict JCS
+/// canonical bytes of `card`, pinned to `alg = "EdDSA"` and `kid`.
+///
+/// # Errors
+///
+/// Returns [`CardJwsError`] if `kid` is invalid or `card` fails strict public
+/// canonicalization.
+pub fn sign_agent_card(
+    card: &AgentCard,
+    kid: &str,
+    signing_key: &SigningKey,
+) -> Result<AgentCardSignature, CardJwsError> {
+    validate_kid(kid)?;
+    let payload_jcs = public_agent_card_jcs(card)?;
+    let protected_jcs = to_jcs_bytes(&ProtectedHeader {
+        alg: JWS_ALG_EDDSA,
+        kid,
+    })?;
+    let protected_b64 = URL_SAFE_NO_PAD.encode(&protected_jcs);
+    let input = signing_input(&protected_b64, &payload_jcs);
+    let sig = signing_key.sign(&input);
+    Ok(AgentCardSignature {
+        protected: protected_b64,
+        signature: URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+        header: None,
+    })
+}
+
+/// Sign `card` and append the resulting [`AgentCardSignature`] to `card.signatures`.
+///
+/// # Errors
+///
+/// Propagates errors from [`sign_agent_card`].
+pub fn attach_agent_card_signature(
+    card: &mut AgentCard,
+    kid: &str,
+    signing_key: &SigningKey,
+) -> Result<AgentCardSignature, CardJwsError> {
+    let sig = sign_agent_card(card, kid, signing_key)?;
+    card.signatures
+        .get_or_insert_with(Vec::new)
+        .push(sig.clone());
+    Ok(sig)
+}
+
+/// Verify a detached JWS [`AgentCardSignature`] over `card`'s strict JCS bytes.
+///
+/// Fail-closed checks:
+/// - Unprotected `header` MUST be absent or empty.
+/// - `protected` MUST be canonical unpadded base64url of an RFC 8785 JCS JSON
+///   object containing ONLY `alg` (`"EdDSA"`) and valid `kid`.
+/// - Explicitly rejects `alg: "none"`, `jwk`, `jku`, `x5u`, `x5c`, `x5t`,
+///   `x5t#S256`, `crit`, `b64`, and any unknown parameter.
+/// - `kid` MUST resolve to an enrolled Ed25519 [`VerifyingKey`].
+/// - `signature` MUST be canonical unpadded base64url of a 64-byte valid Ed25519 signature.
+///
+/// # Errors
+///
+/// Returns the typed [`CardJwsError`] describing the first failed check.
+pub fn verify_agent_card_signature(
+    card: &AgentCard,
+    sig: &AgentCardSignature,
+    resolve_key: impl Fn(&str) -> Option<VerifyingKey>,
+) -> Result<String, CardJwsError> {
+    if let Some(hdr) = &sig.header
+        && let Some(bad) = hdr.keys().next()
+    {
+        return Err(CardJwsError::ForbiddenHeaderParameter(bad.clone()));
+    }
+    let protected_bytes = decode_b64url_strict(&sig.protected, "protected")?;
+    let protected_val: Value = serde_json::from_slice(&protected_bytes)
+        .map_err(|e| CardJwsError::InvalidProtectedHeader(e.to_string()))?;
+    let Some(protected_obj) = protected_val.as_object() else {
+        return Err(CardJwsError::InvalidProtectedHeader(
+            "protected header must be a JSON object".to_string(),
+        ));
+    };
+    for key in protected_obj.keys() {
+        if !JWS_PROTECTED_ALLOWLIST.contains(&key.as_str()) {
+            return Err(CardJwsError::ForbiddenHeaderParameter(key.clone()));
+        }
+    }
+    // Reject floats or non-canonical protected header encoding.
+    let canonical_protected = canonical_jcs_bytes(&protected_val)?;
+    if canonical_protected != protected_bytes {
+        return Err(CardJwsError::InvalidProtectedHeader(
+            "protected header must be RFC 8785 JCS canonical".to_string(),
+        ));
+    }
+    let alg = protected_obj
+        .get("alg")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CardJwsError::UnsupportedAlgorithm("<missing>".to_string()))?;
+    if alg != JWS_ALG_EDDSA {
+        return Err(CardJwsError::UnsupportedAlgorithm(alg.to_string()));
+    }
+    let kid = protected_obj
+        .get("kid")
+        .and_then(Value::as_str)
+        .ok_or(CardJwsError::InvalidKid)?;
+    validate_kid(kid)?;
+    let key = resolve_key(kid).ok_or_else(|| CardJwsError::UnknownKeyId(kid.to_string()))?;
+    let sig_bytes = decode_b64url_strict(&sig.signature, "signature")?;
+    let sig_arr: [u8; 64] = sig_bytes
+        .try_into()
+        .map_err(|_| CardJwsError::InvalidSignature)?;
+    let signature = Signature::from_bytes(&sig_arr);
+    let payload_jcs = public_agent_card_jcs(card)?;
+    let input = signing_input(&sig.protected, &payload_jcs);
+    key.verify(&input, &signature)
+        .map_err(|_| CardJwsError::InvalidSignature)?;
+    Ok(kid.to_string())
+}
+
+/// Verify every detached JWS entry in `card.signatures` (must be non-empty)
+/// and return the verified `kid` values.
+///
+/// # Errors
+///
+/// Returns [`CardJwsError::MissingSignature`] when `card.signatures` is absent
+/// or empty, or the first verification failure.
+pub fn verify_signed_agent_card(
+    card: &AgentCard,
+    resolve_key: impl Fn(&str) -> Option<VerifyingKey>,
+) -> Result<Vec<String>, CardJwsError> {
+    let sigs = card
+        .signatures
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or(CardJwsError::MissingSignature)?;
+    let mut kids = Vec::with_capacity(sigs.len());
+    for sig in sigs {
+        kids.push(verify_agent_card_signature(card, sig, &resolve_key)?);
+    }
+    Ok(kids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{AgentCapabilities, AgentInterface};
+    use serde_json::json;
+
+    fn test_key(seed: u8) -> SigningKey {
+        SigningKey::from_bytes(&[seed; 32])
+    }
+
+    fn forge_header(card: &AgentCard, header: &Value, key: &SigningKey) -> AgentCardSignature {
+        let protected_b64 = URL_SAFE_NO_PAD.encode(canonical_jcs_bytes(header).expect("jcs"));
+        let payload_jcs = public_agent_card_jcs(card).expect("payload jcs");
+        let input = signing_input(&protected_b64, &payload_jcs);
+        AgentCardSignature {
+            protected: protected_b64,
+            signature: URL_SAFE_NO_PAD.encode(key.sign(&input).to_bytes()),
+            header: None,
+        }
+    }
+
+    #[test]
+    fn sign_and_verify_round_trip_and_tamper_fails() {
+        let sk = test_key(7);
+        let vk = sk.verifying_key();
+        let mut card = public_agent_card("https://agent.example").expect("public card");
+        let sig = attach_agent_card_signature(&mut card, "key-2026-01", &sk).expect("sign");
+        assert!(sig.header.is_none());
+
+        let kids = verify_signed_agent_card(&card, |k| (k == "key-2026-01").then_some(vk))
+            .expect("verify");
+        assert_eq!(kids, vec!["key-2026-01"]);
+
+        let mut tampered = card.clone();
+        tampered.description.push_str(" tampered");
+        let err = verify_signed_agent_card(&tampered, |k| (k == "key-2026-01").then_some(vk))
+            .expect_err("tampered must fail");
+        assert_eq!(err, CardJwsError::InvalidSignature);
+
+        let err = verify_signed_agent_card(&card, |_| None).expect_err("unknown kid");
+        assert_eq!(err, CardJwsError::UnknownKeyId("key-2026-01".to_string()));
+    }
+
+    #[test]
+    fn rejects_alg_none_jwk_jku_x5u_and_unprotected_headers() {
+        let sk = test_key(9);
+        let vk = sk.verifying_key();
+        let card = public_agent_card("https://agent.example").expect("public card");
+
+        for (bad_hdr, want_prefix) in [
+            (json!({"alg": "none", "kid": "k1"}), "unsupported JWS alg"),
+            (json!({"alg": "HS256", "kid": "k1"}), "unsupported JWS alg"),
+            (
+                json!({"alg": "EdDSA", "kid": "k1", "jwk": {"kty": "OKP"}}),
+                "forbidden JWS header parameter: jwk",
+            ),
+            (
+                json!({"alg": "EdDSA", "kid": "k1", "jku": "https://evil.example/jwks"}),
+                "forbidden JWS header parameter: jku",
+            ),
+            (
+                json!({"alg": "EdDSA", "kid": "k1", "x5u": "https://evil.example/cert"}),
+                "forbidden JWS header parameter: x5u",
+            ),
+            (
+                json!({"alg": "EdDSA", "kid": "k1", "b64": false}),
+                "forbidden JWS header parameter: b64",
+            ),
+            (json!({"alg": "EdDSA", "kid": ""}), "invalid JWS kid"),
+        ] {
+            let forged = forge_header(&card, &bad_hdr, &sk);
+            let err = verify_agent_card_signature(&card, &forged, |_| Some(vk))
+                .expect_err("must reject forbidden header");
+            assert!(err.to_string().contains(want_prefix), "got: {err}");
+        }
+
+        let mut with_hdr = sign_agent_card(&card, "k1", &sk).expect("sign");
+        with_hdr.header = Some([("jku".to_string(), json!("https://evil"))].into());
+        let err = verify_agent_card_signature(&card, &with_hdr, |_| Some(vk))
+            .expect_err("unprotected header forbidden");
+        assert!(matches!(err, CardJwsError::ForbiddenHeaderParameter(_)));
+    }
+
+    #[test]
+    fn rejects_non_canonical_protected_header_and_bad_base64() {
+        let sk = test_key(11);
+        let vk = sk.verifying_key();
+        let card = public_agent_card("https://agent.example").expect("public card");
+
+        let raw_unsorted = br#"{"kid":"k1","alg":"EdDSA"}"#;
+        let bad = AgentCardSignature {
+            protected: URL_SAFE_NO_PAD.encode(raw_unsorted),
+            signature: URL_SAFE_NO_PAD.encode([0u8; 64]),
+            header: None,
+        };
+        let err = verify_agent_card_signature(&card, &bad, |_| Some(vk)).expect_err("unsorted");
+        assert!(matches!(err, CardJwsError::InvalidProtectedHeader(_)));
+
+        let padded = AgentCardSignature {
+            protected: format!(
+                "{}==",
+                URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","kid":"k1"}"#)
+            ),
+            signature: URL_SAFE_NO_PAD.encode([0u8; 64]),
+            header: None,
+        };
+        let err = verify_agent_card_signature(&card, &padded, |_| Some(vk)).expect_err("padded");
+        assert!(matches!(err, CardJwsError::InvalidBase64(_)));
+
+        let short_sig = AgentCardSignature {
+            protected: URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","kid":"k1"}"#),
+            signature: URL_SAFE_NO_PAD.encode([0u8; 63]),
+            header: None,
+        };
+        let err = verify_agent_card_signature(&card, &short_sig, |_| Some(vk)).expect_err("short");
+        assert_eq!(err, CardJwsError::InvalidSignature);
+
+        let err = verify_signed_agent_card(&card, |_| Some(vk)).expect_err("missing sig");
+        assert_eq!(err, CardJwsError::MissingSignature);
+    }
+
+    #[test]
+    fn allowlist_rejects_leaked_fields_and_invalid_urls() {
+        assert!(public_agent_card("https://evil.example/subpath").is_err());
+        assert!(extended_agent_card("not-a-url", vec![]).is_err());
+
+        let mut leaky = public_agent_card("https://agent.example").expect("card");
+        leaky.documentation_url = Some("https://internal.local/docs".to_string());
+        let err = public_agent_card_jcs(&leaky).expect_err("doc url must fail allowlist");
+        assert!(matches!(err, CardJwsError::AllowlistViolation(_)));
+
+        let mut leaky_skill = public_agent_card("https://agent.example").expect("card");
+        leaky_skill.skills[0].examples = Some(vec!["tenant=acme".to_string()]);
+        let err = public_agent_card_jcs(&leaky_skill).expect_err("examples must fail allowlist");
+        assert!(matches!(err, CardJwsError::AllowlistViolation(_)));
+
+        let bad_iface = AgentCard {
+            supported_interfaces: vec![AgentInterface::new("ftp://bad/x", "JSONRPC")],
+            capabilities: AgentCapabilities {
+                streaming: Some(false),
+                push_notifications: Some(false),
+                extensions: Some(Vec::new()),
+                extended_agent_card: Some(false),
+            },
+            ..public_agent_card("https://agent.example").expect("card")
+        };
+        assert_eq!(
+            public_agent_card_jcs(&bad_iface),
+            Err(CardJwsError::InvalidPublicUrl)
+        );
+    }
+
+    #[test]
+    fn extended_agent_card_carries_extra_skills_separately() {
+        let extra = AgentSkill {
+            id: "tenant-fleet".to_string(),
+            name: "Tenant fleet".to_string(),
+            description: "Authenticated fleet skill.".to_string(),
+            tags: vec!["fleet".to_string()],
+            examples: None,
+            input_modes: None,
+            output_modes: None,
+            security_requirements: None,
+        };
+        let pub_card = public_agent_card("https://agent.example").expect("public");
+        let ext = extended_agent_card("https://agent.example", vec![extra]).expect("extended");
+        let resp = ExtendedAgentCardResponse { card: ext };
+        assert_eq!(pub_card.capabilities.extended_agent_card, Some(false));
+        assert_eq!(pub_card.skills.len(), 1);
+        assert_eq!(resp.card.capabilities.extended_agent_card, Some(true));
+        assert_eq!(resp.card.skills.len(), 2);
+        assert_eq!(resp.card.skills[1].id, "tenant-fleet");
+    }
+}

@@ -44,7 +44,15 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+pub mod agent_card_jws;
+pub mod jcs;
 pub mod task_dto;
+pub use agent_card_jws::{
+    CardJwsError, ExtendedAgentCardResponse, JWS_ALG_EDDSA, MAX_JWS_KID_LEN, PUBLIC_CARD_ALLOWLIST,
+    attach_agent_card_signature, extended_agent_card, public_agent_card, public_agent_card_jcs,
+    sign_agent_card, verify_agent_card_signature, verify_signed_agent_card,
+};
+pub use jcs::{JcsError, canonical_jcs_bytes, to_jcs_bytes};
 pub use task_dto::{A2A_HISTORY_ENTRY_MAX_BYTES, A2aHistoryEntry, A2aTaskRow};
 
 const MIME_JSON: &str = "application/json";

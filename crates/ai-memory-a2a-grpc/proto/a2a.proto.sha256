@@ -1,0 +1,6 @@
+e195bf96ab630c69797851970203e1b2b6b19528f2e9803b7d904b91a5104016  crates/ai-memory-a2a-grpc/proto/a2a.proto
+e79ea741cb605a65e78ca322174764a4af9fde1962c1631e12b84c4934ba9a6c  crates/ai-memory-a2a-grpc/proto/google/api/annotations.proto
+5e9fc117290fe7d3472791543c979bec7cf4497f3fe6ffaf9de9ae99cc4f1804  crates/ai-memory-a2a-grpc/proto/google/api/client.proto
+e2a1ac88c49909d4579bacbb18519085e82da32c2c7bb15c31037f3be19f667f  crates/ai-memory-a2a-grpc/proto/google/api/field_behavior.proto
+ead99129aa15dd5f6233942030c72eec33bc0d7b1c7c260dc143293ef66c5b78  crates/ai-memory-a2a-grpc/proto/google/api/http.proto
+68e22c9821227b4e84c7029569fce1055c21e6ccab991e0986bc75f12ef4dd82  crates/ai-memory-a2a-grpc/proto/google/api/launch_stage.proto

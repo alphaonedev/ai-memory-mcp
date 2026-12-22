@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/ai-memory-a2a", "crates/ai-memory-core", "crates/ai-memory-engine", "crates/ai-memory-federation", "crates/ai-memory-ffi", "crates/ai-memory-http", "crates/ai-memory-mcp", "crates/ai-memory-ml", "crates/ai-memory-sal", "crates/ai-memory-security", "crates/ai-memory-store-postgres", "crates/ai-memory-store-sqlite", "crates/ai-memory-test-support"]
+members = [".", "crates/ai-memory-a2a", "crates/ai-memory-a2a-grpc", "crates/ai-memory-core", "crates/ai-memory-engine", "crates/ai-memory-federation", "crates/ai-memory-ffi", "crates/ai-memory-http", "crates/ai-memory-mcp", "crates/ai-memory-ml", "crates/ai-memory-sal", "crates/ai-memory-security", "crates/ai-memory-store-postgres", "crates/ai-memory-store-sqlite", "crates/ai-memory-test-support"]
 resolver = "3"
 
 [package]

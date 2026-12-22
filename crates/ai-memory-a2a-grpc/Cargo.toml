@@ -1,0 +1,22 @@
+[package]
+name = "ai-memory-a2a-grpc"
+version = "1.0.2"
+edition = "2024"
+rust-version = "1.98"
+authors = ["AlphaOne LLC"]
+license = "Apache-2.0"
+publish = false
+description = "Optional Tier 2 gRPC bindings generated offline from SHA-256-pinned A2A v1.0.1 a2a.proto (checked-in prost/tonic code, zero build-time protoc)"
+
+# Intentionally ZERO build.rs, ZERO protoc-bin-vendored, ZERO a2a-pb,
+# ZERO a2a-server-lf, ZERO a2a-client-lf, ZERO a2a-grpc, ZERO reqwest,
+# ZERO native-tls / openssl. Regenerate offline with scripts/ci/regen-a2a-proto.sh.
+
+[dependencies]
+prost = "=0.14.6"
+prost-types = "=0.14.6"
+tonic = { version = "=0.14.11", default-features = false, features = ["codegen", "router", "transport"] }
+tonic-prost = "=0.14.11"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

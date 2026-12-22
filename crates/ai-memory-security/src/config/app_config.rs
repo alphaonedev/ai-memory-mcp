@@ -4,8 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::agent_sections::{
-    AgentsConfig, ConfidenceConfig, HooksConfig, RecallScope, SubscriptionsConfig, VerifyConfig,
-    WakeHubConfig,
+    A2aConfig, AgentsConfig, ConfidenceConfig, HooksConfig, RecallScope, SubscriptionsConfig,
+    VerifyConfig, WakeHubConfig,
 };
 use super::compliance_identity::{
     AuditConfig, BootConfig, IdentityConfig, LoggingConfig, McpConfig,
@@ -231,6 +231,10 @@ pub struct AppConfig {
     /// the compiled defaults from [`crate::wake_hub::limits`] apply; the
     /// subcommand is opt-in and nothing here starts anything on its own.
     pub wake_hub: Option<WakeHubConfig>,
+    /// v1.1.0 #10813 (CV-A4 Option B) — `[a2a]` block. Carries
+    /// `public_agent_card` (default `true`; set `false` to opt out of exposing
+    /// the signed leak-free public `GET /.well-known/agent-card.json` route).
+    pub a2a: Option<A2aConfig>,
     /// v0.7.0 M4 — connection-level `statement_timeout` (in seconds)
     /// applied via an `after_connect` hook to every postgres
     /// connection in the pool. Bounds runaway queries — a pathological
@@ -607,5 +611,14 @@ impl AppConfig {
     /// would not resolve as Enforce cannot pass the floor (NB1).
     pub(crate) fn permissions_mode_from_env_token(raw: &str) -> Option<PermissionsMode> {
         resolve_runtime::permissions_mode_from_env_token_inner(raw)
+    }
+
+    /// v1.1.0 #10813 (CV-A4 Option B) — whether the signed, leak-free public
+    /// `GET /.well-known/agent-card.json` surface is enabled.
+    /// Defaults to `true` when `[a2a]` or `public_agent_card` is omitted;
+    /// operators set `[a2a] public_agent_card = false` to opt out.
+    #[must_use]
+    pub fn effective_public_agent_card(&self) -> bool {
+        self.a2a.as_ref().is_none_or(|c| c.public_agent_card)
     }
 }
