@@ -5,9 +5,7 @@
 //! tests referencing `hooks::decision::{HookDecision, ModifyPayload}`.
 
 use ai_memory::config::PermissionsMode;
-use ai_memory::governance::{
-    Decision, Op, PermissionContext, PermissionRule, Permissions, RuleDecision,
-};
+use ai_memory::governance::{Decision, Op, PermissionContext, PermissionRule, RuleDecision};
 use ai_memory::hooks::decision::{HookDecision, ModifyPayload};
 use ai_memory::models::memory_delta::MemoryDelta;
 

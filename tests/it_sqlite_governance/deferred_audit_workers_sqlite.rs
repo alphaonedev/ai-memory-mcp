@@ -54,9 +54,11 @@ struct PanicBeforeCommitSqliteSink {
 
 impl DeferredAuditSink for PanicBeforeCommitSqliteSink {
     fn append(&mut self, event: &DeferredAuditEvent) -> Result<AppendOutcome> {
-        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
-            panic!("injected panic before SQLite commit");
-        }
+        assert_ne!(
+            self.calls.fetch_add(1, Ordering::SeqCst),
+            0,
+            "injected panic before SQLite commit"
+        );
         self.inner.append(event)
     }
 
@@ -69,9 +71,11 @@ impl DeferredAuditSink for PanicBeforeCommitSqliteSink {
 impl DeferredAuditSink for PanicAfterCommitSqliteSink {
     fn append(&mut self, event: &DeferredAuditEvent) -> Result<AppendOutcome> {
         let outcome = self.inner.append(event)?;
-        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
-            panic!("injected panic after durable SQLite commit");
-        }
+        assert_ne!(
+            self.calls.fetch_add(1, Ordering::SeqCst),
+            0,
+            "injected panic after durable SQLite commit"
+        );
         Ok(outcome)
     }
 

@@ -27,7 +27,7 @@ fn read_act(surface: &str, ns: Option<&str>, query: Option<&str>) -> AgentAction
 fn forensic_lock() -> std::sync::MutexGuard<'static, ()> {
     forensic_sink_test_lock()
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn no_operator_pubkey() -> ForceNoOperatorPubkeyGuard {

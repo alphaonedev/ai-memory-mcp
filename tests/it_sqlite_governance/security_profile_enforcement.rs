@@ -67,7 +67,7 @@ fn asi_hard_pins_every_unset_knob() {
 /// that after boot enforcement the LIVE readers report the hard
 /// posture, so a certified (or plain-asi-hard) deployment really
 /// does enforce governance, keep fail-OPEN disarmed, and refuse a
-/// DETECTED-stale inbound policy_version.
+/// DETECTED-stale inbound `policy_version`.
 #[test]
 fn asi_hard_actually_enables_governance_floors_3168() {
     let policy = EffectivePolicy::resolve(

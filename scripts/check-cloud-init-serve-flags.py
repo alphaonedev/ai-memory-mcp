@@ -214,7 +214,7 @@ HEREDOC_RE = re.compile(r"<<(-?)[ \t]*(?:(['\"])([A-Za-z_]\w*)\2|\\?([A-Za-z_]\w
 
 
 def _resolve_rust_str_const(mod_path: str, const_name: str) -> Optional[str]:
-    """Resolve `pub const <const_name>: &str = "..."` from the crate module file under src/ or crates/*/src/."""
+    """Resolve `pub const <const_name>: &str = "..."` from the crate module file under the source tree."""
     rel = mod_path.replace("::", "/")
     rel_tail = "/".join(rel.split("/")[1:]) if "/" in rel else ""
     pat = re.compile(

@@ -26,6 +26,7 @@ pub(super) use governance::{auto_register_path_hierarchy, extract_governance};
 // `merge_governance_for_response` is used by `postgres_paths.rs` and `mcp::mod`.
 #[allow(unused_imports)]
 pub(crate) use governance::corrupt_governance_response;
+#[allow(unused_imports)]
 pub use governance::merge_governance_for_response;
 #[allow(unused_imports)]
 pub use schema::{

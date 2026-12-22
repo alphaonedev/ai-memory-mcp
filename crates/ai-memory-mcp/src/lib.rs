@@ -91,6 +91,7 @@ pub(crate) use ai_memory_ml::hnsw;
 pub(crate) use ai_memory_ml::llm;
 pub(crate) use ai_memory_ml::reranker;
 #[cfg(feature = "vectorlite")]
+#[allow(unused_imports)]
 pub(crate) use ai_memory_ml::vectorlite;
 
 // Re-export L3a + L3b modules under `crate::`.
@@ -109,6 +110,7 @@ pub(crate) use ai_memory_engine::atomisation;
 pub(crate) use ai_memory_engine::autonomy;
 pub(crate) use ai_memory_engine::background;
 pub(crate) use ai_memory_engine::boot_cluster;
+#[allow(unused_imports)]
 pub(crate) use ai_memory_engine::curator;
 pub(crate) use ai_memory_engine::decision;
 pub(crate) use ai_memory_engine::hooks;

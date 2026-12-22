@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Moved from `ai_memory::swarm_guard::swarm_guard_tests` (#10749 Phase 3c):
-//! SQLite-backed swarm guard audit & auto_record_stop tests.
+//! SQLite-backed swarm guard audit & `auto_record_stop` tests.
 
 use ai_memory::storage::swarm_guard_stop::emit_trip_audit_sqlite;
 use ai_memory::swarm_guard::{SwarmGuard, SwarmGuardConfig};

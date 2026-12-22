@@ -360,12 +360,12 @@ fn setup_failure_returns_before_the_closure_runs_5235() {
         for path in PATHS {
             let conn = probe_conn();
             let ran = Cell::new(false);
-            let _f = Fault::arm(fault);
+            let fault_guard = Fault::arm(fault);
             let (r, _) = in_scope(&conn, path, |_| {
                 ran.set(true);
                 Ok(())
             });
-            drop(_f);
+            drop(fault_guard);
             let err = r.expect_err("a guard that cannot be set up must refuse");
             assert_named(&err, &format!("{fault:?} {path:?}"));
             assert!(!ran.get(), "{fault:?} {path:?}: the closure must not run");
@@ -380,9 +380,9 @@ fn restore_failure_after_ok_is_an_error_and_leaves_read_only_5235() {
     for path in PATHS {
         let conn = probe_conn();
         let tx = matches!(path, Path::CallerTxn).then(|| WriteTxn::begin(&conn).unwrap());
-        let _f = Fault::arm(GuardFault5235::Restore);
+        let fault_guard = Fault::arm(GuardFault5235::Restore);
         let r = with_read_snapshot(&conn, |_| Ok(1));
-        drop(_f);
+        drop(fault_guard);
         let err = r.expect_err("a failed restore must not report success");
         assert_named(&err, &format!("{path:?} restore"));
         assert_eq!(

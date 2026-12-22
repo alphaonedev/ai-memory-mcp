@@ -114,9 +114,10 @@ fn create_log_file(path: &Path) -> std::fs::File {
 
 /// Read a capture log file lossily, returning empty string if unreadable.
 fn read_lossy(path: &Path) -> String {
-    std::fs::read(path)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default()
+    std::fs::read(path).map_or_else(
+        |_| String::new(),
+        |bytes| String::from_utf8_lossy(&bytes).into_owned(),
+    )
 }
 
 /// The single integration-test self-reexec spawner: clears env, binds sandboxed

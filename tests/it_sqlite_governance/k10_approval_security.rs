@@ -41,7 +41,7 @@ use ai_memory::approvals::{
 };
 use ai_memory::config::set_active_hooks_hmac_secret;
 use ai_memory::models::ConfidenceSource;
-use ai_memory::permissions::{Decision, Op, PermissionContext, Permissions};
+use ai_memory::permissions::{Decision, Op, PermissionContext};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::json;

@@ -209,9 +209,6 @@ pub(crate) mod store {
     pub use ai_memory_sal::*;
     #[cfg(all(feature = "sal", feature = "sal-postgres"))]
     pub use ai_memory_store_postgres::postgres;
-    #[cfg(all(feature = "sal", feature = "sal-postgres"))]
-    #[cfg(all(feature = "sal", feature = "sal-postgres"))]
-    #[cfg(all(feature = "sal", feature = "sal-postgres"))]
     #[cfg(feature = "sal")]
     pub use ai_memory_store_sqlite::sqlite;
 }

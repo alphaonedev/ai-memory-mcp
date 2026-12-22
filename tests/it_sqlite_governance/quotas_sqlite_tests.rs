@@ -421,7 +421,7 @@ fn check_and_record_storage_limit_returns_quota_error() {
 /// #1544 — the federation RECEIVE charge (`check_and_record_storage_only`)
 /// must NOT consume the per-agent daily WRITE-COUNT (so replication is
 /// never 429-capped at `max_memories_per_day`, killing the cross-tenant
-/// DoS) while STILL enforcing the storage-bytes ceiling (anti-flood).
+/// `DoS`) while STILL enforcing the storage-bytes ceiling (anti-flood).
 #[test]
 fn storage_only_ignores_daily_count_but_enforces_storage_cap() {
     let conn = fresh_db();
@@ -812,7 +812,7 @@ fn aggregate_status_sums_across_namespaces() {
 }
 
 /// #1156 — `list_status(None)` returns every row across every
-/// namespace, sorted by (agent_id ASC, namespace ASC).
+/// namespace, sorted by (`agent_id` ASC, `namespace` ASC).
 #[test]
 fn list_status_returns_per_namespace_rows_sorted() {
     let conn = fresh_db();
@@ -985,7 +985,7 @@ fn storage_only_in_tx_refuses_autocommit_and_helpers_match_defaults() {
     );
 
     let payload = serde_json::json!({"k": "v"});
-    let expected = (3 + 4 + serde_json::to_string(&payload).unwrap().len()) as i64;
+    let expected = i64::try_from(3 + 4 + serde_json::to_string(&payload).unwrap().len()).unwrap();
     assert_eq!(
         coordination_payload_bytes(&["abc", "defg"], &[&payload]),
         expected

@@ -757,7 +757,7 @@ fn journal_replay_preserves_admission_order_not_occurrence_hash_order() {
     let journal = DeferredAuditJournal::open(dir.path().join("ordered.journal")).unwrap();
     let first_id = uuid::Uuid::from_u128(1).to_string();
     let first_hash = payload_hash(first_id.as_bytes());
-    let second_id = (2_u128..)
+    let second_id = (2_u128..1_000_000_u128)
         .map(|value| uuid::Uuid::from_u128(value).to_string())
         .find(|candidate| payload_hash(candidate.as_bytes()) < first_hash)
         .expect("find occurrence hash that sorts before the first");

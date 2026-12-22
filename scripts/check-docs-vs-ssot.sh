@@ -772,6 +772,7 @@ ASI_HARD_DOC_FILES=(
     src/enterprise_federation_posture.rs
     scripts/check-bootstrap-cert-gate.sh
 )
+ASI_HARD_DOC_FILES_RAW=("${ASI_HARD_DOC_FILES[@]}")
 _resolved_asi_docs=()
 for _asi_p in "${ASI_HARD_DOC_FILES[@]}"; do
     if [[ "$_asi_p" == "s""rc/"* ]]; then
@@ -4055,7 +4056,7 @@ R5809MD
     # refusals stay quiet until an arm below takes them away.
     _made=()
     for _ed in "${DOC_FILES[@]}" "${WIDENED_DOC_FILES[@]}" "${HOOK_EXTRA_DOC_FILES[@]}" \
-               "${PGVECTOR_DOC_FILES[@]}" "${CERT_CHECK_DOC_FILES[@]}" "${ASI_HARD_DOC_FILES[@]}" \
+               "${PGVECTOR_DOC_FILES[@]}" "${CERT_CHECK_DOC_FILES[@]}" "${ASI_HARD_DOC_FILES_RAW[@]}" \
                "$AGE_VERSION_RS" docs/QUICKSTART.md src/fixture_env_5811.rs; do
         [[ -e "$tmpdir/$_ed" ]] && continue
         mkdir -p "$(dirname "$tmpdir/$_ed")"
@@ -4097,7 +4098,7 @@ R5809MD
     # by name (docs/deploy/enterprise-federation.env is the file whose 17-vs-current
     # drift once went unseen); a whitespace-only input and an unreadable one fail by
     # name; an empty boot-banner scan set and an empty env-var census fail by name.
-    for _ed in "${ASI_HARD_DOC_FILES[@]}" "$AGE_VERSION_RS"; do
+    for _ed in "${ASI_HARD_DOC_FILES_RAW[@]}" "$AGE_VERSION_RS"; do
         mv "$tmpdir/$_ed" "$tmpdir/$_ed.away"
         _e_out=$(AI_MEMORY_DOCS_GATE_ROOT="$tmpdir" AI_MEMORY_DOCS_GATE_REQUIRE_DOCS=1 "$GATE_SELF" 2>&1) && {
             echo "FAIL: self-test #5811 - a missing enrolled input ($_ed) did not fail the gate" >&2; cd "$REPO_ROOT"; exit 1; }
