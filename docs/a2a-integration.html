@@ -91,37 +91,35 @@ footer a{color:var(--text-muted)}
 .topnav .mnav-pane a:hover{background:var(--bg-elev);color:var(--text)}
 .topnav .mnav-group{padding:.6rem 1rem .25rem;font-family:var(--font-mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--text-dim)}
 @media(max-width:800px){.topnav .mnav{display:block}}
-main{max-width:850px;margin:0 auto;padding:3.2rem 1.5rem 6rem}
+main{max-width:860px;margin:0 auto;padding:3.2rem 1.5rem 6rem}
 main>h1:first-child{margin-top:0}
-main h1{font-size:2.15rem;line-height:1.18;letter-spacing:-.025em;margin:1.4em 0 .55em;color:var(--ink);font-weight:750}
-main h2{font-size:1.5rem;margin:2.3em 0 .75em;padding-bottom:.32em;border-bottom:1px solid var(--border);color:var(--ink);letter-spacing:-.015em;font-weight:680}
-main h3{font-size:1.22rem;margin:1.9em 0 .55em;color:var(--ink);font-weight:640}
-main h4{font-size:1.02rem;margin:1.6em 0 .45em;color:var(--text)}
-main h5,main h6{font-size:.92rem;margin:1.4em 0 .4em;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em}
-main p{margin:.95em 0}
-main ul,main ol{padding-left:1.45em;margin:.95em 0}
+main h1{font-family:var(--disp);font-size:2.15rem;line-height:1.15;letter-spacing:-.025em;margin:1.4em 0 .55em;color:var(--ink);font-weight:800}
+main h2{font-family:var(--disp);font-size:1.5rem;margin:2.3em 0 .75em;padding-bottom:.32em;border-bottom:1px solid var(--line);color:var(--ink);letter-spacing:-.015em;font-weight:700}
+main h3{font-family:var(--disp);font-size:1.22rem;margin:1.9em 0 .55em;color:var(--ink);font-weight:700}
+main h4{font-family:var(--disp);font-size:1.02rem;margin:1.6em 0 .45em;color:var(--ink)}
+main h5,main h6{font-family:var(--mono);font-size:.86rem;margin:1.4em 0 .4em;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.06em}
+main p{margin:.95em 0;color:var(--ink-mid)}
+main ul,main ol{padding-left:1.45em;margin:.95em 0;color:var(--ink-mid)}
 main li{margin:.38em 0}
 main li>ul,main li>ol{margin:.38em 0}
-main strong{color:var(--ink);font-weight:640}
-main code{font-family:var(--font-mono);font-size:.85em;background:var(--bg-code);border:1px solid var(--border);border-radius:5px;padding:.12em .42em;color:#e9e9e9}
-main pre{background:var(--bg-code);border:1px solid var(--border);border-radius:11px;padding:1.05rem 1.2rem;overflow:auto;margin:1.25em 0;line-height:1.55}
-main pre code{background:none;border:none;padding:0;font-size:.835rem;color:#e9e9e9}
-main blockquote{margin:1.3em 0;padding:.7em 1.15em;border-left:3px solid var(--p3);background:var(--bg-raised);border-radius:0 9px 9px 0;color:var(--text-muted)}
+main strong{color:var(--ink);font-weight:600}
+main code{font-family:var(--mono);font-size:.85em;background:var(--bg2);border:1px solid var(--line-soft);border-radius:5px;padding:.1em .4em;color:var(--ink)}
+main pre{background:var(--bg2);border:1px solid var(--line);border-radius:11px;padding:1.05rem 1.2rem;overflow:auto;margin:1.25em 0;line-height:1.55}
+main pre code{background:none;border:none;padding:0;font-size:.835rem;color:var(--ink)}
+main blockquote{margin:1.3em 0;padding:.7em 1.15em;border-left:3px solid var(--accent);background:var(--panel);border-radius:0 9px 9px 0;color:var(--ink-mid)}
 main blockquote p{margin:.35em 0}
-main blockquote strong{color:var(--p3)}
+main blockquote strong{color:var(--accent-ink)}
 main table{border-collapse:collapse;width:100%;margin:1.4em 0;font-size:.91rem;display:block;overflow-x:auto}
-main th,main td{border:1px solid var(--border);padding:.56em .85em;text-align:left;vertical-align:top}
-main th{background:var(--bg-card);color:var(--ink);font-weight:620;white-space:nowrap}
-main tbody tr:nth-child(2n) td{background:var(--bg-raised)}
+main th,main td{border:1px solid var(--line);padding:.56em .85em;text-align:left;vertical-align:top}
+main th{background:var(--raise);color:var(--ink);font-family:var(--mono);font-size:.78rem;text-transform:uppercase;letter-spacing:.05em;font-weight:600;white-space:nowrap}
+main td{color:var(--ink-mid)}
+main tbody tr:nth-child(2n) td{background:var(--panel)}
 main td code{white-space:nowrap}
-main hr{border:none;border-top:1px solid var(--border);margin:2.4em 0}
+main hr{border:none;border-top:1px solid var(--line);margin:2.4em 0}
 main img{max-width:100%;border-radius:8px}
 main h1,main h2,main h3,main h4{scroll-margin-top:5rem}
-main kbd{font-family:var(--font-mono);font-size:.8em;background:var(--bg-elev,#161616);border:1px solid var(--border-hl);border-radius:5px;padding:.1em .4em;box-shadow:0 1px 0 var(--border-hl)}
+main kbd{font-family:var(--mono);font-size:.8em;background:var(--panel);border:1px solid var(--line-strong);border-radius:5px;padding:.1em .4em;box-shadow:0 1px 0 var(--line-strong)}
 </style>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
 <link rel="stylesheet" href="assets/site-theme.css">
 </head>
 <body>
@@ -370,6 +368,17 @@ MCP caller identity:</p>
 application checkpoint. An inbox listing does not acknowledge successful work.
 A shell equivalent is <code>ai-memory --agent-id "$AGENT" inbox --json</code> on that
 scheduler. Do not sleep only when the previous read was empty.</p>
+<p>Sender side: a <code>memory_notify</code> (MCP), <code>POST /api/v1/notify</code> (HTTP) or
+<code>ai-memory notify</code> (CLI) that times out is ambiguous, and a blind retry
+delivers twice. Pass the optional <code>idempotency_key</code> (<code>--idempotency-key</code> on the
+CLI; 1 to 128 bytes of <code>A-Za-z0-9._:-</code>, trimmed) on the first attempt and on
+every retry. The key is scoped to the authenticated sender and the recipient.
+A retry with the same content returns the first delivery's <code>id</code> with
+<code>"dedup_hit": true</code> (HTTP 200, no second wake, webhook or federation push). The
+same key with different content is refused as a conflict (HTTP 409, an MCP
+error) that names the original <code>id</code> and never echoes the key. An invalid key is
+refused before anything is charged or written. Without a key every call
+delivers, as before; <code>dedup_hit</code> is then always <code>false</code>.</p>
 <p>Python can use the shipped SDK and its existing HTTP authentication settings:</p>
 <pre><code class="language-python">import os
 from ai_memory import AiMemoryClient
@@ -440,7 +449,7 @@ run from the same directory in each terminal under the same OS user. Replace
 the example agent/type identifiers with your choices. For an existing service,
 use its actual store and key directory; do not generate replacement daemon keys.
 For PostgreSQL, provision registration and proof-of-possession binding through
-the daemon's admin HTTP/SDK surfaces (see the <a href="API_REFERENCE.html">API reference</a>).
+the daemon's admin HTTP/SDK surfaces (see the <a href="API_REFERENCE.md">API reference</a>).
 The local <code>agents register</code> and <code>agents bind-key</code> commands below operate on
 SQLite. <code>identity hub-cache</code> and <code>identity delegate</code> support the configured
 PostgreSQL store URL channels in a <code>sal-postgres</code> build; never enrol in a
@@ -574,7 +583,9 @@ CLI environment from section 3. Supply an executable adapter as <code>AGENT_PASS
 its sole argument is a JSON array of rows, and exit zero means the whole batch
 has been durably handled. The adapter may launch any CLI agent. It must treat
 row IDs as idempotency keys because a crash after a side effect but before the
-checkpoint can replay that batch. <code>GATE_STATE</code> is a private directory used by
+checkpoint can replay that batch. When the adapter itself sends a reply with
+<code>memory_notify</code>, derive its <code>idempotency_key</code> from the row ID so that replay
+cannot deliver the reply twice. <code>GATE_STATE</code> is a private directory used by
 exactly one gate instance. Never delete it just to clear a retry.</p>
 <pre><code class="language-bash">#!/usr/bin/env bash
 set -euo pipefail
@@ -668,7 +679,7 @@ receiving-host inbox wake. The remaining federation-to-local-wake integration is
 tracked in <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/3631">#3631</a>.
 Until that path is complete, the receiving agent's bounded inbox poll discovers
 the replicated row. Cross-host delivery is not a measured millisecond promise.
-See the <a href="federation.html">federation guide</a> for peer configuration.</p>
+See the <a href="federation.md">federation guide</a> for peer configuration.</p>
 <p>Enrol both the transport certificate pin and the peer's Ed25519 signing key.
 A public-only import uses the peer ID configured by the receiving daemon:</p>
 <pre><code class="language-bash">ai-memory identity import --agent-id &quot;$PEER_ID&quot; --pub &quot;$PEER_PUBLIC_KEY_FILE&quot;
@@ -696,7 +707,7 @@ body</strong>. Under the metadata size ceiling, optional sender, namespace and d
 fields may be shed; row ID and sequence watermark are retained or the hint is
 refused. The hub's certification stance is transport-only / NOT-COVERED;
 removal must affect latency only, never durable correctness. Read the
-<a href="wake-hub.html">wake-plane reference</a> for the detailed boundary and removal proof.</p>
+<a href="wake-hub.md">wake-plane reference</a> for the detailed boundary and removal proof.</p>
 <h2 id="8-degraded-modes">8. Degraded modes</h2>
 <p>Correctness here means a committed row remains available through normal
 storage and retention rules. Delivery still requires an authorized receiver
@@ -801,6 +812,10 @@ placeholders; never copy an operator's keys or deployment coordinates.</p>
 <td>Shell agent reruns the same task</td>
 <td>Inbox listings are not acknowledgements; persist row-ID deduplication and commit it only after successful processing.</td>
 </tr>
+<tr>
+<td>Sender retried a notify and the recipient has it twice</td>
+<td>The retry carried no <code>idempotency_key</code>. Send one on every attempt; a repeat returns the first <code>id</code> with <code>dedup_hit: true</code>. A 409 means the key was already used with different content: use a new key for new content.</td>
+</tr>
 </tbody>
 </table>
 <p>For example, generate a fresh named-curve key with the OpenSSL 3 executable
@@ -808,7 +823,88 @@ selected as <code>OPENSSL3</code> (then issue the certificate through your norma
 <pre><code class="language-bash">&quot;$OPENSSL3&quot; genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
   -pkeyopt ec_param_enc:named_curve -out &quot;$NEW_TLS_KEY&quot;
 </code></pre>
-<p>Continue with the <a href="CLI_REFERENCE.html">CLI reference</a>,
+<h2 id="10-agent2agent-a2a-standard-binding">10. Agent2Agent (A2A) standard binding</h2>
+<p>The daemon speaks the Google Agent2Agent standard (A2A 1.0, JSON-RPC binding)
+next to its native inbox. This is shape S1 with security posture P1, decided
+by the 3-agent vote (6def5ab6) on issue #8444. Wire types and error codes come
+from the official <code>a2a-lf</code> 0.4.2 crate (operator-approved Option B); the
+server, authentication, dispatch and storage are first-party (<code>src/a2a.rs</code>,
+<code>src/handlers/a2a.rs</code>).</p>
+<h3 id="what-is-served">What is served</h3>
+<table>
+<thead>
+<tr>
+<th>Route</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /.well-known/agent-card.json</code></td>
+<td>the Agent Card (requires <code>x-api-key</code>; Posture P1 — <code>401</code> unauthenticated)</td>
+</tr>
+<tr>
+<td><code>POST /api/v1/a2a</code></td>
+<td>one JSON-RPC 2.0 endpoint</td>
+</tr>
+</tbody>
+</table>
+<p>Methods served on the endpoint: <code>SendMessage</code>, <code>GetTask</code>, <code>ListTasks</code>,
+<code>CancelTask</code>.</p>
+<p>Declared unsupported (the card says so and the endpoint answers precisely):</p>
+<ul>
+<li><code>SendStreamingMessage</code>, <code>SubscribeToTask</code>, <code>GetExtendedAgentCard</code> answer
+  <code>-32004</code>. Streaming is the first follow-on; the card keeps
+  <code>streaming:false</code> until it exists.</li>
+<li>The four <code>*TaskPushNotificationConfig</code> methods answer <code>-32003</code>
+  (<code>pushNotifications:false</code>).</li>
+<li>An unknown method answers <code>-32601</code>.</li>
+</ul>
+<p>S1 exposes the JSON-RPC binding only. There is no REST or gRPC binding.</p>
+<h3 id="posture-p1-and-how-a-client-authenticates">Posture P1 and how a client authenticates</h3>
+<p>Both routes sit behind the existing <code>api_key_auth</code>. The Agent Card is served
+only to authenticated callers: an unauthenticated <code>GET</code> answers <code>401</code> and no
+auth exemption was added. A client sends its key in the <code>x-api-key</code> header
+(the global key, or the key of an enrolled agent), matching the card's
+declared <code>apiKey</code> scheme. Every JSON-RPC method additionally requires an agent
+identity derived from that credential, fail-closed: the identity is never read
+from <code>X-Agent-Id</code> or the request body. An open server with no keys configured
+serves the card but refuses every RPC with <code>401</code>.</p>
+<p><code>mtls</code> is left out of the card's security schemes. Declaring it would require
+widening the <code>/api/v1/sync/*</code> auth bypass in <code>src/handlers/transport.rs</code>, which
+this change does not do. No OAuth2, OIDC or JWT code was added.</p>
+<p>Tasks belong to the credential that created them. <code>GetTask</code> or <code>CancelTask</code> on
+another caller's task answers <code>-32001</code> with HTTP <code>404</code> (never <code>403</code>), so task
+ids do not leak across callers; <code>ListTasks</code> returns only the caller's tasks.</p>
+<h3 id="sendmessage-behaviour">SendMessage behaviour</h3>
+<p><code>SendMessage</code> is blocking: the server stores the message, finishes the Task
+and returns it in the same response (<code>TASK_STATE_COMPLETED</code>). Text parts are
+concatenated in order, <code>data</code> parts are serialised as JSON text, and <code>file</code>
+parts are rejected with <code>-32005</code>. The message lands in the caller's
+<code>_inbox/&lt;caller&gt;</code> through the native notify path and wakes the inbox stream.
+Each stored message is stamped with <code>content_principal</code> (the authenticated
+agent id; the key is defined by issue #8443) and <code>a2a_role</code> (the remote role
+string, an untrusted label). A supplied <code>contextId</code> is honoured; a supplied
+<code>taskId</code> must belong to the caller and be non-terminal, else <code>-32001</code>.</p>
+<h3 id="versioning-and-parse-errors">Versioning and parse errors</h3>
+<p><code>A2A-Version</code> is accepted when absent or <code>1.0</code>; any other value (including an
+empty one) answers <code>-32009</code>. <code>A2A-Version: 1.0</code> is returned on every response
+the A2A handlers produce (a <code>401</code> from the shared authentication layer is
+answered before the handler runs and carries no such header).
+Malformed JSON (<code>-32700</code>) and invalid requests (<code>-32600</code>) answer HTTP <code>200</code>
+with the JSON-RPC error envelope; the remaining codes map to 4xx/5xx as listed
+in the API reference.</p>
+<h3 id="bounds-and-known-limitation">Bounds and known limitation</h3>
+<ul>
+<li><code>ListTasks</code> <code>pageSize</code> is capped at 100 (larger values clamp).</li>
+<li>Terminal tasks are retained per agent up to a fixed bound; the oldest
+  terminal tasks beyond it are pruned, active tasks never are.</li>
+<li>State changes are atomic compare-and-set (SUBMITTED, WORKING, then COMPLETED,
+  FAILED or CANCELED). The compare-and-set guards state, not history: two
+  concurrent continuations on one task can lose a history append. The inbox
+  memory is the durable record of every message.</li>
+</ul>
+<p>Continue with the <a href="CLI_REFERENCE.md">CLI reference</a>,
 <a href="a2a-messaging.html">messaging atlas</a>, and
 <a href="https://alphaonedev.github.io/rust-a2a/">protocol home</a>.</p>
 </main>

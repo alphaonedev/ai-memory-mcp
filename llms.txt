@@ -27,7 +27,7 @@ Choose your setup track before installing:
 ## Official Install Commands (v1.0.0 GA)
 
 - Homebrew (macOS / Linux): `brew install alphaonedev/tap/ai-memory`
-- Cargo (Rust 1.98+): `cargo install ai-memory` (add `--features sal,sal-postgres` for PostgreSQL 19 Enterprise Federation)
+- Cargo (Rust 1.98+ MSRV; 1.100.1 pinned toolchain): `cargo install ai-memory` (add `--features sal,sal-postgres` for PostgreSQL 19 Enterprise Federation)
 - Release binaries (Linux/macOS/iOS/Android, SHA-256 + Sigstore attested): https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0
 - Docker (GHCR — full release binary with `--features sal,sal-postgres`, `106` MCP tools, `asi-hard`, Batman Forms 1-7; pair with `deploy/docker-1461/Dockerfile.pg-age-vector` for containerized PG 19 and mount keys/certs + env to activate posture): `docker pull ghcr.io/alphaonedev/ai-memory:1.0.0` (verify provenance: `gh attestation verify oci://ghcr.io/alphaonedev/ai-memory:1.0.0 --repo alphaonedev/ai-memory-mcp`)
 - Python SDK & shims (PyPI): `pip install ai-memory-mcp ai-memory-anthropic-shim ai-memory-openai-shim`

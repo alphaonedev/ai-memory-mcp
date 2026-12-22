@@ -102,7 +102,7 @@ the cert SANs, catching a misrouted/MITM'd connection, not merely an untrusted o
   open rows of `scripts/ci/tests/test_ci_tainted_job_boundary_runner_legs.py`.
 - **Rust toolchain:** rustup-managed ONLY, with `~/.cargo/bin` FIRST on `PATH`
   on both nodes. 1.96.0 and 1.98.0 are installed with `clippy` + `rustfmt`; the
-  1.100.1 pin (#8473) installs itself from `rust-toolchain.toml` on first use, or
+  1.100.1 pin (#10757; formerly 1.99.1 #8473) installs itself from `rust-toolchain.toml` on first use, or
   ahead of time with `rustup toolchain install 1.100.1 --profile minimal -c clippy
   -c rustfmt -c llvm-tools`, so
   a `rust-toolchain.toml` pin flip needs no runner-side install. Never

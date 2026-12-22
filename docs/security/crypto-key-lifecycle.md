@@ -5,7 +5,7 @@ layout: doc
 
 # Zero-Touch Cryptographic Key Lifecycle Management (v1.0.0)
 
-> **Open Source · Apache License 2.0 · v1.0.0 GA (schema `v109`, Rust `1.99.1`, PostgreSQL `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`)**
+> **Open Source · Apache License 2.0 · v1.0.0 GA (schema `v109`, Rust `1.100.1` toolchain, MSRV `1.98`, PostgreSQL `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`)**
 > Licensed under the [Apache License, Version 2.0](https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE) ([`NOTICE`](https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE)). Provided **"AS IS"** without warranty (Apache-2.0 §§7–8). Security and cryptographic controls operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator; posture checks and benchmarks are self-assessed engineering measurements, not third-party accreditation or legal advice.
 
 This guide is the operator reference for **data-at-rest** and **data-in-transit** cryptography in `ai-memory` v1.0.0 (schema `v109`). It covers initial zero-touch provisioning, key custody, recovery escrow, fail-closed refusal semantics, sealed-row backup/restore, the 3-leg TLS mandate, certificate pinning, federation signing keys, `TrustAnchor`, and zero-downtime long-term rotation.

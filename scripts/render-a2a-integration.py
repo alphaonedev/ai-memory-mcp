@@ -245,6 +245,13 @@ def main() -> int:
     root = Path(__file__).resolve().parents[1]
     atlas = (root / 'docs/a2a-messaging.html').read_text()
     head = atlas[:atlas.index('</nav>') + len('</nav>')]
+    # Never emit third-party Google Fonts requests (#10799).
+    head = re.sub(
+        r'^[ \t]*<link\b[^>]*(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^>]*>[ \t]*\r?\n?',
+        '',
+        head,
+        flags=re.M | re.I,
+    )
     head = head.replace('A2A Messaging', 'A2A Integration').replace('a2a-messaging.html', 'a2a-integration.html', 1)
     head = re.sub(
         r'<meta name="description"[^>]*>',
