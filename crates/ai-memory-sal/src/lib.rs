@@ -490,3 +490,7 @@ pub async fn run_embedding_backfill_on_store(
     }
     total
 }
+
+#[cfg(all(feature = "sal", any(test, feature = "test-support")))]
+#[path = "delete_link_owner_9466_tests.rs"]
+pub mod delete_link_owner_9466;

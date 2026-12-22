@@ -7,7 +7,7 @@
 #
 # THE DEFECT THIS CLOSES (the silent migration-ladder-collision class).
 # Migration SQL is loaded by `include_str!` at explicit paths in
-# `crates/ai-memory-store-sqlite/src/storage/migrations.rs` (sqlite) + `src/store/postgres.rs` (postgres)
+# `crates/ai-memory-store-sqlite/src/storage/migrations.rs` (sqlite) + `crates/ai-memory-store-postgres/src/postgres.rs` (postgres)
 # with NO uniqueness enforcement anywhere. A PR built on an OLD base can add
 # `migrations/postgres/0041_v82_archived_valid_time.sql` (#2036) while release
 # already carries `migrations/postgres/0041_v84_embedding_space.sql` — SAME
@@ -108,8 +108,8 @@
 # Path inputs (env-overridable so --self-test can point at planted fixtures):
 #   LADDER_MIGRATIONS_DIR  (default <root>/migrations)
 #   LADDER_MIGRATIONS_RS   (default <root>/crates/ai-memory-store-sqlite/src/storage/migrations.rs)
-#   LADDER_POSTGRES_RS     (default <root>/src/store/postgres.rs)
-#   LADDER_PG_SCHEMA_SQL   (default <root>/src/store/postgres_schema.sql)
+#   LADDER_POSTGRES_RS     (default <root>/crates/ai-memory-store-postgres/src/postgres.rs)
+#   LADDER_PG_SCHEMA_SQL   (default <root>/crates/ai-memory-store-postgres/src/postgres_schema.sql)
 #   LADDER_SRC_DIR         (default <root>/src)  — orphan reference scan root
 #   LADDER_MIGRATION_META_RS (default <root>/crates/ai-memory-store-sqlite/src/storage/migration_meta.rs)
 #
@@ -150,7 +150,7 @@ BACKENDS=(sqlite postgres)
 # KNOWN_PREFIX_GAPS: prefixes that are legitimately ABSENT from a backend's
 # sequence. `sqlite:48` — the `0048_v58_recall_observations_identity.sql`
 # file was removed after the v58 sqlite migration was folded into an inline
-# probe-guarded arm; only a comment reference survives (src/store/postgres.rs).
+# probe-guarded arm; only a comment reference survives (crates/ai-memory-store-postgres/src/postgres.rs).
 # A NEW gap anywhere else still fails rule (c).
 KNOWN_PREFIX_GAPS=("sqlite:48")
 #
@@ -585,8 +585,8 @@ _ladder_check_tree_safe() {
 run_gate() {
     local mig_dir="${LADDER_MIGRATIONS_DIR:-$ROOT/migrations}"
     local mig_rs="${LADDER_MIGRATIONS_RS:-$ROOT/crates/ai-memory-store-sqlite/src/storage/migrations.rs}"
-    local pg_rs="${LADDER_POSTGRES_RS:-$ROOT/src/store/postgres.rs}"
-    local pg_schema_sql="${LADDER_PG_SCHEMA_SQL:-$ROOT/src/store/postgres_schema.sql}"
+    local pg_rs="${LADDER_POSTGRES_RS:-$ROOT/crates/ai-memory-store-postgres/src/postgres.rs}"
+    local pg_schema_sql="${LADDER_PG_SCHEMA_SQL:-$ROOT/crates/ai-memory-store-postgres/src/postgres_schema.sql}"
     local src_dir="${LADDER_SRC_DIR:-$ROOT/src}"
 
     local violations=0
@@ -1116,7 +1116,7 @@ run_self_test() {
     #     migrate_v29_stamp) escapes the exact-name `fn migrate_vN(` dup regex.
     #     Caught by the numeric-version dup scan (b3).
     local dupg_e="$scratch/postgres_d2.rs"
-    cat "$ROOT/src/store/postgres.rs" "$ROOT"/src/store/postgres/migrations_*.rs > "$dupg_e"
+    cat "$ROOT/crates/ai-memory-store-postgres/src/postgres.rs" "$ROOT"/crates/ai-memory-store-postgres/src/postgres/migrations_*.rs > "$dupg_e"
     printf '\nfn migrate_v%s_extra(conn: &SelfTestConn) -> SelfTestResult {\n    // name-variant duplicate of migrate_v%s (D2)\n    Ok(())\n}\n' "$csv" "$csv" >> "$dupg_e"
     local out_e
     if out_e="$(LADDER_POSTGRES_RS="$dupg_e" run_gate 2>&1)"; then
@@ -1140,7 +1140,7 @@ run_self_test() {
     #      (`embedding_space` is ALTER-added by migrations/postgres/0041_v84_*).
     #      This is verbatim what bricked the v74–v83 deployments.
     local pgsql_f1="$scratch/postgres_schema_v84_shape.sql"
-    cp "$ROOT/src/store/postgres_schema.sql" "$pgsql_f1"
+    cp "$ROOT/crates/ai-memory-store-postgres/src/postgres_schema.sql" "$pgsql_f1"
     printf '\nCREATE INDEX IF NOT EXISTS idx_memories_embedding_space\n    ON memories (embedding_space) WHERE embedding_space IS NOT NULL;\n' >> "$pgsql_f1"
     local out_f1
     if out_f1="$(LADDER_PG_SCHEMA_SQL="$pgsql_f1" run_gate 2>&1)"; then

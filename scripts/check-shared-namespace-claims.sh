@@ -93,7 +93,7 @@ RUNG = re.compile(r'^migrations/(sqlite|postgres)/(\d{4})_v(\d+)_[^/]+\.sql$')
 def schema_claims(ref, mb):
     """versions this branch NEWLY claims (const bumps beyond merge-base; rungs added)."""
     out = {'const': {}, 'rungs': []}
-    for ad, path, rx in (('sqlite','crates/ai-memory-store-sqlite/src/storage/migrations.rs',CONST_SQLITE), ('pg','src/store/postgres.rs',CONST_PG)):
+    for ad, path, rx in (('sqlite','crates/ai-memory-store-sqlite/src/storage/migrations.rs',CONST_SQLITE), ('pg','crates/ai-memory-store-postgres/src/postgres.rs',CONST_PG)):
         m0 = rx.search(show(mb, path) or ''); m1 = rx.search(show(ref, path) or '')
         if m0 and m1 and m1.group(1) != m0.group(1): out['const'][ad] = int(m1.group(1))
     added = git('diff', '--name-only', '--diff-filter=A', f'{mb}..{ref}', '--', 'migrations').split()
@@ -277,9 +277,9 @@ if [ "$SELF_TEST" -eq 1 ]; then
     echo "self-test ABORT: could not extract read_current_schema_version() from scripts/check-migration-ladder.sh — reuse the SSOT reader, do not hardcode versions" >&2; exit 1
   fi
   eval "$_reader"
-  _CSV="$(read_current_schema_version "$_RR/src/store/postgres.rs")"
+  _CSV="$(read_current_schema_version "$_RR/crates/ai-memory-store-postgres/src/postgres.rs")"
   if ! printf '%s' "$_CSV" | grep -qE '^[0-9]+$'; then
-    echo "self-test ABORT: could not read CURRENT_SCHEMA_VERSION from src/store/postgres.rs" >&2; exit 1
+    echo "self-test ABORT: could not read CURRENT_SCHEMA_VERSION from crates/ai-memory-store-postgres/src/postgres.rs" >&2; exit 1
   fi
   V1=$((_CSV + 1)); V2=$((_CSV + 2))   # two NEW versions, ahead of the base
   # #8301 (code F1): render the digit groups with python3, the SAME formatter the gate's checker uses (line 171),
@@ -299,7 +299,7 @@ V=$1; SLUG=$2
 printf -- '-- fixture %s\n' "\$SLUG" > migrations/sqlite/0083_v\${V}_\${SLUG}.sql
 printf -- '-- fixture %s\n' "\$SLUG" > migrations/postgres/0056_v\${V}_\${SLUG}.sql
 sed_i "s/const CURRENT_SCHEMA_VERSION: i64 = [0-9]*/const CURRENT_SCHEMA_VERSION: i64 = \$V/" crates/ai-memory-store-sqlite/src/storage/migrations.rs
-sed_i "s/const CURRENT_SCHEMA_VERSION: i32 = [0-9]*/const CURRENT_SCHEMA_VERSION: i32 = \$V/" src/store/postgres.rs
+sed_i "s/const CURRENT_SCHEMA_VERSION: i32 = [0-9]*/const CURRENT_SCHEMA_VERSION: i32 = \$V/" crates/ai-memory-store-postgres/src/postgres.rs
 SH
   }
   B=$(git rev-parse HEAD)

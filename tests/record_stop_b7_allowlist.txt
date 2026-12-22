@@ -89,34 +89,34 @@ crates/ai-memory-security/src/quotas.rs	reset_daily
 #   (b) in-tx FREE FNS with no &self — cannot call gate_record_stop; gated
 #       callers named in the comment above the row
 #   (c) signed-events resume actuator (append stays live so stop can persist)
-src/store/postgres/recall.rs	touch_after_recall_inner
-src/store/postgres/recall.rs	apply_confidence_decay_stamp
-src/store/postgres/recall.rs	recall_observation_insert
-src/store/postgres/recall.rs	recall_observation_prune_guarded
+crates/ai-memory-store-postgres/src/postgres/recall.rs	touch_after_recall_inner
+crates/ai-memory-store-postgres/src/postgres/recall.rs	apply_confidence_decay_stamp
+crates/ai-memory-store-postgres/src/postgres/recall.rs	recall_observation_insert
+crates/ai-memory-store-postgres/src/postgres/recall.rs	recall_observation_prune_guarded
 # in-tx quota helper; callers: gated store/update paths
-src/store/postgres/quotas.rs	record_memory_quota_batch_in_tx
+crates/ai-memory-store-postgres/src/postgres/quotas.rs	record_memory_quota_batch_in_tx
 # in-tx free fn; callers: kg_invalidate / kg_invalidate_cte / kg_invalidate_cypher (gated)
-src/store/postgres/kg_paths_invalidate.rs	pg_invalidate_link_relational_in_tx
+crates/ai-memory-store-postgres/src/postgres/kg_paths_invalidate.rs	pg_invalidate_link_relational_in_tx
 # resume actuator — append_signed_event stays ungated so stop can persist
-src/store/postgres/audit_chain.rs	pg_append_signed_event_with_chain_in_tx
+crates/ai-memory-store-postgres/src/postgres/audit_chain.rs	pg_append_signed_event_with_chain_in_tx
 # in-tx free fn; caller: pg_append_signed_event_with_chain_in_tx (resume)
-src/store/postgres/audit_chain.rs	pg_emit_audit_head_witness_in_tx
+crates/ai-memory-store-postgres/src/postgres/audit_chain.rs	pg_emit_audit_head_witness_in_tx
 # in-tx free fn; callers: gated store/update/supersede paths
-src/store/postgres/erasure.rs	pg_append_revision_leaf_in_tx
+crates/ai-memory-store-postgres/src/postgres/erasure.rs	pg_append_revision_leaf_in_tx
 # in-tx free fn; callers: gated store/update paths
-src/store/postgres/write_locks.rs	reconcile_envelope_owner_known
+crates/ai-memory-store-postgres/src/postgres/write_locks.rs	reconcile_envelope_owner_known
 # scanner false-positive: this fn has no write-SQL; the next helper's SQL
 # is attributed to it. No record-plane mutation.
-src/store/postgres/preflight.rs	close_timeout_relaxed_conn
-src/store/postgres_parity.rs	evict_tombstone_and_erase_in_tx
-src/store/postgres_parity.rs	archive_links_for_memory_in_tx
+crates/ai-memory-store-postgres/src/postgres/preflight.rs	close_timeout_relaxed_conn
+crates/ai-memory-store-postgres/src/postgres_parity.rs	evict_tombstone_and_erase_in_tx
+crates/ai-memory-store-postgres/src/postgres_parity.rs	archive_links_for_memory_in_tx
 # #3064 batch D (2026-08-30, Fable review): pg transcript-write twins. Write
 # ONLY the content-addressed transcript tables (memory_transcripts /
 # memory_transcript_links), NOT the record-stop memory-record plane. Their sqlite
 # twins (transcripts::storage::store/link) sit under src/transcripts/, which
 # skip_path() exempts — these rows preserve that backend parity.
-src/store/postgres_parity.rs	store_transcript
-src/store/postgres_parity.rs	link_memory_transcript
+crates/ai-memory-store-postgres/src/postgres_parity.rs	store_transcript
+crates/ai-memory-store-postgres/src/postgres_parity.rs	link_memory_transcript
 # v1.0.0 (#3172) — the agent_lineage SCHEMA-masks-data-loss high-water gate.
 # These upsert ONLY the DERIVED `lineage_integrity_watermark` meta table (a
 # regenerable integrity artifact, never the record plane), and they run at
@@ -159,11 +159,11 @@ src/subscriptions/scan_failure.rs	clear_scan_failure
 # it cannot call `gate_record_stop`. Both production callers gate before
 # that transaction: `update_with_expected_version_once` (postgres.rs)
 # and `PostgresStore::update`.
-src/store/postgres/write_locks.rs	pg_apply_entitled_attestation_in_tx
+crates/ai-memory-store-postgres/src/postgres/write_locks.rs	pg_apply_entitled_attestation_in_tx
 # #3152 in-tx free fn (takes &mut Transaction, no &self; gating here would need a second
 # pool connection while holding the tx one): callers PostgresStore::update and
 # update_with_expected_version_once, both gate_record_stop at entry (section (b))
-src/store/postgres/lifecycle_tx_3152.rs	apply_lifecycle_patch_in_tx
+crates/ai-memory-store-postgres/src/postgres/lifecycle_tx_3152.rs	apply_lifecycle_patch_in_tx
 # #4078 repair (reviewed): runs only inside the migrate/open repair transaction; visibility pub(super) (#4324) so only crate::storage migrate callers can reach it; clears a regenerable cache (embed_skip), no durable text. Deliberately NOT routed through the record-stop gate: a repair inside the ladder must not consult it.
 crates/ai-memory-store-sqlite/src/storage/embed_skip.rs	repair_sqlite_after_trigger_gap
 # #9414 conditional gate (ruled by the conductor 2026-11-17, ruling 1): the gate runs under
@@ -172,9 +172,9 @@ crates/ai-memory-store-sqlite/src/storage/embed_skip.rs	repair_sqlite_after_trig
 # run becomes its own fn and the gate a direct statement), which deletes this row.
 crates/ai-memory-store-sqlite/src/storage/embeddings_space.rs	reown_in_tx
 # #9414 conditional gate (ruled by the conductor 2026-11-17, ruling 1): the pg twin of
-# `reown`; gate under `if !dry_run` (src/store/postgres/reown_3124.rs:52), dry-run return
+# `reown`; gate under `if !dry_run` (crates/ai-memory-store-postgres/src/postgres/reown_3124.rs:52), dry-run return
 # at :100. Removed by issue #9438 (lane reown-dry-run-split), which deletes this row.
-src/store/postgres/reown_3124.rs	reown_pg
+crates/ai-memory-store-postgres/src/postgres/reown_3124.rs	reown_pg
 # PR 9586 r1 Class B (reviewed): the federation anti-replay nonce cache
 # (#1255). B7 never saw these two: its old cut dropped every line after the
 # first `#[cfg(test)] mod tests {` of src/identity/replay.rs, and both sit
@@ -188,14 +188,14 @@ crates/ai-memory-security/src/identity/replay.rs	persist_fingerprint_and_evict
 # the single legacy cutoff row to `signed_events` (same audit-chain class as
 # `append_signed_event_no_tx` and `pg_append_signed_event_with_chain_in_tx`).
 crates/ai-memory-security/src/signed_events/cutoff_mint.rs	mint_legacy_cutoff_in_tx
-src/store/postgres/legacy_cutoff_10074.rs	mint_legacy_cutoff
+crates/ai-memory-store-postgres/src/postgres/legacy_cutoff_10074.rs	mint_legacy_cutoff
 # #10042 / #10046 — explicit operator offline native restore into an empty,
 # freshly migrated Postgres database before any live record-plane traffic.
-src/store/postgres/native_backup.rs	native_restore_pg
+crates/ai-memory-store-postgres/src/postgres/native_backup.rs	native_restore_pg
 # #10411 / #10452 — admin-only portability restore sidecar helper taking &PgPool
 # (no &self to call PostgresStore::gate_record_stop; sole caller is
 # PostgresStore::apply_atom_columns).
-src/store/postgres_atom_columns.rs	apply
+crates/ai-memory-store-postgres/src/postgres_atom_columns.rs	apply
 # #4025 / #10461 — crash-safe pending-approval completion marker recording that
 # an already-approved federated action's effect landed (takes &Connection inside
 # the pending-action completion funnel).

@@ -756,7 +756,7 @@ class FailClosedAndCompatTests(unittest.TestCase):
         meta = build_index.parse_workspace_toml(fx.REPO_ROOT)
         self.assertEqual(
             [p["name"] for p in meta["packages"]],
-            ["ai-memory", "ai-memory-a2a", "ai-memory-core", "ai-memory-ffi", "ai-memory-ml", "ai-memory-sal", "ai-memory-security", "ai-memory-store-sqlite", "ai-memory-test-support"],
+            ["ai-memory", "ai-memory-a2a", "ai-memory-core", "ai-memory-ffi", "ai-memory-ml", "ai-memory-sal", "ai-memory-security", "ai-memory-store-postgres", "ai-memory-store-sqlite", "ai-memory-test-support"],
         )
         self.assertGreater(len(meta["packages"][0]["targets"]), 0)
 

@@ -210,7 +210,10 @@ def ladder_tip(root):
         matches.append((cur, "src/store/postgres.rs"))
     for rel in _iter_crates_rs(root):
         parts = rel.split("/")
-        if len(parts) == 5 and parts[0] == "crates" and parts[2:] == ["src", "store", "postgres.rs"]:
+        if (
+            (len(parts) == 5 and parts[0] == "crates" and parts[2:] == ["src", "store", "postgres.rs"])
+            or (len(parts) == 4 and parts[0] == "crates" and parts[2:] == ["src", "postgres.rs"])
+        ):
             matches.append((root / rel, rel))
     if len(matches) > 1:
         raise EngineError(
@@ -390,11 +393,17 @@ def analyse(root):
     # #10749 Phase 3C: resolve `src/<rel>` doc anchors against moved
     # workspace crate files (`crates/<crate>/src/<rel>`) when unambiguous
     # (fail-closed: skip if multiple crates define the same `src/<rel>`).
+    src_pfx = "src" + "/"
+    pg_store_pfx = src_pfx + "store/"
+    pg_rel_re = re.compile(r"^" + src_pfx + r"postgres(?:[_./].*)?$")
     crate_by_src_rel = {}
     for rel in sorted(per_file):
-        m = re.match(r"^crates/[a-z0-9_-]+/(src/.+)$", rel)
+        m = re.match(r"^crates/([a-z0-9_-]+)/(" + src_pfx + r".+)$", rel)
         if m:
-            crate_by_src_rel.setdefault(m.group(1), []).append(rel)
+            crate_by_src_rel.setdefault(m.group(2), []).append(rel)
+            if m.group(1) == "ai-memory-store-postgres" and pg_rel_re.match(m.group(2)):
+                alias = pg_store_pfx + m.group(2)[len(src_pfx):]
+                crate_by_src_rel.setdefault(alias, []).append(rel)
     for src_rel, matches in crate_by_src_rel.items():
         if len(matches) != 1:
             continue
@@ -478,6 +487,10 @@ def analyse(root):
                     if target is not None:
                         if cited_file_exists(root, target):
                             continue
+                        if target.startswith(pg_store_pfx + "postgres"):
+                            pg_target = "crates/ai-memory-store-postgres/" + src_pfx + target[len(pg_store_pfx):]
+                            if cited_file_exists(root, pg_target):
+                                continue
                         mapped = resolve_consolidated_test_path(target, test_exact_map, test_stem_to_bin)
                         if mapped is not None and cited_file_exists(root, mapped):
                             continue

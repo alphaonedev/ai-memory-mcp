@@ -40,3 +40,21 @@ pub fn consult_pre_governance_decision_gate(
     };
     hook(namespace, action, agent_id, memory_id)
 }
+
+/// Callback signature for the low-latency `agent_notified` wake hook (#3465 / #10749).
+pub type NotifyWakeHook = fn(&ai_memory_core::models::agent_notified::AgentNotified<'_>);
+
+static NOTIFY_WAKE_HOOK: OnceLock<NotifyWakeHook> = OnceLock::new();
+
+/// Register the low-latency `agent_notified` wake hook (first-writer-wins).
+pub fn register_notify_wake_hook(hook: NotifyWakeHook) {
+    let _ = NOTIFY_WAKE_HOOK.set(hook);
+}
+
+/// Emit the low-latency `agent_notified` wake via the installed hook
+/// (no-op if no listener/server has registered hooks).
+pub fn emit_agent_notified_wake(ev: &ai_memory_core::models::agent_notified::AgentNotified<'_>) {
+    if let Some(hook) = NOTIFY_WAKE_HOOK.get() {
+        hook(ev);
+    }
+}

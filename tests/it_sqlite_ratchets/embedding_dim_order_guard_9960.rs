@@ -70,7 +70,7 @@ struct Row(&'static str, [usize; 7]);
 /// here must count zero in every column.
 macro_rules! pg_path {
     ($sfx:expr) => {
-        concat!("src/store/postgres", $sfx)
+        concat!("crates/ai-memory-store-postgres/src/postgres", $sfx)
     };
 }
 

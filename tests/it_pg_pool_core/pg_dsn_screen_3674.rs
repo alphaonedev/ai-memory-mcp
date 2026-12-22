@@ -308,7 +308,11 @@ const LEDGER: &[(&str, usize, usize)] = &[
     ("src/cli/schema_init.rs", 1, 1),
     ("src/daemon_runtime/enterprise_posture/pg_probe.rs", 1, 1),
     ("src/failure_hook_tests/scenarios.rs", 1, 1),
-    ("src/store/postgres/connect.rs", 1, 1),
+    (
+        "crates/ai-memory-store-postgres/src/postgres/connect.rs",
+        1,
+        1,
+    ),
 ];
 
 /// Tokens that START a sqlx connection (pool builder or single connection).

@@ -43,7 +43,7 @@ type Ledger = &'static [(&'static str, &'static [(&'static str, usize, &'static 
 
 const STORE_TRAITS: &str = "crates/ai-memory-sal/src/traits/federation.rs";
 const SQLITE_TRAIT_IMPL: &str = "src/store/sqlite/trait_impl.rs";
-const PG_STORE_IMPL: &str = "src/store/postgres/memory_store_impl.rs";
+const PG_STORE_IMPL: &str = "crates/ai-memory-store-postgres/src/postgres/memory_store_impl.rs";
 
 const LEDGER: Ledger = &[
     (

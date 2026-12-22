@@ -64,7 +64,7 @@ const SKIPPED_DIRS: &[(&str, &str)] = &[
 /// occurrences outside comments and literals, and why the site is allowed.
 macro_rules! pg_sub {
     ($f:expr) => {
-        concat!("src/store/postgres/", $f)
+        concat!("crates/ai-memory-store-postgres/src/postgres/", $f)
     };
 }
 
@@ -82,7 +82,7 @@ macro_rules! store_sub {
 
 const STORAGE_MOD: &str = storage_sub!("mod.rs");
 const STORAGE_LIFECYCLE_TESTS: &str = storage_sub!("lifecycle_erasure_tests.rs");
-const STORE_TRAITS_FEDERATION: &str = store_sub!("traits/federation.rs");
+const STORE_TRAITS_FEDERATION: &str = "crates/ai-memory-sal/src/traits/federation.rs";
 const STORE_TRAITS_PULL_READ_TESTS: &str = store_sub!("traits/pull_read_tests.rs");
 const SQLITE_TRAIT_IMPL: &str = store_sub!("sqlite/trait_impl.rs");
 

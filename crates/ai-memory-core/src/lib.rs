@@ -14,6 +14,7 @@
 pub const SECS_PER_HOUR: i64 = 3_600;
 pub const SECS_PER_DAY: i64 = 86_400;
 pub const SECS_PER_WEEK: i64 = 604_800;
+pub const MILLIS_PER_SEC: u64 = 1_000;
 pub const DEFAULT_REFLECTION_MAX_DEPTH_CAP: u32 = 3;
 pub use crate::models::vocab::META_KEY_AGENT_ID;
 pub const META_KEY_CONSOLIDATED_FROM_AGENTS: &str = "consolidated_from_agents";
@@ -24,8 +25,28 @@ pub const META_KEY_RECIPIENT_AGENT_ID: &str = "recipient_agent_id";
 pub const DEFAULT_NAMESPACE: &str = "global";
 pub const INBOX_NAMESPACE_PREFIX: &str = "_inbox/";
 pub const LEGACY_INBOX_NAMESPACE_PREFIX: &str = "_messages/";
+pub const INBOX_SUBJECT_META_KEY: &str = "subject";
+pub const INBOX_TITLE_ID_CHARS: usize = 8;
 pub const OP_CLEAR_NAMESPACE_STANDARD: &str = "clear_namespace_standard";
 pub const OP_SET_NAMESPACE_STANDARD: &str = "set_namespace_standard";
+pub const OP_KG_TIMELINE: &str = "kg_timeline";
+pub const SQL_COUNT_EMBEDDED_MEMORIES: &str =
+    "SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL";
+
+/// Build the canonical inbox namespace for a target agent id (`_inbox/<target>`).
+#[must_use]
+pub fn inbox_namespace(target_agent: &str) -> String {
+    format!("{INBOX_NAMESPACE_PREFIX}{target_agent}")
+}
+
+/// Canonical stored title of an inbox row: `<subject> [<id prefix>]` (#3639).
+#[must_use]
+pub fn inbox_stored_title(subject: &str, row_id: &str) -> String {
+    let prefix: String = row_id.chars().take(INBOX_TITLE_ID_CHARS).collect();
+    let budget = validate::MAX_TITLE_LEN.saturating_sub(INBOX_TITLE_ID_CHARS + 3);
+    let head: String = subject.trim().chars().take(budget).collect();
+    format!("{head} [{prefix}]")
+}
 
 pub mod build_features;
 pub mod claim;

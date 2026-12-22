@@ -608,7 +608,7 @@ struct BootstrapIndex {
 /// must NOT be scanned as bootstrap).
 fn bootstrap_schema(backend: &str) -> String {
     if backend == "postgres" {
-        return read_src("src/store/postgres_schema.sql");
+        return read_src("crates/ai-memory-store-postgres/src/postgres_schema.sql");
     }
     let root_src = read_src(SQLITE_MIGRATIONS_RS);
     let src = if root_src.contains("const SCHEMA: &str = r\"") {
@@ -716,7 +716,7 @@ fn mentions_ident(hay: &str, needle: &str) -> bool {
 fn bootstrap_never_indexes_a_ladder_added_column() {
     for backend in BACKENDS {
         let ladder_rs = if backend == "postgres" {
-            "src/store/postgres.rs"
+            "crates/ai-memory-store-postgres/src/postgres.rs"
         } else {
             SQLITE_MIGRATIONS_RS
         };

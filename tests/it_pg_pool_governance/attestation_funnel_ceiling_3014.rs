@@ -75,7 +75,7 @@ fn read(rel: &str) -> String {
 
 macro_rules! pg_sub {
     ($f:expr) => {
-        concat!("src/store/postgres/", $f)
+        concat!("crates/ai-memory-store-postgres/src/postgres/", $f)
     };
 }
 

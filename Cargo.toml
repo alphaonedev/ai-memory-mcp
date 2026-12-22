@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/ai-memory-a2a", "crates/ai-memory-core", "crates/ai-memory-ffi", "crates/ai-memory-ml", "crates/ai-memory-sal", "crates/ai-memory-security", "crates/ai-memory-store-sqlite", "crates/ai-memory-test-support"]
+members = [".", "crates/ai-memory-a2a", "crates/ai-memory-core", "crates/ai-memory-ffi", "crates/ai-memory-ml", "crates/ai-memory-sal", "crates/ai-memory-security", "crates/ai-memory-store-postgres", "crates/ai-memory-store-sqlite", "crates/ai-memory-test-support"]
 resolver = "3"
 
 [package]
@@ -310,6 +310,8 @@ ai-memory-ml = { path = "crates/ai-memory-ml", default-features = false }
 # #10749 Phase 3C Wave 3 — pure L3a SAL crate (`publish = false` under Stage A).
 ai-memory-sal = { path = "crates/ai-memory-sal", default-features = false }
 ai-memory-security = { path = "crates/ai-memory-security", default-features = false }
+# #10749 Phase 3C Wave 4b — L3b PostgreSQL SAL adapter (`publish = false` under Stage A).
+ai-memory-store-postgres = { path = "crates/ai-memory-store-postgres", default-features = false, optional = true }
 # #10749 Phase 3C Wave 4a — L3b SQLite storage crate (`publish = false` under Stage A).
 ai-memory-store-sqlite = { path = "crates/ai-memory-store-sqlite", default-features = false }
 # #10749 Phase 3C — C-ABI FFI surface workspace crate (0 transitive deps;
@@ -328,7 +330,7 @@ ai-memory-test-support = { path = "crates/ai-memory-test-support", optional = tr
 # Operators who want encryption at rest also supply
 # `--db-passphrase-file <path>` at daemon startup to unlock the DB.
 [features]
-test-support = ["dep:ai-memory-test-support", "ai-memory-core/test-support", "ai-memory-ml/test-support", "ai-memory-sal/test-support", "ai-memory-security/test-support", "ai-memory-store-sqlite/test-support", "rusqlite/trace"]
+test-support = ["dep:ai-memory-test-support", "ai-memory-core/test-support", "ai-memory-ml/test-support", "ai-memory-sal/test-support", "ai-memory-security/test-support", "ai-memory-store-postgres?/test-support", "ai-memory-store-sqlite/test-support", "rusqlite/trace"]
 # ARCH-11 (FX-C4-batch2, 2026-05-26) — every flag listed below MUST
 # have at least one `cfg(feature = "<name>")` consumer in `src/` or
 # `tests/`, OR be enumerated in the carve-out list in
@@ -343,7 +345,7 @@ sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl", "ai-memory-core/sqlc
 # v0.7 — Storage Abstraction Layer. `sal` brings in the trait + SqliteStore
 # adapter. `sal-postgres` layers on the Postgres/pgvector backend.
 sal = ["dep:bitflags", "dep:thiserror", "ai-memory-core/sal", "ai-memory-ml/sal", "ai-memory-sal/sal", "ai-memory-security/sal", "ai-memory-store-sqlite/sal"]
-sal-postgres = ["sal", "dep:sqlx", "dep:pgvector", "ai-memory-test-support?/sal-postgres", "ai-memory-core/sal-postgres", "ai-memory-ml/sal-postgres", "ai-memory-sal/sal-postgres", "ai-memory-security/sal-postgres", "ai-memory-store-sqlite/sal-postgres"]
+sal-postgres = ["sal", "dep:sqlx", "dep:pgvector", "dep:ai-memory-store-postgres", "ai-memory-test-support?/sal-postgres", "ai-memory-core/sal-postgres", "ai-memory-ml/sal-postgres", "ai-memory-sal/sal-postgres", "ai-memory-security/sal-postgres", "ai-memory-store-postgres/sal-postgres", "ai-memory-store-sqlite/sal-postgres"]
 # W11/S11b — opt-in feature for tests that pull large model weights at runtime
 # (BERT cross-encoder, MiniLM, etc.). Off by default so CI doesn't download
 # 80MB+ on every run.

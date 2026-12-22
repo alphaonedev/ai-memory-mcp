@@ -29,11 +29,17 @@ use std::path::Path;
 
 fn census(pattern: &str, defs: &[&str]) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
-    let root = pathpin::pin_rs_root(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        pathpin::SRC_RS_MIN,
-    );
-    let mut stack = vec![root.clone()];
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = pathpin::pin_rs_root(manifest_dir.join("src"), pathpin::SRC_RS_MIN);
+    let mut stack = vec![root];
+    if let Ok(entries) = std::fs::read_dir(manifest_dir.join("crates")) {
+        for entry in entries.flatten() {
+            let crate_src = entry.path().join("src");
+            if crate_src.is_dir() {
+                stack.push(crate_src);
+            }
+        }
+    }
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).expect("read_dir src") {
             let path = entry.expect("dir entry").path();
@@ -58,7 +64,7 @@ fn census(pattern: &str, defs: &[&str]) -> BTreeMap<String, usize> {
             }
             if count > 0 {
                 let rel = path
-                    .strip_prefix(root.parent().unwrap())
+                    .strip_prefix(manifest_dir)
                     .unwrap()
                     .to_string_lossy()
                     .replace('\\', "/");
@@ -104,7 +110,10 @@ fn touch_after_recall_call_sites_are_pinned() {
         ),
         // store/postgres/tests_part5.rs — live_ explicit-verb tests (2 calls;
         // 2 decay-parity calls relocated to tests/it_pg_pool_parity/postgres_decay_parity_1572.rs, #10749).
-        ("src/store/postgres/tests_part5.rs".to_string(), 2),
+        (
+            "crates/ai-memory-store-postgres/src/postgres/tests_part5.rs".to_string(),
+            2,
+        ),
         // store/sqlite/sqlite_tests/federation_and_archive_tests.rs — explicit-verb unit tests (2 calls).
         (
             "src/store/sqlite/sqlite_tests/federation_and_archive_tests.rs".to_string(),

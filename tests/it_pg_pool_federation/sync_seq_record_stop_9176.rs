@@ -326,7 +326,7 @@ fn open_time_binders_are_not_public_9176() {
         "#9176: the open-time entry must be `pub(super)`, found `{entry}`"
     );
     let pg = declaration(
-        "src/store/postgres/migrations_dispatch.rs",
+        "crates/ai-memory-store-postgres/src/postgres/migrations_dispatch.rs",
         "bind_sync_seq_node_identity",
     );
     assert!(
@@ -367,7 +367,7 @@ fn open_time_binder_call_sites_are_open_only_9176() {
     );
     assert!(
         pg.iter().all(|s| {
-            let sub = s.strip_prefix("src/store/postgres/");
+            let sub = s.strip_prefix("crates/ai-memory-store-postgres/src/postgres/");
             sub.is_some_and(|r| {
                 r.starts_with("connect.rs:") || r.starts_with("migrations_dispatch.rs:")
             })

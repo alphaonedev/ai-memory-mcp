@@ -12,6 +12,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+/// Operation label for `update_embedding_if_document` (#8907).
+pub const OP_UPDATE_EMBEDDING_IF_DOCUMENT: &str = "update_embedding_if_document";
+
 /// Stored document bytes of one row, exactly as the columns hold them, so a
 /// CAS compare against them is a byte compare (#8907).
 #[derive(Debug, Clone, PartialEq, Eq)]
