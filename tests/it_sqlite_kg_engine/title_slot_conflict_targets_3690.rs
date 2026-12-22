@@ -65,11 +65,12 @@ fn src_files() -> Vec<String> {
         &pathpin::pin_rs_root(manifest_dir.join("src"), pathpin::SRC_RS_MIN),
         &mut out,
     );
-    if let Ok(entries) = std::fs::read_dir(manifest_dir.join("crates")) {
-        for entry in entries.flatten() {
-            let crate_src = entry.path().join("src");
-            if crate_src.is_dir() {
-                walk(&crate_src, &mut out);
+    let crates_dir = manifest_dir.join("crates");
+    if crates_dir.is_dir() {
+        for entry in std::fs::read_dir(&crates_dir).expect("read_dir crates") {
+            let src = entry.expect("crate entry").path().join("src");
+            if src.is_dir() {
+                walk(&src, &mut out);
             }
         }
     }

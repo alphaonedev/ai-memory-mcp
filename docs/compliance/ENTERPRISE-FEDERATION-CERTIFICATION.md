@@ -2588,10 +2588,11 @@ ruling, ratified under adversarial review.
 - path: src/models/peer_posture.rs
 - path: src/models/reflection_cap.rs
 - path: src/models/security_floor_flags.rs
-- path: src/store/sal_reflect/fed_helpers.rs
 
 ### Amendment 2026-12-22
 
+- path: crates/ai-memory-sal/src/sal_reflect/fed_helpers.rs
 - path: src/handlers/federation_signing_check.rs
 - path: src/handlers/federation_signing_check/nonce.rs
 - path: src/handlers/federation_signing_check/verify.rs
+- path: src/store/sal_reflect/fed_helpers.rs
