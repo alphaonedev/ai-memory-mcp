@@ -428,12 +428,12 @@ fn skip_path(rel: &str) -> bool {
         || rel.contains("/migrations/")
         || rel.contains("/cli/")
         || rel.starts_with("crates/ai-memory-federation/src/")
-        || rel.starts_with("src/background/")
+        || rel.starts_with("crates/ai-memory-engine/src/background/")
         || rel.starts_with("crates/ai-memory-store-sqlite/src/confidence/")
-        || rel.starts_with("src/atomisation/")
+        || rel.starts_with("crates/ai-memory-engine/src/atomisation/")
         || rel.starts_with("crates/ai-memory-store-sqlite/src/offload/")
         || rel.starts_with("crates/ai-memory-store-sqlite/src/observations/")
-        || rel.starts_with("src/portability/")
+        || rel.starts_with("crates/ai-memory-engine/src/portability/")
         // Phase 3A (#10749): pure SQLite helpers lifted out of portability/
         // and transcripts/ into storage/.
         || matches!(
@@ -447,9 +447,9 @@ fn skip_path(rel: &str) -> bool {
         || rel.starts_with("crates/ai-memory-store-sqlite/src/erasure/")
         || rel.starts_with("crates/ai-memory-security/src/governance/")
         || rel.starts_with("src/handlers/")
-        || rel.starts_with("src/transcripts/")
+        || rel.starts_with("crates/ai-memory-engine/src/transcripts/")
         || (rel
-            .strip_prefix("src/subscriptions")
+            .strip_prefix("crates/ai-memory-engine/src/subscriptions")
             .is_some_and(|rest| rest == ".rs" || rest.starts_with('/'))
             && !rel.ends_with("/audit_status.rs")
             && !rel.ends_with("/scan_failure.rs"))
@@ -2025,34 +2025,46 @@ fn cfg_test_declared_modules_are_skipped_and_nothing_else_4149() {
     let files = vec![
         // Declared test-only (the #3957 shape, incl. visibility + blank line).
         f(
-            "src/store/sqlite.rs",
+            "crates/ai-memory-store-sqlite/src/sqlite.rs",
             "fn a() {}\n#[cfg(test)]\n\npub(crate) mod owner_gate_txn_3957;\n#[cfg(test)]\nmod dir_mod;\n",
         ),
         f(
-            "src/store/sqlite/owner_gate_txn_3957.rs",
+            "crates/ai-memory-store-sqlite/src/sqlite/owner_gate_txn_3957.rs",
             "fn arm() { \"UPDATE memories SET x\"; }",
         ),
-        f("src/store/sqlite/dir_mod/mod.rs", "mod inner;"),
-        f("src/store/sqlite/dir_mod/inner.rs", "fn i() {}"),
+        f(
+            "crates/ai-memory-store-sqlite/src/sqlite/dir_mod/mod.rs",
+            "mod inner;",
+        ),
+        f(
+            "crates/ai-memory-store-sqlite/src/sqlite/dir_mod/inner.rs",
+            "fn i() {}",
+        ),
         // NOT declared test-only: a test-looking NAME must not be skipped.
-        f("src/store/sqlite.rs.bak", ""),
-        f("src/store/sqlite/looks_like_test_hook.rs", "fn prod() {}"),
+        f("crates/ai-memory-store-sqlite/src/sqlite.rs.bak", ""),
+        f(
+            "crates/ai-memory-store-sqlite/src/sqlite/looks_like_test_hook.rs",
+            "fn prod() {}",
+        ),
         // A `cfg(test)` attribute on something that is NOT an out-of-line mod.
         f("src/lib.rs", "#[cfg(test)]\nfn helper() {}\nmod store;\n"),
         f("src/store.rs", ""),
     ];
     let got = cfg_test_declared_files(&files);
     assert!(
-        got.contains("src/store/sqlite/owner_gate_txn_3957.rs"),
+        got.contains("crates/ai-memory-store-sqlite/src/sqlite/owner_gate_txn_3957.rs"),
         "{got:?}"
     );
-    assert!(got.contains("src/store/sqlite/dir_mod/mod.rs"), "{got:?}");
     assert!(
-        got.contains("src/store/sqlite/dir_mod/inner.rs"),
+        got.contains("crates/ai-memory-store-sqlite/src/sqlite/dir_mod/mod.rs"),
+        "{got:?}"
+    );
+    assert!(
+        got.contains("crates/ai-memory-store-sqlite/src/sqlite/dir_mod/inner.rs"),
         "children of a test-only module: {got:?}"
     );
     assert!(
-        !got.contains("src/store/sqlite/looks_like_test_hook.rs"),
+        !got.contains("crates/ai-memory-store-sqlite/src/sqlite/looks_like_test_hook.rs"),
         "a NAME proves nothing: {got:?}"
     );
     assert!(

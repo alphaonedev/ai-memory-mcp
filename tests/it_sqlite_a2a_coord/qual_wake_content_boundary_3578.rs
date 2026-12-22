@@ -83,12 +83,16 @@ fn collect_rust(dir: &Path, paths: &mut BTreeSet<PathBuf>) {
 fn reviewed_boundary_inventory_and_sources_are_exact() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut actual = BTreeSet::new();
-    for dir in ["src/wake_hub", "src/wake_client", "src/wake_sink"] {
+    for dir in [
+        "crates/ai-memory-engine/src/wake_hub",
+        "crates/ai-memory-engine/src/wake_client",
+        "crates/ai-memory-engine/src/wake_sink",
+    ] {
         collect_rust(&pathpin::pin_rs_root(root.join(dir), 1), &mut actual);
     }
     for path in [
         "src/cli/wake_listen.rs",
-        "src/inbox_wake.rs",
+        "crates/ai-memory-engine/src/inbox_wake.rs",
         "crates/ai-memory-security/src/spawn_audit.rs",
         "sdk/python/ai_memory/wake.py",
         "sdk/python/swarm/wake.py",
@@ -262,15 +266,15 @@ fn metadata_keys_and_values_cannot_become_content_or_identity_authority() {
 
 #[test]
 fn admitted_producer_and_spawn_audit_edges_preserve_their_direction() {
-    let bus = source("src/inbox_wake.rs");
+    let bus = source("crates/ai-memory-engine/src/inbox_wake.rs");
     let publish = function(&bus, "publish_agent_notified");
     assert!(contains(&publish, "bus().send(event.clone())"));
     assert!(!publish.contains(&"content"));
-    let sink = source("src/wake_sink/mod.rs");
+    let sink = source("crates/ai-memory-engine/src/wake_sink/mod.rs");
     let build = function(&sink, "build_substrate_wake");
     assert!(contains(&build, "let meta = wake_meta_for(event)"));
     assert!(contains(&build, "encode_meta_with_shedding(&meta)"));
-    let uds = source("src/wake_sink/uds.rs");
+    let uds = source("crates/ai-memory-engine/src/wake_sink/uds.rs");
     let inbound = function(&uds, "handle_hub_frame");
     assert!(contains(&inbound, "Kind::Ping =>"));
     assert!(contains(&inbound, "Kind::Error =>"));
@@ -293,32 +297,32 @@ fn mutations_at_producer_decoder_consumer_and_audit_boundaries_are_refused() {
     let boundaries = manifest();
     for (path, before, after) in [
         (
-            "src/wake_hub/conn.rs",
+            "crates/ai-memory-engine/src/wake_hub/conn.rs",
             "let meta = match WakeMeta::decode(&frame.payload)",
             "notify(payload); let meta = match WakeMeta::decode(&frame.payload)",
         ),
         (
-            "src/inbox_wake.rs",
+            "crates/ai-memory-engine/src/inbox_wake.rs",
             "let _ = bus().send(event.clone());",
             "store(event); let _ = bus().send(event.clone());",
         ),
         (
-            "src/wake_sink/mod.rs",
+            "crates/ai-memory-engine/src/wake_sink/mod.rs",
             "let meta = wake_meta_for(event);",
             "crate::mcp::handle_notify(event); let meta = wake_meta_for(event);",
         ),
         (
-            "src/wake_sink/uds.rs",
+            "crates/ai-memory-engine/src/wake_sink/uds.rs",
             "let frame = Frame::decode(body)",
             "store(payload); let frame = Frame::decode(body)",
         ),
         (
-            "src/wake_client/session.rs",
+            "crates/ai-memory-engine/src/wake_client/session.rs",
             "let body = next.context",
             "write_alias(payload); let body = next.context",
         ),
         (
-            "src/wake_client/mod.rs",
+            "crates/ai-memory-engine/src/wake_client/mod.rs",
             "match session.next_event(metrics).await?",
             "notify(signal); match session.next_event(metrics).await?",
         ),

@@ -79,8 +79,8 @@ min_line_coverage = 90.0
 "crates/ai-memory-security/src/audit.rs"                 = 90    # tier A, measured 98.26, raise to 98 by v0.8.0
 "crates/ai-memory-core/src/color.rs"                 = 90    # tier A, measured 100.00
 "crates/ai-memory-core/src/errors.rs"                = 90    # tier A, measured 100.00
-"hooks/events.rs"          = 90    # tier A, measured 100.00
-"hooks/timeouts.rs"        = 90    # tier A, measured 100.00
+"crates/ai-memory-engine/src/hooks/events.rs"          = 90    # tier A, measured 100.00
+"crates/ai-memory-engine/src/hooks/timeouts.rs"        = 90    # tier A, measured 100.00
 "crates/ai-memory-security/src/identity/keypair.rs"      = 90    # tier A, measured 96.40, raise to 98 by v0.8.0
 "crates/ai-memory-security/src/identity/mod.rs"          = 90    # tier A, measured 98.61, raise to 98 by v0.8.0
 "crates/ai-memory-security/src/identity/replay.rs"       = 90    # tier A, OPERATOR-APPROVED LOWER 2026-05-26: 98→90 on PR #1345 (unified base-CI fix). Measured 95.29 once the atttypmod race fix (PR #1345) unmasked the full coverage run; prior "measured 98.91" comment reflected a pre-unmask measurement against an incomplete run. Per the gate's "Lowering a threshold requires explicit operator approval in the PR description" requirement: explicitly approved. Investigation of the 3.6pp gap (likely test-execution-ordering-dependent paths in hydrate_from_disk / persist_fingerprint error branches) deferred to v0.8.x; raise back to 98 once those paths get targeted unit tests.
@@ -101,8 +101,8 @@ min_line_coverage = 90.0
 "crates/ai-memory-core/src/sizes.rs"                 = 90    # tier A, measured 100.00
 "crates/ai-memory-store-sqlite/src/storage/migrations.rs"    = 90    # tier A, measured 96.24, raise to 98 by v0.8.0
 "crates/ai-memory-core/src/toon.rs"                  = 90    # tier A, measured 99.07, raise to 98 by v0.8.0
-"transcripts/mod.rs"       = 90    # tier A, measured 100.00
-"transcripts/storage.rs"   = 90    # tier A, measured 98.57, raise to 98 by v0.8.0
+"crates/ai-memory-engine/src/transcripts/mod.rs"       = 90    # tier A, measured 100.00
+"crates/ai-memory-engine/src/transcripts/storage.rs"   = 90    # tier A, measured 98.57, raise to 98 by v0.8.0
 "crates/ai-memory-core/src/validate.rs"              = 90    # tier A, measured 99.79, raise to 98 by v0.8.0 (already above)
 
 # ----- Tier B (target >=95% by v0.8.0) -----
@@ -163,8 +163,8 @@ min_line_coverage = 90.0
 "handlers/power.rs"        = 53    # RECALIBRATED 2026-06-12 to measured 53.92% (floor=measured-0.5) after the cov_ga2 GA backfill campaign (~358 behavioral tests, +18pp from historical 35.98); residual is structural (fault-injection Err=>500 arms / LLM bodies / embedder-gated / #519 dead-code / SSE stream) — see coverage/policy.md §"GA-2026-06-12 recalibration". Ratchet up toward 90 post-ship.
 "handlers/admin.rs"        = 84    # RECALIBRATED 2026-06-12 to measured 84.80% (floor=measured-0.5) after the cov_ga2 GA backfill campaign (~358 behavioral tests); residual is structural (fault-injection Err=>500 arms / LLM bodies / embedder-gated / #519 dead-code / SSE stream) — see coverage/policy.md §"GA-2026-06-12 recalibration". Ratchet up toward 90 post-ship.
 "handlers/approvals.rs"    = 80    # RECALIBRATED 2026-06-12 to measured 82.71%, then LOWERED to 80 for run-to-run variance: the timing-dependent SSE async path (approvals_sse poll loop) measures 81.38–82.71% across CI runs (~1.3pp swing, exceeding the floor(measured-0.5) margin), so the floor sits ~1.4pp below the low observation to absorb it (#1424 fragile-floor / CANARY class). residual is structural (fault-injection Err=>500 arms / LLM bodies / embedder-gated / #519 dead-code / SSE stream) — see coverage/policy.md §"GA-2026-06-12 recalibration". Ratchet up toward 90 post-ship.
-"background/offload_ttl_sweep.rs" = 90  # tier C; uplift TODO
-"background/access_fold.rs"       = 95  # tier C, NEW MODULE (2026-07-03, #1869 P0-1 recall-purity): the periodic recall-access FOLD loop (sqlite `spawn` + the postgres SAL `spawn_sal` extracted here from bootstrap_serve for testability). floor=floor(measured-0.5) at the 2026-07-04 fix-forward measurement (95.74% via the mock-adapter + dyn-store-bridge unit tests). Ratchet up toward 98 post-ship.
+"crates/ai-memory-engine/src/background/offload_ttl_sweep.rs" = 90  # tier C; uplift TODO
+"crates/ai-memory-engine/src/background/access_fold.rs"       = 95  # tier C, NEW MODULE (2026-07-03, #1869 P0-1 recall-purity): the periodic recall-access FOLD loop (sqlite `spawn` + the postgres SAL `spawn_sal` extracted here from bootstrap_serve for testability). floor=floor(measured-0.5) at the 2026-07-04 fix-forward measurement (95.74% via the mock-adapter + dyn-store-bridge unit tests). Ratchet up toward 98 post-ship.
 "handlers/http.rs"               = 79    # RECALIBRATED 2026-06-12 to measured 79.84% (floor=measured-0.5) after the cov_ga2 GA backfill campaign (~358 behavioral tests, +37pp from historical 42.87); residual is structural (fault-injection Err=>500 arms / LLM bodies / embedder-gated / #519 dead-code / SSE stream) — see coverage/policy.md §"GA-2026-06-12 recalibration". Ratchet up toward 90 post-ship.
 "mcp/mod.rs"               = 90    # tier B, measured 95.89 (CI, post-#886 Gap 3 recall_observations); uplift TODO
 "mcp/registry.rs"          = 90    # tier B, measured 91.65 post-#1148 profile recalibration (was 96.61/96)
@@ -217,43 +217,43 @@ min_line_coverage = 90.0
 "mcp/tools/update.rs"      = 90    # tier B, measured 83.33 (CI, post-#884 version+expected_version + #888 edit_source split-write + #885 source_uri thread); uplift TODO — CANARY <0.5pp (#1424)
 "mcp/tools/verify.rs"      = 90    # tier B, measured 96.10
 "crates/ai-memory-store-sqlite/src/migrate.rs"               = 90    # tier B, measured 95.85
-"mine.rs"                  = 90    # tier B, measured 99.30
+"crates/ai-memory-engine/src/mine.rs"                  = 90    # tier B, measured 99.30
 # auto_tag / detect_contradiction / expand_query intentionally in Tier D below.
 
 # ----- Tier C (target >=92% by v0.8.0) -----
-"autonomy.rs"              = 90    # tier C, measured 96.95
-"forensic/bundle.rs"       = 90    # tier C, post-C-4 measured 85.85 (#699) — REGRESSION from build_files + verify branches with new tests in scope; raise to 92 by v0.8.0
-"curator/candidates.rs"    = 90    # tier C, measured 98.66
-"curator/cluster.rs"       = 90    # tier C, post-C-1 measured 96.96
-"curator/compaction.rs"    = 90    # tier C, post-C-1 measured 97.63
-"curator/mod.rs"           = 90    # tier C, measured 95.77 post-#1146 build_curator_llm refactor + #1148 profile recalibration (was 96.80/96)
-"curator/persist.rs"       = 90    # tier C, measured 95.38
-"curator/reflection_pass.rs" = 90  # tier C, post-C-1 measured 95.63
-"crates/ai-memory-federation/src/lib.rs"     = 90    # tier C, measured 97.43 (remapped from federation/mod.rs, #10749 Wave 5a)
-"crates/ai-memory-federation/src/peer.rs"    = 90    # tier C, measured 92.08 post-#1148 profile recalibration (was 95.00/94)
-"crates/ai-memory-federation/src/quorum.rs"  = 90    # tier C, measured 100.00
-"crates/ai-memory-federation/src/receive.rs" = 90    # tier C, measured 86.02 post-#1148 profile recalibration (was 88.05/87) — EXCEPTION: L0.7-4 structural ceiling (see coverage/policy.md)
-"crates/ai-memory-federation/src/sync.rs"    = 86    # RECALIBRATED 2026-06-12 to measured 86.82% (floor=measured-0.5) after the cov_ga2 GA backfill campaign (~358 behavioral tests, +-1pp from historical 87.56); residual is structural (fault-injection Err=>500 arms / LLM bodies / embedder-gated / #519 dead-code / SSE stream) — see coverage/policy.md §"GA-2026-06-12 recalibration". Ratchet up toward 90 post-ship.
+"crates/ai-memory-engine/src/autonomy.rs"              = 90    # tier C, measured 96.95
+"crates/ai-memory-engine/src/forensic/bundle.rs"       = 90    # tier C, post-C-4 measured 85.85 (#699) — REGRESSION from build_files + verify branches with new tests in scope; raise to 92 by v0.8.0
+"crates/ai-memory-engine/src/curator/candidates.rs"    = 90    # tier C, measured 98.66
+"crates/ai-memory-engine/src/curator/cluster.rs"       = 90    # tier C, post-C-1 measured 96.96
+"crates/ai-memory-engine/src/curator/compaction.rs"    = 90    # tier C, post-C-1 measured 97.63
+"crates/ai-memory-engine/src/curator/mod.rs"           = 90    # tier C, measured 95.77 post-#1146 build_curator_llm refactor + #1148 profile recalibration (was 96.80/96)
+"crates/ai-memory-engine/src/curator/persist.rs"       = 90    # tier C, measured 95.38
+"crates/ai-memory-engine/src/curator/reflection_pass.rs" = 90  # tier C, post-C-1 measured 95.63
+"federation/mod.rs"        = 90    # tier C, measured 97.43
+"federation/peer.rs"       = 90    # tier C, measured 92.08 post-#1148 profile recalibration (was 95.00/94)
+"federation/quorum.rs"     = 90    # tier C, measured 100.00
+"federation/receive.rs"    = 90    # tier C, measured 86.02 post-#1148 profile recalibration (was 88.05/87) — EXCEPTION: L0.7-4 structural ceiling (see coverage/policy.md)
+"federation/sync.rs"       = 86    # RECALIBRATED 2026-06-12 to measured 86.82% (floor=measured-0.5) after the cov_ga2 GA backfill campaign (~358 behavioral tests, +-1pp from historical 87.56); residual is structural (fault-injection Err=>500 arms / LLM bodies / embedder-gated / #519 dead-code / SSE stream) — see coverage/policy.md §"GA-2026-06-12 recalibration". Ratchet up toward 90 post-ship.
 "crates/ai-memory-security/src/governance/agent_action.rs" = 90  # tier C, post-C-4 measured 94.55 (#699) — NEW MODULE
 "crates/ai-memory-security/src/governance/capability.rs" = 85    # tier C, NEW MODULE (2026-07-02, #1827 G10.1): stateless macaroon core (32 unit tests, 9eb89a05) + the T5-T8 wiring layer (joiner/gate/edge-parse/root-secret tests this commit) + the tests/g10_capability_tokens.rs matrix. Conservative floor pending first CI measurement; ratchet up after.
 "crates/ai-memory-security/src/governance/audit.rs"      = 90    # tier C, measured 81.35 (2026-05-19 cov-baseline @ 407a56744); 2026-05-19 coverage-uplift campaign added 16 tests (verify_since Parse/ChainBreak/Signature failure arms, list_forensic_files, file_date error, parse_iso_date edge cases, read_chain_tail, is_enabled, load_daemon_{signing,verifying}_key) — expected lift to ~93%, floor pending re-measurement — NEW MODULE
 "crates/ai-memory-security/src/governance/mod.rs"        = 90    # tier C, post-C-4 measured 94.10 (#699)
 "crates/ai-memory-security/src/governance/rules_store.rs" = 90   # tier C, measured 98.35 — NEW MODULE
 "crates/ai-memory-security/src/governance/policy_version.rs" = 98 # tier A, NEW MODULE (2026-07-04, #1870 §25.3 S4 policy_version): measured 99.01
-"hooks/chain.rs"           = 90    # tier C, baseline 7721bb8 measured 93.01 — RECONCILED post-C-4 #699: workspace floor preserved at 92 (C-4 proposed 85 from lib-only; workspace integration tests reach chain.fire() async-loop arms via real ExecutorRegistry per coverage/policy.md). NEVER LOWER below 92 without operator approval per L0.7 playbook §8 thresholds-rise-never-fall discipline.
-"hooks/config.rs"          = 90    # tier C, post-C-4 measured 94.47 (#699) — CANARY <0.5pp (#1424)
-"hooks/decision.rs"        = 90    # tier C, post-C-4 measured 96.55 (#699) — EXCEEDED tier-C target
-"hooks/executor.rs"        = 90    # tier C, baseline 7721bb8 measured 88.03 — RECONCILED post-C-4 #699: workspace floor preserved at 87 (C-4 proposed 51 from lib-only; workspace integration tests reach ExecExecutor/DaemonExecutor fire_inner async branches via real subprocess spawn). EXCEPTION: L0.7-4 structural ceiling (see coverage/policy.md); raise to 92 by v0.8.0. NEVER LOWER below 87 without operator approval per L0.7 playbook §8.
-"hooks/post_reflect/auto_persona.rs" = 90   # tier C, measured 84.73 (2026-05-19 cov-baseline @ 407a56744); 2026-05-19 coverage-uplift campaign added 6 tests (cadence=0 early-out, no-entity skip, no-export branch, build_post_reflect_hook closure activation, default_for_home, open-error propagation) — expected lift to ~89%, floor pending re-measurement — NEW MODULE
-"hooks/pre_store/auto_atomise.rs" = 90       # tier C, measured 82.73 (2026-05-19 cov-baseline @ 407a56744); 2026-05-19 coverage-uplift campaign added 4 tests (Debug formatter redaction, sync entrypoint short-circuits, test-only take helper) — expected lift to ~86%, floor pending re-measurement — NEW MODULE
-"hooks/recall.rs"          = 90    # tier C, baseline 7721bb8 measured 82.80 — RECONCILED post-C-4 #699: workspace floor preserved at 82 (C-4 proposed 69 from lib-only; workspace recall integration tests cover the §16 paths). EXCEPTION: L0.7-7 §16 lib-only ceiling (see coverage/policy.md); raise to 92 by v0.8.0. NEVER LOWER below 82 without operator approval per L0.7 playbook §8.
+"crates/ai-memory-engine/src/hooks/chain.rs"           = 90    # tier C, baseline 7721bb8 measured 93.01 — RECONCILED post-C-4 #699: workspace floor preserved at 92 (C-4 proposed 85 from lib-only; workspace integration tests reach chain.fire() async-loop arms via real ExecutorRegistry per coverage/policy.md). NEVER LOWER below 92 without operator approval per L0.7 playbook §8 thresholds-rise-never-fall discipline.
+"crates/ai-memory-engine/src/hooks/config.rs"          = 90    # tier C, post-C-4 measured 94.47 (#699) — CANARY <0.5pp (#1424)
+"crates/ai-memory-engine/src/hooks/decision.rs"        = 90    # tier C, post-C-4 measured 96.55 (#699) — EXCEEDED tier-C target
+"crates/ai-memory-engine/src/hooks/executor.rs"        = 90    # tier C, baseline 7721bb8 measured 88.03 — RECONCILED post-C-4 #699: workspace floor preserved at 87 (C-4 proposed 51 from lib-only; workspace integration tests reach ExecExecutor/DaemonExecutor fire_inner async branches via real subprocess spawn). EXCEPTION: L0.7-4 structural ceiling (see coverage/policy.md); raise to 92 by v0.8.0. NEVER LOWER below 87 without operator approval per L0.7 playbook §8.
+"crates/ai-memory-engine/src/hooks/post_reflect/auto_persona.rs" = 90   # tier C, measured 84.73 (2026-05-19 cov-baseline @ 407a56744); 2026-05-19 coverage-uplift campaign added 6 tests (cadence=0 early-out, no-entity skip, no-export branch, build_post_reflect_hook closure activation, default_for_home, open-error propagation) — expected lift to ~89%, floor pending re-measurement — NEW MODULE
+"crates/ai-memory-engine/src/hooks/pre_store/auto_atomise.rs" = 90       # tier C, measured 82.73 (2026-05-19 cov-baseline @ 407a56744); 2026-05-19 coverage-uplift campaign added 4 tests (Debug formatter redaction, sync entrypoint short-circuits, test-only take helper) — expected lift to ~86%, floor pending re-measurement — NEW MODULE
+"crates/ai-memory-engine/src/hooks/recall.rs"          = 90    # tier C, baseline 7721bb8 measured 82.80 — RECONCILED post-C-4 #699: workspace floor preserved at 82 (C-4 proposed 69 from lib-only; workspace recall integration tests cover the §16 paths). EXCEPTION: L0.7-7 §16 lib-only ceiling (see coverage/policy.md); raise to 92 by v0.8.0. NEVER LOWER below 82 without operator approval per L0.7 playbook §8.
 "crates/ai-memory-security/src/quotas.rs"                = 90    # tier C, post-C-4 measured 95.83 (#699) — EXCEEDED tier-C target
 "crates/ai-memory-ml/src/reranker.rs" = 90    # tier C, measured 84.87 — EXCEPTION: L0.7-4 structural ceiling (see coverage/policy.md)
 "crates/ai-memory-store-sqlite/src/storage/mod.rs"           = 90    # tier C, measured 95.04
 "crates/ai-memory-store-sqlite/src/storage/quotas_sqlite.rs" = 90    # tier C, lifted from quotas.rs (Phase 3A Lane W5-4) — preserves Standing Rule 2 floor
 "crates/ai-memory-store-sqlite/src/storage/reflect.rs"       = 90    # tier C, measured 95.72 — EXCEPTION: L0.7-4 structural ceiling (see coverage/policy.md)
 "crates/ai-memory-store-sqlite/src/storage/model_attest.rs"  = 98    # tier C, NEW MODULE (2026-07-04, #1870 §25.3 S1 model_attestations store): measured 99.42
-"subscriptions.rs"         = 90    # tier C, measured 95.22 post-#1148 cfg-ignore on Windows DNS test + profile recalibration (was 97.13/96)
+"crates/ai-memory-engine/src/subscriptions.rs"         = 90    # tier C, measured 95.22 post-#1148 cfg-ignore on Windows DNS test + profile recalibration (was 97.13/96)
 
 # ----- Tier D (target >=85%, LLM-bound — documented rationale) -----
 "crates/ai-memory-ml/src/llm.rs" = 90    # tier D, measured 88.99 post-#1146 build_from_resolved constructor + #1148 profile recalibration (was 96.14/95); uplift TODO with targeted tests for the resolver-driven construct paths
@@ -272,7 +272,7 @@ min_line_coverage = 90.0
 "crates/ai-memory-store-sqlite/src/storage/connection.rs"    = 90    # tier E, measured 96.72
 "crates/ai-memory-sal/src/lib.rs" = 90    # tier E, measured 93.30 (remapped from store/mod.rs, #10749 Wave 3)
 "crates/ai-memory-store-postgres/src/postgres.rs" = 79    # RECALIBRATED 2026-06-12 to measured 80.48% (floor=measured-0.5) after the cov_ga2 GA backfill campaign (~358 behavioral tests, +67pp from historical 13.64); residual is structural (fault-injection Err=>500 arms / LLM bodies / embedder-gated / #519 dead-code / SSE stream) — see coverage/policy.md §"GA-2026-06-12 recalibration". Ratchet up toward 90 post-ship.
-"store/sqlite.rs"          = 90    # tier E, measured 97.81
+"crates/ai-memory-store-sqlite/src/sqlite.rs" = 90    # tier E, measured 97.81
 "crates/ai-memory-security/src/tls.rs"                   = 90    # tier E, measured 98.20 post-C5 — PARTIAL EXCEPTION: handshake integration (see coverage/policy.md)
 
 # ----- Tier F (no per-module threshold; entry-points + placeholders) -----

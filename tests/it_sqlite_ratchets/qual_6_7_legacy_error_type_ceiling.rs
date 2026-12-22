@@ -6,8 +6,8 @@
 //!
 //! The v0.7.0 v2 review identified 81 `Result<Value, String>`
 //! signatures in `src/mcp/tools/` (QUAL-6) and 6+ `Result<(),
-//! String>` legacy validation helpers in `src/subscriptions.rs` /
-//! `src/config.rs` / `src/atomisation/curator.rs` /
+//! String>` legacy validation helpers in `crates/ai-memory-engine/src/subscriptions.rs` /
+//! `src/config.rs` / `crates/ai-memory-engine/src/atomisation/curator.rs` /
 //! `src/daemon_runtime.rs` (QUAL-7). Both shapes collapse typed
 //! errors into a single `String` bucket, losing HTTP-status /
 //! audit-event / structured-trace context at the layer transition.
@@ -365,7 +365,7 @@ fn qual_6_result_value_string_count_below_ceiling() {
 #[test]
 fn qual_7_result_unit_string_count_below_ceiling() {
     // QUAL-7: 6+ `Result<(), String>` validation helpers across
-    // src/subscriptions.rs / src/config.rs / src/atomisation /
+    // crates/ai-memory-engine/src/subscriptions.rs / src/config.rs / src/atomisation /
     // src/daemon_runtime. Pin the count.
     let count = count_matches(Path::new("src"), "Result<(), String>");
     assert!(

@@ -221,7 +221,7 @@ impl RecoveryPolicy {
     /// key material to check its quorum against).
     #[must_use]
     pub fn from_env() -> Option<Self> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(overridden) = TEST_RECOVERY_POLICY_OVERRIDE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

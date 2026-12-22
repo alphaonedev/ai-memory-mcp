@@ -231,7 +231,7 @@ fn l1_observe_tool_call_mean_cost_under_budget() {
          (operator directive 2026-05-28: optimal performance on the critical path). \
          {N} iterations in {elapsed:?}. \
          If this fires in release-mode CI but passes locally in debug, the budget is doing its job — \
-         investigate src/recover/nag.rs::observe_tool_call hot path. \
+         investigate crates/ai-memory-engine/src/recover/nag.rs::observe_tool_call hot path. \
          If this fires in debug mode locally, it's a major regression: the dev-loop \
          budget is 100x the production budget specifically to avoid debug-mode flakes."
         ),
@@ -313,7 +313,7 @@ fn l1_per_session_independence_does_not_inflate_mean_cost() {
             "L1 multi-session mean cost {mean_ns} ns > budget {L1_BUDGET_NS_MEAN} ns \
              ({SESSIONS} sessions × {PER_SESSION} calls = {total_calls} in {elapsed:?}). \
              A regression here likely means the HashMap inner lookup is no longer O(1) — \
-             check src/recover/nag.rs::observe_tool_call inner.lock().entry(key) path."
+             check crates/ai-memory-engine/src/recover/nag.rs::observe_tool_call inner.lock().entry(key) path."
         ),
     );
 }
@@ -516,7 +516,7 @@ fn l2_gap_path_100_turns_under_budget() {
         &format!(
             "L2 gap-path 100-turn cost {elapsed_ms} ms > budget {L2_GAP_PATH_100_TURNS_BUDGET_MS} ms. \
              Per-turn amortised: {} ms/turn. Production target is 10 ms/turn. \
-             Investigate src/recover/mod.rs::recover_from_transcript step-4 \
+             Investigate crates/ai-memory-engine/src/recover/mod.rs::recover_from_transcript step-4 \
              (BEGIN IMMEDIATE → INSERT memory → INSERT dedup row → COMMIT).",
             elapsed_ms / 100
         ),

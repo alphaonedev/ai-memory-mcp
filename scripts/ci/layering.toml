@@ -44,6 +44,7 @@ modules = [
 [crates]
 ai-memory-a2a = "L0"
 ai-memory-core = "L0"
+ai-memory-engine = "L4"
 ai-memory-federation = "L4"
 ai-memory-ffi = "L0"
 ai-memory-ml = "L2"

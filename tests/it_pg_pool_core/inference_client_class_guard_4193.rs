@@ -167,16 +167,16 @@ const ALLOWLIST: [Allowed; 11] = [
         proxy: Proxy::PostureDependent,
     },
     Allowed {
-        file: "src/subscriptions.rs",
+        file: "crates/ai-memory-engine/src/subscriptions.rs",
         func: "prewarm_dispatch_tls",
         count: 1,
-        reason: "non-inference: webhook TLS warm-up; builds a blocking client only (src/subscriptions.rs:1578-1584), sends no request and opens no connection",
+        reason: "non-inference: webhook TLS warm-up; builds a blocking client only (crates/ai-memory-engine/src/subscriptions.rs:1578-1584), sends no request and opens no connection",
         credential: "none",
         redirect: Redirect::DefaultFollow,
         proxy: Proxy::Disabled,
     },
     Allowed {
-        file: "src/subscriptions.rs",
+        file: "crates/ai-memory-engine/src/subscriptions.rs",
         func: "send",
         count: 1,
         reason: "non-inference: webhook dispatch; SSRF address pin, no_proxy and Policy::none (#6053)",
@@ -248,7 +248,7 @@ const ALLOWLIST: [Allowed; 11] = [
         proxy: Proxy::HonoursEnv,
     },
     Allowed {
-        file: concat!("src", "/decision/mod.rs"),
+        file: "crates/ai-memory-engine/src/decision/mod.rs",
         func: "build_gated_decision_client",
         count: 1,
         reason: "policy-routed: calibrated [decision] provider client; enforces #1963 admit_inference_target, DNS-pinned resolve_to_addrs, Policy::none(), and no_proxy on restricted postures (#10646 G-07)",

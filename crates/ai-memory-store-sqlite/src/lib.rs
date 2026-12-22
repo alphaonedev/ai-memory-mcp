@@ -20,10 +20,11 @@
 // Shared L0/L1/root constants re-exported for L3b modules.
 pub use ai_memory_core::{
     DEFAULT_NAMESPACE, DEFAULT_REFLECTION_MAX_DEPTH_CAP, INBOX_NAMESPACE_PREFIX,
-    LEGACY_INBOX_NAMESPACE_PREFIX, META_KEY_AGENT_ID, META_KEY_CONSOLIDATED_FROM_AGENTS,
-    META_KEY_GOVERNANCE, META_KEY_RECIPIENT_AGENT_ID, META_KEY_SCOPE, META_KEY_TARGET_AGENT_ID,
-    OP_CLEAR_NAMESPACE_STANDARD, OP_SET_NAMESPACE_STANDARD, SECS_PER_DAY, SECS_PER_HOUR,
-    SECS_PER_WEEK,
+    INBOX_SUBJECT_META_KEY, INBOX_TITLE_ID_CHARS, LEGACY_INBOX_NAMESPACE_PREFIX, META_KEY_AGENT_ID,
+    META_KEY_CONSOLIDATED_FROM_AGENTS, META_KEY_GOVERNANCE, META_KEY_RECIPIENT_AGENT_ID,
+    META_KEY_SCOPE, META_KEY_TARGET_AGENT_ID, MILLIS_PER_SEC, OP_CLEAR_NAMESPACE_STANDARD,
+    OP_SET_NAMESPACE_STANDARD, SECS_PER_DAY, SECS_PER_HOUR, SECS_PER_WEEK, inbox_namespace,
+    inbox_stored_title,
 };
 pub use ai_memory_security::{HEADER_AGENT_ID, PKG_VERSION, REDACTED_PLACEHOLDER};
 
@@ -127,10 +128,28 @@ pub mod a2a {
     pub use ai_memory_a2a::now_timestamp;
 }
 
-// Re-export L3a pure SAL surface under `crate::store`.
+// Re-export L3a pure SAL surface + L3b SQLite adapter under `crate::store`.
 pub mod store {
+    pub use crate::sal_notify_hooks;
+    #[cfg(feature = "sal")]
+    pub use crate::sqlite;
+    #[cfg(all(feature = "sal", any(test, feature = "test-support")))]
+    pub use ai_memory_sal::delete_link_owner_9466;
     pub use ai_memory_sal::*;
+    #[cfg(feature = "sal")]
+    #[must_use]
+    pub fn delete_link_owner_sql(id: &str, sql: &'static str) -> &'static str {
+        #[cfg(any(test, feature = "test-support"))]
+        if delete_link_owner_9466::take_read_fault(id) {
+            return delete_link_owner_9466::READ_FAULT_SQL;
+        }
+        let _ = id;
+        sql
+    }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_hooks;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use ai_memory_security::test_support;
@@ -149,6 +168,9 @@ pub mod migrate;
 pub mod observations;
 pub mod offload;
 pub mod routines;
+pub mod sal_notify_hooks;
 pub mod signals;
+#[cfg(feature = "sal")]
+pub mod sqlite;
 pub mod storage;
 pub use storage as db;

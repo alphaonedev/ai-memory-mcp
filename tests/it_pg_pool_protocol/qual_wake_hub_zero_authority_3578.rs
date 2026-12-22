@@ -217,14 +217,16 @@ fn hub_production_has_only_reviewed_edges() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut sources = Vec::new();
     walk(
-        &pathpin::pin_rs_root(root.join("src/wake_hub"), 15),
+        &pathpin::pin_rs_root(root.join("crates/ai-memory-engine/src/wake_hub"), 15),
         &mut sources,
     );
     assert!(sources.len() >= 15, "empty or truncated source walk");
     let mut seen = BTreeSet::new();
     let mut errors = Vec::new();
     for path in sources {
-        let relative = path.strip_prefix(root.join("src")).expect("src path");
+        let relative = path
+            .strip_prefix(root.join("crates/ai-memory-engine/src"))
+            .expect("src path");
         let module_path = relative.with_extension("");
         let mut module: Vec<_> = module_path
             .iter()

@@ -83,13 +83,13 @@ use std::time::{Duration, Instant};
 
 /// Test-only timing-budget multiplier env var (`docs/reference/ARCHITECTURE_REFERENCE.md` env row #68).
 ///
-/// Mirrors the production SSOT `src/hooks/timeouts.rs::
+/// Mirrors the production SSOT `crates/ai-memory-engine/src/hooks/timeouts.rs::
 /// test_timing_budget_mult`, which is private to that module and so
 /// cannot be called from an integration binary. The parse + clamp
 /// below is kept byte-identical in behaviour to it on purpose.
 pub const ENV_TEST_TIMING_BUDGET_MULT: &str = "AI_MEMORY_TEST_TIMING_BUDGET_MULT";
 
-/// Accepted multiplier range, mirroring `src/hooks/timeouts.rs`.
+/// Accepted multiplier range, mirroring `crates/ai-memory-engine/src/hooks/timeouts.rs`.
 const BUDGET_MULT_MIN: u64 = 1;
 const BUDGET_MULT_MAX: u64 = 100;
 
@@ -187,7 +187,7 @@ mod mcp_wait_tests {
 
     /// Unset / garbage / out-of-range all fall through to `1`, and an
     /// in-range value is honoured — byte-identical to the clamp in
-    /// `src/hooks/timeouts.rs::test_timing_budget_mult`.
+    /// `crates/ai-memory-engine/src/hooks/timeouts.rs::test_timing_budget_mult`.
     #[test]
     fn budget_mult_clamp_matches_production_ladder() {
         assert_eq!(budget_mult_from(None), 1, "unset");

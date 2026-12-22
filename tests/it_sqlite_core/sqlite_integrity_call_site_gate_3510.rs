@@ -24,7 +24,7 @@
 //! [`ai_memory::storage::sqlite_integrity`], and THIS gate asserts that every
 //! production `PRAGMA integrity_check` in `src/**/*.rs` is inside that module.
 //! A future surface that reaches for the raw PRAGMA — which reads perfectly
-//! reasonable, and is exactly how `src/recover/durability.rs` acquired the
+//! reasonable, and is exactly how `crates/ai-memory-engine/src/recover/durability.rs` acquired the
 //! same latent fail-open — fails here instead of shipping.
 //!
 //! # NOT policed
@@ -225,7 +225,10 @@ fn every_integrity_check_call_site_is_the_shared_helper_3510() {
 #[test]
 fn the_two_converted_surfaces_cite_the_shared_helper_3510() {
     let root = repo_root();
-    for rel in ["src/cli/backup.rs", "src/recover/durability.rs"] {
+    for rel in [
+        "src/cli/backup.rs",
+        "crates/ai-memory-engine/src/recover/durability.rs",
+    ] {
         let source = std::fs::read_to_string(pathpin::pin_file(root.join(rel)))
             .unwrap_or_else(|e| panic!("read {rel}: {e}"));
         assert!(

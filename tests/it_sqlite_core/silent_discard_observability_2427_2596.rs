@@ -70,7 +70,7 @@ fn pre_event_gate_does_not_fold_modified_allow_into_allow_2427() {
     // The public wire vocabulary has to say which sites discard the delta —
     // `Modify` is part of the `#[serde(tag = "action")]` hook contract, so an
     // inert-but-advertised return is a documentation defect on a public API.
-    let decision = read_src("src/hooks/decision.rs");
+    let decision = read_src("crates/ai-memory-engine/src/hooks/decision.rs");
     let modify_doc = span_from(
         &decision,
         "    /// Rewrite the in-flight payload",

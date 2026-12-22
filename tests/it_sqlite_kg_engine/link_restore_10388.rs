@@ -1346,7 +1346,7 @@ fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
 /// calls `restore_link`.
 #[test]
 fn only_the_admin_import_reaches_restore_mode_10388() {
-    const LINK_RESTORE_RS: &str = "src/portability/link_restore.rs";
+    const LINK_RESTORE_RS: &str = "crates/ai-memory-engine/src/portability/link_restore.rs";
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     for ws_src in ai_memory::workspace_paths::workspace_source_roots(root) {
@@ -1429,8 +1429,10 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
         .find("require_admin(&app, &headers, \"import_memories\")")
         .map(|i| start + i)
         .expect("import_memories keeps its require_admin gate");
-    let sqlite = std::fs::read_to_string(root.join("src/store/sqlite/quarantine_archive.rs"))
-        .expect("quarantine_archive.rs");
+    let sqlite = std::fs::read_to_string(
+        root.join("crates/ai-memory-store-sqlite/src/sqlite/quarantine_archive.rs"),
+    )
+    .expect("quarantine_archive.rs");
     let sqlite_import_start = sqlite
         .find("async fn import_rows_impl(")
         .expect("SqliteStore::import_rows_impl");
@@ -1440,7 +1442,7 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
         .map_or(sqlite.len(), |i| sqlite_import_start + 1 + i);
     let mut sqlite_import_calls = 0_usize;
     for (rel, at) in &loop_callers {
-        if rel == "src/store/sqlite/quarantine_archive.rs" {
+        if rel == "crates/ai-memory-store-sqlite/src/sqlite/quarantine_archive.rs" {
             assert!(
                 *at > sqlite_import_start && *at < sqlite_import_end,
                 "a link loop call in sqlite.rs sits outside SqliteStore::import_rows"

@@ -854,3 +854,5 @@ pub use migrations::sql_consts::{MIGRATION_V92_SQLITE, migrate_v98};
 pub use migrations::{CURRENT_SCHEMA_VERSION, snapshot_before_migration};
 #[cfg(any(test, feature = "test-support"))]
 pub use schema_guard::{test_env_lock, with_hatch};
+#[cfg(any(test, feature = "test-support"))]
+pub mod txn_immediate_5084_tests;

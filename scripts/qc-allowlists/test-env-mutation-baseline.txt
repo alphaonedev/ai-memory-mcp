@@ -9,8 +9,8 @@
 0 2 crates/ai-memory-ml/src/embeddings.rs
 0 4 crates/ai-memory-ml/src/hnsw/v1005_tests.rs
 0 11 crates/ai-memory-ml/src/llm.rs
-0 6 src/background/atomise_worker.rs
-0 7 src/background/auto_tag_worker.rs
+0 6 crates/ai-memory-engine/src/background/atomise_worker.rs
+0 7 crates/ai-memory-engine/src/background/auto_tag_worker.rs
 0 2 crates/ai-memory-store-sqlite/src/checkpoints/mod.rs
 0 3 src/cli/agents/pending_tests.rs
 0 2 src/cli/audit/witness_isolation_10117_tests.rs
@@ -68,8 +68,8 @@
 0 3 src/handlers/federation_receive/tests/mod.rs
 0 45 src/handlers/federation_signing_check.rs
 0 5 src/handlers/tests/harness.rs
-0 2 src/hooks/post_reflect/auto_export.rs
-0 4 src/hooks/timeouts.rs
+0 2 crates/ai-memory-engine/src/hooks/post_reflect/auto_export.rs
+0 4 crates/ai-memory-engine/src/hooks/timeouts.rs
 0 1 src/identity/attest.rs
 0 3 src/identity/keypair.rs
 0 6 src/identity/lineage.rs
@@ -90,8 +90,8 @@
 0 9 src/mcp/tools/recall_tests.rs
 0 2 src/mcp/tools/rule_list.rs
 0 1 crates/ai-memory-store-sqlite/src/observations/gc.rs
-0 6 src/recover/durability.rs
-0 11 src/recover/transcript_paths.rs
+0 6 crates/ai-memory-engine/src/recover/durability.rs
+0 11 crates/ai-memory-engine/src/recover/transcript_paths.rs
 0 25 src/security_profile.rs
 0 1 src/storage/migrations/migrations_tests/mid_ladder_tests.rs
 0 4 src/storage/mod_tests/part_01_tests.rs
@@ -99,6 +99,6 @@
 1 4 src/storage/mod_tests/part_11_tests.rs
 0 3 crates/ai-memory-store-sqlite/src/storage/schema_guard.rs
 0 10 src/store_url.rs
-0 2 src/subscriptions.rs
+0 2 crates/ai-memory-engine/src/subscriptions.rs
 0 4 src/test_support.rs
 0 7 src/tls.rs

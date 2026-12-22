@@ -14,7 +14,7 @@
 //! the OS may reassign the SAME ephemeral port to a freshly-bound
 //! pool member. Meanwhile,
 //! `subscriptions::dispatch_event_with_details`
-//! (`src/subscriptions.rs:738`) spawns the actual HTTP POST on a
+//! (`crates/ai-memory-engine/src/subscriptions.rs:738`) spawns the actual HTTP POST on a
 //! detached `std::thread::spawn`, so a slow dispatch from a prior
 //! test can land its POST on a recycled mock server in a sibling
 //! test — corrupting the request count and breaking the sibling's

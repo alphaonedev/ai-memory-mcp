@@ -146,17 +146,17 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "module docs of the gated pg helper",
     ),
     (
-        "src/store/sqlite/trait_impl.rs",
+        "crates/ai-memory-store-sqlite/src/sqlite/trait_impl.rs",
         1,
         "the SqliteStore trait impl",
     ),
     (
-        "src/store/sqlite/quarantine_archive.rs",
+        "crates/ai-memory-store-sqlite/src/sqlite/quarantine_archive.rs",
         1,
         "doc link on SqliteStore::archive_purge_bounded",
     ),
     (
-        "src/store/sqlite/sqlite_tests/federation_and_archive_tests.rs",
+        "crates/ai-memory-store-sqlite/src/sqlite/sqlite_tests/federation_and_archive_tests.rs",
         2,
         "the SqliteStore unit test",
     ),
@@ -818,7 +818,7 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "test cleanup drops its own scratch PG database",
     ),
     (
-        "src/portability/import_lineage_rebind_10027_tests.rs",
+        "crates/ai-memory-engine/src/portability/import_lineage_rebind_10027_tests.rs",
         "unreadable_prior_state_source_is_refused_10027",
         1,
         "test drops table in its own temp database to force probe error (#10027)",

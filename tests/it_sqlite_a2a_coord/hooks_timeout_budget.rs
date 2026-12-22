@@ -158,7 +158,7 @@ printf '%s\n' '{"action":"allow"}'
 
 // ---------------------------------------------------------------------------
 // EventClass mapping smoke test (also exercised by the unit test
-// in `src/hooks/timeouts.rs`; here we validate the public re-exports
+// in `crates/ai-memory-engine/src/hooks/timeouts.rs`; here we validate the public re-exports
 // resolve through `ai_memory::hooks::*` for downstream consumers).
 // ---------------------------------------------------------------------------
 
@@ -189,7 +189,7 @@ fn index_class_deadline_is_1_second_via_public_api() {
 // L0.7-4 Tier C — chain.fire real-executor coverage
 // ---------------------------------------------------------------------------
 //
-// These tests close gaps in `src/hooks/chain.rs` and `src/hooks/executor.rs`
+// These tests close gaps in `crates/ai-memory-engine/src/hooks/chain.rs` and `crates/ai-memory-engine/src/hooks/executor.rs`
 // that the in-module mocks can't reach. The mock-driven tests bypass the
 // real `ExecutorRegistry` and `chain.fire` integration; these tests
 // exercise both with subprocess hooks.

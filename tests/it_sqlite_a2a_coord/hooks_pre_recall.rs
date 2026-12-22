@@ -150,14 +150,14 @@ impl HookExecutor for MockExecutor {
 /// first); this test pins the *wire contract* + *Modify
 /// round-trip*, with the budget enforcement covered by
 /// `tests/hooks_timeout_budget.rs` and the per-class deadline
-/// table tested in `src/hooks/timeouts.rs`.
+/// table tested in `crates/ai-memory-engine/src/hooks/timeouts.rs`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn daemon_mode_modify_rewrites_query() {
     let dir = tempfile::tempdir().expect("tempdir");
     // The script reads one NDJSON line per fire and emits a
     // hard-coded Modify decision that overloads
     // MemoryDelta::content as the rewritten query (per the helper's
-    // documented contract — see src/hooks/recall.rs).
+    // documented contract — see crates/ai-memory-engine/src/hooks/recall.rs).
     let script = write_script(
         &dir,
         "expand.sh",
@@ -340,7 +340,7 @@ async fn empty_chain_skips_marshal_and_returns_allow() {
 //
 // NOTE: For the actual chain.fire path with HotPath class budget,
 // we use HookEvent::PostStore (Write class, 5s deadline) for the
-// chain-integration tests below. The unit tests in src/hooks/recall.rs
+// chain-integration tests below. The unit tests in crates/ai-memory-engine/src/hooks/recall.rs
 // already validate the PreRecallOutcome::* mapping logic
 // independently of the wire path.
 // ---------------------------------------------------------------------------

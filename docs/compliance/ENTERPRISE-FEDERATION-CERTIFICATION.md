@@ -2774,3 +2774,8 @@ ruling, ratified under adversarial review.
 - path: src/federation/tests/quorum_drift_retry.rs
 - path: src/federation/vector_clock.rs
 - path: src/federation/wire_consts.rs
+
+### Amendment 2026-12-22 (Wave 5b)
+
+- path: src/federation/receive_auth/transition.rs
+- path: src/federation/wire_consts.rs

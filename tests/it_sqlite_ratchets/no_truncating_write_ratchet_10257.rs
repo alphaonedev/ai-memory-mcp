@@ -73,9 +73,9 @@ const ALLOWLIST: &[(&str, usize, &str)] = &[
         "temp-then-rename high-water mark write to .tmp followed by sync_all + rename (src/audit.rs:705-712)",
     ),
     (
-        "src/background/fts_integrity.rs",
+        "crates/ai-memory-engine/src/background/fts_integrity.rs",
         1,
-        "tracked sibling lane #10256: FTS integrity verdict sidecar write (src/background/fts_integrity.rs:439)",
+        "tracked sibling lane #10256: FTS integrity verdict sidecar write (crates/ai-memory-engine/src/background/fts_integrity.rs:439)",
     ),
     (
         "src/cli/commands/config.rs",
@@ -103,9 +103,9 @@ const ALLOWLIST: &[(&str, usize, &str)] = &[
         "erasure-outbox drainability marker sidecar write (crates/ai-memory-federation/src/erasure_outbox.rs:246; reported to conductor)",
     ),
     (
-        "src/forensic/bundle.rs",
+        "crates/ai-memory-engine/src/forensic/bundle.rs",
         1,
-        "operator CLI `export-forensic-bundle` writing ustar tarball to operator-chosen output path (src/forensic/bundle.rs:1448)",
+        "operator CLI `export-forensic-bundle` writing ustar tarball to operator-chosen output path (crates/ai-memory-engine/src/forensic/bundle.rs:1448)",
     ),
     (
         "src/mcp/shutdown.rs",

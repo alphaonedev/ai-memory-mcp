@@ -131,7 +131,8 @@ fn read(path: &Path) -> String {
 #[test]
 fn conserve_path_never_deletes_a_memory() {
     let root = repo_root();
-    let autonomy = strip_rust_comments(&read(&root.join("src/autonomy.rs")));
+    let autonomy =
+        strip_rust_comments(&read(&root.join("crates/ai-memory-engine/src/autonomy.rs")));
     let storage = strip_rust_comments(&read(
         &root.join("crates/ai-memory-store-sqlite/src/storage/update_delete.rs"),
     ));

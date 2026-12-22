@@ -59,7 +59,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "the `MemoryStoreFederation::merge_inbound` trait declaration",
     ),
     (
-        "src/store/sqlite/trait_impl.rs",
+        "crates/ai-memory-store-sqlite/src/sqlite/trait_impl.rs",
         2,
         "the sqlite adapter's `merge_inbound` impl + its `db::merge_inbound` delegation",
     ),

@@ -290,6 +290,8 @@ pub fn evaluate_inbound_policy_freshness(
     }
 }
 
+#[cfg(test)]
+pub(super) use ai_memory_security::secret_screen::apply_screened_inbound;
 /// #2340 (FBL-32) — redact an inbound relayed memory to its TO-BE-PERSISTED
 /// form BEFORE the per-write content attestation stamps `attest_level`.
 ///
@@ -323,44 +325,4 @@ pub fn evaluate_inbound_policy_freshness(
 /// #8855 round 2 (ruling (e)): a row whose redacted copy still screens as a
 /// hit is left unchanged here, so the insert funnel refuses it with the
 /// exact reason instead of storing the placeholder copy.
-pub fn redact_inbound_before_attestation(mem: &mut crate::models::Memory) -> bool {
-    let Ok(screened) = crate::secret_screen::redact_memory_for_receive_checked(mem) else {
-        return false;
-    };
-    apply_screened_inbound(mem, screened)
-}
-
-/// Pure core of [`redact_inbound_before_attestation`]: fold an
-/// already-computed screened clone back onto the inbound row and drop the
-/// presented `write_signature` iff the SIGNED surface (content / title — the
-/// two [`crate::identity::sign::SignableWrite`] fields the screen can
-/// mutate) changed. Split out so the disposition is unit-testable without
-/// touching the process-global screen-mode `OnceLock`.
-pub(super) fn apply_screened_inbound(
-    mem: &mut crate::models::Memory,
-    screened: Option<crate::models::Memory>,
-) -> bool {
-    let Some(screened) = screened else {
-        return false;
-    };
-    let signed_surface_mutated = screened.content != mem.content || screened.title != mem.title;
-    *mem = screened;
-    if !signed_surface_mutated {
-        return false;
-    }
-    let dropped = mem.metadata.as_object_mut().is_some_and(|obj| {
-        obj.remove(crate::models::field_names::WRITE_SIGNATURE)
-            .is_some()
-    });
-    if dropped {
-        tracing::warn!(
-            target: crate::wire_consts::ATTESTATION_TRACE_TARGET,
-            memory_id = %mem.id,
-            "sync_push: secret screen redacted the SIGNED surface of an inbound \
-             relayed memory; dropping the presented write_signature (it covers raw \
-             bytes this node will not persist) so the row cannot land falsely \
-             agent_attested (#2340). Origin should redact-before-sign (#1801)."
-        );
-    }
-    signed_surface_mutated
-}
+pub use ai_memory_security::secret_screen::redact_inbound_before_attestation;

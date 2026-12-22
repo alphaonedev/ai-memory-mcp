@@ -12,43 +12,31 @@
 #![allow(clippy::doc_lazy_continuation)]
 
 // ---- Backend-agnostic Phase 3A SAL leaf modules (always compiled) ----------
-#[allow(unused_imports)]
-pub(crate) use ai_memory_sal::sal_a2a;
-#[allow(unused_imports)]
-pub(crate) use ai_memory_sal::sal_admission_hook;
-#[allow(unused_imports)]
-pub(crate) use ai_memory_sal::sal_attest;
+pub use ai_memory_sal::sal_a2a;
+pub use ai_memory_sal::sal_admission_hook;
+pub use ai_memory_sal::sal_attest;
 pub(crate) use ai_memory_sal::sal_bulk_row_error;
-pub(crate) use ai_memory_sal::sal_curator_reports;
+pub use ai_memory_sal::sal_curator_reports;
 pub(crate) use ai_memory_sal::sal_embed;
 pub(crate) use ai_memory_sal::sal_hooks;
-pub(crate) mod sal_notify_hooks;
-pub(crate) use ai_memory_sal::sal_portability;
-pub(crate) use ai_memory_sal::sal_portability_dto;
-#[allow(unused_imports)]
-pub(crate) use ai_memory_sal::sal_quarantine;
+pub use ai_memory_sal::sal_portability;
+pub use ai_memory_sal::sal_portability_dto;
+pub use ai_memory_sal::sal_quarantine;
 #[allow(unused_imports)]
 pub(crate) use ai_memory_sal::sal_record_stop;
 pub(crate) use ai_memory_sal::sal_reflect;
-#[allow(unused_imports)]
-pub(crate) use ai_memory_sal::sal_routine_plan;
-#[allow(unused_imports)]
-pub(crate) use ai_memory_sal::sal_schema;
-#[allow(unused_imports)]
-pub(crate) use ai_memory_sal::sal_signals;
-#[allow(unused_imports)]
-pub(crate) use ai_memory_sal::sal_signing;
+pub use ai_memory_sal::sal_routine_plan;
+pub use ai_memory_sal::sal_schema;
+pub use ai_memory_sal::sal_signals;
+pub use ai_memory_sal::sal_signing;
 #[allow(unused_imports)]
 pub(crate) use ai_memory_sal::sal_snapshot_file;
-#[allow(unused_imports)]
-pub(crate) use ai_memory_sal::sal_sql_consts;
-#[allow(unused_imports)]
-pub(crate) use ai_memory_sal::sal_sync_seq;
-pub(crate) use ai_memory_sal::sal_transcript;
-#[allow(unused_imports)]
-pub(crate) use ai_memory_sal::sal_types;
-#[allow(unused_imports)]
-pub(crate) use ai_memory_sal::sal_workflows;
+pub use ai_memory_sal::sal_sql_consts;
+pub use ai_memory_sal::sal_sync_seq;
+pub use ai_memory_sal::sal_transcript;
+pub use ai_memory_sal::sal_types;
+pub use ai_memory_sal::sal_workflows;
+pub(crate) use ai_memory_store_sqlite::sal_notify_hooks;
 #[cfg(all(feature = "sal", any(test, feature = "test-support")))]
 #[doc(hidden)]
 pub use sal_notify_hooks::test_api as sal_notify_hooks_test_api;
@@ -56,7 +44,7 @@ pub use sal_notify_hooks::test_api as sal_notify_hooks_test_api;
 #[cfg(feature = "sal")]
 pub use ai_memory_sal::identity_sal;
 #[cfg(feature = "sal")]
-pub mod sqlite;
+pub use ai_memory_store_sqlite::sqlite;
 
 /// v1.0.0 #8907 — the compare-and-set vector write of a re-embed.
 #[cfg(feature = "sal")]

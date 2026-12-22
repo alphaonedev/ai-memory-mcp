@@ -85,7 +85,7 @@ fn explain_query_plan(conn: &Connection, sql: &str, bound: &str) -> String {
 #[test]
 fn watermark_query_uses_idx_memories_agent_id() {
     // The exact query string the L2 watermark probe runs (see
-    // `src/recover/mod.rs` after the R5.F5.3 fix). The bound
+    // `crates/ai-memory-engine/src/recover/mod.rs` after the R5.F5.3 fix). The bound
     // parameter is irrelevant for plan analysis — SQLite picks
     // the plan from the SQL shape + statistics, not the bound
     // value.

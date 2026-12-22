@@ -2860,13 +2860,13 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: SANDBOX_USER,
     },
     SiteRow {
-        file: "src/wake_client/bundle.rs",
+        file: "crates/ai-memory-engine/src/wake_client/bundle.rs",
         site: "mod wake_client::mod bundle::#[cfg(test)] mod tests::fn staged",
         op: Op::Use,
         reason: SANDBOX_USER,
     },
     SiteRow {
-        file: "src/wake_sink/producer_identity.rs",
+        file: "crates/ai-memory-engine/src/wake_sink/producer_identity.rs",
         site: "mod wake_sink::mod producer_identity::#[cfg(test)] mod tests::fn a_public_only_daemon_key_is_refused_with_an_actionable_message_3469",
         op: Op::Use,
         reason: SANDBOX_USER,

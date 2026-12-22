@@ -26,4 +26,4 @@ pub const UNSUPPORTED_ON_POSTGRES_FIELD: &str = "unsupported_on_postgres";
 
 /// Tracing target for receive-side peer-attestation checks
 /// (#1558 tracing-target SSOT).
-pub const ATTESTATION_TRACE_TARGET: &str = "federation::attestation";
+pub(crate) use ai_memory_core::ATTESTATION_TRACE_TARGET;

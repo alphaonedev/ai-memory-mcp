@@ -192,8 +192,8 @@ fn qual_12_todo_count_pinned_at_known_ceiling() {
     //
     // Current production-code count at FX-C4-batch2 = 28 per
     // QUAL-findings.md (incl. the G3-G11 wire markers in
-    // src/hooks/events.rs, the L1-7 hook-chain TODO in
-    // src/curator/compaction.rs, the #487 install.rs TODOs, and
+    // crates/ai-memory-engine/src/hooks/events.rs, the L1-7 hook-chain TODO in
+    // crates/ai-memory-engine/src/curator/compaction.rs, the #487 install.rs TODOs, and
     // the G2/G3 + hooks/chain.rs gap TODOs). Bumping above this
     // ceiling fails the test; bringing the count below requires
     // lowering the ceiling in the same commit.

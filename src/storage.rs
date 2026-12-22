@@ -56,5 +56,3 @@ mod migrations_rebuild_tests;
 #[path = "storage/migrations/migrations_tests.rs"]
 mod migrations_tests;
 #[cfg(test)]
-#[path = "storage/txn_immediate_5084_tests.rs"]
-pub(crate) mod txn_immediate_5084_tests;
