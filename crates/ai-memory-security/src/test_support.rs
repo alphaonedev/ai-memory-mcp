@@ -461,7 +461,7 @@ pub(crate) fn tls_test_client(timeout: std::time::Duration) -> reqwest::Client {
 /// spinning or stalled child is killed and surfaces a named failure instead of
 /// hanging the suite.
 #[cfg(any(test, unix))]
-pub(crate) const TEST_CHILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+pub const TEST_CHILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[cfg(any(test, unix))]
 const TEST_CHILD_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
@@ -710,7 +710,7 @@ fn check_child_env(
 /// directories, runtime and temporary directories, and a `work` directory for
 /// the caller's own files (databases, markers, journals). Removed on drop, so
 /// keep it alive until every child built on it has exited.
-pub(crate) struct TestSandbox {
+pub struct TestSandbox {
     dir: tempfile::TempDir,
     root: PathBuf,
 }
@@ -718,7 +718,7 @@ pub(crate) struct TestSandbox {
 impl TestSandbox {
     /// # Panics
     /// Panics if the sandbox cannot be allocated (test setup).
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         let dir = private_dir_in_base(".ai-memory-child-").expect("#10176 allocate child sandbox");
         let root = dir
             .path()
@@ -743,7 +743,7 @@ impl TestSandbox {
     }
 
     /// The sandbox root (resolved); the child's working directory.
-    pub(crate) fn root(&self) -> &Path {
+    pub fn root(&self) -> &Path {
         &self.root
     }
 
@@ -788,7 +788,7 @@ impl std::fmt::Debug for TestSandbox {
 /// The spawn goes through the #1937 audited chokepoint; the whole-tree ratchet
 /// `tests/test_child_spawner_isolation_10176.rs` fails when any other file
 /// under `src/` builds a process outside its exact allowlist.
-pub(crate) struct SandboxedTestChild<'s> {
+pub struct SandboxedTestChild<'s> {
     command: std::process::Command,
     sandbox: &'s TestSandbox,
 }
@@ -803,7 +803,7 @@ impl<'s> SandboxedTestChild<'s> {
         clippy::disallowed_methods,
         reason = "the one #10176 sandboxed test child: re-runs this test binary with an env built from nothing inside a TestSandbox (#10176 gate row)"
     )]
-    pub(crate) fn new(caller: &str, sandbox: &'s TestSandbox) -> Self {
+    pub fn new(caller: &str, sandbox: &'s TestSandbox) -> Self {
         let mut command = crate::spawn_audit::audited_command(
             std::env::current_exe().expect("current_exe for sandboxed test child"),
             caller,
@@ -824,7 +824,7 @@ impl<'s> SandboxedTestChild<'s> {
 
     /// Append arguments.
     #[must_use]
-    pub(crate) fn args<I, S>(mut self, args: I) -> Self
+    pub fn args<I, S>(mut self, args: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
@@ -853,7 +853,7 @@ impl<'s> SandboxedTestChild<'s> {
     /// # Panics
     /// Panics with the refusal text when [`Self::try_env`] refuses.
     #[must_use]
-    pub(crate) fn env(self, name: &str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+    pub fn env(self, name: &str, value: impl AsRef<std::ffi::OsStr>) -> Self {
         self.try_env(name, value)
             .unwrap_or_else(|refusal| panic!("#10176: {refusal}"))
     }
@@ -894,7 +894,7 @@ impl<'s> SandboxedTestChild<'s> {
     /// # Errors
     /// A capture, spawn, poll or reap failure, or the timeout, each naming
     /// `label`.
-    pub(crate) fn run_bounded(
+    pub fn run_bounded(
         mut self,
         timeout: std::time::Duration,
         label: &str,
@@ -1087,7 +1087,7 @@ pub(crate) const TEST_ENV_ISOLATION_ROLE_ENV: &str = "AI_MEMORY_TEST_ENV_ISOLATI
 /// the cache location from here instead of the ambient, possibly leaked,
 /// variable.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pristine_home_env()
+pub fn pristine_home_env()
 -> &'static (Option<std::ffi::OsString>, Option<std::ffi::OsString>) {
     static PRISTINE: std::sync::OnceLock<(Option<std::ffi::OsString>, Option<std::ffi::OsString>)> =
         std::sync::OnceLock::new();

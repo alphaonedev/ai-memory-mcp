@@ -383,6 +383,7 @@ fn capacity_zero_falls_back_to_default_1005() {
 /// §5.2 — env-flag spelling for the allowlist opt-in matches the
 /// uniform truthy set of the `AI_MEMORY_REQUIRE_*` gates.
 #[test]
+#[allow(unsafe_code)]
 fn vector_ns_allowlist_env_flag_parse_1005() {
     // SAFETY: process-env mutation; the var is scoped to this
     // test and removed before returning (K2-gate test precedent).

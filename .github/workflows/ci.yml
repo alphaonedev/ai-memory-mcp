@@ -1094,6 +1094,11 @@ jobs:
         env:
           CLIPPY_CONF_DIR: ${{ github.workspace }}
         run: cargo clippy --locked -p ai-memory-security --all-targets -- -D warnings
+      # #10749 Wave 2b — lint the extracted L2 ML crate (lib tests run in staged sal-feature job, #9509).
+      - name: Clippy (ai-memory-ml)
+        env:
+          CLIPPY_CONF_DIR: ${{ github.workspace }}
+        run: cargo clippy --locked -p ai-memory-ml --all-targets -- -D warnings
       # #10749 Wave 3 — lint the extracted L3a SAL crate (lib tests run in staged sal-feature job, #9509).
       - name: Clippy (ai-memory-sal)
         env:
@@ -4073,6 +4078,8 @@ jobs:
         run: cargo test --locked -p ai-memory-core --lib
       - name: Test (ai-memory-security lib)
         run: cargo test --locked -p ai-memory-security --lib
+      - name: Test (ai-memory-ml lib)
+        run: cargo test --locked -p ai-memory-ml --lib
       - name: Test (ai-memory-sal lib)
         run: cargo test --locked -p ai-memory-sal --lib --features sal,sal-postgres
 

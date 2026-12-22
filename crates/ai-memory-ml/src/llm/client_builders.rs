@@ -7,7 +7,7 @@ use super::{
     BACKEND_OLLAMA, BRIDGE_HEALTH_BUDGET, BreakerState, DEFAULT_OLLAMA_URL, LlmProvider,
     OllamaClient, block_on_local_bounded, egress_policy,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::{CONNECT_TIMEOUT, GENERATE_TIMEOUT};
 use crate::config::{is_recognized_llm_backend, unrecognized_llm_backend_error};
 use anyhow::{Context, Result, anyhow};
@@ -57,7 +57,7 @@ impl OllamaClient {
     /// to exercise non-LLM code paths (e.g. the `autonomy_hook_skipped`
     /// skip-reason waterfall short-circuits before any RPC fires when the
     /// reason is `content_too_short` or `internal_namespace`).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new_for_testing(model: &str) -> Self {
         Self {
             provider: LlmProvider::Ollama,

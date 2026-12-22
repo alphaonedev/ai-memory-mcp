@@ -44,6 +44,7 @@ modules = [
 ai-memory-a2a = "L0"
 ai-memory-core = "L0"
 ai-memory-ffi = "L0"
+ai-memory-ml = "L2"
 ai-memory-sal = "L3"
 ai-memory-security = "L1"
 ai-memory-test-support = "L0"

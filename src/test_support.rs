@@ -1190,6 +1190,7 @@ pub(crate) const TEST_ENV_ISOLATION_ROLE_ENV: &str = "AI_MEMORY_TEST_ENV_ISOLATI
 /// the cache location from here instead of the ambient, possibly leaked,
 /// variable.
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn pristine_home_env()
 -> &'static (Option<std::ffi::OsString>, Option<std::ffi::OsString>) {
     static PRISTINE: std::sync::OnceLock<(Option<std::ffi::OsString>, Option<std::ffi::OsString>)> =
