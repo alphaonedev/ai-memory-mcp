@@ -118,10 +118,11 @@ mod tests {
     /// Production prefixes whose files write reflection-derived bytes.
     const CENSUS_PREFIXES: [&str; 2] = [
         "src/cli/commands/export_reflections",
-        "src/hooks/post_reflect/",
+        "crates/ai-memory-engine/src/hooks/post_reflect/",
     ];
     /// The private-file writer primitive: it never sees a `Memory`.
-    const CENSUS_PRIMITIVE_PREFIX: &str = "src/hooks/post_reflect/private_file";
+    const CENSUS_PRIMITIVE_PREFIX: &str =
+        "crates/ai-memory-engine/src/hooks/post_reflect/private_file";
     /// Tokens that open or write a file.
     const CENSUS_SINKS: [&str; 4] = [
         ".write(",

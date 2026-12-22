@@ -1225,11 +1225,12 @@ fn reachable_sources() -> Vec<PathBuf> {
         base.join("src/cli/wake_hub.rs"),
         base.join("crates/ai-memory-core/src/stop_signal.rs"),
     ];
-    let mut hub: Vec<PathBuf> = std::fs::read_dir(base.join("src/wake_hub"))
-        .expect("list src/wake_hub")
-        .map(|e| e.expect("entry").path())
-        .filter(|p| p.extension().is_some_and(|x| x == "rs"))
-        .collect();
+    let mut hub: Vec<PathBuf> =
+        std::fs::read_dir(base.join("crates/ai-memory-engine/src/wake_hub"))
+            .expect("list crates/ai-memory-engine/src/wake_hub")
+            .map(|e| e.expect("entry").path())
+            .filter(|p| p.extension().is_some_and(|x| x == "rs"))
+            .collect();
     hub.sort();
     assert!(hub.len() >= 10, "the hub modules are found: {hub:?}");
     files.extend(hub);

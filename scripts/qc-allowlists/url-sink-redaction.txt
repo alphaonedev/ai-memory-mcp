@@ -32,8 +32,8 @@
 # (missing scheme, non-https, loopback/private/link-local target, DNS failure)
 # and return the reason to the registering caller. The `log` sink inside
 # validate_url_dns_with is deliberately NOT covered by these keys.
-src/subscriptions.rs:validate_url_with:error:{url}
-src/subscriptions.rs:validate_url_dns_with:error:{url}
+crates/ai-memory-engine/src/subscriptions.rs:validate_url_with:error:{url}
+crates/ai-memory-engine/src/subscriptions.rs:validate_url_dns_with:error:{url}
 #
 # `ai-memory doctor --remote <url>`: the operator's own argv, rendered into the
 # report that operator asked for (HTTP status line; "could not reach" note).
