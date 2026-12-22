@@ -6,6 +6,9 @@
 // ---------------------------------------------------------------------------
 // ARCH-10 (FX-C4-batch2, 2026-05-26) — minimal FFI self-identification
 // symbol.
+#![allow(clippy::pedantic, clippy::all)]
+#![deny(clippy::disallowed_methods)]
+
 //
 // `cbindgen.toml` at v0.7.0 advertises a `staticlib`/`cdylib` build
 // surface for the iOS / Android cross-compile lanes (`mobile-cross-

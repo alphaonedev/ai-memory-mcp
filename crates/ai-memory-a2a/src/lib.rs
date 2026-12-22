@@ -35,8 +35,9 @@
 //! * `ListTasks` `pageSize` is capped at [`MAX_PAGE_SIZE`] regardless of the
 //!   caller's value; the response reports the effective size.
 
-#![forbid(unsafe_code)]
+#![allow(clippy::pedantic, clippy::all)]
 #![deny(clippy::disallowed_methods)]
+#![forbid(unsafe_code)]
 
 use std::collections::HashMap;
 

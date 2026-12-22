@@ -34,7 +34,7 @@ mod tests {
                 &mut mem, None, false
             )
         );
-        crate::handlers::federation_receive::maybe_quarantine_unattributed(&mut mem, true);
+        crate::handlers::federation_receive::maybe_quarantine_unattributed_for_test(&mut mem, true);
         assert_eq!(mem.lifecycle_state, LifecycleState::Quarantined);
     }
 }

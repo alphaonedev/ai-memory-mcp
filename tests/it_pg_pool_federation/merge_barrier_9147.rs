@@ -907,17 +907,24 @@ async fn shared_nonce_cells(store_a: &dyn MemoryStore, store_b: &dyn MemoryStore
             ((&daemon_b, store_b), (&daemon_a, store_a))
         };
         assert_eq!(
-            first.check_store(first_store, &key).await,
+            ai_memory::store::identity_sal::federation_nonce_check_store(first, first_store, &key)
+                .await,
             ReplayDecision::Fresh,
             "{backend} cell {cell}: first sight of a nonce is fresh"
         );
         assert_eq!(
-            second.check_store(second_store, &key).await,
+            ai_memory::store::identity_sal::federation_nonce_check_store(
+                second,
+                second_store,
+                &key
+            )
+            .await,
             ReplayDecision::Replay,
             "{backend} cell {cell}: a sibling daemon accepted a captured push (#9140)"
         );
         assert_eq!(
-            first.check_store(first_store, &key).await,
+            ai_memory::store::identity_sal::federation_nonce_check_store(first, first_store, &key)
+                .await,
             ReplayDecision::Replay,
             "{backend} cell {cell}: the recording daemon must still see its own replay"
         );
@@ -925,7 +932,12 @@ async fn shared_nonce_cells(store_a: &dyn MemoryStore, store_b: &dyn MemoryStore
     let restarted = FederationNonceCache::new();
     for cell in 0..NONCE_CELLS {
         assert_eq!(
-            restarted.check_store(store_a, &cell_key(&seed, cell)).await,
+            ai_memory::store::identity_sal::federation_nonce_check_store(
+                &restarted,
+                store_a,
+                &cell_key(&seed, cell)
+            )
+            .await,
             ReplayDecision::Replay,
             "{backend} cell {cell}: a restarted daemon admitted an accepted nonce (#9192)"
         );

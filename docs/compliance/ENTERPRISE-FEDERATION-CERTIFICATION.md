@@ -2758,7 +2758,6 @@ ruling, ratified under adversarial review.
 - path: src/federation/push_lanes.rs
 - path: src/federation/quorum.rs
 - path: src/federation/receive/helpers.rs
-- path: src/federation/receive/helpers_for_test.rs
 - path: src/federation/receive/legacy.rs
 - path: src/federation/receive/mod.rs
 - path: src/federation/receive/sal.rs

@@ -11,13 +11,13 @@
 # was collapsed to a 4-line iteration over `registered_tools()`. Each tool's
 # `"memory_<name>"` literal now lives in its per-tool module under
 # `src/mcp/tools/*.rs` (as the `McpTool::name()` impl), NOT in
-# `src/mcp/registry.rs`. The grep below counts `RegisteredTool::of::`
+# `crates/ai-memory-mcp/src/registry.rs`. The grep below counts `RegisteredTool::of::`
 # invocations in `registered_tools()` — 1:1 with tool count, no off-by-one.
 #
 # This workflow is a CI grep gate — fast, cheap, deterministic. It
 # catches the most common drift modes:
 #
-#   1. A new MCP tool lands in `src/mcp/registry.rs::registered_tools()`
+#   1. A new MCP tool lands in `crates/ai-memory-mcp/src/registry.rs::registered_tools()`
 #      but the `Family::expected_tool_count` arm isn't incremented to match.
 #   2. README / release-notes / MIGRATION text claims a stale count
 #      (60 / 63 / 43) without the v0.7.0 footnote.
@@ -86,7 +86,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: 'registry-vs-profile parity (count derived from src/mcp/registry.rs)'
+      - name: 'registry-vs-profile parity (count derived from crates/ai-memory-mcp/src/registry.rs)'
         shell: bash
         run: |
           # v0.7.0 F-A2.1 fix (operator directive 4f1f258b — no defers):
@@ -96,7 +96,7 @@ jobs:
           # in `registered_tools()`; this gate asserts that the count
           # is internally consistent (registry.rs vs profile.rs +
           # daemon_runtime.rs + README + release-notes all agree).
-          count=$(grep -cE '^\s*RegisteredTool::of::' src/mcp/registry.rs)
+          count=$(grep -cE '^\s*RegisteredTool::of::' crates/ai-memory-mcp/src/registry.rs)
           echo "registry has $count RegisteredTool::of:: entries"
           # Derive the expected callable count from registry (each
           # RegisteredTool::of is one advertised entry). The "callable
