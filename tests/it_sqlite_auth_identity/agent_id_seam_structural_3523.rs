@@ -84,7 +84,7 @@ const SEAM_CONSULT: &str = "if let Some(override_value) = test_agent_id::current
 
 /// The only file allowed to mention the seam's arming API: the file that
 /// DEFINES it.
-const SEAM_DEFINITION_FILE: &str = "src/identity/mod.rs";
+const SEAM_DEFINITION_FILE: &str = "crates/ai-memory-security/src/identity/mod.rs";
 
 /// Tokens that ARM the seam. A production call site of any of these would
 /// make a test-only override reachable from a shipped code path.
@@ -101,7 +101,7 @@ const SEAM_DEFINITION_FILE: &str = "src/identity/mod.rs";
 /// it rather than duplicating the builder.
 const PROBE_FREE_CTOR_DECL: &str = "pub fn new_for_tests_without_probe(";
 const PROBE_FREE_CTOR_TOKEN: &str = "new_for_tests_without_probe";
-const PROBE_FREE_DEFINITION_FILE: &str = "src/llm.rs";
+const PROBE_FREE_DEFINITION_FILE: &str = "crates/ai-memory-ml/src/llm.rs";
 
 const SEAM_ARMING_TOKENS: [&str; 3] = [
     "AgentIdOverride::set",
@@ -352,6 +352,7 @@ fn no_production_code_arms_the_agent_id_seam_3523() {
         &pathpin::pin_rs_root(manifest.join("src"), pathpin::SRC_RS_MIN),
         &mut files,
     );
+    collect_rs_files(&manifest.join("crates/ai-memory-ml/src"), &mut files);
     assert!(!files.is_empty(), "no src/**/*.rs files found");
 
     let mut violations = Vec::new();
@@ -361,7 +362,10 @@ fn no_production_code_arms_the_agent_id_seam_3523() {
             .unwrap_or(file.as_path())
             .to_string_lossy()
             .replace('\\', "/");
-        if rel == SEAM_DEFINITION_FILE || !prod_files.contains(&rel) {
+        let is_ml_crate = rel.starts_with("crates/ai-memory-ml/src/")
+            && !rel.ends_with("_tests.rs")
+            && !rel.ends_with("/test_support.rs");
+        if rel == SEAM_DEFINITION_FILE || (!prod_files.contains(&rel) && !is_ml_crate) {
             continue;
         }
         let source = std::fs::read_to_string(file)
@@ -418,6 +422,7 @@ fn no_production_code_calls_the_probe_free_ctor_3523() {
         &pathpin::pin_rs_root(manifest.join("src"), pathpin::SRC_RS_MIN),
         &mut files,
     );
+    collect_rs_files(&manifest.join("crates/ai-memory-ml/src"), &mut files);
     assert!(!files.is_empty(), "no src/**/*.rs files found");
 
     let mut violations = Vec::new();

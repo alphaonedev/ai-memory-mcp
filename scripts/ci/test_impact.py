@@ -239,7 +239,8 @@ FOUNDATIONAL_PATTERNS = (
         )
     ),
 ) + tuple(
-    f"src/{rel}"
+    f"{prefix}/{rel}"
+    for prefix in ("src", "crates/ai-memory-ml/src")
     for rel in (
         "reranker.rs", "reranker/*",
         "hnsw.rs", "hnsw/*",

@@ -252,7 +252,12 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
     ),
     ("src/subscriptions/audit_status.rs", 0, 6, WHY_TEST_FIXTURE),
     ("src/subscriptions/unstarted.rs", 0, 1, WHY_TEST_FIXTURE),
-    ("src/vectorlite.rs", 2, 2, WHY_VECTORLITE),
+    (
+        "crates/ai-memory-ml/src/vectorlite.rs",
+        2,
+        2,
+        WHY_VECTORLITE,
+    ),
     (
         "crates/ai-memory-core/src/visibility.rs",
         0,

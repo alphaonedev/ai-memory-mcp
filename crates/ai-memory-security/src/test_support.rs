@@ -457,20 +457,20 @@ pub fn tls_test_client(timeout: std::time::Duration) -> reqwest::Client {
 /// #10122 — wall-clock bound for every re-executed child test process so a
 /// spinning or stalled child is killed and surfaces a named failure instead of
 /// hanging the suite.
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, feature = "test-support"))]
 pub const TEST_CHILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, feature = "test-support"))]
 const TEST_CHILD_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// #10122 — canonical error prefix returned by [`run_command_with_timeout`]
 /// when a child exceeds its wall-clock bound.
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, feature = "test-support"))]
 pub const TEST_CHILD_TIMEOUT_PREFIX: &str = "test child timed out";
 
 /// #10122 (C-F4, ERRORS-19) — read a child capture file, surfacing any I/O
 /// failure verbatim instead of collapsing it into empty output.
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, feature = "test-support"))]
 fn read_child_capture(
     path: &std::path::Path,
     stream: &str,

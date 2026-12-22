@@ -36,8 +36,11 @@
 /// commit that removes the load-bearing pattern.
 #[test]
 fn sync_rebuild_waits_for_in_flight_async_rebuild_1037() {
-    let body = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/hnsw.rs"))
-        .expect("read src/hnsw.rs");
+    let body = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/crates/ai-memory-ml/src/hnsw.rs"
+    ))
+    .expect("read src/hnsw.rs");
 
     // Marker 1: the spin-wait while loop on the atomic.
     assert!(

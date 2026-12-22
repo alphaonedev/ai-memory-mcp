@@ -1,7 +1,7 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-#![cfg(test)]
+#![cfg(any(test, feature = "test-support"))]
 #![allow(
     clippy::unused_self,
     clippy::unnecessary_wraps,
