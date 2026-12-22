@@ -71,7 +71,7 @@ fn append_only_invariant_no_mutators_in_src() {
     // source roots so single-crate and Stage-A layouts match identically.
     let migration_carveouts: [&str; 2] = [
         "src/storage/migrations/backup_and_backfill.rs",
-        "src/store/postgres/migrations_v27_v42.rs",
+        "crates/ai-memory-store-postgres/src/postgres/migrations_v27_v42.rs",
     ];
     // Test-only tamper fixtures (`#[cfg(test)]`) that intentionally
     // mutate `signed_events` to verify tamper detection.

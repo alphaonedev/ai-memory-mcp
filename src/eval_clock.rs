@@ -45,11 +45,6 @@ pub(crate) fn at(real: DateTime<Utc>) -> DateTime<Utc> {
     real
 }
 
-#[cfg(all(feature = "sal-postgres", not(test)))]
-pub(crate) fn pg_now_sql() -> String {
-    "NOW()".to_string()
-}
-
 /// Only a validated integer is formatted; caller text never reaches SQL.
 #[cfg(all(feature = "sal-postgres", test))]
 pub(crate) fn pg_now_sql() -> String {

@@ -399,18 +399,18 @@ mod tests {
                 ],
             ),
             (
-                "src/store/postgres_parity.rs",
+                "crates/ai-memory-store-postgres/src/postgres_parity.rs",
                 include_str!(concat!(
                     env!("AI_MEMORY_WORKSPACE_ROOT"),
-                    "/src/store/postgres_parity.rs"
+                    "/crates/ai-memory-store-postgres/src/postgres_parity.rs"
                 )),
                 &["pub(crate) async fn evict_tombstone_and_erase_in_tx"],
             ),
             (
-                "src/store/postgres/erasure.rs",
+                "crates/ai-memory-store-postgres/src/postgres/erasure.rs",
                 include_str!(concat!(
                     env!("AI_MEMORY_WORKSPACE_ROOT"),
-                    "/src/store/postgres/erasure.rs"
+                    "/crates/ai-memory-store-postgres/src/postgres/erasure.rs"
                 )),
                 &[
                     "pub(super) const SQL_CRYPTO_ERASE_ENVELOPE_BY_ID",

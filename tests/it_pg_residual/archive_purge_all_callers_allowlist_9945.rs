@@ -107,9 +107,11 @@ const SKIPPED_DIR_NAMES: &[(&str, &str)] = &[(
 const MIN_FILES_SCANNED: usize = 1500;
 
 /// Shared path constants for files appearing in multiple tables below.
-const PG_ARCHIVE_PURGE_FILE: &str = "src/store/postgres/archive_purge_9945.rs";
-const PG_PUBKEY_HISTORY_FILE: &str = "src/store/postgres/pubkey_history.rs";
-const PG_INBOX_TESTS_FILE: &str = "src/store/postgres_inbox_tests.rs";
+const PG_ARCHIVE_PURGE_FILE: &str =
+    "crates/ai-memory-store-postgres/src/postgres/archive_purge_9945.rs";
+const PG_PUBKEY_HISTORY_FILE: &str =
+    "crates/ai-memory-store-postgres/src/postgres/pubkey_history.rs";
+const PG_INBOX_TESTS_FILE: &str = "crates/ai-memory-store-postgres/src/postgres_inbox_tests.rs";
 
 /// Every permitted site: (path, exact token count, reason).
 const ALLOWED: &[(&str, usize, &str)] = &[
@@ -134,7 +136,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "the trait-default refusal unit test",
     ),
     (
-        "src/store/postgres/memory_store_impl.rs",
+        "crates/ai-memory-store-postgres/src/postgres/memory_store_impl.rs",
         1,
         "the PostgresStore trait impl",
     ),
@@ -822,7 +824,7 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "test drops table in its own temp database to force probe error (#10027)",
     ),
     (
-        "src/store/postgres/delete_link_owner_9466_tests.rs",
+        "crates/ai-memory-store-postgres/src/postgres/delete_link_owner_9466_tests.rs",
         "drop",
         1,
         "test guard drops its own scratch database (#9466)",
@@ -846,25 +848,25 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "test drops table in its own scratch database (#3464)",
     ),
     (
-        "src/store/postgres/tests_part3.rs",
+        "crates/ai-memory-store-postgres/src/postgres/tests_part3.rs",
         "live_schema_stamp_zero_corroboration_probe_is_valid_sql_2564",
         1,
         "test drops its own scratch schema",
     ),
     (
-        "src/store/postgres/bootstrap_ddl.rs",
+        "crates/ai-memory-store-postgres/src/postgres/bootstrap_ddl.rs",
         "a_schema_scoped_connect_creates_its_own_relations_3520",
         1,
         "test drops its own scratch schema",
     ),
     (
-        "src/store/postgres/pgvector_preflight_tests_3264.rs",
+        "crates/ai-memory-store-postgres/src/postgres/pgvector_preflight_tests_3264.rs",
         "database_name_is_escaped_before_it_reaches_an_operator",
         1,
         "hostile string fixture for an escaping test, never executed",
     ),
     (
-        "src/store/postgres/tx_retry.rs",
+        "crates/ai-memory-store-postgres/src/postgres/tx_retry.rs",
         "drop_scratch",
         1,
         "cfg(test) cleanup of per-run uuid scratch tables",

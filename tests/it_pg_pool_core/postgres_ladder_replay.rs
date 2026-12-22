@@ -378,7 +378,7 @@ fn scan_effects(text: &str, out: &mut ArmEffects) {
 /// synthesis automatically, with no list to update.
 /// Repo-relative root of the postgres store adapter (shared by the ladder
 /// scanner and its unit test so the path literal lives in one place).
-const PG_STORE_RS: &str = "src/store/postgres.rs";
+const PG_STORE_RS: &str = "crates/ai-memory-store-postgres/src/postgres.rs";
 
 fn ladder_effects_by_version() -> BTreeMap<i32, ArmEffects> {
     const SUBMOD_ARM_MARKER: &str = "pub(super) async fn migrate_v";

@@ -138,9 +138,9 @@ MODE_ANY_ARG = 'any-arg'
 # in another function is a HARD-BLOCK that names the file and the count; the
 # site is then not exempt. scripts/tests/gate-production-3623.py reads these
 # three constants from this file so the fixtures cannot drift from the gate.
-C8_EXEMPT_FILE = 'src/store/postgres/governance_policy.rs'
+C8_EXEMPT_FILE = 'crates/ai-memory-store-postgres/src/postgres/governance_policy.rs'
 C8_EXEMPT_FN = 'resolve_governance_policy_inner'
-C8_EXEMPT_LINE = '            let ctx = CallerContext::for_admin(crate::identity::sentinels::GOVERNANCE_INTERNAL);'
+C8_EXEMPT_LINE = '            let ctx = CallerContext::for_admin(GOVERNANCE_INTERNAL);'
 
 WS = r'[ \t\n\r\f\v]'
 TEST_STEM = re.compile(r'(^|_)tests?(_|$)')

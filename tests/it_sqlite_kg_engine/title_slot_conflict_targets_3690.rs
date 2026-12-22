@@ -334,7 +334,7 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
             // the move. Re-keying first and reading afterwards would launder an unreviewed change
             // through an old review, which is the one thing this table must never do.
             (
-                "src/store/postgres/federation_by_id_4447.rs",
+                "crates/ai-memory-store-postgres/src/postgres/federation_by_id_4447.rs",
                 "archive_restore_inner",
             ),
             "an ID collision (the archived id is already live), not a title collision; the title-key INSERT…SELECT has no ON CONFLICT and surfaces a unique violation",
@@ -356,7 +356,7 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
         ),
         (
             (
-                "src/store/postgres/coordination_actions.rs",
+                "crates/ai-memory-store-postgres/src/postgres/coordination_actions.rs",
                 "lease_acquire_inner",
             ),
             "a `leases` row conflict, not a `memories` title collision",
@@ -370,7 +370,10 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
             "#8487 sender idempotency-key payload conflict (same sender, target and key, different content digest); carries only the original notify row id, never a `(title, namespace)` slot",
         ),
         (
-            ("src/store/postgres/notify_dedup.rs", "resolve"),
+            (
+                "crates/ai-memory-store-postgres/src/postgres/notify_dedup.rs",
+                "resolve",
+            ),
             "#8487 maps the notify_dedup verdict (key reused with a different content digest) to `StoreError::Conflict` with the original inbox row id; not a `memories` title collision",
         ),
         (
@@ -383,14 +386,14 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
         ),
         (
             (
-                "src/store/postgres/link_raise_attest_10410.rs",
+                "crates/ai-memory-store-postgres/src/postgres/link_raise_attest_10410.rs",
                 "map_raise_err",
             ),
             "#10410 maps RaiseLinkAttestError::Conflict to StoreError::Conflict on memory_links; not a `memories` title collision",
         ),
         (
             (
-                "src/store/postgres/link_raise_attest_10410.rs",
+                "crates/ai-memory-store-postgres/src/postgres/link_raise_attest_10410.rs",
                 "raise_link_attestation_with_fault",
             ),
             "#10410 link-attestation CAS conflict on memory_links; not a `memories` title collision",
@@ -536,7 +539,10 @@ fn v100_rungs_and_bootstrap_agree_on_the_predicate_3690() {
         );
     }
     for (rel, name) in [
-        ("src/store/postgres_schema.sql", "memories_title_ns_uidx"),
+        (
+            "crates/ai-memory-store-postgres/src/postgres_schema.sql",
+            "memories_title_ns_uidx",
+        ),
         ("src/storage/migrations/schema.rs", "idx_memories_title_ns"),
     ] {
         let text = read(rel);

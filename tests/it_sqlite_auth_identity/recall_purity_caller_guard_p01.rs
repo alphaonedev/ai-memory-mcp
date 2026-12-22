@@ -104,7 +104,10 @@ fn touch_after_recall_call_sites_are_pinned() {
         ),
         // store/postgres/tests_part5.rs — live_ explicit-verb tests (2 calls;
         // 2 decay-parity calls relocated to tests/it_pg_pool_parity/postgres_decay_parity_1572.rs, #10749).
-        ("src/store/postgres/tests_part5.rs".to_string(), 2),
+        (
+            "crates/ai-memory-store-postgres/src/postgres/tests_part5.rs".to_string(),
+            2,
+        ),
         // store/sqlite/sqlite_tests/federation_and_archive_tests.rs — explicit-verb unit tests (2 calls).
         (
             "src/store/sqlite/sqlite_tests/federation_and_archive_tests.rs".to_string(),

@@ -1830,7 +1830,7 @@ const MIN_REASON_CHARS: usize = 10;
 
 /// #10251: the number of rows of [`STATICS_TABLE`], pinned exactly, so a
 /// row cannot be swapped or added without a change to this file.
-const STATICS_TABLE_ROWS: usize = 756;
+const STATICS_TABLE_ROWS: usize = 762;
 
 /// #10251: the closed vocabulary a row's reason starts with, as
 /// `<category>: <reason>`.
@@ -5122,7 +5122,7 @@ const COUNTED_IDENTS: [&str; 1] = ["include"];
 /// holds an identifier of [`COUNTED_IDENTS`]; every other file holds none.
 const INCLUDE_ROWS: &[(&str, &str, usize, &str)] = &[
     (
-        "src/store/postgres.rs",
+        "crates/ai-memory-store-postgres/src/postgres.rs",
         "include",
         1,
         "include! of the walked src/store/postgres_inbox_tests.rs, judged by part 5",
@@ -7251,8 +7251,14 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/storage/list_search.rs", "CACHE"),
     ("crates/ai-memory-sal/src/sal_admission_hook.rs", "HOOK"),
     ("src/storage/schema_guard.rs", "LOCK"),
-    ("src/store/delete_link_owner_9466_tests.rs", "READ_FAULTS"),
-    ("src/store/postgres.rs", "PG_BOOTSTRAP_TEST_LOCK"),
+    (
+        "crates/ai-memory-sal/src/delete_link_owner_9466_tests.rs",
+        "READ_FAULTS",
+    ),
+    (
+        "crates/ai-memory-store-postgres/src/postgres.rs",
+        "PG_BOOTSTRAP_TEST_LOCK",
+    ),
     ("src/store/sqlite.rs", "OWNER_GATE_TEST_HOOK"),
     (
         "src/store/sqlite/reclassify_txn_5084_tests.rs",

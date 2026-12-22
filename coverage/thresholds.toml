@@ -271,7 +271,7 @@ min_line_coverage = 90.0
 "crates/ai-memory-ml/src/hnsw/eviction.rs" = 90    # tier E, measured 100.00 (59/59; #4605/#4607 single-line tracing calls)
 "storage/connection.rs"    = 90    # tier E, measured 96.72
 "crates/ai-memory-sal/src/lib.rs" = 90    # tier E, measured 93.30 (remapped from store/mod.rs, #10749 Wave 3)
-"store/postgres.rs"        = 79    # RECALIBRATED 2026-06-12 to measured 80.48% (floor=measured-0.5) after the cov_ga2 GA backfill campaign (~358 behavioral tests, +67pp from historical 13.64); residual is structural (fault-injection Err=>500 arms / LLM bodies / embedder-gated / #519 dead-code / SSE stream) — see coverage/policy.md §"GA-2026-06-12 recalibration". Ratchet up toward 90 post-ship.
+"crates/ai-memory-store-postgres/src/postgres.rs" = 79    # RECALIBRATED 2026-06-12 to measured 80.48% (floor=measured-0.5) after the cov_ga2 GA backfill campaign (~358 behavioral tests, +67pp from historical 13.64); residual is structural (fault-injection Err=>500 arms / LLM bodies / embedder-gated / #519 dead-code / SSE stream) — see coverage/policy.md §"GA-2026-06-12 recalibration". Ratchet up toward 90 post-ship.
 "store/sqlite.rs"          = 90    # tier E, measured 97.81
 "crates/ai-memory-security/src/tls.rs"                   = 90    # tier E, measured 98.20 post-C5 — PARTIAL EXCEPTION: handshake integration (see coverage/policy.md)
 

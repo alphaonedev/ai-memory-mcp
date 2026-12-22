@@ -2007,7 +2007,7 @@ fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
             parity_fail.push(format!("sqlite {sqlite_fn} is gated but pg {pg_fn} is not"));
         }
         let exempt = allow_txt.lines().any(|l| {
-            l.starts_with("src/store/postgres")
+            l.starts_with("crates/ai-memory-store-postgres/src/postgres")
                 && (l.ends_with(&format!("\t{pg_fn}")) || l.ends_with(&format!("\t{pg_inner}")))
         });
         if exempt {
@@ -3274,7 +3274,10 @@ const B7_ALLOWLIST_ROW_COUNT_9414: usize = 99;
 /// product change that removes them.
 const B7_RULED_ALLOWLIST_ROWS_9414: &[(&str, &str)] = &[
     ("src/storage/embeddings_space.rs", "reown"),
-    ("src/store/postgres/reown_3124.rs", "reown_pg"),
+    (
+        "crates/ai-memory-store-postgres/src/postgres/reown_3124.rs",
+        "reown_pg",
+    ),
 ];
 const B7_RULED_ALLOWLIST_ISSUE_9414: &str = "#9438";
 

@@ -39,6 +39,8 @@ static ARMED: Mutex<Vec<(String, Action)>> = Mutex::new(Vec::new());
 
 /// Arm the point for memory `id` only.
 pub fn arm(id: &str, action: Action) {
+    #[cfg(feature = "sal-postgres")]
+    ai_memory_store_postgres::test_hooks::set_in_tx_fault_hook(patched_before_lifecycle);
     ARMED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

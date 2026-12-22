@@ -41,8 +41,10 @@ crates/ai-memory-ml/src/llm.rs	ENV_GUARD_1143	lock: lib test lock in a file whos
 crates/ai-memory-ml/src/reranker.rs	BUDGET_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (The budget lives in a process-global atomic (`set_rerank_budget_for_test`);)
 crates/ai-memory-ml/src/reranker.rs	RERANK_BUDGET_MS	atomic: atomic value; single atomic operations, not a lock over the environment (Cached resolution of [`ENV_RERANK_BUDGET_MS`].)
 crates/ai-memory-ml/src/reranker.rs	RERANK_MAX_SEQ	once: value computed once; no lock is held after init (Process-wide resolved rerank sequence cap, seeded once at boot from `AppConfig::resolve_reranker()` (the ...)
+crates/ai-memory-sal/src/delete_link_owner_9466_tests.rs	READ_FAULTS	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 crates/ai-memory-sal/src/sal_admission_hook.rs	HOOK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 crates/ai-memory-sal/src/sal_embed.rs	LOGGED	atomic: atomic value; single atomic operations, not a lock over the environment (Log the remembered-skip count ONCE per process (INFO, not per-row WARN).)
+crates/ai-memory-sal/src/sal_hooks.rs	NOTIFY_WAKE_HOOK	once: value computed once; no lock is held after init
 crates/ai-memory-sal/src/sal_hooks.rs	PRE_GOV_DECISION_HOOK	once: value computed once; no lock is held after init (Pre-governance decision gate hook installed by mcp::governance_gates::set_pre_event_enforce_gate.)
 crates/ai-memory-sal/src/sal_schema.rs	LIVE_HATCH_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment
 crates/ai-memory-sal/src/sal_signals.rs	NAMESPACE_HALF_LIFE	once: value computed once; no lock is held after init (n15 — process-global per-namespace confidence-decay half-life overrides (days), seeded once at boot from ...)
@@ -67,10 +69,15 @@ crates/ai-memory-security/src/config.rs	LOCK	lock: lib test lock in a file whose
 crates/ai-memory-security/src/config.rs	WARNED	once: value computed once; no lock is held after init
 crates/ai-memory-security/src/config/auto_tag_endpoint.rs	WARN_ONCE	once: value computed once; no lock is held after init
 crates/ai-memory-security/src/config/legacy_warnings.rs	WARNED	once: value computed once; no lock is held after init (FBL-13 — one-shot operator WARN that the legacy `max_memory_mb` knob is parsed but NOT enforced (no runtime ...)
+crates/ai-memory-security/src/config/legacy_warnings.rs	WARNED	once: value computed once; no lock is held after init (v1.0.0 #3385 — one-shot deprecation WARN for the flat `archive_on_gc` key, emitted from ...)
 crates/ai-memory-security/src/config/loader_helpers.rs	WARNED	once: value computed once; no lock is held after init
 crates/ai-memory-security/src/config/loader_helpers.rs	WARN_ONCE	once: value computed once; no lock is held after init (#1775 — one-shot boot WARN when the resolved `archive_on_gc` is `false`.)
+crates/ai-memory-security/src/config/loader_helpers.rs	WARN_ONCE	once: value computed once; no lock is held after init (#3715 item 3 — consult [`deprecated_keys::DEPRECATED_KEYS`] for the running release:)
+crates/ai-memory-security/src/config/loader_helpers.rs	WARN_ONCE	once: value computed once; no lock is held after init (v0.7.x (#1146) — emit a one-shot WARN to stderr when the loaded config carries legacy v1 flat fields under a ...)
 crates/ai-memory-security/src/config/path_resolution.rs	CONFIG_BOOT_WARN_SUPPRESSED	atomic: atomic value; single atomic operations, not a lock over the environment (Process-global, boot-time one-way latch for explicit `boot --quiet` advisory suppression.)
 crates/ai-memory-security/src/config/path_resolution.rs	WARNED	once: value computed once; no lock is held after init (One-shot stderr WARN for the #3002 legacy-config-root fallback.)
+crates/ai-memory-security/src/config/path_resolution.rs	WARNED	once: value computed once; no lock is held after init (macOS config-path (#3329 sibling) — one-shot stderr WARN when ONLY the platform (`~/Library/Application ...)
+crates/ai-memory-security/src/config/path_resolution.rs	WARNED	once: value computed once; no lock is held after init (macOS config-path (#3329 sibling) — one-shot stderr WARN when the documented ...)
 crates/ai-memory-security/src/config/permissions_state.rs	ACTIVE_CAPABILITY_CONFIG	lock: shared state behind a lock; guards data, not the process environment (Process-wide loaded capability config, mirroring the [`ACTIVE_PERMISSIONS_MODE`] shape (last-writer-wins ...)
 crates/ai-memory-security/src/config/permissions_state.rs	ACTIVE_PERMISSIONS_MODE	lock: shared state behind a lock; guards data, not the process environment
 crates/ai-memory-security/src/config/permissions_state.rs	CAP_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Test-only:)
@@ -142,6 +149,7 @@ crates/ai-memory-security/src/identity/test_key_dir.rs	ARMED	atomic: atomic valu
 crates/ai-memory-security/src/identity/test_key_dir.rs	CLI_BINARY	atomic: atomic value; single atomic operations, not a lock over the environment
 crates/ai-memory-security/src/identity/test_key_dir.rs	DIRECTORY	once: value computed once; no lock is held after init
 crates/ai-memory-security/src/identity/test_key_dir.rs	INHERITED	once: value computed once; no lock is held after init
+crates/ai-memory-security/src/identity/test_key_dir.rs	INHERITED	once: value computed once; no lock is held after init (The marker is inherited at `exec` time and nothing but `install` (which sets `ARMED` first, above) ever ...)
 crates/ai-memory-security/src/identity/test_key_dir.rs	KEY_DIR_BIND	once: value computed once; no lock is held after init
 crates/ai-memory-security/src/identity/test_key_dir.rs	WITNESS_DIRECTORY	once: value computed once; no lock is held after init
 crates/ai-memory-security/src/logging.rs	CENSUS_CALLSITE_3650	crate-type: value of a crate type; holds program state, not a lock over the process environment
@@ -166,6 +174,21 @@ crates/ai-memory-security/src/test_support.rs	PRISTINE	once: value computed once
 crates/ai-memory-security/src/test_support.rs	REGISTERED	once: value computed once; no lock is held after init (Copy `governance::audit::register_exit_drain` without adding a dependency.)
 crates/ai-memory-security/src/test_support.rs	TLS_TEST_PKI	once: value computed once; no lock is held after init
 crates/ai-memory-security/src/tls.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Shared serialization lock for any test that mutates the process-wide `AI_MEMORY_FED_PEER_FINGERPRINTS` env ...)
+crates/ai-memory-store-postgres/src/postgres.rs	PG_BOOTSTRAP_TEST_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (v1.0.0 #3520 (TEST-ONLY) — serialises the bootstrap section of [`PostgresStore::connect_with_dim`] across the ...)
+crates/ai-memory-store-postgres/src/postgres.rs	RECORD_STOP_REFRESH_EPOCH	once: value computed once; no lock is held after init (#3276 — process-global monotonic baseline for the record-stop re-check clock.)
+crates/ai-memory-store-postgres/src/postgres.rs	SQL_MERGE_INBOUND_FULL_ROW_UPDATE	once: value computed once; no lock is held after init (The same-id federation merge's full-row UPDATE (`merge_inbound`).)
+crates/ai-memory-store-postgres/src/postgres.rs	SQL_SELECT_MEMORY_ROW_BY_ID	once: value computed once; no lock is held after init
+crates/ai-memory-store-postgres/src/postgres.rs	SQL_SELECT_MEMORY_ROW_BY_ID_FOR_SHARE	once: value computed once; no lock is held after init
+crates/ai-memory-store-postgres/src/postgres.rs	SQL_SELECT_MEMORY_ROW_BY_ID_FOR_UPDATE	once: value computed once; no lock is held after init (f1 goal4 FA (#3266) — the same-id federation merge's locked read:)
+crates/ai-memory-store-postgres/src/postgres/batch.rs	PREFETCH_SQL	once: value computed once; no lock is held after init (Prepared SQL string for batched store_batch pre-upsert metadata prefetch (#10749).)
+crates/ai-memory-store-postgres/src/postgres/batch.rs	STORE_BATCH_INSERT_SQL	once: value computed once; no lock is held after init (Prepared UNNEST bulk upsert SQL string for PostgresStore::store_batch (#10749).)
+crates/ai-memory-store-postgres/src/postgres/chain_append.rs	CHAIN_APPEND_RETRIES_TOTAL	atomic: atomic value; single atomic operations, not a lock over the environment (Count of sequence re-derivations this process has performed, across both chains.)
+crates/ai-memory-store-postgres/src/postgres/tx_retry.rs	TX_RETRIES_TOTAL	atomic: atomic value; single atomic operations, not a lock over the environment (Count of retries this process has actually performed, across every funnel.)
+crates/ai-memory-store-postgres/src/test_hooks.rs	EVAL_CLOCK_AT_HOOK	once: value computed once; no lock is held after init
+crates/ai-memory-store-postgres/src/test_hooks.rs	EVAL_CLOCK_PG_NOW_SQL_HOOK	once: value computed once; no lock is held after init
+crates/ai-memory-store-postgres/src/test_hooks.rs	FAIL_BEFORE_SIGNED_COMMIT_HOOK	once: value computed once; no lock is held after init
+crates/ai-memory-store-postgres/src/test_hooks.rs	INJECTED_BEFORE_SIGNED_COMMIT_MSG	once: value computed once; no lock is held after init
+crates/ai-memory-store-postgres/src/test_hooks.rs	IN_TX_FAULT_HOOK	once: value computed once; no lock is held after init
 crates/ai-memory-test-support/src/pg_test_pool.rs	PROCESS_SLOT_URL	once: value computed once; no lock is held after init
 crates/ai-memory-test-support/src/tmp_retain.rs	HOOK	once: value computed once; no lock is held after init
 crates/ai-memory-test-support/src/tmp_retain.rs	REGISTRY	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
@@ -267,6 +290,7 @@ src/mcp/dispatch_wrappers.rs	TOOL_DISPATCH_TABLE	immutable: immutable data; hold
 src/mcp/governance_gates.rs	PRE_EVENT_ENFORCE_GATE	lock: value computed once that holds a lock; guards data, not the process environment
 src/mcp/mod.rs	SHARED_PERMISSION_RULES_GUARD	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (L0.7-3 Tier B chunk-A — shared test-only mutex serialising tests across submodules that mutate the ...)
 src/mcp/registry_wire.rs	CACHE	lock: shared state behind a lock; guards data, not the process environment (v0.7.0 #1077 — memoize per-Profile so repeat `tools/list` calls are a single `Value::clone()` of the cached ...)
+src/mcp/registry_wire.rs	CACHE	lock: value computed once that holds a lock; guards data, not the process environment (v0.7.0 #1077 — cache the deterministic catalog Value in a `OnceLock<Value>`.)
 src/mcp/registry_wire.rs	CACHED	once: value computed once; no lock is held after init (Round-4 — process-level escape hatch from the C4 trim used by [`tool_definitions_for_profile`].)
 src/mcp/shutdown.rs	GATE	crate-type: value of a crate type; holds program state, not a lock over the process environment
 src/mcp/shutdown.rs	GATE_STUCK	crate-type: value of a crate type; holds program state, not a lock over the process environment (A request that never finishes is fenced at the budget:)
@@ -291,6 +315,7 @@ src/storage/agent_projection.rs	RESTORE_CONTENT	once: value computed once; no lo
 src/storage/agent_projection.rs	RESTORE_METADATA	once: value computed once; no lock is held after init (The projected `metadata` column for a restore `INSERT ...)
 src/storage/connection.rs	DB_MMAP_SIZE_BYTES	once: value computed once; no lock is held after init (Process-wide resolved `PRAGMA mmap_size`, seeded once at boot from `AppConfig::resolve_storage()` (the ...)
 src/storage/connection.rs	DB_PASSPHRASE	lock: shared state behind a lock; guards data, not the process environment
+src/storage/connection.rs	DB_PASSPHRASE	lock: value computed once that holds a lock; guards data, not the process environment (Process-private SQLCipher passphrase seeded from `--db-passphrase-file`.)
 src/storage/connection.rs	OPEN_TRACE_5084	thread-local: thread-local state; orders nothing across threads
 src/storage/consolidate_dest.rs	CONSOLIDATE_UPSERT_SQL	once: value computed once; no lock is held after init
 src/storage/embed_cas.rs	AFTER_PREREAD	lock: thread-local RefCell holding a test-hook trait object; orders nothing across threads
@@ -316,24 +341,7 @@ src/storage/row_attest/stream.rs	COUNTS	thread-local: thread-local state; orders
 src/storage/schema_guard.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Shared serialisation for tests that mutate [`ENV_ALLOW_SCHEMA_AHEAD`] — process-wide state, so every in-crate ...)
 src/storage/txn_immediate_5084_tests.rs	HOOK_5084	thread-local: thread-local state; orders nothing across threads
 src/storage/txn_immediate_5084_tests.rs	SKIP_INSERTS_5084	thread-local: thread-local state; orders nothing across threads (`None`:)
-src/store/delete_link_owner_9466_tests.rs	READ_FAULTS	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
-src/store/postgres.rs	PG_BOOTSTRAP_TEST_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (v1.0.0 #3520 (TEST-ONLY) — serialises the bootstrap section of [`PostgresStore::connect_with_dim`] across the ...)
-src/store/postgres.rs	RECORD_STOP_REFRESH_EPOCH	once: value computed once; no lock is held after init (#3276 — process-global monotonic baseline for the record-stop re-check clock.)
-src/store/postgres.rs	SQL_MERGE_INBOUND_FULL_ROW_UPDATE	once: value computed once; no lock is held after init (The same-id federation merge's full-row UPDATE (`merge_inbound`).)
-src/store/postgres.rs	SQL_SELECT_MEMORY_ROW_BY_ID	once: value computed once; no lock is held after init
-src/store/postgres.rs	SQL_SELECT_MEMORY_ROW_BY_ID_FOR_SHARE	once: value computed once; no lock is held after init
-src/store/postgres.rs	SQL_SELECT_MEMORY_ROW_BY_ID_FOR_UPDATE	once: value computed once; no lock is held after init (f1 goal4 FA (#3266) — the same-id federation merge's locked read:)
-src/store/postgres/batch.rs	PREFETCH_SQL	once: value computed once; no lock is held after init (Prepared SQL string for batched store_batch pre-upsert metadata prefetch (#10749).)
-src/store/postgres/batch.rs	STORE_BATCH_INSERT_SQL	once: value computed once; no lock is held after init (Prepared UNNEST bulk upsert SQL string for PostgresStore::store_batch (#10749).)
-src/store/postgres/chain_append.rs	CHAIN_APPEND_RETRIES_TOTAL	atomic: atomic value; single atomic operations, not a lock over the environment (Count of sequence re-derivations this process has performed, across both chains.)
-src/store/postgres/tx_retry.rs	TX_RETRIES_TOTAL	atomic: atomic value; single atomic operations, not a lock over the environment (Count of retries this process has actually performed, across every funnel.)
-src/store/sal_admission_hook.rs	HOOK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
-src/store/sal_embed.rs	LOGGED	atomic: atomic value; single atomic operations, not a lock over the environment (Log the remembered-skip count ONCE per process (INFO, not per-row WARN).)
-src/store/sal_hooks.rs	PRE_GOV_DECISION_HOOK	once: value computed once; no lock is held after init (Pre-governance decision gate hook installed by mcp::governance_gates::set_pre_event_enforce_gate.)
 src/store/sal_notify_hooks.rs	NOTIFY_EVENT_HOOKS	once: value computed once; no lock is held after init (Agent-notified wake and SQLite webhook hook bundle installed by write_events::ensure_store_notify_hooks_installed.)
-src/store/sal_schema.rs	LIVE_HATCH_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment
-src/store/sal_signals.rs	NAMESPACE_HALF_LIFE	once: value computed once; no lock is held after init (n15 — process-global per-namespace confidence-decay half-life overrides (days), seeded once at boot from ...)
-src/store/sal_types/governance_helpers.rs	GOVERNANCE_PRE_WRITE	once: value computed once; no lock is held after init (Optional governance pre-write hook.)
 src/store/sqlite.rs	OWNER_GATE_TEST_HOOK	lock: shared state behind a lock; guards data, not the process environment (Keyed by row id so concurrently running cells never replace each other's armed hook.)
 src/store/sqlite/reclassify_txn_5084_tests.rs	RECLASSIFY_HOOK_5084	lock: shared state behind a lock; guards data, not the process environment (Cross-thread trace hook for #5084 reclassify_memory_kind spawn_blocking test (#10749).)
 src/store_url/env_guard.rs	LOCK	lock: the store-url env lock; taken only through StoreUrlEnvGuard::acquire (Process-global lock for every test (and test-only caller) that reads or mutates `AI_MEMORY_STORE_URL` / ...)
@@ -357,6 +365,7 @@ tests/common/home_sandbox.rs	SANDBOX	lock: foreign TempDir type held in OnceLock
 tests/common/mod.rs	CLIENT	once: value computed once; no lock is held after init (v1.0.0 #3140 — the bounded client used by [`wait_for_http_ready`].)
 tests/common/mod.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-wide lock that serializes env-var mutation across parallel tests in the same integration binary.)
 tests/common/mod.rs	INIT	once: value computed once; no lock is held after init (#1751 — pin this test binary (and every `ai-memory` child process it spawns, which inherits the env) to the ...)
+tests/common/mod.rs	INIT	once: value computed once; no lock is held after init (FX-C6 — Pin `AI_MEMORY_NO_CONFIG=1` for the lifetime of the test process before any in-process integration ...)
 tests/common/mod.rs	WATERMARK_PROCESS_HIGH_WATER	atomic: atomic value; single atomic operations, not a lock over the environment (Process-wide upper bound on signed_events.sequence driven by audit watermark tests (#10749).)
 tests/common/operator_log_capture.rs	ACTIVE_SINK	lock: shared state behind a lock; guards log capture sink, not the store-url environment
 tests/common/operator_log_capture.rs	INSTALLED	once: value computed once; no lock is held after init
@@ -372,6 +381,7 @@ tests/it_pg_pool_core/cross_build_db_compat_8677.rs	LOCK	lock: test-binary lock;
 tests/it_pg_pool_core/export_paging_3288_pg.rs	CREATE_DB_LOCK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 tests/it_pg_pool_core/handler_postgres_branches_fake_pg.rs	FED_LEGACY_BYPASS_INIT_PG	once: value computed once; no lock is held after init
 tests/it_pg_pool_core/handler_postgres_branches_fake_pg.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this test binary (and any spawned `ai-memory` child, which inherits the process env) to the ...)
+tests/it_pg_pool_core/handler_postgres_branches_fake_pg.rs	ONCE	once: value computed once; no lock is held after init (#3303 — opt THIS test binary into request-authn-configured so an allowlisted admin NAME (with no per-agent ...)
 tests/it_pg_pool_core/pg_cold_connect_barrier_4336.rs	RUN_PREFIX_SEQ	atomic: atomic value; single atomic operations, not a lock over the environment
 tests/it_pg_pool_core/pg_lock_order_4209_4210.rs	SERIAL	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (The cells install and drop triggers on shared tables;)
 tests/it_pg_pool_core/pg_lock_order_4329_4330.rs	SERIAL	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Cells share one database and the evict sweep reaps every expired row, so they run one at a time:)
@@ -534,7 +544,9 @@ tests/it_sqlite_a2a_coord/governance_update_hook_1451.rs	HOOK_FIRE_COUNT	once: v
 tests/it_sqlite_a2a_coord/governance_update_hook_1451.rs	M	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
 tests/it_sqlite_a2a_coord/hooks_enforce_memory_store_deny_1885.rs	ONCE	once: value computed once; no lock is held after init (v0.9 store-path default is REQUIRED agent attestation, which would reject this suite's unsigned store ...)
 tests/it_sqlite_a2a_coord/hooks_pre_event_namespace_scope_2390.rs	ONCE	once: value computed once; no lock is held after init
+tests/it_sqlite_a2a_coord/hooks_pre_event_namespace_scope_2390.rs	ONCE	once: value computed once; no lock is held after init (Install the shared process gate exactly once:)
 tests/it_sqlite_a2a_coord/hooks_pre_store_namespace_scope_2390.rs	ONCE	once: value computed once; no lock is held after init
+tests/it_sqlite_a2a_coord/hooks_pre_store_namespace_scope_2390.rs	ONCE	once: value computed once; no lock is held after init (Install the process gate exactly once:)
 tests/it_sqlite_a2a_coord/http_bulk_pre_event_gate_2389.rs	ONCE	once: value computed once; no lock is held after init
 tests/it_sqlite_a2a_coord/http_pre_event_gate_1924.rs	ONCE	once: value computed once; no lock is held after init
 tests/it_sqlite_a2a_coord/signed_events_domain_cutoff_10074.rs	KEY	lock: foreign SigningKey type held in OnceLock; test fixture key, not a store-url env lock
@@ -711,6 +723,7 @@ tests/it_sqlite_kg_engine/curator_conserves_contradiction_g7.rs	AUDIT_DIR	once: 
 tests/it_sqlite_kg_engine/curator_conserves_contradiction_g7.rs	FLAG_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
 tests/it_sqlite_kg_engine/f53_claimed_vs_attested_e2e.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
 tests/it_sqlite_kg_engine/form_1_synthesis.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-wide mutex serialising K9 permission-rule mutation across the synthesis tests below (both the ...)
+tests/it_sqlite_kg_engine/form_1_synthesis.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Shared mutex serialising the two tests that read or assert on the process-global `SYNTHESIS_PROMPT_MAX_CHARS` ...)
 tests/it_sqlite_kg_engine/form_1_synthesis.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this test binary (and any spawned `ai-memory` child, which inherits the process env) to the ...)
 tests/it_sqlite_kg_engine/form_1_synthesis.rs	RT	once: value computed once; no lock is held after init
 tests/it_sqlite_kg_engine/form_1_synthesis.rs	_SCRATCH	once: value computed once; no lock is held after init (The OnceLock import is for tests that grow shared state;)

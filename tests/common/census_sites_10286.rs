@@ -81,6 +81,21 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "d44ee9d250790f9ba5d9b1ef45fcc0f0",
         "5ddeda4237f3b9488b1896dbf7e7fe76",
     ]),
+    ("crates/ai-memory-ml/src/embeddings.rs", &[
+        "4841b47f2ad5c2249e6508c91f98d959",
+        "674acfab181c37667143d69af4092519",
+        "674acfab181c37667143d69af4092519",
+        "138f23f7d749caa3b0f2ded88d72ede0",
+        "fb9897e86ca5d82781b0228125956fa3",
+    ]),
+    ("crates/ai-memory-ml/src/llm.rs", &[
+        "3cd3215da72bbe7c017f058132319393",
+        "6593acf831f3c9c4225b11aea1a43d2b",
+    ]),
+    ("crates/ai-memory-ml/src/reranker.rs", &[
+        "279d3f33831c7f9e48599d5a13a0fe33",
+        "5c78c8612245111eb6acb250f69f1d56",
+    ]),
     ("crates/ai-memory-security/src/agent_key_file.rs", &[
         "77db6a75783e4d07a78325d14c379f22",
         "77db6a75783e4d07a78325d14c379f22",
@@ -380,6 +395,14 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ]),
     ("crates/ai-memory-security/src/transit_encryption.rs", &[
         "22761753e9ac4052ce0be3c5ed99a741",
+    ]),
+    ("crates/ai-memory-store-postgres/src/postgres/delete_link_owner_9466_tests.rs", &[
+        "17a7196f0e3c32e7374fab53e2e45007",
+        "0cdb8d610d33640c0e33688087443754",
+    ]),
+    ("crates/ai-memory-store-postgres/src/postgres/tests_part2.rs", &[
+        "a989ace46c1e2e2df9900e6b5fb305c0",
+        "6bced02e10246b4e0fb290eb10dc85f1",
     ]),
     ("crates/ai-memory-test-support/src/proptest_guard.rs", &[
         "9a4c9e04fdce166621b29519f488e7dc",
@@ -1034,13 +1057,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/daemon_runtime_10292_tests.rs", &[
         "a6580e9398086bbe8cfed890ef918f89",
     ]),
-    ("src/embeddings.rs", &[
-        "4841b47f2ad5c2249e6508c91f98d959",
-        "674acfab181c37667143d69af4092519",
-        "674acfab181c37667143d69af4092519",
-        "138f23f7d749caa3b0f2ded88d72ede0",
-        "fb9897e86ca5d82781b0228125956fa3",
-    ]),
     ("src/enterprise_federation_posture/hardened_env_fixture_tests.rs", &[
         "062ce5dda8422008273dd0b5923b61d6",
         "062ce5dda8422008273dd0b5923b61d6",
@@ -1194,10 +1210,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "f177c03f9ad4d72d80f4d4b63cc81f85",
         "63a42e553d4977f3f9ab5636550c15d4",
         "d861b9fd57b7767e53859c2576ce8a6e",
-    ]),
-    ("src/llm.rs", &[
-        "3cd3215da72bbe7c017f058132319393",
-        "6593acf831f3c9c4225b11aea1a43d2b",
     ]),
     ("src/log_paths.rs", &[
         "6e226757abbbee1ed19aff65dba0989e",
@@ -1366,10 +1378,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/recover/nag.rs", &[
         "157ccf7e32bc7bd4c0309465ed230c2b",
     ]),
-    ("src/reranker.rs", &[
-        "279d3f33831c7f9e48599d5a13a0fe33",
-        "5c78c8612245111eb6acb250f69f1d56",
-    ]),
     ("src/storage/escalation_frame_reporting_8184_tests.rs", &[
         "ebe2900f3f65dbed0528e518c0653cfa",
         "ebe2900f3f65dbed0528e518c0653cfa",
@@ -1430,14 +1438,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "9b1ef96bb09f17747058f2bb57faab0d",
         "23209e694abed853b0c90e7aa8e0dad5",
         "d81c02e209cb644dc0a0b2d4201a54a6",
-    ]),
-    ("src/store/postgres/delete_link_owner_9466_tests.rs", &[
-        "17a7196f0e3c32e7374fab53e2e45007",
-        "0cdb8d610d33640c0e33688087443754",
-    ]),
-    ("src/store/postgres/tests_part2.rs", &[
-        "a989ace46c1e2e2df9900e6b5fb305c0",
-        "6bced02e10246b4e0fb290eb10dc85f1",
     ]),
     ("src/subscriptions/webhook_ssrf_8203_tests.rs", &[
         "a52e60385b61ac99ddeb82c1f2f87917",

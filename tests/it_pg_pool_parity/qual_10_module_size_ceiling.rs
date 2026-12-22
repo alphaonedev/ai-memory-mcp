@@ -1171,7 +1171,7 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // 2026-09-14 (#3718 review follow-up) — 42_500 -> 42_600: the seal-path sealed-rows guard
     // (`seal_content_guarded` + the connection-taking `seal_content_for_insert` / `UpsertSeal::seal`)
     // lands +58 net on this module; MEASURED 42_503 on ed23a3709, ceiling 42_600.
-    ("src/store/postgres.rs", 1_000), /* 2026-12-18 (#10749 Phase 3B): decomposed 42,700 LOC monolith into cohesive <= 1,000 LOC submodules under src/store/postgres/ (root ~900 LOC). */
+    ("crates/ai-memory-store-postgres/src/postgres.rs", 1_000), /* 2026-12-18 (#10749 Phase 3B): decomposed 42,700 LOC monolith into cohesive <= 1,000 LOC submodules under src/store/postgres/ (root ~900 LOC). */
     // 2026-06-10 (#1579 B7) — bumped 9_000 → 9_150: the
     // `db_mmap_size_bytes` knob (ENV_DB_MMAP_SIZE const +
     // StorageSection/ResolvedStorage fields + the resolve_storage env >

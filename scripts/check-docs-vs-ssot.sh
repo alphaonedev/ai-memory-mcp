@@ -468,7 +468,7 @@ CANONICAL_AGE_FLOOR="$(
     | grep -oE '[0-9]+\.[0-9]+\.[0-9]+$' \
     | head -1 || true
 )"
-AGE_VERSION_RS="src/store/postgres/age_version.rs"
+AGE_VERSION_RS="crates/ai-memory-store-postgres/src/postgres/age_version.rs"
 _rc=0; _resolved_age="$(resolve_src_file "$AGE_VERSION_RS")" || _rc=$?
 (( _rc == 2 )) && exit 1
 [[ "$_rc" -eq 0 ]] && AGE_VERSION_RS="$_resolved_age"

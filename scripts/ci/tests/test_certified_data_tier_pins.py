@@ -271,7 +271,7 @@ LINE_ALLOW = {
     ('changelog.d/7130.fixed.md',
      "The Certified postgres+AGE cells no longer fail with XX000 `failed to re-find shared lock object` on the shared native tier (#7130). Root cause: Apache AGE 1.8.0 (apache/age#2580) runs its parse hook on the ROLLBACK of an aborted transaction and, after a shared-invalidation reset, reads `pg_extension` there; the ROLLBACK fails with `ResourceOwnerEnlarge called after release started` and leaks fast-path locks into the backend's PGPROC, so every later connection on that slot fails until the server restarts. The tier now runs AGE 1.8.0 with the upstream fix (apache/age 06ce678) and a new cert cell, `tests/age_rollback_lock_leak_7130.rs`, reproduces the race on every run and fails if the certified install's AGE build lacks the fix. The cell races on a private, throwaway postmaster it builds from the certified install (same server build and AGE version as the tier, checked), so a red run can never poison a connection slot on the shared tier; under CI it fails when its prerequisites are missing instead of skipping. Deployments on stock AGE 1.8.0 are exposed to the same leak; the install-path requirement is tracked separately."):
         'historical #7130 changelog note describing the upstream AGE 1.8.0 lock-leak incident',
-    ('src/identity/replay.rs',
+    ('crates/ai-memory-security/src/identity/replay.rs',
      '// `dbstat`), PostgreSQL 18 235 bytes per row (`pg_total_relation_size`, heap'):
         'historical benchmark measurement comment on PG 18 row size',
     ('tests/it_pg_pool_kg_engine/age_rollback_lock_leak_7130.rs',
@@ -349,7 +349,7 @@ LINE_ALLOW = {
     ('docs/compliance/v1.0.0-DECLARATION.md',
      '| `memory_recall` hot, keyword (depth 1) | PostgreSQL 18.6 + AGE 1.8.0 + pgvector 0.8.6 | 80 | 160 | 300 | 2× the SQLite row *(no pooled postgres sample on this branch; the sqlite→postgres read-lane costs one network round trip per statement)* |'):
         'measured latency row of the PG 18.6 run, a dated measurement',
-    ('src/store/postgres/age_version.rs',
+    ('crates/ai-memory-store-postgres/src/postgres/age_version.rs',
      'age_version_boot_warning("1.8.0"),'):
         'test that a non-canonical AGE version warns at boot',
     ('scripts/ci/tests/test_ci_base_selector_8240.py',
@@ -817,7 +817,7 @@ def consumer_patterns(ssot):
         (".github/workflows/cert-postgres-age.yml", rf"{re.escape(age)}"),
         ("deploy/docker-1461/provision/10_build.sh", r"AGE_SOURCE_COMMIT=\$\{?AGE_SOURCE_COMMIT"),
         ("deploy/docker-1461/Dockerfile.pg-age-vector", r'rev-parse HEAD\)" = "\$\{AGE_SOURCE_COMMIT\}"'),
-        ("src/store/postgres/age_version.rs", rf'AGE_VERSION_CANONICAL: &str = "{re.escape(age)}"'),
+        ("crates/ai-memory-store-postgres/src/postgres/age_version.rs", rf'AGE_VERSION_CANONICAL: &str = "{re.escape(age)}"'),
     ]
     for rel in AGE_BUILDERS:
         rows.append((rel, rf"{re.escape(APPLIER)}[^\n]*--ssot[^\n]*--src"))

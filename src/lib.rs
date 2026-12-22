@@ -41,7 +41,7 @@ pub use ai_memory_core::SECS_PER_WEEK;
 /// surfaces that take milliseconds (e.g. postgres `statement_timeout`).
 /// `u64` matches the `*_timeout_secs` config field type; `i64`/`u128`
 /// callers cast at the use site like the `SECS_PER_*` family above.
-pub const MILLIS_PER_SEC: u64 = 1_000;
+pub use ai_memory_core::MILLIS_PER_SEC;
 
 /// Rounding factor for similarity/score values surfaced on wire
 /// responses (HTTP handlers + MCP tools) — `1000.0` keeps three
@@ -117,8 +117,7 @@ pub use ai_memory_security::REDACTED_PLACEHOLDER;
 /// and the #1781 postgres destructive-conversion guard
 /// (`PostgresStore::migrate_embedding_dim_for`). One spelling, per the pm-v3.1
 /// no-hardcoded-literal-duplication discipline.
-pub const SQL_COUNT_EMBEDDED_MEMORIES: &str =
-    "SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL";
+pub use ai_memory_core::SQL_COUNT_EMBEDDED_MEMORIES;
 
 /// Canonical corpus-size COUNT. v1.0.0 #2583 hoisted it here when the
 /// `/metrics` scrape path stopped calling `db::stats` (eight statements, of
@@ -666,7 +665,7 @@ pub use ai_memory_core::DEFAULT_NAMESPACE;
 /// tag used by the HTTP `kg_timeline` handler's #2096 identity gate AND the
 /// postgres SAL adapter's AGE-fallback WARN (`warn_age_fallback`). Hoisted to
 /// one named const (pm-v3.1 no-scattered-literals) so the string lives once.
-pub(crate) const OP_KG_TIMELINE: &str = "kg_timeline";
+pub(crate) use ai_memory_core::OP_KG_TIMELINE;
 
 /// Canonical operation identifier for the `clear_namespace_standard` surface —
 /// the shared tag used by the HTTP handler's #2131 identity gate AND the
@@ -698,42 +697,18 @@ pub use ai_memory_core::INBOX_NAMESPACE_PREFIX;
 pub use ai_memory_core::LEGACY_INBOX_NAMESPACE_PREFIX;
 
 /// Build the canonical inbox namespace for a target agent id.
-/// Returns `"_inbox/<target>"` formatted via the
-/// [`INBOX_NAMESPACE_PREFIX`] const. Use this in place of inline
-/// `format!("_inbox/{target}")` so a future rename of the prefix
-/// (or addition of validation, normalization, etc.) touches one
-/// place. Closes scanner E finding F-E5 (#1436).
-#[must_use]
-pub fn inbox_namespace(target_agent: &str) -> String {
-    format!("{INBOX_NAMESPACE_PREFIX}{target_agent}")
-}
+pub use ai_memory_core::inbox_namespace;
 
 /// v1.0.0 #3639 — metadata key that carries the caller's ORIGINAL notify
 /// title (the "subject" a recipient reads) on every inbox row.
-pub const INBOX_SUBJECT_META_KEY: &str = "subject";
+pub use ai_memory_core::INBOX_SUBJECT_META_KEY;
 
 /// v1.0.0 #3639 — how many leading characters of the row id the stored
 /// inbox title carries as its uniqueness suffix.
-pub const INBOX_TITLE_ID_CHARS: usize = 8;
+pub use ai_memory_core::INBOX_TITLE_ID_CHARS;
 
 /// v1.0.0 #3639 — the STORED title of an inbox row: `<subject> [<id prefix>]`.
-///
-/// Inbox rows are unique by construction. Before #3639 a repeated subject to
-/// the same recipient landed on the `(title, namespace)` upsert, which
-/// replaced the earlier body IN PLACE while keeping the FIRST sender's
-/// `metadata.agent_id` (loss plus impersonation on the durable A2A record)
-/// and handed both senders the same row id. Minting the stored title from
-/// the fresh row id means two deliveries can never share a key, every notify
-/// funnel on both backends inserts with the refuse-on-conflict arm, and the
-/// caller's subject is kept verbatim in `metadata.subject`. The subject part
-/// is bounded so the stored title never exceeds the validated title ceiling.
-#[must_use]
-pub fn inbox_stored_title(subject: &str, row_id: &str) -> String {
-    let prefix: String = row_id.chars().take(INBOX_TITLE_ID_CHARS).collect();
-    let budget = validate::MAX_TITLE_LEN.saturating_sub(INBOX_TITLE_ID_CHARS + 3);
-    let head: String = subject.trim().chars().take(budget).collect();
-    format!("{head} [{prefix}]")
-}
+pub use ai_memory_core::inbox_stored_title;
 
 pub mod approvals;
 // v0.7.0 WT-1-B — substrate-level atomisation engine. Decomposes

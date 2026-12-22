@@ -814,6 +814,9 @@ def _src_rel(rel):
 
 
 def _is_postgres_adapter(rel):
+    norm = rel.replace("\\", "/")
+    if norm.startswith("crates/ai-memory-store-postgres/src/"):
+        return True
     rel_in_src = _src_rel(rel)
     return (
         rel_in_src == "store/postgres.rs"
