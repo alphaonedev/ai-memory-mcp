@@ -286,7 +286,7 @@ impl McpTool for NotifyTool {
         "Send a message from the caller to another agent's inbox."
     }
     fn docs() -> &'static str {
-        "Send message to _messages/<target>. Sender = caller agent_id. Read via memory_inbox. Optional idempotency_key makes a retry return the first id (dedup_hit)."
+        "Send message to _inbox/<target>. Sender = caller agent_id. Read via memory_inbox. Optional idempotency_key makes a retry return the first id (dedup_hit)."
     }
     fn input_schema() -> Value {
         crate::mcp::tool_schema::input_schema_for::<NotifyRequest>()
@@ -334,7 +334,7 @@ impl McpTool for InboxTool {
         // is accepted for compatibility and narrows nothing; it is echoed
         // back so a caller can see what it sent. Pinned by
         // `tests/inbox_drain_not_touch_3730.rs`.
-        "Read _messages/<agent_id>: the messages the recipient has not yet \
+        "Read _inbox/<agent_id>: the messages the recipient has not yet \
          handled. Handled = deleted by the recipient (memory_delete); reads \
          never mark anything. unread_only is accepted for compatibility and \
          narrows nothing — every listed message is unhandled. access_count \
@@ -410,7 +410,7 @@ mod d1_5_986_tests {
     }
 
     /// #3362 — the generic caller-store reservation must not block the owning
-    /// notification funnel from delivering into `_messages/<target>`.
+    /// notification funnel from delivering into `_inbox/<target>`.
     #[test]
     fn notify_still_writes_its_owned_system_namespace_3362() {
         let conn = crate::storage::open(std::path::Path::new(":memory:"))

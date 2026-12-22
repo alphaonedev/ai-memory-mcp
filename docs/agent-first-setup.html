@@ -199,7 +199,7 @@ ai-memory doctor --posture enterprise-federation --json</code></pre>
   <table>
     <tr><th>Check</th><th>Expected Result</th></tr>
     <tr><td><code>ai-memory doctor --posture enterprise-federation --json</code></td><td>Exit <code>0</code>, <code>25/25 PASS</code>, <code>32/32</code> <code>asi-hard</code> knobs</td></tr>
-    <tr><td><code>GET /api/v1/health</code> &amp; <code>GET /.well-known/agent-card.json</code></td><td><code>HTTP 200</code>, <code>embedder_ready: true</code>, <code>federation_enabled: true</code></td></tr>
+    <tr><td><code>GET /api/v1/health</code> &amp; <code>GET /.well-known/agent-card.json</code> (with <code>x-api-key</code>)</td><td><code>HTTP 200</code>, <code>embedder_ready: true</code>, <code>federation_enabled: true</code> (agent card returns <code>401</code> unauthenticated under Posture P1)</td></tr>
     <tr><td>Signed vs. unsigned <code>POST /api/v1/memories</code></td><td>Signed: <code>201</code> + BLAKE3 <code>cid</code>; Unsigned: <code>403 ATTESTATION_FAILED</code></td></tr>
     <tr><td><code>POST /api/v1/kg/query</code></td><td><code>HTTP 200</code> (Apache AGE <code>memory_graph</code>)</td></tr>
     <tr><td><code>ai-memory rules check</code> on <code>/tmp/x</code></td><td><code>{"decision":"refuse","rule_id":"R001"}</code></td></tr>
