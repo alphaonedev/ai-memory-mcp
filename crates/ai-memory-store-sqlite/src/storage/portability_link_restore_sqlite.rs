@@ -54,24 +54,16 @@ pub fn write_restored_link(
     let Some(created_at) = s.created_at.filter(|c| !c.is_empty()) else {
         return Ok(LinkWrite::Refused(LINK_NO_CREATED_AT));
     };
-    crate::models::write_clock::WriteClock::from_caller(
-        crate::models::field_names::CREATED_AT,
-        created_at,
-    )
-    .map_err(|e| anyhow::anyhow!("{} refused: {e}", row.label(table)))?;
+    let check_clock = |field: &'static str, value: &str| {
+        crate::models::write_clock::WriteClock::from_caller(field, value)
+            .map_err(|e| anyhow::anyhow!("{} refused: {e}", row.label(table)))
+    };
+    check_clock(crate::models::field_names::CREATED_AT, created_at)?;
     if let Some(valid_from) = s.valid_from {
-        crate::models::write_clock::WriteClock::from_caller(
-            crate::models::field_names::VALID_FROM,
-            valid_from,
-        )
-        .map_err(|e| anyhow::anyhow!("{} refused: {e}", row.label(table)))?;
+        check_clock(crate::models::field_names::VALID_FROM, valid_from)?;
     }
     if let Some(valid_until) = s.valid_until {
-        crate::models::write_clock::WriteClock::from_caller(
-            crate::models::field_names::VALID_UNTIL,
-            valid_until,
-        )
-        .map_err(|e| anyhow::anyhow!("{} refused: {e}", row.label(table)))?;
+        check_clock(crate::models::field_names::VALID_UNTIL, valid_until)?;
     }
     let source_cid = match resolve_cid(conn, row, table, LinkEnd::Source)? {
         CidResolution::Value(cid) => cid,
@@ -84,8 +76,7 @@ pub fn write_restored_link(
     let archived_at = match table {
         LinkTable::Live => None,
         LinkTable::Archived { archived_at } => {
-            crate::models::write_clock::WriteClock::from_caller("archived_at", archived_at)
-                .map_err(|e| anyhow::anyhow!("{} refused: {e}", row.label(table)))?;
+            check_clock(crate::models::field_names::ARCHIVED_AT, archived_at)?;
             Some(archived_at.to_string())
         }
     };

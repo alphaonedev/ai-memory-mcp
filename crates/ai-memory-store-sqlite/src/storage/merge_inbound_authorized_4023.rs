@@ -154,7 +154,7 @@ pub fn merge_inbound_authorized(
                 // far-future timestamp. now + the attestation skew window.
                 let mut prepared = crate::models::clamp_inbound_updated_at(
                     sanitized,
-                    &chrono::Utc::now().to_rfc3339(),
+                    &crate::models::write_clock::WriteClock::now()?.canonical(),
                     crate::identity::attest::ATTEST_CREATED_AT_SKEW_SECS,
                 );
                 // #4218 — bound the peer's version against the local row.

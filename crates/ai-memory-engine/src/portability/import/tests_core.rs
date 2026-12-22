@@ -634,3 +634,49 @@ fn import_refuses_bad_archived_and_namespace_meta_clocks_and_keeps_legacy_bytes_
         .expect("count bad ns");
     assert_eq!(bad_count, 0);
 }
+
+#[test]
+fn import_refuses_bad_optional_archived_memory_clocks_10417() {
+    let src = fresh_conn("wc10417-opt-src-");
+    let dst = fresh_conn("wc10417-opt-dst-");
+    let cases = [
+        "original_expires_at",
+        "confidence_decayed_at",
+        "expires_at",
+        "valid_from",
+        "valid_until",
+    ];
+    for field in cases {
+        let mut env = build_full_envelope(&src, "src", "2026-07-14T00:00:00Z").expect("export");
+        let mut mem = memory_fixture(&format!("arch-opt-{field}"), "opt", "alice");
+        let mut original_expires_at = None;
+        match field {
+            "original_expires_at" => original_expires_at = Some("10000-01-01T00:00:00Z".into()),
+            "confidence_decayed_at" => {
+                mem.confidence_decayed_at = Some("not-a-clock".into());
+            }
+            "expires_at" => mem.expires_at = Some("9".repeat(65)),
+            "valid_from" => mem.valid_from = Some("10000-01-01T00:00:00Z".into()),
+            "valid_until" => mem.valid_until = Some("not-a-clock".into()),
+            _ => unreachable!(),
+        }
+        env.archived_memories
+            .push(crate::portability::dto::ArchivedMemoryDto {
+                memory: mem,
+                archived_at: "2026-07-15T00:00:00Z".into(),
+                archive_reason: "ttl".into(),
+                embedding: None,
+                embedding_dim: None,
+                embedding_space: None,
+                original_tier: None,
+                original_expires_at,
+                atomised_into: None,
+                atom_of: None,
+                mentioned_entity_id: None,
+                kind_provenance: None,
+            });
+        let report = import_full_envelope(&dst, &env, &opts_trusted()).expect("per-row skip");
+        assert_eq!(report.invalid_skipped, 1, "field {field} must be skipped");
+        assert_eq!(report.archived_memories, 0, "field {field} must not land");
+    }
+}

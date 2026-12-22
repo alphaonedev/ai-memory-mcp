@@ -34,7 +34,7 @@ pub fn forget(
     let result = (|| -> Result<usize> {
         if archive {
             // Archive matching memories before deletion.
-            let now = Utc::now().to_rfc3339();
+            let now = crate::models::write_clock::WriteClock::now()?.canonical();
             if let Some(pat) = pattern {
                 let fts_query = forget_fts_query(pat)?;
                 let tier_str = tier.map(|t| t.as_str().to_string());
@@ -113,7 +113,7 @@ pub fn forget(
         // to the same row set. Runs only when `archive` so a hard
         // (non-recoverable) forget keeps its documented edge-loss.
         if archive {
-            let now = Utc::now().to_rfc3339();
+            let now = crate::models::write_clock::WriteClock::now()?.canonical();
             if let Some(pat) = pattern {
                 let fts_query = forget_fts_query(pat)?;
                 let tier_str = tier.map(|t| t.as_str().to_string());
@@ -184,7 +184,7 @@ pub fn forget(
             pattern,
             tier,
             None,
-            &Utc::now().to_rfc3339(),
+            &crate::models::write_clock::WriteClock::now()?.canonical(),
             // No caller → no owner clause; the posture is irrelevant.
             crate::identity::owner_stamp::UnstampedMutationMode::Warn,
         )?;
@@ -532,7 +532,7 @@ pub fn forget_for_caller(
         }
         if archive {
             // Archive matching memories before deletion.
-            let now = Utc::now().to_rfc3339();
+            let now = crate::models::write_clock::WriteClock::now()?.canonical();
             if let Some(pat) = pattern {
                 let fts_query = forget_fts_query(pat)?;
                 let tier_str = tier.map(|t| t.as_str().to_string());
@@ -608,7 +608,7 @@ pub fn forget_for_caller(
         // carried into the victim-id subquery so the snapshot pins to the same
         // owner-scoped row set as the DELETE. Runs only when `archive`.
         if archive {
-            let now = Utc::now().to_rfc3339();
+            let now = crate::models::write_clock::WriteClock::now()?.canonical();
             if let Some(pat) = pattern {
                 let fts_query = forget_fts_query(pat)?;
                 let tier_str = tier.map(|t| t.as_str().to_string());
@@ -681,7 +681,7 @@ pub fn forget_for_caller(
             pattern,
             tier,
             Some(caller),
-            &Utc::now().to_rfc3339(),
+            &crate::models::write_clock::WriteClock::now()?.canonical(),
             mode,
         )?;
 

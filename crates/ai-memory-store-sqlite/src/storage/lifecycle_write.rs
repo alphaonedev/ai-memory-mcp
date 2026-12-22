@@ -162,6 +162,8 @@ mod write_clock_10416_tests {
 
     #[test]
     fn fixed_10416_storage_sites_do_not_call_raw_now_to_rfc3339() {
+        let needle_utc = concat!("Utc::now().", "to_rfc3339()");
+        let needle_now = concat!("now.", "to_rfc3339()");
         for (name, src) in [
             (
                 "versioned_update_txn.rs",
@@ -170,12 +172,35 @@ mod write_clock_10416_tests {
             ("decontaminate.rs", include_str!("decontaminate.rs")),
             ("lifecycle_write.rs", include_str!("lifecycle_write.rs")),
             ("update_delete.rs", include_str!("update_delete.rs")),
+            ("crud_read.rs", include_str!("crud_read.rs")),
+            ("archive_restore.rs", include_str!("archive_restore.rs")),
+            ("archive_undo.rs", include_str!("archive_undo.rs")),
+            ("forget_ops.rs", include_str!("forget_ops.rs")),
+            (
+                "namespace_standards.rs",
+                include_str!("namespace_standards.rs"),
+            ),
+            ("gc_stats.rs", include_str!("gc_stats.rs")),
+            (
+                "merge_inbound_authorized_4023.rs",
+                include_str!("merge_inbound_authorized_4023.rs"),
+            ),
+            (
+                "pending_approve_execute_4025.rs",
+                include_str!("pending_approve_execute_4025.rs"),
+            ),
+            ("links.rs", include_str!("links.rs")),
         ] {
-            let needle = concat!("Utc::now().", "to_rfc3339()");
-            assert!(
-                !src.contains(needle),
-                "#10416 regression: {name} must use WriteClock::now()?.canonical(), not {needle}"
-            );
+            for (idx, line) in src.lines().enumerate() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                assert!(
+                    !line.contains(needle_utc) && !line.contains(needle_now),
+                    "#10416 regression: {name}:{} must use WriteClock::now()?.canonical(): {line}",
+                    idx + 1
+                );
+            }
         }
     }
 }

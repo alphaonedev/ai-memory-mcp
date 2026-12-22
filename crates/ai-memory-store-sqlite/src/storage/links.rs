@@ -372,7 +372,7 @@ pub fn create_link_signed_with_window(
                 payload_hash: crate::signed_events::payload_hash(&cbor),
                 signature: signature.clone(),
                 attest_level: attest_level.to_string(),
-                timestamp: Utc::now().to_rfc3339(),
+                timestamp: crate::models::write_clock::WriteClock::now()?.canonical(),
                 ..crate::signed_events::SignedEvent::default()
             };
             let anchor = crate::signed_events::append_signed_event_no_tx(conn, &event)
@@ -578,15 +578,13 @@ pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &
     // (fail-closed, but FALSE). A peer-SUPPLIED value is still preserved
     // byte-identical below: the receiver must never rewrite an attested claim.
     let now = crate::models::write_clock::WriteClock::now()?.canonical();
-    // #10430 — fail closed on unparseable, overlong, or out-of-range peer
-    // timestamps while preserving valid peer-supplied bytes verbatim so
-    // `memory_verify` (H4) can re-derive the signed payload from the row.
-    if !link.created_at.is_empty() {
-        crate::models::write_clock::WriteClock::from_caller(
-            crate::models::field_names::CREATED_AT,
-            &link.created_at,
-        )?;
-    }
+    // #10430 / W1-M1 — fail closed on empty, unparseable, overlong, or
+    // out-of-range peer timestamps while preserving valid peer-supplied bytes
+    // verbatim so `memory_verify` (H4) can re-derive the signed payload from the row.
+    crate::models::write_clock::WriteClock::from_caller(
+        crate::models::field_names::CREATED_AT,
+        &link.created_at,
+    )?;
     if let Some(vf) = link.valid_from.as_deref() {
         crate::models::write_clock::WriteClock::from_caller(
             crate::models::field_names::VALID_FROM,
@@ -602,11 +600,7 @@ pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &
     // Preserve peer's `valid_from` byte-identical so `memory_verify`
     // (H4) can re-derive the signed payload from the stored row.
     let valid_from = link.valid_from.clone().unwrap_or_else(|| now.clone());
-    let created_at = if link.created_at.is_empty() {
-        now
-    } else {
-        link.created_at.clone()
-    };
+    let created_at = link.created_at.clone();
 
     let inserted = conn.execute(
         "INSERT OR IGNORE INTO memory_links \
@@ -663,7 +657,7 @@ pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &
                     payload_hash: crate::signed_events::payload_hash(&cbor),
                     signature: link.signature.clone(),
                     attest_level: attest_level.to_string(),
-                    timestamp: Utc::now().to_rfc3339(),
+                    timestamp: crate::models::write_clock::WriteClock::now()?.canonical(),
                     ..crate::signed_events::SignedEvent::default()
                 };
                 if let Err(e) = crate::signed_events::append_signed_event(conn, &event) {
@@ -948,6 +942,10 @@ mod write_clock_10430_tests {
         let mut bad_ca = base.clone();
         bad_ca.created_at = "garbage".into();
         assert!(create_link_inbound(&conn, &bad_ca, "unsigned").is_err());
+
+        let mut empty_ca = base.clone();
+        empty_ca.created_at = String::new();
+        assert!(create_link_inbound(&conn, &empty_ca, "unsigned").is_err());
 
         create_link_inbound(&conn, &base, "unsigned").expect("valid legacy Z bytes allowed");
         let (c, vf): (String, String) = conn

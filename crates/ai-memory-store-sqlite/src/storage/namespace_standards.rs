@@ -36,7 +36,7 @@ pub fn set_namespace_standard(
         // inheritance. Refuse the write rather than persist a wrong chain.
         None => auto_detect_parent(conn, namespace)?,
     };
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     // #4492 — the chain-depth admission and the row in ONE write transaction.
     connection::in_write_txn(conn, || {
         bind_chain_depth::admit_bind(conn, namespace, resolved_parent.as_deref())?;
