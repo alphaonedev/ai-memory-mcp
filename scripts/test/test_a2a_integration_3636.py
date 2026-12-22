@@ -43,7 +43,8 @@ class Integration3636(unittest.TestCase):
                          'allowed_sender_agent_ids', 'peer_not_enrolled',
                          'deferred-audit spool ancestor permits untrusted rename',
                          'named_curve', '#3631', '#3635', '#3473',
-                         'self-continuation', 'deduplicate', 'debounce', 'X-API-Key: $API_KEY']:
+                         'self-continuation', 'deduplicate', 'debounce',
+                         'header = "X-API-Key: %s"']:
             self.assertIn(required, guide)
 
     def test_3636_pages_examples_match_markdown(self):
@@ -66,7 +67,7 @@ class Integration3636(unittest.TestCase):
                     self.assertIn('a2a-integration.html', nav, str(path))
         atlas = (ROOT / 'docs/a2a-messaging.html').read_text()
         self.assertIn('a2a-integration.html', atlas)
-        self.assertIn('wake-hub.md', atlas)
+        self.assertIn('wake-hub.html', atlas)
 
 class ShellGate3636(unittest.TestCase):
     def exercise(self, mode):

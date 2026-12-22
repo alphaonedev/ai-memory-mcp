@@ -51,13 +51,6 @@ impl PostgresStore {
         if let Some(wt) = why_trace.filter(|s| !s.trim().is_empty()) {
             metadata[crate::models::vocab::META_KEY_WHY_TRACE] = serde_json::json!(wt);
         }
-        // #8444 - system-stamped provenance lands at memory formation, never
-        // via a post-hoc patch. Stamps overwrite any same-named key.
-        if let Some(stamp) = system_metadata {
-            for (k, v) in stamp {
-                metadata[k.as_str()] = v.clone();
-            }
-        }
         // #8443: the payload is the sender's content, not the recipient's
         // (parity with the MCP notify funnel). A note to self is owner content.
         if ctx.agent_id != target_agent {
@@ -65,6 +58,14 @@ impl PostgresStore {
                 &mut metadata,
                 &crate::role_grounding::ContentPrincipal::from_agent_id_or_unknown(&ctx.agent_id),
             );
+        }
+        // #8444/#8682 - system-stamped provenance lands at memory formation,
+        // never via a post-hoc patch. Applied after the #8443 sender stamp so
+        // system stamps always win over any same-named key.
+        if let Some(stamp) = system_metadata {
+            for (k, v) in stamp {
+                metadata[k.as_str()] = v.clone();
+            }
         }
         let mem = Memory {
             id: row_id,
