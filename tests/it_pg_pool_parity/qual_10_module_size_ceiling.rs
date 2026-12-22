@@ -1955,7 +1955,7 @@ const DECOMPOSED_HANDLER_DIR_CEILINGS: &[(&str, usize, usize)] = &[
     ("memories", 6, 850),
     ("postgres_gate", 5, 950),
     ("route_1111", 6, 750),
-    ("tests", 17, 1_450),
+    ("tests", 16, 1_450),
 ];
 
 #[test]

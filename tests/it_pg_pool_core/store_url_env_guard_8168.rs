@@ -7301,7 +7301,7 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "crates/ai-memory-http/src/identity_binding.rs",
         "CERT_PROVEN_PRINCIPAL",
     ),
-    ("crates/ai-memory-http/src/mod.rs", "LOCK"),
+    ("crates/ai-memory-http/src/lib.rs", "LOCK"),
     ("crates/ai-memory-http/src/read_pool.rs", "REGISTRY"),
     (
         "crates/ai-memory-http/src/tests/harness.rs",
