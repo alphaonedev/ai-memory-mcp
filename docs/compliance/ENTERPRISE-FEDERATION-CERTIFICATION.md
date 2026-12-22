@@ -2762,7 +2762,6 @@ ruling, ratified under adversarial review.
 - path: src/federation/receive/legacy.rs
 - path: src/federation/receive/mod.rs
 - path: src/federation/receive/sal.rs
-- path: src/federation/receive/tests.rs
 - path: src/federation/receive_auth/flags.rs
 - path: src/federation/receive_auth/lanes.rs
 - path: src/federation/receive_auth/mod.rs
@@ -2780,7 +2779,6 @@ ruling, ratified under adversarial review.
 - path: src/federation/sync/mod.rs
 - path: src/federation/sync/transport.rs
 - path: src/federation/sync_daemon_push.rs
-- path: src/federation/tests/catchup.rs
 - path: src/federation/tests/config_and_mtls.rs
 - path: src/federation/tests/mod.rs
 - path: src/federation/tests/quorum_broadcast.rs

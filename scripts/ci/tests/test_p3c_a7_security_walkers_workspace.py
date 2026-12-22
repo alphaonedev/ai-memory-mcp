@@ -718,8 +718,10 @@ class Test11MigrationLadder(_WorkspaceCase):
     def _all_sql_refs(self) -> str:
         pat = re.compile(r"migrations/(?:sqlite|postgres)/[0-9]{4}_[A-Za-z0-9_]+\.sql")
         refs = set()
-        for p in (REPO_ROOT / SRC_NAME).rglob("*.rs"):
-            refs.update(pat.findall(p.read_text(encoding="utf-8", errors="replace")))
+        for root_dir in (REPO_ROOT / SRC_NAME, REPO_ROOT / CRATES_NAME):
+            if root_dir.is_dir():
+                for p in root_dir.rglob("*.rs"):
+                    refs.update(pat.findall(p.read_text(encoding="utf-8", errors="replace")))
         return "\n".join(f"// {ref}" for ref in sorted(refs)) + "\n"
 
     def _run(self, tree: Path):
