@@ -426,11 +426,49 @@ pub async fn handle_rule_list_http(
 /// surfaces as 500 via the substrate primitive).
 pub async fn handle_check_agent_action_http(
     State(app): State<AppState>,
-    _headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
+    // #10789 — derive and enforce the caller from HTTP identity headers
+    // instead of discarding `_headers` and letting a self-asserted
+    // `body.agent_id` select the governance/audit subject.
+    let caller = match crate::handlers::identity_binding::admit_idor_identity(
+        &app.enrolled_agent_keys,
+        app.http_identity_mode,
+        &headers,
+        "check_agent_action",
+    ) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
+    };
+    if let Some(body_agent) = body
+        .get(crate::mcp::param_names::AGENT_ID)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        if let Err(e) = crate::validate::validate_agent_id(body_agent) {
+            return err_response(crate::errors::msg::invalid("agent_id", e));
+        }
+        if body_agent != caller {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error": crate::errors::msg::AGENT_ID_BODY_MISMATCH})),
+            )
+                .into_response();
+        }
+    }
+    let Some(kind) = body
+        .get(crate::mcp::param_names::KIND)
+        .and_then(Value::as_str)
+    else {
+        return err_response("kind is required".to_string());
+    };
+    let action = match crate::mcp::tools::check_agent_action::build_action(kind, &body) {
+        Ok(action) => action,
+        Err(e) => return err_response(e),
+    };
     let lock = app.db.lock().await;
-    let result = crate::mcp::handle_check_agent_action(&lock.0, &body);
+    let result = crate::mcp::tools::check_agent_action::run_check(&lock.0, &caller, kind, &action);
     drop(lock);
     match result {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),

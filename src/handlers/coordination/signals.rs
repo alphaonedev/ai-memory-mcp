@@ -87,6 +87,15 @@ pub async fn send_signal(
         )
             .into_response();
     }
+    // #10800 — parity with MCP `handle_signal_send`: refuse blank, over-size,
+    // or control-char subjects before signing, quota charge, write or fan-out.
+    if let Err(e) = crate::coordination_guard::require_text(
+        crate::mcp::param_names::SUBJECT,
+        &body.subject,
+        crate::coordination_guard::MAX_TEXT_FIELD_BYTES,
+    ) {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response();
+    }
     let now = chrono::Utc::now().timestamp();
     // #3011 — wire `signals.expires_at` from an optional `ttl_secs` (validated +
     // overflow-checked), so the gc pruner can reap the caller-declared-ephemeral

@@ -444,6 +444,8 @@ mod d1_6_987_tests {
         ),
         // #3011 — optional signal TTL, wiring `signals.expires_at`.
         ("memory_signal_send", &["ttl_secs"]),
+        // #10785 — optional unread filter (`read_at IS NULL`) on `memory_signal_inbox`.
+        ("memory_signal_inbox", &["unread_only"]),
         // ------------------------------------------------------------------
         // #3171 (2026-08-22) — tool-contract audit. Every name below was
         // ALREADY HONOURED by its handler (`params["<name>"]`) but was absent
@@ -542,6 +544,16 @@ mod d1_6_987_tests {
     /// already sends is exactly the kind of unannounced contract change this
     /// pin exists to prevent.
     const PROPERTY_REMOVALS: &[(&str, &[&str])] = &[];
+
+    /// #10786 — per-tool `inputSchema.required` relaxations (required -> optional)
+    /// against the immutable pre-D1.6 snapshot. Strictly backward-compatible:
+    /// callers that still supply the field continue to work, while callers are
+    /// no longer forced to send a value the handler resolves server-side.
+    const REQUIRED_RELAXATIONS: &[(&str, &[&str])] = &[
+        // #10786 — `from_agent` is resolved server-side from the signing
+        // keypair or caller identity and discarded on local send (#2996).
+        ("memory_signal_send", &["from_agent"]),
+    ];
 
     /// #3171 — tools whose long-form `docs()` text was deliberately
     /// CORRECTED against the immutable pre-D1.6 snapshot.
@@ -886,10 +898,13 @@ mod d1_6_987_tests {
             let got = post_req
                 .get(name)
                 .unwrap_or_else(|| panic!("post-D1.6 missing tool {name}"));
-            assert_eq!(
-                got, want,
+            let added: Vec<&String> = got.difference(want).collect();
+            let removed: BTreeSet<&str> = want.difference(got).map(String::as_str).collect();
+            let expected_removed = lookup_exception(REQUIRED_RELAXATIONS, name);
+            assert!(
+                added.is_empty() && removed == expected_removed,
                 "post-D1.6 {name}.inputSchema.required drifted; \
-                 the D1.6 allowed-diffs do NOT permit required-set changes"
+                 added = {added:?}, removed = {removed:?} (allowed relaxations = {expected_removed:?})"
             );
         }
     }

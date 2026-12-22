@@ -57,10 +57,22 @@ fn signal_send_schema_requires_core_fields() {
         .and_then(Value::as_array)
         .expect("required is an array");
     let required_names: Vec<&str> = required.iter().filter_map(Value::as_str).collect();
-    for name in &["namespace", "from_agent", "subject"] {
+    for name in &["namespace", "subject"] {
         assert!(
             required_names.contains(name),
             "required must include {name}"
         );
     }
+    assert!(
+        !required_names.contains(&"from_agent"),
+        "from_agent must be optional (#10786); sender identity is resolved server-side"
+    );
+    let props = obj
+        .get("properties")
+        .and_then(Value::as_object)
+        .expect("properties is an object");
+    assert!(
+        props.contains_key("from_agent"),
+        "from_agent stays advertised as optional for wire compatibility"
+    );
 }
