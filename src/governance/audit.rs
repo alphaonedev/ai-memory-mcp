@@ -72,13 +72,11 @@ mod verify;
 mod writer;
 
 pub(crate) use self::constants::AUDIT_TRACE_TARGET;
-use std::io::{BufRead, BufReader};
-use std::path::Path;
-
-use ed25519_dalek::VerifyingKey;
-
 use self::constants::AUDIT_WATERMARK_PAYLOAD_VERSION;
 use self::payload::live_sink_dir;
+use ed25519_dalek::VerifyingKey;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
 
 pub use self::chain::FORENSIC_LOCK_BUDGET;
 pub use self::constants::{
