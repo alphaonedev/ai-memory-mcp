@@ -138,6 +138,7 @@ TRIM_TAIL = re.compile(r"[#?:\s].*$")
 PLACEHOLDER = re.compile(r"\{[^}]*\}|%[sd]")
 CHAIN = re.compile(r'(?:(?:Path|PathBuf)::(?:new|from)|\.join|\.push)\(\s*' + STRING + r'\s*\)'
                    r'(?:\s*\.(?:join|push)\(\s*' + STRING + r'\s*\))*')
+MAP_GET = re.compile(r'\.get\(\s*' + STRING + r'\s*\)')
 GLOB_STEM = re.compile(r"([A-Za-z0-9_.@+/-]+)/[*?\[]")
 # A Rust file runs scripts only when it can spawn a process.
 EXEC_MARK = re.compile(r"Command\b|process::")
@@ -201,9 +202,13 @@ def candidates_of(text: str, is_rust: bool,
         # of a longer path (.join("docs").join("integrations")), not a root walk.
         chained = [(m.start(), m.end()) for m in CHAIN.finditer(text)
                    if len(RUST_LITERAL.findall(m.group(0))) > 1]
+        # A bare key inside `.get("docs")` / `.get("tools")` is a JSON/map lookup,
+        # not a top-level directory walk root.
+        map_gets = [(m.start(), m.end()) for m in MAP_GET.finditer(text)]
         for match in RUST_LITERAL.finditer(text):
             item = match.group(1)
             in_chain = any(lo <= match.start() < hi for lo, hi in chained)
+            in_map_get = any(lo <= match.start() < hi for lo, hi in map_gets)
             fragments = [f for f in PLACEHOLDER.split(item) if f]
             templated = len(fragments) != 1 or fragments[0] != item
             for fragment in fragments:
@@ -214,7 +219,7 @@ def candidates_of(text: str, is_rust: bool,
                         if "/" in word or NAME_MARK in word:
                             add(word, False)
                 else:
-                    add(fragment, templated or (fragment in top_dirs and not in_chain))
+                    add(fragment, templated or (fragment in top_dirs and not in_chain and not in_map_get))
         for match in CHAIN.finditer(text):
             parts = [normalise(p) for p in RUST_LITERAL.findall(match.group(0))]
             add("/".join(p for p in parts if p), True)

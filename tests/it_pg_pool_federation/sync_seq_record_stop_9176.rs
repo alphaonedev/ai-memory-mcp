@@ -271,7 +271,9 @@ fn mentions_ident(line: &str, name: &str) -> bool {
 fn call_sites(name: &str) -> Vec<String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    walk_rs(&root.join("src"), &mut files);
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(root) {
+        walk_rs(&ws_src, &mut files);
+    }
     files.sort();
     let mut sites = Vec::new();
     for f in &files {

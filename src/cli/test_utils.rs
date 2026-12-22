@@ -82,8 +82,8 @@ use std::path::{Path, PathBuf};
 /// `unsafe` env-var write happens exactly once per test binary.
 pub fn ensure_no_config_env() {
     static INIT: std::sync::Once = std::sync::Once::new();
-    let _ = crate::identity::test_key_dir::install();
     INIT.call_once(|| {
+        let _ = crate::identity::test_key_dir::install();
         // SAFETY: `std::env::set_var` is `unsafe` on the 2024 edition
         // because env mutation is process-global. We gate it through
         // `Once` so it runs at most once per test binary, before any

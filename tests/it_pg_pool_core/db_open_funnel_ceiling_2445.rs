@@ -410,7 +410,7 @@ fn both_backends_gate_before_their_bootstrap_ddl_2445() {
     // ---- postgres: connect bootstrap ----
     let pg_all = crate::pg_sources::pg_adapter_concat();
     let pg_guard = pg_all
-        .find("crate::store::sal_schema::evaluate_schema_guard(")
+        .find("ai_memory_sal::sal_schema::evaluate_schema_guard(")
         .expect("postgres connect bootstrap must call the downgrade guard");
     let pg_bootstrap = pg_all
         .find("sqlx::raw_sql(&init_sql)")
@@ -456,18 +456,21 @@ fn a_parent_declared_test_module_is_not_production_4200() {
             "#[cfg(test)]\nmod x;\nmod y;\n".to_string(),
         ),
         (
-            "src/store/sqlite/x.rs".to_string(),
+            "crates/ai-memory-store-sqlite/src/sqlite/x.rs".to_string(),
             "fn t() { let c = rusqlite::Connection::open(p); }\n".to_string(),
         ),
         (
-            "src/store/sqlite/y.rs".to_string(),
+            "crates/ai-memory-store-sqlite/src/sqlite/y.rs".to_string(),
             "fn p() { let c = rusqlite::Connection::open(p); }\n".to_string(),
         ),
     ];
     let test_only = cfg_test_modules::cfg_test_declared_files(&files);
-    assert!(test_only.contains("src/store/sqlite/x.rs"), "{test_only:?}");
     assert!(
-        !test_only.contains("src/store/sqlite/y.rs"),
+        test_only.contains("crates/ai-memory-store-sqlite/src/sqlite/x.rs"),
+        "{test_only:?}"
+    );
+    assert!(
+        !test_only.contains("crates/ai-memory-store-sqlite/src/sqlite/y.rs"),
         "{test_only:?}"
     );
     // The pre-#4200 read counted the declared test module as production.

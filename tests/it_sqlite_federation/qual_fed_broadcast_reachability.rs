@@ -121,14 +121,19 @@ fn issue_2391_every_broadcast_quorum_fn_has_a_production_caller() {
         broadcasts.len(),
     );
 
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let _src = pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN);
     let mut production = Vec::new();
-    collect_production_sources(
-        &pathpin::pin_rs_root(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            pathpin::SRC_RS_MIN,
-        ),
-        &mut production,
-    );
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(root) {
+        if ws_src
+            .parent()
+            .and_then(|p| p.file_name())
+            .is_some_and(|n| n == "ai-memory-federation")
+        {
+            continue;
+        }
+        collect_production_sources(&ws_src, &mut production);
+    }
     assert!(
         !production.is_empty(),
         "no production sources scanned — the test must run from the crate root"

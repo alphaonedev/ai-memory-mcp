@@ -209,7 +209,9 @@ fn the_census_scan_sees_a_dial_and_ignores_a_comment_9638() {
 fn every_wake_plane_dialer_goes_through_the_shared_preflight_9638() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    rust_files(&root.join("src"), &mut files);
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(root) {
+        rust_files(&ws_src, &mut files);
+    }
     assert!(files.len() > 100, "the scan must really walk src");
 
     let mut offenders = Vec::new();

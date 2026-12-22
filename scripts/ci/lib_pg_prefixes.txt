@@ -4,5 +4,7 @@ curator::bench_6043_tests::bench_6043_postgres_default_threshold_shrinks_and_rol
 curator::compaction
 daemon_runtime::cov_boot_degrade_arms_3521::curator_store_handle_connects_postgres_without_an_embedder
 failure_hook_tests
+pg_test_pool
+postgres::
 store::postgres
 test_support

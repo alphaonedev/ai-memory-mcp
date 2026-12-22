@@ -80,11 +80,12 @@ macro_rules! store_sub {
     };
 }
 
-const STORAGE_MOD: &str = storage_sub!("mod.rs");
+const STORAGE_MOD: &str = "crates/ai-memory-store-sqlite/src/storage/mod.rs";
+const STORAGE_SYNC_HEALTH: &str = "crates/ai-memory-store-sqlite/src/storage/sync_health.rs";
 const STORAGE_LIFECYCLE_TESTS: &str = storage_sub!("lifecycle_erasure_tests.rs");
 const STORE_TRAITS_FEDERATION: &str = "crates/ai-memory-sal/src/traits/federation.rs";
 const STORE_TRAITS_PULL_READ_TESTS: &str = store_sub!("traits/pull_read_tests.rs");
-const SQLITE_TRAIT_IMPL: &str = store_sub!("sqlite/trait_impl.rs");
+const SQLITE_TRAIT_IMPL: &str = "crates/ai-memory-store-sqlite/src/sqlite/trait_impl.rs";
 
 const PINNED_READ_SITES: &[(&str, usize, &str)] = &[
     // --- serve (funnelled through admit_rows) ---
@@ -102,8 +103,13 @@ const PINNED_READ_SITES: &[(&str, usize, &str)] = &[
     // --- store definitions ---
     (
         STORAGE_MOD,
-        14,
-        "the SQLite read definitions (including PR-P1-8 cursor tie-break variant memories_updated_since_cursor_counted) and their unit tests",
+        3,
+        "pub use re-exports of the 3 SQLite pull-read functions from storage::sync_health",
+    ),
+    (
+        STORAGE_SYNC_HEALTH,
+        5,
+        "the SQLite read definitions (including PR-P1-8 cursor tie-break variant memories_updated_since_cursor_counted)",
     ),
     (
         STORAGE_LIFECYCLE_TESTS,
@@ -159,16 +165,6 @@ const PINNED_READ_SITES: &[(&str, usize, &str)] = &[
 /// Storage submodule pull-read sites (relative to the `src` root, joined at
 /// check time so `check_src_path_literals` stays at or below baseline).
 const PINNED_STORAGE_READ_SITES: &[(&str, usize, &str)] = &[
-    (
-        "storage/mod.rs",
-        3,
-        "pub use re-exports of the 3 SQLite pull-read functions from storage::sync_health",
-    ),
-    (
-        "storage/sync_health.rs",
-        5,
-        "the SQLite read definitions (including PR-P1-8 cursor tie-break variant memories_updated_since_cursor_counted)",
-    ),
     (
         "storage/mod_tests/part_01_tests.rs",
         6,

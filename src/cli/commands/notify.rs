@@ -152,8 +152,14 @@ pub fn cmd_notify(
     cli_agent_id: Option<&str>,
     out: &mut CliOutput<'_>,
 ) -> Result<()> {
-    let stdin = std::io::stdin();
-    cmd_notify_with_stdin(db_path, args, app_config, cli_agent_id, stdin.lock(), out)
+    cmd_notify_with_stdin(
+        db_path,
+        args,
+        app_config,
+        cli_agent_id,
+        std::io::stdin(),
+        out,
+    )
 }
 
 fn cmd_notify_with_stdin(

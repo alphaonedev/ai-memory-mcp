@@ -139,10 +139,15 @@ fn kg_query_by_source_uri(
     limit: Option<usize>,
     as_agent: Option<&str>,
     caller: Option<&str>,
-) -> Result<Value, String> {
-    validate::validate_source_uri(uri).map_err(|e| e.to_string())?;
-    let roots = db::list_by_source_uri(conn, uri, namespace, limit, as_agent, caller)
-        .map_err(|e| crate::error_text::mcp_foreign_err("validate_source_uri", e))?;
+) -> anyhow::Result<Value> {
+    validate::validate_source_uri(uri)?;
+    let roots =
+        db::list_by_source_uri(conn, uri, namespace, limit, as_agent, caller).map_err(|e| {
+            anyhow::anyhow!(
+                "{}",
+                crate::error_text::mcp_foreign_err("validate_source_uri", e)
+            )
+        })?;
     // #3386 — run the CANONICAL in-process predicate on this path too, so
     // the two traversal paths agree row-for-row. The SQL
     // `visibility_clause` above is prefix-keyed; `node_visible` carries the
@@ -254,7 +259,8 @@ pub fn handle_kg_query(conn: &rusqlite::Connection, params: &Value) -> Result<Va
         .map(str::trim)
         .filter(|s| !s.is_empty());
     if let Some(uri) = by_source_uri {
-        return kg_query_by_source_uri(conn, uri, namespace, limit, as_agent, caller.as_deref());
+        return kg_query_by_source_uri(conn, uri, namespace, limit, as_agent, caller.as_deref())
+            .map_err(|e| e.to_string());
     }
 
     kg_query_from_source(

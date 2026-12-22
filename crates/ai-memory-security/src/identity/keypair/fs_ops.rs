@@ -402,7 +402,7 @@ pub fn write_with_mode_durable(
     // leave `path` exactly as it was.
     let commit = || -> io::Result<()> {
         file.write_all(bytes)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(injected) = crate::durability::snapshot_fs::seam::on_step(
             crate::durability::snapshot_fs::seam::Step::FileSync,
             &staged,
@@ -411,7 +411,7 @@ pub fn write_with_mode_durable(
         }
         file.sync_all()?;
         drop(file);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(injected) = crate::durability::snapshot_fs::seam::on_step(
             crate::durability::snapshot_fs::seam::Step::Rename,
             path,
@@ -730,7 +730,7 @@ pub fn write_with_mode_durable(
         .open(&staged)?;
     let commit = || -> io::Result<()> {
         file.write_all(bytes)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(injected) = crate::durability::snapshot_fs::seam::on_step(
             crate::durability::snapshot_fs::seam::Step::FileSync,
             &staged,
@@ -739,7 +739,7 @@ pub fn write_with_mode_durable(
         }
         file.sync_all()?;
         drop(file);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(injected) = crate::durability::snapshot_fs::seam::on_step(
             crate::durability::snapshot_fs::seam::Step::Rename,
             path,

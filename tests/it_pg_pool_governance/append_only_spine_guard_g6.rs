@@ -511,10 +511,8 @@ struct UnroutedSite {
 /// sites that are NOT inside an `APPEND-ONLY-SANCTIONED` fn and NOT
 /// allow-listed.
 fn collect_unrouted_sites() -> Vec<UnroutedSite> {
-    let src_root = pathpin::pin_rs_root(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
-        pathpin::SRC_RS_MIN,
-    );
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let _src_root = pathpin::pin_rs_root(manifest_dir.join("src"), pathpin::SRC_RS_MIN);
 
     // P1 / P3 needles assembled at runtime (split/concat) so this guard file's
     // own literal cannot self-trip a future copy of the guard.
@@ -523,98 +521,102 @@ fn collect_unrouted_sites() -> Vec<UnroutedSite> {
 
     let mut sites: Vec<UnroutedSite> = Vec::new();
 
-    walk_rs_files(&src_root, &mut |path, raw| {
-        let stripped = strip_rust_comments(raw);
-        let raw_lines: Vec<&str> = raw.lines().collect();
-        let path_str = path.to_string_lossy().replace('\\', "/");
-        // Test-scope spans are out of the append-only invariant's reach.
-        let test_spans = cfg_test_spans(&raw_lines);
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(&manifest_dir) {
+        walk_rs_files(&ws_src, &mut |path, raw| {
+            let stripped = strip_rust_comments(raw);
+            let raw_lines: Vec<&str> = raw.lines().collect();
+            let path_str = path.to_string_lossy().replace('\\', "/");
+            // Test-scope spans are out of the append-only invariant's reach.
+            let test_spans = cfg_test_spans(&raw_lines);
 
-        let mut record = |offset: usize, pattern: &str| {
-            let line_no = line_of_offset(&stripped, offset);
-            let line_idx = line_no.saturating_sub(1);
-            // EXCLUDE: hits inside any `#[cfg(test)]` item — test code is
-            // never compiled into the daemon, so it is not a production
-            // mutation site.
-            if test_spans
-                .iter()
-                .any(|&(s, e)| line_idx >= s && line_idx <= e)
-            {
-                return;
+            let mut record = |offset: usize, pattern: &str| {
+                let line_no = line_of_offset(&stripped, offset);
+                let line_idx = line_no.saturating_sub(1);
+                // EXCLUDE: hits inside any `#[cfg(test)]` item — test code is
+                // never compiled into the daemon, so it is not a production
+                // mutation site.
+                if test_spans
+                    .iter()
+                    .any(|&(s, e)| line_idx >= s && line_idx <= e)
+                {
+                    return;
+                }
+                // ALLOWLIST: the two SQL_DELETE_MEMORY_BY_ID const SSOTs.
+                if raw_lines
+                    .get(line_idx)
+                    .is_some_and(|l| l.contains("SQL_DELETE_MEMORY_BY_ID"))
+                {
+                    return;
+                }
+                // ROUTED when the enclosing fn carries the sanction marker.
+                if enclosing_fn_has_marker(&raw_lines, line_idx) {
+                    return;
+                }
+                let snippet = raw_lines
+                    .get(line_idx)
+                    .map_or_else(|| pattern.to_string(), |l| l.trim().to_string());
+                // Suffix the file path so the file:line is operator-clickable.
+                let short = path
+                    .strip_prefix(&manifest_dir)
+                    .map_or(path_str.as_str(), |p| {
+                        p.to_str().unwrap_or(path_str.as_str())
+                    });
+                sites.push(UnroutedSite {
+                    file_line: format!("{short}:{line_no}"),
+                    snippet,
+                });
+            };
+
+            // P1 — physical memory-row deletes.
+            let mut from = 0;
+            while let Some(rel) = stripped[from..].find(&p1_needle) {
+                let off = from + rel;
+                from = off + p1_needle.len();
+                record(off, &p1_needle);
             }
-            // ALLOWLIST: the two SQL_DELETE_MEMORY_BY_ID const SSOTs.
-            if raw_lines
-                .get(line_idx)
-                .is_some_and(|l| l.contains("SQL_DELETE_MEMORY_BY_ID"))
-            {
-                return;
+
+            // P2 — in-place durable-TEXT rewrites (content OR title).
+            for off in p2_update_memories_durable_text(&stripped) {
+                record(off, "UPDATE memories SET ... content|title =");
             }
-            // ROUTED when the enclosing fn carries the sanction marker.
-            if enclosing_fn_has_marker(&raw_lines, line_idx) {
-                return;
+
+            // P4 (PR-3 #2948) — `ON CONFLICT(title, namespace) DO UPDATE SET
+            // content|title =`. The create-funnel upsert-merge rewrites an existing
+            // memory's durable TEXT in place on a `(title, namespace)` collision;
+            // the P2 needle misses it because the assignment is behind `DO UPDATE
+            // SET`, not `UPDATE memories SET`. Closes the former documented residual.
+            for off in p4_on_conflict_do_update_durable_text(&stripped) {
+                record(
+                    off,
+                    "ON CONFLICT(title, namespace) DO UPDATE SET ... content|title =",
+                );
             }
-            let snippet = raw_lines
-                .get(line_idx)
-                .map_or_else(|| pattern.to_string(), |l| l.trim().to_string());
-            // Suffix the file path so the file:line is operator-clickable.
-            let short = path_str
-                .rsplit_once("/src/")
-                .map_or(path_str.as_str(), |(_, rest)| rest);
-            sites.push(UnroutedSite {
-                file_line: format!("src/{short}:{line_no}"),
-                snippet,
-            });
-        };
 
-        // P1 — physical memory-row deletes.
-        let mut from = 0;
-        while let Some(rel) = stripped[from..].find(&p1_needle) {
-            let off = from + rel;
-            from = off + p1_needle.len();
-            record(off, &p1_needle);
-        }
-
-        // P2 — in-place durable-TEXT rewrites (content OR title).
-        for off in p2_update_memories_durable_text(&stripped) {
-            record(off, "UPDATE memories SET ... content|title =");
-        }
-
-        // P4 (PR-3 #2948) — `ON CONFLICT(title, namespace) DO UPDATE SET
-        // content|title =`. The create-funnel upsert-merge rewrites an existing
-        // memory's durable TEXT in place on a `(title, namespace)` collision;
-        // the P2 needle misses it because the assignment is behind `DO UPDATE
-        // SET`, not `UPDATE memories SET`. Closes the former documented residual.
-        for off in p4_on_conflict_do_update_durable_text(&stripped) {
-            record(
-                off,
-                "ON CONFLICT(title, namespace) DO UPDATE SET ... content|title =",
-            );
-        }
-
-        // P3 (PR-2 #1823) — row-DESTROYING `INSERT OR REPLACE INTO memories`.
-        // REPLACE deletes the conflicting row before re-inserting, annihilating
-        // the prior version's content OUTSIDE the ledger — a bypass P1 (bare
-        // DELETE) + P2 (in-place UPDATE) miss. A bare `INSERT INTO memories`
-        // (new row) and an `INSERT … ON CONFLICT … DO UPDATE` upsert are NOT
-        // flagged: a new row destroys nothing, and the ON-CONFLICT create
-        // funnel is the documented residual (see the module header).
-        let mut from = 0;
-        while let Some(rel) = stripped[from..].find(&p3_needle) {
-            let off = from + rel;
-            from = off + p3_needle.len();
-            // Boundary after `memories` so `memories_fts` / `memory_*` cannot
-            // false-trip (tighter than P1's simple-needle precedent).
-            let after = &stripped[off + p3_needle.len()..];
-            if after
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_')
-            {
-                continue;
+            // P3 (PR-2 #1823) — row-DESTROYING `INSERT OR REPLACE INTO memories`.
+            // REPLACE deletes the conflicting row before re-inserting, annihilating
+            // the prior version's content OUTSIDE the ledger — a bypass P1 (bare
+            // DELETE) + P2 (in-place UPDATE) miss. A bare `INSERT INTO memories`
+            // (new row) and an `INSERT … ON CONFLICT … DO UPDATE` upsert are NOT
+            // flagged: a new row destroys nothing, and the ON-CONFLICT create
+            // funnel is the documented residual (see the module header).
+            let mut from = 0;
+            while let Some(rel) = stripped[from..].find(&p3_needle) {
+                let off = from + rel;
+                from = off + p3_needle.len();
+                // Boundary after `memories` so `memories_fts` / `memory_*` cannot
+                // false-trip (tighter than P1's simple-needle precedent).
+                let after = &stripped[off + p3_needle.len()..];
+                if after
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                {
+                    continue;
+                }
+                record(off, "INSERT OR REPLACE INTO memories");
             }
-            record(off, "INSERT OR REPLACE INTO memories");
-        }
-    });
+        });
+    }
 
     sites.sort();
     sites.dedup();
@@ -771,15 +773,15 @@ fn p4_matches_the_real_insert_inner_and_pg_store_are_sanctioned() {
     // which already covers routing; here we assert the detector finds the
     // production upserts at all, so a future refactor that hides them from the
     // scan can't silently disable the invariant.
-    let src_root = pathpin::pin_rs_root(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
-        pathpin::SRC_RS_MIN,
-    );
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let _src_root = pathpin::pin_rs_root(manifest_dir.join("src"), pathpin::SRC_RS_MIN);
     let mut p4_total = 0usize;
-    walk_rs_files(&src_root, &mut |_path, raw| {
-        let stripped = strip_rust_comments(raw);
-        p4_total += p4_on_conflict_do_update_durable_text(&stripped).len();
-    });
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(&manifest_dir) {
+        walk_rs_files(&ws_src, &mut |_path, raw| {
+            let stripped = strip_rust_comments(raw);
+            p4_total += p4_on_conflict_do_update_durable_text(&stripped).len();
+        });
+    }
     assert!(
         p4_total >= 4,
         "the P4 detector must see the real durable-text upserts in src/: the \

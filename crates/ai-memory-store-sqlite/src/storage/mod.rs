@@ -723,7 +723,7 @@ pub use pending_actions::{PENDING_ACTION_APPROVED_EVENT, verify_payload_agent_id
 use pending_actions::{emit_pending_action_event, evaluate_approver_eligibility};
 use pending_execute::execute_pending_effect;
 // Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::store::sal_workflows`.
-#[cfg(any(test, feature = "sal-postgres"))]
+#[cfg(any(test, feature = "test-support", feature = "sal-postgres"))]
 #[allow(unused_imports)]
 pub use pending_execute::prepare_pending_store_memory;
 pub use pending_execute::{

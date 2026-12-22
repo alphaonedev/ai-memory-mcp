@@ -159,6 +159,42 @@ const ALLOW: &[Allow] = &[
         "HEADER_AGENT_ID constant definition and re-export in L1 crate (#10749 Wave 2)",
     ),
     allow(
+        "crates/ai-memory-engine/src/lib.rs",
+        HeaderName,
+        Exactly(1),
+        "HEADER_AGENT_ID re-export from ai_memory_security (#10749 Wave 5b)",
+    ),
+    allow(
+        "crates/ai-memory-federation/src/lib.rs",
+        HeaderName,
+        Exactly(1),
+        "HEADER_AGENT_ID re-export from ai_memory_security (#10749 Wave 5a)",
+    ),
+    allow(
+        "crates/ai-memory-http/src/lib.rs",
+        HeaderName,
+        Exactly(1),
+        "HEADER_AGENT_ID re-export from ai_memory_security (#10749 Wave 6b)",
+    ),
+    allow(
+        "crates/ai-memory-mcp/src/lib.rs",
+        HeaderName,
+        Exactly(1),
+        "HEADER_AGENT_ID re-export from ai_memory_security (#10749 Wave 6a)",
+    ),
+    allow(
+        "crates/ai-memory-sal/src/lib.rs",
+        HeaderName,
+        Exactly(1),
+        "HEADER_AGENT_ID re-export from ai_memory_security (#10749 Wave 3)",
+    ),
+    allow(
+        "crates/ai-memory-store-sqlite/src/lib.rs",
+        HeaderName,
+        Exactly(1),
+        "HEADER_AGENT_ID re-export from ai_memory_security (#10749 Wave 4a)",
+    ),
+    allow(
         "src/lib.rs",
         HeaderName,
         Exactly(1),
@@ -391,8 +427,14 @@ const ALLOW: &[Allow] = &[
     allow(
         "src/cli/commands/notify.rs",
         Fragment,
+        Exactly(5),
+        "clap long flag name `target-agent-id` and four cfg(test) CLI argv fixtures (#10797): command-line argument, never a header",
+    ),
+    allow(
+        "src/main.rs",
+        Fragment,
         Exactly(1),
-        "clap long flag name `target-agent-id`: a command-line argument, never a header",
+        "cfg(test) #9620 argv override for `notify --target-agent-id`: CLI flag, never a header",
     ),
     allow(
         "src/cli/commands/reflect.rs",

@@ -147,6 +147,13 @@ pub fn capture_turn_idempotent(
                 crate::durability::test_faults::INJECTED_BEFORE_SIGNED_COMMIT_MSG
             ));
         }
+        #[cfg(all(not(test), feature = "test-support"))]
+        if crate::test_hooks::fail_before_signed_commit_decision(&inserted_id) {
+            return Err(format!(
+                "SIGNED_EVENTS_APPEND_FAILED: {}",
+                crate::test_hooks::injected_before_signed_commit_msg()
+            ));
+        }
         // #7241 - the anchor is emitted when `write_txn` commits.
         let anchor = crate::signed_events::append_signed_event_no_tx(conn, &write.signed_event)
             .map_err(|e| format!("SIGNED_EVENTS_APPEND_FAILED: {e}"))?;
@@ -302,6 +309,13 @@ where
             return Err(format!(
                 "SIGNED_EVENTS_APPEND_FAILED: {}",
                 crate::durability::test_faults::INJECTED_BEFORE_SIGNED_COMMIT_MSG
+            ));
+        }
+        #[cfg(all(not(test), feature = "test-support"))]
+        if crate::test_hooks::fail_before_signed_commit_decision(&inserted_id) {
+            return Err(format!(
+                "SIGNED_EVENTS_APPEND_FAILED: {}",
+                crate::test_hooks::injected_before_signed_commit_msg()
             ));
         }
         // #7241 - the anchor is emitted when `write_txn` commits.

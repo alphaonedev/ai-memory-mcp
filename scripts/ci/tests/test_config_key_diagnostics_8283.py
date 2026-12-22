@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-CONFIG = ROOT / "src/config.rs"
+CONFIG = ROOT / "crates/ai-memory-security/src/config.rs"
 LLM_TEST = "resolve_llm_1146_api_key_file_rejects_lax_perms"
 EMBED_TEST = "resolve_embed_api_key_1598_api_key_file_rejects_lax_perms"
 # A literal without format placeholders and without trailing format arguments.

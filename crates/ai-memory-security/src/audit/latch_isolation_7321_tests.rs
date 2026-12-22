@@ -101,7 +101,7 @@ const ALLOWLIST: [Permit; 7] = [
         reason: "end-to-end cells; each runs in an isolated child (the setters assert it)",
     },
     Permit {
-        path: "src/mcp/mod.rs",
+        path: "crates/ai-memory-mcp/src/lib.rs",
         names: &["fail_closed_latch_for_test"],
         reason: "the MCP latched-write test; isolated child (the setter asserts it)",
     },
@@ -142,12 +142,20 @@ fn names_on_line(line: &str) -> Vec<&'static str> {
         .collect()
 }
 
+fn permit_matches(permit_path: &str, repo_rel: &str) -> bool {
+    if permit_path.starts_with("crates/") {
+        repo_rel == permit_path
+    } else {
+        crate::workspace_paths::normalize_workspace_src_rel(repo_rel) == permit_path
+    }
+}
+
 /// Every `file:line name` that breaks the allowlist, sorted.
 fn unlisted_names(files: &[(String, String)]) -> Vec<String> {
     let mut found = Vec::new();
     for (path, text) in files {
         let logical = crate::workspace_paths::normalize_workspace_src_rel(path);
-        let permit = ALLOWLIST.iter().find(|p| p.path == logical);
+        let permit = ALLOWLIST.iter().find(|p| permit_matches(p.path, path));
         let lines: Vec<&str> = text.lines().collect();
         let tests_start = if logical == FAIL_CLOSED_PATH {
             let start = lines.iter().position(|l| l.trim_end() == "mod tests {");
@@ -243,7 +251,7 @@ fn every_allowlist_entry_is_used_and_explained_7321() {
         let matches: Vec<_> = files
             .iter()
             .filter(|(p, text)| {
-                crate::workspace_paths::normalize_workspace_src_rel(p) == permit.path
+                permit_matches(permit.path, p)
                     && !(p.starts_with("src/") && text.contains("pub use ai_memory_security::"))
             })
             .collect();
@@ -353,13 +361,13 @@ fn the_allowlist_scanner_decides_each_form_exactly_7321() {
         ),
         (
             "a listed file naming a name it does not permit",
-            "src/mcp/mod.rs",
+            "crates/ai-memory-mcp/src/lib.rs",
             "reset_for_test();",
-            &["src/mcp/mod.rs:1 reset_for_test"],
+            &["crates/ai-memory-mcp/src/lib.rs:1 reset_for_test"],
         ),
         (
             "a listed file naming a permitted name",
-            "src/mcp/mod.rs",
+            "crates/ai-memory-mcp/src/lib.rs",
             "let _l = crate::audit::fail_closed_latch_for_test();",
             &[],
         ),

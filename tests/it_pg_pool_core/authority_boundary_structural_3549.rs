@@ -455,10 +455,10 @@ fn mcp_tools_call_arm_resolves_authority_before_the_table_lookup_3549() {
 #[test]
 fn mcp_ctx_is_constructed_at_exactly_one_site_3549() {
     let mut files = Vec::new();
-    collect_rs(
-        &pathpin::pin_rs_root(root().join("src"), pathpin::SRC_RS_MIN),
-        &mut files,
-    );
+    let _src = pathpin::pin_rs_root(root().join("src"), pathpin::SRC_RS_MIN);
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(&root()) {
+        collect_rs(&ws_src, &mut files);
+    }
     let mut sites = Vec::new();
     for f in &files {
         let src = fs::read_to_string(f).expect("read");
@@ -562,10 +562,10 @@ fn every_http_route_registration_sits_under_the_authority_layer_3549() {
 #[test]
 fn http_route_registrations_live_only_in_the_router_builder_3549() {
     let mut files = Vec::new();
-    collect_rs(
-        &pathpin::pin_rs_root(root().join("src"), pathpin::SRC_RS_MIN),
-        &mut files,
-    );
+    let _src = pathpin::pin_rs_root(root().join("src"), pathpin::SRC_RS_MIN);
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(&root()) {
+        collect_rs(&ws_src, &mut files);
+    }
     let mut stray = Vec::new();
     for f in &files {
         let src = fs::read_to_string(f).expect("read");
@@ -664,10 +664,10 @@ fn authority_is_constructed_only_inside_its_own_module_3549() {
         "Authority::new must stay a PRIVATE fn"
     );
     let mut files = Vec::new();
-    collect_rs(
-        &pathpin::pin_rs_root(root().join("src"), pathpin::SRC_RS_MIN),
-        &mut files,
-    );
+    let _src = pathpin::pin_rs_root(root().join("src"), pathpin::SRC_RS_MIN);
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(&root()) {
+        collect_rs(&ws_src, &mut files);
+    }
     collect_rs(&pathpin::pin_rs_root(root().join("tests"), 1), &mut files);
     let mut leaks = Vec::new();
     // This guard names the construction needles as string literals, so it
@@ -711,10 +711,10 @@ fn is_visible_to_caller_is_retired_as_a_public_predicate_3549() {
         "is_visible_to_caller must not be pub / pub(crate)"
     );
     let mut files = Vec::new();
-    collect_rs(
-        &pathpin::pin_rs_root(root().join("src"), pathpin::SRC_RS_MIN),
-        &mut files,
-    );
+    let _src = pathpin::pin_rs_root(root().join("src"), pathpin::SRC_RS_MIN);
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(&root()) {
+        collect_rs(&ws_src, &mut files);
+    }
     let src_files: Vec<(String, String)> = files
         .iter()
         .map(|f| (rel(f), fs::read_to_string(f).expect("read")))

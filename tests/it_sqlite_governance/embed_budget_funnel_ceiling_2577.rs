@@ -62,8 +62,9 @@ fn every_production_embed_query_goes_through_the_bounded_funnel_2577() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let src = pathpin::pin_rs_root(manifest.join("src"), pathpin::SRC_RS_MIN);
     let mut files = Vec::new();
-    rust_files(&src, &mut files);
-    rust_files(&manifest.join("crates/ai-memory-ml/src"), &mut files);
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(manifest) {
+        rust_files(&ws_src, &mut files);
+    }
     assert!(!files.is_empty(), "no source files found under {src:?}");
 
     let mut violations: Vec<String> = Vec::new();
@@ -116,18 +117,16 @@ fn every_production_embed_query_goes_through_the_bounded_funnel_2577() {
 /// surface simply stopped embedding at all.
 #[test]
 fn the_recall_surfaces_call_the_funnel_2577() {
-    let src = pathpin::pin_rs_root(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        pathpin::SRC_RS_MIN,
-    );
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let _src = pathpin::pin_rs_root(manifest.join("src"), pathpin::SRC_RS_MIN);
     for surface in [
-        "handlers/recall.rs",
-        "mcp/tools/recall.rs",
-        "cli/recall.rs",
-        "mcp/tools/load_family.rs",
-        "handlers/transport.rs",
+        "crates/ai-memory-http/src/recall.rs",
+        "crates/ai-memory-mcp/src/tools/recall.rs",
+        "src/cli/recall.rs",
+        "crates/ai-memory-mcp/src/tools/load_family.rs",
+        "crates/ai-memory-http/src/transport.rs",
     ] {
-        let path = pathpin::pin_file(src.join(surface));
+        let path = pathpin::pin_file(manifest.join(surface));
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         assert!(

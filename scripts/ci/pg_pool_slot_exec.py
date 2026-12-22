@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 # Copyright 2026 AlphaOne LLC
 # SPDX-License-Identifier: Apache-2.0
 """Nextest slot-routing helper for PgTestPool (#10749 Phase 2.3).

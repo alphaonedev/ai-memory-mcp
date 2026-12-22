@@ -3205,8 +3205,8 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ]),
     ("tests/it_sqlite_federation/federation_shared_source_cli_parity.rs", &[
         "d7307c0cf7f95e3156f3d20a4cac8865",
-        "5260d0c2c732d83d715202dfe3585c6b",
-        "44dbf27589b720de9375afc04dd80e41",
+        "6efa42cc2637c6abb15fe9f6debdf567",
+        "2918f5715b49d815b94d98a5491bd8dd",
     ]),
     ("tests/it_sqlite_federation/inference_egress_dispatch_1963.rs", &[
         "7fe03f7bf9a0408366a07028d71ae896",

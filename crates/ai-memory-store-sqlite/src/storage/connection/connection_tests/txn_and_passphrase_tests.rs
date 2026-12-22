@@ -300,7 +300,7 @@ fn no_raw_sql_begin_immediate_outside_allowlisted_sites_3163() {
         "storage/connection/write_txn.rs",
         "storage/connection/connection_tests/txn_and_passphrase_tests.rs",
         "cli/backup.rs",
-        "handlers/transport.rs",
+        "transport.rs",
     ];
     let mut hits = Vec::new();
     let mut scanned = 0_usize;

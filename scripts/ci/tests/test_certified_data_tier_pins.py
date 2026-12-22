@@ -446,9 +446,6 @@ LINE_ALLOW = {
      '<p class="lede">Captured 2026-12-17 on bare-metal Linux x86_64 over TLS <code>verify-full</code> PostgreSQL 19.0 + AGE 1.7.0 + pgvector 0.8.7 and local SQLite WAL (signed tag <code>v1.0.2</code> @ <code>384c42425</code>, zero schema migration on <code>v109</code>):</p>'):
         'dated 2026-12-17 v1.0.2 (384c42425) bare-metal benchmark provenance measured on pgvector 0.8.7',
     ('docs/security/crypto-key-lifecycle.md',
-     '> **Open Source · Apache License 2.0 · v1.0.0 GA (schema `v109`, Rust `1.99.1`, PostgreSQL `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`)**'):
-        'shipped v1.0.0 GA header recording the v1.0.0 GA stack (pgvector 0.8.7)',
-    ('docs/security/crypto-key-lifecycle.md',
      '| `production` | **FLOOR: `asi-hard`** (32 pinned knobs) | **FLOOR: required** (enterprise PKI required) | **FLOOR: required** (pending escrow `#3717`) | Single-tenant hardened node, PostgreSQL 19.0 + AGE 1.7.0 + pgvector 0.8.7 |'):
         'shipped v1.0.0 GA header recording the v1.0.0 GA stack (pgvector 0.8.7)',
     ('docs/security/crypto-key-lifecycle.md',

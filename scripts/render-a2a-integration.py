@@ -8,12 +8,52 @@ refused fail-closed with exit status 2 before writing the HTML page (#10798).
 """
 from __future__ import annotations
 
+import argparse
 import html
 from html.parser import HTMLParser
 from pathlib import Path
 import re
 import sys
 from urllib.parse import urlsplit
+
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+WA_PROG = "render-a2a-integration"
+WA_RELATIVE_PATH = "ci/workflow_annotation.py"
+WA_REQUIRED = ("err",)
+WA_EXIT_LOAD_REFUSED = 3
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=render-a2a-integration refused::render-a2a-integration: refused: shared module workflow_annotation.py"
+          " next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
 
 ALLOWED_TAGS = frozenset({
     'a', 'abbr', 'blockquote', 'br', 'code', 'dd', 'del', 'div', 'dl', 'dt',
@@ -241,7 +281,9 @@ def render_markdown_body(guide_md: str, source: str = 'docs/a2a-integration.md')
     return body
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    if argv is not None:
+        argparse.ArgumentParser(description=__doc__).parse_args(argv)
     root = Path(__file__).resolve().parents[1]
     atlas = (root / 'docs/a2a-messaging.html').read_text()
     head = atlas[:atlas.index('</nav>') + len('</nav>')]
@@ -269,7 +311,7 @@ def main() -> int:
     try:
         body = render_markdown_body(guide, source='docs/a2a-integration.md')
     except UnsafeHtmlError as exc:
-        print(f'ERROR: render-a2a-integration refused unsafe markup: {exc}', file=sys.stderr)
+        wa.err(f'ERROR: render-a2a-integration refused unsafe markup: {exc}')
         return 2
     hero = _HERO_RE.search(body)
     if hero is None:
@@ -282,4 +324,4 @@ def main() -> int:
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

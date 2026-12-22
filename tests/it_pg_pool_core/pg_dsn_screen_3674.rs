@@ -301,6 +301,11 @@ const FUNNEL_FILE: &str = "crates/ai-memory-security/src/transit_encryption/pg_d
 /// `the_funnel_ledger_only_ever_records_floored_constructions_3674`, which
 /// makes a row that records a bypass fail on its own.
 const LEDGER: &[(&str, usize, usize)] = &[
+    (
+        "crates/ai-memory-store-postgres/src/postgres/connect.rs",
+        1,
+        1,
+    ),
     ("src/cli/doctor.rs", 4, 4),
     ("src/cli/doctor_effect_marker_4345.rs", 1, 1),
     ("src/cli/keys.rs", 1, 1),
@@ -308,11 +313,6 @@ const LEDGER: &[(&str, usize, usize)] = &[
     ("src/cli/schema_init.rs", 1, 1),
     ("src/daemon_runtime/enterprise_posture/pg_probe.rs", 1, 1),
     ("src/failure_hook_tests/scenarios.rs", 1, 1),
-    (
-        "crates/ai-memory-store-postgres/src/postgres/connect.rs",
-        1,
-        1,
-    ),
 ];
 
 /// Tokens that START a sqlx connection (pool builder or single connection).
@@ -476,11 +476,18 @@ fn walk_rs(dir: &Path, out: &mut Vec<PathBuf>) {
 #[test]
 fn every_production_sqlx_connect_goes_through_the_dsn_funnel_3674() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let _src = pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN);
     let mut files = Vec::new();
-    walk_rs(
-        &pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN),
-        &mut files,
-    );
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(root) {
+        if ws_src
+            .parent()
+            .and_then(|p| p.file_name())
+            .is_some_and(|n| n == "ai-memory-test-support")
+        {
+            continue;
+        }
+        walk_rs(&ws_src, &mut files);
+    }
     files.sort();
 
     let mut observed: Vec<(String, usize, usize)> = Vec::new();

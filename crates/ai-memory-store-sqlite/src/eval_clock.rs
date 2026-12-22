@@ -33,5 +33,7 @@ pub(crate) fn now() -> DateTime<Utc> {
 pub(crate) fn at(real: DateTime<Utc>) -> DateTime<Utc> {
     #[cfg(test)]
     let real = configured_shift(real).unwrap_or(real);
+    #[cfg(all(not(test), feature = "test-support"))]
+    let real = crate::test_hooks::eval_clock_at(real);
     real
 }

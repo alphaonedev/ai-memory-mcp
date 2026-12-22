@@ -36,11 +36,11 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
     ("confidence/decay.rs", "apply_decay_touch", 1),
     ("corroboration/mod.rs", "corroborate_sqlite", 1),
     (
-        "handlers/consolidate_federation.rs",
+        "consolidate_federation.rs",
         "sqlite_finalize_and_disposition",
         1,
     ),
-    ("handlers/memories/promote.rs", "promote_memory", 1),
+    ("memories/promote.rs", "promote_memory", 1),
     ("identity/session_signer_funnel.rs", "seal_stored_row", 1),
     ("storage/consolidate_dest.rs", "CONSOLIDATE_UPSERT_SQL", 1),
     (

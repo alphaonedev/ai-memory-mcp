@@ -393,7 +393,7 @@ YAML_EXEMPT_LINES = {
     ('workflows/tool-count-drift.yml', 'grep-gate', 'README badge / narrative tool counts', 'echo "::error::README MCP badge missing \'7_default • ${EXPECTED_FULL_COUNT}_full\' (derived from registry)"'): (1, YAML_PR4_REASON),
     ('workflows/tool-count-drift.yml', 'grep-gate', 'daemon_runtime help text honesty (no stale tool counts)', 'echo "::error::v0.7.0 ceiling is Profile::full().expected_tool_count() == $EXPECTED_FULL_COUNT"'): (1, YAML_PR4_REASON),
     ('workflows/tool-count-drift.yml', 'grep-gate', 'daemon_runtime help text honesty (no stale tool counts)', 'echo "::warning::src/daemon_runtime.rs has \'profile full\' tool-count narrative lines; verify they match $EXPECTED_FULL_COUNT / $EXPECTED_CALLABLE_COUNT"'): (1, YAML_PR4_REASON),
-    ('workflows/tool-count-drift.yml', 'grep-gate', 'registry-vs-profile parity (count derived from src/mcp/registry.rs)', 'echo "::error::registry RegisteredTool::of count $count is outside plausibility window [60, 130]"'): (1, YAML_PR4_REASON),
+    ('workflows/tool-count-drift.yml', 'grep-gate', 'registry-vs-profile parity (count derived from crates/ai-memory-mcp/src/registry.rs)', 'echo "::error::registry RegisteredTool::of count $count is outside plausibility window [60, 130]"'): (1, YAML_PR4_REASON),
     ('workflows/tool-count-drift.yml', 'grep-gate', 'release-notes 60 -> 74 frozen v0.7.0 tool-count delta', 'echo "::error::docs/v0.7.0/release-notes.md missing frozen \'60 → ${FROZEN_V070_FULL_COUNT}\' v0.7.0 tool count delta"'): (1, YAML_PR4_REASON),
 }
 

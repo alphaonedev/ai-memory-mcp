@@ -100,6 +100,11 @@ fn make_ordered_memories(prefix: &str) -> Vec<Memory> {
 #[test]
 fn f1e_signed_commit_enospc_sqlite() {
     if let Ok(mode) = std::env::var(MODE_ENV) {
+        #[cfg(feature = "test-support")]
+        ai_memory_store_sqlite::test_hooks::set_fail_before_signed_commit_hook(
+            crate::recover::durability::fail_before_signed_commit_decision,
+            crate::recover::durability::INJECTED_BEFORE_SIGNED_COMMIT_MSG,
+        );
         let path = std::env::var(DB_ENV).expect("private DB path");
         let db_path = std::path::Path::new(&path);
         let conn = crate::db::open(db_path).expect(ERR_PRIVATE_SQLITE);
@@ -259,6 +264,8 @@ fn f1f_signed_commit_enospc_postgres() {
 #[test]
 fn f3a_clock_skew_1h_1d_sqlite() {
     if std::env::var_os(MODE_ENV).is_some() {
+        #[cfg(feature = "test-support")]
+        ai_memory_store_sqlite::test_hooks::set_eval_clock_at_hook(crate::eval_clock::at);
         let expected: i64 = std::env::var(EXPECT_ENV)
             .expect(ERR_EXPECTED_OFFSET)
             .parse()

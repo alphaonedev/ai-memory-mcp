@@ -29,9 +29,9 @@ GATE = _load_gate()
 
 
 def _init_git_repo(root: Path) -> None:
-    subprocess.check_call(['git', 'init', '-q'], cwd=root)
-    subprocess.check_call(['git', 'config', 'user.email', 'test@example.invalid'], cwd=root)
-    subprocess.check_call(['git', 'config', 'user.name', 'Test'], cwd=root)
+    subprocess.run(['git', 'init', '-q'], cwd=root, check=True, capture_output=True)
+    subprocess.run(['git', 'config', 'user.email', 'test@example.invalid'], cwd=root, check=True, capture_output=True)
+    subprocess.run(['git', 'config', 'user.name', 'Test'], cwd=root, check=True, capture_output=True)
 
 
 class CheckDocsNoRemoteOrigins10799Tests(unittest.TestCase):
@@ -126,7 +126,7 @@ class CheckDocsNoRemoteOrigins10799Tests(unittest.TestCase):
             unicode_page.write_text('<link rel="stylesheet" href="local.css">\n', encoding='utf-8')
             htm_page = docs / 'legacy.HTM'
             htm_page.write_text('<script src="https://evil.example/x.js"></script>\n', encoding='utf-8')
-            subprocess.check_call(['git', 'add', 'docs/café.html', 'docs/legacy.HTM'], cwd=repo)
+            subprocess.run(['git', 'add', 'docs/café.html', 'docs/legacy.HTM'], cwd=repo, check=True, capture_output=True)
 
             count, violations = GATE.scan_repo(repo)
             self.assertEqual(count, 2)
@@ -139,11 +139,11 @@ class CheckDocsNoRemoteOrigins10799Tests(unittest.TestCase):
             outside.write_text('<html></html>\n', encoding='utf-8')
             link_file = docs / 'link.html'
             link_file.symlink_to(outside)
-            subprocess.check_call(['git', 'add', 'docs/link.html'], cwd=repo)
+            subprocess.run(['git', 'add', 'docs/link.html'], cwd=repo, check=True, capture_output=True)
             self.assertEqual(GATE.main(['--repo-root', str(repo)]), 2)
 
             # Clean up symlink file, test invalid UTF-8 fails closed with exit 2.
-            subprocess.check_call(['git', 'rm', '-f', '-q', 'docs/link.html'], cwd=repo)
+            subprocess.run(['git', 'rm', '-f', '-q', 'docs/link.html'], cwd=repo, check=True, capture_output=True)
             htm_page.write_bytes(b'\xff\xfe<link rel="stylesheet" href="local.css">\n')
             self.assertEqual(GATE.main(['--repo-root', str(repo)]), 2)
 

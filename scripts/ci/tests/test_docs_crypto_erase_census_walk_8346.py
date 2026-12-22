@@ -2268,7 +2268,7 @@ NEXTEST_PINNED_OVERRIDES = (
     'experimental = ["wrapper-scripts"]',
     (
         '[scripts.wrapper.pg-pool-slot]\n'
-        'command = ["python3", "-I", "scripts/ci/pg_pool_slot_exec.py", "--reset"]\n'
+        'command = ["scripts/ci/pg_pool_slot_exec.py", "--reset"]\n'
         'relative-to = "workspace-root"'
     ),
     (
@@ -2279,6 +2279,8 @@ NEXTEST_PINNED_OVERRIDES = (
         "test(~curator::compaction) | "
         "test(~daemon_runtime::cov_boot_degrade_arms_3521::curator_store_handle_connects_postgres_without_an_embedder) | "
         "test(~failure_hook_tests) | "
+        "test(~pg_test_pool) | "
+        "test(~postgres::) | "
         "test(~test_support))'\n"
         "test-group = 'pg-lib-serial'"
     ),
