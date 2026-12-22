@@ -158,7 +158,7 @@ const REASON_CLASSES: [&str; 3] = ["non-inference:", "policy-routed:", "tracked 
 /// `cfg(test)` code, so listing them would be a stale entry.
 const ALLOWLIST: [Allowed; 10] = [
     Allowed {
-        file: "src/llm/egress_policy.rs",
+        file: "crates/ai-memory-ml/src/llm/egress_policy.rs",
         func: "inference_client_builder",
         count: 1,
         reason: "policy-routed: the composition point itself; every [llm] OllamaClient constructor and both model pulls build through it; restricted postures refuse redirects and env proxies, the allow posture is tracked #9314",
@@ -1019,6 +1019,7 @@ fn every_reqwest_client_is_policy_routed_or_allowlisted_4193() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     collect_rs(&root.join("src"), root, &mut files);
+    collect_rs(&root.join("crates/ai-memory-ml/src"), root, &mut files);
     assert!(
         files.len() >= MIN_SRC_FILES,
         "#4193 class guard: the walk saw {} files (< {MIN_SRC_FILES}); a mis-rooted walk must not pass",

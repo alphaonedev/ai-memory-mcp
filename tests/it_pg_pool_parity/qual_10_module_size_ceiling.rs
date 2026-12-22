@@ -1704,7 +1704,7 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // up from 6_923 at base aff5748f0, +205). Ceiling 7_050 -> 7_200 (+72 headroom,
     // lockstep, never lower). Pinned-constructor family is the new inference-egress
     // pin surface and cannot live elsewhere (it wraps the LlmClient builders).
-    ("src/llm.rs", 7_200),
+    ("crates/ai-memory-ml/src/llm.rs", 7_200),
 ];
 
 /// Root directory for MCP submodule ceilings (pinned via `pathpin::pin_dir`).

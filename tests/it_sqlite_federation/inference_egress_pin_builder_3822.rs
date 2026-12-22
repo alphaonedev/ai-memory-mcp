@@ -47,7 +47,7 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 }
 
 fn llm_src() -> String {
-    const LLM_ROOT: &str = "src/llm.rs";
+    const LLM_ROOT: &str = "crates/ai-memory-ml/src/llm.rs";
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(LLM_ROOT);
     let mut out =
         std::fs::read_to_string(&root).unwrap_or_else(|e| panic!("read {}: {e}", root.display()));

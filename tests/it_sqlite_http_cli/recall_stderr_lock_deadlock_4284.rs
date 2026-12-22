@@ -142,8 +142,8 @@ fn recall_semantic_cold_cache_hub_down_terminates_4284() {
 #[test]
 fn embeddings_module_has_no_stderr_macros_4284() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = vec![manifest_dir.join("src/embeddings.rs")];
-    let sub_dir = manifest_dir.join("src").join("embeddings");
+    let mut files = vec![manifest_dir.join("crates/ai-memory-ml/src/embeddings.rs")];
+    let sub_dir = manifest_dir.join("crates/ai-memory-ml/src/embeddings");
     let entries = std::fs::read_dir(&sub_dir).expect("read embeddings submodule directory");
     let mut sub_files: Vec<std::path::PathBuf> = entries
         .map(|entry| entry.expect("dir entry").path())

@@ -315,7 +315,7 @@ SH
   [ "$CRED" = "$_BC" ] && CRED=$(_grp $((_N + 94 - 56))); [ "$CPASS" = "$_BC" ] && CPASS=$(_grp $((_N + 94 + 17)))
   # the C4 negative control rewrites the llm.rs entry to $CRED: when the base's own llm.rs ceiling equals CRED or
   # CPASS that commit is a no-op and the control is vacuous, so abort by name instead of passing silently
-  _LC=$(git show "$B:tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs" | grep -oE '"src/llm.rs", *[0-9_]+' | grep -oE '[0-9_]+$')
+  _LC=$(git show "$B:tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs" | grep -oE '"crates/ai-memory-ml/src/llm.rs", *[0-9_]+' | grep -oE '[0-9_]+$')
   if [ -z "$_LC" ] || [ "$_LC" = "$CRED" ] || [ "$_LC" = "$CPASS" ]; then
     echo "self-test ABORT: llm.rs base ceiling '$_LC' is empty or equals CRED ($CRED) or CPASS ($CPASS): the C4 control would be a no-op" >&2; exit 1
   fi
@@ -336,7 +336,7 @@ SH
   # tied per fixture (#8301 security I3): the identical pair must be c1 + c2 at CRED, c3 must be the one at CPASS
   if [ $rc -ne 1 ] || ! printf '%s' "$out" | grep -qF "IDENTICAL PAIR $C1 + $C2 both write $CRED" || ! printf '%s' "$out" | grep -qF "$C3=$CPASS" || ! printf '%s' "$out" | grep -qF "$CPASS PASSES" || ! printf '%s' "$out" | grep -qF "$CRED WOULD RED"; then echo "self-test FAIL (2): ceiling triple not reported with verdicts: $out"; ok=0; fi
   # (2b) negative control: two branches bumping DIFFERENT ceiling entries -> pass
-  C4=$(printf 'sed_i "s/(\\"src\\/llm.rs\\", *[0-9_]*)/(\\"src\\/llm.rs\\", %s)/" tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs\n' "$CRED" | mk c4 "$B"); need c4 "$C4"
+  C4=$(printf 'sed_i "s/(\\"crates\\/ai-memory-ml\\/src\\/llm.rs\\", *[0-9_]*)/(\\"crates\\/ai-memory-ml\\/src\\/llm.rs\\", %s)/" tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs\n' "$CRED" | mk c4 "$B"); need c4 "$C4"
   out=$(run_check "$B" "$C2" "$C4"); rc=$?
   if [ $rc -ne 0 ]; then echo "self-test FAIL (2b): unrelated ceiling entries flagged: $out"; ok=0; fi
   # (3) duplicate branches per issue with identical src+tests surface -> FAIL; needs NAMED refs

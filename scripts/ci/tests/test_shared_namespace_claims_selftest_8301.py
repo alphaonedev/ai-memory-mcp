@@ -124,7 +124,7 @@ class SharedNamespaceSelfTest8301(unittest.TestCase):
 
     def test_c4_control_is_pinned_against_the_llm_ceiling(self):
         region = "\n".join(_fixture_region(_gate_text()))
-        self.assertIn('"src/llm.rs"', region)
+        self.assertIn('"crates/ai-memory-ml/src/llm.rs"', region)
         self.assertIn('[ "$_LC" = "$CRED" ] || [ "$_LC" = "$CPASS" ]', region)
         self.assertIn("self-test ABORT: llm.rs base ceiling", region)
 

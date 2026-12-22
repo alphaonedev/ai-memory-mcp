@@ -443,9 +443,10 @@ fn reembed_builds_through_the_admission_funnel_and_the_pinned_builder_4122() {
 
     // No production call site outside the pinned sibling's own delegation
     // (`Self::from_resolved` inside src/embeddings.rs) builds unpinned.
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    rust_files(&root, &mut files);
+    rust_files(&manifest.join("src"), &mut files);
+    rust_files(&manifest.join("crates/ai-memory-ml/src"), &mut files);
     let offenders: Vec<String> = files
         .iter()
         .filter(|p| !p.ends_with("embeddings.rs"))

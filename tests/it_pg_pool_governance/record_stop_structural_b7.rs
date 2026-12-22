@@ -453,7 +453,7 @@ fn skip_path(rel: &str) -> bool {
             .is_some_and(|rest| rest == ".rs" || rest.starts_with('/'))
             && !rel.ends_with("/audit_status.rs")
             && !rel.ends_with("/scan_failure.rs"))
-        || rel.starts_with("src/vectorlite.rs")
+        || rel.starts_with("crates/ai-memory-ml/src/vectorlite.rs")
         || rel.starts_with("src/revisions.rs")
 }
 
@@ -1803,6 +1803,7 @@ fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
     let src_root = pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN);
     let mut files = Vec::new();
     walk_rs(&src_root, &mut files);
+    walk_rs(&root.join("crates/ai-memory-ml/src"), &mut files);
     let sources: Vec<(String, String)> = files
         .iter()
         .filter_map(|p| Some((rel_src(p, root), fs::read_to_string(p).ok()?)))
@@ -2176,6 +2177,7 @@ fn repair_call_sites_are_migrate_only_4324() {
         &pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN),
         &mut files,
     );
+    walk_rs(&root.join("crates/ai-memory-ml/src"), &mut files);
     let mut sites: Vec<String> = Vec::new();
     for f in &files {
         let Ok(text) = fs::read_to_string(f) else {

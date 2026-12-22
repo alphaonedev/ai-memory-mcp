@@ -7,8 +7,6 @@ use super::{
     BACKEND_OLLAMA, BRIDGE_HEALTH_BUDGET, BreakerState, DEFAULT_OLLAMA_URL, LlmProvider,
     OllamaClient, block_on_local_bounded, egress_policy,
 };
-#[cfg(any(test, feature = "test-support"))]
-use super::{CONNECT_TIMEOUT, GENERATE_TIMEOUT};
 use crate::config::{is_recognized_llm_backend, unrecognized_llm_backend_error};
 use anyhow::{Context, Result, anyhow};
 use std::sync::Mutex;
@@ -63,9 +61,7 @@ impl OllamaClient {
             provider: LlmProvider::Ollama,
             base_url: DEFAULT_OLLAMA_URL.trim_end_matches('/').to_string(),
             model: model.to_string(),
-            client: reqwest::Client::builder()
-                .timeout(GENERATE_TIMEOUT)
-                .connect_timeout(CONNECT_TIMEOUT)
+            client: egress_policy::inference_client_builder()
                 .build()
                 .expect("test reqwest client builds"),
             breaker: Mutex::new(BreakerState::new()),

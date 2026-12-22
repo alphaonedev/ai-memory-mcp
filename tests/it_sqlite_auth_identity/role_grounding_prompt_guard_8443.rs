@@ -349,9 +349,12 @@ fn is_prompt_bearing(name: &str, body: &str) -> bool {
 
 #[test]
 fn every_prompt_const_carries_the_role_grounding_block_8443() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    rust_files(&src, &mut files);
+    rust_files(&root.join("src"), &mut files);
+    rust_files(&root.join("crates/ai-memory-core/src"), &mut files);
+    rust_files(&root.join("crates/ai-memory-security/src"), &mut files);
+    rust_files(&root.join("crates/ai-memory-ml/src"), &mut files);
     let mut missing = Vec::new();
     let mut grounded = Vec::new();
     for file in &files {
@@ -395,9 +398,12 @@ fn inline_prompt_literals_reference_the_role_grounding_module_8443() {
 
 #[test]
 fn exempt_entries_still_exist_and_are_prompt_bearing_8443() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    rust_files(&src, &mut files);
+    rust_files(&root.join("src"), &mut files);
+    rust_files(&root.join("crates/ai-memory-core/src"), &mut files);
+    rust_files(&root.join("crates/ai-memory-security/src"), &mut files);
+    rust_files(&root.join("crates/ai-memory-ml/src"), &mut files);
     let mut found: Vec<(PathBuf, String)> = Vec::new();
     for file in &files {
         let text = fs::read_to_string(file).expect("read source");
@@ -561,9 +567,12 @@ fn non_literal_prompt_items_are_scanned_8443() {
 /// the scan by changing its type.
 #[test]
 fn no_prompt_named_item_has_a_non_str_type_unless_grounded_8443() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    rust_files(&src, &mut files);
+    rust_files(&root.join("src"), &mut files);
+    rust_files(&root.join("crates/ai-memory-core/src"), &mut files);
+    rust_files(&root.join("crates/ai-memory-security/src"), &mut files);
+    rust_files(&root.join("crates/ai-memory-ml/src"), &mut files);
     let mut bad = Vec::new();
     for file in &files {
         let text = fs::read_to_string(file).expect("read source");
@@ -609,9 +618,12 @@ fn exempt_is_keyed_by_file_and_name_8443() {
 /// otherwise the trait default silently drops the owner and the block.
 #[test]
 fn autonomy_llm_impls_forward_the_grounded_summariser_8443() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    rust_files(&src, &mut files);
+    rust_files(&root.join("src"), &mut files);
+    rust_files(&root.join("crates/ai-memory-core/src"), &mut files);
+    rust_files(&root.join("crates/ai-memory-security/src"), &mut files);
+    rust_files(&root.join("crates/ai-memory-ml/src"), &mut files);
     let mut bad = Vec::new();
     let mut seen = 0usize;
     for file in &files {

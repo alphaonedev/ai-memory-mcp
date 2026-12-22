@@ -4163,6 +4163,12 @@ jobs:
           set -e
           exit "$status"
 
+      # #10749 Wave 2b — clippy + vectorlite unit tests for the extracted L2 ML crate.
+      - name: Clippy (ai-memory-ml, vectorlite feature)
+        env:
+          CLIPPY_CONF_DIR: ${{ github.workspace }}
+        run: cargo clippy --locked -p ai-memory-ml --all-targets --features vectorlite -- -D warnings
+
       - name: Install cargo-nextest (#7259)
         run: python3 -I scripts/ci/install_nextest.py
 
@@ -4177,6 +4183,12 @@ jobs:
           status="${PIPESTATUS[0]}"
           set -e
           exit "$status"
+
+      - name: Test (ai-memory-ml vectorlite lib)
+        env:
+          AI_MEMORY_NO_CONFIG: "1"
+        run: |
+          cargo test --locked -p ai-memory-ml --features vectorlite --lib vectorlite::
 
       - name: Run config-precedence under vectorlite (#2256 feature-gated pin)
         shell: bash
