@@ -321,10 +321,18 @@ impl MemoryLinkRelation {
     pub const SUPERSEDES_TARGET_ACTIVE_WARNING: &str = "target_still_active";
 
     /// #10816 — Return `true` when a `supersedes` target memory remains live
-    /// and undemoted (`priority > 1 || confidence > 0.2`).
+    /// (`expires_at` absent or `> now`) and undemoted (`priority > 1 || confidence > 0.2`).
     #[must_use]
-    pub fn target_still_active(priority: i32, confidence: f64) -> bool {
-        priority > 1 || confidence > 0.2
+    pub fn target_still_active(
+        priority: i32,
+        confidence: f64,
+        expires_at: Option<&str>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        let live = expires_at.is_none_or(|ts| {
+            chrono::DateTime::parse_from_rfc3339(ts).map_or(true, |dt| dt.to_utc() > now)
+        });
+        live && (priority > 1 || confidence > 0.2)
     }
 
     /// #10816 — Attach non-breaking advisory warning fields to a JSON link
@@ -333,8 +341,10 @@ impl MemoryLinkRelation {
         receipt: &mut serde_json::Value,
         priority: i32,
         confidence: f64,
+        expires_at: Option<&str>,
+        now: chrono::DateTime<chrono::Utc>,
     ) {
-        if Self::target_still_active(priority, confidence)
+        if Self::target_still_active(priority, confidence, expires_at, now)
             && let Some(obj) = receipt.as_object_mut()
         {
             obj.insert(
