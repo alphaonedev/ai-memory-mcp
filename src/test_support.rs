@@ -40,6 +40,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 /// #10176 — the proptest fork and timeout refusal, shared with the
 /// integration tests: every lib `proptest!` block opens with
 /// `#![proptest_config(crate::test_support::proptest_guard::proptest_guarded(..))]`.
+#[allow(unused_imports)]
 pub(crate) use ai_memory_test_support::proptest_guard;
 
 /// #10749 Phase 2.3 — native Rust `PgTestPool` harness shared with integration
@@ -1189,6 +1190,7 @@ pub(crate) const TEST_ENV_ISOLATION_ROLE_ENV: &str = "AI_MEMORY_TEST_ENV_ISOLATI
 /// the cache location from here instead of the ambient, possibly leaked,
 /// variable.
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn pristine_home_env()
 -> &'static (Option<std::ffi::OsString>, Option<std::ffi::OsString>) {
     static PRISTINE: std::sync::OnceLock<(Option<std::ffi::OsString>, Option<std::ffi::OsString>)> =
@@ -2655,6 +2657,7 @@ pub(crate) fn captured_text(sink: &CapturedLines) -> String {
 }
 
 /// The (ERROR, DEBUG) line counts a [`error_debug_capture`] sink received.
+#[allow(dead_code)]
 pub(crate) fn count_error_and_debug_lines(sink: &CapturedLines) -> (usize, usize) {
     let text = captured_text(sink);
     let count = |level: &str| text.lines().filter(|l| l.contains(level)).count();

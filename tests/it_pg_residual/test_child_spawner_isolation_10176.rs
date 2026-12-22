@@ -649,6 +649,10 @@ const OTHER_CRATES: &[(&str, &str)] = &[
         "publish=false Stage-A C-ABI FFI workspace crate; linted separately under --workspace (#10749)",
     ),
     (
+        "crates/ai-memory-ml",
+        "publish=false Wave-2b L2 ML workspace crate; linted and tested separately under -p ai-memory-ml and --workspace (#10749)",
+    ),
+    (
         "crates/ai-memory-security",
         "publish=false Wave-2 L1 security workspace crate; linted and tested separately under -p ai-memory-security and --workspace (#10749)",
     ),

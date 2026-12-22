@@ -243,7 +243,7 @@ pub(super) fn spawn_wallclock_alarm(
     (fired, WallclockAlarmGuard(done))
 }
 
-pub(crate) fn block_on_local_bounded<F, Fut, T>(budget: Duration, make_fut: F) -> Result<T>
+pub fn block_on_local_bounded<F, Fut, T>(budget: Duration, make_fut: F) -> Result<T>
 where
     F: FnOnce() -> Fut + Send,
     Fut: std::future::Future<Output = T>,
