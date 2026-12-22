@@ -46,7 +46,7 @@ import taint_boundary as tb  # noqa: E402  (path set above; standard library onl
 
 B3 = "handlers::tests::b3_precompute_with_local_embedder_populates_eight_descriptors"
 B3_FN = B3.rsplit("::", 1)[1]
-B3_FILE = "src/handlers/tests.rs"
+B3_FILE = "crates/ai-memory-http/src/tests.rs"
 ISSUE_MARK = "9509"
 STAGE_SCRIPT = "scripts/ci/stage_hf_cache.py"
 # Model sets of scripts/ci/stage_hf_cache.py MODEL_SETS that hold the embedder.
@@ -576,6 +576,8 @@ class RealTree(unittest.TestCase):
             f"`cargo test --locked -p ai-memory-federation --lib --features sal,sal-postgres`: {REASON_STAGE_IF}",
             "ci.yml: job sal-feature: step 'Test (ai-memory-mcp lib)': "
             f"`cargo test --locked -p ai-memory-mcp --lib --features sal,sal-postgres`: {REASON_STAGE_IF}",
+            "ci.yml: job sal-feature: step 'Test (ai-memory-http lib)': "
+            f"`cargo test --locked -p ai-memory-http --lib --features sal,sal-postgres`: {REASON_STAGE_IF}",
             "ci.yml: job sal-feature: step 'Run lib tests (sal feature)': "
             f"`cargo nextest run --locked --profile ci --no-fail-fast --features sal --lib`: {REASON_STAGE_IF}",
         ])

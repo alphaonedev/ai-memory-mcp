@@ -47,30 +47,30 @@
 
 # ---- #3707 — HTTP handler JSON bodies (http-body) + errors.rs From<...> (memory-error) (44 keys) ----
 crates/ai-memory-core/src/errors.rs:from:memory-error:db=pending:#3707
-src/handlers/capture_turn.rs:capture_turn_write:http-body:db=pending:#3707
-src/handlers/errors.rs:attested_write_admission_response:http-body:db=pending:#3707
-src/handlers/hook_subscribers.rs:clear_namespace_standard_inner:http-body:db=pending:#3707
-src/handlers/hook_subscribers.rs:get_inbox:http-body:db=pending:#3707
-src/handlers/hook_subscribers.rs:get_namespace_standard_qs:http-body:db=pending:#3707
-src/handlers/hook_subscribers.rs:session_start:http-body:db=pending:#3707
-src/handlers/hook_subscribers.rs:set_namespace_standard_inner:http-body:db=pending:#3707
-src/handlers/kg/entities.rs:entity_register:http-body:db=pending:#3707
-src/handlers/kg/query.rs:kg_find_paths:http-body:db=pending:#3707
-src/handlers/kg/query.rs:kg_query:http-body:db=pending:#3707
-src/handlers/memories/delete.rs:delete_memory:http-body:db=pending:#3707
-src/handlers/memories/promote.rs:promote_memory:http-body:db=pending:#3707
-src/handlers/memories/update.rs:update_memory_write:http-body:db=pending:#3707
-src/handlers/route_1111/governance.rs:handle_calibrate_confidence_http:http-body:db=pending:#3707
-src/handlers/route_1111/governance.rs:handle_check_agent_action_http:http-body:db=pending:#3707
-src/handlers/route_1111/observations.rs:handle_dependents_of_invalidated_http:http-body:db=pending:#3707
-src/handlers/route_1111/observations.rs:handle_recall_observations_http:http-body:db=pending:#3707
-src/handlers/route_1111/reflect.rs:handle_reflect_http:http-body:db=pending:#3707
-src/handlers/route_1111/observations.rs:handle_reflection_origin_http:http-body:db=pending:#3707
-src/handlers/route_1111/replay.rs:handle_replay_http:http-body:db=pending:#3707
-src/handlers/route_1111/governance.rs:handle_rule_list_http:http-body:db=pending:#3707
-src/handlers/route_1111/replay.rs:handle_subscription_replay_http:http-body:db=pending:#3707
-src/handlers/route_1111/governance.rs:handle_verify_http:http-body:db=pending:#3707
-src/handlers/share.rs:share_memory:http-body:db=pending:#3707
+crates/ai-memory-http/src/capture_turn.rs:capture_turn_write:http-body:db=pending:#3707
+crates/ai-memory-http/src/errors.rs:attested_write_admission_response:http-body:db=pending:#3707
+crates/ai-memory-http/src/hook_subscribers.rs:clear_namespace_standard_inner:http-body:db=pending:#3707
+crates/ai-memory-http/src/hook_subscribers.rs:get_inbox:http-body:db=pending:#3707
+crates/ai-memory-http/src/hook_subscribers.rs:get_namespace_standard_qs:http-body:db=pending:#3707
+crates/ai-memory-http/src/hook_subscribers.rs:session_start:http-body:db=pending:#3707
+crates/ai-memory-http/src/hook_subscribers.rs:set_namespace_standard_inner:http-body:db=pending:#3707
+crates/ai-memory-http/src/kg/entities.rs:entity_register:http-body:db=pending:#3707
+crates/ai-memory-http/src/kg/query.rs:kg_find_paths:http-body:db=pending:#3707
+crates/ai-memory-http/src/kg/query.rs:kg_query:http-body:db=pending:#3707
+crates/ai-memory-http/src/memories/delete.rs:delete_memory:http-body:db=pending:#3707
+crates/ai-memory-http/src/memories/promote.rs:promote_memory:http-body:db=pending:#3707
+crates/ai-memory-http/src/memories/update.rs:update_memory_write:http-body:db=pending:#3707
+crates/ai-memory-http/src/route_1111/governance.rs:handle_calibrate_confidence_http:http-body:db=pending:#3707
+crates/ai-memory-http/src/route_1111/governance.rs:handle_check_agent_action_http:http-body:db=pending:#3707
+crates/ai-memory-http/src/route_1111/observations.rs:handle_dependents_of_invalidated_http:http-body:db=pending:#3707
+crates/ai-memory-http/src/route_1111/observations.rs:handle_recall_observations_http:http-body:db=pending:#3707
+crates/ai-memory-http/src/route_1111/reflect.rs:handle_reflect_http:http-body:db=pending:#3707
+crates/ai-memory-http/src/route_1111/observations.rs:handle_reflection_origin_http:http-body:db=pending:#3707
+crates/ai-memory-http/src/route_1111/replay.rs:handle_replay_http:http-body:db=pending:#3707
+crates/ai-memory-http/src/route_1111/governance.rs:handle_rule_list_http:http-body:db=pending:#3707
+crates/ai-memory-http/src/route_1111/replay.rs:handle_subscription_replay_http:http-body:db=pending:#3707
+crates/ai-memory-http/src/route_1111/governance.rs:handle_verify_http:http-body:db=pending:#3707
+crates/ai-memory-http/src/share.rs:share_memory:http-body:db=pending:#3707
 # (#8832 round 1c) skill_compose_route:http-body:db DROPPED: the route renders through the typed skill read
 # classifier now (stale NOTICE).
 # (#3760) src/handlers/skills.rs:skill_register_route re-keyed :http-body:db -> :http-body:path once the walk
@@ -83,9 +83,9 @@ src/cli/governance_check_action.rs:run_from_pretool_stdin:deny-reason:db=pending
 crates/ai-memory-engine/src/hooks/chain.rs:fire_scoped:deny-reason:proc=pending:#3708
 
 # ---- #3674 — store_err_to_response schema arms carrying a path / DSN label (funnel-arm) (3 keys) ----
-src/handlers/postgres_gate/store_err.rs:store_err_to_response:funnel-arm:StoreError::SchemaAheadOfBinary.detail=pending:#3674
-src/handlers/postgres_gate/store_err.rs:store_err_to_response:funnel-arm:StoreError::SchemaStampInvalid.detail=pending:#3674
-src/handlers/postgres_gate/store_err.rs:store_err_to_response:funnel-arm:StoreError::SchemaVersionPoisoned.detail=pending:#3674
+crates/ai-memory-http/src/postgres_gate/store_err.rs:store_err_to_response:funnel-arm:StoreError::SchemaAheadOfBinary.detail=pending:#3674
+crates/ai-memory-http/src/postgres_gate/store_err.rs:store_err_to_response:funnel-arm:StoreError::SchemaStampInvalid.detail=pending:#3674
+crates/ai-memory-http/src/postgres_gate/store_err.rs:store_err_to_response:funnel-arm:StoreError::SchemaVersionPoisoned.detail=pending:#3674
 
 # ---- #3698 — forward_to_http: peer body AND federation URL in MCP error text (one key covers both taints) (1 keys) ----
 mapper=mcp_foreign_err
@@ -98,7 +98,7 @@ mapper=conflict_or_string
 # derivation surfaced on 8b56f33e6, each held under its issue:
 #   #3760  the import envelope's `"errors": [..]` array carrying a StoreError Display (the class that proved
 #          the enumeration was blind)                                                                2 keys
-src/handlers/admin/import.rs:import_memories:http-body:db=pending:#3760
+crates/ai-memory-http/src/admin/import.rs:import_memories:http-body:db=pending:#3760
 #   #3761  driver text reaching MCP callers through a `?`-propagated Result<_, String> helper OUTSIDE
 #          src/mcp (actions::create_guarded*) and through match-arm `.map_err(|e| e.to_string())` values
 #          (forget / archive / lineage) — CLOSED by 12d96160e on the tip; its six lines are dropped
@@ -122,7 +122,7 @@ crates/ai-memory-mcp/src/tools/share.rs:handle_share:mcp-error:db=pending:#3766
 #          (first-taint-by-name, see the #3760 note above): `resolve_governance_subject(..).map_err(|e|
 #          e.to_string())?` and the rusqlite-bound register path — the #3707 class, re-keyed back to
 #          where #3760 found it.                                                                    1 key
-src/handlers/skills.rs:skill_register_route:http-body:db=pending:#3707
+crates/ai-memory-http/src/skills.rs:skill_register_route:http-body:db=pending:#3707
 # Typed mappers the derived walk must stop at (`GET /api/v1/monitoring/status`): `peer_status` renders a
 # peer's positional id (#2442) plus freshness NUMBERS, never its URL; `identity_ref` renders the SHA-256 hex
 # of an agent id. Both are closed-vocabulary projections; the `peers` NAME marker on the source collection

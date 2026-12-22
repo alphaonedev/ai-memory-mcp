@@ -1360,7 +1360,7 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
             if e < 0: continue
             args = split_args(text[m.end():e])
             if not args: continue
-            yield ('http-body' if p_rel.startswith('handlers') else 'rpc-error', args[-1], m.start())
+            yield ('http-body' if (p_rel.startswith('handlers') or p.startswith('crates/ai-memory-http/')) else 'rpc-error', args[-1], m.start())
         # S3: (StatusCode::X, <text-expr>) tuple responses (not Json) inside a derived HTTP fn
         for m in re.finditer(r'\(\s*StatusCode::[A-Z_]+\s*,\s*', text):
             if not in_http(m.start()): continue
@@ -1454,7 +1454,14 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
     def funnel_findings():
         candidates = [
             q for q in sorted(files)
-            if (_src_rel(q) == 'handlers/postgres_gate.rs' or (_src_rel(q) or '').startswith('handlers/postgres_gate/'))
+            if (
+                _src_rel(q) == 'handlers/postgres_gate.rs'
+                or (_src_rel(q) or '').startswith('handlers/postgres_gate/')
+                or (
+                    q.startswith('crates/ai-memory-http/')
+                    and (_src_rel(q) == 'postgres_gate.rs' or (_src_rel(q) or '').startswith('postgres_gate/'))
+                )
+            )
             and any(g.name == 'store_err_to_response' for g in fns_by_file[q])
         ]
         if not candidates: return

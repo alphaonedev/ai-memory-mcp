@@ -54,14 +54,16 @@ const FUNNEL_FN: &str = "refuse_unproven_named_principal(";
 const EXEMPT_MODULE_RESOLVER_SITES: &[(&str, &str, usize, &str)] = &[];
 /// The exempt-route modules scanned for resolver calls.
 const EXEMPT_MODULES: &[&str] = &[
-    "src/handlers/federation_sync_since.rs",
-    "src/handlers/federation_receive",
-    "src/handlers/monitoring.rs",
+    "crates/ai-memory-http/src/federation_sync_since.rs",
+    "crates/ai-memory-http/src/federation_receive",
+    "crates/ai-memory-http/src/monitoring.rs",
 ];
 /// Files allowed to still call the legacy `http_caller_ctx(` (definition
 /// site excluded): kg.rs is owned by lane entity-register-owner-gate-r2.
-const LEGACY_CALLER_CTX_ALLOWED: &[&str] =
-    &["src/handlers/kg/entities.rs", "src/handlers/parity.rs"];
+const LEGACY_CALLER_CTX_ALLOWED: &[&str] = &[
+    "crates/ai-memory-http/src/kg/entities.rs",
+    "crates/ai-memory-http/src/parity.rs",
+];
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -318,7 +320,7 @@ fn braced_block(s: &str, from: usize) -> &str {
 
 #[test]
 fn authority_layer_calls_the_named_refusal_before_next_run_9341() {
-    let src = read("src/handlers/authority.rs");
+    let src = read("crates/ai-memory-http/src/authority.rs");
     let prod = strip_line_comments(&production_part(&src));
     let layer = prod
         .find("pub async fn authority_layer")
@@ -413,157 +415,157 @@ enum ClaimClass {
 /// class and why. `(file, fn, class, reason)`.
 const CLAIM_READ_SITES: &[(&str, &str, ClaimClass, &str)] = &[
     (
-        "src/handlers/hook_subscribers.rs",
+        "crates/ai-memory-http/src/hook_subscribers.rs",
         "session_start",
         ClaimClass::Funnel,
         "H1: body agent_id was the visibility caller",
     ),
     (
-        "src/handlers/route_1111/reflect.rs",
+        "crates/ai-memory-http/src/route_1111/reflect.rs",
         "handle_reflect_http",
         ClaimClass::Funnel,
         "B-1: body agent_id authors the reflection",
     ),
     (
-        "src/handlers/route_1111/reflect.rs",
+        "crates/ai-memory-http/src/route_1111/reflect.rs",
         "reflect_write_admission_pg",
         ClaimClass::Refinement,
         "input is parsed from the body AFTER the funnel overwrote agent_id",
     ),
     (
-        "src/handlers/route_1111/reflect.rs",
+        "crates/ai-memory-http/src/route_1111/reflect.rs",
         "reflect_depth_approval_gate_pg",
         ClaimClass::Refinement,
         "input is parsed from the body AFTER the funnel overwrote agent_id",
     ),
     (
-        "src/handlers/route_1111/replay.rs",
+        "crates/ai-memory-http/src/route_1111/replay.rs",
         "handle_replay_http",
         ClaimClass::Refinement,
         "resolve_caller_agent_id: header-authoritative, body must match",
     ),
     (
-        "src/handlers/route_1111/replay.rs",
+        "crates/ai-memory-http/src/route_1111/replay.rs",
         "handle_subscription_replay_http",
         ClaimClass::Refinement,
         "resolve_caller_agent_id: header-authoritative, body must match",
     ),
     (
-        "src/handlers/route_1111/replay.rs",
+        "crates/ai-memory-http/src/route_1111/replay.rs",
         "handle_subscription_dlq_list_http",
         ClaimClass::Refinement,
         "resolve_caller_agent_id: header-authoritative, body must match",
     ),
     (
-        "src/handlers/subscriptions.rs",
+        "crates/ai-memory-http/src/subscriptions.rs",
         "subscribe",
         ClaimClass::Refinement,
         "body agent_id must equal the header-resolved caller",
     ),
     (
-        "src/handlers/subscriptions.rs",
+        "crates/ai-memory-http/src/subscriptions.rs",
         "unsubscribe",
         ClaimClass::Refinement,
         "query agent_id must equal the header-resolved caller",
     ),
     (
-        "src/handlers/subscriptions.rs",
+        "crates/ai-memory-http/src/subscriptions.rs",
         "list_subscriptions",
         ClaimClass::Refinement,
         "query agent_id must equal the header-resolved caller",
     ),
     (
-        "src/handlers/subscriptions.rs",
+        "crates/ai-memory-http/src/subscriptions.rs",
         "notify",
         ClaimClass::Refinement,
         "body agent_id must match the caller; target_agent_id is the recipient (data)",
     ),
     (
-        "src/handlers/hook_subscribers.rs",
+        "crates/ai-memory-http/src/hook_subscribers.rs",
         "get_inbox",
         ClaimClass::Refinement,
         "resolve_caller_agent_id: header-authoritative, query must match",
     ),
     (
-        "src/handlers/power_consolidation.rs",
+        "crates/ai-memory-http/src/power_consolidation.rs",
         "consolidate_memories",
         ClaimClass::Refinement,
         "body agent_id must equal the header-resolved caller",
     ),
     (
-        "src/handlers/create.rs",
+        "crates/ai-memory-http/src/create.rs",
         "resolve_create_metadata",
         ClaimClass::Refinement,
         "#907: body agent_id must equal the header-resolved caller",
     ),
     (
-        "src/handlers/memories/update.rs",
+        "crates/ai-memory-http/src/memories/update.rs",
         "update_memory_write",
         ClaimClass::Refinement,
         "body agent_id must match the X-Agent-Id caller",
     ),
     (
-        "src/handlers/kg/entities.rs",
+        "crates/ai-memory-http/src/kg/entities.rs",
         "entity_register",
         ClaimClass::Refinement,
         "resolve_caller_agent_id: header-authoritative, body must match",
     ),
     (
-        "src/handlers/admin/ops.rs",
+        "crates/ai-memory-http/src/admin/ops.rs",
         "quota_status_handler",
         ClaimClass::Refinement,
         "#909: body agent_id must equal the header caller",
     ),
     (
-        "src/handlers/admin/agents.rs",
+        "crates/ai-memory-http/src/admin/agents.rs",
         "register_agent",
         ClaimClass::Data,
         "body agent_id is the agent being registered; refused unless it is the caller or admin",
     ),
     (
-        "src/handlers/recall.rs",
+        "crates/ai-memory-http/src/recall.rs",
         "recall_memories_get",
         ClaimClass::Refinement,
         "as_agent must equal the header-resolved caller",
     ),
     (
-        "src/handlers/recall.rs",
+        "crates/ai-memory-http/src/recall.rs",
         "recall_memories_post",
         ClaimClass::Refinement,
         "as_agent must equal the header-resolved caller",
     ),
     (
-        "src/handlers/recall.rs",
+        "crates/ai-memory-http/src/recall.rs",
         "recall_response",
         ClaimClass::Refinement,
         "as_agent was checked against the caller by both recall entries",
     ),
     (
-        "src/handlers/memories_query.rs",
+        "crates/ai-memory-http/src/memories_query.rs",
         "list_memories",
         ClaimClass::Data,
         "agent_id is a row-author FILTER; visibility uses the header caller",
     ),
     (
-        "src/handlers/memories_query.rs",
+        "crates/ai-memory-http/src/memories_query.rs",
         "search_memories",
         ClaimClass::Refinement,
         "#1922: as_agent must equal the header caller (403); agent_id is a filter",
     ),
     (
-        "src/handlers/share.rs",
+        "crates/ai-memory-http/src/share.rs",
         "share_memory",
         ClaimClass::Data,
         "target_agent_id is the share recipient",
     ),
     (
-        "src/handlers/federation_receive.rs",
+        "crates/ai-memory-http/src/federation_receive.rs",
         "sync_push_write",
         ClaimClass::Exempt,
         "sync/push: the peer is authenticated by key + signature",
     ),
     (
-        "src/handlers/federation_signing_check/push_memories.rs",
+        "crates/ai-memory-http/src/federation_signing_check/push_memories.rs",
         "apply_memories",
         ClaimClass::Exempt,
         "sync/push: the peer is authenticated by key + signature",
@@ -724,7 +726,7 @@ const FUNNEL_EXEMPTION_9390: &str = "if !named || authority.binding().is_key_bou
 /// computed) changes this block and goes red here.
 #[test]
 fn funnel_exempts_only_key_bound_bindings_9390() {
-    let src = read("src/handlers/authority.rs");
+    let src = read("crates/ai-memory-http/src/authority.rs");
     let prod = strip_line_comments(&production_part(&src));
     let at = prod
         .find("pub fn refuse_unproven_named_principal")

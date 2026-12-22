@@ -407,8 +407,8 @@ async fn federation_receive_link_action_dequarantine_cas_refused_under_stop_b5()
 /// funnel added without going through that gate fails this pin.
 #[test]
 fn sync_push_write_dispatch_has_record_stop_chokepoint_b5() {
-    let recv_dir =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/handlers/federation_receive");
+    let recv_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("crates/ai-memory-http/src/federation_receive");
     assert!(recv_dir.is_dir(), "federation_receive dir must exist");
     let push_src =
         std::fs::read_to_string(recv_dir.with_extension("rs")).expect("read federation_receive.rs");
@@ -459,7 +459,7 @@ fn sync_push_write_dispatch_has_record_stop_chokepoint_b5() {
     }
     let sal = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/handlers/federation_signing_check.rs"),
+            .join("crates/ai-memory-http/src/federation_signing_check.rs"),
     )
     .expect("read federation_signing_check.rs");
     assert!(

@@ -36,6 +36,7 @@ modules = [
   "daemon_runtime_shutdown_tests",
   "failure_hook_tests",
   "federation_root_tests",
+  "http_root_tests",
   "test_resolver",
   "test_support",
 ]
@@ -47,6 +48,7 @@ ai-memory-core = "L0"
 ai-memory-engine = "L4"
 ai-memory-federation = "L4"
 ai-memory-ffi = "L0"
+ai-memory-http = "L5"
 ai-memory-mcp = "L5"
 ai-memory-ml = "L2"
 ai-memory-sal = "L3"

@@ -42,7 +42,7 @@ crates/ai-memory-federation/src/receive/sal.rs:FEDERATION_CATCHUP
 # tenant-scoped ctx would report a hidden foreign row as "no such row", which
 # is fail-OPEN on exactly the rows the gate protects. Peer/operator surface,
 # never a tenant handler; mirrors the sqlite twin's unscoped scalar read.
-src/handlers/federation_signing_check.rs:probe_principal
+crates/ai-memory-http/src/federation_signing_check.rs:probe_principal
 # #3075 (lane L-PGP) — the postgres federation-RECEIVE APPLY context
 # (`federation_apply_ctx`), used by the migrated `/sync/push` subcollections
 # (namespace_meta / namespace_meta_clears, and the further families as they
@@ -63,9 +63,9 @@ src/handlers/federation_signing_check.rs:probe_principal
 # Security approval: Deputy Conductor Fable 5.1 (f1), 2026-09-05 — parity with the
 # owner-blind sqlite receive loop; every call site runs after the lane's receive_auth
 # verdict on a peer/operator surface.
-src/handlers/federation_signing_check.rs:receive_principal
-src/handlers/admin/agents.rs:DAEMON_PRINCIPAL
-src/handlers/admin/export.rs:DAEMON_PRINCIPAL
+crates/ai-memory-http/src/federation_signing_check.rs:receive_principal
+crates/ai-memory-http/src/admin/agents.rs:DAEMON_PRINCIPAL
+crates/ai-memory-http/src/admin/export.rs:DAEMON_PRINCIPAL
 # #3464 (v1.0.0, security-high) — proof-of-possession bind challenge issuer
 # (`issue_bind_challenge`): the durable single-use challenge row is written with
 # the DAEMON_PRINCIPAL admin ctx (bound to the local `issuer` name) because the
@@ -74,10 +74,10 @@ src/handlers/admin/export.rs:DAEMON_PRINCIPAL
 # this call, the candidate key is issuer-pinned in the row, and the bind that
 # consumes it re-checks the (agent, key) tuple under the same admin gate. Adds no
 # read privilege. SECURITY APPROVAL 2026-09-05 (Fable, #3464 review): JUSTIFIED.
-src/handlers/admin/agents.rs:issuer
-src/handlers/hook_subscribers.rs:AI_HTTP_INTERNAL
-src/handlers/http.rs:AI_HTTP_INTERNAL
-src/handlers/subscriptions.rs:SUBSCRIPTION_DISPATCH
+crates/ai-memory-http/src/admin/agents.rs:issuer
+crates/ai-memory-http/src/hook_subscribers.rs:AI_HTTP_INTERNAL
+crates/ai-memory-http/src/http.rs:AI_HTTP_INTERNAL
+crates/ai-memory-http/src/subscriptions.rs:SUBSCRIPTION_DISPATCH
 src/migrate.rs:AI_MIGRATE
 src/cli/stop.rs:AI_OPERATOR
 # #2121 — L2 transcript-recovery walker (recover_from_transcript_store): a
@@ -100,9 +100,9 @@ crates/ai-memory-engine/src/recover/line_file.rs:cfg_agent_id
 # Each context is scoped to this one lookup, never
 # passed to traversal or mutation, and the returned row is checked before use.
 # Candidate exceptions for Fable's code/security review on #3498.
-src/handlers/kg/timeline.rs:caller
-src/handlers/links/create.rs:caller
-src/handlers/links/mutate.rs:caller
+crates/ai-memory-http/src/kg/timeline.rs:caller
+crates/ai-memory-http/src/links/create.rs:caller
+crates/ai-memory-http/src/links/mutate.rs:caller
 
 # #955 SECURITY-medium (Track A QC sweep, 2026-05-20), surfaced 2026-09-12 by
 # #3623's precheck rewrite — NOT a new bypass. `resolve_namespace_standard` on

@@ -57,7 +57,7 @@ const FUNNEL_LEDGER: &[(&str, &str, &str)] = &[
          Form-2 `atoms before the response returns` holds at v1.0.0.",
     ),
     (
-        "src/handlers/create.rs",
+        "crates/ai-memory-http/src/create.rs",
         "pub async fn create_memory(",
         "WIRED (deferred only). The HTTP `POST /api/v1/memories` sqlite branch. \
          Synchronous-in-request was disqualified twice by the #2983 verdict: it \
@@ -66,14 +66,14 @@ const FUNNEL_LEDGER: &[(&str, &str, &str)] = &[
          that stall is triggerable by anyone who can write a namespace standard.",
     ),
     (
-        "src/handlers/create.rs",
+        "crates/ai-memory-http/src/create.rs",
         "async fn create_memory_postgres(",
         "WIRED-AS-REFUSED. Reports `skipped_backend_unsupported` at the enqueue \
          site (the `apply_auto_tag_job` `StorageBackend::Postgres =>` precedent). \
          NEVER a fall-through to a sqlite handle.",
     ),
     (
-        "src/handlers/bulk/write.rs",
+        "crates/ai-memory-http/src/bulk/write.rs",
         "pub async fn bulk_create(",
         "NOT WIRED, deliberately. A bulk import is an operator-scale batch; \
          enqueuing one curator round trip per row would convert a single request \
@@ -108,7 +108,7 @@ const FUNNEL_LEDGER: &[(&str, &str, &str)] = &[
          postgres store at `refuse_pg_store` (#2572).",
     ),
     (
-        "src/handlers/federation_receive.rs",
+        "crates/ai-memory-http/src/federation_receive.rs",
         "pub async fn sync_push(",
         "NOT WIRED, deliberately. Federation receive is REPLICATION, not \
          authorship: the AUTHORING node already made the atomisation decision, \
@@ -141,7 +141,7 @@ const CALL_SITE_LEDGER: &[(&str, &str, usize, &str)] = &[
          surface too — the CLI never fabricates a disposition of its own.",
     ),
     (
-        "src/handlers/create.rs",
+        "crates/ai-memory-http/src/create.rs",
         "try_enqueue_auto_atomise(",
         2,
         "The HTTP create funnel, sqlite branch + postgres branch. The postgres \

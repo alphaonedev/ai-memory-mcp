@@ -127,12 +127,12 @@ const SRC_DIR: &str = "src";
 const ALLOWED_KEY_FIELD_READS_COUNT: usize = 65;
 const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUNT] = [
     (
-        "src/handlers/transport.rs",
+        "crates/ai-memory-http/src/transport.rs",
         "self.key.as_deref().and_then(ConfiguredKey::new)",
         "ApiKeyState: the one typed accessor",
     ),
     (
-        "src/handlers/transport.rs",
+        "crates/ai-memory-http/src/transport.rs",
         "if auth.key.is_none() {",
         "ApiKeyState: presence check, the unset-key early return",
     ),

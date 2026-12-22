@@ -65,6 +65,7 @@ dependencies = [
  "ai-memory-engine",
  "ai-memory-federation",
  "ai-memory-ffi",
+ "ai-memory-http",
  "ai-memory-mcp",
  "ai-memory-ml",
  "ai-memory-sal",
@@ -274,6 +275,48 @@ dependencies = [
 [[package]]
 name = "ai-memory-ffi"
 version = "1.0.2"
+
+[[package]]
+name = "ai-memory-http"
+version = "1.0.2"
+dependencies = [
+ "ai-memory-a2a",
+ "ai-memory-core",
+ "ai-memory-engine",
+ "ai-memory-federation",
+ "ai-memory-mcp",
+ "ai-memory-ml",
+ "ai-memory-sal",
+ "ai-memory-security",
+ "ai-memory-store-postgres",
+ "ai-memory-store-sqlite",
+ "ai-memory-test-support",
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "ed25519-dalek",
+ "futures-core",
+ "hex",
+ "http-body-util",
+ "prometheus",
+ "rand_core 0.6.4",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-stream",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "wiremock",
+]
 
 [[package]]
 name = "ai-memory-mcp"

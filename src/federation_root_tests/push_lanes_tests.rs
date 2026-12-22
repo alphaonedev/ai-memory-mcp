@@ -162,7 +162,7 @@ mod tests {
     fn gate1_every_lane_is_handled_by_the_receive_funnel() {
         const RECEIVE_FUNNEL_SRC: &str = include_str!(concat!(
             env!("AI_MEMORY_WORKSPACE_ROOT"),
-            "/src/handlers/federation_receive.rs"
+            "/crates/ai-memory-http/src/federation_receive.rs"
         ));
         for lane in ALL_SYNC_PUSH_WRITE_LANES {
             let field = lane.wire_field();
@@ -170,7 +170,7 @@ mod tests {
             assert!(
                 RECEIVE_FUNNEL_SRC.contains(&access),
                 "census lane `{field}` is never read as `{access}` by the sqlite \
-                 receive funnel (src/handlers/federation_receive.rs) — an orphaned \
+                 receive funnel (crates/ai-memory-http/src/federation_receive.rs) — an orphaned \
                  census entry declares a lane with no apply/enforcement site (#2723)."
             );
         }

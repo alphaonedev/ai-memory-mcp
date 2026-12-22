@@ -168,7 +168,7 @@ fn diff(token: &str, observed: &Observed, allowed: &[(&str, usize, &str)], out: 
 /// the unchecked free functions silently reopens #4447 on sqlite, and the
 /// ledger above (which pins the store-method names) cannot see that.
 const FILE_ZERO: &[(&str, &[&str])] = &[(
-    "src/handlers/federation_receive",
+    "crates/ai-memory-http/src/federation_receive",
     &["delete", "archive_memory", "restore_archived"],
 )];
 
@@ -283,7 +283,7 @@ fn the_scanner_is_load_bearing_4447() {
     ] {
         for funnel_path in [
             facade_path.as_str(),
-            "src/handlers/federation_receive/push_mutations.rs",
+            "crates/ai-memory-http/src/federation_receive/push_mutations.rs",
         ] {
             let funnel = vec![(funnel_path.to_string(), body.to_string())];
             assert_eq!(
@@ -305,7 +305,7 @@ fn the_scanner_is_load_bearing_4447() {
             "fn f() { db::delete_authorized(&c, id, &v); let m = \"db::delete(\"; }".to_string(),
         ),
         (
-            "src/handlers/federation_receive/push_mutations.rs".to_string(),
+            "crates/ai-memory-http/src/federation_receive/push_mutations.rs".to_string(),
             "fn f() { db::delete_authorized(&c, id, &v); let m = \"db::delete(\"; }".to_string(),
         ),
     ];

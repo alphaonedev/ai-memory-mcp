@@ -64,7 +64,7 @@ const MCP_DIR: &str = "src/mcp";
 const MCP_DISPATCH_WRAPPERS: &str = "dispatch_wrappers.rs";
 const MCP_DISPATCH: &str = "dispatch.rs";
 const LIB: &str = "src/lib.rs";
-const ROUTES: &str = "src/handlers/routes.rs";
+const ROUTES: &str = "crates/ai-memory-http/src/routes.rs";
 const VISIBILITY: &str = "crates/ai-memory-core/src/visibility.rs";
 const AUTHORITY: &str = "crates/ai-memory-security/src/identity/authority.rs";
 const ALLOWLIST: &str = "tests/authority_boundary_3549_allowlist.txt";
@@ -589,6 +589,7 @@ fn http_route_registrations_live_only_in_the_router_builder_3549() {
         if r.ends_with("/tests.rs")
             || r.contains("/tests/")
             || r.contains("/federation_root_tests/")
+            || r.contains("/http_root_tests/")
             || stem.ends_with("_tests")
             || stem.starts_with("tests_")
         {

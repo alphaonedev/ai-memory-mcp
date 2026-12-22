@@ -2601,14 +2601,8 @@ ruling, ratified under adversarial review.
 - path: src/storage/sqlite_federation_helpers.rs
 - path: src/store/sal_reflect/fed_helpers.rs
 
-### Amendment 2026-12-22 (Wave 5b)
-- path: crates/ai-memory-engine/src/curator/reflection_pass.rs
-- path: crates/ai-memory-engine/src/inbox_wake.rs
-- path: crates/ai-memory-engine/src/wake_client/mod.rs
-- path: src/curator/reflection_pass.rs
-- path: src/inbox_wake.rs
-- path: src/wake_client/mod.rs
 ### Amendment 2026-12-22
+
 - id: AI_MEMORY_FED_REQUIRE_SIG
 - path: crates/ai-memory-federation/src/applied_wake.rs
 - path: crates/ai-memory-federation/src/capped_body.rs
@@ -2765,3 +2759,54 @@ ruling, ratified under adversarial review.
 - path: src/federation/tests/quorum_drift_retry.rs
 - path: src/federation/vector_clock.rs
 - path: src/federation/wire_consts.rs
+
+### Amendment 2026-12-22
+
+- path: crates/ai-memory-http/src/federation_receive.rs
+- path: crates/ai-memory-http/src/federation_receive/attestation.rs
+- path: crates/ai-memory-http/src/federation_receive/auth_gates.rs
+- path: crates/ai-memory-http/src/federation_receive/pending_scope.rs
+- path: crates/ai-memory-http/src/federation_receive/push_coordination.rs
+- path: crates/ai-memory-http/src/federation_receive/push_memories.rs
+- path: crates/ai-memory-http/src/federation_receive/push_mutations.rs
+- path: crates/ai-memory-http/src/federation_receive/push_types.rs
+- path: crates/ai-memory-http/src/federation_receive/tests/attribution_tests.rs
+- path: crates/ai-memory-http/src/federation_receive/tests/helpers.rs
+- path: crates/ai-memory-http/src/federation_receive/tests/mod.rs
+- path: crates/ai-memory-http/src/federation_receive/wire_types.rs
+- path: crates/ai-memory-http/src/federation_signing_check.rs
+- path: crates/ai-memory-http/src/federation_signing_check/fed_p2d_credential_resolution_tests.rs
+- path: crates/ai-memory-http/src/federation_signing_check/fleet_control.rs
+- path: crates/ai-memory-http/src/federation_signing_check/nonce.rs
+- path: crates/ai-memory-http/src/federation_signing_check/push_archives_meta.rs
+- path: crates/ai-memory-http/src/federation_signing_check/push_governance.rs
+- path: crates/ai-memory-http/src/federation_signing_check/push_graph.rs
+- path: crates/ai-memory-http/src/federation_signing_check/push_memories.rs
+- path: crates/ai-memory-http/src/federation_signing_check/push_types.rs
+- path: crates/ai-memory-http/src/federation_signing_check/sal_boundary_961_tests.rs
+- path: crates/ai-memory-http/src/federation_signing_check/verify.rs
+- path: crates/ai-memory-http/src/federation_sync_since.rs
+- path: crates/ai-memory-http/src/federation_wire_notes.rs
+- path: src/handlers/federation_receive.rs
+- path: src/handlers/federation_receive/attestation.rs
+- path: src/handlers/federation_receive/auth_gates.rs
+- path: src/handlers/federation_receive/pending_scope.rs
+- path: src/handlers/federation_receive/push_coordination.rs
+- path: src/handlers/federation_receive/push_memories.rs
+- path: src/handlers/federation_receive/push_mutations.rs
+- path: src/handlers/federation_receive/push_types.rs
+- path: src/handlers/federation_receive/tests/attribution_tests.rs
+- path: src/handlers/federation_receive/tests/helpers.rs
+- path: src/handlers/federation_receive/tests/mod.rs
+- path: src/handlers/federation_receive/wire_types.rs
+- path: src/handlers/federation_signing_check.rs
+- path: src/handlers/federation_signing_check/fed_p2d_credential_resolution_tests.rs
+- path: src/handlers/federation_signing_check/fleet_control.rs
+- path: src/handlers/federation_signing_check/nonce.rs
+- path: src/handlers/federation_signing_check/push_archives_meta.rs
+- path: src/handlers/federation_signing_check/push_governance.rs
+- path: src/handlers/federation_signing_check/push_graph.rs
+- path: src/handlers/federation_signing_check/push_memories.rs
+- path: src/handlers/federation_signing_check/push_types.rs
+- path: src/handlers/federation_signing_check/sal_boundary_961_tests.rs
+- path: src/handlers/federation_signing_check/verify.rs
