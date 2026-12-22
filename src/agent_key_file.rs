@@ -136,6 +136,8 @@ fn check_and_read_handle(
     path: &Path,
     lax: LaxPerms,
 ) -> Result<zeroize::Zeroizing<Vec<u8>>, KeyFileCheck> {
+    #[cfg(not(unix))]
+    let _ = (path, lax);
     let meta = file.metadata().map_err(KeyFileCheck::Stat)?;
     if !meta.is_file() {
         return Err(KeyFileCheck::NotRegular);

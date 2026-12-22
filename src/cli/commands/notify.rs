@@ -389,6 +389,7 @@ mod tests {
 
     #[test]
     fn notify_cli_body_file_happy_path_writes_envelope_10797() {
+        let _guard = crate::identity::agent_id_env_test_lock();
         let mut env = TestEnv::fresh();
         let db = env.db_path.clone();
         let body_path = db.parent().expect("db parent").join("body.txt");
@@ -414,6 +415,7 @@ mod tests {
 
     #[test]
     fn notify_cli_stdin_happy_path_writes_envelope_10797() {
+        let _guard = crate::identity::agent_id_env_test_lock();
         let mut env = TestEnv::fresh();
         let db = env.db_path.clone();
         let cfg = AppConfig::default();

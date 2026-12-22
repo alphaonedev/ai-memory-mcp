@@ -118,11 +118,6 @@ pub fn human_age(iso: &str) -> String {
     format!("{}mo ago", dur.num_days() / 30)
 }
 
-/// Hard byte cap for credential files read via `--secret-file` /
-/// `--api-key-file` (#10791). Reuses [`crate::agent_key_file::FORWARD_KEY_FILE_MAX_BYTES`].
-#[cfg(test)]
-pub(crate) const SECRET_FILE_MAX_BYTES: usize = 4_096;
-
 /// Open `path` read-only without following symlinks (on Unix) and verify via
 /// `fstat` on the same descriptor that it is a regular file (#10797, #10791).
 /// Delegates to [`crate::cli::governance_migrate::open_regular_nofollow`] so

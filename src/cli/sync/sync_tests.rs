@@ -1256,7 +1256,9 @@ async fn sync_daemon_api_key_file_refuses_lax_symlink_oversized_and_bad_env_1079
 
     let big = dir.join("big-sync.key");
     let mut big_content = String::from("CANARY_SYNC_BIG_10791");
-    big_content.push_str(&"k".repeat(crate::cli::helpers::SECRET_FILE_MAX_BYTES + 1));
+    let max_bytes = usize::try_from(crate::agent_key_file::FORWARD_KEY_FILE_MAX_BYTES)
+        .expect("FORWARD_KEY_FILE_MAX_BYTES fits in usize");
+    big_content.push_str(&"k".repeat(max_bytes + 1));
     write_sync_key_600(&big, &big_content);
     let err = resolve_sync_api_key_from(
         &SyncDaemonArgs {
