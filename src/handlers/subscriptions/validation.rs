@@ -71,7 +71,7 @@ pub(super) fn hmac_secret_missing_response() -> axum::response::Response {
     (
         StatusCode::BAD_REQUEST,
         Json(json!({
-            "error": "HMAC secret required: configure per-subscription `hmac_secret` or server-wide `[security] hmac_secret`",
+            "error": "HMAC secret required: configure per-subscription `hmac_secret` or server-wide `[hooks.subscription] hmac_secret`",
             "hint": "Pass `secret: <value>` in the subscribe request body, OR set [hooks.subscription] hmac_secret in the daemon config. \
                     Unsigned subscription dispatch was disabled in v0.7.0 (fix campaign R3-S1.HMAC, 2026-05-13)."
         })),
@@ -121,4 +121,27 @@ pub(super) fn resolve_subscribe_target(
         namespace_filter: Some(ns),
         agent_filter: agent_filter.or_else(|| Some(caller.to_owned())),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hmac_secret_missing_response;
+    use axum::{body::to_bytes, http::StatusCode};
+
+    #[tokio::test]
+    async fn hmac_secret_missing_error_names_hooks_subscription_10793() {
+        let resp = hmac_secret_missing_response();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let bytes = to_bytes(resp.into_body(), 16 * 1024).await.expect("body");
+        let payload: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        let err = payload["error"].as_str().expect("error string");
+        assert!(
+            err.contains("[hooks.subscription] hmac_secret"),
+            "expected [hooks.subscription] hmac_secret in error, got: {err}"
+        );
+        assert!(
+            !err.contains("[security]"),
+            "stale [security] reference must be gone, got: {err}"
+        );
+    }
 }

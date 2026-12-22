@@ -149,12 +149,34 @@ pub fn list_inbox(
     to_agent: Option<&str>,
     limit: usize,
 ) -> rusqlite::Result<Vec<Signal>> {
+    list_inbox_filtered(conn, namespace, to_agent, false, limit)
+}
+
+/// List a namespace inbox with an optional `unread_only` filter (`read_at IS NULL`),
+/// newest-first, capped at `limit`.
+///
+/// Acknowledged signals are always excluded (`acknowledged_at IS NULL`, #3011).
+/// When `unread_only` is `true`, signals that have been stamped by [`mark_read`]
+/// (`read_at IS NOT NULL`) are also excluded (#10785).
+///
+/// # Errors
+/// Propagates the `rusqlite` query error.
+pub fn list_inbox_filtered(
+    conn: &Connection,
+    namespace: &str,
+    to_agent: Option<&str>,
+    unread_only: bool,
+    limit: usize,
+) -> rusqlite::Result<Vec<Signal>> {
     let lim = i64::try_from(limit).unwrap_or(i64::MAX);
     let mut sql = format!("{SIGNAL_SELECT_SQL} WHERE namespace = ? AND acknowledged_at IS NULL");
     let mut binds: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(namespace.to_string())];
     if let Some(agent) = to_agent {
         sql.push_str(" AND (to_agent = ? OR to_agent IS NULL)");
         binds.push(Box::new(agent.to_string()));
+    }
+    if unread_only {
+        sql.push_str(" AND read_at IS NULL");
     }
     sql.push_str(" ORDER BY created_at DESC LIMIT ?");
     binds.push(Box::new(lim));
@@ -451,6 +473,44 @@ mod tests {
         // The namespace-wide view (to_agent = None) also excludes acked signals.
         let all = list_inbox(&conn, "_sig", None, 50).unwrap();
         assert_eq!(all.len(), 1, "only the unacked signal remains in the inbox");
+    }
+
+    /// #10785 — `unread_only = true` filters out signals stamped with `read_at`
+    /// while `unread_only = false` still returns them; acknowledged signals
+    /// remain excluded in both modes (#3011).
+    #[test]
+    fn list_inbox_filtered_excludes_read_when_unread_only_10785() {
+        let conn = fresh();
+        insert(&conn, &sample("unread")).unwrap();
+        let mut read = sample("read");
+        read.created_at = 1_700_000_100;
+        insert(&conn, &read).unwrap();
+        assert!(mark_read(&conn, "read", 1_700_000_150).unwrap());
+
+        let mut acked = sample("acked");
+        acked.created_at = 1_700_000_200;
+        insert(&conn, &acked).unwrap();
+        assert!(mark_acked(&conn, "acked", 1_700_000_250).unwrap());
+
+        let all = list_inbox_filtered(&conn, "_sig", Some("agent-to"), false, 50).unwrap();
+        let all_ids: Vec<&str> = all.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            all_ids,
+            vec!["read", "unread"],
+            "unread_only=false returns both read and unread unacked signals"
+        );
+
+        let only_unread = list_inbox_filtered(&conn, "_sig", Some("agent-to"), true, 50).unwrap();
+        let unread_ids: Vec<&str> = only_unread.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            unread_ids,
+            vec!["unread"],
+            "unread_only=true excludes signals with read_at set"
+        );
+
+        let ns_unread = list_inbox_filtered(&conn, "_sig", None, true, 50).unwrap();
+        let ns_unread_ids: Vec<&str> = ns_unread.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ns_unread_ids, vec!["unread"]);
     }
 
     /// #3011 — `prune_expired` reaps ONLY caller-declared-ephemeral signals whose

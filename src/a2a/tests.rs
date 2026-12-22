@@ -338,6 +338,13 @@ fn host_predicate_is_rfc_3986_8444() {
         "https://h%zzx.example",
         "https://h%.example",
         "https://h%2",
+        "https://h%40evil.example",
+        "https://h%2Fx.example",
+        "https://h%00x.example",
+        "https://h%0Ax.example",
+        "https://h%3Ax.example",
+        "https://h%25x.example",
+        "https://h%61x.example",
         "https://h\u{e9}x.example",
         "https://\u{200b}.example",
     ] {
@@ -352,11 +359,32 @@ fn host_predicate_is_rfc_3986_8444() {
         "http://127.0.0.1:9077",
         "https://h_x.example",
         "https://h~x.example",
-        "https://h%2Fx.example",
         "https://a.b-c.example:65535",
     ] {
         assert_eq!(valid_public_url(good).as_deref(), Some(good), "{good}");
     }
+}
+
+#[test]
+fn reg_name_percent_escapes_rejected_8681() {
+    // #8681 — every `%HH` escape (upper and lower hex) in a reg-name host is
+    // rejected fail-closed so WHATWG URL parsers never choke on an advertised
+    // base URL; IPv6 zone IDs (`%25`) stay accepted inside `[...]`.
+    for b in 0_u8..=u8::MAX {
+        for url in [
+            format!("https://h%{b:02X}x.example"),
+            format!("https://h%{b:02x}x.example"),
+        ] {
+            assert!(
+                valid_public_url(&url).is_none(),
+                "byte {b:#04x} escape must be refused: {url:?}"
+            );
+        }
+    }
+    assert_eq!(
+        valid_public_url("https://[fe80::1%25eth0]").as_deref(),
+        Some("https://[fe80::1%25eth0]")
+    );
 }
 
 #[test]

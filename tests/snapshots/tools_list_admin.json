@@ -856,6 +856,7 @@
             ]
           },
           "tool_calls": {
+            "default": [],
             "items": {
               "$ref": "#/definitions/ToolCallSummary"
             },

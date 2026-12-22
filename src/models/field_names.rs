@@ -620,6 +620,8 @@ pub const TARGET_NAMESPACE: &str = "target_namespace";
 pub const TIER_LOCKED: &str = "tier-locked";
 /// `tokens_used` — wire/row field name.
 pub const TOKENS_USED: &str = "tokens_used";
+/// `tool_calls` — wire/metadata field name for captured turn tool invocations.
+pub const TOOL_CALLS: &str = "tool_calls";
 /// `total_count` — wire/row field name.
 pub const TOTAL_COUNT: &str = "total_count";
 /// `total_lines` — wire/row field name.
