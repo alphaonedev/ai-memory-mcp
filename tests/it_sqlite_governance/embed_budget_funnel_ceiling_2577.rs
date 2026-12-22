@@ -58,12 +58,11 @@ fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 /// `embed_query` directly — it must go through the bounded funnel.
 #[test]
 fn every_production_embed_query_goes_through_the_bounded_funnel_2577() {
-    let src = pathpin::pin_rs_root(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        pathpin::SRC_RS_MIN,
-    );
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src = pathpin::pin_rs_root(manifest.join("src"), pathpin::SRC_RS_MIN);
     let mut files = Vec::new();
     rust_files(&src, &mut files);
+    rust_files(&manifest.join("crates/ai-memory-ml/src"), &mut files);
     assert!(!files.is_empty(), "no source files found under {src:?}");
 
     let mut violations: Vec<String> = Vec::new();

@@ -88,7 +88,7 @@ const PENDING: &[(&str, &str, &str)] = &[(
 /// the process-global callsite cache.
 const IMMUNE: &[(&str, &str, &str)] = &[
     (
-        "src/logging.rs",
+        "crates/ai-memory-security/src/logging.rs",
         "build_log_pipeline",
         "production fn, not a test: the scoped dispatcher only EMITS the one-shot \
          unrecognised-sink warning into the pipeline's own sink and reads no \
@@ -97,19 +97,19 @@ const IMMUNE: &[(&str, &str, &str)] = &[
          pipeline's output carries its own #4090 guard (#3651, #4090)",
     ),
     (
-        "src/logging.rs",
+        "crates/ai-memory-security/src/logging.rs",
         "filter_admits_3650",
         "writer is io::sink; asserts dispatch.enabled() on synthetic metadata, \
          which never consults the callsite-interest cache (f2r, #4088 review)",
     ),
     (
-        "src/logging.rs",
+        "crates/ai-memory-security/src/logging.rs",
         "default_filter_admits_every_explicit_target_3650",
         "#3650 census: writer is io::sink; asserts dispatch.enabled() on \
          synthetic metadata (f2r, #4088 review)",
     ),
     (
-        "src/runtime_context.rs",
+        "crates/ai-memory-security/src/runtime_context.rs",
         "spawn_blocking_with_tracing",
         "production helper, not a test: propagates the caller's existing \
          dispatcher and current span onto Tokio's blocking pool so scoped \
@@ -319,6 +319,14 @@ fn every_lib_tracing_capture_runs_in_an_isolated_child_4090() {
         &pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN),
         &mut files,
     );
+    if let Ok(entries) = fs::read_dir(root.join("crates")) {
+        for entry in entries.flatten() {
+            let crate_src = entry.path().join("src");
+            if crate_src.is_dir() {
+                walk_rs(&crate_src, &mut files);
+            }
+        }
+    }
     files.sort();
 
     let mut failures = Vec::new();

@@ -56,7 +56,7 @@ const ALLOWLIST: &[(&str, usize, &str)] = &[
          runs the downgrade guard and arms the attestation funnel.",
     ),
     (
-        "src/vectorlite.rs",
+        "crates/ai-memory-ml/src/vectorlite.rs",
         1,
         "NOT an ai-memory database at all — `Connection::open_in_memory()` \
          backing the OFF-by-default vectorlite ANN index, a derived and \
@@ -266,6 +266,7 @@ fn every_production_raw_sqlite_open_is_enumerated_2445() {
         &pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN),
         &mut files,
     );
+    walk_rs(&root.join("crates/ai-memory-ml/src"), &mut files);
     files.sort();
 
     // #4200 — a module its PARENT declares `#[cfg(test)] mod x;` is

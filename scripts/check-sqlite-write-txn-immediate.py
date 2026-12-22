@@ -108,7 +108,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # (relative file, enclosing fn) -> reason.  Read-only snapshots, plus nested
 # savepoints that refuse in autocommit (they can never open DEFERRED).
 ALLOWLIST = {
-    ("src/governance/policy_version.rs", "with_read_snapshot"): (
+    ("crates/ai-memory-security/src/governance/policy_version.rs", "with_read_snapshot"): (
         "read-only snapshot: two reads must share one view; it never writes, "
         "so there is no lock upgrade to fail"
     ),
@@ -133,7 +133,7 @@ ALLOWLIST = {
 # form other than read / set ON.  Kept apart from ALLOWLIST: a site here is not
 # a read-only transaction and R5 does not apply to it.
 QUERY_ONLY_ALLOWLIST = {
-    ("src/governance/policy_version.rs", "set_query_only"): (
+    ("crates/ai-memory-security/src/governance/policy_version.rs", "set_query_only"): (
         "the read-snapshot guard's own setter: sets ON for the scope and "
         "restores the PRIOR value (OFF only when it was OFF before)"
     ),
@@ -814,6 +814,9 @@ def _src_rel(rel):
 
 
 def _is_postgres_adapter(rel):
+    norm = rel.replace("\\", "/")
+    if norm.startswith("crates/ai-memory-store-postgres/src/"):
+        return True
     rel_in_src = _src_rel(rel)
     return (
         rel_in_src == "store/postgres.rs"
@@ -1060,7 +1063,7 @@ def _probes():
     bad, _, _ = run("fn f() {\n let q = '\"'; // c.unchecked_transaction()\n}\n")
     expect("green:char-literal quote then comment is a comment", not bad)
     # a production file whose name contains 'test' is scanned (#5234)
-    for name in ("src/identity/attest.rs", "src/storage/model_attest.rs", "src/peer_attestation.rs"):
+    for name in ("crates/ai-memory-security/src/identity/attest.rs", "src/storage/model_attest.rs", "src/peer_attestation.rs"):
         bad, _, _ = run("fn f(c: &Connection) {\n c.unchecked_transaction();\n}\n", name)
         expect("red:" + name + " is scanned", len(bad) == 1)
     # --- R8: autocommit guard before the first SAVEPOINT (#10413 F6) ---

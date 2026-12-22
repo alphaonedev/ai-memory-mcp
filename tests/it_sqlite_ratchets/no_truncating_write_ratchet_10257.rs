@@ -68,7 +68,7 @@ const EXCLUDED_NON_PRODUCTION_DIRS: &[(&str, &str)] = &[
 /// `src/cli/governance_migrate.rs` is deliberately absent (#10257).
 const ALLOWLIST: &[(&str, usize, &str)] = &[
     (
-        "src/audit.rs",
+        "crates/ai-memory-security/src/audit.rs",
         1,
         "temp-then-rename high-water mark write to .tmp followed by sync_all + rename (src/audit.rs:705-712)",
     ),

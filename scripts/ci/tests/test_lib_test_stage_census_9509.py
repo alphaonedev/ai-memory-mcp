@@ -52,7 +52,7 @@ STAGE_SCRIPT = "scripts/ci/stage_hf_cache.py"
 # Model sets of scripts/ci/stage_hf_cache.py MODEL_SETS that hold the embedder.
 EMBEDDER_SETS = frozenset({"embedder", "all"})
 PREREQ_FN = "with_offline_staged_embedder"
-PREREQ_DEF_FILE = "src/embeddings.rs"
+PREREQ_DEF_FILE = "crates/ai-memory-ml/src/embeddings.rs"
 
 REASON_NO_STAGE = "neither a stage step before it nor a named skip"
 REASON_STAGE_IF = "the stage step before it runs under a condition the test step does not have"
@@ -568,6 +568,8 @@ class RealTree(unittest.TestCase):
             f"`cargo test --locked -p ai-memory-sal --lib --features sal,sal-postgres`: {REASON_STAGE_IF}",
             "ci.yml: job sal-feature: step 'Test (ai-memory-store-sqlite lib)': "
             f"`cargo test --locked -p ai-memory-store-sqlite --lib --features sal`: {REASON_STAGE_IF}",
+            "ci.yml: job sal-feature: step 'Test (ai-memory-store-postgres lib)': "
+            f"`cargo test --locked -p ai-memory-store-postgres --lib --features sal-postgres`: {REASON_STAGE_IF}",
             "ci.yml: job sal-feature: step 'Run lib tests (sal feature)': "
             f"`cargo nextest run --locked --profile ci --no-fail-fast --features sal --lib`: {REASON_STAGE_IF}",
         ])
@@ -581,7 +583,11 @@ class OnlyHostCacheTest(unittest.TestCase):
         callers = []
         call = re.compile(rf"(?<![A-Za-z0-9_]){PREREQ_FN}\s*\(")
         definition = re.compile(rf"\bfn {PREREQ_FN}\b")
-        for path in sorted(ROOT.glob("src/**/*.rs")) + sorted(ROOT.glob("tests/**/*.rs")):
+        for path in (
+            sorted(ROOT.glob("src/**/*.rs"))
+            + sorted(ROOT.glob("crates/*/src/**/*.rs"))
+            + sorted(ROOT.glob("tests/**/*.rs"))
+        ):
             for lineno, line in enumerate(path.read_text().splitlines(), 1):
                 code = line.split("//", 1)[0]
                 if call.search(code) and not definition.search(code):

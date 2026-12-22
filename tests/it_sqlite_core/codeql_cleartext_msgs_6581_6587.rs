@@ -58,7 +58,10 @@ macro_rules! cli_config_path {
 
 /// Lifted federation-gate modules (#10749) kept under the same cleartext-msg
 /// and secret-binding scan coverage as `src/federation`.
-const LIFTED_FED_MODEL_DTO: &str = concat!("src", "/models/federation_store_dto.rs");
+const LIFTED_FED_MODEL_DTO: &str = concat!(
+    "crates/ai-memory-core/src",
+    "/models/federation_store_dto.rs"
+);
 const LIFTED_FED_SQLITE_HELPERS: &str = concat!("src", "/storage/sqlite_federation_helpers.rs");
 const LIFTED_FED_STORE_HELPERS: &str = concat!("src", "/store/sal_reflect/fed_helpers.rs");
 /// Lifted federation-wire modules (#10749) kept under the same cleartext-msg
@@ -75,8 +78,8 @@ const SCANNED_FILES: &[&str] = &[
     cli_config_path!("show.rs"),
     cli_config_path!("tests_helpers.rs"),
     cli_config_path!("tests_migrate.rs"),
-    "src/config_redact",
-    "src/config_redact.rs",
+    "crates/ai-memory-security/src/config_redact",
+    "crates/ai-memory-security/src/config_redact.rs",
     "src/daemon_runtime",
     "src/daemon_runtime.rs",
     fed_path!("mod.rs"),
@@ -110,7 +113,7 @@ const SCANNED_FILES: &[&str] = &[
     "src/handlers/skills.rs",
     "src/handlers/agent_api_key",
     "src/cli/capability.rs",
-    concat!("src", "/keys/owner_custody.rs"),
+    concat!("crates/ai-memory-security/src", "/keys/owner_custody.rs"),
     concat!("src", "/cli/capability/capability_tests.rs"),
     "src/cli/rules.rs",
     concat!("src", "/cli/agents/types.rs"),
@@ -149,8 +152,8 @@ const CLASS_ROOTS: &[&str] = &[
     "src/handlers",
     "src/daemon_runtime",
     "src/daemon_runtime.rs",
-    "src/config_redact",
-    "src/config_redact.rs",
+    "crates/ai-memory-security/src/config_redact",
+    "crates/ai-memory-security/src/config_redact.rs",
 ];
 
 /// Paths where ANY negative containment check that echoes its haystack is a
@@ -169,8 +172,8 @@ const STRICT_LEAK_ECHO_ROOTS: &[&str] = &[
     "src/handlers/",
     "src/daemon_runtime/",
     "src/daemon_runtime.rs",
-    "src/config_redact/",
-    "src/config_redact.rs",
+    "crates/ai-memory-security/src/config_redact/",
+    "crates/ai-memory-security/src/config_redact.rs",
 ];
 
 /// Lower-cased markers that make a literal or a constant needle a secret
@@ -1483,7 +1486,7 @@ fn cleartext_msgs_6583_cli_commands_config() {
 #[test]
 fn cleartext_msgs_6585_config_redact() {
     assert_clean(
-        "src/config_redact/config_redact_tests.rs",
+        "crates/ai-memory-security/src/config_redact/config_redact_tests.rs",
         &[
             Site {
                 anchor: "!rendered.contains(secret),",
@@ -1739,9 +1742,12 @@ sibling_cell!(
 );
 sibling_cell!(
     cleartext_msgs_sibling_config_redact_dir,
-    "src/config_redact"
+    "crates/ai-memory-security/src/config_redact"
 );
-sibling_cell!(cleartext_msgs_sibling_config_redact, "src/config_redact.rs");
+sibling_cell!(
+    cleartext_msgs_sibling_config_redact,
+    "crates/ai-memory-security/src/config_redact.rs"
+);
 sibling_cell!(
     cleartext_msgs_sibling_daemon_runtime_dir,
     "src/daemon_runtime"
@@ -1864,7 +1870,7 @@ sibling_cell!(
 );
 sibling_cell!(
     cleartext_msgs_sibling_keys_owner_custody,
-    concat!("src", "/keys/owner_custody.rs")
+    concat!("crates/ai-memory-security/src", "/keys/owner_custody.rs")
 );
 sibling_cell!(
     cleartext_msgs_sibling_cli_capability_tests,

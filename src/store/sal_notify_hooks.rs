@@ -63,13 +63,14 @@ fn emit_sqlite_in(
 
 /// Register the L4 `write_events` notify callbacks (first-writer-wins).
 pub(crate) fn register_notify_event_hooks(hooks: NotifyEventHooks) {
+    ai_memory_sal::sal_hooks::register_notify_wake_hook(hooks.on_wake);
     register_in(&NOTIFY_EVENT_HOOKS, hooks);
 }
 
 /// Emit the low-latency `agent_notified` wake via the installed L4 hook
 /// (no-op if no listener/server has registered hooks).
 pub(crate) fn emit_agent_notified_wake(ev: &AgentNotified<'_>) {
-    emit_wake_in(&NOTIFY_EVENT_HOOKS, ev);
+    ai_memory_sal::sal_hooks::emit_agent_notified_wake(ev);
 }
 
 /// Emit the SQLite `agent_notified` wake + webhook fan-out via the installed

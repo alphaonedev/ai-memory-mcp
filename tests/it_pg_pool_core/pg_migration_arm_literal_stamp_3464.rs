@@ -74,7 +74,8 @@ fn resolve_delegated_arm_body(name: &str, body: &str) -> String {
     if submod.is_empty() {
         return body.to_string();
     }
-    let sub_path = Path::new("src/store/postgres").join(format!("{submod}.rs"));
+    let sub_path =
+        Path::new("crates/ai-memory-store-postgres/src/postgres").join(format!("{submod}.rs"));
     let Ok(sub_src) = std::fs::read_to_string(&sub_path) else {
         return body.to_string();
     };
@@ -91,7 +92,7 @@ fn sqlite_migrations_source() -> String {
 }
 
 fn postgres_schema_source() -> String {
-    let path = Path::new("src/store/postgres_schema.sql");
+    let path = Path::new("crates/ai-memory-store-postgres/src/postgres_schema.sql");
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 

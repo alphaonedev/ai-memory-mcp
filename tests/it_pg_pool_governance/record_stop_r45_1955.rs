@@ -1032,7 +1032,7 @@ fn coordination_sal_write_methods_gate_record_stop_b6() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     for (file, methods) in [
         (
-            "src/store/postgres.rs",
+            "crates/ai-memory-store-postgres/src/postgres.rs",
             &[
                 "async fn action_create",
                 "async fn action_transition_inner(",
@@ -1072,7 +1072,7 @@ fn coordination_sal_write_methods_gate_record_stop_b6() {
         ("src/signals/mod.rs", &["gate_storage_conn_rusqlite"][..]),
         ("src/actions/mod.rs", &["gate_storage_conn_rusqlite"][..]),
     ] {
-        let src = if file == "src/store/postgres.rs" {
+        let src = if file == "crates/ai-memory-store-postgres/src/postgres.rs" {
             crate::pg_sources::pg_adapter_concat()
         } else {
             std::fs::read_to_string(root.join(file)).unwrap_or_else(|e| {

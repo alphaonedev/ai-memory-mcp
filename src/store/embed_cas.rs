@@ -15,7 +15,7 @@ use crate::store::sal_embed::DocumentSnapshot;
 
 /// The refusal for a store with no compare-and-set vector write.
 /// Operation label for [`update_embedding_if_document`].
-pub(crate) const OP_UPDATE_EMBEDDING_IF_DOCUMENT: &str = "update_embedding_if_document";
+pub(crate) use ai_memory_sal::sal_embed::OP_UPDATE_EMBEDDING_IF_DOCUMENT;
 
 fn unsupported(op: &str) -> StoreError {
     StoreError::InvalidInput {

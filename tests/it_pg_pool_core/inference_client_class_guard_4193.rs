@@ -156,9 +156,9 @@ const REASON_CLASSES: [&str; 3] = ["non-inference:", "policy-routed:", "tracked 
 /// verdict; its test-only entries (`daemon_runtime.rs` serve test,
 /// `test_support.rs`, `url_display.rs` test) are skipped by the scanner as
 /// `cfg(test)` code, so listing them would be a stale entry.
-const ALLOWLIST: [Allowed; 10] = [
+const ALLOWLIST: [Allowed; 11] = [
     Allowed {
-        file: "src/llm/egress_policy.rs",
+        file: "crates/ai-memory-ml/src/llm/egress_policy.rs",
         func: "inference_client_builder",
         count: 1,
         reason: "policy-routed: the composition point itself; every [llm] OllamaClient constructor and both model pulls build through it; restricted postures refuse redirects and env proxies, the allow posture is tracked #9314",
@@ -212,7 +212,16 @@ const ALLOWLIST: [Allowed; 10] = [
         proxy: Proxy::HonoursEnv,
     },
     Allowed {
-        file: "src/egress.rs",
+        file: "crates/ai-memory-security/src/test_support.rs",
+        func: "tls_test_client",
+        count: 1,
+        reason: "non-inference: test-only loopback TLS fixture client (compiled under cfg(test) or feature=test-support, never in production); tracked #10749",
+        credential: "none",
+        redirect: Redirect::DefaultFollow,
+        proxy: Proxy::HonoursEnv,
+    },
+    Allowed {
+        file: "crates/ai-memory-security/src/egress.rs",
         func: "admitted_blocking_client",
         count: 1,
         reason: "policy-routed: egress-admitted blocking client builder used by doctor reachability probes (#4121/#8191)",
@@ -1019,6 +1028,14 @@ fn every_reqwest_client_is_policy_routed_or_allowlisted_4193() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     collect_rs(&root.join("src"), root, &mut files);
+    if let Ok(entries) = std::fs::read_dir(root.join("crates")) {
+        for entry in entries.flatten() {
+            let crate_src = entry.path().join("src");
+            if crate_src.is_dir() {
+                collect_rs(&crate_src, root, &mut files);
+            }
+        }
+    }
     assert!(
         files.len() >= MIN_SRC_FILES,
         "#4193 class guard: the walk saw {} files (< {MIN_SRC_FILES}); a mis-rooted walk must not pass",

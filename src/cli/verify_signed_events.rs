@@ -698,7 +698,8 @@ mod tests {
             !rendered.contains("\nforged-line")
                 && !rendered.contains('\x1b')
                 && !rendered.contains('\u{2028}'),
-            "control/ANSI/hidden chars must be escaped in text output: {rendered}"
+            "control/ANSI/hidden chars must be escaped in text output (len={})",
+            rendered.len()
         );
         assert!(
             rendered.contains("\\u{a}")

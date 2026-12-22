@@ -1109,6 +1109,11 @@ jobs:
         env:
           CLIPPY_CONF_DIR: ${{ github.workspace }}
         run: cargo clippy --locked -p ai-memory-store-sqlite --all-targets --features sal -- -D warnings
+      # #10749 Wave 4b — lint the extracted L3b Postgres SAL crate (lib tests run in staged sal-feature job, #9509).
+      - name: Clippy (ai-memory-store-postgres)
+        env:
+          CLIPPY_CONF_DIR: ${{ github.workspace }}
+        run: cargo clippy --locked -p ai-memory-store-postgres --all-targets --features sal-postgres -- -D warnings
       # (#2635) The build-script vetting gate used to run HERE, as a step of
       # this job. It now has its own job below — see the note there for why a
       # step of `lint` was the wrong place for it.
@@ -4089,6 +4094,8 @@ jobs:
         run: cargo test --locked -p ai-memory-sal --lib --features sal,sal-postgres
       - name: Test (ai-memory-store-sqlite lib)
         run: cargo test --locked -p ai-memory-store-sqlite --lib --features sal
+      - name: Test (ai-memory-store-postgres lib)
+        run: cargo test --locked -p ai-memory-store-postgres --lib --features sal-postgres
 
       - name: Run lib tests (sal feature)
         shell: bash
@@ -4177,6 +4184,12 @@ jobs:
           set -e
           exit "$status"
 
+      # #10749 Wave 2b — clippy + vectorlite unit tests for the extracted L2 ML crate.
+      - name: Clippy (ai-memory-ml, vectorlite feature)
+        env:
+          CLIPPY_CONF_DIR: ${{ github.workspace }}
+        run: cargo clippy --locked -p ai-memory-ml --all-targets --features vectorlite -- -D warnings
+
       - name: Install cargo-nextest (#7259)
         run: python3 -I scripts/ci/install_nextest.py
 
@@ -4191,6 +4204,12 @@ jobs:
           status="${PIPESTATUS[0]}"
           set -e
           exit "$status"
+
+      - name: Test (ai-memory-ml vectorlite lib)
+        env:
+          AI_MEMORY_NO_CONFIG: "1"
+        run: |
+          cargo test --locked -p ai-memory-ml --features vectorlite --lib vectorlite::
 
       - name: Run config-precedence under vectorlite (#2256 feature-gated pin)
         shell: bash

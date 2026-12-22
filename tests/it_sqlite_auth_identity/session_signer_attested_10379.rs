@@ -205,7 +205,7 @@ fn reseal_with_refuses_claimed_outcome_10379() {
     let id = ai_memory::db::insert(&conn, &memory_10379()).expect("seed row");
 
     take_require_seen();
-    let got = reai_memory::storage::session_signer::seal_with_stamp_sqlite(
+    let got = ai_memory::storage::session_signer::reseal_with_stamp_sqlite(
         &conn,
         &id,
         &signer,
@@ -225,7 +225,7 @@ fn reseal_with_refuses_claimed_outcome_10379() {
     );
 
     assert_eq!(
-        reai_memory::storage::session_signer::seal_with_stamp_sqlite(
+        ai_memory::storage::session_signer::reseal_with_stamp_sqlite(
             &conn,
             &id,
             &signer,

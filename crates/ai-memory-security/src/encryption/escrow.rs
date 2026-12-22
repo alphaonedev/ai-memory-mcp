@@ -656,7 +656,7 @@ mod tests {
             mint_recovery_keypair(dir.path(), &dir.path().join("recovery.key")).expect("mint");
             let agent = format!("ai:escrow-10254-{}", uuid::Uuid::new_v4().simple());
             seam::reset();
-            seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, nth);
+            seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, nth);
             let got = get_or_create_keypair_in(&agent, dir.path());
             seam::reset();
             let err = got.err().expect("a failed sync is reported");
@@ -720,7 +720,7 @@ mod tests {
             let (agent, secret_before) = setup(dir.path());
             let recovery = load_recovery_secret(&dir.path().join("recovery.key")).expect("key");
             seam::reset();
-            seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, nth);
+            seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, nth);
             let got = recover_private_from_escrow(&agent, dir.path(), &recovery);
             seam::reset();
             let err = got.err().expect("a failed sync is reported");
@@ -779,7 +779,7 @@ mod tests {
         for nth in 1..=clean {
             let dir = sandbox();
             seam::reset();
-            seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, nth);
+            seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, nth);
             let got = enroll_recovery_pubkey(dir.path(), &public);
             seam::reset();
             assert_not_durable_10214(&got.expect_err("reported"), nth);
@@ -825,7 +825,7 @@ mod tests {
             let dir = sandbox();
             let agent = setup(dir.path());
             seam::reset();
-            seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, nth);
+            seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, nth);
             let got = ensure_escrow(&agent, dir.path());
             seam::reset();
             assert_not_durable_10214(&got.expect_err("reported"), nth);
@@ -867,7 +867,7 @@ mod tests {
             let dir = sandbox();
             let (agent, public) = setup(dir.path());
             seam::reset();
-            seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, nth);
+            seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, nth);
             let got = repair_public_half(&agent, dir.path());
             seam::reset();
             assert_not_durable_10214(&got.expect_err("reported"), nth);

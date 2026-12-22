@@ -40,9 +40,10 @@ use token_scan::mask;
 /// The shared helper every new snapshot site calls.
 const HELPER_FN: &str = "fn pg_replace_archive_snapshot_in_tx(";
 /// The file that defines the helper and the shared const.
-const HELPER_FILE: &str = "src/store/postgres/update_archive.rs";
+const HELPER_FILE: &str = "crates/ai-memory-store-postgres/src/postgres/update_archive.rs";
 /// The #9018 consolidate site that must use the helper.
-const CONSOLIDATE_FILE: &str = "src/store/postgres/consolidate_archive_9018.rs";
+const CONSOLIDATE_FILE: &str =
+    "crates/ai-memory-store-postgres/src/postgres/consolidate_archive_9018.rs";
 /// The inline call of the shared statement (rustfmt keeps it on one line).
 const CONST_CALL: &str = "sqlx::query(SQL_ARCHIVE_SNAPSHOT_LIVE_ROW)";
 /// The hand-copied snapshot SQL.
@@ -51,11 +52,11 @@ const LITERAL: &str = "INSERT INTO archived_memories";
 const CONST_DEF: &str =
     "const SQL_ARCHIVE_SNAPSHOT_LIVE_ROW: &str = \"INSERT INTO archived_memories";
 /// Every postgres store source starts with this path.
-const PG_PREFIX: &str = "src/store/postgres";
+const PG_PREFIX: &str = "crates/ai-memory-store-postgres/src/postgres";
 
 macro_rules! pg_sub {
     ($f:expr) => {
-        concat!("src/store/postgres/", $f)
+        concat!("crates/ai-memory-store-postgres/src/postgres/", $f)
     };
 }
 

@@ -66,6 +66,7 @@ dependencies = [
  "ai-memory-ml",
  "ai-memory-sal",
  "ai-memory-security",
+ "ai-memory-store-postgres",
  "ai-memory-store-sqlite",
  "ai-memory-test-support",
  "anyhow",
@@ -299,6 +300,38 @@ dependencies = [
  "x25519-dalek",
  "x509-parser",
  "zeroize",
+]
+
+[[package]]
+name = "ai-memory-store-postgres"
+version = "1.0.2"
+dependencies = [
+ "ai-memory-a2a",
+ "ai-memory-core",
+ "ai-memory-ml",
+ "ai-memory-sal",
+ "ai-memory-security",
+ "ai-memory-test-support",
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "ciborium",
+ "ed25519-dalek",
+ "hex",
+ "pgvector",
+ "proptest",
+ "rand_core 0.6.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "tempfile",
+ "time",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

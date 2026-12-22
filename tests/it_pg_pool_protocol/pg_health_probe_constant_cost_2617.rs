@@ -35,8 +35,8 @@ const CONTENT_TABLE: &str = "memories";
 
 /// Source span of the adapter method under test.
 fn health_check_source() -> String {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/postgres/crud_queries.rs");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("crates/ai-memory-store-postgres/src/postgres/crud_queries.rs");
     let src = std::fs::read_to_string(&path).expect("read src/store/postgres/crud_queries.rs");
     let start = src
         .find("    pub(super) async fn health_check_inner(&self) -> StoreResult<bool> {")

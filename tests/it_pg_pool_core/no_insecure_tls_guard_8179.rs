@@ -74,7 +74,7 @@ struct AllowRow {
 /// Files allowed to use the rustls verifier-override patterns.
 const RUSTLS_ALLOW: [AllowRow; 2] = [
     AllowRow {
-        file: "src/tls.rs",
+        file: "crates/ai-memory-security/src/tls.rs",
         reason: "defines the fingerprint-pinning verifier builder and the accept-any \
                  DangerousAnyServerVerifier (no production caller) with their unit tests",
     },

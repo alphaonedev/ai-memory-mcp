@@ -210,7 +210,10 @@ def ladder_tip(root):
         matches.append((cur, "src/store/postgres.rs"))
     for rel in _iter_crates_rs(root):
         parts = rel.split("/")
-        if len(parts) == 5 and parts[0] == "crates" and parts[2:] == ["src", "store", "postgres.rs"]:
+        if (
+            (len(parts) == 5 and parts[0] == "crates" and parts[2:] == ["src", "store", "postgres.rs"])
+            or (len(parts) == 4 and parts[0] == "crates" and parts[2:] == ["src", "postgres.rs"])
+        ):
             matches.append((root / rel, rel))
     if len(matches) > 1:
         raise EngineError(

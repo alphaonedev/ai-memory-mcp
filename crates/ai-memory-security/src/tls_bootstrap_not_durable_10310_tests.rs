@@ -43,7 +43,7 @@ fn ca_key_report_10310(dir: &Path) -> NotDurableReport {
             TLS_MATERIAL_10310,
             &dir.join(LOCAL_CA_KEY_FILE),
             dir,
-            std::io::Error::from_raw_os_error(libc::EIO),
+            std::io::Error::from_raw_os_error(seam::ERRNO_EIO),
         ),
     ));
     report
@@ -56,7 +56,16 @@ fn replacing_dir_10310(path: &Path, mode: u32) -> String {
     format!(
         "writing {} with mode {mode:o} (#3709): {}",
         path.display(),
-        std::io::Error::from_raw_os_error(libc::EISDIR)
+        std::io::Error::from_raw_os_error({
+            #[cfg(unix)]
+            {
+                libc::EISDIR
+            }
+            #[cfg(not(unix))]
+            {
+                21
+            }
+        })
     )
 }
 
@@ -71,7 +80,7 @@ fn first_boot_blocked_10310(
     std::fs::create_dir_all(dir.join(blocker)).expect("the blocking directory");
     seam::reset();
     if fail_ca_sync {
-        seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, 1);
+        seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, 1);
     }
     let err = ensure_local_tls_reported(tmp.path(), HOST_10310)
         .err()
@@ -230,7 +239,16 @@ fn reissued_tick_reload_error_logs_whole_chain_10330() {
     let sink = LogSink10330::default();
     let report = NotDurableReport::new();
     let reload = Err(std::io::Error::other(ReloadOuter10330(
-        std::io::Error::from_raw_os_error(libc::EACCES),
+        std::io::Error::from_raw_os_error({
+            #[cfg(unix)]
+            {
+                libc::EACCES
+            }
+            #[cfg(not(unix))]
+            {
+                13
+            }
+        }),
     )));
     let tick =
         tracing::subscriber::with_default(sink.subscriber(), || reissued_tick(reload, &report, 90));
@@ -266,7 +284,7 @@ async fn renewal_tick_failed_logs_whole_chain_10330() {
     let dir = tmp.path().join(TLS_SUBDIR);
     std::fs::create_dir_all(dir.join(LOCAL_CA_CERT_FILE)).expect("the blocking directory");
     seam::reset();
-    seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, 1);
+    seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, 1);
     let sink = LogSink10330::default();
     let tick = {
         let _guard = tracing::subscriber::set_default(sink.subscriber());
@@ -301,8 +319,8 @@ fn write_mode_failure_preserves_existing_key_10358() {
         b"-----BEGIN PRIVATE KEY-----\nNEW-KEY-10358\n-----END PRIVATE KEY-----\n";
     let _reset = SeamReset;
     for (step, errno) in [
-        (seam::Step::FileSync, libc::EIO),
-        (seam::Step::Rename, libc::ENOSPC),
+        (seam::Step::FileSync, seam::ERRNO_EIO),
+        (seam::Step::Rename, seam::ERRNO_ENOSPC),
     ] {
         let tmp = tempfile::tempdir().expect("tempdir");
         let key_path = tmp.path().join(SERVER_KEY_FILE);

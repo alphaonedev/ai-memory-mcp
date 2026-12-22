@@ -288,7 +288,7 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 }
 
 fn read_llm_src() -> String {
-    const LLM_ROOT: &str = "src/llm.rs";
+    const LLM_ROOT: &str = "crates/ai-memory-ml/src/llm.rs";
     let mut out = read_src(LLM_ROOT);
     let sub_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(LLM_ROOT)
@@ -370,7 +370,7 @@ fn every_base_constructor_routes_through_the_posture_policy_4193() {
             "#4193: {ctor} must not start from a bare reqwest builder; body:\n{body}"
         );
     }
-    let policy = read_src("src/llm/egress_policy.rs");
+    let policy = read_src("crates/ai-memory-ml/src/llm/egress_policy.rs");
     let body = fn_body(&policy, "fn apply_inference_egress_policy(");
     assert!(
         body.contains(".redirect(reqwest::redirect::Policy::none())"),

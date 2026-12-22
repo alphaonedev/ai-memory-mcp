@@ -153,25 +153,31 @@ const ALLOW: &[Allow] = &[
         "audit_actor: a label for an audit row, never an authority decision",
     ),
     allow(
-        "src/lib.rs",
+        "crates/ai-memory-security/src/lib.rs",
         HeaderName,
         Exactly(2),
+        "HEADER_AGENT_ID constant definition and re-export in L1 crate (#10749 Wave 2)",
+    ),
+    allow(
+        "src/lib.rs",
+        HeaderName,
+        Exactly(1),
         "the HEADER_AGENT_ID definition and its value",
     ),
     allow(
-        "src/identity/mod.rs",
+        "crates/ai-memory-security/src/identity/mod.rs",
         Resolver,
         Exactly(10),
         "the raw resolver's definition and nine calls in its own cfg(test) unit tests",
     ),
     allow(
-        "src/identity/mod.rs",
+        "crates/ai-memory-security/src/identity/mod.rs",
         Sentinel,
         Exactly(2),
         "two cfg(test) rows asserting the CLI resolver's sentinel",
     ),
     allow(
-        "src/identity/sentinels.rs",
+        "crates/ai-memory-security/src/identity/sentinels.rs",
         Sentinel,
         Exactly(2),
         "the ANONYMOUS_INVALID definition and its value",
@@ -244,7 +250,7 @@ const ALLOW: &[Allow] = &[
         "HTTP client: writes the header on outbound requests, reads none",
     ),
     allow(
-        "src/identity/mod.rs",
+        "crates/ai-memory-security/src/identity/mod.rs",
         HeaderName,
         Exactly(1),
         "the anonymous-default warn text",
@@ -285,7 +291,7 @@ const ALLOW: &[Allow] = &[
         "cfg(test) request builders",
     ),
     allow(
-        "src/mtls_agent_binding.rs",
+        "crates/ai-memory-security/src/mtls_agent_binding.rs",
         HeaderName,
         Exactly(4),
         "#9666: bind_request's claimed read (first value, lossy UTF-8) is client-visible \
@@ -410,7 +416,7 @@ const ALLOW: &[Allow] = &[
         "message text: the signed-approval grammar names `<approver-agent-id>`",
     ),
     allow(
-        "src/governance/agent_match.rs",
+        "crates/ai-memory-security/src/governance/agent_match.rs",
         Fragment,
         Exactly(1),
         "message text / agent-id matcher helper (#9651/#8819)",
@@ -422,13 +428,13 @@ const ALLOW: &[Allow] = &[
         "message text: the `ai-memory agents bind-api-key <agent-id>` command line",
     ),
     allow(
-        "src/mtls_agent_binding.rs",
+        "crates/ai-memory-security/src/mtls_agent_binding.rs",
         Fragment,
         Exactly(2),
         "the map-file grammar `<sha256-hex> <agent-id>`, in a constant and in one message",
     ),
     allow(
-        "src/tls.rs",
+        "crates/ai-memory-security/src/tls.rs",
         Fragment,
         Exactly(1),
         "message text: `(agent-id shape)` of a certificate subject",
@@ -1271,10 +1277,15 @@ fn deny_corpus_is_refused_with_the_exact_offender_9616() {
     // A second read in an allow-listed file breaks its exact count, and a
     // row whose sites are gone (here the grammar text) is an offender too.
     assert_eq!(
-        one("src/mtls_agent_binding.rs", VERDICT_GET_REF),
+        one(
+            "crates/ai-memory-security/src/mtls_agent_binding.rs",
+            VERDICT_GET_REF
+        ),
         vec![
-            "src/mtls_agent_binding.rs: header-fragment 0 (allowed 2)".to_owned(),
-            "src/mtls_agent_binding.rs: header-name 1 (allowed 4)".to_owned(),
+            "crates/ai-memory-security/src/mtls_agent_binding.rs: header-fragment 0 (allowed 2)"
+                .to_owned(),
+            "crates/ai-memory-security/src/mtls_agent_binding.rs: header-name 1 (allowed 4)"
+                .to_owned(),
         ]
     );
 }

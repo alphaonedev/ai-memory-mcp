@@ -524,7 +524,10 @@ fn record_stop_pg_write_methods_gate_or_bookkeeping_b9() {
 /// because these cells inspect `Scan` directly rather than `assert_clean`.
 fn synth(impl_body: &str, tail: &str) -> Scan {
     let src = format!("impl PostgresStore {{\n{impl_body}}}\n{tail}");
-    scan(&[("src/store/postgres/synth.rs".to_string(), src)])
+    scan(&[(
+        "crates/ai-memory-store-postgres/src/postgres/synth.rs".to_string(),
+        src,
+    )])
 }
 
 fn names_ungated(scan: &Scan, method: &str) -> bool {
@@ -547,7 +550,10 @@ fn const_sql_defined_before_the_impl_is_credited_to_its_method_4023_p5b() {
     let src = "const SQL_PLANT: &str = \"DELETE FROM memories WHERE id = $1\";\n\
                impl PostgresStore {\n    async fn writer(&self) {\n        \
                sqlx::query(SQL_PLANT).execute(&self.pool);\n    }\n}\n";
-    let s = scan(&[("src/store/postgres/synth.rs".to_string(), src.to_string())]);
+    let s = scan(&[(
+        "crates/ai-memory-store-postgres/src/postgres/synth.rs".to_string(),
+        src.to_string(),
+    )]);
     assert!(names_ungated(&s, "writer"), "P5b: {:?}", s.ungated);
 }
 
@@ -560,8 +566,14 @@ fn const_sql_is_credited_across_files_4023() {
                  sqlx::query(SQL_PLANT).execute(&self.pool);\n    }\n}\n"
         .to_string();
     let s = scan(&[
-        ("src/store/postgres.rs".to_string(), root),
-        ("src/store/postgres/synth.rs".to_string(), child),
+        (
+            "crates/ai-memory-store-postgres/src/postgres.rs".to_string(),
+            root,
+        ),
+        (
+            "crates/ai-memory-store-postgres/src/postgres/synth.rs".to_string(),
+            child,
+        ),
     ]);
     assert!(names_ungated(&s, "writer"), "cross-file: {:?}", s.ungated);
 }
@@ -574,7 +586,10 @@ fn gated_method_with_const_sql_is_green_and_const_is_not_charged_to_a_neighbour_
                const SQL_B: &str = \"UPDATE checkpoints SET state = $1\";\n\
                impl PostgresStore {\n    async fn b_gated(&self) {\n        \
                self.gate_record_stop().await?;\n        sqlx::query(SQL_B);\n    }\n}\n";
-    let s = scan(&[("src/store/postgres/synth.rs".to_string(), src.to_string())]);
+    let s = scan(&[(
+        "crates/ai-memory-store-postgres/src/postgres/synth.rs".to_string(),
+        src.to_string(),
+    )]);
     assert!(s.ungated.is_empty(), "false red: {:?}", s.ungated);
     assert!(s.gated.contains("b_gated"), "B must surface as gated");
     assert!(
@@ -751,13 +766,16 @@ fn terminated_literals_at_the_same_positions_still_mask_4023_k3() {
 
 #[test]
 #[should_panic(
-    expected = "src/store/postgres/synth.rs: unterminated raw string starting at byte offset"
+    expected = "crates/ai-memory-store-postgres/src/postgres/synth.rs: unterminated raw string starting at byte offset"
 )]
 fn the_scan_panics_naming_the_file_on_an_unterminated_literal_4023_k3() {
     let src = "impl PostgresStore {\n    async fn a(&self) {\n        self.gate_record_stop().await?;\n        \
                let _q = r#\"oops\n    }\n    async fn w(&self) {\n        \
                sqlx::query(\"UPDATE memories SET t = 1\");\n    }\n}\n";
-    let _ = scan(&[("src/store/postgres/synth.rs".to_string(), src.to_string())]);
+    let _ = scan(&[(
+        "crates/ai-memory-store-postgres/src/postgres/synth.rs".to_string(),
+        src.to_string(),
+    )]);
 }
 
 #[test]

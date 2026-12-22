@@ -93,7 +93,7 @@ RUNG = re.compile(r'^migrations/(sqlite|postgres)/(\d{4})_v(\d+)_[^/]+\.sql$')
 def schema_claims(ref, mb):
     """versions this branch NEWLY claims (const bumps beyond merge-base; rungs added)."""
     out = {'const': {}, 'rungs': []}
-    for ad, path, rx in (('sqlite','src/storage/migrations.rs',CONST_SQLITE), ('pg','src/store/postgres.rs',CONST_PG)):
+    for ad, path, rx in (('sqlite','src/storage/migrations.rs',CONST_SQLITE), ('pg','crates/ai-memory-store-postgres/src/postgres.rs',CONST_PG)):
         m0 = rx.search(show(mb, path) or ''); m1 = rx.search(show(ref, path) or '')
         if m0 and m1 and m1.group(1) != m0.group(1): out['const'][ad] = int(m1.group(1))
     added = git('diff', '--name-only', '--diff-filter=A', f'{mb}..{ref}', '--', 'migrations').split()
@@ -277,9 +277,9 @@ if [ "$SELF_TEST" -eq 1 ]; then
     echo "self-test ABORT: could not extract read_current_schema_version() from scripts/check-migration-ladder.sh — reuse the SSOT reader, do not hardcode versions" >&2; exit 1
   fi
   eval "$_reader"
-  _CSV="$(read_current_schema_version "$_RR/src/store/postgres.rs")"
+  _CSV="$(read_current_schema_version "$_RR/crates/ai-memory-store-postgres/src/postgres.rs")"
   if ! printf '%s' "$_CSV" | grep -qE '^[0-9]+$'; then
-    echo "self-test ABORT: could not read CURRENT_SCHEMA_VERSION from src/store/postgres.rs" >&2; exit 1
+    echo "self-test ABORT: could not read CURRENT_SCHEMA_VERSION from crates/ai-memory-store-postgres/src/postgres.rs" >&2; exit 1
   fi
   V1=$((_CSV + 1)); V2=$((_CSV + 2))   # two NEW versions, ahead of the base
   # #8301 (code F1): render the digit groups with python3, the SAME formatter the gate's checker uses (line 171),
@@ -299,7 +299,7 @@ V=$1; SLUG=$2
 printf -- '-- fixture %s\n' "\$SLUG" > migrations/sqlite/0083_v\${V}_\${SLUG}.sql
 printf -- '-- fixture %s\n' "\$SLUG" > migrations/postgres/0056_v\${V}_\${SLUG}.sql
 sed_i "s/const CURRENT_SCHEMA_VERSION: i64 = [0-9]*/const CURRENT_SCHEMA_VERSION: i64 = \$V/" src/storage/migrations.rs
-sed_i "s/const CURRENT_SCHEMA_VERSION: i32 = [0-9]*/const CURRENT_SCHEMA_VERSION: i32 = \$V/" src/store/postgres.rs
+sed_i "s/const CURRENT_SCHEMA_VERSION: i32 = [0-9]*/const CURRENT_SCHEMA_VERSION: i32 = \$V/" crates/ai-memory-store-postgres/src/postgres.rs
 SH
   }
   B=$(git rev-parse HEAD)
@@ -315,7 +315,7 @@ SH
   [ "$CRED" = "$_BC" ] && CRED=$(_grp $((_N + 94 - 56))); [ "$CPASS" = "$_BC" ] && CPASS=$(_grp $((_N + 94 + 17)))
   # the C4 negative control rewrites the llm.rs entry to $CRED: when the base's own llm.rs ceiling equals CRED or
   # CPASS that commit is a no-op and the control is vacuous, so abort by name instead of passing silently
-  _LC=$(git show "$B:tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs" | grep -oE '"src/llm.rs", *[0-9_]+' | grep -oE '[0-9_]+$')
+  _LC=$(git show "$B:tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs" | grep -oE '"crates/ai-memory-ml/src/llm.rs", *[0-9_]+' | grep -oE '[0-9_]+$')
   if [ -z "$_LC" ] || [ "$_LC" = "$CRED" ] || [ "$_LC" = "$CPASS" ]; then
     echo "self-test ABORT: llm.rs base ceiling '$_LC' is empty or equals CRED ($CRED) or CPASS ($CPASS): the C4 control would be a no-op" >&2; exit 1
   fi
@@ -336,7 +336,7 @@ SH
   # tied per fixture (#8301 security I3): the identical pair must be c1 + c2 at CRED, c3 must be the one at CPASS
   if [ $rc -ne 1 ] || ! printf '%s' "$out" | grep -qF "IDENTICAL PAIR $C1 + $C2 both write $CRED" || ! printf '%s' "$out" | grep -qF "$C3=$CPASS" || ! printf '%s' "$out" | grep -qF "$CPASS PASSES" || ! printf '%s' "$out" | grep -qF "$CRED WOULD RED"; then echo "self-test FAIL (2): ceiling triple not reported with verdicts: $out"; ok=0; fi
   # (2b) negative control: two branches bumping DIFFERENT ceiling entries -> pass
-  C4=$(printf 'sed_i "s/(\\"src\\/llm.rs\\", *[0-9_]*)/(\\"src\\/llm.rs\\", %s)/" tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs\n' "$CRED" | mk c4 "$B"); need c4 "$C4"
+  C4=$(printf 'sed_i "s/(\\"crates\\/ai-memory-ml\\/src\\/llm.rs\\", *[0-9_]*)/(\\"crates\\/ai-memory-ml\\/src\\/llm.rs\\", %s)/" tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs\n' "$CRED" | mk c4 "$B"); need c4 "$C4"
   out=$(run_check "$B" "$C2" "$C4"); rc=$?
   if [ $rc -ne 0 ]; then echo "self-test FAIL (2b): unrelated ceiling entries flagged: $out"; ok=0; fi
   # (3) duplicate branches per issue with identical src+tests surface -> FAIL; needs NAMED refs

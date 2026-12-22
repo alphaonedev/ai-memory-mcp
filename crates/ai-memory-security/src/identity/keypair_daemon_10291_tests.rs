@@ -66,7 +66,7 @@ fn daemon_signs_with_a_not_durable_key_outside_asi_hard_10291() {
     for nth in 1..=clean {
         let dir = TempDir::new().expect("tempdir");
         seam::reset();
-        seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, nth);
+        seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, nth);
         let got = ensure_and_load_daemon_keypair_at(dir.path(), false);
         seam::reset();
         let (kp, outcome) = got.unwrap_or_else(|e| panic!("row {nth}: boots, got {e:#}"));
@@ -105,7 +105,7 @@ fn daemon_refuses_a_not_durable_key_under_asi_hard_with_its_state_10291() {
     for nth in 1..=clean {
         let dir = TempDir::new().expect("tempdir");
         seam::reset();
-        seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, nth);
+        seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, nth);
         let got = ensure_and_load_daemon_keypair_at(dir.path(), true);
         seam::reset();
         let err = got.expect_err("asi-hard refuses a key not confirmed durable");
@@ -184,7 +184,7 @@ fn ledger_writer_signs_with_or_refuses_a_not_durable_key_10291() {
     for nth in 1..=clean {
         let dir = TempDir::new().expect("tempdir");
         seam::reset();
-        seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, nth);
+        seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, nth);
         let got =
             crate::governance::audit::ensure_daemon_signing_key_in(LEDGER_AGENT, dir.path(), false);
         seam::reset();
@@ -203,7 +203,7 @@ fn ledger_writer_signs_with_or_refuses_a_not_durable_key_10291() {
 
         let dir = TempDir::new().expect("tempdir");
         seam::reset();
-        seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, nth);
+        seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, nth);
         let got =
             crate::governance::audit::ensure_daemon_signing_key_in(LEDGER_AGENT, dir.path(), true);
         seam::reset();
@@ -279,7 +279,7 @@ fn ensure_error_10318(cause: EnsureCause10318, dir: &Path) -> anyhow::Error {
                     "signing key",
                     &dir.join("ledger.key"),
                     dir,
-                    std::io::Error::from_raw_os_error(libc::EIO),
+                    std::io::Error::from_raw_os_error(seam::ERRNO_EIO),
                 ),
             ));
             anyhow::Error::new(report)
@@ -303,7 +303,7 @@ fn boot_signing_key_mapping_table_10318() {
     let dir = TempDir::new().expect("tempdir");
     // #10341: every expected text is written out here, never built by the
     // code under test. Only the tempdir path and std's EIO text are runtime.
-    let eio = std::io::Error::from_raw_os_error(libc::EIO);
+    let eio = std::io::Error::from_raw_os_error(seam::ERRNO_EIO);
     let not_durable_text = format!(
         "#3354: refusing to start a ledger-writing command as `ai:ledger-10291`: security \
          posture \"asi-hard\" refuses to boot on a signing key that is not confirmed durable: \

@@ -916,11 +916,11 @@ fn witness_sandbox_dir_has_mode_0700_10421() {
 
 /// Whole-tree allowlist source ratchet (#10421 Invariant 5):
 ///
-/// 1. `src/governance/audit.rs::witness_key_dir` and `role_key_dir` must route
+/// 1. `crates/ai-memory-security/src/governance/audit.rs::witness_key_dir` and `role_key_dir` must route
 ///    test processes through `witness_sandbox_for_test_process` /
 ///    `role_sandbox_for_test_process` BEFORE `dirs::config_dir`;
 ///    `src/main.rs::main` must call `mark_cli_binary()`; and
-///    `src/identity/test_key_dir.rs::witness_isolation_active` must cover all
+///    `crates/ai-memory-security/src/identity/test_key_dir.rs::witness_isolation_active` must cover all
 ///    four test-process arms (`cfg!(test)`, `armed()`, `!is_cli_binary()`,
 ///    `witness_guard_inherited()`).
 /// 2. Every DB-opening or `CARGO_BIN_EXE_ai-memory`-spawning function under
@@ -1233,20 +1233,22 @@ mod source_ratchet_10421 {
             ("role_key_dir", "role_sandbox_for_test_process("),
         ] {
             match extract_fn_body(audit_src, fname) {
-                None => violations.push(format!("src/governance/audit.rs: missing fn {fname}")),
+                None => violations.push(format!(
+                    "crates/ai-memory-security/src/governance/audit.rs: missing fn {fname}"
+                )),
                 Some(body) => {
                     let guard_pos = body.find(guard_call);
                     let config_pos = body.find("dirs::config_dir(");
                     match (guard_pos, config_pos) {
                         (Some(g), Some(c)) if g < c => {}
                         (Some(_), Some(_)) => violations.push(format!(
-                            "src/governance/audit.rs::{fname}: {guard_call} appears AFTER dirs::config_dir("
+                            "crates/ai-memory-security/src/governance/audit.rs::{fname}: {guard_call} appears AFTER dirs::config_dir("
                         )),
                         (None, _) => violations.push(format!(
-                            "src/governance/audit.rs::{fname}: missing {guard_call} before dirs::config_dir("
+                            "crates/ai-memory-security/src/governance/audit.rs::{fname}: missing {guard_call} before dirs::config_dir("
                         )),
                         (_, None) => violations.push(format!(
-                            "src/governance/audit.rs::{fname}: expected production dirs::config_dir("
+                            "crates/ai-memory-security/src/governance/audit.rs::{fname}: expected production dirs::config_dir("
                         )),
                     }
                 }
@@ -1264,7 +1266,7 @@ mod source_ratchet_10421 {
         }
         match extract_fn_body(key_dir_src, "witness_isolation_active") {
             None => violations.push(
-                "src/identity/test_key_dir.rs: missing fn witness_isolation_active".to_string(),
+                "crates/ai-memory-security/src/identity/test_key_dir.rs: missing fn witness_isolation_active".to_string(),
             ),
             Some(body) => {
                 for req in [
@@ -1275,7 +1277,7 @@ mod source_ratchet_10421 {
                 ] {
                     if !body.contains(req) {
                         violations.push(format!(
-                            "src/identity/test_key_dir.rs::witness_isolation_active: missing `{req}`"
+                            "crates/ai-memory-security/src/identity/test_key_dir.rs::witness_isolation_active: missing `{req}`"
                         ));
                     }
                 }
@@ -1617,7 +1619,7 @@ mod source_ratchet_10421 {
     }
 
     fn read_audit_key_sources(root: &Path) -> String {
-        let audit_dir = root.join("src/governance/audit");
+        let audit_dir = root.join("crates/ai-memory-security/src/governance/audit");
         format!(
             "{}\n{}",
             fs::read_to_string(audit_dir.join("keys.rs")).expect("read audit keys.rs"),
@@ -1630,8 +1632,9 @@ mod source_ratchet_10421 {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let audit_src = read_audit_key_sources(root);
         let main_src = fs::read_to_string(root.join("src/main.rs")).expect("read src/main.rs");
-        let key_dir_src = fs::read_to_string(root.join("src/identity/test_key_dir.rs"))
-            .expect("read src/identity/test_key_dir.rs");
+        let key_dir_src =
+            fs::read_to_string(root.join("crates/ai-memory-security/src/identity/test_key_dir.rs"))
+                .expect("read crates/ai-memory-security/src/identity/test_key_dir.rs");
         let violations = check_core_guards(&audit_src, &main_src, &key_dir_src);
         assert!(
             violations.is_empty(),
@@ -1688,8 +1691,9 @@ mod source_ratchet_10421 {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let good_audit = read_audit_key_sources(root);
         let good_main = fs::read_to_string(root.join("src/main.rs")).expect("read src/main.rs");
-        let good_kd = fs::read_to_string(root.join("src/identity/test_key_dir.rs"))
-            .expect("read src/identity/test_key_dir.rs");
+        let good_kd =
+            fs::read_to_string(root.join("crates/ai-memory-security/src/identity/test_key_dir.rs"))
+                .expect("read crates/ai-memory-security/src/identity/test_key_dir.rs");
 
         // Mutant 1: deleted guard call in witness_key_dir.
         let m_deleted = good_audit.replace(

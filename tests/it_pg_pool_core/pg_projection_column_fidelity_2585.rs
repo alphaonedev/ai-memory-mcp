@@ -52,7 +52,8 @@ use std::collections::BTreeSet;
 /// author who adds a column and typos it IDENTICALLY in the projection and the
 /// mapper would satisfy any projection-vs-mapper comparison and fail only at
 /// runtime. The DDL is the one artifact postgres itself agrees with.
-const PG_SCHEMA_SQL: &str = include_str!("../../src/store/postgres_schema.sql");
+const PG_SCHEMA_SQL: &str =
+    include_str!("../../crates/ai-memory-store-postgres/src/postgres_schema.sql");
 
 /// The 31 columns [`ai_memory::store::postgres::MEMORY_READ_COLUMNS`] projects,
 /// restated here so the test is not a tautology over the constant it guards.

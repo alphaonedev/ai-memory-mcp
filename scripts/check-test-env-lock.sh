@@ -2101,7 +2101,7 @@ fi
 
 LINEAGE_SETTER_PATTERN='config::set_lineage_dag\(|config::set_consolidate_tombstone_sources\('
 LINEAGE_FUNNEL_ALLOW=(
-    "src/test_support.rs"
+    "crates/ai-memory-security/src/test_support.rs"
     "src/daemon_runtime.rs"
 )
 
@@ -2109,13 +2109,19 @@ arm_g_fail=0
 arm_g_report=""
 LINEAGE_FUNNEL_RESOLVED=()
 for a in "${LINEAGE_FUNNEL_ALLOW[@]}"; do
-    _sub="${a#*/}"
     _matches=()
-    for _sroot in "${SRC_SCAN_ROOTS[@]}"; do
-        if [[ -f "${_sroot}/${_sub}" ]]; then
-            _matches+=("${_sroot#"${ROOT}/"}/${_sub}")
+    if [[ "$a" == crates/* ]]; then
+        if [[ -f "${ROOT}/${a}" ]]; then
+            _matches+=("$a")
         fi
-    done
+    else
+        _sub="${a#*/}"
+        for _sroot in "${SRC_SCAN_ROOTS[@]}"; do
+            if [[ -f "${_sroot}/${_sub}" ]]; then
+                _matches+=("${_sroot#"${ROOT}/"}/${_sub}")
+            fi
+        done
+    fi
     if (( ${#_matches[@]} == 1 )); then
         LINEAGE_FUNNEL_RESOLVED+=("${_matches[0]}")
     elif (( ${#_matches[@]} > 1 )); then

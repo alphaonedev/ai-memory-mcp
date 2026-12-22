@@ -59,22 +59,26 @@ pub use ai_memory_sal::namespace_owner_via_store;
 pub use ai_memory_sal::role_grounding;
 
 #[cfg(all(feature = "sal", feature = "sal-postgres"))]
-pub mod postgres;
+pub use ai_memory_store_postgres::postgres;
 
 /// v1.0.0 SAL parity cluster (#3174 / #3175 / #3177 / #3180).
 #[cfg(all(feature = "sal", feature = "sal-postgres"))]
-pub(crate) mod postgres_parity;
+#[allow(unused_imports)]
+pub(crate) use ai_memory_store_postgres::postgres_parity;
 
 /// v1.0.0 #3288 — postgres half of the bounded, keyset-paged admin export.
 #[cfg(all(feature = "sal", feature = "sal-postgres"))]
-pub(crate) mod postgres_export_page;
+#[allow(unused_imports)]
+pub(crate) use ai_memory_store_postgres::postgres_export_page;
 
 /// #10034 — postgres half of the `memory_atom_columns[]` restore sidecar.
 #[cfg(all(feature = "sal", feature = "sal-postgres"))]
-pub(crate) mod postgres_atom_columns;
+#[allow(unused_imports)]
+pub(crate) use ai_memory_store_postgres::postgres_atom_columns;
 
 /// v1.0.0 #3525 — the probe ladder for the migration advisory lock.
 #[cfg(all(feature = "sal", feature = "sal-postgres"))]
+#[allow(unused_imports)]
 pub(crate) use ai_memory_sal::pg_migration_lock;
 
 /// #9933 — the embedding-dimension migrate decision.
@@ -151,8 +155,7 @@ mod mod_tests;
 mod pull_read_tests;
 
 #[cfg(all(test, feature = "sal"))]
-#[path = "delete_link_owner_9466_tests.rs"]
-pub(crate) mod delete_link_owner_9466;
+pub(crate) use ai_memory_sal::delete_link_owner_9466;
 
 #[cfg(all(test, feature = "sal"))]
 pub(crate) use ai_memory_core::models::config_section_types::{

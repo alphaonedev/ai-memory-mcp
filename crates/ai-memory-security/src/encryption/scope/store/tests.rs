@@ -1364,7 +1364,7 @@ fn supersede_dir_sync_failure_finishes_the_commit_10214() {
         let store = open_store(dir.path());
         let first = minted(&store, &[&stays]);
         seam::reset();
-        seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, nth);
+        seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, nth);
         let err = store
             .supersede(NS, &readers)
             .expect_err("a record not confirmed durable is reported");
@@ -1430,7 +1430,7 @@ fn audit_line_failure_keeps_the_not_durable_report_10214() {
     let dir = sandbox();
     let store = setup(dir.path());
     seam::reset();
-    seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, 1);
+    seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, 1);
     let got = store.supersede(NS, &readers);
     seam::reset();
     let err = got.expect_err("the audit line cannot be appended");

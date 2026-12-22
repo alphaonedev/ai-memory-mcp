@@ -66,6 +66,7 @@ pub const PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use ai_memory_test_support::tmp_retain as test_tmp_retain;
 #[cfg(any(test, feature = "test-support"))]
+#[allow(dead_code, unused_imports, unsafe_code)]
 pub mod test_support;
 
 pub mod agent_key_file;

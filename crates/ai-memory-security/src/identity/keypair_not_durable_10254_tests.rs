@@ -67,7 +67,7 @@ fn save_dir_sync_failure_finishes_the_pair_10254() {
         save(&generate(agent).expect("old"), dir.path()).expect("old pair");
         let new = generate(agent).expect("new");
         seam::reset();
-        seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, nth);
+        seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, nth);
         let err = save(&new, dir.path()).expect_err("a failed sync is reported");
         seam::reset();
         assert!(
@@ -104,7 +104,7 @@ fn rotate_dir_sync_failure_completes_the_rotation_10254() {
         let old = generate(agent).expect("old");
         save(&old, dir.path()).expect("old pair");
         seam::reset();
-        seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, nth);
+        seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, nth);
         let err = rotate(agent, dir.path()).expect_err("a failed sync is reported");
         seam::reset();
         assert!(
@@ -151,7 +151,7 @@ fn ensure_keypair_claim_dir_sync_failure_writes_the_pub_10254() {
         let _reset = SeamReset;
         let dir = TempDir::new().expect("tempdir");
         seam::reset();
-        seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, nth);
+        seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, nth);
         let err = ensure_keypair(agent, dir.path(), false).expect_err("a failed sync is reported");
         seam::reset();
         assert!(
@@ -185,7 +185,7 @@ fn report_for(what: &str, path: &Path, dir: &Path) -> String {
          ({}), so it may not survive a crash (#10214)",
         path.display(),
         dir.display(),
-        io::Error::from_raw_os_error(libc::EIO)
+        io::Error::from_raw_os_error(seam::ERRNO_EIO)
     )
 }
 
@@ -216,7 +216,7 @@ fn create_and_claim_dir_sync_failure_is_not_durable_10265() {
         );
 
         let path = dir.path().join("failing.key");
-        seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, 1);
+        seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, 1);
         let outcome = write(&path, ROW_BYTES_10265, 0o600).expect("the file is written");
         seam::reset();
         let not_durable = not_durable_of(outcome, row);
@@ -225,7 +225,7 @@ fn create_and_claim_dir_sync_failure_is_not_durable_10265() {
             report_for(what, &path, dir.path()),
             "{row}"
         );
-        assert_eq!(not_durable.raw_os_error(), Some(libc::EIO), "{row}");
+        assert_eq!(not_durable.raw_os_error(), Some(seam::ERRNO_EIO), "{row}");
         assert_eq!(
             fs::read(&path).expect("the complete file stays"),
             ROW_BYTES_10265,
@@ -249,7 +249,7 @@ fn pub_failure_keeps_priv_claim_report_10310() {
     let pub_path = agent_pub_path(dir.path(), agent);
     std::fs::create_dir(&pub_path).expect("the blocking directory");
     seam::reset();
-    seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, 1);
+    seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, 1);
     let err = ensure_generate(agent, dir.path(), pub_path.clone())
         .err()
         .expect("a .pub name that is a directory fails the generate");
@@ -260,7 +260,7 @@ fn pub_failure_keeps_priv_claim_report_10310() {
         "private key",
         &priv_path,
         dir.path(),
-        io::Error::from_raw_os_error(libc::EIO),
+        io::Error::from_raw_os_error(seam::ERRNO_EIO),
     )));
     let later: Vec<String> = err.chain().skip(1).map(ToString::to_string).collect();
     assert_eq!(
@@ -268,7 +268,16 @@ fn pub_failure_keeps_priv_claim_report_10310() {
         format!(
             "{WRITTEN_BEFORE_10310}: {report}: writing public key {}: {}",
             pub_path.display(),
-            io::Error::from_raw_os_error(libc::EISDIR)
+            io::Error::from_raw_os_error({
+                #[cfg(unix)]
+                {
+                    libc::EISDIR
+                }
+                #[cfg(not(unix))]
+                {
+                    21
+                }
+            })
         ),
         "later layers: {later:?}"
     );
@@ -288,7 +297,7 @@ fn failed_priv_claim_is_an_error_not_not_durable_10333() {
     let priv_path = agent_priv_path(dir.path(), agent);
     let pub_path = agent_pub_path(dir.path(), agent);
     seam::reset();
-    seam::inject_link_errno(Some(libc::EIO));
+    seam::inject_link_errno(Some(seam::ERRNO_EIO));
     let outcome = ensure_keypair_reported(agent, dir.path(), false);
     let links = seam::take_link_calls();
     seam::reset();
@@ -305,7 +314,7 @@ fn failed_priv_claim_is_an_error_not_not_durable_10333() {
         format!(
             "claiming private key {}: {}",
             priv_path.display(),
-            io::Error::from_raw_os_error(libc::EIO)
+            io::Error::from_raw_os_error(seam::ERRNO_EIO)
         )
     );
     assert!(err.downcast_ref::<NotDurableReport>().is_none(), "{err:#}");

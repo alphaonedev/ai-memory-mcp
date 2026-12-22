@@ -158,6 +158,17 @@ fn active_postgres_7029() {
         runtime.block_on(async {
             let url = std::env::var(OWNED_PG_URL_ENV).expect(ERR_OWNED_PG_URL);
             let store = scenarios::pg::fault_pg_connect_owned(&url).await;
+            #[cfg(feature = "test-support")]
+            {
+                ai_memory_store_postgres::test_hooks::set_eval_clock_hooks(
+                    crate::eval_clock::at,
+                    crate::eval_clock::pg_now_sql,
+                );
+                ai_memory_store_postgres::test_hooks::set_fail_before_signed_commit_hook(
+                    crate::recover::durability::fail_before_signed_commit_decision,
+                    crate::recover::durability::INJECTED_BEFORE_SIGNED_COMMIT_MSG,
+                );
+            }
             if mode == "armed" {
                 assert_eq!(scenarios::pg::fault_pg_counts(&store).await, (0, 0, 0));
                 let snapshot = scenarios::pg::fault_pg_snapshot(&store).await;

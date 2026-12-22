@@ -250,7 +250,7 @@ const AGE_UNPROJECT_FUNNELS: &[(&str, DeleteOps)] = &[
 
 macro_rules! pg_sub {
     ($f:expr) => {
-        concat!("src/store/postgres/", $f)
+        concat!("crates/ai-memory-store-postgres/src/postgres/", $f)
     };
 }
 
