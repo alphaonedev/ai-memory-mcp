@@ -58,7 +58,7 @@ fn src(file: &str) -> String {
 
 #[test]
 fn governance_pre_action_oncelock_present_in_wire_check() {
-    let body = src("src/governance/wire_check.rs");
+    let body = src("crates/ai-memory-security/src/governance/wire_check.rs");
     assert!(
         body.contains("pub static GOVERNANCE_PRE_ACTION"),
         "expected `pub static GOVERNANCE_PRE_ACTION` in src/governance/wire_check.rs"

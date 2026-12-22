@@ -113,7 +113,7 @@ pub(super) async fn verify_and_admit_signed_pg(
     // A `claimed` outcome scrubs any caller-supplied signature and neither
     // admits to the ledger nor persists the unverified bytes.
     crate::handlers::errors::attested_write_admission_response(
-        &crate::identity::attest::finalize_signed_write_async(
+        &crate::store::identity_sal::finalize_signed_write_async(
             store,
             mem,
             agent_id,
@@ -187,7 +187,7 @@ pub(super) fn verify_and_admit_signed_sqlite(
     // #3419 + #9510 — admit to the replay ledger and persist
     // `metadata.write_signature` ONLY when `attest_level == AgentAttested`.
     crate::handlers::errors::attested_write_admission_response(
-        &crate::identity::attest::finalize_signed_write_sync(
+        &crate::storage::attest_admission::finalize_signed_write_sync(
             conn,
             mem,
             agent_id,

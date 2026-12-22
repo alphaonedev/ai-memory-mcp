@@ -346,7 +346,7 @@ MAP=(
   # otherwise perfect, WITH the pin enrolled) — proving the CLOSED GAP CLASS,
   # not merely that the code is reached. Neutralization => is_clean stays true
   # under the pin => the guard test's dirty assertion goes RED.
-  "compute_signature_verdict|body|SignatureCheck::Unenforced { checked: 0, unverified: 0 }|src/signed_events/audit_trail.rs|audit_signature_pin_l4|downgraded_lineage_row_under_pin_dirties_l4"
+  "compute_signature_verdict|body|SignatureCheck::Unenforced { checked: 0, unverified: 0 }|crates/ai-memory-security/src/signed_events/audit_trail.rs|audit_signature_pin_l4|downgraded_lineage_row_under_pin_dirties_l4"
   # #2948 (forensic-audit-trail wave, honest-path lane) — the fn that routes the
   # primary CREATE funnel's (`db::insert`) `ON CONFLICT DO UPDATE SET content =
   # excluded.content` in-place overwrite through the signed `memory_revisions`
@@ -375,7 +375,7 @@ MAP=(
   # chain (which a watermark-trusting verifier WOULD render NotDetected on both
   # lanes). Honest guard => Unknown withheld on both lanes; mutated `return true`
   # => NotDetected => the guard test's `assert_eq!(…, Unknown)` goes RED.
-  "audit_watermark_exoneration_authenticated|return|return true;|src/governance/audit.rs|audit_exoneration_asymmetry_l7|unauthenticated_watermark_under_pin_withholds_exoneration_l7"
+  "audit_watermark_exoneration_authenticated|return|return true;|crates/ai-memory-security/src/governance/audit.rs|audit_exoneration_asymmetry_l7|unauthenticated_watermark_under_pin_withholds_exoneration_l7"
   # D1 (2x7 re-audit) — consolidation-laundering closure (#2935/#2936). The
   # controls are two SINGLE BINDINGS in the sqlite `db::consolidate` builder,
   # not guard fns, so they use the `subst` shape (return/body cannot target one
@@ -401,7 +401,7 @@ MAP=(
   # a `match` returning a `WatermarkScan`; the IDENTITY-LESS-reader arm
   # `(Some(_), None)` added there is a SEPARATE control proven by
   # `empty_migrated_store_not_convicted_on_sibling_watermark`.)
-  "scan_file_last_watermark_db_id_scope_2955|subst|(Some(row_db_id), Some(mine)) if row_db_id != mine => continue,>>>(Some(row_db_id), Some(mine)) if false => continue, // CERT-REMOVAL-PROOF-MUTATION|src/governance/audit.rs|audit_watermark_db_id_scope_2955|foreign_db_watermark_not_honored_as_this_db_high_water"
+  "scan_file_last_watermark_db_id_scope_2955|subst|(Some(row_db_id), Some(mine)) if row_db_id != mine => continue,>>>(Some(row_db_id), Some(mine)) if false => continue, // CERT-REMOVAL-PROOF-MUTATION|crates/ai-memory-security/src/governance/audit.rs|audit_watermark_db_id_scope_2955|foreign_db_watermark_not_honored_as_this_db_high_water"
   # #3065 (Wave-2 Cluster B) — the ADMIN_HEADER_TRUST identity boot-gate verdict.
   # `return` shape (a first-statement `return None;` — the always-permit
   # disposition): the body carries a `format!` refusal string whose `{...}`

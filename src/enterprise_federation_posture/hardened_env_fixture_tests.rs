@@ -28,6 +28,8 @@
 //! The ratchet `doctor_holds_no_hand_rolled_posture_env` keeps a second copy
 //! out of `src/cli/doctor.rs`.
 
+#![cfg(test)]
+
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::OnceLock;

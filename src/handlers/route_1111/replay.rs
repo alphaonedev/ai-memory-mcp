@@ -122,7 +122,7 @@ async fn replay_http_via_store(
     }
 
     for entry in &entries {
-        use crate::permissions::{Op, PermissionContext, Permissions};
+        use crate::permissions::{Op, PermissionContext};
         let ctx = PermissionContext {
             op: Op::MemoryReplay,
             namespace: entry.namespace.clone(),
@@ -133,7 +133,7 @@ async fn replay_http_via_store(
                 (field_names::SOURCE_MEMORY_ID): entry.memory_id,
             }),
         };
-        match Permissions::evaluate(&ctx, &[]) {
+        match crate::hooks::permission_eval::evaluate_permissions(&ctx, &[]) {
             crate::permissions::Decision::Allow | crate::permissions::Decision::Modify(_) => {}
             crate::permissions::Decision::Deny(reason) => {
                 return err_response(crate::governance::deny_message(

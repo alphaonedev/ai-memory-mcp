@@ -89,7 +89,7 @@ fn reviewed_boundary_inventory_and_sources_are_exact() {
     for path in [
         "src/cli/wake_listen.rs",
         "src/inbox_wake.rs",
-        "src/spawn_audit.rs",
+        "crates/ai-memory-security/src/spawn_audit.rs",
         "sdk/python/ai_memory/wake.py",
         "sdk/python/swarm/wake.py",
         "sdk/typescript/src/wake.ts",
@@ -276,7 +276,7 @@ fn admitted_producer_and_spawn_audit_edges_preserve_their_direction() {
     assert!(contains(&inbound, "Kind::Error =>"));
     assert!(contains(&inbound, "_ => Ok(())"));
     assert!(!inbound.contains(&"Wake"));
-    let audit = source("src/spawn_audit.rs");
+    let audit = source("crates/ai-memory-security/src/spawn_audit.rs");
     let preimage = function(&audit, "spawn_audit_preimage");
     assert!(contains(
         &preimage,
@@ -333,7 +333,7 @@ fn mutations_at_producer_decoder_consumer_and_audit_boundaries_are_refused() {
             ".arg(signal.meta.content)",
         ),
         (
-            "src/spawn_audit.rs",
+            "crates/ai-memory-security/src/spawn_audit.rs",
             "append_signed_event(conn, &event)",
             "write_memory(conn, argv0); append_signed_event(conn, &event)",
         ),

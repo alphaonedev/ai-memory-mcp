@@ -84,7 +84,7 @@ const SEAM_CONSULT: &str = "if let Some(override_value) = test_agent_id::current
 
 /// The only file allowed to mention the seam's arming API: the file that
 /// DEFINES it.
-const SEAM_DEFINITION_FILE: &str = "src/identity/mod.rs";
+const SEAM_DEFINITION_FILE: &str = "crates/ai-memory-security/src/identity/mod.rs";
 
 /// Tokens that ARM the seam. A production call site of any of these would
 /// make a test-only override reachable from a shipped code path.

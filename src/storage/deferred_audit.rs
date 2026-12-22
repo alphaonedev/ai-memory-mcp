@@ -19,20 +19,21 @@ use crate::governance::deferred_audit::{
     install_deferred_audit_drainer_with_shutdown_and_opener, recover_deferred_audit_with_opener,
 };
 
-impl SqliteSignedEventsSink {
-    /// Construct without opening — the connection is opened lazily on first
-    /// `append` via [`crate::storage::open`].
-    #[must_use]
-    pub fn new(db_path: impl Into<PathBuf>) -> Self {
-        Self::new_with_opener(db_path, crate::storage::open)
-    }
+/// Construct a [`SqliteSignedEventsSink`] without opening — the connection is
+/// opened lazily on first `append` via [`crate::storage::open`].
+#[must_use]
+pub fn new_sqlite_signed_events_sink(db_path: impl Into<PathBuf>) -> SqliteSignedEventsSink {
+    SqliteSignedEventsSink::new_with_opener(db_path, crate::storage::open)
+}
 
-    /// Construct a sink wired to a metrics handle, opening via
-    /// [`crate::storage::open`].
-    #[must_use]
-    pub fn with_metrics(db_path: impl Into<PathBuf>, metrics: DeferredAuditMetrics) -> Self {
-        Self::with_metrics_and_opener(db_path, metrics, crate::storage::open)
-    }
+/// Construct a [`SqliteSignedEventsSink`] wired to a metrics handle, opening
+/// via [`crate::storage::open`].
+#[must_use]
+pub fn new_sqlite_signed_events_sink_with_metrics(
+    db_path: impl Into<PathBuf>,
+    metrics: DeferredAuditMetrics,
+) -> SqliteSignedEventsSink {
+    SqliteSignedEventsSink::with_metrics_and_opener(db_path, metrics, crate::storage::open)
 }
 
 /// Replay any pre-crash deferred-audit journal records into `signed_events`

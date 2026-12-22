@@ -83,6 +83,24 @@ fn pin_audited_tokio_command() -> usize {
     std::mem::size_of_val(&constructor)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "pins the clippy.toml entry ai_memory_security::spawn_audit::audited_command; names the function, never calls it (#10176, Wave 2)"
+)]
+fn pin_security_audited_command() -> usize {
+    let constructor = ai_memory_security::spawn_audit::audited_command::<&str>;
+    std::mem::size_of_val(&constructor)
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "pins the clippy.toml entry ai_memory_security::spawn_audit::audited_tokio_command; names the function, never calls it (#10176, Wave 2)"
+)]
+fn pin_security_audited_tokio_command() -> usize {
+    let constructor = ai_memory_security::spawn_audit::audited_tokio_command::<&str>;
+    std::mem::size_of_val(&constructor)
+}
+
 #[cfg(not(target_vendor = "apple"))]
 #[expect(
     clippy::disallowed_methods,
@@ -220,10 +238,11 @@ libc_pins! {
 }
 
 /// The number of `clippy.toml` `disallowed-methods` entries pinned on the CI
-/// clippy target, Linux glibc: the 29 POSIX and Linux entries plus dlmopen.
+/// clippy target, Linux glibc: the 29 POSIX and Linux entries, dlmopen, and the
+/// 2 Wave 2 `ai_memory_security::spawn_audit` chokepoint pins (#10176).
 /// Every other target-only entry is pinned under the cfg of its targets.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-const LINUX_PIN_COUNT: usize = 30;
+const LINUX_PIN_COUNT: usize = 32;
 
 #[test]
 fn every_pin_names_a_function_value_and_none_is_called() {
@@ -235,6 +254,8 @@ fn every_pin_names_a_function_value_and_none_is_called() {
         pin_command_cargo_ext_cargo_bin,
         pin_audited_command,
         pin_audited_tokio_command,
+        pin_security_audited_command,
+        pin_security_audited_tokio_command,
         #[cfg(not(target_vendor = "apple"))]
         pin_libc_vfork,
     ];

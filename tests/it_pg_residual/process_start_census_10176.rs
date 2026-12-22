@@ -191,17 +191,23 @@ const START_ROWS: &[(&str, usize)] = &[
     // START_ROWS_BEGIN
     ("benches/harness_bench.rs", 3),
     ("benches/recall.rs", 9),
+    ("crates/ai-memory-security/src/encryption/mod.rs", 1),
+    (
+        "crates/ai-memory-security/src/governance/audit/forensic_io.rs",
+        1,
+    ),
+    (
+        "crates/ai-memory-security/src/governance/deferred_audit/spool_fs.rs",
+        2,
+    ),
+    ("crates/ai-memory-security/src/spawn_audit.rs", 6),
+    ("crates/ai-memory-security/src/test_support.rs", 1),
     ("src/cli/doctor.rs", 1),
     ("src/cli/helpers.rs", 1),
     ("src/cli/identity/succession_txn_10141_tests.rs", 1),
     ("src/cli/wake_listen.rs", 1),
     ("src/cli/wrap.rs", 3),
-    ("src/encryption/mod.rs", 1),
-    ("src/governance/audit/forensic_io.rs", 1),
-    ("src/governance/deferred_audit/spool_fs.rs", 2),
     ("src/hooks/executor.rs", 5),
-    ("src/spawn_audit.rs", 6),
-    ("src/test_support.rs", 1),
     ("tests/acceptance/acceptance_nhi_sqlite.rs", 3),
     ("tests/common/isolated_child.rs", 1),
     ("tests/common/legacy_cutoff_cli.rs", 1),
@@ -603,7 +609,7 @@ const START_ROWS: &[(&str, usize)] = &[
     ("tests/it_sqlite_http_cli/reembed_cli_1598.rs", 1),
     ("tests/it_sqlite_http_cli/repair_text_cli_parse_9557.rs", 3),
     ("tests/it_sqlite_http_cli/restore_fidelity_9944.rs", 1),
-    ("tests/it_sqlite_http_cli/spawn_gate_pins_10176.rs", 10),
+    ("tests/it_sqlite_http_cli/spawn_gate_pins_10176.rs", 12),
     ("tests/it_sqlite_http_cli/tmp_leak_guard_6122.rs", 1),
     (
         "tests/it_sqlite_http_cli/verify_chain_genesis_exit_code_9505.rs",
@@ -996,7 +1002,7 @@ const A1_ROWS: &[(&str, usize, &str)] = &[
         "the CLI's own InboxArgs struct has a --timeout field for the inbox wait (#10312 field forms); its unit tests build it, it is not proptest's Config",
     ),
     (
-        "src/governance/audit/ack_barrier.rs",
+        "crates/ai-memory-security/src/governance/audit/ack_barrier.rs",
         1,
         "Condvar::wait_timeout on a std mutex guard; a lock wait with a deadline, not the wait_timeout crate",
     ),
@@ -2527,7 +2533,7 @@ fn census(tree: &Tree) -> Vec<String> {
             joined.insert(rel.clone(), n);
         }
         let sites = starts(toks, &aliases, &names);
-        let pkg = in_package(rel, &tree.packages);
+        let pkg = in_package(rel, &tree.packages) && !rel.starts_with("crates/ai-memory-security/");
         if !sites.is_empty() {
             counts.insert(rel.clone(), sites.len());
             if pkg {
@@ -3614,7 +3620,7 @@ fn the_extern_row_scan_is_linear_on_large_input_10311() {
 /// out by hand; the rows are the committed ones.
 #[test]
 fn the_census_truth_checks_the_extern_reason_of_a_shape_row_10311() {
-    let ext = "src/governance/deferred_audit/spool_fs.rs";
+    let ext = "crates/ai-memory-security/src/governance/deferred_audit/spool_fs.rs";
     let imp = "tests/common/tls_serve.rs";
     let rows: [(&str, &str, Vec<String>); 4] = [
         (

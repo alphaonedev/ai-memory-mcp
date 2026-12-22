@@ -9,7 +9,7 @@
 //! new pair through this helper, in the SAME write transaction as the
 //! content update, so the row is never committed with merged content and
 //! no seal. The only caller is
-//! [`crate::identity::session_signer::reseal_row_sync`], which signs over
+//! [`crate::storage::session_signer::reseal_row_sync`], which signs over
 //! the stored row and verifies the signature against the bound key before
 //! it calls here; this helper is not a minting path for anyone else. Own
 //! child module so `src/storage/mod.rs` stays under its qual_10 ceiling.

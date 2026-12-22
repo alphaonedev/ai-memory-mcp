@@ -29,7 +29,7 @@ pub mod enforce;
 pub mod events;
 pub mod executor;
 pub(crate) mod governance_install;
-mod permission_eval;
+pub mod permission_eval;
 // G10 — recall hot-path helper. Wraps `HookChain::fire` with the
 // `PreRecallExpand` payload-marshalling so `mcp::handle_recall`
 // stays a one-liner at the fire site.

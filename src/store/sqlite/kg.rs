@@ -958,7 +958,7 @@ impl SqliteStore {
             let aliases = aliases.as_slice();
             let extra_metadata = &extra_metadata;
             // #8557 — the alias merge is owner-gated on the context principal.
-            let principal = crate::identity::object_owner::MutationPrincipal::from_context(ctx);
+            let principal = crate::store::identity_sal::mutation_principal_from_context(ctx);
             db::entity_register_as(
                 conn,
                 canonical_name,

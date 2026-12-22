@@ -18,6 +18,13 @@ pub fn screen_mode_for_test() -> screen::SecretScreenMode {
 }
 mod temporal;
 
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+#[must_use]
+pub fn screen_mode_for_test() -> screen::SecretScreenMode {
+    screen::screen_mode()
+}
+
 // Vendor-prefixed credential-detector constants kept here (already on the
 // `scripts/check-vendor-literals.sh` allowlist) and consumed by `validate::screen`.
 pub const KIND_OPENAI_KEY: &str = "openai_style_key";

@@ -169,7 +169,7 @@ struct TxnFrame {
     /// #7241 - the off-table audit anchors of signed-event appends made by
     /// nested funnels inside this transaction: emitted when it COMMITS,
     /// dropped unrecorded when it rolls back.
-    anchor: crate::governance::audit::PendingAuditAnchor,
+    anchor: ai_memory_security::governance::audit::PendingAuditAnchor,
 }
 
 impl TxnFrame {
@@ -366,7 +366,7 @@ pub(super) fn open_frame(conn: &Connection) -> u64 {
             deferred: Vec::new(),
             stale: false,
             reported: 0,
-            anchor: crate::governance::audit::PendingAuditAnchor::none(),
+            anchor: ai_memory_security::governance::audit::PendingAuditAnchor::none(),
         });
     });
     id
@@ -644,7 +644,10 @@ pub fn defer_or_queue(conn: &Connection, intent: DeferredEscalation) -> Result<(
 ///   `rusqlite::Transaction` owner): the anchor is dropped unrecorded. That is
 ///   under-emission only, never a false verdict: the watermark throttle was
 ///   not claimed, so the next due append anchors the head again.
-pub fn defer_audit_anchor(conn: &Connection, anchor: crate::governance::audit::PendingAuditAnchor) {
+pub fn defer_audit_anchor(
+    conn: &Connection,
+    anchor: ai_memory_security::governance::audit::PendingAuditAnchor,
+) {
     if anchor.is_empty() {
         anchor.discard();
         return;

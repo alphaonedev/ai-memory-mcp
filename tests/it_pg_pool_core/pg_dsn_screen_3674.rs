@@ -293,7 +293,7 @@ async fn screened_dsn_connects_and_keeps_honoured_parameters_3674() {
 // ---------------------------------------------------------------------------
 
 /// The funnel. Its own `PgConnectOptions::from_str` is the one permitted.
-const FUNNEL_FILE: &str = "src/transit_encryption/pg_dsn.rs";
+const FUNNEL_FILE: &str = "crates/ai-memory-security/src/transit_encryption/pg_dsn.rs";
 
 /// `(file, sqlx connection constructions, dsn::floored_connect_options calls)`.
 /// A new construction, or one that stops calling the funnel, fails. #4505: the

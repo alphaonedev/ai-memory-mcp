@@ -136,7 +136,7 @@ pub(super) fn handle_link(
     // v0.7.0 K9 — unified permission pipeline (Ask short-circuit only;
     // Allow/Deny are enforced authoritatively by storage::validate_link_pre_create).
     {
-        use crate::permissions::{Op, PermissionContext, Permissions};
+        use crate::permissions::{Op, PermissionContext};
         let link_ns = match db::get(conn, source_id) {
             Ok(Some(m)) => m.namespace,
             _ => crate::DEFAULT_NAMESPACE.to_string(),
@@ -159,7 +159,9 @@ pub(super) fn handle_link(
                 "relation": relation,
             }),
         };
-        if let crate::permissions::Decision::Ask(prompt) = Permissions::evaluate(&ctx, &[]) {
+        if let crate::permissions::Decision::Ask(prompt) =
+            crate::hooks::permission_eval::evaluate_permissions(&ctx, &[])
+        {
             return Ok(json!({
                 "status": "ask",
                 "reason": prompt,

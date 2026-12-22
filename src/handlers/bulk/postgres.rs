@@ -154,7 +154,7 @@ pub(super) async fn bulk_create_postgres(
                             }
                         };
                     // #3419 + #9510 — SAL twin of the sqlite branch above.
-                    match crate::identity::attest::finalize_signed_write_async(
+                    match crate::store::identity_sal::finalize_signed_write_async(
                         app.store.as_ref(),
                         &mut row.mem,
                         caller,
@@ -184,7 +184,7 @@ pub(super) async fn bulk_create_postgres(
                 }
             }
         } else if require_attest
-            && let Err(e) = crate::identity::attest::stamp_attestation_async(
+            && let Err(e) = crate::store::identity_sal::stamp_attestation_async(
                 app.store.as_ref(),
                 &mut row.mem,
                 caller,

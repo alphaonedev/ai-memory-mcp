@@ -273,7 +273,7 @@ pub fn handle_swarm_rewind_with_auto_freeze(
     // the enforced-read caller (no caller-chosen subject on a cascade-hiding
     // op). Gated symmetrically with `memory_kg_invalidate`.
     {
-        use crate::permissions::{Op, PermissionContext, Permissions};
+        use crate::permissions::{Op, PermissionContext};
         let Some(link_ns) = db::namespace_by_id(conn, &root_id).map_err(|e| {
             SwarmRewindError(crate::mcp::error_text::mcp_foreign_err(
                 "namespace_by_id",
@@ -299,7 +299,7 @@ pub fn handle_swarm_rewind_with_auto_freeze(
                 "operation": crate::governance::action_labels::SWARM_REWIND,
             }),
         };
-        match Permissions::evaluate(&ctx, &[]) {
+        match crate::hooks::permission_eval::evaluate_permissions(&ctx, &[]) {
             crate::permissions::Decision::Allow | crate::permissions::Decision::Modify(_) => {}
             crate::permissions::Decision::Deny(reason) => {
                 return Err(SwarmRewindError(crate::governance::deny_message(

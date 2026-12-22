@@ -77,14 +77,14 @@ source "${ROOT}/scripts/lib/production-lines.sh"
 # AI-NHI defer).
 ALLOWED_FILES=(
     "src/llm.rs"
-    "src/config.rs"
-    "src/config/backend_models.rs"
-    "src/config/capabilities_core.rs"
-    "src/config/env_consts.rs"
-    "src/config/resolve_inference.rs"
-    "src/config/resolved_inference.rs"
+    "crates/ai-memory-security/src/config.rs"
+    "crates/ai-memory-security/src/config/backend_models.rs"
+    "crates/ai-memory-security/src/config/capabilities_core.rs"
+    "crates/ai-memory-security/src/config/env_consts.rs"
+    "crates/ai-memory-security/src/config/resolve_inference.rs"
+    "crates/ai-memory-security/src/config/resolved_inference.rs"
     "src/mine.rs"
-    "src/validate.rs"
+    "crates/ai-memory-core/src/validate.rs"
     "src/cli/wrap.rs"
     "src/llm_cli_wrap.rs"
     "src/harness.rs"
@@ -96,7 +96,7 @@ ALLOWED_FILES=(
     # table (`family_of`): the vendor-family stems (claude/anthropic/grok/
     # mistral/gemini/…) ARE the routing key of the normalization,
     # exactly the `src/mine.rs::Format::Claude` vendor-keyed-enum precedent.
-    "src/identity/model_family.rs"
+    "crates/ai-memory-security/src/identity/model_family.rs"
 )
 
 # Vendor identifiers to gate. Keep this list narrow — over-broad gates

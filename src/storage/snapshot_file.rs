@@ -65,13 +65,15 @@ pub(super) fn vacuum_into_private(
     require_durable(durability)
 }
 
-pub(crate) use crate::models::fs_durability::{
+pub(crate) use ai_memory_security::models::fs_durability::{
     Durability, NoFollowStage, NotDurable, NotDurableReport, PublishAt, inspect_io_err,
     open_new_private_io, refuse_occupied, refuse_symlink, require_durable, stage_beside,
     stage_in_private_dir, symlink_refusal, sync_parent_dir,
 };
 #[cfg(test)]
-pub(crate) use crate::models::fs_durability::{KEPT_ON_DISK_NOTE, SYMLINK_REFUSAL_TAIL, sync_dir};
+pub(crate) use ai_memory_security::models::fs_durability::{
+    KEPT_ON_DISK_NOTE, SYMLINK_REFUSAL_TAIL, sync_dir,
+};
 
 /// Give the staged snapshot the source database's permission bits, through
 /// its HANDLE (`fchmod`), never by name. An unreadable source mode yields

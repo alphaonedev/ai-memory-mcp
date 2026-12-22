@@ -698,7 +698,7 @@ fn handle_store_inner(
             // surface (Mcp), never transport. The require value is moot on
             // the signed branch (a valid sig attests, a forged one rejects,
             // regardless), but pass Mcp so the wrapper resolves consistently.
-            let attest_level = crate::identity::attest::stamp_attestation_sync(
+            let attest_level = crate::storage::attest_admission::stamp_attestation_sync(
                 conn,
                 &mut mem,
                 &agent_id,
@@ -708,7 +708,7 @@ fn handle_store_inner(
             .map_err(|e| crate::mcp::error_text::mcp_foreign_err(SITE_HANDLE_STORE_INNER, e))?;
             // #3419 + #9510 — admit to replay ledger and persist
             // `metadata.write_signature` ONLY when `attest_level == AgentAttested`.
-            match crate::identity::attest::finalize_signed_write_sync(
+            match crate::storage::attest_admission::finalize_signed_write_sync(
                 conn,
                 &mut mem,
                 &agent_id,
@@ -746,7 +746,7 @@ fn handle_store_inner(
             // unsigned MCP write lands `claimed`; only an explicit
             // `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`/`=true` forces the
             // strict reject-unsigned posture.
-            crate::identity::attest::stamp_attestation_sync(
+            crate::storage::attest_admission::stamp_attestation_sync(
                 conn,
                 &mut mem,
                 &agent_id,
@@ -773,14 +773,14 @@ fn handle_store_inner(
     // policy. Allow falls through to the existing K3 / governance
     // gate so legacy `[governance]` policies continue to work.
     {
-        use crate::permissions::{Op, PermissionContext, Permissions};
+        use crate::permissions::{Op, PermissionContext};
         let ctx = PermissionContext {
             op: Op::MemoryStore,
             namespace: mem.namespace.clone(),
             agent_id: agent_id.clone(),
             payload: mem_payload.clone(),
         };
-        match Permissions::evaluate(&ctx, &[]) {
+        match crate::hooks::permission_eval::evaluate_permissions(&ctx, &[]) {
             crate::permissions::Decision::Allow | crate::permissions::Decision::Modify(_) => {}
             crate::permissions::Decision::Deny(reason) => {
                 return Err(crate::governance::deny_message(
@@ -841,10 +841,8 @@ fn handle_store_inner(
                     // insert so any signing, validation, or SQL failure rolls
                     // back both `attested_write_ledger` and `pending_actions`
                     // atomically. `Allow` and `Deny` never seal here.
-                    use crate::identity::session_signer::{
-                        SEAL_REFUSAL_PREFIX, SealOutcome, seal_sync,
-                    };
-                    match seal_sync(conn, &mut mem, &agent_id) {
+                    use crate::identity::session_signer::{SEAL_REFUSAL_PREFIX, SealOutcome};
+                    match crate::storage::session_signer::seal_sync(conn, &mut mem, &agent_id) {
                         SealOutcome::Signed => {}
                         SealOutcome::UnsignedOtherAgent => {
                             anyhow::bail!(
@@ -1347,10 +1345,10 @@ fn handle_store_inner(
             return Ok(dup.id);
         }
         if matches!(incoming, IncomingAttestation::SessionSealed) {
-            use crate::identity::session_signer::{SEAL_REFUSAL_PREFIX, SealOutcome, seal_sync};
+            use crate::identity::session_signer::{SEAL_REFUSAL_PREFIX, SealOutcome};
             // The unsigned gate was skipped because the signer covers this
             // agent, so anything other than `Signed` refuses (fail closed).
-            match seal_sync(conn, &mut mem, &agent_id) {
+            match crate::storage::session_signer::seal_sync(conn, &mut mem, &agent_id) {
                 SealOutcome::Signed => {}
                 SealOutcome::UnsignedOtherAgent => {
                     anyhow::bail!(seal_refusal.insert(SEAL_REFUSAL_PREFIX.to_string()).clone());

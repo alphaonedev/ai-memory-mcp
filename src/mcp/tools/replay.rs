@@ -240,7 +240,7 @@ pub fn handle_replay(
     }
 
     for entry in &entries {
-        use crate::permissions::{Op, PermissionContext, Permissions};
+        use crate::permissions::{Op, PermissionContext};
         let ctx = PermissionContext {
             op: Op::MemoryReplay,
             namespace: entry.meta.namespace.clone(),
@@ -251,7 +251,7 @@ pub fn handle_replay(
                 (field_names::SOURCE_MEMORY_ID): entry.memory_id,
             }),
         };
-        match Permissions::evaluate(&ctx, &[]) {
+        match crate::hooks::permission_eval::evaluate_permissions(&ctx, &[]) {
             crate::permissions::Decision::Allow | crate::permissions::Decision::Modify(_) => {}
             crate::permissions::Decision::Deny(reason) => {
                 return Err(crate::governance::deny_message(

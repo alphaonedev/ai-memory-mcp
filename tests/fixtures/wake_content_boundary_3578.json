@@ -81,7 +81,7 @@
     "path": "src/wake_hub/mod.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
-    "sha256": "b2b4c03d5e2fac95e6416e844b2cee48796b8c51f227c5bf2e3573ba80d05da1"
+    "sha256": "d68075f1ba406c14b9bb849adef5b4dcdcc5ee1a0cb391fa002210fba41d5f2b"
   },
   {
     "path": "src/wake_hub/pending.rs",
@@ -192,10 +192,10 @@
     "sha256": "7145709a42b0f12327e816c71ba2142aaa3bb65d0eb9a15619c3db6acd34c077"
   },
   {
-    "path": "src/spawn_audit.rs",
+    "path": "crates/ai-memory-security/src/spawn_audit.rs",
     "role": "Explicit exception: audited operator spawn may open the seeded database and append a content-free signed spawn-audit row.",
     "mode": "rust-production-tokens",
-    "sha256": "4ae739a07127b43c483fc6a1ee0f25707b847ea9ac516fd6ede1f44f904a01a0"
+    "sha256": "8781a290b5634a9782df3d8dc41b129ba9058e3e9e12f014e229a64e9fbf32f3"
   },
   {
     "path": "sdk/python/ai_memory/wake.py",

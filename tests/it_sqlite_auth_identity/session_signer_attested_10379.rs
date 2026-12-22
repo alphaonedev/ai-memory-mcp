@@ -160,7 +160,12 @@ fn seal_with_refuses_claimed_outcome_10379() {
 
     take_require_seen();
     let mut mem = memory_10379();
-    let got = seal_with_stamp(&conn, &mut mem, &signer, stamp_claimed_10379);
+    let got = ai_memory::storage::session_signer::seal_with_stamp_sqlite(
+        &conn,
+        &mut mem,
+        &signer,
+        stamp_claimed_10379,
+    );
     assert_eq!(got.err().as_deref(), Some(SEAL_REASON_10379));
     assert_eq!(
         take_require_seen(),
@@ -177,7 +182,13 @@ fn seal_with_refuses_claimed_outcome_10379() {
 
     let mut control = memory_10379();
     assert!(
-        seal_with_stamp(&conn, &mut control, &signer, attest::stamp_attestation).is_ok(),
+        ai_memory::storage::session_signer::seal_with_stamp_sqlite(
+            &conn,
+            &mut control,
+            &signer,
+            attest::stamp_attestation
+        )
+        .is_ok(),
         "the real stamp step seals the same input"
     );
     assert_eq!(ledger_rows(&conn), 1);
@@ -194,7 +205,12 @@ fn reseal_with_refuses_claimed_outcome_10379() {
     let id = ai_memory::db::insert(&conn, &memory_10379()).expect("seed row");
 
     take_require_seen();
-    let got = reseal_with_stamp(&conn, &id, &signer, stamp_claimed_10379);
+    let got = ai_memory::storage::session_signer::reseal_with_stamp_sqlite(
+        &conn,
+        &id,
+        &signer,
+        stamp_claimed_10379,
+    );
     assert_eq!(got.err().as_deref(), Some(RESEAL_REASON_10379));
     assert_eq!(
         take_require_seen(),
@@ -209,7 +225,12 @@ fn reseal_with_refuses_claimed_outcome_10379() {
     );
 
     assert_eq!(
-        reseal_with_stamp(&conn, &id, &signer, attest::stamp_attestation),
+        ai_memory::storage::session_signer::reseal_with_stamp_sqlite(
+            &conn,
+            &id,
+            &signer,
+            attest::stamp_attestation
+        ),
         Ok(Resealed),
         "the real stamp step re-seals the same row"
     );

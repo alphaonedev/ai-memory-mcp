@@ -56,7 +56,7 @@
         "roots": ["src", "crates", "tools", "tests", "scripts", "docs", "changelog.d"]
       },
       {
-        "rust": "src/encryption/mod.rs",
+        "rust": "crates/ai-memory-security/src/encryption/mod.rs",
         "guard": "scripts/ci/tests/test_docs_crypto_erase_census_walk_8346.py",
         "roots": ["docs"]
       },

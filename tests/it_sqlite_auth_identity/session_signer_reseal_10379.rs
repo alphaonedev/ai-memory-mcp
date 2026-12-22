@@ -11,8 +11,7 @@ use ai_memory::identity::session_signer::test_support::{
     Resealed, SessionSigner, install_for_test, new_signer, reseal_with, signer_keypair,
 };
 use ai_memory::identity::session_signer::{
-    MERGE_RESEAL_REFUSAL, MERGE_UNSEALED_PRIOR_REFUSAL, SEAL_REFUSAL_PREFIX, reseal_row_sync,
-    session_signer,
+    MERGE_RESEAL_REFUSAL, MERGE_UNSEALED_PRIOR_REFUSAL, SEAL_REFUSAL_PREFIX, session_signer,
 };
 use ai_memory::identity::verify::AttestError;
 use ai_memory::models::Memory;
@@ -290,7 +289,7 @@ fn assert_sealed(conn: &Connection, id: &str, keypair: &AgentKeypair, agent: &st
 fn reseal_with_refuses_each_fault_with_exact_reason_10379() {
     for (fault, expected) in refusal_rows() {
         let (conn, signer, id) = arrange(&fault);
-        let got = reseal_with(&conn, &id, &signer);
+        let got = ai_memory::storage::session_signer::reseal_with_sqlite(&conn, &id, &signer);
         assert_eq!(got, Err(expected), "{fault:?}");
         if let Err(ref msg) = got {
             for forbidden in [
@@ -317,7 +316,7 @@ fn reseal_with_refuses_each_fault_with_exact_reason_10379() {
     }
     let (q_conn, q_signer, q_id) = arrange(&Fault::Quarantined);
     assert_eq!(
-        reseal_with(&q_conn, &q_id, &q_signer),
+        ai_memory::storage::session_signer::reseal_with_sqlite(&q_conn, &q_id, &q_signer),
         Ok(Resealed),
         "#10012: quarantined owned row reseals via get_any"
     );
@@ -326,7 +325,11 @@ fn reseal_with_refuses_each_fault_with_exact_reason_10379() {
 #[test]
 fn reseal_with_refuses_unreadable_store_10379() {
     let conn = Connection::open_in_memory().expect("bare connection");
-    let got = reseal_with(&conn, MISSING_ID_10379, &signer_10379(keypair_10379()));
+    let got = ai_memory::storage::session_signer::reseal_with_sqlite(
+        &conn,
+        MISSING_ID_10379,
+        &signer_10379(keypair_10379()),
+    );
     assert_eq!(got, Err(REASON_READ_FAILED_10379.to_string()));
     if let Err(msg) = got {
         assert!(
@@ -342,9 +345,17 @@ fn reseal_with_seals_owned_row_and_admits_replay_10379() {
     let conn = open_bound(AGENT_10379, &keypair);
     let id = seed_row(&conn, Some(&json!(AGENT_10379)));
     let signer = signer_10379(keypair.clone());
-    assert_eq!(reseal_with(&conn, &id, &signer), Ok(Resealed), "first");
+    assert_eq!(
+        ai_memory::storage::session_signer::reseal_with_sqlite(&conn, &id, &signer),
+        Ok(Resealed),
+        "first"
+    );
     assert_sealed(&conn, &id, &keypair, AGENT_10379, "first");
-    assert_eq!(reseal_with(&conn, &id, &signer), Ok(Resealed), "replay");
+    assert_eq!(
+        ai_memory::storage::session_signer::reseal_with_sqlite(&conn, &id, &signer),
+        Ok(Resealed),
+        "replay"
+    );
     assert_sealed(&conn, &id, &keypair, AGENT_10379, "replay");
 }
 
@@ -371,7 +382,11 @@ fn reseal_with_refuses_bytes_redaction_would_change_10379() {
         let conn = open_bound(AGENT_10379, &keypair);
         let id = seed_row(&conn, Some(&json!(AGENT_10379)));
         exec(&conn, sql, &[&value, &id]);
-        let got = reseal_with(&conn, &id, &signer_10379(keypair));
+        let got = ai_memory::storage::session_signer::reseal_with_sqlite(
+            &conn,
+            &id,
+            &signer_10379(keypair),
+        );
         assert_eq!(got, Err(REASON_REDACTED_10379.to_string()), "{sql}");
         assert_eq!(stored_seal(&conn, &id).1, None, "{sql}: no signature");
     }
@@ -379,7 +394,11 @@ fn reseal_with_refuses_bytes_redaction_would_change_10379() {
     let conn = open_bound(AGENT_10379, &keypair);
     let id = seed_row(&conn, Some(&json!(AGENT_10379)));
     assert_eq!(
-        reseal_with(&conn, &id, &signer_10379(keypair.clone())),
+        ai_memory::storage::session_signer::reseal_with_sqlite(
+            &conn,
+            &id,
+            &signer_10379(keypair.clone())
+        ),
         Ok(Resealed),
         "clean row under Redact"
     );
@@ -408,33 +427,40 @@ fn reseal_row_sync_maps_refusals_and_seals_10379() {
     assert_eq!(signer.agent_id(), installed);
     assert_ne!(installed, UNCOVERED_AGENT_10379);
     assert_eq!(
-        reseal_row_sync(&conn, MISSING_ID_10379, UNCOVERED_AGENT_10379),
+        ai_memory::storage::session_signer::reseal_row_sync(
+            &conn,
+            MISSING_ID_10379,
+            UNCOVERED_AGENT_10379
+        ),
         Err(MERGE_RESEAL_REFUSAL.to_string()),
         "uncovered agent"
     );
     assert_eq!(
-        reseal_row_sync(&conn, MISSING_ID_10379, installed),
+        ai_memory::storage::session_signer::reseal_row_sync(&conn, MISSING_ID_10379, installed),
         Err(format!("{SEAL_REFUSAL_PREFIX}: the written row is gone")),
         "covered agent, missing row"
     );
     let foreign = seed_row(&conn, Some(&json!(OTHER_AGENT_10379)));
     assert_eq!(
-        reseal_row_sync(&conn, &foreign, installed),
+        ai_memory::storage::session_signer::reseal_row_sync(&conn, &foreign, installed),
         Err(MERGE_UNSEALED_PRIOR_REFUSAL.to_string()),
         "covered agent, foreign row"
     );
     let owned = seed_titled(&conn, Some(&json!(installed)), TITLE_OWNED_10379);
     assert_eq!(
-        reseal_row_sync(&conn, &owned, installed),
+        ai_memory::storage::session_signer::reseal_row_sync(&conn, &owned, installed),
         Err(MERGE_UNSEALED_PRIOR_REFUSAL.to_string()),
         "covered agent, unsealed owned row"
     );
     assert_eq!(
-        reseal_with(&conn, &owned, signer),
+        ai_memory::storage::session_signer::reseal_with_sqlite(&conn, &owned, signer),
         Ok(Resealed),
         "seal owned row"
     );
-    assert_eq!(reseal_row_sync(&conn, &owned, installed), Ok(Resealed));
+    assert_eq!(
+        ai_memory::storage::session_signer::reseal_row_sync(&conn, &owned, installed),
+        Ok(Resealed)
+    );
     assert_sealed(
         &conn,
         &owned,

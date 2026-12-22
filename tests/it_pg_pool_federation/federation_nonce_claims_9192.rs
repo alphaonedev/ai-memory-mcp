@@ -764,7 +764,12 @@ mod store_cells {
             }
             for k in &claimed {
                 assert_eq!(
-                    cache.check_store(store.as_ref(), k).await,
+                    ai_memory::store::identity_sal::federation_nonce_check_store(
+                        &cache,
+                        store.as_ref(),
+                        k
+                    )
+                    .await,
                     ReplayDecision::Fresh,
                     "cap {cap}: first claim"
                 );
@@ -779,7 +784,12 @@ mod store_cells {
             }
             for k in &claimed {
                 assert_eq!(
-                    cache.check_store(store.as_ref(), k).await,
+                    ai_memory::store::identity_sal::federation_nonce_check_store(
+                        &cache,
+                        store.as_ref(),
+                        k
+                    )
+                    .await,
                     ReplayDecision::Replay,
                     "cap {cap}: same cache"
                 );
@@ -788,7 +798,12 @@ mod store_cells {
             let (second, _) = open_store(backend).await;
             for k in &claimed {
                 assert_eq!(
-                    restarted.check_store(second.as_ref(), k).await,
+                    ai_memory::store::identity_sal::federation_nonce_check_store(
+                        &restarted,
+                        second.as_ref(),
+                        k
+                    )
+                    .await,
                     ReplayDecision::Replay,
                     "cap {cap}: restarted cache on a second handle"
                 );
@@ -826,7 +841,12 @@ mod store_cells {
                     let target = target.clone();
                     tasks.push(tokio::spawn(async move {
                         barrier.wait().await;
-                        cache.check_store(store.as_ref(), &target).await
+                        ai_memory::store::identity_sal::federation_nonce_check_store(
+                            &cache,
+                            store.as_ref(),
+                            &target,
+                        )
+                        .await
                     }));
                 }
                 let mut decisions = Vec::new();
@@ -859,19 +879,34 @@ mod store_cells {
         let cache = FederationNonceCache::new();
         let cached = key(1, STORE_SEED, 1);
         assert_eq!(
-            cache.check_store(store.as_ref(), &cached).await,
+            ai_memory::store::identity_sal::federation_nonce_check_store(
+                &cache,
+                store.as_ref(),
+                &cached
+            )
+            .await,
             ReplayDecision::Fresh
         );
         rows.break_store().await;
         let fresh = key(1, STORE_SEED, 2);
         let before = ai_memory::metrics::federation_nonce_store_unavailable_count();
         assert_eq!(
-            cache.check_store(store.as_ref(), &cached).await,
+            ai_memory::store::identity_sal::federation_nonce_check_store(
+                &cache,
+                store.as_ref(),
+                &cached
+            )
+            .await,
             ReplayDecision::Unavailable,
             "cached nonce during the outage"
         );
         assert_eq!(
-            cache.check_store(store.as_ref(), &fresh).await,
+            ai_memory::store::identity_sal::federation_nonce_check_store(
+                &cache,
+                store.as_ref(),
+                &fresh
+            )
+            .await,
             ReplayDecision::Unavailable,
             "new nonce during the outage"
         );
@@ -897,15 +932,25 @@ mod store_cells {
         // The holder takes the store's connection and waits on the write lock.
         let holder_store = Arc::clone(&store);
         let holder = tokio::spawn(async move {
-            FederationNonceCache::new()
-                .check_store(holder_store.as_ref(), &key(2, STORE_SEED, 0))
-                .await
+            ai_memory::store::identity_sal::federation_nonce_check_store(
+                &FederationNonceCache::new(),
+                holder_store.as_ref(),
+                &key(2, STORE_SEED, 0),
+            )
+            .await
         });
         tokio::time::sleep(BLOCKER_SETTLE).await;
         let cache = FederationNonceCache::new();
         let target = key(2, STORE_SEED, 1);
-        let cancelled =
-            tokio::time::timeout(CANCEL_AFTER, cache.check_store(store.as_ref(), &target)).await;
+        let cancelled = tokio::time::timeout(
+            CANCEL_AFTER,
+            ai_memory::store::identity_sal::federation_nonce_check_store(
+                &cache,
+                store.as_ref(),
+                &target,
+            ),
+        )
+        .await;
         assert!(
             cancelled.is_err(),
             "the claim was still waiting: {cancelled:?}"
@@ -914,7 +959,12 @@ mod store_cells {
         blocker.execute_batch("COMMIT").expect("release");
         assert_eq!(holder.await.expect("holder"), ReplayDecision::Fresh);
         assert_eq!(
-            cache.check_store(store.as_ref(), &target).await,
+            ai_memory::store::identity_sal::federation_nonce_check_store(
+                &cache,
+                store.as_ref(),
+                &target
+            )
+            .await,
             ReplayDecision::Fresh,
             "the cancelled nonce was never admitted"
         );
@@ -930,9 +980,12 @@ mod store_cells {
         let started = std::time::Instant::now();
         for i in 0..BULK_CLAIMS {
             assert_eq!(
-                cache
-                    .check_store(store.as_ref(), &key(3, STORE_SEED, i))
-                    .await,
+                ai_memory::store::identity_sal::federation_nonce_check_store(
+                    &cache,
+                    store.as_ref(),
+                    &key(3, STORE_SEED, i)
+                )
+                .await,
                 ReplayDecision::Fresh,
                 "bulk claim {i}"
             );
@@ -951,9 +1004,12 @@ mod store_cells {
             FEDERATION_NONCE_CAPACITY_PER_PEER
         );
         assert_eq!(
-            cache
-                .check_store(store.as_ref(), &key(3, STORE_SEED, 0))
-                .await,
+            ai_memory::store::identity_sal::federation_nonce_check_store(
+                &cache,
+                store.as_ref(),
+                &key(3, STORE_SEED, 0)
+            )
+            .await,
             ReplayDecision::Replay
         );
         let Rows::Postgres(pool) = &rows else {
@@ -1069,7 +1125,12 @@ mod store_cells {
             let cache = FederationNonceCache::new();
             let k = key(4, STORE_SEED, 0);
             assert_eq!(
-                cache.check_store(store.as_ref(), &k).await,
+                ai_memory::store::identity_sal::federation_nonce_check_store(
+                    &cache,
+                    store.as_ref(),
+                    &k
+                )
+                .await,
                 ReplayDecision::Unavailable
             );
             assert!(!cache.is_cached(&k));
@@ -1079,7 +1140,12 @@ mod store_cells {
                 .await
                 .expect("disarm");
             assert_eq!(
-                cache.check_store(store.as_ref(), &k).await,
+                ai_memory::store::identity_sal::federation_nonce_check_store(
+                    &cache,
+                    store.as_ref(),
+                    &k
+                )
+                .await,
                 ReplayDecision::Fresh,
                 "after recovery the never-admitted nonce is claimable"
             );
@@ -1107,9 +1173,15 @@ mod store_cells {
             .await
             .expect("uncommitted conflicting claim");
             let cache = FederationNonceCache::new();
-            let cancelled =
-                tokio::time::timeout(CANCEL_AFTER, cache.check_store(store.as_ref(), &target))
-                    .await;
+            let cancelled = tokio::time::timeout(
+                CANCEL_AFTER,
+                ai_memory::store::identity_sal::federation_nonce_check_store(
+                    &cache,
+                    store.as_ref(),
+                    &target,
+                ),
+            )
+            .await;
             assert!(
                 cancelled.is_err(),
                 "the claim was still waiting: {cancelled:?}"
@@ -1117,12 +1189,22 @@ mod store_cells {
             assert!(!cache.is_cached(&target), "a dropped claim caches nothing");
             blocker.rollback().await.expect("roll the blocker back");
             assert_eq!(
-                cache.check_store(store.as_ref(), &target).await,
+                ai_memory::store::identity_sal::federation_nonce_check_store(
+                    &cache,
+                    store.as_ref(),
+                    &target
+                )
+                .await,
                 ReplayDecision::Fresh,
                 "the cancelled claim admitted nothing"
             );
             assert_eq!(
-                cache.check_store(store.as_ref(), &target).await,
+                ai_memory::store::identity_sal::federation_nonce_check_store(
+                    &cache,
+                    store.as_ref(),
+                    &target
+                )
+                .await,
                 ReplayDecision::Replay
             );
         }

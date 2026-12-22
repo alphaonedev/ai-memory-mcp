@@ -360,7 +360,7 @@ async fn create_memory_postgres(
         }
     } else if crate::identity::attest::require_agent_attestation_for(
         crate::identity::attest::WriteSurface::HttpDirect,
-    ) && let Err(e) = crate::identity::attest::stamp_attestation_async(
+    ) && let Err(e) = crate::store::identity_sal::stamp_attestation_async(
         app.store.as_ref(),
         &mut mem,
         agent_id,
@@ -606,7 +606,7 @@ async fn create_memory_write_admitted(
         }
     } else if crate::identity::attest::require_agent_attestation_for(
         crate::identity::attest::WriteSurface::HttpDirect,
-    ) && let Err(e) = crate::identity::attest::stamp_attestation_sync(
+    ) && let Err(e) = crate::storage::attest_admission::stamp_attestation_sync(
         &lock.0,
         &mut mem,
         &agent_id,

@@ -182,72 +182,72 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
         "unrelated: env guard field",
     ),
     (
-        "src/test_support.rs",
+        "crates/ai-memory-security/src/test_support.rs",
         "std::env::set_var(self.key, v);",
         "unrelated: env guard field",
     ),
     (
-        "src/test_support.rs",
+        "crates/ai-memory-security/src/test_support.rs",
         "std::env::remove_var(self.key);",
         "unrelated: env guard field",
     ),
     (
-        "src/test_support.rs",
+        "crates/ai-memory-security/src/test_support.rs",
         "std::env::set_var(self.key, v);",
         "unrelated: env guard field",
     ),
     (
-        "src/test_support.rs",
+        "crates/ai-memory-security/src/test_support.rs",
         "std::env::remove_var(self.key);",
         "unrelated: env guard field",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "if !present.iter().any(|p| p == row.key) {",
         "unrelated: deprecated-key row",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "f.row.key,",
         "unrelated: deprecated-key row",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "f.row.key,",
         "unrelated: deprecated-key row",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "DEPRECATED_KEYS.iter().find(|r| r.key == key)",
         "unrelated: deprecated-key row",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "accepted.iter().any(|k| k == row.key),",
         "unrelated: deprecated-key row",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "row.key",
         "unrelated: deprecated-key row",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "assert!(!row.replacement.is_empty(), \"{}\", row.key);",
         "unrelated: deprecated-key row",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "assert!(version_triple(row.deprecated_in).is_some(), \"{}\", row.key);",
         "unrelated: deprecated-key row",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "assert!(version_triple(r).is_some(), \"{}\", row.key);",
         "unrelated: deprecated-key row",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "assert_eq!(c.deprecated[0].row.key, \"llm_model\");",
         "unrelated: deprecated-key row",
     ),
@@ -292,7 +292,7 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
         "unrelated: shared-source binding key",
     ),
     (
-        "src/identity/attest.rs",
+        "crates/ai-memory-security/src/identity/attest.rs",
         "if crate::identity::verify::verify(&dest.key, &link.signable, signature).is_err() {",
         "unrelated: Ed25519 verifying key",
     ),
@@ -312,22 +312,22 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
         "unrelated: notify idempotency key",
     ),
     (
-        "src/identity/row_attest_anchor.rs",
+        "crates/ai-memory-security/src/identity/row_attest_anchor.rs",
         "if !verifies(&k.key) {",
         "unrelated: trust-anchor Ed25519 key",
     ),
     (
-        "src/identity/row_attest_anchor.rs",
+        "crates/ai-memory-security/src/identity/row_attest_anchor.rs",
         "if verifies(&k.key) {",
         "unrelated: trust-anchor Ed25519 key",
     ),
     (
-        "src/identity/row_attest_anchor.rs",
+        "crates/ai-memory-security/src/identity/row_attest_anchor.rs",
         "k.check_window(at, true).map(|()| &k.key)",
         "unrelated: trust-anchor Ed25519 key",
     ),
     (
-        "src/identity/row_attest_anchor.rs",
+        "crates/ai-memory-security/src/identity/row_attest_anchor.rs",
         "let id = key_id_of(&key.key);",
         "unrelated: trust-anchor Ed25519 key",
     ),
@@ -1969,6 +1969,14 @@ const SCANNER_FORM_CELLS: [(&str, &str, &[usize]); SCANNER_FORM_CELLS_COUNT] = [
 fn key_field_reads_in_src() -> Vec<String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut stack = vec![root.join(SRC_DIR)];
+    if let Ok(entries) = std::fs::read_dir(root.join("crates")) {
+        for entry in entries.flatten() {
+            let crate_src = entry.path().join("src");
+            if crate_src.is_dir() {
+                stack.push(crate_src);
+            }
+        }
+    }
     let mut reads = Vec::new();
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).expect("read src dir") {

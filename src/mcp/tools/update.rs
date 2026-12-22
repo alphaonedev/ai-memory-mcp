@@ -292,14 +292,14 @@ fn handle_update_inner(
             "namespace": effective_namespace,
         });
 
-        use crate::permissions::{Op, PermissionContext, Permissions};
+        use crate::permissions::{Op, PermissionContext};
         let ctx = PermissionContext {
             op: Op::MemoryStore,
             namespace: effective_namespace.clone(),
             agent_id: agent_id.clone(),
             payload: gate_payload.clone(),
         };
-        match Permissions::evaluate(&ctx, &[]) {
+        match crate::hooks::permission_eval::evaluate_permissions(&ctx, &[]) {
             crate::permissions::Decision::Allow | crate::permissions::Decision::Modify(_) => {}
             crate::permissions::Decision::Deny(reason) => {
                 return Err(crate::governance::deny_message(

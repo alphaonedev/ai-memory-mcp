@@ -36,7 +36,7 @@ fn hook_deny_propagates_through_pipeline() {
         reason: "hook said no".into(),
         code: 403,
     }];
-    let d = Permissions::evaluate_with(
+    let d = ai_memory::hooks::permission_eval::evaluate_permissions_with(
         &ctx(Op::MemoryStore, "public/blog", "ai:claude"),
         &hook_decisions,
         &[],
@@ -55,7 +55,7 @@ fn hook_modify_composes_into_decision() {
         ..Default::default()
     };
     let hook_decisions = vec![HookDecision::Modify(ModifyPayload { delta })];
-    let d = Permissions::evaluate_with(
+    let d = ai_memory::hooks::permission_eval::evaluate_permissions_with(
         &ctx(Op::MemoryStore, "public/blog", "ai:claude"),
         &hook_decisions,
         &[],
@@ -77,7 +77,7 @@ fn hook_modify_namespace_escalation_rejected_when_destination_denied() {
     };
     let hook_decisions = vec![HookDecision::Modify(ModifyPayload { delta })];
     let r = rule("secrets/**", "memory_store", "*", RuleDecision::Deny);
-    let d = Permissions::evaluate_with(
+    let d = ai_memory::hooks::permission_eval::evaluate_permissions_with(
         &ctx(Op::MemoryStore, "public/blog", "ai:claude"),
         &hook_decisions,
         &[r],
@@ -102,7 +102,7 @@ fn hook_modify_namespace_change_to_allowed_passes() {
     };
     let hook_decisions = vec![HookDecision::Modify(ModifyPayload { delta })];
     let r = rule("public/**", "memory_store", "*", RuleDecision::Allow);
-    let d = Permissions::evaluate_with(
+    let d = ai_memory::hooks::permission_eval::evaluate_permissions_with(
         &ctx(Op::MemoryStore, "public/blog", "ai:claude"),
         &hook_decisions,
         &[r],
@@ -121,7 +121,7 @@ fn hook_askuser_under_advisory_mode_surfaces_ask() {
         options: vec!["yes".into(), "no".into()],
         default: Some("no".into()),
     }];
-    let d = Permissions::evaluate_with(
+    let d = ai_memory::hooks::permission_eval::evaluate_permissions_with(
         &ctx(Op::MemoryStore, "public/blog", "ai:claude"),
         &hook_decisions,
         &[],
@@ -136,7 +136,7 @@ fn hook_askuser_under_advisory_mode_surfaces_ask() {
 #[test]
 fn hook_allow_alone_short_circuits_to_allow() {
     let hook_decisions = vec![HookDecision::Allow];
-    let d = Permissions::evaluate_with(
+    let d = ai_memory::hooks::permission_eval::evaluate_permissions_with(
         &ctx(Op::MemoryStore, "public/blog", "ai:claude"),
         &hook_decisions,
         &[],

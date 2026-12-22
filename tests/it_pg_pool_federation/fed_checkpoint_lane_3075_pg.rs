@@ -60,9 +60,9 @@ use tower::ServiceExt as _;
 
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
-use ai_memory::identity::keypair as kp_mod;
 use ai_memory::store::MemoryStore;
 use ai_memory::store::postgres::PostgresStore;
+use ai_memory_security::identity::keypair as kp_mod;
 
 /// Serialises every test in this binary — they all mutate process-global
 /// federation env vars (key dir, enrollment posture, the #125 knob).
