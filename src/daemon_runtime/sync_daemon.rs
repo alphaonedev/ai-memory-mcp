@@ -172,7 +172,11 @@ pub(super) async fn execute_sync_pull_and_push(
         )?;
     }
     let outcome = tracker.outcome();
-    crate::federation::pull_cursor::log_pull_outcome("sync-daemon", peer_key, &outcome);
+    crate::federation::pull_cursor::log_pull_outcome(
+        crate::cli::sync::SYNC_DAEMON_VERB,
+        peer_key,
+        &outcome,
+    );
 
     let push_count = crate::federation::sync_daemon_push::push_window(
         client,

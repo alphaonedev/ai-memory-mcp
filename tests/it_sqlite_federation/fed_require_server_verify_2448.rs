@@ -71,6 +71,7 @@ fn args_for(peer_url: &str, insecure: bool) -> SyncDaemonArgs {
         peers: vec![peer_url.to_string()],
         interval: 1,
         api_key: None,
+        api_key_file: None,
         batch_size: 10,
         client_cert: Some(fixture("valid_cert.pem")),
         client_key: Some(fixture("valid_key_pkcs8.pem")),

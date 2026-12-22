@@ -145,11 +145,9 @@ fn read_existing_err(path: &Path, err: std::io::Error) -> anyhow::Error {
 /// `Err(snapshot_file::symlink_refusal(path))` when a symlink (dangling or
 /// live) sits at `path`. Refuses any non-regular file (directory, FIFO, socket,
 /// device) before reading.
-fn read_existing_nofollow(path: &Path) -> Result<Option<ExistingFileSnapshot>> {
-    use std::io::Read as _;
-
+fn open_nofollow_read_opt(path: &Path) -> Result<Option<std::fs::File>> {
     #[cfg(unix)]
-    let mut file = {
+    let file = {
         use std::os::unix::fs::OpenOptionsExt as _;
         let mut opts = std::fs::OpenOptions::new();
         opts.read(true)
@@ -165,13 +163,50 @@ fn read_existing_nofollow(path: &Path) -> Result<Option<ExistingFileSnapshot>> {
     };
 
     #[cfg(not(unix))]
-    let mut file = {
+    let file = {
         crate::storage::snapshot_file::refuse_symlink(path)?;
         match std::fs::File::open(path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(read_existing_err(path, e)),
         }
+    };
+
+    Ok(Some(file))
+}
+
+/// Open `path` read-only with `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK` (Unix) and
+/// verify via `fstat` on the same descriptor that it is a regular file.
+///
+/// # Errors
+///
+/// Returns an error if `path` is missing, unreadable, a symlink, or not a
+/// regular file.
+pub(crate) fn open_regular_nofollow(path: &Path, flag: &str) -> Result<std::fs::File> {
+    let Some(file) = open_nofollow_read_opt(path).map_err(|e| {
+        if e.to_string().contains("symlink") {
+            anyhow::anyhow!("{flag}: refusing to follow symlink at {}", path.display())
+        } else {
+            e.context(format!("open {flag} {}", path.display()))
+        }
+    })?
+    else {
+        anyhow::bail!("open {flag} {}: file not found", path.display());
+    };
+    let meta = file
+        .metadata()
+        .with_context(|| format!("stat {flag} {}", path.display()))?;
+    if !meta.is_file() {
+        anyhow::bail!("{flag}: {} is not a regular file", path.display());
+    }
+    Ok(file)
+}
+
+fn read_existing_nofollow(path: &Path) -> Result<Option<ExistingFileSnapshot>> {
+    use std::io::Read as _;
+
+    let Some(mut file) = open_nofollow_read_opt(path)? else {
+        return Ok(None);
     };
 
     let meta = file

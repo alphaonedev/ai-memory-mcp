@@ -123,6 +123,21 @@ fn read_checked_key_file(
         options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC);
     }
     let file = options.open(path).map_err(KeyFileCheck::Open)?;
+    check_and_read_handle(file, path, lax)
+}
+
+/// Shared handle-level checks for [`read_checked_key_file`] and
+/// [`read_checked_secret_handle`]: `fstat` on the open handle, regular file,
+/// (unix) owned by effective user or root, no group/other bits unless `lax`
+/// honours the hatch, and at most [`FORWARD_KEY_FILE_MAX_BYTES`] read into a
+/// zeroizing buffer.
+fn check_and_read_handle(
+    file: std::fs::File,
+    path: &Path,
+    lax: LaxPerms,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, KeyFileCheck> {
+    #[cfg(not(unix))]
+    let _ = (path, lax);
     let meta = file.metadata().map_err(KeyFileCheck::Stat)?;
     if !meta.is_file() {
         return Err(KeyFileCheck::NotRegular);
@@ -169,6 +184,47 @@ fn read_checked_key_file(
         return Err(KeyFileCheck::TooLarge);
     }
     Ok(raw)
+}
+
+/// Validate and read a secret from an already-opened handle (callers such as
+/// CLI `--secret-file` / `--api-key-file` open with `O_NOFOLLOW | O_CLOEXEC |
+/// O_NONBLOCK` so symlinks are refused, #10791). Enforces regular file, Unix
+/// owner (`uid == euid || uid == 0`), strict `0600` mode (never honours the
+/// lax-perms hatch), [`FORWARD_KEY_FILE_MAX_BYTES`] cap, and a `Zeroizing`
+/// buffer. Never echoes secret bytes in error messages.
+///
+/// # Errors
+///
+/// Returns an error if any file check fails, bytes are invalid UTF-8, or the
+/// trimmed secret is empty.
+pub(crate) fn read_checked_secret_handle(
+    file: std::fs::File,
+    path: &Path,
+    flag: &str,
+) -> Result<zeroize::Zeroizing<String>> {
+    let shown = path.display();
+    let raw = check_and_read_handle(file, path, LaxPerms::Refuse).map_err(|e| match e {
+        KeyFileCheck::Open(io) => anyhow::Error::new(io).context(format!("open {flag} {shown}")),
+        KeyFileCheck::Stat(io) => anyhow::Error::new(io).context(format!("stat {flag} {shown}")),
+        KeyFileCheck::Read(io) => anyhow::Error::new(io).context(format!("read {flag} {shown}")),
+        KeyFileCheck::NotRegular => anyhow::anyhow!("{flag}: {shown} is not a regular file"),
+        KeyFileCheck::LaxMode(mode) => anyhow::anyhow!(
+            "{flag}: {shown} has lax permissions (mode {mode:o}, group/world bits set); \
+             tighten with `chmod 0600 {shown}`"
+        ),
+        KeyFileCheck::Owner(uid) => {
+            anyhow::anyhow!("{flag}: {shown} is owned by uid {uid}, not by this user or root")
+        }
+        KeyFileCheck::TooLarge => anyhow::anyhow!(
+            "{flag}: {shown} exceeds maximum size of {FORWARD_KEY_FILE_MAX_BYTES} bytes"
+        ),
+    })?;
+    let text = std::str::from_utf8(&raw)
+        .map_err(|_| anyhow::anyhow!("{flag}: {shown} is not valid UTF-8"))?;
+    let Some(token) = trimmed_token(text) else {
+        anyhow::bail!("{flag}: {shown} is empty");
+    };
+    Ok(zeroize::Zeroizing::new(token.to_string()))
 }
 
 /// One byte over the cap: the read buffer is sized for it up front, so the
