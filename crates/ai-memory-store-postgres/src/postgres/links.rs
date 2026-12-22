@@ -506,7 +506,14 @@ impl PostgresStore {
         // #10388 — a restored link keeps an absent valid_from absent; a fresh
         // link stamps now, as before.
         let valid_from_clock = match (link.valid_from.as_deref(), write) {
-            (Some(s), _) if !s.is_empty() => Some(
+            (Some(s), PgLinkWrite::Restore(..)) => Some(
+                ai_memory_core::models::write_clock::WriteClock::from_caller(
+                    ai_memory_core::models::field_names::VALID_FROM,
+                    s,
+                )
+                .map_err(to_clock_err)?,
+            ),
+            (Some(s), PgLinkWrite::Sign(_)) if !s.is_empty() => Some(
                 ai_memory_core::models::write_clock::WriteClock::from_caller(
                     ai_memory_core::models::field_names::VALID_FROM,
                     s,
@@ -514,10 +521,17 @@ impl PostgresStore {
                 .map_err(to_clock_err)?,
             ),
             (_, PgLinkWrite::Sign(_)) => Some(now_clock),
-            (_, PgLinkWrite::Restore(..)) => None,
+            (None, PgLinkWrite::Restore(..)) => None,
         };
-        let valid_until_clock = match link.valid_until.as_deref() {
-            Some(s) if !s.is_empty() => Some(
+        let valid_until_clock = match (link.valid_until.as_deref(), write) {
+            (Some(s), PgLinkWrite::Restore(..)) => Some(
+                ai_memory_core::models::write_clock::WriteClock::from_caller(
+                    ai_memory_core::models::field_names::VALID_UNTIL,
+                    s,
+                )
+                .map_err(to_clock_err)?,
+            ),
+            (Some(s), PgLinkWrite::Sign(_)) if !s.is_empty() => Some(
                 ai_memory_core::models::write_clock::WriteClock::from_caller(
                     ai_memory_core::models::field_names::VALID_UNTIL,
                     s,

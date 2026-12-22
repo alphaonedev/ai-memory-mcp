@@ -25,7 +25,7 @@ use super::*;
 ///
 /// Returns an error if the INSERT-SELECT fails.
 pub fn archive_links_for_memory(conn: &Connection, id: &str) -> Result<usize> {
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     let snapshotted = conn.execute(
         "INSERT OR IGNORE INTO archived_memory_links
              (source_id, target_id, relation, created_at, valid_from, valid_until,
@@ -82,7 +82,7 @@ pub(super) fn restore_links_for_memory(conn: &Connection, id: &str) -> Result<us
 /// the OLD row live, per the function's documented atomicity
 /// contract). Same idiom as `append_signed_event_no_tx`.
 pub fn archive_memory_no_tx(conn: &Connection, id: &str, reason: Option<&str>) -> Result<bool> {
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     let reason = reason.unwrap_or(crate::models::field_names::ARCHIVE_REASON_DEFAULT);
     let result = (|| -> Result<bool> {
         let exists: bool = conn
@@ -226,7 +226,7 @@ pub fn delete_archive_first(conn: &Connection, id: &str) -> Result<bool> {
 ///
 /// Returns an error if the INSERT-SELECT fails.
 pub fn archive_memory_insert_only(conn: &Connection, id: &str, reason: &str) -> Result<()> {
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     // Mirrors the INSERT-SELECT column carry in `archive_memory_no_tx`
     // (#1025 full v0.7.0 shape: embedding + original_tier/expires_at +
     // the Form-4/5/6 provenance columns) so an in_place_edit snapshot
@@ -534,7 +534,7 @@ pub fn undo_in_place_edit(
             .unwrap_or(crate::identity::sentinels::AI_OPERATOR)
             .to_string(),
         crate::signed_events::event_types::MEMORY_UNDO_IN_PLACE_EDIT.to_string(),
-        Utc::now().to_rfc3339(),
+        crate::models::write_clock::WriteClock::now()?.canonical(),
         // v73 (#1822, G5a): no triggering cause bound on this path yet.
         None,
     );
@@ -618,7 +618,7 @@ pub fn archive_memory_for_caller(
     caller: &str,
 ) -> Result<bool> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     let reason = reason.unwrap_or(crate::models::field_names::ARCHIVE_REASON_DEFAULT);
     let write_txn = connection::WriteTxn::begin(conn)?;
     let result = (|| -> Result<bool> {

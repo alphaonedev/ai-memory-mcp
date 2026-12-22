@@ -126,14 +126,29 @@ pub(super) fn apply_archived_memories(
             continue;
         }
         let clock_check = (|| -> Result<(), crate::models::write_clock::WriteClockError> {
-            use crate::models::field_names::{CREATED_AT, LAST_ACCESSED_AT, UPDATED_AT};
+            use crate::models::field_names::{
+                ARCHIVED_AT, CONFIDENCE_DECAYED_AT, CREATED_AT, EXPIRES_AT, LAST_ACCESSED_AT,
+                UPDATED_AT, VALID_FROM, VALID_UNTIL,
+            };
             use crate::models::write_clock::WriteClock;
             WriteClock::from_caller(CREATED_AT, &row.memory.created_at)?;
             WriteClock::from_caller(UPDATED_AT, &row.memory.updated_at)?;
-            if let Some(ts) = row.memory.last_accessed_at.as_deref() {
-                WriteClock::from_caller(LAST_ACCESSED_AT, ts)?;
+            WriteClock::from_caller(ARCHIVED_AT, &row.archived_at)?;
+            for (field, opt_ts) in [
+                (LAST_ACCESSED_AT, row.memory.last_accessed_at.as_deref()),
+                ("original_expires_at", row.original_expires_at.as_deref()),
+                (
+                    CONFIDENCE_DECAYED_AT,
+                    row.memory.confidence_decayed_at.as_deref(),
+                ),
+                (EXPIRES_AT, row.memory.expires_at.as_deref()),
+                (VALID_FROM, row.memory.valid_from.as_deref()),
+                (VALID_UNTIL, row.memory.valid_until.as_deref()),
+            ] {
+                if let Some(ts) = opt_ts {
+                    WriteClock::from_caller(field, ts)?;
+                }
             }
-            WriteClock::from_caller("archived_at", &row.archived_at)?;
             Ok(())
         })();
         if let Err(e) = clock_check {
