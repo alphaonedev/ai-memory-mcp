@@ -66,6 +66,7 @@ pub(crate) mod sal_portability_dto;
 pub(crate) mod sal_quarantine;
 pub(crate) mod sal_record_stop;
 pub(crate) mod sal_reflect;
+pub(crate) mod sal_routine_plan;
 pub(crate) mod sal_schema;
 pub(crate) mod sal_signals;
 pub(crate) mod sal_signing;

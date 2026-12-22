@@ -57,8 +57,8 @@ pub const REFLECTION_MODEL_FAMILY_KEY: &str = "model_family";
 /// advisory (see [`crate::config::reflect_decorrelation_dominance_threshold`]).
 pub const DEFAULT_DOMINANCE_THRESHOLD: f64 = 0.8;
 
-/// Re-exported from L3 [`crate::storage::reflect::decorrelation_quorum`].
-pub use crate::storage::reflect::decorrelation_quorum::{
+/// Re-exported from L3 [`crate::store::sal_reflect::decorrelation_quorum`].
+pub use crate::store::sal_reflect::decorrelation_quorum::{
     CLAIMED_NOT_ATTESTED_CAVEAT, MIN_REFLECTIONS_FLOOR, QuorumOutcome, WriteGateAction,
     decorrelation_write_action, evaluate_write_quorum,
 };

@@ -100,7 +100,7 @@ impl PostgresStore {
         proposed_title: &str,
         source_ids: &[String],
     ) -> Result<(), crate::store::sal_reflect::ReflectError> {
-        use crate::storage::reflect::decorrelation_quorum::{
+        use crate::store::sal_reflect::decorrelation_quorum::{
             WriteGateAction, decorrelation_write_action, evaluate_write_quorum,
         };
 
