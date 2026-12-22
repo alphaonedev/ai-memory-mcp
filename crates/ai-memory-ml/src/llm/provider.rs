@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 /// given base URL. One definition for the wire path shared by the
 /// health probe, the model-pull listings, and the `ai-memory doctor`
 /// reachability probes (#1598 literal-dedup).
-pub(crate) fn ollama_tags_url(base_url: &str) -> String {
+pub fn ollama_tags_url(base_url: &str) -> String {
     format!("{base_url}/api/tags")
 }
 

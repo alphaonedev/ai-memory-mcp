@@ -1007,7 +1007,7 @@ const A1_ROWS: &[(&str, usize, &str)] = &[
         "Condvar::wait_timeout on a std mutex guard; a lock wait with a deadline, not the wait_timeout crate",
     ),
     (
-        "src/reranker.rs",
+        "crates/ai-memory-ml/src/reranker.rs",
         1,
         "candle's bert Config imported as BertConfig; a model config, not proptest's Config",
     ),

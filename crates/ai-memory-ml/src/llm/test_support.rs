@@ -9,6 +9,7 @@
     clippy::doc_markdown
 )]
 use super::*;
+use serde_json::json;
 
 /// Mock Ollama client for testing without a running Ollama daemon.
 /// Returns deterministic, canned responses for each public method.

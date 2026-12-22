@@ -183,12 +183,19 @@ crates/ai-memory-core/src/durability/snapshot_fs.rs	STEP_AT	thread-local: thread
 crates/ai-memory-core/src/durability/snapshot_fs.rs	STEP_ERRNO	thread-local: thread-local state; orders nothing across threads
 src/effective_policy.rs	THREAD_POLICY_OVERRIDE	thread-local: thread-local state; orders nothing across threads (Test-only scoped EffectivePolicy override; restored on drop (#10749).)
 crates/ai-memory-core/src/models/embedding_contract.rs	ACTIVE_EMBEDDING_SPACE	lock: shared state behind a lock; guards data, not the process environment (v1.0.0 #2167 (S8 restore/migrate heal) — the process-wide ACTIVE embedding-space fingerprint, seeded once at ...)
+crates/ai-memory-security/src/effective_policy.rs	THREAD_POLICY_OVERRIDE	thread-local: thread-local state; orders nothing across threads (Test-only scoped EffectivePolicy override; restored on drop (#10749).)
+crates/ai-memory-ml/src/embeddings.rs	CACHE_TEST_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialises query-embed-cache unit tests that mutate QUERY_EMBED_CACHE or capacity override (#10749).)
+crates/ai-memory-ml/src/embeddings.rs	QUERY_EMBED_CACHE	lock: shared state behind a lock; guards data, not the process environment
+crates/ai-memory-ml/src/embeddings.rs	QUERY_EMBED_CACHE_ENTRIES	atomic: atomic value; single atomic operations, not a lock over the environment (Cached resolution of [`ENV_QUERY_EMBED_CACHE_ENTRIES`].)
+crates/ai-memory-ml/src/embeddings.rs	RECALL_EMBED_BUDGET_MS	atomic: atomic value; single atomic operations, not a lock over the environment (Cached resolution of [`ENV_RECALL_EMBED_BUDGET_MS`].)
+crates/ai-memory-ml/src/embeddings.rs	WARN_ONCE	once: value computed once; no lock is held after init
+crates/ai-memory-ml/src/embeddings/test_hold_hook.rs	HOLDS	lock: shared state behind a lock; guards data, not the process environment
+crates/ai-memory-security/src/encryption/mod.rs	CONFIG_AT_REST	atomic: atomic value; single atomic operations, not a lock over the environment (Process-wide snapshot of `[encryption].at_rest = true` from config.toml, seeded at boot by ...)
 src/embeddings.rs	CACHE_TEST_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialises query-embed-cache unit tests that mutate QUERY_EMBED_CACHE or capacity override (#10749).)
 src/embeddings.rs	QUERY_EMBED_CACHE	lock: shared state behind a lock; guards data, not the process environment
 src/embeddings.rs	QUERY_EMBED_CACHE_ENTRIES	atomic: atomic value; single atomic operations, not a lock over the environment (Cached resolution of [`ENV_QUERY_EMBED_CACHE_ENTRIES`].)
 src/embeddings.rs	RECALL_EMBED_BUDGET_MS	atomic: atomic value; single atomic operations, not a lock over the environment (Cached resolution of [`ENV_RECALL_EMBED_BUDGET_MS`].)
 src/embeddings.rs	WARN_ONCE	once: value computed once; no lock is held after init
-src/embeddings/test_hold_hook.rs	HOLDS	lock: shared state behind a lock; guards data, not the process environment
 src/enterprise_federation_posture/hardened_env_fixture_tests.rs	POSTURE_AUDIT_DIR	once: value computed once; no lock is held after init
 src/erasure/archive_sync.rs	CURSORS	lock: shared state behind a lock; guards data, not the process environment (Per-store in-process cache for the durable rotating reconcile cursor.)
 src/erasure/archive_sync.rs	FRONTIER	lock: shared state behind a lock; guards data, not the process environment (In-process cache of the DURABLE keyset resume frontier per store dir:)
@@ -239,9 +246,12 @@ src/handlers/tests/harness.rs	APPROVE_HMAC_TEST_LOCK	lock: lib test lock in a fi
 src/handlers/tests/harness.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
 src/handlers/tests/harness.rs	SECURITY_BYPASS_INIT	once: value computed once; no lock is held after init (v0.7.0 #238/#239 (security hardening):)
 src/handlers/transport.rs	QUERY_KEY_REJECT_WARN_ONCE	once: value computed once; no lock is held after init
+crates/ai-memory-ml/src/hnsw.rs	EVICTION_RATE_RING	lock: shared state behind a lock; guards data, not the process environment (v0.7.0 #1093 — eviction-rate ring buffer.)
+crates/ai-memory-ml/src/hnsw/config.rs	STRICT_DIM_STATE	atomic: atomic value; single atomic operations, not a lock over the environment (G4 strict-dim mode cache.)
+crates/ai-memory-core/src/models/embedding_contract.rs	STRICT_EMBED_MODEL_MATCH_STATE	atomic: atomic value; single atomic operations, not a lock over the environment (#2167 strict embed-model-match cache.)
+crates/ai-memory-ml/src/hnsw.rs	WARN_ONCE	once: value computed once; no lock is held after init (#1005 G4 — WARN once per process, not once per pair:)
 src/hnsw.rs	EVICTION_RATE_RING	lock: shared state behind a lock; guards data, not the process environment (v0.7.0 #1093 — eviction-rate ring buffer.)
 src/hnsw.rs	WARN_ONCE	once: value computed once; no lock is held after init (#1005 G4 — WARN once per process, not once per pair:)
-src/hnsw/config.rs	STRICT_DIM_STATE	atomic: atomic value; single atomic operations, not a lock over the environment (G4 strict-dim mode cache.)
 src/hooks/chain.rs	CLOCK	atomic: atomic value; single atomic operations, not a lock over the environment
 src/hooks/chain.rs	HOOK_TICK	atomic: atomic value; single atomic operations, not a lock over the environment
 src/hooks/chain.rs	SUB_TICK	atomic: atomic value; single atomic operations, not a lock over the environment
@@ -263,6 +273,13 @@ src/inbox_wake.rs	RECIPIENT_SEQS	lock: shared state behind a lock; guards data, 
 src/inbox_wake.rs	SINK_INSTALLED	atomic: atomic value; single atomic operations, not a lock over the environment (Guards [`install_sink`] against a second installation.)
 src/inbox_wake.rs	WAKE_SEQ	atomic: atomic value; single atomic operations, not a lock over the environment (Monotonic wake sequence, assigned at publish time.)
 src/lib.rs	MAX_INFLIGHT_REQUESTS	atomic: atomic value; single atomic operations, not a lock over the environment (Build the daemon's HTTP `axum::Router` from the API-key middleware state and the composite app state.)
+crates/ai-memory-ml/src/llm.rs	ENV_GUARD_1143	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
+crates/ai-memory-security/src/logging.rs	CENSUS_CALLSITE_3650	crate-type: value of a crate type; holds program state, not a lock over the process environment
+crates/ai-memory-security/src/logging.rs	CENSUS_DUMMY_METADATA_3650	crate-type: value of a crate type; holds program state, not a lock over the process environment
+crates/ai-memory-security/src/logging.rs	CENSUS_NO_FIELDS_3650	immutable: immutable data; holds no lock (No fields on any synthetic census event.)
+crates/ai-memory-security/src/logging.rs	INSTALLED_PIPELINE	once: value computed once; no lock is held after init
+crates/ai-memory-security/src/logging.rs	PIPELINE_BOOT_FAILURE	once: value computed once; no lock is held after init
+crates/ai-memory-security/src/logging/masking_cost_tests.rs	SEARCH_BYTES	thread-local: thread-local state; orders nothing across threads
 src/llm.rs	ENV_GUARD_1143	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
 src/main.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
 src/mcp/backfill.rs	MCP_EMBED_SKIP_AMORT	lock: EmbedSkipAmortisation holds last_walk, a Mutex (#3344 rusqlite MCP backfill skip-walk timer)
@@ -297,7 +314,15 @@ crates/ai-memory-core/src/models/page_limits.rs	MAX_PAGE_SIZE	atomic: atomic val
 src/portability/import.rs	IMPORT_TRACE_GUARD	lock: lib serialisation lock in a file that writes no env variable
 src/portability/import.rs	IMPORT_TRACE_LOG	lock: shared state behind a lock; guards data, not the process environment
 src/recover/durability.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
-src/durability/test_in_tx_fault.rs	ARMED	lock: shared state behind a lock; guards data, not the process environment (Armed ids with their actions.)
+src/recover/in_tx_fault.rs	ARMED	lock: shared state behind a lock; guards data, not the process environment (Armed ids with their actions.)
+crates/ai-memory-ml/src/reranker.rs	BUDGET_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (The budget lives in a process-global atomic (`set_rerank_budget_for_test`);)
+crates/ai-memory-ml/src/reranker.rs	RERANK_BUDGET_MS	atomic: atomic value; single atomic operations, not a lock over the environment (Cached resolution of [`ENV_RERANK_BUDGET_MS`].)
+crates/ai-memory-ml/src/reranker.rs	RERANK_MAX_SEQ	once: value computed once; no lock is held after init (Process-wide resolved rerank sequence cap, seeded once at boot from `AppConfig::resolve_reranker()` (the ...)
+crates/ai-memory-security/src/runtime_context.rs	GLOBAL	lock: value computed once that holds a lock; guards data, not the process environment (Process-wide [`RuntimeContext`] handle.)
+crates/ai-memory-security/src/security_profile.rs	BOOT_ENFORCEMENT	once: value computed once; no lock is held after init (The boot enforcement outcome stashed by [`enforce_at_boot_pre_runtime`] so the async dispatch body can LOG it ...)
+crates/ai-memory-security/src/signed_events.rs	ROLLBACK_AFTER_GENESIS_ERROR	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-security/src/spawn_audit.rs	SPAWN_AUDIT_DB_PATH	once: value computed once; no lock is held after init (Process-wide audit DB path, seeded once at boot by [`seed_spawn_audit_db_path`].)
+src/store/sal_admission_hook.rs	HOOK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/reranker.rs	BUDGET_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (The budget lives in a process-global atomic (`set_rerank_budget_for_test`);)
 src/reranker.rs	RERANK_BUDGET_MS	atomic: atomic value; single atomic operations, not a lock over the environment (Cached resolution of [`ENV_RERANK_BUDGET_MS`].)
 src/reranker.rs	RERANK_MAX_SEQ	once: value computed once; no lock is held after init (Process-wide resolved rerank sequence cap, seeded once at boot from `AppConfig::resolve_reranker()` (the ...)

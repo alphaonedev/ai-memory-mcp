@@ -453,7 +453,7 @@ fn skip_path(rel: &str) -> bool {
             .is_some_and(|rest| rest == ".rs" || rest.starts_with('/'))
             && !rel.ends_with("/audit_status.rs")
             && !rel.ends_with("/scan_failure.rs"))
-        || rel.starts_with("src/vectorlite.rs")
+        || rel.starts_with("crates/ai-memory-ml/src/vectorlite.rs")
         || rel.starts_with("crates/ai-memory-security/src/revisions.rs")
 }
 

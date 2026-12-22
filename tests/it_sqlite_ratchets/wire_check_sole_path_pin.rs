@@ -213,7 +213,7 @@ fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
 }
 
 fn llm_src() -> String {
-    const LLM_ROOT: &str = "src/llm.rs";
+    const LLM_ROOT: &str = "crates/ai-memory-ml/src/llm.rs";
     let mut out = src(LLM_ROOT);
     let sub_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join(LLM_ROOT)

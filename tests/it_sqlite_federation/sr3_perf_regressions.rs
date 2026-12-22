@@ -98,7 +98,7 @@ fn sr3_1093_eviction_ring_is_vecdeque_not_vec() {
     // Source-level pin via the static declaration. A regression
     // that switches back to `Vec<u64>` would change the declared
     // type and break this grep-flavored read.
-    let source = lf(include_str!("../../src/hnsw.rs"));
+    let source = lf(include_str!("../../crates/ai-memory-ml/src/hnsw.rs"));
     assert!(
         source.contains("Mutex<std::collections::VecDeque<u64>>"),
         "EVICTION_RATE_RING must be Mutex<VecDeque<u64>> post-#1093"
@@ -270,7 +270,7 @@ fn sr3_1079_touch_after_recall_uses_touch_many() {
 
 #[test]
 fn sr3_1084_embedder_local_no_mutex() {
-    let source = lf(include_str!("../../src/embeddings.rs"));
+    let source = lf(include_str!("../../crates/ai-memory-ml/src/embeddings.rs"));
     let local_variant = source
         .split("    Local {")
         .nth(1)
@@ -289,7 +289,7 @@ fn sr3_1084_embedder_local_no_mutex() {
 
 #[test]
 fn sr3_1084_crossencoder_neural_no_mutex() {
-    let source = lf(include_str!("../../src/reranker.rs"));
+    let source = lf(include_str!("../../crates/ai-memory-ml/src/reranker.rs"));
     let neural_variant = source
         .split("    Neural {\n        model:")
         .nth(1)
@@ -314,7 +314,7 @@ fn sr3_1084_crossencoder_neural_no_mutex() {
 
 #[test]
 fn sr3_1087_hnsw_search_caches_valid_ids() {
-    let source = lf(include_str!("../../src/hnsw.rs"));
+    let source = lf(include_str!("../../crates/ai-memory-ml/src/hnsw.rs"));
     // FX-E1 (2026-05-27) — PERF-7 (commit c9579686e, FX-C4-batch2)
     // narrowed the cache element type from `String` to
     // `Arc<str>` for ~halved per-rebuild allocator pressure on the
@@ -375,7 +375,7 @@ fn sr3_1087_hnsw_search_caches_valid_ids() {
 
 #[test]
 fn sr3_1091_session_recency_uses_callback_membership() {
-    let source = lf(include_str!("../../src/reranker.rs"));
+    let source = lf(include_str!("../../crates/ai-memory-ml/src/reranker.rs"));
     let tracker_source = lf(include_str!(
         "../../crates/ai-memory-security/src/runtime_context/recall_tracker.rs"
     ));

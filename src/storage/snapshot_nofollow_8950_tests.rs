@@ -375,7 +375,7 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("src/cli/wake_hub.rs", 1),
     ("crates/ai-memory-security/src/config.rs", 2),
     ("src/daemon_runtime.rs", 8),
-    ("src/embeddings.rs", 1),
+    ("crates/ai-memory-ml/src/embeddings.rs", 1),
     ("crates/ai-memory-security/src/encryption/escrow.rs", 3),
     ("crates/ai-memory-security/src/encryption/mod.rs", 8),
     ("crates/ai-memory-security/src/encryption/scope/store.rs", 3),
@@ -427,7 +427,7 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
         "crates/ai-memory-security/src/identity/session_signer.rs",
         1,
     ),
-    ("src/inference/mod.rs", 3),
+    ("crates/ai-memory-ml/src/inference/mod.rs", 3),
     ("crates/ai-memory-security/src/keys/roles.rs", 1),
     // #10749 (5 -> 6): the sixth site is the READ-only `O_DIRECTORY` open of
     // `open_dir_readonly` (moved from `src/storage/snapshot_file.rs` 3 -> 2,
@@ -455,7 +455,7 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("src/recover/mod.rs", 3),
     ("src/recover/transcript_paths.rs", 7),
     ("src/recover/watcher.rs", 2),
-    ("src/reranker.rs", 3),
+    ("crates/ai-memory-ml/src/reranker.rs", 3),
     // #10193 / #10205: SealLock::acquire opens `<seal>.lock` with
     // O_NOFOLLOW | O_CLOEXEC and mode 0o600 after enforce_key_path_chain_secure
     // (precedent: src/encryption/scope/store.rs).

@@ -158,7 +158,7 @@ const REASON_CLASSES: [&str; 3] = ["non-inference:", "policy-routed:", "tracked 
 /// `cfg(test)` code, so listing them would be a stale entry.
 const ALLOWLIST: [Allowed; 11] = [
     Allowed {
-        file: "src/llm/egress_policy.rs",
+        file: "crates/ai-memory-ml/src/llm/egress_policy.rs",
         func: "inference_client_builder",
         count: 1,
         reason: "policy-routed: the composition point itself; every [llm] OllamaClient constructor and both model pulls build through it; restricted postures refuse redirects and env proxies, the allow posture is tracked #9314",
@@ -1028,14 +1028,6 @@ fn every_reqwest_client_is_policy_routed_or_allowlisted_4193() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     collect_rs(&root.join("src"), root, &mut files);
-    if let Ok(entries) = std::fs::read_dir(root.join("crates")) {
-        for entry in entries.flatten() {
-            let crate_src = entry.path().join("src");
-            if crate_src.is_dir() {
-                collect_rs(&crate_src, root, &mut files);
-            }
-        }
-    }
     if let Ok(entries) = std::fs::read_dir(root.join("crates")) {
         for entry in entries.flatten() {
             let crate_src = entry.path().join("src");

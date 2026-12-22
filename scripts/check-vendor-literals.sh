@@ -76,7 +76,7 @@ source "${ROOT}/scripts/lib/production-lines.sh"
 # operator directive 2026-05-31 "FIX IT NOW" withdrew the prior
 # AI-NHI defer).
 ALLOWED_FILES=(
-    "src/llm.rs"
+    "crates/ai-memory-ml/src/llm.rs"
     "crates/ai-memory-security/src/config.rs"
     "crates/ai-memory-security/src/config/backend_models.rs"
     "crates/ai-memory-security/src/config/capabilities_core.rs"
@@ -86,7 +86,7 @@ ALLOWED_FILES=(
     "src/mine.rs"
     "crates/ai-memory-core/src/validate.rs"
     "src/cli/wrap.rs"
-    "src/llm_cli_wrap.rs"
+    "crates/ai-memory-ml/src/llm_cli_wrap.rs"
     "src/harness.rs"
     "src/recover/transcript_paths.rs"
     "src/cli/commands/recover_previous_session.rs"
