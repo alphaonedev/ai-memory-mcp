@@ -153,8 +153,8 @@ EXPECTED = {
             ("per-tool ceiling (1500 tokens cl100k_base)", guarded()),
             ("full-profile honest range (5K–8K cl100k_base)", guarded()),
             ("doctor --tokens default-profile-is-core", guarded()),
-            ("full-profile <= 8310 tokens (v0.7 C5 hard ceiling, post-D1.6 +", guarded()),
-            ("doctor --tokens --json reports trimmed total <= 8310 (v0.7 C5 post-D1.6 +",
+            ("full-profile <= 8450 tokens (v0.7 C5 hard ceiling, post-D1.6 +", guarded()),
+            ("doctor --tokens --json reports trimmed total <= 8450 (v0.7 C5 post-D1.6 +",
              guarded()),
         ]},
         "tests": {

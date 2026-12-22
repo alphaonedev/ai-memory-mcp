@@ -72,7 +72,7 @@ flowchart LR
 1. **5 Standards + AI NHI Existence-Bet Certification** mandatory on `v1.0.3`, `v1.0.4`, `v1.0.5`, and `v1.1.0` (zero waived findings).
 2. **Standing Rule 2 (`agent-skills#622`):** **Zero code line coverage threshold reductions** (`min_line_coverage = 90.0`, zero sub-90 floors, zero weakened `coverage/*`, zero `#[rustfmt::skip]`).
 3. **Security & Signing:** `SIG=G` SSH commits (`NON_G=0`), Dual Neon High review (`LAND 0H/0M`), fail-closed `#10040` attestation, `#1953` recall purity, zero `--admin`, zero `/tmp` or `tmpfs`, never cancel `CodeQL`/`Pages`.
-4. **Stage-B Crates.io Prerequisite (before `v1.1.0` publish):** move `crates/ai-memory-test-support/src/tmp_retain.rs` (`235L`, `tempfile` + `libc`) into L0 `crates/ai-memory-core/src/tmp_retain.rs` so `ai-memory-test-support` stays 100% `[dev-dependencies]`.
+4. **Stage-B Crates.io Prerequisite (before `v1.1.0` publish):** move `crates/ai-memory-test-support/src/tmp_retain.rs` (`235L`, `tempfile` + `libc`) into the planned L0 `ai-memory-core` crate (`tmp_retain` module) so `ai-memory-test-support` stays 100% `[dev-dependencies]`.
 5. **Host Resource Guard:** `f2` `/` `>100G`, `/mnt/t9` `>60G`, `/srv/aimem/vol` `>1G`, RAM `>12G` avail, `wait_load_below.py 28` + `cargo-slot.py`, delete Cargo targets immediately on push/`LAND`.
 
 ---

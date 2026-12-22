@@ -138,7 +138,12 @@ use serde_json::json;
 // 2026-12-06 — raised 8230 -> 8310 (lockstep with .github/workflows/token-budget.yml):
 // #10646 (G-03b) added `memory_corroborate` (106th advertised entry, Power family,
 // 5-property inputSchema); still 2690 below the 11000 structural backstop.
-const FULL_PROFILE_TOKEN_CEILING: usize = 8_310;
+// 2026-12-22 — raised 8310 -> 8450 (lockstep with .github/workflows/token-budget.yml):
+// #10803 exposed `recall_id` and `cited_memory_ids` on `memory_store` and
+// `memory_link` (4 structural property KEYS + array shapes, matching #3171/#2204
+// precedent; trimmer strips per-property prose). Measured 8363 cl100k_base;
+// 8450 = 8363 + 87 margin (~1%); still 2550 below the 11000 structural backstop.
+const FULL_PROFILE_TOKEN_CEILING: usize = 8_450;
 
 fn mem_with_content(id: &str, content: &str) -> Memory {
     Memory {
