@@ -30,7 +30,6 @@
 //!    legitimate value shape.
 
 use ai_memory::cli::recall::RecallArgs;
-use ai_memory::models::RecallRequest;
 use clap::Parser;
 
 /// Minimal clap host so the test can drive `RecallArgs` through the

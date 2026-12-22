@@ -183,7 +183,7 @@ class _WorkspaceCase(unittest.TestCase):
         t = self.new_tree("fc_chmod_444_empty_dir")
         d444_empty = t / CRATES_NAME / "alpha" / SRC_NAME / "empty_444"
         d444_empty.mkdir(parents=True, exist_ok=True)
-        os.chmod(d444_empty, 0o444)
+        os.chmod(d444_empty, 0o400)
         try:
             r = runner(t)
         finally:
@@ -194,7 +194,7 @@ class _WorkspaceCase(unittest.TestCase):
         t = self.new_tree("fc_chmod_444_nonempty_dir")
         d444_full = t / CRATES_NAME / "alpha" / SRC_NAME / "full_444"
         _write(d444_full / "inside.rs", "pub fn x() {}\n")
-        os.chmod(d444_full, 0o444)
+        os.chmod(d444_full, 0o400)
         try:
             r = runner(t)
         finally:
@@ -283,7 +283,7 @@ class Test02MutationMarker(_WorkspaceCase):
         t = self.new_tree("mut_tests_444")
         d444 = t / "tests" / "empty_444"
         d444.mkdir(parents=True, exist_ok=True)
-        os.chmod(d444, 0o444)
+        os.chmod(d444, 0o400)
         try:
             self.assertEqual(self._run(t).returncode, 2)
         finally:
@@ -363,7 +363,7 @@ class Test03CertRemovalProof(_WorkspaceCase):
         t = self.new_tree("cert_tests_444")
         d444 = t / "tests" / "empty_444"
         d444.mkdir(parents=True, exist_ok=True)
-        os.chmod(d444, 0o444)
+        os.chmod(d444, 0o400)
         try:
             self.assertEqual(self._run_list(t).returncode, 4)
         finally:

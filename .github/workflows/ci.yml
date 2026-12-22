@@ -1083,23 +1083,17 @@ jobs:
       # pass above and the postgres-feature job's fully-compiled pass.
       - name: Clippy (all targets, sal — cfg-stripped doc-lint class)
         run: cargo clippy --locked --all-targets --features sal -- -D warnings -D clippy::all -D clippy::pedantic
-      # #10749 Wave 0 — lint and test the extracted pure A2A protocol crate.
+      # #10749 Wave 0 — lint the extracted pure A2A protocol crate (lib tests run in staged sal-feature job, #9509).
       - name: Clippy (ai-memory-a2a)
         run: cargo clippy --locked -p ai-memory-a2a --all-targets -- -D warnings -D clippy::all -D clippy::pedantic
-      - name: Test (ai-memory-a2a lib)
-        run: cargo test --locked -p ai-memory-a2a --lib
-      # #10749 Wave 1 — lint and test the extracted L0 core crate.
+      # #10749 Wave 1 — lint the extracted L0 core crate (lib tests run in staged sal-feature job, #9509).
       - name: Clippy (ai-memory-core)
         run: cargo clippy --locked -p ai-memory-core --all-targets -- -D warnings
-      - name: Test (ai-memory-core lib)
-        run: cargo test --locked -p ai-memory-core --lib
-      # #10749 Wave 2 — lint and test the extracted L1 security crate.
+      # #10749 Wave 2 — lint the extracted L1 security crate (lib tests run in staged sal-feature job, #9509).
       - name: Clippy (ai-memory-security)
         env:
           CLIPPY_CONF_DIR: ${{ github.workspace }}
         run: cargo clippy --locked -p ai-memory-security --all-targets -- -D warnings
-      - name: Test (ai-memory-security lib)
-        run: cargo test --locked -p ai-memory-security --lib
       # (#2635) The build-script vetting gate used to run HERE, as a step of
       # this job. It now has its own job below — see the note there for why a
       # step of `lint` was the wrong place for it.
@@ -4066,6 +4060,12 @@ jobs:
         with:
           path: ${{ env.HF_HOME }}/hub
           key: hf-hub-minilm-l6-v2-1110a243fdf4706b3f48f1d95db1a4f5529b4d41-marco-l6-v2-233902d25c440f23af6f7d6e94d2946bac0bee0a-v3
+
+      # #10749 Wave 0/1 — run workspace sub-crate lib tests in a staged job (#9509).
+      - name: Test (ai-memory-a2a lib)
+        run: cargo test --locked -p ai-memory-a2a --lib
+      - name: Test (ai-memory-core lib)
+        run: cargo test --locked -p ai-memory-core --lib
 
       - name: Run lib tests (sal feature)
         shell: bash

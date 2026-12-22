@@ -15,7 +15,7 @@ use ai_memory::models::crdt_merge::{
     NODE_LOCAL_LIFECYCLE_STATES, merge_memory, normalise_inbound_node_local_overlay,
 };
 use ai_memory::models::namespace::GovernanceLevel;
-use ai_memory::models::recall_request::{KindsFilter, RecallRequest};
+use ai_memory::models::recall_request::KindsFilter;
 use ai_memory::models::{
     ConfidenceSource, CreateMemory, GovernanceDecision, GovernedAction, LifecycleState, Memory,
     MemoryKind, Tier, UpdateMemory,

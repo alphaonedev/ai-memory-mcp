@@ -234,7 +234,7 @@ def self_test():
         ws_ok = len(ws_found) == 1 and "crates/.hidden/src/ws_stale.rs:1" in ws_found[0]
         locked = hidden_src / "locked"
         locked.mkdir()
-        os.chmod(locked, 0o444)
+        os.chmod(locked, 0o400)
         try:
             try:
                 scan(tmp)

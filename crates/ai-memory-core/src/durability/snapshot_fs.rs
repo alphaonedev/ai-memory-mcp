@@ -97,8 +97,14 @@ pub mod seam {
     }
 
     /// Test-seam errno constants shared with sibling unit-test modules (#10355).
+    #[cfg(unix)]
     pub const ERRNO_EIO: i32 = crate::log_paths::ERRNO_EIO;
+    #[cfg(not(unix))]
+    pub const ERRNO_EIO: i32 = 5;
+    #[cfg(unix)]
     pub const ERRNO_ENOSPC: i32 = crate::log_paths::ERRNO_ENOSPC;
+    #[cfg(not(unix))]
+    pub const ERRNO_ENOSPC: i32 = 28;
 
     /// Fail every later `step` of this thread with `errno` (#10214).
     pub fn inject_step_errno(step: Step, errno: i32) {

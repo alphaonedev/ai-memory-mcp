@@ -209,7 +209,7 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
         # #3760 — a CHAR literal (`'"'`, `'\\''`) is blanked at load (length-preserving): a lone `"`
         # inside one opened a string for the literal-blanking regexes and swallowed the binding
         # sites that followed (`trim_matches('"')` hid an `Err(e) =>` arm 200 lines below it).
-        txt = re.sub(r"'(?:\\\\.|[^'\\\\\\n])'", lambda m: "'" + ' ' * (len(m.group(0)) - 2) + "'", txt)
+        txt = re.sub(r"'(?:\\.|[^'\\\n])'", lambda m: "'" + ' ' * (len(m.group(0)) - 2) + "'", txt)
         # Blank out every test module IN PLACE (line numbers preserved): `mod tests {..}` and any
         # `#[cfg(test)] mod x {..}` — they can sit in the middle of a file with production code after.
         for m in reversed(list(re.finditer(r'(?m)^\s*(?:#\[cfg\(test\)\]\s*\n\s*)?(?:pub(?:\([a-z]+\))?\s+)?mod\s+\w+\s*\{', txt))):   # reverse: offsets stay valid

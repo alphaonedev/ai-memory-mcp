@@ -108,12 +108,12 @@ jobs:
         if: steps.docs.outputs.docs_only != 'true'
         env:
           AI_MEMORY_NO_CONFIG: "1"
-        run: cargo test --locked --lib sizes::tests::no_tool_exceeds_1500_tokens -- --exact
+        run: cargo test --locked --test it_sqlite_core sizes_tests::no_tool_exceeds_1500_tokens -- --exact
       - name: full-profile honest range (5K–8K cl100k_base)
         if: steps.docs.outputs.docs_only != 'true'
         env:
           AI_MEMORY_NO_CONFIG: "1"
-        run: cargo test --locked --lib sizes::tests::full_profile_total_in_honest_measured_range -- --exact
+        run: cargo test --locked --test it_sqlite_core sizes_tests::full_profile_total_in_honest_measured_range -- --exact
       - name: doctor --tokens default-profile-is-core
         if: steps.docs.outputs.docs_only != 'true'
         env:

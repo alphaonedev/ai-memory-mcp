@@ -544,14 +544,14 @@ jobs:
           PG_CONTAINER="pg-age-cov-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-s${COV_SHARD}"
           PG_PORT="$(( 15432 + (GITHUB_RUN_ID % 1000) * 3 + COV_SHARD ))"
           docker rm -f "$PG_CONTAINER" 2>/dev/null || true
-          POSTGRES_PASSWORD=ai_memory_test docker run -d --name "$PG_CONTAINER" -p "${PG_PORT}:5432" \
+          POSTGRES_PASSWORD=ai_memory_test docker run -d --name "$PG_CONTAINER" --network host \
             -e POSTGRES_USER=ai_memory -e POSTGRES_PASSWORD -e POSTGRES_DB=postgres \
             -v "$TLS_DIR:/certs-src:ro" \
             apache/age:release_PG16_1.6.0 \
-            bash -c 'mkdir -p /certs && cp /certs-src/server.crt /certs-src/server.key /certs && chown postgres:postgres /certs/* && chmod 600 /certs/server.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key -c max_connections=200'
+            bash -c "mkdir -p /certs && cp /certs-src/server.crt /certs-src/server.key /certs && chown postgres:postgres /certs/* && chmod 600 /certs/server.key && exec docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1 -c port=${PG_PORT} -c ssl=on -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key -c max_connections=200"
           ready=0
           for _attempt in $(seq 1 60); do
-            if docker exec "$PG_CONTAINER" pg_isready -U ai_memory -d postgres >/dev/null 2>&1; then
+            if docker exec "$PG_CONTAINER" pg_isready -h 127.0.0.1 -p "$PG_PORT" -U ai_memory -d postgres >/dev/null 2>&1; then
               ready=1; break
             fi
             sleep 2

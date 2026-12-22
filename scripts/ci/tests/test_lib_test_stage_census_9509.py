@@ -556,8 +556,12 @@ class RealTree(unittest.TestCase):
         mutated = with_stage_if_in_job(text, "sal-feature", CARGO_SKIP_IF)
         _, findings = census_text(mutated, "ci.yml")
         self.assertEqual(findings, [
+            "ci.yml: job sal-feature: step 'Test (ai-memory-a2a lib)': "
+            f"`cargo test --locked -p ai-memory-a2a --lib`: {REASON_STAGE_IF}",
+            "ci.yml: job sal-feature: step 'Test (ai-memory-core lib)': "
+            f"`cargo test --locked -p ai-memory-core --lib`: {REASON_STAGE_IF}",
             "ci.yml: job sal-feature: step 'Run lib tests (sal feature)': "
-            f"`cargo nextest run --locked --profile ci --no-fail-fast --features sal --lib`: {REASON_STAGE_IF}"
+            f"`cargo nextest run --locked --profile ci --no-fail-fast --features sal --lib`: {REASON_STAGE_IF}",
         ])
 
 

@@ -223,7 +223,7 @@ class _WorkspaceCase(unittest.TestCase):
         t = make_base("fc_chmod_444_empty")
         d444_empty = t / CRATES_NAME / "alpha" / subdir_name / "empty_444"
         d444_empty.mkdir(parents=True, exist_ok=True)
-        os.chmod(d444_empty, 0o444)
+        os.chmod(d444_empty, 0o400)
         try:
             check_fail(t, f"chmod 444 empty dir in {subdir_name}")
         finally:
@@ -233,7 +233,7 @@ class _WorkspaceCase(unittest.TestCase):
         t = make_base("fc_chmod_444_full")
         d444_full = t / CRATES_NAME / "alpha" / subdir_name / "full_444"
         _write(d444_full / "inside.rs", "pub fn locked() {}\n")
-        os.chmod(d444_full, 0o444)
+        os.chmod(d444_full, 0o400)
         try:
             check_fail(t, f"chmod 444 non-empty dir in {subdir_name}")
         finally:
@@ -478,7 +478,7 @@ class Test01CheckTestEnvMutation(_WorkspaceCase):
         t = self.new_tree("root_fc_tests_444_empty")
         d444 = t / TESTS_NAME / "it_pg"
         d444.mkdir(parents=True, exist_ok=True)
-        os.chmod(d444, 0o444)
+        os.chmod(d444, 0o400)
         try:
             diags = []
             self.mod.scan_tree(t, diags)
@@ -736,7 +736,7 @@ class Test03CheckTestKeydirMode(_WorkspaceCase):
         t = self._new_git_tree("keydir_root_444_full")
         d444_full = t / TESTS_NAME / "nonempty_444"
         _write(d444_full / "a.rs", KEYDIR_CLEAN)
-        os.chmod(d444_full, 0o444)
+        os.chmod(d444_full, 0o400)
         try:
             r = self._run_cli(t)
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
@@ -748,7 +748,7 @@ class Test03CheckTestKeydirMode(_WorkspaceCase):
         t = self._new_git_tree("keydir_root_444_empty")
         d444_empty = t / TESTS_NAME / "empty_444"
         d444_empty.mkdir(parents=True, exist_ok=True)
-        os.chmod(d444_empty, 0o444)
+        os.chmod(d444_empty, 0o400)
         try:
             r = self._run_cli(t)
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
