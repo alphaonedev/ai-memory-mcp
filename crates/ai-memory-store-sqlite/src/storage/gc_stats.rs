@@ -242,9 +242,9 @@ pub fn gc_for_caller(conn: &Connection, archive: bool, caller: Option<&str>) -> 
             Err(e) => tracing::warn!("expired bind-challenge reap failed (in gc): {e}"),
         }
     }
-    let real = Utc::now();
-    let cutoff = crate::eval_clock::at(real).to_rfc3339();
-    let now = real.to_rfc3339();
+    let now_clock = crate::models::write_clock::WriteClock::now()?;
+    let cutoff = crate::eval_clock::at(now_clock.instant()).to_rfc3339();
+    let now = now_clock.canonical();
     let expired_chunk_ids =
         format!("SELECT id FROM memories WHERE {SQL_GC_EXPIRED_WHERE} ORDER BY rowid LIMIT ?3");
     // #1579 B6 (F5.7) — bounded-lock-hold chunked sweep. Each loop
