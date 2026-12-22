@@ -64,7 +64,7 @@ const LIFTED_FED_MODEL_DTO: &str = concat!(
 );
 const LIFTED_FED_SQLITE_HELPERS: &str =
     "crates/ai-memory-store-sqlite/src/storage/sqlite_federation_helpers.rs";
-const LIFTED_FED_STORE_HELPERS: &str = concat!("src", "/store/sal_reflect/fed_helpers.rs");
+const LIFTED_FED_STORE_HELPERS: &str = "crates/ai-memory-sal/src/sal_reflect/fed_helpers.rs";
 /// Lifted federation-wire modules (#10749) kept under the same cleartext-msg
 /// and secret-binding scan coverage as the federation surface.
 const LIFTED_CHECKPOINT_RESERVED_KIND: &str =

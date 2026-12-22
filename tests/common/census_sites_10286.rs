@@ -37,6 +37,12 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "70adc99f23bb7c88dd521256785a4027",
         "12bea16fbb0d7e66d9b46d1e802185ba",
     ]),
+    ("crates/ai-memory-core/src/durability/test_in_tx_fault.rs", &[
+        "b56a25524f25de5591d2212ef4f4baa0",
+        "ca3f1836421dd99a23eb02ec9c9394bf",
+        "89c95ecdfad1f3d4b763762d926fed63",
+        "84d689e70724f8043376feb961cfd39d",
+    ]),
     ("crates/ai-memory-core/src/log_paths.rs", &[
         "d8790c17a08a83bc11c57ed83b5248b4",
         "9de73299fd39d35162ecc20bcf9b0630",
@@ -403,6 +409,59 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("crates/ai-memory-store-postgres/src/postgres/tests_part2.rs", &[
         "a989ace46c1e2e2df9900e6b5fb305c0",
         "6bced02e10246b4e0fb290eb10dc85f1",
+    ]),
+    ("crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs", &[
+        "7a4e6cb38770fda874e23d49d19ce2c6",
+        "f8aa11ae577de715ad91ae63129738d3",
+        "f8aa11ae577de715ad91ae63129738d3",
+    ]),
+    ("crates/ai-memory-store-sqlite/src/erasure/mod.rs", &[
+        "ff5f3a51c75761fdffe05e3f9e10cc4a",
+        "a83eeab2b18af12d52eccd61c98e8eda",
+    ]),
+    ("crates/ai-memory-store-sqlite/src/erasure/store.rs", &[
+        "ee5f71f7f7ae925925134decaed9a686",
+        "ee5f71f7f7ae925925134decaed9a686",
+        "c51d391e528116263816c1b726f6c271",
+        "f8aa11ae577de715ad91ae63129738d3",
+        "f8aa11ae577de715ad91ae63129738d3",
+        "f8aa11ae577de715ad91ae63129738d3",
+        "f8aa11ae577de715ad91ae63129738d3",
+        "d3eaad8ee61a8608faf109f49209f137",
+        "f8aa11ae577de715ad91ae63129738d3",
+        "f8aa11ae577de715ad91ae63129738d3",
+    ]),
+    ("crates/ai-memory-store-sqlite/src/storage/escalation_frame_reporting_8184_tests.rs", &[
+        "ebe2900f3f65dbed0528e518c0653cfa",
+        "ebe2900f3f65dbed0528e518c0653cfa",
+        "6f3f9453795dea78c4e6fe2e3a4ee640",
+        "6f3f9453795dea78c4e6fe2e3a4ee640",
+        "6f3f9453795dea78c4e6fe2e3a4ee640",
+        "c132e965ca149dcd17543a8c2d96ffa3",
+        "c132e965ca149dcd17543a8c2d96ffa3",
+        "c132e965ca149dcd17543a8c2d96ffa3",
+        "c132e965ca149dcd17543a8c2d96ffa3",
+    ]),
+    ("crates/ai-memory-store-sqlite/src/storage/row_attest/seal.rs", &[
+        "ee5f71f7f7ae925925134decaed9a686",
+        "ee5f71f7f7ae925925134decaed9a686",
+    ]),
+    ("crates/ai-memory-store-sqlite/src/storage/row_attest/seal_tests.rs", &[
+        "5de90993a52abbe3a83c15a29db0974b",
+        "1581ba51fcedde947edb5a5288a38d9e",
+        "2c034ed2070dad9b4c20e79f48913754",
+        "f7943b0006f2521ef0683c9a3af42e2e",
+        "f7943b0006f2521ef0683c9a3af42e2e",
+        "f7943b0006f2521ef0683c9a3af42e2e",
+        "a96b2be682710d8c9524c56586fb382d",
+        "23209e694abed853b0c90e7aa8e0dad5",
+        "abe6f565f3d9e08c92bbfefb996a939d",
+        "8a9647c44c7260001795a62b34e0f00d",
+    ]),
+    ("crates/ai-memory-store-sqlite/src/storage/schema_guard.rs", &[
+        "2a1623f748fa98057d854d9296c93d2c",
+        "2a1623f748fa98057d854d9296c93d2c",
+        "56f1504e5da97bba74c9837114eb1501",
     ]),
     ("crates/ai-memory-test-support/src/proptest_guard.rs", &[
         "9a4c9e04fdce166621b29519f488e7dc",
@@ -1068,38 +1127,12 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "d43bab67a6067075ae06061c45c39033",
         "e16ab3d1e306cff5653e96341b78de2e",
     ]),
-    ("src/erasure/archive_sync.rs", &[
-        "7a4e6cb38770fda874e23d49d19ce2c6",
-        "f8aa11ae577de715ad91ae63129738d3",
-        "f8aa11ae577de715ad91ae63129738d3",
-    ]),
-    ("src/erasure/mod.rs", &[
-        "ff5f3a51c75761fdffe05e3f9e10cc4a",
-        "a83eeab2b18af12d52eccd61c98e8eda",
-    ]),
-    ("src/erasure/store.rs", &[
-        "ee5f71f7f7ae925925134decaed9a686",
-        "ee5f71f7f7ae925925134decaed9a686",
-        "c51d391e528116263816c1b726f6c271",
-        "f8aa11ae577de715ad91ae63129738d3",
-        "f8aa11ae577de715ad91ae63129738d3",
-        "f8aa11ae577de715ad91ae63129738d3",
-        "f8aa11ae577de715ad91ae63129738d3",
-        "d3eaad8ee61a8608faf109f49209f137",
-        "f8aa11ae577de715ad91ae63129738d3",
-        "f8aa11ae577de715ad91ae63129738d3",
-    ]),
     ("src/failure_hook_tests/mod.rs", &[
         "124f2f498ed99de31d940f972a9aa885",
     ]),
     ("src/federation/receive_auth/flags.rs", &[
         "0a633fb06134cf7fa0bf2f520f3b8506",
         "7dacaf18abaacd3b8a52ae842d956caa",
-    ]),
-    ("src/federation/shared_source.rs", &[
-        "d7307c0cf7f95e3156f3d20a4cac8865",
-        "fc509c5a02d92b966a8ed9593f6c40ae",
-        "a62a2350bcb7dd91822851cccef452a8",
     ]),
     ("src/handlers/federation_receive/tests/mod.rs", &[
         "bf510efd058236c0fd26da3415fbd32b",
@@ -1362,12 +1395,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/recover/durability.rs", &[
         "b56a25524f25de5591d2212ef4f4baa0",
     ]),
-    ("src/recover/in_tx_fault.rs", &[
-        "b56a25524f25de5591d2212ef4f4baa0",
-        "ca3f1836421dd99a23eb02ec9c9394bf",
-        "89c95ecdfad1f3d4b763762d926fed63",
-        "84d689e70724f8043376feb961cfd39d",
-    ]),
     ("src/recover/line_file.rs", &[
         "705a28be98461bff822ab9101b77e233",
         "ee5f71f7f7ae925925134decaed9a686",
@@ -1378,40 +1405,8 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/recover/nag.rs", &[
         "157ccf7e32bc7bd4c0309465ed230c2b",
     ]),
-    ("src/storage/escalation_frame_reporting_8184_tests.rs", &[
-        "ebe2900f3f65dbed0528e518c0653cfa",
-        "ebe2900f3f65dbed0528e518c0653cfa",
-        "6f3f9453795dea78c4e6fe2e3a4ee640",
-        "6f3f9453795dea78c4e6fe2e3a4ee640",
-        "6f3f9453795dea78c4e6fe2e3a4ee640",
-        "c132e965ca149dcd17543a8c2d96ffa3",
-        "c132e965ca149dcd17543a8c2d96ffa3",
-        "c132e965ca149dcd17543a8c2d96ffa3",
-        "c132e965ca149dcd17543a8c2d96ffa3",
-    ]),
     ("src/storage/migrations/migrations_tests/mid_ladder_tests.rs", &[
         "9e64a637a30f24e7aa3d7bbd86aaef23",
-    ]),
-    ("src/storage/row_attest/seal.rs", &[
-        "ee5f71f7f7ae925925134decaed9a686",
-        "ee5f71f7f7ae925925134decaed9a686",
-    ]),
-    ("src/storage/row_attest/seal_tests.rs", &[
-        "5de90993a52abbe3a83c15a29db0974b",
-        "1581ba51fcedde947edb5a5288a38d9e",
-        "2c034ed2070dad9b4c20e79f48913754",
-        "8d373dec6b90b0acf63a0e28bb641295",
-        "8d373dec6b90b0acf63a0e28bb641295",
-        "8d373dec6b90b0acf63a0e28bb641295",
-        "a96b2be682710d8c9524c56586fb382d",
-        "23209e694abed853b0c90e7aa8e0dad5",
-        "abe6f565f3d9e08c92bbfefb996a939d",
-        "8a9647c44c7260001795a62b34e0f00d",
-    ]),
-    ("src/storage/schema_guard.rs", &[
-        "2a1623f748fa98057d854d9296c93d2c",
-        "2a1623f748fa98057d854d9296c93d2c",
-        "56f1504e5da97bba74c9837114eb1501",
     ]),
     ("src/storage/snapshot_dir_sync_10214_tests.rs", &[
         "24ace0ac31b31912655e43c76fc27652",
@@ -1436,8 +1431,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "285fc4d449472088015d05cbb41778f5",
         "285fc4d449472088015d05cbb41778f5",
         "9b1ef96bb09f17747058f2bb57faab0d",
-        "23209e694abed853b0c90e7aa8e0dad5",
-        "d81c02e209cb644dc0a0b2d4201a54a6",
     ]),
     ("src/subscriptions/webhook_ssrf_8203_tests.rs", &[
         "a52e60385b61ac99ddeb82c1f2f87917",
@@ -3205,6 +3198,11 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "6e4efd8a45586253af6621605b7cd92c",
         "1a56985173ac49aa279d11da2cf24356",
     ]),
+    ("tests/it_sqlite_federation/federation_shared_source_cli_parity.rs", &[
+        "d7307c0cf7f95e3156f3d20a4cac8865",
+        "5260d0c2c732d83d715202dfe3585c6b",
+        "44dbf27589b720de9375afc04dd80e41",
+    ]),
     ("tests/it_sqlite_federation/inference_egress_dispatch_1963.rs", &[
         "7fe03f7bf9a0408366a07028d71ae896",
         "52dd20b734679fd14d48cf688cf12354",
@@ -3759,6 +3757,10 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "3d2adca9d8b4feddc0b1d4d05d482b01",
         "56f1504e5da97bba74c9837114eb1501",
         "56f1504e5da97bba74c9837114eb1501",
+    ]),
+    ("tests/it_sqlite_http_cli/snapshot_nofollow_8950_cli.rs", &[
+        "23209e694abed853b0c90e7aa8e0dad5",
+        "8d25e1f4f8aca2cd81d0dbed17db7423",
     ]),
     ("tests/it_sqlite_http_cli/spawn_gate_pins_10176.rs", &[
         "29439a4cc4606d03511a925463bef035",

@@ -12,6 +12,8 @@
 #![allow(clippy::pedantic, clippy::all)]
 #![deny(clippy::disallowed_methods)]
 
+pub use ai_memory_core::durability;
+
 /// #3152 / #7029 / #7103 — test-only hook slots wired by the root crate's
 /// test harness (`recover::in_tx_fault`, `recover::durability`, `eval_clock`).
 /// Absent from shipped binaries.

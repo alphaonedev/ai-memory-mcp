@@ -16,7 +16,6 @@ use super::{
     ANNOTATION_TYPE_NAMES, ENV_LOOKUP_PREFIXES, KIND_PASSWORD_ASSIGNMENT,
     KIND_URL_USERINFO_PASSWORD, redact_credential_forms,
 };
-use crate::validate::screen::REDACTION_PLACEHOLDER;
 
 /// Obviously fake secret bytes (split so no contiguous literal is a token).
 const SECRET_9351: &str = concat!("Hn4r", "Xp7Qs2");

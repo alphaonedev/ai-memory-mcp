@@ -65,7 +65,7 @@ pub(crate) const AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV: &str =
 
 /// The largest key file the forwarder reads. A per-agent key is about 70
 /// bytes; anything near this size is not a key file.
-pub(crate) const FORWARD_KEY_FILE_MAX_BYTES: u64 = 4096;
+pub const FORWARD_KEY_FILE_MAX_BYTES: u64 = 4096;
 
 /// The trimmed token, or `None` when nothing but whitespace is left.
 fn trimmed_token(raw: &str) -> Option<&str> {

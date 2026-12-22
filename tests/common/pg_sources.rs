@@ -243,7 +243,7 @@ pub fn pg_adapter_sources() -> Vec<PgSource> {
     let mut dir_declared: BTreeSet<String> = BTreeSet::new();
     for d in &declared {
         if let Some(rel_attr) = &d.path_attr {
-            let rel = format!("src/store/{rel_attr}");
+            let rel = format!("crates/ai-memory-store-postgres/src/{rel_attr}");
             let text = read_lf(&crate_root().join(&rel));
             assert!(!text.trim().is_empty(), "pg_sources: {rel} is empty");
             out.push(PgSource { rel, text });

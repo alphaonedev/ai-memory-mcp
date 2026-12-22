@@ -27,9 +27,6 @@ use rusqlite::{Connection, params};
 pub use ai_memory_sal::sal_sql_consts::MIGRATION_V96_POSTGRES;
 
 #[cfg(test)]
-#[path = "storage/forensic_ident_namespace_3774_tests.rs"]
-mod forensic_ident_namespace_3774_tests;
-#[cfg(test)]
 #[path = "storage/governance_read_fault_4043_tests.rs"]
 mod governance_read_fault_4043_tests;
 #[cfg(test)]
@@ -59,18 +56,5 @@ mod migrations_rebuild_tests;
 #[path = "storage/migrations/migrations_tests.rs"]
 mod migrations_tests;
 #[cfg(test)]
-#[path = "storage/row_attest/recall_cost_10144.rs"]
-mod recall_cost_10144;
-#[cfg(test)]
 #[path = "storage/txn_immediate_5084_tests.rs"]
 pub(crate) mod txn_immediate_5084_tests;
-
-#[cfg(test)]
-fn register_and_bind_for_test(
-    conn: &rusqlite::Connection,
-    agent: &str,
-    kp: &crate::identity::keypair::AgentKeypair,
-) {
-    crate::db::register_agent(conn, agent, "nhi", &[]).expect("register");
-    crate::db::bind_agent_pubkey_with_keypair(conn, agent, kp).expect("bind");
-}

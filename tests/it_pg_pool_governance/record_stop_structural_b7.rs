@@ -445,7 +445,7 @@ fn skip_path(rel: &str) -> bool {
             )
         )
         || rel.starts_with("crates/ai-memory-store-sqlite/src/erasure/")
-        || rel.starts_with("src/governance/")
+        || rel.starts_with("crates/ai-memory-security/src/governance/")
         || rel.starts_with("src/handlers/")
         || rel.starts_with("src/transcripts/")
         || (rel

@@ -2591,3 +2591,27 @@ ruling, ratified under adversarial review.
 - path: src/federation/tests/catchup.rs
 - path: src/federation/tests/mod.rs
 - path: src/handlers/federation_receive.rs
+
+### Amendment 2026-12-22
+
+- id: AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS
+- id: AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT
+- path: crates/ai-memory-core/src/models/federation_store_dto.rs
+- path: crates/ai-memory-core/src/models/peer_posture.rs
+- path: crates/ai-memory-core/src/models/reflection_cap.rs
+- path: crates/ai-memory-core/src/models/security_floor_flags.rs
+- path: crates/ai-memory-sal/src/sal_reflect/fed_helpers.rs
+- path: crates/ai-memory-store-sqlite/src/checkpoints/reserved_kind.rs
+- path: crates/ai-memory-store-sqlite/src/storage/sqlite_federation_helpers.rs
+- path: src/checkpoints/reserved_kind.rs
+- path: src/federation/outbound_scope/policy.rs
+- path: src/federation/outbound_scope_tests.rs
+- path: src/federation/peer_posture.rs
+- path: src/federation/quorum.rs
+- path: src/handlers/federation_signing_check/nonce.rs
+- path: src/models/federation_store_dto.rs
+- path: src/models/peer_posture.rs
+- path: src/models/reflection_cap.rs
+- path: src/models/security_floor_flags.rs
+- path: src/storage/sqlite_federation_helpers.rs
+- path: src/store/sal_reflect/fed_helpers.rs

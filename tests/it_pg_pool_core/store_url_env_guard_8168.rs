@@ -1830,7 +1830,7 @@ const MIN_REASON_CHARS: usize = 10;
 
 /// #10251: the number of rows of [`STATICS_TABLE`], pinned exactly, so a
 /// row cannot be swapped or added without a change to this file.
-const STATICS_TABLE_ROWS: usize = 759;
+const STATICS_TABLE_ROWS: usize = 765;
 
 /// #10251: the closed vocabulary a row's reason starts with, as
 /// `<category>: <reason>`.
@@ -4990,7 +4990,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "crates/ai-memory-store-sqlite/src/storage/escalation_frame_reporting_8184_tests.rs",
         "WRITE_PAUSE",
-        "type=dc90c7c0 crates/ai-memory-store-sqlite::src::storage::escalation_frame_reporting_8184_tests::WritePause=0a6b82f0",
+        "type=dc90c7c0 crates/ai-memory-store-sqlite/src::storage::escalation_frame_reporting_8184_tests::WritePause=0a6b82f0",
         r#"StdNotProven("Receiver")"#,
         "a thread-local pair of std mpsc channel ends: a test pause, not a lock",
     ),
@@ -7142,7 +7142,10 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "crates/ai-memory-security/src/config/shape/detector.rs",
         "BOOT_ASSESSMENT",
     ),
-    ("crates/ai-memory-store-sqlite/src/corroboration/config.rs", "BOOT_CONFIG"),
+    (
+        "crates/ai-memory-store-sqlite/src/corroboration/config.rs",
+        "BOOT_CONFIG",
+    ),
     (
         "crates/ai-memory-core/src/models/embedding_contract.rs",
         "ACTIVE_EMBEDDING_SPACE",
@@ -7153,9 +7156,18 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "crates/ai-memory-ml/src/embeddings/test_hold_hook.rs",
         "HOLDS",
     ),
-    ("crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs", "CURSORS"),
-    ("crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs", "FRONTIER"),
-    ("crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs", "REG"),
+    (
+        "crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs",
+        "CURSORS",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs",
+        "FRONTIER",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs",
+        "REG",
+    ),
     ("crates/ai-memory-store-sqlite/src/erasure/mod.rs", "LOCK"),
     ("src/federation/freshness.rs", "LOOPS"),
     ("src/federation/freshness.rs", "TABLE"),
@@ -7239,16 +7251,28 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/portability/import.rs", "IMPORT_TRACE_GUARD"),
     ("src/portability/import.rs", "IMPORT_TRACE_LOG"),
     ("src/recover/durability.rs", "LOCK"),
-    ("crates/ai-memory-core/src/durability/test_in_tx_fault.rs", "ARMED"),
+    (
+        "crates/ai-memory-core/src/durability/test_in_tx_fault.rs",
+        "ARMED",
+    ),
     ("crates/ai-memory-ml/src/reranker.rs", "BUDGET_LOCK"),
     ("crates/ai-memory-security/src/runtime_context.rs", "GLOBAL"),
     (
         "crates/ai-memory-security/src/signed_events/record_stop_gate.rs",
         "SQLITE_FLAGS",
     ),
-    ("crates/ai-memory-store-sqlite/src/storage/connection.rs", "DB_PASSPHRASE"),
-    ("crates/ai-memory-store-sqlite/src/storage/embed_cas.rs", "AFTER_PREREAD"),
-    ("crates/ai-memory-store-sqlite/src/storage/list_search.rs", "CACHE"),
+    (
+        "crates/ai-memory-store-sqlite/src/storage/connection.rs",
+        "DB_PASSPHRASE",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/storage/embed_cas.rs",
+        "AFTER_PREREAD",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/storage/list_search.rs",
+        "CACHE",
+    ),
     ("crates/ai-memory-sal/src/sal_admission_hook.rs", "HOOK"),
     (
         "crates/ai-memory-store-sqlite/src/storage/schema_guard.rs",

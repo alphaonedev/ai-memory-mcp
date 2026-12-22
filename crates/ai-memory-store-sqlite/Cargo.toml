@@ -58,6 +58,7 @@ libc = "0.2"
 
 [dev-dependencies]
 ai-memory-core = { path = "../ai-memory-core", default-features = false, features = ["test-support"] }
+ai-memory-sal = { path = "../ai-memory-sal", default-features = false, features = ["test-support"] }
 ai-memory-security = { path = "../ai-memory-security", default-features = false, features = ["test-support"] }
 ai-memory-test-support = { path = "../ai-memory-test-support", features = ["proptest"] }
 rusqlite = { version = "0.32", features = ["functions", "trace"] }

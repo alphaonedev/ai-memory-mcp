@@ -110,8 +110,18 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         1,
         WHY_TEST_FILE,
     ),
-    ("crates/ai-memory-store-sqlite/src/confidence/decay.rs", 0, 2, WHY_TEST_FIXTURE),
-    ("crates/ai-memory-store-sqlite/src/confidence/shadow.rs", 0, 2, WHY_TEST_FIXTURE),
+    (
+        "crates/ai-memory-store-sqlite/src/confidence/decay.rs",
+        0,
+        2,
+        WHY_TEST_FIXTURE,
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/confidence/shadow.rs",
+        0,
+        2,
+        WHY_TEST_FIXTURE,
+    ),
     (
         "crates/ai-memory-security/src/export_sealed.rs",
         0,

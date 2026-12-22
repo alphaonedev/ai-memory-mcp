@@ -629,8 +629,3 @@ pub(super) fn insert_with_conflict_inner(
         }
     }
 }
-
-#[cfg(test)]
-fn check_before_signed_commit_fault(_inserted_id: &str) -> Option<&'static str> {
-    None
-}

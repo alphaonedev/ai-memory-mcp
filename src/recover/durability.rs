@@ -54,6 +54,10 @@ use rusqlite::Connection;
 pub const ENV_ABORT_AFTER_COMMIT: &str = "AI_MEMORY_TEST_ABORT_AFTER_COMMIT";
 
 // (#7029 H1 fault-injection seam moved to crate::durability::test_faults.)
+#[cfg(any(test, feature = "test-support"))]
+pub use crate::durability::test_faults::{
+    INJECTED_BEFORE_SIGNED_COMMIT_MSG, fail_before_signed_commit_decision,
+};
 
 /// The `source` + `metadata.agent_id` label stamped on durability-probe
 /// rows. One named site so the label is not scattered as a literal.

@@ -81,7 +81,7 @@
     "path": "src/wake_hub/mod.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
-    "sha256": "d68075f1ba406c14b9bb849adef5b4dcdcc5ee1a0cb391fa002210fba41d5f2b"
+    "sha256": "b2b4c03d5e2fac95e6416e844b2cee48796b8c51f227c5bf2e3573ba80d05da1"
   },
   {
     "path": "src/wake_hub/pending.rs",
