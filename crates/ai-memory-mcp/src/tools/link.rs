@@ -214,15 +214,16 @@ pub(super) fn handle_link(
     // increment in a single atomic transaction. The check + record
     // pair was previously a TOCTOU window; `check_and_record` closes
     // it.
-    if let Some(ref aid) = link_agent_id
-        && let Err(e) = crate::storage::quotas_sqlite::check_and_record(
+    #[allow(clippy::collapsible_if)]
+    if let Some(ref aid) = link_agent_id {
+        if let Err(e) = crate::storage::quotas_sqlite::check_and_record(
             conn,
             aid,
             &link_namespace,
             crate::quotas::QuotaOp::Link,
-        )
-    {
-        return Err(crate::error_text::mcp_foreign_err("handle_link", e));
+        ) {
+            return Err(crate::error_text::mcp_foreign_err("handle_link", e));
+        }
     }
 
     // v0.7 H2 — sign with active keypair when present; falls through
