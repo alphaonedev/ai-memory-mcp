@@ -252,7 +252,7 @@ fn alias_api_key_env_vars_per_alias_pins_1067() {
 
 #[test]
 fn provider_label_distinguishes_ollama_and_openai_compatible() {
-    let ollama = OllamaClient::new_for_tests_without_probe("http://127.0.0.1:11434", "gemma4:e4b")
+    let ollama = OllamaClient::new_with_url_no_health_check("http://127.0.0.1:11434", "gemma4:e4b")
         .expect("ollama client builds");
     assert_eq!(ollama.provider_label(), BACKEND_OLLAMA);
 
@@ -283,7 +283,7 @@ async fn generate_with_body_async_covers_success_http_error_parse_error_and_brea
         })))
         .mount(&ok_server)
         .await;
-    let ok_client = OllamaClient::new_for_tests_without_probe(&ok_server.uri(), "gemma4:e4b")
+    let ok_client = OllamaClient::new_with_url_no_health_check(&ok_server.uri(), "gemma4:e4b")
         .expect("client builds");
     let reply = ok_client
         .generate_with_body_async(&body)
@@ -299,7 +299,7 @@ async fn generate_with_body_async_covers_success_http_error_parse_error_and_brea
         .mount(&bad_json_server)
         .await;
     let bad_json_client =
-        OllamaClient::new_for_tests_without_probe(&bad_json_server.uri(), "gemma4:e4b")
+        OllamaClient::new_with_url_no_health_check(&bad_json_server.uri(), "gemma4:e4b")
             .expect("client builds");
     assert!(
         bad_json_client
@@ -316,7 +316,7 @@ async fn generate_with_body_async_covers_success_http_error_parse_error_and_brea
         .respond_with(ResponseTemplate::new(500))
         .mount(&err_server)
         .await;
-    let err_client = OllamaClient::new_for_tests_without_probe(&err_server.uri(), "gemma4:e4b")
+    let err_client = OllamaClient::new_with_url_no_health_check(&err_server.uri(), "gemma4:e4b")
         .expect("client builds");
     for _ in 0..CIRCUIT_BREAKER_THRESHOLD {
         assert!(
