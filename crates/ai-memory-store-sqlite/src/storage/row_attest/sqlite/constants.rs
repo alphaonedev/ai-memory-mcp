@@ -5,7 +5,7 @@
 
 /// The v103 DDL (additive: one new table and its indexes).
 pub const MIGRATION_V103_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0087_v104_row_attestations.sql"
 ));
 

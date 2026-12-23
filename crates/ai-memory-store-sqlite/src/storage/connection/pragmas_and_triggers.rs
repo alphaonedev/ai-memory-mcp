@@ -44,7 +44,7 @@ pub(super) fn register_valid_time_functions(conn: &Connection) -> rusqlite::Resu
 /// `open` (which happens on every fresh `db::open` call) is a no-op
 /// after the first apply.
 pub(super) const CHECK_CONSTRAINT_TRIGGERS_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0023_v07_check_constraints.sql"
 ));
 

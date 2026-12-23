@@ -662,7 +662,7 @@ jobs:
           cargo llvm-cov report --locked \
             -p ai-memory \
             -p ai-memory-a2a \
-            -p ai-memory-core \
+            -p ai-memory-mcp-core \
             -p ai-memory-engine \
             -p ai-memory-federation \
             -p ai-memory-ffi \

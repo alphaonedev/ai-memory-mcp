@@ -15,7 +15,7 @@ use ai_memory_sal::StoreResult;
 /// v109 (#8542): add nullable `decision_sig` (BYTEA) and
 /// `decision_sig_version` (INTEGER) to `pending_actions`.
 const MIGRATION_V109_PENDING_DECISION_SIG: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/postgres/0065_v109_pending_decision_sig.sql"
 ));
 

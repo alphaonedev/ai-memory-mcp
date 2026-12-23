@@ -404,15 +404,32 @@ class CheckReleaseFeaturesWorkspaceTests(unittest.TestCase):
         errors_ok, _ = GUARD.run_guard(ws_root)
         self.assertEqual(errors_ok, [])
 
-        # Removing `publish = false` from a Stage-A internal crates/* member must fail run_guard().
+        # Stage B permits internal crates/* members to omit `publish = false` (crates.io workspace publish),
+        # while `ai-memory-workspace-hack` remains unconditionally forbidden from publishing.
         member_toml.write_text(
-            '[package]\nname = "ai-memory-core"\nversion = "1.0.2"\n',
+            '[package]\nname = "ai-memory-core"\nversion = "1.0.3"\n',
             encoding="utf-8",
         )
         errors_pub, _ = GUARD.run_guard(ws_root)
+        self.assertEqual(errors_pub, [])
+
+        hack_toml = ws_root / "crates" / "ai-memory-workspace-hack" / "Cargo.toml"
+        hack_toml.parent.mkdir(parents=True, exist_ok=True)
+        hack_toml.write_text(
+            '[package]\nname = "ai-memory-workspace-hack"\nversion = "1.0.3"\n',
+            encoding="utf-8",
+        )
+        (ws_root / "Cargo.toml").write_text(
+            (ws_root / "Cargo.toml").read_text(encoding="utf-8").replace(
+                'members = ["crates/ai-memory-core", "."]',
+                'members = ["crates/ai-memory-core", "crates/ai-memory-workspace-hack", "."]',
+            ),
+            encoding="utf-8",
+        )
+        errors_hack, _ = GUARD.run_guard(ws_root)
         self.assertTrue(
-            any("publish = false" in e for e in errors_pub),
-            errors_pub,
+            any("ai-memory-workspace-hack" in e and "publish = false" in e for e in errors_hack),
+            errors_hack,
         )
 
     def test_run_guard_publish_posture_noop_without_cargo_or_single_crate(self):
@@ -460,8 +477,9 @@ class CheckReleaseFeaturesWorkspaceTests(unittest.TestCase):
         )
         errors, _ = GUARD.run_guard(ws_root)
         self.assertTrue(any("Dockerfile" in e for e in errors), errors)
-        self.assertTrue(
-            any("ai-memory-core" in e and "Stage A" in e for e in errors),
+        # Stage B allows publishable internal crates/* members, while workspace-hack stays forbidden.
+        self.assertFalse(
+            any("ai-memory-core" in e for e in errors),
             errors,
         )
         self.assertTrue(
@@ -534,7 +552,22 @@ class CheckReleaseFeaturesWorkspaceTests(unittest.TestCase):
         errors, declared = GUARD.run_guard(REPO_ROOT)
         self.assertEqual(errors, [])
         self.assertIn("sal-postgres", declared.split(","))
-        self.assertEqual(GUARD.check_workspace_publish_posture(REPO_ROOT, stage_a=True), [])
+        self.assertEqual(GUARD.check_workspace_publish_posture(REPO_ROOT, stage_a=False), [])
+
+    def test_crate_local_migrations_match_repo_root_byte_for_byte(self):
+        crates_dir = REPO_ROOT / "crates"
+        checked = 0
+        for sql in sorted(crates_dir.glob("*/migrations/*/*.sql")):
+            rel = sql.relative_to(sql.parents[2])
+            canonical = REPO_ROOT / rel
+            self.assertTrue(canonical.is_file(), f"missing canonical migration {canonical}")
+            self.assertEqual(
+                sql.read_bytes(),
+                canonical.read_bytes(),
+                f"crate-local migration {sql} drifted from {canonical}",
+            )
+            checked += 1
+        self.assertGreater(checked, 0, "expected crate-local embedded SQL migrations")
 
 
 if __name__ == "__main__":

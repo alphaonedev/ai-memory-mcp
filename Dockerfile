@@ -72,7 +72,7 @@ FROM debian:bookworm-slim
 
 LABEL org.opencontainers.image.title="ai-memory"
 LABEL org.opencontainers.image.description="AI-agnostic persistent memory system — MCP server, HTTP API, and CLI"
-LABEL org.opencontainers.image.version="1.0.2"
+LABEL org.opencontainers.image.version="1.0.3"
 LABEL org.opencontainers.image.source="https://github.com/alphaonedev/ai-memory-mcp"
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 LABEL org.opencontainers.image.vendor="AlphaOne LLC"

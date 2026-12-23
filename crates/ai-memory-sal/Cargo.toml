@@ -1,11 +1,12 @@
 [package]
 name = "ai-memory-sal"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2024"
 rust-version = "1.98"
 authors = ["AlphaOne LLC"]
 license = "Apache-2.0"
-publish = false
+repository = "https://github.com/alphaonedev/ai-memory-mcp"
+homepage = "https://alphaonedev.github.io/ai-memory-mcp/"
 description = "L3a backend-agnostic Storage Abstraction Layer (SAL) traits, types, errors, and reports for ai-memory"
 
 [features]
@@ -22,9 +23,9 @@ test-with-models = ["ai-memory-core/test-with-models", "ai-memory-security/test-
 vectorlite = ["ai-memory-core/vectorlite", "ai-memory-security/vectorlite"]
 
 [dependencies]
-ai-memory-a2a = { path = "../ai-memory-a2a" }
-ai-memory-core = { path = "../ai-memory-core", default-features = false }
-ai-memory-security = { path = "../ai-memory-security", default-features = false }
+ai-memory-a2a = { path = "../ai-memory-a2a", version = "1.0.3" }
+ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", version = "1.0.3", default-features = false }
+ai-memory-security = { path = "../ai-memory-security", version = "1.0.3", default-features = false }
 anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["json"] }

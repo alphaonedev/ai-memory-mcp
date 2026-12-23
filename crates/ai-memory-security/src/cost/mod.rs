@@ -98,7 +98,7 @@ pub const METERING_DISCLOSURE_NOTE: &str = "tokens_written/tokens_recalled and m
 
 /// Embedded SQLite DDL doc twin, applied by the additive v93 migration arm.
 pub const MIGRATION_V93_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0077_v93_token_cost_counters.sql"
 ));
 

@@ -1088,7 +1088,7 @@ jobs:
         run: cargo clippy --locked -p ai-memory-a2a --all-targets -- -D warnings -D clippy::all -D clippy::pedantic
       # #10749 Wave 1 — lint the extracted L0 core crate (lib tests run in staged sal-feature job, #9509).
       - name: Clippy (ai-memory-core)
-        run: cargo clippy --locked -p ai-memory-core --all-targets -- -D warnings
+        run: cargo clippy --locked -p ai-memory-mcp-core --all-targets -- -D warnings
       # #10749 Wave 2 — lint the extracted L1 security crate (lib tests run in staged sal-feature job, #9509).
       - name: Clippy (ai-memory-security)
         env:
@@ -4105,7 +4105,7 @@ jobs:
       - name: Test (ai-memory-a2a lib)
         run: cargo test --locked -p ai-memory-a2a --lib
       - name: Test (ai-memory-core lib)
-        run: cargo test --locked -p ai-memory-core --lib
+        run: cargo test --locked -p ai-memory-mcp-core --lib
       - name: Test (ai-memory-security lib)
         run: cargo test --locked -p ai-memory-security --lib
       - name: Test (ai-memory-ml lib)

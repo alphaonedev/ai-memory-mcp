@@ -146,13 +146,13 @@ emit_literals () {
                 after = substr(rest, RSTART + RLENGTH)
                 offset += RSTART + RLENGTH - 1
                 rest = after
-                # Narrow exemption (#10749): exact compile-time workspace-root
-                # macro env!("AI_MEMORY_WORKSPACE_ROOT") /
-                # option_env!("AI_MEMORY_WORKSPACE_ROOT") (optionally qualified
-                # with std:: / core:: / ::std:: / ::core::) only. Bare literals,
-                # arbitrary module prefixes (foo::env!), other macros (my_env!),
-                # and other env! keys stay gated.
-                if (lit == "AI_MEMORY_WORKSPACE_ROOT" \
+                # Narrow exemption (#10749): exact compile-time root anchor
+                # macros env!("AI_MEMORY_WORKSPACE_ROOT") /
+                # env!("CARGO_MANIFEST_DIR") (and option_env!, optionally
+                # qualified with std:: / core:: / ::std:: / ::core::) only.
+                # Bare literals, arbitrary module prefixes (foo::env!), other
+                # macros (my_env!), and other env! keys stay gated.
+                if ((lit == "AI_MEMORY_WORKSPACE_ROOT" || lit == "CARGO_MANIFEST_DIR") \
                     && before ~ /(^|[^A-Za-z0-9_.:])((::)?(std|core)::)?(option_)?env![[:space:]]*\([[:space:]]*$/ \
                     && after ~ /^[[:space:]]*\)/) {
                     continue

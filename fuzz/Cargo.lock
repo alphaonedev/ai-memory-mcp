@@ -57,9 +57,19 @@ dependencies = [
 
 [[package]]
 name = "ai-memory"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
- "a2a-lf",
+ "ai-memory-a2a",
+ "ai-memory-engine",
+ "ai-memory-federation",
+ "ai-memory-ffi",
+ "ai-memory-http",
+ "ai-memory-mcp",
+ "ai-memory-mcp-core",
+ "ai-memory-ml",
+ "ai-memory-sal",
+ "ai-memory-security",
+ "ai-memory-store-sqlite",
  "anyhow",
  "async-trait",
  "axum",
@@ -123,12 +133,372 @@ dependencies = [
 ]
 
 [[package]]
+name = "ai-memory-a2a"
+version = "1.0.3"
+dependencies = [
+ "a2a-lf",
+ "anyhow",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "ai-memory-engine"
+version = "1.0.3"
+dependencies = [
+ "ai-memory-a2a",
+ "ai-memory-mcp-core",
+ "ai-memory-ml",
+ "ai-memory-sal",
+ "ai-memory-security",
+ "ai-memory-store-postgres",
+ "ai-memory-store-sqlite",
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "clap",
+ "dirs",
+ "ed25519-dalek",
+ "hex",
+ "hmac",
+ "libc",
+ "rand_core 0.6.4",
+ "reqwest",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "ai-memory-federation"
+version = "1.0.3"
+dependencies = [
+ "ai-memory-a2a",
+ "ai-memory-mcp-core",
+ "ai-memory-ml",
+ "ai-memory-sal",
+ "ai-memory-security",
+ "ai-memory-store-sqlite",
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "ciborium",
+ "clap",
+ "ed25519-dalek",
+ "gethostname",
+ "hex",
+ "rand_core 0.6.4",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "subtle",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "ai-memory-ffi"
+version = "1.0.3"
+
+[[package]]
 name = "ai-memory-fuzz"
 version = "0.0.0"
 dependencies = [
  "ai-memory",
  "libfuzzer-sys",
  "serde_json",
+]
+
+[[package]]
+name = "ai-memory-http"
+version = "1.0.3"
+dependencies = [
+ "ai-memory-a2a",
+ "ai-memory-engine",
+ "ai-memory-federation",
+ "ai-memory-mcp",
+ "ai-memory-mcp-core",
+ "ai-memory-ml",
+ "ai-memory-sal",
+ "ai-memory-security",
+ "ai-memory-store-postgres",
+ "ai-memory-store-sqlite",
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "ed25519-dalek",
+ "futures-core",
+ "hex",
+ "prometheus",
+ "rand_core 0.6.4",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+ "tokio",
+ "tokio-stream",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "ai-memory-mcp"
+version = "1.0.3"
+dependencies = [
+ "ai-memory-a2a",
+ "ai-memory-engine",
+ "ai-memory-federation",
+ "ai-memory-mcp-core",
+ "ai-memory-ml",
+ "ai-memory-sal",
+ "ai-memory-security",
+ "ai-memory-store-postgres",
+ "ai-memory-store-sqlite",
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "ciborium",
+ "dirs",
+ "ed25519-dalek",
+ "hex",
+ "libc",
+ "rand_core 0.6.4",
+ "reqwest",
+ "rusqlite",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "tempfile",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "zstd",
+]
+
+[[package]]
+name = "ai-memory-mcp-core"
+version = "1.0.3"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "blake3",
+ "chrono",
+ "ed25519-dalek",
+ "hex",
+ "libc",
+ "reqwest",
+ "rusqlite",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "tiktoken-rs",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "ai-memory-ml"
+version = "1.0.3"
+dependencies = [
+ "ai-memory-mcp-core",
+ "ai-memory-security",
+ "anyhow",
+ "base64 0.22.1",
+ "candle-core",
+ "candle-nn",
+ "candle-transformers",
+ "ed25519-dalek",
+ "hex",
+ "hf-hub",
+ "instant-distance",
+ "rand_core 0.6.4",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "time",
+ "tokenizers 0.22.2",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "ai-memory-sal"
+version = "1.0.3"
+dependencies = [
+ "ai-memory-a2a",
+ "ai-memory-mcp-core",
+ "ai-memory-security",
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "ciborium",
+ "ed25519-dalek",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+ "tracing",
+ "uuid",
+ "zstd",
+]
+
+[[package]]
+name = "ai-memory-security"
+version = "1.0.3"
+dependencies = [
+ "ai-memory-mcp-core",
+ "anyhow",
+ "axum",
+ "axum-server",
+ "base64 0.22.1",
+ "blake3",
+ "chacha20poly1305",
+ "chrono",
+ "ciborium",
+ "dirs",
+ "ed25519-dalek",
+ "fs2",
+ "gethostname",
+ "hex",
+ "hkdf",
+ "hmac",
+ "libc",
+ "pem",
+ "prometheus",
+ "rand_core 0.6.4",
+ "rcgen",
+ "reqwest",
+ "rusqlite",
+ "rustls",
+ "same-file",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tower-service",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "uuid",
+ "x25519-dalek",
+ "x509-parser",
+ "zeroize",
+]
+
+[[package]]
+name = "ai-memory-store-postgres"
+version = "1.0.3"
+dependencies = [
+ "ai-memory-a2a",
+ "ai-memory-mcp-core",
+ "ai-memory-ml",
+ "ai-memory-sal",
+ "ai-memory-security",
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "ciborium",
+ "ed25519-dalek",
+ "hex",
+ "rand_core 0.6.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "ai-memory-store-sqlite"
+version = "1.0.3"
+dependencies = [
+ "ai-memory-a2a",
+ "ai-memory-mcp-core",
+ "ai-memory-ml",
+ "ai-memory-sal",
+ "ai-memory-security",
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "blake3",
+ "chrono",
+ "ciborium",
+ "clap",
+ "ed25519-dalek",
+ "fs2",
+ "hex",
+ "libc",
+ "rand_core 0.6.4",
+ "reed-solomon-simd",
+ "rusqlite",
+ "same-file",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "zstd",
 ]
 
 [[package]]

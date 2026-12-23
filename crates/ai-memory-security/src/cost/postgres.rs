@@ -19,7 +19,7 @@ use crate::models::Memory;
 
 /// Embedded Postgres DDL doc twin, sourced by `migrate_v93`.
 pub const MIGRATION_V93_POSTGRES: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/postgres/0050_v93_token_cost_counters.sql"
 ));
 

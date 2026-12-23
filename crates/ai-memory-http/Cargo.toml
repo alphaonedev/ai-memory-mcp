@@ -1,11 +1,12 @@
 [package]
 name = "ai-memory-http"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2024"
 rust-version = "1.98"
 authors = ["AlphaOne LLC"]
 license = "Apache-2.0"
-publish = false
+repository = "https://github.com/alphaonedev/ai-memory-mcp"
+homepage = "https://alphaonedev.github.io/ai-memory-mcp/"
 description = "L5 HTTP Axum handlers, auth middleware, federation receive, postgres gate, and route SSOT for ai-memory"
 
 [features]
@@ -130,17 +131,17 @@ vectorlite = [
 ]
 
 [dependencies]
-ai-memory-a2a = { path = "../ai-memory-a2a" }
-ai-memory-core = { path = "../ai-memory-core", default-features = false }
-ai-memory-engine = { path = "../ai-memory-engine", default-features = false }
-ai-memory-federation = { path = "../ai-memory-federation", default-features = false }
-ai-memory-mcp = { path = "../ai-memory-mcp", default-features = false }
-ai-memory-ml = { path = "../ai-memory-ml", default-features = false }
-ai-memory-sal = { path = "../ai-memory-sal", default-features = false }
-ai-memory-security = { path = "../ai-memory-security", default-features = false }
-ai-memory-store-postgres = { path = "../ai-memory-store-postgres", default-features = false, optional = true }
-ai-memory-store-sqlite = { path = "../ai-memory-store-sqlite", default-features = false }
-ai-memory-test-support = { path = "../ai-memory-test-support", optional = true }
+ai-memory-a2a = { path = "../ai-memory-a2a", version = "1.0.3" }
+ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", version = "1.0.3", default-features = false }
+ai-memory-engine = { path = "../ai-memory-engine", version = "1.0.3", default-features = false }
+ai-memory-federation = { path = "../ai-memory-federation", version = "1.0.3", default-features = false }
+ai-memory-mcp = { path = "../ai-memory-mcp", version = "1.0.3", default-features = false }
+ai-memory-ml = { path = "../ai-memory-ml", version = "1.0.3", default-features = false }
+ai-memory-sal = { path = "../ai-memory-sal", version = "1.0.3", default-features = false }
+ai-memory-security = { path = "../ai-memory-security", version = "1.0.3", default-features = false }
+ai-memory-store-postgres = { path = "../ai-memory-store-postgres", version = "1.0.3", default-features = false, optional = true }
+ai-memory-store-sqlite = { path = "../ai-memory-store-sqlite", version = "1.0.3", default-features = false }
+ai-memory-test-support = { path = "../ai-memory-test-support", version = "1.0.3", optional = true }
 anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["json"] }
@@ -165,7 +166,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"]
 uuid = { version = "1", features = ["v4", "v7"] }
 
 [dev-dependencies]
-ai-memory-core = { path = "../ai-memory-core", default-features = false, features = ["test-support"] }
+ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", default-features = false, features = ["test-support"] }
 ai-memory-engine = { path = "../ai-memory-engine", default-features = false, features = ["test-support"] }
 ai-memory-federation = { path = "../ai-memory-federation", default-features = false, features = ["test-support"] }
 ai-memory-mcp = { path = "../ai-memory-mcp", default-features = false, features = ["test-support"] }

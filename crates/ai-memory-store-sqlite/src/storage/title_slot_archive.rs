@@ -149,7 +149,7 @@ pub(super) fn probe_federation_merge_preimage(
 // title lands as a fresh, visible row instead of inside the hidden one. The
 // postgres twin is `PostgresStore::migrate_v100`.
 const MIGRATION_V100_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0084_v100_title_slot_live_rows.sql"
 ));
 

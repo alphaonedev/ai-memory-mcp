@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.3] — 2026-12-23
+
+### Architecture & Workspace Decomposition (Patch 3 — #10749, PR #10769, #10776, #10779, #10780, #10781, #10782, #10818)
+
+- **14-Crate Publishable Rust Workspace (`#10749`, PR `#10818`):** Completed Phase 3A–3C decomposition of the monolith into 14 cohesive layered crates (`ai-memory` plus `ai-memory-a2a`, `ai-memory-mcp-core`, `ai-memory-ffi`, `ai-memory-test-support`, `ai-memory-security`, `ai-memory-ml`, `ai-memory-sal`, `ai-memory-store-sqlite`, `ai-memory-store-postgres`, `ai-memory-federation`, `ai-memory-engine`, `ai-memory-mcp`, `ai-memory-http`) with `0` upward edges in the `L0 → L5` module DAG (`layering_lint` burned down from `629 → 0`) and Stage-B crates.io workspace publish readiness (self-contained `CARGO_MANIFEST_DIR` migration SQL with byte-for-byte parity tests).
+- **Per-Module Coverage & CI Pool Isolation (`#10749`, PR `#10818`):** Enforced `180 / 180` per-module line coverage >= 90% across all 14 workspace crates with zero lowered thresholds, scoped `PgTestPool` wrappers exclusively to `it_pg_pool_*` targets (removing `4,500+` redundant SQLite resets and cutting macOS SQLite CI to ~17 min), added atomic `#3491` `vector(384)` slot-reset healing, and capped `ci-pg-pool` concurrency cleanly inside PG `max_connections = 100`.
+- **18 A2A & Hygiene Fixes (PR `#10818`):** Resolved `#10759`, `#10785`–`#10793`, `#10797`–`#10800`, `#10805`, `#8681`, `#8682`, and `#9457` on schema `v109` (zero schema migrations).
+
+### Toolchain & Certified Data Tier (PR #10764, PR #10768)
+
+- **Rust `1.100.1` Standardization & Release CI Dedup (`#10757`, `#10762`, PR `#10764`):** Standardized `rust-toolchain.toml`, Dockerfiles, packaging, and all CI/release workflows on Rust `1.100.1` while preserving MSRV `1.98` compatibility, deduplicated release tag triggers, and cleared all 40 Rust `1.100.1` `clippy::pedantic` test warnings.
+- **PostgreSQL `19.0` + Apache AGE `1.7.0` + `pgvector 1.0.0` (PR `#10768`):** Upgraded the certified Enterprise Federation data tier to `pgvector 1.0.0` across CI, Dockerfiles, and certification pins.
+
+### Documentation & Roadmaps (PR #10766, #10767, #10770–#10775, #10810, #10811, #10814, #10820)
+
+- **Architecture Blueprints & Use-Case Guides:** Published the `v1.1.0` 16-day roadmap (`docs/ROADMAP-v1.1.0-16DAY.md`), native Google/LF A2A v1.0 architecture plan (`#10813`), JEPA/ASI moonshot & Cold-Water Boundary blueprint (`#10765`), Epoch-Based Unbounded Continuity Architecture (`#10819`, PR `#10820`), and federal/commercial/robotics/gaming use-case documentation.
+
 ## [1.0.2] — 2026-12-17
 
 ### Performance & Memory Hardening (Patch 2 — #10749, PR #10760)
