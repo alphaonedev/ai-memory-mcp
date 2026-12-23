@@ -36,7 +36,8 @@
 
 ### 2. Certified Toolchain & Enterprise Data Tier Upgrade (PR `#10764`, PR `#10768`)
 - **Rust `1.100.1` standardization (`#10757`, PR `#10764`):** Standardized `rust-toolchain.toml`, Dockerfiles, packaging, and all CI/release workflows on Rust `1.100.1` (while preserving MSRV `1.98` compatibility), deduplicated release CI triggers (`#10762`), and resolved all 40 Rust `1.100.1` `clippy::pedantic` test lints.
-- **PostgreSQL `19.0` + Apache AGE `1.7.0` + `pgvector 1.0.0` (PR `#10768`):** Upgraded the certified Enterprise Federation data tier from `pgvector 0.8.7` to `pgvector 1.0.0` across CI, Dockerfiles, and certification pins.
+- **PostgreSQL `19.0` + Apache AGE `1.7.0` + `pgvector 1.0.0` (PR `#10768`):** Upgraded the certified Enterprise Federation data tier to `pgvector 1.0.0` across CI, Dockerfiles, and certification pins.
+- **3-Continent Fleet Control Reliability (PR `#10821`):** Hardened `broadcast_control_body` (`SignedFleetRecordStop` and `SignedRewindIntent`) to drain slower peers via a detached background task after quorum `W` is met, verified live `9/9` across `nyc1`, `ams3`, and `sgp1`.
 
 ### 3. A2A Protocol Hygiene, Recall Feedback & Documentation (PR `#10818`, `#10810`, `#10811`, `#10814`, `#10820`)
 - **18 A2A & hygiene fixes landed (`#10759`, `#10785`–`#10793`, `#10797`–`#10800`, `#10805`, `#8681`, `#8682`, `#9457`):** Closed 18 protocol, routing, security, and hygiene findings ahead of the `v1.1.0` native A2A push plane.
