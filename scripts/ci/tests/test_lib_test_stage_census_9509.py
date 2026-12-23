@@ -559,7 +559,7 @@ class RealTree(unittest.TestCase):
             "ci.yml: job sal-feature: step 'Test (ai-memory-a2a lib)': "
             f"`cargo test --locked -p ai-memory-a2a --lib`: {REASON_STAGE_IF}",
             "ci.yml: job sal-feature: step 'Test (ai-memory-core lib)': "
-            f"`cargo test --locked -p ai-memory-core --lib`: {REASON_STAGE_IF}",
+            f"`cargo test --locked -p ai-memory-mcp-core --lib`: {REASON_STAGE_IF}",
             "ci.yml: job sal-feature: step 'Test (ai-memory-security lib)': "
             f"`cargo test --locked -p ai-memory-security --lib`: {REASON_STAGE_IF}",
             "ci.yml: job sal-feature: step 'Test (ai-memory-ml lib)': "

@@ -57,16 +57,16 @@ dependencies = [
 
 [[package]]
 name = "ai-memory"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "ai-memory",
  "ai-memory-a2a",
- "ai-memory-core",
  "ai-memory-engine",
  "ai-memory-federation",
  "ai-memory-ffi",
  "ai-memory-http",
  "ai-memory-mcp",
+ "ai-memory-mcp-core",
  "ai-memory-ml",
  "ai-memory-sal",
  "ai-memory-security",
@@ -149,7 +149,7 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-a2a"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "a2a-lf",
  "anyhow",
@@ -161,39 +161,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "ai-memory-core"
-version = "1.0.2"
-dependencies = [
- "ai-memory-test-support",
- "anyhow",
- "axum",
- "base64 0.22.1",
- "blake3",
- "chrono",
- "ed25519-dalek",
- "hex",
- "libc",
- "proptest",
- "reqwest",
- "rusqlite",
- "schemars",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "sha2",
- "tempfile",
- "tiktoken-rs",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "ai-memory-engine"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "ai-memory-a2a",
- "ai-memory-core",
+ "ai-memory-mcp-core",
  "ai-memory-ml",
  "ai-memory-sal",
  "ai-memory-security",
@@ -236,10 +208,10 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-federation"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "ai-memory-a2a",
- "ai-memory-core",
+ "ai-memory-mcp-core",
  "ai-memory-ml",
  "ai-memory-sal",
  "ai-memory-security",
@@ -274,17 +246,17 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-ffi"
-version = "1.0.2"
+version = "1.0.3"
 
 [[package]]
 name = "ai-memory-http"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "ai-memory-a2a",
- "ai-memory-core",
  "ai-memory-engine",
  "ai-memory-federation",
  "ai-memory-mcp",
+ "ai-memory-mcp-core",
  "ai-memory-ml",
  "ai-memory-sal",
  "ai-memory-security",
@@ -320,12 +292,12 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-mcp"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "ai-memory-a2a",
- "ai-memory-core",
  "ai-memory-engine",
  "ai-memory-federation",
+ "ai-memory-mcp-core",
  "ai-memory-ml",
  "ai-memory-sal",
  "ai-memory-security",
@@ -359,10 +331,38 @@ dependencies = [
 ]
 
 [[package]]
-name = "ai-memory-ml"
-version = "1.0.2"
+name = "ai-memory-mcp-core"
+version = "1.0.3"
 dependencies = [
- "ai-memory-core",
+ "ai-memory-test-support",
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "blake3",
+ "chrono",
+ "ed25519-dalek",
+ "hex",
+ "libc",
+ "proptest",
+ "reqwest",
+ "rusqlite",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "tempfile",
+ "tiktoken-rs",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "ai-memory-ml"
+version = "1.0.3"
+dependencies = [
+ "ai-memory-mcp-core",
  "ai-memory-security",
  "ai-memory-test-support",
  "anyhow",
@@ -393,10 +393,10 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-sal"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "ai-memory-a2a",
- "ai-memory-core",
+ "ai-memory-mcp-core",
  "ai-memory-security",
  "anyhow",
  "async-trait",
@@ -420,9 +420,9 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-security"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
- "ai-memory-core",
+ "ai-memory-mcp-core",
  "ai-memory-test-support",
  "anyhow",
  "axum",
@@ -474,10 +474,10 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-store-postgres"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "ai-memory-a2a",
- "ai-memory-core",
+ "ai-memory-mcp-core",
  "ai-memory-ml",
  "ai-memory-sal",
  "ai-memory-security",
@@ -506,10 +506,10 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-store-sqlite"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "ai-memory-a2a",
- "ai-memory-core",
+ "ai-memory-mcp-core",
  "ai-memory-ml",
  "ai-memory-sal",
  "ai-memory-security",
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-test-support"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "libc",
  "proptest",

@@ -4,8 +4,8 @@ TypeScript SDK for the [ai-memory](../../) HTTP API — persistent, tier-aware
 memory for AI agents, built on top of the same daemon that powers the MCP
 server.
 
-> Status: `1.0.2` (see `package.json` — the single source of truth).
-> Target server is the ai-memory v1.0.2 HTTP API at `/api/v1/`.
+> Status: `1.0.3` (see `package.json` — the single source of truth).
+> Target server is the ai-memory v1.0.3 HTTP API at `/api/v1/`.
 
 > **Storing requires a signature.** `POST /api/v1/memories` is the network
 > write surface (`WriteSurface::HttpDirect`) and **fails closed by default**:

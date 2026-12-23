@@ -1598,7 +1598,7 @@ RESOLVED_PR_COMMANDS: dict[tuple[str, str, str], tuple[str | None, str]] = {
         "same features is a subset of --lib --tests")),
     ("coverage.yml", "coverage-shard",
      ('cargo llvm-cov report --locked '
-      '-p ai-memory -p ai-memory-a2a -p ai-memory-core -p ai-memory-engine '
+      '-p ai-memory -p ai-memory-a2a -p ai-memory-mcp-core -p ai-memory-engine '
       '-p ai-memory-federation -p ai-memory-ffi -p ai-memory-http -p ai-memory-mcp '
       '-p ai-memory-ml -p ai-memory-sal -p ai-memory-security '
       '-p ai-memory-store-postgres -p ai-memory-store-sqlite -p ai-memory-test-support '

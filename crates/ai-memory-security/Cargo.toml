@@ -1,11 +1,12 @@
 [package]
 name = "ai-memory-security"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2024"
 rust-version = "1.98"
 authors = ["AlphaOne LLC"]
 license = "Apache-2.0"
-publish = false
+repository = "https://github.com/alphaonedev/ai-memory-mcp"
+homepage = "https://alphaonedev.github.io/ai-memory-mcp/"
 description = "L1 identity, crypto, encryption, governance, config, posture, secret screening, signed events, audit, logging, metrics, and cost for ai-memory"
 
 [features]
@@ -22,8 +23,8 @@ test-with-models = ["ai-memory-core/test-with-models"]
 vectorlite = ["ai-memory-core/vectorlite"]
 
 [dependencies]
-ai-memory-core = { path = "../ai-memory-core", default-features = false }
-ai-memory-test-support = { path = "../ai-memory-test-support", optional = true }
+ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", version = "1.0.3", default-features = false }
+ai-memory-test-support = { path = "../ai-memory-test-support", version = "1.0.3", optional = true }
 anyhow = "1"
 axum = { version = "0.8", features = ["json"] }
 axum-server = { version = "0.8", features = ["tls-rustls"] }
@@ -72,7 +73,7 @@ zeroize = { version = "1", features = ["derive"] }
 libc = "0.2"
 
 [dev-dependencies]
-ai-memory-core = { path = "../ai-memory-core", default-features = false, features = ["test-support"] }
+ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", default-features = false, features = ["test-support"] }
 ai-memory-test-support = { path = "../ai-memory-test-support", features = ["proptest"] }
 proptest = "1"
 serde_json = "1"

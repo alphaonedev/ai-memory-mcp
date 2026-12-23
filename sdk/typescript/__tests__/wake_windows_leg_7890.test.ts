@@ -36,6 +36,13 @@ describe("readOwnerOnlyWindows (#7890)", () => {
   };
 
   it("reads a regular 0600 file", () => {
+    // On real Windows, Node's fstat reports mode 0666 on NTFS files and
+    // checkBundleStat intentionally fails closed pending #6318 (see src/wake.ts).
+    if (process.platform === "win32") {
+      expect(() => readOwnerOnlyWindows(cred())).toThrow(WakeError);
+      expect(() => readOwnerOnlyWindows(cred())).toThrow(/mode 0666/);
+      return;
+    }
     expect(readOwnerOnlyWindows(cred())).toBe(SECRET);
   });
 

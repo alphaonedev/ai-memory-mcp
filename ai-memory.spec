@@ -1,5 +1,5 @@
 Name:           ai-memory
-Version:        1.0.2
+Version:        1.0.3
 Release:        1%{?dist}
 Summary:        AI-agnostic persistent memory system — MCP server, HTTP API, and CLI
 ExclusiveArch:  x86_64 aarch64
@@ -37,6 +37,16 @@ install -m 0755 ai-memory %{buildroot}%{_bindir}/ai-memory
 %{_bindir}/ai-memory
 
 %changelog
+* Wed Dec 23 2026 AlphaOne LLC <alphaonedev@users.noreply.github.com> - 1.0.3-1
+- v1.0.3 (Patch 3) release on schema v109 (zero schema migrations):
+  14-crate publishable Rust workspace architecture (#10749 / PR #10818,
+  L0->L5 DAG with 0 upward edges, 180/180 per-module coverage >= 90%,
+  Stage-B crates.io workspace publish readiness), Rust 1.100.1 toolchain
+  standardization (MSRV 1.98 preserved, PR #10764), PostgreSQL 19.0 +
+  Apache AGE 1.7.0 + pgvector 1.0.0 upgrade (PR #10768), PgTestPool
+  isolation scoping, and 18 A2A & hygiene fixes
+- See CHANGELOG.md for the full v1.0.3 entry
+
 * Thu Dec 17 2026 AlphaOne LLC <alphaonedev@users.noreply.github.com> - 1.0.2-1
 - v1.0.2 (Patch 2) release on schema v109 (zero schema migrations):
   Phase 1 P0 performance & memory hardening (#10760: PostgreSQL UNNEST

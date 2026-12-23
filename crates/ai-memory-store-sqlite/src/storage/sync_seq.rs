@@ -31,7 +31,7 @@ pub use crate::models::vocab::SYNC_SEQ_COUNTER_MISSING;
 pub use crate::models::sal_pure::negative_after_seq_detail;
 
 const MIGRATION_V107_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0090_v107_sync_seq.sql"
 ));
 

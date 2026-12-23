@@ -2210,7 +2210,7 @@ LIVE_DEPENDENCIES = {
     ("target", "cfg(unix)", "dependencies"): frozenset({"libc"}),
     ("target", "cfg(unix)", "dev-dependencies"): frozenset({"libc"}),
 }
-# The dependencies with a `path` source: the package itself and the internal Stage-A workspace crates.
+# The dependencies with a `path` source: the package itself and the internal workspace crates.
 LIVE_PATH_DEPENDENCIES = {
     ("dependencies", "ai-memory-a2a"): "crates/ai-memory-a2a",
     ("dependencies", "ai-memory-core"): "crates/ai-memory-core",
@@ -2229,6 +2229,13 @@ LIVE_PATH_DEPENDENCIES = {
     ("dev-dependencies", "ai-memory-http"): "crates/ai-memory-http",
     ("dev-dependencies", "ai-memory-security"): "crates/ai-memory-security",
     ("dev-dependencies", "ai-memory-test-support"): "crates/ai-memory-test-support",
+}
+# Stage B crates.io publish: `ai-memory-core` is taken on crates.io by a third party,
+# so `crates/ai-memory-core` publishes under `ai-memory-mcp-core` while preserving the
+# internal crate/dependency identifier `ai-memory-core`. Only this pinned workspace path
+# rename is allowed; every external/pinned crate rename remains refused.
+ALLOWED_INTERNAL_PACKAGE_RENAMES = {
+    ("dependencies", "ai-memory-core"): "ai-memory-mcp-core",
 }
 # Exact pinned Stage-A [workspace] table in Cargo.toml: no `default-members`, `exclude`, or `[workspace.*]` subtables.
 ALLOWED_WORKSPACE_MEMBERS = (
@@ -2907,9 +2914,12 @@ def reject_manifest(text, roots, overrides):
                                      "paths of the census region (the extern prelude beats the std prelude)"
                                      % (MANIFEST, slot[0], name))
             if slot[1] == "package":
-                raise AssertionError("%s renames the dependency `%s` with `package =`: the crate that answers "
-                                     "to a name the census resolves is no longer the one the key says"
-                                     % (MANIFEST, slot[0]))
+                table = dependency_table(path)
+                expected_pkg = ALLOWED_INTERNAL_PACKAGE_RENAMES.get((table[-1], slot[0])) if table else None
+                if not (expected_pkg is not None and unquote(value) == expected_pkg):
+                    raise AssertionError("%s renames the dependency `%s` with `package =`: the crate that answers "
+                                         "to a name the census resolves is no longer the one the key says"
+                                         % (MANIFEST, slot[0]))
             if name in pinned and slot[1] in SOURCE_FIELDS:
                 raise AssertionError("%s gives the pinned crate `%s` a `%s` source: the census would run other "
                                      "code than the registry crate" % (MANIFEST, slot[0], slot[1]))

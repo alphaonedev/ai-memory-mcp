@@ -35,7 +35,7 @@ pub use crate::store::sal_sql_consts::SQL_AND_NOT_SKIPPED;
 
 /// Embedded SQLite DDL doc twin, applied by the additive v96 migration arm.
 pub const MIGRATION_V96_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0080_v96_embed_skip.sql"
 ));
 
@@ -322,7 +322,7 @@ mod tests {
         // `signed_events` via the fail-CLOSED record-stop gate, so the fixture
         // must ship that table or every gated call refuses.
         conn.execute_batch(include_str!(concat!(
-            env!("AI_MEMORY_WORKSPACE_ROOT"),
+            env!("CARGO_MANIFEST_DIR"),
             "/migrations/sqlite/0020_v07_signed_events.sql"
         )))
         .expect("apply v20 signed_events migration");

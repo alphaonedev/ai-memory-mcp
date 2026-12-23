@@ -1,11 +1,12 @@
 [package]
 name = "ai-memory-ffi"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2024"
 rust-version = "1.98"
 authors = ["AlphaOne LLC"]
 license = "Apache-2.0"
-publish = false
+repository = "https://github.com/alphaonedev/ai-memory-mcp"
+homepage = "https://alphaonedev.github.io/ai-memory-mcp/"
 description = "C-ABI FFI surface for ai-memory"
 
 [lib]

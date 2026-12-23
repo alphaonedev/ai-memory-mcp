@@ -2813,3 +2813,9 @@ ruling, ratified under adversarial review.
 - path: src/models/security_floor_flags.rs
 - path: src/storage/sqlite_federation_helpers.rs
 - path: src/store/sal_reflect/fed_helpers.rs
+
+### Amendment 2026-12-23
+
+- path: crates/ai-memory-federation/src/rewind_intent.rs
+- path: crates/ai-memory-federation/src/tests/mod.rs
+- path: crates/ai-memory-federation/src/tests/quorum_broadcast.rs

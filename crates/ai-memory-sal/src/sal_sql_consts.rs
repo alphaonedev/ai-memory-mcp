@@ -50,7 +50,7 @@ pub const TABLE_PENDING_ACTIONS: &str = "pending_actions";
 
 /// Embedded Postgres DDL doc twin, applied by `PostgresStore::migrate_v96`.
 pub const MIGRATION_V96_POSTGRES: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/postgres/0053_v96_embed_skip.sql"
 ));
 

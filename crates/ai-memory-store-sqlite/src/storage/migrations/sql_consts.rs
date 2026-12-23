@@ -9,41 +9,41 @@ use rusqlite::Connection;
 use super::SQL_CLEAR_SCHEMA_VERSION;
 
 pub(super) const MIGRATION_V15_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0010_v063_hierarchy_kg.sql"
 ));
 // v0.6.3.1 (P4, audit G1): backfill `metadata.governance.inherit = true`
 // on existing policies so downstream readers and SQL-side dashboards
 // see a consistent shape after upgrade. Idempotent.
 pub(super) const MIGRATION_V17_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0012_governance_inherit.sql"
 ));
 // v0.6.3.1 (P2, audit G4/G5/G13): data-integrity hardening. ALTER TABLEs
 // emitted from Rust because SQLite has no `ADD COLUMN IF NOT EXISTS`;
 // the SQL file holds idempotent backfills + indexes.
 pub(super) const MIGRATION_V18_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0011_v0631_data_integrity.sql"
 ));
 // v0.6.3.1 (P5, audit G9): webhook event-types column + per-subscriber
 // filter index. ADD COLUMN done inline (SQLite has no `ADD COLUMN IF NOT
 // EXISTS`); SQL file holds the idempotent index batch.
 pub(super) const MIGRATION_V19_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0013_webhook_event_types.sql"
 ));
 // v0.6.4-009: capability-expansion audit log table. CREATE TABLE IF NOT
 // EXISTS + indexes — fully idempotent.
 pub(super) const MIGRATION_V20_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0014_v064_audit_log.sql"
 ));
 // v0.7.0 K2: pending_actions timeout sweeper. ALTER TABLEs are emitted
 // from Rust (see v21 below) because SQLite has no `ADD COLUMN IF NOT
 // EXISTS`; this file just holds the idempotent index batch.
 pub(super) const MIGRATION_V21_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0015_v07_pending_action_timeouts.sql"
 ));
 // v0.7.0 I1 — `memory_transcripts` table backing the attested-cortex
@@ -51,7 +51,7 @@ pub(super) const MIGRATION_V21_SQLITE: &str = include_str!(concat!(
 // for I2 (join table), I3 (archive→prune lifecycle), I4 (memory_replay),
 // and I5/R5 (pre_store extraction hook).
 pub(super) const MIGRATION_V22_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0016_v07_transcripts.sql"
 ));
 // v0.7.0 H2 — outbound link signing. ALTER TABLE adding the
@@ -59,7 +59,7 @@ pub(super) const MIGRATION_V22_SQLITE: &str = include_str!(concat!(
 // `ADD COLUMN IF NOT EXISTS`); this file holds the idempotent
 // backfill ("unsigned" for legacy rows) plus the supporting index.
 pub(super) const MIGRATION_V23_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0017_v07_link_attest_level.sql"
 ));
 // v0.7.0 I2 — `memory_transcript_links` join table connecting
@@ -68,7 +68,7 @@ pub(super) const MIGRATION_V23_SQLITE: &str = include_str!(concat!(
 // only; I4 (memory_replay) reads from this table and I5/R5
 // (pre_store extraction hook) writes to it.
 pub(super) const MIGRATION_V24_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0018_v07_transcript_links.sql"
 ));
 // v0.7.0 I3 — per-namespace transcript TTL with archive->prune
@@ -77,7 +77,7 @@ pub(super) const MIGRATION_V24_SQLITE: &str = include_str!(concat!(
 // SQL file holds the supporting partial index on archived rows so
 // the prune-phase scan stays O(archived) rather than O(total).
 pub(super) const MIGRATION_V25_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0019_v07_transcript_lifecycle.sql"
 ));
 // v0.7.0 H5 — append-only `signed_events` audit table backing the
@@ -85,7 +85,7 @@ pub(super) const MIGRATION_V25_SQLITE: &str = include_str!(concat!(
 // fully idempotent. The H5 substrate; H6 read-side tooling layers on
 // top.
 pub(super) const MIGRATION_V26_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0020_v07_signed_events.sql"
 ));
 // v0.7.0 K6 — A2A correlation IDs + ACK / retry / DLQ for the
@@ -99,7 +99,7 @@ pub(super) const MIGRATION_V26_SQLITE: &str = include_str!(concat!(
 // SQLite has no `ADD COLUMN IF NOT EXISTS`; the SQL file holds the
 // idempotent CREATE TABLE / CREATE INDEX statements.
 pub(super) const MIGRATION_V27_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0021_v07_a2a_correlation.sql"
 ));
 // v0.7.0 K8 — per-agent quotas (memories/day, storage bytes, links/day).
@@ -109,7 +109,7 @@ pub(super) const MIGRATION_V27_SQLITE: &str = include_str!(concat!(
 // write paths consult the row before committing; on exceeded limit the
 // call returns a `QUOTA_EXCEEDED` diagnostic naming the limit hit.
 pub(super) const MIGRATION_V28_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0022_v07_agent_quotas.sql"
 ));
 // v0.7.0 (issue #691) — substrate-level agent-action rules engine.
@@ -121,7 +121,7 @@ pub(super) const MIGRATION_V28_SQLITE: &str = include_str!(concat!(
 // audit. CREATE TABLE IF NOT EXISTS + INSERT OR IGNORE — fully
 // idempotent.
 pub(super) const MIGRATION_V30_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0024_v07_governance_rules.sql"
 ));
 // v0.7.0 L1-1 — typed MemoryKind::Reflection enum. Adds the
@@ -133,7 +133,7 @@ pub(super) const MIGRATION_V30_SQLITE: &str = include_str!(concat!(
 // substrate-rules took v30. File name kept stable to preserve the
 // historical record of the L1-1 patch.
 pub(super) const MIGRATION_V31_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0025_v07_memory_kind.sql"
 ));
 // v0.7.0 L1-5 — Agent Skills ingestion substrate (Pillar 1.5).
@@ -144,7 +144,7 @@ pub(super) const MIGRATION_V31_SQLITE: &str = include_str!(concat!(
 // substrate-rules took v30 and L1-1 took v31; file renamed
 // 0023_v07_agent_skills.sql → 0026_v07_agent_skills.sql.
 pub(super) const MIGRATION_V32_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0026_v07_agent_skills.sql"
 ));
 // v0.7.0 v0.7.1-fold (#687/#688) — full-table-rebuild promoting the
@@ -154,7 +154,7 @@ pub(super) const MIGRATION_V32_SQLITE: &str = include_str!(concat!(
 // `execute_batch` call below. Replay-safe because the new table name
 // is `memory_links_new` only for the duration of the batch.
 pub(super) const MIGRATION_V33_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0027_v07_memory_links_relation_check.sql"
 ));
 // v0.7.0 V-4 closeout (#698) — SQL-side cross-row hash chain on
@@ -166,7 +166,7 @@ pub(super) const MIGRATION_V33_SQLITE: &str = include_str!(concat!(
 // prev_hash computation needs the application-layer canonical-bytes
 // encoding.
 pub(super) const MIGRATION_V34_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0028_v07_signed_events_chain.sql"
 ));
 // v0.7.0 QW-3 — context-offload substrate primitive (offloaded_blobs
@@ -176,7 +176,7 @@ pub(super) const MIGRATION_V34_SQLITE: &str = include_str!(concat!(
 // v0.8.0 short-term-context-compression will read/write via
 // `src/offload/mod.rs`.
 pub(super) const MIGRATION_V35_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0029_v07_offloaded_blobs.sql"
 ));
 // v0.7.0 WT-1-A — substrate-level atomisation foundation. Adds
@@ -189,7 +189,7 @@ pub(super) const MIGRATION_V35_SQLITE: &str = include_str!(concat!(
 // only the supporting partial indexes; the rebuild lives in Rust so
 // the probes (column existence, table existence) can run idempotently.
 pub(super) const MIGRATION_V36_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0030_v07_atomisation.sql"
 ));
 
@@ -280,7 +280,7 @@ END;
 // this file holds the idempotent partial index that makes the
 // per-entity persona lookup cheap.
 pub(super) const MIGRATION_V37_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0031_v07_persona.sql"
 ));
 // v0.7.0 Form 4 — fact-provenance closeout. ALTER TABLEs adding
@@ -289,7 +289,7 @@ pub(super) const MIGRATION_V37_SQLITE: &str = include_str!(concat!(
 // the supporting partial index on `source_uri` covering the recall
 // `--source-uri-prefix` filter.
 pub(super) const MIGRATION_V38_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0032_v07_form4_provenance.sql"
 ));
 // v0.7.0 Form 5 — auto-confidence + shadow-mode + calibration tooling.
@@ -299,7 +299,7 @@ pub(super) const MIGRATION_V38_SQLITE: &str = include_str!(concat!(
 // `confidence_shadow_observations` table, its indexes, and the partial
 // index on `confidence_source` covering the calibration scan.
 pub(super) const MIGRATION_V39_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0033_v07_form5_confidence_calibration.sql"
 ));
 // v0.7.0 Cluster-C SEC-3 closeout (issue #767) — `signed_events_dlq`
@@ -307,7 +307,7 @@ pub(super) const MIGRATION_V39_SQLITE: &str = include_str!(concat!(
 // Substrate for the deferred-audit drainer's new dead-letter-queue
 // path (bounded same-call sequence-race retry, then a DLQ attempt).
 pub(super) const MIGRATION_V40_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0034_v07_signed_events_dlq.sql"
 ));
 // v0.7.0 Cluster G — shadow-mode retention + denormalised `source`
@@ -318,7 +318,7 @@ pub(super) const MIGRATION_V40_SQLITE: &str = include_str!(concat!(
 // backfill UPDATE (copying `memories.source` into legacy observation
 // rows) also runs from Rust so the column-existence probe gates it.
 pub(super) const MIGRATION_V41_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0035_v07_shadow_retention.sql"
 ));
 // v0.7.0 polish PERF-8 (issue #781) — auto-persona indexed entity-id
@@ -327,7 +327,7 @@ pub(super) const MIGRATION_V41_SQLITE: &str = include_str!(concat!(
 // `mentioned_entity_id` from `metadata.entity_id` + `[entity:X]` title
 // markers also runs from Rust so the column-existence probe gates it.
 pub(super) const MIGRATION_V42_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0036_v07_auto_persona_entity_id.sql"
 ));
 // v0.7.0 issue #810 / #813 — schema v43 sqlite. Atomic
@@ -339,7 +339,7 @@ pub(super) const MIGRATION_V42_SQLITE: &str = include_str!(concat!(
 // the migration file's docstring + the upstream issue for the full
 // motivation.
 pub(super) const MIGRATION_V43_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0037_v07_persona_signing_atomicity.sql"
 ));
 // v0.7.0 Provenance Gap 1 (issue #884, schema v45 sqlite) — optimistic-
@@ -349,7 +349,7 @@ pub(super) const MIGRATION_V43_SQLITE: &str = include_str!(concat!(
 // column defaults to `1` for legacy rows; subsequent updates bump
 // monotonically via `storage::update`.
 pub(super) const MIGRATION_V45_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0039_v07_provenance_version.sql"
 ));
 // v0.7.0 Provenance Gap 2 (issue #885, schema v46 sqlite) — first-class
@@ -361,7 +361,7 @@ pub(super) const MIGRATION_V45_SQLITE: &str = include_str!(concat!(
 // query (`memory_search --source-uri X`,
 // `memory_kg_query --by-source-uri X`) hits the index.
 pub(super) const MIGRATION_V46_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0040_v07_source_uri_backfill.sql"
 ));
 // v0.7.0 Gap 3 (issue #886) — recall-consumption observation tier.
@@ -373,7 +373,7 @@ pub(super) const MIGRATION_V46_SQLITE: &str = include_str!(concat!(
 // single idempotent `CREATE TABLE IF NOT EXISTS` + three index
 // `CREATE INDEX IF NOT EXISTS` statements — fully replay-safe.
 pub(super) const MIGRATION_V47_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0038_v07_recall_observations.sql"
 ));
 // v0.7.0 Track D #933 — `federation_push_dlq` table backing the
@@ -383,7 +383,7 @@ pub(super) const MIGRATION_V47_SQLITE: &str = include_str!(concat!(
 // on `(memory_id, peer_id) WHERE replayed_at IS NULL` so a flapping
 // peer doesn't stack duplicate pending rows). Fully replay-safe.
 pub(super) const MIGRATION_V48_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0041_v07_federation_push_dlq.sql"
 ));
 // v0.7.0 #1156 — per-namespace K8 quota dimension extension (schema
@@ -396,7 +396,7 @@ pub(super) const MIGRATION_V48_SQLITE: &str = include_str!(concat!(
 // swap entirely. NSA CSI MCP recommendation (c) — defense-in-depth
 // blast-radius controls.
 pub(super) const MIGRATION_V50_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0042_v50_per_namespace_quota.sql"
 ));
 // v0.7.0 #1255 — `federation_nonce_cache` persistence table backing
@@ -409,13 +409,13 @@ pub(super) const MIGRATION_V50_SQLITE: &str = include_str!(concat!(
 // the cache on boot. Pure additive — `CREATE TABLE IF NOT EXISTS`
 // + two indexes — fully idempotent.
 pub(super) const MIGRATION_V51_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0043_v51_federation_nonce_cache.sql"
 ));
 // v1.0.0 #9187 — `federation_nonce_claims` keyed `(key_fp, nonce_fp)` (PK = atomic arbiter,
 // never pruned, #9234); additive create-if-absent, no backfill; v51 table left as it is.
 pub(super) const MIGRATION_V108_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0091_v108_federation_nonce_claims.sql"
 ));
 // v0.7.0 #1389 — `transcript_line_dedup` table backing the
@@ -425,7 +425,7 @@ pub(super) const MIGRATION_V108_SQLITE: &str = include_str!(concat!(
 // failure mode at the storage layer. Pure additive — one
 // `CREATE TABLE IF NOT EXISTS` + two indexes — fully idempotent.
 pub(super) const MIGRATION_V52_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0044_v52_transcript_line_dedup.sql"
 ));
 // v0.7.0 R5.F5.2 (#1418) — scope the `memories_au` FTS5 sync trigger
@@ -434,7 +434,7 @@ pub(super) const MIGRATION_V52_SQLITE: &str = include_str!(concat!(
 // `AFTER UPDATE OF title, content, tags` resolving to byte-identical
 // DDL on every re-apply.
 pub(super) const MIGRATION_V53_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0045_v53_memories_au_trigger_columns.sql"
 ));
 // v0.7.0 #1476 — federation-catchup `updated_at` index. Pairs with the
@@ -443,7 +443,7 @@ pub(super) const MIGRATION_V53_SQLITE: &str = include_str!(concat!(
 // early-stop under the LIMIT. Pure additive `CREATE INDEX IF NOT EXISTS`
 // — fully idempotent + replay-safe.
 pub(super) const MIGRATION_V55_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0046_v55_idx_memories_updated_at.sql"
 ));
 // v0.7.0 #1579 (A2 + B6d) — composite list / archive ordering indexes.
@@ -454,33 +454,33 @@ pub(super) const MIGRATION_V55_SQLITE: &str = include_str!(concat!(
 // namespace-filtered `list_archived` page. Pure additive
 // `CREATE INDEX IF NOT EXISTS` — fully idempotent + replay-safe.
 pub(super) const MIGRATION_V56_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0047_v56_list_composite_indexes.sql"
 ));
 // v0.8.0 Pillar 1 (#1709) — coordination-substrate foundation tables
 // (actions / action_edges / leases). Additive CREATE TABLE/INDEX IF NOT
 // EXISTS — replay-safe.
 pub(super) const MIGRATION_V59_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0049_v59_action_substrate.sql"
 ));
 // v0.8.0 Pillar 1 (#1709) — signed-signals storage foundation table
 // (`signals`). Additive CREATE TABLE/INDEX IF NOT EXISTS — replay-safe.
 pub(super) const MIGRATION_V60_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0050_v60_signed_signals.sql"
 ));
 // v0.8.0 Pillar 1 (#1709) — attested-checkpoints storage foundation table
 // (`checkpoints`). Additive CREATE TABLE/INDEX IF NOT EXISTS — replay-safe.
 pub(super) const MIGRATION_V61_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0051_v61_attested_checkpoints.sql"
 ));
 // v0.8.0 Pillar 1 (#1709) — routines storage foundation tables
 // (`routines` / `routine_runs`). Additive CREATE TABLE/INDEX IF NOT
 // EXISTS — replay-safe.
 pub(super) const MIGRATION_V62_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0052_v62_routines.sql"
 ));
 // v0.8.0 Pillar 2 (#1709) — typed-cognition relation taxonomy extension.
@@ -495,7 +495,7 @@ pub(super) const MIGRATION_V62_SQLITE: &str = include_str!(concat!(
 // and the explicit `INSERT INTO memory_links_new (...) SELECT ...` column
 // lists, or the rebuild silently drops the lineage-DAG cids on upgrade.
 pub(super) const MIGRATION_V63_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0053_v63_memory_links_typed_cognition_relations.sql"
 ));
 
@@ -506,7 +506,7 @@ pub(super) const MIGRATION_V63_SQLITE: &str = include_str!(concat!(
 // the 0037 signature pair). Idempotent DROP IF EXISTS + CREATE; postgres
 // is unaffected (its #902 signature CHECK survived the in-place swap).
 pub(super) const MIGRATION_V65_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0054_v65_restore_memory_links_signature_triggers.sql"
 ));
 
@@ -517,13 +517,13 @@ pub(super) const MIGRATION_V65_SQLITE: &str = include_str!(concat!(
 // indexes. Postgres ships no governance_rules table, so its v66 arm is
 // a version-stamp no-op.
 pub(super) const MIGRATION_V66_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0055_v66_governance_rules_escalate_severity.sql"
 ));
 
 /// v72 (#1823, v0.9.0 G6) — append-only spine `memory_revisions` ledger.
 pub(super) const MIGRATION_V72_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0056_v72_memory_revisions.sql"
 ));
 // v73 (#1822, v0.9.0 G5a) — audit cause-binding: the additive nullable
@@ -534,7 +534,7 @@ pub(super) const MIGRATION_V72_SQLITE: &str = include_str!(concat!(
 // legacy rows keep `cause_hash NULL`, which contributes zero canonical
 // bytes so their chain links verify unchanged.
 pub(super) const MIGRATION_V73_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0057_v73_signed_events_cause.sql"
 ));
 // v74 (#1825, v0.9.0 G8) — additive content-addressed BLAKE3 content-id:
@@ -550,7 +550,7 @@ pub(super) const MIGRATION_V73_SQLITE: &str = include_str!(concat!(
 // pre-v74 open, exactly as the v75 landing proved for
 // `idx_memory_links_target_cid`.
 pub(super) const MIGRATION_V74_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0058_v74_memories_cid.sql"
 ));
 // v75 (#1859, v0.9.0 G13-mem) — additive lineage-DAG content-id mirror:
@@ -561,7 +561,7 @@ pub(super) const MIGRATION_V74_SQLITE: &str = include_str!(concat!(
 // columns inline from the CREATE TABLE in `SCHEMA`). No backfill: legacy
 // edges keep NULL cids and the query layer LEFT JOINs `memories.cid`.
 pub(super) const MIGRATION_V75_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0059_v75_memory_links_lineage_cid.sql"
 ));
 // v76 (#1828, v0.9.0 G13) — identity-lineage succession chain: the
@@ -571,7 +571,7 @@ pub(super) const MIGRATION_V75_SQLITE: &str = include_str!(concat!(
 // precedent); fresh installs also carry the table inline in the
 // bootstrap `SCHEMA` const.
 pub(super) const MIGRATION_V76_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0060_v76_agent_lineage.sql"
 ));
 // v77 (#1869, v0.9.0 P0-1 recall purity) — `folded` fold-state column
@@ -582,7 +582,7 @@ pub(super) const MIGRATION_V76_SQLITE: &str = include_str!(concat!(
 // this file (the v75 precedent); the table itself may be absent on
 // synthetic fixtures (the v58 precedent), in which case the arm skips.
 pub(super) const MIGRATION_V77_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0061_v77_recall_observations_folded.sql"
 ));
 // v78 (#1870, v0.9.0 §25.3 S1 / D3-012) — model attestation substrate:
@@ -593,7 +593,7 @@ pub(super) const MIGRATION_V77_SQLITE: &str = include_str!(concat!(
 // -index lesson). Fresh installs carry the TABLE (not the index) inline
 // in the bootstrap `SCHEMA` const.
 pub(super) const MIGRATION_V78_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0062_v78_model_attestations.sql"
 ));
 // v79 (#1942/#1941/#1945/#1834, v1.0.0 crypto-core stage 2) — coordinated
@@ -612,7 +612,7 @@ pub(super) const MIGRATION_V78_SQLITE: &str = include_str!(concat!(
 // lesson). Purely additive, no full-table rebuild → no trigger recreation
 // (the v63/v65 lesson does not arise).
 pub(super) const MIGRATION_V79_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0063_v79_crypto_core.sql"
 ));
 // v80 (#1949, v1.0.0 R13) — custody-class + signed revocation on the v76
@@ -624,7 +624,7 @@ pub(super) const MIGRATION_V79_SQLITE: &str = include_str!(concat!(
 // trigger-drop hazard does not arise. Runs behind a `custody_class`
 // column-existence probe (the v77/v79 pattern) — a fresh install skips it.
 pub(super) const MIGRATION_V80_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0064_v80_lineage_custody_revocation.sql"
 ));
 // v81 (#1831 G17) — M-of-N threshold key recovery. Adds the two additive
@@ -637,7 +637,7 @@ pub(super) const MIGRATION_V80_SQLITE: &str = include_str!(concat!(
 // column-existence probe (the v77/v79/v80 pattern) — a fresh install (whose
 // bootstrap SCHEMA already ships the widened table) skips it.
 pub(super) const MIGRATION_V81_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0065_v81_lineage_recovery_quorum.sql"
 ));
 // v82 (#2024, v1.0.0) — operator-authorized skill retire/unretire
@@ -648,7 +648,7 @@ pub(super) const MIGRATION_V81_SQLITE: &str = include_str!(concat!(
 // not arise). skills is SQLite-only; the postgres twin is a
 // version-stamp no-op (`migrate_v82`).
 pub(super) const MIGRATION_V82_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0066_v82_skill_retire.sql"
 ));
 // v83 (#2044, v1.0.0) — per-agent api-key principal binding (H1 IDOR + M1
@@ -657,7 +657,7 @@ pub(super) const MIGRATION_V82_SQLITE: &str = include_str!(concat!(
 // fresh install ships the table via the bootstrap SCHEMA; this arm covers
 // upgrades. The postgres twin is `migrate_v83`.
 pub(super) const MIGRATION_V83_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0067_v83_agent_api_keys.sql"
 ));
 
@@ -670,7 +670,7 @@ pub(super) const MIGRATION_V83_SQLITE: &str = include_str!(concat!(
 // rebuild → no trigger recreation (the v63/v65 lesson does not arise). The
 // postgres twin is `PostgresStore::migrate_v90`.
 pub(super) const MIGRATION_V90_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0074_v90_archived_cid.sql"
 ));
 
@@ -681,7 +681,7 @@ pub(super) const MIGRATION_V90_SQLITE: &str = include_str!(concat!(
 // ALTER. Purely additive, no full-table rebuild. The postgres twin is
 // `PostgresStore::migrate_v91`.
 pub(super) const MIGRATION_V91_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0075_v91_archived_memory_links_cid.sql"
 ));
 
@@ -691,7 +691,7 @@ pub(super) const MIGRATION_V91_SQLITE: &str = include_str!(concat!(
 // literal MUST equal `MAX_SCHEMA_VERSION` (asserted by
 // `schema_version_ceiling_ssot_2555`).
 pub const MIGRATION_V92_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0076_v92_schema_version_bound.sql"
 ));
 
@@ -705,7 +705,7 @@ pub const MIGRATION_V92_SQLITE: &str = include_str!(concat!(
 // Slots after #3323's settled v93 token-cost arm. The postgres twin is
 // `PostgresStore::migrate_v94`.
 pub(super) const MIGRATION_V94_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0078_v94_lifecycle_state_index.sql"
 ));
 
@@ -720,7 +720,7 @@ pub(super) const MIGRATION_V94_SQLITE: &str = include_str!(concat!(
 // rebuild; also inline in the bootstrap SCHEMA const above. The postgres twin
 // is `PostgresStore::migrate_v95`.
 pub(super) const MIGRATION_V95_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0079_v95_attested_write_ledger.sql"
 ));
 
@@ -733,13 +733,13 @@ pub(super) const MIGRATION_V95_SQLITE: &str = include_str!(concat!(
 // history. Additive, idempotent, reversible. The postgres twin is
 // `PostgresStore::migrate_v97`.
 pub(super) const MIGRATION_V97_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0081_v97_agent_pubkey_history.sql"
 ));
 
 // v98 (#3401): canonical namespace for live and archived inbox rows.
 pub(super) const MIGRATION_V98_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0082_v98_canonical_inbox_namespace.sql"
 ));
 
@@ -759,7 +759,7 @@ pub fn migrate_v98(conn: &Connection) -> Result<()> {
 // postgres twin is `PostgresStore::migrate_v99` (a parity mirror of the
 // table; the sync daemon and its `sync_state` live on the sqlite file).
 pub(super) const MIGRATION_V99_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0083_v99_sync_peer_contact.sql"
 ));
 
@@ -787,7 +787,7 @@ pub(super) fn migrate_v103(conn: &Connection) -> Result<()> {
 // `CREATE TABLE IF NOT EXISTS`, idempotent, reversible (NoLoss). The postgres
 // twin is `PostgresStore::migrate_v104`.
 pub(super) const MIGRATION_V105_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0088_v105_action_transition_nonces.sql"
 ));
 
@@ -802,7 +802,7 @@ pub(super) fn migrate_v105(conn: &Connection) -> Result<()> {
 // idempotency key on `memory_notify`. Additive. The postgres twin is
 // `PostgresStore::migrate_v106`.
 pub(super) const MIGRATION_V106_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0089_v106_notify_dedup.sql"
 ));
 

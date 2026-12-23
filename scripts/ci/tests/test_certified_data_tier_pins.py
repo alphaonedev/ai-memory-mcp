@@ -233,6 +233,8 @@ HISTORY_PREFIXES = {
     "docs/evidence/index.html": "index of captured evidence runs, history",
     "docs/bench/": "dated benchmark evidence",
     "migrations/postgres/0045_v88_list_composite_indexes.sql": "applied migrations are immutable",
+    "crates/ai-memory-store-postgres/migrations/postgres/0045_v88_list_composite_indexes.sql":
+        "byte-identical crate-local copy of immutable applied migration for crates.io publish",
     "scripts/ci/tests/test_certified_data_tier_pins.py": "this ratchet names the stale and drifted forms",
     "scripts/test/test_ensure_age_extension_6161.py":
         "tests of the helper's refusal of the stock 1.8.0 build and of its own F4 ratchet name the refused forms",

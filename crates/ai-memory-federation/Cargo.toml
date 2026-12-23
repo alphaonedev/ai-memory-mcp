@@ -1,11 +1,12 @@
 [package]
 name = "ai-memory-federation"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2024"
 rust-version = "1.98"
 authors = ["AlphaOne LLC"]
 license = "Apache-2.0"
-publish = false
+repository = "https://github.com/alphaonedev/ai-memory-mcp"
+homepage = "https://alphaonedev.github.io/ai-memory-mcp/"
 description = "L4a federation protocol, quorum fan-out, push DLQ, receive/sync, signing, identity, and outbound scope for ai-memory"
 
 [features]
@@ -41,14 +42,14 @@ test-with-models = ["ai-memory-core/test-with-models", "ai-memory-security/test-
 vectorlite = ["ai-memory-core/vectorlite", "ai-memory-security/vectorlite", "ai-memory-ml/vectorlite", "ai-memory-sal/vectorlite", "ai-memory-store-sqlite/vectorlite"]
 
 [dependencies]
-ai-memory-a2a = { path = "../ai-memory-a2a" }
-ai-memory-core = { path = "../ai-memory-core", default-features = false }
-ai-memory-ml = { path = "../ai-memory-ml", default-features = false }
-ai-memory-sal = { path = "../ai-memory-sal", default-features = false }
-ai-memory-security = { path = "../ai-memory-security", default-features = false }
-ai-memory-store-postgres = { path = "../ai-memory-store-postgres", default-features = false, optional = true }
-ai-memory-store-sqlite = { path = "../ai-memory-store-sqlite", default-features = false }
-ai-memory-test-support = { path = "../ai-memory-test-support", optional = true }
+ai-memory-a2a = { path = "../ai-memory-a2a", version = "1.0.3" }
+ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", version = "1.0.3", default-features = false }
+ai-memory-ml = { path = "../ai-memory-ml", version = "1.0.3", default-features = false }
+ai-memory-sal = { path = "../ai-memory-sal", version = "1.0.3", default-features = false }
+ai-memory-security = { path = "../ai-memory-security", version = "1.0.3", default-features = false }
+ai-memory-store-postgres = { path = "../ai-memory-store-postgres", version = "1.0.3", default-features = false, optional = true }
+ai-memory-store-sqlite = { path = "../ai-memory-store-sqlite", version = "1.0.3", default-features = false }
+ai-memory-test-support = { path = "../ai-memory-test-support", version = "1.0.3", optional = true }
 anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["json", "tokio", "http1"] }
@@ -74,7 +75,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"]
 uuid = { version = "1", features = ["v4", "v7"] }
 
 [dev-dependencies]
-ai-memory-core = { path = "../ai-memory-core", default-features = false, features = ["test-support"] }
+ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", default-features = false, features = ["test-support"] }
 ai-memory-ml = { path = "../ai-memory-ml", default-features = false, features = ["test-support"] }
 ai-memory-sal = { path = "../ai-memory-sal", default-features = false, features = ["test-support"] }
 ai-memory-security = { path = "../ai-memory-security", default-features = false, features = ["test-support"] }

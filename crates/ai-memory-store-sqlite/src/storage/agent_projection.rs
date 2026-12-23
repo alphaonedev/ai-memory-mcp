@@ -240,7 +240,7 @@ pub fn sanitized_projected(conn: &Connection, mem: &Memory) -> Result<Option<Mem
 // version-stamp no-op: its BEFORE trigger corrects NEW and its tsvector is a
 // generated column, so it cannot drift).
 const MIGRATION_V102_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0086_v102_fts_projection_guard.sql"
 ));
 
@@ -271,7 +271,7 @@ mod tests {
     use super::*;
 
     const V97_SQLITE: &str = include_str!(concat!(
-        env!("AI_MEMORY_WORKSPACE_ROOT"),
+        env!("CARGO_MANIFEST_DIR"),
         "/migrations/sqlite/0081_v97_agent_pubkey_history.sql"
     ));
 

@@ -325,7 +325,7 @@ pub fn a2a_task_transition(
 // binding. Additive `CREATE TABLE IF NOT EXISTS`, idempotent, NoLoss. The
 // postgres twin is `PostgresStore::migrate_v101`.
 const MIGRATION_V101_SQLITE: &str = include_str!(concat!(
-    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    env!("CARGO_MANIFEST_DIR"),
     "/migrations/sqlite/0085_v101_a2a_tasks.sql"
 ));
 

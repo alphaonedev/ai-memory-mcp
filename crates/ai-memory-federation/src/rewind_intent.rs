@@ -573,7 +573,25 @@ async fn broadcast_control_body(
         }
     }
 
-    drop(joins);
+    // Drain remaining cross-continent peers in the background after quorum is
+    // met rather than dropping `PeerTasks` (whose `JoinSet::drop` aborts every
+    // still-in-flight push — leaving non-quorum regions un-stopped on
+    // `fleet_record_stop` and un-rewound on `rewind_intent`).
+    if !joins.is_empty() {
+        let surface = surface.to_string();
+        let target_id = target_id.to_string();
+        tokio::spawn(async move {
+            while let Some(res) = joins.join_next().await {
+                if let Ok((peer_id, AckOutcome::Fail(reason) | AckOutcome::Throttled(reason))) = res
+                {
+                    tracing::warn!(
+                        "federation: post-quorum {surface} peer {peer_id} did not ack {target_id}: {reason}"
+                    );
+                }
+            }
+        });
+    }
+
     Arc::try_unwrap(tracker)
         .map_err(|_| QuorumError::LocalWriteFailed {
             detail: "fleet control tracker arc still referenced".to_string(),

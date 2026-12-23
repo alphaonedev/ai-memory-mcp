@@ -865,3 +865,77 @@ async fn namespace_meta_clear_quorum_partition_minority_fails() {
     let err = finalise_quorum(&tracker).unwrap_err();
     assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
 }
+
+/// Regression proof (v1.0.3 3-continent DO V&V): `broadcast_fleet_record_stop_quorum`
+/// and `broadcast_rewind_intent_quorum` MUST detach and drain remaining peers
+/// after quorum (`W=2`) is met rather than dropping `PeerTasks` and aborting
+/// slower cross-continent peers in flight.
+#[tokio::test]
+async fn fleet_record_stop_and_rewind_intent_detach_and_drain_all_peers_after_quorum() {
+    use crate::rewind_intent::{
+        FleetRecordStopAction, SignedFleetRecordStop, SignedRewindIntent,
+        broadcast_fleet_record_stop_quorum, broadcast_rewind_intent_quorum,
+    };
+    use ed25519_dalek::SigningKey;
+
+    let key = SigningKey::from_bytes(&[77u8; 32]);
+
+    // 1. SignedFleetRecordStop: local + fast peer meet W=2 immediately; both
+    // slow peers (SlowAck + SlowFail) must still run to completion via the
+    // detached post-quorum drain task.
+    let (url_fast, c_fast) = spawn_mock_peer(MockBehaviour::Ack).await;
+    let (url_slow_ack, c_slow_ack) = spawn_mock_peer(MockBehaviour::SlowAck).await;
+    let (url_slow_fail, c_slow_fail) = spawn_mock_peer(MockBehaviour::SlowFail).await;
+    let cfg = build_config(vec![url_fast, url_slow_ack, url_slow_fail], 2, 2000);
+    let stop = SignedFleetRecordStop::sign(
+        &key,
+        "ai:node-nyc1".to_string(),
+        FleetRecordStopAction::Engage,
+        false,
+        "3-continent emergency brake".to_string(),
+        "ai:fed-admin".to_string(),
+    );
+    let tracker = broadcast_fleet_record_stop_quorum(&cfg, &stop)
+        .await
+        .unwrap();
+    assert!(finalise_quorum(&tracker).is_ok());
+    for _ in 0..40 {
+        if c_fast.load(Ordering::Relaxed) >= 1
+            && c_slow_ack.load(Ordering::Relaxed) >= 1
+            && c_slow_fail.load(Ordering::Relaxed) >= 1
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(c_fast.load(Ordering::Relaxed), 1);
+    assert_eq!(c_slow_ack.load(Ordering::Relaxed), 1);
+    assert_eq!(c_slow_fail.load(Ordering::Relaxed), 1);
+
+    // 2. SignedRewindIntent shares `broadcast_control_body`: verify the same
+    // post-quorum detach delivers to all slow peers.
+    let (r_fast, rc_fast) = spawn_mock_peer(MockBehaviour::Ack).await;
+    let (r_slow, rc_slow) = spawn_mock_peer(MockBehaviour::SlowAck).await;
+    let cfg_r = build_config(vec![r_fast, r_slow], 2, 2000);
+    let intent = SignedRewindIntent::sign(
+        &key,
+        "ai:node-nyc1".to_string(),
+        "mem-poison-root".to_string(),
+        8,
+        true,
+        "cascade containment".to_string(),
+        "ai:fed-admin".to_string(),
+    );
+    let r_tracker = broadcast_rewind_intent_quorum(&cfg_r, &intent)
+        .await
+        .unwrap();
+    assert!(finalise_quorum(&r_tracker).is_ok());
+    for _ in 0..40 {
+        if rc_fast.load(Ordering::Relaxed) >= 1 && rc_slow.load(Ordering::Relaxed) >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(rc_fast.load(Ordering::Relaxed), 1);
+    assert_eq!(rc_slow.load(Ordering::Relaxed), 1);
+}

@@ -1,12 +1,16 @@
 [package]
-name = "ai-memory-core"
-version = "1.0.2"
+name = "ai-memory-mcp-core"
+version = "1.0.3"
 edition = "2024"
 rust-version = "1.98"
 authors = ["AlphaOne LLC"]
 license = "Apache-2.0"
-publish = false
+repository = "https://github.com/alphaonedev/ai-memory-mcp"
+homepage = "https://alphaonedev.github.io/ai-memory-mcp/"
 description = "L0 pure domain models, DTOs, errors, validation, visibility, profiles, receipts, and leaf utilities for ai-memory"
+
+[lib]
+name = "ai_memory_core"
 
 [features]
 default = ["sqlite-bundled"]

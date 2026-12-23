@@ -194,7 +194,7 @@ SINGLE_SOURCE_FILES = [CERT_REL, "docs/federation.md", "SECURITY.md",
 # The CHANGELOG gate stops at the first line that starts with this heading (U+2014 em dash).
 STOP_HEADING = "## [0.10.0] — 2026-07-12"
 GATED_RELEASE_HEADING = "## [1.0.0] — 2026-12-08"
-GATED_RELEASE_HEADINGS = ("## [1.0.2] — 2026-12-17", "## [1.0.1] — 2026-12-15", GATED_RELEASE_HEADING)
+GATED_RELEASE_HEADINGS = ("## [1.0.3] — 2026-12-23", "## [1.0.2] — 2026-12-17", "## [1.0.1] — 2026-12-15", GATED_RELEASE_HEADING)
 # Measured refused characters that are legitimate: {path: {code point: count}}. U+FE0F is the
 # emoji presentation selector, U+03BC the NFKC form of the micro sign, U+03A3 a summation sign.
 # Round 12 measured zero Zs (other than U+0020), Zl, Zp and Cc (other than tab and line feed)
@@ -3252,7 +3252,7 @@ class CertificationScope8262(unittest.TestCase):
         idx = [i for i, p in enumerate(paras) if ANCHOR in p]
         self.assertEqual(len(idx), 1)
         # U+2014 em dash, written as an escape: the README heading uses it.
-        self.assertTrue(paras[idx[0] - 1].startswith("**v1.0.2 — current release.**"))
+        self.assertTrue(paras[idx[0] - 1].startswith("**v1.0.3 — current release.**"))
 
     def test_pointer_sentence_quoted_in_every_pointer_file(self):
         for rel in POINTER_SENTENCE_FILES:
