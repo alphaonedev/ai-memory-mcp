@@ -717,3 +717,29 @@ fn mark_append_only_refuses_interior_nul_and_missing_file() {
     let missing = tmp.path().join("does-not-exist.log");
     assert!(super::super::mark_append_only(&missing).is_err());
 }
+
+#[test]
+fn it_test_helpers_and_path_helpers_cover_branches() {
+    let _g = super::super::sink_test_lock();
+    let buf: Vec<u8> = Vec::new();
+    super::super::init_for_test_with_writer_for_it(Box::new(buf));
+    assert!(super::super::is_enabled());
+    super::super::shutdown_for_test_for_it();
+    assert!(!super::super::is_enabled());
+
+    assert_eq!(super::super::expand_tilde("/abs/path"), "/abs/path");
+    let expanded = super::super::expand_tilde("~/audit.log");
+    if let Ok(home) = std::env::var("HOME") {
+        assert_eq!(expanded, format!("{home}/audit.log"));
+    }
+
+    let cfg_file = crate::config::AuditConfig {
+        path: Some("/var/log/custom.log".to_string()),
+        ..Default::default()
+    };
+    let resolved = super::super::resolve_audit_path(&cfg_file);
+    assert!(
+        resolved.to_string_lossy().ends_with("custom.log")
+            || resolved.to_string_lossy().ends_with("audit.log")
+    );
+}

@@ -88,3 +88,6 @@ impl QuorumNotMetPayload {
         }
     }
 }
+
+#[cfg(test)]
+mod quorum_tests;

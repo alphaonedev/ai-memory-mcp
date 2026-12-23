@@ -408,3 +408,10 @@ fn signal_payloads_round_trip() {
     assert!(ackback.to_agent.is_none());
     assert_eq!(ackback.acknowledged_at, 1_700_000_000);
 }
+
+#[test]
+fn governance_outcome_as_str_matches_serde_labels() {
+    assert_eq!(GovernanceOutcome::Allow.as_str(), "allow");
+    assert_eq!(GovernanceOutcome::Deny.as_str(), "deny");
+    assert_eq!(GovernanceOutcome::Ask.as_str(), "ask");
+}

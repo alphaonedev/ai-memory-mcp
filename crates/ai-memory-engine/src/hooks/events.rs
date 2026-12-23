@@ -250,6 +250,18 @@ pub enum GovernanceOutcome {
     Ask,
 }
 
+impl GovernanceOutcome {
+    /// Canonical snake_case wire label matching the serde representation.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Deny => "deny",
+            Self::Ask => "ask",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GovernanceDecision {
     pub namespace: String,

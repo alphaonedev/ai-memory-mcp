@@ -156,9 +156,9 @@ lookup_pct() {
   local mod_on_disk=0
   if [[ "$p" == crates/* || "$p" == src/* ]]; then
     is_rel=1
-    if [[ "$p" == *.rs && "$p" != */mod.rs && -f "${REPO_ROOT}/${p%.rs}/mod.rs" ]]; then
+    if [[ "$p" == *.rs && "$p" != */mod.rs && "$p" != crates/*/src/lib.rs && -f "${REPO_ROOT}/${p%.rs}/mod.rs" ]]; then
       mod_on_disk=1
-    elif [[ "$p" == */mod.rs && -f "${REPO_ROOT}/${p}" ]]; then
+    elif [[ ( "$p" == */mod.rs || "$p" == crates/*/src/lib.rs ) && -f "${REPO_ROOT}/${p}" ]]; then
       mod_on_disk=1
     fi
   else
@@ -197,13 +197,17 @@ lookup_pct() {
       exact_n = 0;
       exact_root = "";
       dir_root_n = 0;
-      is_rs = (p ~ /\.rs$/ && p !~ /(^|\/)mod\.rs$/);
-      is_dir_mod = (p ~ /\/mod\.rs$/);
+      is_crate_lib = (is_rel == 1 && p ~ /^crates\/[^\/]+\/src\/lib\.rs$/);
+      is_rs = (p ~ /\.rs$/ && p !~ /(^|\/)mod\.rs$/ && !is_crate_lib);
+      is_dir_mod = (p ~ /\/mod\.rs$/ || is_crate_lib);
       dir_prefix = "";
       stem = p;
       if (is_rs) {
         sub(/\.rs$/, "", stem);
         dir_prefix = stem "/";
+      } else if (is_crate_lib) {
+        dir_prefix = p;
+        sub(/lib\.rs$/, "", dir_prefix);
       } else if (is_dir_mod) {
         dir_prefix = p;
         sub(/mod\.rs$/, "", dir_prefix);

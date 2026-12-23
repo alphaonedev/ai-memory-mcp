@@ -205,6 +205,56 @@ class SplitModuleAggregationTests(unittest.TestCase):
         self.assertEqual(res_mod.returncode, 0, res_mod.stdout + res_mod.stderr)
         self.assertIn("PER-MODULE: 1 pass, 0 fail, 0 warn", res_mod.stdout)
 
+    def test_h_workspace_crate_lib_rs_aggregates_crate_src_excluding_tracked(self) -> None:
+        # Pure re-export workspace crate root `crates/<crate>/src/lib.rs` behaves
+        # identically to `*/mod.rs`: aggregates untracked files under
+        # `crates/<crate>/src/**/*.rs` while excluding tracked descendants.
+        with tempfile.TemporaryDirectory(dir=_scratch_root()) as td:
+            root = Path(td)
+            cov_dir = root / "coverage"
+            cov_dir.mkdir(parents=True)
+            script = cov_dir / "check-thresholds.sh"
+            shutil.copy2(SCRIPT_SRC, script)
+
+            lib_rs = root / "crates" / "ai-memory-fed" / "src" / "lib.rs"
+            lib_rs.parent.mkdir(parents=True, exist_ok=True)
+            lib_rs.write_text("pub mod peer;\npub mod helper;\n", encoding="utf-8")
+
+            thresholds = cov_dir / "thresholds.toml"
+            thresholds.write_text(
+                'min_line_coverage = 90.0\n[modules]\n'
+                '"crates/ai-memory-fed/src/lib.rs" = 90\n'
+                '"crates/ai-memory-fed/src/peer.rs" = 90\n',
+                encoding="utf-8",
+            )
+            cov_json = cov_dir / "cov.json"
+            payload = {
+                "data": [
+                    {
+                        "totals": {"lines": {"percent": 95.0}},
+                        "files": [
+                            {
+                                "filename": str(root / "crates/ai-memory-fed/src/helper.rs"),
+                                "summary": {"lines": {"covered": 92, "count": 100, "percent": 92.0}},
+                            },
+                            {
+                                "filename": str(root / "crates/ai-memory-fed/src/peer.rs"),
+                                "summary": {"lines": {"covered": 95, "count": 100, "percent": 95.0}},
+                            },
+                        ],
+                    }
+                ]
+            }
+            cov_json.write_text(json.dumps(payload), encoding="utf-8")
+            res = subprocess.run(
+                ["bash", str(script), str(thresholds), str(cov_json)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("PER-MODULE: 2 pass, 0 fail, 0 warn", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2320,7 +2320,9 @@ NEXTEST_PINNED_OVERRIDES = (
     ),
     (
         "[[profile.ci-pg-pool.overrides]]\n"
-        "filter = 'all()'\n"
+        "filter = 'binary(it_pg_pool_core) | binary(it_pg_pool_federation) | "
+        "binary(it_pg_pool_governance) | binary(it_pg_pool_kg_engine) | "
+        "binary(it_pg_pool_parity) | binary(it_pg_pool_protocol)'\n"
         "test-group = 'pg-pool'"
     ),
     (
@@ -2343,12 +2345,16 @@ NEXTEST_PINNED_OVERRIDES = (
     ),
     (
         "[[profile.ci-pg-pool.scripts]]\n"
-        "filter = 'all()'\n"
+        "filter = 'binary(it_pg_pool_core) | binary(it_pg_pool_federation) | "
+        "binary(it_pg_pool_governance) | binary(it_pg_pool_kg_engine) | "
+        "binary(it_pg_pool_parity) | binary(it_pg_pool_protocol)'\n"
         "run-wrapper = 'pg-pool-slot'"
     ),
     (
         "[[profile.ci-pg-pool-macos.overrides]]\n"
-        "filter = 'all()'\n"
+        "filter = 'binary(it_pg_pool_core) | binary(it_pg_pool_federation) | "
+        "binary(it_pg_pool_governance) | binary(it_pg_pool_kg_engine) | "
+        "binary(it_pg_pool_parity) | binary(it_pg_pool_protocol)'\n"
         "test-group = 'pg-pool-macos'"
     ),
     (
@@ -2371,7 +2377,9 @@ NEXTEST_PINNED_OVERRIDES = (
     ),
     (
         "[[profile.ci-pg-pool-macos.scripts]]\n"
-        "filter = 'all()'\n"
+        "filter = 'binary(it_pg_pool_core) | binary(it_pg_pool_federation) | "
+        "binary(it_pg_pool_governance) | binary(it_pg_pool_kg_engine) | "
+        "binary(it_pg_pool_parity) | binary(it_pg_pool_protocol)'\n"
         "run-wrapper = 'pg-pool-slot'"
     ),
 )

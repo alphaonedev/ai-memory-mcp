@@ -132,7 +132,7 @@ final-status-level = "flaky"
 test-threads = 10
 
 [[profile.ci-pg-pool.overrides]]
-filter = 'all()'
+filter = 'binary(it_pg_pool_core) | binary(it_pg_pool_federation) | binary(it_pg_pool_governance) | binary(it_pg_pool_kg_engine) | binary(it_pg_pool_parity) | binary(it_pg_pool_protocol)'
 test-group = 'pg-pool'
 
 [[profile.ci-pg-pool.overrides]]
@@ -149,7 +149,7 @@ threads-required = 'num-test-threads'
 slow-timeout = { period = "180s", terminate-after = 4 }
 
 [[profile.ci-pg-pool.scripts]]
-filter = 'all()'
+filter = 'binary(it_pg_pool_core) | binary(it_pg_pool_federation) | binary(it_pg_pool_governance) | binary(it_pg_pool_kg_engine) | binary(it_pg_pool_parity) | binary(it_pg_pool_protocol)'
 run-wrapper = 'pg-pool-slot'
 
 [profile.ci-pg-pool-macos]
@@ -161,7 +161,7 @@ final-status-level = "flaky"
 test-threads = 6
 
 [[profile.ci-pg-pool-macos.overrides]]
-filter = 'all()'
+filter = 'binary(it_pg_pool_core) | binary(it_pg_pool_federation) | binary(it_pg_pool_governance) | binary(it_pg_pool_kg_engine) | binary(it_pg_pool_parity) | binary(it_pg_pool_protocol)'
 test-group = 'pg-pool-macos'
 
 [[profile.ci-pg-pool-macos.overrides]]
@@ -178,5 +178,5 @@ threads-required = 'num-test-threads'
 slow-timeout = { period = "180s", terminate-after = 4 }
 
 [[profile.ci-pg-pool-macos.scripts]]
-filter = 'all()'
+filter = 'binary(it_pg_pool_core) | binary(it_pg_pool_federation) | binary(it_pg_pool_governance) | binary(it_pg_pool_kg_engine) | binary(it_pg_pool_parity) | binary(it_pg_pool_protocol)'
 run-wrapper = 'pg-pool-slot'

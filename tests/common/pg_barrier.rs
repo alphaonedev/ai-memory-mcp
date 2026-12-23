@@ -294,7 +294,7 @@ fn drop_scratch_blocking(url: &str, name: &str) {
         // while async pool connections finish closing.
         let sql = format!("DROP DATABASE IF EXISTS {}", quote_ident(name));
         let mut last_err: Option<String> = None;
-        for attempt in 0..5 {
+        for attempt in 0..15 {
             let dropped =
                 tokio::time::timeout(GUARD_IO_BOUND, sqlx::query(&sql).execute(&mut conn)).await;
             match dropped {
@@ -308,7 +308,7 @@ fn drop_scratch_blocking(url: &str, name: &str) {
                     break;
                 }
             }
-            if attempt < 4 {
+            if attempt < 14 {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
         }
