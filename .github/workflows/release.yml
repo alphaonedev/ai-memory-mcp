@@ -1008,13 +1008,13 @@ jobs:
           transient_failures=0
           for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18; do
             if output=$(cargo publish --workspace --locked 2>&1); then
-              echo "::notice::crates.io workspace publish succeeded on attempt $attempt"
+              echo "::notice::crates.io publish succeeded on attempt $attempt"
               echo "$output" | tail -20
               exit 0
             fi
             echo "$output" | tail -30
             if echo "$output" | grep -qiE "status 429|too many new crates|Please try again after"; then
-              echo "::warning::crates.io new-crate rate limit hit on attempt $attempt — waiting 615s before resuming workspace publish"
+              echo "::warning::crates.io new-crate rate limit hit — waiting 615s before resuming workspace publish"
               sleep 615
               continue
             fi
@@ -1024,11 +1024,11 @@ jobs:
             fi
             transient_failures=$((transient_failures + 1))
             if [ "$transient_failures" -lt 3 ]; then
-              echo "::warning::crates.io publish failed on transient attempt $transient_failures — retrying after 30s"
+              echo "::warning::crates.io publish failed on attempt $attempt — retrying after 30s"
               sleep 30
               continue
             fi
-            echo "::error::crates.io publish failed after $transient_failures transient errors"
+            echo "::error::crates.io publish failed after 3 transient errors"
             exit 1
           done
           echo "::error::crates.io workspace publish exhausted all 18 attempts"

@@ -66,6 +66,10 @@ pub(super) enum MockBehaviour {
     Ack,
     Fail,
     Hang,
+    /// Sleep briefly then return HTTP 200 — a cross-continent straggler that
+    /// resolves to an Ack AFTER quorum is met, proving post-quorum detach
+    /// delivers to every peer rather than aborting in-flight pushes.
+    SlowAck,
     /// Sleep briefly then return HTTP 500 — a straggler that resolves to a
     /// failure AFTER quorum is met, so the post-quorum detach task
     /// processes a `Fail` outcome (#1718 inner-detach coverage).
@@ -100,6 +104,13 @@ pub(super) async fn mock_handler(
         MockBehaviour::Hang => {
             tokio::time::sleep(Duration::from_secs(10)).await;
             (StatusCode::OK, AxumJson(serde_json::json!({"applied":1})))
+        }
+        MockBehaviour::SlowAck => {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            (
+                StatusCode::OK,
+                AxumJson(serde_json::json!({"applied":1,"noop":0,"skipped":0})),
+            )
         }
         MockBehaviour::SlowFail => {
             tokio::time::sleep(Duration::from_millis(30)).await;
