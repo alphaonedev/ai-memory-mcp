@@ -1597,7 +1597,12 @@ RESOLVED_PR_COMMANDS: dict[tuple[str, str, str], tuple[str | None, str]] = {
         ("report call: --no-clean reuses the first call's instrumented build, and --lib with the "
         "same features is a subset of --lib --tests")),
     ("coverage.yml", "coverage-shard",
-     'cargo llvm-cov report --locked --json --output-path "coverage/cov-shard-${{ matrix.shard }}.json"'): (
+     ('cargo llvm-cov report --locked '
+      '-p ai-memory -p ai-memory-a2a -p ai-memory-core -p ai-memory-engine '
+      '-p ai-memory-federation -p ai-memory-ffi -p ai-memory-http -p ai-memory-mcp '
+      '-p ai-memory-ml -p ai-memory-sal -p ai-memory-security '
+      '-p ai-memory-store-postgres -p ai-memory-store-sqlite -p ai-memory-test-support '
+      '--json --output-path "coverage/cov-shard-${{ matrix.shard }}.json"')): (
         None,
         "report-only: exports JSON from profraw + already-compiled instrumented binaries; builds nothing"),
 }
