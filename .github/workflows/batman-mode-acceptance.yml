@@ -47,14 +47,14 @@ on:
   pull_request:
     branches: [main, develop, "release/**", "feat/**", "rehearsal/**", "chain/**"]
     paths:
-      - 'src/governance/**'
+      - 'crates/ai-memory-governance/src/**'
       - 'src/cli/rules.rs'
       - 'src/cli/namespace.rs'
       - 'src/cli/mod.rs'
       - 'src/daemon_runtime.rs'
       - 'src/daemon_runtime/**'
-      - 'src/mcp/tools/namespace.rs'
-      - 'src/mcp/tools/persona.rs'
+      - 'crates/ai-memory-mcp/src/tools/namespace.rs'
+      - 'crates/ai-memory-mcp/src/tools/persona.rs'
       - 'crates/**'
       - 'scripts/install-batman-active.sh'
       - 'scripts/batman-mode-acceptance.sh'

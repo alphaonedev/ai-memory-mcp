@@ -45,7 +45,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
-use ai_memory::identity::keypair as kp_mod;
+use ai_memory_security::identity::keypair as kp_mod;
 
 /// Process-global async mutex — the funnel reads env vars this test mutates.
 static ENV_LOCK: Mutex<()> = Mutex::const_new(());

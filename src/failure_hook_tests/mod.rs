@@ -41,6 +41,11 @@ fn assert_child(output: &std::process::Output) {
 #[test]
 fn active_sqlite_7029() {
     if let Ok(mode) = std::env::var(MODE_ENV) {
+        #[cfg(feature = "test-support")]
+        ai_memory_store_sqlite::test_hooks::set_fail_before_signed_commit_hook(
+            crate::recover::durability::fail_before_signed_commit_decision,
+            crate::recover::durability::INJECTED_BEFORE_SIGNED_COMMIT_MSG,
+        );
         let path = std::env::var(DB_ENV).expect("private DB path");
         let conn = crate::db::open(std::path::Path::new(&path)).expect(ERR_PRIVATE_SQLITE);
         let auto = std::env::var(AUTO_ENV).expect("funnel") == "1";
@@ -104,6 +109,13 @@ fn active_sqlite_7029() {
 #[test]
 fn active_clock_7029() {
     if std::env::var_os(MODE_ENV).is_some() {
+        #[cfg(feature = "test-support")]
+        ai_memory_store_sqlite::test_hooks::set_eval_clock_at_hook(crate::eval_clock::at);
+        #[cfg(all(feature = "sal-postgres", feature = "test-support"))]
+        ai_memory_store_postgres::test_hooks::set_eval_clock_hooks(
+            crate::eval_clock::at,
+            crate::eval_clock::pg_now_sql,
+        );
         let expected: i64 = std::env::var(EXPECT_ENV)
             .expect(ERR_EXPECTED_OFFSET)
             .parse()
@@ -158,6 +170,17 @@ fn active_postgres_7029() {
         runtime.block_on(async {
             let url = std::env::var(OWNED_PG_URL_ENV).expect(ERR_OWNED_PG_URL);
             let store = scenarios::pg::fault_pg_connect_owned(&url).await;
+            #[cfg(feature = "test-support")]
+            {
+                ai_memory_store_postgres::test_hooks::set_eval_clock_hooks(
+                    crate::eval_clock::at,
+                    crate::eval_clock::pg_now_sql,
+                );
+                ai_memory_store_postgres::test_hooks::set_fail_before_signed_commit_hook(
+                    crate::recover::durability::fail_before_signed_commit_decision,
+                    crate::recover::durability::INJECTED_BEFORE_SIGNED_COMMIT_MSG,
+                );
+            }
             if mode == "armed" {
                 assert_eq!(scenarios::pg::fault_pg_counts(&store).await, (0, 0, 0));
                 let snapshot = scenarios::pg::fault_pg_snapshot(&store).await;

@@ -216,15 +216,23 @@ HEREDOC_RE = re.compile(r"<<(-?)[ \t]*(?:(['\"])([A-Za-z_]\w*)\2|\\?([A-Za-z_]\w
 def _resolve_rust_str_const(mod_path: str, const_name: str) -> Optional[str]:
     """Resolve `pub const <const_name>: &str = "..."` from the crate module file under the source tree."""
     rel = mod_path.replace("::", "/")
+    rel_tail = "/".join(rel.split("/")[1:]) if "/" in rel else ""
     pat = re.compile(
         r'\bpub(?:\([^)]*\))?\s+const\s+' + re.escape(const_name) + r'\s*:\s*&str\s*=\s*"([^"]+)"'
     )
-    src_dir = ROOT / "src"
-    for cand in (src_dir / f"{rel}.rs", src_dir / rel / "mod.rs"):
-        if cand.is_file():
-            m = pat.search(cand.read_text(encoding="utf-8"))
-            if m:
-                return m.group(1)
+    roots = [ROOT / "src"]
+    crates_dir = ROOT / "crates"
+    if crates_dir.is_dir():
+        roots.extend(sorted(c / "src" for c in crates_dir.iterdir() if c.is_dir() and (c / "src").is_dir()))
+    for src_dir in roots:
+        cands = [src_dir / f"{rel}.rs", src_dir / rel / "mod.rs"]
+        if rel_tail:
+            cands.extend([src_dir / f"{rel_tail}.rs", src_dir / rel_tail / "mod.rs"])
+        for cand in cands:
+            if cand.is_file():
+                m = pat.search(cand.read_text(encoding="utf-8"))
+                if m:
+                    return m.group(1)
     return None
 
 

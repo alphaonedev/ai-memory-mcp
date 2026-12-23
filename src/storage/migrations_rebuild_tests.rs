@@ -5,8 +5,8 @@
 //! (kept in a dedicated `#[cfg(test)]` submodule for QUAL-10 headroom).
 
 use super::migrations_tests::{current_version, fresh_db_via_migrate, replay_from_v1};
-use super::*;
-use rusqlite::Connection;
+use crate::storage::migrations::*;
+use rusqlite::{Connection, params};
 
 // -----------------------------------------------------------------
 // #3160 (v1.0.0) — FULL-TABLE-REBUILD regression coverage.

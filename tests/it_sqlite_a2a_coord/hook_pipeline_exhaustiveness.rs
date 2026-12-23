@@ -79,7 +79,7 @@ fn arch_7_hook_event_count_matches_documented_22() {
         ALL_HOOK_EVENTS.len(),
         22,
         "ARCH-7 hook event count drift: ALL_HOOK_EVENTS has {} entries; \
-         expected 22 per the v1.0.0 src/hooks/events.rs SSOT (#2758 removed \
+         expected 22 per the v1.0.0 crates/ai-memory-engine/src/hooks/events.rs SSOT (#2758 removed \
          pre_recall + pre_search + the transcript hook family). \
          Update the test when adding or removing a variant.",
         ALL_HOOK_EVENTS.len(),

@@ -1,180 +1,180 @@
 [
   {
-    "path": "src/wake_hub/allowlist_cache.rs",
+    "path": "crates/ai-memory-engine/src/wake_hub/allowlist_cache.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
-    "sha256": "62af22ef38c9eef39cb87b81ae418f7037c1ccf584e568d94385cde9d1bbbdf2"
+    "sha256": "5898552f66d551b9a38fa5cca4f9ad15107edf6c046381c863b84cfb60fc9530"
   },
   {
-    "path": "src/wake_hub/allowlist_reload.rs",
+    "path": "crates/ai-memory-engine/src/wake_hub/allowlist_reload.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
     "sha256": "78945a79acbd8787dc793b4487e423371de9028cf6128aeba89395140b0a5f6c"
   },
   {
-    "path": "src/wake_hub/codec.rs",
+    "path": "crates/ai-memory-engine/src/wake_hub/codec.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
     "sha256": "2d6f0d407fc3c333868179f408a6ef007e0c64a416a73ca17715ef219787ea31"
   },
   {
-    "path": "src/wake_hub/conn.rs",
+    "path": "crates/ai-memory-engine/src/wake_hub/conn.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
     "sha256": "f1dbe3c46236a4a3b98cd5b7915dd2d53943222be110f2e152c3896a56735731"
   },
   {
-    "path": "src/wake_hub/delegation_verifier.rs",
+    "path": "crates/ai-memory-engine/src/wake_hub/delegation_verifier.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
     "sha256": "6b3ec8fe5565033c2e5700cbf086aa01b32c74404f5ea246df765465a5c8e015"
   },
   {
-    "path": "src/wake_hub/frame.rs",
+    "path": "crates/ai-memory-engine/src/wake_hub/frame.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
     "sha256": "f9b8b7a35d36f6d62faf71004d80a6d5263b02f8c6ed58a183f3a26814f156f0"
   },
   {
-    "path": "src/wake_hub/frame/payloads.rs",
+    "path": "crates/ai-memory-engine/src/wake_hub/frame/payloads.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
     "sha256": "e5832e46ef1fc7603c18f1adf3470d8971262e8faeac1ef53c28c292985e6c8d"
   },
   {
-    "path": "src/wake_hub/frame/wire.rs",
+    "path": "crates/ai-memory-engine/src/wake_hub/frame/wire.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
     "sha256": "36b8bbf7d3dc25002f762a1a7f628fcee73f9049d0566e7ef1add1d1a15f79f1"
   },
   {
-    "path": "src/wake_hub/health.rs",
+    "path": "crates/ai-memory-engine/src/wake_hub/health.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
     "sha256": "92ac0e799302acaa61d00d973d1793ead7bc97111cf7c1cd24c75046dccde135"
   },
   {
-    "path": "src/wake_hub/histogram.rs",
+    "path": "crates/ai-memory-engine/src/wake_hub/histogram.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
     "sha256": "b326ac30ace061a180f77269704ac566ee1dbb3acbba58870b8e76d46a5f1228"
   },
   {
-    "path": "src/wake_hub/identity.rs",
+    "path": "crates/ai-memory-engine/src/wake_hub/identity.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
-    "sha256": "9680a73deae4616cd0b94ba5a18e961ab4e8f46e7e5ba7fbe1c146d60689b6e9"
+    "sha256": "5fb85275216b178edd3dd21e940f6e5721d4be003040feb8d31d38e5adb9e561"
   },
   {
-    "path": "src/wake_hub/limits.rs",
+    "path": "crates/ai-memory-engine/src/wake_hub/limits.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
     "sha256": "102d74f039efbebe21186f67c33b09a18b8321f8eb7f4bb373c75eafb56e8dea"
   },
   {
-    "path": "src/wake_hub/metrics.rs",
+    "path": "crates/ai-memory-engine/src/wake_hub/metrics.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
     "sha256": "4c6dbe9844ba1f437e15c9b7db02c4bf2181f9065940f7312dbace559456a009"
   },
   {
-    "path": "src/wake_hub/mod.rs",
+    "path": "crates/ai-memory-engine/src/wake_hub/mod.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
     "sha256": "b2b4c03d5e2fac95e6416e844b2cee48796b8c51f227c5bf2e3573ba80d05da1"
   },
   {
-    "path": "src/wake_hub/pending.rs",
+    "path": "crates/ai-memory-engine/src/wake_hub/pending.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
     "sha256": "d67386992cfe202578cb5e39f9c612f926b1e883d3f18002c5e4bc6eac16fc50"
   },
   {
-    "path": "src/wake_hub/routing.rs",
+    "path": "crates/ai-memory-engine/src/wake_hub/routing.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
     "sha256": "6a9db0a05a56f38262cf044a7390c172efccf985d258f85f415911f667984cff"
   },
   {
-    "path": "src/wake_hub/server.rs",
+    "path": "crates/ai-memory-engine/src/wake_hub/server.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
     "sha256": "04ce96a23d95acee6ad5a29522ece9cfd89d4e8cef496c6b145348ebb10d97ae"
   },
   {
-    "path": "src/wake_hub/snapshot_publish.rs",
+    "path": "crates/ai-memory-engine/src/wake_hub/snapshot_publish.rs",
     "role": "#3971 packaging-internal hand-off of the allowlist snapshot file (no-follow walk, fstat proof, O_EXCL temp, renameat); file plane only, carries no wake content and routes nothing.",
     "mode": "rust-production-tokens",
-    "sha256": "90e1fb88b265e1a0f3310c5e087d205e3f5c4b70887074eb6ed7dd1a022467e7"
+    "sha256": "3f1ad7d3b0319ae8ff6b792831f14bd6fde99f81cb3fe08069031355a463ed96"
   },
   {
-    "path": "src/wake_hub/startup.rs",
+    "path": "crates/ai-memory-engine/src/wake_hub/startup.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
-    "sha256": "b0671b409822027fd665c757b7b289b0d9f33480ae3ef9d30f912a4a38efa592"
+    "sha256": "ccbd3b72969c24caf7ad4fe74d43c99efdaa38eaa004b0a90ec4f3c459c6a01c"
   },
   {
-    "path": "src/wake_client/bundle.rs",
+    "path": "crates/ai-memory-engine/src/wake_client/bundle.rs",
     "role": "Client bundle/session/signal boundary; decode hints and request a read, never write memory.",
     "mode": "rust-production-tokens",
     "sha256": "17e7a94e49a386f47f019b1d9517b66fc0eb02fd0eab2f216052d1e5c387bc93"
   },
   {
-    "path": "src/wake_client/dial.rs",
+    "path": "crates/ai-memory-engine/src/wake_client/dial.rs",
     "role": "Client bundle/session/signal boundary; decode hints and request a read, never write memory.",
     "mode": "rust-production-tokens",
     "sha256": "3f37db63384f871c4ee8c1ce7c1e7404b6e6efa2c58b91d14211bcdff6a1e4ff"
   },
   {
-    "path": "src/wake_client/mod.rs",
+    "path": "crates/ai-memory-engine/src/wake_client/mod.rs",
     "role": "Client bundle/session/signal boundary; decode hints and request a read, never write memory.",
     "mode": "rust-production-tokens",
-    "sha256": "013f98288c7033e5e9cfff090e12587950cdafad5bdea8ad77211c06328da69f"
+    "sha256": "5426ab91ad923e825ca923554496ee4e58586908670aedf1f06400aea0afcdf0"
   },
   {
-    "path": "src/wake_client/mod_tests.rs",
-    "role": "Unit tests extracted verbatim from src/wake_client/mod.rs (#![cfg(test)]); exercises client config, SeqTracker, coalescing, and no-hub backstop; never writes memory.",
+    "path": "crates/ai-memory-engine/src/wake_client/mod_tests.rs",
+    "role": "Unit tests extracted verbatim from crates/ai-memory-engine/src/wake_client/mod.rs (#![cfg(test)]); exercises client config, SeqTracker, coalescing, and no-hub backstop; never writes memory.",
     "mode": "rust-production-tokens",
     "sha256": "eb74ed1ba719fae61723fc6850a1697f044297f22c17663382415aef517058b4"
   },
   {
-    "path": "src/wake_client/session.rs",
+    "path": "crates/ai-memory-engine/src/wake_client/session.rs",
     "role": "Client bundle/session/signal boundary; decode hints and request a read, never write memory.",
     "mode": "rust-production-tokens",
     "sha256": "afd92a09e0bc494fa728b53abeb28cbc494c50baa9c96216e2b39a1eaa5b15dd"
   },
   {
-    "path": "src/wake_client/session/session_tests.rs",
-    "role": "Unit tests split verbatim from src/wake_client/session.rs (#3578/#3641/#3470); cfg(test)-only, no production code.",
+    "path": "crates/ai-memory-engine/src/wake_client/session/session_tests.rs",
+    "role": "Unit tests split verbatim from crates/ai-memory-engine/src/wake_client/session.rs (#3578/#3641/#3470); cfg(test)-only, no production code.",
     "mode": "rust-production-tokens",
     "sha256": "8f6f96f681bc7e43867726743971d324f60abfaa5f2ffed59272f14024cf7b83"
   },
   {
-    "path": "src/wake_sink/boot.rs",
+    "path": "crates/ai-memory-engine/src/wake_sink/boot.rs",
     "role": "Daemon producer boundary; enrolled producer credential and metadata-only bus-to-hub delivery.",
     "mode": "rust-production-tokens",
     "sha256": "5ba11d7be324b68dea989da871b0ce909b8a2499318f6852211d0c1da5372221"
   },
   {
-    "path": "src/wake_sink/in_process.rs",
+    "path": "crates/ai-memory-engine/src/wake_sink/in_process.rs",
     "role": "Daemon producer boundary; enrolled producer credential and metadata-only bus-to-hub delivery.",
     "mode": "rust-production-tokens",
     "sha256": "42292df24015e4524f03e17c7cf1a6c42fe972302299497dc029933699d45d6e"
   },
   {
-    "path": "src/wake_sink/mod.rs",
+    "path": "crates/ai-memory-engine/src/wake_sink/mod.rs",
     "role": "Daemon producer boundary; enrolled producer credential and metadata-only bus-to-hub delivery.",
     "mode": "rust-production-tokens",
     "sha256": "15933df3c33f090e7bb036be7582ee1d43591dfd150c21621fdf273b82b5bb63"
   },
   {
-    "path": "src/wake_sink/producer_identity.rs",
+    "path": "crates/ai-memory-engine/src/wake_sink/producer_identity.rs",
     "role": "Daemon producer boundary; enrolled producer credential and metadata-only bus-to-hub delivery.",
     "mode": "rust-production-tokens",
     "sha256": "0f71cf9153670b6dfc19b6fca50c6923dd3f1755940bb221d46ccc0f67d0db2d"
   },
   {
-    "path": "src/wake_sink/uds.rs",
+    "path": "crates/ai-memory-engine/src/wake_sink/uds.rs",
     "role": "Daemon producer boundary; enrolled producer credential and metadata-only bus-to-hub delivery.",
     "mode": "rust-production-tokens",
     "sha256": "a59b718c88591b2ac619e1d84c760d5cf858e85b1674cb55e80dae5ca4aeacb3"
@@ -186,16 +186,16 @@
     "sha256": "bacdf4dc5c77e10371ccf8ad8ca4df1ec003c99cb7e7353552a1a838c57f8b51"
   },
   {
-    "path": "src/inbox_wake.rs",
+    "path": "crates/ai-memory-engine/src/inbox_wake.rs",
     "role": "Already-committed notify -> content-free bus event -> installed sink; no reverse content-write edge.",
     "mode": "rust-production-tokens",
     "sha256": "7145709a42b0f12327e816c71ba2142aaa3bb65d0eb9a15619c3db6acd34c077"
   },
   {
-    "path": "src/spawn_audit.rs",
+    "path": "crates/ai-memory-security/src/spawn_audit.rs",
     "role": "Explicit exception: audited operator spawn may open the seeded database and append a content-free signed spawn-audit row.",
     "mode": "rust-production-tokens",
-    "sha256": "4ae739a07127b43c483fc6a1ee0f25707b847ea9ac516fd6ede1f44f904a01a0"
+    "sha256": "8781a290b5634a9782df3d8dc41b129ba9058e3e9e12f014e229a64e9fbf32f3"
   },
   {
     "path": "sdk/python/ai_memory/wake.py",

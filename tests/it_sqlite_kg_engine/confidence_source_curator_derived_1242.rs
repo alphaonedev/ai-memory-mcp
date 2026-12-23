@@ -14,8 +14,8 @@
 //!
 //! # The bug
 //!
-//! Pre-#1242 both write sites — `src/persona/mod.rs:397` and
-//! `src/atomisation/mod.rs:599` — minted rows with
+//! Pre-#1242 both write sites — `crates/ai-memory-engine/src/persona/mod.rs:397` and
+//! `crates/ai-memory-engine/src/atomisation/mod.rs:599` — minted rows with
 //! `ConfidenceSource::CallerProvided` even though the value on the
 //! row was engine-derived (persona pins `confidence = 1.0` per the
 //! QW-2 brief; atoms inherit the parent's `confidence` from

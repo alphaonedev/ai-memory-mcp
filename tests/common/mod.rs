@@ -1041,6 +1041,16 @@ impl std::fmt::Display for WaitForReadyError {
 
 impl std::error::Error for WaitForReadyError {}
 
+/// Assert process-wide `LINEAGE_DAG` is OFF before running a reader test
+/// that expects legacy `reflects_on` edge semantics (#3577 / #10749).
+pub fn assert_no_lineage_dag() {
+    assert!(
+        !ai_memory::config::lineage_dag_enabled(),
+        "#3577: LINEAGE_DAG must be OFF for this reader; a sibling test leaked \
+         the process-global flag"
+    );
+}
+
 #[cfg(test)]
 mod wait_for_ready_tests {
     use super::{DAEMON_READY_TIMEOUT, WaitForReadyError, wait_for_http_ready};

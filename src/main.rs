@@ -1301,6 +1301,17 @@ mod tests {
     /// requirement the generator cannot infer.
     const ARGV_OVERRIDES: &[(&str, &[&str])] = &[
         ("completions", &["completions", "bash"]),
+        (
+            "notify",
+            &[
+                "notify",
+                "--target-agent-id",
+                "x",
+                "--title",
+                "x",
+                "--stdin",
+            ],
+        ),
         ("reown", &["reown", "--all-namespaces", "--to", "ai:x"]),
         (
             "migrate",

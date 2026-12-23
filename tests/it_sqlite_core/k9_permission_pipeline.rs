@@ -20,9 +20,7 @@
 use ai_memory::config::PermissionsMode;
 use ai_memory::hooks::decision::{HookDecision, ModifyPayload};
 use ai_memory::hooks::events::MemoryDelta;
-use ai_memory::permissions::{
-    Decision, Op, PermissionContext, PermissionRule, Permissions, RuleDecision,
-};
+use ai_memory::permissions::{Decision, Op, PermissionContext, PermissionRule, RuleDecision};
 
 fn ctx(op: Op, ns: &str, agent: &str) -> PermissionContext {
     PermissionContext {
@@ -61,7 +59,7 @@ fn k9_rule_deny_short_circuits() {
         RuleDecision::Deny,
         Some("ai agents may not write to secrets"),
     )];
-    let d = Permissions::evaluate_with(
+    let d = ai_memory::hooks::permission_eval::evaluate_permissions_with(
         &ctx(Op::MemoryStore, "secrets/api", "ai:claude"),
         &[],
         &rules,
@@ -90,7 +88,7 @@ fn k9_rule_allow_returns_allow() {
         RuleDecision::Allow,
         None,
     )];
-    let d = Permissions::evaluate_with(
+    let d = ai_memory::hooks::permission_eval::evaluate_permissions_with(
         &ctx(Op::MemoryStore, "public/blog", "human:alice"),
         &[],
         &rules,
@@ -115,7 +113,7 @@ fn k9_hook_deny_overrides_rule_allow() {
         reason: "PII scan failed".into(),
         code: 451,
     };
-    let d = Permissions::evaluate_with(
+    let d = ai_memory::hooks::permission_eval::evaluate_permissions_with(
         &ctx(Op::MemoryStore, "public/blog", "human:alice"),
         &[hook],
         &rules,
@@ -141,7 +139,7 @@ fn k9_mode_default_fallback_when_no_source_speaks() {
         PermissionsMode::Advisory,
         PermissionsMode::Off,
     ] {
-        let d = Permissions::evaluate_with(
+        let d = ai_memory::hooks::permission_eval::evaluate_permissions_with(
             &ctx(Op::MemoryStore, "global", "human:alice"),
             &[],
             &[],
@@ -164,7 +162,7 @@ fn k9_hook_modify_returns_modify_with_delta() {
     let hook = HookDecision::Modify(ModifyPayload {
         delta: delta.clone(),
     });
-    let d = Permissions::evaluate_with(
+    let d = ai_memory::hooks::permission_eval::evaluate_permissions_with(
         &ctx(Op::MemoryStore, "public/blog", "human:alice"),
         &[hook],
         &[],
@@ -192,7 +190,7 @@ fn k9_ask_escalates_to_deny_under_enforce() {
         RuleDecision::Ask,
         Some("delete from sensitive/* requires approval"),
     )];
-    let d = Permissions::evaluate_with(
+    let d = ai_memory::hooks::permission_eval::evaluate_permissions_with(
         &ctx(Op::MemoryDelete, "sensitive/audit", "ai:bot"),
         &[],
         &rules,
@@ -226,7 +224,7 @@ fn k9_ask_surfaces_under_advisory_mode() {
         RuleDecision::Ask,
         Some("consolidating sensitive memories needs review"),
     )];
-    let d = Permissions::evaluate_with(
+    let d = ai_memory::hooks::permission_eval::evaluate_permissions_with(
         &ctx(Op::MemoryConsolidate, "sensitive/notes", "human:alice"),
         &[],
         &rules,
@@ -257,7 +255,7 @@ fn k9_longest_pattern_wins_specificity() {
             Some("specific deny beats catch-all allow"),
         ),
     ];
-    let d = Permissions::evaluate_with(
+    let d = ai_memory::hooks::permission_eval::evaluate_permissions_with(
         &ctx(Op::MemoryStore, "secrets/api/v1", "ai:bot"),
         &[],
         &rules,
@@ -310,7 +308,7 @@ fn k9_modify_cannot_escalate_into_denied_namespace() {
             ..Default::default()
         },
     });
-    let d = Permissions::evaluate_with(
+    let d = ai_memory::hooks::permission_eval::evaluate_permissions_with(
         &ctx(Op::MemoryStore, "public/blog", "ai:claude"),
         &[hook],
         &rules,
@@ -348,7 +346,7 @@ fn k9_modify_into_allowed_namespace_still_succeeds() {
             ..Default::default()
         },
     });
-    let d = Permissions::evaluate_with(
+    let d = ai_memory::hooks::permission_eval::evaluate_permissions_with(
         &ctx(Op::MemoryStore, "public/blog", "ai:claude"),
         &[hook],
         &rules,
@@ -376,7 +374,7 @@ fn k9_off_mode_skips_entire_pipeline() {
         RuleDecision::Deny,
         Some("would-deny"),
     )];
-    let d = Permissions::evaluate_with(
+    let d = ai_memory::hooks::permission_eval::evaluate_permissions_with(
         &ctx(Op::MemoryArchive, "secrets/api", "ai:claude"),
         &[],
         &rules,
@@ -406,7 +404,7 @@ fn k9_link_actor_system_vs_signing_identity_diverges_3051() {
 
     // Rung 1 — no keypair: storage evaluates as "system", which the
     // agent-scoped rule does not match. This is the pre-#3036 CLI behaviour.
-    let system = Permissions::evaluate_with(
+    let system = ai_memory::hooks::permission_eval::evaluate_permissions_with(
         &ctx(Op::MemoryLink, "ns", "system"),
         &[],
         &rules,
@@ -421,7 +419,7 @@ fn k9_link_actor_system_vs_signing_identity_diverges_3051() {
     // Rung 2 — keypair present: storage evaluates as the signing identity,
     // which DOES match, so the same operator rule now denies a CLI link that
     // previously succeeded.
-    let signer = Permissions::evaluate_with(
+    let signer = ai_memory::hooks::permission_eval::evaluate_permissions_with(
         &ctx(Op::MemoryLink, "ns", "ai:linker"),
         &[],
         &rules,

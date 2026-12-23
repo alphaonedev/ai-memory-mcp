@@ -350,15 +350,27 @@ pub(self) fn count_signed_events_of_type(conn: &Connection, event_type: &str) ->
     .unwrap()
 }
 
+#[path = "mod_tests/part_01_tests.rs"]
 mod part_01_tests;
+#[path = "mod_tests/part_02_tests.rs"]
 mod part_02_tests;
+#[path = "mod_tests/part_03_tests.rs"]
 mod part_03_tests;
+#[path = "mod_tests/part_04_tests.rs"]
 mod part_04_tests;
+#[path = "mod_tests/part_05_tests.rs"]
 mod part_05_tests;
+#[path = "mod_tests/part_06_tests.rs"]
 mod part_06_tests;
+#[path = "mod_tests/part_07_tests.rs"]
 mod part_07_tests;
+#[path = "mod_tests/part_08_tests.rs"]
 mod part_08_tests;
+#[path = "mod_tests/part_09_tests.rs"]
 mod part_09_tests;
+#[path = "mod_tests/part_10_tests.rs"]
 mod part_10_tests;
+#[path = "mod_tests/part_11_tests.rs"]
 mod part_11_tests;
+#[path = "mod_tests/part_12_tests.rs"]
 mod part_12_tests;

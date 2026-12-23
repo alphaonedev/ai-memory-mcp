@@ -120,10 +120,12 @@ impl crate::store::MemoryStoreCore for FailingListStore {
         &self,
         ctx: &CallerContext,
         link: &MemoryLink,
-        gates: crate::portability::link_restore::LinkRestoreGates,
-        tally: &mut crate::portability::link_restore::LinkAdmission,
+        gates: crate::store::sal_portability::link_restore_pure::LinkRestoreGates,
+        tally: &mut crate::store::sal_portability::link_restore_pure::LinkAdmission,
         warnings: &mut Vec<String>,
-    ) -> crate::store::StoreResult<crate::portability::link_restore::LinkRestoreOutcome> {
+    ) -> crate::store::StoreResult<
+        crate::store::sal_portability::link_restore_pure::LinkRestoreOutcome,
+    > {
         self.inner
             .restore_link(ctx, link, gates, tally, warnings)
             .await
@@ -170,15 +172,15 @@ impl crate::store::MemoryStoreArchivePortability for FailingListStore {
         &self,
         ctx: &crate::store::CallerContext,
         ids: &[String],
-    ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+    ) -> crate::store::StoreResult<Vec<crate::store::sal_portability_dto::AtomColumnsDto>> {
         self.inner.read_atom_columns(ctx, ids).await
     }
 
     async fn apply_atom_columns(
         &self,
         ctx: &crate::store::CallerContext,
-        entries: &[crate::portability::dto::AtomColumnsDto],
-    ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        entries: &[crate::store::sal_portability_dto::AtomColumnsDto],
+    ) -> crate::store::StoreResult<crate::store::sal_portability_dto::AtomColumnsApplied> {
         self.inner.apply_atom_columns(ctx, entries).await
     }
 
@@ -764,15 +766,16 @@ async fn migrate_archive_noop_writer_fails_completeness_guard_9946() {
             &self,
             ctx: &CallerContext,
             ids: &[String],
-        ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+        ) -> crate::store::StoreResult<Vec<crate::store::sal_portability_dto::AtomColumnsDto>>
+        {
             self.inner.read_atom_columns(ctx, ids).await
         }
 
         async fn apply_atom_columns(
             &self,
             ctx: &CallerContext,
-            entries: &[crate::portability::dto::AtomColumnsDto],
-        ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+            entries: &[crate::store::sal_portability_dto::AtomColumnsDto],
+        ) -> crate::store::StoreResult<crate::store::sal_portability_dto::AtomColumnsApplied>
         {
             self.inner.apply_atom_columns(ctx, entries).await
         }
@@ -789,7 +792,7 @@ async fn migrate_archive_noop_writer_fails_completeness_guard_9946() {
 
         async fn import_archived(
             &self,
-            _rows: &[crate::portability::read::ArchivedMemoryRow],
+            _rows: &[crate::store::sal_portability::dto_pure::ArchivedMemoryRow],
         ) -> crate::store::StoreResult<crate::store::ArchiveImportOutcome> {
             // Deliberate no-op mutant: drops every archived row and returns Ok(0, 0).
             Ok(crate::store::ArchiveImportOutcome::default())

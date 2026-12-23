@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Parity invariant — every MCP tool-call parameter field-name literal
-// at extraction sites under `src/mcp/` MUST correspond to a const in
-// `src/mcp/param_names.rs::ALL_PARAM_NAMES`. Closes Fix #5 (literal
+// at extraction sites under `crates/ai-memory-mcp/src/` MUST correspond to a const in
+// `crates/ai-memory-mcp/src/param_names.rs::ALL_PARAM_NAMES`. Closes Fix #5 (literal
 // sweep v0.7.0 deferred-item) as a structural mitigation: future
 // drift fails fast, with a clear file:line citation.
 //
@@ -20,7 +20,7 @@
 // (allowlist consts that no production code references) so the SSOT
 // can stay alphabetically sorted as a stable surface across batches;
 // the `all_param_names_length_pins_v070_census` test in
-// `src/mcp/param_names.rs` is the gate for unused-allowlist creep.
+// `crates/ai-memory-mcp/src/param_names.rs` is the gate for unused-allowlist creep.
 
 //
 #[allow(unused_imports)]
@@ -117,12 +117,15 @@ fn is_snake_case_param(s: &str) -> bool {
 
 #[test]
 fn every_production_mcp_param_literal_in_allowlist() {
-    let mcp_root = pathpin::pin_rs_root(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mcp"), 10);
+    let mcp_root = pathpin::pin_rs_root(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/ai-memory-mcp/src"),
+        10,
+    );
     let mut files = Vec::new();
     walk_rs_files(&mcp_root, &mut files);
     assert!(
         !files.is_empty(),
-        "expected to find production .rs files under src/mcp"
+        "expected to find production .rs files under crates/ai-memory-mcp/src"
     );
 
     let allowed: HashSet<&str> = ALL_PARAM_NAMES.iter().copied().collect();
@@ -142,7 +145,7 @@ fn every_production_mcp_param_literal_in_allowlist() {
                     violations.push(format!(
                         "{}:{}: MCP param literal {:?} is NOT in \
                          crate::mcp::param_names::ALL_PARAM_NAMES — \
-                         add the const to src/mcp/param_names.rs",
+                         add the const to crates/ai-memory-mcp/src/param_names.rs",
                         path.display(),
                         lineno + 1,
                         lit
@@ -157,7 +160,7 @@ fn every_production_mcp_param_literal_in_allowlist() {
         "Found {} MCP param-field literal(s) in production code that \
          are NOT in the canonical SSOT allowlist. Add each missing \
          name as `pub const FOO: &str = \"foo\";` in \
-         src/mcp/param_names.rs and append to ALL_PARAM_NAMES \
+         crates/ai-memory-mcp/src/param_names.rs and append to ALL_PARAM_NAMES \
          (keep alphabetically sorted).\n\nViolations:\n  {}",
         violations.len(),
         violations.join("\n  ")

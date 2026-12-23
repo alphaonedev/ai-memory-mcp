@@ -49,22 +49,22 @@ use crate::cfg_test_modules;
 use crate::token_scan;
 use token_scan::{ident_offsets, mask};
 
-const FEDERATION_MERGE: &str = "src/storage/federation_merge.rs";
+const FEDERATION_MERGE: &str = "crates/ai-memory-store-sqlite/src/storage/federation_merge.rs";
 
 /// `(file, pinned count of the bare token `merge_inbound`, disposition)`.
 const ALLOWED: &[(&str, usize, &str)] = &[
     (
-        "src/store/traits/federation.rs",
+        "crates/ai-memory-sal/src/traits/federation.rs",
         1,
         "the `MemoryStoreFederation::merge_inbound` trait declaration",
     ),
     (
-        "src/store/sqlite/trait_impl.rs",
+        "crates/ai-memory-store-sqlite/src/sqlite/trait_impl.rs",
         2,
         "the sqlite adapter's `merge_inbound` impl + its `db::merge_inbound` delegation",
     ),
     (
-        "src/store/postgres/memory_store_impl.rs",
+        "crates/ai-memory-store-postgres/src/postgres/memory_store_impl.rs",
         1,
         "the postgres adapter's `merge_inbound` impl (delegates to pg_merge_inbound with None)",
     ),
@@ -74,7 +74,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "the unchecked `db::merge_inbound` wrapper definition",
     ),
     (
-        "src/storage/mod.rs",
+        "crates/ai-memory-store-sqlite/src/storage/mod.rs",
         1,
         "pub use re-export of `db::merge_inbound` from `storage::federation_merge`",
     ),
@@ -91,7 +91,7 @@ const ALLOWED_NONE_AUTHORIZED: &[(&str, usize, &str)] = &[(
 /// `(file, pinned count of literal-`None` calls, disposition)` for
 /// `pg_merge_inbound`.
 const ALLOWED_NONE_PG: &[(&str, usize, &str)] = &[(
-    "src/store/postgres/federation_ops.rs",
+    "crates/ai-memory-store-postgres/src/postgres/federation_ops.rs",
     1,
     "the postgres adapter's `merge_inbound` delegation",
 )];

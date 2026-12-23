@@ -2,13 +2,10 @@
   "version": 1,
   "target_upward_edges": 0,
   "mapped_modules": 117,
-  "total_cross_module_refs": 13871,
-  "downward_refs": 11909,
-  "same_layer_refs": 1960,
-  "total_upward_refs": 2,
-  "upward_pair_count": 2,
-  "upward_edges": {
-    "store->wake_hub": 1,
-    "validate->identity": 1
-  }
+  "total_cross_module_refs": 13778,
+  "downward_refs": 11974,
+  "same_layer_refs": 1804,
+  "total_upward_refs": 0,
+  "upward_pair_count": 0,
+  "upward_edges": {}
 }

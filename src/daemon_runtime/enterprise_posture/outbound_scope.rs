@@ -87,7 +87,9 @@ fn judge_peers(
         if entry.is_some() {
             known = known.saturating_add(1);
         }
-        if entry.map(ScopePosture::of) != Some(ScopePosture::Narrowed) {
+        if entry.map(crate::federation::outbound_scope::policy::scope_posture_of)
+            != Some(ScopePosture::Narrowed)
+        {
             not_narrowed.push(crate::url_display::url_origin_and_path(url));
         }
     }

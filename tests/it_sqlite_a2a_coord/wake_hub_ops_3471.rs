@@ -11,9 +11,9 @@
 //! a drain that completes inside its deadline AND leaves nothing behind.
 //!
 //! The unit-level halves live beside the code they pin — the `DirBuilder` leaf
-//! mode and the fd-budget refusals in `src/wake_hub/startup.rs`, the socket
-//! ownership rules in `src/wake_hub/server.rs`, the histogram bounds in
-//! `src/wake_hub/histogram.rs`, and the doctor posture verdicts in
+//! mode and the fd-budget refusals in `crates/ai-memory-engine/src/wake_hub/startup.rs`, the socket
+//! ownership rules in `crates/ai-memory-engine/src/wake_hub/server.rs`, the histogram bounds in
+//! `crates/ai-memory-engine/src/wake_hub/histogram.rs`, and the doctor posture verdicts in
 //! `src/cli/doctor_wake_hub.rs`.
 
 #[allow(unused_imports)]
@@ -169,7 +169,7 @@ async fn the_drain_closes_every_session_inside_its_deadline() {
     }
     // A probe against the drained path is honestly unreachable. (That the hub
     // unlinks only the socket IT created is pinned unit-side in
-    // `src/wake_hub/server.rs`, where the harness's tempdir teardown cannot
+    // `crates/ai-memory-engine/src/wake_hub/server.rs`, where the harness's tempdir teardown cannot
     // make the assertion vacuous.)
     assert_eq!(
         health::probe(&socket).await.exit_code(),

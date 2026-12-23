@@ -55,7 +55,7 @@ use crate::cfg_test_modules;
 
 /// The single allowlisted production module that may construct a raw
 /// `Command::new` — it IS the audited chokepoint.
-const CHOKEPOINT_REL_PATH: &str = "src/spawn_audit.rs";
+const CHOKEPOINT_REL_PATH: &str = "crates/ai-memory-security/src/spawn_audit.rs";
 
 /// The spawn-constructor token the gate perma-bans outside the chokepoint.
 /// Matches both `std::process::Command::new` and `tokio::process::Command::new`
@@ -313,12 +313,12 @@ fn every_known_production_site_routes_through_the_chokepoint() {
             "CALLER_CLI_WRAP_AGENT",
         ),
         (
-            "src/hooks/executor.rs",
+            "crates/ai-memory-engine/src/hooks/executor.rs",
             "audited_tokio_command",
             "CALLER_HOOK_EXEC",
         ),
         (
-            "src/hooks/executor.rs",
+            "crates/ai-memory-engine/src/hooks/executor.rs",
             "audited_tokio_command",
             "CALLER_HOOK_DAEMON",
         ),

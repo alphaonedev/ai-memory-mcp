@@ -27,6 +27,10 @@ mod operator_log_capture;
 pub(crate) use operator_log_capture as operator_capture;
 
 #[allow(unused_imports)]
+#[path = "../common/sandboxed_child.rs"]
+mod sandboxed_child;
+
+#[allow(unused_imports)]
 #[path = "../common/pathpin.rs"]
 mod pathpin;
 
@@ -136,6 +140,7 @@ mod g_phase_e_4_verify_exit_codes;
 mod gate3_export_boundary;
 #[allow(clippy::needless_pass_by_value)]
 mod handler_error_sanitization;
+mod handlers_create_tests;
 mod health_fts_verdict_contract_2579;
 mod health_metrics_constant_cost_2579_2583;
 #[allow(clippy::doc_markdown)]
@@ -202,6 +207,8 @@ mod portability_import_archived_version_clamp_4390;
 #[allow(clippy::missing_panics_doc)]
 #[allow(clippy::similar_names)]
 mod portability_roundtrip_2006;
+#[cfg(unix)]
+mod private_file_export_tests;
 mod readonly_config_write_9620;
 mod recall_stderr_lock_deadlock_4284;
 mod reembed_cli_1598;
@@ -227,6 +234,10 @@ mod serve_spawn_boot_wait_4166;
     clippy::doc_markdown
 )]
 mod share_http_route_1095;
+mod skills_promote_status_4622;
+mod skills_read_error_8834;
+#[cfg(unix)]
+mod snapshot_nofollow_8950_cli;
 mod spawn_blocking_no_starvation_3745;
 mod spawn_gate_pins_10176;
 #[cfg(feature = "sal")]

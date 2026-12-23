@@ -163,30 +163,32 @@ fn line_has_bare_excluded_floor(line: &str) -> bool {
 /// in the two storage adapters; any test fixture reproducing it lives in THIS
 /// file, which is not under `src/`.
 fn collect_bare_floor_sites() -> Vec<BareFloorSite> {
-    let src_root = pathpin::pin_rs_root(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
-        pathpin::SRC_RS_MIN,
-    );
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let _src_root = pathpin::pin_rs_root(manifest_dir.join("src"), pathpin::SRC_RS_MIN);
     let mut sites: Vec<BareFloorSite> = Vec::new();
-    walk_rs_files(&src_root, &mut |path, raw| {
-        let stripped = strip_all_comments(raw);
-        let raw_lines: Vec<&str> = raw.lines().collect();
-        let path_str = path.to_string_lossy().replace('\\', "/");
-        let short = path_str
-            .rsplit_once("/src/")
-            .map_or(path_str.as_str(), |(_, rest)| rest);
-        for (idx, line) in stripped.lines().enumerate() {
-            if line_has_bare_excluded_floor(line) {
-                let snippet = raw_lines
-                    .get(idx)
-                    .map_or_else(|| line.trim().to_string(), |l| l.trim().to_string());
-                sites.push(BareFloorSite {
-                    file_line: format!("src/{short}:{}", idx + 1),
-                    snippet,
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(&manifest_dir) {
+        walk_rs_files(&ws_src, &mut |path, raw| {
+            let stripped = strip_all_comments(raw);
+            let raw_lines: Vec<&str> = raw.lines().collect();
+            let path_str = path.to_string_lossy().replace('\\', "/");
+            let short = path
+                .strip_prefix(&manifest_dir)
+                .map_or(path_str.as_str(), |p| {
+                    p.to_str().unwrap_or(path_str.as_str())
                 });
+            for (idx, line) in stripped.lines().enumerate() {
+                if line_has_bare_excluded_floor(line) {
+                    let snippet = raw_lines
+                        .get(idx)
+                        .map_or_else(|| line.trim().to_string(), |l| l.trim().to_string());
+                    sites.push(BareFloorSite {
+                        file_line: format!("{short}:{}", idx + 1),
+                        snippet,
+                    });
+                }
             }
-        }
-    });
+        });
+    }
     sites.sort();
     sites.dedup();
     sites
@@ -303,23 +305,23 @@ fn detector_sees_the_real_floored_funnels_in_src() {
     // Belt-and-braces: prove the FLOORED form is actually present in production
     // (so a refactor that hides the funnels from the scan can't silently
     // disable the invariant while the enforced test passes vacuously).
-    let src_root = pathpin::pin_rs_root(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
-        pathpin::SRC_RS_MIN,
-    );
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let _src_root = pathpin::pin_rs_root(manifest_dir.join("src"), pathpin::SRC_RS_MIN);
     let mut floored = 0usize;
-    walk_rs_files(&src_root, &mut |_path, raw| {
-        let stripped = strip_all_comments(raw);
-        for line in stripped.lines() {
-            let low = line.to_ascii_lowercase();
-            let collapsed = low.split_whitespace().collect::<Vec<_>>().join(" ");
-            if (collapsed.contains("max(") || collapsed.contains("greatest("))
-                && collapsed.contains(EXCLUDED_FIRST_COALESCE)
-            {
-                floored += 1;
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(&manifest_dir) {
+        walk_rs_files(&ws_src, &mut |_path, raw| {
+            let stripped = strip_all_comments(raw);
+            for line in stripped.lines() {
+                let low = line.to_ascii_lowercase();
+                let collapsed = low.split_whitespace().collect::<Vec<_>>().join(" ");
+                if (collapsed.contains("max(") || collapsed.contains("greatest("))
+                    && collapsed.contains(EXCLUDED_FIRST_COALESCE)
+                {
+                    floored += 1;
+                }
             }
-        }
-    });
+        });
+    }
     // 1 sqlite insert_inner + 5 pg local funnels + the 2 #2335 federation
     // mirrors (sqlite apply_remote_memory + pg mirror) = 8 floored arms.
     assert!(

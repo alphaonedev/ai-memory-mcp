@@ -407,8 +407,8 @@ async fn federation_receive_link_action_dequarantine_cas_refused_under_stop_b5()
 /// funnel added without going through that gate fails this pin.
 #[test]
 fn sync_push_write_dispatch_has_record_stop_chokepoint_b5() {
-    let recv_dir =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/handlers/federation_receive");
+    let recv_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("crates/ai-memory-http/src/federation_receive");
     assert!(recv_dir.is_dir(), "federation_receive dir must exist");
     let push_src =
         std::fs::read_to_string(recv_dir.with_extension("rs")).expect("read federation_receive.rs");
@@ -459,7 +459,7 @@ fn sync_push_write_dispatch_has_record_stop_chokepoint_b5() {
     }
     let sal = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/handlers/federation_signing_check.rs"),
+            .join("crates/ai-memory-http/src/federation_signing_check.rs"),
     )
     .expect("read federation_signing_check.rs");
     assert!(
@@ -959,13 +959,15 @@ fn mutating_ssot_funnels_refuse_under_record_stop_b6() {
 #[test]
 fn mcp_dispatch_fail_closed_record_stop_b6() {
     let src = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mcp/dispatch.rs"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates/ai-memory-mcp/src/dispatch.rs"),
     )
     .expect("read mcp/dispatch.rs");
     // #3549 moved the read-only allowlist into its own QUAL-10 submodule
-    // (`src/mcp/read_only_tools.rs`); the dispatch fence stays in mod.rs.
+    // (`crates/ai-memory-mcp/src/read_only_tools.rs`); the dispatch fence stays in mod.rs.
     let allow_src = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mcp/read_only_tools.rs"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates/ai-memory-mcp/src/read_only_tools.rs"),
     )
     .expect("read mcp/read_only_tools.rs");
     let start = allow_src
@@ -1032,7 +1034,7 @@ fn coordination_sal_write_methods_gate_record_stop_b6() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     for (file, methods) in [
         (
-            "src/store/postgres.rs",
+            "crates/ai-memory-store-postgres/src/postgres.rs",
             &[
                 "async fn action_create",
                 "async fn action_transition_inner(",
@@ -1053,7 +1055,7 @@ fn coordination_sal_write_methods_gate_record_stop_b6() {
             ][..],
         ),
         (
-            "src/store/sqlite/trait_impl.rs",
+            "crates/ai-memory-store-sqlite/src/sqlite/trait_impl.rs",
             &[
                 "async fn action_create",
                 "async fn signal_send",
@@ -1064,15 +1066,24 @@ fn coordination_sal_write_methods_gate_record_stop_b6() {
                 "async fn size_gc",
             ][..],
         ),
-        ("src/routines/mod.rs", &["gate_storage_conn_rusqlite"][..]),
         (
-            "src/checkpoints/mod.rs",
+            "crates/ai-memory-store-sqlite/src/routines/mod.rs",
             &["gate_storage_conn_rusqlite"][..],
         ),
-        ("src/signals/mod.rs", &["gate_storage_conn_rusqlite"][..]),
-        ("src/actions/mod.rs", &["gate_storage_conn_rusqlite"][..]),
+        (
+            "crates/ai-memory-store-sqlite/src/checkpoints/mod.rs",
+            &["gate_storage_conn_rusqlite"][..],
+        ),
+        (
+            "crates/ai-memory-store-sqlite/src/signals/mod.rs",
+            &["gate_storage_conn_rusqlite"][..],
+        ),
+        (
+            "crates/ai-memory-store-sqlite/src/actions/mod.rs",
+            &["gate_storage_conn_rusqlite"][..],
+        ),
     ] {
-        let src = if file == "src/store/postgres.rs" {
+        let src = if file == "crates/ai-memory-store-postgres/src/postgres.rs" {
             crate::pg_sources::pg_adapter_concat()
         } else {
             std::fs::read_to_string(root.join(file)).unwrap_or_else(|e| {
@@ -1222,7 +1233,9 @@ fn b9_pg_reflect_embedding_and_sqlite_lease_source_pin() {
             "{method} must call gate_record_stop in the first 800 bytes"
         );
     }
-    let actions = std::fs::read_to_string(root.join("src/actions/mod.rs")).expect("actions/mod.rs");
+    let actions =
+        std::fs::read_to_string(root.join("crates/ai-memory-store-sqlite/src/actions/mod.rs"))
+            .expect("actions/mod.rs");
     let idx = actions
         .find("pub fn sweep_expired_leases_audited(")
         .expect("missing sweep_expired_leases_audited");
@@ -1231,8 +1244,10 @@ fn b9_pg_reflect_embedding_and_sqlite_lease_source_pin() {
         window.contains("gate_record_stop_actions"),
         "sweep_expired_leases_audited must call gate_record_stop_actions"
     );
-    let sqlite = std::fs::read_to_string(root.join("src/store/sqlite/trait_impl.rs"))
-        .expect("trait_impl.rs");
+    let sqlite = std::fs::read_to_string(
+        root.join("crates/ai-memory-store-sqlite/src/sqlite/trait_impl.rs"),
+    )
+    .expect("trait_impl.rs");
     let idx = sqlite
         .find("async fn lease_sweep_expired(")
         .expect("missing sqlite lease_sweep_expired");
@@ -1249,8 +1264,10 @@ fn b9_pg_reflect_embedding_and_sqlite_lease_source_pin() {
 #[test]
 fn b10_fold_recall_accesses_gates_source_pin() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let storage = std::fs::read_to_string(root.join("src/storage/fold_accesses.rs"))
-        .expect("storage/fold_accesses.rs");
+    let storage = std::fs::read_to_string(
+        root.join("crates/ai-memory-store-sqlite/src/storage/fold_accesses.rs"),
+    )
+    .expect("storage/fold_accesses.rs");
     let idx = storage
         .find("pub fn fold_recall_accesses(")
         .expect("missing sqlite fold_recall_accesses");
@@ -1259,8 +1276,10 @@ fn b10_fold_recall_accesses_gates_source_pin() {
         window.contains("gate_storage_conn"),
         "db::fold_recall_accesses must call gate_storage_conn"
     );
-    let sqlite = std::fs::read_to_string(root.join("src/store/sqlite/trait_impl.rs"))
-        .expect("trait_impl.rs");
+    let sqlite = std::fs::read_to_string(
+        root.join("crates/ai-memory-store-sqlite/src/sqlite/trait_impl.rs"),
+    )
+    .expect("trait_impl.rs");
     let idx = sqlite
         .find("async fn fold_recall_accesses(")
         .expect("missing sqlite SAL fold_recall_accesses");

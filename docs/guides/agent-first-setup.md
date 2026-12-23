@@ -38,7 +38,7 @@ macOS / Linux (Homebrew):
 brew install alphaonedev/tap/ai-memory
 ```
 
-Cross-platform (Cargo, Rust 1.98+):
+Cross-platform (Cargo, Rust 1.98+ MSRV / 1.100.1 pinned toolchain):
 
 ```bash
 cargo install ai-memory --locked
@@ -268,7 +268,7 @@ In `v1.0.0`, `ai-memory mcp --profile full` exposes all **`106` tools** + inline
 1. Register agent (`POST /api/v1/agents`) and complete the `ai-memory/bind-pubkey/v1` Ed25519 challenge-response (`POST /api/v1/agents/{id}/pubkey/challenge` -> `PUT /api/v1/agents/{id}/pubkey` -> `200 {"bound": true}`).
 2. Confirm live verification matrix:
    - `GET /api/v1/health` -> `200`, `"embedder_ready": true`, `"federation_enabled": true`
-   - `GET /.well-known/agent-card.json` -> `200` (Google A2A 1.0 Agent Card)
+   - `GET /.well-known/agent-card.json` (with `x-api-key`) -> `200` (Google A2A 1.0 Agent Card; `401` unauthenticated under Posture P1)
    - Signed `POST /api/v1/memories` -> `201` with BLAKE3 `cid` + `768`-dim pgvector embedding
    - Unsigned `POST /api/v1/memories` -> `403 {"code":"ATTESTATION_FAILED"}`
    - `POST /api/v1/kg/query` -> `200` (Apache AGE `memory_graph`)

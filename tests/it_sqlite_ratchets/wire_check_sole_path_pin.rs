@@ -15,16 +15,16 @@
 //!   1. `GOVERNANCE_PRE_ACTION: OnceLock<WireCheckHook>` is declared
 //!      in `src/governance/wire_check.rs`.
 //!   2. `GOVERNANCE_PRE_WRITE: OnceLock<...>` is declared in
-//!      `src/store/sal_types/governance_helpers.rs` and re-exported from
+//!      `crates/ai-memory-sal/src/sal_types/governance_helpers.rs` and re-exported from
 //!      `src/storage/mod.rs`.
-//!   3. `src/hooks/executor.rs` calls `wire_check::check_governed(...)`
+//!   3. `crates/ai-memory-engine/src/hooks/executor.rs` calls `wire_check::check_governed(...)`
 //!      before `Command::new(...).spawn()` (daemon-only `ProcessSpawn`).
 //!   4. `src/federation/sync/` calls `wire_check::check_governed(...)`
 //!      (directly or via `build_governed_peer_post`) before every outbound peer
 //!      POST (daemon-only `NetworkRequest`).
 //!   5. `src/llm.rs` calls `wire_check::check_anyhow(...)` before the
 //!      Ollama HTTP request.
-//!   6. `src/mcp/tools/skill_export.rs` calls `wire_check::check(...)`
+//!   6. `crates/ai-memory-mcp/src/tools/skill_export.rs` calls `wire_check::check(...)`
 //!      before each filesystem write.
 //!
 //! A future refactor that REMOVES a wire-point call without
@@ -58,7 +58,7 @@ fn src(file: &str) -> String {
 
 #[test]
 fn governance_pre_action_oncelock_present_in_wire_check() {
-    let body = src("src/governance/wire_check.rs");
+    let body = src("crates/ai-memory-security/src/governance/wire_check.rs");
     assert!(
         body.contains("pub static GOVERNANCE_PRE_ACTION"),
         "expected `pub static GOVERNANCE_PRE_ACTION` in src/governance/wire_check.rs"
@@ -75,16 +75,16 @@ fn governance_pre_action_oncelock_present_in_wire_check() {
 
 #[test]
 fn governance_pre_write_oncelock_present_in_storage() {
-    let helpers_body = src("src/store/sal_types/governance_helpers.rs");
+    let helpers_body = src("crates/ai-memory-sal/src/sal_types/governance_helpers.rs");
     assert!(
         helpers_body.contains("pub static GOVERNANCE_PRE_WRITE"),
-        "expected `pub static GOVERNANCE_PRE_WRITE` in src/store/sal_types/governance_helpers.rs"
+        "expected `pub static GOVERNANCE_PRE_WRITE` in crates/ai-memory-sal/src/sal_types/governance_helpers.rs"
     );
     assert!(
         helpers_body.contains("OnceLock"),
         "expected OnceLock declaration adjacent to GOVERNANCE_PRE_WRITE"
     );
-    let storage_body = src("src/storage/mod.rs");
+    let storage_body = src("crates/ai-memory-store-sqlite/src/storage/mod.rs");
     assert!(
         storage_body
             .contains("pub use crate::store::sal_types::governance_helpers::GOVERNANCE_PRE_WRITE;"),
@@ -94,12 +94,12 @@ fn governance_pre_write_oncelock_present_in_storage() {
 
 #[test]
 fn hooks_executor_invokes_wire_check_before_command_spawn() {
-    let body = src("src/hooks/executor.rs");
+    let body = src("crates/ai-memory-engine/src/hooks/executor.rs");
     // Daemon-only ProcessSpawn: check_governed (fail-closed if the hook
     // is unset). CLI-reachable sinks keep `check`.
     assert!(
         body.contains("wire_check::check_governed(&spawn_action)"),
-        "src/hooks/executor.rs must call wire_check::check_governed(&spawn_action) before Command::spawn"
+        "crates/ai-memory-engine/src/hooks/executor.rs must call wire_check::check_governed(&spawn_action) before Command::spawn"
     );
     // Validate textual ordering: the gate appears before the
     // subsequent Command::new(&self.config.command).spawn().
@@ -115,7 +115,7 @@ fn hooks_executor_invokes_wire_check_before_command_spawn() {
         .expect("Command::spawn (code) must exist");
     assert!(
         wire_idx < spawn_idx,
-        "wire_check::check_governed must precede Command::spawn in src/hooks/executor.rs"
+        "wire_check::check_governed must precede Command::spawn in crates/ai-memory-engine/src/hooks/executor.rs"
     );
 }
 
@@ -123,8 +123,9 @@ fn hooks_executor_invokes_wire_check_before_command_spawn() {
 fn federation_sync_invokes_wire_check_before_peer_post() {
     let sync_dir = pathpin::pin_rs_root(
         Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates")
+            .join("ai-memory-federation")
             .join("src")
-            .join("federation")
             .join("sync"),
         5,
     );
@@ -213,7 +214,7 @@ fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
 }
 
 fn llm_src() -> String {
-    const LLM_ROOT: &str = "src/llm.rs";
+    const LLM_ROOT: &str = "crates/ai-memory-ml/src/llm.rs";
     let mut out = src(LLM_ROOT);
     let sub_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join(LLM_ROOT)
@@ -373,14 +374,14 @@ fn llm_generate_with_model_override_invokes_wire_check_before_post_1237() {
 
 #[test]
 fn skill_export_invokes_wire_check_before_each_filesystem_write() {
-    let body = src("src/mcp/tools/skill_export.rs");
+    let body = src("crates/ai-memory-mcp/src/tools/skill_export.rs");
     assert!(
         body.contains("wire_check::check(&skill_md_action)"),
-        "src/mcp/tools/skill_export.rs must call wire_check::check(&skill_md_action) before SKILL.md write"
+        "crates/ai-memory-mcp/src/tools/skill_export.rs must call wire_check::check(&skill_md_action) before SKILL.md write"
     );
     assert!(
         body.contains("wire_check::check(&res_action)"),
-        "src/mcp/tools/skill_export.rs must call wire_check::check(&res_action) before each resource write"
+        "crates/ai-memory-mcp/src/tools/skill_export.rs must call wire_check::check(&res_action) before each resource write"
     );
     // Ordering: SKILL.md gate precedes the SKILL.md write
     let skill_gate_idx = body
@@ -408,13 +409,13 @@ fn skill_export_invokes_wire_check_before_each_filesystem_write() {
 
 #[test]
 fn bootstrap_serve_installs_governance_pre_action_hook_exactly_once() {
-    let body = src("src/hooks/governance_install.rs");
+    let body = src("crates/ai-memory-engine/src/hooks/governance_install.rs");
     // The OnceLock is set inside install_governance_pre_action_hook (called by bootstrap_serve).
     // We pin the exact call shape — a future refactor that moves the install elsewhere
     // (or installs it twice) trips this assertion.
     assert!(
         body.contains("GOVERNANCE_PRE_ACTION.set(Box::new("),
-        "src/hooks/governance_install.rs must call GOVERNANCE_PRE_ACTION.set"
+        "crates/ai-memory-engine/src/hooks/governance_install.rs must call GOVERNANCE_PRE_ACTION.set"
     );
     // .set() is the only mutation API on OnceLock (there is no take/replace
     // in std). Asserting `.set(` is sufficient to pin the immutability —

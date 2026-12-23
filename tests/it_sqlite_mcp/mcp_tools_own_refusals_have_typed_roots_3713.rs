@@ -5,9 +5,9 @@
 //! caller as "internal storage error". That is correct for a driver fault and
 //! wrong for our own text — and the day the funnel landed, fourteen bare
 //! `anyhow!("…")` / `bail!("…")` / `map_err(anyhow::Error::msg)` refusals in
-//! `src/mcp/tools` went opaque, five of them pinned by message
+//! `crates/ai-memory-mcp/src/tools` went opaque, five of them pinned by message
 //! (`skill_promote_test`), nine of them not. This scan is the gate: every
-//! string carrier in `src/mcp/tools` is a violation unless it is listed
+//! string carrier in `crates/ai-memory-mcp/src/tools` is a violation unless it is listed
 //! below with its exact line text and the reason it is NOT own text. A line
 //! that ends with the macro opener (`anyhow!(` / `bail!(`) carries its literal
 //! on the next line and counts too — three promote refusals had that shape.
@@ -103,7 +103,7 @@ fn is_crate_cfg_test_file(src: &str) -> bool {
 #[test]
 fn every_string_carrier_in_mcp_tools_is_a_typed_root_or_an_allowed_foreign_wrap_3713() {
     let dir = pathpin::pin_rs_root(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mcp/tools"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/ai-memory-mcp/src/tools"),
         10,
     );
     let mut rs_files = Vec::new();
@@ -158,7 +158,7 @@ fn every_string_carrier_in_mcp_tools_is_a_typed_root_or_an_allowed_foreign_wrap_
     }
     assert!(
         files > 25,
-        "parser drift: only {files} production files under src/mcp/tools"
+        "parser drift: only {files} production files under crates/ai-memory-mcp/src/tools"
     );
     assert!(
         saw_store_mod && saw_update_schema,

@@ -59,14 +59,12 @@ fn src_files() -> Vec<String> {
             }
         }
     }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let _src_root = pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN);
     let mut out = Vec::new();
-    walk(
-        &pathpin::pin_rs_root(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            pathpin::SRC_RS_MIN,
-        ),
-        &mut out,
-    );
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(root) {
+        walk(&ws_src, &mut out);
+    }
     out.sort();
     out
 }
@@ -272,56 +270,80 @@ const CONSTRUCT_MARKERS: &[&str] = &[
 fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> {
     BTreeMap::from([
         (
-            ("src/storage/insert_core.rs", "fmt"),
+            (
+                "crates/ai-memory-store-sqlite/src/storage/insert_core.rs",
+                "fmt",
+            ),
             "the `ConflictError` Display impl renders a value a routed funnel built",
         ),
         (
-            ("src/handlers/create.rs", "conflict_409_response"),
+            (
+                "crates/ai-memory-http/src/create.rs",
+                "conflict_409_response",
+            ),
             "renders the id `resolve_create_conflict_title` obtained from the viewer-scoped probe",
         ),
         (
-            ("src/handlers/create.rs", "insert_create_with_quota"),
+            (
+                "crates/ai-memory-http/src/create.rs",
+                "insert_create_with_quota",
+            ),
             "maps the typed error `db::insert_as` / `insert_no_overwrite_as` (routed) returned",
         ),
         (
-            ("src/handlers/create.rs", "create_pg_store_err_to_response"),
+            (
+                "crates/ai-memory-http/src/create.rs",
+                "create_pg_store_err_to_response",
+            ),
             "maps `StoreError::Conflict` from the routed pg `store` funnel to a 409",
         ),
         (
             (
-                "src/handlers/postgres_gate/store_err.rs",
+                "crates/ai-memory-http/src/postgres_gate/store_err.rs",
                 "store_err_to_response",
             ),
             "generic StoreError → HTTP mapper; the value comes from a routed funnel",
         ),
         (
             (
-                "src/mcp/tools/store/validation.rs",
+                "crates/ai-memory-mcp/src/tools/store/validation.rs",
                 "conflict_error_message",
             ),
             "renders the id `parse_and_build_memory` obtained from the viewer-scoped probe",
         ),
         (
-            ("src/mcp/tools/store/mod.rs", "handle_store_inner"),
+            (
+                "crates/ai-memory-mcp/src/tools/store/mod.rs",
+                "handle_store_inner",
+            ),
             "maps the typed error `db::insert_as` / `insert_no_overwrite_as` (routed) returned",
         ),
         (
-            ("src/store/sqlite/crud.rs", "restore_or_conflict_impl"),
+            (
+                "crates/ai-memory-store-sqlite/src/sqlite/crud.rs",
+                "restore_or_conflict_impl",
+            ),
             "delegates to `db::insert_restore_same_id` (the routed `insert_inner`, RestoreSameId arm) and maps its error",
         ),
         (
             (
-                "src/store/sqlite/crud.rs",
+                "crates/ai-memory-store-sqlite/src/sqlite/crud.rs",
                 "store_with_embedding_no_overwrite_impl",
             ),
             "delegates to `db::insert_no_overwrite` (the routed `insert_inner`, Refuse arm) and maps its error",
         ),
         (
-            ("src/autonomy.rs", "restore_snapshot"),
+            (
+                "crates/ai-memory-engine/src/autonomy.rs",
+                "restore_snapshot",
+            ),
             "consumes `restore_or_conflict` (routed on both adapters) — the rollback refusal message",
         ),
         (
-            ("src/curator/compaction.rs", "rollback_consolidation"),
+            (
+                "crates/ai-memory-engine/src/curator/compaction.rs",
+                "rollback_consolidation",
+            ),
             "consumes `restore_or_conflict` (routed on both adapters) — skip + warn per original",
         ),
         (
@@ -334,69 +356,90 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
             // the move. Re-keying first and reading afterwards would launder an unreviewed change
             // through an old review, which is the one thing this table must never do.
             (
-                "src/store/postgres/federation_by_id_4447.rs",
+                "crates/ai-memory-store-postgres/src/postgres/federation_by_id_4447.rs",
                 "archive_restore_inner",
             ),
             "an ID collision (the archived id is already live), not a title collision; the title-key INSERT…SELECT has no ON CONFLICT and surfaces a unique violation",
         ),
         (
-            ("src/store/mod.rs", "consolidation_version_conflict"),
+            (
+                "crates/ai-memory-sal/src/lib.rs",
+                "consolidation_version_conflict",
+            ),
             "#4045 optimistic-concurrency VERSION conflict (a consolidation source's stored version moved after it was summarized); carries only the memory id, never a (title, namespace) slot, so no title-slot admission decision is involved",
         ),
         (
             (
-                "src/storage/consolidate.rs",
+                "crates/ai-memory-store-sqlite/src/storage/consolidate.rs",
                 "consolidate_with_expected_versions",
             ),
             "#7111 the destination admission runs in `consolidate_dest::admit_destination` (via `title_slot_holder` + `title_slot_disposition`) BEFORE any source is touched; this function only turns a no-row `RETURNING` of the guarded upsert (a slot taken by a hidden holder between probe and write) into the same unnamed refusal",
         ),
         (
-            ("src/store/sqlite/errors.rs", "slot_conflict_or_backend"),
+            (
+                "crates/ai-memory-store-sqlite/src/sqlite/errors.rs",
+                "slot_conflict_or_backend",
+            ),
             "#7099 / #7111 mapper of the typed `ConflictError` that the routed `insert_inner` / consolidate destination admission already decided onto `StoreError::Conflict`; the id is carried verbatim (empty for a hidden holder), nothing is decided here",
         ),
         (
             (
-                "src/store/postgres/coordination_actions.rs",
+                "crates/ai-memory-store-postgres/src/postgres/coordination_actions.rs",
                 "lease_acquire_inner",
             ),
             "a `leases` row conflict, not a `memories` title collision",
         ),
         (
-            ("src/store/sqlite/coordination.rs", "lease_acquire_impl"),
+            (
+                "crates/ai-memory-store-sqlite/src/sqlite/coordination.rs",
+                "lease_acquire_impl",
+            ),
             "a `leases` row conflict, not a `memories` title collision",
         ),
         (
-            ("src/store/sqlite/recall_notify.rs", "notify_inner"),
+            (
+                "crates/ai-memory-store-sqlite/src/sqlite/recall_notify.rs",
+                "notify_inner",
+            ),
             "#8487 sender idempotency-key payload conflict (same sender, target and key, different content digest); carries only the original notify row id, never a `(title, namespace)` slot",
         ),
         (
-            ("src/store/postgres/notify_dedup.rs", "resolve"),
+            (
+                "crates/ai-memory-store-postgres/src/postgres/notify_dedup.rs",
+                "resolve",
+            ),
             "#8487 maps the notify_dedup verdict (key reused with a different content digest) to `StoreError::Conflict` with the original inbox row id; not a `memories` title collision",
         ),
         (
-            ("src/handlers/subscriptions.rs", "notify"),
+            ("crates/ai-memory-http/src/subscriptions.rs", "notify"),
             "#8487 maps the typed notify idempotency conflict from the store to HTTP 409 with the original id; not a `memories` title collision",
         ),
         (
-            ("src/handlers/links/mutate.rs", "raise_link_attest_handler"),
+            (
+                "crates/ai-memory-http/src/links/mutate.rs",
+                "raise_link_attest_handler",
+            ),
             "#10410 link-attestation CAS conflict (concurrent raise or state mismatch on memory_links); not a `memories` title collision",
         ),
         (
             (
-                "src/store/postgres/link_raise_attest_10410.rs",
+                "crates/ai-memory-store-postgres/src/postgres/link_raise_attest_10410.rs",
                 "map_raise_err",
             ),
             "#10410 maps RaiseLinkAttestError::Conflict to StoreError::Conflict on memory_links; not a `memories` title collision",
         ),
         (
             (
-                "src/store/postgres/link_raise_attest_10410.rs",
+                "crates/ai-memory-store-postgres/src/postgres/link_raise_attest_10410.rs",
                 "raise_link_attestation_with_fault",
             ),
             "#10410 link-attestation CAS conflict on memory_links; not a `memories` title collision",
         ),
         (
-            ("src/store/sqlite/kg.rs", "raise_link_attestation_impl"),
+            (
+                "crates/ai-memory-store-sqlite/src/sqlite/kg.rs",
+                "raise_link_attestation_impl",
+            ),
             "#10410 maps RaiseLinkAttestError::Conflict to StoreError::Conflict on memory_links; not a `memories` title collision",
         ),
     ])
@@ -536,8 +579,14 @@ fn v100_rungs_and_bootstrap_agree_on_the_predicate_3690() {
         );
     }
     for (rel, name) in [
-        ("src/store/postgres_schema.sql", "memories_title_ns_uidx"),
-        ("src/storage/migrations/schema.rs", "idx_memories_title_ns"),
+        (
+            "crates/ai-memory-store-postgres/src/postgres_schema.sql",
+            "memories_title_ns_uidx",
+        ),
+        (
+            "crates/ai-memory-store-sqlite/src/storage/migrations/schema.rs",
+            "idx_memories_title_ns",
+        ),
     ] {
         let text = read(rel);
         let start = text

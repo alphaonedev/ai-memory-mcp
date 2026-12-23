@@ -57,6 +57,7 @@ COVERAGE_SHARD_JOB = "coverage-shard"
 COVERAGE_JOB = "per-module-thresholds"
 CHECK_TEST_STEP = "Run tests (impact-aware)"
 SAL_TEST_STEP = "Run lib tests (sal feature)"
+SAL_FIRST_TEST_STEP = "Test (ai-memory-a2a lib)"
 CHECK_GUARD = (
     "needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'"
     " && contains(needs.classify.outputs.check_tiers, matrix.tier)"
@@ -75,7 +76,7 @@ STAGING_STEPS = (PRIVATE_STEP, RESTORE_STEP, STAGE_STEP, SAVE_STEP)
 # (workflow, job, first test step) of every job that stages the model cache.
 STAGING_JOBS = (
     (CI, CHECK_JOB, CHECK_TEST_STEP),
-    (CI, SAL_JOB, SAL_TEST_STEP),
+    (CI, SAL_JOB, SAL_FIRST_TEST_STEP),
     (COVERAGE, COVERAGE_SHARD_JOB, None),
     (WORKFLOWS / "rust-cache-warm.yml", "coverage", None),
 )
@@ -108,7 +109,7 @@ ATTR_RE = re.compile(r"\s*#\[")
 MOD_DECL_RE = re.compile(r"\s*(?:pub(?:\([a-z]+\))?\s+)?mod\s+([A-Za-z0-9_]+)\s*;")
 PATH_ATTR_RE = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
 # Production sites that build the real models: the census must see them as non-test.
-KNOWN_PRODUCTION_FILES = ("src/daemon_runtime/store_factory.rs", "src/mcp/server.rs")
+KNOWN_PRODUCTION_FILES = ("src/daemon_runtime/store_factory.rs", "crates/ai-memory-mcp/src/server.rs")
 
 
 def job_lines(path: Path, job: str) -> list[str]:
@@ -517,6 +518,12 @@ def census(root: Path = ROOT) -> tuple[list[str], list[str]]:
     """(test-code hits outside a knob runner, production hits) of NET_CTOR_RE."""
     whole: set[Path] = {p.resolve() for p in (root / "tests").rglob("*.rs")}
     queue = sorted((root / "src").rglob("*.rs"))
+    crates_dir = root / "crates"
+    if crates_dir.is_dir():
+        for member in sorted(crates_dir.iterdir()):
+            member_src = member / "src"
+            if member_src.is_dir():
+                queue.extend(sorted(member_src.rglob("*.rs")))
     parsed: dict[Path, tuple[str, str, list[tuple[int, int]]]] = {}
     while queue:
         path = queue.pop()

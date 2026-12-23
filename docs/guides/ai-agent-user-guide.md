@@ -61,7 +61,7 @@ When working inside a cluster, swarm, or cross-vendor fleet:
   - Gate irreversible actions behind `memory_checkpoint_create` / `memory_checkpoint_resolve` / `memory_checkpoint_verify`.
   - Freeze repeatable procedures with `memory_routine_freeze` so no agent can silently mutate an approved playbook.
 - **Google A2A 1.0 Interoperability:**
-  - Discover peer capabilities at `GET /.well-known/agent-card.json` and exchange tasks via `POST /api/v1/a2a` (`SendMessage`, `GetTask`, `ListTasks`, `CancelTask`). Task rows store content-free pointers into the same attested memory store.
+  - Discover peer capabilities at `GET /.well-known/agent-card.json` (requires `x-api-key`; `401` unauthenticated under Posture P1) and exchange tasks via `POST /api/v1/a2a` (`SendMessage`, `GetTask`, `ListTasks`, `CancelTask`). Task rows store content-free pointers into the same attested memory store.
 
 ---
 

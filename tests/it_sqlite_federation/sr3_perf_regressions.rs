@@ -57,7 +57,9 @@ fn lf(source: &str) -> String {
 
 #[test]
 fn sr3_1077_tool_definitions_has_oncelock_cache() {
-    let source = lf(include_str!("../../src/mcp/registry_wire.rs"));
+    let source = lf(include_str!(
+        "../../crates/ai-memory-mcp/src/registry_wire.rs"
+    ));
     // The bare `tool_definitions()` function must memoize the catalog.
     assert!(
         source.contains("static CACHE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();"),
@@ -98,7 +100,7 @@ fn sr3_1093_eviction_ring_is_vecdeque_not_vec() {
     // Source-level pin via the static declaration. A regression
     // that switches back to `Vec<u64>` would change the declared
     // type and break this grep-flavored read.
-    let source = lf(include_str!("../../src/hnsw.rs"));
+    let source = lf(include_str!("../../crates/ai-memory-ml/src/hnsw.rs"));
     assert!(
         source.contains("Mutex<std::collections::VecDeque<u64>>"),
         "EVICTION_RATE_RING must be Mutex<VecDeque<u64>> post-#1093"
@@ -121,7 +123,9 @@ fn sr3_1093_eviction_ring_is_vecdeque_not_vec() {
 
 #[test]
 fn sr3_1105_mcp_dispatch_is_hashmap_lookup() {
-    let source = lf(include_str!("../../src/mcp/dispatch_wrappers.rs"));
+    let source = lf(include_str!(
+        "../../crates/ai-memory-mcp/src/dispatch_wrappers.rs"
+    ));
     // The post-#1105 implementation builds a `HashMap` via
     // `OnceLock` and looks up via `map.get(tool_name).copied()`.
     assert!(
@@ -154,7 +158,9 @@ fn sr3_1105_mcp_dispatch_is_hashmap_lookup() {
 
 #[test]
 fn sr3_1072_subscription_dispatch_reuses_worker_conn() {
-    let source = lf(include_str!("../../src/subscriptions/dispatch.rs"));
+    let source = lf(include_str!(
+        "../../crates/ai-memory-engine/src/subscriptions/dispatch.rs"
+    ));
     // The post-#1072 worker thread opens ONE Connection at entry and
     // routes all four sqlite writes (record_subscription_event,
     // update_event_status, record_dispatch, record_dlq) through the
@@ -207,7 +213,9 @@ fn sr3_1072_subscription_dispatch_reuses_worker_conn() {
 
 #[test]
 fn sr3_1097_dispatch_uses_list_by_event() {
-    let source = lf(include_str!("../../src/subscriptions/dispatch.rs"));
+    let source = lf(include_str!(
+        "../../crates/ai-memory-engine/src/subscriptions/dispatch.rs"
+    ));
     let dispatch_fn = source
         .split("pub fn dispatch_event_with_details(")
         .nth(1)
@@ -243,7 +251,9 @@ fn sr3_1097_dispatch_uses_list_by_event() {
 
 #[test]
 fn sr3_1079_touch_after_recall_uses_touch_many() {
-    let source = lf(include_str!("../../src/store/sqlite/recall_notify.rs"));
+    let source = lf(include_str!(
+        "../../crates/ai-memory-store-sqlite/src/sqlite/recall_notify.rs"
+    ));
     let fn_body = source
         .split("async fn touch_after_recall_impl(")
         .nth(1)
@@ -270,7 +280,7 @@ fn sr3_1079_touch_after_recall_uses_touch_many() {
 
 #[test]
 fn sr3_1084_embedder_local_no_mutex() {
-    let source = lf(include_str!("../../src/embeddings.rs"));
+    let source = lf(include_str!("../../crates/ai-memory-ml/src/embeddings.rs"));
     let local_variant = source
         .split("    Local {")
         .nth(1)
@@ -289,7 +299,7 @@ fn sr3_1084_embedder_local_no_mutex() {
 
 #[test]
 fn sr3_1084_crossencoder_neural_no_mutex() {
-    let source = lf(include_str!("../../src/reranker.rs"));
+    let source = lf(include_str!("../../crates/ai-memory-ml/src/reranker.rs"));
     let neural_variant = source
         .split("    Neural {\n        model:")
         .nth(1)
@@ -314,7 +324,7 @@ fn sr3_1084_crossencoder_neural_no_mutex() {
 
 #[test]
 fn sr3_1087_hnsw_search_caches_valid_ids() {
-    let source = lf(include_str!("../../src/hnsw.rs"));
+    let source = lf(include_str!("../../crates/ai-memory-ml/src/hnsw.rs"));
     // FX-E1 (2026-05-27) — PERF-7 (commit c9579686e, FX-C4-batch2)
     // narrowed the cache element type from `String` to
     // `Arc<str>` for ~halved per-rebuild allocator pressure on the
@@ -375,8 +385,10 @@ fn sr3_1087_hnsw_search_caches_valid_ids() {
 
 #[test]
 fn sr3_1091_session_recency_uses_callback_membership() {
-    let source = lf(include_str!("../../src/reranker.rs"));
-    let tracker_source = lf(include_str!("../../src/runtime_context/recall_tracker.rs"));
+    let source = lf(include_str!("../../crates/ai-memory-ml/src/reranker.rs"));
+    let tracker_source = lf(include_str!(
+        "../../crates/ai-memory-security/src/runtime_context/recall_tracker.rs"
+    ));
     assert!(
         tracker_source.contains("pub fn with_recent_ids<R>("),
         "with_recent_ids callback API must exist post-#1091"

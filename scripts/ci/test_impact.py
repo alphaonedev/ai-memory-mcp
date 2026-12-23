@@ -145,9 +145,9 @@ DOCS_ONLY_PATTERNS = ("docs/*", "*.md")
 # modules. Listed explicitly rather than via a recursive directory glob
 # because fnmatch `*` crosses `/` and would match leaf tool handlers under
 # MCP_DIR/tools/.
-MCP_DIR = "src/mcp"
+MCP_DIR = "crates/ai-memory-mcp/src"
 MCP_CORE_FILES = (
-    "mod.rs", "registry.rs", "profile.rs",
+    "lib.rs", "mod.rs", "registry.rs", "profile.rs",
     "tool_schema.rs", "registry_wire.rs",
     "protocol.rs", "audit_bridge.rs",
     "namespace_standard.rs", "governance_gates.rs",
@@ -176,13 +176,15 @@ FOUNDATIONAL_PATTERNS = (
     # being split into src/storage/ submodules - the whole directory
     # stays foundational so the split never weakens the "storage changes
     # force the full suite" invariant.
-    "src/storage/*", "migrations/*",
+    "src/storage/*", "crates/ai-memory-store-sqlite/src/storage/*", "migrations/*",
     # SAL trait AND all adapters/submodules touch store consumers. A
     # basename heuristic cannot track cross-backend security contracts.
     "src/store/*",
     # MCP dispatch & core infrastructure surface (touches every MCP tool)
     *(f"{MCP_DIR}/{name}" for name in MCP_CORE_FILES),
     f"{MCP_DIR}/dispatch_wrappers/*",
+    *(f"{SRC_DIR}/mcp/{name}" for name in MCP_CORE_FILES if name != "lib.rs"),
+    f"{SRC_DIR}/mcp/dispatch_wrappers/*",
     # Core data model (every test depends on Memory shape)
     "src/models/memory.rs", "src/models/memory/*", "src/models/link.rs", "src/models/mod.rs",
     *(
@@ -209,6 +211,16 @@ FOUNDATIONAL_PATTERNS = (
     "src/handlers/federation_signing_check/*",
     # #3503 broadens the receive-auth pin to the entire federation tree.
     "src/federation/*",
+    # #10749 Wave 6b: moved HTTP topology/auth/federation receive surfaces.
+    "crates/ai-memory-http/src/transport.rs",
+    "crates/ai-memory-http/src/transport/*",
+    "crates/ai-memory-http/src/lib.rs",
+    "crates/ai-memory-http/src/http.rs",
+    "crates/ai-memory-http/src/admin[./]*",
+    "crates/ai-memory-http/src/identity_binding[./]*",
+    "crates/ai-memory-http/src/federation_receive[./]*",
+    "crates/ai-memory-http/src/federation_signing_check.rs",
+    "crates/ai-memory-http/src/federation_signing_check/*",
     # Workspace-level foundational crates & build scripts (Phase 3C prep)
     "crates/ai-memory-core/*",
     "crates/ai-memory-security/*",
@@ -239,7 +251,8 @@ FOUNDATIONAL_PATTERNS = (
         )
     ),
 ) + tuple(
-    f"src/{rel}"
+    f"{prefix}/{rel}"
+    for prefix in ("src", "crates/ai-memory-ml/src")
     for rel in (
         "reranker.rs", "reranker/*",
         "hnsw.rs", "hnsw/*",
@@ -559,7 +572,7 @@ def run_self_test():
     check("src/lib.rs is foundational", "yes", yes_no(is_foundational("src/lib.rs")))
     check("src/validate.rs is foundational", "yes", yes_no(is_foundational("src/validate.rs")))
     check("src/validate/identity.rs is foundational", "yes", yes_no(is_foundational("src/validate/identity.rs")))
-    check("migrations.rs is foundational", "yes", yes_no(is_foundational("src/storage/migrations.rs")))
+    check("migrations.rs is foundational", "yes", yes_no(is_foundational("crates/ai-memory-store-sqlite/src/storage/migrations.rs")))
     check("handlers/memories.rs is NOT foundational", "no", yes_no(is_foundational("src/handlers/memories.rs")))
     check("handlers/admin.rs IS foundational", "yes", yes_no(is_foundational("src/handlers/admin.rs")))
     check(
@@ -591,6 +604,25 @@ def run_self_test():
         "yes",
         yes_no(is_foundational(f"{SRC_DIR}/handlers/transport/auth_helpers.rs")),
     )
+    for rel, expected in (
+        ("transport.rs", "yes"),
+        ("transport/auth_helpers.rs", "yes"),
+        ("lib.rs", "yes"),
+        ("http.rs", "yes"),
+        ("admin.rs", "yes"),
+        ("admin/ops.rs", "yes"),
+        ("identity_binding/registry.rs", "yes"),
+        ("federation_receive.rs", "yes"),
+        ("federation_receive/push_memories.rs", "yes"),
+        ("federation_signing_check.rs", "yes"),
+        ("federation_signing_check/verify.rs", "yes"),
+        ("memories.rs", "no"),
+    ):
+        check(
+            f"ai-memory-http {rel} foundational={expected}",
+            expected,
+            yes_no(is_foundational(f"crates/ai-memory-http/{SRC_DIR}/{rel}")),
+        )
 
     check("tokenise(memories_query) -> split + denoised", "handlers memories query",
           " ".join(tokenise("src/handlers/memories_query.rs")))

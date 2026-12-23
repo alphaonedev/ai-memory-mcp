@@ -1,0 +1,282 @@
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+
+//! #4043 — FALLIBLE governance-policy reads. Every governance walker reads
+//! through these, so a read fault is an `Err` (refuse), never an absence
+//! ("unconfigured" = allow-on-silence). Split out of `storage/mod.rs`
+//! (QUAL-10: no ceiling bump).
+
+use anyhow::{Context, Result};
+use rusqlite::{Connection, params};
+
+use crate::models::GovernancePolicy;
+
+/// #4043 — the one `namespace_meta.standard_id` probe the storage layer issues.
+pub const SQL_SELECT_NAMESPACE_STANDARD_ID: &str =
+    "SELECT standard_id FROM namespace_meta WHERE namespace = ?1";
+pub use crate::models::vocab::TRACE_TARGET_GOVERNANCE_POLICY_READ;
+/// #4285 — the RAW `metadata` column of a standard memory (classified
+/// Rust-side; the lenient row mapper defaults an unparseable cell to `{}`).
+const SQL_SELECT_STANDARD_RAW_METADATA: &str = "SELECT m.metadata FROM memories m WHERE m.id = ?1";
+/// #4043 — context attached when a governance policy / threshold cannot be
+/// read and the governed action is refused.
+pub const GOVERNANCE_POLICY_UNREADABLE: &str = "governance policy unreadable (#4043 fail-CLOSED)";
+/// #4043 — context for a failed read of a bound namespace standard.
+pub(super) const CTX_READ_NAMESPACE_STANDARD: &str = "governance: read namespace standard";
+
+/// #4043 — FALLIBLE twin of [`get_namespace_standard`] for the GOVERNANCE
+/// walkers. `Ok(None)` means "no row, or a row whose `standard_id` is NULL";
+/// every other rusqlite failure is an `Err`, never an absence. The lenient
+/// [`get_namespace_standard`] collapses a read fault into "no standard bound",
+/// which is correct for display but FAILS OPEN when a governance walker reads
+/// it (an unreadable policy looks unconfigured).
+pub(super) fn try_get_namespace_standard(
+    conn: &Connection,
+    namespace: &str,
+) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    let row: Option<Option<String>> = conn
+        .query_row(SQL_SELECT_NAMESPACE_STANDARD_ID, params![namespace], |r| {
+            r.get::<_, Option<String>>(0)
+        })
+        .optional()
+        .context("governance: read namespace_meta.standard_id")?;
+    Ok(row.flatten())
+}
+
+/// #4043 — FALLIBLE twin of [`get_namespace_parent`] for the GOVERNANCE chain:
+/// a read fault is an `Err`, never "no parent" (dropping an entitled parent
+/// drops its policy layer — fail-open).
+pub(super) fn try_get_namespace_parent(
+    conn: &Connection,
+    namespace: &str,
+) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    conn.query_row(
+        "SELECT parent_namespace FROM namespace_meta WHERE namespace = ?1 AND parent_namespace IS NOT NULL",
+        params![namespace],
+        |r| r.get(0),
+    )
+    .optional()
+    .context("governance: read namespace_meta.parent_namespace")
+}
+
+/// #4043 — resolve the namespace policy for a NON-AUTHORIZATION convenience
+/// knob (auto-classify, auto-atomise mode, the atomise-candidate report): a
+/// read fault logs a WARN and yields [`GovernancePolicy::default`], whose
+/// knobs are all OFF, so the degradation is "the optional feature does not
+/// run", never a wider permission.
+///
+/// NEVER use this for an authorization decision, a depth cap, an approver
+/// type or any gate: those call [`resolve_governance_policy`] and refuse on
+/// `Err`.
+#[must_use]
+pub fn resolve_governance_policy_for_optional_feature(
+    conn: &Connection,
+    namespace: &str,
+) -> GovernancePolicy {
+    match super::resolve_governance_policy(conn, namespace) {
+        Ok(policy) => policy.unwrap_or_default(),
+        Err(e) => {
+            tracing::warn!(
+                target: TRACE_TARGET_GOVERNANCE_POLICY_READ,
+                namespace = %namespace,
+                error = %e,
+                "governance policy unreadable; optional policy-driven feature stays OFF (#4043)"
+            );
+            GovernancePolicy::default()
+        }
+    }
+}
+
+/// The LOOKUP chain's defensive fallback: that view reads parent links
+/// leniently and consults no owner, so it cannot fail today.
+pub(super) fn structural_chain_fallback(namespace: &str, e: &anyhow::Error) -> Vec<String> {
+    tracing::warn!(
+        target: TRACE_TARGET_GOVERNANCE_POLICY_READ,
+        namespace = %namespace,
+        error = %e,
+        "lookup namespace chain read failed; returning the structural chain"
+    );
+    let mut chain = vec!["*".to_string()];
+    if namespace != "*" {
+        chain.extend(
+            crate::models::namespace_ancestors(namespace)
+                .into_iter()
+                .rev(),
+        );
+    }
+    chain
+}
+
+/// #4043 — the gate's disposition for an UNREADABLE policy. It is not an
+/// ungoverned one: under `Enforce` the fault propagates as an `Err` (every
+/// caller refuses the write); `Advisory` never blocks by contract, so it logs
+/// and allows — exactly what it would do with the policy in hand.
+///
+/// # Errors
+///
+/// The read fault, with context, under every mode but `Advisory`.
+pub(super) fn unreadable_policy_decision(
+    mode: crate::config::PermissionsMode,
+    action: crate::models::GovernedAction,
+    namespace: &str,
+    agent_id: &str,
+    e: anyhow::Error,
+) -> Result<crate::models::GovernanceDecision> {
+    if mode == crate::config::PermissionsMode::Advisory {
+        tracing::warn!(
+            target: crate::governance::GOVERNANCE_GATE_TRACE_TARGET,
+            namespace = %namespace,
+            agent_id = %agent_id,
+            action = ?action,
+            error = %e,
+            "permissions.mode=advisory: governance policy UNREADABLE — would refuse under enforce"
+        );
+        return Ok(crate::models::GovernanceDecision::Allow);
+    }
+    Err(e.context(format!(
+        "governance policy for namespace '{namespace}' could not be read; refusing (#4043)"
+    )))
+}
+
+// ---------------------------------------------------------------------------
+// #4285 (5-agent vote 4d3ea1c5, memory 1c3e2889; reverses #1384) — a governance
+// standard whose `metadata.governance` does not deserialize is a SEVERED level
+// (#2503), never `NoPolicy` and never a hard refusal.
+// ---------------------------------------------------------------------------
+
+/// Backend label for the sqlite corrupt-standard WARN / doctor section.
+pub const CORRUPT_STANDARD_BACKEND_SQLITE: &str = "sqlite";
+/// Backend label for the postgres corrupt-standard WARN / doctor section.
+pub const CORRUPT_STANDARD_BACKEND_POSTGRES: &str = "postgres";
+
+pub use crate::store::sal_types::{
+    CorruptReason, CorruptStandard, StandardMetadata, classify_standard_metadata,
+    classify_standard_metadata_text, classify_standard_metadata_value,
+    warn_corrupt_governance_standards,
+};
+pub use crate::store::sal_types::{corrupt_standard_of, warn_corrupt_standard};
+
+/// #4285 — read the RAW `metadata` text of a standard memory (`Ok(None)` when
+/// the row is gone). A read fault is an `Err` (refuse), never an absence.
+pub(super) fn read_raw_standard_metadata(
+    conn: &Connection,
+    standard_id: &str,
+) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    let raw: Option<Option<String>> = conn
+        .query_row(
+            SQL_SELECT_STANDARD_RAW_METADATA,
+            params![standard_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .context("governance: read standard metadata")?;
+    // A NULL metadata cell is "not an object": hand the classifier a non-object.
+    Ok(raw.map(|m| m.unwrap_or_else(|| "null".to_string())))
+}
+
+/// #4285 — classify the bound standard `standard_id` of `namespace`, WARN-ing on
+/// corruption. `Ok(None)` when the memory is gone.
+pub(super) fn classify_bound_standard(
+    conn: &Connection,
+    namespace: &str,
+    standard_id: &str,
+) -> Result<Option<StandardMetadata>> {
+    let Some(raw) = read_raw_standard_metadata(conn, standard_id)? else {
+        return Ok(None);
+    };
+    let class = classify_standard_metadata_text(&raw);
+    if let StandardMetadata::Corrupt(reason) = &class {
+        warn_corrupt_standard(
+            CORRUPT_STANDARD_BACKEND_SQLITE,
+            namespace,
+            standard_id,
+            reason,
+        );
+    }
+    Ok(Some(class))
+}
+
+/// #4285 — `Some(reason)` iff the standard memory's RAW metadata is corrupt
+/// (read surface twin of the enforcement classification). A read fault is an
+/// `Err`.
+///
+/// # Errors
+///
+/// The metadata read fault.
+pub fn standard_metadata_corruption(
+    conn: &Connection,
+    standard_id: &str,
+) -> Result<Option<CorruptReason>> {
+    Ok(match read_raw_standard_metadata(conn, standard_id)? {
+        Some(raw) => match classify_standard_metadata_text(&raw) {
+            StandardMetadata::Corrupt(reason) => Some(reason),
+            StandardMetadata::NoGovernance | StandardMetadata::Policy(..) => None,
+        },
+        None => None,
+    })
+}
+
+/// #4285 — every namespace (sorted) whose bound standard is corrupt: the
+/// doctor Critical and the boot WARN read this.
+///
+/// # Errors
+///
+/// A read fault (never reported as "none corrupt").
+pub fn list_corrupt_governance_standards(conn: &Connection) -> Result<Vec<CorruptStandard>> {
+    // No SQL-side `json_extract` filter: it ERRORS on a metadata cell that is
+    // not valid JSON, which is exactly the corruption this census must name.
+    // Classification happens Rust-side on the raw text.
+    Ok(bound_standard_classes(conn)?
+        .into_iter()
+        .filter_map(|(ns, id, class)| corrupt_standard_of(&ns, &id, class))
+        .collect())
+}
+
+/// #4285 — every bound standard (sorted by namespace) with its metadata
+/// classification, read from the RAW column. Shared by the census and the
+/// capabilities rule summary.
+pub(super) fn bound_standard_classes(
+    conn: &Connection,
+) -> Result<Vec<(String, String, StandardMetadata)>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT nm.namespace, m.id, m.metadata FROM namespace_meta nm \
+             INNER JOIN memories m ON m.id = nm.standard_id \
+             ORDER BY nm.namespace ASC",
+        )
+        .context("governance: prepare bound-standard census")?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .context("governance: bound-standard census")?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .context("governance: read bound-standard census")?;
+    Ok(rows
+        .into_iter()
+        .map(|(ns, id, meta)| {
+            let class = classify_standard_metadata_text(meta.as_deref().unwrap_or("null"));
+            (ns, id, class)
+        })
+        .collect())
+}
+
+/// #4285 — the sqlite boot hook (serve + MCP stdio): census then WARN.
+/// Best-effort — a census fault is itself a WARN, never a boot failure.
+pub fn boot_warn_corrupt_governance_standards(conn: &Connection) {
+    match list_corrupt_governance_standards(conn) {
+        Ok(c) => warn_corrupt_governance_standards(CORRUPT_STANDARD_BACKEND_SQLITE, &c),
+        Err(e) => tracing::warn!(
+            target: TRACE_TARGET_GOVERNANCE_POLICY_READ,
+            error = %e,
+            "corrupt governance standard census could not be read at boot (#4285)"
+        ),
+    }
+}

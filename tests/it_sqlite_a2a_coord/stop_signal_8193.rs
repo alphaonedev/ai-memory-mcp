@@ -19,7 +19,10 @@ use std::time::{Duration, Instant};
 
 /// The only sources allowed to call `tokio::signal::ctrl_c()` directly: the
 /// shared primitive and the fail-closed `mcp` stop listeners.
-const CTRL_C_ALLOWED: [&str; 2] = ["src/stop_signal.rs", "src/mcp/shutdown.rs"];
+const CTRL_C_ALLOWED: [&str; 2] = [
+    "crates/ai-memory-core/src/stop_signal.rs",
+    "crates/ai-memory-mcp/src/shutdown.rs",
+];
 
 /// Needle for a direct interrupt registration.
 const CTRL_C_NEEDLE: &str = "signal::ctrl_c(";

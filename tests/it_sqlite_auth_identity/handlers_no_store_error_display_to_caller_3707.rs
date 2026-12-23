@@ -90,7 +90,7 @@ fn leak_sites(src: &str) -> Vec<(usize, String)> {
 #[test]
 fn no_handler_renders_a_driver_error_into_a_caller_body_3707() {
     let root = pathpin::pin_rs_root(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/handlers"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/ai-memory-http/src"),
         10,
     );
     let mut offenders: Vec<String> = Vec::new();
@@ -98,7 +98,7 @@ fn no_handler_renders_a_driver_error_into_a_caller_body_3707() {
 
     let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).expect("read_dir src/handlers") {
+        for entry in std::fs::read_dir(&dir).expect("read_dir crates/ai-memory-http/src") {
             let path = entry.expect("dir entry").path();
             if path.is_dir() {
                 stack.push(path);

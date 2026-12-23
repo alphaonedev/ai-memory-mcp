@@ -5,7 +5,7 @@
 //! ratchet: no daemon signature can be produced without a `DaemonDomain`.
 //!
 //! The construct this holds is "the daemon key reached outside the typed
-//! signer `src/governance/daemon_signer.rs`". It is an ALLOWLIST of permitted
+//! signer `crates/ai-memory-security/src/governance/daemon_signer.rs`". It is an ALLOWLIST of permitted
 //! sites over every tracked file of the repository (`git ls-files`), never a
 //! list of forbidden spellings:
 //!
@@ -62,10 +62,10 @@ const MIN_TREE_FILES: usize = 1000;
 const MAX_ESCAPE_LEN: usize = 10;
 
 /// The typed signer: the one home of the daemon key.
-const TYPED_SIGNER: &str = "src/governance/daemon_signer.rs";
+const TYPED_SIGNER: &str = "crates/ai-memory-security/src/governance/daemon_signer.rs";
 
 /// The recorder role key static home.
-const AUDIT_ROLES: &str = "src/governance/audit/roles.rs";
+const AUDIT_ROLES: &str = "crates/ai-memory-security/src/governance/audit/roles.rs";
 
 /// This ratchet names every forbidden symbol to forbid it.
 const SELF: &str = "tests/it_sqlite_auth_identity/daemon_signer_ratchet_10074.rs";
@@ -112,11 +112,11 @@ const BYTES_ONLY_HISTORICAL: &[(&str, &str)] = &[(
 /// loader in code.
 const LOADER_SITES: &[(&str, &str)] = &[
     (
-        "src/governance/audit.rs",
+        "crates/ai-memory-security/src/governance/audit.rs",
         "re-exports the daemon key loaders from `audit/keys.rs`",
     ),
     (
-        "src/governance/audit/keys.rs",
+        "crates/ai-memory-security/src/governance/audit/keys.rs",
         "defines the loaders (identity keypair load + ensure at boot)",
     ),
     (
@@ -134,11 +134,11 @@ const LOADER_SITES: &[(&str, &str)] = &[
          federation domain tag",
     ),
     (
-        "src/federation/peer.rs",
+        "crates/ai-memory-federation/src/peer.rs",
         "federation POST request signing (same wire format and follow-up issue)",
     ),
     (
-        "src/federation/sync_daemon_push.rs",
+        "crates/ai-memory-federation/src/sync_daemon_push.rs",
         "federation push request signing split out of daemon_runtime.rs (same wire format)",
     ),
     (

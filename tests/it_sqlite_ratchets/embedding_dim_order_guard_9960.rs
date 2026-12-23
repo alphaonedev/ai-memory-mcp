@@ -70,7 +70,7 @@ struct Row(&'static str, [usize; 7]);
 /// here must count zero in every column.
 macro_rules! pg_path {
     ($sfx:expr) => {
-        concat!("src/store/postgres", $sfx)
+        concat!("crates/ai-memory-store-postgres/src/postgres", $sfx)
     };
 }
 
@@ -83,12 +83,16 @@ const ALLOWED: &[Row] = &[
     Row("src/daemon_runtime/store_factory.rs", [3, 4, 0, 0, 0, 0, 0]),
     Row("src/daemon_runtime_1579_tests.rs", [1, 1, 0, 0, 0, 0, 0]),
     // The policy: defines the enum, the order and its argv-only constructor.
-    Row("src/store/embedding_dim_policy.rs", [17, 0, 5, 1, 0, 0, 5]),
     Row(
-        "src/store/embedding_dim_policy_tests.rs",
+        "crates/ai-memory-sal/src/embedding_dim_policy.rs",
+        [17, 0, 5, 1, 0, 0, 5],
+    ),
+    Row(
+        "crates/ai-memory-sal/src/embedding_dim_policy_tests.rs",
         [6, 0, 5, 2, 0, 0, 32],
     ),
     // Declares the policy module.
+    Row("crates/ai-memory-sal/src/lib.rs", [0, 1, 0, 0, 0, 0, 0]),
     Row("src/store/mod.rs", [0, 1, 0, 0, 0, 0, 0]),
     // The conversion's definition and the boot funnel's order-less call.
     Row(pg_path!(".rs"), [1, 2, 1, 0, 0, 0, 0]),

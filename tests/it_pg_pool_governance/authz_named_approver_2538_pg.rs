@@ -7,7 +7,7 @@
 //!
 //! **Why this file exists at all — the trap.**
 //! [`MemoryStore::approve_with_approver_type`] is overridden by `SqliteStore`
-//! ONLY (`src/store/sqlite.rs`). Postgres never sees that override: it falls
+//! ONLY (`crates/ai-memory-store-sqlite/src/sqlite.rs`). Postgres never sees that override: it falls
 //! through to the trait DEFAULT in `src/store/mod.rs`, which delegates to
 //! [`MemoryStore::governance_approve_with_consensus`] — a method `PostgresStore`
 //! implements with its OWN, byte-for-byte duplicated copy of the same

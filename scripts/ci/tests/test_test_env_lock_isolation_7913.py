@@ -431,7 +431,7 @@ class WorkspaceCratesStageATest(TreeCase):
 
     def test_arm_g_duplicate_lineage_funnel_across_two_crates_fails_closed(self):
         for crate in ("legit", "evil"):
-            p = self.root / "crates" / crate / "src" / "test_support.rs"
+            p = self.root / "crates" / crate / "src" / "daemon_runtime.rs"
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text("#[test]\nfn f() { crate::config::set_lineage_dag(true); }\n")
         rc, out = census(self.root)

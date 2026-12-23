@@ -12,8 +12,8 @@
    2. Linked as THE stylesheet of a page built on it (`am-` layout components
       and `dg-` inline SVG diagram classes).
 
-   Motion: every animation is disabled under prefers-reduced-motion. */
-@import url('https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+   Motion: every animation is disabled under prefers-reduced-motion.
+   Fonts use local system font stacks with zero third-party requests (#10799). */
 
 /* ---------------------------------------------------------------- tokens */
 :root{
@@ -37,10 +37,10 @@
   --glow:rgba(47,125,91,.14);
   --bad:#c5344c; --bad-soft:#f7dee3;
   --slate:#3d5a73; --slate-soft:#e2e8ec;
-  /* fonts */
-  --disp:'Archivo',system-ui,sans-serif;
-  --sans:'IBM Plex Sans',system-ui,-apple-system,sans-serif;
-  --mono:'IBM Plex Mono',ui-monospace,"SF Mono",monospace;
+  /* fonts (system stack; zero third-party font requests, #10799) */
+  --disp:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,"SFMono-Regular",Menlo,Monaco,Consolas,"Liberation Mono",monospace;
   /* legacy page compatibility aliases (zero neon cyan/purple) */
   --bg-raised:#efe9dc; --bg-card:var(--panel); --bg-elev:var(--raise);
   --bg-code:#efe9dc; --code-bg:#efe9dc;

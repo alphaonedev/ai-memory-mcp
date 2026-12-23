@@ -14,7 +14,7 @@ mod filters;
 mod render;
 mod runtime;
 
-pub use args::RecallArgs;
+pub use args::{RecallArgs, recall_request_from_cli_args};
 // Re-exported to keep the crate::cli::recall::should_build_cli_hnsw API surface
 // stable for cfg(test) callers and any external crate-internal consumer.
 #[allow(unused_imports)]

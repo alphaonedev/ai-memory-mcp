@@ -29,11 +29,17 @@ use std::path::Path;
 
 fn census(pattern: &str, defs: &[&str]) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
-    let root = pathpin::pin_rs_root(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        pathpin::SRC_RS_MIN,
-    );
-    let mut stack = vec![root.clone()];
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = pathpin::pin_rs_root(manifest_dir.join("src"), pathpin::SRC_RS_MIN);
+    let mut stack = vec![root];
+    if let Ok(entries) = std::fs::read_dir(manifest_dir.join("crates")) {
+        for entry in entries.flatten() {
+            let crate_src = entry.path().join("src");
+            if crate_src.is_dir() {
+                stack.push(crate_src);
+            }
+        }
+    }
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).expect("read_dir src") {
             let path = entry.expect("dir entry").path();
@@ -58,7 +64,7 @@ fn census(pattern: &str, defs: &[&str]) -> BTreeMap<String, usize> {
             }
             if count > 0 {
                 let rel = path
-                    .strip_prefix(root.parent().unwrap())
+                    .strip_prefix(manifest_dir)
                     .unwrap()
                     .to_string_lossy()
                     .replace('\\', "/");
@@ -79,13 +85,13 @@ fn touch_many_call_sites_are_pinned() {
         // phase-2 writer + storage/mod.rs's db::recall /
         // apply_recall_post_ops), which were gated on the
         // now-deleted recall_touch_sync_enabled().
-        ("src/store/sqlite/recall_notify.rs".to_string(), 1),
-        // governance/read_snapshot_guard_5235_tests.rs — cfg(test) module
-        // testing the read-snapshot guard, not a recall path.
         (
-            "src/governance/read_snapshot_guard_5235_tests.rs".to_string(),
+            "crates/ai-memory-store-sqlite/src/sqlite/recall_notify.rs".to_string(),
             1,
         ),
+        // Note: `read_snapshot_guard_5235_tests.rs` moved into
+        // `tests/it_sqlite_governance/read_snapshot_guard_5235.rs` (this census
+        // scans library sources only).
     ]
     .into();
     assert_eq!(
@@ -105,11 +111,16 @@ fn touch_after_recall_call_sites_are_pinned() {
             "src/store/mod_tests/trait_defaults_core_tests.rs".to_string(),
             1,
         ),
-        // store/postgres/tests_part5.rs — live_ explicit-verb tests (4 calls).
-        ("src/store/postgres/tests_part5.rs".to_string(), 4),
+        // store/postgres/tests_part5.rs — live_ explicit-verb tests (2 calls;
+        // 2 decay-parity calls relocated to tests/it_pg_pool_parity/postgres_decay_parity_1572.rs, #10749).
+        (
+            "crates/ai-memory-store-postgres/src/postgres/tests_part5.rs".to_string(),
+            2,
+        ),
         // store/sqlite/sqlite_tests/federation_and_archive_tests.rs — explicit-verb unit tests (2 calls).
         (
-            "src/store/sqlite/sqlite_tests/federation_and_archive_tests.rs".to_string(),
+            "crates/ai-memory-store-sqlite/src/sqlite/sqlite_tests/federation_and_archive_tests.rs"
+                .to_string(),
             2,
         ),
     ]

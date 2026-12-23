@@ -352,7 +352,7 @@
       "bucket": "read_set_src",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "product_or_inline_unit_source_under_src",
@@ -361,24 +361,24 @@
       ]
     },
     {
-      "rust_file": "src/mcp/tools/store/forward_key_9367_tests.rs",
+      "rust_file": "crates/ai-memory-mcp/src/tools/store/forward_key_9367_tests.rs",
       "status": "kept_rust_coupled",
       "bucket": "read_set_src",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "product_or_inline_unit_source_under_src"
       ]
     },
     {
-      "rust_file": "src/mcp/tools/store/legacy_classifier_9213_tests.rs",
+      "rust_file": "crates/ai-memory-mcp/src/tools/store/legacy_classifier_9213_tests.rs",
       "status": "kept_rust_coupled",
       "bucket": "read_set_src",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "product_or_inline_unit_source_under_src"
@@ -402,7 +402,7 @@
       "bucket": "read_set_src",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "product_or_inline_unit_source_under_src",
@@ -410,12 +410,12 @@
       ]
     },
     {
-      "rust_file": "src/storage/connection.rs",
+      "rust_file": "crates/ai-memory-store-sqlite/src/storage/connection.rs",
       "status": "kept_rust_coupled",
       "bucket": "read_set_src",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "product_or_inline_unit_source_under_src",
@@ -424,12 +424,12 @@
       ]
     },
     {
-      "rust_file": "src/storage/reflect_seal_txn_10408_tests.rs",
+      "rust_file": "crates/ai-memory-store-sqlite/src/storage/reflect_seal_txn_10408_tests.rs",
       "status": "kept_rust_coupled",
       "bucket": "read_set_src",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "product_or_inline_unit_source_under_src",
@@ -437,12 +437,12 @@
       ]
     },
     {
-      "rust_file": "src/storage/row_attest/tests.rs",
+      "rust_file": "crates/ai-memory-store-sqlite/src/storage/row_attest/tests.rs",
       "status": "kept_rust_coupled",
       "bucket": "read_set_src",
       "docs_read_count": 5,
       "docs_read_sample": [
-        "src/mcp/tools/README.md",
+        "crates/ai-memory-mcp/src/tools/README.md",
         "tests/fixtures/claude_md/crossroads_section_8604.md",
         "tests/fixtures/tls/README.md",
         "tests/mobile/README.md",
@@ -459,7 +459,7 @@
       "bucket": "read_set_src",
       "docs_read_count": 5,
       "docs_read_sample": [
-        "src/mcp/tools/README.md",
+        "crates/ai-memory-mcp/src/tools/README.md",
         "tests/fixtures/claude_md/crossroads_section_8604.md",
         "tests/fixtures/tls/README.md",
         "tests/mobile/README.md",
@@ -487,7 +487,7 @@
       "bucket": "read_set_src",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "product_or_inline_unit_source_under_src"
@@ -523,7 +523,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "rust_source_or_test_tree_structural_ratchet"
@@ -548,7 +548,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 8,
       "docs_read_sample": [
-        "src/mcp/tools/README.md",
+        "crates/ai-memory-mcp/src/tools/README.md",
         "tests/fixtures/claude_md/crossroads_section_8604.md",
         "tests/fixtures/tls/README.md",
         "tests/mobile/README.md",
@@ -564,7 +564,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "links_ai_memory_crate"
@@ -576,7 +576,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 5,
       "docs_read_sample": [
-        "src/mcp/tools/README.md",
+        "crates/ai-memory-mcp/src/tools/README.md",
         "tests/fixtures/claude_md/crossroads_section_8604.md",
         "tests/fixtures/tls/README.md",
         "tests/mobile/README.md",
@@ -618,7 +618,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 5,
       "docs_read_sample": [
-        "src/mcp/tools/README.md",
+        "crates/ai-memory-mcp/src/tools/README.md",
         "tests/fixtures/claude_md/crossroads_section_8604.md",
         "tests/fixtures/tls/README.md",
         "tests/mobile/README.md",
@@ -676,7 +676,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "links_ai_memory_crate"
@@ -688,7 +688,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 5,
       "docs_read_sample": [
-        "src/mcp/tools/README.md",
+        "crates/ai-memory-mcp/src/tools/README.md",
         "tests/fixtures/claude_md/crossroads_section_8604.md",
         "tests/fixtures/tls/README.md",
         "tests/mobile/README.md",
@@ -906,7 +906,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "links_ai_memory_crate",
@@ -1019,7 +1019,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "links_ai_memory_crate",
@@ -1048,7 +1048,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "uses_sqlite_or_postgres_store"
@@ -1174,7 +1174,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "rust_source_or_test_tree_structural_ratchet"
@@ -1199,7 +1199,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "rust_source_or_test_tree_structural_ratchet"
@@ -1246,7 +1246,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 5,
       "docs_read_sample": [
-        "src/mcp/tools/README.md",
+        "crates/ai-memory-mcp/src/tools/README.md",
         "tests/fixtures/claude_md/crossroads_section_8604.md",
         "tests/fixtures/tls/README.md",
         "tests/mobile/README.md",
@@ -1346,7 +1346,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "rust_source_or_test_tree_structural_ratchet"
@@ -1451,7 +1451,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "rust_source_or_test_tree_structural_ratchet"
@@ -1527,7 +1527,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 5,
       "docs_read_sample": [
-        "src/mcp/tools/README.md",
+        "crates/ai-memory-mcp/src/tools/README.md",
         "tests/fixtures/claude_md/crossroads_section_8604.md",
         "tests/fixtures/tls/README.md",
         "tests/mobile/README.md",
@@ -1570,7 +1570,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "links_ai_memory_crate",
@@ -1583,7 +1583,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "rust_source_or_test_tree_structural_ratchet"
@@ -1608,7 +1608,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 3,
       "docs_read_sample": [
-        "src/mcp/tools/README.md",
+        "crates/ai-memory-mcp/src/tools/README.md",
         "tools/auto-link-detector/README.md",
         "tools/transcript-extractor/README.md"
       ],
@@ -1622,7 +1622,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "links_ai_memory_crate"
@@ -1685,7 +1685,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "rust_source_or_test_tree_structural_ratchet"
@@ -1817,7 +1817,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 5,
       "docs_read_sample": [
-        "src/mcp/tools/README.md",
+        "crates/ai-memory-mcp/src/tools/README.md",
         "tests/fixtures/claude_md/crossroads_section_8604.md",
         "tests/fixtures/tls/README.md",
         "tests/mobile/README.md",
@@ -1861,7 +1861,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "rust_source_or_test_tree_structural_ratchet"
@@ -1908,7 +1908,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "links_ai_memory_crate",
@@ -1921,7 +1921,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "links_ai_memory_crate",
@@ -1934,7 +1934,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "uses_sqlite_or_postgres_store"
@@ -1970,7 +1970,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "links_ai_memory_crate",
@@ -2027,7 +2027,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "links_ai_memory_crate",
@@ -2061,7 +2061,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "rust_source_or_test_tree_structural_ratchet"
@@ -2073,7 +2073,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "rust_source_or_test_tree_structural_ratchet"
@@ -2085,7 +2085,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "rust_source_or_test_tree_structural_ratchet"
@@ -2097,7 +2097,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "rust_source_or_test_tree_structural_ratchet"
@@ -2109,7 +2109,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "links_ai_memory_crate",
@@ -2146,7 +2146,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "uses_sqlite_or_postgres_store"
@@ -2186,7 +2186,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "uses_sqlite_or_postgres_store"
@@ -2198,7 +2198,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "links_ai_memory_crate",
@@ -2226,7 +2226,7 @@
       "docs_read_count": 6,
       "docs_read_sample": [
         "docs/CLI_REFERENCE.md",
-        "src/mcp/tools/README.md",
+        "crates/ai-memory-mcp/src/tools/README.md",
         "tests/fixtures/claude_md/crossroads_section_8604.md",
         "tests/fixtures/tls/README.md",
         "tests/mobile/README.md"
@@ -2266,7 +2266,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "rust_source_or_test_tree_structural_ratchet"
@@ -2278,7 +2278,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "links_ai_memory_crate",
@@ -2342,7 +2342,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "links_ai_memory_crate",
@@ -2451,7 +2451,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 5,
       "docs_read_sample": [
-        "src/mcp/tools/README.md",
+        "crates/ai-memory-mcp/src/tools/README.md",
         "tests/fixtures/claude_md/crossroads_section_8604.md",
         "tests/fixtures/tls/README.md",
         "tests/mobile/README.md",
@@ -2469,7 +2469,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "links_ai_memory_crate"
@@ -2481,7 +2481,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "rust_source_or_test_tree_structural_ratchet"
@@ -2493,7 +2493,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "links_ai_memory_crate",
@@ -2518,7 +2518,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "links_ai_memory_crate",
@@ -2531,7 +2531,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 4,
       "docs_read_sample": [
-        "src/mcp/tools/README.md",
+        "crates/ai-memory-mcp/src/tools/README.md",
         "tools/auto-link-detector/README.md",
         "tools/transcript-extractor/README.md",
         "vendor/paste/README.md"
@@ -2548,7 +2548,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "links_ai_memory_crate"
@@ -2573,7 +2573,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "rust_source_or_test_tree_structural_ratchet"
@@ -2635,7 +2635,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 1,
       "docs_read_sample": [
-        "src/mcp/tools/README.md"
+        "crates/ai-memory-mcp/src/tools/README.md"
       ],
       "reasons": [
         "links_ai_memory_crate"
@@ -2647,7 +2647,7 @@
       "bucket": "read_set_tests",
       "docs_read_count": 5,
       "docs_read_sample": [
-        "src/mcp/tools/README.md",
+        "crates/ai-memory-mcp/src/tools/README.md",
         "tests/fixtures/claude_md/crossroads_section_8604.md",
         "tests/fixtures/tls/README.md",
         "tests/mobile/README.md",

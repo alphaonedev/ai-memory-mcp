@@ -423,38 +423,39 @@ fn skip_path(rel: &str) -> bool {
     // behind an entry gate (MCP dispatch / federation chokepoint /
     // schema). A new write-SQL fn in a NON-skipped path still fails.
     rel.contains("/mcp/tools/")
+        || rel.starts_with("crates/ai-memory-mcp/src/tools/")
         || rel.ends_with("tests.rs")
         || rel.ends_with("/migrations.rs")
         || rel.contains("/migrations/")
         || rel.contains("/cli/")
-        || rel.starts_with("src/federation/")
-        || rel.starts_with("src/background/")
-        || rel.starts_with("src/confidence/")
-        || rel.starts_with("src/atomisation/")
-        || rel.starts_with("src/offload/")
-        || rel.starts_with("src/observations/")
-        || rel.starts_with("src/portability/")
+        || rel.starts_with("crates/ai-memory-federation/src/")
+        || rel.starts_with("crates/ai-memory-engine/src/background/")
+        || rel.starts_with("crates/ai-memory-store-sqlite/src/confidence/")
+        || rel.starts_with("crates/ai-memory-engine/src/atomisation/")
+        || rel.starts_with("crates/ai-memory-store-sqlite/src/offload/")
+        || rel.starts_with("crates/ai-memory-store-sqlite/src/observations/")
+        || rel.starts_with("crates/ai-memory-engine/src/portability/")
         // Phase 3A (#10749): pure SQLite helpers lifted out of portability/
         // and transcripts/ into storage/.
         || matches!(
-            rel.strip_prefix(concat!("src", "/storage/")),
+            rel.strip_prefix("crates/ai-memory-store-sqlite/src/storage/"),
             Some(
                 "portability_link_restore_sqlite.rs"
                     | "portability_sqlite.rs"
                     | "sqlite_transcripts.rs"
             )
         )
-        || rel.starts_with("src/erasure/")
-        || rel.starts_with("src/governance/")
-        || rel.starts_with("src/handlers/")
-        || rel.starts_with("src/transcripts/")
+        || rel.starts_with("crates/ai-memory-store-sqlite/src/erasure/")
+        || rel.starts_with("crates/ai-memory-security/src/governance/")
+        || rel.starts_with("crates/ai-memory-http/src/")
+        || rel.starts_with("crates/ai-memory-engine/src/transcripts/")
         || (rel
-            .strip_prefix("src/subscriptions")
+            .strip_prefix("crates/ai-memory-engine/src/subscriptions")
             .is_some_and(|rest| rest == ".rs" || rest.starts_with('/'))
             && !rel.ends_with("/audit_status.rs")
             && !rel.ends_with("/scan_failure.rs"))
-        || rel.starts_with("src/vectorlite.rs")
-        || rel.starts_with("src/revisions.rs")
+        || rel.starts_with("crates/ai-memory-ml/src/vectorlite.rs")
+        || rel.starts_with("crates/ai-memory-security/src/revisions.rs")
 }
 
 fn is_test_fn(lines: &[&str], start: usize) -> bool {
@@ -1800,9 +1801,11 @@ const B7_ALLOWLIST_UNMATCHED_LEGACY_ROWS_9414: usize = 15;
 #[test]
 fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let src_root = pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN);
+    let _src_root = pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN);
     let mut files = Vec::new();
-    walk_rs(&src_root, &mut files);
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(root) {
+        walk_rs(&ws_src, &mut files);
+    }
     let sources: Vec<(String, String)> = files
         .iter()
         .filter_map(|p| Some((rel_src(p, root), fs::read_to_string(p).ok()?)))
@@ -1970,18 +1973,19 @@ fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
     );
 
     let mut sqlite_src = String::new();
-    let mut storage_files: Vec<std::path::PathBuf> =
-        fs::read_dir(pathpin::pin_dir(root.join("src").join("storage")))
-            .expect("read storage dir")
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                p.extension().is_some_and(|e| e == "rs")
-                    && !p
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.ends_with("_tests.rs"))
-            })
-            .collect();
+    let mut storage_files: Vec<std::path::PathBuf> = fs::read_dir(pathpin::pin_dir(
+        root.join("crates/ai-memory-store-sqlite/src/storage"),
+    ))
+    .expect("read storage dir")
+    .filter_map(|e| e.ok().map(|e| e.path()))
+    .filter(|p| {
+        p.extension().is_some_and(|e| e == "rs")
+            && !p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with("_tests.rs"))
+    })
+    .collect();
     storage_files.sort();
     for p in storage_files {
         sqlite_src.push_str(&fs::read_to_string(pathpin::pin_file(p)).expect("storage file"));
@@ -1999,7 +2003,7 @@ fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
             parity_fail.push(format!("sqlite {sqlite_fn} is gated but pg {pg_fn} is not"));
         }
         let exempt = allow_txt.lines().any(|l| {
-            l.starts_with("src/store/postgres")
+            l.starts_with("crates/ai-memory-store-postgres/src/postgres")
                 && (l.ends_with(&format!("\t{pg_fn}")) || l.ends_with(&format!("\t{pg_inner}")))
         });
         if exempt {
@@ -2022,34 +2026,46 @@ fn cfg_test_declared_modules_are_skipped_and_nothing_else_4149() {
     let files = vec![
         // Declared test-only (the #3957 shape, incl. visibility + blank line).
         f(
-            "src/store/sqlite.rs",
+            "crates/ai-memory-store-sqlite/src/sqlite.rs",
             "fn a() {}\n#[cfg(test)]\n\npub(crate) mod owner_gate_txn_3957;\n#[cfg(test)]\nmod dir_mod;\n",
         ),
         f(
-            "src/store/sqlite/owner_gate_txn_3957.rs",
+            "crates/ai-memory-store-sqlite/src/sqlite/owner_gate_txn_3957.rs",
             "fn arm() { \"UPDATE memories SET x\"; }",
         ),
-        f("src/store/sqlite/dir_mod/mod.rs", "mod inner;"),
-        f("src/store/sqlite/dir_mod/inner.rs", "fn i() {}"),
+        f(
+            "crates/ai-memory-store-sqlite/src/sqlite/dir_mod/mod.rs",
+            "mod inner;",
+        ),
+        f(
+            "crates/ai-memory-store-sqlite/src/sqlite/dir_mod/inner.rs",
+            "fn i() {}",
+        ),
         // NOT declared test-only: a test-looking NAME must not be skipped.
-        f("src/store/sqlite.rs.bak", ""),
-        f("src/store/sqlite/looks_like_test_hook.rs", "fn prod() {}"),
+        f("crates/ai-memory-store-sqlite/src/sqlite.rs.bak", ""),
+        f(
+            "crates/ai-memory-store-sqlite/src/sqlite/looks_like_test_hook.rs",
+            "fn prod() {}",
+        ),
         // A `cfg(test)` attribute on something that is NOT an out-of-line mod.
         f("src/lib.rs", "#[cfg(test)]\nfn helper() {}\nmod store;\n"),
         f("src/store.rs", ""),
     ];
     let got = cfg_test_declared_files(&files);
     assert!(
-        got.contains("src/store/sqlite/owner_gate_txn_3957.rs"),
+        got.contains("crates/ai-memory-store-sqlite/src/sqlite/owner_gate_txn_3957.rs"),
         "{got:?}"
     );
-    assert!(got.contains("src/store/sqlite/dir_mod/mod.rs"), "{got:?}");
     assert!(
-        got.contains("src/store/sqlite/dir_mod/inner.rs"),
+        got.contains("crates/ai-memory-store-sqlite/src/sqlite/dir_mod/mod.rs"),
+        "{got:?}"
+    );
+    assert!(
+        got.contains("crates/ai-memory-store-sqlite/src/sqlite/dir_mod/inner.rs"),
         "children of a test-only module: {got:?}"
     );
     assert!(
-        !got.contains("src/store/sqlite/looks_like_test_hook.rs"),
+        !got.contains("crates/ai-memory-store-sqlite/src/sqlite/looks_like_test_hook.rs"),
         "a NAME proves nothing: {got:?}"
     );
     assert!(
@@ -2138,8 +2154,10 @@ fn a_comment_ending_in_a_backslash_never_hides_a_writer_4148() {
 #[test]
 fn migrate_only_repair_is_not_public_4324() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let src = fs::read_to_string(pathpin::pin_file(root.join("src/storage/embed_skip.rs")))
-        .expect("embed_skip.rs");
+    let src = fs::read_to_string(pathpin::pin_file(
+        root.join("crates/ai-memory-store-sqlite/src/storage/embed_skip.rs"),
+    ))
+    .expect("embed_skip.rs");
     let decl = src
         .lines()
         .find(|l| l.contains("fn repair_sqlite_after_trigger_gap"))
@@ -2171,11 +2189,11 @@ fn mentions_bare_ident(line: &str, name: &str) -> bool {
 #[test]
 fn repair_call_sites_are_migrate_only_4324() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let _src_root = pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN);
     let mut files = Vec::new();
-    walk_rs(
-        &pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN),
-        &mut files,
-    );
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(root) {
+        walk_rs(&ws_src, &mut files);
+    }
     let mut sites: Vec<String> = Vec::new();
     for f in &files {
         let Ok(text) = fs::read_to_string(f) else {
@@ -2195,7 +2213,7 @@ fn repair_call_sites_are_migrate_only_4324() {
     }
     let outside: Vec<&String> = sites
         .iter()
-        .filter(|s| !s.starts_with("src/storage/migrations.rs:"))
+        .filter(|s| !s.starts_with("crates/ai-memory-store-sqlite/src/storage/migrations.rs:"))
         .collect();
     assert!(
         outside.is_empty(),
@@ -2761,7 +2779,7 @@ const B7_MAP_ERR_ROWS_9414: &[(u8, &str, &str, &str, &str)] = &[
     ),
     (
         1,
-        "real body src/quotas.rs check_and_record_storage_only_in_transaction (verbatim)",
+        "real body crates/ai-memory-security/src/quotas.rs check_and_record_storage_only_in_transaction (verbatim)",
         "    crate::storage::record_stop::gate_storage_conn(conn)\n        .map_err(|e| QuotaCheckError::Sql(e.into()))?;\n    conn.execute(\"UPDATE t SET a = 1\", [])?;",
         "w",
         "credited",
@@ -3257,8 +3275,14 @@ const B7_ALLOWLIST_ROW_COUNT_9414: usize = 99;
 /// #9414 — rows the ruling accepted only with a reason citing the filed
 /// product change that removes them.
 const B7_RULED_ALLOWLIST_ROWS_9414: &[(&str, &str)] = &[
-    ("src/storage/embeddings_space.rs", "reown_in_tx"),
-    ("src/store/postgres/reown_3124.rs", "reown_pg"),
+    (
+        "crates/ai-memory-store-sqlite/src/storage/embeddings_space.rs",
+        "reown_in_tx",
+    ),
+    (
+        "crates/ai-memory-store-postgres/src/postgres/reown_3124.rs",
+        "reown_pg",
+    ),
 ];
 const B7_RULED_ALLOWLIST_ISSUE_9414: &str = "#9438";
 

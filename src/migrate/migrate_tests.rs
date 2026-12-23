@@ -8,7 +8,7 @@ use super::*;
 use crate::models::{Memory, Tier};
 use crate::store::Filter;
 use crate::store::sqlite::SqliteStore;
-use crate::store::{MemoryStoreBatchEmbed, MemoryStoreCore};
+use crate::store::{CallerContext, MemoryStore, MemoryStoreBatchEmbed, MemoryStoreCore};
 
 /// #10064 F2 — the exact namespaces each migrate scope reads, written out.
 #[test]
@@ -202,11 +202,12 @@ pub(super) async fn count_ns(store: &dyn MemoryStore, ctx: &CallerContext, ns: &
     let mut offset = 0usize;
     let mut total = 0usize;
     loop {
-        let f = Filter {
-            namespace: Some(ns.to_string()),
-            limit: crate::storage::LIST_MAX_LIMIT,
-            offset,
-            ..Filter::default()
+        let f = {
+            let mut __f = Filter::default();
+            __f.namespace = Some(ns.to_string());
+            __f.limit = crate::storage::LIST_MAX_LIMIT;
+            __f.offset = offset;
+            __f
         };
         let page = store.list(ctx, &f).await.expect("list page");
         let n = page.len();
@@ -521,25 +522,7 @@ async fn migrate_reports_source_list_failure_as_error() {
     }
 }
 
-#[cfg(feature = "sal-postgres")]
-#[tokio::test]
-async fn open_store_postgres_url_errors_when_unreachable() {
-    // Drives the `postgres://` branch of `open_store` (lines 112-116).
-    // A non-routable host yields a connect error — the branch is
-    // covered before the error returns.
-    let r = open_store("postgres://nobody:nope@127.0.0.1:1/no_db_here").await;
-    match r {
-        Err(e) => {
-            let msg = format!("{e:#}");
-            assert!(
-                msg.contains(crate::store::postgres::CTX_CONNECT_POSTGRES_ADAPTER)
-                    || msg.contains("postgres"),
-                "got: {msg}"
-            );
-        }
-        Ok(_) => panic!("expected connect-error for unreachable pg"),
-    }
-}
+// (open_store_postgres_url_errors_when_unreachable relocated to tests/it_pg_pool_core/migrate_pg_error_context.rs.)
 
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]

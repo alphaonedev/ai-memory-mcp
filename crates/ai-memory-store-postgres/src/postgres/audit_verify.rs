@@ -1,0 +1,571 @@
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+
+impl PostgresStore {
+    /// v0.9.0 G5b (#1822, item 10 / GATE K3) — POSTGRES `verify_audit_trail`
+    /// TWIN. Surfaces IDENTICAL [`crate::signed_events::WitnessCheck`],
+    /// [`crate::signed_events::CauseBinding`], and
+    /// [`crate::signed_events::TruncationCheck`] verdicts to the sqlite
+    /// [`crate::signed_events::verify_audit_trail`] by reusing the SAME shared
+    /// verdict fns ([`crate::signed_events::compute_witness_verdict`] /
+    /// [`crate::signed_events::compute_cause_binding_verdict`]) and the SAME
+    /// off-table forensic watermark reader
+    /// ([`crate::governance::audit::last_audit_watermark`]) — only the DB
+    /// reads differ per backend, so BOTH backends surface identical audit
+    /// verdicts.
+    ///
+    /// # Errors
+    /// Propagates any pg query error (wrapped in [`StoreError`]) or a
+    /// malformed `since` timestamp.
+    #[allow(clippy::too_many_lines)]
+    pub async fn verify_audit_trail(
+        &self,
+        since: Option<&str>,
+        audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
+    ) -> StoreResult<ai_memory_security::signed_events::AuditTrailReport> {
+        use ai_memory_security::signed_events::{
+            SignedEvent, TruncationCheck, ZERO_HASH, canonical_chain_bytes,
+        };
+        use sha2::{Digest, Sha256};
+
+        // Chain head (whole table, independent of the window).
+        let head_sequence: i64 =
+            sqlx::query_scalar(ai_memory_security::signed_events::CHAIN_HEAD_SQL)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|e| to_store_err("verify_audit_trail.head", e))?;
+
+        // v1.0.0 #2955 — this database's genesis-derived identity scopes the
+        // SHARED on-host forensic watermark reads below, so a sibling DB sharing
+        // the sink can never bleed its head into THIS db's verdict. Derived from
+        // the SAME stable stored columns as the sqlite twin + the pg witness
+        // emission (id/agent_id/payload_hash, never a TIMESTAMPTZ readback), so
+        // both backends resolve the identical db_id (K3 parity). Resolved once
+        // here and reused by BOTH check-side lanes — the forensic watermark
+        // reader below AND the #1946 D rollback-evidence verdict (#2373 closed
+        // in v1.0.0 batch-2; see that call site). `None` on an empty chain =
+        // the conservative count-every-watermark posture.
+        let watermark_db_id: Option<String> = {
+            let genesis: Option<(String, String, Vec<u8>)> =
+                sqlx::query_as(ai_memory_security::signed_events::GENESIS_ROW_SQL)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(|e| to_store_err("verify_audit_trail.genesis", e))?;
+            genesis.map(|(gid, gagent, gpayload)| {
+                ai_memory_security::signed_events::db_id_from_genesis_parts(
+                    &gid, &gagent, &gpayload,
+                )
+            })
+        };
+
+        // v1.0.0 L7 (PR-4) — EXONERATION-authenticity gate (SHARED with the
+        // sqlite twin; K3 parity). Enrollment-gated on the out-of-band
+        // `AI_MEMORY_AUDIT_PUBKEY` pin: no pin → legacy trust-the-anchor;
+        // pin enrolled → exonerate only on an authenticated forensic watermark.
+        let exonerate_ok =
+            ai_memory_security::governance::audit::audit_watermark_exoneration_authenticated(
+                audit_pubkey,
+                watermark_db_id.as_deref(),
+            );
+
+        // Off-table tail-truncation verdict — the SAME shared forensic reader
+        // the sqlite path uses (item 7 wired the pg chokepoint to stamp it).
+        let truncation = match ai_memory_security::governance::audit::last_audit_watermark(
+            watermark_db_id.as_deref(),
+        ) {
+            Some((anchored_head, _)) => {
+                if head_sequence < anchored_head {
+                    // CONVICT on the raw (unauthenticated) anchor.
+                    TruncationCheck::Detected {
+                        anchored_head,
+                        db_head: head_sequence,
+                    }
+                } else if exonerate_ok {
+                    TruncationCheck::NotDetected
+                } else {
+                    // L7 — pin enrolled + anchor unauthenticated → WITHHOLD.
+                    TruncationCheck::Unknown
+                }
+            }
+            None => TruncationCheck::Unknown,
+        };
+
+        // Resolve the RFC3339 `since` to a sequence FLOOR (mirrors sqlite).
+        let floor: i64 = match since {
+            Some(ts) => {
+                let dt = chrono::DateTime::parse_from_rfc3339(ts)
+                    .map_err(|e| {
+                        to_store_err(
+                            "verify_audit_trail.since",
+                            sqlx::Error::Decode(format!("bad --since {ts}: {e}").into()),
+                        )
+                    })?
+                    .with_timezone(&chrono::Utc);
+                sqlx::query_scalar(
+                    "SELECT COALESCE(MAX(sequence), 0) FROM signed_events \
+                     WHERE sequence IS NOT NULL AND timestamp < $1",
+                )
+                .bind(dt)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|e| to_store_err("verify_audit_trail.floor", e))?
+            }
+            None => 0,
+        };
+
+        // Expected prev_hash for the first in-window row: ZERO_HASH at floor 0,
+        // else the canonical hash of the row AT the floor (so the boundary link
+        // is CHECKED, not assumed — parity with sqlite verify_chain).
+        let mut expected_prev: Vec<u8> = if floor == 0 {
+            ZERO_HASH.to_vec()
+        } else {
+            let floor_row: Option<PgSignedEventWalkRow> = sqlx::query_as(
+                "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
+                        timestamp, prev_hash, sequence, cause_hash \
+                 FROM signed_events WHERE sequence = $1",
+            )
+            .bind(floor)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| to_store_err("verify_audit_trail.floor_row", e))?;
+            match floor_row {
+                Some((id, agent, etype, ph, sig, attest, ts, _prev, seq, cause)) => {
+                    let ev = SignedEvent {
+                        id,
+                        agent_id: agent,
+                        event_type: etype,
+                        payload_hash: ph,
+                        signature: sig,
+                        attest_level: attest,
+                        timestamp: ts.to_rfc3339(),
+                        prev_hash: Vec::new(),
+                        sequence: seq,
+                        cause_hash: cause,
+                    };
+                    let mut h = Sha256::new();
+                    h.update(canonical_chain_bytes(&ev));
+                    h.finalize().to_vec()
+                }
+                None => ZERO_HASH.to_vec(),
+            }
+        };
+
+        // Walk `sequence > floor` for the chain link + contiguity + gaps.
+        let rows: Vec<PgSignedEventWalkRow> = sqlx::query_as(
+            "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
+                    timestamp, prev_hash, sequence, cause_hash \
+             FROM signed_events WHERE sequence IS NOT NULL AND sequence > $1 \
+             ORDER BY sequence ASC",
+        )
+        .bind(floor)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| to_store_err("verify_audit_trail.walk", e))?;
+
+        // v0.9.0 G9 (#1826), C7 — per-row Ed25519 verification, which the pg
+        // twin did ZERO of before. Resolve the daemon + recorder verifiers once
+        // and classify each row with the SHARED
+        // [`crate::signed_events::classify_row_signature`] so BOTH backends
+        // surface IDENTICAL signature_failures + role_separation_failures (K3).
+        // v1.0.0 L4 (PR-3) — the EFFECTIVE daemon verifier: the out-of-band
+        // `AI_MEMORY_AUDIT_PUBKEY` pin takes precedence when enrolled, else the
+        // in-process daemon key (byte-identical legacy when no pin). Same
+        // resolution as the sqlite `verify_chain` (K3 parity).
+        let in_process = ai_memory_security::governance::audit::resolve_daemon_verifying_key();
+        let daemon_verifier: Option<&ed25519_dalek::VerifyingKey> =
+            audit_pubkey.or(in_process.as_ref());
+        // #10074 (S-2, S-7) — the whole-table cutoff, as on sqlite.
+        let cutoff = legacy_cutoff_10074::resolve_pg_legacy_cutoff(
+            &self.pool,
+            daemon_verifier,
+            watermark_db_id.as_deref(),
+        )
+        .await?;
+        let recorder_verifier =
+            ai_memory_security::governance::audit::load_enrolled_recorder_pubkey()
+                .ok()
+                .flatten();
+        // #10684 — operator pubkey authority, matching SQLite verify_chain.
+        let operator_verifier =
+            ai_memory_security::governance::rules_store::resolve_operator_pubkey();
+        let mut signature_failures: Vec<i64> = Vec::new();
+        let mut role_separation_failures: Vec<i64> = Vec::new();
+        let mut rows_positively_verified: u64 = 0;
+        let mut agent_signed_rows_not_verified: u64 = 0;
+
+        let total_events = rows.len();
+        let mut chain_intact = true;
+        let mut first_break_sequence: Option<i64> = None;
+        let mut sequence_gaps: Vec<(i64, i64)> = Vec::new();
+        let mut expected_seq = floor + 1;
+        for (id, agent, etype, ph, sig, attest, ts, prev_hash, seq, cause) in rows {
+            if seq > expected_seq {
+                sequence_gaps.push((expected_seq, seq - 1));
+            }
+            if prev_hash != expected_prev && first_break_sequence.is_none() {
+                chain_intact = false;
+                first_break_sequence = Some(seq);
+            }
+            let ev = SignedEvent {
+                id,
+                agent_id: agent,
+                event_type: etype,
+                payload_hash: ph,
+                signature: sig,
+                attest_level: attest,
+                timestamp: ts.to_rfc3339(),
+                prev_hash: Vec::new(),
+                sequence: seq,
+                cause_hash: cause,
+            };
+            let rv = ai_memory_security::signed_events::classify_row_signature(
+                &ev,
+                daemon_verifier,
+                recorder_verifier.as_ref(),
+                operator_verifier.as_ref(),
+                &cutoff,
+            );
+            if rv.is_verified() {
+                rows_positively_verified += 1;
+            }
+            if rv.signature_failure() {
+                signature_failures.push(seq);
+            }
+            if rv.role_separation_failure() {
+                role_separation_failures.push(seq);
+            }
+            // #10105 — K3 parity with the sqlite walk's agent-signed counter.
+            if rv.is_agent_signed_skip() {
+                agent_signed_rows_not_verified += 1;
+            }
+            let mut h = Sha256::new();
+            h.update(canonical_chain_bytes(&ev));
+            expected_prev = h.finalize().to_vec();
+            expected_seq = seq + 1;
+        }
+
+        // Surviving memory_revisions head (the second witnessed chain).
+        let revisions_head: i64 =
+            sqlx::query_scalar("SELECT COALESCE(MAX(sequence), 0) FROM memory_revisions")
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|e| to_store_err("verify_audit_trail.rev_head", e))?;
+
+        // Cause-binding coverage scan.
+        let rows_without_cause: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM signed_events WHERE cause_hash IS NULL AND sequence IS NOT NULL",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| to_store_err("verify_audit_trail.cause_scan", e))?;
+
+        // Latest audit-head witness checkpoint (newest by resolved_at).
+        let witness_cp: Option<ai_memory_core::models::Checkpoint> = {
+            let row_opt = sqlx::query(
+                "SELECT id, namespace, title, condition_type, condition, state, created_by, \
+                        resolved_by, resolution, resolution_note, signature, resolver_pubkey, \
+                        created_at, deadline_at, resolved_at, metadata \
+                 FROM checkpoints WHERE namespace = $1 AND condition_type = $2 \
+                 ORDER BY resolved_at DESC NULLS LAST, created_at DESC LIMIT 1",
+            )
+            .bind(ai_memory_security::governance::audit::WITNESS_CHECKPOINT_NAMESPACE)
+            .bind(ai_memory_core::models::ConditionType::AuditHeadWitness.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| to_store_err("verify_audit_trail.witness", e))?;
+            match row_opt {
+                Some(r) => Some(pg_row_to_checkpoint(&r)?),
+                None => None,
+            }
+        };
+
+        // SHARED verdict fns → IDENTICAL verdicts to sqlite (K3).
+        let require_witness = ai_memory_security::governance::audit::require_witness_enabled();
+        let require_cause = ai_memory_security::governance::audit::require_cause_binding_enabled();
+        let enrolled = ai_memory_security::governance::audit::load_enrolled_witness_pubkey()
+            .ok()
+            .flatten();
+        let witness = ai_memory_security::signed_events::compute_witness_verdict(
+            witness_cp.as_ref(),
+            enrolled.as_ref(),
+            head_sequence,
+            revisions_head,
+            require_witness,
+        );
+        let cause_binding = ai_memory_security::signed_events::compute_cause_binding_verdict(
+            rows_without_cause,
+            require_cause,
+        );
+
+        // v0.9.0 G9 (#1826), C7 — role-separation verdict. Fetch the newest
+        // judge verdict + stopper enforcement anchors (clones of the witness
+        // fetch above) and feed the SHARED
+        // [`crate::signed_events::compute_role_separation_verdict`] so the pg
+        // twin surfaces IDENTICAL verdicts to sqlite (K3). The two new free-TEXT
+        // condition types need NO migration (`checkpoint_create` stores them
+        // unchanged).
+        let verdict_cp = self
+            .pg_read_latest_role_checkpoint(
+                ai_memory_security::governance::audit::GOVERNANCE_VERDICT_NAMESPACE,
+                ai_memory_core::models::ConditionType::GovernanceVerdict.as_str(),
+            )
+            .await?;
+        let enforcement_cp = self
+            .pg_read_latest_role_checkpoint(
+                ai_memory_security::governance::audit::GOVERNANCE_ENFORCEMENT_NAMESPACE,
+                ai_memory_core::models::ConditionType::GovernanceEnforcement.as_str(),
+            )
+            .await?;
+        let require_role = ai_memory_security::governance::audit::require_role_separation_enabled();
+        let enrolled_recorder =
+            ai_memory_security::governance::audit::load_enrolled_recorder_pubkey()
+                .ok()
+                .flatten();
+        let enrolled_judge = ai_memory_security::governance::audit::load_enrolled_judge_pubkey()
+            .ok()
+            .flatten();
+        let enrolled_stopper =
+            ai_memory_security::governance::audit::load_enrolled_stopper_pubkey()
+                .ok()
+                .flatten();
+        let role_separation = ai_memory_security::signed_events::compute_role_separation_verdict(
+            verdict_cp.as_ref(),
+            enforcement_cp.as_ref(),
+            enrolled_recorder.as_ref(),
+            enrolled_judge.as_ref(),
+            enrolled_stopper.as_ref(),
+            role_separation_failures.len(),
+            require_role,
+        );
+
+        // v0.9.0 G13 (#1828) — identity-lineage verdict (postgres twin
+        // of the sqlite `compute_identity_lineage_verdict`). Same
+        // additive posture: an unreadable/absent `agent_lineage` table
+        // degrades the agent LIST to empty → Unknown withhold; a
+        // per-agent failure once lineage is known to exist fail-closes
+        // to Forged. Shared `compute_lineage_check` → identical
+        // verdicts to sqlite (K3 parity).
+        let require_lineage =
+            ai_memory_security::identity::lineage::require_identity_lineage_enabled();
+        let lineage_agents: Vec<String> =
+            sqlx::query_scalar("SELECT DISTINCT agent_id FROM agent_lineage ORDER BY agent_id")
+                .fetch_all(&self.pool)
+                .await
+                .unwrap_or_default();
+        let mut lineage_outcomes: Vec<ai_memory_security::identity::lineage::LineageWalkOutcome> =
+            Vec::with_capacity(lineage_agents.len());
+        for agent in lineage_agents {
+            use ai_memory_security::identity::lineage::{CustodyClass, LineageWalkOutcome};
+            let outcome = match self.verify_agent_lineage_pg(&agent).await {
+                Ok(Ok(verified)) => LineageWalkOutcome {
+                    agent_id: agent,
+                    failure: None,
+                    revoked_from_seq: verified.revoked_from_seq,
+                    head_custody_class: verified.head_custody_class,
+                },
+                Ok(Err(walk_err)) => LineageWalkOutcome {
+                    agent_id: agent,
+                    failure: Some(walk_err.to_string()),
+                    revoked_from_seq: None,
+                    head_custody_class: CustodyClass::default(),
+                },
+                Err(read_err) => LineageWalkOutcome {
+                    agent_id: agent,
+                    failure: Some(format!("lineage read failed: {read_err}")),
+                    revoked_from_seq: None,
+                    head_custody_class: CustodyClass::default(),
+                },
+            };
+            lineage_outcomes.push(outcome);
+        }
+        let lineage = ai_memory_security::identity::lineage::compute_lineage_check(
+            &lineage_outcomes,
+            require_lineage,
+        );
+
+        // v1.0.0 #1946 D — rollback-evidence verdict from the SHARED off-table
+        // anchor reader (backend-agnostic file logic), so the pg twin surfaces
+        // an IDENTICAL verdict to sqlite (K3 parity).
+        //
+        // #2373 CLOSED (v1.0.0 batch-2, cross-backend parity): the pg CHECK
+        // side now scopes the verdict by THIS database's genesis-derived id,
+        // exactly as the sqlite twin does (`crate::signed_events::
+        // verify_audit_trail`, which passes `genesis_db_id(conn)`). The
+        // deferral rationale ("threading an async genesis fetch into this SYNC
+        // verdict fn") never actually applied: `watermark_db_id` is resolved by
+        // an async fetch EARLIER IN THIS SAME async fn (see the #2955 block
+        // above) and the verdict fn itself is a pure `Option<&str>` consumer.
+        //
+        // Passing `None` was NOT the conservative posture it claimed: with an
+        // unscoped read, (a) `scan_head_anchor_log` can never apply its
+        // foreign-line filter, so ANY sibling database sharing the witness
+        // mount convicts THIS store (the exact #2370 false-positive class,
+        // which sqlite fixed and pg did not), and (b) `restore_sanction_clears`
+        // short-circuits on every db-bound sanction, so a legitimately restored
+        // pg store could NEVER be exonerated. Scoping suppresses no evidence
+        // about THIS store — a foreign anchor carries a different db_id by
+        // construction — it only stops counting other databases' lines.
+        let rollback = ai_memory_security::governance::audit::compute_rollback_verdict_for_report(
+            head_sequence,
+            watermark_db_id.as_deref(),
+        );
+
+        // v1.0.0 #1873 (CWE-354) — audit-head HASH-anchor check (postgres twin of
+        // the sqlite `head_hash`, #2202). For every anchor that records a head hash
+        // — the #1850 forensic watermark (signed_events) + the #1822 witness dual
+        // anchor (signed_events AND memory_revisions) — recompute the canonical hash
+        // of the SURVIVING ROW AT THE ANCHORED SEQUENCE and compare whenever
+        // `anchored_seq <= db_head` (not only when it is still the head), so a
+        // same-length whole-suffix rewrite spanning the anchored row is caught even
+        // after the daemon appended past the watermark or the attacker appended one
+        // linked row. The recompute reads the row back at the micro-precision the
+        // #2203-normalized append-side anchor also hashes, so a CLEAN pg chain
+        // matches → IDENTICAL verdict to sqlite via the SHARED
+        // `compute_head_hash_verdict` + `fold_head_hash_verdicts` (K3). F3 (#2203):
+        // the witness anchor is consumed ONLY THROUGH the K1 pin + signature gate
+        // (`verified_witness_dual_head`).
+        let head_hash = {
+            let witness_dual = ai_memory_security::signed_events::verified_witness_dual_head(
+                witness_cp.as_ref(),
+                enrolled.as_ref(),
+            );
+            let mut verdicts: Vec<ai_memory_security::signed_events::HeadHashCheck> = Vec::new();
+            // v1.0.0 L7 (PR-4) — CONVICT (Mismatch) on the raw anchor, EXONERATE
+            // (NotDetected) only behind the authenticity gate (`exonerate_ok`).
+            // SHARED pure gate with the sqlite twin (K3 parity).
+            if let Some((anchored_head, anchored_hash)) =
+                ai_memory_security::governance::audit::last_audit_watermark(
+                    watermark_db_id.as_deref(),
+                )
+                && anchored_head > 0
+                && anchored_head <= head_sequence
+            {
+                let recomputed = pg_recompute_signed_row_hash_at(&self.pool, anchored_head).await;
+                verdicts.push(
+                    ai_memory_security::signed_events::exoneration_gated_head_hash(
+                        ai_memory_security::signed_events::compute_head_hash_verdict(
+                            Some(&anchored_hash),
+                            recomputed.as_deref(),
+                            ai_memory_security::signed_events::CHAIN_SIGNED_EVENTS,
+                        ),
+                        exonerate_ok,
+                    ),
+                );
+            }
+            if let Some(dual) = witness_dual {
+                if dual.signed_head_sequence > 0 && dual.signed_head_sequence <= head_sequence {
+                    let recomputed =
+                        pg_recompute_signed_row_hash_at(&self.pool, dual.signed_head_sequence)
+                            .await;
+                    verdicts.push(
+                        ai_memory_security::signed_events::compute_head_hash_verdict(
+                            Some(&dual.signed_head_hash),
+                            recomputed.as_deref(),
+                            ai_memory_security::signed_events::CHAIN_SIGNED_EVENTS,
+                        ),
+                    );
+                }
+                if dual.revisions_head_sequence > 0
+                    && dual.revisions_head_sequence <= revisions_head
+                {
+                    let recomputed =
+                        pg_recompute_revision_row_hash_at(&self.pool, dual.revisions_head_sequence)
+                            .await;
+                    verdicts.push(
+                        ai_memory_security::signed_events::compute_head_hash_verdict(
+                            Some(&dual.revisions_head_hash),
+                            recomputed.as_deref(),
+                            ai_memory_security::signed_events::CHAIN_MEMORY_REVISIONS,
+                        ),
+                    );
+                }
+            }
+            ai_memory_security::signed_events::fold_head_hash_verdicts(verdicts)
+        };
+
+        Ok(ai_memory_security::signed_events::AuditTrailReport {
+            total_events,
+            chain_intact,
+            first_break_sequence,
+            sequence_gaps,
+            head_sequence,
+            since: since.map(ToString::to_string),
+            truncation,
+            witness,
+            head_hash,
+            cause_binding,
+            signature_failures,
+            agent_signed_rows_not_verified,
+            role_separation,
+            lineage,
+            rollback,
+            // v1.0.0 L4 (PR-3) — SHARED fold (K3 parity with the sqlite twin).
+            // `checked` = rows walked in-window (`total_events`); the pin is
+            // enrolled iff `audit_pubkey` was threaded in.
+            signature_check: ai_memory_security::signed_events::compute_signature_verdict(
+                u64::try_from(total_events).unwrap_or(u64::MAX),
+                rows_positively_verified,
+                audit_pubkey.is_some(),
+            ),
+        })
+    }
+
+    /// v0.9.0 G13 (#1828) — postgres twin of
+    /// `crate::storage::verify_agent_lineage`: the full genesis→head
+    /// walk for one agent against the stored records, the append-only
+    /// witness set, and the bound flat key. Outer `Err` = infra read
+    /// failure; inner `Err` = the chain does not verify.
+    pub(super) async fn verify_agent_lineage_pg(
+        &self,
+        agent_id: &str,
+    ) -> StoreResult<
+        std::result::Result<
+            ai_memory_security::identity::lineage::VerifiedLineage,
+            ai_memory_security::identity::lineage::LineageError,
+        >,
+    > {
+        let records = self.read_lineage(agent_id).await?;
+        let witnesses = self.lineage_witness_hashes(agent_id).await?;
+        let bound = self.agent_pubkey(agent_id).await?;
+        // v1.0.0 #1831 (G17) — recovery-aware resolution (K3 parity with the
+        // sqlite SSOT `crate::storage::verify_agent_lineage`): a head that
+        // arrived via a valid M-of-N guardian quorum must verify. `None`
+        // (no guardians enrolled) fail-closes any recovery record.
+        let recovery_policy = ai_memory_security::identity::lineage::RecoveryPolicy::from_env();
+        Ok(
+            ai_memory_security::identity::lineage::verify_lineage_with_recovery(
+                &records,
+                &witnesses,
+                bound.as_deref(),
+                recovery_policy.as_ref(),
+            ),
+        )
+    }
+
+    /// v0.9.0 G9 (#1826) — read the NEWEST role-separation checkpoint in
+    /// `namespace` (a clone of the pg witness fetch). `None` when none exists.
+    pub(super) async fn pg_read_latest_role_checkpoint(
+        &self,
+        namespace: &str,
+        condition_type: &str,
+    ) -> StoreResult<Option<ai_memory_core::models::Checkpoint>> {
+        let row_opt = sqlx::query(
+            "SELECT id, namespace, title, condition_type, condition, state, created_by, \
+                    resolved_by, resolution, resolution_note, signature, resolver_pubkey, \
+                    created_at, deadline_at, resolved_at, metadata \
+             FROM checkpoints WHERE namespace = $1 AND condition_type = $2 \
+             ORDER BY resolved_at DESC NULLS LAST, created_at DESC LIMIT 1",
+        )
+        .bind(namespace)
+        .bind(condition_type)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| to_store_err("verify_audit_trail.role_checkpoint", e))?;
+        match row_opt {
+            Some(r) => Ok(Some(pg_row_to_checkpoint(&r)?)),
+            None => Ok(None),
+        }
+    }
+}

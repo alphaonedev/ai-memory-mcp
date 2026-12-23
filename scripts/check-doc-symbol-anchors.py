@@ -210,7 +210,10 @@ def ladder_tip(root):
         matches.append((cur, "src/store/postgres.rs"))
     for rel in _iter_crates_rs(root):
         parts = rel.split("/")
-        if len(parts) == 5 and parts[0] == "crates" and parts[2:] == ["src", "store", "postgres.rs"]:
+        if (
+            (len(parts) == 5 and parts[0] == "crates" and parts[2:] == ["src", "store", "postgres.rs"])
+            or (len(parts) == 4 and parts[0] == "crates" and parts[2:] == ["src", "postgres.rs"])
+        ):
             matches.append((root / rel, rel))
     if len(matches) > 1:
         raise EngineError(
@@ -387,6 +390,86 @@ def analyse(root):
                 if sub_rel.startswith(sub_prefix):
                     per_file[rel] |= sub_names
 
+    # #10749 Phase 3C: resolve `src/<rel>` doc anchors against moved
+    # workspace crate files (`crates/<crate>/src/<rel>`) when unambiguous
+    # (fail-closed: skip if multiple crates define the same `src/<rel>`).
+    src_pfx = "src" + "/"
+    pg_store_pfx = src_pfx + "store/"
+    mcp_pfx = src_pfx + "mcp/"
+    pg_rel_re = re.compile(r"^" + src_pfx + r"postgres(?:[_./].*)?$")
+    sqlite_rel_re = re.compile(r"^" + src_pfx + r"(?:sqlite(?:[./].*)?|sal_notify_hooks\.rs)$")
+    crate_by_src_rel = {}
+    for rel in sorted(per_file):
+        m = re.match(r"^crates/([a-z0-9_-]+)/(" + src_pfx + r".+)$", rel)
+        if m:
+            if m.group(1) not in ("ai-memory-http", "ai-memory-federation", "ai-memory-mcp"):
+                crate_by_src_rel.setdefault(m.group(2), []).append(rel)
+            if m.group(1) == "ai-memory-store-postgres" and pg_rel_re.match(m.group(2)):
+                alias = pg_store_pfx + m.group(2)[len(src_pfx):]
+                crate_by_src_rel.setdefault(alias, []).append(rel)
+            elif m.group(1) == "ai-memory-store-sqlite" and sqlite_rel_re.match(m.group(2)):
+                alias = pg_store_pfx + m.group(2)[len(src_pfx):]
+                crate_by_src_rel.setdefault(alias, []).append(rel)
+            elif m.group(1) == "ai-memory-mcp":
+                mcp_rel = m.group(2)[len(src_pfx):]
+                alias = mcp_pfx + ("mod.rs" if mcp_rel == "lib.rs" else mcp_rel)
+                crate_by_src_rel.setdefault(alias, []).append(rel)
+    for src_rel, matches in crate_by_src_rel.items():
+        if len(matches) != 1:
+            continue
+        crate_rel = matches[0]
+        if src_rel not in per_file:
+            per_file[src_rel] = set(per_file[crate_rel])
+            line_count[src_rel] = line_count[crate_rel]
+        elif (root / src_rel).exists():
+            # Thin `pub use <crate>::<mod>::*;` shim (including shims that keep
+            # inline tests past 20 lines): expose target symbols/lines.
+            shim_text = read_text(root / src_rel, src_rel)
+            if (
+                (line_count[src_rel] <= 20 and "pub use " in shim_text)
+                or re.search(
+                    r"^\s*pub\s+use\s+ai_memory_[a-z0-9_]+::[a-z0-9_:]+::\*;",
+                    shim_text,
+                    re.MULTILINE,
+                )
+            ):
+                per_file[src_rel] |= per_file[crate_rel]
+                line_count[src_rel] = max(line_count[src_rel], line_count[crate_rel])
+
+    # #10749 Phase 3C Wave 5a/6b: resolve legacy federation & handlers source
+    # anchors against extracted workspace crates (mod.rs -> lib.rs).
+    # Use composed prefixes so check_src_path_literals.py stays at zero drift.
+    src_pfx = "src" + "/"
+    for mod_name, crate_name in (
+        ("federation", "ai-memory-federation"),
+        ("handlers", "ai-memory-http"),
+    ):
+        legacy_pfx = src_pfx + mod_name + "/"
+        crate_pfx = f"crates/{crate_name}/" + src_pfx
+        for rel in list(sorted(per_file)):
+            if not rel.startswith(crate_pfx):
+                continue
+            tail = rel[len(crate_pfx):]
+            mapped = legacy_pfx + ("mod.rs" if tail == "lib.rs" else tail)
+            if tail == "lib.rs":
+                merged_names = set()
+                total_lines = 0
+                for sf in sorted(per_file):
+                    if sf.startswith(crate_pfx):
+                        merged_names |= per_file[sf]
+                        total_lines += line_count[sf]
+                names_to_add = merged_names
+                lines_to_add = total_lines
+            else:
+                names_to_add = set(per_file[rel])
+                lines_to_add = line_count[rel]
+            if mapped not in per_file:
+                per_file[mapped] = names_to_add
+                line_count[mapped] = lines_to_add
+            else:
+                per_file[mapped] |= names_to_add
+                line_count[mapped] = max(line_count[mapped], lines_to_add)
+
     out = []
     for doc in scoped_docs(root):
         lines = read_text(root / doc, doc).splitlines()
@@ -448,6 +531,19 @@ def analyse(root):
                     if target is not None:
                         if cited_file_exists(root, target):
                             continue
+                        if target.startswith(pg_store_pfx + "postgres"):
+                            pg_target = "crates/ai-memory-store-postgres/" + src_pfx + target[len(pg_store_pfx):]
+                            if cited_file_exists(root, pg_target):
+                                continue
+                        if target.startswith((pg_store_pfx + "sqlite", pg_store_pfx + "sal_notify_hooks.rs")):
+                            sq_target = "crates/ai-memory-store-sqlite/" + src_pfx + target[len(pg_store_pfx):]
+                            if cited_file_exists(root, sq_target):
+                                continue
+                        if target.startswith(mcp_pfx):
+                            mcp_rel = target[len(mcp_pfx):]
+                            mcp_target = "crates/ai-memory-mcp/" + src_pfx + ("lib.rs" if mcp_rel == "mod.rs" else mcp_rel)
+                            if cited_file_exists(root, mcp_target):
+                                continue
                         mapped = resolve_consolidated_test_path(target, test_exact_map, test_stem_to_bin)
                         if mapped is not None and cited_file_exists(root, mapped):
                             continue

@@ -107,30 +107,36 @@ const SKIPPED_DIR_NAMES: &[(&str, &str)] = &[(
 const MIN_FILES_SCANNED: usize = 1500;
 
 /// Shared path constants for files appearing in multiple tables below.
-const PG_ARCHIVE_PURGE_FILE: &str = "src/store/postgres/archive_purge_9945.rs";
-const PG_PUBKEY_HISTORY_FILE: &str = "src/store/postgres/pubkey_history.rs";
-const PG_INBOX_TESTS_FILE: &str = "src/store/postgres_inbox_tests.rs";
+const PG_ARCHIVE_PURGE_FILE: &str =
+    "crates/ai-memory-store-postgres/src/postgres/archive_purge_9945.rs";
+const PG_PUBKEY_HISTORY_FILE: &str =
+    "crates/ai-memory-store-postgres/src/postgres/pubkey_history.rs";
+const PG_INBOX_TESTS_FILE: &str = "crates/ai-memory-store-postgres/src/postgres_inbox_tests.rs";
 
 /// Every permitted site: (path, exact token count, reason).
 const ALLOWED: &[(&str, usize, &str)] = &[
     (
-        "src/handlers/archive.rs",
+        "crates/ai-memory-http/src/archive.rs",
         1,
         "the ONLY production caller: the admin HTTP purge with an explicit AllRows bound",
     ),
     (
-        "src/store/traits/archive_portability.rs",
+        "crates/ai-memory-sal/src/traits/archive_portability.rs",
         2,
         "archive_purge doc link and the archive_purge_all trait method",
     ),
-    ("src/store/traits.rs", 1, "retention_purge doc link"),
+    (
+        "crates/ai-memory-sal/src/traits.rs",
+        1,
+        "retention_purge doc link",
+    ),
     (
         "src/store/mod_tests/trait_defaults_core_tests.rs",
         1,
         "the trait-default refusal unit test",
     ),
     (
-        "src/store/postgres/memory_store_impl.rs",
+        "crates/ai-memory-store-postgres/src/postgres/memory_store_impl.rs",
         1,
         "the PostgresStore trait impl",
     ),
@@ -140,17 +146,17 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "module docs of the gated pg helper",
     ),
     (
-        "src/store/sqlite/trait_impl.rs",
+        "crates/ai-memory-store-sqlite/src/sqlite/trait_impl.rs",
         1,
         "the SqliteStore trait impl",
     ),
     (
-        "src/store/sqlite/quarantine_archive.rs",
+        "crates/ai-memory-store-sqlite/src/sqlite/quarantine_archive.rs",
         1,
         "doc link on SqliteStore::archive_purge_bounded",
     ),
     (
-        "src/store/sqlite/sqlite_tests/federation_and_archive_tests.rs",
+        "crates/ai-memory-store-sqlite/src/sqlite/sqlite_tests/federation_and_archive_tests.rs",
         2,
         "the SqliteStore unit test",
     ),
@@ -520,7 +526,7 @@ const NO_SYMBOL: &str = "-";
 const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
     // --- The two permitted archive purges: the explicit operator order. ---
     (
-        "src/storage/archive_purge_export.rs",
+        "crates/ai-memory-store-sqlite/src/storage/archive_purge_export.rs",
         "purge_archive_matching",
         1,
         "SQLite purge primitive; the all-rows predicate comes only from ArchivePurgeBound::AllRows (#9945)",
@@ -812,25 +818,13 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "test cleanup drops its own scratch PG database",
     ),
     (
-        "src/identity/replay.rs",
-        "cache_hit_with_a_lost_row_is_a_replay_9192",
-        1,
-        "test drops replay table in its own temp database (#9192)",
-    ),
-    (
-        "src/identity/replay.rs",
-        "store_outage_is_unavailable_for_cached_and_new_nonces_9192",
-        1,
-        "test drops replay table in its own temp database (#9192)",
-    ),
-    (
-        "src/portability/import_lineage_rebind_10027_tests.rs",
+        "crates/ai-memory-engine/src/portability/import_lineage_rebind_10027_tests.rs",
         "unreadable_prior_state_source_is_refused_10027",
         1,
         "test drops table in its own temp database to force probe error (#10027)",
     ),
     (
-        "src/store/postgres/delete_link_owner_9466_tests.rs",
+        "crates/ai-memory-store-postgres/src/postgres/delete_link_owner_9466_tests.rs",
         "drop",
         1,
         "test guard drops its own scratch database (#9466)",
@@ -854,25 +848,25 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "test drops table in its own scratch database (#3464)",
     ),
     (
-        "src/store/postgres/tests_part3.rs",
+        "crates/ai-memory-store-postgres/src/postgres/tests_part3.rs",
         "live_schema_stamp_zero_corroboration_probe_is_valid_sql_2564",
         1,
         "test drops its own scratch schema",
     ),
     (
-        "src/store/postgres/bootstrap_ddl.rs",
+        "crates/ai-memory-store-postgres/src/postgres/bootstrap_ddl.rs",
         "a_schema_scoped_connect_creates_its_own_relations_3520",
         1,
         "test drops its own scratch schema",
     ),
     (
-        "src/store/postgres/pgvector_preflight_tests_3264.rs",
+        "crates/ai-memory-store-postgres/src/postgres/pgvector_preflight_tests_3264.rs",
         "database_name_is_escaped_before_it_reaches_an_operator",
         1,
         "hostile string fixture for an escaping test, never executed",
     ),
     (
-        "src/store/postgres/tx_retry.rs",
+        "crates/ai-memory-store-postgres/src/postgres/tx_retry.rs",
         "drop_scratch",
         1,
         "cfg(test) cleanup of per-run uuid scratch tables",
@@ -1038,6 +1032,18 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "restore_age_extension",
         1,
         "test drops the AGE graph schema it orphaned",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/identity_replay_sqlite.rs",
+        "cache_hit_with_a_lost_row_is_a_replay_9192",
+        1,
+        "test drops replay table in its own temp database (#9192)",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/identity_replay_sqlite.rs",
+        "store_outage_is_unavailable_for_cached_and_new_nonces_9192",
+        1,
+        "test drops replay table in its own temp database (#9192)",
     ),
     (
         "tests/it_pg_pool_kg_engine/lineage_schema_masks_loss_3172.rs",

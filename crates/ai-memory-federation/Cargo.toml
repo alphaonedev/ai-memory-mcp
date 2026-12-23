@@ -1,0 +1,88 @@
+[package]
+name = "ai-memory-federation"
+version = "1.0.2"
+edition = "2024"
+rust-version = "1.98"
+authors = ["AlphaOne LLC"]
+license = "Apache-2.0"
+publish = false
+description = "L4a federation protocol, quorum fan-out, push DLQ, receive/sync, signing, identity, and outbound scope for ai-memory"
+
+[features]
+default = ["sqlite-bundled"]
+e2e = ["ai-memory-core/e2e", "ai-memory-security/e2e", "ai-memory-ml/e2e", "ai-memory-sal/e2e", "ai-memory-store-sqlite/e2e"]
+fs-notify = ["ai-memory-core/fs-notify", "ai-memory-security/fs-notify", "ai-memory-ml/fs-notify", "ai-memory-sal/fs-notify", "ai-memory-store-sqlite/fs-notify"]
+sal = ["ai-memory-core/sal", "ai-memory-security/sal", "ai-memory-ml/sal", "ai-memory-sal/sal", "ai-memory-store-sqlite/sal"]
+sal-postgres = [
+    "sal",
+    "dep:ai-memory-store-postgres",
+    "dep:sqlx",
+    "ai-memory-core/sal-postgres",
+    "ai-memory-security/sal-postgres",
+    "ai-memory-ml/sal-postgres",
+    "ai-memory-sal/sal-postgres",
+    "ai-memory-store-sqlite/sal-postgres",
+    "ai-memory-store-postgres/sal-postgres",
+    "ai-memory-test-support?/sal-postgres",
+]
+sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl", "ai-memory-core/sqlcipher", "ai-memory-security/sqlcipher", "ai-memory-ml/sqlcipher", "ai-memory-sal/sqlcipher", "ai-memory-store-sqlite/sqlcipher"]
+sqlite-bundled = ["rusqlite/bundled", "ai-memory-core/sqlite-bundled", "ai-memory-security/sqlite-bundled", "ai-memory-ml/sqlite-bundled", "ai-memory-sal/sqlite-bundled", "ai-memory-store-sqlite/sqlite-bundled"]
+syslog = ["ai-memory-core/syslog", "ai-memory-security/syslog", "ai-memory-ml/syslog", "ai-memory-sal/syslog", "ai-memory-store-sqlite/syslog"]
+test-support = [
+    "dep:ai-memory-test-support",
+    "ai-memory-core/test-support",
+    "ai-memory-security/test-support",
+    "ai-memory-ml/test-support",
+    "ai-memory-sal/test-support",
+    "ai-memory-store-sqlite/test-support",
+    "ai-memory-store-postgres?/test-support",
+]
+test-with-models = ["ai-memory-core/test-with-models", "ai-memory-security/test-with-models", "ai-memory-ml/test-with-models", "ai-memory-sal/test-with-models", "ai-memory-store-sqlite/test-with-models"]
+vectorlite = ["ai-memory-core/vectorlite", "ai-memory-security/vectorlite", "ai-memory-ml/vectorlite", "ai-memory-sal/vectorlite", "ai-memory-store-sqlite/vectorlite"]
+
+[dependencies]
+ai-memory-a2a = { path = "../ai-memory-a2a" }
+ai-memory-core = { path = "../ai-memory-core", default-features = false }
+ai-memory-ml = { path = "../ai-memory-ml", default-features = false }
+ai-memory-sal = { path = "../ai-memory-sal", default-features = false }
+ai-memory-security = { path = "../ai-memory-security", default-features = false }
+ai-memory-store-postgres = { path = "../ai-memory-store-postgres", default-features = false, optional = true }
+ai-memory-store-sqlite = { path = "../ai-memory-store-sqlite", default-features = false }
+ai-memory-test-support = { path = "../ai-memory-test-support", optional = true }
+anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["json", "tokio", "http1"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["clock", "serde"] }
+ciborium = "0.2"
+clap = { version = "4", features = ["derive", "env"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+gethostname = "0.5"
+hex = "0.4"
+rand_core = { version = "0.6", features = ["std"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["functions"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+sha2 = "0.10"
+sqlx = { version = "0.8", optional = true, default-features = false, features = ["runtime-tokio-rustls", "postgres", "chrono", "uuid", "json", "macros"] }
+subtle = "2.6"
+tokio = { version = "1.52.1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+uuid = { version = "1", features = ["v4", "v7"] }
+
+[dev-dependencies]
+ai-memory-core = { path = "../ai-memory-core", default-features = false, features = ["test-support"] }
+ai-memory-ml = { path = "../ai-memory-ml", default-features = false, features = ["test-support"] }
+ai-memory-sal = { path = "../ai-memory-sal", default-features = false, features = ["test-support"] }
+ai-memory-security = { path = "../ai-memory-security", default-features = false, features = ["test-support"] }
+ai-memory-store-sqlite = { path = "../ai-memory-store-sqlite", default-features = false, features = ["test-support"] }
+ai-memory-test-support = { path = "../ai-memory-test-support", features = ["proptest"] }
+axum = { version = "0.8", features = ["json", "tokio", "http1"] }
+rusqlite = { version = "0.32", features = ["functions", "trace"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1.52.1", features = ["full", "test-util"] }
+uuid = { version = "1", features = ["v4", "v7"] }

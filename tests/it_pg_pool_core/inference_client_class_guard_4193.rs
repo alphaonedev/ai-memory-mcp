@@ -156,9 +156,9 @@ const REASON_CLASSES: [&str; 3] = ["non-inference:", "policy-routed:", "tracked 
 /// verdict; its test-only entries (`daemon_runtime.rs` serve test,
 /// `test_support.rs`, `url_display.rs` test) are skipped by the scanner as
 /// `cfg(test)` code, so listing them would be a stale entry.
-const ALLOWLIST: [Allowed; 10] = [
+const ALLOWLIST: [Allowed; 11] = [
     Allowed {
-        file: "src/llm/egress_policy.rs",
+        file: "crates/ai-memory-ml/src/llm/egress_policy.rs",
         func: "inference_client_builder",
         count: 1,
         reason: "policy-routed: the composition point itself; every [llm] OllamaClient constructor and both model pulls build through it; restricted postures refuse redirects and env proxies, the allow posture is tracked #9314",
@@ -167,16 +167,16 @@ const ALLOWLIST: [Allowed; 10] = [
         proxy: Proxy::PostureDependent,
     },
     Allowed {
-        file: "src/subscriptions.rs",
+        file: "crates/ai-memory-engine/src/subscriptions.rs",
         func: "prewarm_dispatch_tls",
         count: 1,
-        reason: "non-inference: webhook TLS warm-up; builds a blocking client only (src/subscriptions.rs:1578-1584), sends no request and opens no connection",
+        reason: "non-inference: webhook TLS warm-up; builds a blocking client only (crates/ai-memory-engine/src/subscriptions.rs:1578-1584), sends no request and opens no connection",
         credential: "none",
         redirect: Redirect::DefaultFollow,
         proxy: Proxy::Disabled,
     },
     Allowed {
-        file: "src/subscriptions.rs",
+        file: "crates/ai-memory-engine/src/subscriptions.rs",
         func: "send",
         count: 1,
         reason: "non-inference: webhook dispatch; SSRF address pin, no_proxy and Policy::none (#6053)",
@@ -194,7 +194,7 @@ const ALLOWLIST: [Allowed; 10] = [
         proxy: Proxy::HonoursEnv,
     },
     Allowed {
-        file: "src/federation/peer.rs",
+        file: "crates/ai-memory-federation/src/peer.rs",
         func: "build",
         count: 1,
         reason: "non-inference: federation peer client; Policy::none, missing no_proxy tracked #9315",
@@ -203,7 +203,7 @@ const ALLOWLIST: [Allowed; 10] = [
         proxy: Proxy::HonoursEnv,
     },
     Allowed {
-        file: "src/mcp/tools/store/transport.rs",
+        file: "crates/ai-memory-mcp/src/tools/store/transport.rs",
         func: "forward_to_http",
         count: 1,
         reason: "non-inference: remote store transport (memory_store forwarding to a daemon); Policy::none (#9367), env-proxy behaviour tracked #9318",
@@ -212,7 +212,16 @@ const ALLOWLIST: [Allowed; 10] = [
         proxy: Proxy::HonoursEnv,
     },
     Allowed {
-        file: "src/egress.rs",
+        file: "crates/ai-memory-security/src/test_support.rs",
+        func: "tls_test_client",
+        count: 1,
+        reason: "non-inference: test-only loopback TLS fixture client (compiled under cfg(test) or feature=test-support, never in production); tracked #10749",
+        credential: "none",
+        redirect: Redirect::DefaultFollow,
+        proxy: Proxy::HonoursEnv,
+    },
+    Allowed {
+        file: "crates/ai-memory-security/src/egress.rs",
         func: "admitted_blocking_client",
         count: 1,
         reason: "policy-routed: egress-admitted blocking client builder used by doctor reachability probes (#4121/#8191)",
@@ -239,7 +248,7 @@ const ALLOWLIST: [Allowed; 10] = [
         proxy: Proxy::HonoursEnv,
     },
     Allowed {
-        file: concat!("src", "/decision/mod.rs"),
+        file: "crates/ai-memory-engine/src/decision/mod.rs",
         func: "build_gated_decision_client",
         count: 1,
         reason: "policy-routed: calibrated [decision] provider client; enforces #1963 admit_inference_target, DNS-pinned resolve_to_addrs, Policy::none(), and no_proxy on restricted postures (#10646 G-07)",
@@ -1019,6 +1028,14 @@ fn every_reqwest_client_is_policy_routed_or_allowlisted_4193() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     collect_rs(&root.join("src"), root, &mut files);
+    if let Ok(entries) = std::fs::read_dir(root.join("crates")) {
+        for entry in entries.flatten() {
+            let crate_src = entry.path().join("src");
+            if crate_src.is_dir() {
+                collect_rs(&crate_src, root, &mut files);
+            }
+        }
+    }
     assert!(
         files.len() >= MIN_SRC_FILES,
         "#4193 class guard: the walk saw {} files (< {MIN_SRC_FILES}); a mis-rooted walk must not pass",

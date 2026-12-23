@@ -116,7 +116,7 @@ pub(crate) fn run_with_curator(
         // resolves the require flag internally: permissive unsigned → `claimed`;
         // global-strict unsigned → refuse; a valid `--sign` signature →
         // `agent_attested`.
-        let level = identity::attest::stamp_attestation_sync(
+        let level = crate::storage::attest_admission::stamp_attestation_sync(
             &conn,
             &mut mem,
             &agent_id,

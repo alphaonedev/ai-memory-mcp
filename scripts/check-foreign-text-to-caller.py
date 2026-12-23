@@ -384,7 +384,11 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
         for hm in re.finditer(r'\bfrom_fn(?:_with_state)?\s*\(', t):
             for nm in _path_args(t, hm.end()-1):
                 HTTP_ROOTS.add(nm)
-    for p_mcp in sorted(p for p in files if _src_rel(p) in ('mcp/mod.rs', 'mcp/dispatch_wrappers.rs')):
+    for p_mcp in sorted(
+        p for p in files
+        if _src_rel(p) in ('mcp/mod.rs', 'mcp/dispatch_wrappers.rs')
+        or p in ('crates/ai-memory-mcp/src/lib.rs', 'crates/ai-memory-mcp/src/dispatch_wrappers.rs')
+    ):
         mcp = files[p_mcp]
         for hm in re.finditer(r'register_mcp_tool!\s*\(\s*[^,]+,\s*([A-Za-z_][A-Za-z0-9_:]*)\s*\)', mcp['text']):
             MCP_ROOTS.add(last_seg(hm.group(1)))
@@ -1360,7 +1364,7 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
             if e < 0: continue
             args = split_args(text[m.end():e])
             if not args: continue
-            yield ('http-body' if p_rel.startswith('handlers') else 'rpc-error', args[-1], m.start())
+            yield ('http-body' if (p_rel.startswith('handlers') or p.startswith('crates/ai-memory-http/')) else 'rpc-error', args[-1], m.start())
         # S3: (StatusCode::X, <text-expr>) tuple responses (not Json) inside a derived HTTP fn
         for m in re.finditer(r'\(\s*StatusCode::[A-Z_]+\s*,\s*', text):
             if not in_http(m.start()): continue
@@ -1454,7 +1458,14 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
     def funnel_findings():
         candidates = [
             q for q in sorted(files)
-            if (_src_rel(q) == 'handlers/postgres_gate.rs' or (_src_rel(q) or '').startswith('handlers/postgres_gate/'))
+            if (
+                _src_rel(q) == 'handlers/postgres_gate.rs'
+                or (_src_rel(q) or '').startswith('handlers/postgres_gate/')
+                or (
+                    q.startswith('crates/ai-memory-http/')
+                    and (_src_rel(q) == 'postgres_gate.rs' or (_src_rel(q) or '').startswith('postgres_gate/'))
+                )
+            )
             and any(g.name == 'store_err_to_response' for g in fns_by_file[q])
         ]
         if not candidates: return

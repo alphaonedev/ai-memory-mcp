@@ -10,7 +10,6 @@
 # make. The next federation-wire PR fixes these comments and deletes the
 # entries: a stale entry FAILS the gate, and a line that moves also fails, so
 # the list only shrinks.
-src/federation/mod.rs:14
-src/federation/quorum.rs:13
-src/federation/quorum.rs:24
-src/federation/quorum.rs:34
+crates/ai-memory-federation/src/quorum.rs:13
+crates/ai-memory-federation/src/quorum.rs:24
+crates/ai-memory-federation/src/quorum.rs:34

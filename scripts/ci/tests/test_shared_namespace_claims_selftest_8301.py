@@ -124,7 +124,7 @@ class SharedNamespaceSelfTest8301(unittest.TestCase):
 
     def test_c4_control_is_pinned_against_the_llm_ceiling(self):
         region = "\n".join(_fixture_region(_gate_text()))
-        self.assertIn('"src/llm.rs"', region)
+        self.assertIn('"crates/ai-memory-ml/src/llm.rs"', region)
         self.assertIn('[ "$_LC" = "$CRED" ] || [ "$_LC" = "$CPASS" ]', region)
         self.assertIn("self-test ABORT: llm.rs base ceiling", region)
 
@@ -146,7 +146,7 @@ class SharedNamespaceSelfTest8301(unittest.TestCase):
         text = _gate_text()
         self.assertEqual(text.count("self-test ABORT: migrations.rs missing or empty at $B"), 2)
         self.assertIn("''|*[!0-9]*|0)", text)
-        self.assertIn('git show "$B:src/storage/migrations.rs" >', text)
+        self.assertIn('git show "$B:crates/ai-memory-store-sqlite/src/storage/migrations.rs" >', text)
 
     def test_fixture_names_are_per_run_and_cleaned_by_trap(self):
         text = _gate_text()

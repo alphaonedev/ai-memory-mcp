@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 
 macro_rules! fed_path {
     ($sub:literal) => {
-        concat!("src/federation/", $sub)
+        concat!("crates/ai-memory-federation/src/", $sub)
     };
 }
 
@@ -58,12 +58,17 @@ macro_rules! cli_config_path {
 
 /// Lifted federation-gate modules (#10749) kept under the same cleartext-msg
 /// and secret-binding scan coverage as `src/federation`.
-const LIFTED_FED_MODEL_DTO: &str = concat!("src", "/models/federation_store_dto.rs");
-const LIFTED_FED_SQLITE_HELPERS: &str = concat!("src", "/storage/sqlite_federation_helpers.rs");
-const LIFTED_FED_STORE_HELPERS: &str = concat!("src", "/store/sal_reflect/fed_helpers.rs");
+const LIFTED_FED_MODEL_DTO: &str = concat!(
+    "crates/ai-memory-core/src",
+    "/models/federation_store_dto.rs"
+);
+const LIFTED_FED_SQLITE_HELPERS: &str =
+    "crates/ai-memory-store-sqlite/src/storage/sqlite_federation_helpers.rs";
+const LIFTED_FED_STORE_HELPERS: &str = "crates/ai-memory-sal/src/sal_reflect/fed_helpers.rs";
 /// Lifted federation-wire modules (#10749) kept under the same cleartext-msg
 /// and secret-binding scan coverage as the federation surface.
-const LIFTED_CHECKPOINT_RESERVED_KIND: &str = concat!("src", "/checkpoints/reserved_kind.rs");
+const LIFTED_CHECKPOINT_RESERVED_KIND: &str =
+    "crates/ai-memory-store-sqlite/src/checkpoints/reserved_kind.rs";
 
 /// Files whose assertion messages get the full secret-binding check.
 const SCANNED_FILES: &[&str] = &[
@@ -75,11 +80,11 @@ const SCANNED_FILES: &[&str] = &[
     cli_config_path!("show.rs"),
     cli_config_path!("tests_helpers.rs"),
     cli_config_path!("tests_migrate.rs"),
-    "src/config_redact",
-    "src/config_redact.rs",
+    "crates/ai-memory-security/src/config_redact",
+    "crates/ai-memory-security/src/config_redact.rs",
     "src/daemon_runtime",
     "src/daemon_runtime.rs",
-    fed_path!("mod.rs"),
+    fed_path!("lib.rs"),
     fed_path!("config.rs"),
     fed_path!("constants.rs"),
     fed_path!("embedding.rs"),
@@ -87,7 +92,7 @@ const SCANNED_FILES: &[&str] = &[
     fed_path!("tests/quorum_broadcast.rs"),
     fed_path!("tests/quorum_drift_retry.rs"),
     fed_path!("tests/config_and_mtls.rs"),
-    fed_path!("tests/catchup.rs"),
+    "tests/it_sqlite_federation/federation_catchup_tests.rs",
     "src/cli/boot.rs",
     cli_boot_path!("manifest.rs"),
     cli_boot_path!("query.rs"),
@@ -106,11 +111,11 @@ const SCANNED_FILES: &[&str] = &[
     fed_path!("receive_auth/transition.rs"),
     fed_path!("receive_auth/namespace.rs"),
     fed_path!("receive_auth/tests.rs"),
-    "src/handlers/errors.rs",
-    "src/handlers/skills.rs",
-    "src/handlers/agent_api_key",
+    "crates/ai-memory-http/src/errors.rs",
+    "crates/ai-memory-http/src/skills.rs",
+    "crates/ai-memory-http/src/agent_api_key",
     "src/cli/capability.rs",
-    concat!("src", "/keys/owner_custody.rs"),
+    concat!("crates/ai-memory-security/src", "/keys/owner_custody.rs"),
     concat!("src", "/cli/capability/capability_tests.rs"),
     "src/cli/rules.rs",
     concat!("src", "/cli/agents/types.rs"),
@@ -141,16 +146,16 @@ const SCANNED_FILES: &[&str] = &[
 /// lane: it needs a classification ruling on `token` / `credential` first.
 const CLASS_ROOTS: &[&str] = &[
     "src/cli",
-    "src/federation",
+    "crates/ai-memory-federation/src",
     LIFTED_FED_MODEL_DTO,
     LIFTED_FED_SQLITE_HELPERS,
     LIFTED_FED_STORE_HELPERS,
     LIFTED_CHECKPOINT_RESERVED_KIND,
-    "src/handlers",
+    "crates/ai-memory-http/src",
     "src/daemon_runtime",
     "src/daemon_runtime.rs",
-    "src/config_redact",
-    "src/config_redact.rs",
+    "crates/ai-memory-security/src/config_redact",
+    "crates/ai-memory-security/src/config_redact.rs",
 ];
 
 /// Paths where ANY negative containment check that echoes its haystack is a
@@ -161,16 +166,16 @@ const CLASS_ROOTS: &[&str] = &[
 /// content assertion.
 const STRICT_LEAK_ECHO_ROOTS: &[&str] = &[
     "src/cli/",
-    "src/federation/",
+    "crates/ai-memory-federation/src/",
     LIFTED_FED_MODEL_DTO,
     LIFTED_FED_SQLITE_HELPERS,
     LIFTED_FED_STORE_HELPERS,
     LIFTED_CHECKPOINT_RESERVED_KIND,
-    "src/handlers/",
+    "crates/ai-memory-http/src/",
     "src/daemon_runtime/",
     "src/daemon_runtime.rs",
-    "src/config_redact/",
-    "src/config_redact.rs",
+    "crates/ai-memory-security/src/config_redact/",
+    "crates/ai-memory-security/src/config_redact.rs",
 ];
 
 /// Lower-cased markers that make a literal or a constant needle a secret
@@ -364,17 +369,17 @@ const NON_SECRET_WHOLE_NAMES: &[(&str, &str)] = &[(
 /// secret-named segment after it (`cred.private_key`) still taints.
 const NON_SECRET_SCOPED_NAMES: &[(&str, &str, &str)] = &[
     (
-        "src/federation/identity/",
+        "crates/ai-memory-federation/src/identity/",
         "cred",
         "FederationCredential: the public signed claim set (subject id, pubkey, issuer, validity)",
     ),
     (
-        "src/federation/identity/",
+        "crates/ai-memory-federation/src/identity/",
         "credential",
         "SignedCredential::credential(): the public FederationCredential claim set",
     ),
     (
-        "src/handlers/federation_signing_check.rs",
+        "crates/ai-memory-http/src/federation_signing_check.rs",
         "cred",
         "CertChain::verify output: the public FederationCredential claim set",
     ),
@@ -1483,7 +1488,7 @@ fn cleartext_msgs_6583_cli_commands_config() {
 #[test]
 fn cleartext_msgs_6585_config_redact() {
     assert_clean(
-        "src/config_redact/config_redact_tests.rs",
+        "crates/ai-memory-security/src/config_redact/config_redact_tests.rs",
         &[
             Site {
                 anchor: "!rendered.contains(secret),",
@@ -1739,9 +1744,12 @@ sibling_cell!(
 );
 sibling_cell!(
     cleartext_msgs_sibling_config_redact_dir,
-    "src/config_redact"
+    "crates/ai-memory-security/src/config_redact"
 );
-sibling_cell!(cleartext_msgs_sibling_config_redact, "src/config_redact.rs");
+sibling_cell!(
+    cleartext_msgs_sibling_config_redact,
+    "crates/ai-memory-security/src/config_redact.rs"
+);
 sibling_cell!(
     cleartext_msgs_sibling_daemon_runtime_dir,
     "src/daemon_runtime"
@@ -1750,7 +1758,7 @@ sibling_cell!(
     cleartext_msgs_sibling_daemon_runtime,
     "src/daemon_runtime.rs"
 );
-sibling_cell!(cleartext_msgs_sibling_federation_mod, fed_path!("mod.rs"));
+sibling_cell!(cleartext_msgs_sibling_federation_mod, fed_path!("lib.rs"));
 sibling_cell!(
     cleartext_msgs_sibling_federation_config,
     fed_path!("config.rs")
@@ -1781,7 +1789,7 @@ sibling_cell!(
 );
 sibling_cell!(
     cleartext_msgs_sibling_federation_tests_catchup,
-    fed_path!("tests/catchup.rs")
+    "tests/it_sqlite_federation/federation_catchup_tests.rs"
 );
 sibling_cell!(cleartext_msgs_sibling_cli_boot, "src/cli/boot.rs");
 sibling_cell!(
@@ -1848,15 +1856,15 @@ sibling_cell!(
 );
 sibling_cell!(
     cleartext_msgs_sibling_handlers_errors,
-    "src/handlers/errors.rs"
+    "crates/ai-memory-http/src/errors.rs"
 );
 sibling_cell!(
     cleartext_msgs_sibling_handlers_skills,
-    "src/handlers/skills.rs"
+    "crates/ai-memory-http/src/skills.rs"
 );
 sibling_cell!(
     cleartext_msgs_sibling_handlers_agent_api_key,
-    "src/handlers/agent_api_key"
+    "crates/ai-memory-http/src/agent_api_key"
 );
 sibling_cell!(
     cleartext_msgs_sibling_cli_capability,
@@ -1864,7 +1872,7 @@ sibling_cell!(
 );
 sibling_cell!(
     cleartext_msgs_sibling_keys_owner_custody,
-    concat!("src", "/keys/owner_custody.rs")
+    concat!("crates/ai-memory-security/src", "/keys/owner_custody.rs")
 );
 sibling_cell!(
     cleartext_msgs_sibling_cli_capability_tests,
@@ -2166,27 +2174,35 @@ struct ProbeRow {
 const PROBE_ROWS: &[ProbeRow] = &[
     ProbeRow {
         id: "b1 format! of a credentialed url",
-        rel: "src/handlers/a2a.rs",
+        rel: "crates/ai-memory-http/src/a2a.rs",
         src: r#"let m = format!("dial {cred_url}");"#,
-        want: &["src/handlers/a2a.rs:1: `format!` message renders secret-valued `cred_url`"],
+        want: &[
+            "crates/ai-memory-http/src/a2a.rs:1: `format!` message renders secret-valued `cred_url`",
+        ],
     },
     ProbeRow {
         id: "b1 tracing::warn!",
-        rel: "src/handlers/a2a.rs",
+        rel: "crates/ai-memory-http/src/a2a.rs",
         src: r#"tracing::warn!("refused bearer {token}");"#,
-        want: &["src/handlers/a2a.rs:1: `warn!` message renders secret-valued `token`"],
+        want: &[
+            "crates/ai-memory-http/src/a2a.rs:1: `warn!` message renders secret-valued `token`",
+        ],
     },
     ProbeRow {
         id: "b1 anyhow::bail!",
-        rel: "src/handlers/a2a.rs",
+        rel: "crates/ai-memory-http/src/a2a.rs",
         src: r#"anyhow::bail!("refused bearer {token}");"#,
-        want: &["src/handlers/a2a.rs:1: `bail!` message renders secret-valued `token`"],
+        want: &[
+            "crates/ai-memory-http/src/a2a.rs:1: `bail!` message renders secret-valued `token`",
+        ],
     },
     ProbeRow {
         id: "b2 control: leak-echo assert",
-        rel: "src/handlers/a2a.rs",
+        rel: "crates/ai-memory-http/src/a2a.rs",
         src: r#"assert!(!out.contains(token), "leaked {out}");"#,
-        want: &["src/handlers/a2a.rs:1: `assert!` leak check echoes its haystack via `out`"],
+        want: &[
+            "crates/ai-memory-http/src/a2a.rs:1: `assert!` leak check echoes its haystack via `out`",
+        ],
     },
     ProbeRow {
         id: "b3 leak-echo assert (form; reaching src/store is the #8741 lane)",
@@ -2214,9 +2230,11 @@ const PROBE_ROWS: &[ProbeRow] = &[
     },
     ProbeRow {
         id: "b7 find(..).is_none() leak check",
-        rel: "src/handlers/a2a.rs",
+        rel: "crates/ai-memory-http/src/a2a.rs",
         src: r#"assert!(out.find(token).is_none(), "leaked {out}");"#,
-        want: &["src/handlers/a2a.rs:1: `assert!` leak check echoes its haystack via `out`"],
+        want: &[
+            "crates/ai-memory-http/src/a2a.rs:1: `assert!` leak check echoes its haystack via `out`",
+        ],
     },
     ProbeRow {
         id: "chain transparent method keeps the receiver",
@@ -2456,22 +2474,24 @@ const PROBE_ROWS: &[ProbeRow] = &[
     },
     ProbeRow {
         id: "Y-6 scoped whole name clears only its root",
-        rel: "src/federation/identity/issuer.rs",
+        rel: "crates/ai-memory-federation/src/identity/issuer.rs",
         src: r#"assert_eq!(cred.issuer_id, "root");"#,
         want: &[],
     },
     ProbeRow {
         id: "Y-6 scoped whole name outside its root",
-        rel: "src/handlers/a2a.rs",
+        rel: "crates/ai-memory-http/src/a2a.rs",
         src: r#"assert_eq!(cred.issuer_id, "root");"#,
-        want: &["src/handlers/a2a.rs:1: `assert_eq!` operand renders secret-valued `cred`"],
+        want: &[
+            "crates/ai-memory-http/src/a2a.rs:1: `assert_eq!` operand renders secret-valued `cred`",
+        ],
     },
     ProbeRow {
         id: "Y-6 scoped whole name keeps a later secret segment",
-        rel: "src/federation/identity/issuer.rs",
+        rel: "crates/ai-memory-federation/src/identity/issuer.rs",
         src: "assert_eq!(cred.private_key, k);",
         want: &[
-            "src/federation/identity/issuer.rs:1: `assert_eq!` operand renders secret-valued `private_key`",
+            "crates/ai-memory-federation/src/identity/issuer.rs:1: `assert_eq!` operand renders secret-valued `private_key`",
         ],
     },
     ProbeRow {

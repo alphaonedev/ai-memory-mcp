@@ -65,7 +65,7 @@ const CONSOLE_SUBSCRIBER_SURFACES: &[(&str, &str)] = &[
     ),
     ("src/cli/sync.rs", "sync-daemon"),
     (
-        "src/mcp/server.rs",
+        "crates/ai-memory-mcp/src/server.rs",
         "mcp stdio (stdout is the JSON-RPC channel)",
     ),
 ];
@@ -126,7 +126,7 @@ fn every_long_running_verb_routes_through_the_console_funnel_3436() {
 /// property of the funnel, not of its callers.
 #[test]
 fn the_console_funnel_pins_stderr_3436() {
-    let src = production_text(&read("src/logging.rs"));
+    let src = production_text(&read("crates/ai-memory-security/src/logging.rs"));
     let funnel = src
         .split("pub fn init_console_tracing")
         .nth(1)

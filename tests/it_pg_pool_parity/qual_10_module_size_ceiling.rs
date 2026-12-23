@@ -40,14 +40,32 @@ use std::fs;
 const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // #8674: exact ceilings for the scanner extraction and its cost guards.
     ("src/logging.rs", 3265),
-    ("src/logging/credential_scan.rs", 214),
-    ("src/logging/url_scan.rs", 121),
-    ("src/logging/url_run_tests.rs", 148),
-    ("src/logging/masking_cost_tests.rs", 74),
-    ("src/logging/scan_work_tests.rs", 148),
-    ("src/logging/scan_charge.rs", 55),
-    ("src/logging/bare_target_scan.rs", 75),
-    ("src/logging/scan_timing_tests.rs", 150),
+    (
+        "crates/ai-memory-security/src/logging/credential_scan.rs",
+        214,
+    ),
+    ("crates/ai-memory-security/src/logging/url_scan.rs", 121),
+    (
+        "crates/ai-memory-security/src/logging/url_run_tests.rs",
+        148,
+    ),
+    (
+        "crates/ai-memory-security/src/logging/masking_cost_tests.rs",
+        74,
+    ),
+    (
+        "crates/ai-memory-security/src/logging/scan_work_tests.rs",
+        148,
+    ),
+    ("crates/ai-memory-security/src/logging/scan_charge.rs", 55),
+    (
+        "crates/ai-memory-security/src/logging/bare_target_scan.rs",
+        75,
+    ),
+    (
+        "crates/ai-memory-security/src/logging/scan_timing_tests.rs",
+        150,
+    ),
     // The five 3000+ LOC offenders from QUAL-10.
     //
     // 2026-06-01 — bumped 16_000 → 16_100 by the v0.7.0 release QC of
@@ -488,7 +506,7 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // ceiling. MEASURED 35_221 on the assembled tree. Never lower.
     // Ceiling 35_200 -> 35_300 (+79 headroom, lockstep — the crossing commit
     // bumps).
-    ("src/storage/mod.rs", 950), /* 2026-12-18 (Wave 2 Phase 3B #10749): decomposed storage/mod.rs (35,241 LOC) into 41 cohesive <= 900 LOC domain submodules + storage/mod_tests/ (12 <= 900 LOC test parts); mod.rs facade shrinks from 35,241 -> ~890 LOC (ceiling ratcheted 35,400 -> 950). */
+    ("crates/ai-memory-store-sqlite/src/storage/mod.rs", 950), /* 2026-12-18 (Wave 2 Phase 3B #10749): decomposed storage/mod.rs (35,241 LOC) into 41 cohesive <= 900 LOC domain submodules + storage/mod_tests/ (12 <= 900 LOC test parts); mod.rs facade shrinks from 35,241 -> ~890 LOC (ceiling ratcheted 35,400 -> 950). */
     // 2026-07-21 (#1802 R-05 S1) — NEW submodule extracted from
     // storage/mod.rs (doctor / observability probes). Measured 698;
     // ceiling 800 (+102). 2026-09-12 (#3655 sync watermark probe): the
@@ -497,7 +515,7 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // three cursors against the probe time) replace the 24-line
     // `doctor_max_sync_skew_secs`; MEASURED 816. Never lower the 800 floor.
     // Ceiling 800 -> 900 (+84 headroom, lockstep).
-    ("src/storage/doctor.rs", 1_000),
+    ("crates/ai-memory-store-sqlite/src/storage/doctor.rs", 1_000),
     // 2026-06-10 (#1579 B6/F5.6, storage lane) — the embed-backfill
     // sweep converted from whole-backlog materialisation to a bounded
     // drain loop over `get_unembedded_ids_batch` (+ the no-progress
@@ -1153,7 +1171,7 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // 2026-09-14 (#3718 review follow-up) — 42_500 -> 42_600: the seal-path sealed-rows guard
     // (`seal_content_guarded` + the connection-taking `seal_content_for_insert` / `UpsertSeal::seal`)
     // lands +58 net on this module; MEASURED 42_503 on ed23a3709, ceiling 42_600.
-    ("src/store/postgres.rs", 1_000), /* 2026-12-18 (#10749 Phase 3B): decomposed 42,700 LOC monolith into cohesive <= 1,000 LOC submodules under src/store/postgres/ (root ~900 LOC). */
+    ("crates/ai-memory-store-postgres/src/postgres.rs", 1_000), /* 2026-12-18 (#10749 Phase 3B): decomposed 42,700 LOC monolith into cohesive <= 1,000 LOC submodules under src/store/postgres/ (root ~900 LOC). */
     // 2026-06-10 (#1579 B7) — bumped 9_000 → 9_150: the
     // `db_mmap_size_bytes` knob (ENV_DB_MMAP_SIZE const +
     // StorageSection/ResolvedStorage fields + the resolve_storage env >
@@ -1504,7 +1522,10 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
      * their pre-2026-09 values and #3678 tracks the overdue llm.rs split. */
     ("src/daemon_runtime.rs", 15_000), /* 2026-09-13 (#3705/#3709 only-encrypted-transit): `resolve_tls_material` (zero-config local CA, declared-shape rule), `TlsMaterial`, the daily renewal task, the plaintext-branch removal and the migrated in-module TLS tests land daemon_runtime.rs at MEASURED 14_826 (`wc -l`); ceiling 14_700 -> 14_900 (+74 headroom, lockstep, never lower). PRIOR: 2026-09-13 (#3700 deployment-shape gates): the second-statement `config::shape::detector::enforce_pre_open` gate + its boot line in `bootstrap_serve`, the sync-daemon gate, and the post-open agent-registry fold (`enforce_post_open`, read from the real store on both backends) land daemon_runtime.rs at MEASURED 14_644 (`wc -l`); ceiling 14_550 -> 14_700 (+56 headroom, lockstep, never lower). PRIOR: #3297 re-MEASURED 14_536 on 1880b1cc (`wc -l`; ceiling 14_550 unchanged, 14 headroom). PRIOR: 2026-09-09 (#3539 crate-wide passphrase window, REBASED onto ce88d3e3 by the Conductor): the eleven `bootstrap_serve` lib tests each enter `test_support::no_passphrase_guard()` with a three-line rationale comment, and the `--db-passphrase-file` test takes the `PassphraseEnvIsolation` window in place of its two hand-rolled `remove_var` calls; the tip had only 17 lines of headroom (14_433 under 14_450), so the +45 lands this file at MEASURED 14_478 on the chain ce88d3e3 + #3539 + #3423 + #3498. A ceiling carried across a rebase is UNVERIFIED until re-measured (the #2627 / #3520 lesson; the f1 battery for this lane never reached the structural family). Test-only growth that cannot live elsewhere: the guards must sit in the test bodies they serialise. Never lower. Ceiling 14_450 -> 14_550 (+72 headroom, lockstep). PRIOR: 2026-09-06 (#3521 per-module coverage floors): the boot-DEGRADE arm pins (`cov_boot_degrade_arms_3521`: unopenable-DB boot index, lax passphrase-file posture, URL-shaped `--db` credential redaction, curator store-handle build) and the graph-surface CLI dispatch pins (`cov_cli_dispatch_arms_3521`: find-paths / kg-invalidate / swarm-rewind over an empty corpus) are TEST-ONLY additions that land daemon_runtime.rs at MEASURED 14_369. Ceiling 14_300 -> 14_450 (+81 headroom, lockstep, never lower). PRIOR: 2026-08-31 (#3322 #3266 MVG memory_swarm_rewind): the `SwarmRewind` Command enum variant + its `run()` dispatch arm + write-class classification (post-run WAL checkpoint) for the `ai-memory swarm-rewind` CLI verb land daemon_runtime.rs at MEASURED 13_728. Ceiling 13_720 -> 13_820 (+92 headroom, lockstep). PRIOR: 2026-08-30 #3142 QUAL-10: the `--db` / AI_MEMORY_DB URL-scheme fail-closed guard — `reject_url_shaped_db_path` (refuses any `://`-shaped value in the `run` dispatch funnel, before `effective_db`/any `db::open`, with a credential-redacted message; NOT a clap value_parser, which would echo the raw credential via clap's `invalid value '<raw>'` wrapper) wired at the top of `run` + its `reject_url_shaped_db_path_3142` unit test and `run_refuses_url_shaped_db_3142` wiring test — lands daemon_runtime.rs at 13_685; ceiling 13_600 -> 13_720 (+35 headroom, lockstep). PRIOR: 2026-08-25 (#3235 rebase onto 6187e189): MEASURED 13_518 after #2402 Quarantine command + #2630/#2606/#2626 boot wiring stacked on #3223's 13_420 floor; never lower. Ceiling 13_420 -> 13_600 (+82 headroom). PRIOR: 2026-08-25 (#3223 rebase onto ecce0a86): measured 13_355 after #2908/#2972/#3085 stacked on #3147/#3155; floor never falls so 13_220 -> 13_420 (+65 headroom). PRIOR: 2026-08-23 #3147/#3155 QUAL-10: identity-failclosed boot wiring (`public_only_refusal` + `inert_enforce_boot_reason`) lands daemon_runtime.rs at 13_141 on top of merged #3217; ceiling 13_140 -> 13_220 (+79 headroom, lockstep). PRIOR: 2026-08-23 #3205/#3213 QUAL-10: passphrase_from_file single-handle TOCTOU + process-private OnceLock (no `set_var`) land daemon_runtime.rs at 13_078; ceiling 13_060 -> 13_140 (+62 headroom, lockstep). PRIOR: 2026-08-21 #2991 QUAL-10 (Wave-2 approval chokepoint): the L1-6 Decision::Escalate PRODUCER wiring — `route_or_block_escalated_write` (single-use CID-bound exemption consume → keyless fail-closed guardrail → `route_escalation_to_approval_gate` then block) + `escalate_producer_2991_tests` — lands daemon_runtime.rs at 12_994; ceiling 12_820 -> 13_060 (+66 headroom, lockstep). PRIOR: 2026-08-20 #3065 QUAL-10 (Wave-2 Cluster B, Per-Module Coverage remediation): extracting the ADMIN_HEADER_TRUST boot-gate wiring out of `run()` into `enforce_admin_header_trust_boot_gate` (so the input-resolution + refusal path is unit-testable) plus the two isolated `admin_header_trust_boot_gate_{refuses_dangerous,permits_safe}_topologies_3065` wiring tests land daemon_runtime.rs at 12_770; ceiling 12_620 -> 12_820 (+50 headroom, lockstep). PRIOR: 2026-08-16 #2984/#2986 QUAL-10 (Batman auto-atomise remediation, 5-agent vote 4d3ea1c5): the bounded single-consumer atomise-worker spawn in `bootstrap_serve` — sqlite-gated, with a drain-time provider closure over the swappable LLM so a revoked vendor is structurally unreachable after an `[llm]` reload — lands the file at 12_541; ceiling 12_520 -> 12_620 (+79 headroom, lockstep). PRIOR: 2026-08-16 #2963 QUAL-10 (L10 relevance-at-scale harness): the `--relevance` / `--k` `BenchArgs` flags + the `cmd_bench_relevance` dispatch arm land daemon_runtime.rs at 12_477; ceiling 12_440 -> 12_520 (+43 headroom, lockstep). PRIOR: 2026-08-11 v1.0.0 §5.3 cutline ruling B2 fix (Fable review): the enterprise-federation boot banner (PASS/FAIL row logging + the ENGAGED summary, `run()`, gated on `enterprise_federation_posture_required()`) lands the file at 12_362; ceiling 12_360 -> 12_440 (+78 headroom). PRIOR: 2026-08-11 #2567-rebased-onto-#2401 QUAL-10 (v1.0.0 cert, 5-agent vote 4d3ea1c5): the #2567 embedder-availability threading (`embedder_available: bool` through `build_store_handle`) landed on top of the merged #2401 compliance boot-refusal, combined measured 12_284; ceiling 12_280 -> 12_360 (+76 headroom, lockstep). PRIOR: 2026-08-11 #2401 (v1.0.0 cert truthfulness, 5-agent vote 4d3ea1c5): the compliance-preset unenforced-claim boot WARN + the #2400 report-only compaction-enabled boot seed land in the common `run()` boot funnel. Measured 12_205; ceiling 12_200 -> 12_280 (+75 headroom, lockstep). PRIOR: 2026-08-09 pg-parity PR-B QUAL-10 (v1.0.0, 5-agent vote 4d3ea1c5): `verify-audit-trail --store-url` postgres dispatch — `run_verify_audit_trail` + `sqlite_store_url_to_path` + the feature-gated `verify_audit_trail_postgres` twin/refuse arm reuse the `serve`/`curator` `--store-url` connect precedent to reach `PostgresStore::verify_audit_trail`, PLUS the in-process dispatch unit tests (Per-Module Coverage: subprocess/ignored-pg exec is not counted by llvm-cov). Measured 12_127; ceiling 11_950 -> 12_200 (+73 headroom). PRIOR: 2026-08-07 #2637+#2621 QUAL-10 (v1.0.0 cert drain, combined): #2621 routes the corpus-size gauge refresher through the active backend (postgres via `memories_gauge::spawn_sal`) AND #2637 installs the curator pre-event enforcement gate in the `Command::Curator` arm (mirrors #1885/#1924) so the wired `PreCompaction` consult in `ConsolidationPass::run` actually fires in the curator process. COMBINED measured 11_916 (both landed together); ceiling 11_880 -> 11_950 (+34 headroom). PRIOR: 2026-08-04 #2718/CB-14 QUAL-10: pull-cursor poisoning guard (`validate_pull_cursor` + `PULL_CURSOR_FUTURE_SKEW_SECS` + the validated advance-to resolution in `sync_cycle_once`) + its 5 unit tests. Measured 11_811; ceiling 11_720 -> 11_880 (+69 headroom). PRIOR: 2026-08-04 #2446/#2673 QUAL-10: erasure-outbox drain spawn + boot marker wiring in bootstrap_serve. Measured 11_665; ceiling 11_660 -> 11_720 (+55 headroom). PRIOR: 2026-08-03 #2679/#2680 QUAL-10: extracted store-URL helpers + unit tests to `src/store_url.rs`. Measured 11610; ceiling 11_860 -> 11_660 (+50 headroom). PRIOR: 2026-07-31 #2579/#2583 — two paced background loops are wired into `bootstrap_serve` (the FTS5 integrity checker whose cached verdict `/health` renders, and the corpus-size gauge refresher that takes `db::stats` off the /metrics scrape path), plus the sqlite-backend gate on each. The gate is a CORRECTNESS condition, not an optimisation — `db_path`/`db_state` name the local sqlite file, which on a `--store-url postgres://…` daemon is a near-empty sidecar, so an ungated checker would assert integrity over a database nobody reads (the #2444 shape). The spawn-count pin in `test_bootstrap_serve_keyword_tier_no_embedder` moves 8 -> 10 in lockstep and its comment now enumerates the members instead of restating a total that had already drifted (it read "Nine" while asserting 8). Lands the file at 11_793; ceiling 11_780 -> 11_860 (+67 headroom). */
     ("src/store_url.rs", 410), /* 2026-09-20 #3813 QUAL-10: the `STORE_URL_FILE_ALLOW_LAX_PERMS_ENV` pub const export + its doc-comment (the store-url secret-file lax-perms escape hatch, now a PERMISSIVE-shaped `asi-hard` KNOBS pin) land store_url.rs at MEASURED 406 (`wc -l`); ceiling 403 -> 410 (+4 headroom, lockstep, never lower). PRIOR: 2026-08-03 #2679/#2680 QUAL-10: new module extracted from daemon_runtime (scheme sniff + #1927 channels + #2679 fail-closed refuse + unit tests). Measured 363; ceiling 403 (+40 headroom). */
-    ("src/enterprise_federation_posture.rs", 2_250), /* 2026-09-13 (#3705): the DSN sslmode parser is shared with `transit_encryption::dsn_pins_sslmode_verify_full` (one definition) and the pg at-rest row cites the #3705 floor; MEASURED 2_183; ceiling 2_180 -> 2_250 (+67 headroom, lockstep, never lower). PRIOR: 2026-08-22 #3003 QUAL-10 (lockstep): the corrected boot-refusal remediation (it now states the `doctor --posture` diagnostic BYPASSES the armed gate and names the contracted exit codes) plus its two assertions land the file at 2_104; ceiling 2_100 -> 2_180 (+76 headroom). PRIOR: 2026-08-20 (#3061 GA Wave-2 Cluster A): check #15 is now BACKEND-AWARE — resolved from the store URL, keeping the byte-identical sqlcipher predicate on sqlite and swapping to a COMPENSATING pg at-rest control (DSN sslmode=verify-full machine-check + AI_MEMORY_PG_AT_REST_ATTESTED operator vouch) on a postgres:// backend so the count reaches full and the #17 boot gate can arm a pg node. Adds ENV_PG_AT_REST_ATTESTED, the dsn_pins_sslmode_verify_full parser + its unit test, store-URL test-isolation, and 3 pg-backend posture tests (compensating-pass / no-attestation-fail / weak-TLS-fail). Measured 1_985; ceiling 1_820 -> 2_100 (+115 headroom). PRIOR: 2026-08-20 (#2954 GA Wave-2): check #19 (append-only-audit-spine-armed pairing — append-only spine ON AND the daemon audit signing key armed) added to evaluate(), ENTERPRISE_FEDERATION_CHECK_COUNT 18 -> 19, set_fully_hardened_env arms AI_MEMORY_APPEND_ONLY + installs a daemon audit key (POSTURE_AUDIT_DIR static), 2 negative tests (append_only_disarmed / audit_signing_disarmed), and the module-doc THREE-beyond-ruling update. Measured 1_737 post-fmt; ceiling 1_650 -> 1_820 (+83 headroom). PRIOR: 2026-08-13 #2923 QUAL-10: the `asi-hard pinned knobs` row no longer renders a VACUOUS all-at-floor PASS under a non-`asi-hard` profile (`asi_hard_below_floor()` is empty there by construction — its own docs say to pair it with `is_asi_hard`), so the row now FAILS with an honest `floor was not evaluated` actual + a profile-specific fix, plus the `resolved_security_profile_label` helper and 3 subprocess-isolated posture-shape tests (standard / hardened / unrecognised). Measured 1_581 post-fmt; ceiling 1_480 -> 1_650 (+69 headroom). PRIOR: 2026-08-12 #2911 items 1-2 QUAL-10: check #17 (boot-refusal env self-attested) + check #18 (FED-RQ-03 POLICY_CURRENT) + 3 subprocess-isolated tests. Measured 1_406 post-fmt; ceiling 1_320 -> 1_480 (+74 headroom). PRIOR: 2026-08-11 #2905 §5.3 CI-fix QUAL-10: the 23 env-mutating posture tests each gained a `run_env_isolated_child_or_spawn` subprocess-isolation guard (deferred_audit precedent) so their `set_var`s cannot leak to concurrent http_create handler tests. Measured 1_239 post-fmt; ceiling 1_150 -> 1_320 (+81 headroom). PRIOR: 2026-08-11 v1.0.0 §5.3 cutline ruling QUAL-10: new module — the certified enterprise-federation posture `evaluate` + boot-refusing gate + doctor dispatch, shared SSOT for `ai-memory doctor --posture enterprise-federation` and `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE`, plus the Fable-review B1/NB1 real-reader-reuse fixes and their exhaustive per-requirement test suite. Measured 1_059; ceiling 1_150 (+91 headroom). */
+    (
+        "crates/ai-memory-security/src/enterprise_federation_posture.rs",
+        2_250,
+    ), /* 2026-09-13 (#3705): the DSN sslmode parser is shared with `transit_encryption::dsn_pins_sslmode_verify_full` (one definition) and the pg at-rest row cites the #3705 floor; MEASURED 2_183; ceiling 2_180 -> 2_250 (+67 headroom, lockstep, never lower). PRIOR: 2026-08-22 #3003 QUAL-10 (lockstep): the corrected boot-refusal remediation (it now states the `doctor --posture` diagnostic BYPASSES the armed gate and names the contracted exit codes) plus its two assertions land the file at 2_104; ceiling 2_100 -> 2_180 (+76 headroom). PRIOR: 2026-08-20 (#3061 GA Wave-2 Cluster A): check #15 is now BACKEND-AWARE — resolved from the store URL, keeping the byte-identical sqlcipher predicate on sqlite and swapping to a COMPENSATING pg at-rest control (DSN sslmode=verify-full machine-check + AI_MEMORY_PG_AT_REST_ATTESTED operator vouch) on a postgres:// backend so the count reaches full and the #17 boot gate can arm a pg node. Adds ENV_PG_AT_REST_ATTESTED, the dsn_pins_sslmode_verify_full parser + its unit test, store-URL test-isolation, and 3 pg-backend posture tests (compensating-pass / no-attestation-fail / weak-TLS-fail). Measured 1_985; ceiling 1_820 -> 2_100 (+115 headroom). PRIOR: 2026-08-20 (#2954 GA Wave-2): check #19 (append-only-audit-spine-armed pairing — append-only spine ON AND the daemon audit signing key armed) added to evaluate(), ENTERPRISE_FEDERATION_CHECK_COUNT 18 -> 19, set_fully_hardened_env arms AI_MEMORY_APPEND_ONLY + installs a daemon audit key (POSTURE_AUDIT_DIR static), 2 negative tests (append_only_disarmed / audit_signing_disarmed), and the module-doc THREE-beyond-ruling update. Measured 1_737 post-fmt; ceiling 1_650 -> 1_820 (+83 headroom). PRIOR: 2026-08-13 #2923 QUAL-10: the `asi-hard pinned knobs` row no longer renders a VACUOUS all-at-floor PASS under a non-`asi-hard` profile (`asi_hard_below_floor()` is empty there by construction — its own docs say to pair it with `is_asi_hard`), so the row now FAILS with an honest `floor was not evaluated` actual + a profile-specific fix, plus the `resolved_security_profile_label` helper and 3 subprocess-isolated posture-shape tests (standard / hardened / unrecognised). Measured 1_581 post-fmt; ceiling 1_480 -> 1_650 (+69 headroom). PRIOR: 2026-08-12 #2911 items 1-2 QUAL-10: check #17 (boot-refusal env self-attested) + check #18 (FED-RQ-03 POLICY_CURRENT) + 3 subprocess-isolated tests. Measured 1_406 post-fmt; ceiling 1_320 -> 1_480 (+74 headroom). PRIOR: 2026-08-11 #2905 §5.3 CI-fix QUAL-10: the 23 env-mutating posture tests each gained a `run_env_isolated_child_or_spawn` subprocess-isolation guard (deferred_audit precedent) so their `set_var`s cannot leak to concurrent http_create handler tests. Measured 1_239 post-fmt; ceiling 1_150 -> 1_320 (+81 headroom). PRIOR: 2026-08-11 v1.0.0 §5.3 cutline ruling QUAL-10: new module — the certified enterprise-federation posture `evaluate` + boot-refusing gate + doctor dispatch, shared SSOT for `ai-memory doctor --posture enterprise-federation` and `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE`, plus the Fable-review B1/NB1 real-reader-reuse fixes and their exhaustive per-requirement test suite. Measured 1_059; ceiling 1_150 (+91 headroom). */
     /* 2026-07-31 #2490 (follow-up) `test_run_dispatch_export_command` asserted the phantom-DB defect as expected behaviour (it dispatched `export` at a TestEnv path where no database was ever created and unwrapped the success); it is split into a refusal cell asserting the REASON plus a CONTROL proving a real corpus still exports with exit 0 and a non-empty artifact, landing the file at 11_719; ceiling 11_700 -> 11_780 (+61 headroom, lockstep). 2026-07-31 #2490 export/import return an exit code so a PARTIAL export or an incomplete import cannot present as success; the two dispatch arms grow from a bare tail-call to the `match ... { 0 => Ok(()), code => exit(code) }` shape the `Command::Config` precedent already uses, landing the file at 11_647; ceiling 11_640 -> 11_700 (+53 headroom, lockstep). */
     /* 2026-07-17 #2167 extract run_sqlite_embedding_space_boot_maintenance helper + both-open-arms unit test to cover the boot-open Err arm (10_783). 2026-07-19 #2064 erasure gc-tick wiring stacked on the #2205 export --full + #1860 vectorlite serve/mcp boot funnels lands the merged file at 10_853; ceiling 10_850 -> 10_900 (lockstep). 2026-07-19 pre-ship 3x7: erasure sweep moved OFF the handler mutex (detached spawn_blocking arm + shared log helper) lands the file at 10_931; ceiling 10_900 -> 10_950 (lockstep). 2026-07-19 merged with the #2233/#2235 lineage boot-seed (+26) -> 10_957; ceiling 10_950 -> 11_000 (lockstep). 2026-07-19 #2271 consultation-posture mutation seam + behavior pin lands at 11_032; ceiling 11_000 -> 11_050 (lockstep). 2026-07-20 #2271 shutdown lifecycle hardening tracks every writer, bounds plain/TLS quiescence, drains deferred audit, and makes final witness/WAL certification fail closed; production plus regression coverage lands at 11_326, ceiling 11_050 -> 11_400 (+74 headroom, lockstep). 2026-07-21 #2290 sign the sync_cycle_once /sync/since pull GET (load daemon signing key + attach X-Memory-Sig/X-Memory-Nonce) lands the file at 11_406; ceiling 11_400 -> 11_450 (+44 headroom, lockstep). 2026-07-23 FBL-22 postgres serve maintenance loop (spawn_postgres_maintenance_loop_if_enabled gc + archive-purge + lease-sweep pg twin + bootstrap wiring + 2 spawn/skip unit tests) lands the file at 11_573; ceiling 11_450 -> 11_640 (+67 headroom, lockstep). */
     // 2026-09-14 (#3711 rebased over #3705, resolved tree) — 4_950 -> 5_050: BOTH branches asked
@@ -1512,7 +1533,7 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // the two growths STACK on the resolved tree; MEASURED 4_962 by `wc -l` here (the Conductor's
     // rule: take the maximum, then set the ceiling from the measured actual, never carry either
     // branch's number). Ceiling 5_050 (+88 headroom, lockstep, never lower).
-    ("src/subscriptions.rs", 1_000), /* 2026-12-18 (Wave 2 Phase 3B split): extracted types/crud/dispatch/delivery/url_guard/dlq + subscriptions_tests submodules; root MEASURED 936 (`wc -l`). */
+    ("crates/ai-memory-engine/src/subscriptions.rs", 1_000), /* 2026-12-18 (Wave 2 Phase 3B split): extracted types/crud/dispatch/delivery/url_guard/dlq + subscriptions_tests submodules; root MEASURED 936 (`wc -l`). */
     /* 2026-09-10 (#3587 U5a, swarm anti-drift scaffolding): 3_600 -> 3_900
      * so U4 `install claude-code --hook capture` (Stop entry builder +
      * command fn + apply/remove pair + docs; audit-B ≈ 90–140 LOC) and the
@@ -1618,7 +1639,10 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // 2026-07-17 (#2167 S1): the v84 embedding_space migration arm + SCHEMA
     // column doc land migrations.rs at 5_446; ceiling 5_450 (+4 headroom).
     // Additive ALTER-ADD-COLUMN migration only.
-    ("src/storage/migrations.rs", 7_400), /* 2026-09-13 (#3655 review rework, v99 `sync_peer_contact`): the v99 include_str const, `migrate_v99`, the literalised v98 arm plus the new tip arm land migrations.rs at MEASURED 7_309 (`wc -l` after `cargo fmt`). Ceiling 7_300 -> 7_400 (+91 headroom, lockstep, never lower). PRIOR: */
+    (
+        "crates/ai-memory-store-sqlite/src/storage/migrations.rs",
+        7_400,
+    ), /* 2026-09-13 (#3655 review rework, v99 `sync_peer_contact`): the v99 include_str const, `migrate_v99`, the literalised v98 arm plus the new tip arm land migrations.rs at MEASURED 7_309 (`wc -l` after `cargo fmt`). Ceiling 7_300 -> 7_400 (+91 headroom, lockstep, never lower). PRIOR: */
     /* 2026-09-03 (#3344 v96 embed_skip rung merged onto the #3419 v95 rung): the merge result lands migrations.rs at 7_007 — neither side alone breached 6_930; 7_300 leaves room for the #3464 v97 rung. Prior: */
     /* 2026-09-02 (#3419 attested-write replay ledger): the v95 `MIGRATION_V95_SQLITE` include + the `attested_write_ledger` bootstrap-SCHEMA table + index + the v95 ladder arm (and the literalisation of the settled v94 arm) grow this file to MEASURED 6_828. Ceiling 6_780 -> 6_930 (+102 headroom, lockstep, never lower). PRIOR: 2026-08-30 (#2555 schema_version poison guard): the `MAX_SCHEMA_VERSION` const + `max_schema_version()` accessor, the bootstrap-SCHEMA CHECK, the poison pre-check in `migrate()`, the v92 rebuild arm + `MIGRATION_V92_SQLITE` const, and the `schema_version_ceiling_ssot_2555` / `fresh_schema_version_is_bounded_2555` unit tests grow this file to MEASURED 6_690. Ceiling 6_640 -> 6_780 (+90 headroom, lockstep, never lower). PRIOR: 2026-08-30 (#3172 schema-masks-data-loss gate): the `lineage_integrity_watermark` bootstrap SCHEMA table grows this file to MEASURED 6_541 (the enforce gate itself lives in db::open/connection.rs + schema_integrity.rs, not here). Ceiling 6_540 -> 6_640 (+99 headroom, lockstep, never lower). PRIOR: 2026-08-25 (#3221 rebase onto 5cb2dc31): MEASURED 6_463. Ceiling 6_400 -> 6_540 (+77 headroom). Never lower a floor. */
     // llm.rs bumped 3_500 → 5_200 by FX-D2 to accommodate PERF-9
@@ -1704,16 +1728,17 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // up from 6_923 at base aff5748f0, +205). Ceiling 7_050 -> 7_200 (+72 headroom,
     // lockstep, never lower). Pinned-constructor family is the new inference-egress
     // pin surface and cannot live elsewhere (it wraps the LlmClient builders).
-    ("src/llm.rs", 7_200),
+    ("crates/ai-memory-ml/src/llm.rs", 7_200),
 ];
 
 /// Root directory for MCP submodule ceilings (pinned via `pathpin::pin_dir`).
-const MCP_ROOT: &str = "src/mcp";
+const MCP_ROOT: &str = "crates/ai-memory-mcp/src";
 
 /// Per-file ceilings under `MCP_ROOT`, pinned via `pathpin::pin_dir` +
 /// `pathpin::pin_file` so every Phase 3B extracted submodule stays bounded.
 const MCP_MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
-    ("mod.rs", 1_150),
+    // #10749 Wave 6a: `src/mcp/mod.rs` moved to `crates/ai-memory-mcp/src/lib.rs` (+7 LOC crate-root re-exports).
+    ("lib.rs", 1_160),
     ("tool_schema.rs", 520),
     ("registry.rs", 220),
     ("registry_wire.rs", 980),
@@ -1735,7 +1760,8 @@ const MCP_MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
 /// relative to the pinned federation source directory). Every decomposed facade
 /// and production submodule stays well below `1_100` LOC.
 const FEDERATION_MODULE_CEILINGS: &[(&str, usize)] = &[
-    ("mod.rs", 200),
+    // #10749 Wave 5a: `src/federation/mod.rs` moved to `crates/ai-memory-federation/src/lib.rs`.
+    ("lib.rs", 200),
     ("config.rs", 85),
     ("constants.rs", 60),
     ("embedding.rs", 320),
@@ -1800,7 +1826,7 @@ const IDENTITY_SUBMODULE_CEILINGS: &[(&str, usize)] = &[
 /// duplicate source-path literals to the `#7260` ratchet.
 fn identity_manifest_path(rel: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src")
+        .join("crates/ai-memory-security/src")
         .join("identity")
         .join(rel)
 }
@@ -1832,7 +1858,7 @@ fn all_ceiling_entries() -> Vec<(String, std::path::PathBuf, usize)> {
         ));
     }
     let fed_dir = pathpin::pin_rs_root(
-        manifest_path("src").join("federation"),
+        manifest_path("crates/ai-memory-federation/src"),
         FEDERATION_MODULE_CEILINGS.len(),
     );
     for (sub, ceiling) in FEDERATION_MODULE_CEILINGS {
@@ -1931,14 +1957,13 @@ const DECOMPOSED_HANDLER_DIR_CEILINGS: &[(&str, usize, usize)] = &[
     ("memories", 6, 850),
     ("postgres_gate", 5, 950),
     ("route_1111", 6, 750),
-    ("tests", 17, 1_450),
+    ("tests", 16, 1_450),
 ];
 
 #[test]
 fn qual_10_decomposed_handler_submodules_stay_bounded() {
-    let handlers_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src")
-        .join("handlers");
+    let handlers_root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/ai-memory-http/src");
     let mut violations = Vec::new();
     for (subdir, min_files, max_lines) in DECOMPOSED_HANDLER_DIR_CEILINGS {
         let dir = handlers_root.join(subdir);
@@ -1969,25 +1994,26 @@ fn qual_10_decomposed_handler_submodules_stay_bounded() {
     );
 }
 
-const GOVERNANCE_DIR: &str = concat!("src", "/governance");
+const GOVERNANCE_DIR: &str = concat!("crates/ai-memory-security/src", "/governance");
 const GOVERNANCE_SPLIT_CEILINGS: &[(&str, usize)] = &[
     ("agent_action.rs", 897),
     ("agent_action/audit_emit.rs", 232),
     ("agent_action/engine.rs", 279),
     ("agent_action/gate_tests.rs", 389),
-    ("agent_action/matcher.rs", 692),
+    // +1 each in Wave 2a for #![allow(unsafe_code)] under ai-memory-security's #![deny(unsafe_code)].
+    ("agent_action/matcher.rs", 693),
     ("agent_action/matchers_tests.rs", 592),
     ("agent_action/rules_tests.rs", 654),
     ("agent_action/types.rs", 326),
-    ("audit.rs", 982),
+    // +11 in Wave 2a for #[allow(unsafe_code)] on #[cfg(test)] mod declarations (all < 1_000 LOC).
+    ("audit.rs", 993),
     ("audit/ack_barrier.rs", 270),
     ("audit/ack_barrier_9864_tests.rs", 324),
     ("audit/chain.rs", 431),
-    ("audit/chain_4304_tests.rs", 551),
+    ("audit/chain_4304_tests.rs", 552),
     ("audit/claimed_ident_9390_tests.rs", 72),
     ("audit/constants.rs", 212),
-    ("audit/forensic_io.rs", 360),
-    ("audit/head_anchor_scan_bound_10384_tests.rs", 225),
+    ("audit/forensic_io.rs", 361),
     ("audit/integrity.rs", 326),
     ("audit/keys.rs", 549),
     ("audit/payload.rs", 521),
@@ -2002,17 +2028,15 @@ const GOVERNANCE_SPLIT_CEILINGS: &[(&str, usize)] = &[
     ("audit/verify.rs", 214),
     ("audit/verify_tests.rs", 620),
     ("audit/witness_key_dir_isolation_10421_tests.rs", 120),
-    ("audit/writer.rs", 585),
+    ("audit/writer.rs", 586),
     ("audit/writer_tests.rs", 604),
     ("deferred_audit.rs", 519),
     ("deferred_audit/drainer_tests.rs", 786),
     ("deferred_audit/journal.rs", 555),
     ("deferred_audit/journal_tests.rs", 592),
     ("deferred_audit/queue.rs", 437),
-    ("deferred_audit/recovery_tests.rs", 343),
     ("deferred_audit/sink.rs", 517),
-    ("deferred_audit/sink_tests.rs", 626),
-    ("deferred_audit/spool_fs.rs", 775),
+    ("deferred_audit/spool_fs.rs", 776),
     ("deferred_audit/spool_tests.rs", 514),
     ("deferred_audit/support_tests.rs", 254),
     ("deferred_audit/types.rs", 533),

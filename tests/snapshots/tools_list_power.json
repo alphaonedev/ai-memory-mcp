@@ -1280,7 +1280,10 @@
             ]
           },
           "from_agent": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "in_reply_to": {
             "type": [
@@ -1324,7 +1327,6 @@
           }
         },
         "required": [
-          "from_agent",
           "namespace",
           "subject"
         ],
@@ -1364,6 +1366,12 @@
           "to_agent": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "unread_only": {
+            "type": [
+              "boolean",
               "null"
             ]
           }

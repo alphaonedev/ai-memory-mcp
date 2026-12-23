@@ -13,9 +13,9 @@
 //!
 //! - `src/confidence/decay.rs:107-114` — periodic confidence decay
 //!   sweep (monotonic + idempotent system bookkeeping)
-//! - `src/atomisation/mod.rs:613-616` — `atom_of` back-fill on a
+//! - `crates/ai-memory-engine/src/atomisation/mod.rs:613-616` — `atom_of` back-fill on a
 //!   freshly-inserted row (no caller has observed it yet)
-//! - `src/curator/mod.rs:1759-1763, :1876` — test fixture seed
+//! - `crates/ai-memory-engine/src/curator/mod.rs:1759-1763, :1876` — test fixture seed
 //! - `src/mcp/tools/reflect.rs:654` — test fixture seed
 //! - `src/cli/boot.rs:1249-1253` — test fixture seed
 //!

@@ -181,6 +181,7 @@ async fn sync_daemon_refuses_every_plaintext_peer_3705() {
             peers: vec![peer.to_string()],
             interval: 2,
             api_key: None,
+            api_key_file: None,
             batch_size: 500,
             client_cert: None,
             client_key: None,

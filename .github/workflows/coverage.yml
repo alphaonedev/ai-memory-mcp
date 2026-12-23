@@ -656,7 +656,24 @@ jobs:
           fi
           # Export this shard's coverage JSON against its OWN compiled binaries
           # (100% LLVM hash & object match across self-hosted runners).
+          # `cargo llvm-cov report` has no `--workspace` flag and excludes every
+          # non-root workspace member from `-ignore-filename-regex` unless each
+          # workspace crate is named via `-p` (#10759).
           cargo llvm-cov report --locked \
+            -p ai-memory \
+            -p ai-memory-a2a \
+            -p ai-memory-core \
+            -p ai-memory-engine \
+            -p ai-memory-federation \
+            -p ai-memory-ffi \
+            -p ai-memory-http \
+            -p ai-memory-mcp \
+            -p ai-memory-ml \
+            -p ai-memory-sal \
+            -p ai-memory-security \
+            -p ai-memory-store-postgres \
+            -p ai-memory-store-sqlite \
+            -p ai-memory-test-support \
             --json \
             --output-path "coverage/cov-shard-${COV_SHARD}.json"
           python3 -I scripts/ci/cov_shard_handoff.py publish-json \

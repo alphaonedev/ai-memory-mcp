@@ -30,7 +30,6 @@
 //!    legitimate value shape.
 
 use ai_memory::cli::recall::RecallArgs;
-use ai_memory::models::RecallRequest;
 use clap::Parser;
 
 /// Minimal clap host so the test can drive `RecallArgs` through the
@@ -99,7 +98,7 @@ fn from_cli_args_round_trips_session_id_into_dto() {
         session_id: Some("sess-42".to_string()),
         min_score: None,
     };
-    let req = RecallRequest::from_cli_args(&args);
+    let req = ai_memory::cli::recall_request_from_cli_args(&args);
     assert_eq!(
         req.session_id.as_deref(),
         Some("sess-42"),
@@ -133,7 +132,7 @@ fn from_cli_args_session_id_none_when_omitted() {
         session_id: None,
         min_score: None,
     };
-    let req = RecallRequest::from_cli_args(&args);
+    let req = ai_memory::cli::recall_request_from_cli_args(&args);
     assert!(
         req.session_id.is_none(),
         "#1257: omitted --session-id must remain None in the DTO"

@@ -75,20 +75,20 @@ fn read(rel: &str) -> String {
 
 macro_rules! pg_sub {
     ($f:expr) => {
-        concat!("src/store/postgres/", $f)
+        concat!("crates/ai-memory-store-postgres/src/postgres/", $f)
     };
 }
 
 /// `(file, gate-marker, expected production count, disposition)`.
 const INVENTORY: &[(&str, &str, usize, &str)] = &[
     (
-        "src/storage/entities.rs",
+        "crates/ai-memory-store-sqlite/src/storage/entities.rs",
         "gate_unsigned_surface_attestation(",
         1,
         "sqlite entity_register (#3014; split from storage/mod.rs).",
     ),
     (
-        "src/storage/pending_execute.rs",
+        "crates/ai-memory-store-sqlite/src/storage/pending_execute.rs",
         "gate_unsigned_surface_attestation(",
         1,
         "sqlite approve_pending_action unsigned branch (#9953; split from storage/mod.rs).",
@@ -112,13 +112,13 @@ const INVENTORY: &[(&str, &str, usize, &str)] = &[
         "approve_pending_action unsigned branch (#9953; 2026-12-04).",
     ),
     (
-        "src/mcp/tools/reflect.rs",
+        "crates/ai-memory-mcp/src/tools/reflect.rs",
         "gate_unsigned_surface_attestation(",
         1,
         "handle_reflect — MCP + HTTP-sqlite (which delegates to it) (#3014).",
     ),
     (
-        "src/store/sqlite/swarm_cognition.rs",
+        "crates/ai-memory-store-sqlite/src/sqlite/swarm_cognition.rs",
         "gate_unsigned_surface_attestation(",
         1,
         "SqliteStore::reflect tenant branch — defense-in-depth; the production \
@@ -126,7 +126,7 @@ const INVENTORY: &[(&str, &str, usize, &str)] = &[
          bypass_visibility exempt (#3014).",
     ),
     (
-        "src/storage/consolidate.rs",
+        "crates/ai-memory-store-sqlite/src/storage/consolidate.rs",
         "ATTESTATION_REFUSED_UNSIGNED_SURFACE",
         1,
         "sqlite consolidate refuse under global-strict; substrate_authored \
@@ -165,10 +165,19 @@ fn every_tenant_memory_creating_funnel_crosses_the_attestation_gate_3014() {
 #[test]
 fn store_funnels_still_cross_the_attestation_gate_3014() {
     for (file, marker) in [
-        ("src/mcp/tools/store/mod.rs", "stamp_attestation_sync"),
+        (
+            "crates/ai-memory-mcp/src/tools/store/mod.rs",
+            "stamp_attestation_sync",
+        ),
         ("src/cli/store.rs", "stamp_attestation_sync"),
-        ("src/handlers/create.rs", "stamp_attestation_async"),
-        ("src/handlers/bulk/sqlite.rs", "stamp_attestation_sync"),
+        (
+            "crates/ai-memory-http/src/create.rs",
+            "stamp_attestation_async",
+        ),
+        (
+            "crates/ai-memory-http/src/bulk/sqlite.rs",
+            "stamp_attestation_sync",
+        ),
     ] {
         let src = read(file);
         assert!(
@@ -186,7 +195,7 @@ fn store_funnels_still_cross_the_attestation_gate_3014() {
 /// distinguisher of global-strict from the surface default.
 #[test]
 fn gate_primitive_shape_is_stable_3014() {
-    let attest = read("src/identity/attest.rs");
+    let attest = read("crates/ai-memory-security/src/identity/attest.rs");
     assert!(
         attest.contains("pub fn gate_unsigned_surface_attestation("),
         "the #3014 no-signature-surface gate helper must exist in attest.rs"

@@ -126,6 +126,7 @@ async fn sync_tls_helpers_refuse_missing_pins_and_unpaired_insecure_skip() {
         peers: vec!["https://peer.example:9077".to_string()],
         interval: 2,
         api_key: None,
+        api_key_file: None,
         batch_size: 100,
         client_cert: None,
         client_key: None,
@@ -144,6 +145,7 @@ async fn sync_tls_helpers_refuse_missing_pins_and_unpaired_insecure_skip() {
         peers: vec!["http://peer.example:9077".to_string()],
         interval: 2,
         api_key: None,
+        api_key_file: None,
         batch_size: 100,
         client_cert: None,
         client_key: None,
@@ -385,6 +387,7 @@ async fn test_sync_daemon_empty_peers_errors() {
         peers: Vec::new(),
         interval: 2,
         api_key: None,
+        api_key_file: None,
         batch_size: 500,
         client_cert: None,
         client_key: None,
@@ -404,6 +407,7 @@ async fn test_sync_daemon_insecure_without_mtls_errors() {
         peers: vec!["https://example.com:9077".to_string()],
         interval: 2,
         api_key: None,
+        api_key_file: None,
         batch_size: 500,
         client_cert: None,
         client_key: None,
@@ -796,6 +800,7 @@ async fn tls_helpers_cover_pem_identity_pins_and_client_builder_branches() {
         peers: vec!["http://example.com:9077".to_string()],
         interval: 2,
         api_key: None,
+        api_key_file: None,
         batch_size: 100,
         client_cert: None,
         client_key: None,
@@ -808,6 +813,7 @@ async fn tls_helpers_cover_pem_identity_pins_and_client_builder_branches() {
         peers: vec!["https://example.com:9077".to_string()],
         interval: 2,
         api_key: None,
+        api_key_file: None,
         batch_size: 100,
         client_cert: None,
         client_key: None,
@@ -1009,6 +1015,7 @@ async fn build_sync_client_accepts_valid_ca_cert_and_mtls_identity() {
         peers: vec!["https://localhost:9077".to_string()],
         interval: 2,
         api_key: None,
+        api_key_file: None,
         batch_size: 100,
         client_cert: Some(cert_path.clone()),
         client_key: Some(key_path.clone()),
@@ -1059,6 +1066,7 @@ fn build_sync_client_accept_any_mode_with_policy_override() {
         peers: vec!["https://localhost:9077".to_string()],
         interval: 2,
         api_key: None,
+        api_key_file: None,
         batch_size: 100,
         client_cert: Some(cert_path),
         client_key: Some(key_path),
@@ -1073,4 +1081,199 @@ fn build_sync_client_accept_any_mode_with_policy_override() {
         rt.block_on(build_sync_client(&args))
             .expect("AcceptAny mode with mTLS identity and verify disabled must build");
     });
+}
+
+#[derive(clap::Parser)]
+struct TestSyncDaemonCli {
+    #[command(flatten)]
+    args: SyncDaemonArgs,
+}
+
+fn base_sync_daemon_args() -> SyncDaemonArgs {
+    SyncDaemonArgs {
+        peers: vec!["https://peer.example:9077".to_string()],
+        interval: 2,
+        api_key: None,
+        api_key_file: None,
+        batch_size: 100,
+        client_cert: None,
+        client_key: None,
+        insecure_skip_server_verify: false,
+        ca_cert: None,
+    }
+}
+
+#[cfg(unix)]
+fn write_sync_key_600(path: &Path, content: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::write(path, content).expect("write api key file");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("chmod 0600");
+}
+
+#[cfg(not(unix))]
+fn write_sync_key_600(path: &Path, content: &str) {
+    std::fs::write(path, content).expect("write api key file");
+}
+
+#[test]
+fn sync_daemon_api_key_file_conflicts_with_argv_api_key_10791() {
+    use clap::Parser as _;
+
+    let err = TestSyncDaemonCli::try_parse_from([
+        "test",
+        "--peers",
+        "https://peer.example:9077",
+        "--api-key",
+        "argv-key",
+        "--api-key-file",
+        "api.key",
+    ])
+    .err()
+    .expect("conflict must fail");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("--api-key") && msg.contains("--api-key-file"),
+        "got: {msg}"
+    );
+
+    let parsed = TestSyncDaemonCli::try_parse_from([
+        "test",
+        "--peers",
+        "https://peer.example:9077",
+        "--api-key-file",
+        "api.key",
+    ])
+    .expect("api-key-file parses cleanly");
+    assert_eq!(
+        parsed.args.api_key_file.as_deref(),
+        Some(Path::new("api.key"))
+    );
+    assert!(parsed.args.api_key.is_none());
+}
+
+#[test]
+fn sync_daemon_api_key_file_and_env_fallback_10791() {
+    let env = TestEnv::fresh();
+    let dir = env.db_path.parent().expect("db parent");
+    let key_path = dir.join("sync-api.key");
+    write_sync_key_600(&key_path, "  file-api-key-10791\n");
+
+    let file_args = SyncDaemonArgs {
+        api_key_file: Some(key_path.clone()),
+        ..base_sync_daemon_args()
+    };
+    assert_eq!(
+        resolve_sync_api_key_from(&file_args, Some(std::ffi::OsString::from("env-ignored")))
+            .expect("file wins")
+            .as_deref(),
+        Some("file-api-key-10791")
+    );
+
+    // Backward-compatible argv form still resolves and takes precedence over env fallback.
+    let argv_args = SyncDaemonArgs {
+        api_key: Some("legacy-argv-key-10791".to_string()),
+        ..base_sync_daemon_args()
+    };
+    assert_eq!(
+        resolve_sync_api_key_from(&argv_args, Some(std::ffi::OsString::from("env-ignored")))
+            .expect("argv ok")
+            .as_deref(),
+        Some("legacy-argv-key-10791")
+    );
+
+    // Env var fallback when neither flag is passed.
+    let env_args = base_sync_daemon_args();
+    assert_eq!(
+        resolve_sync_api_key_from(
+            &env_args,
+            Some(std::ffi::OsString::from("  env-key-10791\n"))
+        )
+        .expect("env ok")
+        .as_deref(),
+        Some("env-key-10791")
+    );
+    assert!(
+        resolve_sync_api_key_from(&env_args, Some(std::ffi::OsString::from("  ")))
+            .expect("blank env")
+            .is_none()
+    );
+    assert!(
+        resolve_sync_api_key_from(&env_args, None)
+            .expect("no key ok")
+            .is_none()
+    );
+
+    // Direct struct conflict bypasses clap and must still fail closed.
+    let both = SyncDaemonArgs {
+        api_key: Some("a".to_string()),
+        api_key_file: Some(key_path),
+        ..base_sync_daemon_args()
+    };
+    let err = resolve_sync_api_key_from(&both, None).expect_err("conflict must fail");
+    assert!(err.to_string().contains("mutually exclusive"), "got: {err}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sync_daemon_api_key_file_refuses_lax_symlink_oversized_and_bad_env_10791() {
+    use std::os::unix::ffi::OsStringExt as _;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let env = TestEnv::fresh();
+    let db = env.db_path.clone();
+    let dir = db.parent().expect("db parent");
+
+    let lax = dir.join("lax-sync.key");
+    std::fs::write(&lax, "CANARY_SYNC_KEY_10791").expect("write lax");
+    std::fs::set_permissions(&lax, std::fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+    let err = run_daemon(
+        &db,
+        SyncDaemonArgs {
+            api_key_file: Some(lax),
+            ..base_sync_daemon_args()
+        },
+        Some("test-agent"),
+    )
+    .await
+    .expect_err("lax perms must fail in run_daemon");
+    let msg = err.to_string();
+    assert!(msg.contains("lax permissions"), "got: {msg}");
+    assert!(!msg.contains("CANARY_SYNC_KEY_10791"), "must not leak key");
+
+    let real = dir.join("real-sync.key");
+    write_sync_key_600(&real, "CANARY_SYNC_SYM_10791");
+    let link = dir.join("link-sync.key");
+    std::os::unix::fs::symlink(&real, &link).expect("symlink");
+    let err = resolve_sync_api_key_from(
+        &SyncDaemonArgs {
+            api_key_file: Some(link),
+            ..base_sync_daemon_args()
+        },
+        None,
+    )
+    .expect_err("symlink must fail");
+    assert!(err.to_string().contains("symlink"), "got: {err}");
+
+    let big = dir.join("big-sync.key");
+    let mut big_content = String::from("CANARY_SYNC_BIG_10791");
+    let max_bytes = usize::try_from(crate::agent_key_file::FORWARD_KEY_FILE_MAX_BYTES)
+        .expect("FORWARD_KEY_FILE_MAX_BYTES fits in usize");
+    big_content.push_str(&"k".repeat(max_bytes + 1));
+    write_sync_key_600(&big, &big_content);
+    let err = resolve_sync_api_key_from(
+        &SyncDaemonArgs {
+            api_key_file: Some(big),
+            ..base_sync_daemon_args()
+        },
+        None,
+    )
+    .expect_err("oversized secret file must fail");
+    let msg = err.to_string();
+    assert!(msg.contains("exceeds maximum size"), "got: {msg}");
+    assert!(!msg.contains("CANARY_SYNC_BIG_10791"), "must not leak key");
+
+    let bad_env = std::ffi::OsString::from_vec(vec![0xff, 0xfe]);
+    let err = resolve_sync_api_key_from(&base_sync_daemon_args(), Some(bad_env))
+        .expect_err("non-UTF-8 env must fail closed");
+    assert!(err.to_string().contains(SYNC_API_KEY_ENV), "got: {err}");
 }

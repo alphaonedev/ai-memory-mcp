@@ -4,7 +4,7 @@ SPDX-License-Identifier: Apache-2.0
 -->
 # `config.toml` Complete Configuration Reference (v1.0.2 Patch 2 / v1.0.0 GA)
 
-> **Open Source · Apache License 2.0 · v1.0.2 (Patch 2)** — Licensed under [Apache-2.0](../LICENSE) ([NOTICE](../NOTICE) · [SECURITY.md](../SECURITY.md)). Every key, type, default, and validation rule below is verified against the shipping `v1.0.2` (zero-migration Patch 2 over `v1.0.1` / `v1.0.0` GA) Rust codebase (schema `v109`, Rust `1.99.1` toolchain / `MSRV 1.98`).
+> **Open Source · Apache License 2.0 · v1.0.2 (Patch 2)** — Licensed under [Apache-2.0](../LICENSE) ([NOTICE](../NOTICE) · [SECURITY.md](../SECURITY.md)). Every key, type, default, and validation rule below is verified against the shipping `v1.0.2` (zero-migration Patch 2 over `v1.0.1` / `v1.0.0` GA) Rust codebase (schema `v109`, Rust `1.100.1` toolchain / `MSRV 1.98`).
 
 This is the complete, source-verified reference for `ai-memory` `config.toml` at **v1.0.2 (Patch 2)** / **v1.0.0 GA** (schema `v109`). Every section, key, Rust type, compiled default, environment-variable override, validation rule, security constraint, and `ai-memory config` management command below is anchored directly in `src/config.rs`, `src/config/shape.rs`, `src/config/unknown_keys.rs`, `src/config/deprecated_keys.rs`, `src/config/auto_tag_endpoint.rs`, `src/config/inference_endpoint_transit.rs`, `src/swarm_guard/mod.rs`, `src/corroboration/config.rs`, `src/decision/mod.rs`, `src/handlers/monitoring.rs`, and `src/cli/commands/config.rs`.
 

@@ -663,7 +663,7 @@ fn test_apply_startup_env_with_db_passphrase_file_does_not_export_env() {
     // a plain sqlite store while the seed below is live. LOCK ORDER
     // (CONCURRENCY-04): the env mutex FIRST, the caller-identity lock
     // second — the order every other site here uses.
-    let iso = crate::test_support::PassphraseEnvIsolation::enter();
+    let iso = crate::storage::connection::PassphraseEnvIsolation::enter();
     let _g = env_var_lock();
     let _pass = crate::storage::connection::DbPassphraseGuard::enter(&iso);
     let env = TestEnv::fresh();

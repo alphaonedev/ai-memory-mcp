@@ -49,12 +49,12 @@ const STDIO_CONVENTIONAL_NAMES: [&str; 3] = ["stdout", "stderr", "stdin"];
 /// is exact; growing it needs a new review entry here.
 const ALLOWED_LOCK_SITES: [(&str, usize, &str); 4] = [
     (
-        "src/storage/escalation_deferral.rs",
+        "crates/ai-memory-store-sqlite/src/storage/escalation_deferral.rs",
         1,
         "write_open_report: raw fd write, lock dropped before the caller traces",
     ),
     (
-        "src/storage/escalation_frame_reporting_8184_tests.rs",
+        "crates/ai-memory-store-sqlite/src/storage/escalation_frame_reporting_8184_tests.rs",
         1,
         "test: holds the lock to prove the report writer serialises",
     ),
@@ -64,7 +64,7 @@ const ALLOWED_LOCK_SITES: [(&str, usize, &str); 4] = [
         "cmd_bench: synchronous one-line stderr notices, no await",
     ),
     (
-        "src/mcp/server.rs",
+        "crates/ai-memory-mcp/src/server.rs",
         1,
         "MCP stdio read loop: the one reader owns the STDIN lock for the server's \
          life; tracing and every reply write stdout/stderr, never stdin, so no \
@@ -204,7 +204,9 @@ fn lock_lines(text: &str) -> Vec<usize> {
 /// Returns `(relative path, [line numbers])` for every file with a lock site.
 fn lock_sites(root: &Path) -> Vec<(String, Vec<usize>)> {
     let mut files = Vec::new();
-    rust_sources(&root.join("src"), &mut files);
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(root) {
+        rust_sources(&ws_src, &mut files);
+    }
     files.sort();
     let mut sites = Vec::new();
     for file in files {

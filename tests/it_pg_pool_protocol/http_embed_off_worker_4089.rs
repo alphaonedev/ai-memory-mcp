@@ -127,7 +127,7 @@ async fn fixture(
         None => RuntimeContext::global_arc(),
         Some(rr) => {
             let ctx = RuntimeContext::default();
-            ctx.install_reranker(rr);
+            ai_memory::reranker::install_runtime_reranker(&ctx, rr);
             Arc::new(ctx)
         }
     };

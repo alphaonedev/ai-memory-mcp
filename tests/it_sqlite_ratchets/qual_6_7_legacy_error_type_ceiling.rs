@@ -5,9 +5,9 @@
 //! String>` / `Result<(), String>` legacy ceiling.
 //!
 //! The v0.7.0 v2 review identified 81 `Result<Value, String>`
-//! signatures in `src/mcp/tools/` (QUAL-6) and 6+ `Result<(),
-//! String>` legacy validation helpers in `src/subscriptions.rs` /
-//! `src/config.rs` / `src/atomisation/curator.rs` /
+//! signatures in `crates/ai-memory-mcp/src/tools/` (QUAL-6) and 6+ `Result<(),
+//! String>` legacy validation helpers in `crates/ai-memory-engine/src/subscriptions.rs` /
+//! `src/config.rs` / `crates/ai-memory-engine/src/atomisation/curator.rs` /
 //! `src/daemon_runtime.rs` (QUAL-7). Both shapes collapse typed
 //! errors into a single `String` bucket, losing HTTP-status /
 //! audit-event / structured-trace context at the layer transition.
@@ -73,7 +73,7 @@ fn count_matches(root: &Path, needle: &str) -> usize {
 /// additions. Tighten in lockstep with handler-family migration.
 ///
 /// 2026-06-16 — raised 90 → 96 for the v0.8.0 #1709 Pillar-1
-/// coordination handler family in `src/mcp/tools/action.rs`: the 8
+/// coordination handler family in `crates/ai-memory-mcp/src/tools/action.rs`: the 8
 /// `memory_action_*` + `memory_lease_*` MCP handlers each return
 /// `Result<Value, String>` to match the uniform `McpTool` dispatch
 /// contract (`DispatchFn = fn(&ToolDispatchCtx) -> Result<Value,
@@ -85,35 +85,35 @@ fn count_matches(root: &Path, needle: &str) -> usize {
 /// landed this batch; +2 slack).
 ///
 /// 2026-06-16 — raised 96 → 101 for the v0.8.0 #1709 Pillar-1
-/// signed-signal handler family in `src/mcp/tools/signal.rs`: the 5
+/// signed-signal handler family in `crates/ai-memory-mcp/src/tools/signal.rs`: the 5
 /// `memory_signal_*` MCP handlers (send/read/inbox/thread/ack) each
 /// return `Result<Value, String>` for the same uniform `McpTool`
 /// dispatch-contract reason as the action/lease family above. Net
 /// acknowledged addition: +5.
 ///
 /// 2026-06-16 — raised 101 → 105 for the v0.8.0 #1709 Pillar-1
-/// attested-checkpoint handler family in `src/mcp/tools/checkpoint.rs`:
+/// attested-checkpoint handler family in `crates/ai-memory-mcp/src/tools/checkpoint.rs`:
 /// the 4 `memory_checkpoint_*` MCP handlers (create/resolve/query/verify)
 /// each return `Result<Value, String>` for the same uniform `McpTool`
 /// dispatch-contract reason as the action/lease/signal families above.
 /// Net acknowledged addition: +4.
 ///
 /// 2026-06-16 — raised 105 → 110 for the v0.8.0 #1709 Pillar-1 routine
-/// handler family in `src/mcp/tools/routine.rs`: the 5 `memory_routine_*`
+/// handler family in `crates/ai-memory-mcp/src/tools/routine.rs`: the 5 `memory_routine_*`
 /// MCP handlers (create/freeze/run/status/list) each return
 /// `Result<Value, String>` for the same uniform `McpTool`
 /// dispatch-contract reason as the action/lease/signal/checkpoint
 /// families above. Net acknowledged addition: +5.
 ///
 /// 2026-06-16 — raised 110 → 112 for the v0.8.0 #1709 §11.4 Pillar-1
-/// FRONTIER surface in `src/mcp/tools/action.rs`: the 2 new
+/// FRONTIER surface in `crates/ai-memory-mcp/src/tools/action.rs`: the 2 new
 /// `memory_action_frontier` + `memory_action_next` MCP handlers each
 /// return `Result<Value, String>` for the same uniform `McpTool`
 /// dispatch-contract reason as the action/lease/signal families above.
 /// Net acknowledged addition: +2.
 ///
 /// 2026-06-22 — raised 112 → 114 for the #1718 Commit C3 MCP→HTTP
-/// federation-forward bridge in `src/mcp/tools/store/transport.rs`: the 2 new
+/// federation-forward bridge in `crates/ai-memory-mcp/src/tools/store/transport.rs`: the 2 new
 /// `forward_action_transition_to_http` + `forward_signal_send_to_http` helpers
 /// each return `Result<Value, String>` to match the established
 /// `forward_store_to_http` (#318) forward-family contract (the value flows
@@ -127,14 +127,14 @@ fn count_matches(root: &Path, needle: &str) -> usize {
 /// uniformly-String family, not seeding a new one). Net acknowledged: +2.
 // 2026-08-07 (#2721 / CB-19) — raised 116 -> 119 for the reserved-principal
 // wire-hardening split of `handle_namespace_set_standard` in
-// `src/mcp/tools/namespace.rs` into the wire handler + the trusted in-process
+// `crates/ai-memory-mcp/src/tools/namespace.rs` into the wire handler + the trusted in-process
 // entry `handle_namespace_set_standard_trusted` + the shared
 // `handle_namespace_set_standard_inner`, each returning `Result<Value, String>`
 // for signature parity with the surrounding namespace-standard handler family
 // (get/clear also `Result<Value, String>`). No new error contract; measured
 // count is 119. Net acknowledged: +3.
 // 2026-08-16 (#2983-#2987) — raised 119 -> 120 for the TEST-ONLY shim
-// `handle_store` in `src/mcp/tools/store/tests.rs`. `handle_store` gained the
+// `handle_store` in `crates/ai-memory-mcp/src/tools/store/tests.rs`. `handle_store` gained the
 // `AtomiseWiring` parameter that replaces the abolished process-global
 // dispatch (#2983); the shim supplies the empty default wiring to that file's
 // 79 pre-existing fixtures, whose subject matter (parse / conflict /
@@ -145,7 +145,7 @@ fn count_matches(root: &Path, needle: &str) -> usize {
 // `tests/batman_atomise_wiring_2983.rs` and the hook's own unit suite.
 // Net acknowledged: +1 (test-only).
 // 2026-08-18 (#3040) — raised 120 -> 121 for the `handle_list_capped` inner
-// helper split out of `handle_list` in `src/mcp/tools/list.rs`. The MCP list
+// helper split out of `handle_list` in `crates/ai-memory-mcp/src/tools/list.rs`. The MCP list
 // path now honors the operator `AI_MEMORY_MAX_PAGE_SIZE` page-size cap (parity
 // with the HTTP `AppState.max_page_size` OOM guard); the cap is threaded as an
 // explicit `page_cap` param to the inner helper so it is unit-testable without
@@ -161,7 +161,7 @@ fn count_matches(root: &Path, needle: &str) -> usize {
 // carries. Measured 123 on the pre-#3040 branch; +1 for handle_list_capped
 // already in 121. Net acknowledged: +3.
 // 2026-09-02 (#3356) — raised 124 -> 125 for
-// `handle_inbox_with_policy` in `src/mcp/tools/notify.rs`. The helper makes the
+// `handle_inbox_with_policy` in `crates/ai-memory-mcp/src/tools/notify.rs`. The helper makes the
 // MCP caller-isolation policy explicit and testable while the pre-existing
 // `handle_inbox` entry point preserves trusted in-process CLI/hook behaviour.
 // Both feed the established MCP inbox handler family and therefore retain its
@@ -183,7 +183,7 @@ fn count_matches(root: &Path, needle: &str) -> usize {
 // envelope. Net acknowledged: +2 (one production seam, one test-only shim).
 // 2026-09-06 (#3523 own-binary `*_3387` suite) — raised 127 -> 128 for the
 // TEST-ONLY `handle_detect_contradiction_for_tests` wrapper in
-// `src/mcp/tools/detect_contradiction.rs`. Same wire/trusted-split precedent
+// `crates/ai-memory-mcp/src/tools/detect_contradiction.rs`. Same wire/trusted-split precedent
 // as the #3171 `handle_namespace_clear_standard` + `_trusted` + `_inner`
 // entry above and the #3357 `handle_skill_export_in_root` seam: the wrapper
 // MUST mirror the `Result<Value, String>` MCP-dispatch envelope of the
@@ -195,7 +195,7 @@ fn count_matches(root: &Path, needle: &str) -> usize {
 // `#[cfg(any(test, feature = "test-support"))]` — absent from a release
 // build entirely. Net acknowledged: +1.
 // 2026-09-02 (#3423 reflect owner parity, rebased onto 02580a51 2026-09-08) —
-// raised 128 -> 129 for `handle_reflect_caller` (`src/mcp/tools/reflect.rs`),
+// raised 128 -> 129 for `handle_reflect_caller` (`crates/ai-memory-mcp/src/tools/reflect.rs`),
 // the authenticated-caller entry point the HTTP reflect route uses so SQLite
 // and PostgreSQL attribute a reflection to the same principal. It carries
 // `handle_reflect`'s existing `Result<Value, String>` MCP envelope verbatim —
@@ -204,7 +204,7 @@ fn count_matches(root: &Path, needle: &str) -> usize {
 // same +1 lands on the tip's 128 (#3357 + #3523 arrived in between).
 // Measured 129. Never lower.
 // 2026-09-09 (#3381 own-binary envelope suite) — raised 128 -> 129 for
-// TEST-ONLY `handle_auto_tag_for_tests` in `src/mcp/tools/auto_tag.rs`.
+// TEST-ONLY `handle_auto_tag_for_tests` in `crates/ai-memory-mcp/src/tools/auto_tag.rs`.
 // Like the #3523 wrapper above, it forwards the existing MCP envelope
 // verbatim so the 13 caller/egress/governance cases run in their own binary.
 // It is absent without `test` or `test-support`; no production error
@@ -225,7 +225,7 @@ fn count_matches(root: &Path, needle: &str) -> usize {
 // occurrences are the wrapper halves of two PRE-EXISTING handlers, and the
 // wrapper MUST keep `Result<Value, String>` because the MCP dispatch
 // contract collapses tool errors to a string (documented as intentional and
-// load-bearing in `src/mcp/mod.rs`). The `_inner` halves SHOULD be typed and
+// load-bearing in `crates/ai-memory-mcp/src/lib.rs`). The `_inner` halves SHOULD be typed and
 // are tracked as debt; typing them is a ~110-site refactor across two large
 // functions and does not belong in a merge commit.
 // 2026-12-21 (#10749 Phase 3C PR-A9 Escape #6) — raised 134 -> 135 for the
@@ -274,19 +274,19 @@ const QUAL_6_CEILING: usize = 135;
 /// Net acknowledged addition: +4.
 ///
 /// 2026-06-29 (#1849 security review) — raised 33 → 34 for the factored
-/// `forget_governance_gate_one_ns` helper in `src/mcp/tools/forget.rs`, which
+/// `forget_governance_gate_one_ns` helper in `crates/ai-memory-mcp/src/tools/forget.rs`, which
 /// returns `Result<(), String>` to match the existing forget-gate
 /// `deny_message` convention it was extracted from (the per-namespace gate the
 /// namespace-less bulk-forget branch now reuses). Signature parity with the
 /// pre-existing single-namespace gate; no new error contract. Net: +1.
 // 2026-07-07 (#1885) — raised 34 → 35 for the MCP pre-event enforcement gate
-// helper `consult_pre_event_gate` in `src/mcp/mod.rs`, which returns
+// helper `consult_pre_event_gate` in `crates/ai-memory-mcp/src/lib.rs`, which returns
 // `Result<(), String>` to match the surrounding MCP dispatch convention (its
 // `Err` propagates via `?` straight into the `Result<Value, String>`
 // `handle_store` / dispatch handlers it gates). Signature parity; no new
 // error contract. Net: +1.
 // 2026-07-07 (#1923 security review) — raised 35 → 37 for the two folder_path
-// import-jail helpers added to `src/mcp/tools/skill_register.rs`:
+// import-jail helpers added to `crates/ai-memory-mcp/src/tools/skill_register.rs`:
 // `reject_symlink_escape` and `ImportBudget::charge`. Both return
 // `Result<(), String>` for signature parity with the surrounding
 // `handle_skill_register` / `collect_resources` String-error surface they feed
@@ -307,7 +307,7 @@ const QUAL_6_CEILING: usize = 135;
 // 2026-08-20 (#2542 GA Wave-2 namespace-standard chain graft) — raised 40 → 42
 // for the two namespace-standard parent-graft authorization helpers
 // `authorize_namespace_standard_parent` / `authorize_namespace_standard_owner`
-// in `src/mcp/tools/namespace.rs`. They mirror the SHIPPED sibling
+// in `crates/ai-memory-mcp/src/tools/namespace.rs`. They mirror the SHIPPED sibling
 // `authorize_namespace_standard_bind` (already `Result<(), String>`): the String
 // refusal flows verbatim into the HTTP 403 body AND the forensic audit record on
 // the local `set_standard` funnels, so no new error contract is introduced.
@@ -318,7 +318,7 @@ const QUAL_6_CEILING: usize = 135;
 // (`Result<(), String>`: the String refusal flows into the fail-closed block).
 // Measured 43.
 // 2026-08-22 (#3204 item 7) — raised 43 -> 44 for `gate_gc_sweep` in
-// `src/mcp/tools/archive.rs`, the three-gate guard (K9 permission rules +
+// `crates/ai-memory-mcp/src/tools/archive.rs`, the three-gate guard (K9 permission rules +
 // the #1849 bulk-delete governance rule + the forensic `allow` row) that
 // `memory_gc` was missing entirely. `Result<(), String>` because its refusal
 // flows verbatim into the enclosing `handle_gc`'s `Result<Value, String>` via
@@ -332,7 +332,7 @@ const QUAL_6_CEILING: usize = 135;
 // are independent adds. Measured after rebase.
 // 2026-08-26 (#3239 rebase onto e9bf9dea) — raised 45 → 47 for the two
 // #3173 mutate-site helpers `assert_caller_may_mutate` /
-// `assert_caller_may_mutate_all` in `src/mcp/tools/store/synthesis.rs`.
+// `assert_caller_may_mutate_all` in `crates/ai-memory-mcp/src/tools/store/synthesis.rs`.
 // They return `Result<(), String>` so a cross-owner refusal flows verbatim
 // into the MCP `handle_store` `Result<Value, String>` envelope
 // (`CALLER_DOES_NOT_OWN_MEMORY`) — the same String-refusal contract as
@@ -348,14 +348,17 @@ const QUAL_7_CEILING: usize = 48;
 
 #[test]
 fn qual_6_result_value_string_count_below_ceiling() {
-    // QUAL-6: production MCP handlers under `src/mcp/tools/` carry
+    // QUAL-6: production MCP handlers under `crates/ai-memory-mcp/src/tools/` carry
     // 81 `Result<Value, String>` signatures at v2-review time. The
     // ceiling locks this in so a regression that adds a NEW
     // legacy-typed handler fails the gate.
-    let count = count_matches(Path::new("src/mcp/tools"), "Result<Value, String>");
+    let count = count_matches(
+        Path::new("crates/ai-memory-mcp/src/tools"),
+        "Result<Value, String>",
+    );
     assert!(
         count <= QUAL_6_CEILING,
-        "QUAL-6: src/mcp/tools/ has {count} `Result<Value, String>` signatures \
+        "QUAL-6: crates/ai-memory-mcp/src/tools/ has {count} `Result<Value, String>` signatures \
          (ceiling {QUAL_6_CEILING}). New handlers MUST use `MemoryError` (typed) \
          or anyhow::Error (untyped). Lower the ceiling when migrating an existing \
          family.",
@@ -365,7 +368,7 @@ fn qual_6_result_value_string_count_below_ceiling() {
 #[test]
 fn qual_7_result_unit_string_count_below_ceiling() {
     // QUAL-7: 6+ `Result<(), String>` validation helpers across
-    // src/subscriptions.rs / src/config.rs / src/atomisation /
+    // crates/ai-memory-engine/src/subscriptions.rs / src/config.rs / src/atomisation /
     // src/daemon_runtime. Pin the count.
     let count = count_matches(Path::new("src"), "Result<(), String>");
     assert!(

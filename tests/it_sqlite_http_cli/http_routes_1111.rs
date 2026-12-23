@@ -447,6 +447,93 @@ async fn check_agent_action_http_route_1111() {
     );
 }
 
+#[tokio::test]
+async fn check_agent_action_binds_header_caller_and_refuses_spoof_10789() {
+    let _dir = fresh_dir();
+    let (router, _f) = build_router_fixture();
+
+    // Header caller is echoed as the evaluated subject when body omits agent_id.
+    let (status, body) = post_json_with_agent(
+        &router,
+        "/api/v1/memory_check_agent_action",
+        serde_json::json!({"kind": "bash", "command": "ls"}),
+        "ai:alice",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "expected 200, got {status}: {body}");
+    assert_eq!(body["agent_id"].as_str(), Some("ai:alice"));
+
+    // Matching body agent_id succeeds.
+    let (status, body) = post_json_with_agent(
+        &router,
+        "/api/v1/memory_check_agent_action",
+        serde_json::json!({"kind": "bash", "command": "ls", "agent_id": "ai:alice"}),
+        "ai:alice",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "expected 200, got {status}: {body}");
+    assert_eq!(body["agent_id"].as_str(), Some("ai:alice"));
+
+    // Cross-agent body.agent_id must be refused fail-closed (403).
+    let (status, body) = post_json_with_agent(
+        &router,
+        "/api/v1/memory_check_agent_action",
+        serde_json::json!({"kind": "bash", "command": "ls", "agent_id": "ai:bob"}),
+        "ai:alice",
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "mismatched body agent_id must 403, got {status}: {body}"
+    );
+
+    // Absent X-Agent-Id with self-asserted body.agent_id must be refused (403).
+    let (status, body) = post_json(
+        &router,
+        "/api/v1/memory_check_agent_action",
+        serde_json::json!({"kind": "bash", "command": "ls", "agent_id": "ai:bob"}),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "body agent_id without header must 403, got {status}: {body}"
+    );
+
+    // Malformed body.agent_id must be refused (400).
+    let (status, body) = post_json_with_agent(
+        &router,
+        "/api/v1/memory_check_agent_action",
+        serde_json::json!({"kind": "bash", "command": "ls", "agent_id": "../../etc"}),
+        "ai:alice",
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "malformed body agent_id must 400, got {status}: {body}"
+    );
+
+    // Duplicate X-Agent-Id headers must be refused (400).
+    let req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/v1/memory_check_agent_action")
+        .header("content-type", "application/json")
+        .header("x-agent-id", "ai:alice")
+        .header("x-agent-id", "ai:bob")
+        .body(axum::body::Body::from(
+            serde_json::to_vec(&serde_json::json!({"kind": "bash", "command": "ls"})).unwrap(),
+        ))
+        .unwrap();
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "duplicate X-Agent-Id headers must 400"
+    );
+}
+
 /// Cross-cutting pin: every #1111 route MUST be a wired HTTP route
 /// (not a 404). This catches accidental removal of any single route
 /// in a future refactor.

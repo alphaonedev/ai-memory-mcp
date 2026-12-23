@@ -542,13 +542,16 @@ fn bulk_write_funnel_embeds_2594() {
     // moment one exists, which is exactly how this cell first passed against
     // the parent tree.
     let handlers = pathpin::pin_rs_root(
-        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/handlers")),
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/crates/ai-memory-http/src"
+        )),
         1,
     );
     let mut funnel: Option<(std::path::PathBuf, String)> = None;
     let mut stack = vec![handlers];
     while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).expect("src/handlers") {
+        for entry in std::fs::read_dir(&dir).expect("crates/ai-memory-http/src") {
             let path = entry.expect("dir entry").path();
             if path.is_dir() {
                 stack.push(path);

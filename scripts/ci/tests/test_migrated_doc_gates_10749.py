@@ -264,7 +264,7 @@ class MutatedDocNegativeTests(unittest.TestCase):
 
         # Restore arch, drop DenyAllVerifier from wake_hub/mod.rs
         arch.write_text(orig_arch, encoding="utf-8")
-        wh_mod = self.work.joinpath(SRC_DIR, "wake_hub", "mod.rs")
+        wh_mod = self.work.joinpath("crates", "ai-memory-engine", SRC_DIR, "wake_hub", "mod.rs")
         wh_mod.write_text(
             wh_mod.read_text(encoding="utf-8").replace(gate.WAKE_HUB_FALLBACK_VERIFIER, "AllowAll"),
             encoding="utf-8",
@@ -280,7 +280,7 @@ class MutatedDocNegativeTests(unittest.TestCase):
         gate.check_wake_sink_scope_wording_7790(self.work)
 
         # Stale clause in wake_sink/uds.rs comment
-        uds = self.work.joinpath(SRC_DIR, "wake_sink", "uds.rs")
+        uds = self.work.joinpath("crates", "ai-memory-engine", SRC_DIR, "wake_sink", "uds.rs")
         orig_uds = uds.read_text(encoding="utf-8")
         uds.write_text(orig_uds + "\n// own-inbox only until\n// #3505\n", encoding="utf-8")
         with self.assertRaises(gate.GateFailure) as ctx:
@@ -289,7 +289,7 @@ class MutatedDocNegativeTests(unittest.TestCase):
 
         # Restore uds, remove own-inbox sentence from wake_sink/mod.rs
         uds.write_text(orig_uds, encoding="utf-8")
-        ws_mod = self.work.joinpath(SRC_DIR, "wake_sink", "mod.rs")
+        ws_mod = self.work.joinpath("crates", "ai-memory-engine", SRC_DIR, "wake_sink", "mod.rs")
         ws_mod.write_text("// empty doc\n", encoding="utf-8")
         with self.assertRaises(gate.GateFailure) as ctx:
             gate.check_wake_sink_scope_wording_7790(self.work)

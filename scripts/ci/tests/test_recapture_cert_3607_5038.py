@@ -2317,7 +2317,7 @@ class ChildCwd7648(SymlinkBase):
         Pin the argument relationships as well as the format strings, so a
         changed Rust call fails instead of silently composing an obsolete line.
         """
-        connection = (REPO / 'src/storage/connection.rs').read_text()
+        connection = (REPO / 'crates/ai-memory-store-sqlite/src/storage/connection.rs').read_text()
         doctor = (REPO / 'src/cli/doctor.rs').read_text()
         refusal = re.search(
             r'pub const MISSING_DATABASE_REFUSAL: &str =\s*"([^"\n]+)";', connection)

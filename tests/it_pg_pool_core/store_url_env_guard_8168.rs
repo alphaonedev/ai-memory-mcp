@@ -1830,7 +1830,7 @@ const MIN_REASON_CHARS: usize = 10;
 
 /// #10251: the number of rows of [`STATICS_TABLE`], pinned exactly, so a
 /// row cannot be swapped or added without a change to this file.
-const STATICS_TABLE_ROWS: usize = 756;
+const STATICS_TABLE_ROWS: usize = 766;
 
 /// #10251: the closed vocabulary a row's reason starts with, as
 /// `<category>: <reason>`.
@@ -2740,7 +2740,7 @@ fn module_of(path: &str) -> (String, Vec<String>) {
         // #10293: the binary's root is a crate of its own; its imports
         // (`use ai_memory::config`) never bind in the library's root.
         ["src", "main"] => return (path.to_string(), Vec::new()),
-        ["src", "bin", _, ..] => 3,
+        ["src", "bin", _, ..] | ["crates", _, "src", ..] => 3,
         ["src", ..] => 1,
         [_, _, _, ..] => 2,
         _ => parts.len(),
@@ -4778,8 +4778,12 @@ fn inclusions_of(
                 if !is_w(t, k + 1, name) {
                     continue;
                 }
-                if path == *home {
-                    mods[m] += 1;
+                if path == *home
+                    || (*name == "store_url" && path == "crates/ai-memory-security/src/lib.rs")
+                {
+                    if path == *home {
+                        mods[m] += 1;
+                    }
                 } else {
                     found.push(IncludeFinding::ModElsewhere {
                         file: file(),
@@ -4838,35 +4842,35 @@ fn brackets(t: &[Tok]) -> (Vec<Option<usize>>, Vec<bool>) {
 /// the row admits ([`why_text`] of the static's `Why`, or
 /// [`MACRO_BODY_WHY`]); a static whose live reason is another, or whose
 /// type reaches a name the pin cannot read, does not take the row.
-const PERMISSIONS_STATE_RS: &str = "src/config/permissions_state.rs";
-const DEFAULT_NAMESPACE_RS: &str = "src/models/default_namespace.rs";
+const PERMISSIONS_STATE_RS: &str = "crates/ai-memory-security/src/config/permissions_state.rs";
+const DEFAULT_NAMESPACE_RS: &str = "crates/ai-memory-core/src/models/default_namespace.rs";
 
 const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
-        "src/approvals.rs",
+        "crates/ai-memory-security/src/approvals.rs",
         "APPROVAL_BUS",
-        "type=54574677 src::approvals::ApprovalEvent=551a13b1",
+        "type=54574677 crates/ai-memory-security/src::approvals::ApprovalEvent=551a13b1",
         r#"Foreign { root: "tokio", name: "Sender" }"#,
         "a tokio broadcast Sender: a channel handle, never acquired as a lock",
     ),
     (
         PERMISSIONS_STATE_RS,
         "DISABLED",
-        "type=381fd1dd src::governance::capability::CapabilityConfig=1c73fcb7 src::governance::capability::IssuerConfig=4a856305 src::governance::capability::OpLevel=985b095c",
+        "type=381fd1dd crates/ai-memory-security/src::governance::capability::CapabilityConfig=1c73fcb7 crates/ai-memory-security/src::governance::capability::IssuerConfig=4a856305 crates/ai-memory-security/src::governance::capability::OpLevel=985b095c",
         r#"Foreign { root: "ed25519_dalek", name: "VerifyingKey" }"#,
         "an Arc of CapabilityConfig whose only foreign leaf is an ed25519 VerifyingKey (key bytes)",
     ),
     (
-        "src/config/unknown_keys.rs",
+        "crates/ai-memory-security/src/config/unknown_keys.rs",
         "SCHEMA",
         "type=d42394ee",
         r#"Foreign { root: "schemars", name: "RootSchema" }"#,
         "a schemars RootSchema: plain schema data built once",
     ),
     (
-        "src/durability/snapshot_fs.rs",
+        "crates/ai-memory-core/src/durability/snapshot_fs.rs",
         "HOOK",
-        "type=71d95840 src::durability::snapshot_fs::seam::Hook=8a434667 src::durability::snapshot_fs::seam::Point=3f4c9617",
+        "type=71d95840 crates/ai-memory-core/src::durability::snapshot_fs::seam::Hook=8a434667 crates/ai-memory-core/src::durability::snapshot_fs::seam::Point=3f4c9617",
         "TraitObject",
         "a thread-local boxed dyn FnMut test seam, set by one test on its own thread",
     ),
@@ -4878,135 +4882,156 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "a tempfile TempDir: a path that is removed on drop, no lock",
     ),
     (
-        "src/governance/daemon_signer.rs",
+        "crates/ai-memory-security/src/governance/daemon_signer.rs",
         "DAEMON_AUDIT_KEY",
         "type=feacdeed",
         r#"Foreign { root: "ed25519_dalek", name: "SigningKey" }"#,
         "an ed25519 SigningKey: key bytes, no lock",
     ),
     (
-        "src/governance/audit/roles.rs",
+        "crates/ai-memory-security/src/governance/audit/roles.rs",
         "RECORDER_KEY",
         "type=feacdeed",
         r#"Foreign { root: "ed25519_dalek", name: "SigningKey" }"#,
         "an ed25519 SigningKey: key bytes, no lock",
     ),
     (
-        "src/governance/audit/writer.rs",
+        "crates/ai-memory-security/src/governance/audit/writer.rs",
         "WRITER",
-        "type=3e57fb9c src::governance::audit::chain::PendingRow=f22768cf src::governance::audit::writer::WriteOp=27152cf7",
+        "type=3e57fb9c crates/ai-memory-security/src::governance::audit::chain::PendingRow=f22768cf crates/ai-memory-security/src::governance::audit::writer::WriteOp=27152cf7",
         r#"StdNotProven("Sender")"#,
         "a std mpsc Sender of WriteOp: a channel handle, never acquired as a lock",
     ),
     (
-        "src/governance/wire_check.rs",
+        "crates/ai-memory-security/src/governance/wire_check.rs",
         "GOVERNANCE_PRE_ACTION",
-        "type=71217376 src::governance::agent_action::types::AgentAction=39cefa84 src::governance::wire_check::WireCheckHook=a65c2e63",
+        "type=71217376 crates/ai-memory-security/src::governance::agent_action::types::AgentAction=39cefa84 crates/ai-memory-security/src::governance::wire_check::WireCheckHook=a65c2e63",
         "TraitObject",
         "a boxed dyn Fn hook installed once by serve; the closures read config, they hold no lock",
     ),
     (
-        "src/handlers/federation_signing_check.rs",
+        "crates/ai-memory-http/src/federation_signing_check.rs",
         "BUNDLE",
-        "type=948eda2d src::federation::identity::trust_bundle::TrustBundle=64fb7356",
-        r#"Foreign { root: "ed25519_dalek", name: "VerifyingKey" }"#,
-        "a TrustBundle whose only foreign leaf is an ed25519 VerifyingKey (key bytes)",
+        "type=948eda2d",
+        r#"Foreign { root: "ai_memory_federation", name: "TrustBundle" }"#,
+        "a TrustBundle from ai_memory_federation whose only foreign leaf is an ed25519 VerifyingKey (key bytes)",
     ),
     (
-        "src/identity/session_signer.rs",
+        "crates/ai-memory-security/src/identity/session_signer.rs",
         "SESSION_SIGNER",
-        "type=ee355834 src::identity::keypair::store::AgentKeypair=e5642726 src::identity::session_signer::SessionSigner=7c8667f6",
+        "type=ee355834 crates/ai-memory-security/src::identity::keypair::store::AgentKeypair=e5642726 crates/ai-memory-security/src::identity::session_signer::SessionSigner=7c8667f6",
         r#"Foreign { root: "ed25519_dalek", name: "SigningKey" }"#,
         "an ed25519 SigningKey: key bytes, no lock",
     ),
     (
-        "src/inbox_wake.rs",
+        "crates/ai-memory-engine/src/inbox_wake.rs",
         "INBOX_WAKE_BUS",
-        "type=deb19289 src::inbox_wake::InboxEvent=109e5130",
+        "type=deb19289 crates/ai-memory-engine/src::inbox_wake::InboxEvent=109e5130",
         r#"Foreign { root: "tokio", name: "Sender" }"#,
         "a tokio broadcast Sender: a channel handle, never acquired as a lock",
     ),
     (
-        "src/logging.rs",
+        "crates/ai-memory-security/src/logging.rs",
         "CENSUS_DUMMY_METADATA_3650",
         "type=4b4bb898",
         r#"Foreign { root: "tracing", name: "Metadata" }"#,
         "a tracing Metadata: static callsite data",
     ),
     (
-        "src/logging.rs",
+        "crates/ai-memory-security/src/logging.rs",
         "INSTALLED_PIPELINE",
-        "type=5ea7aa50 src::config::runtime_modes::LogSink=bf13c837 src::logging::DeliveryStats=b3b0a375 src::logging::InstalledPipeline=f096f93a",
+        "type=5ea7aa50 crates/ai-memory-security/src::config::runtime_modes::LogSink=bf13c837 crates/ai-memory-security/src::logging::DeliveryStats=b3b0a375 crates/ai-memory-security/src::logging::InstalledPipeline=f096f93a",
         r#"Foreign { root: "tracing_appender", name: "ErrorCounter" }"#,
         "the log pipeline; its foreign leaf is a tracing_appender ErrorCounter, an atomic count",
     ),
     (
-        "src/mcp/signal_hooks.rs",
+        "crates/ai-memory-mcp/src/signal_hooks.rs",
         "POST_SIGNAL_ACK_SINK",
         "type=1c9aa41e",
         r#"Foreign { root: "serde_json", name: "Value" }"#,
         "a tokio UnboundedSender of serde_json Value: a channel handle",
     ),
     (
-        "src/metrics.rs",
+        "crates/ai-memory-security/src/metrics.rs",
         "HANDLE",
-        "type=0b452c42 src::metrics::Metrics=6701dc59",
+        "type=0b452c42 crates/ai-memory-security/src::metrics::Metrics=6701dc59",
         r#"Foreign { root: "prometheus", name: "HistogramVec" }"#,
         "the prometheus Metrics handle; its vectors are updated through their own API, never held",
     ),
     (
-        "src/storage/escalation_deferral.rs",
+        "crates/ai-memory-store-sqlite/src/storage/escalation_deferral.rs",
         "TXN_FRAMES",
-        "type=4af0ce2f src::governance::audit::PendingAuditAnchor=9153be09 src::governance::audit::PendingGenesisSkip=cf48d724 src::governance::audit::PendingWatermark=7061bdc8 src::models::checkpoint::Checkpoint=d8fee8d3 src::models::checkpoint::CheckpointState=2990ace0 src::models::checkpoint::ConditionType=7cebdbd3 src::models::namespace::GovernedAction=0991cec5 src::storage::escalation_deferral::DeferredEscalation=75a03a25 src::storage::escalation_deferral::Frames=a5a77e15 src::storage::escalation_deferral::TxnFrame=13954030",
-        r#"Foreign { root: "serde_json", name: "Value" }"#,
-        "a thread-local RefCell of frames; the foreign leaf is a serde_json Value",
+        "type=4af0ce2f crates/ai-memory-store-sqlite/src::storage::escalation_deferral::DeferredEscalation=75a03a25 crates/ai-memory-store-sqlite/src::storage::escalation_deferral::Frames=a5a77e15 crates/ai-memory-store-sqlite/src::storage::escalation_deferral::TxnFrame=6a65fe5d",
+        r#"Foreign { root: "ai_memory_core", name: "GovernedAction" }"#,
+        "a thread-local RefCell of frames; GovernedAction moved to ai_memory_core (pure L0, no lock)",
     ),
     (
-        "src/storage/escalation_frame_reporting_8184_tests.rs",
+        "crates/ai-memory-security/src/effective_policy.rs",
+        "THREAD_POLICY_OVERRIDE",
+        "type=4bc5e3df crates/ai-memory-security/src::config::runtime_modes::AgeProjectionMode=abc24044 crates/ai-memory-security/src::config::runtime_modes::HttpIdentityMode=caafa0f0 crates/ai-memory-security/src::config::runtime_modes::PermissionsMode=215b2807 crates/ai-memory-security/src::config::shape::DeploymentShape=7a3f506c crates/ai-memory-security/src::config::shape::ShapeBootReport=c7558e41 crates/ai-memory-security/src::effective_policy::policy::EffectivePolicy=ef5c9d5e crates/ai-memory-security/src::effective_policy::synchronous_level::ResolvedSynchronous=2b8df3c2 crates/ai-memory-security/src::effective_policy::synchronous_level::SynchronousSource=e1aa3b19 crates/ai-memory-security/src::governance::PermissionRule=034139c4 crates/ai-memory-security/src::governance::RuleDecision=bdf14d74 crates/ai-memory-security/src::identity::owner_stamp::UnstampedMutationMode=4f2cff78 crates/ai-memory-security/src::security_profile::posture::PinAction=a5de2f70 crates/ai-memory-security/src::security_profile::posture::PinReport=060a9864 crates/ai-memory-security/src::security_profile::posture::SecurityPosture=73195b6f crates/ai-memory-security/src::tls::CertPeerBindingMode=ee237853",
+        r#"Foreign { root: "ai_memory_core", name: "SecretScreenMode" }"#,
+        "a thread-local RefCell of Arc<EffectivePolicy>; SecretScreenMode moved to ai_memory_core (pure L0 enum)",
+    ),
+    (
+        "crates/ai-memory-mcp/src/tool_sizes.rs",
+        "VERBOSE_TABLE",
+        "type=5b41614d",
+        r#"Foreign { root: "ai_memory_core", name: "ToolSize" }"#,
+        "a OnceLock cache of pure L0 ToolSize data from ai_memory_core; holds no lock after init",
+    ),
+    (
+        "crates/ai-memory-mcp/src/tool_sizes.rs",
+        "TRIMMED_TABLE",
+        "type=5b41614d",
+        r#"Foreign { root: "ai_memory_core", name: "ToolSize" }"#,
+        "a OnceLock cache of pure L0 ToolSize data from ai_memory_core; holds no lock after init",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/storage/escalation_frame_reporting_8184_tests.rs",
         "WRITE_PAUSE",
-        "type=dc90c7c0 src::storage::escalation_frame_reporting_8184_tests::WritePause=0a6b82f0",
+        "type=dc90c7c0 crates/ai-memory-store-sqlite/src::storage::escalation_frame_reporting_8184_tests::WritePause=0a6b82f0",
         r#"StdNotProven("Receiver")"#,
         "a thread-local pair of std mpsc channel ends: a test pause, not a lock",
     ),
     (
-        "src/models/tokens.rs",
+        "crates/ai-memory-core/src/models/tokens.rs",
         "BPE",
         "type=16315d13",
         r#"Foreign { root: "tiktoken_rs", name: "CoreBPE" }"#,
         "a tiktoken CoreBPE: tokenizer tables built once",
     ),
     (
-        "src/store/sal_types/governance_helpers.rs",
+        "crates/ai-memory-sal/src/sal_types/governance_helpers.rs",
         "GOVERNANCE_PRE_WRITE",
-        "type=cb90d06c src::models::memory::confidence::Citation=08fa7958 src::models::memory::confidence::ConfidenceSignals=0158db0c src::models::memory::confidence::ConfidenceSource=df4862e7 src::models::memory::lifecycle::LifecycleState=d4d75c03 src::models::memory::Memory=9c680e1a src::models::memory::kinds::MemoryKind=5c963448 src::models::memory::confidence::SourceSpan=299aecab src::models::memory::tier::Tier=7773f0eb",
+        "type=423c5c90",
         "TraitObject",
         "a boxed dyn Fn hook installed once by serve; the closures read config, they hold no lock",
     ),
     (
-        "src/storage/txn_immediate_5084_tests.rs",
+        "crates/ai-memory-store-sqlite/src/storage/txn_immediate_5084_tests.rs",
         "HOOK_5084",
         "type=e9493773",
         "TraitObject",
         "a thread-local boxed dyn FnOnce test seam, set by one test on its own thread",
     ),
     (
-        "src/subscriptions.rs",
+        "crates/ai-memory-engine/src/subscriptions.rs",
         "DISPATCH_ROOT_CA",
         "type=9f706e3e",
         r#"Foreign { root: "reqwest", name: "Certificate" }"#,
         "a reqwest Certificate: certificate bytes, no lock",
     ),
     (
-        "src/subscriptions/webhook_ssrf_8203_tests.rs",
+        "crates/ai-memory-engine/src/subscriptions/webhook_ssrf_8203_tests.rs",
         "DNS_ANSWER",
-        "type=d3c053c6 src::subscriptions::webhook_ssrf_8203_tests::DnsAnswer=4a0413d0",
+        "type=d3c053c6 crates/ai-memory-engine/src::subscriptions::webhook_ssrf_8203_tests::DnsAnswer=4a0413d0",
         r#"StdNotProven("SocketAddr")"#,
         "a thread-local one-shot DNS answer: a String and an io Result of SocketAddr",
     ),
     (
-        "src/test_support.rs",
+        "crates/ai-memory-security/src/test_support.rs",
         "TLS_TEST_PKI",
-        "type=486b0f1c src::test_support::TlsTestPki=bf02fb43",
+        "type=486b0f1c crates/ai-memory-security/src::test_support::TlsTestPki=bda65cd1",
         r#"Foreign { root: "tempfile", name: "TempDir" }"#,
         "the test PKI paths; its foreign leaf is a tempfile TempDir",
     ),
@@ -5034,23 +5059,23 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "tests/it_pg_pool_federation/fed_checkpoint_lane_3075_pg.rs",
         "DIR",
-        "type=2f6c6e47 src::identity::keypair::store::AgentKeypair=e5642726",
-        r#"Foreign { root: "ed25519_dalek", name: "SigningKey" }"#,
-        "a PathBuf and an AgentKeypair whose foreign leaf is an ed25519 SigningKey",
+        "type=2f6c6e47",
+        r#"Foreign { root: "ai_memory_security", name: "AgentKeypair" }"#,
+        "a PathBuf and an AgentKeypair from ai_memory_security (key bytes, no lock)",
     ),
     (
         "tests/it_sqlite_federation/federation_1936_checkpoint_fed.rs",
         "DIR",
-        "type=2f6c6e47 src::identity::keypair::store::AgentKeypair=e5642726",
-        r#"Foreign { root: "ed25519_dalek", name: "SigningKey" }"#,
-        "a PathBuf and an AgentKeypair whose foreign leaf is an ed25519 SigningKey",
+        "type=2f6c6e47",
+        r#"Foreign { root: "ai_memory_security", name: "AgentKeypair" }"#,
+        "a PathBuf and an AgentKeypair from ai_memory_security (key bytes, no lock)",
     ),
     (
         "tests/it_sqlite_federation/federation_checkpoint_ns_scope_2708.rs",
         "DIR",
-        "type=2f6c6e47 src::identity::keypair::store::AgentKeypair=e5642726",
-        r#"Foreign { root: "ed25519_dalek", name: "SigningKey" }"#,
-        "a PathBuf and an AgentKeypair whose foreign leaf is an ed25519 SigningKey",
+        "type=2f6c6e47",
+        r#"Foreign { root: "ai_memory_security", name: "AgentKeypair" }"#,
+        "a PathBuf and an AgentKeypair from ai_memory_security (key bytes, no lock)",
     ),
     (
         "tests/it_sqlite_kg_engine/form_1_synthesis.rs",
@@ -5096,7 +5121,7 @@ const COUNTED_IDENTS: [&str; 1] = ["include"];
 /// holds an identifier of [`COUNTED_IDENTS`]; every other file holds none.
 const INCLUDE_ROWS: &[(&str, &str, usize, &str)] = &[
     (
-        "src/store/postgres.rs",
+        "crates/ai-memory-store-postgres/src/postgres.rs",
         "include",
         1,
         "include! of the walked src/store/postgres_inbox_tests.rs, judged by part 5",
@@ -6354,7 +6379,7 @@ struct Mutant {
 
 /// The file the lock-static mutants land in: it names no store-url
 /// variable, so the text-match census never lexed it (#10213).
-const SUPPORT: &str = "src/test_support.rs";
+const SUPPORT: &str = "crates/ai-memory-security/src/test_support.rs";
 
 /// #10213: a lock static in `src/test_support.rs` and a store-url test that
 /// takes it around an env write.
@@ -6922,8 +6947,9 @@ fn mod_store_url_twice_in_lib_is_red_10204() {
 /// A row with no static is refused, and a bad row is refused with its line.
 #[test]
 fn table_rows_are_refused_exactly_10213() {
-    let ghost =
-        format!("{STATICS_TABLE}src/test_support.rs\tGHOST\tatomic: no such static anywhere\n");
+    let ghost = format!(
+        "{STATICS_TABLE}crates/ai-memory-security/src/test_support.rs\tGHOST\tatomic: no such static anywhere\n"
+    );
     let (statics, includes) = token_census(&tree(), &ghost);
     assert_eq!(
         statics,
@@ -7074,7 +7100,7 @@ fn category_outside_the_vocabulary_is_refused_10251() {
 /// is or holds a lock of [`LOCK_TYPES`] (std, tokio or `parking_lot`, a
 /// tokio `OnceCell` included), directly or through a type of the tree).
 /// A row relabelled away from `lock`, or a lock row added, is red.
-const SRC_APPROVALS: &str = "src/approvals.rs";
+const SRC_APPROVALS: &str = "crates/ai-memory-security/src/approvals.rs";
 
 const LOCK_ROWS: &[(&str, &str)] = &[
     (
@@ -7084,10 +7110,19 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     (SRC_APPROVALS, "EXECUTION_EXEMPTIONS"),
     (SRC_APPROVALS, "LOCK"),
     (SRC_APPROVALS, "SYNTHETIC_RULES"),
-    ("src/audit.rs", "CRASH_SNAPSHOT_DIR"),
-    ("src/audit.rs", "LOCK"),
-    ("src/audit.rs", "VERIFY_AFTER_SNAPSHOT_FOR_TEST"),
-    ("src/background/atomise_worker.rs", "LOCK"),
+    (
+        "crates/ai-memory-security/src/audit.rs",
+        "CRASH_SNAPSHOT_DIR",
+    ),
+    ("crates/ai-memory-security/src/audit.rs", "LOCK"),
+    (
+        "crates/ai-memory-security/src/audit.rs",
+        "VERIFY_AFTER_SNAPSHOT_FOR_TEST",
+    ),
+    (
+        "crates/ai-memory-engine/src/background/atomise_worker.rs",
+        "LOCK",
+    ),
     ("src/cli/boot.rs", "LOCK"),
     ("src/cli/governance_install_defaults.rs", "LOCK"),
     ("src/cli/helpers.rs", "LOCK"),
@@ -7098,119 +7133,249 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/cli/install/targets_snippet_tests.rs", "LOCK"),
     ("src/cli/install/hooks_tests.rs", "PATH_LOCK"),
     ("src/cli/shell.rs", "STDIN_LOCK"),
-    ("src/config.rs", "LOCK"),
+    ("crates/ai-memory-security/src/config.rs", "LOCK"),
     (PERMISSIONS_STATE_RS, "ACTIVE_CAPABILITY_CONFIG"),
     (PERMISSIONS_STATE_RS, "ACTIVE_PERMISSIONS_MODE"),
     (PERMISSIONS_STATE_RS, "CAP_LOCK"),
     (PERMISSIONS_STATE_RS, "GATE_LOCK"),
     (DEFAULT_NAMESPACE_RS, "CONFIGURED_DEFAULT_NAMESPACE"),
     (DEFAULT_NAMESPACE_RS, "GATE_LOCK"),
-    ("src/config/shape/detector.rs", "BOOT_ASSESSMENT"),
-    ("src/corroboration/config.rs", "BOOT_CONFIG"),
-    ("src/models/embedding_contract.rs", "ACTIVE_EMBEDDING_SPACE"),
-    ("src/embeddings.rs", "CACHE_TEST_LOCK"),
-    ("src/embeddings.rs", "QUERY_EMBED_CACHE"),
-    ("src/embeddings/test_hold_hook.rs", "HOLDS"),
-    ("src/erasure/archive_sync.rs", "CURSORS"),
-    ("src/erasure/archive_sync.rs", "FRONTIER"),
-    ("src/erasure/archive_sync.rs", "REG"),
-    ("src/erasure/mod.rs", "LOCK"),
-    ("src/federation/freshness.rs", "LOOPS"),
-    ("src/federation/freshness.rs", "TABLE"),
-    ("src/federation/identity/outbound.rs", "GLOBAL"),
-    ("src/federation/identity/resolver.rs", "M"),
-    ("src/federation/outbound_scope/policy.rs", "BOOT_SCOPE_ROWS"),
-    ("src/federation/outbound_scope/policy.rs", "FILTERED_SERIES"),
-    ("src/federation/outbound_scope_serve.rs", "PULL_INDEX_CACHE"),
-    ("src/federation/peer_attestation.rs", "ENV_GUARD"),
-    ("src/federation/peer_posture.rs", "BOOT_REPORT"),
-    (concat!("src", "/federation/peer_reputation.rs"), "TRACKER"),
-    ("src/federation/pull_cursor.rs", "HOLD_STALLS"),
-    ("src/federation/push_dlq/tests.rs", "LOCK"),
-    ("src/federation/push_dlq_cap.rs", "CAP_REFUSALS"),
     (
-        concat!("src", "/federation/rewind_intent.rs"),
+        "crates/ai-memory-security/src/config/shape/detector.rs",
+        "BOOT_ASSESSMENT",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/corroboration/config.rs",
+        "BOOT_CONFIG",
+    ),
+    (
+        "crates/ai-memory-core/src/models/embedding_contract.rs",
+        "ACTIVE_EMBEDDING_SPACE",
+    ),
+    ("crates/ai-memory-ml/src/embeddings.rs", "CACHE_TEST_LOCK"),
+    ("crates/ai-memory-ml/src/embeddings.rs", "QUERY_EMBED_CACHE"),
+    (
+        "crates/ai-memory-ml/src/embeddings/test_hold_hook.rs",
+        "HOLDS",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs",
+        "CURSORS",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs",
+        "FRONTIER",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs",
+        "REG",
+    ),
+    ("crates/ai-memory-store-sqlite/src/erasure/mod.rs", "LOCK"),
+    ("crates/ai-memory-federation/src/freshness.rs", "LOOPS"),
+    ("crates/ai-memory-federation/src/freshness.rs", "TABLE"),
+    (
+        "crates/ai-memory-federation/src/identity/outbound.rs",
+        "GLOBAL",
+    ),
+    ("crates/ai-memory-federation/src/identity/resolver.rs", "M"),
+    (
+        "crates/ai-memory-federation/src/outbound_scope/policy.rs",
+        "BOOT_SCOPE_ROWS",
+    ),
+    (
+        "crates/ai-memory-federation/src/outbound_scope/policy.rs",
+        "FILTERED_SERIES",
+    ),
+    (
+        "crates/ai-memory-federation/src/outbound_scope_serve.rs",
+        "PULL_INDEX_CACHE",
+    ),
+    (
+        "crates/ai-memory-federation/src/peer_attestation.rs",
+        "ENV_GUARD",
+    ),
+    (
+        "crates/ai-memory-federation/src/peer_posture.rs",
+        "BOOT_REPORT",
+    ),
+    (
+        "crates/ai-memory-federation/src/peer_reputation.rs",
+        "TRACKER",
+    ),
+    (
+        "crates/ai-memory-federation/src/pull_cursor.rs",
+        "HOLD_STALLS",
+    ),
+    ("crates/ai-memory-federation/src/push_dlq/tests.rs", "LOCK"),
+    (
+        "crates/ai-memory-federation/src/push_dlq_cap.rs",
+        "CAP_REFUSALS",
+    ),
+    (
+        "crates/ai-memory-federation/src/rewind_intent.rs",
         "FLEET_CONTROL_STATE",
     ),
-    ("src/federation/signing.rs", "M"),
-    ("src/federation/sync_daemon_push.rs", "RESCAN"),
+    ("crates/ai-memory-federation/src/signing.rs", "M"),
     (
-        concat!("src", "/federation/sync_daemon_push.rs"),
+        "crates/ai-memory-federation/src/sync_daemon_push.rs",
+        "RESCAN",
+    ),
+    (
+        "crates/ai-memory-federation/src/sync_daemon_push.rs",
         "TIE_CURSORS",
     ),
-    ("src/governance/audit/chain.rs", "CHAIN"),
-    ("src/governance/audit/tail.rs", "DEFERRED_FORENSIC_OUTAGES"),
-    ("src/governance/audit.rs", "LOCK"),
-    ("src/governance/audit/payload.rs", "SINK"),
-    ("src/governance/audit/ack_barrier.rs", "LEDGER"),
-    ("src/governance/mod.rs", "ACTIVE_PERMISSION_RULES"),
     (
-        "src/handlers/advisory_identity_report.rs",
+        "crates/ai-memory-security/src/governance/audit/chain.rs",
+        "CHAIN",
+    ),
+    (
+        "crates/ai-memory-security/src/governance/audit/tail.rs",
+        "DEFERRED_FORENSIC_OUTAGES",
+    ),
+    ("crates/ai-memory-security/src/governance/audit.rs", "LOCK"),
+    (
+        "crates/ai-memory-security/src/governance/audit/payload.rs",
+        "SINK",
+    ),
+    (
+        "crates/ai-memory-security/src/governance/audit/ack_barrier.rs",
+        "LEDGER",
+    ),
+    (
+        "crates/ai-memory-security/src/governance/mod.rs",
+        "ACTIVE_PERMISSION_RULES",
+    ),
+    (
+        "crates/ai-memory-http/src/advisory_identity_report.rs",
         "ADVISORY_UNPROVEN_SEEN",
     ),
-    ("src/handlers/agent_api_key/types.rs", "MINT_LIMITER"),
-    ("src/handlers/approvals.rs", "CACHE"),
     (
-        "src/handlers/federation_receive/tests/mod.rs",
+        "crates/ai-memory-http/src/agent_api_key/types.rs",
+        "MINT_LIMITER",
+    ),
+    ("crates/ai-memory-http/src/approvals.rs", "CACHE"),
+    (
+        "crates/ai-memory-http/src/federation_receive/tests/mod.rs",
         "QUARANTINE_METRIC_LOCK",
     ),
-    ("src/handlers/identity_binding.rs", "CERT_PROVEN_PRINCIPAL"),
-    ("src/handlers/mod.rs", "LOCK"),
-    ("src/handlers/read_pool.rs", "REGISTRY"),
-    ("src/handlers/tests/harness.rs", "APPROVE_HMAC_TEST_LOCK"),
-    ("src/handlers/tests/harness.rs", "LOCK"),
-    ("src/hnsw.rs", "EVICTION_RATE_RING"),
-    ("src/hooks/timeouts.rs", "LOCK"),
-    ("src/identity/keypair.rs", "LOCK"),
-    ("src/identity/lineage.rs", "TEST_RECOVERY_POLICY_OVERRIDE"),
-    ("src/identity/mod.rs", "LOCK"),
     (
-        "src/identity/session_signer_attested_10379_tests.rs",
-        "SERIAL_10379",
+        "crates/ai-memory-http/src/identity_binding.rs",
+        "CERT_PROVEN_PRINCIPAL",
     ),
+    ("crates/ai-memory-http/src/lib.rs", "LOCK"),
+    ("crates/ai-memory-http/src/read_pool.rs", "REGISTRY"),
     (
-        "src/identity/session_signer_attested_10379_tests.rs",
-        "STAMP_REQUIRE_SEEN_10379",
+        "crates/ai-memory-http/src/tests/harness.rs",
+        "APPROVE_HMAC_TEST_LOCK",
     ),
-    ("src/inbox_wake.rs", "LOCK"),
-    ("src/inbox_wake.rs", "RECIPIENT_SEQS"),
-    ("src/llm.rs", "ENV_GUARD_1143"),
+    ("crates/ai-memory-http/src/tests/harness.rs", "LOCK"),
+    ("crates/ai-memory-ml/src/hnsw.rs", "EVICTION_RATE_RING"),
+    ("crates/ai-memory-engine/src/hooks/timeouts.rs", "LOCK"),
+    ("crates/ai-memory-security/src/identity/keypair.rs", "LOCK"),
+    (
+        "crates/ai-memory-security/src/identity/lineage.rs",
+        "TEST_RECOVERY_POLICY_OVERRIDE",
+    ),
+    ("crates/ai-memory-security/src/identity/mod.rs", "LOCK"),
+    ("crates/ai-memory-engine/src/inbox_wake.rs", "LOCK"),
+    (
+        "crates/ai-memory-engine/src/inbox_wake.rs",
+        "RECIPIENT_SEQS",
+    ),
+    ("crates/ai-memory-ml/src/llm.rs", "ENV_GUARD_1143"),
     ("src/main.rs", "LOCK"),
-    ("src/mcp/backfill.rs", "MCP_EMBED_SKIP_AMORT"),
-    ("src/mcp/governance_gates.rs", "PRE_EVENT_ENFORCE_GATE"),
-    ("src/mcp/mod.rs", "SHARED_PERMISSION_RULES_GUARD"),
-    ("src/mcp/registry_wire.rs", "CACHE"),
-    ("src/mcp/signal_hooks.rs", "PRE_SIGNAL_SEND_GATE"),
-    ("src/mcp/tools/capture_turn.rs", "LOCK"),
-    ("src/mcp/tools/recall_tests.rs", "M"),
-    ("src/mcp/tools/rule_list.rs", "ENV_LOCK"),
-    ("src/portability/import.rs", "IMPORT_TRACE_GUARD"),
-    ("src/portability/import.rs", "IMPORT_TRACE_LOG"),
-    ("src/recover/durability.rs", "LOCK"),
-    ("src/recover/in_tx_fault.rs", "ARMED"),
-    ("src/reranker.rs", "BUDGET_LOCK"),
-    ("src/runtime_context.rs", "GLOBAL"),
-    ("src/signed_events/record_stop_gate.rs", "SQLITE_FLAGS"),
-    ("src/storage/connection.rs", "DB_PASSPHRASE"),
-    ("src/storage/embed_cas.rs", "AFTER_PREREAD"),
-    ("src/storage/list_search.rs", "CACHE"),
-    ("src/store/sal_admission_hook.rs", "HOOK"),
-    ("src/storage/schema_guard.rs", "LOCK"),
-    ("src/store/delete_link_owner_9466_tests.rs", "READ_FAULTS"),
-    ("src/store/postgres.rs", "PG_BOOTSTRAP_TEST_LOCK"),
-    ("src/store/sqlite.rs", "OWNER_GATE_TEST_HOOK"),
     (
-        "src/store/sqlite/reclassify_txn_5084_tests.rs",
+        "crates/ai-memory-mcp/src/backfill.rs",
+        "MCP_EMBED_SKIP_AMORT",
+    ),
+    (
+        "crates/ai-memory-mcp/src/governance_gates.rs",
+        "PRE_EVENT_ENFORCE_GATE",
+    ),
+    (
+        "crates/ai-memory-mcp/src/lib.rs",
+        "SHARED_PERMISSION_RULES_GUARD",
+    ),
+    ("crates/ai-memory-mcp/src/registry_wire.rs", "CACHE"),
+    (
+        "crates/ai-memory-mcp/src/signal_hooks.rs",
+        "PRE_SIGNAL_SEND_GATE",
+    ),
+    ("crates/ai-memory-mcp/src/tools/capture_turn.rs", "LOCK"),
+    ("crates/ai-memory-mcp/src/tools/recall_tests.rs", "M"),
+    ("crates/ai-memory-mcp/src/tools/rule_list.rs", "ENV_LOCK"),
+    (
+        "crates/ai-memory-engine/src/portability/import.rs",
+        "IMPORT_TRACE_GUARD",
+    ),
+    (
+        "crates/ai-memory-engine/src/portability/import.rs",
+        "IMPORT_TRACE_LOG",
+    ),
+    ("crates/ai-memory-engine/src/recover/durability.rs", "LOCK"),
+    (
+        "crates/ai-memory-core/src/durability/test_in_tx_fault.rs",
+        "ARMED",
+    ),
+    ("crates/ai-memory-ml/src/reranker.rs", "BUDGET_LOCK"),
+    ("crates/ai-memory-security/src/runtime_context.rs", "GLOBAL"),
+    (
+        "crates/ai-memory-security/src/signed_events/record_stop_gate.rs",
+        "SQLITE_FLAGS",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/storage/connection.rs",
+        "DB_PASSPHRASE",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/storage/embed_cas.rs",
+        "AFTER_PREREAD",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/storage/list_search.rs",
+        "CACHE",
+    ),
+    ("crates/ai-memory-sal/src/sal_admission_hook.rs", "HOOK"),
+    (
+        "crates/ai-memory-store-sqlite/src/storage/schema_guard.rs",
+        "LOCK",
+    ),
+    (
+        "crates/ai-memory-sal/src/delete_link_owner_9466_tests.rs",
+        "READ_FAULTS",
+    ),
+    (
+        "crates/ai-memory-store-postgres/src/postgres.rs",
+        "PG_BOOTSTRAP_TEST_LOCK",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/sqlite.rs",
+        "OWNER_GATE_TEST_HOOK",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/sqlite/reclassify_txn_5084_tests.rs",
         "RECLASSIFY_HOOK_5084",
     ),
     ("src/store_url/env_guard.rs", "LOCK"),
-    ("src/subscriptions.rs", "DISPATCH_IDLE"),
-    ("src/subscriptions.rs", "DISPATCH_SEMAPHORE"),
-    ("src/subscriptions.rs", "SSRF_ENV_GUARD"),
-    ("src/subscriptions/unstarted.rs", "REGISTRY"),
-    ("src/swarm_guard/mod.rs", "GLOBAL"),
-    ("src/test_support.rs", "LOCK"),
-    ("src/tls.rs", "LOCK"),
+    (
+        "crates/ai-memory-engine/src/subscriptions.rs",
+        "DISPATCH_IDLE",
+    ),
+    (
+        "crates/ai-memory-engine/src/subscriptions.rs",
+        "DISPATCH_SEMAPHORE",
+    ),
+    (
+        "crates/ai-memory-engine/src/subscriptions.rs",
+        "SSRF_ENV_GUARD",
+    ),
+    (
+        "crates/ai-memory-engine/src/subscriptions/unstarted.rs",
+        "REGISTRY",
+    ),
+    ("crates/ai-memory-security/src/swarm_guard/mod.rs", "GLOBAL"),
+    ("crates/ai-memory-security/src/test_support.rs", "LOCK"),
+    ("crates/ai-memory-security/src/tls.rs", "LOCK"),
     (
         "tests/it_pg_pool_kg_engine/acyclicity_equal_instant_3041.rs",
         "FLAG_LOCK",
@@ -8107,6 +8272,14 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "ENV_LOCK",
     ),
     (
+        "tests/it_sqlite_auth_identity/session_signer_attested_10379.rs",
+        "SERIAL_10379",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/session_signer_attested_10379.rs",
+        "STAMP_REQUIRE_SEEN_10379",
+    ),
+    (
         "tests/it_pg_pool_protocol/serve_postgres_continuation2.rs",
         "HMAC_SECRET_LOCK",
     ),
@@ -8771,7 +8944,7 @@ fn inclusion_of_an_unread_file_is_red_10250() {
         ("path-sibling", "#[path = \"lib.rs\"]\nmod again_lib;\n"),
         (
             "path-dot",
-            "#[path = \"./store/sqlite.rs\"]\nmod again_sqlite;\n",
+            "#[path = \"./metrics.rs\"]\nmod again_metrics;\n",
         ),
         (
             "path-parent-back",
@@ -8779,7 +8952,7 @@ fn inclusion_of_an_unread_file_is_red_10250() {
         ),
         (
             "path-double-slash",
-            "#[path = \"store//sqlite.rs\"]\nmod again_ds;\n",
+            "#[path = \"governance//mod.rs\"]\nmod again_ds;\n",
         ),
         ("include-sibling", "include!(\"lib.rs\");\n"),
         (

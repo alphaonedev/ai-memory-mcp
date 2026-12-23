@@ -68,14 +68,14 @@ const EXCLUDED_NON_PRODUCTION_DIRS: &[(&str, &str)] = &[
 /// `src/cli/governance_migrate.rs` is deliberately absent (#10257).
 const ALLOWLIST: &[(&str, usize, &str)] = &[
     (
-        "src/audit.rs",
+        "crates/ai-memory-security/src/audit.rs",
         1,
         "temp-then-rename high-water mark write to .tmp followed by sync_all + rename (src/audit.rs:705-712)",
     ),
     (
-        "src/background/fts_integrity.rs",
+        "crates/ai-memory-engine/src/background/fts_integrity.rs",
         1,
-        "tracked sibling lane #10256: FTS integrity verdict sidecar write (src/background/fts_integrity.rs:439)",
+        "tracked sibling lane #10256: FTS integrity verdict sidecar write (crates/ai-memory-engine/src/background/fts_integrity.rs:439)",
     ),
     (
         "src/cli/commands/config.rs",
@@ -93,29 +93,29 @@ const ALLOWLIST: &[(&str, usize, &str)] = &[
         "operator CLI `deref --out PATH` writing dereferenced content to operator-chosen output path (src/cli/offload.rs:129)",
     ),
     (
-        "src/erasure/store.rs",
+        "crates/ai-memory-store-sqlite/src/erasure/store.rs",
         2,
         "temp-dir-then-rename erasure bundle publish: writes shard and manifest inside unique tmp_dir, fsyncs both + tmp_dir, then renames dir (src/erasure/store.rs:420,431)",
     ),
     (
-        "src/federation/erasure_outbox.rs",
+        "crates/ai-memory-federation/src/erasure_outbox.rs",
         1,
-        "erasure-outbox drainability marker sidecar write (src/federation/erasure_outbox.rs:246; reported to conductor)",
+        "erasure-outbox drainability marker sidecar write (crates/ai-memory-federation/src/erasure_outbox.rs:246; reported to conductor)",
     ),
     (
-        "src/forensic/bundle.rs",
+        "crates/ai-memory-engine/src/forensic/bundle.rs",
         1,
-        "operator CLI `export-forensic-bundle` writing ustar tarball to operator-chosen output path (src/forensic/bundle.rs:1448)",
+        "operator CLI `export-forensic-bundle` writing ustar tarball to operator-chosen output path (crates/ai-memory-engine/src/forensic/bundle.rs:1448)",
     ),
     (
-        "src/mcp/shutdown.rs",
+        "crates/ai-memory-mcp/src/shutdown.rs",
         1,
-        "#[cfg(any(test, debug_assertions))] test-hold synchronization marker `entered`, compiled to no-op in release builds (src/mcp/shutdown.rs:557)",
+        "#[cfg(any(test, debug_assertions))] test-hold synchronization marker `entered`, compiled to no-op in release builds (crates/ai-memory-mcp/src/shutdown.rs:557)",
     ),
     (
-        "src/mcp/tools/skill_export.rs",
+        "crates/ai-memory-mcp/src/tools/skill_export.rs",
         2,
-        "operator/caller-requested skill export writing SKILL.md and resource files inside jailed export directory (src/mcp/tools/skill_export.rs:650,754)",
+        "operator/caller-requested skill export writing SKILL.md and resource files inside jailed export directory (crates/ai-memory-mcp/src/tools/skill_export.rs:650,754)",
     ),
 ];
 

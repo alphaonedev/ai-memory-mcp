@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 # Copyright 2026 AlphaOne LLC
 # SPDX-License-Identifier: Apache-2.0
 """Nextest slot-routing helper for PgTestPool (#10749 Phase 2.3).
@@ -204,6 +204,30 @@ BEGIN
         OR schemaname = 'memory_graph';
     IF tbl_list IS NOT NULL THEN
         EXECUTE 'TRUNCATE TABLE ' || tbl_list || ' RESTART IDENTITY CASCADE';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_attribute a
+         WHERE a.attrelid = to_regclass('public.memories')
+           AND a.attname = 'embedding'
+           AND NOT a.attisdropped
+           AND a.atttypmod <> 384
+    ) THEN
+        EXECUTE 'DROP TRIGGER IF EXISTS memories_embed_skip_clear ON public.memories';
+        EXECUTE 'DROP INDEX IF EXISTS public.memories_embedding_hnsw';
+        EXECUTE 'ALTER TABLE public.memories ALTER COLUMN embedding TYPE vector(384) USING NULL';
+        IF to_regprocedure('public.trg_embed_skip_clear()') IS NOT NULL THEN
+            EXECUTE 'CREATE TRIGGER memories_embed_skip_clear AFTER UPDATE OF content, encrypted_envelope, embedding ON public.memories FOR EACH ROW EXECUTE FUNCTION public.trg_embed_skip_clear()';
+        END IF;
+        EXECUTE 'CREATE INDEX IF NOT EXISTS memories_embedding_hnsw ON public.memories USING hnsw (embedding vector_cosine_ops)';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_attribute a
+         WHERE a.attrelid = to_regclass('public.archived_memories')
+           AND a.attname = 'embedding'
+           AND NOT a.attisdropped
+           AND a.atttypmod <> 384
+    ) THEN
+        EXECUTE 'ALTER TABLE public.archived_memories ALTER COLUMN embedding TYPE vector(384) USING NULL';
     END IF;
     IF to_regclass('public.sync_seq_counter') IS NOT NULL THEN
         INSERT INTO public.sync_seq_counter (id, head, epoch, node_identity)

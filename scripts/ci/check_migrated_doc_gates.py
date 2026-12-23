@@ -251,7 +251,7 @@ WAKE_HUB_LIB_MARKER = "Identity verification is a trait boundary"
 WAKE_HUB_HUBDEPS_MARKER = "Both default to the"
 WAKE_HUB_SITES = (
     (SRC_DIR, "lib.rs"),
-    (SRC_DIR, "wake_hub", "mod.rs"),
+    ("crates", "ai-memory-engine", SRC_DIR, "wake_hub", "mod.rs"),
     ARCH_REF_REL,
 )
 
@@ -266,8 +266,8 @@ WAKE_SINK_OWN_INBOX_SENTENCE = (
 )
 WAKE_SINK_SITES = (
     ARCH_REF_REL,
-    (SRC_DIR, "wake_sink", "mod.rs"),
-    (SRC_DIR, "wake_sink", "uds.rs"),
+    ("crates", "ai-memory-engine", SRC_DIR, "wake_sink", "mod.rs"),
+    ("crates", "ai-memory-engine", SRC_DIR, "wake_sink", "uds.rs"),
 )
 
 # ---------------------------------------------------------------------------
@@ -832,7 +832,7 @@ def check_wake_hub_verifier_wording_7786(root: Path) -> None:
         if tok not in lib_para:
             raise GateFailure(f"lib.rs wake_hub doc missing {tok!r}: {lib_para}")
 
-    hubdeps_para = _paragraph_after(read_regular_text(root, (SRC_DIR, "wake_hub", "mod.rs")), WAKE_HUB_HUBDEPS_MARKER)
+    hubdeps_para = _paragraph_after(read_regular_text(root, ("crates", "ai-memory-engine", SRC_DIR, "wake_hub", "mod.rs")), WAKE_HUB_HUBDEPS_MARKER)
     for tok in (WAKE_HUB_FALLBACK_VERIFIER, "scoped", "fallback"):
         if tok not in hubdeps_para:
             raise GateFailure(f"HubDeps doc missing {tok!r}: {hubdeps_para}")
@@ -861,7 +861,7 @@ def check_wake_sink_scope_wording_7790(root: Path) -> None:
             if stale in collapsed:
                 raise GateFailure(f"{rel} still contains the stale clause {stale!r}")
 
-    mod_collapsed = _collapse_comment_text(read_regular_text(root, (SRC_DIR, "wake_sink", "mod.rs")))
+    mod_collapsed = _collapse_comment_text(read_regular_text(root, ("crates", "ai-memory-engine", SRC_DIR, "wake_sink", "mod.rs")))
     if WAKE_SINK_OWN_INBOX_SENTENCE not in mod_collapsed:
         raise GateFailure(
             f"wake_sink/mod.rs lacks the own-inbox sentence {WAKE_SINK_OWN_INBOX_SENTENCE!r}"
@@ -967,10 +967,19 @@ def check_fit_docs_b_false_claims_4000_4009(root: Path) -> None:
             raise GateFailure(f"#9017: {_rel_display(rel)} carries the false default claim form {found!r}")
 
     # #4000
-    storage_dir = Path(os.path.realpath(str(root))) / SRC_DIR / "storage"
-    if not storage_dir.is_dir():
+    real_root = Path(os.path.realpath(str(root)))
+    storage_dirs = [
+        d for d in (
+            real_root / SRC_DIR / "storage",
+            real_root / "crates" / "ai-memory-store-sqlite" / SRC_DIR / "storage",
+        )
+        if d.is_dir()
+    ]
+    if not storage_dirs:
         raise UnusableInputError("storage source directory missing")
-    storage_rs = sorted(p for p in storage_dir.rglob("*.rs") if p.is_file() and not p.is_symlink())
+    storage_rs = sorted(
+        p for d in storage_dirs for p in d.rglob("*.rs") if p.is_file() and not p.is_symlink()
+    )
     if not storage_rs:
         raise UnusableInputError("storage source directory holds zero .rs files")
     link_audit_warn = _flat_text("failed to append memory_link.created audit row")

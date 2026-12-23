@@ -28,6 +28,8 @@
 //! The ratchet `doctor_holds_no_hand_rolled_posture_env` keeps a second copy
 //! out of `src/cli/doctor.rs`.
 
+#![cfg(test)]
+
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -41,14 +43,14 @@ use crate::identity::keypair::KEY_DIR_ENV;
 /// fixture starts from, and restores, a known state. The 22 `asi-hard` knobs
 /// and the profile selector come from `security_profile` (single source).
 pub(super) const FED_ENV_VARS: &[&str] = &[
-    crate::handlers::federation_signing_check::REQUIRE_PEER_ENROLLMENT_ENV,
-    crate::handlers::federation_signing_check::ALLOW_UNENROLLED_PEERS_ENV,
-    crate::federation::signing::REQUIRE_SIG_ENV,
-    crate::federation::signing::REQUIRE_NONCE_ENV,
-    crate::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
-    crate::federation::receive_auth::REQUIRE_POLICY_CURRENT_ENV,
+    crate::models::security_floor_flags::REQUIRE_PEER_ENROLLMENT_ENV,
+    crate::models::security_floor_flags::ALLOW_UNENROLLED_PEERS_ENV,
+    crate::models::security_floor_flags::REQUIRE_SIG_ENV,
+    crate::models::security_floor_flags::REQUIRE_NONCE_ENV,
+    crate::models::security_floor_flags::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+    crate::models::security_floor_flags::REQUIRE_POLICY_CURRENT_ENV,
     AppConfig::ENV_PERMISSIONS_MODE,
-    crate::daemon_runtime::ENV_GOVERNANCE_FAIL_OPEN,
+    crate::models::security_floor_flags::ENV_GOVERNANCE_FAIL_OPEN,
     crate::federation::identity::trust_bundle::TRUST_DOMAIN_ENV,
     crate::federation::shared_source::PEERS_ENV,
     crate::federation::outbound_scope::OUTBOUND_SCOPE_ENV,

@@ -82,11 +82,14 @@ fn mcp_dispatch_does_not_register_rule_mutation_tools() {
         "{}\n{}",
         std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/src/mcp/dispatch_wrappers.rs"
+            "/crates/ai-memory-mcp/src/dispatch_wrappers.rs"
         ))
         .expect("read mcp/dispatch_wrappers.rs"),
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/mcp/dispatch.rs"))
-            .expect("read mcp/dispatch.rs"),
+        std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/crates/ai-memory-mcp/src/dispatch.rs"
+        ))
+        .expect("read mcp/dispatch.rs"),
     );
 
     // The dispatch pattern is `"memory_rule_..." => handler(...)`.
@@ -252,7 +255,7 @@ fn governance_pre_action_oncelock_has_no_replace_api() {
     // / `.replace()` appears on the global.
     let body = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/governance/wire_check.rs"
+        "/crates/ai-memory-security/src/governance/wire_check.rs"
     ))
     .expect("read wire_check.rs");
 
@@ -300,7 +303,7 @@ fn governance_hooks_capture_consultation_connection_at_install_time_1017() {
     .expect("read daemon_runtime/serve_entry.rs");
     let body = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/hooks/governance_install.rs"
+        "/crates/ai-memory-engine/src/hooks/governance_install.rs"
     ))
     .expect("read hooks/governance_install.rs");
 
@@ -319,11 +322,11 @@ fn governance_hooks_capture_consultation_connection_at_install_time_1017() {
     for (hook_marker, next_item_marker) in [
         (
             "crate::storage::GOVERNANCE_PRE_WRITE.set(Box::new(",
-            "pub(crate) fn install_governance_pre_action_hook(",
+            "pub fn install_governance_pre_action_hook(",
         ),
         (
             "crate::governance::wire_check::GOVERNANCE_PRE_ACTION.set(Box::new(",
-            "pub(crate) fn governance_consultation_refusal_reason(",
+            "pub fn governance_consultation_refusal_reason(",
         ),
     ] {
         let install_idx = body.find(hook_marker).unwrap_or_else(|| {
@@ -438,7 +441,7 @@ fn governance_hooks_fail_closed_on_rule_consultation_error_1054() {
     // arm fails this pin.
     let body = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/hooks/governance_install.rs"
+        "/crates/ai-memory-engine/src/hooks/governance_install.rs"
     ))
     .expect("read hooks/governance_install.rs");
 
@@ -461,7 +464,7 @@ fn governance_hooks_fail_closed_on_rule_consultation_error_1054() {
     for (hook_marker, next_item_marker) in [
         (
             "crate::storage::GOVERNANCE_PRE_WRITE.set(Box::new(",
-            "pub(crate) fn install_governance_pre_action_hook(",
+            "pub fn install_governance_pre_action_hook(",
         ),
         (
             "crate::governance::wire_check::GOVERNANCE_PRE_ACTION.set(Box::new(",

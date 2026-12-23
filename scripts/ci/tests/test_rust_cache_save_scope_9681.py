@@ -174,7 +174,13 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                      "Patch applier and generator tests (#9965/#9982/#9983)",
                      "Decide the Check tiers (#8174)"),
         "lint": ("Configure mold linker (Linux)", "Check formatting", "Clippy",
-                 "Clippy (all targets, sal — cfg-stripped doc-lint class)"),
+                 "Clippy (all targets, sal — cfg-stripped doc-lint class)",
+                 "Clippy (ai-memory-a2a)", "Clippy (ai-memory-core)",
+                 "Clippy (ai-memory-security)", "Clippy (ai-memory-ml)",
+                 "Clippy (ai-memory-sal)", "Clippy (ai-memory-store-sqlite)",
+                 "Clippy (ai-memory-store-postgres)", "Clippy (ai-memory-federation)",
+                 "Clippy (ai-memory-engine)", "Clippy (ai-memory-mcp)",
+                 "Clippy (ai-memory-http)"),
         "build-script-vetting": ("Verify every custom-build package is ledgered",
                                  "Self-test (prove the gate is load-bearing)",
                                  "Shard partition and wiring unit tests (#6344)",
@@ -224,10 +230,23 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                         "Install cargo-nextest (#7259)",
                         "Private HF home (#9509)",
                         "Stage HF model cache (#9509)",
+                        "Test (ai-memory-a2a lib)",
+                        "Test (ai-memory-core lib)",
+                        "Test (ai-memory-security lib)",
+                        "Test (ai-memory-ml lib)",
+                        "Test (ai-memory-sal lib)",
+                        "Test (ai-memory-store-sqlite lib)",
+                        "Test (ai-memory-store-postgres lib)",
+                        "Test (ai-memory-federation lib)",
+                        "Test (ai-memory-engine lib)",
+                        "Test (ai-memory-mcp lib)",
+                        "Test (ai-memory-http lib)",
                         "Run lib tests (sal feature)", "Red cause summary (#9709)"),
         "vectorlite-feature": ("Configure mold linker (Linux)", "Clippy (vectorlite feature, all targets)",
+                               "Clippy (ai-memory-ml, vectorlite feature)",
                                "Install cargo-nextest (#7259)",
                                "Run vectorlite no-native-lib seam tests (#1860)",
+                               "Test (ai-memory-ml vectorlite lib)",
                                "Run config-precedence under vectorlite (#2256 feature-gated pin)",
                                "Red cause summary (#9709)"),
         "dockerfile-validate": (),
@@ -1578,7 +1597,12 @@ RESOLVED_PR_COMMANDS: dict[tuple[str, str, str], tuple[str | None, str]] = {
         ("report call: --no-clean reuses the first call's instrumented build, and --lib with the "
         "same features is a subset of --lib --tests")),
     ("coverage.yml", "coverage-shard",
-     'cargo llvm-cov report --locked --json --output-path "coverage/cov-shard-${{ matrix.shard }}.json"'): (
+     ('cargo llvm-cov report --locked '
+      '-p ai-memory -p ai-memory-a2a -p ai-memory-core -p ai-memory-engine '
+      '-p ai-memory-federation -p ai-memory-ffi -p ai-memory-http -p ai-memory-mcp '
+      '-p ai-memory-ml -p ai-memory-sal -p ai-memory-security '
+      '-p ai-memory-store-postgres -p ai-memory-store-sqlite -p ai-memory-test-support '
+      '--json --output-path "coverage/cov-shard-${{ matrix.shard }}.json"')): (
         None,
         "report-only: exports JSON from profraw + already-compiled instrumented binaries; builds nothing"),
 }

@@ -22,7 +22,7 @@
 //! (`forged_wire_attest_level_lands_claimed_preship_3x7`,
 //! `forged_write_signature_is_skipped_preship_3x7`,
 //! `invalid_rows_are_refused_not_persisted_preship_3x7` in
-//! `src/portability/import.rs`) against the archived lane.
+//! `crates/ai-memory-engine/src/portability/import.rs`) against the archived lane.
 //!
 //! Own test binary because the credential-screen mode is a process-global
 //! `OnceLock` (`set_screen_mode`, first-writer-wins): this suite seeds it to

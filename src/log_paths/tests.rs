@@ -70,6 +70,8 @@ fn the_probe_leaves_nothing_behind_and_succeeds_twice_4322() {
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
 }
 
+use std::path::PathBuf;
+
 use super::*;
 
 // Process-wide env lock + snapshot/restore `EnvGuard` are shared across all

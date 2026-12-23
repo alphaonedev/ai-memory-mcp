@@ -37,20 +37,20 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The adapter root file, relative to the crate root.
-pub const PG_ROOT_REL: &str = "src/store/postgres.rs";
+pub const PG_ROOT_REL: &str = "crates/ai-memory-store-postgres/src/postgres.rs";
 /// The adapter child-module directory, relative to the crate root.
-pub const PG_CHILD_DIR_REL: &str = "src/store/postgres";
+pub const PG_CHILD_DIR_REL: &str = "crates/ai-memory-store-postgres/src/postgres";
 
 /// Child modules that MUST be discovered. Pins the discovery itself: if the
 /// directory walk ever returned a subset, the scanners would silently stop
 /// seeing these bodies. `merge_inbound_4023.rs` is the module the #4023 move
 /// created; the rest are long-standing children that hold write paths.
 pub const EXPECTED_CHILDREN: &[&str] = &[
-    "src/store/postgres/merge_inbound_4023.rs",
-    "src/store/postgres/reown_3124.rs",
-    "src/store/postgres/federation_3075.rs",
-    "src/store/postgres/lifecycle_tx_3152.rs",
-    "src/store/postgres/swarm_rewind.rs",
+    "crates/ai-memory-store-postgres/src/postgres/merge_inbound_4023.rs",
+    "crates/ai-memory-store-postgres/src/postgres/reown_3124.rs",
+    "crates/ai-memory-store-postgres/src/postgres/federation_3075.rs",
+    "crates/ai-memory-store-postgres/src/postgres/lifecycle_tx_3152.rs",
+    "crates/ai-memory-store-postgres/src/postgres/swarm_rewind.rs",
 ];
 
 /// One adapter source file: crate-relative path (forward slashes) + LF text.
@@ -243,7 +243,7 @@ pub fn pg_adapter_sources() -> Vec<PgSource> {
     let mut dir_declared: BTreeSet<String> = BTreeSet::new();
     for d in &declared {
         if let Some(rel_attr) = &d.path_attr {
-            let rel = format!("src/store/{rel_attr}");
+            let rel = format!("crates/ai-memory-store-postgres/src/{rel_attr}");
             let text = read_lf(&crate_root().join(&rel));
             assert!(!text.trim().is_empty(), "pg_sources: {rel} is empty");
             out.push(PgSource { rel, text });

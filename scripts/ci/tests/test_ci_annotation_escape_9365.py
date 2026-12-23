@@ -1143,6 +1143,7 @@ SIBLING_SCRIPTS = {
     "scripts/ci/pg_pool_slot_exec.py": (),
     "scripts/ci/prune_corrupt_profraw.py": (),
     "scripts/ci/check_migrated_doc_gates.py": (),  # #10749 migrated pure-doc gates
+    "scripts/ci/check_docs_no_remote_origins.py": (),  # #10799 remote-origin docs gate
     "scripts/ci/prune_runner_artifacts.py": ("scripts/ci/shared_cargo_target.py",),
     "scripts/ci/sccache_env.py": ("scripts/ci/shared_cargo_target.py",),
     "scripts/ci/suite_budget.py": (),  # #9229 suite margin gate
@@ -1432,7 +1433,7 @@ class OsPlantNeverRuns(unittest.TestCase):
     def test_sibling_scripts_os_plant_table_9365(self):
         """Table over the 38 sibling scripts (31 on release/v1.0.0 + hf_home_private #9509 + prune_corrupt_profraw + check_migrated_doc_gates + 3 PgTestPool/cov-shard + layering_lint #10749/#7263): ``--help`` with an os.py plant equals the clean run."""
         scripts = (*SIBLING_SCRIPTS, "scripts/test/pg_isolated_binary.py")
-        self.assertEqual(len(scripts), 38)
+        self.assertEqual(len(scripts), 39)
         layout = SiblingLoadInvariant.layout
         for rel in scripts:
             for where in OS_PLANT_PLACES:
@@ -1605,6 +1606,8 @@ NON_GATE_LOAD_EXIT_CODES = {
     # 0 ok, 2 usage or a refused root. New in #9509 (no BASE row): the load runs before argparse and before any
     # directory or $GITHUB_ENV write
     "scripts/ci/hf_home_private.py": 3,
+    # 0 ok, 2 unsafe HTML refusal (#10798), 3 shared-module load refusal (#9365)
+    "scripts/render-a2a-integration.py": 3,
 }
 # The 3 scripts that load the shared module through the #9399 sibling loader (one checked loader per file): a failed
 # load of any kind ends the process with the same exit code as before and ONE fixed line on stderr, nothing on stdout
@@ -1624,6 +1627,7 @@ SIBLING_LOADER_EXIT_CODES = {
     "scripts/ci/pg_pool_slot_exec.py": 3,
     "scripts/ci/prune_corrupt_profraw.py": 3,
     "scripts/ci/check_migrated_doc_gates.py": 3,
+    "scripts/ci/check_docs_no_remote_origins.py": 3,
     # 0 ok, 2 usage. BASE; a missing attribute gave rc 1
     # "AttributeError: module 'workflow_annotation' has no attribute 'log_line'"
     "scripts/ci/prune_runner_artifacts.py": 3,
@@ -1699,6 +1703,7 @@ def sibling_work_argv(rel, fx):
                                            str(fx / "serial.txt"), "--out-dir", str(fx / "split-out")],
         "scripts/ci/prune_corrupt_profraw.py": ["--dir", str(fx / "missing-profraw")],
         "scripts/ci/check_migrated_doc_gates.py": ["--root", str(fx / "missing-root")],
+        "scripts/ci/check_docs_no_remote_origins.py": ["--docs-dir", str(fx / "missing-docs")],
         "scripts/ci/prune_runner_artifacts.py": ["--work-root", str(work), "--workspace", str(work / "ws"),
                                                  "--protected-root", str(fx / "protected"), "--dry-run"],
         "scripts/test/pg_isolated_binary.py": ["setup", "--emit-env", "--db", "ai_memory_9365"],
@@ -1775,7 +1780,7 @@ class SiblingLoadFailsClosed(unittest.TestCase):
     def test_failed_load_of_any_kind_fails_each_sibling_closed_9365(self):
         if os.geteuid() == 0:
             self.skipTest("root reads a mode-0 file")
-        self.assertEqual(len(NON_GATE_LOAD_EXIT_CODES), 21)
+        self.assertEqual(len(NON_GATE_LOAD_EXIT_CODES), 22)
         for rel in NON_GATE_LOAD_EXIT_CODES:
             for kind in SIBLING_LOAD_BREAKS:
                 for label, flags in PYTHON_FLAG_SETS:
@@ -1786,7 +1791,7 @@ class SiblingLoadFailsClosed(unittest.TestCase):
         """The 11 scripts on the #9399 loader: every kind, every flag set, the same exit code, one refusal line."""
         if os.geteuid() == 0:
             self.skipTest("root reads a mode-0 file")
-        self.assertEqual(len(SIBLING_LOADER_EXIT_CODES), 11)
+        self.assertEqual(len(SIBLING_LOADER_EXIT_CODES), 12)
         self.assertEqual(set(SIBLING_LOADER_REASONS), set(SIBLING_LOAD_BREAKS))
         for rel in SIBLING_LOADER_EXIT_CODES:
             for kind in SIBLING_LOAD_BREAKS:
@@ -2494,7 +2499,7 @@ STREAM_SCRIPTS = tuple(sorted(set(GATE_LOAD_EXIT_CODES) | set(NON_GATE_LOAD_EXIT
 STREAM_SHARED_CALLS = SHARED_FIELD_FUNCTIONS | {"safe_value", "render", "join", "end_group_line", "mask_line"}
 STREAM_NUMBER_CALLS = frozenset({"len", "int", "float", "round", "abs"})  # return a number for any argument
 STREAM_TRACE_DEPTH = 6
-STREAM_SCRIPT_COUNT = 56  # 46 on release/v1.0.0 + hf_home_private (#9509) + failure_injection (#7029) + prune_corrupt_profraw + setup_mold + check_migrated_doc_gates + 3 PgTestPool/cov-shard + consolidate_tests_codemod + layering_lint (#10749/#7263)
+STREAM_SCRIPT_COUNT = 58  # 46 on release/v1.0.0 + hf_home_private (#9509) + failure_injection (#7029) + prune_corrupt_profraw + setup_mold + check_migrated_doc_gates + 3 PgTestPool/cov-shard + consolidate_tests_codemod + layering_lint (#10749/#7263) + check_docs_no_remote_origins (#10799) + render-a2a-integration (#10798)
 STREAM_MODULE_VARS = frozenset({"wa"})  # the name every script binds the loaded module to
 # Runs before the shared module exists, so it cannot use it; each output is fixed text pinned by its own test:
 # prune_runner_tmp's floor check (VERSION_REFUSAL_AT_0F1EC1B7 cells) and load refusal (SiblingLoadFailsClosed, P1).

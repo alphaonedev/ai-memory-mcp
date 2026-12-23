@@ -1346,10 +1346,12 @@ fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
 /// calls `restore_link`.
 #[test]
 fn only_the_admin_import_reaches_restore_mode_10388() {
-    const LINK_RESTORE_RS: &str = "src/portability/link_restore.rs";
+    const LINK_RESTORE_RS: &str = "crates/ai-memory-engine/src/portability/link_restore.rs";
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    rust_sources(&root.join("src"), &mut files);
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(root) {
+        rust_sources(&ws_src, &mut files);
+    }
     let mut loop_callers = Vec::new();
     let mut import_rows_callers = Vec::new();
     let mut migrate_calls = 0_usize;
@@ -1372,7 +1374,7 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
             let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
             let line = text[line_start..].lines().next().unwrap_or_default().trim();
             let call = &text[at..text.len().min(at + 200)];
-            let in_migrate_phase = rel == "src/migrate.rs"
+            let in_migrate_phase = rel == "crates/ai-memory-store-sqlite/src/migrate.rs"
                 && phase_links.is_some_and(|(start, end)| at > start && at < end)
                 && call
                     .split_once(')')
@@ -1381,10 +1383,7 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
                 migrate_calls += 1;
             }
             let forwards = text[..at].trim_end().ends_with("self.inner");
-            let allowed = rel == LINK_RESTORE_RS
-                || forwards
-                || in_migrate_phase
-                || rel == "src/store/mod_tests/trait_defaults_extended_tests.rs";
+            let allowed = rel == LINK_RESTORE_RS || forwards || in_migrate_phase;
             assert!(
                 allowed,
                 "{rel}: `{line}` reaches restore mode outside the admin import"
@@ -1396,7 +1395,8 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
                 let is_def_site = fn_def
                     && (rel == LINK_RESTORE_RS
                         || (name == "restore_links_on_conn("
-                            && rel == "src/storage/portability_link_restore_sqlite.rs"));
+                            && rel
+                                == "crates/ai-memory-store-sqlite/src/storage/portability_link_restore_sqlite.rs"));
                 if !is_def_site {
                     loop_callers.push((rel.clone(), at));
                 }
@@ -1417,8 +1417,8 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
         !loop_callers.is_empty(),
         "the admin import no longer calls the link loops"
     );
-    let admin =
-        std::fs::read_to_string(root.join("src/handlers/admin/import.rs")).expect("admin.rs");
+    let admin = std::fs::read_to_string(root.join("crates/ai-memory-http/src/admin/import.rs"))
+        .expect("admin.rs");
     let start = admin
         .find("pub async fn import_memories(")
         .expect("import_memories");
@@ -1429,8 +1429,10 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
         .find("require_admin(&app, &headers, \"import_memories\")")
         .map(|i| start + i)
         .expect("import_memories keeps its require_admin gate");
-    let sqlite = std::fs::read_to_string(root.join("src/store/sqlite/quarantine_archive.rs"))
-        .expect("quarantine_archive.rs");
+    let sqlite = std::fs::read_to_string(
+        root.join("crates/ai-memory-store-sqlite/src/sqlite/quarantine_archive.rs"),
+    )
+    .expect("quarantine_archive.rs");
     let sqlite_import_start = sqlite
         .find("async fn import_rows_impl(")
         .expect("SqliteStore::import_rows_impl");
@@ -1440,7 +1442,7 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
         .map_or(sqlite.len(), |i| sqlite_import_start + 1 + i);
     let mut sqlite_import_calls = 0_usize;
     for (rel, at) in &loop_callers {
-        if rel == "src/store/sqlite/quarantine_archive.rs" {
+        if rel == "crates/ai-memory-store-sqlite/src/sqlite/quarantine_archive.rs" {
             assert!(
                 *at > sqlite_import_start && *at < sqlite_import_end,
                 "a link loop call in sqlite.rs sits outside SqliteStore::import_rows"
@@ -1449,7 +1451,7 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
             continue;
         }
         assert_eq!(
-            rel, "src/handlers/admin/import.rs",
+            rel, "crates/ai-memory-http/src/admin/import.rs",
             "a link loop is called outside the admin import"
         );
         assert!(
@@ -1464,7 +1466,7 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
         );
         for (rel, at) in &import_rows_callers {
             assert_eq!(
-                rel, "src/handlers/admin/import.rs",
+                rel, "crates/ai-memory-http/src/admin/import.rs",
                 "import_rows (which restores links) is called outside the admin import"
             );
             assert!(

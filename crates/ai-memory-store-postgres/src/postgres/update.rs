@@ -1,0 +1,549 @@
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+
+impl PostgresStore {
+    /// v0.7.0 Provenance Gap 1 (issue #884) — optimistic-concurrency
+    /// aware update. Postgres twin of
+    /// [`crate::storage::update_with_expected_version`].
+    ///
+    /// When `expected_version` is `Some(v)`, the update fails with a
+    /// typed [`crate::storage::VersionConflict`] error if the stored
+    /// row's `version` is not equal to `v`. When `None`, the legacy
+    /// last-write-wins behaviour is preserved (still bumps `version`
+    /// on success). On a successful mutation the row's `version` is
+    /// monotonically incremented; the new value is observable on the
+    /// subsequent read.
+    ///
+    /// Atomicity: the version gate is asserted inside the UPDATE
+    /// WHERE clause AND re-checked on a 0-rows-affected outcome so
+    /// a racing writer that slipped in between client read + server
+    /// update still fails CONFLICT.
+    ///
+    /// # Errors
+    ///
+    /// * [`crate::storage::VersionConflict`] — when `expected_version`
+    ///   is `Some` and the stored value has drifted (surfaced as
+    ///   `StoreError::IntegrityFailed` whose detail starts with
+    ///   `VersionConflict:`).
+    /// * `StoreError::NotFound` — when no live memory matches `id`.
+    /// * `StoreError::PermissionDenied` — when `ctx` does not own the
+    ///   row (#1628; same gate as [`MemoryStoreCore::update`]).
+    /// * `StoreError::BackendUnavailable` — on SQL failure.
+    pub async fn update_with_expected_version(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+        patch: UpdatePatch,
+        expected_version: Option<i64>,
+    ) -> StoreResult<i64> {
+        // Wave-2 B8 — If-Match HTTP + auto_tag_worker write this
+        // path; sqlite `update` gates (ERRORS-09).
+        self.gate_record_stop().await?;
+        // #1641 — bounded gate-CAS retry. The governance pre-write
+        // gate evaluates a pre-read snapshot; the UPDATE re-asserts
+        // the snapshot's version atomically (see the $11 bind). For
+        // last-write-wins callers (expected_version=None) a lost race
+        // re-reads + RE-GATES instead of erroring, preserving their
+        // semantics while guaranteeing the gate evaluated the row
+        // that was actually replaced. Explicit If-Match callers keep
+        // exactly-one-winner semantics (no retry).
+        // #1726 / #3152 — the optional lifecycle transition travels in
+        // `patch` and is applied INSIDE each attempt's transaction, so the
+        // If-Match path enforces the transition machine in the same commit.
+        const MAX_GATE_RETRIES: usize = 3;
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            match self
+                .update_with_expected_version_once(ctx, id, patch.clone(), expected_version)
+                .await?
+            {
+                Some(new_version) => return Ok(new_version),
+                None => {
+                    // 0 rows: row vanished or version drifted.
+                    let observed: Option<(i64,)> =
+                        sqlx::query_as("SELECT version FROM memories WHERE id = $1")
+                            .bind(id)
+                            .fetch_optional(&self.pool)
+                            .await
+                            .map_err(|e| to_store_err("re-read version on conflict", e))?;
+                    let Some((cur,)) = observed else {
+                        return Err(StoreError::NotFound { id: id.to_string() });
+                    };
+                    if let Some(exp) = expected_version {
+                        return Err(StoreError::IntegrityFailed {
+                            detail: format!(
+                                "VersionConflict: memory {id} expected_version={exp} but stored version={cur}"
+                            ),
+                        });
+                    }
+                    if attempt >= MAX_GATE_RETRIES {
+                        return Err(StoreError::IntegrityFailed {
+                            detail: format!(
+                                "VersionConflict: memory {id} mutated concurrently on every                                  gate-CAS attempt ({MAX_GATE_RETRIES}); last stored version={cur}"
+                            ),
+                        });
+                    }
+                    // loop: re-read + re-gate on the fresh row.
+                }
+            }
+        }
+    }
+
+    /// v1.0.0 R19/A3 (#1948, decision `560c8007`) — system-only RAW
+    /// dequarantine (postgres twin of [`crate::storage::dequarantine`]);
+    /// the body of the [`MemoryStore::dequarantine`] trait impl below. Clears
+    /// a [`crate::models::LifecycleState::Quarantined`] row back to
+    /// [`crate::models::LifecycleState::Open`] via a raw UPDATE that bypasses
+    /// the transition gate (`Quarantined` is terminal + absent from
+    /// `can_transition_to`). The `AND lifecycle_state = 'quarantined'` guard
+    /// makes it idempotent and a no-op on non-quarantined rows.
+    ///
+    /// # Errors
+    /// [`StoreError::BackendUnavailable`] on any sqlx error.
+    pub(super) async fn dequarantine_raw(&self, id: &str) -> StoreResult<bool> {
+        // Wave-2 B8 — sqlite `dequarantine` gates; this inner is reached
+        // from the trait method AND from other pg callers (ERRORS-09).
+        self.gate_record_stop().await?;
+        // #9150 — lift only a row whose stored attest level is
+        // `agent_attested` (sqlite twin: `crate::storage::dequarantine`).
+        let res = sqlx::query(
+            "UPDATE memories SET lifecycle_state = $1, updated_at = NOW(), version = version + 1 \
+             WHERE id = $2 AND lifecycle_state = $3 AND metadata->>$4 = $5",
+        )
+        .bind(ai_memory_core::models::LifecycleState::Open.as_str())
+        .bind(id)
+        .bind(ai_memory_core::models::LifecycleState::Quarantined.as_str())
+        .bind(ai_memory_core::models::field_names::ATTEST_LEVEL)
+        .bind(ai_memory_security::identity::verify::AttestLevel::AgentAttested.as_str())
+        .execute(&self.pool)
+        .await
+        .map_err(|e| to_store_err("dequarantine", e))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// #1641 — single gate-CAS attempt. Returns `Ok(Some(new_version))`
+    /// on success, `Ok(None)` when the guarded UPDATE matched 0 rows
+    /// (version drifted / row vanished — the caller decides retry vs
+    /// typed conflict).
+    pub(super) async fn update_with_expected_version_once(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+        patch: UpdatePatch,
+        expected_version: Option<i64>,
+    ) -> StoreResult<Option<i64>> {
+        // Wave-2 B8 — inner CAS attempt of If-Match update (ERRORS-09).
+        self.gate_record_stop().await?;
+        // #3152 — captured before the binds below move `patch` (Copy).
+        let lifecycle_target = patch.lifecycle_state;
+        // Pre-read the current version so a CONFLICT carries the
+        // observed-current value in the typed error; the UPDATE re-asserts
+        // that VERSION (the $11 bind) — it carries no ownership predicate.
+        // Ownership is held instead by the in-tx gate's row lock (#3953).
+        // #1451 (SEC, HIGH) — fetch the governance-relevant columns
+        // alongside `version` so the pre-write hook can evaluate the
+        // POST-MERGE row before the UPDATE (parity with the SQLite
+        // backend and the insert/supersede PG paths).
+        // #1725 — the prior-content archive + the in-place UPDATE run in
+        // ONE transaction so a version-conflict UPDATE (0 rows) rolls the
+        // archive snapshot back, leaving no orphan archived_memories row.
+        // `content` is fetched so the content-change detection matches the
+        // sqlite path byte-for-byte (a metadata-only patch must not
+        // archive).
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("begin update tx", e))?;
+        // #1628 — caller-owns write gate, mirroring the trait `update`
+        // (#1412); admin paths skip via `ctx.bypass_visibility`. #3953 — on
+        // the write tx, BEFORE the version pre-read: its `FOR UPDATE` holds
+        // the row to commit, so no re-own can land between gate and UPDATE.
+        Self::assert_caller_owns_for_mutation_on(
+            &mut *tx,
+            ctx,
+            id,
+            "update",
+            REASON_UNSTAMPED_TENANT_WRITE,
+            false,
+        )
+        .await?;
+        let current_row: Option<(
+            i64,
+            String,
+            String,
+            String,
+            String,
+            serde_json::Value,
+            String,
+        )> = sqlx::query_as(
+            // #4034 — FOR UPDATE: the merge below is composed from this read,
+            // so the row is held until commit (the owner gate may be bypassed).
+            "SELECT version, namespace, tier, title, memory_kind, metadata, content \
+                 FROM memories WHERE id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("read memories row for update gate", e))?;
+        let Some((current, cur_ns, cur_tier, cur_title, cur_kind, cur_meta, cur_content)) =
+            current_row
+        else {
+            return Err(StoreError::NotFound { id: id.to_string() });
+        };
+        // #1823 G6 — capture the COW SUPERSEDE leaf's identity fields now,
+        // before the governance builder below consumes `cur_meta` / `cur_ns`.
+        let leaf_agent_id = cur_meta
+            .get("agent_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        // v1.0.0 #2383 (N1) — the at-rest seal key must be the agent id the row
+        // RETAINS. The metadata SET clause below overlays the STORED row's
+        // provenance keys on top of a whole-object patch (existing-wins), so a
+        // patch that carries a different `agent_id` — or omits it entirely —
+        // must NOT change which per-agent key the ciphertext is sealed to.
+        // Captured here before the governance builder consumes `cur_meta`.
+        let retained_seal_agent_id = metadata_agent_id_slot(&cur_meta).map(str::to_string);
+        let leaf_ns = cur_ns.clone();
+
+        // Pre-check (cheap fast-path); the atomic re-check below is
+        // the load-bearing guard.
+        if let Some(expected) = expected_version
+            && expected != current
+        {
+            return Err(StoreError::IntegrityFailed {
+                detail: format!(
+                    "VersionConflict: memory {id} expected_version={expected} but stored version={current}"
+                ),
+            });
+        }
+
+        // #1725 — compute the content-change flag BEFORE the governance
+        // `governed` builder below moves `cur_title`. Mirrors the sqlite
+        // `content_changed` (title OR content differs); a metadata / tag /
+        // priority patch leaves both untouched and so archives nothing.
+        let content_changed = patch
+            .title
+            .as_deref()
+            .is_some_and(|t| t != cur_title.as_str())
+            || patch
+                .content
+                .as_deref()
+                .is_some_and(|c| c != cur_content.as_str());
+
+        // #3420 (security-high) — decide the attestation this row is ENTITLED
+        // to, BEFORE the governance builder consumes `cur_meta` / `cur_ns` /
+        // `cur_title`. `title` / `content` / `namespace` all sit INSIDE the
+        // signed `SignableWrite` envelope, while #3015 preserves
+        // `metadata.attest_level` / `metadata.write_signature` across the
+        // patch — so an unreconciled update persisted `agent_attested` beside a
+        // signature that can never again be re-derived from the row. The
+        // decision is the SAME shared funnel the sqlite twin uses.
+        let attest_entitled = ai_memory_security::identity::attest::entitled_update_attestation(
+            &cur_meta,
+            ai_memory_security::identity::attest::SignedEnvelopeFields {
+                agent_id: leaf_agent_id.as_deref().unwrap_or(""),
+                namespace: &cur_ns,
+                title: &cur_title,
+                kind: &cur_kind,
+                created_at: PG_CREATED_AT_NOT_PATCHABLE,
+                content: &cur_content,
+            },
+            ai_memory_security::identity::attest::SignedEnvelopeFields {
+                agent_id: leaf_agent_id.as_deref().unwrap_or(""),
+                namespace: patch.namespace.as_deref().unwrap_or(cur_ns.as_str()),
+                title: patch.title.as_deref().unwrap_or(cur_title.as_str()),
+                kind: &cur_kind,
+                created_at: PG_CREATED_AT_NOT_PATCHABLE,
+                content: patch.content.as_deref().unwrap_or(cur_content.as_str()),
+            },
+        );
+        // The blob the SQL `metadata` CASE below will land is exactly
+        // `patch.metadata` when supplied (with only the reserved provenance
+        // keys overlaid — the attestation keys are NOT in that reserved set)
+        // and the stored blob otherwise; that is precisely `governed.metadata`.
+        let attest_post_merge = patch.metadata.clone().unwrap_or_else(|| cur_meta.clone());
+        let attest_needs_reconcile =
+            ai_memory_security::identity::attest::apply_entitled_attestation(
+                &attest_post_merge,
+                &attest_entitled,
+            )
+            .is_some();
+        let attest_downgrade = attest_entitled.is_downgrade_from(&cur_meta);
+
+        // #1451 — consult GOVERNANCE_PRE_WRITE on the post-merge row.
+        // Mirror the SQLite tier-downgrade protection so the gate sees
+        // the tier that will actually be written (Long never downgrades;
+        // Mid never downgrades to Short).
+        let existing_tier = Tier::from_str(&cur_tier).unwrap_or(Tier::Long);
+        let effective_tier = match (patch.tier.as_ref(), existing_tier) {
+            (Some(_), Tier::Long) => Tier::Long,
+            (Some(Tier::Short), Tier::Mid) => Tier::Mid,
+            (Some(req), _) => req.clone(),
+            (None, existing) => existing,
+        };
+        let governed = Memory {
+            namespace: patch.namespace.clone().unwrap_or(cur_ns),
+            tier: effective_tier,
+            title: patch.title.clone().unwrap_or(cur_title),
+            memory_kind: ai_memory_core::models::MemoryKind::from_str(&cur_kind)
+                .unwrap_or_default(),
+            metadata: patch.metadata.clone().unwrap_or(cur_meta),
+            ..Memory::default()
+        };
+        // #2060 — TRACT covenant clause 2: authorship-immutability gate,
+        // postgres twin of the sqlite `update_with_expected_version` check.
+        // `leaf_agent_id` was captured above BEFORE `cur_meta` was moved
+        // into `governed`, so it still reflects the row's PRE-update
+        // authorship; `patch.metadata` is the caller's raw, unmerged patch.
+        // #2106 review item 3 — runs BEFORE the governance hook to match the
+        // sqlite ordering (authorship-then-governance) so a write that trips
+        // BOTH surfaces the SAME refusal reason on either backend.
+        consult_authorship_immutable_gate_pg(
+            leaf_agent_id.as_deref(),
+            patch.metadata.as_ref(),
+            &leaf_ns,
+        )?;
+        consult_governance_pre_write_pg(&governed)?;
+
+        // #228 Commit B — at-rest content encryption (postgres in-place
+        // update parity). Seal the effective NEW content (the patch's
+        // content when supplied, else the stored content) to the per-agent
+        // key when enabled; the UPDATE then writes the placeholder into
+        // `content` and the ciphertext into `encrypted_envelope`. When
+        // disabled (default), seal is None: the COALESCE keeps the patch's
+        // plaintext (or the stored value) AND the envelope is set to NULL,
+        // clearing any stale ciphertext — byte-identical to the pre-wiring
+        // path where the column was always NULL. agent_id resolves from the
+        // patch metadata when supplied, else the stored row's metadata
+        // (`governed.metadata` is exactly that merge). Both `content` and
+        // `encrypted_envelope` are SET together so they never desync.
+        let upd_effective_content: &str = patch.content.as_deref().unwrap_or(cur_content.as_str());
+        // #2383 (N1) — retained identity (stored row wins), falling back to the
+        // patch only when the stored row carries no `agent_id` key at all.
+        let upd_agent_id = retained_seal_agent_id
+            .as_deref()
+            .unwrap_or_else(|| metadata_agent_id_slot(&governed.metadata).unwrap_or_default());
+        let upd_sealed =
+            seal_content_guarded(&mut *tx, upd_effective_content, upd_agent_id).await?;
+        // When sealing, write the placeholder verbatim into `content`
+        // (Some); when not sealing, bind None so the SQL COALESCE keeps the
+        // patch-or-stored plaintext exactly as before.
+        let upd_content_bind: Option<String> = upd_sealed
+            .as_ref()
+            .map(|(_, ph)| ph.clone())
+            .or_else(|| patch.content.clone());
+        let upd_encrypted_envelope: Option<Vec<u8>> =
+            upd_sealed.as_ref().map(|(env, _)| env.clone());
+
+        // #1725 — snapshot the prior content BEFORE the in-place UPDATE
+        // overwrites it, under archive_reason='in_place_edit', SAME
+        // memory_id (no fork). DELETE+INSERT mirrors sqlite's
+        // `INSERT OR REPLACE`, keeping the MOST-RECENT pre-edit snapshot
+        // (the "immediately-prior content"). The per-id archive slot holds
+        // ONE pre-image regardless of reason: a `federation_merge` snapshot
+        // of this id (written by src/store/postgres/merge_inbound_4023.rs:219, the
+        // #1773/#3961 same-id lane, and by the title-slot lane at
+        // postgres.rs ~25062, #4206) can occupy it, so this DELETE may
+        // remove that record too. The newest pre-image is the one kept;
+        // per-reason retention is tracked under #6048. Runs inside the tx;
+        // a 0-row UPDATE below rolls it back.
+        if content_changed {
+            sqlx::query(SQL_DELETE_ARCHIVED_MEMORY_BY_ID)
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("clear prior archive record for this id", e))?;
+            sqlx::query(SQL_ARCHIVE_SNAPSHOT_LIVE_ROW)
+                .bind(id)
+                .bind(ai_memory_core::models::field_names::ARCHIVE_REASON_IN_PLACE_EDIT)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("archive prior content in_place_edit", e))?;
+        }
+
+        // #4218 — checked: a counter at the i64 edge fails the update cleanly
+        // (the tx rolls back on drop) instead of panicking in debug / wrapping
+        // to a negative version in release.
+        let new_version = current
+            .checked_add(1)
+            .ok_or_else(|| StoreError::IntegrityFailed {
+                detail: format!("version counter exhausted for memory {id} (#4218)"),
+            })?;
+        let (clear_expires_at, patch_expires_at) =
+            pg_patch_expires_at(patch.expires_at.as_deref())?;
+        // v0.7.0 Provenance Gap 2 (#906) — source_uri ($10) follows
+        // COALESCE semantics so a patch that omits source_uri leaves
+        // the stored value alone. The expected_version gate is shifted
+        // to $11.
+        let rows_affected = sqlx::query(
+            "UPDATE memories SET
+                title = COALESCE($2, title),
+                content = COALESCE($3, content),
+                -- #228 Commit B / #2292 — at-rest envelope, moved in LOCKSTEP
+                -- with `content` via the SAME `$3 IS NULL` predicate. A
+                -- content-bearing patch ($3 = sealed placeholder when on /
+                -- plaintext when off) sets $13 (sealed ciphertext when on, NULL
+                -- when off — clearing a stale envelope so the two never
+                -- desync). #2292 FIX: a metadata-only patch ($3 IS NULL) now
+                -- leaves the existing envelope UNTOUCHED. Pre-#2292 this was an
+                -- UNCONDITIONAL = $13: on a metadata-only update under an
+                -- enabled gate, upd_effective_content was the raw empty-string
+                -- placeholder, seal_content of an empty string returned None,
+                -- $13 bound NULL, and the sealed envelope was DESTROYED so
+                -- get() returned an empty string for a still-encrypted row
+                -- (silent data loss). The trait update funnel uses the
+                -- IDENTICAL guard so the two paths match.
+                encrypted_envelope = CASE WHEN $3 IS NULL THEN encrypted_envelope ELSE $13 END,
+                tier = CASE
+                    WHEN $4::TEXT IS NULL THEN tier
+                    WHEN tier_rank($4::TEXT) >= tier_rank(tier) THEN $4::TEXT
+                    ELSE tier
+                END,
+                namespace = COALESCE($5, namespace),
+                tags = COALESCE($6, tags),
+                priority = COALESCE($7, priority),
+                confidence = COALESCE($8, confidence),
+                metadata = CASE
+                    WHEN $9::JSONB IS NULL THEN metadata
+                    -- #1784 — overlay the existing row's immutable provenance
+                    -- keys (agent_id + consolidation derived_from /
+                    -- consolidated_from_agents) on top of the patch so a
+                    -- whole-object metadata update can't silently drop them.
+                    ELSE ($9::JSONB || (
+                        SELECT COALESCE(jsonb_object_agg(prov.k, prov.v), '{}'::jsonb)
+                        FROM jsonb_each(metadata) AS prov(k, v)
+                        -- #2941 — reserved set, lockstep-gated on crate::RESERVED_UPSERT_METADATA_KEYS.
+                        WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')
+                    ))
+                END,
+                source_uri = COALESCE($10, source_uri),
+                -- v1.0.0 #1834 — opt-in claim-bitemporal valid_until patch
+                -- ($14). valid_from is IMMUTABLE (absent from this SET), so the
+                -- genesis assertion instant is always preserved. TEXT RFC3339.
+                valid_until = COALESCE($14, valid_until),
+                -- #1628/#1626/#3230 — If-Match PUTs route through this
+                -- method on postgres, so it must mirror the trait `update`'s
+                -- expires_at semantics including the #1626 tier→long
+                -- coupling keyed on the EFFECTIVE tier (sqlite
+                -- `update_with_expected_version` + upsert
+                -- `EXCLUDED.tier = 'long' OR memories.tier = 'long'`).
+                -- Stored-long is sticky (`tier_rank` CASE above never
+                -- downgrades), so a PATCH that supplies expires_at without
+                -- changing tier must still NULL expiry — otherwise GC
+                -- reaps a documented-permanent row (#3230 CRITICAL).
+                expires_at = CASE
+                    WHEN $4::TEXT = 'long' OR tier = 'long' OR $16::BOOLEAN THEN NULL
+                    ELSE COALESCE($12, expires_at)
+                END,
+                updated_at = NOW(),
+                version = version + 1,
+                -- #8907 / #8948 — the document changed ($15): the OLD
+                -- document's vector goes (sqlite twin in
+                -- `update_with_expected_version`); the caller re-embeds or
+                -- reports the write degraded.
+                embedding = CASE WHEN $15::BOOLEAN THEN NULL ELSE embedding END,
+                embedding_space = CASE WHEN $15::BOOLEAN THEN NULL ELSE embedding_space END
+             WHERE id = $1
+               AND ($11::BIGINT IS NULL OR version = $11::BIGINT)",
+        )
+        .bind(id)
+        .bind(patch.title)
+        .bind(upd_content_bind)
+        .bind(patch.tier.as_ref().map(Tier::as_str))
+        .bind(patch.namespace)
+        .bind(
+            patch
+                .tags
+                .map(serde_json::to_value)
+                .transpose()
+                .map_err(|e| StoreError::IntegrityFailed {
+                    detail: format!("serialize tags patch: {e}"),
+                })?,
+        )
+        .bind(patch.priority)
+        .bind(patch.confidence)
+        .bind(patch.metadata)
+        .bind(patch.source_uri)
+        // #1641 — $11 ALWAYS carries a version guard: the caller's
+        // expected_version when supplied, else the pre-read `current`.
+        // The governance gate above evaluated the pre-read row; an
+        // unguarded UPDATE could land on a row that mutated in the
+        // SELECT→UPDATE window (gate evaluated stale state). With
+        // #1632 every mutation bumps `version`, so version-CAS is a
+        // complete change detector for governance-relevant fields.
+        .bind(expected_version.unwrap_or(current))
+        // #1628 / #10415 — expires_at ($12) + explicit clear flag ($16).
+        .bind(patch_expires_at)
+        // #228 Commit B — encrypted_envelope ($13): sealed ciphertext when
+        // encryption is on, NULL when off (paired with the $3 content).
+        .bind(upd_encrypted_envelope)
+        // v1.0.0 #1834 — valid_until COALESCE slot ($14); TEXT RFC3339,
+        // canonicalized to the fixed UTC rendering (pre-ship 3x7).
+        .bind(ai_memory_core::validate::canonical_valid_time_opt(
+            patch.valid_until.as_deref(),
+        ))
+        .bind(content_changed)
+        .bind(clear_expires_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("update_with_expected_version", e))?
+        .rows_affected();
+
+        if rows_affected == 0 {
+            // #1641 — the caller (the retry wrapper) owns the
+            // drift-vs-vanished disposition. #1725 — rolling the tx back
+            // reverts the prior-content archive so a version-conflict (or
+            // a vanished row) leaves no orphan archived_memories snapshot.
+            tx.rollback()
+                .await
+                .map_err(|e| to_store_err("rollback update tx", e))?;
+            return Ok(None);
+        }
+        // #3420 — land the substrate-ENTITLED attestation in the SAME
+        // transaction as the update it belongs to. Skipped entirely when the
+        // blob the SET clause just wrote already carries exactly that pair
+        // (the overwhelmingly common path); a failure propagates so the tx
+        // rolls back rather than committing a row whose asserted attestation
+        // outlives the envelope it was minted over.
+        if attest_needs_reconcile {
+            tracing::warn!(
+                memory_id = %id,
+                downgrade = attest_downgrade,
+                "update reconciled the row's attestation: the persisted \
+                 attest_level/write_signature are the substrate-entitled pair for the \
+                 post-update signed envelope, not the caller-supplied or stale ones (#3420)"
+            );
+            pg_apply_entitled_attestation_in_tx(&mut tx, id, &attest_entitled).await?;
+        }
+        // APPEND-ONLY-SANCTIONED (#1823 G6) — COW SUPERSEDE: the in-place
+        // content UPDATE (same id) is the path-a supersede; prior content
+        // lives in the in_place_edit archive snapshot above, never in the
+        // leaf. Append ONE identity-only SUPERSEDE leaf in this tx.
+        pg_emit_revision_leaf_if_enabled(
+            &mut tx,
+            id,
+            ai_memory_security::revisions::RecordKind::Supersede,
+            Some(current),
+            &leaf_ns,
+            leaf_agent_id.as_deref(),
+            &chrono::Utc::now().to_rfc3339(),
+        )
+        .await
+        .map_err(|e| to_store_err(CTX_APPEND_SUPERSEDE_LEAF, e))?;
+        // #1726 / #3152 — the lifecycle transition joins THIS transaction:
+        // an illegal edge rolls the patch back with it, and the returned
+        // version counts the transition's bump too.
+        #[cfg(any(test, feature = "test-support"))]
+        crate::durability::test_in_tx_fault::patched_before_lifecycle(id);
+        let transitioned =
+            lifecycle_tx_3152::apply_lifecycle_patch_in_tx(&mut tx, id, lifecycle_target).await?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("commit update tx", e))?;
+        Ok(Some(new_version + i64::from(transitioned)))
+    }
+}

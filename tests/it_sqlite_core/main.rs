@@ -25,6 +25,10 @@ mod pathpin;
 mod signed_pull;
 
 #[allow(unused_imports)]
+#[path = "../common/sandboxed_child.rs"]
+mod sandboxed_child;
+
+#[allow(unused_imports)]
 #[path = "../common/staged_models.rs"]
 mod staged_models;
 
@@ -43,6 +47,8 @@ mod calibration_t0;
 #[allow(clippy::doc_markdown, clippy::too_many_lines)]
 mod capture_turn_security_integrity;
 mod codeql_cleartext_msgs_6581_6587;
+mod config_sections_cross_crate;
+mod core_cross_crate_tests;
 mod cov1100_backfill;
 #[cfg(feature = "sal")]
 #[allow(clippy::redundant_closure_for_method_calls)]
@@ -91,6 +97,8 @@ mod embedding_backfill_batch;
 #[allow(clippy::doc_markdown)]
 mod entrypoint_toml_escape_3197;
 mod epoch_apply_s5;
+mod errors_arch_9_slug_tests;
+mod errors_core_tests;
 mod ffi_version_arch_10;
 mod file_sink_warn_3650;
 mod harness_integration;
@@ -210,12 +218,14 @@ mod round2_f18_dup_threshold;
 #[allow(clippy::doc_markdown, clippy::manual_let_else)]
 mod round2_f6_llm;
 mod round2_f8_enforce_default;
+#[cfg(feature = "sal")]
+mod sal_notify_hooks_tests;
+#[cfg(feature = "sal")]
 #[allow(
     clippy::doc_markdown,
     clippy::missing_panics_doc,
     clippy::too_many_lines
 )]
-#[cfg(feature = "sal")]
 mod sal_parity_batch_atomicity_3181;
 #[allow(
     clippy::doc_markdown,
@@ -224,9 +234,12 @@ mod sal_parity_batch_atomicity_3181;
 )]
 #[cfg(feature = "sal")]
 mod sal_parity_failopen_reads_3182;
+#[cfg(feature = "sal")]
+mod sal_trait_defaults_tests;
 mod security_profile_prerun_2386;
 #[allow(clippy::missing_panics_doc, clippy::uninlined_format_args)]
 mod silent_discard_observability_2427_2596;
+mod sizes_tests;
 mod sqlite_integrity_call_site_gate_3510;
 #[cfg(feature = "sal")]
 #[allow(
@@ -236,6 +249,7 @@ mod sqlite_integrity_call_site_gate_3510;
 )]
 mod sqlite_store_wal_pool_concurrency_10749;
 mod sqlite_write_txn_immediate_gate_5084;
+mod stop_signal_tests;
 mod storage_chain_fbl;
 #[allow(clippy::needless_update)]
 #[allow(
@@ -296,8 +310,12 @@ mod store_synthesis_error_paths;
 #[allow(clippy::needless_update)]
 mod tier_fail_closed_3130;
 mod tracing_capture_isolation_4090;
+mod txn_immediate_5084_cli_tests;
+#[cfg(feature = "sal")]
+mod update_atomicity_3152;
 #[cfg(feature = "vectorlite")]
 mod vectorlite_1860;
+mod visibility_cross_crate_tests;
 mod write_receipt_models_3555;
 mod write_receipts_3555;
 #[cfg(feature = "sal")]

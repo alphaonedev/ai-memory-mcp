@@ -31,8 +31,8 @@ const LEGACY_FIELDS: &[&str] = &[
 
 #[test]
 fn doc_6_every_legacy_field_has_a_deprecated_attribute() {
-    let src =
-        fs::read_to_string("src/config/app_config.rs").expect("read src/config/app_config.rs");
+    let src = fs::read_to_string("crates/ai-memory-security/src/config/app_config.rs")
+        .expect("read crates/ai-memory-security/src/config/app_config.rs");
 
     // Scope: the AppConfig struct body. Bound the search to the
     // first `pub struct AppConfig {` … matching `}` block so we

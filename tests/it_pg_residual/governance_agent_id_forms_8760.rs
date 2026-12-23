@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 
 use ai_memory::config::{FeatureTier, PermissionsMode, ResolvedScoring, ResolvedTtl};
 use ai_memory::governance::{
-    Decision, Op, PermissionContext, PermissionRule, Permissions, RuleDecision,
+    Decision, Op, PermissionContext, PermissionRule, RuleDecision,
     clear_active_permission_rules_for_test, set_active_permission_rules,
 };
 use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
@@ -275,7 +275,12 @@ fn evaluate(rules: &[PermissionRule], namespace: &str, caller: &str) -> Decision
         agent_id: caller.to_string(),
         payload: json!({}),
     };
-    Permissions::evaluate_with(&ctx, &[], rules, PermissionsMode::Enforce)
+    ai_memory::hooks::permission_eval::evaluate_permissions_with(
+        &ctx,
+        &[],
+        rules,
+        PermissionsMode::Enforce,
+    )
 }
 
 fn assert_cell(rules: &[PermissionRule], cell: &Cell, caller: &str) {

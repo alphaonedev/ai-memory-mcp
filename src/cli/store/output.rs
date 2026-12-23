@@ -25,7 +25,7 @@ pub(super) fn write_response(
         // DB's truth. Unconditional: an unverified write never reaches here.
         let mut j = serde_json::to_value(persisted)?;
         j["id"] = serde_json::json!(actual_id);
-        crate::write_receipt::WriteDurability::sqlite(conn)?.attach(&mut j)?;
+        crate::storage::connection::synchronous::sqlite_write_durability(conn)?.attach(&mut j)?;
         let filtered: Vec<&String> = contradictions
             .iter()
             .filter(|c| c.id != actual_id)
@@ -48,7 +48,7 @@ pub(super) fn write_response(
         // #3025 — echo the PERSISTED tier/namespace, not the requested ones.
         let tier = &persisted.tier;
         let namespace = persisted.namespace.as_str();
-        let durability = crate::write_receipt::WriteDurability::sqlite(conn)?;
+        let durability = crate::storage::connection::synchronous::sqlite_write_durability(conn)?;
         writeln!(
             out.stdout,
             "stored: {actual_id} [{tier}] (ns={namespace}) {durability}"

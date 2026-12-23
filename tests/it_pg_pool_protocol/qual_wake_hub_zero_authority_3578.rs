@@ -217,14 +217,16 @@ fn hub_production_has_only_reviewed_edges() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut sources = Vec::new();
     walk(
-        &pathpin::pin_rs_root(root.join("src/wake_hub"), 15),
+        &pathpin::pin_rs_root(root.join("crates/ai-memory-engine/src/wake_hub"), 15),
         &mut sources,
     );
     assert!(sources.len() >= 15, "empty or truncated source walk");
     let mut seen = BTreeSet::new();
     let mut errors = Vec::new();
     for path in sources {
-        let relative = path.strip_prefix(root.join("src")).expect("src path");
+        let relative = path
+            .strip_prefix(root.join("crates/ai-memory-engine/src"))
+            .expect("src path");
         let module_path = relative.with_extension("");
         let mut module: Vec<_> = module_path
             .iter()
@@ -292,7 +294,7 @@ fn decoder_tokens(source: &str) -> Vec<&str> {
 
 #[test]
 fn public_decoder_body_stays_pure_and_reviewed() {
-    let source = include_str!("../../src/identity/keypair.rs");
+    let source = include_str!("../../crates/ai-memory-core/src/models/pubkey.rs");
     let expected = include_str!("../fixtures/wake_hub_public_decoder_3578.txt");
     assert_eq!(
         decoder_tokens(source),
@@ -303,7 +305,9 @@ fn public_decoder_body_stays_pure_and_reviewed() {
 
 #[test]
 fn public_decoder_dependencies_stay_public_verification_only() {
-    let t = production_tokens(include_str!("../../src/identity/keypair.rs"));
+    let t = production_tokens(include_str!(
+        "../../crates/ai-memory-core/src/models/pubkey.rs"
+    ));
     let expected = [
         "anyhow::Context",
         "anyhow::Result",

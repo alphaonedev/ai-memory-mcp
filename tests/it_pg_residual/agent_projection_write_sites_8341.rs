@@ -36,11 +36,11 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
     ("confidence/decay.rs", "apply_decay_touch", 1),
     ("corroboration/mod.rs", "corroborate_sqlite", 1),
     (
-        "handlers/consolidate_federation.rs",
+        "consolidate_federation.rs",
         "sqlite_finalize_and_disposition",
         1,
     ),
-    ("handlers/memories/promote.rs", "promote_memory", 1),
+    ("memories/promote.rs", "promote_memory", 1),
     ("identity/session_signer_funnel.rs", "seal_stored_row", 1),
     ("storage/consolidate_dest.rs", "CONSOLIDATE_UPSERT_SQL", 1),
     (
@@ -167,11 +167,11 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
         1,
     ),
     (
-        "store/sqlite/embeddings_meta.rs",
+        "sqlite/embeddings_meta.rs",
         "reclassify_memory_kind_impl",
         1,
     ),
-    ("store/sqlite/owner_gate_txn_3957.rs", "arm_interloper", 1),
+    ("sqlite/owner_gate_txn_3957.rs", "arm_interloper", 1),
 ];
 /// Total of [`PINNED_WRITE_SITES_8341`]; a second pin so a table edit that
 /// drops a row is visible in review.
@@ -326,9 +326,11 @@ fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<(String, String), usize>) {
 
 #[test]
 fn raw_memories_write_sites_are_pinned_8341() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut actual = BTreeMap::new();
-    walk(&root, &root, &mut actual);
+    for root in ai_memory::workspace_paths::workspace_source_roots(manifest_dir) {
+        walk(&root, &root, &mut actual);
+    }
     let pinned: BTreeMap<(String, String), usize> = PINNED_WRITE_SITES_8341
         .iter()
         .map(|(f, l, n)| (((*f).to_string(), (*l).to_string()), *n))

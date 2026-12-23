@@ -394,7 +394,7 @@ async fn pg_non_admin_is_refused_3266() {
 /// RED-first by injecting a header read into the handler source.
 #[test]
 fn handler_never_reads_the_agent_id_header_and_threads_is_admin_3266() {
-    const SRC: &str = include_str!("../../src/handlers/swarm_rewind_http.rs");
+    const SRC: &str = include_str!("../../crates/ai-memory-http/src/swarm_rewind_http.rs");
     let code: String = SRC
         .lines()
         .filter(|l| !l.trim_start().starts_with("//"))

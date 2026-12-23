@@ -127,12 +127,12 @@ const SRC_DIR: &str = "src";
 const ALLOWED_KEY_FIELD_READS_COUNT: usize = 65;
 const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUNT] = [
     (
-        "src/handlers/transport.rs",
+        "crates/ai-memory-http/src/transport.rs",
         "self.key.as_deref().and_then(ConfiguredKey::new)",
         "ApiKeyState: the one typed accessor",
     ),
     (
-        "src/handlers/transport.rs",
+        "crates/ai-memory-http/src/transport.rs",
         "if auth.key.is_none() {",
         "ApiKeyState: presence check, the unset-key early return",
     ),
@@ -182,272 +182,272 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
         "unrelated: env guard field",
     ),
     (
-        "src/test_support.rs",
+        "crates/ai-memory-security/src/test_support.rs",
         "std::env::set_var(self.key, v);",
         "unrelated: env guard field",
     ),
     (
-        "src/test_support.rs",
+        "crates/ai-memory-security/src/test_support.rs",
         "std::env::remove_var(self.key);",
         "unrelated: env guard field",
     ),
     (
-        "src/test_support.rs",
+        "crates/ai-memory-security/src/test_support.rs",
         "std::env::set_var(self.key, v);",
         "unrelated: env guard field",
     ),
     (
-        "src/test_support.rs",
+        "crates/ai-memory-security/src/test_support.rs",
         "std::env::remove_var(self.key);",
         "unrelated: env guard field",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "if !present.iter().any(|p| p == row.key) {",
         "unrelated: deprecated-key row",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "f.row.key,",
         "unrelated: deprecated-key row",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "f.row.key,",
         "unrelated: deprecated-key row",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "DEPRECATED_KEYS.iter().find(|r| r.key == key)",
         "unrelated: deprecated-key row",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "accepted.iter().any(|k| k == row.key),",
         "unrelated: deprecated-key row",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "row.key",
         "unrelated: deprecated-key row",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "assert!(!row.replacement.is_empty(), \"{}\", row.key);",
         "unrelated: deprecated-key row",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "assert!(version_triple(row.deprecated_in).is_some(), \"{}\", row.key);",
         "unrelated: deprecated-key row",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "assert!(version_triple(r).is_some(), \"{}\", row.key);",
         "unrelated: deprecated-key row",
     ),
     (
-        "src/config/deprecated_keys.rs",
+        "crates/ai-memory-security/src/config/deprecated_keys.rs",
         "assert_eq!(c.deprecated[0].row.key, \"llm_model\");",
         "unrelated: deprecated-key row",
     ),
     (
-        "src/store/query.rs",
+        "crates/ai-memory-sal/src/query.rs",
         ".get(&self.key)",
         "unrelated: metadata map key",
     ),
     (
-        "src/store/postgres/crud_read.rs",
+        "crates/ai-memory-store-postgres/src/postgres/crud_read.rs",
         ".map(|m| (m.key.clone(), m.value.clone()));",
         "unrelated: metadata row",
     ),
     (
-        "src/store/sqlite/crud.rs",
+        "crates/ai-memory-store-sqlite/src/sqlite/crud.rs",
         ".map(|m| (m.key.as_str(), m.value.as_str()));",
         "unrelated: metadata row",
     ),
     (
-        "src/federation/shared_source.rs",
+        "crates/ai-memory-federation/src/shared_source.rs",
         "assert_eq!(source.key.peers.len(), 1, \"one peer\");",
         "unrelated: shared-source binding key",
     ),
     (
-        "src/federation/shared_source.rs",
+        "crates/ai-memory-federation/src/shared_source.rs",
         "if !flag_urls.iter().eq(source.key.peers.keys()) {",
         "unrelated: shared-source binding key",
     ),
     (
-        "src/federation/shared_source.rs",
+        "crates/ai-memory-federation/src/shared_source.rs",
         "keys.push((source.key.clone(), source.digest_line()));",
         "unrelated: shared-source binding key",
     ),
     (
-        "src/federation/shared_source.rs",
+        "crates/ai-memory-federation/src/shared_source.rs",
         "let binding = source.key.peers.values().next().expect(\"one peer\");",
         "unrelated: shared-source binding key",
     ),
     (
-        "src/federation/shared_source.rs",
+        "crates/ai-memory-federation/src/shared_source.rs",
         "source: source.key.peers.len(),",
         "unrelated: shared-source binding key",
     ),
     (
-        "src/identity/attest.rs",
+        "crates/ai-memory-security/src/identity/attest.rs",
         "if crate::identity::verify::verify(&dest.key, &link.signable, signature).is_err() {",
         "unrelated: Ed25519 verifying key",
     ),
     (
-        "src/store/sal_attest.rs",
+        "crates/ai-memory-sal/src/sal_attest.rs",
         "let verifying_key_id = hex::encode(verifying_key.key.as_bytes());",
         "unrelated: Ed25519 verifying key",
     ),
     (
-        "src/storage/notify_dedup.rs",
+        "crates/ai-memory-store-sqlite/src/storage/notify_dedup.rs",
         ".query_row(SQL_PROBE, params![d.sender, d.target, d.key], |r| {",
         "unrelated: notify idempotency key",
     ),
     (
-        "src/storage/notify_dedup.rs",
+        "crates/ai-memory-store-sqlite/src/storage/notify_dedup.rs",
         "params![d.sender, d.target, d.key, id, d.digest, mem.created_at],",
         "unrelated: notify idempotency key",
     ),
     (
-        "src/identity/row_attest_anchor.rs",
+        "crates/ai-memory-security/src/identity/row_attest_anchor.rs",
         "if !verifies(&k.key) {",
         "unrelated: trust-anchor Ed25519 key",
     ),
     (
-        "src/identity/row_attest_anchor.rs",
+        "crates/ai-memory-security/src/identity/row_attest_anchor.rs",
         "if verifies(&k.key) {",
         "unrelated: trust-anchor Ed25519 key",
     ),
     (
-        "src/identity/row_attest_anchor.rs",
+        "crates/ai-memory-security/src/identity/row_attest_anchor.rs",
         "k.check_window(at, true).map(|()| &k.key)",
         "unrelated: trust-anchor Ed25519 key",
     ),
     (
-        "src/identity/row_attest_anchor.rs",
+        "crates/ai-memory-security/src/identity/row_attest_anchor.rs",
         "let id = key_id_of(&key.key);",
         "unrelated: trust-anchor Ed25519 key",
     ),
     (
-        "src/storage/row_attest/mod.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/mod.rs",
         "&self.key",
         "unrelated: row-attestation table key",
     ),
     (
-        "src/storage/row_attest/mod.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/mod.rs",
         "for k in spec.key {",
         "unrelated: row-attestation table key",
     ),
     (
-        "src/storage/row_attest/sqlite.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/sqlite.rs",
         "acc = acc_add(&acc, &acc_term(ch.spec.table, &ch.key, &n));",
         "unrelated: row-attestation table key",
     ),
     (
-        "src/storage/row_attest/sqlite.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/sqlite.rs",
         "acc = acc_sub(&acc, &acc_term(ch.spec.table, &ch.key, &o));",
         "unrelated: row-attestation table key",
     ),
     (
-        "src/storage/row_attest/sqlite.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/sqlite.rs",
         "let id = super::memory_id_of_key(&ch.key)?;",
         "unrelated: row-attestation table key",
     ),
     (
-        "src/storage/row_attest/sqlite.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/sqlite.rs",
         "let latest = latest_for(conn, ch.spec.table, &ch.key).map_err(db)?;",
         "unrelated: row-attestation table key",
     ),
     (
-        "src/storage/row_attest/sqlite.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/sqlite.rs",
         "row_key: ch.key.clone(),",
         "unrelated: row-attestation table key",
     ),
     (
-        "src/storage/row_attest/stream.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/stream.rs",
         "&& let Some(id) = (ctx.memory_id_of_key)(&row.key)",
         "unrelated: row-attestation stream key",
     ),
     (
-        "src/storage/row_attest/stream.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/stream.rs",
         "acc = acc_add(&acc, &acc_term(t, &row.key, &row.digest));",
         "unrelated: row-attestation stream key",
     ),
     (
-        "src/storage/row_attest/stream.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/stream.rs",
         "attested_acc = acc_add(&attested_acc, &acc_term(t, &row.key, &attested));",
         "unrelated: row-attestation stream key",
     ),
     (
-        "src/storage/row_attest/stream.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/stream.rs",
         "let latest = tr.keys.get_mut(row.key.as_slice()).map(|k| {",
         "unrelated: row-attestation stream key",
     ),
     (
-        "src/storage/row_attest/tests.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/tests.rs",
         ".position(|r| r.table == \"memories\" && r.key == key);",
         "unrelated: row-attestation test row key",
     ),
     (
-        "src/storage/row_attest/tests/digest_and_verify_tests.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/tests/digest_and_verify_tests.rs",
         ".find(|r| r.key == key_m2)",
         "unrelated: row-attestation test row key",
     ),
     (
-        "src/storage/row_attest/tests/digest_and_verify_tests.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/tests/digest_and_verify_tests.rs",
         ".position(|r| r.key == key)",
         "unrelated: row-attestation test row key",
     ),
     (
-        "src/storage/row_attest/tests/digest_and_verify_tests.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/tests/digest_and_verify_tests.rs",
         ".position(|r| r.key == key_m1)",
         "unrelated: row-attestation test row key",
     ),
     (
-        "src/storage/row_attest/tests/digest_and_verify_tests.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/tests/digest_and_verify_tests.rs",
         ".retain(|r| memory_id_of_key(&r.key).as_deref() != Some(\"m1\"));",
         "unrelated: row-attestation test row key",
     ),
     (
-        "src/storage/row_attest/tests/digest_and_verify_tests.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/tests/digest_and_verify_tests.rs",
         "for k in s.key {",
         "unrelated: row-attestation test table key",
     ),
     (
-        "src/storage/row_attest/tests/oracle_and_ratchet_tests.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/tests/oracle_and_ratchet_tests.rs",
         ".find(|r| r.key == key_m2)",
         "unrelated: row-attestation test row key",
     ),
     (
-        "src/storage/row_attest/tests/oracle_and_ratchet_tests.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/tests/oracle_and_ratchet_tests.rs",
         ".retain(|r| memory_id_of_key(&r.key).as_deref() != Some(\"m2\"));",
         "unrelated: row-attestation test row key",
     ),
     (
-        "src/storage/row_attest/tests/oracle_and_ratchet_tests.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/tests/oracle_and_ratchet_tests.rs",
         ".retain(|r| memory_id_of_key(&r.key).as_deref() != Some(\"m2\"));",
         "unrelated: row-attestation test row key",
     ),
     (
-        "src/storage/row_attest/tests/oracle_and_ratchet_tests.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/tests/oracle_and_ratchet_tests.rs",
         "if let Some(r) = f.live.iter_mut().find(|r| r.key == key) {",
         "unrelated: row-attestation test row key",
     ),
     (
-        "src/storage/row_attest/tests/oracle_and_ratchet_tests.rs",
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/tests/oracle_and_ratchet_tests.rs",
         "if let Some(r) = g.live.iter_mut().find(|r| r.key == key) {",
         "unrelated: row-attestation test row key",
     ),
     (
-        "src/store/postgres/notify_dedup.rs",
+        "crates/ai-memory-store-postgres/src/postgres/notify_dedup.rs",
         ".bind(d.key)",
         "unrelated: notify idempotency key",
     ),
     (
-        "src/store/postgres/notify_dedup.rs",
+        "crates/ai-memory-store-postgres/src/postgres/notify_dedup.rs",
         ".bind(d.key)",
         "unrelated: notify idempotency key",
     ),
@@ -1969,6 +1969,14 @@ const SCANNER_FORM_CELLS: [(&str, &str, &[usize]); SCANNER_FORM_CELLS_COUNT] = [
 fn key_field_reads_in_src() -> Vec<String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut stack = vec![root.join(SRC_DIR)];
+    if let Ok(entries) = std::fs::read_dir(root.join("crates")) {
+        for entry in entries.flatten() {
+            let crate_src = entry.path().join("src");
+            if crate_src.is_dir() {
+                stack.push(crate_src);
+            }
+        }
+    }
     let mut reads = Vec::new();
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).expect("read src dir") {

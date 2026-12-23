@@ -482,7 +482,9 @@ fn red_first_cli_operator_key_path_is_accepted_10646() {
     // Valid 0600 32-byte Ed25519 operator key succeeds, signs, verifies, and records attribution.
     let seed = [7u8; 32];
     let key_path = write_operator_key(tmp.path(), "operator.key", seed, 0o600);
-    let expected_key = OperatorDecontaminateKey::load_from_path(&key_path).expect("load key");
+    let expected_key =
+        ai_memory::storage::decontaminate::load_operator_decontaminate_key(&key_path)
+            .expect("load key");
 
     let envelope = run_quarantine_sqlite_json(
         &db_path,
@@ -1139,7 +1141,9 @@ mod http_and_pg_tests {
 
             // 3. G-13b + G-13c: CLI `quarantine release --subtree <root_id> --store-url <PG_URL> --operator-key <path>`
             let key_path = write_operator_key(tmp.path(), "pg-op.key", [19u8; 32], 0o600);
-            let expected_key = OperatorDecontaminateKey::load_from_path(&key_path).expect("load");
+            let expected_key =
+                ai_memory::storage::decontaminate::load_operator_decontaminate_key(&key_path)
+                    .expect("load");
             let rel_args = parse_quarantine_args(&[
                 "release",
                 "--subtree",

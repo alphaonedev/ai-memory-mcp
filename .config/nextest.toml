@@ -64,16 +64,15 @@ test-threads = "num-cpus"
 # (pinned by scripts/ci/tests/test_nextest_config_7259.py).
 [test-groups]
 pg-lib-serial = { max-threads = 1 }
-pg-pool = { max-threads = 10 }
+pg-pool = { max-threads = 6 }
 pg-pool-macos = { max-threads = 6 }
 g11-detector = { max-threads = 1 }
 
 [scripts.wrapper.pg-pool-slot]
-command = ["python3", "-I", "scripts/ci/pg_pool_slot_exec.py", "--reset"]
-relative-to = "workspace-root"
+command = { command-line = ["scripts/ci/pg_pool_slot_exec.py", "--reset"], relative-to = "workspace-root" }
 
 [[profile.ci.overrides]]
-filter = 'kind(lib) & (test(~store::postgres) | test(~store::update_atomicity_3152_tests) | test(~background::auto_tag_worker) | test(~cli::schema_init) | test(~curator::bench_6043_tests::bench_6043_postgres_default_threshold_shrinks_and_rolls_back) | test(~curator::compaction) | test(~daemon_runtime::cov_boot_degrade_arms_3521::curator_store_handle_connects_postgres_without_an_embedder) | test(~failure_hook_tests) | test(~mcp::store::transport::forward_key_daemon_9367_tests::postgres_daemon_keyed_forward_9367) | test(~pg_test_pool) | test(~test_support))'
+filter = 'kind(lib) & (test(~store::postgres) | test(~background::auto_tag_worker) | test(~cli::schema_init) | test(~curator::bench_6043_tests::bench_6043_postgres_default_threshold_shrinks_and_rolls_back) | test(~curator::compaction) | test(~daemon_runtime::cov_boot_degrade_arms_3521::curator_store_handle_connects_postgres_without_an_embedder) | test(~failure_hook_tests) | test(~pg_test_pool) | test(~postgres::) | test(~test_support))'
 test-group = 'pg-lib-serial'
 
 # handlers_concurrent_http_no_block asserts a wall-clock bound (200 ms floor) on
@@ -130,11 +129,15 @@ fail-fast = false
 slow-timeout = { period = "120s", terminate-after = 3 }
 status-level = "pass"
 final-status-level = "flaky"
-test-threads = 10
+test-threads = 6
 
 [[profile.ci-pg-pool.overrides]]
-filter = 'all()'
+filter = 'binary(it_pg_pool_core) | binary(it_pg_pool_federation) | binary(it_pg_pool_governance) | binary(it_pg_pool_kg_engine) | binary(it_pg_pool_parity) | binary(it_pg_pool_protocol)'
 test-group = 'pg-pool'
+
+[[profile.ci-pg-pool.overrides]]
+filter = 'binary(it_sqlite_kg_engine) & test(~g11_auto_link_detector::)'
+test-group = 'g11-detector'
 
 [[profile.ci-pg-pool.overrides]]
 filter = 'test(=migrate_archive_9946::migrate_copies_100k_archived_memories_within_bound_9946)'
@@ -150,7 +153,7 @@ threads-required = 'num-test-threads'
 slow-timeout = { period = "180s", terminate-after = 4 }
 
 [[profile.ci-pg-pool.scripts]]
-filter = 'all()'
+filter = 'binary(it_pg_pool_core) | binary(it_pg_pool_federation) | binary(it_pg_pool_governance) | binary(it_pg_pool_kg_engine) | binary(it_pg_pool_parity) | binary(it_pg_pool_protocol)'
 run-wrapper = 'pg-pool-slot'
 
 [profile.ci-pg-pool-macos]
@@ -162,8 +165,12 @@ final-status-level = "flaky"
 test-threads = 6
 
 [[profile.ci-pg-pool-macos.overrides]]
-filter = 'all()'
+filter = 'binary(it_pg_pool_core) | binary(it_pg_pool_federation) | binary(it_pg_pool_governance) | binary(it_pg_pool_kg_engine) | binary(it_pg_pool_parity) | binary(it_pg_pool_protocol)'
 test-group = 'pg-pool-macos'
+
+[[profile.ci-pg-pool-macos.overrides]]
+filter = 'binary(it_sqlite_kg_engine) & test(~g11_auto_link_detector::)'
+test-group = 'g11-detector'
 
 [[profile.ci-pg-pool-macos.overrides]]
 filter = 'test(=migrate_archive_9946::migrate_copies_100k_archived_memories_within_bound_9946)'
@@ -179,5 +186,5 @@ threads-required = 'num-test-threads'
 slow-timeout = { period = "180s", terminate-after = 4 }
 
 [[profile.ci-pg-pool-macos.scripts]]
-filter = 'all()'
+filter = 'binary(it_pg_pool_core) | binary(it_pg_pool_federation) | binary(it_pg_pool_governance) | binary(it_pg_pool_kg_engine) | binary(it_pg_pool_parity) | binary(it_pg_pool_protocol)'
 run-wrapper = 'pg-pool-slot'

@@ -41,9 +41,9 @@ use token_scan::{ident_offsets, mask};
 /// `(token, &[(file, pinned count, disposition)])`.
 type Ledger = &'static [(&'static str, &'static [(&'static str, usize, &'static str)])];
 
-const STORE_TRAITS: &str = "src/store/traits/federation.rs";
-const SQLITE_TRAIT_IMPL: &str = "src/store/sqlite/trait_impl.rs";
-const PG_STORE_IMPL: &str = "src/store/postgres/memory_store_impl.rs";
+const STORE_TRAITS: &str = "crates/ai-memory-sal/src/traits/federation.rs";
+const SQLITE_TRAIT_IMPL: &str = "crates/ai-memory-store-sqlite/src/sqlite/trait_impl.rs";
+const PG_STORE_IMPL: &str = "crates/ai-memory-store-postgres/src/postgres/memory_store_impl.rs";
 
 const LEDGER: Ledger = &[
     (
@@ -102,22 +102,22 @@ const LEDGER: Ledger = &[
         "create_link_inbound",
         &[
             (
-                "src/storage/links.rs",
+                "crates/ai-memory-store-sqlite/src/storage/links.rs",
                 1,
                 "the unchecked `db::create_link_inbound` definition",
             ),
             (
-                "src/storage/mod.rs",
+                "crates/ai-memory-store-sqlite/src/storage/mod.rs",
                 1,
                 "pub use re-export of `db::create_link_inbound` from `storage::links`",
             ),
             (
-                "src/storage/federation_by_id_4447.rs",
+                "crates/ai-memory-store-sqlite/src/storage/federation_by_id_4447.rs",
                 1,
                 "`create_link_inbound_authorized` delegates after its in-tx re-check",
             ),
             (
-                "src/store/sqlite/identity_federation.rs",
+                "crates/ai-memory-store-sqlite/src/sqlite/identity_federation.rs",
                 1,
                 "the sqlite adapter's unchecked `apply_remote_link` delegation",
             ),
@@ -168,7 +168,7 @@ fn diff(token: &str, observed: &Observed, allowed: &[(&str, usize, &str)], out: 
 /// the unchecked free functions silently reopens #4447 on sqlite, and the
 /// ledger above (which pins the store-method names) cannot see that.
 const FILE_ZERO: &[(&str, &[&str])] = &[(
-    "src/handlers/federation_receive",
+    "crates/ai-memory-http/src/federation_receive",
     &["delete", "archive_memory", "restore_archived"],
 )];
 
@@ -283,7 +283,7 @@ fn the_scanner_is_load_bearing_4447() {
     ] {
         for funnel_path in [
             facade_path.as_str(),
-            "src/handlers/federation_receive/push_mutations.rs",
+            "crates/ai-memory-http/src/federation_receive/push_mutations.rs",
         ] {
             let funnel = vec![(funnel_path.to_string(), body.to_string())];
             assert_eq!(
@@ -305,7 +305,7 @@ fn the_scanner_is_load_bearing_4447() {
             "fn f() { db::delete_authorized(&c, id, &v); let m = \"db::delete(\"; }".to_string(),
         ),
         (
-            "src/handlers/federation_receive/push_mutations.rs".to_string(),
+            "crates/ai-memory-http/src/federation_receive/push_mutations.rs".to_string(),
             "fn f() { db::delete_authorized(&c, id, &v); let m = \"db::delete(\"; }".to_string(),
         ),
     ];

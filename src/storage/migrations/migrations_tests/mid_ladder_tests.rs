@@ -388,7 +388,7 @@ pub(super) const LEGACY_V1_SCHEMA: &str = r"
 
 /// Build a legacy v1 database and walk the full migrate() ladder.
 /// Returns the migrated connection.
-pub(in crate::storage::migrations) fn replay_from_v1() -> Connection {
+pub(crate) fn replay_from_v1() -> Connection {
     let conn = open_in_memory_db().expect("in-memory db");
     conn.execute_batch(LEGACY_V1_SCHEMA)
         .expect("apply legacy v1 schema");

@@ -321,15 +321,15 @@ trap 'on_signal PIPE' PIPE
 # is the always-allow (or, for #3472, the control-deleted) disposition: a
 # return-statement, a whole-body expression, or an `<OLD>>>><NEW>` substitution.
 MAP=(
-  "inbound_write_namespace_authorized|return|return true;|src/federation/receive_auth/namespace.rs|federation_write_ns_scope_2447|federated_write_outside_peer_scope_refused_2447"
-  "inbound_by_id_namespace_authorized|return|return true;|src/federation/receive_auth/namespace.rs|federation_delete_ns_scope_2488|enrolled_unscoped_federated_deletion_refused_by_default_2488"
-  "inbound_namespace_meta_authorized|return|return true;|src/federation/receive_auth/namespace.rs|federation_ns_meta_scope_2479|exploit_set_rebinds_out_of_scope_victim_standard_2479"
+  "inbound_write_namespace_authorized|return|return true;|crates/ai-memory-federation/src/receive_auth/namespace.rs|federation_write_ns_scope_2447|federated_write_outside_peer_scope_refused_2447"
+  "inbound_by_id_namespace_authorized|return|return true;|crates/ai-memory-federation/src/receive_auth/namespace.rs|federation_delete_ns_scope_2488|enrolled_unscoped_federated_deletion_refused_by_default_2488"
+  "inbound_namespace_meta_authorized|return|return true;|crates/ai-memory-federation/src/receive_auth/namespace.rs|federation_ns_meta_scope_2479|exploit_set_rebinds_out_of_scope_victim_standard_2479"
   # NOTE: peer_enrolled_in_allowlist is NOT a standalone row — its sole production
   # call site is src/federation/receive_auth/namespace.rs:315 INSIDE inbound_write_namespace_authorized,
   # so it is COMPOSITE-PROVEN by that control's removal proof (mutating the whole
   # function to `return true` already bypasses this sub-check). The tofu unknown-peer
   # refusal (x_peer_id_not_in_allowlist) is a SEPARATE earlier envelope gate.
-  "require_push_namespace_scope_enabled|return|return false;|src/federation/receive_auth/flags.rs|federation_write_ns_scope_2447|enrolled_peer_without_declared_namespaces_denied_by_default_2447"
+  "require_push_namespace_scope_enabled|return|return false;|crates/ai-memory-federation/src/receive_auth/flags.rs|federation_write_ns_scope_2447|enrolled_peer_without_declared_namespaces_denied_by_default_2447"
   # #3868 — `Accept` carries the enrolled `VerifyingKey` since #3164 (illegal
   # states unrepresentable), so the former `return ...::Accept;` payload no
   # longer type-checks and the row was "proven" by a compile error. The
@@ -337,7 +337,7 @@ MAP=(
   # receive funnels apply it (it is the permissive-rollout verdict) and it
   # needs no key — so the whole body is replaced with it (body shape), which
   # makes the strict lane test's `checkpoints_applied == 0` assertion RED.
-  "authorize_remote_checkpoint_resolution|body|CheckpointResolutionAuthz::AcceptUnverified|src/federation/receive_auth/transition.rs|federation_1936_checkpoint_fed|strict_refuses_unenrolled_resolver"
+  "authorize_remote_checkpoint_resolution|body|CheckpointResolutionAuthz::AcceptUnverified|crates/ai-memory-federation/src/receive_auth/transition.rs|federation_1936_checkpoint_fed|strict_refuses_unenrolled_resolver"
   # L4 (PR-3, forensic-audit-trail wave) — the fn that folds the per-row
   # audit-SIGNATURE coverage into is_clean. Neutralized to the always-clean
   # `Unenforced` verdict (body shape — a multi-branch verdict fn a single
@@ -346,7 +346,7 @@ MAP=(
   # otherwise perfect, WITH the pin enrolled) — proving the CLOSED GAP CLASS,
   # not merely that the code is reached. Neutralization => is_clean stays true
   # under the pin => the guard test's dirty assertion goes RED.
-  "compute_signature_verdict|body|SignatureCheck::Unenforced { checked: 0, unverified: 0 }|src/signed_events/audit_trail.rs|audit_signature_pin_l4|downgraded_lineage_row_under_pin_dirties_l4"
+  "compute_signature_verdict|body|SignatureCheck::Unenforced { checked: 0, unverified: 0 }|crates/ai-memory-security/src/signed_events/audit_trail.rs|audit_signature_pin_l4|downgraded_lineage_row_under_pin_dirties_l4"
   # #2948 (forensic-audit-trail wave, honest-path lane) — the fn that routes the
   # primary CREATE funnel's (`db::insert`) `ON CONFLICT DO UPDATE SET content =
   # excluded.content` in-place overwrite through the signed `memory_revisions`
@@ -354,7 +354,7 @@ MAP=(
   # emission is the control) so an armed upsert-merge stops appending its
   # SUPERSEDE leaf => the lane test's `leaves.len() == 1` assertion goes RED,
   # proving the #2948 wiring (not the shared emitter) is load-bearing.
-  "emit_upsert_supersede_leaf_if_enabled|body|Ok(())|src/storage/insert_sql.rs|append_only_upsert_supersede_2948|armed_upsert_merge_emits_one_identity_only_supersede_leaf"
+  "emit_upsert_supersede_leaf_if_enabled|body|Ok(())|crates/ai-memory-store-sqlite/src/storage/insert_sql.rs|append_only_upsert_supersede_2948|armed_upsert_merge_emits_one_identity_only_supersede_leaf"
   # #2954 (GA Wave-2) — the sqlite fn that routes the FEDERATION newer-wins LWW
   # overwrite (`db::insert_if_newer`, `content = CASE WHEN excluded.updated_at >
   # memories.updated_at … THEN excluded.content …`) through the signed
@@ -367,7 +367,7 @@ MAP=(
   # static `APPEND-ONLY-SANCTIONED` marker) is load-bearing. The pg twin
   # (`apply_remote_memory`) is END-TO-END pinned against a live PG by
   # append_only_spine_flagon_g6::postgres_twins::pg_apply_remote_memory_newer_wins_writes_one_supersede_leaf.
-  "emit_federation_newer_wins_supersede_leaf_if_enabled|body|Ok(())|src/storage/insert_sql.rs|append_only_spine_flagon_g6|federation_newer_wins_emits_one_identity_only_supersede_leaf"
+  "emit_federation_newer_wins_supersede_leaf_if_enabled|body|Ok(())|crates/ai-memory-store-sqlite/src/storage/insert_sql.rs|append_only_spine_flagon_g6|federation_newer_wins_emits_one_identity_only_supersede_leaf"
   # L7 (PR-4, forensic-audit-trail wave) — the EXONERATION-authenticity gate.
   # `return true` (the always-allow disposition) lets an UNAUTHENTICATED forensic
   # watermark exonerate, defeating the L7 asymmetry. GUARD FIXTURE is the
@@ -375,7 +375,7 @@ MAP=(
   # chain (which a watermark-trusting verifier WOULD render NotDetected on both
   # lanes). Honest guard => Unknown withheld on both lanes; mutated `return true`
   # => NotDetected => the guard test's `assert_eq!(…, Unknown)` goes RED.
-  "audit_watermark_exoneration_authenticated|return|return true;|src/governance/audit.rs|audit_exoneration_asymmetry_l7|unauthenticated_watermark_under_pin_withholds_exoneration_l7"
+  "audit_watermark_exoneration_authenticated|return|return true;|crates/ai-memory-security/src/governance/audit.rs|audit_exoneration_asymmetry_l7|unauthenticated_watermark_under_pin_withholds_exoneration_l7"
   # D1 (2x7 re-audit) — consolidation-laundering closure (#2935/#2936). The
   # controls are two SINGLE BINDINGS in the sqlite `db::consolidate` builder,
   # not guard fns, so they use the `subst` shape (return/body cannot target one
@@ -386,8 +386,8 @@ MAP=(
   # PG needed) asserts BOTH invariants, so either mutation reds it. The pg twin
   # (`src/store/postgres.rs`) is END-TO-END pinned by
   # cov_postgres_governance.rs::consolidate_merges_sources against a live PG.
-  "consolidate_confidence_floor_2935|subst|min_confidence = min_confidence.min(mem.confidence);>>>min_confidence = min_confidence.min(1.0); // CERT-REMOVAL-PROOF-MUTATION|src/storage/consolidate.rs|trust_propagation_1958_1959|consolidate_floors_confidence_and_stamps_claim_2935"
-  "consolidate_derived_kind_2935|subst|memory_kind: crate::models::MemoryKind::Claim,>>>memory_kind: crate::models::MemoryKind::Observation, // CERT-REMOVAL-PROOF-MUTATION|src/storage/consolidate.rs|trust_propagation_1958_1959|consolidate_floors_confidence_and_stamps_claim_2935"
+  "consolidate_confidence_floor_2935|subst|min_confidence = min_confidence.min(mem.confidence);>>>min_confidence = min_confidence.min(1.0); // CERT-REMOVAL-PROOF-MUTATION|crates/ai-memory-store-sqlite/src/storage/consolidate.rs|trust_propagation_1958_1959|consolidate_floors_confidence_and_stamps_claim_2935"
+  "consolidate_derived_kind_2935|subst|memory_kind: crate::models::MemoryKind::Claim,>>>memory_kind: crate::models::MemoryKind::Observation, // CERT-REMOVAL-PROOF-MUTATION|crates/ai-memory-store-sqlite/src/storage/consolidate.rs|trust_propagation_1958_1959|consolidate_floors_confidence_and_stamps_claim_2935"
   # #2955 — forensic watermark PER-DATABASE scoping. The control is a `match`
   # arm in `scan_file_last_watermark` (not a guard fn), so it uses `subst`:
   # neutralizing the `(Some(row_db_id), Some(mine)) if row_db_id != mine =>
@@ -401,7 +401,7 @@ MAP=(
   # a `match` returning a `WatermarkScan`; the IDENTITY-LESS-reader arm
   # `(Some(_), None)` added there is a SEPARATE control proven by
   # `empty_migrated_store_not_convicted_on_sibling_watermark`.)
-  "scan_file_last_watermark_db_id_scope_2955|subst|(Some(row_db_id), Some(mine)) if row_db_id != mine => continue,>>>(Some(row_db_id), Some(mine)) if false => continue, // CERT-REMOVAL-PROOF-MUTATION|src/governance/audit.rs|audit_watermark_db_id_scope_2955|foreign_db_watermark_not_honored_as_this_db_high_water"
+  "scan_file_last_watermark_db_id_scope_2955|subst|(Some(row_db_id), Some(mine)) if row_db_id != mine => continue,>>>(Some(row_db_id), Some(mine)) if false => continue, // CERT-REMOVAL-PROOF-MUTATION|crates/ai-memory-security/src/governance/audit.rs|audit_watermark_db_id_scope_2955|foreign_db_watermark_not_honored_as_this_db_high_water"
   # #3065 (Wave-2 Cluster B) — the ADMIN_HEADER_TRUST identity boot-gate verdict.
   # `return` shape (a first-statement `return None;` — the always-permit
   # disposition): the body carries a `format!` refusal string whose `{...}`
@@ -411,7 +411,7 @@ MAP=(
   # topology => the lane test's `.is_some()` refusal assertion goes RED. Pure fn
   # (no I/O); the boot caller in daemon_runtime::run only gathers its live
   # inputs, so this ONE fn is the load-bearing decision on both backends.
-  "admin_header_trust_boot_refusal|return|return None;|src/handlers/admin_role.rs|admin_header_trust_boot_gate_3065|dangerous_combo_refuses_boot"
+  "admin_header_trust_boot_refusal|return|return None;|crates/ai-memory-http/src/admin_role.rs|admin_header_trust_boot_gate_3065|dangerous_combo_refuses_boot"
   # #2991 (GA Wave-2) — the R40 post-quorum execution EXEMPTION discrimination.
   # The L1-6 escalate producer re-escalates an already-approved write on replay;
   # `consume_execution_exemption` lets it through ONLY when its CID-bound,
@@ -453,7 +453,7 @@ MAP=(
   # of the run and can lose no durable row, because the inbox row is committed
   # before any hint is minted. The #3119 trap/start-guard/end-assertion substrate
   # covers it identically to every other row.
-  "wake_backstop_always_armed_3472|subst|backstop_loop(interval, tx, read_done, metrics).await;>>>let _ = (interval, tx, read_done, metrics); // CERT-REMOVAL-PROOF-MUTATION|src/wake_client/mod.rs|wake_client_3470|inbox_wait_returns_on_the_bounded_backstop_with_no_hub_3470"
+  "wake_backstop_always_armed_3472|subst|backstop_loop(interval, tx, read_done, metrics).await;>>>let _ = (interval, tx, read_done, metrics); // CERT-REMOVAL-PROOF-MUTATION|crates/ai-memory-engine/src/wake_client/mod.rs|wake_client_3470|inbox_wait_returns_on_the_bounded_backstop_with_no_hub_3470"
 )
 
 # Apply MUTATION to function CTL in TARGET, per SHAPE.
@@ -656,7 +656,7 @@ RS
   # GUARANTEED to be sitting on a live, disabled security control when the
   # signal lands — and no cargo/toolchain is involved.
   local probe_ctl="inbound_write_namespace_authorized"
-  local probe_tf="src/federation/receive_auth/namespace.rs"
+  local probe_tf="crates/ai-memory-federation/src/receive_auth/namespace.rs"
   local sentinel="$dir/mutation-was-live"
 
   # Shared assertions for one interrupted run.

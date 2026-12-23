@@ -45,7 +45,7 @@ use crate::cfg_test_modules;
 /// sites are excluded by [`production_prefix`] and are not counted.
 const ALLOWLIST: &[(&str, usize, &str)] = &[
     (
-        "src/storage/connection.rs",
+        "crates/ai-memory-store-sqlite/src/storage/connection.rs",
         4,
         "THE funnel itself — `open`, `open_armed`, `open_unmigrated`, and \
          `open_keyed` (the one raw open behind `open_read_only` and \
@@ -56,7 +56,7 @@ const ALLOWLIST: &[(&str, usize, &str)] = &[
          runs the downgrade guard and arms the attestation funnel.",
     ),
     (
-        "src/vectorlite.rs",
+        "crates/ai-memory-ml/src/vectorlite.rs",
         1,
         "NOT an ai-memory database at all — `Connection::open_in_memory()` \
          backing the OFF-by-default vectorlite ANN index, a derived and \
@@ -261,11 +261,11 @@ fn walk_rs(dir: &Path, out: &mut Vec<PathBuf>) {
 #[test]
 fn every_production_raw_sqlite_open_is_enumerated_2445() {
     let root = repo_root();
+    let _src_root = pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN);
     let mut files = Vec::new();
-    walk_rs(
-        &pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN),
-        &mut files,
-    );
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(&root) {
+        walk_rs(&ws_src, &mut files);
+    }
     files.sort();
 
     // #4200 — a module its PARENT declares `#[cfg(test)] mod x;` is
@@ -393,10 +393,10 @@ fn both_backends_gate_before_their_bootstrap_ddl_2445() {
     };
 
     // ---- sqlite: db::open ----
-    let sqlite = read("src/storage/connection.rs");
+    let sqlite = read("crates/ai-memory-store-sqlite/src/storage/connection.rs");
     let guard = sqlite
         .find("resolve_schema_posture(&conn,")
-        .expect("src/storage/connection.rs must call the downgrade guard in `open`");
+        .expect("crates/ai-memory-store-sqlite/src/storage/connection.rs must call the downgrade guard in `open`");
     let bootstrap = sqlite
         .find("conn.execute_batch(SCHEMA)")
         .expect("`open` must still apply the bootstrap SCHEMA");
@@ -410,7 +410,7 @@ fn both_backends_gate_before_their_bootstrap_ddl_2445() {
     // ---- postgres: connect bootstrap ----
     let pg_all = crate::pg_sources::pg_adapter_concat();
     let pg_guard = pg_all
-        .find("crate::store::sal_schema::evaluate_schema_guard(")
+        .find("ai_memory_sal::sal_schema::evaluate_schema_guard(")
         .expect("postgres connect bootstrap must call the downgrade guard");
     let pg_bootstrap = pg_all
         .find("sqlx::raw_sql(&init_sql)")
@@ -422,7 +422,8 @@ fn both_backends_gate_before_their_bootstrap_ddl_2445() {
 
     // ---- both L2 funnels keep the strictly-greater refusal ----
     assert!(
-        read("src/storage/migrations.rs").contains("if version > CURRENT_SCHEMA_VERSION"),
+        read("crates/ai-memory-store-sqlite/src/storage/migrations.rs")
+            .contains("if version > CURRENT_SCHEMA_VERSION"),
         "sqlite `migrate` must keep the `>` refusal (defense-in-depth behind `db::open`)"
     );
     let pg = pg_all;
@@ -433,7 +434,8 @@ fn both_backends_gate_before_their_bootstrap_ddl_2445() {
 
     // ---- the `==` fast path must survive on both, byte-for-byte ----
     assert!(
-        read("src/storage/migrations.rs").contains("if version == CURRENT_SCHEMA_VERSION"),
+        read("crates/ai-memory-store-sqlite/src/storage/migrations.rs")
+            .contains("if version == CURRENT_SCHEMA_VERSION"),
         "sqlite must keep the `==` no-op fast path — collapsing it back into `>=` is the \
          defect #2445 fixed"
     );
@@ -450,22 +452,25 @@ fn both_backends_gate_before_their_bootstrap_ddl_2445() {
 fn a_parent_declared_test_module_is_not_production_4200() {
     let files = vec![
         (
-            "src/store/sqlite.rs".to_string(),
+            "crates/ai-memory-store-sqlite/src/sqlite.rs".to_string(),
             "#[cfg(test)]\nmod x;\nmod y;\n".to_string(),
         ),
         (
-            "src/store/sqlite/x.rs".to_string(),
+            "crates/ai-memory-store-sqlite/src/sqlite/x.rs".to_string(),
             "fn t() { let c = rusqlite::Connection::open(p); }\n".to_string(),
         ),
         (
-            "src/store/sqlite/y.rs".to_string(),
+            "crates/ai-memory-store-sqlite/src/sqlite/y.rs".to_string(),
             "fn p() { let c = rusqlite::Connection::open(p); }\n".to_string(),
         ),
     ];
     let test_only = cfg_test_modules::cfg_test_declared_files(&files);
-    assert!(test_only.contains("src/store/sqlite/x.rs"), "{test_only:?}");
     assert!(
-        !test_only.contains("src/store/sqlite/y.rs"),
+        test_only.contains("crates/ai-memory-store-sqlite/src/sqlite/x.rs"),
+        "{test_only:?}"
+    );
+    assert!(
+        !test_only.contains("crates/ai-memory-store-sqlite/src/sqlite/y.rs"),
         "{test_only:?}"
     );
     // The pre-#4200 read counted the declared test module as production.

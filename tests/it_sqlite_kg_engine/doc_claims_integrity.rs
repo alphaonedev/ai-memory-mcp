@@ -230,7 +230,7 @@ fn load_ledger(path: &Path, two_field: bool) -> BTreeSet<String> {
 #[test]
 fn sdk_route_paths_resolve_against_routes_rs_2629() {
     let root = repo_root();
-    let routes_rs = root.join("src/handlers/routes.rs");
+    let routes_rs = root.join("crates/ai-memory-http/src/routes.rs");
     assert!(routes_rs.exists(), "routes.rs SSOT missing: {routes_rs:?}");
 
     let mut registered: BTreeSet<String> = BTreeSet::new();

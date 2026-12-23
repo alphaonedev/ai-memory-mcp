@@ -428,6 +428,7 @@ _FED_SIGN_STEM = f"{_SRC_DIR}/{_FED_SIGN_REL}"
 _FED_LIFTED_REL_PATHS = frozenset((
     "models/federation_store_dto.rs",
     "models/peer_posture.rs",
+    "sal_reflect/fed_helpers.rs",
     "storage/sqlite_federation_helpers.rs",
     "store/sal_reflect/fed_helpers.rs",
 ))
@@ -484,6 +485,7 @@ def is_watched_path(path):
     """True iff `path` is on the section 7 federation-wire surface."""
     return (
         path == "src/federation"
+        or path == "src/federation.rs"
         or path.startswith("src/federation/")
         or path in _FED_LIFTED_PATHS
         or path in _SEC_MODEL_WATCH_PATHS

@@ -25,7 +25,7 @@
 //!
 //! ## What this test does
 //!
-//! It parses the handler sources under `src/mcp/tools/` for every literal
+//! It parses the handler sources under `crates/ai-memory-mcp/src/tools/` for every literal
 //! and `param_names::`-const key read out of a `params` / `arguments`
 //! JSON bag, resolves the const names against the `param_names` SSOT, and
 //! asserts that set is a SUBSET of the properties declared by the tools
@@ -72,9 +72,9 @@ const ALLOWED_READS: &[(&str, &str, &str)] = &[
     // Unit-scoped on purpose: a global `"id"` exception would hide the
     // exact undeclared-id class #3171 exists to catch. The original
     // speculative `"*"` entries (`governance`/`scope`/`name`) were never
-    // undeclared reads under `src/mcp/tools/` — nested metadata keys
+    // undeclared reads under `crates/ai-memory-mcp/src/tools/` — nested metadata keys
     // don't match the `params["k"]` receiver, and `name` lives in the
-    // dispatcher (`src/mcp/mod.rs`), which this test does not scan.
+    // dispatcher (`crates/ai-memory-mcp/src/lib.rs`), which this test does not scan.
     (
         "store",
         "id",
@@ -301,12 +301,16 @@ fn module_unit(root: &Path, file: &Path) -> String {
 fn handler_param_reads_are_declared_in_the_tool_schema_3171() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let param_names = const_map(
-        &std::fs::read_to_string(pathpin::pin_file(manifest.join("src/models/mcp_names.rs")))
-            .expect("param_names.rs must be readable"),
+        &std::fs::read_to_string(pathpin::pin_file(
+            manifest.join("crates/ai-memory-core/src/models/mcp_names.rs"),
+        ))
+        .expect("param_names.rs must be readable"),
     );
     let tool_names = const_map(
-        &std::fs::read_to_string(pathpin::pin_file(manifest.join("src/models/tool_names.rs")))
-            .expect("tool_schema.rs must be readable"),
+        &std::fs::read_to_string(pathpin::pin_file(
+            manifest.join("crates/ai-memory-core/src/models/tool_names.rs"),
+        ))
+        .expect("tool_schema.rs must be readable"),
     );
     assert!(
         param_names.len() > 100 && tool_names.len() > 100,
@@ -334,7 +338,7 @@ fn handler_param_reads_are_declared_in_the_tool_schema_3171() {
         props.len()
     );
 
-    let tools_root = pathpin::pin_rs_root(manifest.join("src/mcp/tools"), 10);
+    let tools_root = pathpin::pin_rs_root(manifest.join("crates/ai-memory-mcp/src/tools"), 10);
     let allowed_star: BTreeSet<&str> = ALLOWED_READS
         .iter()
         .filter(|(unit, _, _)| *unit == "*")
@@ -372,7 +376,7 @@ fn handler_param_reads_are_declared_in_the_tool_schema_3171() {
 
     // #3171 Fable MED (5) — dispatcher-owned handlers and parameter readers
     // (previously in monolithic mod.rs) span the extracted core MCP modules.
-    let mcp_dir = pathpin::pin_dir(manifest.join("src/mcp"));
+    let mcp_dir = pathpin::pin_dir(manifest.join("crates/ai-memory-mcp/src"));
     let mut dispatcher_src = String::new();
     for file_name in [
         "dispatch_wrappers.rs",
@@ -381,7 +385,7 @@ fn handler_param_reads_are_declared_in_the_tool_schema_3171() {
         "protocol.rs",
         "audit_bridge.rs",
         "governance_gates.rs",
-        "mod.rs",
+        "lib.rs",
     ] {
         let pinned = pathpin::pin_file(mcp_dir.join(file_name));
         let text = std::fs::read_to_string(&pinned)

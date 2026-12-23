@@ -58,7 +58,7 @@ const ADMITTED_AGENT: &str = "agent-admitted-9562";
 /// `EXIT_ADMITS_NOBODY` of `src/cli/wake_hub.rs` (#3643).
 const EXIT_ADMITS_NOBODY: i32 = 3;
 
-/// `EXIT_UNREACHABLE` of `src/wake_hub/health.rs`.
+/// `EXIT_UNREACHABLE` of `crates/ai-memory-engine/src/wake_hub/health.rs`.
 const EXIT_UNREACHABLE: i32 = 2;
 
 /// The packaged unit whose three command lines T-6 runs.
@@ -1223,13 +1223,14 @@ fn reachable_sources() -> Vec<PathBuf> {
     let base = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = vec![
         base.join("src/cli/wake_hub.rs"),
-        base.join("src/stop_signal.rs"),
+        base.join("crates/ai-memory-core/src/stop_signal.rs"),
     ];
-    let mut hub: Vec<PathBuf> = std::fs::read_dir(base.join("src/wake_hub"))
-        .expect("list src/wake_hub")
-        .map(|e| e.expect("entry").path())
-        .filter(|p| p.extension().is_some_and(|x| x == "rs"))
-        .collect();
+    let mut hub: Vec<PathBuf> =
+        std::fs::read_dir(base.join("crates/ai-memory-engine/src/wake_hub"))
+            .expect("list crates/ai-memory-engine/src/wake_hub")
+            .map(|e| e.expect("entry").path())
+            .filter(|p| p.extension().is_some_and(|x| x == "rs"))
+            .collect();
     hub.sort();
     assert!(hub.len() >= 10, "the hub modules are found: {hub:?}");
     files.extend(hub);

@@ -293,7 +293,7 @@ fn guardrail_d_tip_agrees_with_current_schema_version() {
 /// tip). This is the runtime twin of the shell gate's rule (b1)+(b2) — it fails
 /// even if the shell gate is bypassed. Catches the D1a (extra const arm) and
 /// D1b (literal duplicate of the const tip) escapes.
-const SQLITE_MIGRATIONS_RS: &str = "src/storage/migrations.rs";
+const SQLITE_MIGRATIONS_RS: &str = "crates/ai-memory-store-sqlite/src/storage/migrations.rs";
 
 #[test]
 fn guardrail_d_sqlite_arm_lane_const_phrase_hardened() {
@@ -608,13 +608,13 @@ struct BootstrapIndex {
 /// must NOT be scanned as bootstrap).
 fn bootstrap_schema(backend: &str) -> String {
     if backend == "postgres" {
-        return read_src("src/store/postgres_schema.sql");
+        return read_src("crates/ai-memory-store-postgres/src/postgres_schema.sql");
     }
     let root_src = read_src(SQLITE_MIGRATIONS_RS);
     let src = if root_src.contains("const SCHEMA: &str = r\"") {
         root_src
     } else {
-        read_src("src/storage/migrations/schema.rs")
+        read_src("crates/ai-memory-store-sqlite/src/storage/migrations/schema.rs")
     };
     let mut out = String::new();
     let mut inblock = false;
@@ -716,7 +716,7 @@ fn mentions_ident(hay: &str, needle: &str) -> bool {
 fn bootstrap_never_indexes_a_ladder_added_column() {
     for backend in BACKENDS {
         let ladder_rs = if backend == "postgres" {
-            "src/store/postgres.rs"
+            "crates/ai-memory-store-postgres/src/postgres.rs"
         } else {
             SQLITE_MIGRATIONS_RS
         };

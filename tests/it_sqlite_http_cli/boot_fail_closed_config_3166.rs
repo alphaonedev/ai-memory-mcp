@@ -486,9 +486,18 @@ fn truthy_tokens_skip_the_config_3167() {
 #[test]
 fn all_sites_share_one_skip_config_helper_3167() {
     for (path, src) in [
-        ("src/config.rs", include_str!("../../src/config.rs") as &str),
-        ("mcp/mod.rs", include_str!("../../src/mcp/mod.rs")),
-        ("mcp/server.rs", include_str!("../../src/mcp/server.rs")),
+        (
+            "crates/ai-memory-security/src/config.rs",
+            include_str!("../../crates/ai-memory-security/src/config.rs") as &str,
+        ),
+        (
+            "mcp/lib.rs",
+            include_str!("../../crates/ai-memory-mcp/src/lib.rs"),
+        ),
+        (
+            "mcp/server.rs",
+            include_str!("../../crates/ai-memory-mcp/src/server.rs"),
+        ),
     ] {
         assert!(
             !src.contains("var(\"AI_MEMORY_NO_CONFIG\").is_ok()"),
@@ -496,7 +505,8 @@ fn all_sites_share_one_skip_config_helper_3167() {
         );
     }
     assert!(
-        include_str!("../../src/config.rs").contains("pub fn skip_config() -> bool"),
+        include_str!("../../crates/ai-memory-security/src/config.rs")
+            .contains("pub fn skip_config() -> bool"),
         "#3167: config::skip_config must be the one shared resolver"
     );
 }

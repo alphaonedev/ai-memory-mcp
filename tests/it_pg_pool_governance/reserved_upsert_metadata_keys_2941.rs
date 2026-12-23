@@ -100,12 +100,12 @@ fn both_backends_preserve_the_same_reserved_key_set() {
     for (label, src, marker) in [
         (
             "sqlite(insert_sql)",
-            include_str!("../../src/storage/insert_sql.rs"),
+            include_str!("../../crates/ai-memory-store-sqlite/src/storage/insert_sql.rs"),
             "WHERE key IN (",
         ),
         (
             "sqlite(federation_merge)",
-            include_str!("../../src/storage/federation_merge.rs"),
+            include_str!("../../crates/ai-memory-store-sqlite/src/storage/federation_merge.rs"),
             "WHERE key IN (",
         ),
         ("postgres", pg_src.as_str(), "WHERE prov.k IN ("),

@@ -442,7 +442,7 @@ async fn reflection_never_widens_source_visibility_sqlite_8850() {
 // ---------------------------------------------------------------------------
 
 /// In-memory tracing sink (precedent: the `WarnSink9185` capture in
-/// src/forensic/bundle.rs). Scoped to one future with `with_subscriber`, so no
+/// crates/ai-memory-engine/src/forensic/bundle.rs). Scoped to one future with `with_subscriber`, so no
 /// process-global subscriber is installed.
 #[derive(Clone, Default)]
 struct LogSink(std::sync::Arc<Mutex<Vec<u8>>>);

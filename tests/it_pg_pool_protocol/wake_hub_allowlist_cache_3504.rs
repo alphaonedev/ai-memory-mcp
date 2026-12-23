@@ -5,7 +5,7 @@
 //! (issue [#3504](https://github.com/alphaonedev/ai-memory-mcp/issues/3504),
 //! follow-up to [#3468](https://github.com/alphaonedev/ai-memory-mcp/issues/3468)).
 //!
-//! The unit tests in `src/wake_hub/allowlist_reload.rs` cover the decision
+//! The unit tests in `crates/ai-memory-engine/src/wake_hub/allowlist_reload.rs` cover the decision
 //! table in isolation. This suite proves the same properties the way
 //! production reaches them: a snapshot published by the REAL exporter
 //! (`ai-memory identity hub-cache` -> `identity::hub_cache::publish`), read by

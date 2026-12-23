@@ -40,6 +40,11 @@ use crate::governance::capability::{
 };
 use crate::identity::keypair;
 pub(crate) use crate::keys::owner_custody::init_owner;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn init_owner_for_test(dir: &std::path::Path) -> anyhow::Result<()> {
+    init_owner(dir).map(|_| ())
+}
 
 /// Shared caveat flags for `mint` / `attenuate`. Every provided flag
 /// becomes one first-party [`Caveat`]; each further NARROWS the grant

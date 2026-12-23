@@ -43,10 +43,10 @@
 // consolidated: promoted inner attribute to parent module
 
 /// The postgres SAL adapter, relative to `CARGO_MANIFEST_DIR`.
-const PG_ADAPTER_PATH: &str = "src/store/postgres/connect.rs";
+const PG_ADAPTER_PATH: &str = "crates/ai-memory-store-postgres/src/postgres/connect.rs";
 
 /// The sqlite SAL adapter, relative to `CARGO_MANIFEST_DIR`.
-const SQLITE_ADAPTER_PATH: &str = "src/store/sqlite.rs";
+const SQLITE_ADAPTER_PATH: &str = "crates/ai-memory-store-sqlite/src/sqlite.rs";
 
 /// The daemon-bootstrap auto-migrate funnel whose destructive branch #2567
 /// gates on embedder-constructibility.

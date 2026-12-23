@@ -50,14 +50,14 @@ use crate::cfg_test_modules;
 /// the signal to re-decide its disposition rather than inherit a stale one.
 const FUNNEL_LEDGER: &[(&str, &str, &str)] = &[
     (
-        "src/mcp/tools/store/mod.rs",
+        "crates/ai-memory-mcp/src/tools/store/mod.rs",
         "pub(crate) fn handle_store(",
         "WIRED (synchronous + deferred). The MCP stdio store path, sqlite-only \
          by construction (#1675/n24). This is the ONLY surface where Batman \
          Form-2 `atoms before the response returns` holds at v1.0.0.",
     ),
     (
-        "src/handlers/create.rs",
+        "crates/ai-memory-http/src/create.rs",
         "pub async fn create_memory(",
         "WIRED (deferred only). The HTTP `POST /api/v1/memories` sqlite branch. \
          Synchronous-in-request was disqualified twice by the #2983 verdict: it \
@@ -66,14 +66,14 @@ const FUNNEL_LEDGER: &[(&str, &str, &str)] = &[
          that stall is triggerable by anyone who can write a namespace standard.",
     ),
     (
-        "src/handlers/create.rs",
+        "crates/ai-memory-http/src/create.rs",
         "async fn create_memory_postgres(",
         "WIRED-AS-REFUSED. Reports `skipped_backend_unsupported` at the enqueue \
          site (the `apply_auto_tag_job` `StorageBackend::Postgres =>` precedent). \
          NEVER a fall-through to a sqlite handle.",
     ),
     (
-        "src/handlers/bulk/write.rs",
+        "crates/ai-memory-http/src/bulk/write.rs",
         "pub async fn bulk_create(",
         "NOT WIRED, deliberately. A bulk import is an operator-scale batch; \
          enqueuing one curator round trip per row would convert a single request \
@@ -82,7 +82,7 @@ const FUNNEL_LEDGER: &[(&str, &str, &str)] = &[
          or a `memory_atomise` sweep, at their own pacing.",
     ),
     (
-        "src/mcp/tools/capture_turn.rs",
+        "crates/ai-memory-mcp/src/tools/capture_turn.rs",
         "pub fn handle_capture_turn(",
         "NOT WIRED, deliberately. L4 turn capture is a verbatim transcript line, \
          not authored prose — the #1393 transcript-classify pass is the curator \
@@ -108,7 +108,7 @@ const FUNNEL_LEDGER: &[(&str, &str, &str)] = &[
          postgres store at `refuse_pg_store` (#2572).",
     ),
     (
-        "src/handlers/federation_receive.rs",
+        "crates/ai-memory-http/src/federation_receive.rs",
         "pub async fn sync_push(",
         "NOT WIRED, deliberately. Federation receive is REPLICATION, not \
          authorship: the AUTHORING node already made the atomisation decision, \
@@ -125,7 +125,7 @@ const FUNNEL_LEDGER: &[(&str, &str, &str)] = &[
 /// in either direction.
 const CALL_SITE_LEDGER: &[(&str, &str, usize, &str)] = &[
     (
-        "src/mcp/tools/store/mod.rs",
+        "crates/ai-memory-mcp/src/tools/store/mod.rs",
         "run_auto_atomise(",
         1,
         "The MCP store funnel. ONE call for all three modes — the pre-v1.0.0 \
@@ -141,7 +141,7 @@ const CALL_SITE_LEDGER: &[(&str, &str, usize, &str)] = &[
          surface too — the CLI never fabricates a disposition of its own.",
     ),
     (
-        "src/handlers/create.rs",
+        "crates/ai-memory-http/src/create.rs",
         "try_enqueue_auto_atomise(",
         2,
         "The HTTP create funnel, sqlite branch + postgres branch. The postgres \
@@ -235,7 +235,10 @@ fn the_process_global_atomise_dispatch_stays_abolished_2983() {
     // symbol by name (that history is exactly what stops the next reader
     // re-adding it), and a gate that forbade naming the defect would be
     // the wrong gate.
-    let hook = production_text(&read(&root, "src/hooks/pre_store/auto_atomise.rs"));
+    let hook = production_text(&read(
+        &root,
+        "crates/ai-memory-engine/src/hooks/pre_store/auto_atomise.rs",
+    ));
     for banned in [
         "AUTO_ATOMISE_DISPATCH",
         "install_auto_atomise_dispatch",
@@ -253,7 +256,7 @@ fn the_process_global_atomise_dispatch_stays_abolished_2983() {
     }
     // The MCP dispatch must forward the LIVE ctx handler — passing `None`
     // here would restore the inert behaviour with none of the symbols above.
-    let mcp = read(&root, "src/mcp/dispatch_wrappers.rs");
+    let mcp = read(&root, "crates/ai-memory-mcp/src/dispatch_wrappers.rs");
     assert!(
         mcp.contains("ctx.atomise_handler.map(|h| &h.atomiser)"),
         "#2983: `dispatch_memory_store` must forward the LIVE `ctx.atomise_handler` into \
@@ -266,7 +269,10 @@ fn the_process_global_atomise_dispatch_stays_abolished_2983() {
 #[test]
 fn the_unbounded_per_store_spawn_stays_deleted_2986() {
     let root = repo_root();
-    let hook = production_text(&read(&root, "src/hooks/pre_store/auto_atomise.rs"));
+    let hook = production_text(&read(
+        &root,
+        "crates/ai-memory-engine/src/hooks/pre_store/auto_atomise.rs",
+    ));
     assert!(
         !hook.contains("std::thread::spawn"),
         "#2986: the deferred atomise path must NOT spawn a detached thread per store. \
@@ -274,7 +280,10 @@ fn the_unbounded_per_store_spawn_stays_deleted_2986() {
          exhaustion; route through the bounded single-consumer \
          `crate::background::atomise_worker` instead."
     );
-    let worker = read(&root, "src/background/atomise_worker.rs");
+    let worker = read(
+        &root,
+        "crates/ai-memory-engine/src/background/atomise_worker.rs",
+    );
     assert!(
         worker.contains("sync_channel"),
         "#2986: the atomise worker must use a BOUNDED channel"

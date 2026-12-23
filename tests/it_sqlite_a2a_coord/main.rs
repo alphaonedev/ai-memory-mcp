@@ -105,6 +105,7 @@ mod inbox_unread_pushdown_3463;
 )]
 #[cfg(feature = "sal")]
 mod inbox_wake_3465;
+mod invalidation_tests;
 mod issue_1201_webhook_port_collision;
 #[allow(clippy::type_complexity)]
 #[allow(clippy::doc_lazy_continuation)]
@@ -112,6 +113,7 @@ mod issue_1257_recall_cli_session_id;
 mod issue_2419_lease_expiry_requeue;
 #[allow(clippy::doc_markdown)]
 mod issue_518_session_aware_recall;
+mod kg_cycle_check_tests;
 #[cfg(unix)]
 mod mcp_signal_drain_4347;
 #[allow(clippy::doc_markdown)]

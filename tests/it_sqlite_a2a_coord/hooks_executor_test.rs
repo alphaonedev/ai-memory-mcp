@@ -542,7 +542,7 @@ printf '%s\n' '{{"action":"allow"}}'
         serde_json::from_str(&captured).expect("captured envelope parses as JSON");
 
     // The executor wraps the payload in a `{ event, payload }`
-    // envelope (see `FireEnvelope` in src/hooks/executor.rs).
+    // envelope (see `FireEnvelope` in crates/ai-memory-engine/src/hooks/executor.rs).
     assert_eq!(envelope["event"], json!("on_index_eviction"));
     assert_eq!(
         envelope["payload"]["memory_id"],
@@ -566,7 +566,7 @@ printf '%s\n' '{{"action":"allow"}}'
 
 /// G8 sanity: legacy `{ memory_id }`-only payloads (G2-stub on-disk
 /// fixtures) must still decode after the field widening. Mirrors
-/// the unit test in `src/hooks/events.rs` but validated through the
+/// the unit test in `crates/ai-memory-engine/src/hooks/events.rs` but validated through the
 /// public `crate::hooks::EvictionEvent` re-export so the integration
 /// surface is what consumers see.
 #[test]

@@ -34,6 +34,7 @@ pub(crate) fn offset_secs() -> i64 {
     configured_shift(Utc::now()).map_or(0, |(seconds, _)| seconds)
 }
 
+#[allow(dead_code)]
 pub(crate) fn now() -> DateTime<Utc> {
     at(Utc::now())
 }
@@ -43,11 +44,6 @@ pub(crate) fn at(real: DateTime<Utc>) -> DateTime<Utc> {
     #[cfg(test)]
     let real = configured_shift(real).map_or(real, |(_, shifted)| shifted);
     real
-}
-
-#[cfg(all(feature = "sal-postgres", not(test)))]
-pub(crate) fn pg_now_sql() -> String {
-    "NOW()".to_string()
 }
 
 /// Only a validated integer is formatted; caller text never reaches SQL.

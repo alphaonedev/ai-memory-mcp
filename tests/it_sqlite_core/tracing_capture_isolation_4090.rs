@@ -67,13 +67,21 @@ const GUARD: &str = "run_env_isolated_child_or_spawn(";
 /// is itself listed here is followed in turn (same file).
 const HELPERS: &[(&str, &str)] = &[
     (
-        "src/hooks/post_reflect/private_file/tests.rs",
-        "stale_removal_failure_keeps_export_working",
+        "crates/ai-memory-mcp/src/span_capture_4088_tests.rs",
+        "run_with_capture",
     ),
-    ("src/mcp/span_capture_4088_tests.rs", "run_with_capture"),
-    ("src/mcp/provider_echo_sinks_3648_tests.rs", "assert_sink"),
-    ("src/mcp/provider_echo_sinks_3648_tests.rs", "run_matrix"),
-    ("src/subscriptions/scan_failure_tests.rs", "captured"),
+    (
+        "crates/ai-memory-mcp/src/provider_echo_sinks_3648_tests.rs",
+        "assert_sink",
+    ),
+    (
+        "crates/ai-memory-mcp/src/provider_echo_sinks_3648_tests.rs",
+        "run_matrix",
+    ),
+    (
+        "crates/ai-memory-engine/src/subscriptions/scan_failure_tests.rs",
+        "captured",
+    ),
 ];
 
 /// (file, enclosing fn, tracking): known-unguarded sites whose guard is
@@ -82,7 +90,7 @@ const HELPERS: &[(&str, &str)] = &[
 /// lands the entry is stale and the census fails (#4327), so the landing unit
 /// must remove it in the same change.
 const PENDING: &[(&str, &str, &str)] = &[(
-    "src/federation/tests/quorum_broadcast.rs",
+    "crates/ai-memory-federation/src/tests/quorum_broadcast.rs",
     "broadcast_emits_entry_line_log_for_track_d_grep",
     "#4088 guard f57aa7e05 rides the lane A federation-wire batch (a watched \
      cert path, not editable outside that batch)",
@@ -92,7 +100,7 @@ const PENDING: &[(&str, &str, &str)] = &[(
 /// the process-global callsite cache.
 const IMMUNE: &[(&str, &str, &str)] = &[
     (
-        "src/logging.rs",
+        "crates/ai-memory-security/src/logging.rs",
         "build_log_pipeline",
         "production fn, not a test: the scoped dispatcher only EMITS the one-shot \
          unrecognised-sink warning into the pipeline's own sink and reads no \
@@ -101,19 +109,19 @@ const IMMUNE: &[(&str, &str, &str)] = &[
          pipeline's output carries its own #4090 guard (#3651, #4090)",
     ),
     (
-        "src/logging.rs",
+        "crates/ai-memory-security/src/logging.rs",
         "filter_admits_3650",
         "writer is io::sink; asserts dispatch.enabled() on synthetic metadata, \
          which never consults the callsite-interest cache (f2r, #4088 review)",
     ),
     (
-        "src/logging.rs",
+        "crates/ai-memory-security/src/logging.rs",
         "default_filter_admits_every_explicit_target_3650",
         "#3650 census: writer is io::sink; asserts dispatch.enabled() on \
          synthetic metadata (f2r, #4088 review)",
     ),
     (
-        "src/runtime_context.rs",
+        "crates/ai-memory-security/src/runtime_context.rs",
         "spawn_blocking_with_tracing",
         "production helper, not a test: propagates the caller's existing \
          dispatcher and current span onto Tokio's blocking pool so scoped \
@@ -323,6 +331,14 @@ fn every_lib_tracing_capture_runs_in_an_isolated_child_4090() {
         &pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN),
         &mut files,
     );
+    if let Ok(entries) = fs::read_dir(root.join("crates")) {
+        for entry in entries.flatten() {
+            let crate_src = entry.path().join("src");
+            if crate_src.is_dir() {
+                walk_rs(&crate_src, &mut files);
+            }
+        }
+    }
     files.sort();
 
     let mut failures = Vec::new();

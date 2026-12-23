@@ -4,7 +4,7 @@
 //! `ai-memory wake-hub` scoped delegation, end to end over a REAL socket
 //! (issue [#3468](https://github.com/alphaonedev/ai-memory-mcp/issues/3468)).
 //!
-//! The unit tests in `src/wake_hub/delegation_verifier.rs` cover the decision
+//! The unit tests in `crates/ai-memory-engine/src/wake_hub/delegation_verifier.rs` cover the decision
 //! table. This suite proves the same decisions hold when they are reached the
 //! way production reaches them: a delegation minted by an ENROLLED key, an
 //! allowlist loaded from a 0600 file on disk, and a hello presented across a
