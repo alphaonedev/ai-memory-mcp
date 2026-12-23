@@ -42,49 +42,45 @@ pub struct QuorumNotMetPayload {
 
 impl QuorumNotMetPayload {
     #[must_use]
+    fn new(got: usize, needed: usize, reason: impl Into<String>) -> Self {
+        Self {
+            error: QUORUM_NOT_MET,
+            got,
+            needed,
+            reason: reason.into(),
+        }
+    }
+
+    #[must_use]
     pub fn from_err(err: &QuorumError) -> Self {
         match err {
             QuorumError::QuorumNotMet {
                 got,
                 needed,
                 reason,
-            } => Self {
-                error: QUORUM_NOT_MET,
-                got: *got,
-                needed: *needed,
+            } => Self::new(
+                *got,
+                *needed,
                 // InFlight shouldn't surface in the HTTP payload — the
                 // broadcast loop waits until the deadline before
                 // calling finalise(). If a caller somehow gets it here,
                 // we map to "timeout" for the operator-facing 503 so
                 // we don't leak a transient internal state as a fourth
                 // public string.
-                reason: match reason {
-                    QuorumFailureReason::Unreachable => "unreachable".to_string(),
-                    QuorumFailureReason::Timeout | QuorumFailureReason::InFlight => {
-                        "timeout".to_string()
-                    }
-                    QuorumFailureReason::IdDrift => "id_drift".to_string(),
-                    QuorumFailureReason::OutboundScope => QUORUM_REASON_OUTBOUND_SCOPE.to_string(),
+                match reason {
+                    QuorumFailureReason::Unreachable => "unreachable",
+                    QuorumFailureReason::Timeout | QuorumFailureReason::InFlight => "timeout",
+                    QuorumFailureReason::IdDrift => "id_drift",
+                    QuorumFailureReason::OutboundScope => QUORUM_REASON_OUTBOUND_SCOPE,
                 },
-            },
-            QuorumError::InvalidPolicy { detail } => Self {
-                error: QUORUM_NOT_MET,
-                got: 0,
-                needed: 0,
-                reason: format!("invalid_policy:{detail}"),
-            },
-            QuorumError::LocalWriteFailed { detail } => Self {
-                error: QUORUM_NOT_MET,
-                got: 0,
-                needed: 0,
-                reason: format!("local_write_failed:{detail}"),
-            },
-            _ => Self {
-                error: QUORUM_NOT_MET,
-                got: 0,
-                needed: 0,
-                reason: "unknown_quorum_error".to_string(),
-            },
+            ),
+            QuorumError::InvalidPolicy { detail } => {
+                Self::new(0, 0, format!("invalid_policy:{detail}"))
+            }
+            QuorumError::LocalWriteFailed { detail } => {
+                Self::new(0, 0, format!("local_write_failed:{detail}"))
+            }
+            _ => Self::new(0, 0, "unknown_quorum_error"),
         }
     }
 }

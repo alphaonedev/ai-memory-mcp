@@ -2327,6 +2327,11 @@ NEXTEST_PINNED_OVERRIDES = (
     ),
     (
         "[[profile.ci-pg-pool.overrides]]\n"
+        "filter = 'binary(it_sqlite_kg_engine) & test(~g11_auto_link_detector::)'\n"
+        "test-group = 'g11-detector'"
+    ),
+    (
+        "[[profile.ci-pg-pool.overrides]]\n"
         "filter = 'test(=migrate_archive_9946::migrate_copies_100k_archived_memories_within_bound_9946)'\n"
         "threads-required = 'num-test-threads'"
     ),
@@ -2356,6 +2361,11 @@ NEXTEST_PINNED_OVERRIDES = (
         "binary(it_pg_pool_governance) | binary(it_pg_pool_kg_engine) | "
         "binary(it_pg_pool_parity) | binary(it_pg_pool_protocol)'\n"
         "test-group = 'pg-pool-macos'"
+    ),
+    (
+        "[[profile.ci-pg-pool-macos.overrides]]\n"
+        "filter = 'binary(it_sqlite_kg_engine) & test(~g11_auto_link_detector::)'\n"
+        "test-group = 'g11-detector'"
     ),
     (
         "[[profile.ci-pg-pool-macos.overrides]]\n"
