@@ -2649,6 +2649,7 @@ ruling, ratified under adversarial review.
 - path: crates/ai-memory-federation/src/push_dlq_cap.rs
 - path: crates/ai-memory-federation/src/push_lanes.rs
 - path: crates/ai-memory-federation/src/quorum.rs
+- path: crates/ai-memory-federation/src/quorum/quorum_tests.rs
 - path: crates/ai-memory-federation/src/receive/helpers.rs
 - path: crates/ai-memory-federation/src/receive/helpers_for_test.rs
 - path: crates/ai-memory-federation/src/receive/legacy.rs
