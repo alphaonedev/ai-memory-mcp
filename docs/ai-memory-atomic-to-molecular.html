@@ -1,0 +1,2010 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ai-memory — Atomic-to-Molecular Full-Spectrum Architecture &amp; 106-Tool Atlas</title>
+  <meta name="description" content="Full-spectrum interactive engineering exhibition of the ai-memory v1.0.3 software ecosystem: 14 layered Rust crates, 106 MCP tools, 111 HTTP routes, 30-field memory molecule, live 10-stage animated trace of one memory through SQLite/SQLCipher and Enterprise Federation (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0), and 25/25 zero-trust posture controls.">
+  <meta name="color-scheme" content="dark">
+  <style>
+    :root {
+      --bg: #060a11;
+      --bg-2: #0b111c;
+      --panel: #0f1726;
+      --panel-2: #152136;
+      --panel-3: #1a2942;
+      --line: #23334b;
+      --line-strong: #375375;
+      --text: #e9f0f8;
+      --muted: #96aac0;
+      --faint: #6c8198;
+      --cyan: #6ee7ff;
+      --cyan-dim: rgba(110, 231, 255, 0.14);
+      --emerald: #3ddea8;
+      --emerald-dim: rgba(61, 222, 168, 0.14);
+      --amber: #f5b942;
+      --amber-dim: rgba(245, 185, 66, 0.14);
+      --violet: #a78bfa;
+      --violet-dim: rgba(167, 139, 250, 0.14);
+      --rose: #ff7b89;
+      --rose-dim: rgba(255, 123, 137, 0.14);
+      --sans: "Avenir Next", "Segoe UI", "Helvetica Neue", ui-sans-serif, system-ui, sans-serif;
+      --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+      --max: 1260px;
+      --radius: 14px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .pulse-dot, .flow-wire { animation: none !important; }
+    }
+
+    body {
+      margin: 0;
+      background:
+        radial-gradient(1200px 540px at 8% -8%, rgba(110, 231, 255, 0.09), transparent 55%),
+        radial-gradient(950px 460px at 94% 2%, rgba(61, 222, 168, 0.07), transparent 52%),
+        radial-gradient(800px 500px at 50% 45%, rgba(167, 139, 250, 0.04), transparent 60%),
+        var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 16px;
+      line-height: 1.56;
+    }
+
+    a { color: var(--cyan); text-underline-offset: 3px; }
+    a:hover { color: #bdf6ff; }
+    button, input, select { font-family: inherit; }
+    button:focus-visible, input:focus-visible, a:focus-visible {
+      outline: 2px solid var(--cyan);
+      outline-offset: 2px;
+    }
+
+    .wrap { width: min(var(--max), calc(100% - 32px)); margin: 0 auto; }
+
+    /* Sticky Top Navigation */
+    header.site {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(6, 10, 17, 0.88);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--line);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 60px;
+      flex-wrap: wrap;
+      padding: 6px 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 15px;
+      color: var(--text);
+      text-decoration: none;
+      letter-spacing: 0.02em;
+    }
+    .brand-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, var(--cyan), var(--emerald));
+      box-shadow: 0 0 14px rgba(110, 231, 255, 0.7);
+    }
+    .nav-links {
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+      align-items: center;
+      font-size: 13.5px;
+    }
+    .nav-links a {
+      color: var(--muted);
+      text-decoration: none;
+      padding: 5px 8px;
+      border-radius: 7px;
+      transition: background 0.15s, color 0.15s;
+    }
+    .nav-links a:hover {
+      color: var(--text);
+      background: rgba(110, 231, 255, 0.08);
+    }
+    .pill-ver {
+      font-family: var(--mono);
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--emerald-dim);
+      border: 1px solid rgba(61, 222, 168, 0.35);
+      color: var(--emerald);
+      font-weight: 600;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 54px 0 36px;
+      border-bottom: 1px solid var(--line);
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: var(--cyan);
+      background: var(--cyan-dim);
+      border: 1px solid rgba(110, 231, 255, 0.28);
+      padding: 5px 12px;
+      border-radius: 999px;
+      margin-bottom: 16px;
+    }
+    h1 {
+      margin: 0 0 14px;
+      font-size: clamp(2rem, 4.1vw, 3.35rem);
+      line-height: 1.09;
+      letter-spacing: -0.025em;
+      background: linear-gradient(110deg, #ffffff 10%, #bfefff 55%, #8ff5d4 95%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .lead {
+      margin: 0 0 26px;
+      max-width: 900px;
+      color: var(--muted);
+      font-size: 1.08rem;
+    }
+
+    /* Audience Perspective Bar */
+    .audience-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 18px;
+    }
+    .audience-label {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--faint);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-right: 4px;
+    }
+    .aud-btn {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      color: var(--muted);
+      padding: 7px 13px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .aud-btn:hover { border-color: var(--cyan); color: var(--text); }
+    .aud-btn.active {
+      background: var(--cyan-dim);
+      border-color: var(--cyan);
+      color: var(--cyan);
+      box-shadow: 0 0 18px rgba(110, 231, 255, 0.16);
+    }
+    .audience-note {
+      background: linear-gradient(135deg, rgba(16, 25, 41, 0.95), rgba(11, 18, 31, 0.95));
+      border: 1px solid var(--line-strong);
+      border-left: 3px solid var(--cyan);
+      border-radius: 12px;
+      padding: 14px 18px;
+      margin-bottom: 26px;
+      font-size: 14.5px;
+      color: var(--text);
+    }
+    .audience-note strong { color: var(--cyan); }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+    }
+    .kpi {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 14px 15px;
+      position: relative;
+      overflow: hidden;
+    }
+    .kpi::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 2px;
+      background: linear-gradient(90deg, var(--cyan), var(--emerald));
+      opacity: 0.7;
+    }
+    .kpi-val {
+      font-family: var(--mono);
+      font-size: 1.55rem;
+      font-weight: 800;
+      color: var(--text);
+      line-height: 1.15;
+    }
+    .kpi-lbl {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    /* Sections */
+    section {
+      padding: 52px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .sec-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 24px;
+    }
+    .sec-tag {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: var(--emerald);
+      margin-bottom: 6px;
+    }
+    h2 {
+      margin: 0;
+      font-size: clamp(1.5rem, 2.6vw, 2.15rem);
+      letter-spacing: -0.015em;
+    }
+    .sec-sub {
+      margin: 8px 0 0;
+      color: var(--muted);
+      max-width: 820px;
+      font-size: 15px;
+    }
+
+    /* Mode Toggle Switch */
+    .mode-switch {
+      display: inline-flex;
+      background: var(--bg-2);
+      border: 1px solid var(--line-strong);
+      border-radius: 999px;
+      padding: 4px;
+      gap: 4px;
+    }
+    .mode-btn {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 8px 16px;
+      border-radius: 999px;
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.18s;
+    }
+    .mode-btn.active-sqlite {
+      background: linear-gradient(135deg, rgba(110, 231, 255, 0.24), rgba(110, 231, 255, 0.1));
+      color: var(--cyan);
+      box-shadow: inset 0 0 0 1px rgba(110, 231, 255, 0.45);
+    }
+    .mode-btn.active-ent {
+      background: linear-gradient(135deg, rgba(61, 222, 168, 0.24), rgba(61, 222, 168, 0.1));
+      color: var(--emerald);
+      box-shadow: inset 0 0 0 1px rgba(61, 222, 168, 0.45);
+    }
+
+    /* Panels & Diagrams */
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 20px;
+    }
+    .diagram-shell {
+      background: linear-gradient(180deg, #090f1a 0%, #0b1322 100%);
+      border: 1px solid var(--line-strong);
+      border-radius: 16px;
+      padding: 18px;
+      overflow-x: auto;
+      position: relative;
+    }
+    svg.arch {
+      width: 100%;
+      min-width: 960px;
+      height: auto;
+      display: block;
+    }
+    .flow-wire {
+      stroke-dasharray: 8 6;
+      animation: dashFlow 1.6s linear infinite;
+    }
+    @keyframes dashFlow {
+      to { stroke-dashoffset: -28; }
+    }
+    .pulse-dot {
+      animation: pulseGlow 2.2s ease-in-out infinite;
+    }
+    @keyframes pulseGlow {
+      0%, 100% { opacity: 0.45; }
+      50% { opacity: 1; }
+    }
+
+    /* Trace 1 Memory Interactive Stepper */
+    .trace-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .btn {
+      background: var(--panel-2);
+      border: 1px solid var(--line-strong);
+      color: var(--text);
+      padding: 8px 15px;
+      border-radius: 9px;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .btn:hover { border-color: var(--cyan); color: var(--cyan); }
+    .btn.primary {
+      background: var(--cyan-dim);
+      border-color: var(--cyan);
+      color: var(--cyan);
+    }
+    .step-rail {
+      display: grid;
+      grid-template-columns: repeat(10, minmax(84px, 1fr));
+      gap: 6px;
+      margin-bottom: 18px;
+      overflow-x: auto;
+      padding-bottom: 4px;
+    }
+    .step-pill {
+      background: var(--bg-2);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 8px 8px;
+      text-align: left;
+      cursor: pointer;
+      transition: all 0.15s;
+      color: var(--muted);
+    }
+    .step-pill:hover { border-color: var(--cyan); color: var(--text); }
+    .step-pill.active {
+      background: var(--panel-2);
+      border-color: var(--cyan);
+      color: var(--text);
+      box-shadow: 0 0 18px rgba(110, 231, 255, 0.18);
+    }
+    .step-pill.done {
+      border-color: rgba(61, 222, 168, 0.4);
+    }
+    .step-num {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--cyan);
+      font-weight: 700;
+    }
+    .step-short {
+      font-size: 12px;
+      font-weight: 600;
+      margin-top: 2px;
+      line-height: 1.25;
+    }
+
+    .trace-layout {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 18px;
+    }
+    @media (max-width: 960px) {
+      .trace-layout { grid-template-columns: 1fr; }
+    }
+    .trace-detail h3 {
+      margin: 0 0 8px;
+      font-size: 1.28rem;
+      color: var(--text);
+    }
+    .trace-badges {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .badge {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      padding: 3px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--line-strong);
+      color: var(--muted);
+      background: var(--bg-2);
+    }
+    .badge.cyan { color: var(--cyan); border-color: rgba(110, 231, 255, 0.38); background: var(--cyan-dim); }
+    .badge.emerald { color: var(--emerald); border-color: rgba(61, 222, 168, 0.38); background: var(--emerald-dim); }
+    .badge.amber { color: var(--amber); border-color: rgba(245, 185, 66, 0.38); background: var(--amber-dim); }
+    .badge.violet { color: var(--violet); border-color: rgba(167, 139, 250, 0.38); background: var(--violet-dim); }
+    .badge.rose { color: var(--rose); border-color: rgba(255, 123, 137, 0.38); background: var(--rose-dim); }
+
+    .code-box {
+      background: #060b13;
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      padding: 14px 16px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: #d7e7f7;
+      overflow-x: auto;
+      white-space: pre;
+    }
+    .gate-list {
+      margin: 12px 0 0;
+      padding: 0;
+      list-style: none;
+      display: grid;
+      gap: 7px;
+    }
+    .gate-list li {
+      background: var(--bg-2);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 11px;
+      font-size: 13.5px;
+    }
+    .gate-list code {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--cyan);
+    }
+
+    /* 30-Field Molecule Grid */
+    .mol-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 14px;
+    }
+    .mol-group {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      padding: 15px;
+    }
+    .mol-group h3 {
+      margin: 0 0 10px;
+      font-size: 14px;
+      font-family: var(--mono);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--cyan);
+    }
+    .atom-chip {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      width: 100%;
+      background: var(--bg-2);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 7px 10px;
+      margin-bottom: 6px;
+      color: var(--text);
+      font-size: 13px;
+      cursor: pointer;
+      text-align: left;
+      transition: all 0.14s;
+    }
+    .atom-chip:hover, .atom-chip.selected {
+      border-color: var(--emerald);
+      background: var(--emerald-dim);
+    }
+    .atom-chip .fname { font-family: var(--mono); font-weight: 700; color: var(--text); }
+    .atom-chip .ftype { font-family: var(--mono); font-size: 11px; color: var(--faint); max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .atom-inspector {
+      margin-top: 14px;
+      background: var(--panel-2);
+      border: 1px solid var(--line-strong);
+      border-radius: 12px;
+      padding: 14px 18px;
+      font-size: 14.5px;
+    }
+
+    /* 14-Crate Workspace Layers */
+    .layer-stack {
+      display: grid;
+      gap: 12px;
+    }
+    .layer-row {
+      display: grid;
+      grid-template-columns: 115px 1fr;
+      gap: 14px;
+      align-items: stretch;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      padding: 12px 14px;
+    }
+    @media (max-width: 720px) {
+      .layer-row { grid-template-columns: 1fr; }
+    }
+    .layer-badge {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      border-radius: 10px;
+      padding: 10px 8px;
+      font-family: var(--mono);
+      font-weight: 800;
+      text-align: center;
+    }
+    .layer-crates {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+    }
+    .crate-card {
+      background: var(--bg-2);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 11px 13px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .crate-card:hover, .crate-card.selected {
+      border-color: var(--cyan);
+      background: var(--panel-2);
+    }
+    .crate-name {
+      font-family: var(--mono);
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--cyan);
+    }
+    .crate-meta {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--faint);
+      margin: 3px 0 6px;
+    }
+    .crate-desc {
+      font-size: 12.8px;
+      color: var(--muted);
+      line-height: 1.42;
+    }
+
+    /* 106-Tool Encyclopedia */
+    .tool-controls {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+    .search-input {
+      flex: 1 1 280px;
+      background: var(--bg-2);
+      border: 1px solid var(--line-strong);
+      border-radius: 10px;
+      padding: 10px 14px;
+      color: var(--text);
+      font-size: 14.5px;
+    }
+    .facet-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-bottom: 16px;
+    }
+    .facet-btn {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      color: var(--muted);
+      padding: 6px 11px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.14s;
+    }
+    .facet-btn:hover { border-color: var(--cyan); color: var(--text); }
+    .facet-btn.active {
+      background: var(--emerald-dim);
+      border-color: var(--emerald);
+      color: var(--emerald);
+    }
+    .tool-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+      gap: 11px;
+      max-height: 760px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    .tool-card {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      padding: 13px 14px;
+      transition: border-color 0.14s;
+    }
+    .tool-card:hover { border-color: var(--cyan); }
+    .tool-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .tool-name {
+      font-family: var(--mono);
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--cyan);
+      word-break: break-word;
+    }
+    .tool-desc {
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+    .param-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .param-chip {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--bg-2);
+      border: 1px solid var(--line);
+      color: var(--faint);
+    }
+    .param-chip.req {
+      color: var(--amber);
+      border-color: rgba(245, 185, 66, 0.35);
+      background: var(--amber-dim);
+    }
+
+    /* Tables & Side-by-Side Comparison */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      background: var(--panel);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+    }
+    th, td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: var(--panel-2);
+      font-family: var(--mono);
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--cyan);
+    }
+    tr:last-child td { border-bottom: 0; }
+    td code {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      color: var(--emerald);
+      background: rgba(61, 222, 168, 0.08);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+
+    /* Hooks / Relations / Scopes / Doctor grids */
+    .mini-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 10px;
+    }
+    .mini-card {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      padding: 12px 14px;
+    }
+    .mini-card h4 {
+      margin: 0 0 4px;
+      font-family: var(--mono);
+      font-size: 13.5px;
+      color: var(--cyan);
+    }
+    .mini-card p {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    footer {
+      padding: 34px 0 54px;
+      color: var(--faint);
+      font-size: 13px;
+    }
+    .provenance {
+      background: var(--bg-2);
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      padding: 14px 16px;
+      margin-bottom: 16px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+
+<header class="site">
+  <div class="wrap nav">
+    <a class="brand" href="#top">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <span>ai-memory &middot; Atomic-to-Molecular Atlas</span>
+    </a>
+    <nav class="nav-links" aria-label="Page sections">
+      <a href="#ecosystem">Ecosystem Map</a>
+      <a href="#trace">Trace 1 Memory</a>
+      <a href="#molecule">30-Field Molecule</a>
+      <a href="#crates">14 Crates (L0&ndash;L5)</a>
+      <a href="#tools">All 106 Tools</a>
+      <a href="#compare">SQLite vs Federation</a>
+      <a href="#posture">Zero-Trust &amp; 5 Standards</a>
+      <span class="pill-ver">v1.0.2+ &middot; schema v109</span>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <!-- HERO -->
+  <section class="hero">
+    <div class="wrap">
+      <div class="eyebrow">Full-Spectrum Engineering Blueprint &middot; Verified Against Live v1.0.3 SSOT</div>
+      <h1>Every Atom &amp; Molecule of ai-memory</h1>
+      <p class="lead">
+        A complete, interactive systems guide to the <strong>ai-memory</strong> persistent cognitive substrate &mdash; from a single Ed25519 cryptographic signature and BLAKE3 content digest all the way up to a 14-crate zero-cycle Rust workspace, 106 MCP tools, and a 3-continent Enterprise Federation mesh backed by PostgreSQL 19.0, Apache AGE 1.7.0, and pgvector 1.0.0.
+      </p>
+
+      <div class="audience-bar" role="group" aria-label="Choose your perspective">
+        <span class="audience-label">Lens:</span>
+        <button class="aud-btn active" data-aud="all">All Audiences</button>
+        <button class="aud-btn" data-aud="exec">Executive / C-Suite</button>
+        <button class="aud-btn" data-aud="arch">Systems Architect</button>
+        <button class="aud-btn" data-aud="sec">Security / Zero-Trust</button>
+        <button class="aud-btn" data-aud="dev">Developer / AI NHI</button>
+      </div>
+      <div class="audience-note" id="audience-note">
+        <strong>All Audiences:</strong> Start with the <strong>Ecosystem Map</strong> to see how Endpoint SQLite and Enterprise Federation share one Rust engine, step through <strong>Trace 1 Memory</strong> to watch a single fact travel from creation to multi-continent recall, then explore every one of the <strong>106 MCP tools</strong> below.
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi"><div class="kpi-val">14</div><div class="kpi-lbl">Layered Rust Crates (L0&rarr;L5, 0 cycles)</div></div>
+        <div class="kpi"><div class="kpi-val">106</div><div class="kpi-lbl">MCP Tools (7 Core + 8 Families)</div></div>
+        <div class="kpi"><div class="kpi-val">111</div><div class="kpi-lbl">HTTP Routes (97 Unique Paths)</div></div>
+        <div class="kpi"><div class="kpi-val">30</div><div class="kpi-lbl">Atomic Fields per Memory Molecule</div></div>
+        <div class="kpi"><div class="kpi-val">v109</div><div class="kpi-lbl">Unified Schema Version (SQLite &amp; PG)</div></div>
+        <div class="kpi"><div class="kpi-val">22</div><div class="kpi-lbl">Lifecycle Hook Events</div></div>
+        <div class="kpi"><div class="kpi-val">25 / 32</div><div class="kpi-lbl">Doctor Posture Checks / asi-hard Knobs</div></div>
+        <div class="kpi"><div class="kpi-val">2,111</div><div class="kpi-lbl">Rust Source Files (862,891 LOC)</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 1: FULL-SPECTRUM ECOSYSTEM DIAGRAM -->
+  <section id="ecosystem">
+    <div class="wrap">
+      <div class="sec-head">
+        <div>
+          <div class="sec-tag">01 &middot; Macro-to-Micro Topology</div>
+          <h2>Full-Spectrum Ecosystem Architecture</h2>
+          <p class="sec-sub">
+            Switch between <strong>Endpoint SQLite / SQLCipher MCP</strong> (zero-ops local single-node agent memory) and <strong>Enterprise Federation</strong> (multi-continent mTLS quorum mesh over PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0) to inspect the exact live pathways.
+          </p>
+        </div>
+        <div class="mode-switch" role="group" aria-label="Deployment topology mode">
+          <button class="mode-btn active-sqlite" id="eco-btn-sqlite">Endpoint SQLite / SQLCipher</button>
+          <button class="mode-btn" id="eco-btn-ent">Enterprise Federation (PG 19 + Mesh)</button>
+        </div>
+      </div>
+
+      <div class="diagram-shell">
+        <svg class="arch" id="eco-svg" viewBox="0 0 1200 540" role="img" aria-label="Interactive ai-memory full-spectrum ecosystem architecture diagram">
+          <defs>
+            <linearGradient id="gCyan" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#113447"/>
+              <stop offset="100%" stop-color="#0b1c2d"/>
+            </linearGradient>
+            <linearGradient id="gEmerald" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#0f362c"/>
+              <stop offset="100%" stop-color="#0a1f1c"/>
+            </linearGradient>
+            <linearGradient id="gViolet" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#271d47"/>
+              <stop offset="100%" stop-color="#141329"/>
+            </linearGradient>
+            <linearGradient id="gAmber" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#3a2b10"/>
+              <stop offset="100%" stop-color="#1d180e"/>
+            </linearGradient>
+            <marker id="arrCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0 0 L10 5 L0 10 z" fill="#6ee7ff"/>
+            </marker>
+            <marker id="arrEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0 0 L10 5 L0 10 z" fill="#3ddea8"/>
+            </marker>
+            <marker id="arrAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0 0 L10 5 L0 10 z" fill="#f5b942"/>
+            </marker>
+          </defs>
+
+          <!-- Column Headers -->
+          <text x="115" y="28" fill="#6c8198" font-family="monospace" font-size="11" text-anchor="middle">1. CALLERS &amp; CLIENTS</text>
+          <text x="365" y="28" fill="#6c8198" font-family="monospace" font-size="11" text-anchor="middle">2. PROTOCOL &amp; ZERO-TRUST GATE</text>
+          <text x="640" y="28" fill="#6c8198" font-family="monospace" font-size="11" text-anchor="middle">3. COGNITIVE ENGINE &amp; SAL</text>
+          <text x="975" y="28" fill="#6c8198" font-family="monospace" font-size="11" text-anchor="middle">4. SUBSTRATE, MESH &amp; GOVERNANCE</text>
+
+          <!-- Column 1: Callers -->
+          <rect x="20" y="48" width="190" height="86" rx="12" fill="url(#gCyan)" stroke="#6ee7ff" stroke-width="1.5"/>
+          <text x="115" y="75" fill="#e9f0f8" font-size="13.5" font-weight="700" text-anchor="middle">AI NHIs &amp; Agent Harnesses</text>
+          <text x="115" y="95" fill="#96aac0" font-size="11" text-anchor="middle">Claude, Gemini, Codex, Custom</text>
+          <text x="115" y="114" fill="#6ee7ff" font-family="monospace" font-size="10.5" text-anchor="middle">MCP stdio / HTTP TLS / SDKs</text>
+
+          <rect x="20" y="154" width="190" height="82" rx="12" fill="#0f1726" stroke="#375375"/>
+          <text x="115" y="180" fill="#e9f0f8" font-size="13" font-weight="700" text-anchor="middle">SDKs &amp; Provider Shims</text>
+          <text x="115" y="200" fill="#96aac0" font-size="11" text-anchor="middle">Python &middot; TypeScript &middot; Mobile FFI</text>
+          <text x="115" y="218" fill="#6c8198" font-family="monospace" font-size="10.5" text-anchor="middle">Anthropic &amp; OpenAI Shims</text>
+
+          <rect x="20" y="256" width="190" height="82" rx="12" fill="#0f1726" stroke="#375375"/>
+          <text x="115" y="282" fill="#e9f0f8" font-size="13" font-weight="700" text-anchor="middle">Operator CLI &amp; CI</text>
+          <text x="115" y="302" fill="#96aac0" font-size="11" text-anchor="middle">99 default / 101 SAL cmds</text>
+          <text x="115" y="320" fill="#3ddea8" font-family="monospace" font-size="10.5" text-anchor="middle">doctor &middot; backup &middot; verify</text>
+
+          <rect x="20" y="362" width="190" height="145" rx="12" fill="url(#gAmber)" stroke="#f5b942" stroke-opacity="0.7"/>
+          <text x="115" y="388" fill="#f5b942" font-size="12.5" font-weight="700" text-anchor="middle">Cryptographic Atoms</text>
+          <text x="34" y="410" fill="#e9f0f8" font-family="monospace" font-size="10.5">&bull; Ed25519 Agent PoP Keys</text>
+          <text x="34" y="429" fill="#e9f0f8" font-family="monospace" font-size="10.5">&bull; RFC 8949 Canonical CBOR</text>
+          <text x="34" y="448" fill="#e9f0f8" font-family="monospace" font-size="10.5">&bull; 7 Domain-Separation Tags</text>
+          <text x="34" y="467" fill="#e9f0f8" font-family="monospace" font-size="10.5">&bull; BLAKE3 Content CIDs</text>
+          <text x="34" y="486" fill="#e9f0f8" font-family="monospace" font-size="10.5">&bull; Append-Only Audit Chain</text>
+
+          <!-- Column 2: Protocol & Security -->
+          <g id="eco-box-mcp">
+            <rect x="255" y="48" width="220" height="106" rx="12" fill="url(#gCyan)" stroke="#6ee7ff" stroke-width="2"/>
+            <text x="365" y="75" fill="#6ee7ff" font-size="13.5" font-weight="700" text-anchor="middle">ai-memory-mcp (L4)</text>
+            <text x="365" y="96" fill="#e9f0f8" font-size="11.5" text-anchor="middle">106 Tools &middot; 8 Canonical Families</text>
+            <text x="365" y="114" fill="#96aac0" font-size="11" text-anchor="middle">Default --profile core (7 + cap)</text>
+            <text x="365" y="133" fill="#6ee7ff" font-family="monospace" font-size="10.5" text-anchor="middle">Progressive Disclosure (~6k tok saved)</text>
+          </g>
+
+          <g id="eco-box-http">
+            <rect x="255" y="172" width="220" height="112" rx="12" fill="url(#gEmerald)" stroke="#3ddea8" stroke-width="1.5"/>
+            <text x="365" y="198" fill="#3ddea8" font-size="13.5" font-weight="700" text-anchor="middle">ai-memory-http (L4)</text>
+            <text x="365" y="218" fill="#e9f0f8" font-size="11.5" text-anchor="middle">111 Axum Routes &middot; 97 Paths</text>
+            <text x="365" y="237" fill="#96aac0" font-size="11" text-anchor="middle">TLS 1.3 + mTLS Cert Binding</text>
+            <text x="365" y="256" fill="#3ddea8" font-family="monospace" font-size="10.5" text-anchor="middle">6-Stage Create &middot; A2A &middot; Sync</text>
+            <text x="365" y="273" fill="#96aac0" font-family="monospace" font-size="10" text-anchor="middle">Prometheus /metrics &middot; Admin</text>
+          </g>
+
+          <rect x="255" y="302" width="220" height="205" rx="12" fill="url(#gViolet)" stroke="#a78bfa" stroke-width="1.5"/>
+          <text x="365" y="328" fill="#a78bfa" font-size="13.5" font-weight="700" text-anchor="middle">ai-memory-security (L1)</text>
+          <text x="270" y="352" fill="#e9f0f8" font-size="11.5">&bull; 32-Knob asi-hard Hard Floor</text>
+          <text x="270" y="372" fill="#e9f0f8" font-size="11.5">&bull; Secret Screen (redact/block)</text>
+          <text x="270" y="392" fill="#e9f0f8" font-size="11.5">&bull; Attested Write Replay Ledger</text>
+          <text x="270" y="412" fill="#e9f0f8" font-size="11.5">&bull; Governance Rules &amp; Quotas</text>
+          <text x="270" y="432" fill="#e9f0f8" font-size="11.5">&bull; Boid Corroboration (#10646)</text>
+          <text x="270" y="452" fill="#e9f0f8" font-size="11.5">&bull; C8 CallerContext Scoping</text>
+          <text x="270" y="472" fill="#e9f0f8" font-size="11.5">&bull; 25-Check Posture Verifier</text>
+          <text x="270" y="492" fill="#a78bfa" font-family="monospace" font-size="10.5">Fail-Closed on Every Fault</text>
+
+          <!-- Column 3: Cognitive Engine, ML, SAL -->
+          <rect x="520" y="48" width="240" height="198" rx="12" fill="#101a2d" stroke="#6ee7ff" stroke-opacity="0.75" stroke-width="1.5"/>
+          <text x="640" y="75" fill="#6ee7ff" font-size="13.5" font-weight="700" text-anchor="middle">ai-memory-engine (L3)</text>
+          <text x="536" y="100" fill="#e9f0f8" font-size="11.5">&bull; Hybrid Recall: Vector + BM25 RRF</text>
+          <text x="536" y="120" fill="#e9f0f8" font-size="11.5">&bull; MMR Diversity + Cross-Encoder</text>
+          <text x="536" y="140" fill="#e9f0f8" font-size="11.5">&bull; Consolidation &amp; Reflection DAG</text>
+          <text x="536" y="160" fill="#e9f0f8" font-size="11.5">&bull; Epistemic Confidence Decay</text>
+          <text x="536" y="180" fill="#e9f0f8" font-size="11.5">&bull; Action Frontier, Leases &amp; Signals</text>
+          <text x="536" y="200" fill="#e9f0f8" font-size="11.5">&bull; Checkpoints, Routines &amp; Offload</text>
+          <text x="536" y="220" fill="#e9f0f8" font-size="11.5">&bull; 22 Lifecycle Hooks &amp; 9 KG Edges</text>
+
+          <rect x="520" y="264" width="240" height="106" rx="12" fill="#101a2d" stroke="#f5b942" stroke-opacity="0.75"/>
+          <text x="640" y="290" fill="#f5b942" font-size="13.5" font-weight="700" text-anchor="middle">ai-memory-ml (L1)</text>
+          <text x="536" y="313" fill="#e9f0f8" font-size="11.5">&bull; Candle Local all-MiniLM-L6-v2 (384d)</text>
+          <text x="536" y="333" fill="#e9f0f8" font-size="11.5">&bull; Remote Embedders (768d PG HNSW)</text>
+          <text x="536" y="353" fill="#e9f0f8" font-size="11.5">&bull; Reranker &middot; Atomiser &middot; Contradiction</text>
+
+          <rect x="520" y="388" width="240" height="119" rx="12" fill="#101a2d" stroke="#3ddea8" stroke-opacity="0.85" stroke-width="1.5"/>
+          <text x="640" y="415" fill="#3ddea8" font-size="13.5" font-weight="700" text-anchor="middle">ai-memory-sal (L1)</text>
+          <text x="640" y="437" fill="#e9f0f8" font-size="11.5" text-anchor="middle">Async MemoryStore Trait Boundary</text>
+          <text x="640" y="457" fill="#96aac0" font-size="11" text-anchor="middle">Unified Schema v109 Parity</text>
+          <text x="640" y="477" fill="#3ddea8" font-family="monospace" font-size="10.5" text-anchor="middle">Zero Backend Leakage into L3/L4</text>
+
+          <!-- Column 4: Storage Backends & Federation -->
+          <g id="eco-box-sqlite">
+            <rect x="815" y="48" width="365" height="142" rx="12" fill="url(#gCyan)" stroke="#6ee7ff" stroke-width="2.2"/>
+            <text x="997" y="75" fill="#6ee7ff" font-size="14" font-weight="700" text-anchor="middle">ai-memory-store-sqlite (L2)</text>
+            <text x="832" y="99" fill="#e9f0f8" font-size="11.5">&bull; Single-File SQLite WAL (BEGIN IMMEDIATE)</text>
+            <text x="832" y="119" fill="#e9f0f8" font-size="11.5">&bull; Optional SQLCipher AES-256 Encryption at Rest</text>
+            <text x="832" y="139" fill="#e9f0f8" font-size="11.5">&bull; Built-In FTS5 BM25 + Instant-Distance HNSW</text>
+            <text x="832" y="159" fill="#e9f0f8" font-size="11.5">&bull; Revision Spine + Operator-Signed Snapshots</text>
+            <text x="832" y="179" fill="#6ee7ff" font-family="monospace" font-size="10.5">Ideal: Endpoint / Laptop / Air-Gapped Single Agent</text>
+          </g>
+
+          <g id="eco-box-pg">
+            <rect x="815" y="208" width="365" height="148" rx="12" fill="url(#gEmerald)" stroke="#3ddea8" stroke-width="1.5"/>
+            <text x="997" y="234" fill="#3ddea8" font-size="14" font-weight="700" text-anchor="middle">ai-memory-store-postgres (L2)</text>
+            <text x="832" y="257" fill="#e9f0f8" font-size="11.5">&bull; Native PostgreSQL 19.0 (sslmode=verify-full)</text>
+            <text x="832" y="277" fill="#e9f0f8" font-size="11.5">&bull; pgvector 1.0.0 HNSW + GIN Full-Text Search</text>
+            <text x="832" y="297" fill="#e9f0f8" font-size="11.5">&bull; Apache AGE 1.7.0 Cypher Graph (memory_graph)</text>
+            <text x="832" y="317" fill="#e9f0f8" font-size="11.5">&bull; UNNEST Batching &middot; .pgmanifest.json Signed DR</text>
+            <text x="832" y="338" fill="#3ddea8" font-family="monospace" font-size="10.5">Ideal: Multi-Agent Clusters, Swarms &amp; 1,000+ NHIs</text>
+          </g>
+
+          <g id="eco-box-fed">
+            <rect x="815" y="374" width="365" height="133" rx="12" fill="url(#gViolet)" stroke="#a78bfa" stroke-width="1.5"/>
+            <text x="997" y="400" fill="#a78bfa" font-size="14" font-weight="700" text-anchor="middle">ai-memory-federation (L2)</text>
+            <text x="832" y="423" fill="#e9f0f8" font-size="11.5">&bull; 3-Continent mTLS Mesh (nyc1 &harr; ams3 &harr; sgp1)</text>
+            <text x="832" y="443" fill="#e9f0f8" font-size="11.5">&bull; Quorum W=2 + Detached Post-Quorum Drain</text>
+            <text x="832" y="463" fill="#e9f0f8" font-size="11.5">&bull; Push DLQ Replay &middot; Anti-Entropy Pull Cursors</text>
+            <text x="832" y="483" fill="#e9f0f8" font-size="11.5">&bull; Zero-Touch CA Rotation &middot; Fleet Record-Stop</text>
+          </g>
+
+          <!-- Animated Wires -->
+          <path id="w-caller-mcp" class="flow-wire" d="M210 90 C232 90, 235 95, 255 95" fill="none" stroke="#6ee7ff" stroke-width="2.4" marker-end="url(#arrCyan)"/>
+          <path id="w-caller-http" class="flow-wire" d="M210 195 C235 195, 235 225, 255 225" fill="none" stroke="#3ddea8" stroke-width="2.2" marker-end="url(#arrEmerald)"/>
+          <path id="w-mcp-eng" class="flow-wire" d="M475 100 C498 100, 498 125, 520 125" fill="none" stroke="#6ee7ff" stroke-width="2.4" marker-end="url(#arrCyan)"/>
+          <path id="w-http-eng" class="flow-wire" d="M475 225 C498 225, 498 180, 520 180" fill="none" stroke="#3ddea8" stroke-width="2.2" marker-end="url(#arrEmerald)"/>
+          <path id="w-sec-eng" class="flow-wire" d="M475 380 C500 380, 500 315, 520 315" fill="none" stroke="#f5b942" stroke-width="1.8" marker-end="url(#arrAmber)"/>
+          <path id="w-eng-sal" class="flow-wire" d="M640 246 L640 264 M640 370 L640 388" fill="none" stroke="#6ee7ff" stroke-width="2" marker-end="url(#arrCyan)"/>
+          <path id="w-sal-sqlite" class="flow-wire" d="M760 430 C790 430, 785 118, 815 118" fill="none" stroke="#6ee7ff" stroke-width="2.6" marker-end="url(#arrCyan)"/>
+          <path id="w-sal-pg" class="flow-wire" d="M760 445 C790 445, 790 282, 815 282" fill="none" stroke="#3ddea8" stroke-width="2.2" marker-end="url(#arrEmerald)"/>
+          <path id="w-sal-fed" class="flow-wire" d="M760 462 C788 462, 792 440, 815 440" fill="none" stroke="#a78bfa" stroke-width="2.2" marker-end="url(#arrEmerald)"/>
+        </svg>
+      </div>
+      <div id="eco-caption" class="audience-note" style="margin-top:14px; border-left-color:var(--cyan);">
+        <strong>Active Path &mdash; Endpoint SQLite / SQLCipher MCP:</strong> Callers speak JSON-RPC over stdio to <code>ai-memory mcp</code> (default <code>--profile core</code> exposes 7 core tools + <code>memory_capabilities</code> bootstrap). Writes pass through <code>ai-memory-security</code> + <code>ai-memory-engine</code> + Candle local embeddings (384-dim) and commit atomically into a single encrypted or WAL-mode SQLite file with FTS5 + HNSW + revision spine.
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 2: TRACE 1 MEMORY THROUGH EVERY ATOM & MOLECULE -->
+  <section id="trace">
+    <div class="wrap">
+      <div class="sec-head">
+        <div>
+          <div class="sec-tag">02 &middot; Live Animated Molecular Walkthrough</div>
+          <h2>Tracing 1 Memory Through Every Atom &amp; Molecule</h2>
+          <p class="sec-sub">
+            Follow a single memory &mdash; <code>"Cross-continent mTLS latency budget"</code> &mdash; through all <strong>10 exact stages</strong> from client wire bytes to cryptographic verification, neural indexing, ACID persistence, 3-continent quorum replication, hybrid recall, and operator-signed disaster recovery.
+          </p>
+        </div>
+        <div class="mode-switch" role="group" aria-label="Trace mode">
+          <button class="mode-btn active-sqlite" id="tr-btn-sqlite">Trace in SQLite / MCP</button>
+          <button class="mode-btn" id="tr-btn-ent">Trace in Enterprise Federation</button>
+        </div>
+      </div>
+
+      <div class="trace-controls">
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn" id="tr-prev">&larr; Prev Stage</button>
+          <button class="btn primary" id="tr-play">&#9654; Auto-Play Tour</button>
+          <button class="btn" id="tr-next">Next Stage &rarr;</button>
+        </div>
+        <div class="badge cyan" id="tr-counter">Stage 01 / 10 &middot; Endpoint SQLite Mode</div>
+      </div>
+
+      <div class="step-rail" id="step-rail"></div>
+
+      <!-- Animated SVG Packet Pipeline -->
+      <div class="diagram-shell" style="margin-bottom:18px; padding:12px 16px;">
+        <svg viewBox="0 0 1160 110" style="width:100%; min-width:860px; height:auto; display:block;" id="trace-svg" role="img" aria-label="Animated 10-stage memory pipeline"></svg>
+      </div>
+
+      <div class="trace-layout">
+        <div class="card trace-detail">
+          <div class="trace-badges" id="tr-badges"></div>
+          <h3 id="tr-title"></h3>
+          <p id="tr-summary" style="color:var(--muted); margin-top:6px;"></p>
+          <h4 style="margin:16px 0 6px; font-family:var(--mono); font-size:12px; text-transform:uppercase; color:var(--emerald); letter-spacing:0.08em;">Exact Checks, Invariants &amp; Failure Gates at This Stage</h4>
+          <ul class="gate-list" id="tr-gates"></ul>
+        </div>
+        <div class="card">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+            <span style="font-family:var(--mono); font-size:12px; text-transform:uppercase; letter-spacing:0.08em; color:var(--amber);">Live Atomic State / Wire Payload</span>
+            <span class="badge" id="tr-crate-badge"></span>
+          </div>
+          <div class="code-box" id="tr-code"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 3: 30-FIELD MEMORY MOLECULE + SCOPES + 9 RELATIONS + 22 HOOKS -->
+  <section id="molecule">
+    <div class="wrap">
+      <div class="sec-head">
+        <div>
+          <div class="sec-tag">03 &middot; Data Anatomy</div>
+          <h2>The 30-Field Memory Molecule, 5 Scopes, 9 KG Relations &amp; 22 Hooks</h2>
+          <p class="sec-sub">
+            Click any of the <strong>30 canonical Rust fields</strong> in <code>crates/ai-memory-core/src/models/memory.rs</code> to inspect its exact type and role in the substrate.
+          </p>
+        </div>
+      </div>
+
+      <div class="mol-grid" id="mol-grid"></div>
+      <div class="atom-inspector" id="atom-inspector">
+        <strong style="color:var(--emerald); font-family:var(--mono);">id: String</strong> &mdash; UUIDv4 immutable primary key across local &amp; federated replicas. <em>(Click any field chip above to inspect.)</em>
+      </div>
+
+      <h3 style="margin:34px 0 12px; font-size:1.25rem;">5 Canonical Visibility &amp; Replication Scopes (<code>MemoryScope</code>)</h3>
+      <div class="mini-grid" id="scopes-grid"></div>
+
+      <h3 style="margin:34px 0 12px; font-size:1.25rem;">9 Typed Knowledge-Graph Relations (<code>MemoryLinkRelation</code>)</h3>
+      <div class="mini-grid" id="links-grid"></div>
+
+      <h3 style="margin:34px 0 12px; font-size:1.25rem;">22 Extensible Lifecycle Hook Events (<code>HookEvent</code>)</h3>
+      <div class="mini-grid" id="hooks-grid"></div>
+    </div>
+  </section>
+
+  <!-- SECTION 4: 14-CRATE LAYERED WORKSPACE -->
+  <section id="crates">
+    <div class="wrap">
+      <div class="sec-head">
+        <div>
+          <div class="sec-tag">04 &middot; Software Engineering Architecture</div>
+          <h2>14-Crate Acyclic Workspace DAG (L0 &rarr; L5, Zero Upward Edges)</h2>
+          <p class="sec-sub">
+            Decomposed in <code>v1.0.3</code> with <code>layering_lint.py</code> enforcing <strong>0 upward dependencies</strong> across 117 mapped modules, 180/180 per-module line coverage &ge; 90%, and Stage-B crates.io workspace publishing. Click any crate for its exact role.
+          </p>
+        </div>
+      </div>
+
+      <div class="layer-stack" id="layer-stack"></div>
+    </div>
+  </section>
+
+  <!-- SECTION 5: COMPLETE 106-TOOL ENCYCLOPEDIA -->
+  <section id="tools">
+    <div class="wrap">
+      <div class="sec-head">
+        <div>
+          <div class="sec-tag">05 &middot; Complete Interactive Tool Atlas</div>
+          <h2>All 106 MCP Tools &amp; Functions (Live v1.0.3 Catalog)</h2>
+          <p class="sec-sub">
+            Every single tool advertised by <code>ai-memory mcp --profile full</code>, extracted directly from the compiled <code>v1.0.3</code> binary. By default, <code>--profile core</code> loads only the <strong>7 Core tools + <code>memory_capabilities</code> bootstrap</strong> (~6,000+ input tokens saved per turn), while <code>memory_load_family</code> and <code>memory_smart_load</code> unlock specialized families on demand.
+          </p>
+        </div>
+        <div class="badge emerald" id="tool-count-badge">Showing 106 / 106 tools</div>
+      </div>
+
+      <div class="tool-controls">
+        <input type="search" class="search-input" id="tool-search" placeholder="Search all 106 tools by name, description, or parameter (e.g. rewind, lease, skill, attest, offload, graph)...">
+        <button class="btn" id="tool-core-toggle">Core Profile Only (8)</button>
+        <button class="btn" id="tool-reset">Reset Filters</button>
+      </div>
+
+      <div class="facet-bar" id="facet-bar"></div>
+      <div class="tool-grid" id="tool-grid"></div>
+    </div>
+  </section>
+
+  <!-- SECTION 6: SIDE-BY-SIDE COMPARISON -->
+  <section id="compare">
+    <div class="wrap">
+      <div class="sec-head">
+        <div>
+          <div class="sec-tag">06 &middot; Configuration Matrix</div>
+          <h2>Endpoint SQLite / SQLCipher vs Enterprise Federation</h2>
+          <p class="sec-sub">
+            One codebase, one schema (<code>v109</code>), one Storage Abstraction Layer (<code>ai-memory-sal</code>) &mdash; two deployment profiles engineered for radically different operational envelopes.
+          </p>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:18%;">Dimension</th>
+              <th style="width:41%;">Endpoint SQLite / SQLCipher Configuration</th>
+              <th style="width:41%;">Enterprise Federation Configuration</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Primary Transport</strong></td>
+              <td>MCP stdio JSON-RPC (<code>ai-memory mcp</code>) or local HTTPS TLS (<code>ai-memory serve</code>)</td>
+              <td>TLS 1.3 + mutual TLS (mTLS) HTTPS API (<code>111</code> routes / <code>97</code> paths) + MCP-over-HTTPS proxy</td>
+            </tr>
+            <tr>
+              <td><strong>Data Store &amp; Encryption</strong></td>
+              <td>Single-file SQLite WAL (<code>BEGIN IMMEDIATE</code>) + optional <code>--features sqlcipher</code> AES-256 at rest</td>
+              <td>Native <strong>PostgreSQL 19.0</strong> (<code>sslmode=verify-full</code>) + encrypted PG volume + SQLite federation sidecar</td>
+            </tr>
+            <tr>
+              <td><strong>Vector &amp; Full-Text Search</strong></td>
+              <td>Local Candle <code>all-MiniLM-L6-v2</code> (384-dim) + in-process HNSW + SQLite FTS5 BM25</td>
+              <td><strong>pgvector 1.0.0</strong> HNSW (384-dim or 768-dim) + PostgreSQL GIN full-text search</td>
+            </tr>
+            <tr>
+              <td><strong>Knowledge Graph Engine</strong></td>
+              <td>Normalized <code>memory_links</code> (9 relations) + recursive CTE pathfinding &amp; lineage walker</td>
+              <td><strong>Apache AGE 1.7.0</strong> Cypher property graph (<code>memory_graph</code>) + SQL lineage parity</td>
+            </tr>
+            <tr>
+              <td><strong>Identity &amp; Attestation</strong></td>
+              <td>Local principal resolution + optional Ed25519 <code>SignableWrite</code> per-write attestation</td>
+              <td>mTLS cert-to-agent binding + API key + Ed25519 PoP (<code>#10109</code> lineage rotation) + <code>attested_write_ledger</code></td>
+            </tr>
+            <tr>
+              <td><strong>Replication &amp; Consistency</strong></td>
+              <td>Single-node ACID durability; point-to-point sharing via <code>memory_share</code> &amp; signed backups</td>
+              <td>Multi-continent mTLS mesh (<code>nyc1 &harr; ams3 &harr; sgp1</code>), quorum <code>W=2</code>, detached post-quorum drain, push DLQ + anti-entropy pull</td>
+            </tr>
+            <tr>
+              <td><strong>Swarm Immune System</strong></td>
+              <td>Secret screening, governance rules, confidence decay, reflection invalidation alerts</td>
+              <td>Full Boid Defense (<code>#10646</code>): fail-closed quarantine (<code>#1464/#123/#1948</code>), peer reputation, multi-writer corroboration, 3-continent <code>record-stop</code>, <code>swarm-rewind</code></td>
+            </tr>
+            <tr>
+              <td><strong>Backup &amp; Proven Restore</strong></td>
+              <td>Operator-signed SQLite snapshot (<code>ai-memory backup --to</code> / <code>restore --latest</code>) + <code>verify-signed-events-chain</code></td>
+              <td>Operator-signed cloud PG backup (<code>.pgmanifest.json</code> + Ed25519 <code>signature_b64</code>) + <code>pg_dump</code>/<code>pg_restore</code> parity + <code>verify-audit-trail</code></td>
+            </tr>
+            <tr>
+              <td><strong>Verified Scale Envelope</strong></td>
+              <td>Single developer/NHI endpoint, sub-ms to low-ms local recall, weeks-to-indefinite epoch continuity</td>
+              <td>Live-verified on 15-droplet 3-continent DigitalOcean mesh: 1,000 concurrent NHIs, 6,951/6,951 ops (0.00% error), 9/9 live zero-touch CA rotation</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 7: ZERO-TRUST POSTURE & 5 GA TRUST STANDARDS -->
+  <section id="posture">
+    <div class="wrap">
+      <div class="sec-head">
+        <div>
+          <div class="sec-tag">07 &middot; Security Certification &amp; Trust Boundary</div>
+          <h2>5 GA Trust Standards &amp; 25 Enterprise-Federation Posture Checks</h2>
+          <p class="sec-sub">
+            Every release is gated fail-closed by <code>scripts/ci/check_ga_signoff.py --enforce</code> (SSH-signed <code>ai-memory-ga-signoff-v1</code> record) and <code>ai-memory doctor --posture enterprise-federation</code> (all 25 checks + 32 <code>asi-hard</code> hard-floor knobs).
+          </p>
+        </div>
+      </div>
+
+      <div class="mini-grid" style="margin-bottom:26px;">
+        <div class="mini-card" style="border-top:2px solid var(--cyan);">
+          <h4>Std 1 &middot; No Data Destruction</h4>
+          <p>No boot, migrate, upgrade, or config path ever drops or alters stored memory without an explicit operator order.</p>
+        </div>
+        <div class="mini-card" style="border-top:2px solid var(--emerald);">
+          <h4>Std 2 &middot; Self-Protection</h4>
+          <p>Wrong-version or incompatible binaries are refused fail-closed; schema downgrade guards keep the database intact.</p>
+        </div>
+        <div class="mini-card" style="border-top:2px solid var(--violet);">
+          <h4>Std 3 &middot; Signed Writes</h4>
+          <p>Every write is cryptographically signed (Ed25519 + canonical CBOR) and attributable on every path, with intact audit chains.</p>
+        </div>
+        <div class="mini-card" style="border-top:2px solid var(--amber);">
+          <h4>Std 4 &middot; Proven Restore</h4>
+          <p>Operator-signed backup and restore pass exact hash &amp; vector round-trip fidelity on both SQLite and PostgreSQL 19.0.</p>
+        </div>
+        <div class="mini-card" style="border-top:2px solid var(--rose);">
+          <h4>Std 5 &middot; Hardened Mode Passes</h4>
+          <p><code>ai-memory doctor --posture enterprise-federation</code> returns 25/25 PASS (0 FAIL) with all 32 <code>asi-hard</code> knobs locked.</p>
+        </div>
+      </div>
+
+      <h3 style="margin:0 0 12px; font-size:1.2rem;">All 25 Live <code>doctor --posture enterprise-federation</code> Controls</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:6%;">#</th>
+              <th style="width:36%;">Control / Gate</th>
+              <th style="width:58%;">Required Fail-Closed Posture</th>
+            </tr>
+          </thead>
+          <tbody id="doctor-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="provenance">
+      <strong>Certified Data-Tier Provenance (#9927):</strong> Enterprise Federation runs native PostgreSQL 19.0, pgvector 1.0.0, and Apache AGE 1.7.0, built from upstream PG19 branch commit <code>c6b043d</code> plus upstream fix commit <code>06ce678d</code> (<code>apache/age#2581</code>) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).<br>
+      <strong>SSOT Verification Anchor:</strong> Generated directly from live <code>ai-memory v1.0.2</code> (<code>CURRENT_SCHEMA_VERSION = 109</code>, 14 workspace crates, 106 MCP tools, 7 core tools + <code>memory_capabilities</code> bootstrap, 111 HTTP routes / 97 paths, 30 <code>Memory</code> fields, 9 link relations, 5 scopes, 22 hook events, 32 <code>asi-hard</code> knobs, 25 enterprise-federation posture checks).
+    </div>
+    <div>Copyright 2026 AlphaOne LLC &middot; Apache-2.0 &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp">github.com/alphaonedev/ai-memory-mcp</a></div>
+  </div>
+</footer>
+
+<script>
+const DATA = {"tools": [{"name": "memory_store", "family": "Lifecycle", "facet": "Lifecycle (6)", "core": true, "bootstrap": false, "desc": "Store a memory", "required": ["content", "title"], "optional": ["agent_id", "capability", "citations", "cited_memory_ids", "confidence", "created_at", "force", "kind", "lifecycle_state", "metadata", "namespace", "on_conflict", "priority", "recall_id", "scope", "signature", "source", "source_span", "source_uri", "tags", "tier", "valid_from", "valid_until", "write_v2"]}, {"name": "memory_recall", "family": "Lifecycle", "facet": "Lifecycle (6)", "core": true, "bootstrap": false, "desc": "Recall memories relevant to a context (ranked)", "required": ["context"], "optional": ["agent_id", "as_agent", "budget_tokens", "confidence_tier", "context_tokens", "format", "has_citations", "include_archived", "kinds", "limit", "min_score", "namespace", "session_default", "session_id", "since", "source_uri_prefix", "tags", "until", "valid_at", "verbose_provenance"]}, {"name": "memory_recall_observations", "family": "Meta", "facet": "Meta & Bootstrap (6)", "core": false, "bootstrap": false, "desc": "List recall_observations (#886).", "required": [], "optional": ["consumed", "limit", "recall_id", "since", "until"]}, {"name": "memory_search", "family": "Lifecycle", "facet": "Lifecycle (6)", "core": true, "bootstrap": false, "desc": "Search memories by exact", "required": ["query"], "optional": ["agent_id", "as_agent", "format", "include_archived", "limit", "namespace", "source_uri", "tier"]}, {"name": "memory_list", "family": "Lifecycle", "facet": "Lifecycle (6)", "core": true, "bootstrap": false, "desc": "List memories, optionally", "required": [], "optional": ["agent_id", "format", "limit", "namespace", "tier", "valid_at"]}, {"name": "memory_load_family", "family": "Lifecycle", "facet": "Lifecycle (6)", "core": true, "bootstrap": false, "desc": "Load top-k recent + high-priority memories from a Family", "required": ["family"], "optional": ["k", "namespace"]}, {"name": "memory_smart_load", "family": "Lifecycle", "facet": "Lifecycle (6)", "core": true, "bootstrap": false, "desc": "Intent-routed loader: free-text", "required": ["intent"], "optional": ["k", "namespace"]}, {"name": "memory_get_taxonomy", "family": "Graph", "facet": "Knowledge Graph & Lineage (12)", "core": false, "bootstrap": false, "desc": "Return a hierarchical tree of namespaces with memory counts", "required": [], "optional": ["depth", "limit", "namespace_prefix"]}, {"name": "memory_check_duplicate", "family": "Power", "facet": "Power: Cognitive Synthesis, Reflection & Offload", "core": false, "bootstrap": false, "desc": "Pre-write near-duplicate check", "required": ["content", "title"], "optional": ["namespace", "threshold"]}, {"name": "memory_entity_register", "family": "Graph", "facet": "Knowledge Graph & Lineage (12)", "core": false, "bootstrap": false, "desc": "Register an entity (canonical", "required": ["canonical_name", "namespace"], "optional": ["agent_id", "aliases", "metadata"]}, {"name": "memory_entity_get_by_alias", "family": "Graph", "facet": "Knowledge Graph & Lineage (12)", "core": false, "bootstrap": false, "desc": "Resolve an alias to its", "required": ["alias"], "optional": ["namespace"]}, {"name": "memory_kg_timeline", "family": "Graph", "facet": "Knowledge Graph & Lineage (12)", "core": false, "bootstrap": false, "desc": "Ordered fact timeline for an entity (outbound KG links by valid_from)", "required": ["source_id"], "optional": ["limit", "since", "until"]}, {"name": "memory_kg_invalidate", "family": "Graph", "facet": "Knowledge Graph & Lineage (12)", "core": false, "bootstrap": false, "desc": "Mark a KG link as superseded by setting its valid_until column", "required": ["relation", "source_id", "target_id"], "optional": ["agent_id", "cascade", "valid_until"]}, {"name": "memory_kg_query", "family": "Graph", "facet": "Knowledge Graph & Lineage (12)", "core": false, "bootstrap": false, "desc": "Outbound KG traversal from a source memory (<=5 hops)", "required": ["source_id"], "optional": ["allowed_agents", "as_agent", "by_source_uri", "include_invalidated", "limit", "max_depth", "namespace", "valid_at"]}, {"name": "memory_find_paths", "family": "Graph", "facet": "Knowledge Graph & Lineage (12)", "core": false, "bootstrap": false, "desc": "Enumerate up to N paths through", "required": ["source_id", "target_id"], "optional": ["include_invalidated", "max_depth", "max_results"]}, {"name": "memory_lineage", "family": "Graph", "facet": "Knowledge Graph & Lineage (12)", "core": false, "bootstrap": false, "desc": "Walk a memory's derivation", "required": ["id"], "optional": ["direction", "max_depth"]}, {"name": "memory_delete", "family": "Lifecycle", "facet": "Lifecycle (6)", "core": false, "bootstrap": false, "desc": "Delete a memory by ID.", "required": ["id"], "optional": ["agent_id", "capability"]}, {"name": "memory_promote", "family": "Lifecycle", "facet": "Lifecycle (6)", "core": false, "bootstrap": false, "desc": "Promote a memory to long (or", "required": ["id"], "optional": ["agent_id", "capability", "target_tier", "to_namespace"]}, {"name": "memory_forget", "family": "Lifecycle", "facet": "Lifecycle (6)", "core": false, "bootstrap": false, "desc": "Bulk delete memories matching a pattern", "required": [], "optional": ["capability", "dry_run", "namespace", "pattern", "tier"]}, {"name": "memory_stats", "family": "Meta", "facet": "Meta & Bootstrap (6)", "core": false, "bootstrap": false, "desc": "Get memory store statistics", "required": [], "optional": []}, {"name": "memory_update", "family": "Lifecycle", "facet": "Lifecycle (6)", "core": false, "bootstrap": false, "desc": "Update an existing memory by ID", "required": ["id"], "optional": ["agent_id", "capability", "confidence", "content", "content_append", "content_replace_from", "content_replace_to", "edit_source", "expected_version", "expires_at", "lifecycle_state", "metadata", "namespace", "priority", "source_uri", "tags", "tier", "title", "valid_until"]}, {"name": "memory_get", "family": "Lifecycle", "facet": "Lifecycle (6)", "core": true, "bootstrap": false, "desc": "Get a specific memory by ID", "required": ["id"], "optional": ["agent_id"]}, {"name": "memory_link", "family": "Graph", "facet": "Knowledge Graph & Lineage (12)", "core": false, "bootstrap": false, "desc": "Create a typed link between two", "required": ["source_id", "target_id"], "optional": ["agent_id", "cited_memory_ids", "recall_id", "relation"]}, {"name": "memory_get_links", "family": "Graph", "facet": "Knowledge Graph & Lineage (12)", "core": false, "bootstrap": false, "desc": "Get all links for a memory", "required": ["id"], "optional": []}, {"name": "memory_verify", "family": "Graph", "facet": "Knowledge Graph & Lineage (12)", "core": false, "bootstrap": false, "desc": "Re-verify a stored memory_links", "required": [], "optional": ["link_id", "relation", "source_id", "target_id"]}, {"name": "memory_replay", "family": "Graph", "facet": "Knowledge Graph & Lineage (12)", "core": false, "bootstrap": false, "desc": "Reconstruct the conversation", "required": ["memory_id"], "optional": ["agent_id", "depth", "verbose"]}, {"name": "memory_reflect", "family": "Power", "facet": "Power: Cognitive Synthesis, Reflection & Offload", "core": false, "bootstrap": false, "desc": "Persist a reflection memory", "required": ["content", "source_ids", "title"], "optional": ["agent_id", "confidence", "depth", "entity_id", "metadata", "namespace", "priority", "tags", "tier"]}, {"name": "memory_export_reflection", "family": "Power", "facet": "Power: Cognitive Synthesis, Reflection & Offload", "core": false, "bootstrap": false, "desc": "Render a single reflection", "required": ["memory_id"], "optional": ["format"]}, {"name": "memory_persona", "family": "Power", "facet": "Power: Cognitive Synthesis, Reflection & Offload", "core": false, "bootstrap": false, "desc": "Fetch the latest Persona", "required": ["entity_id"], "optional": ["namespace"]}, {"name": "memory_persona_generate", "family": "Power", "facet": "Power: Cognitive Synthesis, Reflection & Offload", "core": false, "bootstrap": false, "desc": "Generate/regen a Persona", "required": ["entity_id"], "optional": ["namespace"]}, {"name": "memory_reflection_origin", "family": "Power", "facet": "Power: Cognitive Synthesis, Reflection & Offload", "core": false, "bootstrap": false, "desc": "Inspect the cross-peer", "required": ["memory_id"], "optional": []}, {"name": "memory_dependents_of_invalidated", "family": "Power", "facet": "Power: Cognitive Synthesis, Reflection & Offload", "core": false, "bootstrap": false, "desc": "List dependents flagged by the L2-3 invalidation walker", "required": ["memory_id"], "optional": ["transitive"]}, {"name": "memory_swarm_rewind", "family": "Power", "facet": "Power: Boid Defense, Quotas & Ops", "core": false, "bootstrap": false, "desc": "Atomically intercept and unwind", "required": ["to"], "optional": ["agent_id", "dry_run", "freeze_routines", "include_recall_consumers", "max_depth"]}, {"name": "memory_corroborate", "family": "Power", "facet": "Power: Boid Defense, Quotas & Ops", "core": false, "bootstrap": false, "desc": "Record multi-writer", "required": ["id"], "optional": ["agent_id", "evidence", "model_family", "source_memory_id"]}, {"name": "memory_cost", "family": "Power", "facet": "Power: Boid Defense, Quotas & Ops", "core": false, "bootstrap": false, "desc": "Inspect live per-namespace or per-lineage", "required": [], "optional": ["all_namespaces", "lineage_id", "max_depth", "namespace"]}, {"name": "memory_consolidate", "family": "Power", "facet": "Power: Cognitive Synthesis, Reflection & Offload", "core": false, "bootstrap": false, "desc": "Consolidate multiple memories", "required": ["ids", "title"], "optional": ["agent_id", "namespace", "summary"]}, {"name": "memory_ingest_multistep", "family": "Power", "facet": "Power: Cognitive Synthesis, Reflection & Offload", "core": false, "bootstrap": false, "desc": "Form 3 multi-step ingest", "required": ["content"], "optional": ["namespace", "pipeline_override", "pipeline_variant"]}, {"name": "memory_atomise", "family": "Power", "facet": "Power: Cognitive Synthesis, Reflection & Offload", "core": false, "bootstrap": false, "desc": "Decompose a memory into 2-10", "required": ["memory_id"], "optional": ["agent_id", "force_re_atomise", "max_atom_tokens"]}, {"name": "memory_share", "family": "Power", "facet": "Power: Cognitive Synthesis, Reflection & Offload", "core": false, "bootstrap": false, "desc": "Share a memory with another", "required": ["source_memory_id", "target_agent_id"], "optional": ["why_trace"]}, {"name": "memory_action_create", "family": "Power", "facet": "Power: Action DAG & Frontier", "core": false, "bootstrap": false, "desc": "Create a coordination action", "required": ["kind", "namespace", "title"], "optional": ["agent_id", "metadata", "payload", "priority"]}, {"name": "memory_action_get", "family": "Power", "facet": "Power: Action DAG & Frontier", "core": false, "bootstrap": false, "desc": "Fetch a coordination action by id (#1709)", "required": ["id"], "optional": []}, {"name": "memory_action_transition", "family": "Power", "facet": "Power: Action DAG & Frontier", "core": false, "bootstrap": false, "desc": "State-guarded transition of a coordination action (#1709)", "required": ["id", "to"], "optional": ["claimed_by"]}, {"name": "memory_action_list", "family": "Power", "facet": "Power: Action DAG & Frontier", "core": false, "bootstrap": false, "desc": "List coordination actions by namespace/state (#1709)", "required": [], "optional": ["limit", "namespace", "state"]}, {"name": "memory_action_add_edge", "family": "Power", "facet": "Power: Action DAG & Frontier", "core": false, "bootstrap": false, "desc": "Add a typed DAG edge between two coordination actions (#1709)", "required": ["edge_type", "from_action", "to_action"], "optional": []}, {"name": "memory_action_edges", "family": "Power", "facet": "Power: Action DAG & Frontier", "core": false, "bootstrap": false, "desc": "List DAG edges for a coordination action (#1709)", "required": ["id"], "optional": []}, {"name": "memory_action_frontier", "family": "Power", "facet": "Power: Action DAG & Frontier", "core": false, "bootstrap": false, "desc": "Rank the UNBLOCKED", "required": ["namespace"], "optional": ["limit"]}, {"name": "memory_action_next", "family": "Power", "facet": "Power: Action DAG & Frontier", "core": false, "bootstrap": false, "desc": "Return the top UNBLOCKED", "required": ["namespace"], "optional": ["agent_id"]}, {"name": "memory_lease_acquire", "family": "Power", "facet": "Power: Distributed Leases", "core": false, "bootstrap": false, "desc": "Acquire a single-holder lease", "required": ["action_id", "holder"], "optional": ["ttl_secs"]}, {"name": "memory_lease_renew", "family": "Power", "facet": "Power: Distributed Leases", "core": false, "bootstrap": false, "desc": "Heartbeat-renew an owned lease", "required": ["action_id", "holder"], "optional": ["ttl_secs"]}, {"name": "memory_lease_release", "family": "Power", "facet": "Power: Distributed Leases", "core": false, "bootstrap": false, "desc": "Release an owned lease on a coordination action (#1709)", "required": ["action_id", "holder"], "optional": []}, {"name": "memory_lease_get", "family": "Power", "facet": "Power: Distributed Leases", "core": false, "bootstrap": false, "desc": "Read the lease on a coordination action (#1709)", "required": ["action_id"], "optional": []}, {"name": "memory_signal_send", "family": "Power", "facet": "Power: Signed Signals", "core": false, "bootstrap": false, "desc": "Send a typed, optionally", "required": ["namespace", "subject"], "optional": ["body", "correlation_id", "from_agent", "in_reply_to", "reference_ids", "signal_type", "to_agent", "ttl_secs"]}, {"name": "memory_signal_read", "family": "Power", "facet": "Power: Signed Signals", "core": false, "bootstrap": false, "desc": "Read one signal by id, mark it", "required": ["id"], "optional": []}, {"name": "memory_signal_inbox", "family": "Power", "facet": "Power: Signed Signals", "core": false, "bootstrap": false, "desc": "List UNACKED signals for a namespace/recipient — direct + broadcast (#1709)", "required": ["namespace"], "optional": ["limit", "to_agent", "unread_only"]}, {"name": "memory_signal_thread", "family": "Power", "facet": "Power: Signed Signals", "core": false, "bootstrap": false, "desc": "List a signal correlation", "required": ["correlation_id"], "optional": []}, {"name": "memory_signal_ack", "family": "Power", "facet": "Power: Signed Signals", "core": false, "bootstrap": false, "desc": "Acknowledge a signal by id", "required": ["id"], "optional": []}, {"name": "memory_checkpoint_create", "family": "Power", "facet": "Power: Attested Checkpoints", "core": false, "bootstrap": false, "desc": "Create a pending", "required": ["namespace", "title"], "optional": ["condition", "condition_type", "created_by", "deadline_at", "metadata"]}, {"name": "memory_checkpoint_resolve", "family": "Power", "facet": "Power: Attested Checkpoints", "core": false, "bootstrap": false, "desc": "Resolve a checkpoint", "required": ["id", "resolved_by", "state"], "optional": ["resolution", "resolution_note", "resolved_at", "signature"]}, {"name": "memory_checkpoint_query", "family": "Power", "facet": "Power: Attested Checkpoints", "core": false, "bootstrap": false, "desc": "Query checkpoints by namespace/condition_type/state, newest-first (#1709)", "required": ["namespace"], "optional": ["condition_type", "limit", "state"]}, {"name": "memory_checkpoint_verify", "family": "Power", "facet": "Power: Attested Checkpoints", "core": false, "bootstrap": false, "desc": "Fetch a checkpoint by id and verify its attested resolution (#1709)", "required": ["id"], "optional": []}, {"name": "memory_routine_create", "family": "Power", "facet": "Power: Frozen Routines", "core": false, "bootstrap": false, "desc": "Create a draft routine — a parameterised action+edge template (#1709)", "required": ["name", "namespace"], "optional": ["created_by", "metadata", "parameters", "template"]}, {"name": "memory_routine_freeze", "family": "Power", "facet": "Power: Frozen Routines", "core": false, "bootstrap": false, "desc": "Freeze a routine (draft ->", "required": ["id"], "optional": []}, {"name": "memory_routine_run", "family": "Power", "facet": "Power: Frozen Routines", "core": false, "bootstrap": false, "desc": "Run a frozen routine —", "required": ["arguments", "routine_id"], "optional": ["id"]}, {"name": "memory_routine_status", "family": "Power", "facet": "Power: Frozen Routines", "core": false, "bootstrap": false, "desc": "Fetch a routine run by id, with its state and created action ids (#1709)", "required": ["run_id"], "optional": ["id"]}, {"name": "memory_routine_list", "family": "Power", "facet": "Power: Frozen Routines", "core": false, "bootstrap": false, "desc": "List a namespace's routines by state, newest-first (#1709)", "required": ["namespace"], "optional": ["limit", "state"]}, {"name": "memory_calibrate_confidence", "family": "Power", "facet": "Power: Cognitive Synthesis, Reflection & Offload", "core": false, "bootstrap": false, "desc": "Calibrate confidence baselines", "required": [], "optional": ["days", "output_format"]}, {"name": "memory_capabilities", "family": "Meta", "facet": "Meta & Bootstrap (6)", "core": true, "bootstrap": true, "desc": "Discover runtime capabilities; full per-tool docs: verbose=true", "required": [], "optional": ["accept", "family", "include_schema", "verbose"]}, {"name": "memory_capture_turn", "family": "Lifecycle", "facet": "Lifecycle (6)", "core": false, "bootstrap": false, "desc": "L4 host-volunteered turn", "required": ["content", "host_session_id", "host_turn_index", "role"], "optional": ["capability", "host_kind", "host_pubkey_b64", "host_signature_b64", "host_version", "metadata", "namespace", "timestamp_iso", "tool_calls"]}, {"name": "memory_expand_query", "family": "Power", "facet": "Power: Cognitive Synthesis, Reflection & Offload", "core": false, "bootstrap": false, "desc": "LLM-expand a search query into related terms (smart/autonomous tier)", "required": ["query"], "optional": []}, {"name": "memory_auto_tag", "family": "Power", "facet": "Power: Cognitive Synthesis, Reflection & Offload", "core": false, "bootstrap": false, "desc": "LLM-generate tags for a memory", "required": ["id"], "optional": []}, {"name": "memory_detect_contradiction", "family": "Power", "facet": "Power: Cognitive Synthesis, Reflection & Offload", "core": false, "bootstrap": false, "desc": "LLM-check whether two memories", "required": ["id_a", "id_b"], "optional": ["conserve"]}, {"name": "memory_archive_list", "family": "Archive", "facet": "Archive & Cold Storage (4)", "core": false, "bootstrap": false, "desc": "List archived (expired)", "required": [], "optional": ["limit", "namespace", "offset"]}, {"name": "memory_archive_restore", "family": "Archive", "facet": "Archive & Cold Storage (4)", "core": false, "bootstrap": false, "desc": "Restore an archived memory back", "required": ["id"], "optional": []}, {"name": "memory_archive_purge", "family": "Archive", "facet": "Archive & Cold Storage (4)", "core": false, "bootstrap": false, "desc": "Permanently delete archived", "required": [], "optional": ["agent_id", "as_admin", "older_than_days"]}, {"name": "memory_archive_stats", "family": "Archive", "facet": "Archive & Cold Storage (4)", "core": false, "bootstrap": false, "desc": "Show archive statistics (total", "required": [], "optional": []}, {"name": "memory_gc", "family": "Lifecycle", "facet": "Lifecycle (6)", "core": false, "bootstrap": false, "desc": "Trigger garbage collection on expired memories (archives first WHEN ENABLED)", "required": [], "optional": ["dry_run"]}, {"name": "memory_session_start", "family": "Meta", "facet": "Meta & Bootstrap (6)", "core": false, "bootstrap": false, "desc": "Auto-recall recent memories on session start", "required": [], "optional": ["agent_id", "format", "limit", "namespace"]}, {"name": "memory_namespace_set_standard", "family": "Governance", "facet": "Governance & Subscriptions (8)", "core": false, "bootstrap": false, "desc": "Set a memory as the standard/policy for a namespace", "required": ["id", "namespace"], "optional": ["agent_id", "governance", "parent"]}, {"name": "memory_namespace_get_standard", "family": "Governance", "facet": "Governance & Subscriptions (8)", "core": false, "bootstrap": false, "desc": "Get the standard/policy memory", "required": ["namespace"], "optional": ["inherit"]}, {"name": "memory_namespace_clear_standard", "family": "Governance", "facet": "Governance & Subscriptions (8)", "core": false, "bootstrap": false, "desc": "Clear the standard/policy for a namespace", "required": ["namespace"], "optional": ["agent_id"]}, {"name": "memory_pending_list", "family": "Governance", "facet": "Governance & Subscriptions (8)", "core": false, "bootstrap": false, "desc": "List pending governance-queued", "required": [], "optional": ["limit", "status"]}, {"name": "memory_pending_approve", "family": "Governance", "facet": "Governance & Subscriptions (8)", "core": false, "bootstrap": false, "desc": "Approve a pending action.", "required": ["id"], "optional": ["agent_id", "approvals", "remember"]}, {"name": "memory_pending_reject", "family": "Governance", "facet": "Governance & Subscriptions (8)", "core": false, "bootstrap": false, "desc": "Reject a pending action.", "required": ["id"], "optional": ["agent_id", "remember"]}, {"name": "memory_agent_register", "family": "Meta", "facet": "Meta & Bootstrap (6)", "core": false, "bootstrap": false, "desc": "Register an agent in the reserved _agents namespace", "required": ["agent_id", "agent_type"], "optional": ["caller_agent_id", "capabilities", "update"]}, {"name": "memory_agent_list", "family": "Meta", "facet": "Meta & Bootstrap (6)", "core": false, "bootstrap": false, "desc": "List every registered agent.", "required": [], "optional": []}, {"name": "memory_notify", "family": "Other", "facet": "Agent Skills & Comms (11)", "core": false, "bootstrap": false, "desc": "Send a message from the caller", "required": ["payload", "target_agent_id", "title"], "optional": ["idempotency_key", "priority", "tier", "why_trace"]}, {"name": "memory_inbox", "family": "Power", "facet": "Power: Boid Defense, Quotas & Ops", "core": false, "bootstrap": false, "desc": "List messages sent to an agent", "required": [], "optional": ["agent_id", "limit", "unread_only"]}, {"name": "memory_subscribe", "family": "Governance", "facet": "Governance & Subscriptions (8)", "core": false, "bootstrap": false, "desc": "Register a webhook subscription", "required": ["url"], "optional": ["agent_filter", "event_types", "events", "namespace_filter", "secret"]}, {"name": "memory_unsubscribe", "family": "Governance", "facet": "Governance & Subscriptions (8)", "core": false, "bootstrap": false, "desc": "Delete a subscription by id.", "required": ["id"], "optional": []}, {"name": "memory_list_subscriptions", "family": "Other", "facet": "Agent Skills & Comms (11)", "core": false, "bootstrap": false, "desc": "List active webhook", "required": [], "optional": []}, {"name": "memory_subscription_replay", "family": "Power", "facet": "Power: Boid Defense, Quotas & Ops", "core": false, "bootstrap": false, "desc": "Replay subscription_events", "required": ["since", "subscription_id"], "optional": []}, {"name": "memory_subscription_dlq_list", "family": "Power", "facet": "Power: Boid Defense, Quotas & Ops", "core": false, "bootstrap": false, "desc": "List subscription_dlq rows", "required": [], "optional": ["limit", "subscription_id"]}, {"name": "memory_quota_status", "family": "Power", "facet": "Power: Boid Defense, Quotas & Ops", "core": false, "bootstrap": false, "desc": "Report per-agent + per-namespace quota usage (read-only)", "required": [], "optional": ["agent_id", "namespace"]}, {"name": "memory_check_agent_action", "family": "Power", "facet": "Power: Boid Defense, Quotas & Ops", "core": false, "bootstrap": false, "desc": "Check action vs", "required": ["kind"], "optional": ["agent_id", "args", "binary", "byte_estimate", "command", "custom_kind", "cwd", "host", "kind_inner", "path", "scheme"]}, {"name": "memory_rule_list", "family": "Power", "facet": "Power: Boid Defense, Quotas & Ops", "core": false, "bootstrap": false, "desc": "List substrate-level", "required": [], "optional": ["enabled_only", "kind"]}, {"name": "memory_skill_register", "family": "Other", "facet": "Agent Skills & Comms (11)", "core": false, "bootstrap": false, "desc": "Register an agentskills", "required": [], "optional": ["agent_id", "folder_path", "inline_skill", "parameters_schema"]}, {"name": "memory_skill_list", "family": "Other", "facet": "Agent Skills & Comms (11)", "core": false, "bootstrap": false, "desc": "List current (non-superseded)", "required": [], "optional": ["filter", "include_retired", "namespace"]}, {"name": "memory_skill_get", "family": "Other", "facet": "Agent Skills & Comms (11)", "core": false, "bootstrap": false, "desc": "Get full skill activation", "required": ["skill_id"], "optional": ["agent_id"]}, {"name": "memory_skill_resource", "family": "Other", "facet": "Agent Skills & Comms (11)", "core": false, "bootstrap": false, "desc": "Fetch + digest-verify a skill", "required": ["resource_path", "skill_id"], "optional": []}, {"name": "memory_skill_export", "family": "Other", "facet": "Agent Skills & Comms (11)", "core": false, "bootstrap": false, "desc": "Export a skill to a folder", "required": ["skill_id", "target_folder"], "optional": []}, {"name": "memory_skill_promote_from_reflection", "family": "Other", "facet": "Agent Skills & Comms (11)", "core": false, "bootstrap": false, "desc": "Promote a Reflection into a reusable Agent Skill", "required": ["reflection_id", "skill_description", "skill_name"], "optional": ["agent_id", "parameters_schema"]}, {"name": "memory_skill_retire", "family": "Other", "facet": "Agent Skills & Comms (11)", "core": false, "bootstrap": false, "desc": "Retire (hide + block", "required": [], "optional": ["agent_id", "name", "namespace", "reason", "skill_id", "unretire"]}, {"name": "memory_skill_delete", "family": "Other", "facet": "Agent Skills & Comms (11)", "core": false, "bootstrap": false, "desc": "Hard-purge an entire skill", "required": [], "optional": ["agent_id", "force", "name", "namespace", "skill_id"]}, {"name": "memory_skill_compositional_context", "family": "Other", "facet": "Agent Skills & Comms (11)", "core": false, "bootstrap": false, "desc": "Skill body + composes_with_reflections (bounded by max_reflection_depth)", "required": ["skill_id"], "optional": ["budget_tokens"]}, {"name": "memory_offload", "family": "Power", "facet": "Power: Cognitive Synthesis, Reflection & Offload", "core": false, "bootstrap": false, "desc": "Offload verbatim content", "required": ["content"], "optional": ["agent_id", "namespace", "ttl_seconds"]}, {"name": "memory_deref", "family": "Power", "facet": "Power: Cognitive Synthesis, Reflection & Offload", "core": false, "bootstrap": false, "desc": "Dereference a memory_offload", "required": ["ref_id"], "optional": ["agent_id"]}], "crates": [["L0", "ai-memory-mcp-core", "crates/ai-memory-core", 149, 43249, "Canonical domain models (30-field Memory, 9 LinkRelations, 5 Scopes, 22 HookEvents), config schema, error taxonomy, tool names, profiles, and shared zero-dependency primitives."], ["L0", "ai-memory-a2a", "crates/ai-memory-a2a", 7, 1637, "Google / Linux Foundation A2A protocol types (a2a-lf), Agent Card discovery payload, and typed A2A task/message bridge."], ["L0", "ai-memory-ffi", "crates/ai-memory-ffi", 1, 75, "Minimal C/mobile FFI bindings surface for iOS and Android cross-compiled runtime targets."], ["L0", "ai-memory-test-support", "crates/ai-memory-test-support", 6, 2613, "Shared test-only fixture helpers, deterministic key/clock harnesses, and cross-crate test isolation guards."], ["L1", "ai-memory-security", "crates/ai-memory-security", 331, 145406, "Ed25519 identity & PoP key binding, RFC 8949 canonical CBOR signing envelopes (7 domain tags), 32-knob asi-hard security profile, governance rules, secret screening, audit chains, and Boid corroboration."], ["L1", "ai-memory-ml", "crates/ai-memory-ml", 61, 23351, "Local pure-Rust Candle neural embedding engine (all-MiniLM-L6-v2 384-dim), remote OpenRouter/OpenAI embedders (768-dim), cross-encoder reranker, and LLM synthesis/atomisation clients."], ["L1", "ai-memory-sal", "crates/ai-memory-sal", 61, 18579, "Storage Abstraction Layer (MemoryStore async trait, CallerContext C8 enforcement, backend-neutral DTOs, reflection & identity SAL helpers) isolating engine/HTTP from SQLite vs PostgreSQL."], ["L2", "ai-memory-store-sqlite", "crates/ai-memory-store-sqlite", 232, 98690, "Endpoint SQLite & SQLCipher AES-256 backend: 109-version migration ladder, WAL BEGIN IMMEDIATE writes, FTS5 BM25, in-process HNSW vector index, append-only revision spine, and operator-signed backups."], ["L2", "ai-memory-store-postgres", "crates/ai-memory-store-postgres", 135, 67829, "Enterprise PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 backend: TLS verify-full pool, UNNEST batch upserts, recursive Cypher/CTE graph traversals, HNSW cosine recall, and .pgmanifest.json DR."], ["L2", "ai-memory-federation", "crates/ai-memory-federation", 78, 32524, "Multi-continent mTLS federation engine: W=2 quorum broadcast, detached post-quorum straggler drain, push DLQ replay, anti-entropy pull cursors, peer reputation, zero-touch CA renewal, fleet record-stop & rewind intent."], ["L3", "ai-memory-engine", "crates/ai-memory-engine", 211, 95080, "Cognitive substrate: hybrid RRF + MMR + cross-encoder recall pipeline, confidence calibration & decay, consolidation, reflection invalidation walker, context offload/deref, and coordination DAG/leases/signals/checkpoints/routines."], ["L4", "ai-memory-mcp", "crates/ai-memory-mcp", 225, 95389, "Model Context Protocol (MCP) stdio JSON-RPC server: all 106 tools across 8 families, progressive-disclosure profiles (core 7 + capabilities bootstrap), strict parameter validation, and zero-leak error sanitization."], ["L4", "ai-memory-http", "crates/ai-memory-http", 174, 81601, "Axum TLS 1.3 / mTLS HTTP API server: 111 routes across 97 paths, 6-stage memory create funnel, cert-to-agent binding, federation sync/receive gates (#1464/#123/#1948), Prometheus metrics, and admin control plane."], ["L5", "ai-memory", ".", 440, 156868, "Root binary & library facade: CLI (99 default / 101 SAL commands), 25-check doctor posture verifier, daemon supervisor, benchmark runner, and unified integration harness."]], "field_groups": {"Identity & Addressing": ["id", "cid", "version", "namespace", "entity_id", "persona_version"], "Payload & Semantics": ["title", "content", "memory_kind", "tags", "source", "metadata"], "Tier, Priority & Lifecycle": ["tier", "priority", "lifecycle_state", "access_count", "reflection_depth"], "Confidence & Provenance": ["confidence", "confidence_source", "confidence_signals", "confidence_decayed_at", "citations", "source_uri", "source_span"], "Bi-Temporal & Expiry": ["created_at", "updated_at", "last_accessed_at", "expires_at", "valid_from", "valid_until"]}, "field_types": {"id": "String", "tier": "Tier", "namespace": "String", "title": "String", "content": "String", "tags": "Vec<String>", "priority": "i32", "confidence": "f64", "source": "String", "access_count": "i64", "created_at": "String", "updated_at": "String", "last_accessed_at": "Option<String>", "expires_at": "Option<String>", "metadata": "Value", "reflection_depth": "i32", "memory_kind": "MemoryKind", "entity_id": "Option<String>", "persona_version": "Option<i32>", "citations": "Vec<Citation>", "source_uri": "Option<String>", "source_span": "Option<SourceSpan>", "confidence_source": "ConfidenceSource", "confidence_signals": "Option<ConfidenceSignals>", "confidence_decayed_at": "Option<String>", "version": "i64", "lifecycle_state": "LifecycleState", "cid": "Option<String>", "valid_from": "Option<String>", "valid_until": "Option<String>"}, "field_notes": {"id": "UUIDv4 immutable primary key across local & federated replicas.", "cid": "BLAKE3 content-addressed digest over canonical memory payload.", "version": "Monotonic optimistic-concurrency revision counter (paired with memory_revisions spine).", "namespace": "Hierarchical isolation boundary (e.g., team/payments, _agents, _shared/a->b).", "entity_id": "Canonical entity anchor linking aliases and KG identity resolution.", "persona_version": "Monotonic persona snapshot version for identity-continuity tracking.", "title": "Indexed concise title; unique per (title, namespace) under on_conflict policy.", "content": "Primary knowledge payload screened by secret-screen before persistence.", "memory_kind": "Typed semantic class (observation, claim, concept, reflection, decision, procedure, etc.).", "tags": "Faceted string labels indexed for filtered recall and family taxonomy.", "source": "Originating ingestion lane (mcp, http, import, reflection, consolidation, capture_turn).", "metadata": "Structured JSON carrying server-stamped agent_id, scope, attest_level, write_signature, why_trace, quarantine_reason.", "tier": "Retention tier (short, mid, long, core) governing default TTL and promotion policies.", "priority": "Integer 1..10 importance weight folded into hybrid recall ranking.", "lifecycle_state": "Active state machine: open, superseded, archived, quarantined (fail-closed hidden from reads).", "access_count": "Recall hit counter driving spaced-reinforcement and eviction resistance.", "reflection_depth": "Bounded synthesis depth (0 = raw observation, >=1 = synthesized reflection) preventing runaway recursion.", "confidence": "Calibrated 0.0..1.0 epistemic score subject to time-decay and corroboration.", "confidence_source": "Origin of confidence score (default, declared, calibrated, corroborated).", "confidence_signals": "Structured provenance signals feeding Bayesian/shadow calibration.", "confidence_decayed_at": "Timestamp of last epistemic half-life decay sweep.", "citations": "Explicit source memory IDs / URIs backing claims and reflections.", "source_uri": "Normalized external or internal provenance URI (uri:, doc:, file:).", "source_span": "Byte/line/timestamp anchor within source_uri for replayable verification.", "created_at": "RFC 3339 creation timestamp committed inside the Ed25519 SignableWrite CBOR envelope.", "updated_at": "Last mutation timestamp updated atomically with revision spine writes.", "last_accessed_at": "Most recent recall/get timestamp for recency weighting and LRU/TTL policy.", "expires_at": "Optional hard TTL expiry timestamp enforced by memory_gc (archives before purge).", "valid_from": "Bi-temporal fact validity start (when the world fact became true).", "valid_until": "Bi-temporal fact validity end (when the world fact was invalidated/superseded)."}, "doctor_checks": [{"control": "AI_MEMORY_SECURITY_PROFILE", "required": "asi-hard"}, {"control": "asi-hard pinned knobs", "required": "asi-hard engaged AND all 32 at hard floor (security_profile::KNOBS)"}, {"control": "AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT", "required": "not explicitly disabled (peer enrollment required) AND AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS not truthy (no rollout hatch open)"}, {"control": "AI_MEMORY_FED_REQUIRE_SIG", "required": "not explicitly disabled (per-message Ed25519 signatures required)"}, {"control": "AI_MEMORY_FED_REQUIRE_NONCE", "required": "not explicitly disabled (per-message nonce freshness required)"}, {"control": "AI_MEMORY_FED_REQUIRE_PUSH_NAMESPACE_SCOPE", "required": "not explicitly disabled (inbound-write namespace confinement required)"}, {"control": "AI_MEMORY_PERMISSIONS_MODE (ruling: AI_MEMORY_FED_PERMISSIONS_MODE)", "required": "enforce"}, {"control": "AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR", "required": "0 (fail-CLOSED on governance rule-consultation error)"}, {"control": "AI_MEMORY_FED_TRUST_DOMAIN", "required": "<set> (scopes the trust bundle to one fleet)"}, {"control": "AI_MEMORY_FED_PEER_FINGERPRINTS", "required": "<set> to a peer server-cert pin file that parses (non-empty `<host> <sha256-hex>` lines) and pins every configured federation peer host"}, {"control": "AI_MEMORY_FED_PEER_ATTESTATION", "required": "<set>; valid JSON (MALFORMED must refuse, never silently fall back)"}, {"control": "AI_MEMORY_FED_PEER_ATTESTATION (no `**` allow-all glob)", "required": "no peer scope's allowed_namespaces contains a literal `**`"}, {"control": "AI_MEMORY_FED_SYNC_TRUST_PEER", "required": "UNSET (or not the literal `1` — the real gate's exact-match grammar)"}, {"control": "AI_MEMORY_FED_TRUST_BODY_AGENT_ID", "required": "UNSET (or not the literal `1` — the real gate's exact-match grammar)"}, {"control": "AI_MEMORY_ENCRYPT_AT_REST", "required": "1, on a binary built with --features sqlcipher"}, {"control": "AI_MEMORY_FED_ALLOW_PLAINTEXT_PEERS (https-only peers)", "required": "not truthy (the plaintext-peer refusal stays in force)"}, {"control": "AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE", "required": "truthy (boot-refusal gate armed so future posture drift cannot silently boot)"}, {"control": "AI_MEMORY_FED_REQUIRE_POLICY_CURRENT", "required": "not explicitly disabled (detected-stale inbound policy_version refused)"}, {"control": "append-only audit spine", "required": "AI_MEMORY_APPEND_ONLY resolved true AND daemon audit signing key installed or loadable (so federation newer-wins supersede leaves are signed)"}, {"control": "R40 escalate producer", "required": "approver keys enrolled so the wired L1-6 escalate producer routes to a SATISFIABLE signed-approval gate (AI_MEMORY_OPERATOR_PUBKEY / AI_MEMORY_APPROVER_PUBKEYS)"}, {"control": "PRAGMA synchronous (AI_MEMORY_DB_SYNCHRONOUS)", "required": "FULL or EXTRA (per-commit fsync; the certified SQLite envelope, standard §0.1/§5; asi-hard pins FULL) — per-connection, resolved for THIS process"}, {"control": "backup manifest signing", "required": "operator public key resolves AND any local operator signing key matches it"}, {"control": "federation outbound scope", "required": "every federation peer has a narrowed outbound namespace scope (no unscoped peer, no explicit all-namespaces `**` scope)"}, {"control": "row attestation trust anchor", "required": "the key directory loads as the row-attestation trust anchor (anchored)"}, {"control": "data tier", "required": "sqlite (local embedded) or postgres (DSN pins sslmode=verify-full with sslrootcert, and live server exposes vector + age extensions)"}], "hooks": [["PreStore", "Write Ingress", "Inspect or gate a memory before validation, secret screen, and persistence."], ["PostStore", "Write Ingress", "Observe committed writes for side-effects, metrics, and downstream automation."], ["PostRecall", "Read & Retrieval", "Audit or post-process hybrid recall candidate sets and provenance."], ["PostSearch", "Read & Retrieval", "Observe FTS/keyword search results and latency telemetry."], ["PreDelete", "Lifecycle", "Gate deletion / forget requests before tombstoning."], ["PostDelete", "Lifecycle", "Notify downstream indices or compliance sinks after tombstoning."], ["PrePromote", "Lifecycle", "Validate tier promotions (e.g., short -> mid -> long -> core)."], ["PostPromote", "Lifecycle", "Emit promotion audit events after tier elevation."], ["PreLink", "Knowledge Graph", "Gate creation of typed KG edges before signature and cycle checks."], ["PostLink", "Knowledge Graph", "Propagate KG edge creation to graph indices and reflection walkers."], ["PreConsolidate", "Cognitive Engine", "Gate batch consolidation merges before altering cluster state."], ["PostConsolidate", "Cognitive Engine", "Audit merged memories and superseded source pointers."], ["PreGovernanceDecision", "Governance", "Enforce policy rules before queuing or executing sensitive actions."], ["PostGovernanceDecision", "Governance", "Record signed governance approve/reject outcomes."], ["OnIndexEviction", "Storage & Index", "Trigger when bounded HNSW or cache structures evict cold entries."], ["PreRecallExpand", "Read & Retrieval", "Hook before query expansion / synonym / KG-hop expansion."], ["PreReflect", "Cognitive Engine", "Gate reflection synthesis and enforce max_reflection_depth."], ["PostReflect", "Cognitive Engine", "Trigger reflection-to-reflection supersedes triage notifications."], ["PreCompaction", "Continuity", "Snapshot and guard context before epoch compaction."], ["OnCompactionRollback", "Continuity", "Recover clean state if epoch compaction fails verification."], ["PreSignalSend", "Coordination", "Validate inter-agent signed signal payload before dispatch."], ["PostSignalAck", "Coordination", "Confirm delivery and advance dependent action/checkpoint state."]], "link_relations": [["related_to", "Associative", "Bidirectional semantic association between related concepts or findings."], ["supersedes", "Epistemic Revision", "Marks a newer memory as replacing an older claim; reflection->reflection emits triage alerts."], ["contradicts", "Epistemic Tension", "Flags opposing evidence for contradiction resolution and confidence adjustment."], ["derived_from", "Provenance", "Links synthesized knowledge or summaries back to primary source observations."], ["reflects_on", "Metacognition", "Connects higher-order reflection artifacts to the cluster of memories they analyze."], ["derives_from", "Lineage Chain", "Tracks formal derivation lineage for cascade invalidation and swarm rewind."], ["decomposes_into", "Hierarchical", "Breaks complex epics, plans, or skills into atomic constituent memories."], ["depends_on", "Execution DAG", "Declares prerequisite knowledge or action dependencies for frontier scheduling."], ["advances", "Progression", "Records state progression along multi-epoch investigation or engineering chains."]], "scopes": [["private", "Single Agent", "Strictly isolated to the authoring principal (agent_id); never leaked to peer agents."], ["team", "Working Group", "Shared across agents enrolled in the same team boundary and namespace policy."], ["unit", "Business / Mission Unit", "Scoped to an organizational unit spanning multiple agent teams."], ["org", "Enterprise Tenant", "Organization-wide durable institutional knowledge with tenant isolation."], ["collective", "Federated Swarm / Hive", "Cross-peer, cross-continent shared intelligence replicated over signed mTLS quorum mesh."]]};
+
+// 1. Audience Perspective Switcher
+const AUDIENCE_COPY = {
+  all: "<strong>All Audiences:</strong> Start with the <strong>Ecosystem Map</strong> to see how Endpoint SQLite and Enterprise Federation share one Rust engine, step through <strong>Trace 1 Memory</strong> to watch a single fact travel from creation to multi-continent recall, then explore every one of the <strong>106 MCP tools</strong> below.",
+  exec: "<strong>Executive / C-Suite Lens:</strong> ai-memory turns stateless LLM sessions into durable, auditable institutional intelligence. Start small with a zero-ops local SQLite binary, then graduate without rewriting a single agent to a 3-continent mTLS PostgreSQL 19.0 + Apache AGE + pgvector 1.0.0 federation certified against 5 fail-closed GA Trust Standards.",
+  arch: "<strong>Systems Architect Lens:</strong> Inspect the <strong>14-crate L0&rarr;L5 zero-cycle DAG</strong>, the <code>ai-memory-sal</code> async trait boundary unifying SQLite and PostgreSQL 19.0 under schema <code>v109</code>, and the 10-stage trace showing pre-lock embeddings, W=2 quorum broadcast with detached straggler drain, and RRF+MMR+cross-encoder hybrid recall.",
+  sec: "<strong>Security &amp; Zero-Trust Lens:</strong> Every write carries an Ed25519 signature over RFC 8949 canonical CBOR (7 domain-separation tags), BLAKE3 content addressing, replay-ledger admission, 25/25 <code>doctor --posture enterprise-federation</code> checks, 32 <code>asi-hard</code> hard-floor knobs, and the #10646 Boid immune system (fail-closed quarantine, durable peer reputation, 3-continent record-stop, cascade swarm-rewind).",
+  dev: "<strong>Developer &amp; AI NHI Lens:</strong> Connect via <code>ai-memory mcp</code> (only 8 eager tools loaded by default to preserve ~6,000+ prefix tokens!) or HTTPS <code>/api/v1/*</code> (111 routes). Jump straight to the searchable <strong>106-Tool Atlas</strong> to inspect exact required/optional parameters for actions, leases, signals, checkpoints, routines, offload/deref, skills, and KG lineage."
+};
+
+document.querySelectorAll(".aud-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".aud-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById("audience-note").innerHTML = AUDIENCE_COPY[btn.dataset.aud];
+  });
+});
+
+// 2. Ecosystem Topology Switcher (SQLite vs Enterprise Federation)
+let ecoMode = "sqlite";
+function updateEcoMode(mode) {
+  ecoMode = mode;
+  const bSql = document.getElementById("eco-btn-sqlite");
+  const bEnt = document.getElementById("eco-btn-ent");
+  bSql.className = "mode-btn" + (mode === "sqlite" ? " active-sqlite" : "");
+  bEnt.className = "mode-btn" + (mode === "ent" ? " active-ent" : "");
+
+  const dim = (id, active) => {
+    const el = document.getElementById(id);
+    if (el) el.style.opacity = active ? "1" : "0.28";
+  };
+  dim("eco-box-mcp", true);
+  dim("eco-box-sqlite", mode === "sqlite");
+  dim("w-caller-mcp", mode === "sqlite");
+  dim("w-mcp-eng", mode === "sqlite");
+  dim("w-sal-sqlite", mode === "sqlite");
+
+  dim("eco-box-http", mode === "ent");
+  dim("eco-box-pg", mode === "ent");
+  dim("eco-box-fed", mode === "ent");
+  dim("w-caller-http", mode === "ent");
+  dim("w-http-eng", mode === "ent");
+  dim("w-sal-pg", mode === "ent");
+  dim("w-sal-fed", mode === "ent");
+
+  const cap = document.getElementById("eco-caption");
+  if (mode === "sqlite") {
+    cap.style.borderLeftColor = "var(--cyan)";
+    cap.innerHTML = "<strong>Active Path &mdash; Endpoint SQLite / SQLCipher MCP:</strong> Callers speak JSON-RPC over stdio to <code>ai-memory mcp</code> (default <code>--profile core</code> exposes 7 core tools + <code>memory_capabilities</code> bootstrap). Writes pass through <code>ai-memory-security</code> + <code>ai-memory-engine</code> + Candle local embeddings (384-dim) and commit atomically into a single WAL or SQLCipher AES-256 SQLite file with FTS5 + HNSW + append-only revision spine.";
+  } else {
+    cap.style.borderLeftColor = "var(--emerald)";
+    cap.innerHTML = "<strong>Active Path &mdash; Enterprise Federation:</strong> Agents authenticate with TLS 1.3 mTLS client certs + cert-to-agent binding + API key + Ed25519 PoP keys over <code>ai-memory-http</code> (111 routes). Writes commit to native <strong>PostgreSQL 19.0 + pgvector 1.0.0 + Apache AGE 1.7.0</strong> via <code>ai-memory-sal</code>, fan out across 3 continents with <strong>quorum W=2</strong> + detached post-quorum straggler drain + push DLQ replay, and enforce the full <strong>#10646 Boid immune system</strong>.";
+  }
+}
+document.getElementById("eco-btn-sqlite").addEventListener("click", () => updateEcoMode("sqlite"));
+document.getElementById("eco-btn-ent").addEventListener("click", () => updateEcoMode("ent"));
+
+// 3. 10-Stage Trace 1 Memory Simulator
+const TRACE_STAGES = [
+  {
+    short: "Ingress",
+    title: "01. Ingress & Transport Authentication",
+    crate: "ai-memory-mcp / ai-memory-http",
+    sqlite: {
+      badges: [["cyan","MCP stdio JSON-RPC"], ["violet","Zero-Network Local"], ["emerald","core profile (8 tools)"]],
+      summary: "The AI agent invokes <code>memory_store</code> over local stdin/stdout JSON-RPC to <code>ai-memory mcp</code>. Because no network socket is exposed, transport identity binds to the local operator session and configured agent principal (<code>X-Agent-Id</code> / env).",
+      gates: [
+        "Strict JSON-RPC 2.0 schema validation rejects unknown/malformed numeric or string coercions (#3374).",
+        "Caller identity is resolved once and cannot be spoofed by <code>metadata.agent_id</code> (#907).",
+        "Default <code>--profile core</code> keeps eager context lean (7 core tools + <code>memory_capabilities</code>)."
+      ],
+      code: `// JSON-RPC 2.0 stdin -> ai-memory mcp
+{
+  "jsonrpc": "2.0", "id": 42,
+  "method": "tools/call",
+  "params": {
+    "name": "memory_store",
+    "arguments": {
+      "title": "Cross-continent mTLS latency budget",
+      "content": "P95 nyc1->sgp1 quorum W=2 stays <900ms with detached drain.",
+      "namespace": "swarm/ops",
+      "scope": "collective",
+      "kind": "claim",
+      "priority": 7,
+      "on_conflict": "merge"
+    }
+  }
+}`
+    },
+    ent: {
+      badges: [["emerald","TLS 1.3 + mTLS"], ["violet","Cert-to-Agent Binding"], ["amber","111 Axum Routes"]],
+      summary: "The AI NHI sends <code>POST https://peer-nyc1-01:9077/api/v1/memories</code> over TLS 1.3 with a client X.509 certificate signed by the fleet CA, its <code>X-API-Key</code>, and <code>X-Agent-Id</code>. Axum middleware verifies that the leaf cert SAN/CN matches the claimed agent before the handler executes.",
+      gates: [
+        "TLS 1.3 + mTLS client cert verified against fleet CA trust bundle (zero plaintext peers allowed).",
+        "Cert-to-agent binding refuses any header/body agent mismatch with <code>403 AGENT_ID_MISMATCH</code> (#907).",
+        "Rate limits & daily quotas enforced before expensive embedding or DB work."
+      ],
+      code: `POST /api/v1/memories HTTP/2
+Host: nyc1-01.hive.internal:9077
+X-Agent-Id: ai:agent-nyc1-01
+X-API-Key: <bearer-token-redacted>
+TLS-Client-Cert-CN: ai:agent-nyc1-01 (verified by Fleet CA)
+
+{
+  "title": "Cross-continent mTLS latency budget",
+  "content": "P95 nyc1->sgp1 quorum W=2 stays <900ms with detached drain.",
+  "namespace": "swarm/ops", "scope": "collective",
+  "created_at": "2026-12-23T19:00:00.123456+00:00",
+  "signature": "<88-char Ed25519 base64>"
+}`
+    }
+  },
+  {
+    short: "Attestation",
+    title: "02. Cryptographic Identity & Ed25519 CBOR Attestation",
+    crate: "ai-memory-security",
+    sqlite: {
+      badges: [["amber","Ed25519 SignableWrite"], ["cyan","RFC 8949 CBOR"], ["emerald","Domain Tag v1"]],
+      summary: "If signed, <code>ai-memory-security</code> reconstructs the deterministic RFC 8949 canonical CBOR map carrying the domain-separation tag <code>ai-memory/write/v1</code> and <code>SHA-256(content)</code>, verifying the Ed25519 signature against the agent's bound key in <code>agent_pubkey_history</code>.",
+      gates: [
+        "Domain-separation tag <code>_dst = &quot;ai-memory/write/v1&quot;</code> prevents cross-context signature replay (#1931).",
+        "Key rotation requires signed lineage succession (<code>#10109</code>) &mdash; unchained overwrites fail closed.",
+        "Verified writes are admitted into <code>attested_write_ledger</code> and stamped <code>attest_level=agent_attested</code>."
+      ],
+      code: `// RFC 8949 Canonical CBOR Map (keys sorted by length, then lexicographically)
+{
+  "_dst":           "ai-memory/write/v1",
+  "kind":           "claim",
+  "title":          "Cross-continent mTLS latency budget",
+  "agent_id":       "ai:agent-local",
+  "namespace":      "swarm/ops",
+  "created_at":     "2026-12-23T19:00:00.123456+00:00",
+  "content_sha256": bytes(SHA256(content)) // 32 raw bytes
+}
+// Ed25519.verify_strict(bound_pubkey, cbor_bytes, sig) -> OK
+// metadata.attest_level = "agent_attested"`
+    },
+    ent: {
+      badges: [["amber","PoP Key Binding"], ["emerald","Replay Ledger"], ["rose","Fail-Closed 403"]],
+      summary: "Before admitting any federated write, <code>verify_and_admit_signed_pg</code> verifies the caller's Ed25519 signature over canonical CBOR <code>SignableWrite</code>, enforces secret-screen mode parity, checks <code>record_stop_status</code> (#10681), and atomically records the signature in <code>attested_write_ledger</code>.",
+      gates: [
+        "<code>record-stop</code> checked BEFORE replay ledger so stopped nodes cleanly emit <code>503 RECORD_STOPPED</code> (#10681).",
+        "Duplicate/replayed signature bytes rejected fail-closed by <code>attested_write_ledger</code>.",
+        "Secret-screen mode mismatch between signer and daemon refused (<code>403</code>) so redaction never silently breaks signatures."
+      ],
+      code: `// crates/ai-memory-http/src/create/attest.rs
+1. prepare_signed_store(sig_b64, body.created_at)
+2. verify_signed_store_async(store, mem, agent_id, &sig_bytes)
+   -> SignedAttestOutcome::Verified(AgentAttested)
+3. store.record_stop_status(AI_OPERATOR) -> stopped == false
+4. finalize_signed_write_async(store, mem, agent_id, &sig_bytes)
+   -> INSERT INTO attested_write_ledger ...
+   -> mem.metadata["write_signature"] = sig_b64`
+    }
+  },
+  {
+    short: "Hooks & Policy",
+    title: "03. Pre-Store Hooks, Secret Screen, Governance & Conflict Resolution",
+    crate: "ai-memory-security / ai-memory-http",
+    sqlite: {
+      badges: [["violet","PreStore Hook"], ["rose","Secret Screen"], ["cyan","on_conflict"]],
+      summary: "The candidate memory runs through <code>PreStore</code> hooks, field validators, regex/entropy secret screening (blocking or redacting leaked credentials), governance rule consultation (fail-closed on error), and <code>on_conflict</code> title resolution (<code>merge</code>, <code>version</code>, or <code>error</code>).",
+      gates: [
+        "<code>AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR=0</code>: rule engine errors always refuse writes fail-closed.",
+        "Signed <code>on_conflict=version</code> renames are refused (<code>#9554</code>) because <code>SignableWrite</code> commits to <code>title</code>.",
+        "Sensitive actions matching governance rules queue into <code>pending_actions</code> for operator approval."
+      ],
+      code: `Stage 1: resolve_create_caller + strip forged content_principal (#8443)
+Stage 2: on_conflict(merge | version | error)
+         -> title="Cross-continent mTLS latency budget"
+Stage 3: secret_screen(content) -> 0 secrets leaked (PASS)
+Stage 4: governance_eval(PreGovernanceDecision) -> ALLOW
+         quota_check(agent_id, namespace)       -> 142 / 25,000 daily`
+    },
+    ent: {
+      badges: [["violet","PreGovernanceDecision"], ["rose","Boid Cap Policy"], ["amber","Quota Gate"]],
+      summary: "In Enterprise Federation, Stage 4 additionally applies Boid multi-writer corroboration policy (<code>#10646 G-03b</code>), strips forged <code>version_vector</code> clocks (<code>#10397</code>), validates namespace ACL confinement, and checks per-agent/per-namespace token and daily memory quotas.",
+      gates: [
+        "Boid corroboration caps uncorroborated single-agent claims until independent writers corroborate (#10646).",
+        "Namespace confinement rejects writes outside the principal's permitted namespace scope.",
+        "<code>AI_MEMORY_PERMISSIONS_MODE=enforce</code> strictly separates admin, writer, reader, and peer roles."
+      ],
+      code: `// crates/ai-memory-http/src/create.rs (Enterprise PG branch)
+- strip_content_principal(&mut metadata)          // #8443
+- apply_create_corroboration_policy(&mut mem)     // #10646 G-03b
+- check_namespace_permissions(agent_id, "swarm/ops") -> ALLOW
+- check_quota(agent_id, max_per_day=25000)        -> OK
+- pre_event_gate(HookEvent::PreStore)             -> CONTINUE`
+    }
+  },
+  {
+    short: "Molecule & CID",
+    title: "04. 30-Field Molecule Assembly, BLAKE3 CID & Revision Spine",
+    crate: "ai-memory-mcp-core / ai-memory-engine",
+    sqlite: {
+      badges: [["cyan","30-Field Struct"], ["amber","BLAKE3 CID"], ["emerald","Revision Spine"]],
+      summary: "<code>build_create_memory</code> assembles the canonical 30-field <code>Memory</code> struct, computes its deterministic BLAKE3 content-addressed digest (<code>cid = b3:...</code>), stamps <code>version = 1</code>, <code>lifecycle_state = open</code>, and prepares an append-only <code>memory_revisions</code> entry.",
+      gates: [
+        "Every single create funnel (MCP, single HTTP, bulk HTTP) shares one projection helper (<code>#2550</code>) &mdash; zero field drift.",
+        "BLAKE3 <code>cid</code> enables cryptographic deduplication and tamper detection.",
+        "Append-only <code>memory_revisions</code> preserves full audit history on every update or merge."
+      ],
+      code: `Memory {
+  id:              "31ffa7c2-56c4-42c9-89d7-7990e58dfeb2",
+  cid:             "b3:e83d9dc11f5b232860c28825edbec670...",
+  version:         1,
+  tier:            Mid,
+  namespace:       "swarm/ops",
+  lifecycle_state: Open,
+  confidence:      1.0,
+  memory_kind:     Claim,
+  metadata:        { "agent_id": "...", "scope": "collective",
+                     "attest_level": "agent_attested" }
+}`
+    },
+    ent: {
+      badges: [["emerald","Version Vector"], ["amber","Row Attestation"], ["cyan","BLAKE3 CID"]],
+      summary: "In addition to the 30-field molecule and BLAKE3 <code>cid</code>, Enterprise Federation stamps the node's causal <code>version_vector</code> (<code>#9949</code>), strips any caller-forged vector entries (<code>#10397</code>), and signs a <code>row_attestations</code> record binding the committed row to the local peer.",
+      gates: [
+        "Causal <code>version_vector</code> classifies concurrent cross-continent edits into Equal / HappensBefore / HappensAfter / Concurrent.",
+        "<code>row_attestations</code> keeps operational tables cryptographically verifiable within storage budgets (#10040).",
+        "Server-stamped <code>kind_provenance = &quot;declared&quot;</code> prevents silent kind reclassification."
+      ],
+      code: `Memory {
+  id:              "31ffa7c2-56c4-42c9-89d7-7990e58dfeb2",
+  cid:             "b3:e83d9dc11f5b232860c28825edbec670...",
+  version:         1,
+  version_vector:  { "do-v103/nyc1/peer-01": 4812 },
+  lifecycle_state: Open,
+  row_attestation: Ed25519(peer_sk, id || cid || version_vector)
+}`
+    }
+  },
+  {
+    short: "Embed & Index",
+    title: "05. Pre-Lock Neural Embedding & Multi-Modal Indexing",
+    crate: "ai-memory-ml",
+    sqlite: {
+      badges: [["amber","Candle 384-dim"], ["cyan","Instant HNSW"], ["emerald","FTS5 BM25"]],
+      summary: "<strong>Before</strong> acquiring any SQLite write lock (zero lock starvation!), <code>ai-memory-ml</code> computes a 384-dimensional dense vector using pure-Rust Candle <code>all-MiniLM-L6-v2</code> (fully offline-capable). On commit, the vector updates the in-process HNSW index while SQLite triggers tokenize title+content into <code>memories_fts</code> (FTS5).",
+      gates: [
+        "Embedding runs strictly pre-lock so heavy CPU inference never blocks concurrent readers.",
+        "Offline mode (<code>AI_MEMORY_EMBED_OFFLINE=1</code>) uses cached local weights with zero outbound network calls.",
+        "Dual indexing (dense HNSW + sparse FTS5) ensures exact symbol matches AND semantic concepts both score high."
+      ],
+      code: `// Pre-lock neural inference (pure-Rust Candle)
+text   = "Cross-continent mTLS latency budget\n" + content
+vector = candle_minilm_l6_v2.embed(text)  // [f32; 384], L2-normalized
+
+// Post-insert index sync
+hnsw_index.insert(mem.id, &vector)        // approximate cosine ANN
+fts5_trigger -> INSERT INTO memories_fts(rowid, title, content, tags)`
+    },
+    ent: {
+      badges: [["emerald","pgvector 1.0.0"], ["violet","Apache AGE 1.7.0"], ["amber","768-dim / 384-dim"]],
+      summary: "<code>ai-memory-ml</code> computes the embedding pre-commit (384-dim local Candle or 768-dim OpenRouter/OpenAI), shipping the vector directly inside the PostgreSQL <code>INSERT</code> into a <strong>pgvector 1.0.0</strong> HNSW-indexed column while PostgreSQL updates GIN full-text vectors and <strong>Apache AGE 1.7.0</strong> materializes graph vertices/edges in <code>memory_graph</code>.",
+      gates: [
+        "Pre-computed vector is shipped inside federation push envelopes so remote peers don't waste duplicate GPU/API embed calls.",
+        "pgvector 1.0.0 HNSW index delivers low-ms approximate nearest-neighbor recall across millions of rows.",
+        "Apache AGE 1.7.0 Cypher vertices/edges mirror typed <code>memory_links</code> for multi-hop graph reasoning."
+      ],
+      code: `-- PostgreSQL 19.0 + pgvector 1.0.0 + Apache AGE 1.7.0
+INSERT INTO ic_peer_1.memories (id, cid, title, content, embedding, ...)
+VALUES ($1, $2, $3, $4, $5::vector(768), ...)
+ON CONFLICT (title, namespace) DO UPDATE ...;
+
+-- Apache AGE 1.7.0 graph materialization on memory_link
+SELECT * FROM cypher('memory_graph', $$
+  MERGE (a:Memory {id: $src}) MERGE (b:Memory {id: $dst})
+  MERGE (a)-[:RELATED_TO {sig: $sig}]->(b)
+$$) AS (e agtype);`
+    }
+  },
+  {
+    short: "ACID Persist",
+    title: "06. ACID Storage Persistence & Encryption at Rest",
+    crate: "ai-memory-sal / store-sqlite / store-postgres",
+    sqlite: {
+      badges: [["cyan","WAL BEGIN IMMEDIATE"], ["rose","SQLCipher AES-256"], ["emerald","Schema v109"]],
+      summary: "<code>ai-memory-store-sqlite</code> executes the insert inside a <code>BEGIN IMMEDIATE</code> WAL transaction &mdash; updating <code>memories</code>, <code>memory_revisions</code>, <code>memories_fts</code>, <code>attested_write_ledger</code>, and <code>signed_events</code> atomically. When compiled with <code>--features sqlcipher</code>, every 4 KiB page on disk is AES-256-CBC encrypted (zero plaintext magic header).",
+      gates: [
+        "<code>#5084</code> CI gate enforces <code>BEGIN IMMEDIATE</code> on every SQLite write transaction (zero mid-tx SQLITE_BUSY upgrades).",
+        "<code>AI_MEMORY_ENCRYPT_AT_REST=1</code> refuses to boot a non-SQLCipher binary (exit code 2, fail-closed).",
+        "Schema downgrade guard refuses to open a newer schema DB with an older binary (Standard 2)."
+      ],
+      code: `BEGIN IMMEDIATE;
+  INSERT INTO memories (...) VALUES (...);
+  INSERT INTO memory_revisions (memory_id, version, cid, ...) VALUES (...);
+  INSERT INTO attested_write_ledger (sig_hash, agent_id, ...) VALUES (...);
+  INSERT INTO signed_events (seq, prev_hash, event_hash, sig, ...) VALUES (...);
+COMMIT; -- durable fsync into WAL / AES-256 SQLCipher pages`
+    },
+    ent: {
+      badges: [["emerald","PostgreSQL 19.0"], ["cyan","sslmode=verify-full"], ["violet","SAL MemoryStore"]],
+      summary: "<code>ai-memory-store-postgres</code> commits the row through <code>sqlx</code> over TLS <code>sslmode=verify-full</code> into the peer's isolated PG 19.0 schema (<code>ic_peer_1</code>) on an encrypted volume, appending the cryptographic audit log event atomically via <code>ai-memory-sal</code>.",
+      gates: [
+        "<code>sslmode=verify-full</code> verifies PostgreSQL server certificate chain and hostname on every pooled connection.",
+        "<code>UNNEST</code> bulk SQL paths accelerate high-throughput swarm batch writes up to 1.77x.",
+        "<code>C8 CallerContext</code> enforces principal scoping on every SAL query (verified by static CI allowlist)."
+      ],
+      code: `// crates/ai-memory-sal -> crates/ai-memory-store-postgres
+store.store_memory(&caller_ctx, &mem, Some(&embedding)).await?;
+// Single ACID PG 19.0 transaction:
+//  1. Upsert ic_peer_1.memories + vector(768)
+//  2. Append ic_peer_1.memory_revisions
+//  3. Append ic_peer_1.audit_log (hash-chained)
+//  4. Increment sync_seq_counter for pull catch-up`
+    }
+  },
+  {
+    short: "Federation Mesh",
+    title: "07. Post-Store Local Hooks vs 3-Continent Quorum Federation",
+    crate: "ai-memory-federation",
+    sqlite: {
+      badges: [["cyan","PostStore Hook"], ["amber","Subscriptions"], ["emerald","memory_share"]],
+      summary: "In Endpoint SQLite mode, <code>PostStore</code> hooks fire, matching webhook subscriptions enqueue signed notifications into <code>subscription_events</code> (with DLQ + replay), and the agent receives its committed memory JSON immediately (sub-millisecond to low-ms).",
+      gates: [
+        "Zero external network dependency &mdash; works identically on laptops, air-gapped hosts, and CI containers.",
+        "Point-to-point cross-agent sharing remains available via <code>memory_share</code> into <code>_shared/&lt;from&gt;&rarr;&lt;to&gt;/</code>.",
+        "Webhook delivery failures land safely in <code>subscription_dlq</code> for lossless replay."
+      ],
+      code: `// Endpoint SQLite Post-Commit
+1. fire_hooks(HookEvent::PostStore, &mem)
+2. dispatch_subscriptions(&mem) -> subscription_events
+3. return JSON-RPC result:
+   { "id": "31ffa7c2-...", "version": 1, "cid": "b3:...",
+      "attest_level": "agent_attested", "tier": "mid" }`
+    },
+    ent: {
+      badges: [["emerald","Quorum W=2"], ["violet","Detached Drain (v1.0.3)"], ["amber","Push DLQ + Pull"]],
+      summary: "For <code>scope=collective</code>, <code>nyc1-01</code> signs a federated sync envelope and fans out HTTPS mTLS <code>POST /api/v1/sync/push</code> in parallel to all 8 remote peers across <code>nyc1</code>, <code>ams3</code>, and <code>sgp1</code>. Once <code>W=2</code> acks arrive, the caller gets <code>201 Created</code> while a <strong>detached <code>tokio::spawn</code> drain</strong> finishes pushing to slower continents &mdash; any timeout or outage lands in <code>federation_push_dlq</code> for automatic replay!",
+      gates: [
+        "<strong>v1.0.3 Fix:</strong> Detached post-quorum drain prevents <code>JoinSet::drop</code> from aborting slower cross-continent pushes (proven 9/9 live on DO!).",
+        "Per-message Ed25519 peer signature + monotonic nonce prevent replay and MITM injection.",
+        "If a continent partitions (e.g. <code>sgp1</code> isolated), <code>federation_push_dlq</code> + anti-entropy <code>sync/pull</code> converge losslessly upon heal."
+      ],
+      code: `// nyc1-01 -> 8 peers (nyc1-02/03, ams3-01..03, sgp1-01..03)
+broadcast_memory(W=2):
+  self (nyc1-01): committed [ack 1/2]
+  nyc1-02 (12ms): HTTP 200  [ack 2/2 -> QUORUM MET! return 201]
+  tokio::spawn(detached_drain):
+    nyc1-03 (14ms): HTTP 200
+    ams3-01..03 (84ms): HTTP 200
+    sgp1-01..03 (218ms): HTTP 200
+    (any err -> INSERT INTO federation_push_dlq -> background replay)`
+    }
+  },
+  {
+    short: "Boid Defense",
+    title: "08. Zero-Trust Inbound Verification & Boid Immune System (#10646)",
+    crate: "ai-memory-http / ai-memory-federation",
+    sqlite: {
+      badges: [["rose","Contradiction & Rewind"], ["violet","Reflection Invalidation"], ["amber","Rule Engine"]],
+      summary: "Even on a single endpoint, ai-memory protects cognitive integrity: <code>memory_detect_contradiction</code> flags conflicting claims, superseding a reflection triggers dependent invalidation notices, and <code>memory_swarm_rewind</code> can atomically roll back a contaminated reasoning cascade.",
+      gates: [
+        "<code>memory_dependents_of_invalidated</code> traces every downstream reflection affected by a retracted source.",
+        "<code>memory_check_agent_action</code> evaluates planned tool actions against substrate governance rules.",
+        "Self-corroboration is refused (<code>409</code>) &mdash; an agent cannot inflate its own claim confidence."
+      ],
+      code: `// Single-Node Epistemic Hygiene
+- memory_link(new_id, old_id, "supersedes")
+  -> if both are reflections: emit triage notification
+- memory_dependents_of_invalidated(old_id)
+  -> walks DERIVES_FROM / REFLECTS_ON lineage graph
+- memory_swarm_rewind(root_id)
+  -> atomic, resumable cascade quarantine + decontaminate`
+    },
+    ent: {
+      badges: [["rose","Quarantine #1464/#123"], ["amber","Durable Peer Rep"], ["emerald","9/9 Record-Stop"]],
+      summary: "When <code>ams3-01</code> or <code>sgp1-01</code> receives a relayed memory, it NEVER blindly trusts <code>nyc1-01</code>. It verifies the peer's mTLS fingerprint pin, namespace allowlist, AND the original author's Ed25519 signature. Unattested or degraded-peer rows are <strong>fail-closed quarantined</strong> (<code>lifecycle_state=quarantined</code>, hidden from all reads). During an incident, one signed <code>record-stop --fleet</code> freezes writes on all 9 peers across 3 continents while keeping reads live!",
+      gates: [
+        "<code>#1464/#123/#1948</code>: Relayed rows lacking a verified bound author key are quarantined and penalize sender <code>peer_reputation</code>.",
+        "<code>#10646</code> Red-Team proven live: self-corroboration blocked (<code>409</code>), cascade <code>swarm-rewind</code> has 0 recall leak.",
+        "Live zero-touch CA credential rotation renews all 9/9 peers with zero mesh partition (verified on DO)."
+      ],
+      code: `// Inbound sync/push on ams3-01 & sgp1-01
+1. verify_peer_mtls_pin(peer_cert_sha256)          -> OK
+2. verify_peer_signature_and_nonce(envelope)       -> OK
+3. check_peer_namespace_allowlist("swarm/ops")     -> OK
+4. verify_author_write_sig("ai:agent-nyc1-01")     -> agent_attested!
+5. check_peer_reputation(sender)                   -> healthy
+-> COMMIT lifecycle_state = "open" (immediately visible on 9/9 peers!)`
+    }
+  },
+  {
+    short: "Hybrid Recall",
+    title: "09. Hybrid Retrieval (RRF + MMR + Rerank) & Cognitive Synthesis",
+    crate: "ai-memory-engine / ai-memory-ml",
+    sqlite: {
+      badges: [["cyan","RRF + MMR"], ["amber","Cross-Encoder"], ["emerald","96.4% LongMemEval-S"]],
+      summary: "Later, an agent calls <code>memory_recall</code> (or <code>memory_smart_load</code>). The engine fans out in parallel across HNSW cosine similarity and FTS5 BM25 keyword search, merges scores via <strong>Reciprocal Rank Fusion (RRF)</strong>, applies epistemic confidence &amp; recency decay, diversifies with <strong>MMR</strong>, optionally reranks with a cross-encoder, and records access telemetry.",
+      gates: [
+        "Quarantined, archived, expired, and private memories of other agents are filtered BEFORE scoring.",
+        "<code>memory_offload</code> / <code>memory_deref</code> keep giant verbatim payloads out of active LLM context windows.",
+        "<code>memory_action_frontier</code>, leases, signals, checkpoints, and routines coordinate multi-epoch work cleanly."
+      ],
+      code: `// memory_recall("mTLS quorum latency", namespace="swarm/ops", k=5)
+1. Vector ANN (HNSW 384d cosine)  -> Top-25 candidates
+2. Sparse FTS5 (BM25)             -> Top-25 candidates
+3. RRF Fusion: score(d) = Sum 1 / (60 + rank_i(d))
+4. Apply priority * confidence_decayed * recency_boost
+5. MMR Diversity + Cross-Encoder Rerank -> Top-5 with provenance`
+    },
+    ent: {
+      badges: [["emerald","PG 19 Parallel Recall"], ["violet","AGE Graph Hops"], ["cyan","Provenance Verbose"]],
+      summary: "On Enterprise Federation, <code>POST /api/v1/recall</code> executes pgvector 1.0.0 HNSW vector search and PostgreSQL GIN FTS in parallel, optionally expands through Apache AGE 1.7.0 <code>memory_graph</code> lineage hops (3.44x faster 4-hop CTEs), and returns signed provenance headers (<code>Accept-Provenance: verbose</code>) so calling NHIs know exact <code>attest_level</code> and corroboration counts.",
+      gates: [
+        "Every recalled row carries verifiable <code>attest_level</code>, <code>agent_id</code>, and <code>cid</code> provenance.",
+        "Multi-continent replicas serve local sub-100ms reads without cross-ocean round-trips.",
+        "Live 1,000-NHI DO swarm benchmark: 103.95 fleet ops/s, 0.00% errors across 6,951 ops."
+      ],
+      code: `POST /api/v1/recall  (Accept-Provenance: verbose)
+-> Parallel PG 19.0 query:
+   [pgvector 1.0.0 HNSW <=>]  ||  [ts_rank_cd GIN FTS]
+-> RRF + MMR + Confidence Decay + Visibility Scope Filter
+-> Response 200 OK (top-5):
+   { "id": "31ffa7c2-...", "score": 0.94,
+      "attest_level": "agent_attested", "corroborations": 2 }`
+    }
+  },
+  {
+    short: "Backup & Audit",
+    title: "10. Operator-Signed Backup, Proven Restore & Cryptographic Audit",
+    crate: "ai-memory / ai-memory-security",
+    sqlite: {
+      badges: [["emerald","Std 4 Proven Restore"], ["amber","Ed25519 Signed"], ["cyan","Audit Chain Intact"]],
+      summary: "Operators run <code>ai-memory backup --to &lt;dir&gt;</code> to capture a consistent SQLite snapshot with an operator-signed manifest and SHA-256 digest. <code>ai-memory restore --from &lt;dir&gt; --latest --yes</code> verifies the signature before restoring bit-for-bit, while <code>verify-signed-events-chain</code> proves zero audit tampering.",
+      gates: [
+        "<code>backup</code> NEVER silently migrates or mutates the source database (#4207, Standard 1).",
+        "Tampered backup files or invalid operator signatures are refused fail-closed before touching live DB.",
+        "Drop-in upgrade &amp; lossless binary rollback (<code>v1.0.2 &harr; v1.0.3</code>) verified on Linux x86_64 and macOS arm64."
+      ],
+      code: `$ ai-memory --db ./prod.db backup --to ./backups
+  -> Snapshot + Ed25519 manifest signed (Durable: yes)
+$ ai-memory --db ./prod.db verify-signed-events-chain
+  -> chain_intact=true, sig_fail=0
+$ ai-memory --db ./restored.db restore --from ./backups --latest --yes
+  -> Exact row, vector, revision &amp; link parity verified!`
+    },
+    ent: {
+      badges: [["emerald",".pgmanifest.json"], ["violet","25/25 Doctor PASS"], ["amber","5 GA Standards"]],
+      summary: "In Enterprise Federation, <code>ai-memory backup --to &lt;dir&gt;</code> exports all PG 19.0 tables with a signed <code>.pgmanifest.json</code> (<code>signature_b64</code> + <code>signer</code>), paired with <code>pg_dump</code>/<code>pg_restore</code> MD5 + pgvector + Apache AGE graph parity verification, <code>verify-audit-trail --json</code> across every continent, and <code>25/25</code> <code>doctor --posture enterprise-federation</code>.",
+      gates: [
+        "Live DO Cloud DR Proof: 50 tables, exact MD5 + embedding count + AGE <code>memory_graph</code> parity after restore.",
+        "Both PostgreSQL <code>verify-audit-trail</code> AND sidecar <code>verify-signed-events-chain</code> verified intact on nyc1, ams3, sgp1.",
+        "Release gated by SSH-signed <code>#9941</code> 5-Standards certification (<code>check_ga_signoff.py --enforce</code>)."
+      ],
+      code: `$ ai-memory backup --to /var/lib/ai-memory/dr-signed-backup
+  -> 50 tables, Durable: yes, .pgmanifest.json (Ed25519 signature_b64)
+$ ai-memory verify-audit-trail --json
+  -> { "intact": true, "sig_fail": 0 }
+$ ai-memory doctor --posture enterprise-federation --json
+  -> overall: PASS (25/25 checks, 32/32 asi-hard knobs)`
+    }
+  }
+];
+
+let traceMode = "sqlite";
+let traceStep = 0;
+let autoPlayTimer = null;
+
+function renderTraceRail() {
+  const rail = document.getElementById("step-rail");
+  rail.innerHTML = TRACE_STAGES.map((s, idx) => `
+    <button class="step-pill ${idx === traceStep ? 'active' : (idx < traceStep ? 'done' : '')}" data-step="${idx}">
+      <div class="step-num">${String(idx + 1).padStart(2, '0')}</div>
+      <div class="step-short">${s.short}</div>
+    </button>
+  `).join("");
+  rail.querySelectorAll(".step-pill").forEach(btn => {
+    btn.addEventListener("click", () => {
+      stopAutoPlay();
+      traceStep = Number(btn.dataset.step);
+      renderTrace();
+    });
+  });
+}
+
+function renderTraceSvg() {
+  const svg = document.getElementById("trace-svg");
+  const accent = traceMode === "sqlite" ? "#6ee7ff" : "#3ddea8";
+  let parts = [];
+  for (let i = 0; i < 10; i++) {
+    const x = 58 + i * 114;
+    if (i < 9) {
+      const activeWire = i < traceStep;
+      const curWire = i === traceStep - 1;
+      parts.push(`<line x1="${x+24}" y1="44" x2="${x+90}" y2="44" stroke="${activeWire ? accent : '#23334b'}" stroke-width="${activeWire ? 3 : 2}" class="${curWire ? 'flow-wire' : ''}" />`);
+    }
+    const isCur = i === traceStep;
+    const isDone = i < traceStep;
+    const fill = isCur ? accent : (isDone ? "#143d32" : "#0f1726");
+    const stroke = isCur ? "#ffffff" : (isDone ? "#3ddea8" : "#375375");
+    const txtColor = isCur ? "#051018" : (isDone ? "#3ddea8" : "#96aac0");
+    if (isCur) {
+      parts.push(`<circle cx="${x}" cy="44" r="27" fill="none" stroke="${accent}" stroke-opacity="0.35" stroke-width="3" class="pulse-dot"/>`);
+    }
+    parts.push(`
+      <g style="cursor:pointer" data-svg-step="${i}">
+        <circle cx="${x}" cy="44" r="21" fill="${fill}" stroke="${stroke}" stroke-width="2"/>
+        <text x="${x}" y="49" fill="${txtColor}" font-family="monospace" font-size="13" font-weight="800" text-anchor="middle">${String(i+1).padStart(2,'0')}</text>
+        <text x="${x}" y="84" fill="${isCur ? '#ffffff' : '#96aac0'}" font-size="11" font-weight="${isCur ? '700' : '500'}" text-anchor="middle">${TRACE_STAGES[i].short}</text>
+      </g>
+    `);
+  }
+  svg.innerHTML = parts.join("");
+  svg.querySelectorAll("[data-svg-step]").forEach(g => {
+    g.addEventListener("click", () => {
+      stopAutoPlay();
+      traceStep = Number(g.getAttribute("data-svg-step"));
+      renderTrace();
+    });
+  });
+}
+
+function renderTrace() {
+  const st = TRACE_STAGES[traceStep];
+  const view = traceMode === "sqlite" ? st.sqlite : st.ent;
+
+  document.getElementById("tr-btn-sqlite").className = "mode-btn" + (traceMode === "sqlite" ? " active-sqlite" : "");
+  document.getElementById("tr-btn-ent").className = "mode-btn" + (traceMode === "ent" ? " active-ent" : "");
+
+  const counter = document.getElementById("tr-counter");
+  counter.className = "badge " + (traceMode === "sqlite" ? "cyan" : "emerald");
+  counter.textContent = `Stage ${String(traceStep + 1).padStart(2, '0')} / 10 · ${traceMode === "sqlite" ? "Endpoint SQLite / MCP Mode" : "Enterprise Federation Mode"}`;
+
+  document.getElementById("tr-title").textContent = st.title;
+  document.getElementById("tr-summary").innerHTML = view.summary;
+  document.getElementById("tr-badges").innerHTML = view.badges.map(([cls, txt]) => `<span class="badge ${cls}">${txt}</span>`).join("");
+  document.getElementById("tr-gates").innerHTML = view.gates.map(g => `<li>${g}</li>`).join("");
+  document.getElementById("tr-crate-badge").textContent = st.crate;
+  document.getElementById("tr-code").textContent = view.code;
+
+  renderTraceRail();
+  renderTraceSvg();
+}
+
+function stopAutoPlay() {
+  if (autoPlayTimer) {
+    clearInterval(autoPlayTimer);
+    autoPlayTimer = null;
+    document.getElementById("tr-play").textContent = "▶ Auto-Play Tour";
+  }
+}
+
+document.getElementById("tr-btn-sqlite").addEventListener("click", () => { traceMode = "sqlite"; renderTrace(); });
+document.getElementById("tr-btn-ent").addEventListener("click", () => { traceMode = "ent"; renderTrace(); });
+document.getElementById("tr-prev").addEventListener("click", () => { stopAutoPlay(); traceStep = (traceStep + 9) % 10; renderTrace(); });
+document.getElementById("tr-next").addEventListener("click", () => { stopAutoPlay(); traceStep = (traceStep + 1) % 10; renderTrace(); });
+document.getElementById("tr-play").addEventListener("click", () => {
+  if (autoPlayTimer) {
+    stopAutoPlay();
+  } else {
+    document.getElementById("tr-play").textContent = "❚❚ Pause Tour";
+    autoPlayTimer = setInterval(() => {
+      traceStep = (traceStep + 1) % 10;
+      renderTrace();
+    }, 3200);
+  }
+});
+
+// 4. 30-Field Molecule + Scopes + Links + Hooks
+function renderMolecule() {
+  const grid = document.getElementById("mol-grid");
+  let html = "";
+  for (const [grp, fields] of Object.entries(DATA.field_groups)) {
+    html += `<div class="mol-group"><h3>${grp} (${fields.length})</h3>`;
+    for (const f of fields) {
+      const ty = DATA.field_types[f] || "String";
+      html += `<button class="atom-chip" data-field="${f}"><span class="fname">${f}</span><span class="ftype">${ty}</span></button>`;
+    }
+    html += `</div>`;
+  }
+  grid.innerHTML = html;
+  grid.querySelectorAll(".atom-chip").forEach(btn => {
+    btn.addEventListener("click", () => {
+      grid.querySelectorAll(".atom-chip").forEach(b => b.classList.remove("selected"));
+      btn.classList.add("selected");
+      const f = btn.dataset.field;
+      const ty = DATA.field_types[f] || "String";
+      const note = DATA.field_notes[f] || "";
+      document.getElementById("atom-inspector").innerHTML = `<strong style="color:var(--emerald); font-family:var(--mono);">${f}: ${ty}</strong> &mdash; ${note}`;
+    });
+  });
+
+  document.getElementById("scopes-grid").innerHTML = DATA.scopes.map(([k, lbl, d]) => `
+    <div class="mini-card"><h4>${k} <span class="badge cyan" style="float:right;">${lbl}</span></h4><p>${d}</p></div>
+  `).join("");
+
+  document.getElementById("links-grid").innerHTML = DATA.link_relations.map(([k, cat, d]) => `
+    <div class="mini-card"><h4>${k} <span class="badge violet" style="float:right;">${cat}</span></h4><p>${d}</p></div>
+  `).join("");
+
+  document.getElementById("hooks-grid").innerHTML = DATA.hooks.map(([k, cat, d]) => `
+    <div class="mini-card"><h4>${k} <span class="badge amber" style="float:right;">${cat}</span></h4><p>${d}</p></div>
+  `).join("");
+}
+
+// 5. 14-Crate Layered Workspace Stack
+function renderCrates() {
+  const layerMeta = {
+    L5: { lbl: "L5", sub: "Binary & CLI", bg: "rgba(255,123,137,0.14)", color: "#ff7b89" },
+    L4: { lbl: "L4", sub: "MCP & HTTP", bg: "rgba(110,231,255,0.14)", color: "#6ee7ff" },
+    L3: { lbl: "L3", sub: "Cognitive", bg: "rgba(167,139,250,0.14)", color: "#a78bfa" },
+    L2: { lbl: "L2", sub: "Stores & Fed", bg: "rgba(61,222,168,0.14)", color: "#3ddea8" },
+    L1: { lbl: "L1", sub: "Sec / ML / SAL", bg: "rgba(245,185,66,0.14)", color: "#f5b942" },
+    L0: { lbl: "L0", sub: "Core Atoms", bg: "rgba(148,163,184,0.16)", color: "#cbd5e1" },
+  };
+  const order = ["L5", "L4", "L3", "L2", "L1", "L0"];
+  const stack = document.getElementById("layer-stack");
+  stack.innerHTML = order.map(lvl => {
+    const lm = layerMeta[lvl];
+    const items = DATA.crates.filter(c => c[0] === lvl);
+    return `
+      <div class="layer-row">
+        <div class="layer-badge" style="background:${lm.bg}; color:${lm.color};">
+          <div style="font-size:1.35rem;">${lm.lbl}</div>
+          <div style="font-size:11px; font-weight:600; opacity:0.9;">${lm.sub}</div>
+        </div>
+        <div class="layer-crates">
+          ${items.map(([_, name, path, files, loc, desc]) => `
+            <div class="crate-card">
+              <div class="crate-name">${name}</div>
+              <div class="crate-meta">${path} &middot; ${files} .rs &middot; ${loc.toLocaleString()} LOC</div>
+              <div class="crate-desc">${desc}</div>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+// 6. All 106 MCP Tools Interactive Atlas
+let activeFacet = "ALL";
+let coreOnly = false;
+
+function renderTools() {
+  const q = (document.getElementById("tool-search").value || "").trim().toLowerCase();
+  const filtered = DATA.tools.filter(t => {
+    if (coreOnly && !t.core && !t.bootstrap) return false;
+    if (activeFacet !== "ALL" && t.facet !== activeFacet) return false;
+    if (!q) return true;
+    return (
+      t.name.toLowerCase().includes(q) ||
+      t.desc.toLowerCase().includes(q) ||
+      t.facet.toLowerCase().includes(q) ||
+      t.required.some(p => p.toLowerCase().includes(q)) ||
+      t.optional.some(p => p.toLowerCase().includes(q))
+    );
+  });
+
+  document.getElementById("tool-count-badge").textContent = `Showing ${filtered.length} / ${DATA.tools.length} tools`;
+  document.getElementById("tool-core-toggle").className = "btn" + (coreOnly ? " primary" : "");
+
+  const grid = document.getElementById("tool-grid");
+  grid.innerHTML = filtered.map(t => {
+    const reqHtml = t.required.map(p => `<span class="param-chip req" title="Required parameter">${p}*</span>`).join("");
+    const optHtml = t.optional.slice(0, 8).map(p => `<span class="param-chip">${p}</span>`).join("");
+    const more = t.optional.length > 8 ? `<span class="param-chip">+${t.optional.length - 8} more</span>` : "";
+    const tag = t.bootstrap
+      ? `<span class="badge amber">BOOTSTRAP</span>`
+      : (t.core ? `<span class="badge cyan">CORE</span>` : `<span class="badge">${t.family}</span>`);
+    return `
+      <div class="tool-card">
+        <div class="tool-top">
+          <div class="tool-name">${t.name}</div>
+          ${tag}
+        </div>
+        <div class="tool-desc">${escapeHtml(t.desc)}</div>
+        <div class="param-list">${reqHtml}${optHtml}${more}</div>
+      </div>
+    `;
+  }).join("");
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function initFacets() {
+  const counts = {};
+  for (const t of DATA.tools) counts[t.facet] = (counts[t.facet] || 0) + 1;
+  const order = [
+    "Core (7)",
+    "Lifecycle (6)",
+    "Knowledge Graph & Lineage (12)",
+    "Governance & Subscriptions (8)",
+    "Power: Cognitive Synthesis, Reflection & Offload",
+    "Power: Boid Defense, Quotas & Ops",
+    "Power: Action DAG & Frontier",
+    "Power: Distributed Leases",
+    "Power: Signed Signals",
+    "Power: Attested Checkpoints",
+    "Power: Frozen Routines",
+    "Meta & Bootstrap (6)",
+    "Archive & Cold Storage (4)",
+    "Agent Skills & Comms (11)",
+  ];
+  const bar = document.getElementById("facet-bar");
+  const pills = [`<button class="facet-btn active" data-facet="ALL">All (${DATA.tools.length})</button>`];
+  for (const f of order) {
+    if (counts[f]) {
+      const shortLabel = f.replace(/\s*\(\d+\)$/, "");
+      pills.push(`<button class="facet-btn" data-facet="${f}">${shortLabel} (${counts[f]})</button>`);
+    }
+  }
+  bar.innerHTML = pills.join("");
+  bar.querySelectorAll(".facet-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      bar.querySelectorAll(".facet-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      activeFacet = btn.dataset.facet;
+      renderTools();
+    });
+  });
+}
+
+document.getElementById("tool-search").addEventListener("input", renderTools);
+document.getElementById("tool-core-toggle").addEventListener("click", () => { coreOnly = !coreOnly; renderTools(); });
+document.getElementById("tool-reset").addEventListener("click", () => {
+  document.getElementById("tool-search").value = "";
+  activeFacet = "ALL";
+  coreOnly = false;
+  document.querySelectorAll(".facet-btn").forEach((b, i) => b.classList.toggle("active", i === 0));
+  renderTools();
+});
+
+// 7. 25 Doctor Checks Table
+function renderDoctor() {
+  document.getElementById("doctor-tbody").innerHTML = DATA.doctor_checks.map((c, idx) => `
+    <tr>
+      <td style="font-family:var(--mono); color:var(--cyan); font-weight:700;">${String(idx + 1).padStart(2, '0')}</td>
+      <td><code>${escapeHtml(c.control)}</code></td>
+      <td style="color:var(--muted);">${escapeHtml(c.required)}</td>
+    </tr>
+  `).join("");
+}
+
+// Initialize everything
+updateEcoMode("sqlite");
+renderTrace();
+renderMolecule();
+renderCrates();
+initFacets();
+renderTools();
+renderDoctor();
+</script>
+</body>
+</html>
