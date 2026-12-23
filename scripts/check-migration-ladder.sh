@@ -291,7 +291,7 @@ extract_include_migration_paths() {
             compact = raw
             gsub(/[[:space:]]+/, "", compact)
             if (compact ~ /^include_str!\("[^"]*migrations\/(sqlite|postgres)\/[0-9][0-9][0-9][0-9]_[A-Za-z0-9_]+\.sql"\)$/ ||
-                compact ~ /^include_str!\(concat!\(env!\("AI_MEMORY_WORKSPACE_ROOT"\),"\/migrations\/(sqlite|postgres)\/[0-9][0-9][0-9][0-9]_[A-Za-z0-9_]+\.sql",?\)\)$/) {
+                compact ~ /^include_str!\(concat!\(env!\("(AI_MEMORY_WORKSPACE_ROOT|CARGO_MANIFEST_DIR)"\),"\/migrations\/(sqlite|postgres)\/[0-9][0-9][0-9][0-9]_[A-Za-z0-9_]+\.sql",?\)\)$/) {
                 if (match(compact, /migrations\/(sqlite|postgres)\/[0-9][0-9][0-9][0-9]_[A-Za-z0-9_]+\.sql/)) {
                     print substr(compact, RSTART, RLENGTH)
                 }
