@@ -1039,3 +1039,66 @@ fn types_and_restore_checks_cover_orphan_symlink_report_and_store_url_arms() {
     // Cover stage_snapshot missing source error (backup.rs:350-357).
     assert!(stage_snapshot(&base.join("no-snap.db"), &base.join("no-stage.db")).is_err());
 }
+
+/// DR-P0-2 (#10830): `restore` is a destructive WRITE verb and MUST refuse
+/// when `--db` and `--store-url` / `AI_MEMORY_STORE_URL` name DIFFERENT SQLite
+/// files (`StoreDisagreement::Refuse`, parity with `import` #2490), so a
+/// scratch DR drill never silently overwrites production.
+#[test]
+fn restore_refuses_sqlite_store_url_disagreement_with_db_10830() {
+    let store_url_outer_env =
+        crate::enterprise_federation_posture::hardened_env_fixture_tests::EnvLockGuard::acquire();
+    let _g = crate::store_url::StoreUrlEnvGuard::acquire(&store_url_outer_env);
+
+    let mut env = TestEnv::fresh();
+    let base = env.db_path.parent().unwrap().to_path_buf();
+    let prod_db = base.join("prod-10830.db");
+    let scratch_db = base.join("scratch-10830.db");
+    let backup_dir = base.join("backups-10830");
+
+    // Seed prod with a sentinel memory and take a snapshot of a separate DB.
+    seed_memory(&prod_db, "prod", "sentinel", "prod-sentinel-keep");
+    seed_memory(&scratch_db, "scratch", "snap", "scratch-snapshot-data");
+    let manifest = take_backup(&mut env, &scratch_db, &backup_dir);
+    let snap = backup_dir.join(&manifest.snapshot);
+    let prod_bytes_before = std::fs::read(&prod_db).expect("read prod before");
+
+    // Attempt a scratch restore while `store_url` points to prod.
+    let args = RestoreArgs {
+        from: snap,
+        snapshot: None,
+        skip_verify: true,
+        latest: false,
+        allow_unsigned_manifest: false,
+        store_url: Some(format!("sqlite://{}", prod_db.display())),
+        yes: true,
+    };
+    let mut out = env.output();
+    let err = run_restore(&scratch_db, &args, false, &mut out)
+        .expect_err("restore MUST refuse when --db disagrees with sqlite:// store URL")
+        .to_string();
+    assert!(
+        err.contains("ambiguous target") && err.contains("WRITES"),
+        "refusal must use StoreDisagreement::Refuse wording; got: {err}"
+    );
+    assert_eq!(
+        std::fs::read(&prod_db).expect("read prod after"),
+        prod_bytes_before,
+        "prod database must be byte-for-byte untouched on refused restore"
+    );
+
+    // Positive counterpart: when `--db` and `--store-url sqlite://` agree,
+    // `restore` proceeds normally.
+    let agree_args = RestoreArgs {
+        from: backup_dir.join(&manifest.snapshot),
+        snapshot: None,
+        skip_verify: true,
+        latest: false,
+        allow_unsigned_manifest: false,
+        store_url: Some(format!("sqlite://{}", scratch_db.display())),
+        yes: true,
+    };
+    let mut out = env.output();
+    run_restore(&scratch_db, &agree_args, false, &mut out)
+        .expect("restore must succeed when --db and sqlite:// store URL agree");
+}

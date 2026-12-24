@@ -553,12 +553,12 @@ pub struct BackupManifest {
 /// v1.0.0 #2490 — what [`resolve_sqlite_store`] does when a `sqlite://`
 /// store URL names a DIFFERENT file than `--db`.
 ///
-/// The #2444 disposition (kept for `backup` / `restore` / `export`) is to
+/// The #2444 disposition (kept for `backup` / `export`) is to
 /// act on the CONFIGURED store and say so loudly, because the store URL is
 /// authoritative for `serve`. That is right for a READ: the worst case is
 /// snapshotting the wrong file, which costs time.
 ///
-/// It is NOT right for a WRITE. `docs/postgres-age-guide.md` and
+/// It is NOT right for a WRITE (`import` #2490, `restore` #10830 DR-P0-2). `docs/postgres-age-guide.md` and
 /// `docs/production-deployment.md` both instruct operators to `export
 /// AI_MEMORY_STORE_URL` at shell/cron scope, so an ambient sqlite store URL
 /// would silently redirect `ai-memory --db ./scratch.db import < bundle.json`

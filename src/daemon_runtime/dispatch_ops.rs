@@ -27,6 +27,7 @@ use super::store_factory::resolve_configured_embedding_dim;
 pub(super) async fn dispatch_ops_command(
     cmd: Command,
     db_path: PathBuf,
+    db_was_explicit: bool,
     app_config: &AppConfig,
     audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
     j: bool,
@@ -206,7 +207,13 @@ pub(super) async fn dispatch_ops_command(
             // same `db_path` every other subcommand gets), never an
             // `AppConfig` they would re-resolve with `effective_db(DEFAULT_DB)`
             // (which silently discards a non-default `--db`/`AI_MEMORY_DB`).
-            match cli::audit::run(&db_path, a, app_config, &mut out)? {
+            match cli::audit::run_with_db_explicit(
+                &db_path,
+                db_was_explicit,
+                a,
+                app_config,
+                &mut out,
+            )? {
                 0 => Ok(()),
                 code => std::process::exit(code),
             }

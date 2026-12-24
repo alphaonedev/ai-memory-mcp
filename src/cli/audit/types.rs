@@ -162,6 +162,13 @@ pub struct RestoreAttestArgs {
     /// default). The operator key's private half signs the sanction.
     #[arg(long, value_name = "PATH")]
     pub key_dir: Option<std::path::PathBuf>,
+    /// Store URL (`postgres://...` or `sqlite:///path`), matching `serve` and
+    /// `verify-audit-trail` (`AI_MEMORY_STORE_URL_FILE` > `AI_MEMORY_STORE_URL`
+    /// > this flag). Enables running `restore-attest` against a PostgreSQL
+    /// store (unmigrated read-only connect) or an explicit SQLite URL without
+    /// opening a throwaway local SQLite file (#10830 DR-P0-1).
+    #[arg(long, value_name = "URL")]
+    pub store_url: Option<String>,
     /// Emit a JSON summary instead of the human-readable line.
     #[arg(long)]
     pub json: bool,

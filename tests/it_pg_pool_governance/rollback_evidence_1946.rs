@@ -969,6 +969,168 @@ mod postgres_emission {
         .ok();
         clear_env();
     }
+
+    /// DR-P0-1 (#10830): `ai-memory audit restore-attest --sign --store-url`
+    /// connects to PostgreSQL unmigrated in `READ ONLY` session/transaction mode,
+    /// reads `(db_head, db_id)` matching `PostgresStore::verify_audit_trail`,
+    /// signs a db_id-bound sanction, and clears the PG rollback verdict.
+    #[tokio::test]
+    #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — live postgres"]
+    async fn pg_restore_attest_unmigrated_read_only_sanctions_rollback_10830() {
+        let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let pg = match PostgresStore::connect(&url).await {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("skip: postgres connect failed: {e}");
+                return;
+            }
+        };
+
+        let kdir = fresh_dir("pg-restore-attest-keys-10830");
+        let witness_kp = enrol_witness(kdir.path());
+        let op_dir = fresh_dir("pg-restore-attest-op-10830");
+        let op = ai_memory::identity::keypair::generate(ai_memory::cli::rules::OPERATOR_KEY_ID)
+            .expect("gen operator");
+        ai_memory::identity::keypair::save(&op, op_dir.path()).expect("save operator");
+        // SAFETY: live-pg #[ignore] test runs serialized; cleared before exit.
+        unsafe {
+            std::env::set_var("AI_MEMORY_OPERATOR_PUBKEY", op.public_base64());
+        }
+
+        // Ensure a genesis row (seq=1) exists so `db_id` is non-None.
+        let mut inserted_genesis = false;
+        let existing_genesis: Option<(String, String, Vec<u8>)> =
+            sqlx::query_as(ai_memory::signed_events::GENESIS_ROW_SQL)
+                .fetch_optional(pg.pool())
+                .await
+                .expect("probe genesis");
+        let (gid, gagent, gpayload) = if let Some(row) = existing_genesis {
+            row
+        } else {
+            let gid = format!("ev-gen-10830-{}", uuid::Uuid::new_v4());
+            let gagent = "alice".to_string();
+            let ph = payload_hash(b"pg-genesis-10830");
+            sqlx::query(
+                "INSERT INTO signed_events \
+                 (id, agent_id, event_type, payload_hash, signature, attest_level, \
+                  timestamp, prev_hash, sequence) \
+                 VALUES ($1, $2, 'memory.created', $3, NULL, 'unsigned', \
+                         NOW(), $4, 1)",
+            )
+            .bind(&gid)
+            .bind(&gagent)
+            .bind(&ph)
+            .bind(&[0u8; 32][..])
+            .execute(pg.pool())
+            .await
+            .expect("insert genesis");
+            inserted_genesis = true;
+            (gid, gagent, ph)
+        };
+        let expected_db_id =
+            ai_memory::signed_events::db_id_from_genesis_parts(&gid, &gagent, &gpayload);
+        let base_head: i64 = sqlx::query_scalar(ai_memory::signed_events::CHAIN_HEAD_SQL)
+            .fetch_one(pg.pool())
+            .await
+            .expect("read base head");
+        let anchored_head = base_head + 2;
+
+        // Write a real v3 witness anchor at `anchored_head` > `base_head` for
+        // THIS PG database's `db_id`, simulating a PG DR restore back to `base_head`.
+        let dual = ai_memory::governance::audit::WitnessDualHead {
+            signed_head_sequence: anchored_head,
+            signed_head_hash: "0".repeat(64),
+            revisions_head_sequence: 0,
+            revisions_head_hash: String::new(),
+        };
+        let cp = ai_memory::governance::audit::build_signed_witness_checkpoint(
+            &dual,
+            Some(ai_memory::governance::audit::rollback_counter_for(
+                anchored_head,
+            )),
+            Some(expected_db_id),
+            chrono::Utc::now().timestamp(),
+            &witness_kp,
+        )
+        .expect("build v3 witness checkpoint");
+        ai_memory::governance::audit::append_head_anchor_durable(&cp)
+            .expect("append durable head anchor");
+
+        let before = pg
+            .verify_audit_trail(None, None)
+            .await
+            .expect("verify before sanction");
+        assert_eq!(
+            before.rollback,
+            RollbackCheck::Evidence {
+                anchored_head,
+                db_head: base_head,
+            },
+            "expected rollback Evidence before restore-attest"
+        );
+
+        // Run `audit restore-attest --sign --store-url <pg_url>`!
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let audit_args = ai_memory::cli::audit::AuditArgs {
+            action: ai_memory::cli::audit::AuditAction::RestoreAttest(
+                ai_memory::cli::audit::RestoreAttestArgs {
+                    sign: true,
+                    key_dir: Some(op_dir.path().to_path_buf()),
+                    store_url: Some(url.clone()),
+                    json: true,
+                },
+            ),
+            audit_dir: None,
+        };
+        let dummy_db = kdir.path().join("unused-sqlite.db");
+        let cfg = ai_memory::config::AppConfig::default();
+        let code = {
+            let mut out = ai_memory::cli::CliOutput::from_std(&mut stdout, &mut stderr);
+            ai_memory::cli::audit::run(&dummy_db, audit_args, &cfg, &mut out)
+                .expect("pg restore-attest --sign must succeed")
+        };
+        assert_eq!(code, 0);
+        let stdout_s = String::from_utf8(stdout).expect("utf8 stdout");
+        let v: serde_json::Value = serde_json::from_str(stdout_s.trim()).expect("json");
+        assert_eq!(v["status"], "ok");
+        assert_eq!(v["old_head"], anchored_head);
+        assert_eq!(v["new_head"], base_head);
+        assert_eq!(v["gap"], anchored_head - base_head);
+        assert!(
+            !dummy_db.exists(),
+            "pg restore-attest must never create a local sqlite file"
+        );
+
+        let after = pg
+            .verify_audit_trail(None, None)
+            .await
+            .expect("verify after sanction");
+        assert_eq!(
+            after.rollback,
+            RollbackCheck::Sanctioned {
+                anchored_head,
+                db_head: base_head,
+            },
+            "pg restore-attest --sign must clear the PG rollback verdict"
+        );
+
+        // Cleanup.
+        if inserted_genesis {
+            sqlx::query("DELETE FROM signed_events WHERE sequence = 1 AND id = $1")
+                .bind(&gid)
+                .execute(pg.pool())
+                .await
+                .ok();
+        }
+        // SAFETY: live-pg #[ignore] test cleanup.
+        unsafe {
+            std::env::remove_var("AI_MEMORY_OPERATOR_PUBKEY");
+        }
+        clear_env();
+    }
 }
 
 // ── #4205 — no glue after an unterminated fragment on the witness mount ────
