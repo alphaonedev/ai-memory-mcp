@@ -1010,7 +1010,9 @@ CENSUS_ALLOWLIST = {
     'evidence/prep.py': (('__import__(non-constant)', 'spec_from_file_location'), REASON_LEFT_TO_9857),
     'evidence/run_cert.py': (('__import__(non-constant)',), REASON_POSIX_REEXEC),
     'regen-cloud-init-token-allow.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
+    'release/sync_release_docs.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
     'render-a2a-integration.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
+    'soak/run_100_agent_soak.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
     'test/failure_injection.py': (('spec_from_file_location',), REASON_TEST_MODULE),
     'test/mutation_sweep_release_features.py': (
         ('import check_release_features', 'spec_from_file_location', 'sys.path.insert'), REASON_TEST_MODULE),
@@ -1023,7 +1025,9 @@ CENSUS_ALLOWLIST = {
     'test/test_ensure_age_extension_6161.py': (('load_module', 'spec_from_file_location'), REASON_TEST_MODULE),
     'test/test_pr_retarget_check_8332.py': (('spec_from_file_location',), REASON_TEST_MODULE),
     'test/test_render_a2a_integration_10798.py': (('spec_from_file_location',), REASON_TEST_MODULE),
+    'test/test_run_100_agent_soak.py': (('spec_from_file_location',), REASON_TEST_MODULE),
     'test/test_run_parity_tests_7086.py': (('spec_from_file_location',), REASON_TEST_MODULE),
+    'test/test_sync_release_docs.py': (('spec_from_file_location',), REASON_TEST_MODULE),
     'test/test_workflow_python_isolation_8202.py': (('spec_from_file_location',), REASON_TEST_MODULE),
 }
 

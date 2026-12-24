@@ -151,24 +151,57 @@ pub fn cmd_link(
             authority,
         );
     }
+    let mut receipt = serde_json::json!({
+        "linked": true,
+        (crate::models::field_names::ATTEST_LEVEL): attest_level,
+    });
+    let warning_caller = cli_agent_id
+        .map(str::to_string)
+        .or_else(crate::identity::resolve_read_visibility_caller);
+    if args.relation == crate::models::MemoryLinkRelation::Supersedes.as_str()
+        && let Ok(Some(target)) = db::get(&conn, &args.target_id)
+        && warning_caller.as_deref().is_none_or(|c| {
+            c == models::sentinels::DAEMON_PRINCIPAL
+                || crate::visibility::is_readable_on_query(
+                    &target,
+                    Some(c),
+                    Some(&target.namespace),
+                )
+        })
+    {
+        crate::models::MemoryLinkRelation::insert_target_active_warning(
+            &mut receipt,
+            target.priority,
+            target.confidence,
+            target.expires_at.as_deref(),
+            chrono::Utc::now(),
+        );
+    }
     if json_out {
-        writeln!(
-            out.stdout,
-            "{}",
-            serde_json::json!({"linked": true, (crate::models::field_names::ATTEST_LEVEL): attest_level})
-        )?;
+        writeln!(out.stdout, "{receipt}")?;
     } else {
         writeln!(
             out.stdout,
             "linked: {} --[{}]--> {} ({})",
             args.source_id, args.relation, args.target_id, attest_level
         )?;
+        if receipt.get("warning").is_some() {
+            let _ = writeln!(
+                out.stderr,
+                "warning: target {} is still active (priority={}, confidence={}); consider `ai-memory resolve {} {}`",
+                args.target_id,
+                receipt["target_priority"],
+                receipt["target_confidence"],
+                args.source_id,
+                args.target_id,
+            );
+        }
     }
     Ok(())
 }
 
 /// `resolve` handler — record `winner supersedes loser`, demote loser
-/// priority/confidence, and refresh winner's TTL.
+/// priority/confidence, and refresh winner's TTL atomically (#10816 / #8913).
 pub fn cmd_resolve(
     db_path: &Path,
     args: &ResolveArgs,
@@ -184,11 +217,14 @@ pub fn cmd_resolve(
         &args.loser_id,
         crate::models::MemoryLinkRelation::Supersedes.as_str(),
     )?;
-    db::create_link(
+    // #10816 / #8913 — run supersedes link + loser demote + winner TTL touch
+    // inside one BEGIN IMMEDIATE transaction BEFORE post-commit hooks fire.
+    db::resolve_link_atomic(
         &conn,
         &args.winner_id,
         &args.loser_id,
-        crate::models::MemoryLinkRelation::Supersedes.as_str(),
+        models::SHORT_TTL_EXTEND_SECS,
+        models::MID_TTL_EXTEND_SECS,
     )?;
     // v1.0.0 #3403 — `resolve` is a link write like `link` is, so it fires
     // the same `memory_link_created` event through the same shared funnel.
@@ -228,25 +264,6 @@ pub fn cmd_resolve(
             authority,
         );
     }
-    let _ = db::update(
-        &conn,
-        &args.loser_id,
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(1),
-        Some(0.1),
-        None,
-        None,
-    )?;
-    db::touch(
-        &conn,
-        &args.winner_id,
-        models::SHORT_TTL_EXTEND_SECS,
-        models::MID_TTL_EXTEND_SECS,
-    )?;
     if json_out {
         writeln!(
             out.stdout,

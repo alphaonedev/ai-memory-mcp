@@ -1,6 +1,6 @@
 [package]
 name = "ai-memory-sal"
-version = "1.0.3"
+version = "1.0.4"
 edition = "2024"
 rust-version = "1.98"
 authors = ["AlphaOne LLC"]
@@ -24,8 +24,8 @@ vectorlite = ["ai-memory-core/vectorlite", "ai-memory-security/vectorlite"]
 
 [dependencies]
 ai-memory-a2a = { path = "../ai-memory-a2a", version = "1.0.3" }
-ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", version = "1.0.3", default-features = false }
-ai-memory-security = { path = "../ai-memory-security", version = "1.0.3", default-features = false }
+ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", version = "1.0.4", default-features = false }
+ai-memory-security = { path = "../ai-memory-security", version = "1.0.4", default-features = false }
 anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["json"] }

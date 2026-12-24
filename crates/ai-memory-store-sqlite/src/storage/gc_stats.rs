@@ -12,7 +12,7 @@ pub fn stats(conn: &Connection, db_path: &Path) -> Result<Stats> {
     // count (expiry + the fail-closed lifecycle allow-list — the
     // boot/export definition) and the expired-awaiting-GC remainder so
     // agents reconciling boot vs stats stop seeing phantom rows.
-    let now_live = Utc::now().to_rfc3339();
+    let now_live = crate::models::write_clock::WriteClock::now()?.canonical();
     let live: usize = conn.query_row(
         &format!(
             "SELECT COUNT(*) FROM memories \
@@ -65,7 +65,7 @@ pub fn stats(conn: &Connection, db_path: &Path) -> Result<Stats> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     let one_hour = (Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
     let expiring_soon: usize = conn.query_row(
         "SELECT COUNT(*) FROM memories WHERE expires_at IS NOT NULL AND expires_at > ?1 AND expires_at <= ?2",
@@ -120,7 +120,7 @@ pub fn stats(conn: &Connection, db_path: &Path) -> Result<Stats> {
 /// `tests/recall_purity_p01.rs`).
 pub fn gc_if_needed(conn: &Connection, archive: bool) -> Result<usize> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     let has_expired: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM memories WHERE expires_at IS NOT NULL AND expires_at < ?1)",
@@ -242,9 +242,9 @@ pub fn gc_for_caller(conn: &Connection, archive: bool, caller: Option<&str>) -> 
             Err(e) => tracing::warn!("expired bind-challenge reap failed (in gc): {e}"),
         }
     }
-    let real = Utc::now();
-    let cutoff = crate::eval_clock::at(real).to_rfc3339();
-    let now = real.to_rfc3339();
+    let now_clock = crate::models::write_clock::WriteClock::now()?;
+    let cutoff = crate::eval_clock::at(now_clock.instant()).to_rfc3339();
+    let now = now_clock.canonical();
     let expired_chunk_ids =
         format!("SELECT id FROM memories WHERE {SQL_GC_EXPIRED_WHERE} ORDER BY rowid LIMIT ?3");
     // #1579 B6 (F5.7) — bounded-lock-hold chunked sweep. Each loop
@@ -429,7 +429,7 @@ pub fn gc_for_caller(conn: &Connection, archive: bool, caller: Option<&str>) -> 
     if caller.is_none() {
         let _ = conn.execute(
             SQL_HEAL_DANGLING_NAMESPACE_META,
-            params![Utc::now().to_rfc3339()],
+            params![crate::models::write_clock::WriteClock::now()?.canonical()],
         );
     }
     Ok(total)
@@ -542,7 +542,7 @@ pub fn size_gc(
                         Some(ver),
                         namespace,
                         None,
-                        &Utc::now().to_rfc3339(),
+                        &crate::models::write_clock::WriteClock::now()?.canonical(),
                     )?;
                 }
                 // #1956 [R56] — mandatory tombstone + crypto-erase on the
@@ -558,7 +558,7 @@ pub fn size_gc(
                     )
                     .optional()?
                     .flatten();
-                let evict_now = Utc::now().to_rfc3339();
+                let evict_now = crate::models::write_clock::WriteClock::now()?.canonical();
                 evict_tombstone_and_erase(
                     conn,
                     &id,

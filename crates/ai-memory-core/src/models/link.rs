@@ -316,6 +316,49 @@ impl MemoryLinkRelation {
         Self::RelatedTo
     }
 
+    /// #10816 — Advisory warning value emitted on bare `supersedes` link
+    /// responses when the target memory remains live and undemoted.
+    pub const SUPERSEDES_TARGET_ACTIVE_WARNING: &str = "target_still_active";
+
+    /// #10816 — Return `true` when a `supersedes` target memory remains live
+    /// (`expires_at` absent or `> now`) and undemoted (`priority > 1 || confidence > 0.2`).
+    #[must_use]
+    pub fn target_still_active(
+        priority: i32,
+        confidence: f64,
+        expires_at: Option<&str>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        let live = expires_at.is_none_or(|ts| {
+            chrono::DateTime::parse_from_rfc3339(ts).map_or(true, |dt| dt.to_utc() > now)
+        });
+        live && (priority > 1 || confidence > 0.2)
+    }
+
+    /// #10816 — Attach non-breaking advisory warning fields to a JSON link
+    /// receipt object when the `supersedes` target remains live and undemoted.
+    pub fn insert_target_active_warning(
+        receipt: &mut serde_json::Value,
+        priority: i32,
+        confidence: f64,
+        expires_at: Option<&str>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) {
+        if Self::target_still_active(priority, confidence, expires_at, now)
+            && let Some(obj) = receipt.as_object_mut()
+        {
+            obj.insert(
+                "warning".to_string(),
+                serde_json::Value::String(Self::SUPERSEDES_TARGET_ACTIVE_WARNING.to_string()),
+            );
+            obj.insert("target_priority".to_string(), serde_json::json!(priority));
+            obj.insert(
+                "target_confidence".to_string(),
+                serde_json::json!(confidence),
+            );
+        }
+    }
+
     /// Total number of `MemoryLinkRelation` variants. SSOT for the
     /// "ai-memory supports N typed link relations at v0.7.0" narrative
     /// in CLAUDE.md / README.md / ROADMAP.md / release-notes — adding

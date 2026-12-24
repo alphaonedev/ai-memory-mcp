@@ -1,6 +1,6 @@
 # Maintainer: AlphaOne LLC <ops@alphaonedev.io>
 #
-# ai-memory — Rust-based persistent memory MCP server (v1.0.3 Patch 3 / issue #804).
+# ai-memory — Rust-based persistent memory MCP server (v1.0.4 Patch 4 / issue #804).
 #
 # Distribution-channel coverage for Arch Linux. The AUR slot is
 # `ai-memory` (operator ownership). Submission to the AUR tracked in
@@ -8,9 +8,9 @@
 # directory.
 
 pkgname=ai-memory
-pkgver=1.0.3
+pkgver=1.0.4
 pkgrel=1
-pkgdesc="Persistent, queryable AI memory MCP server (Rust). v1.0.3: 106 MCP tools (--profile full), Ed25519 identity, SQLite + PostgreSQL/AGE/pgvector."
+pkgdesc="Persistent, queryable AI memory MCP server (Rust). v1.0.4: 106 MCP tools (--profile full), Ed25519 identity, SQLite + PostgreSQL/AGE/pgvector."
 arch=('x86_64' 'aarch64')
 url="https://github.com/alphaonedev/ai-memory-mcp"
 license=('Apache-2.0')
@@ -22,7 +22,7 @@ optdepends=(
   'ollama: smart-tier and autonomous-tier LLM features'
 )
 source=("$pkgname-$pkgver.tar.gz::https://github.com/alphaonedev/ai-memory-mcp/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')  # operator replaces SKIP with the v1.0.3 release-tag sha256 after tag cut
+sha256sums=('SKIP')  # operator replaces SKIP with the v1.0.4 release-tag sha256 after tag cut
 
 prepare() {
   cd "ai-memory-mcp-$pkgver"

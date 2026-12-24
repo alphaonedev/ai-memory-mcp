@@ -54,6 +54,17 @@ pub fn write_restored_link(
     let Some(created_at) = s.created_at.filter(|c| !c.is_empty()) else {
         return Ok(LinkWrite::Refused(LINK_NO_CREATED_AT));
     };
+    let check_clock = |field: &'static str, value: &str| {
+        crate::models::write_clock::WriteClock::from_caller(field, value)
+            .map_err(|e| anyhow::anyhow!("{} refused: {e}", row.label(table)))
+    };
+    check_clock(crate::models::field_names::CREATED_AT, created_at)?;
+    if let Some(valid_from) = s.valid_from {
+        check_clock(crate::models::field_names::VALID_FROM, valid_from)?;
+    }
+    if let Some(valid_until) = s.valid_until {
+        check_clock(crate::models::field_names::VALID_UNTIL, valid_until)?;
+    }
     let source_cid = match resolve_cid(conn, row, table, LinkEnd::Source)? {
         CidResolution::Value(cid) => cid,
         CidResolution::Mismatch(reason) => return Ok(LinkWrite::Refused(reason)),
@@ -64,7 +75,10 @@ pub fn write_restored_link(
     };
     let archived_at = match table {
         LinkTable::Live => None,
-        LinkTable::Archived { archived_at } => Some(archived_at.to_string()),
+        LinkTable::Archived { archived_at } => {
+            check_clock(crate::models::field_names::ARCHIVED_AT, archived_at)?;
+            Some(archived_at.to_string())
+        }
     };
     let bound = LinkRowColumns {
         created_at: Some(created_at.to_string()),
@@ -407,4 +421,128 @@ pub fn restore_links_on_conn(
         }
     }
     (receipt, landed)
+}
+
+#[cfg(test)]
+mod write_clock_10417_tests {
+    use super::*;
+
+    fn fresh_conn(tag: &str) -> (tempfile::TempDir, Connection) {
+        let root = std::env::current_dir()
+            .unwrap_or_else(|_| std::path::PathBuf::from("."))
+            .join(".local-runs")
+            .join("w1-write-clock-10417");
+        std::fs::create_dir_all(&root).ok();
+        let dir = tempfile::Builder::new()
+            .prefix(tag)
+            .tempdir_in(&root)
+            .expect("tempdir");
+        let conn = crate::storage::connection::open(&dir.path().join("db.sqlite")).expect("open");
+        for id in ["src-10417", "dst-10417"] {
+            let mem = crate::models::Memory {
+                id: id.into(),
+                namespace: "global".into(),
+                title: id.into(),
+                content: "body".into(),
+                created_at: "2026-07-14T00:00:00+00:00".into(),
+                updated_at: "2026-07-14T00:00:00+00:00".into(),
+                ..crate::models::Memory::default()
+            };
+            crate::storage::insert(&conn, &mem).expect("insert endpoint");
+        }
+        (dir, conn)
+    }
+
+    #[test]
+    fn write_restored_link_refuses_bad_clocks_and_keeps_legacy_bytes_10417() {
+        let (_dir, conn) = fresh_conn("link-");
+        let good_legacy = MemoryLink {
+            source_id: "src-10417".into(),
+            target_id: "dst-10417".into(),
+            relation: crate::models::MemoryLinkRelation::RelatedTo,
+            created_at: "2026-07-14T00:00:00Z".into(),
+            signature: None,
+            observed_by: None,
+            valid_from: Some("2026-07-14T00:00:00Z".into()),
+            valid_until: None,
+            attest_level: None,
+            source_cid: None,
+            target_cid: None,
+        };
+
+        let mut bad_created = good_legacy.clone();
+        bad_created.created_at = "not-a-clock".into();
+        let err = write_restored_link(
+            &conn,
+            LinkTable::Live,
+            &RestoredLink::of_link(&bad_created),
+            AttestLevel::Unsigned,
+        )
+        .expect_err("garbage created_at refused");
+        assert!(err.to_string().contains("invalid rfc3339"), "got {err}");
+
+        let err_arch = write_restored_link(
+            &conn,
+            LinkTable::Archived {
+                archived_at: "bad-archived-at",
+            },
+            &RestoredLink::of_link(&good_legacy),
+            AttestLevel::Unsigned,
+        )
+        .expect_err("garbage archived_at refused");
+        assert!(
+            err_arch.to_string().contains("invalid rfc3339"),
+            "got {err_arch}"
+        );
+
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM memory_links", [], |r| r
+                .get::<_, i64>(0))
+                .expect("count live"),
+            0
+        );
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM archived_memory_links", [], |r| r
+                .get::<_, i64>(0))
+                .expect("count archived"),
+            0
+        );
+
+        let w_live = write_restored_link(
+            &conn,
+            LinkTable::Live,
+            &RestoredLink::of_link(&good_legacy),
+            AttestLevel::Unsigned,
+        )
+        .expect("valid legacy live link");
+        assert_eq!(w_live, LinkWrite::Written);
+        let live_created: String = conn
+            .query_row(
+                "SELECT created_at FROM memory_links WHERE source_id = 'src-10417'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("read live created_at");
+        assert_eq!(live_created, "2026-07-14T00:00:00Z");
+
+        let w_arch = write_restored_link(
+            &conn,
+            LinkTable::Archived {
+                archived_at: "2026-07-15T00:00:00Z",
+            },
+            &RestoredLink::of_link(&good_legacy),
+            AttestLevel::Unsigned,
+        )
+        .expect("valid legacy archived link");
+        assert_eq!(w_arch, LinkWrite::Written);
+        let (arch_created, arch_at): (String, String) = conn
+            .query_row(
+                "SELECT created_at, archived_at FROM archived_memory_links WHERE source_id = 'src-10417'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("read archived link");
+        assert_eq!(arch_created, "2026-07-14T00:00:00Z");
+        assert_eq!(arch_at, "2026-07-15T00:00:00Z");
+    }
 }

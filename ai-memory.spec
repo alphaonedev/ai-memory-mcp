@@ -1,5 +1,5 @@
 Name:           ai-memory
-Version:        1.0.3
+Version:        1.0.4
 Release:        1%{?dist}
 Summary:        AI-agnostic persistent memory system — MCP server, HTTP API, and CLI
 ExclusiveArch:  x86_64 aarch64
@@ -37,6 +37,16 @@ install -m 0755 ai-memory %{buildroot}%{_bindir}/ai-memory
 %{_bindir}/ai-memory
 
 %changelog
+* Thu Dec 24 2026 AlphaOne LLC <alphaonedev@users.noreply.github.com> - 1.0.4-1
+- v1.0.4 (Patch 4) release on schema v109 (zero schema migrations):
+  Hardening Wave 1 (WriteClock unification across SQLite/PG links & gc_stats,
+  witness head-anchor.log compaction #10418, #10416/#10417/#10430/#10753/#4871),
+  atomic SQLite resolve + bare-supersedes advisory warning (#10816),
+  100-agent concurrent soak harness (scripts/soak/run_100_agent_soak.py),
+  per-crate L0->L5 crates.io topological publish resilience, and repeatable
+  release-docs drift checker (scripts/release/sync_release_docs.py)
+- See CHANGELOG.md for the full v1.0.4 entry
+
 * Wed Dec 23 2026 AlphaOne LLC <alphaonedev@users.noreply.github.com> - 1.0.3-1
 - v1.0.3 (Patch 3) release on schema v109 (zero schema migrations):
   14-crate publishable Rust workspace architecture (#10749 / PR #10818,

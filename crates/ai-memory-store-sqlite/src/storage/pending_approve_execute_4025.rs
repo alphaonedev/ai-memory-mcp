@@ -146,7 +146,10 @@ pub fn mark_effect_applied(conn: &Connection, pending_id: &str) -> Result<()> {
          SET payload = json_set(payload, '$.__effect_applied_at', ?1) \
          WHERE id = ?2 AND json_valid(payload) AND \
            (NOT COALESCE(json_type(payload, '$.__effect_applied_at') = 'text', 0))",
-        params![chrono::Utc::now().to_rfc3339(), pending_id],
+        params![
+            crate::models::write_clock::WriteClock::now()?.canonical(),
+            pending_id
+        ],
     )?;
     Ok(())
 }
@@ -235,7 +238,7 @@ pub fn approve_execute_pending_action(
             }
             approvals.push(Approval {
                 agent_id: canonical_id.clone(),
-                approved_at: chrono::Utc::now().to_rfc3339(),
+                approved_at: crate::models::write_clock::WriteClock::now()?.canonical(),
             });
             let votes = approvals.len();
             if u32::try_from(votes).unwrap_or(u32::MAX) < quorum {

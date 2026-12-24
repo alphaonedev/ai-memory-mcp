@@ -184,7 +184,7 @@ pub fn update_with_archive_on_supersede(
         // OLD row. Mirrors the in-place `update` patch semantics:
         // unspecified fields inherit from the existing row.
         let new_id = uuid::Uuid::new_v4().to_string();
-        let now = Utc::now().to_rfc3339();
+        let now = crate::models::write_clock::WriteClock::now()?.canonical();
         let new_title = title.unwrap_or(&existing.title).to_string();
         let new_content = content.unwrap_or(&existing.content).to_string();
         // Tier monotonicity preserved (long ≥ mid ≥ short).
@@ -440,7 +440,7 @@ pub fn sever_namespace_standards(conn: &Connection, id: &str) -> Result<usize> {
         // no WARN, no signed event, no extra write.
         return Ok(0);
     }
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     let changed = conn.execute(SQL_SEVER_NAMESPACE_META_BY_STANDARD_ID, params![id, now])?;
 
     tracing::warn!(
@@ -543,7 +543,7 @@ pub fn delete(conn: &Connection, id: &str) -> Result<bool> {
 /// the atomic wrapper.
 pub(super) fn delete_inner(conn: &Connection, id: &str) -> Result<bool> {
     use rusqlite::OptionalExtension;
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     // #1642 / #2493 / #2503 / #3272 C-1 — SEVER any namespace_meta binding
     // pointing here UNCONDITIONALLY, BEFORE the row-existence probe. An inbound
     // federated `deletions[]` (via `apply_remote_deletion` → this funnel)
@@ -678,7 +678,7 @@ pub fn conserve_contradiction(
             Some(loser.version),
             &loser.namespace,
             Some(crate::identity::sentinels::AI_CURATOR),
-            &Utc::now().to_rfc3339(),
+            &crate::models::write_clock::WriteClock::now()?.canonical(),
         )?;
 
         // (4) Reversible soft-down-weight marker via a TARGETED metadata

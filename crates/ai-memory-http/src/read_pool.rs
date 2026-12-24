@@ -150,30 +150,53 @@ impl ReadPool {
 /// Keyed by the raw `Arc::as_ptr` address; the stored [`Weak`] pins the
 /// allocation so the address cannot be recycled by a different database
 /// while the entry lives (ABA-safe).
-static REGISTRY: OnceLock<Mutex<HashMap<usize, (Weak<DbInner>, Arc<ReadPool>)>>> = OnceLock::new();
+///
+/// `init_lock` singleflights cold-start [`ReadPool::open`] calls inside the
+/// same static (avoiding a second `OnceLock` static). Without singleflight,
+/// a cold-start thundering herd of N concurrent HTTP readers all miss `map`
+/// simultaneously and open `N * DEFAULT_READ_POOL_SIZE` SQLite connections
+/// against the same file; when the N-1 losing pools drop while sibling
+/// connections hold POSIX byte-range locks on the same inode, SQLite's
+/// `unixClose` defers `close(fd)` onto `unixInodeInfo.pUnused`, leaking
+/// `8 * (N - 1)` main-DB file descriptors for the daemon's lifetime.
+///
+/// Lock order: `init_lock` -> `map` / `db` (never inverted; fast path never
+/// touches `init_lock`).
+struct PoolRegistry {
+    init_lock: Mutex<()>,
+    map: Mutex<HashMap<usize, (Weak<DbInner>, Arc<ReadPool>)>>,
+}
 
-fn registry() -> &'static Mutex<HashMap<usize, (Weak<DbInner>, Arc<ReadPool>)>> {
-    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+static REGISTRY: OnceLock<PoolRegistry> = OnceLock::new();
+
+fn registry() -> &'static PoolRegistry {
+    REGISTRY.get_or_init(|| PoolRegistry {
+        init_lock: Mutex::new(()),
+        map: Mutex::new(HashMap::new()),
+    })
 }
 
 /// Resolve (or lazily build) the [`ReadPool`] for a given writer [`Db`].
 ///
 /// Fast path: a registry hit whose [`Weak`] still upgrades returns the
-/// cached pool with no writer lock. Slow path (cold or stale entry):
-/// take one brief writer lock to read the on-disk path, open the pool,
-/// and insert it (double-checking under the registry lock so racing
-/// readers share one pool). Stale entries (their `Db` dropped) are
-/// pruned opportunistically.
+/// cached pool with no writer lock and no init lock. Slow path (cold or stale
+/// entry): serialize under `init_lock`, re-check the registry so racing
+/// readers reuse the single opened pool without triggering redundant
+/// `ReadPool::open` calls (which leak SQLite POSIX-lock `pUnused` FDs on drop),
+/// take one brief writer lock to read the on-disk path, open the pool once,
+/// and insert it. Stale entries (their `Db` dropped) are pruned opportunistically.
 ///
 /// Runs inside a `spawn_blocking` worker (it may take the writer's
 /// `blocking_lock`), so it must never be called on a tokio runtime
 /// thread.
 fn pool_for(db: &Db) -> anyhow::Result<Arc<ReadPool>> {
     let key = Arc::as_ptr(db) as usize;
+    let reg = registry();
 
-    // Fast path — live cached entry, no writer lock.
+    // Fast path — live cached entry, no writer lock, no init lock.
     {
-        let map = registry()
+        let map = reg
+            .map
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((weak, pool)) = map.get(&key) {
@@ -183,7 +206,27 @@ fn pool_for(db: &Db) -> anyhow::Result<Arc<ReadPool>> {
         }
     }
 
-    // Cold/stale — learn the path (one brief writer lock) and build.
+    // Slow path — serialize cold-start initialization so only one thread opens
+    // `DEFAULT_READ_POOL_SIZE` connections for this database.
+    let _init_guard = reg
+        .init_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    // Double-check under init_lock: a peer may have just populated the entry.
+    {
+        let map = reg
+            .map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((weak, pool)) = map.get(&key) {
+            if weak.strong_count() > 0 {
+                return Ok(Arc::clone(pool));
+            }
+        }
+    }
+
+    // Cold/stale — learn the path (one brief writer lock) and build once.
     let path = { db.blocking_lock().1.clone() };
     // #1580 — `:memory:` databases are per-connection: a separate
     // read-only connection opens its OWN empty in-memory DB and would
@@ -200,16 +243,10 @@ fn pool_for(db: &Db) -> anyhow::Result<Arc<ReadPool>> {
     let pool = Arc::new(ReadPool::open(&path, DEFAULT_READ_POOL_SIZE)?);
     let weak = Arc::downgrade(db);
 
-    let mut map = registry()
+    let mut map = reg
+        .map
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // Double-check: another reader may have built it while we opened
-    // connections.
-    if let Some((w, p)) = map.get(&key) {
-        if w.strong_count() > 0 {
-            return Ok(Arc::clone(p));
-        }
-    }
     // Prune dead entries so the map can't grow unbounded across many
     // short-lived `Db`s (e.g. a test binary that builds hundreds).
     map.retain(|_, (w, _)| w.strong_count() > 0);
@@ -456,5 +493,49 @@ mod tests {
         // writer guard, which DOES hold the row.
         let got = db_read_op(db.clone(), count_rows).await.expect("dispatch");
         assert_eq!(got, 1, "in-memory fallback reads the writer connection");
+    }
+
+    /// Cold-start thundering herd: 32 concurrent readers hitting an uninitialized
+    /// `Db` simultaneously must singleflight `ReadPool::open` so only one pool
+    /// of `DEFAULT_READ_POOL_SIZE` connections is opened (preventing SQLite
+    /// `unixClose` `pUnused` FD leaks on Linux).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn read_pool_cold_start_singleflight_under_thundering_herd() {
+        let (tmp, db) = file_db();
+        seed_row(&db, "herd1").await;
+
+        let n = 32usize;
+        let barrier = Arc::new(tokio::sync::Barrier::new(n));
+        let mut handles = Vec::with_capacity(n);
+        for _ in 0..n {
+            let db_c = db.clone();
+            let b = barrier.clone();
+            handles.push(tokio::spawn(async move {
+                b.wait().await;
+                db_read_op(db_c, count_rows).await.expect("dispatch")
+            }));
+        }
+        for h in handles {
+            assert_eq!(h.await.expect("join"), 1);
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let target = std::fs::canonicalize(tmp.path()).expect("canonicalize db path");
+            let open_main_db_fds = std::fs::read_dir("/proc/self/fd")
+                .expect("read /proc/self/fd")
+                .filter_map(Result::ok)
+                .filter_map(|e| std::fs::read_link(e.path()).ok())
+                .filter(|p| p == &target)
+                .count();
+            // 1 writer + DEFAULT_READ_POOL_SIZE readers (+1 headroom for transient
+            // SQLite lock handle); without singleflight this leaks dozens/hundreds.
+            assert!(
+                open_main_db_fds <= DEFAULT_READ_POOL_SIZE + 2,
+                "expected bounded FDs for cold-start herd (<= {}), got {open_main_db_fds}",
+                DEFAULT_READ_POOL_SIZE + 2
+            );
+        }
+        drop(tmp);
     }
 }

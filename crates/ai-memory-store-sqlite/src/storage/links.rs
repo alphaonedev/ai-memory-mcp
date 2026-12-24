@@ -18,6 +18,66 @@ pub fn create_link(
     create_link_signed(conn, source_id, target_id, relation, None).map(|_| ())
 }
 
+/// #10816 / #8913 — Atomically insert `winner supersedes loser`, demote loser
+/// (`priority = 1`, `confidence = 0.1`), and refresh winner's TTL inside a
+/// single `BEGIN IMMEDIATE` write transaction (`in_write_txn` for `#4116`
+/// deferred-escalation rollback) or a named savepoint when already inside an
+/// outer transaction. Fails closed if `record_stop` is active or if the loser
+/// row is missing.
+///
+/// # Errors
+///
+/// Returns any error raised by the `record_stop` gate, link insert, loser
+/// demotion (including missing loser), winner TTL touch, or commit.
+pub fn resolve_link_atomic(
+    conn: &Connection,
+    winner_id: &str,
+    loser_id: &str,
+    short_extend: i64,
+    mid_extend: i64,
+) -> Result<()> {
+    crate::storage::record_stop::gate_storage_conn(conn)?;
+    connection::in_write_txn(conn, || {
+        // Reuses the allowlisted `#7559` savepoint guard (`LinkSavepoint`);
+        // SQLite stacks nested same-name savepoints LIFO, so `create_link`'s
+        // inner savepoint releases cleanly inside this outer frame.
+        let savepoint = link_savepoint::LinkSavepoint::open(conn)?;
+        let res = (|| -> Result<()> {
+            create_link(
+                conn,
+                winner_id,
+                loser_id,
+                crate::models::MemoryLinkRelation::Supersedes.as_str(),
+            )?;
+            let (found, _) = update(
+                conn,
+                loser_id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(1),
+                Some(0.1),
+                None,
+                None,
+            )?;
+            if !found {
+                anyhow::bail!("resolve_link_atomic loser memory not found");
+            }
+            touch(conn, winner_id, short_extend, mid_extend)?;
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                savepoint.release()?;
+                Ok(())
+            }
+            Err(e) => Err(savepoint.abort(e)),
+        }
+    })
+}
+
 /// v0.7 H2 — link write that optionally signs with the active agent's
 /// Ed25519 keypair.
 ///
@@ -224,31 +284,28 @@ pub fn create_link_signed_with_window(
     // Every value is truncated to microseconds BEFORE it is signed or
     // persisted (see the H6/G3 rationale above and on this function's
     // docblock) so the CBOR pre-image survives a postgres round-trip.
-    let now_dt = Utc::now();
-    let parse_claim = |label: &str, raw: &str| -> Result<DateTime<Utc>> {
-        DateTime::parse_from_rfc3339(raw)
-            .map(|dt| dt.with_timezone(&Utc))
-            .map_err(|e| anyhow::anyhow!("invalid rfc3339 link {label} {raw}: {e}"))
-    };
+    let now_clock = crate::models::write_clock::WriteClock::now()?;
     // Field labels come from the `field_names` SSOT (pm-v3.1 no-scattered-
-    // literal rule) so a refusal names the same spelling the column does.
-    let created_at_dt = match window.created_at {
+    // literal rule) so a refusal names the same spelling the column does (#3178).
+    let parse_claim = |label: &'static str, raw: &str| -> Result<String> {
+        crate::models::write_clock::WriteClock::from_caller(label, raw)
+            .map(crate::models::write_clock::WriteClock::canonical)
+            .map_err(|e| anyhow::anyhow!("{e} (field: {label})"))
+    };
+    let created_at_str = match window.created_at {
         Some(raw) if !raw.is_empty() => parse_claim(crate::models::field_names::CREATED_AT, raw)?,
-        _ => now_dt,
+        _ => now_clock.canonical(),
     };
-    let valid_from_dt = match window.valid_from {
+    let valid_from_str = match window.valid_from {
         Some(raw) if !raw.is_empty() => parse_claim(crate::models::field_names::VALID_FROM, raw)?,
-        _ => now_dt,
+        _ => now_clock.canonical(),
     };
-    let valid_until_dt = match window.valid_until {
+    let valid_until_str = match window.valid_until {
         Some(raw) if !raw.is_empty() => {
             Some(parse_claim(crate::models::field_names::VALID_UNTIL, raw)?)
         }
         _ => None,
     };
-    let created_at_str = truncate_to_microseconds(created_at_dt).to_rfc3339();
-    let valid_from_str = truncate_to_microseconds(valid_from_dt).to_rfc3339();
-    let valid_until_str = valid_until_dt.map(|t| truncate_to_microseconds(t).to_rfc3339());
 
     // v0.7 H2 — sign if we have a private key. We compute the signature
     // BEFORE issuing INSERT so a CBOR/sign failure surfaces as an
@@ -368,7 +425,7 @@ pub fn create_link_signed_with_window(
                 payload_hash: crate::signed_events::payload_hash(&cbor),
                 signature: signature.clone(),
                 attest_level: attest_level.to_string(),
-                timestamp: Utc::now().to_rfc3339(),
+                timestamp: crate::models::write_clock::WriteClock::now()?.canonical(),
                 ..crate::signed_events::SignedEvent::default()
             };
             let anchor = crate::signed_events::append_signed_event_no_tx(conn, &event)
@@ -573,15 +630,36 @@ pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &
     // re-derives the pre-image from the stored row and reported `Tampered`
     // (fail-closed, but FALSE). A peer-SUPPLIED value is still preserved
     // byte-identical below: the receiver must never rewrite an attested claim.
-    let now = truncate_to_microseconds(Utc::now()).to_rfc3339();
-    // Preserve peer's `valid_from` byte-identical so `memory_verify`
-    // (H4) can re-derive the signed payload from the stored row.
-    let valid_from = link.valid_from.clone().unwrap_or_else(|| now.clone());
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
+    // #10430 / W1-M1 + #3204 — fail closed on unparseable, overlong, or
+    // out-of-range non-empty peer timestamps while preserving valid
+    // peer-supplied bytes verbatim (for H4 `memory_verify`) and substituting
+    // microsecond-truncated `now` when an inbound peer omitted `created_at`
+    // or `valid_from` (#3204).
     let created_at = if link.created_at.is_empty() {
-        now
+        now.clone()
     } else {
+        crate::models::write_clock::WriteClock::from_caller(
+            crate::models::field_names::CREATED_AT,
+            &link.created_at,
+        )?;
         link.created_at.clone()
     };
+    if let Some(vf) = link.valid_from.as_deref() {
+        crate::models::write_clock::WriteClock::from_caller(
+            crate::models::field_names::VALID_FROM,
+            vf,
+        )?;
+    }
+    if let Some(vu) = link.valid_until.as_deref() {
+        crate::models::write_clock::WriteClock::from_caller(
+            crate::models::field_names::VALID_UNTIL,
+            vu,
+        )?;
+    }
+    // Preserve peer's `valid_from` byte-identical so `memory_verify`
+    // (H4) can re-derive the signed payload from the stored row.
+    let valid_from = link.valid_from.clone().unwrap_or(now);
 
     let inserted = conn.execute(
         "INSERT OR IGNORE INTO memory_links \
@@ -638,7 +716,7 @@ pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &
                     payload_hash: crate::signed_events::payload_hash(&cbor),
                     signature: link.signature.clone(),
                     attest_level: attest_level.to_string(),
-                    timestamp: Utc::now().to_rfc3339(),
+                    timestamp: crate::models::write_clock::WriteClock::now()?.canonical(),
                     ..crate::signed_events::SignedEvent::default()
                 };
                 if let Err(e) = crate::signed_events::append_signed_event(conn, &event) {
@@ -809,3 +887,7 @@ pub fn get_link_for_verify(
 }
 
 // --- Consolidation ---
+
+#[cfg(test)]
+#[path = "links_tests.rs"]
+mod write_clock_10430_tests;

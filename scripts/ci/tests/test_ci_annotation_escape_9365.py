@@ -1575,6 +1575,10 @@ NON_GATE_LOAD_EXIT_CODES = {
     "scripts/test/pg_isolated_binary.py": 4,
     # 0 ok, 1 cell failed, 2 usage (#7029 Campaign F fault-injection runner).
     "scripts/test/failure_injection.py": 3,
+    # 0 clean/updated, 1 drift remaining, 2 invalid version (release docs drift checker/syncer).
+    "scripts/release/sync_release_docs.py": 3,
+    # 0 pass, 1 gate failure, 2 usage (100-agent concurrent soak harness).
+    "scripts/soak/run_100_agent_soak.py": 3,
     # 0 clean, 1 findings or a bad report. Not BASE: the script wrote fd 1/2 with print and had no shared-module load (#9365 lane b)
     "scripts/ci/check_cargo_audit.py": 3,
     # 0 clean, 1 open alerts or an unreadable listing, 2 argparse usage. Not BASE: the script wrote fd 1/2 with print and had no shared-module load (#9365 lane b)
@@ -1780,7 +1784,7 @@ class SiblingLoadFailsClosed(unittest.TestCase):
     def test_failed_load_of_any_kind_fails_each_sibling_closed_9365(self):
         if os.geteuid() == 0:
             self.skipTest("root reads a mode-0 file")
-        self.assertEqual(len(NON_GATE_LOAD_EXIT_CODES), 22)
+        self.assertEqual(len(NON_GATE_LOAD_EXIT_CODES), 24)
         for rel in NON_GATE_LOAD_EXIT_CODES:
             for kind in SIBLING_LOAD_BREAKS:
                 for label, flags in PYTHON_FLAG_SETS:
@@ -2499,7 +2503,7 @@ STREAM_SCRIPTS = tuple(sorted(set(GATE_LOAD_EXIT_CODES) | set(NON_GATE_LOAD_EXIT
 STREAM_SHARED_CALLS = SHARED_FIELD_FUNCTIONS | {"safe_value", "render", "join", "end_group_line", "mask_line"}
 STREAM_NUMBER_CALLS = frozenset({"len", "int", "float", "round", "abs"})  # return a number for any argument
 STREAM_TRACE_DEPTH = 6
-STREAM_SCRIPT_COUNT = 58  # 46 on release/v1.0.0 + hf_home_private (#9509) + failure_injection (#7029) + prune_corrupt_profraw + setup_mold + check_migrated_doc_gates + 3 PgTestPool/cov-shard + consolidate_tests_codemod + layering_lint (#10749/#7263) + check_docs_no_remote_origins (#10799) + render-a2a-integration (#10798)
+STREAM_SCRIPT_COUNT = 60  # 46 on release/v1.0.0 + hf_home_private (#9509) + failure_injection (#7029) + prune_corrupt_profraw + setup_mold + check_migrated_doc_gates + 3 PgTestPool/cov-shard + consolidate_tests_codemod + layering_lint (#10749/#7263) + check_docs_no_remote_origins (#10799) + render-a2a-integration (#10798) + sync_release_docs + run_100_agent_soak (v1.0.4 Patch 4)
 STREAM_MODULE_VARS = frozenset({"wa"})  # the name every script binds the loaded module to
 # Runs before the shared module exists, so it cannot use it; each output is fixed text pinned by its own test:
 # prune_runner_tmp's floor check (VERSION_REFUSAL_AT_0F1EC1B7 cells) and load refusal (SiblingLoadFailsClosed, P1).

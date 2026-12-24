@@ -125,6 +125,46 @@ pub(super) fn apply_archived_memories(
             );
             continue;
         }
+        let clock_check = (|| -> Result<(), crate::models::write_clock::WriteClockError> {
+            use crate::models::field_names::{
+                ARCHIVED_AT, CONFIDENCE_DECAYED_AT, CREATED_AT, EXPIRES_AT, LAST_ACCESSED_AT,
+                UPDATED_AT, VALID_FROM, VALID_UNTIL,
+            };
+            use crate::models::write_clock::WriteClock;
+            WriteClock::from_caller(CREATED_AT, &row.memory.created_at)?;
+            WriteClock::from_caller(UPDATED_AT, &row.memory.updated_at)?;
+            WriteClock::from_caller(ARCHIVED_AT, &row.archived_at)?;
+            for (field, opt_ts) in [
+                (LAST_ACCESSED_AT, row.memory.last_accessed_at.as_deref()),
+                ("original_expires_at", row.original_expires_at.as_deref()),
+                (
+                    CONFIDENCE_DECAYED_AT,
+                    row.memory.confidence_decayed_at.as_deref(),
+                ),
+                (EXPIRES_AT, row.memory.expires_at.as_deref()),
+                (VALID_FROM, row.memory.valid_from.as_deref()),
+                (VALID_UNTIL, row.memory.valid_until.as_deref()),
+            ] {
+                if let Some(ts) = opt_ts {
+                    WriteClock::from_caller(field, ts)?;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e) = clock_check {
+            report.invalid_skipped += 1;
+            report.warnings.push(format!(
+                "archived memory {} skipped: failed write-clock validation: {e}",
+                row.memory.id
+            ));
+            tracing::warn!(
+                target: IMPORT_TRACE_TARGET,
+                memory_id = %row.memory.id,
+                error = %e,
+                "bundle archived memory skipped: failed WriteClock validation (#10417)"
+            );
+            continue;
+        }
         let row = row;
         let mem = &row.memory;
         let agent_id = crate::storage::memory_agent_id(mem);
@@ -322,6 +362,11 @@ pub(super) fn apply_namespace_meta(
     );
     for dto in &env.namespace_meta {
         let row: crate::portability::read::NamespaceMetaRow = dto.clone().into();
+        crate::models::write_clock::WriteClock::from_caller(
+            crate::models::field_names::UPDATED_AT,
+            &row.updated_at,
+        )
+        .map_err(|e| anyhow::anyhow!("import namespace_meta {} refused: {e}", row.namespace))?;
         let n = conn
             .execute(
                 &namespace_meta_insert_sql,

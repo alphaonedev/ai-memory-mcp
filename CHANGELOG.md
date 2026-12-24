@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.4] — 2026-12-24
+
+Zero-migration drop-in hardening & soak release on the `v1.0.0` GA schema `v109` baseline (all 14 workspace crates published at `1.0.4`).
+
+### Hardening & Reliability
+- **WriteClock Unification & Witness Hygiene (`#10416`, `#10417`, `#10418`, `#10430`, `#10753`, `#4871`):** Unified timestamp routing through `WriteClock` across SQLite/PostgreSQL link operations, portability restore, and `gc_stats`, and hardened witness `head-anchor.log` compaction/bounds.
+- **Atomic SQLite Resolve & Bare-Supersedes Advisory Warning (`#10816`, `#4894`, `#4895`):** Added atomic SQLite link resolution and explicit advisory warning when creating bare `supersedes` links without archiving/demoting the superseded target across MCP, HTTP, and CLI.
+- **100-Agent Concurrent Soak Harness (`scripts/soak/run_100_agent_soak.py`, `#4875`, `#4877`):** Added reproducible 100-agent concurrent soak harness (SQLite/SQLCipher + PostgreSQL `19.0`) with p50/p95/p99 latency, RSS, FD, leaked-PID, and zero-tmpfs verification.
+- **Release Pipeline & Docs Drift Automation:** Hardened `.github/workflows/release.yml` to publish all 14 workspace crates per-crate in verified `L0 -> L5` topological order, added repeatable `scripts/release/sync_release_docs.py` drift checker + unit tests, and promoted `#10521` full 4-phase PQC program to `CANNOT SLIP` in `ROADMAP.md` for `v1.1.0`.
+
 ## [1.0.3] — 2026-12-23
 
 ### Architecture & Workspace Decomposition (Patch 3 — #10749, PR #10769, #10776, #10779, #10780, #10781, #10782, #10818)

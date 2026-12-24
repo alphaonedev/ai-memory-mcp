@@ -139,8 +139,9 @@ pub fn resolve_id(conn: &Connection, id: &str) -> Result<Option<Memory>> {
 /// transaction. v1.0.0 Boids item 1 (5-agent vote 4d3ea1c5): this recall
 /// MAINTENANCE verb no longer auto-promotes or bumps priority.
 pub fn touch(conn: &Connection, id: &str, short_extend: i64, mid_extend: i64) -> Result<()> {
-    let now = Utc::now();
-    let now_str = now.to_rfc3339();
+    let now_clock = crate::models::write_clock::WriteClock::now()?;
+    let now = now_clock.instant();
+    let now_str = now_clock.canonical();
     // v1.0.0 #2418 (L-EXPIRY-CANON) — the extension floors are WRITES into
     // `expires_at`, so they must render the ONE canonical fixed-UTC form
     // (`validate::render_canonical_utc`) the #2332 create/update funnels and
@@ -152,7 +153,12 @@ pub fn touch(conn: &Connection, id: &str, short_extend: i64, mid_extend: i64) ->
     let mid_expires =
         crate::validate::render_canonical_utc(now + chrono::Duration::seconds(mid_extend));
 
-    let write_txn = connection::WriteTxn::begin(conn)?;
+    let owns_tx = conn.is_autocommit();
+    let write_txn = if owns_tx {
+        Some(connection::WriteTxn::begin(conn)?)
+    } else {
+        None
+    };
 
     let result = (|| -> Result<()> {
         // #1596 — the per-access TTL window is an extension FLOOR, not a
@@ -182,11 +188,15 @@ pub fn touch(conn: &Connection, id: &str, short_extend: i64, mid_extend: i64) ->
 
     match result {
         Ok(()) => {
-            write_txn.commit()?;
+            if let Some(txn) = write_txn {
+                txn.commit()?;
+            }
             Ok(())
         }
         Err(e) => {
-            write_txn.rollback();
+            if let Some(txn) = write_txn {
+                txn.rollback();
+            }
             Err(e)
         }
     }
@@ -243,8 +253,9 @@ pub fn touch_many(
     if query_only != 0 {
         return Ok(0);
     }
-    let now = Utc::now();
-    let now_str = now.to_rfc3339();
+    let now_clock = crate::models::write_clock::WriteClock::now()?;
+    let now = now_clock.instant();
+    let now_str = now_clock.canonical();
     // v1.0.0 #2418 — canonical rendering on the write, as in `touch`.
     let short_expires =
         crate::validate::render_canonical_utc(now + chrono::Duration::seconds(short_extend));

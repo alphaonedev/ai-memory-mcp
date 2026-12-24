@@ -4,7 +4,7 @@ resolver = "3"
 
 [package]
 name = "ai-memory"
-version = "1.0.3"
+version = "1.0.4"
 edition = "2024"
 rust-version = "1.98"
 authors = ["AlphaOne LLC"]
@@ -305,29 +305,29 @@ notify = { version = "8.2.0", optional = true }
 # under Stage A).
 ai-memory-a2a = { path = "crates/ai-memory-a2a", version = "1.0.3" }
 # #10749 Phase 3C Wave 1 — pure L0 domain core (`publish = false` under Stage A).
-ai-memory-core = { package = "ai-memory-mcp-core", path = "crates/ai-memory-core", version = "1.0.3", default-features = false }
-ai-memory-ml = { path = "crates/ai-memory-ml", version = "1.0.3", default-features = false }
+ai-memory-core = { package = "ai-memory-mcp-core", path = "crates/ai-memory-core", version = "1.0.4", default-features = false }
+ai-memory-ml = { path = "crates/ai-memory-ml", version = "1.0.4", default-features = false }
 # #10749 Phase 3C Wave 3 — pure L3a SAL crate (`publish = false` under Stage A).
-ai-memory-sal = { path = "crates/ai-memory-sal", version = "1.0.3", default-features = false }
-ai-memory-security = { path = "crates/ai-memory-security", version = "1.0.3", default-features = false }
+ai-memory-sal = { path = "crates/ai-memory-sal", version = "1.0.4", default-features = false }
+ai-memory-security = { path = "crates/ai-memory-security", version = "1.0.4", default-features = false }
 # #10749 Phase 3C Wave 4b — L3b PostgreSQL SAL adapter (`publish = false` under Stage A).
-ai-memory-store-postgres = { path = "crates/ai-memory-store-postgres", version = "1.0.3", default-features = false, optional = true }
+ai-memory-store-postgres = { path = "crates/ai-memory-store-postgres", version = "1.0.4", default-features = false, optional = true }
 # #10749 Phase 3C Wave 4a — L3b SQLite storage crate (`publish = false` under Stage A).
-ai-memory-store-sqlite = { path = "crates/ai-memory-store-sqlite", version = "1.0.3", default-features = false }
+ai-memory-store-sqlite = { path = "crates/ai-memory-store-sqlite", version = "1.0.4", default-features = false }
 # #10749 Phase 3C Wave 5a — L4a federation autonomy crate (`publish = false` under Stage A).
-ai-memory-federation = { path = "crates/ai-memory-federation", version = "1.0.3", default-features = false }
+ai-memory-federation = { path = "crates/ai-memory-federation", version = "1.0.4", default-features = false }
 # #10749 Phase 3C — C-ABI FFI surface workspace crate (0 transitive deps;
 # `publish = false` under Stage A).
 # #10749 Phase 3C Wave 5b — L4 engine workspace crate (`publish = false` under Stage A).
-ai-memory-engine = { path = "crates/ai-memory-engine", version = "1.0.3", default-features = false }
+ai-memory-engine = { path = "crates/ai-memory-engine", version = "1.0.4", default-features = false }
 # #10749 Phase 3C Wave 6a — L5 MCP stdio server crate (`publish = false` under Stage A).
-ai-memory-http = { path = "crates/ai-memory-http", version = "1.0.3", default-features = false }
-ai-memory-mcp = { path = "crates/ai-memory-mcp", version = "1.0.3", default-features = false }
-ai-memory-ffi = { path = "crates/ai-memory-ffi", version = "1.0.3" }
+ai-memory-http = { path = "crates/ai-memory-http", version = "1.0.4", default-features = false }
+ai-memory-mcp = { path = "crates/ai-memory-mcp", version = "1.0.4", default-features = false }
+ai-memory-ffi = { path = "crates/ai-memory-ffi", version = "1.0.4" }
 # #10749 Phase 3C — internal workspace test-support leaf crate (`publish = false`
 # under Stage A; Stage B crates.io publish either moves `tmp_retain` or publishes
 # cleanly). Optional so production builds never compile it.
-ai-memory-test-support = { path = "crates/ai-memory-test-support", version = "1.0.3", optional = true }
+ai-memory-test-support = { path = "crates/ai-memory-test-support", version = "1.0.4", optional = true }
 
 # v0.6.0.0 — SQLite variant selection. Default builds the standard
 # bundled SQLite (matching pre-v0.6.0.0 behavior byte-for-byte). The
