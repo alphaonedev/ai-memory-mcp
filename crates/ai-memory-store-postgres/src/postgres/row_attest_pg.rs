@@ -200,9 +200,34 @@ pub fn read_pg_seal(path: &Path) -> SealState {
     }
 }
 
-/// Monotonically advance an out-of-DB PostgreSQL seal using `#8950`-compliant
-/// `fs_durability::stage_in_private_dir` + atomic rename (zero raw writes).
-fn advance_pg_seal(path: &Path, rec: &SealRecord) -> StoreResult<()> {
+/// Sibling lock file path for one PostgreSQL seal (`<seal>.lock`).
+fn pg_seal_lock_path(seal: &Path) -> PathBuf {
+    let mut name = seal.as_os_str().to_os_string();
+    name.push(".lock");
+    PathBuf::from(name)
+}
+
+/// Monotonically advance an out-of-DB PostgreSQL seal under an exclusive
+/// `0600` `O_NOFOLLOW | O_CLOEXEC` `flock` on `<seal>.lock` with full
+/// directory-chain security validation (`enforce_key_path_chain_secure`),
+/// staged via `#8950`-compliant `fs_durability::stage_in_private_dir` +
+/// atomic rename (zero raw writes).
+pub(super) fn advance_pg_seal(path: &Path, rec: &SealRecord) -> StoreResult<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| refusal("postgres seal path has no parent directory"))?;
+    // Seal lives at `<anchor>/.row-attest-seals/<hash>`, so `anchor` is dir.parent().
+    let anchor = dir.parent().unwrap_or(dir);
+    let lock = pg_seal_lock_path(path);
+    let _lock_guard = ai_memory_security::models::fs_durability::acquire_private_lock(
+        anchor,
+        &lock,
+        PG_SEAL_WHAT,
+    )
+    .map_err(|e| refusal(&format!("locking postgres seal: {e:#}")))?;
+    ai_memory_security::identity::keypair::enforce_key_path_chain_secure(anchor, path)
+        .map_err(|e| refusal(&format!("checking postgres seal path: {e:#}")))?;
+
     let merged = match read_pg_seal(path) {
         SealState::NotSealed => rec.clone(),
         SealState::Sealed(existing) => {
@@ -218,12 +243,6 @@ fn advance_pg_seal(path: &Path, rec: &SealRecord) -> StoreResult<()> {
             ));
         }
     };
-    ai_memory_security::identity::keypair::ensure_parent(path).map_err(|e| {
-        refusal(&format!(
-            "creating postgres seal directory for {}: {e:#}",
-            path.display()
-        ))
-    })?;
     let mut stage =
         ai_memory_security::models::fs_durability::stage_in_private_dir(path, PG_SEAL_WHAT)
             .map_err(|e| refusal(&format!("staging postgres seal: {e:#}")))?;

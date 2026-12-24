@@ -535,7 +535,13 @@ impl PostgresStore {
                 )
                 .await?;
                 let pg_ra_rt = self.row_attest_runtime();
-                let (ra_old_mem, ra_old_links, ra_old_ns_meta) = if pg_ra_rt.is_some() {
+                let (
+                    ra_old_mem,
+                    ra_old_links,
+                    ra_old_ns_meta,
+                    ra_old_recall_obs,
+                    ra_old_transcript_links,
+                ) = if pg_ra_rt.is_some() {
                     Self::mark_tx_row_attest_armed(&mut tx).await?;
                     let old_mem = row_attest_pg::read_pg_row_by_text_pk_in_tx(
                         &mut tx,
@@ -557,9 +563,29 @@ impl PostgresStore {
                         id,
                     )
                     .await?;
-                    (old_mem, old_links, old_ns)
+                    let old_recall_obs = row_attest_pg::read_pg_rows_where_any_col_eq_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_RECALL_OBSERVATIONS,
+                        &["memory_id", "consumed_by_memory_id"],
+                        id,
+                    )
+                    .await?;
+                    let old_transcript_links = row_attest_pg::read_pg_rows_where_any_col_eq_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORY_TRANSCRIPT_LINKS,
+                        &["memory_id"],
+                        id,
+                    )
+                    .await?;
+                    (
+                        old_mem,
+                        old_links,
+                        old_ns,
+                        old_recall_obs,
+                        old_transcript_links,
+                    )
                 } else {
-                    (None, Vec::new(), Vec::new())
+                    (None, Vec::new(), Vec::new(), Vec::new(), Vec::new())
                 };
                 let (rows, anchor) = pg_hard_delete_in_tx(&mut tx, id)
                     .await
@@ -583,6 +609,24 @@ impl PostgresStore {
                             &mut tx,
                             ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
                             old_l,
+                        )
+                        .await?;
+                    }
+                    for old_obs in &ra_old_recall_obs {
+                        Self::attest_pg_row_delete_in_tx(
+                            rt,
+                            &mut tx,
+                            ai_memory_sal::row_attest::TABLE_RECALL_OBSERVATIONS,
+                            old_obs,
+                        )
+                        .await?;
+                    }
+                    for old_tl in &ra_old_transcript_links {
+                        Self::attest_pg_row_delete_in_tx(
+                            rt,
+                            &mut tx,
+                            ai_memory_sal::row_attest::TABLE_MEMORY_TRANSCRIPT_LINKS,
+                            old_tl,
                         )
                         .await?;
                     }

@@ -390,17 +390,6 @@ pub async fn run(
     }
 
     let cli_agent_id: Option<String> = cli.agent_id.clone();
-    // S3-P0-4 (#10830) — refuse explicit `--db` combined with `--store-url` on
-    // `audit verify-rows` so the operator never silently verifies the wrong store.
-    if db_was_explicit
-        && let Command::Audit(ref audit_args) = cli.command
-        && let crate::cli::audit::AuditAction::VerifyRows(ref vr) = audit_args.action
-        && vr.store_url.is_some()
-    {
-        anyhow::bail!(
-            "audit verify-rows: `--db` and `--store-url` are mutually exclusive; specify one target"
-        );
-    }
 
     // Track whether command writes to DB (for WAL checkpoint)
     let needs_checkpoint = is_write_command(&cli.command);
@@ -456,8 +445,16 @@ pub async fn run(
             {
                 Ok(res) => res,
                 Err(cmd) => {
-                    dispatch_ops_command(cmd, db_path, app_config, audit_pubkey, j, cli_agent_id)
-                        .await
+                    dispatch_ops_command(
+                        cmd,
+                        db_path,
+                        db_was_explicit,
+                        app_config,
+                        audit_pubkey,
+                        j,
+                        cli_agent_id,
+                    )
+                    .await
                 }
             }
         }
@@ -626,18 +623,147 @@ const fn needs_cli_sqlite_row_attest_arm(cmd: &Command) -> bool {
 
 /// Returns `true` when `cmd` carries an explicit PostgreSQL `--store-url`
 /// argument so SQLite pre-arming is skipped for that invocation (`S3-P0-4`).
+/// Exhaustive over `Command` (no wildcard) so future subcommands carrying
+/// `--store-url` cannot silently bypass PostgreSQL detection.
 fn command_explicit_pg_store_url(cmd: &Command) -> bool {
     let url: Option<&str> = match cmd {
         #[cfg(feature = "sal")]
         Command::Serve(a) => a.store_url.as_deref(),
+        #[cfg(not(feature = "sal"))]
+        Command::Serve(_) => None,
         #[cfg(feature = "sal")]
         Command::Curator(a) => a.store_url.as_deref(),
+        #[cfg(not(feature = "sal"))]
+        Command::Curator(_) => None,
+        #[cfg(feature = "sal")]
+        Command::UndoEdit(a) => a.store_url.as_deref(),
+        #[cfg(not(feature = "sal"))]
+        Command::UndoEdit(_) => None,
+        #[cfg(feature = "sal")]
+        Command::SchemaInit(a) => a.store_url.as_deref(),
+        #[cfg(feature = "sal")]
+        Command::Migrate(_) => None,
+
         Command::Quarantine(a) => a.store_url.as_deref(),
         Command::Reown(a) => a.store_url.as_deref(),
         Command::Stop(a) => a.store_url.as_deref(),
-        Command::UndoEdit(a) => a.store_url.as_deref(),
         Command::Import(a) => a.store_url.as_deref(),
-        _ => None,
+        Command::Export(a) => a.store_url.as_deref(),
+        Command::RecoverPreviousSession(a) => a.store_url.as_deref(),
+        Command::SwarmRewind(a) => a.store_url.as_deref(),
+        Command::Backup(a) => a.store_url.as_deref(),
+        Command::Restore(a) => a.store_url.as_deref(),
+        Command::Keys(a) => a.store_url.as_deref(),
+        Command::Cost(a) => a.store_url.as_deref(),
+        Command::VerifyAuditTrail(a) => a.store_url.as_deref(),
+        Command::VerifySignedEventsChain(a) => a.store_url.as_deref(),
+        Command::Audit(a) => match &a.action {
+            crate::cli::audit::AuditAction::VerifyRows(v) => v.store_url.as_deref(),
+            crate::cli::audit::AuditAction::BootstrapNode(b) => b.store_url.as_deref(),
+            crate::cli::audit::AuditAction::Verify(_)
+            | crate::cli::audit::AuditAction::Tail(_)
+            | crate::cli::audit::AuditAction::Path
+            | crate::cli::audit::AuditAction::Show(_)
+            | crate::cli::audit::AuditAction::RestoreAttest(_)
+            | crate::cli::audit::AuditAction::ReAnchor(_) => None,
+        },
+        Command::Identity(a) => match &a.action {
+            crate::cli::identity::IdentityAction::HubCache(h) => h.store_url.as_deref(),
+            crate::cli::identity::IdentityAction::Generate { .. }
+            | crate::cli::identity::IdentityAction::Import { .. }
+            | crate::cli::identity::IdentityAction::Delegate { .. }
+            | crate::cli::identity::IdentityAction::List
+            | crate::cli::identity::IdentityAction::ExportPub { .. }
+            | crate::cli::identity::IdentityAction::EnrollLineage { .. }
+            | crate::cli::identity::IdentityAction::Succeed { .. }
+            | crate::cli::identity::IdentityAction::RegisterRecoveryKey { .. }
+            | crate::cli::identity::IdentityAction::RecoverPrepare { .. }
+            | crate::cli::identity::IdentityAction::SignRecovery { .. }
+            | crate::cli::identity::IdentityAction::Recover { .. } => None,
+        },
+
+        // Subcommands without a `--store-url` argument:
+        Command::Mcp { .. }
+        | Command::Store(_)
+        | Command::Update(_)
+        | Command::Recall(_)
+        | Command::Search(_)
+        | Command::Get(_)
+        | Command::List(_)
+        | Command::Delete(_)
+        | Command::Promote(_)
+        | Command::Forget(_)
+        | Command::Link(_)
+        | Command::Consolidate(_)
+        | Command::Gc
+        | Command::Stats
+        | Command::Namespaces
+        | Command::Namespace(_)
+        | Command::Config(_)
+        | Command::Resolve(_)
+        | Command::Shell
+        | Command::Sync(_)
+        | Command::SyncDaemon(_)
+        | Command::AutoConsolidate(_)
+        | Command::Completions(_)
+        | Command::Man
+        | Command::Mine(_)
+        | Command::Archive(_)
+        | Command::Links(_)
+        | Command::Agents(_)
+        | Command::Tls(_)
+        | Command::Capability(_)
+        | Command::Offload(_)
+        | Command::Deref(_)
+        | Command::Rules(_)
+        | Command::ModelAttest(_)
+        | Command::EpochApply(_)
+        | Command::Pending(_)
+        | Command::Bench(_)
+        | Command::Doctor(_)
+        | Command::Boot(_)
+        | Command::Install(_)
+        | Command::Wrap(_)
+        | Command::Logs(_)
+        | Command::Governance(_)
+        | Command::VerifyReflectionChain(_)
+        | Command::ExportForensicBundle(_)
+        | Command::VerifyForensicBundle(_)
+        | Command::ExportReflections(_)
+        | Command::Watch(_)
+        | Command::WakeHub(_)
+        | Command::WakeListen(_)
+        | Command::Atomise(_)
+        | Command::Persona(_)
+        | Command::Calibrate(_)
+        | Command::Skill(_)
+        | Command::Share(_)
+        | Command::KgQuery(_)
+        | Command::FindPaths(_)
+        | Command::Lineage(_)
+        | Command::RecallObservations(_)
+        | Command::Expand(_)
+        | Command::CheckDuplicate(_)
+        | Command::Reembed(_)
+        | Command::Replay(_)
+        | Command::Reflect(_)
+        | Command::Subscribe(_)
+        | Command::Unsubscribe(_)
+        | Command::ListSubscriptions(_)
+        | Command::SubscriptionReplay(_)
+        | Command::SubscriptionDlqList(_)
+        | Command::Notify(_)
+        | Command::CaptureTurn(_)
+        | Command::Inbox(_)
+        | Command::IngestMultistep(_)
+        | Command::KgInvalidate(_)
+        | Command::KgTimeline(_)
+        | Command::EntityRegister(_)
+        | Command::EntityGetByAlias(_)
+        | Command::DependentsOfInvalidated(_)
+        | Command::ReflectionOrigin(_)
+        | Command::QuotaStatus(_)
+        | Command::Features => None,
     };
     url.is_some_and(crate::store_url::is_postgres_url)
 }

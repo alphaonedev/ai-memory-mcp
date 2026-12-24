@@ -15,8 +15,9 @@ pub use seal_types::{SealRecord, SealState};
 pub use stream::Count;
 pub use tables::{
     Retention, TABLE_AGENT_QUOTAS, TABLE_ARCHIVED_MEMORIES, TABLE_FORGET_TOMBSTONES,
-    TABLE_MEMORIES, TABLE_MEMORY_LINKS, TABLE_NAMESPACE_META, TABLES, TABLES_V1, TableSpec, Ty,
-    spec_for, tables_for_postgres, v1_spec_for,
+    TABLE_MEMORIES, TABLE_MEMORY_LINKS, TABLE_MEMORY_TRANSCRIPT_LINKS, TABLE_NAMESPACE_META,
+    TABLE_RECALL_OBSERVATIONS, TABLES, TABLES_V1, TableSpec, Ty, spec_for, tables_for_postgres,
+    v1_spec_for,
 };
 
 #[cfg(any(test, feature = "test-support"))]

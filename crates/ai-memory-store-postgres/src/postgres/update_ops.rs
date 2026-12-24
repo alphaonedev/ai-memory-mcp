@@ -215,6 +215,30 @@ impl PostgresStore {
         };
         consult_governance_pre_write_pg(&governed)?;
 
+        let pg_ra_rt = self.row_attest_runtime();
+        let (ra_old_mem, ra_old_arch) = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let old_mem = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                &[id],
+            )
+            .await?;
+            let old_arch = if content_changed {
+                row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+                    &[id],
+                )
+                .await?
+            } else {
+                None
+            };
+            (old_mem, old_arch)
+        } else {
+            (None, None)
+        };
+
         // #1799 — DELETE+INSERT the prior content into `archived_memories`
         // under archive_reason='in_place_edit', SAME memory_id (no fork),
         // copying the exact 37-column list from the optimistic path's
@@ -462,6 +486,41 @@ impl PostgresStore {
         #[cfg(any(test, feature = "test-support"))]
         crate::durability::test_in_tx_fault::patched_before_lifecycle(id);
         lifecycle_tx_3152::apply_lifecycle_patch_in_tx(&mut tx, id, lifecycle_target).await?;
+        if let Some(ref rt) = pg_ra_rt {
+            if content_changed
+                && let Some(new_arch) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+                    &[id],
+                )
+                .await?
+            {
+                Self::attest_pg_row_upsert_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+                    ra_old_arch.as_deref(),
+                    &new_arch,
+                )
+                .await?;
+            }
+            if let Some(new_mem) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                &[id],
+            )
+            .await?
+            {
+                Self::attest_pg_row_upsert_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORIES,
+                    ra_old_mem.as_deref(),
+                    &new_mem,
+                )
+                .await?;
+            }
+        }
         tx.commit()
             .await
             .map_err(|e| to_store_err("update commit tx", e))?;

@@ -110,8 +110,8 @@ pub fn state_for(anchor: &AnchorLoad, db: Option<&Path>) -> SealState {
 
 /// Suffix of the lock file beside each seal (#10193).
 const SEAL_LOCK_SUFFIX: &str = ".lock";
-/// Mode of a seal lock file (owner only, like the seal itself).
-#[cfg(unix)]
+/// Mode of a seal lock file (owner only, like the seal itself; pinned by `seal_tests.rs`).
+#[cfg(all(test, unix))]
 const SEAL_LOCK_MODE: u32 = 0o600;
 
 /// The exclusive lock on one seal (#10193): an advisory `flock` on the
@@ -154,39 +154,11 @@ impl SealLock {
         // anchor directory is the base of the chain check (#10205).
         let anchor = dir.parent().unwrap_or(dir);
         let lock = lock_path(seal);
-        // #10205: the scope-store precedent (`open_lock_file`): create every
-        // missing directory 0700 and check it, then check every directory
-        // from the lock's up to the anchor directory, before the open.
-        crate::identity::keypair::ensure_parent(&lock)
-            .with_context(|| format!("securing the {SEAL_WHAT} directory {}", dir.display()))?;
-        crate::identity::keypair::enforce_key_path_chain_secure(anchor, &lock).with_context(
-            || {
-                format!(
-                    "checking the key directories of the {SEAL_WHAT} lock {}",
-                    lock.display()
-                )
-            },
+        // #10205 / #10830: shared `O_NOFOLLOW | O_CLOEXEC` 0600 lock-file open
+        // with `ensure_parent` + `enforce_key_path_chain_secure` up to `anchor`.
+        let file = ai_memory_security::models::fs_durability::open_private_lock_file(
+            anchor, &lock, SEAL_WHAT,
         )?;
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).read(true).write(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(SEAL_LOCK_MODE);
-            options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-        }
-        let file = options
-            .open(&lock)
-            .with_context(|| format!("opening the {SEAL_WHAT} lock {}", lock.display()))?;
-        let meta = file
-            .metadata()
-            .with_context(|| format!("reading the {SEAL_WHAT} lock {}", lock.display()))?;
-        if !meta.file_type().is_file() {
-            anyhow::bail!(
-                "the {SEAL_WHAT} lock {} is not a regular file",
-                lock.display()
-            );
-        }
         lock_exclusive(&file).with_context(|| {
             format!(
                 "locking the {SEAL_WHAT} lock {} exclusively",

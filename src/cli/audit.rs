@@ -51,10 +51,26 @@ pub fn run(
     app_config: &AppConfig,
     out: &mut CliOutput<'_>,
 ) -> Result<i32> {
+    run_with_db_explicit(db_path, false, args, app_config, out)
+}
+
+/// Same as [`run`], carrying whether `--db` / `AI_MEMORY_DB` was explicitly
+/// supplied by the operator so `audit verify-rows` can refuse `--db` +
+/// `--store-url` / `AI_MEMORY_STORE_URL` conflicts with the contracted JSON
+/// error envelope (`S3-P0-4` / `#10830`).
+pub fn run_with_db_explicit(
+    db_path: &Path,
+    db_was_explicit: bool,
+    args: AuditArgs,
+    app_config: &AppConfig,
+    out: &mut CliOutput<'_>,
+) -> Result<i32> {
     let audit_dir = args.audit_dir.clone();
     match args.action {
         AuditAction::Verify(v) => run_verify(&v, audit_dir.as_deref(), app_config, out),
-        AuditAction::VerifyRows(v) => crate::cli::audit_verify_rows::run(&v, db_path, out),
+        AuditAction::VerifyRows(v) => {
+            crate::cli::audit_verify_rows::run(&v, db_path, db_was_explicit, out)
+        }
         AuditAction::Tail(t) => run_tail(&t, audit_dir.as_deref(), app_config, out),
         AuditAction::Path => run_path(audit_dir.as_deref(), app_config, out),
         AuditAction::Show(s) => run_show(&s, db_path, out),

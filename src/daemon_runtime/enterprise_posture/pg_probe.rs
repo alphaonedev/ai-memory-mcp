@@ -224,11 +224,11 @@ async fn probe_pg_row_attest_active(pool: &sqlx::PgPool) -> Option<bool> {
         signed_tables.insert(att.table);
     }
 
-    // Fetch active ENABLE ORIGIN triggers across all public tables.
+    // Fetch active ENABLE ORIGIN triggers visible in the current search_path.
     let active_triggers: std::collections::HashSet<(String, String)> = sqlx::query_as(
         "SELECT c.relname, t.tgname FROM pg_trigger t \
          JOIN pg_class c ON c.oid = t.tgrelid \
-         WHERE NOT t.tgisinternal AND t.tgenabled = 'O'",
+         WHERE NOT t.tgisinternal AND t.tgenabled = 'O' AND pg_table_is_visible(c.oid)",
     )
     .fetch_all(pool)
     .await
