@@ -669,9 +669,11 @@ fn command_explicit_pg_store_url(cmd: &Command) -> bool {
         },
         Command::Identity(a) => match &a.action {
             crate::cli::identity::IdentityAction::HubCache(h) => h.store_url.as_deref(),
+            crate::cli::identity::IdentityAction::Delegate { store_url, .. } => {
+                store_url.as_deref()
+            }
             crate::cli::identity::IdentityAction::Generate { .. }
             | crate::cli::identity::IdentityAction::Import { .. }
-            | crate::cli::identity::IdentityAction::Delegate { .. }
             | crate::cli::identity::IdentityAction::List
             | crate::cli::identity::IdentityAction::ExportPub { .. }
             | crate::cli::identity::IdentityAction::EnrollLineage { .. }
@@ -680,6 +682,23 @@ fn command_explicit_pg_store_url(cmd: &Command) -> bool {
             | crate::cli::identity::IdentityAction::RecoverPrepare { .. }
             | crate::cli::identity::IdentityAction::SignRecovery { .. }
             | crate::cli::identity::IdentityAction::Recover { .. } => None,
+        },
+        Command::Agents(a) => match a.action.as_ref() {
+            Some(
+                crate::cli::agents::AgentsAction::BindApiKey { store_url, .. }
+                | crate::cli::agents::AgentsAction::RevokeApiKey { store_url, .. },
+            ) => store_url.as_deref(),
+            Some(
+                crate::cli::agents::AgentsAction::List
+                | crate::cli::agents::AgentsAction::Register { .. }
+                | crate::cli::agents::AgentsAction::BindKey { .. }
+                | crate::cli::agents::AgentsAction::BindChallenge { .. }
+                | crate::cli::agents::AgentsAction::RevokeSubkeyCert { .. }
+                | crate::cli::agents::AgentsAction::RevokeKey { .. }
+                | crate::cli::agents::AgentsAction::EnrollSubkeyCert { .. }
+                | crate::cli::agents::AgentsAction::SubkeyCerts { .. },
+            )
+            | None => None,
         },
 
         // Subcommands without a `--store-url` argument:
@@ -710,7 +729,6 @@ fn command_explicit_pg_store_url(cmd: &Command) -> bool {
         | Command::Mine(_)
         | Command::Archive(_)
         | Command::Links(_)
-        | Command::Agents(_)
         | Command::Tls(_)
         | Command::Capability(_)
         | Command::Offload(_)
@@ -1053,3 +1071,60 @@ mod cov_boot_degrade_arms_3521 {
 
 #[cfg(test)]
 mod cov_cli_dispatch_arms_3521_tests;
+
+#[cfg(test)]
+mod command_explicit_pg_store_url_10830_tests {
+    use super::*;
+
+    #[test]
+    fn command_explicit_pg_store_url_detects_nested_subcommands_10830() {
+        const PG_URL: &str = "postgres://db.invalid/aimem";
+        const TEST_AGENT: &str = "ai:test-10830";
+
+        let bind_cmd = Command::Agents(crate::cli::agents::AgentsArgs {
+            action: Some(crate::cli::agents::AgentsAction::BindApiKey {
+                agent_id: TEST_AGENT.to_string(),
+                token: None,
+                token_file: None,
+                store_url: Some(PG_URL.to_string()),
+            }),
+        });
+        assert!(command_explicit_pg_store_url(&bind_cmd));
+
+        let revoke_cmd = Command::Agents(crate::cli::agents::AgentsArgs {
+            action: Some(crate::cli::agents::AgentsAction::RevokeApiKey {
+                agent_id: TEST_AGENT.to_string(),
+                store_url: Some(PG_URL.to_string()),
+            }),
+        });
+        assert!(command_explicit_pg_store_url(&revoke_cmd));
+
+        let delegate_cmd = Command::Identity(crate::cli::identity::IdentityArgs {
+            key_dir: None,
+            action: crate::cli::identity::IdentityAction::Delegate {
+                store_url: Some(PG_URL.to_string()),
+                agent_id: Some(TEST_AGENT.to_string()),
+                scope: crate::identity::hub_delegation::A2A_HUB_SCOPE.to_string(),
+                hub_id: crate::wake_hub::DEFAULT_HUB_ID.to_string(),
+                ttl_secs: crate::cli::identity_delegate::DEFAULT_DELEGATION_TTL_SECS,
+                out: None,
+            },
+        });
+        assert!(command_explicit_pg_store_url(&delegate_cmd));
+
+        let sqlite_bind = Command::Agents(crate::cli::agents::AgentsArgs {
+            action: Some(crate::cli::agents::AgentsAction::BindApiKey {
+                agent_id: TEST_AGENT.to_string(),
+                token: None,
+                token_file: None,
+                store_url: Some("sqlite:///var/lib/ai-memory/local.db".to_string()),
+            }),
+        });
+        assert!(!command_explicit_pg_store_url(&sqlite_bind));
+
+        let list_agents = Command::Agents(crate::cli::agents::AgentsArgs {
+            action: Some(crate::cli::agents::AgentsAction::List),
+        });
+        assert!(!command_explicit_pg_store_url(&list_agents));
+    }
+}
