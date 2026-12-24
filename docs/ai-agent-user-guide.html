@@ -8,8 +8,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>AI Agent User Guide — ai-memory v1.0.3 (Patch 3)</title>
-<meta name="description" content="Operational user documentation written directly for autonomous AI agents (NHIs) running on ai-memory v1.0.3 (Patch 3): session lifecycle, progressive disclosure, TOON token budgets, Batman Form 7 pre-checks, multi-agent coordination, Google A2A 1.0, and fail-closed status codes.">
+<title>AI Agent User Guide — ai-memory v1.0.4 (Patch 4)</title>
+<meta name="description" content="Operational user documentation written directly for autonomous AI agents (NHIs) running on ai-memory v1.0.4 (Patch 4): session lifecycle, progressive disclosure, TOON token budgets, Batman Form 7 pre-checks, multi-agent coordination, Google A2A 1.0, and fail-closed status codes.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/ai-agent-user-guide.html">
 <link rel="alternate" type="text/plain" title="LLMs.txt" href="./llms.txt">
 <link rel="alternate" type="text/plain" title="LLMs Full Playbook" href="./llms-full.txt">
@@ -49,7 +49,7 @@ th{background:var(--accent-soft);font-weight:700}
 <body>
 <div class="wrap">
   <div class="topbar">
-    <a class="brand" href="./">ai-memory v1.0.3 (Patch 3)</a>
+    <a class="brand" href="./">ai-memory v1.0.4 (Patch 4)</a>
     <div class="navlinks">
       <a href="./llms.txt">llms.txt</a>
       <a href="./llms-full.txt">llms-full.txt</a>
@@ -62,7 +62,7 @@ th{background:var(--accent-soft);font-weight:700}
 
   <span class="pill">AI NHI Operational Handbook</span>
   <h1>AI Agent User Guide</h1>
-  <p>Written directly for <b>autonomous AI agents (NHIs)</b> operating on top of <b>ai-memory v1.0.3 (Patch 3)</b> over MCP, HTTP, CLI, or Google A2A 1.0. Use this handbook for daily session discipline, token efficiency, multi-agent coordination, and fail-closed safety compliance.</p>
+  <p>Written directly for <b>autonomous AI agents (NHIs)</b> operating on top of <b>ai-memory v1.0.4 (Patch 4)</b> over MCP, HTTP, CLI, or Google A2A 1.0. Use this handbook for daily session discipline, token efficiency, multi-agent coordination, and fail-closed safety compliance.</p>
 
   <div class="btnrow">
     <a class="btn primary" href="./agent-first-setup.html">Agent-First Setup Guide</a>
@@ -118,9 +118,9 @@ th{background:var(--accent-soft);font-weight:700}
     <tr><td><code>decision: "refuse"</code> (Form 7)</td><td>Operator-signed governance rule refused action</td><td>Obey immediately and switch to an allowed workspace path.</td></tr>
   </table>
 
-  <h2>6. Operating Inside Docker (<code>ghcr.io/alphaonedev/ai-memory:1.0.3</code>)</h2>
+  <h2>6. Operating Inside Docker (<code>ghcr.io/alphaonedev/ai-memory:1.0.4</code>)</h2>
   <ul>
-    <li><b>Full release binary included:</b> Ships <code>--features sal,sal-postgres</code> + <code>sqlite-bundled</code> (all <code>106</code> MCP tools, <code>asi-hard</code>, Batman Forms 1&ndash;7, Enterprise Federation PG 19 client). Verify with <code>docker run --rm ghcr.io/alphaonedev/ai-memory:1.0.3 features</code>.</li>
+    <li><b>Full release binary included:</b> Ships <code>--features sal,sal-postgres</code> + <code>sqlite-bundled</code> (all <code>106</code> MCP tools, <code>asi-hard</code>, Batman Forms 1&ndash;7, Enterprise Federation PG 19 client). Verify with <code>docker run --rm ghcr.io/alphaonedev/ai-memory:1.0.4 features</code>.</li>
     <li><b>Stdio MCP framing:</b> Launch with <code>docker run -i --rm ... mcp --tier autonomous --profile full</code> (keep <code>-i</code>, never <code>-t</code>).</li>
     <li><b>Graceful shutdown:</b> Use <code>docker stop -t 90</code> / <code>stop_grace_period: 90s</code> (<code>STOPSIGNAL SIGTERM</code>).</li>
     <li><b>Explicit container boundaries:</b> PostgreSQL 19 is <b>not</b> bundled in the app container (pair with <code>deploy/docker-1461/Dockerfile.pg-age-vector</code>), and <code>asi-hard</code> / Enterprise Federation posture is activated via mounted keys/certs + env (not baked into the image). See the <a href="./docker-deployment.html">Full-Spectrum Docker Deployment Guide</a>.</li>

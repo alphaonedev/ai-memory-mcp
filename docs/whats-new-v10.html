@@ -107,10 +107,10 @@ tr:last-child td{border-bottom:none}
 
 <nav class="topnav">
   <div class="inner">
-    <a class="home-link" href="./">ai-memory <span style="opacity:.5">&#x25B8; What's New in v1.0.3 (Patch 3), v1.0.2, v1.0.1 &amp; v1.0.0 GA</span></a>
+    <a class="home-link" href="./">ai-memory <span style="opacity:.5">&#x25B8; What's New in v1.0.4 (Patch 4), v1.0.3, v1.0.2, v1.0.1 &amp; v1.0.0 GA</span></a>
     <div class="links">
       <a href="./">Home</a>
-      <a href="whats-new-v10.html" class="active">What's New (v1.0.3)</a>
+      <a href="whats-new-v10.html" class="active">What's New (v1.0.4)</a>
       <a href="north-star-moonshot.html">North Star &amp; Moonshot</a>
       <a href="at-a-glance.html">Atlas</a>
       <a href="configuration.html">config.toml</a>
@@ -125,15 +125,15 @@ tr:last-child td{border-bottom:none}
 
 <header class="hero">
   <div class="container">
-    <span class="eyebrow">Current Release &middot; v1.0.3 (Patch 3) &middot; Released 2026-12-23</span>
-    <h1>What's New in <span class="a">ai-memory v1.0.3 (Patch 3)</span>, v1.0.2, v1.0.1 &amp; v1.0.0 GA</h1>
-    <p class="tagline"><strong>v1.0.3 (Patch 3, <code>95d65e029</code>)</strong> ships as a zero-migration drop-in over <strong>v1.0.2</strong>, <strong>v1.0.1</strong> &amp; <strong>v1.0.0 GA</strong> (schema <code>v109</code>) — completing the <strong>14-crate acyclic Rust workspace</strong> (<code>629 &rarr; 0</code> upward edges, all <strong>14/14 crates published on crates.io</strong>), certified <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0</strong>, detached 3-continent quorum straggler drain (<code>9/9</code> fleet <code>record-stop</code> across <code>nyc1</code>/<code>ams3</code>/<code>sgp1</code>), <strong>18 A2A &amp; hygiene fixes</strong>, <strong>180/180</strong> per-module line coverage &ge;90%, and <strong>5/5 GA Trust Standards + AI NHI Existence-Bet CERTIFIED YES</strong>.</p>
+    <span class="eyebrow">Current Release &middot; v1.0.4 (Patch 4) &middot; Released 2026-12-24</span>
+    <h1>What's New in <span class="a">ai-memory v1.0.4 (Patch 4)</span>, v1.0.3, v1.0.2, v1.0.1 &amp; v1.0.0 GA</h1>
+    <p class="tagline"><strong>v1.0.4 (Patch 4, <code>6a0a0addd</code>)</strong> ships as a zero-migration drop-in over <strong>v1.0.3</strong>, <strong>v1.0.2</strong>, <strong>v1.0.1</strong> &amp; <strong>v1.0.0 GA</strong> (schema <code>v109</code>) — eliminating the cold-start <code>ReadPool</code> POSIX-lock FD leak (<code>+308 &rarr; +19</code> FDs under 100-agent burst), landing <code>WriteClock</code> determinism Wave 1, atomic SQLite <code>resolve</code> + bare-<code>supersedes</code> advisory warning (<code>#10816</code>), repeatable <code>sync_release_docs.py</code>, resumable <code>L0 &rarr; L5</code> per-crate publishing (<strong>14/14 crates on crates.io</strong>), <strong>5/5 GA Trust Standards + AI NHI Existence-Bet CERTIFIED YES</strong>, and reproducible <strong>9-peer, 3-continent, 1,000-NHI cloud V&amp;V + 15-minute continuous soak (`13,377/13,377` ops, `0.00%` err)</strong>.</p>
     <div class="pills">
       <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
-      <a class="pill hi" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.3">v1.0.3 (Patch 3) RELEASED &middot; 95d65e029</a>
+      <a class="pill hi" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.4">v1.0.4 (Patch 4) RELEASED &middot; 6a0a0addd</a>
       <span class="pill hi">14-Crate Acyclic Workspace (14/14 crates.io) &middot; 0 Upward Edges</span>
       <span class="pill hi">5/5 GA Trust Standards &middot; AI NHI Existence-Bet Certified YES</span>
-      <span class="pill">15-Droplet 3-Continent DO V&amp;V: 6,951/6,951 Ops (0.00% Err)</span>
+      <span class="pill">9-Peer 3-Continent Cloud V&amp;V: 1,000 NHIs &middot; 13,377/13,377 Ops (0.00% Err) &middot; 15m Soak</span>
       <span class="pill">32/32 asi-hard Knobs &middot; 25 EF Checks &middot; 43/43 CI Gates</span>
       <span class="pill">106 Full / 7 Core MCP Tools</span>
       <span class="pill">111 HTTP Routes / 97 Paths (84/97 PG)</span>
@@ -141,15 +141,37 @@ tr:last-child td{border-bottom:none}
       <span class="pill">Rust 1.100.1 (MSRV 1.98)</span>
     </div>
     <div class="cta-row">
-      <a class="btn primary" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.3">Download v1.0.3 (Patch 3)</a>
-      <a class="btn teal" href="ai-memory-atomic-to-molecular.html">Atomic-to-Molecular Atlas (v2)</a>
-      <a class="btn" href="unbounded-continuity.html">Unbounded Continuity</a>
+      <a class="btn primary" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.4">Download v1.0.4 (Patch 4)</a>
+      <a class="btn teal" href="ai-memory-atomic-to-molecular.html">Atomic-to-Molecular Atlas</a>
+      <a class="btn" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/benchmarks/v1.0.4-cloud-3continent-1000nhi-vv.md">1,000-NHI Cloud V&amp;V Report</a>
       <a class="btn" href="benchmarks.html">Bare-Metal Benchmarks</a>
       <a class="btn" href="enterprise-federation-pg19.html">Enterprise Federation PG 19 Guide</a>
       <a class="btn" href="singleton-mcp-sqlite.html">Singleton MCP SQLite Guide</a>
     </div>
   </div>
 </header>
+
+<section id="v104-patch4" class="alt">
+  <div class="container">
+    <span class="eyebrow">Patch 4 Release &middot; 2026-12-24 &middot; Commit 6a0a0addd</span>
+    <h2>v1.0.4 (Patch 4) Highlights &mdash; Cold-Start FD Fix, Wave-1 Hardening &amp; Reproducible 1,000-NHI Cloud V&amp;V</h2>
+    <p class="lede">Published on <strong>2026-12-24</strong> at signed tag <a href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.4"><code>v1.0.4</code></a> (Commit A <code>6a0a0addd</code>, <code>#9941</code> SSH-signed Commit B by <code>ai-nhi:alphaonedev</code>), Patch 4 is a zero-migration drop-in on schema <code>v109</code> live across all 7 channels &amp; all 14/14 <code>crates.io</code> crates.</p>
+    <div class="grid-3">
+      <div class="card vital">
+        <h3>Cold-Start <code>ReadPool</code> FD-Leak Fix (<code>+308 &rarr; +19</code>)</h3>
+        <p>Folded per-path singleflight <code>init_lock</code> into <code>REGISTRY</code> (<code>#10208</code>): 100-agent SQLite soak drops from <code>+308</code> to <code>+19</code> FDs (<code>4,611/4,611</code>, <code>0</code> err), 100-agent PG 19.0 soak holds <code>+13</code> FDs (<code>4,540/4,540</code>, <code>0</code> err), and Apple Silicon macOS 24-thread HTTPS holds <code>+16</code> FDs.</p>
+      </div>
+      <div class="card accent">
+        <h3>Wave-1 <code>WriteClock</code>, <code>#10816</code> &amp; Repeatable Docs Sync</h3>
+        <p>Hardened deterministic <code>WriteClock</code> timestamps &amp; refusal fidelity (<code>#10416</code>–<code>#10430</code>, <code>#10753</code>), atomic SQLite <code>resolve</code> + bare-<code>supersedes</code> advisory warning (<code>#10816</code>), resumable <code>L0 &rarr; L5</code> crates.io publisher, and repeatable <code>sync_release_docs.py</code> drift gate.</p>
+      </div>
+      <div class="card teal">
+        <h3>Peer-Reviewable 9-Peer, 3-Continent, 1,000-NHI Cloud V&amp;V</h3>
+        <p>Live 15-droplet DigitalOcean run (<code>google/gemini-2.5-flash-lite</code>, <code>nyc1</code>/<code>ams3</code>/<code>sgp1</code>): Stage A <code>68/68</code>, Stage B <code>16/16</code>, Stage C Atlas <code>7,912/7,912</code> (<code>0</code> err), Phase 3 <code>13,377/13,377</code> ops (<code>0.00%</code> err) up to <strong>1,000 concurrent simulated NHIs</strong> (<code>183.86 fleet ops/s</code>), <code>9/9</code> live CA rotation, and a <strong>15-minute 24-cycle soak</strong>. <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/benchmarks/v1.0.4-cloud-3continent-1000nhi-vv.md">Read &amp; Reproduce &rarr;</a></p>
+      </div>
+    </div>
+  </div>
+</section>
 
 <section id="v103-patch3">
   <div class="container">

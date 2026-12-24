@@ -19,7 +19,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
-<title>ai-memory · Evidence — frozen public claims for v1.0.3</title>
+<title>ai-memory · Evidence — frozen public claims for v1.0.4</title>
 <meta name="description" content="Canonical evidence page for ai-memory v1.0.3. Frozen test count, coverage, MCP tool count, HTTP route count, CLI subcommand count, federation status, and certification status. Single source of truth — every other public page sources its numbers from here.">
 <meta name="theme-color" content="#0c0b08">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/evidence.html">
@@ -178,7 +178,7 @@ footer a{color:var(--text-muted)}
 
 <section class="hero">
   <div class="container">
-    <span class="frozen-badge">FROZEN · v1.0.3 · release/v1.0.3</span>
+    <span class="frozen-badge">FROZEN · v1.0.4 · release/v1.0.4</span>
     <h1>The single source of truth.</h1>
     <p class="lead">
       Every public page about ai-memory — README, marketing site, roadmap, architecture pages, sales decks — must source its numbers from this page or from the upstream test-hub evidence it cites.
@@ -193,7 +193,7 @@ footer a{color:var(--text-muted)}
 
 <section>
   <div class="container">
-    <span class="eyebrow">Frozen facts · v1.0.3</span>
+    <span class="eyebrow">Frozen facts · v1.0.4</span>
     <h2>The numbers.</h2>
     <p>Code-surface counts (MCP / HTTP / CLI / schema / struct) are counted directly from the v1.0.2 source tree. The dated test/benchmark rows (LongMemEval, the #1182 regression baseline) remain the latest published measurements and retain their measurement dates + provenance. Source links accompany each row.</p>
     <table class="facts">
@@ -201,7 +201,7 @@ footer a{color:var(--text-muted)}
         <tr><th>Field</th><th>Value</th><th>Source of truth</th></tr>
       </thead>
       <tbody>
-        <tr><td>Current release</td><td class="num">v1.0.3</td><td class="src">published on <a href="https://github.com/alphaonedev/ai-memory-mcp">alphaonedev/ai-memory-mcp</a> · container image <code>ghcr.io/alphaonedev/ai-memory:1.0.3</code></td></tr>
+        <tr><td>Current release</td><td class="num">v1.0.4</td><td class="src">published on <a href="https://github.com/alphaonedev/ai-memory-mcp">alphaonedev/ai-memory-mcp</a> · container image <code>ghcr.io/alphaonedev/ai-memory:1.0.4</code></td></tr>
         <tr><td>MCP tools advertised (<code>--profile full</code>)</td><td class="num">106</td><td class="src">105 callable memory tools + always-on <code>memory_capabilities</code> bootstrap (54 read-only / 52 mutating). Pinned by <code>Profile::full().expected_tool_count()</code> in <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/profile.rs">src/profile.rs</a> · disambiguation issue <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/862">#862</a>. v1.0.0 GA adds <code>memory_corroborate</code> and <code>memory_cost</code> (<code>#10646</code>) on top of the Pillar-1 coordination tool families (<code>#1709</code>).</td></tr>
         <tr><td>MCP tools default (<code>--profile core</code>)</td><td class="num">7</td><td class="src">Original 5 + <code>memory_load_family</code> + <code>memory_smart_load</code>, plus always-on <code>memory_capabilities</code> bootstrap. See <code>Profile::core()</code> in <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/profile.rs">src/profile.rs</a></td></tr>
         <tr><td>HTTP routes (<code>/api/v1/</code>)</td><td class="num">111 / 97</td><td class="src">111 production <code>.route(…)</code> registrations / 97 unique URL paths. SSOT consts <code>EXPECTED_PRODUCTION_ROUTES_COUNT = 111</code> + <code>EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT = 97</code>; route-path SSOT <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/handlers/routes.rs">src/handlers/routes.rs</a> (#1558 batch 4), registered by the <code>src/lib.rs</code> router (plus the bare <code>/metrics</code> Prometheus surface). v0.8.0 added the coordination write surfaces <code>POST /api/v1/actions/{id}/transition</code> + <code>POST /api/v1/signals</code> (#1718); v0.9.0 #1859 G13-mem added <code>GET /api/v1/memories/{id}/lineage</code>; v1.0.0 added <code>GET /api/v1/inbox/stream</code> (#3465), Google A2A 1.0 (<code>POST /api/v1/a2a</code>, <code>GET /.well-known/agent-card.json</code>), and quarantine/swarm-rewind endpoints.</td></tr>
