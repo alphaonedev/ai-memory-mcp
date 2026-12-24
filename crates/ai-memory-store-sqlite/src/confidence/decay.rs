@@ -181,13 +181,25 @@ pub fn apply_decay_touch(conn: &Connection, id: &str) -> rusqlite::Result<bool> 
     //
     // Pinned by `tests/non_version_bumping_sites_1036.rs` —
     // a fresh `version` MUST equal the pre-decay `version` post-call.
+    let exempt_tier = crate::models::Tier::Long.as_str();
+    let exempt_kind_persona = crate::models::MemoryKind::Persona.as_str();
+    let exempt_kind_reflection = crate::models::MemoryKind::Reflection.as_str();
     let n = conn.execute(
         "UPDATE memories
          SET confidence = ?1,
              confidence_source = 'decayed',
              confidence_decayed_at = ?2
-         WHERE id = ?3",
-        params![new_value, stamp, id],
+         WHERE id = ?3
+           AND tier <> ?4
+           AND memory_kind NOT IN (?5, ?6)",
+        params![
+            new_value,
+            stamp,
+            id,
+            exempt_tier,
+            exempt_kind_persona,
+            exempt_kind_reflection
+        ],
     )?;
     Ok(n > 0)
 }

@@ -394,3 +394,78 @@ fn perf_p0_3_worker_reply_timeout_degrades_to_hybrid_preserving_candidates() {
         "reply timeout must increment rerank_budget_degraded_total"
     );
 }
+
+#[test]
+fn perf_p0_3_cancelled_and_expired_jobs_are_skipped_without_scoring() {
+    use std::sync::mpsc::{TryRecvError, sync_channel};
+    use std::time::{Duration, Instant};
+
+    let encoder = super::CrossEncoder::new();
+    let boost = super::ReflectionBoostConfig::disabled();
+
+    let (cancel_tx, cancel_rx) = sync_channel(1);
+    let cancelled_job = super::batched::RerankJob::new_abandoned_for_test(
+        "cancelled".to_string(),
+        vec![(mem("c", "cccc"), 0.5)],
+        cancel_tx,
+        true,
+        None,
+    );
+
+    let (expired_tx, expired_rx) = sync_channel(1);
+    let past_deadline = Instant::now().checked_sub(Duration::from_secs(1));
+    let expired_job = super::batched::RerankJob::new_abandoned_for_test(
+        "expired".to_string(),
+        vec![(mem("e", "eeee"), 0.5)],
+        expired_tx,
+        false,
+        past_deadline,
+    );
+
+    let (live_tx, live_rx) = sync_channel(1);
+    let live_job = super::batched::RerankJob::new_abandoned_for_test(
+        "live query".to_string(),
+        vec![(mem("live", "live query body"), 0.7)],
+        live_tx,
+        false,
+        Instant::now().checked_add(Duration::from_secs(30)),
+    );
+
+    super::batched::process_batch(&encoder, vec![cancelled_job, expired_job, live_job], &boost);
+
+    // Cancelled and expired jobs were skipped (reply senders dropped unsent).
+    assert!(
+        matches!(cancel_rx.try_recv(), Err(TryRecvError::Disconnected)),
+        "cancelled job must be skipped without sending a scored reply"
+    );
+    assert!(
+        matches!(expired_rx.try_recv(), Err(TryRecvError::Disconnected)),
+        "expired job must be skipped without sending a scored reply"
+    );
+    // Live job in the same batch was still scored and replied.
+    let live_out = live_rx.try_recv().expect("live job must receive reply");
+    assert_eq!(live_out.len(), 1);
+    assert_eq!(live_out[0].0.title, "live");
+
+    // Also verify the worker loop skips cancelled/expired jobs and still serves
+    // a subsequent live job.
+    let br = BatchedReranker::with_queue_cap_for_test(super::CrossEncoder::new(), 4, 5, 4);
+    let (w_cancel_tx, w_cancel_rx) = sync_channel(1);
+    br.sender
+        .as_ref()
+        .expect("sender")
+        .try_send(super::batched::RerankJob::new_abandoned_for_test(
+            "worker-cancelled".to_string(),
+            vec![(mem("wc", "wc"), 0.4)],
+            w_cancel_tx,
+            true,
+            None,
+        ))
+        .expect("enqueue cancelled job");
+    let worker_live = br.rerank_coalesced("live", vec![(mem("ok", "live body"), 0.8)]);
+    assert_eq!(worker_live.len(), 1);
+    assert!(
+        matches!(w_cancel_rx.recv(), Err(_)),
+        "worker loop must drop cancelled job without scoring"
+    );
+}

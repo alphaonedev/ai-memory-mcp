@@ -93,54 +93,24 @@ pub fn reset_eviction_counters_for_test() {
 
 impl VectorIndex {
     /// Emit the M8 summary WARN, per-id eviction WARNs, and non-blocking
-    /// [`EvictionEvent`] hook notifications for the `evicted` prefix about
-    /// to be drained from `all_entries`.
+    /// [`EvictionEvent`] hook notifications for the `evicted_ids` drained
+    /// from `all_entries`. Runs OUTSIDE `VectorIndex::inner` so batch
+    /// logging/sink writes never stall concurrent searches or inserts.
     pub(super) fn emit_eviction_warnings_and_events(
         &self,
-        evicted: &[super::IndexedEntry],
+        evicted_ids: &[String],
         max_entries: usize,
     ) {
-        let excess = evicted.len();
-        // M8 (v0.7.0 round-2) — emit ONE summary WARN per eviction
-        // event so the operator sees the batch drop in the daemon
-        // log without scrolling past N per-id lines first. The
-        // per-id WARNs (below) still fire for post-mortem
-        // attribution; this one is the high-level "the index
-        // dropped N oldest embeddings" signal operators alert on.
+        let excess = evicted_ids.len();
         const T: &str = EVICTION_TRACE_TARGET;
         const M_EVICT_ID: &str = "hnsw index evicting oldest entry: cap reached";
         let sum_msg = format!("HNSW eviction: dropped {excess} oldest embeddings to make room");
         tracing::warn!(target: T, dropped = excess, max_entries, "{sum_msg}");
-        // v0.7.0 (R3-S1) — fire the `on_index_eviction` hook event
-        // for each evicted id BEFORE we drop the rows. The sink
-        // is a non-blocking `try_send` (see below); a downstream
-        // hook-aware observer drains the channel off the hot path
-        // and invokes `crate::hooks::fire_on_index_eviction` per
-        // event. This closes the G2/G8 "fire site exists but not
-        // wired" gap that the prior `tracing::warn!`-only
-        // implementation left open.
-        //
-        // The sink push happens INSIDE the inner-state lock — the
-        // channel is unbounded so `try_send`-equivalent `send`
-        // never blocks (unbounded mpsc has no backpressure). The
-        // sink lock is independent of the inner lock so there is
-        // no ordering hazard.
-        //
-        // The hook subscriber (if any) is responsible for its own
-        // logging; the warn-level tracing event is preserved here
-        // as a no-op-when-no-subscriber fallback so operators
-        // without hooks configured still see eviction pressure in
-        // daemon logs, matching the v0.6.3.1 observability contract.
         let sink_guard = self.eviction_sink.lock().ok();
-        for entry in evicted {
-            let evicted_id = &entry.id;
+        for evicted_id in evicted_ids {
             let reason = EVICTION_REASON_MAX_ENTRIES;
             tracing::warn!(target: T, evicted_id = %evicted_id, reason, max_entries, "{M_EVICT_ID}");
             if let Some(sink) = sink_guard.as_ref().and_then(|g| g.as_ref()) {
-                // mpsc::Sender::send is non-blocking on an unbounded
-                // channel (it only blocks on bounded). Errors mean the
-                // receiver dropped — observability is best-effort, no
-                // recovery action needed.
                 let payload = EvictionEvent::new(
                     evicted_id.clone(),
                     String::new(), // namespace not in scope at hnsw layer

@@ -55,6 +55,9 @@ pub(super) struct RebuildSnapshot {
     /// PERF-P0-1 (#10830) — `IndexState::seq_epoch` at snapshot time. Only
     /// mismatches if `u64::MAX` `seq_id` compaction happened mid-rebuild.
     pub(super) seq_epoch: u64,
+    /// Monotonic rebuild sequence allocated under `IndexState` lock so an
+    /// older rebuild can never overwrite a newer active graph on swap.
+    pub(super) rebuild_seq: u64,
 }
 
 /// Drop-guard that clears the `rebuild_in_flight` flag even if the
@@ -81,6 +84,8 @@ pub(super) struct RebuildResult {
     pub(super) snapshot_max_seq_id: u64,
     /// `IndexState::seq_epoch` when the snapshot was captured.
     pub(super) seq_epoch: u64,
+    /// Monotonic rebuild sequence from the originating [`RebuildSnapshot`].
+    pub(super) rebuild_seq: u64,
 }
 
 /// A search result from the vector index.
@@ -288,6 +293,8 @@ impl VectorIndex {
                 seq_epoch: 0,
                 valid_ids_cache: None,
                 graph_max_seq_id,
+                next_rebuild_seq: 1,
+                active_rebuild_seq: 0,
             }),
             eviction_sink: Mutex::new(None),
             warming: Arc::new(Mutex::new(None)),
@@ -439,7 +446,7 @@ impl VectorIndex {
         // here. If a rebuild is already in flight, return a no-op
         // handle (a thread that joins instantly).
         let snapshot = {
-            let state = match self.inner.lock() {
+            let mut state = match self.inner.lock() {
                 Ok(s) => s,
                 Err(poisoned) => poisoned.into_inner(),
             };
@@ -453,6 +460,8 @@ impl VectorIndex {
                 return std::thread::spawn(|| {});
             }
             let snapshot_max_seq_id = state.all_entries.back().map_or(0, |e| e.seq_id);
+            let rebuild_seq = state.next_rebuild_seq;
+            state.next_rebuild_seq = state.next_rebuild_seq.saturating_add(1);
             let entries: Vec<(String, Vec<f32>)> = state
                 .all_entries
                 .iter()
@@ -462,6 +471,7 @@ impl VectorIndex {
                 entries,
                 snapshot_max_seq_id,
                 seq_epoch: state.seq_epoch,
+                rebuild_seq,
             }
         };
         self.spawn_rebuild(snapshot)
@@ -486,6 +496,7 @@ impl VectorIndex {
                 hnsw,
                 snapshot_max_seq_id: snapshot.snapshot_max_seq_id,
                 seq_epoch: snapshot.seq_epoch,
+                rebuild_seq: snapshot.rebuild_seq,
             };
             // Park the result in the warming slot. The next caller
             // through `try_swap_warming` will move it into `active`.
@@ -509,16 +520,16 @@ impl VectorIndex {
     ///
     /// Returns `true` if a swap occurred, `false` otherwise.
     pub fn try_swap_warming(&self) -> bool {
-        // Pop the warmed result FIRST so we hold the warming mutex
-        // only long enough to take ownership. We then re-acquire the
-        // inner mutex to swap it in. The two-mutex sequence is safe
-        // (no ordering hazard with any other path that takes both).
-        let Some(result) = self.warming.lock().ok().and_then(|mut g| g.take()) else {
-            return false;
-        };
+        // Acquire `inner` BEFORE popping `warming` (global lock order:
+        // `inner -> warming`; `spawn_rebuild` takes only `warming`) so a
+        // preempted thread holding an older `RebuildResult` can NEVER swap it
+        // after a newer rebuild already installed into `state`.
         let mut state = match self.inner.lock() {
             Ok(s) => s,
             Err(poisoned) => poisoned.into_inner(),
+        };
+        let Some(result) = self.warming.lock().ok().and_then(|mut g| g.take()) else {
+            return false;
         };
         // PERF-P0-1 (#10830) — epoch check protects against the theoretical
         // `u64::MAX` `seq_id` compaction mid-rebuild. Normal evictions and
@@ -532,7 +543,18 @@ impl VectorIndex {
             tracing::warn!(target: T, snapshot_epoch = se, current_epoch = ce, "{M_STALE_EPOCH}");
             return false;
         }
+        // Reject any stale rebuild whose sequence does not strictly advance
+        // `active_rebuild_seq` so `graph_max_seq_id` can never regress.
+        if result.rebuild_seq <= state.active_rebuild_seq {
+            const T: &str = "hnsw.rebuild";
+            const M_STALE_SEQ: &str =
+                "dropping stale warming result (rebuild_seq <= active_rebuild_seq, PERF-P0-1)";
+            let (rs, cs) = (result.rebuild_seq, state.active_rebuild_seq);
+            tracing::warn!(target: T, rebuild_seq = rs, active_rebuild_seq = cs, "{M_STALE_SEQ}");
+            return false;
+        }
         state.hnsw = result.hnsw;
+        state.active_rebuild_seq = result.rebuild_seq;
         state.graph_max_seq_id = if state.hnsw.is_some() {
             result.snapshot_max_seq_id
         } else {

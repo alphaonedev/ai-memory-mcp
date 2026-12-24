@@ -96,9 +96,13 @@ fn embed_concurrency_semaphore() -> &'static Arc<Semaphore> {
         .get_or_init(|| Arc::new(Semaphore::new(resolve_embed_concurrency())))
 }
 
-/// Run `work` on the blocking pool gated by `semaphore` so concurrent CPU-bound
-/// Candle/embedding/rerank forwards cannot saturate tokio's blocking thread
-/// pool or trigger Rayon thread oversubscription (PERF-P0-3, #10830).
+/// Run `work` on the blocking pool gated by `semaphore` so concurrent
+/// Candle/embedding/rerank entrypoints on tokio's blocking pool stay bounded
+/// by [`ENV_EMBED_CONCURRENCY`] (default `max(2, cpus/2)`, capped at 8) rather
+/// than fanning out across all 512 blocking threads and compounding Rayon
+/// thread oversubscription (PERF-P0-3, #10830). Operators who also want to
+/// cap Rayon's internal worker-pool width should set `RAYON_NUM_THREADS`
+/// externally before process startup.
 ///
 /// The acquired [`tokio::sync::OwnedSemaphorePermit`] is moved into the
 /// blocking closure so even if the awaiting HTTP future is cancelled, the
@@ -498,6 +502,74 @@ mod tests {
         assert!(
             Arc::ptr_eq(&warmed, &hit),
             "cache hit must return the exact shared Arc<[f32]> from QueryEmbedCache"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn perf_p0_3_cancelled_future_retains_permit_until_exit_and_panic_releases_permit() {
+        use super::on_blocking_pool_with_semaphore;
+        use std::sync::{Arc, mpsc};
+        use tokio::sync::Semaphore;
+
+        // (a) Dropping/aborting the awaiting future while the blocking closure
+        // is parked MUST keep `available_permits() == 0` until the blocking
+        // closure actually exits, then restore `available_permits() == 1`.
+        let sem = Arc::new(Semaphore::new(1));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let sem_clone = Arc::clone(&sem);
+        let handle = tokio::spawn(async move {
+            on_blocking_pool_with_semaphore(
+                &sem_clone,
+                crate::metrics::EMBED_SURFACE_RECALL,
+                move || {
+                    let _ = started_tx.send(());
+                    let _ = release_rx.recv();
+                    42_u8
+                },
+            )
+            .await
+        });
+
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("blocking closure started");
+        assert_eq!(
+            sem.available_permits(),
+            0,
+            "permit must be held while blocking closure is running"
+        );
+
+        // Cancel the awaiting future while the closure is still parked.
+        handle.abort();
+        let _ = handle.await;
+        assert_eq!(
+            sem.available_permits(),
+            0,
+            "cancelling the awaiting future must NOT release the permit prematurely"
+        );
+
+        // Unblock the closure and confirm the permit is returned on exit.
+        release_tx.send(()).expect("release blocking closure");
+        let reacquired = tokio::time::timeout(Duration::from_secs(5), sem.acquire())
+            .await
+            .expect("permit must be released once blocking closure exits")
+            .expect("semaphore open");
+        drop(reacquired);
+        assert_eq!(sem.available_permits(), 1);
+
+        // (b) Panicking inside the blocking closure degrades to None AND
+        // releases the owned permit cleanly via RAII Drop on unwind.
+        let panic_out: Option<u8> =
+            on_blocking_pool_with_semaphore(&sem, crate::metrics::EMBED_SURFACE_REFLECT, || {
+                panic!("intentional panic for permit release check")
+            })
+            .await;
+        assert_eq!(panic_out, None);
+        assert_eq!(
+            sem.available_permits(),
+            1,
+            "panicked blocking closure must still release its semaphore permit"
         );
     }
 }

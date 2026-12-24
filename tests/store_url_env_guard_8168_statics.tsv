@@ -101,6 +101,7 @@ crates/ai-memory-http/src/advisory_identity_report.rs	ADVISORY_UNPROVEN_TOTAL	at
 crates/ai-memory-http/src/agent_api_key/types.rs	CREDENTIAL_TRANSPORT_CONFIDENTIAL	atomic: atomic value; single atomic operations, not a lock over the environment (Process-wide marker:)
 crates/ai-memory-http/src/agent_api_key/types.rs	MINT_LIMITER	lock: value computed once that holds a lock; guards data, not the process environment (The process-wide mint limiter.)
 crates/ai-memory-http/src/approvals.rs	CACHE	lock: shared state behind a lock; guards data, not the process environment (Process-wide replay cache for verified K10 HMAC signatures.)
+crates/ai-memory-http/src/embed_offload.rs	EMBED_CONCURRENCY_SEMAPHORE	lock: value computed once that holds a lock; bounds concurrent blocking inference, not the process environment (PERF-P0-3 #10830)
 crates/ai-memory-http/src/federation_receive/tests/mod.rs	QUARANTINE_METRIC_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (#2966 — serializes the two tests that observe the process-global ...)
 crates/ai-memory-http/src/federation_signing_check.rs	BUNDLE	once: value computed once; no lock is held after init (v0.7.0 FED-P2d — process-wide federation trust bundle, loaded once from the environment on first verify and ...)
 crates/ai-memory-http/src/identity_binding.rs	CERT_PROVEN_PRINCIPAL	lock: shared state or crate type; guards data or test serialisation, not the store-url environment
@@ -140,6 +141,7 @@ crates/ai-memory-ml/src/embeddings.rs	QUERY_EMBED_CACHE_ENTRIES	atomic: atomic v
 crates/ai-memory-ml/src/embeddings.rs	RECALL_EMBED_BUDGET_MS	atomic: atomic value; single atomic operations, not a lock over the environment (Cached resolution of [`ENV_RECALL_EMBED_BUDGET_MS`].)
 crates/ai-memory-ml/src/embeddings.rs	WARN_ONCE	once: value computed once; no lock is held after init
 crates/ai-memory-ml/src/embeddings/test_hold_hook.rs	HOLDS	lock: shared state behind a lock; guards data, not the process environment
+crates/ai-memory-ml/src/hnsw.rs	EVICTION_COUNTER_TEST_LOCK	lock: lib serialisation lock in a file that writes no env variable (Serialises HNSW eviction-counter unit tests in hnsw.rs.)
 crates/ai-memory-ml/src/hnsw.rs	EVICTION_RATE_RING	lock: shared state behind a lock; guards data, not the process environment (v0.7.0 #1093 — eviction-rate ring buffer.)
 crates/ai-memory-ml/src/hnsw.rs	WARN_ONCE	once: value computed once; no lock is held after init (#1005 G4 — WARN once per process, not once per pair:)
 crates/ai-memory-ml/src/hnsw/config.rs	STRICT_DIM_STATE	atomic: atomic value; single atomic operations, not a lock over the environment (G4 strict-dim mode cache.)

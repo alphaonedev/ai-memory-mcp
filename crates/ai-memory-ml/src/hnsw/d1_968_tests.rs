@@ -315,6 +315,7 @@ fn stale_warming_swap_is_dropped_1074() {
             hnsw: None,
             snapshot_max_seq_id: u64::MAX,
             seq_epoch: current_epoch.wrapping_add(1), // mismatched
+            rebuild_seq: 99,
         });
     }
 
@@ -396,6 +397,7 @@ fn remove_during_rebuild_does_not_drop_post_snapshot_insert_fbl_05() {
             hnsw: pre_remove_hnsw,
             snapshot_max_seq_id,
             seq_epoch: snapshot_epoch,
+            rebuild_seq: 1,
         });
     }
 
@@ -586,9 +588,9 @@ fn perf_p0_1_hysteresis_batch_eviction_avoids_per_insert_livelock() {
     let idx = VectorIndex::with_max_entries_for_test(100);
     idx.set_eviction_sink(tx);
 
-    for i in 0..100_usize {
+    for i in 0..100_u16 {
         let mut v = vec![0.0_f32; 8];
-        v[i % 8] = 1.0 + (i as f32) * 0.001;
+        v[usize::from(i) % 8] = 1.0 + f32::from(i) * 0.001;
         idx.insert(format!("base-{i}"), make_embedding(&v));
     }
     assert_eq!(idx.len(), 100);
@@ -599,9 +601,9 @@ fn perf_p0_1_hysteresis_batch_eviction_avoids_per_insert_livelock() {
 
     // 1.05 * 100 = 105: inserts 100..105 sit inside the 5% hysteresis band
     // and must NOT trigger per-insert eviction livelock.
-    for i in 100..105_usize {
+    for i in 100..105_u16 {
         let mut v = vec![0.0_f32; 8];
-        v[i % 8] = 1.0 + (i as f32) * 0.001;
+        v[usize::from(i) % 8] = 1.0 + f32::from(i) * 0.001;
         idx.insert(format!("band-{i}"), make_embedding(&v));
     }
     assert_eq!(
@@ -638,10 +640,10 @@ fn perf_p0_1_eviction_preserves_non_evicted_overflow_and_valid_ids_cache() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let idx = VectorIndex::with_max_entries_for_test(100);
-    let seed: Vec<(String, Vec<f32>)> = (0..95_usize)
+    let seed: Vec<(String, Vec<f32>)> = (0..95_u16)
         .map(|i| {
             let mut v = vec![0.0_f32; 8];
-            v[i % 8] = 1.0 + (i as f32) * 0.001;
+            v[usize::from(i) % 8] = 1.0 + f32::from(i) * 0.001;
             (format!("seed-{i}"), make_embedding(&v))
         })
         .collect();
@@ -657,9 +659,9 @@ fn perf_p0_1_eviction_preserves_non_evicted_overflow_and_valid_ids_cache() {
     // Insert 11 new entries (95 + 11 = 106 > 105): batch-evicts seed-0..6,
     // while new-0..11 MUST remain in overflow AND valid_ids_cache must be
     // updated incrementally (never dropped to None).
-    for i in 0..11_usize {
+    for i in 0..11_u16 {
         let mut v = vec![0.0_f32; 8];
-        v[i % 8] = 1.0 + (i as f32) * 0.01;
+        v[usize::from(i) % 8] = 1.0 + f32::from(i) * 0.01;
         idx.insert(format!("new-{i}"), make_embedding(&v));
     }
 
@@ -684,5 +686,48 @@ fn perf_p0_1_eviction_preserves_non_evicted_overflow_and_valid_ids_cache() {
     assert!(
         !state.overflow.is_empty(),
         "eviction must preserve non-evicted overflow rows instead of calling overflow.clear()"
+    );
+}
+
+#[test]
+fn perf_p0_1_stale_rebuild_seq_is_rejected_and_does_not_regress_graph() {
+    let idx = VectorIndex::build(vec![
+        ("a".into(), make_embedding(&[1.0, 0.0, 0.0, 0.0])),
+        ("b".into(), make_embedding(&[0.0, 1.0, 0.0, 0.0])),
+    ]);
+    idx.insert("c".into(), make_embedding(&[0.0, 0.0, 1.0, 0.0]));
+    idx.rebuild();
+    idx.insert("d".into(), make_embedding(&[0.0, 0.0, 0.0, 1.0]));
+
+    let (active_seq, active_graph_max, epoch) = {
+        let st = idx.inner.lock().unwrap();
+        assert!(st.active_rebuild_seq >= 1);
+        (st.active_rebuild_seq, st.graph_max_seq_id, st.seq_epoch)
+    };
+
+    // Park a stale RebuildResult with rebuild_seq <= active_rebuild_seq and an
+    // older snapshot_max_seq_id (1 < active_graph_max).
+    {
+        let mut w = idx.warming.lock().unwrap();
+        *w = Some(RebuildResult {
+            hnsw: None,
+            snapshot_max_seq_id: 1,
+            seq_epoch: epoch,
+            rebuild_seq: active_seq,
+        });
+    }
+
+    assert!(
+        !idx.try_swap_warming(),
+        "stale rebuild_seq must be rejected without swapping"
+    );
+    let st = idx.inner.lock().unwrap();
+    assert_eq!(
+        st.graph_max_seq_id, active_graph_max,
+        "rejected stale rebuild must not regress graph_max_seq_id"
+    );
+    assert!(
+        st.overflow.iter().any(|e| e.id == "d"),
+        "rejected stale rebuild must not drain overflow"
     );
 }

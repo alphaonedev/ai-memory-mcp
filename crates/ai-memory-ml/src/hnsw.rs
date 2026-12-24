@@ -281,6 +281,12 @@ struct IndexState {
     /// [`VectorIndex::is_fully_searchable`] even across concurrent removes,
     /// evictions, and async-boot seeds.
     graph_max_seq_id: u64,
+    /// PERF-P0-1 (#10830, R1 fix) — monotonic counter stamped onto each
+    /// [`RebuildSnapshot`]. Prevents a preempted older rebuild from
+    /// overwriting a newer active graph or regressing `graph_max_seq_id`.
+    next_rebuild_seq: u64,
+    /// Highest `rebuild_seq` currently installed in `hnsw`.
+    active_rebuild_seq: u64,
 }
 
 /// One live entry stored in `IndexState::all_entries` / `overflow`, tagged with
@@ -359,9 +365,15 @@ impl VectorIndex {
 
         // #968 / PERF-P0-1 (#10830) — mutate state, apply hysteresis batch
         // eviction if `len > 1.05 * max_entries`, and capture any rebuild
-        // snapshot under ONE lock acquisition so we never spawn a pre-eviction
-        // build only to evict on the next line.
-        let (snapshot_for_rebuild, evicted_count_to_record): (Option<RebuildSnapshot>, u64) = {
+        // snapshot under ONE lock acquisition. Eviction warning logs, hook
+        // sink emission, and rate metrics run AFTER releasing `self.inner` so
+        // concurrent searches/writes never block behind 5,000+ tracing/sink
+        // calls.
+        let (snapshot_for_rebuild, evicted_ids, evicted_max_entries): (
+            Option<RebuildSnapshot>,
+            Vec<String>,
+            usize,
+        ) = {
             let mut state = match self.inner.lock() {
                 Ok(s) => s,
                 Err(poisoned) => poisoned.into_inner(),
@@ -430,7 +442,7 @@ impl VectorIndex {
             // rebuilds.
             let max_entries = state.max_entries;
             let high_water = eviction_high_water(max_entries);
-            let mut evicted_count = 0_u64;
+            let mut evicted_ids = Vec::new();
             if state.all_entries.len() > high_water {
                 let excess = state.all_entries.len() - max_entries;
                 // By pigeonhole principle, if `all_entries.len() == cache.len()`
@@ -441,10 +453,12 @@ impl VectorIndex {
                     .valid_ids_cache
                     .as_ref()
                     .is_some_and(|cache| state.all_entries.len() > cache.len());
-                let evicted: Vec<IndexedEntry> = state.all_entries.drain(..excess).collect();
-                let max_evicted_seq = evicted.last().map_or(0, |e| e.seq_id);
-                self.emit_eviction_warnings_and_events(&evicted, max_entries);
-                evicted_count = u64::try_from(excess).unwrap_or(u64::MAX);
+                let mut max_evicted_seq = 0_u64;
+                evicted_ids.reserve(excess);
+                for entry in state.all_entries.drain(..excess) {
+                    max_evicted_seq = entry.seq_id;
+                    evicted_ids.push(entry.id);
+                }
 
                 // Drop ONLY overflow entries that were actually evicted (whose
                 // `seq_id <= max_evicted_seq`). Newer, non-evicted overflow rows
@@ -460,8 +474,8 @@ impl VectorIndex {
                 if had_duplicates {
                     state.valid_ids_cache = None;
                 } else if let Some(ref mut cache) = state.valid_ids_cache {
-                    for entry in &evicted {
-                        cache.remove(entry.id.as_str());
+                    for evicted_id in &evicted_ids {
+                        cache.remove(evicted_id.as_str());
                     }
                 }
             }
@@ -469,7 +483,8 @@ impl VectorIndex {
             // #968 — async auto-rebuild when overflow reaches threshold OR a
             // batch eviction just dropped stale vectors. Only one background
             // build runs at a time (`rebuild_in_flight` CAS).
-            let should_rebuild = evicted_count > 0 || state.overflow.len() >= REBUILD_THRESHOLD;
+            let should_rebuild =
+                !evicted_ids.is_empty() || state.overflow.len() >= REBUILD_THRESHOLD;
             let snap = if should_rebuild
                 && self
                     .rebuild_in_flight
@@ -477,6 +492,8 @@ impl VectorIndex {
                     .is_ok()
             {
                 let snapshot_max_seq_id = state.all_entries.back().map_or(0, |e| e.seq_id);
+                let rebuild_seq = state.next_rebuild_seq;
+                state.next_rebuild_seq = state.next_rebuild_seq.saturating_add(1);
                 let entries: Vec<(String, Vec<f32>)> = state
                     .all_entries
                     .iter()
@@ -486,11 +503,12 @@ impl VectorIndex {
                     entries,
                     snapshot_max_seq_id,
                     seq_epoch: state.seq_epoch,
+                    rebuild_seq,
                 })
             } else {
                 None
             };
-            (snap, evicted_count)
+            (snap, evicted_ids, max_entries)
         };
         if let Some(snap) = snapshot_for_rebuild {
             // Spawn-and-forget. The handle is consumed inside the thread
@@ -498,8 +516,12 @@ impl VectorIndex {
             // a handle should use [`Self::rebuild_async`].
             let _ = self.spawn_rebuild(snap);
         }
-        if evicted_count_to_record > 0 {
-            eviction::record_eviction_metrics_and_rate(evicted_count_to_record);
+        if !evicted_ids.is_empty() {
+            // Emit warnings/hook events and update rolling metrics OUTSIDE
+            // `self.inner` so readers/writers never stall behind batch logging.
+            self.emit_eviction_warnings_and_events(&evicted_ids, evicted_max_entries);
+            let evicted_count = u64::try_from(evicted_ids.len()).unwrap_or(u64::MAX);
+            eviction::record_eviction_metrics_and_rate(evicted_count);
         }
     }
 
