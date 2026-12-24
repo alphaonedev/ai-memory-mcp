@@ -841,13 +841,41 @@ pub(super) async fn prepare_migration_lock_connection(
 /// envelope. That was near-unreachable when the only failure was a dead
 /// connection; a BOUNDED lock wait makes "prepared, then refused" an ordinary
 /// outcome, so the leak is closed here rather than left to widen.
-pub(super) async fn release_migration_advisory_lock(
-    mut conn: sqlx::pool::PoolConnection<sqlx::Postgres>,
-) {
-    let _ = sqlx::query(SQL_UNLOCK_ALL_ADVISORY_LOCKS)
-        .execute(&mut *conn)
-        .await;
-    close_timeout_relaxed_conn(conn).await;
+/// Either a pooled or standalone connection holding `MIGRATION_ADVISORY_LOCK_KEY`
+/// with relaxed timeouts (#3074 / #3519 / DATA-P0-3).
+pub(super) enum MigrationLockConn {
+    Pool(sqlx::pool::PoolConnection<sqlx::Postgres>),
+    Standalone(sqlx::PgConnection),
+}
+
+impl From<sqlx::pool::PoolConnection<sqlx::Postgres>> for MigrationLockConn {
+    fn from(c: sqlx::pool::PoolConnection<sqlx::Postgres>) -> Self {
+        Self::Pool(c)
+    }
+}
+
+impl From<sqlx::PgConnection> for MigrationLockConn {
+    fn from(c: sqlx::PgConnection) -> Self {
+        Self::Standalone(c)
+    }
+}
+
+pub(super) async fn release_migration_advisory_lock(conn: impl Into<MigrationLockConn>) {
+    match conn.into() {
+        MigrationLockConn::Pool(mut c) => {
+            let _ = sqlx::query(SQL_UNLOCK_ALL_ADVISORY_LOCKS)
+                .execute(&mut *c)
+                .await;
+            close_timeout_relaxed_conn(c).await;
+        }
+        MigrationLockConn::Standalone(mut c) => {
+            let _ = sqlx::query(SQL_UNLOCK_ALL_ADVISORY_LOCKS)
+                .execute(&mut c)
+                .await;
+            use sqlx::Connection as _;
+            let _ = c.close().await;
+        }
+    }
 }
 
 /// Issue an `ALTER TABLE ... ADD COLUMN` only when the column is not

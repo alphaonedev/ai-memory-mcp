@@ -275,6 +275,32 @@ impl PostgresStore {
             )
         })?;
 
+        // NHI-P0-2 (#10830) — stamp `revoked_at` + `compromised_from` on the
+        // predecessor's `agent_pubkey_history` row in the same atomic tx
+        // (columns are ensured at connect time under the bootstrap advisory lock).
+        if record.reason == LineageReason::Revocation {
+            let pred_canon = ai_memory_security::identity::keypair::canonical_public_base64(
+                &record.predecessor_pubkey_b64,
+            )
+            .map_err(|e| StoreError::IntegrityFailed {
+                detail: format!("canonicalize revoked predecessor pubkey: {e}"),
+            })?;
+            sqlx::query(
+                "UPDATE agent_pubkey_history \
+                 SET revoked_at = COALESCE(revoked_at, $3), \
+                     compromised_from = COALESCE(compromised_from, $4), \
+                     superseded_at = COALESCE(superseded_at, $3) \
+                 WHERE agent_id = $1 AND pubkey_b64 = $2",
+            )
+            .bind(agent_id)
+            .bind(&pred_canon)
+            .bind(&now_rfc)
+            .bind(&record.not_before)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("stamp revoked_at on agent_pubkey_history", e))?;
+        }
+
         // #10196/#10197: update the flat `_agents` row ONLY when the key
         // actually changed (`LineageKeySync::KeyWritten(cap)`). Same-key
         // genesis / self-succession (`KeyUnchanged`) records the lineage row

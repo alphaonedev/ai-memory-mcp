@@ -14,8 +14,13 @@
 pub(super) mod domain_tags {
     /// `memory_link` attestation (link `attest_level`).
     pub const LINK: &str = "ai-memory/link/v1";
-    /// Signed-write attestation (write `attest_level`).
+    /// Signed-write attestation (write `attest_level`, legacy v1 6-field map).
     pub const WRITE: &str = "ai-memory/write/v1";
+    /// S3-P0-3 (#10830) — signed-write attestation v2 covering all
+    /// security-critical memory attributes (`scope`, `tier`, `priority`,
+    /// `confidence`, `tags`, canonical user `metadata` hash, `expires_at`,
+    /// `source_uri`, `valid_from`, `valid_until`, `lifecycle_state`).
+    pub const WRITE_V2: &str = "ai-memory/write/v2";
     /// Persona-provenance attestation.
     pub const PERSONA: &str = "ai-memory/persona/v1";
     /// #3204 item 2 — signed inter-agent signal (`signals.signature`). Added

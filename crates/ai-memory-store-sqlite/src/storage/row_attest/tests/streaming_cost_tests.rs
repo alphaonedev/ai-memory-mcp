@@ -342,7 +342,7 @@ fn verify_refuses_a_read_that_skipped_a_table_10116() {
     assert_eq!(
         probe::run(&mut src, &ctx).map(|(r, _)| r),
         Err(SourceTestErr(
-            "row attestation read covered 14 of 18 rows".to_string(),
+            "row attestation read covered 24 of 28 rows".to_string(),
         ))
     );
 }
@@ -470,6 +470,7 @@ impl probe::Source for OneShotSource {
                 table: "memories".to_string(),
                 key: encode_key(spec, &cells),
                 digest: row_digest(spec, &cells),
+                v1_digest: None,
             });
         }
         Ok(())

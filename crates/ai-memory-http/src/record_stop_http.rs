@@ -24,7 +24,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::federation::rewind_intent::{
-    FleetRecordStopAction, SignedFleetRecordStop, record_outbound_fleet_record_stop,
+    FleetRecordStopAction, SignedFleetRecordStop, record_outbound_fleet_record_stop_sqlite,
 };
 use crate::handlers::identity_binding::IdentityHeaders;
 use crate::storage::record_stop::{SCOPE_RECORD_AND_READ_PLANE, SCOPE_RECORD_PLANE};
@@ -172,6 +172,35 @@ pub async fn handle_record_stop_http(
         SCOPE_RECORD_PLANE
     };
 
+    // `#10830` (`SEC-P0-1`) — validate fleet signing key availability BEFORE
+    // mutating local record-stop state so a missing key returns 500 with zero
+    // local side effects.
+    let fleet_signing = if body.fleet {
+        let origin_node_id = app.federation.as_ref().as_ref().map_or_else(
+            || crate::federation::identity::resolver::resolve_federation_identity(None),
+            |f| f.sender_agent_id.clone(),
+        );
+        let signing_key = app
+            .federation
+            .as_ref()
+            .as_ref()
+            .and_then(|f| f.signing_key.clone())
+            .or_else(|| {
+                crate::federation::rewind_intent::load_local_signing_key(&origin_node_id)
+                    .map(std::sync::Arc::new)
+            });
+        let Some(sk) = signing_key else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": "fleet record-stop requires a signing key"})),
+            )
+                .into_response();
+        };
+        Some((origin_node_id, sk))
+    } else {
+        None
+    };
+
     crate::governance::audit::record_decision(
         &caller,
         "allow",
@@ -218,27 +247,7 @@ pub async fn handle_record_stop_http(
         "fleet": body.fleet,
     });
 
-    if body.fleet {
-        let origin_node_id = app.federation.as_ref().as_ref().map_or_else(
-            || crate::federation::identity::resolver::resolve_federation_identity(None),
-            |f| f.sender_agent_id.clone(),
-        );
-        let signing_key = app
-            .federation
-            .as_ref()
-            .as_ref()
-            .and_then(|f| f.signing_key.clone())
-            .or_else(|| {
-                crate::federation::rewind_intent::load_local_signing_key(&origin_node_id)
-                    .map(std::sync::Arc::new)
-            });
-        let Some(sk) = signing_key else {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": "fleet record-stop requires a signing key"})),
-            )
-                .into_response();
-        };
+    if let Some((origin_node_id, sk)) = fleet_signing {
         let stop_action = if engage {
             FleetRecordStopAction::Engage
         } else {
@@ -254,7 +263,7 @@ pub async fn handle_record_stop_http(
                 .unwrap_or_else(|| "http admin record-stop".to_string()),
             origin_node_id,
         );
-        record_outbound_fleet_record_stop(signed.clone());
+        record_outbound_fleet_stop_durable(&app, &signed).await;
         if let Some(obj) = receipt.as_object_mut() {
             obj.insert("stop_id".to_string(), json!(signed.stop_id));
         }
@@ -270,4 +279,28 @@ pub async fn handle_record_stop_http(
     }
 
     Json(receipt).into_response()
+}
+
+async fn record_outbound_fleet_stop_durable(app: &AppState, stop: &SignedFleetRecordStop) {
+    #[cfg(feature = "sal-postgres")]
+    if matches!(app.storage_backend, StorageBackend::Postgres)
+        && let Some(pg) = app
+            .store
+            .as_any()
+            .downcast_ref::<crate::store::postgres::PostgresStore>()
+    {
+        if let Err(e) =
+            crate::federation::rewind_intent::record_outbound_fleet_record_stop_pg(pg.pool(), stop)
+                .await
+        {
+            const M_PG_REC: &str = "record-stop: failed to record outbound stop in pg ledger";
+            tracing::warn!(stop_id = %stop.stop_id, error = %e, "{M_PG_REC}");
+        }
+        return;
+    }
+    let lock = app.db.lock().await;
+    if let Err(e) = record_outbound_fleet_record_stop_sqlite(&lock.0, stop) {
+        const M_SQ_REC: &str = "record-stop: failed to record outbound stop in sqlite ledger";
+        tracing::warn!(stop_id = %stop.stop_id, error = %e, "{M_SQ_REC}");
+    }
 }

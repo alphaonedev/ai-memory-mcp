@@ -120,8 +120,9 @@ const SIGNED_TABLES: [(&str, &str); 6] = [
 ];
 
 /// Side tables with no signature column, attested row by row in
-/// `row_attestations` (#10040, 3-agent vote (71472661) V1-10040).
-const ROW_ATTESTED_TABLES: [&str; 13] = [
+/// `row_attestations` (#10040, 3-agent vote (71472661) V1-10040; expanded to
+/// 23 side tables in `#10830` `S3-P0-4`).
+const ROW_ATTESTED_TABLES: [&str; 23] = [
     "actions",
     "action_edges",
     "leases",
@@ -135,6 +136,16 @@ const ROW_ATTESTED_TABLES: [&str; 13] = [
     "memory_transcripts",
     "memory_transcript_links",
     "entity_aliases",
+    "memory_links",
+    "agent_api_keys",
+    "offloaded_blobs",
+    "governance_rules",
+    "agent_quotas",
+    "agent_pubkey_history",
+    "agent_subkey_certs",
+    "forget_tombstones",
+    "archived_memories",
+    "archived_memory_links",
 ];
 
 /// How a tool's stored writes are attested.
@@ -2324,22 +2335,70 @@ fn link_row(sb: &Sandbox, source: &str) -> String {
 fn edge_defects(require: &str) -> Vec<String> {
     let sb = Sandbox::new();
     let key = sb.bound_key_file();
+    let relation = "related_to";
+    // S3-P0-4 (#10830): `memory_links` is row-attested under `#10040`, so
+    // mutating an already-attested link behind the funnel is anti-laundering
+    // drift. Seed the pre-existing unsigned cases (`NoObserver`, `UnsignedOwn`)
+    // BEFORE `sb.start` arms the store (mirroring `unsigned_session_row_defects`).
+    let cli_store_id = |title: &str| -> String {
+        let out = sb.cli_ok(
+            AGENT,
+            &[
+                "store",
+                "-T",
+                title,
+                "-c",
+                &body(title),
+                "--namespace",
+                SEAL_NS_10012,
+                "--tier",
+                "mid",
+                "--json",
+            ],
+        );
+        let stored: Value = serde_json::from_str(&out).expect("store json");
+        stored["id"].as_str().expect("id").to_string()
+    };
+    let b_pre = cli_store_id("seal edge b pre 10012");
+    let a_no_observer = cli_store_id("seal edge NoObserver 10012");
+    let a_unsigned_own = cli_store_id("seal edge UnsignedOwn 10012");
+    {
+        let conn = sb.seed_conn();
+        for (src, obs) in [
+            (a_no_observer.as_str(), None),
+            (a_unsigned_own.as_str(), Some(AGENT)),
+        ] {
+            conn.execute(
+                "INSERT INTO memory_links \
+                 (source_id, target_id, relation, created_at, valid_from, observed_by, signature, attest_level) \
+                 VALUES (?1, ?2, ?3, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', ?4, NULL, 'unsigned')",
+                rusqlite::params![src, b_pre, relation, obs],
+            )
+            .expect("seed pre-existing unsigned link");
+        }
+    }
     let mut mcp = sb.start(require, &key);
     let strict = require == "1";
-    let b = store_id(&mut mcp, "seal edge b 10012");
-    let relation = "related_to";
+    let b_armed = store_id(&mut mcp, "seal edge b 10012");
     let mut defects = Vec::new();
     for seed in EdgeSeed::ALL_EDGE_SEEDS {
-        let a = store_id(&mut mcp, &format!("seal edge {seed:?} 10012"));
         let label = format!("REQUIRE={require} {seed:?}");
-        let (is_error, text) = mcp.call_raw(
-            "memory_link",
-            &json!({"source_id": a, "target_id": b, "relation": relation}),
-        );
-        assert!(!is_error, "{label} link: {text}");
-        if let Some(sql) = seed.sql() {
-            raw_write(&sb, sql, &a);
-        }
+        let (a, b) = match seed {
+            EdgeSeed::NoObserver => (a_no_observer.clone(), b_pre.clone()),
+            EdgeSeed::UnsignedOwn => (a_unsigned_own.clone(), b_pre.clone()),
+            EdgeSeed::Tampered | EdgeSeed::SignedForeign | EdgeSeed::Intact => {
+                let a = store_id(&mut mcp, &format!("seal edge {seed:?} 10012"));
+                let (is_error, text) = mcp.call_raw(
+                    "memory_link",
+                    &json!({"source_id": a, "target_id": b_armed, "relation": relation}),
+                );
+                assert!(!is_error, "{label} link: {text}");
+                if let Some(sql) = seed.sql() {
+                    raw_write(&sb, sql, &a);
+                }
+                (a, b_armed.clone())
+            }
+        };
         let before = link_row(&sb, &a);
         let (is_error, text) = mcp.call_raw(
             "memory_kg_invalidate",
@@ -2533,11 +2592,12 @@ fn smart_tier_defects(require: &str) -> Vec<String> {
         )
         .expect("queue pending reject")
     };
-    // (tool, args, the tables the call must change; empty: none). The
-    // `memories` snapshot keeps only the signed columns, so a change to the
-    // unsigned `tags` or `tier` columns is checked on its own below.
+    // (tool, args, the tables the call must change; empty: none). Under
+    // S3-P0-3 (`SignableWrite` v2), tags and tier are inside the signed
+    // envelope, so `memory_auto_tag` and `memory_pending_approve` re-seal
+    // `memories` and change its signed columns.
     let steps: [(&str, Value, &[&str]); 5] = [
-        ("memory_auto_tag", json!({"id": a}), &[]),
+        ("memory_auto_tag", json!({"id": a}), &["memories"]),
         (
             "memory_detect_contradiction",
             json!({"id_a": a, "id_b": b}),
@@ -2551,7 +2611,7 @@ fn smart_tier_defects(require: &str) -> Vec<String> {
         (
             "memory_pending_approve",
             json!({"id": promote_pending}),
-            &["pending_actions"],
+            &["memories", "pending_actions"],
         ),
         (
             "memory_pending_reject",

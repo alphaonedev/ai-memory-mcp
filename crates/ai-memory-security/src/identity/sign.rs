@@ -84,6 +84,7 @@ pub struct SignableLink<'a> {
 
 mod envelopes;
 mod primitives;
+mod write_v2_attrs;
 
 pub use envelopes::{
     SignableCheckpointResolution, SignableEpochManifest, SignablePersona, SignableRoutineFreeze,
@@ -94,6 +95,10 @@ pub use envelopes::{
     sign_transition, sign_write, verify_epoch,
 };
 use primitives::{canonical_cbor_map, domain_separation_pair, domain_tags, text_or_null};
+pub use write_v2_attrs::{
+    SignableWriteV2Attrs, canonical_cbor_write_v2_attrs, canonical_confidence_bits,
+    canonical_user_metadata_sha256, sign_write_v2,
+};
 
 /// RFC 8949 §4.2.1 deterministic CBOR encoding of the seven signable
 /// link fields.

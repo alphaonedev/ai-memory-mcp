@@ -59,10 +59,17 @@ pub fn set_lifecycle_state(
     // opens (and commits or rolls back) its own otherwise.
     super::in_write_txn(conn, || -> Result<bool> {
         // #1726 — read the current state (under the write lock) and validate.
-        let current: Option<String> = conn
-            .query_row(SQL_SELECT_LIFECYCLE_STATE_BY_ID, params![id], |r| r.get(0))
+        // S3-P0-3 (#10830) — also read metadata so a real lifecycle_state
+        // mutation invalidates any stale `agent_attested` / `write_signature`
+        // covering the previous lifecycle_state.
+        let current: Option<(String, String)> = conn
+            .query_row(
+                "SELECT lifecycle_state, metadata FROM memories WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?;
-        let Some(current_str) = current else {
+        let Some((current_str, current_meta_str)) = current else {
             return Ok(false);
         };
         let from = LifecycleState::from_str(&current_str).unwrap_or_default();
@@ -79,16 +86,45 @@ pub fn set_lifecycle_state(
             }
             .into());
         }
-        let n = conn.execute(
-            "UPDATE memories SET lifecycle_state = ?1, updated_at = ?2, version = MIN(version, 9223372036854775806) + 1 \
-             WHERE id = ?3 AND lifecycle_state = ?4",
-            params![
-                state.as_str(),
-                crate::models::write_clock::WriteClock::now()?.canonical(),
-                id,
-                current_str
-            ],
-        )?;
+        let meta_val: serde_json::Value =
+            serde_json::from_str(&current_meta_str).unwrap_or_else(|_| serde_json::json!({}));
+        let had_attest = meta_val
+            .get(crate::models::field_names::WRITE_SIGNATURE)
+            .is_some()
+            || meta_val
+                .get(crate::models::field_names::ATTEST_LEVEL)
+                .and_then(serde_json::Value::as_str)
+                == Some(crate::identity::verify::AttestLevel::AgentAttested.as_str());
+        let updated_meta = if had_attest {
+            let downgraded = crate::identity::attest::EntitledAttestation {
+                attest_level: Some(
+                    crate::identity::verify::AttestLevel::Claimed
+                        .as_str()
+                        .to_string(),
+                ),
+                write_signature: None,
+            };
+            crate::identity::attest::apply_entitled_attestation(&meta_val, &downgraded)
+                .and_then(|v| serde_json::to_string(&v).ok())
+        } else {
+            None
+        };
+        let now_str = crate::models::write_clock::WriteClock::now()?.canonical();
+        let n = if let Some(ref meta_json) = updated_meta {
+            conn.execute(
+                "UPDATE memories SET lifecycle_state = ?1, metadata = ?2, updated_at = ?3, \
+                 version = MIN(version, 9223372036854775806) + 1 \
+                 WHERE id = ?4 AND lifecycle_state = ?5",
+                params![state.as_str(), meta_json, now_str, id, current_str],
+            )?
+        } else {
+            conn.execute(
+                "UPDATE memories SET lifecycle_state = ?1, updated_at = ?2, \
+                 version = MIN(version, 9223372036854775806) + 1 \
+                 WHERE id = ?3 AND lifecycle_state = ?4",
+                params![state.as_str(), now_str, id, current_str],
+            )?
+        };
         if n == 0 {
             let moved_to: Option<String> = conn
                 .query_row(SQL_SELECT_LIFECYCLE_STATE_BY_ID, params![id], |r| r.get(0))

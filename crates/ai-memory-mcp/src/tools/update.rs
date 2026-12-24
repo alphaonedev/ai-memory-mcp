@@ -84,7 +84,7 @@ fn handle_update_inner(
     let source_uri = params["source_uri"].as_str();
     // v1.0.0 #1834 — opt-in claim-bitemporal valid_until patch (valid_from
     // immutable). Validated below before reaching storage.
-    let valid_until = params["valid_until"].as_str();
+    let valid_until = params[ai_memory_core::models::field_names::VALID_UNTIL].as_str();
     // v0.7.0 Provenance Gap 1 (#884) — optimistic-concurrency
     // `expected_version` param. When supplied + non-null, the
     // underlying storage::update_with_expected_version refuses the
@@ -144,7 +144,7 @@ fn handle_update_inner(
     // An explicit, non-parseable value is REJECTED here (naming the valid
     // set); the legality of a parseable transition (current → requested)
     // is enforced after the in-place update lands (below).
-    let lifecycle_state_req = params["lifecycle_state"].as_str();
+    let lifecycle_state_req = params[ai_memory_core::models::field_names::LIFECYCLE_STATE].as_str();
     validate::validate_lifecycle_state(lifecycle_state_req).map_err(|e| e.to_string())?;
     let requested_lifecycle = lifecycle_state_req.and_then(LifecycleState::from_str);
     // #1600 — resolve the caller agent id ONCE, up front: it feeds
@@ -370,9 +370,26 @@ fn handle_update_inner(
                 }));
             }
         }
-        // #10646 G-03b — enforce non-operator update caps & preserve corroboration metadata.
+        // #10646 G-03b + #10830 (`STD2-NHI-P0-1`) — enforce non-operator update
+        // caps, preserve corroboration on metadata-only patches, and reset
+        // corroboration to `Asserted` on any title/content/valid_until mutation.
         let is_operator = crate::identity::is_admin_agent(&agent_id);
-        let _ = crate::corroboration::apply_update_corroboration_policy(
+        let eff_title = title.unwrap_or(existing.title.as_str());
+        let eff_content = content.unwrap_or(existing.content.as_str());
+        let cur_vu_canon =
+            crate::validate::canonical_valid_time_opt(existing.valid_until.as_deref());
+        let req_vu_canon = crate::validate::canonical_valid_time_opt(valid_until);
+        let eff_valid_until = req_vu_canon.as_deref().or(cur_vu_canon.as_deref());
+        let substantive_change = eff_title != existing.title
+            || eff_content != existing.content
+            || (req_vu_canon.is_some() && req_vu_canon != cur_vu_canon);
+        let eff_sha = crate::corroboration::corroboration_content_sha256(
+            eff_title,
+            eff_content,
+            existing.valid_from.as_deref(),
+            eff_valid_until,
+        );
+        let _ = crate::corroboration::apply_update_corroboration_policy_with_mutation(
             Some(&existing.metadata),
             &mut tier,
             &mut priority,
@@ -380,6 +397,9 @@ fn handle_update_inner(
             &mut metadata,
             is_operator,
             crate::corroboration::active_corroboration_config(),
+            substantive_change,
+            Some(eff_sha),
+            Some(existing.version.saturating_add(1)),
         );
     }
 

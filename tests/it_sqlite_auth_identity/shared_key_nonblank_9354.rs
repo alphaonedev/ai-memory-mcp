@@ -124,7 +124,7 @@ const SRC_DIR: &str = "src";
 /// `ApiKeyState::key` are the accessor, the presence checks and unit-test
 /// asserts; the others are unrelated structs that merely name a field `key`.
 /// Number of allowlisted reads (asserted against the scan in s1).
-const ALLOWED_KEY_FIELD_READS_COUNT: usize = 65;
+const ALLOWED_KEY_FIELD_READS_COUNT: usize = 67;
 const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUNT] = [
     (
         "crates/ai-memory-http/src/transport.rs",
@@ -332,12 +332,12 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
         "unrelated: trust-anchor Ed25519 key",
     ),
     (
-        "crates/ai-memory-store-sqlite/src/storage/row_attest/mod.rs",
+        "crates/ai-memory-sal/src/row_attest/mod.rs",
         "&self.key",
         "unrelated: row-attestation table key",
     ),
     (
-        "crates/ai-memory-store-sqlite/src/storage/row_attest/mod.rs",
+        "crates/ai-memory-sal/src/row_attest/mod.rs",
         "for k in spec.key {",
         "unrelated: row-attestation table key",
     ),
@@ -367,22 +367,22 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
         "unrelated: row-attestation table key",
     ),
     (
-        "crates/ai-memory-store-sqlite/src/storage/row_attest/stream.rs",
+        "crates/ai-memory-sal/src/row_attest/stream.rs",
         "&& let Some(id) = (ctx.memory_id_of_key)(&row.key)",
         "unrelated: row-attestation stream key",
     ),
     (
-        "crates/ai-memory-store-sqlite/src/storage/row_attest/stream.rs",
-        "acc = acc_add(&acc, &acc_term(t, &row.key, &row.digest));",
+        "crates/ai-memory-sal/src/row_attest/stream.rs",
+        "acc = acc_add(&acc, &acc_term(t, &row.key, &effective_digest));",
         "unrelated: row-attestation stream key",
     ),
     (
-        "crates/ai-memory-store-sqlite/src/storage/row_attest/stream.rs",
+        "crates/ai-memory-sal/src/row_attest/stream.rs",
         "attested_acc = acc_add(&attested_acc, &acc_term(t, &row.key, &attested));",
         "unrelated: row-attestation stream key",
     ),
     (
-        "crates/ai-memory-store-sqlite/src/storage/row_attest/stream.rs",
+        "crates/ai-memory-sal/src/row_attest/stream.rs",
         "let latest = tr.keys.get_mut(row.key.as_slice()).map(|k| {",
         "unrelated: row-attestation stream key",
     ),
@@ -450,6 +450,16 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
         "crates/ai-memory-store-postgres/src/postgres/notify_dedup.rs",
         ".bind(d.key)",
         "unrelated: notify idempotency key",
+    ),
+    (
+        "crates/ai-memory-store-postgres/src/postgres/row_attest_pg.rs",
+        ".key",
+        "unrelated: postgres row-attestation table spec key",
+    ),
+    (
+        "crates/ai-memory-store-postgres/src/postgres/row_attest_pg.rs",
+        "if spec.key.len() != pk_vals.len() {",
+        "unrelated: postgres row-attestation pk column count check",
     ),
 ];
 /// Source type whose `key` field the ratchet guards (destructuring check).

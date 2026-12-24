@@ -1136,6 +1136,24 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "test drops/truncates in its own scratch database (#10021)",
     ),
     (
+        "crates/ai-memory-store-postgres/src/postgres/native_backup_10830_tests.rs",
+        "native_backup_restore_768d_roundtrip_and_384d_mismatch_refusal_10830",
+        1,
+        "test drops its own scratch databases (#10830)",
+    ),
+    (
+        "crates/ai-memory-store-postgres/src/postgres/row_attest_pg_tests.rs",
+        "pg_row_attestations_arm_guard_write_and_verify_10830",
+        1,
+        "test drops its own scratch schema (#10830)",
+    ),
+    (
+        "crates/ai-memory-store-postgres/src/postgres/row_attest_pg_tests.rs",
+        "pg_update_and_delete_cascade_recall_observations_verify_clean_10830",
+        1,
+        "test drops its own scratch schema (#10830)",
+    ),
+    (
         "tests/it_pg_pool_kg_engine/pg_promote_atomic_8890_4034.rs",
         "drop",
         1,

@@ -334,6 +334,13 @@ pub(super) struct TitleSlotHolder {
     pub(super) id: String,
     pub(super) version: i64,
     pub(super) admission: crate::models::TitleSlotAdmission,
+    pub(super) content: String,
+    pub(super) tier: Tier,
+    pub(super) priority: i32,
+    pub(super) confidence: f64,
+    pub(super) metadata: serde_json::Value,
+    pub(super) valid_from: Option<String>,
+    pub(super) valid_until: Option<String>,
 }
 
 /// The admission is decided by THE ONE two-axis predicate
@@ -349,7 +356,8 @@ pub(super) fn title_slot_holder(
     use rusqlite::OptionalExtension;
     conn.query_row(
         &format!(
-            "SELECT id, version, lifecycle_state, namespace, metadata FROM memories \
+            "SELECT id, version, lifecycle_state, namespace, metadata, content, tier, \
+                    priority, confidence, valid_from, valid_until FROM memories \
              WHERE title = ?1 AND namespace = ?2 AND {} LIMIT 1",
             crate::models::TITLE_SLOT_INDEX_PREDICATE
         ),
@@ -370,10 +378,18 @@ pub(super) fn title_slot_holder(
                 },
                 viewer,
             );
+            let tier_raw: String = r.get(6)?;
             Ok(TitleSlotHolder {
                 id,
                 version: r.get(1)?,
                 admission,
+                content: r.get(5)?,
+                tier: Tier::from_str(&tier_raw).unwrap_or(Tier::Mid),
+                priority: r.get(7)?,
+                confidence: r.get(8)?,
+                metadata,
+                valid_from: r.get(9)?,
+                valid_until: r.get(10)?,
             })
         },
     )

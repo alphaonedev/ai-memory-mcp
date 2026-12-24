@@ -361,13 +361,17 @@ pub fn build_full_envelope_audited(
     // SOURCE's witness-key enrolment (an operational concern) rather than
     // whether the EXPORTED signed rows re-verify at a destination. A broken
     // chain (interior delete / gap / truncation) still downgrades to L1.
-    let report = crate::signed_events::verify_audit_trail(conn, None, None)?;
-    let chain_ok = report.chain_intact
-        && report.sequence_gaps.is_empty()
-        && !matches!(
-            report.truncation,
-            crate::signed_events::TruncationCheck::Detected { .. }
-        );
+    let chain_ok = match crate::signed_events::verify_audit_trail(conn, None, None) {
+        Ok(report) => {
+            report.chain_intact
+                && report.sequence_gaps.is_empty()
+                && !matches!(
+                    report.truncation,
+                    crate::signed_events::TruncationCheck::Detected { .. }
+                )
+        }
+        Err(_) => false,
+    };
     let operator_anchored = crate::governance::rules_store::resolve_operator_pubkey().is_some();
 
     let signed_level = if chain_ok {

@@ -534,11 +534,137 @@ impl PostgresStore {
                     false,
                 )
                 .await?;
+                let pg_ra_rt = self.row_attest_runtime();
+                let (
+                    ra_old_mem,
+                    ra_old_links,
+                    ra_old_ns_meta,
+                    ra_old_recall_obs,
+                    ra_old_transcript_links,
+                ) = if pg_ra_rt.is_some() {
+                    Self::mark_tx_row_attest_armed(&mut tx).await?;
+                    let old_mem = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORIES,
+                        &[id],
+                    )
+                    .await?;
+                    let old_links = row_attest_pg::read_pg_rows_where_any_col_eq_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+                        &["source_id", "target_id"],
+                        id,
+                    )
+                    .await?;
+                    let old_ns = row_attest_pg::read_pg_rows_where_any_col_eq_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_NAMESPACE_META,
+                        &["standard_id"],
+                        id,
+                    )
+                    .await?;
+                    let old_recall_obs = row_attest_pg::read_pg_rows_where_any_col_eq_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_RECALL_OBSERVATIONS,
+                        &["memory_id", "consumed_by_memory_id"],
+                        id,
+                    )
+                    .await?;
+                    let old_transcript_links = row_attest_pg::read_pg_rows_where_any_col_eq_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORY_TRANSCRIPT_LINKS,
+                        &["memory_id"],
+                        id,
+                    )
+                    .await?;
+                    (
+                        old_mem,
+                        old_links,
+                        old_ns,
+                        old_recall_obs,
+                        old_transcript_links,
+                    )
+                } else {
+                    (None, Vec::new(), Vec::new(), Vec::new(), Vec::new())
+                };
                 let (rows, anchor) = pg_hard_delete_in_tx(&mut tx, id)
                     .await
                     .map_err(|e| to_store_err("delete", e))?;
                 if rows == 0 {
                     return Err(StoreError::NotFound { id: id.to_string() });
+                }
+                if let Some(ref rt) = pg_ra_rt {
+                    if let Some(ref old_m) = ra_old_mem {
+                        Self::attest_pg_row_delete_in_tx(
+                            rt,
+                            &mut tx,
+                            ai_memory_sal::row_attest::TABLE_MEMORIES,
+                            old_m,
+                        )
+                        .await?;
+                    }
+                    for old_l in &ra_old_links {
+                        Self::attest_pg_row_delete_in_tx(
+                            rt,
+                            &mut tx,
+                            ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+                            old_l,
+                        )
+                        .await?;
+                    }
+                    for old_obs in &ra_old_recall_obs {
+                        Self::attest_pg_row_delete_in_tx(
+                            rt,
+                            &mut tx,
+                            ai_memory_sal::row_attest::TABLE_RECALL_OBSERVATIONS,
+                            old_obs,
+                        )
+                        .await?;
+                    }
+                    for old_tl in &ra_old_transcript_links {
+                        Self::attest_pg_row_delete_in_tx(
+                            rt,
+                            &mut tx,
+                            ai_memory_sal::row_attest::TABLE_MEMORY_TRANSCRIPT_LINKS,
+                            old_tl,
+                        )
+                        .await?;
+                    }
+                    for old_n in &ra_old_ns_meta {
+                        if let Some(ai_memory_sal::row_attest::Cell::Text(ns_key)) = old_n.first()
+                            && let Some(new_n) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                                &mut tx,
+                                ai_memory_sal::row_attest::TABLE_NAMESPACE_META,
+                                &[ns_key.as_str()],
+                            )
+                            .await?
+                        {
+                            Self::attest_pg_row_upsert_in_tx(
+                                rt,
+                                &mut tx,
+                                ai_memory_sal::row_attest::TABLE_NAMESPACE_META,
+                                Some(old_n),
+                                &new_n,
+                            )
+                            .await?;
+                        }
+                    }
+                    if let Some(new_tomb) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_FORGET_TOMBSTONES,
+                        &[id],
+                    )
+                    .await?
+                    {
+                        Self::attest_pg_row_upsert_in_tx(
+                            rt,
+                            &mut tx,
+                            ai_memory_sal::row_attest::TABLE_FORGET_TOMBSTONES,
+                            None,
+                            &new_tomb,
+                        )
+                        .await?;
+                    }
                 }
                 pg_commit_and_emit(tx, anchor)
                     .await

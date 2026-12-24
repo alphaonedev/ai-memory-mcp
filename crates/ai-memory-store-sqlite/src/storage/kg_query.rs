@@ -479,137 +479,239 @@ pub fn kg_query(
         .unwrap_or(KG_QUERY_DEFAULT_LIMIT)
         .clamp(1, KG_QUERY_MAX_LIMIT);
 
-    // Build the per-hop predicate once; the anchor and recursive members
-    // both apply it to a row aliased `ml`. Bind values are appended in
-    // resolution order so positional placeholders line up.
-    let mut binds: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-    let mut hop_filter = String::new();
+    // #10830 (STD2-P0-2) — bounded O(V + E) level-by-level BFS replacing the
+    // exponential `UNION ALL` recursive CTE. Each reachable node is expanded at
+    // most once (preventing 2^N diamond blowup), capped at `LINEAGE_MAX_NODES`
+    // and `FIND_PATHS_MAX_PREFIXES` (failing closed with
+    // `StorageError::TraversalBudgetExceeded`).
+    const FRONTIER_CHUNK: usize = 300;
     let valid_time_fn = connection::SQL_FN_RFC3339_EPOCH_MICROS;
-    // #2266 — parse at comparison time so equivalent RFC3339 renderings map
-    // to the same instant while the H2-signed link bytes remain untouched.
-    if let Some(t) = valid_at {
-        hop_filter.push_str(&format!(
-            " AND {valid_time_fn}(ml.valid_from) IS NOT NULL \
-             AND {valid_time_fn}(ml.valid_from) <= {valid_time_fn}(?"
-        ));
-        binds.push(Box::new(t.to_string()));
-        hop_filter.push_str(&binds.len().to_string());
-        hop_filter.push(')');
-        hop_filter.push_str(&format!(
-            " AND (ml.valid_until IS NULL OR \
-             {valid_time_fn}(ml.valid_until) > {valid_time_fn}(?"
-        ));
-        binds.push(Box::new(t.to_string()));
-        hop_filter.push_str(&binds.len().to_string());
-        hop_filter.push(')');
-        hop_filter.push(')');
-    } else if !include_invalidated {
-        // "Current view" default — exclude edges that have been
-        // invalidated via memory_kg_invalidate (valid_until set in the
-        // past). NHI-P3-T7 regression: prior versions returned
-        // invalidated edges in default kg_query results.
-        // Caller can pass include_invalidated=true to opt in to the
-        // full-history view.
-        let now = chrono::Utc::now().timestamp_micros();
-        hop_filter.push_str(&format!(
-            " AND (ml.valid_until IS NULL OR {valid_time_fn}(ml.valid_until) > {now})"
-        ));
+    let now_micros = chrono::Utc::now().timestamp_micros();
+    let visible_states: std::collections::HashSet<&str> =
+        crate::models::memory::RECALL_VISIBLE_LIFECYCLE_STATES
+            .iter()
+            .map(crate::models::LifecycleState::as_str)
+            .collect();
+
+    struct RankedKgNode {
+        sort_ts: Option<i64>,
+        link_created_at: String,
+        node: KgQueryNode,
     }
-    if let Some(agents) = allowed_agents {
-        // Already short-circuited the empty case above.
-        hop_filter.push_str(" AND ml.observed_by IN (");
-        for (i, a) in agents.iter().enumerate() {
-            binds.push(Box::new(a.clone()));
-            if i > 0 {
-                hop_filter.push_str(", ");
-            }
-            hop_filter.push('?');
-            hop_filter.push_str(&binds.len().to_string());
+
+    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+    visited.insert(source_id.to_string());
+    // Map each frontier node to its canonical shortest path string from `source_id`.
+    let mut frontier: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    frontier.insert(source_id.to_string(), source_id.to_string());
+    let mut collected: Vec<RankedKgNode> = Vec::new();
+
+    for depth in 1..=max_depth {
+        if frontier.is_empty() {
+            break;
         }
-        hop_filter.push(')');
+        let frontier_ids: Vec<String> = frontier.keys().cloned().collect();
+        let mut next_frontier: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        // Within one BFS level, deduplicate by `(target_id, relation)` keeping
+        // the earliest/lexically-smallest arrival so multi-relation edges stay
+        // distinct while diamond fan-in collapses to O(V + E).
+        let mut level_rows: std::collections::HashMap<(String, String), RankedKgNode> =
+            std::collections::HashMap::new();
+
+        for chunk in frontier_ids.chunks(FRONTIER_CHUNK) {
+            let mut chunk_binds: Vec<String> = Vec::new();
+            let mut chunk_filter = String::new();
+            if let Some(t) = valid_at {
+                chunk_binds.push(t.to_string());
+                let p1 = chunk_binds.len();
+                chunk_binds.push(t.to_string());
+                let p2 = chunk_binds.len();
+                chunk_filter.push_str(&format!(
+                    " AND {valid_time_fn}(ml.valid_from) IS NOT NULL \
+                     AND {valid_time_fn}(ml.valid_from) <= {valid_time_fn}(?{p1}) \
+                     AND (ml.valid_until IS NULL OR {valid_time_fn}(ml.valid_until) > {valid_time_fn}(?{p2}))"
+                ));
+            } else if !include_invalidated {
+                chunk_filter.push_str(&format!(
+                    " AND (ml.valid_until IS NULL OR {valid_time_fn}(ml.valid_until) > {now_micros})"
+                ));
+            }
+            if let Some(agents) = allowed_agents {
+                chunk_filter.push_str(" AND ml.observed_by IN (");
+                for (i, a) in agents.iter().enumerate() {
+                    chunk_binds.push(a.clone());
+                    if i > 0 {
+                        chunk_filter.push_str(", ");
+                    }
+                    chunk_filter.push('?');
+                    chunk_filter.push_str(&chunk_binds.len().to_string());
+                }
+                chunk_filter.push(')');
+            }
+            let mut src_placeholders = String::new();
+            for (i, id) in chunk.iter().enumerate() {
+                chunk_binds.push(id.clone());
+                if i > 0 {
+                    src_placeholders.push_str(", ");
+                }
+                src_placeholders.push('?');
+                src_placeholders.push_str(&chunk_binds.len().to_string());
+            }
+
+            let step_limit = crate::models::vocab::FIND_PATHS_MAX_PREFIXES.saturating_add(1);
+            let sql = format!(
+                "SELECT ml.source_id, ml.target_id, ml.relation, ml.valid_from, ml.valid_until, \
+                        ml.observed_by, ml.created_at, \
+                        COALESCE({valid_time_fn}(ml.valid_from), {valid_time_fn}(ml.created_at)), \
+                        m.title, m.namespace, m.lifecycle_state \
+                 FROM memory_links ml \
+                 LEFT JOIN memories m ON m.id = ml.target_id \
+                 WHERE ml.source_id IN ({src_placeholders}){chunk_filter} \
+                 LIMIT {step_limit}"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let bind_refs: Vec<&dyn rusqlite::ToSql> = chunk_binds
+                .iter()
+                .map(|s| s as &dyn rusqlite::ToSql)
+                .collect();
+            let rows = stmt.query_map(rusqlite::params_from_iter(bind_refs), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, Option<i64>>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<String>>(9)?,
+                    row.get::<_, Option<String>>(10)?,
+                ))
+            })?;
+            let mut step_seen = 0usize;
+            for row in rows {
+                step_seen += 1;
+                if step_seen > crate::models::vocab::FIND_PATHS_MAX_PREFIXES {
+                    return Err(anyhow::Error::new(StorageError::TraversalBudgetExceeded));
+                }
+                let (
+                    edge_src,
+                    target_id,
+                    relation,
+                    valid_from,
+                    valid_until,
+                    observed_by,
+                    link_created_at,
+                    sort_ts,
+                    title,
+                    target_namespace,
+                    lifecycle_state,
+                ) = row?;
+                // At depth > 1, skip already-visited targets to prevent cycle
+                // blowup; at depth 1, allow a direct self-loop edge to be
+                // emitted once (legacy CTE parity) without re-expanding it.
+                if depth > 1 && visited.contains(&target_id) {
+                    continue;
+                }
+                let Some(parent_path) = frontier.get(&edge_src) else {
+                    continue;
+                };
+                let candidate_path = format!("{parent_path}->{target_id}");
+
+                let is_new_next = if visited.contains(&target_id) {
+                    false
+                } else {
+                    match next_frontier.get_mut(&target_id) {
+                        Some(existing_path) => {
+                            if candidate_path < *existing_path {
+                                *existing_path = candidate_path.clone();
+                            }
+                            false
+                        }
+                        None => {
+                            next_frontier.insert(target_id.clone(), candidate_path.clone());
+                            true
+                        }
+                    }
+                };
+                if is_new_next
+                    && visited
+                        .len()
+                        .saturating_add(next_frontier.len())
+                        .saturating_sub(1)
+                        > crate::models::vocab::LINEAGE_MAX_NODES
+                {
+                    return Err(anyhow::Error::new(StorageError::TraversalBudgetExceeded));
+                }
+
+                if let (Some(title), Some(target_namespace), Some(state)) =
+                    (title, target_namespace, lifecycle_state)
+                    && visible_states.contains(state.as_str())
+                {
+                    let ranked = RankedKgNode {
+                        sort_ts,
+                        link_created_at,
+                        node: KgQueryNode {
+                            target_id: target_id.clone(),
+                            relation: relation.clone(),
+                            valid_from,
+                            valid_until: canonical_valid_until_on_read(valid_until),
+                            observed_by,
+                            title,
+                            target_namespace,
+                            depth,
+                            path: candidate_path,
+                        },
+                    };
+                    let key = (target_id, relation);
+                    match level_rows.get_mut(&key) {
+                        Some(existing) => {
+                            let replace =
+                                (ranked.sort_ts, &ranked.link_created_at, &ranked.node.path)
+                                    < (
+                                        existing.sort_ts,
+                                        &existing.link_created_at,
+                                        &existing.node.path,
+                                    );
+                            if replace {
+                                *existing = ranked;
+                            }
+                        }
+                        None => {
+                            if collected.len().saturating_add(level_rows.len())
+                                >= crate::models::vocab::FIND_PATHS_MAX_PREFIXES
+                            {
+                                return Err(anyhow::Error::new(
+                                    StorageError::TraversalBudgetExceeded,
+                                ));
+                            }
+                            level_rows.insert(key, ranked);
+                        }
+                    }
+                }
+            }
+        }
+
+        for id in next_frontier.keys() {
+            visited.insert(id.clone());
+        }
+        collected.extend(level_rows.into_values());
+        frontier = next_frontier;
     }
 
-    // Anchor binds source_id, recursive member binds max_depth, final
-    // SELECT binds the row cap. Order matters — placeholders are
-    // resolved by the position they occupy in the assembled string.
-    binds.push(Box::new(source_id.to_string()));
-    let source_ph = binds.len();
-    binds.push(Box::new(i64::try_from(max_depth).unwrap_or(i64::MAX)));
-    let max_depth_ph = binds.len();
-    binds.push(Box::new(i64::try_from(cap).unwrap_or(i64::MAX)));
-    let limit_ph = binds.len();
-
-    // v0.7 AGE acceleration onramp (charter §"Stream C — KG Query Layer"
-    // bullet 4). The recursive CTE below is the v0.6.3 SQLite/Postgres
-    // implementation. When the v0.7 SAL ships with Apache AGE wired in,
-    // the equivalent property-graph query will look like:
-    //
-    //   MATCH (s {id: $source_id})-[r*1..$max_depth {valid_from <= $t,
-    //          observed_by IN $allowed_agents}]->(t)
-    //   WHERE NONE(n IN nodes(path) WHERE n.id = t.id)  -- cycle prune
-    //   RETURN t.id, last(r).relation, t.title, length(r) AS depth,
-    //          [n IN nodes(path) | n.id] AS path
-    //   ORDER BY depth, last(r).valid_from
-    //   LIMIT $limit
-    //
-    // Stub left here per charter intent so the v0.7 migration to AGE
-    // has a 1:1 reference query alongside the SQL implementation.
-
-    let sql = format!(
-        "WITH RECURSIVE traversal(\
-            target_id, relation, valid_from, valid_until, observed_by, \
-            link_created_at, depth, path\
-         ) AS (\
-            SELECT ml.target_id, ml.relation, ml.valid_from, ml.valid_until, \
-                   ml.observed_by, ml.created_at, 1, \
-                   json_array(ml.source_id, ml.target_id) \
-            FROM memory_links ml \
-            WHERE ml.source_id = ?{source_ph}{hop_filter} \
-            UNION ALL \
-            SELECT ml.target_id, ml.relation, ml.valid_from, ml.valid_until, \
-                   ml.observed_by, ml.created_at, t.depth + 1, \
-                   json_insert(t.path, '$[' || json_array_length(t.path) || ']', ml.target_id) \
-            FROM memory_links ml \
-            JOIN traversal t ON ml.source_id = t.target_id \
-            WHERE t.depth < ?{max_depth_ph} \
-              AND NOT EXISTS (SELECT 1 FROM json_each(t.path) WHERE value = ml.target_id)\
-              {hop_filter}\
-         ) \
-         SELECT t.target_id, t.relation, t.valid_from, t.valid_until, \
-                t.observed_by, m.title, m.namespace, t.depth, \
-                (SELECT group_concat(value, '->') FROM json_each(t.path)) AS path_str \
-         FROM traversal t \
-         JOIN memories m ON m.id = t.target_id \
-         WHERE 1=1 {lifecycle_vis} \
-         ORDER BY t.depth ASC, \
-                  COALESCE({valid_time_fn}(t.valid_from), {valid_time_fn}(t.link_created_at)) ASC, \
-                  t.link_created_at ASC, \
-                  t.target_id ASC, t.relation ASC, path_str ASC \
-         LIMIT ?{limit_ph}",
-        // v1.0.0 R19/A3 (#1948) — fail-closed lifecycle allow-list on the
-        // general KG graph traversal. (The lineage-DAG walk `lineage_traverse`
-        // deliberately does NOT filter — a Tombstoned ancestor is the point of
-        // a conserved lineage.)
-        lifecycle_vis = crate::models::lifecycle_visible_clause("m"),
-    );
-
-    let mut stmt = conn.prepare(&sql)?;
-    let bind_refs: Vec<&dyn rusqlite::ToSql> = binds.iter().map(AsRef::as_ref).collect();
-    let rows = stmt.query_map(rusqlite::params_from_iter(bind_refs), |row| {
-        let target_id: String = row.get(0)?;
-        let depth: i64 = row.get(7)?;
-        Ok(KgQueryNode {
-            target_id,
-            relation: row.get(1)?,
-            valid_from: row.get(2)?,
-            valid_until: canonical_valid_until_on_read(row.get(3)?),
-            observed_by: row.get(4)?,
-            title: row.get(5)?,
-            target_namespace: row.get(6)?,
-            depth: usize::try_from(depth).unwrap_or(0),
-            path: row.get(8)?,
-        })
-    })?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(Into::into)
+    collected.sort_by(|a, b| {
+        a.node
+            .depth
+            .cmp(&b.node.depth)
+            .then_with(|| a.sort_ts.cmp(&b.sort_ts))
+            .then_with(|| a.link_created_at.cmp(&b.link_created_at))
+            .then_with(|| a.node.target_id.cmp(&b.node.target_id))
+            .then_with(|| a.node.relation.cmp(&b.node.relation))
+            .then_with(|| a.node.path.cmp(&b.node.path))
+    });
+    collected.truncate(cap);
+    Ok(collected.into_iter().map(|r| r.node).collect())
 }

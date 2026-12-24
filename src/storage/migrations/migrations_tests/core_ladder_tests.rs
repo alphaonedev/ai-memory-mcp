@@ -320,7 +320,8 @@ fn v66_rebuild_preserves_governance_rules_and_accepts_escalate_severity() {
 
     // The pre-v66 governance_rules shape (3-value severity CHECK).
     conn.execute_batch(
-        "CREATE TABLE governance_rules (
+        "DROP TABLE IF EXISTS governance_rules;
+         CREATE TABLE governance_rules (
              id            TEXT PRIMARY KEY,
              kind          TEXT NOT NULL,
              matcher       TEXT NOT NULL,

@@ -61,7 +61,8 @@ pub fn strip_unproven_agent_pubkey_binding(mem: &mut Memory) -> bool {
 }
 
 pub use crate::identity::pubkey_version::{
-    select_agent_pubkey_version_at, select_agent_pubkey_versions_for_attestation,
+    SelectedAttestationKeys, select_agent_pubkey_version_at,
+    select_agent_pubkey_versions_for_attestation, select_agent_pubkey_versions_with_revocations,
 };
 
 /// Refuse a key-history transition whose wall-clock stamp would make the

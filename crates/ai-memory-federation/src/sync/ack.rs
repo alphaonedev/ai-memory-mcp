@@ -99,6 +99,13 @@ pub(crate) fn success_report_non_ack_reason(v: &serde_json::Value) -> Option<Str
             "peer 2xx but {skipped} item(s) skipped (refused/not applied by receiver)"
         )));
     }
+    let rewind_failed = count(crate::models::field_names::REWIND_INTENTS_FAILED);
+    let stops_failed = count(crate::models::field_names::FLEET_RECORD_STOPS_FAILED);
+    if rewind_failed > 0 || stops_failed > 0 {
+        return Some(crate::dlq_class::DlqErrorClass::Other.stamp(&format!(
+            "peer 2xx but fleet control actuation failed (rewinds={rewind_failed}, stops={stops_failed})"
+        )));
+    }
     None
 }
 

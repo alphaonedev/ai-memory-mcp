@@ -255,8 +255,12 @@ impl PostgresStore {
                     std::cmp::Ordering::Greater => true,
                     std::cmp::Ordering::Less => false,
                     std::cmp::Ordering::Equal => {
-                        self.lineage_would_close_cycle_pg(&link.source_id, &link.target_id)
-                            .await
+                        Self::lineage_would_close_cycle_pg_on(
+                            &mut *conn,
+                            &link.source_id,
+                            &link.target_id,
+                        )
+                        .await
                     }
                 };
                 if refuse {
@@ -276,11 +280,11 @@ impl PostgresStore {
         // Pass 1: cycle gate — only `reflects_on` participates in the
         // DAG invariant; the other relations may legally form cycles.
         if link.relation == ai_memory_core::models::MemoryLinkRelation::ReflectsOn {
-            let max_depth =
-                ai_memory_sal::MemoryStoreGovernance::resolve_governance_policy(self, &link_ns)
-                    .await?
-                    .unwrap_or_default()
-                    .effective_max_reflection_depth();
+            let max_depth = self
+                .resolve_governance_policy_on(&mut *conn, &link_ns)
+                .await?
+                .unwrap_or_default()
+                .effective_max_reflection_depth();
             let bound = ai_memory_core::kg::cycle_check::walk_bound(max_depth);
 
             let rows: Vec<(String, String)> = sqlx::query_as(
@@ -299,7 +303,7 @@ impl PostgresStore {
             .bind(&link.target_id)
             .bind(i64::from(bound))
             .bind(ai_memory_core::models::MemoryLinkRelation::ReflectsOn.as_str())
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *conn)
             .await
             .map_err(|e| to_store_err("cycle-check subgraph fetch", e))?;
 
@@ -416,7 +420,7 @@ impl PostgresStore {
             PgLinkWrite::Sign(keypair) => keypair,
             PgLinkWrite::Restore(..) => None,
         };
-        self.gate_record_stop().await?;
+        self.gate_record_stop_on(&mut **tx).await?;
         // #4210 — both endpoints in ascending id order BEFORE the gate's source
         // `FOR UPDATE` and the INSERT's FK key-share on the target.
         let ends = lock_order_4209::link_endpoint_locks(&link.source_id, &link.target_id);
@@ -717,6 +721,10 @@ impl PostgresStore {
             target_cid: target_cid.clone(),
             archived_at: None,
         };
+        let pg_ra_rt = self.row_attest_runtime();
+        if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(tx).await?;
+        }
         let insert_res = sqlx::query(
             "INSERT INTO memory_links
                  (source_id, target_id, relation, created_at, valid_from,
@@ -739,6 +747,24 @@ impl PostgresStore {
         .execute(&mut **tx)
         .await
         .map_err(|e| to_store_err("insert memory_link", e))?;
+        if insert_res.rows_affected() > 0
+            && let Some(ref rt) = pg_ra_rt
+            && let Some(new_link) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                tx,
+                ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+                &[&link.source_id, &link.target_id, link.relation.as_str()],
+            )
+            .await?
+        {
+            Self::attest_pg_row_upsert_in_tx(
+                rt,
+                tx,
+                ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+                None,
+                &new_link,
+            )
+            .await?;
+        }
         // #7095 — the `memory_link.created` audit row rides THIS tx, fail
         // closed, and runs BEFORE the AGE projection below (#7101: a
         // projection `SET LOCAL search_path` would move later statements out
@@ -1006,5 +1032,89 @@ impl PostgresStore {
                 .map_err(|e| to_store_err(&format!("read {end} cid"), e))?
                 .flatten(),
         )
+    }
+}
+
+#[cfg(test)]
+mod deadlock_10830_tests {
+    use super::*;
+
+    /// DATA-P0-3 (#10830) — `link_write_pg` holds an open `tx` across
+    /// `validate_link_pre_create_pg`. With `max_connections = 1`, any read
+    /// inside `validate_link_pre_create_pg` that borrows `&self.pool` instead
+    /// of `&mut *conn` self-deadlocks until `acquire_timeout`.
+    #[tokio::test]
+    async fn link_write_pg_does_not_self_deadlock_with_max_connections_1_10830() {
+        let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+            return;
+        };
+        let pool_cfg = PoolConfig {
+            max_connections: 1,
+            min_connections: 1,
+            acquire_timeout_secs: 2,
+        };
+        let store =
+            PostgresStore::connect_with_dim_and_timeout(&url, DEFAULT_EMBEDDING_DIM, 30, pool_cfg)
+                .await
+                .expect("connect max_connections=1");
+
+        let tag = uuid::Uuid::new_v4().to_string();
+        let src_id = format!("m-10830-src-{tag}");
+        let dst_id = format!("m-10830-dst-{tag}");
+        let ts = Utc::now();
+        for id in [&src_id, &dst_id] {
+            sqlx::query(
+                "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, \
+                 confidence, source, created_at, updated_at, metadata) \
+                 VALUES ($1, 'long', 'ns-10830', $2, 'body', '[]'::jsonb, 5, 1.0, 'test', \
+                         $3, $3, '{\"agent_id\":\"ai:tester-10830\"}'::jsonb)",
+            )
+            .bind(id)
+            .bind(format!("title-{id}"))
+            .bind(ts)
+            .execute(&store.pool)
+            .await
+            .expect("seed memory");
+        }
+
+        let ctx = CallerContext::for_agent("ai:tester-10830");
+        // 1. ReflectsOn exercises resolve_governance_policy + recursive CTE walk.
+        let reflects_link = MemoryLink {
+            source_id: src_id.clone(),
+            target_id: dst_id.clone(),
+            relation: ai_memory_core::models::MemoryLinkRelation::ReflectsOn,
+            created_at: String::new(),
+            signature: None,
+            valid_from: None,
+            valid_until: None,
+            observed_by: None,
+            attest_level: None,
+            source_cid: None,
+            target_cid: None,
+        };
+        store
+            .link_internal(&ctx, &reflects_link, None)
+            .await
+            .expect("ReflectsOn link must NOT self-deadlock on max_connections=1");
+
+        // 2. Equal-timestamp DerivedFrom exercises lineage_would_close_cycle_pg.
+        let derived_link = MemoryLink {
+            source_id: src_id,
+            target_id: dst_id,
+            relation: ai_memory_core::models::MemoryLinkRelation::DerivedFrom,
+            created_at: String::new(),
+            signature: None,
+            valid_from: None,
+            valid_until: None,
+            observed_by: None,
+            attest_level: None,
+            source_cid: None,
+            target_cid: None,
+        };
+        store
+            .link_internal(&ctx, &derived_link, None)
+            .await
+            .expect("equal-instant DerivedFrom link must NOT self-deadlock on max_connections=1");
     }
 }

@@ -1,19 +1,20 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-//! `#10646` `G-03b` — `POST /api/v1/memories/{id}/corroborate` HTTP surface.
+//! `#10646` `G-03b` / `#10830` (`STD2-NHI-P0-1`) — `POST /api/v1/memories/{id}/corroborate` HTTP surface.
 //!
 //! Full SQLite & PostgreSQL 19.0 parity:
-//! * Authenticated / attested caller identity required (refuses anonymous and
-//!   unauthenticated bare `X-Agent-Id` claims with `403 attested_identity_required`).
+//! * Key-bound or certificate-bound authenticated caller identity required
+//!   (refuses anonymous, shared-key, and self-asserted `X-Agent-Id` claims
+//!   with `403 attested_identity_required`).
 //! * Record-stop gated (`503 RECORD_STOPPED`).
 //! * Atomic metadata update + optional `related_to` evidence link + signed
 //!   `memory.corroborated` audit event inside one transaction on both backends.
-//! * `operator_endorsed` is derived solely from
-//!   [`crate::handlers::admin_role::is_admin_caller_trusted`], never from the
-//!   request body.
+//! * `operator_endorsed` is derived solely from a key-bound/certificate-bound
+//!   allowlisted admin principal, never from the request body or shared key.
+//! * `model_family` is derived server-side from enrolled `model_attestations`,
+//!   never trusted from the request body (body field validated for input safety).
 
-use crate::config::HttpIdentityMode;
 use crate::corroboration::{
     CorroborateInput, CorroborationError, CorroborationOutcome, active_corroboration_config,
     corroborate_sqlite,
@@ -73,8 +74,9 @@ fn refused_unauthenticated(reason: &'static str) -> Response {
         .into_response()
 }
 
-/// Resolve and authenticate the corroborating caller. Never blindly trusts an
-/// unauthenticated `X-Agent-Id` header.
+/// Resolve and authenticate the corroborating caller. Requires a key-bound
+/// or certificate-bound principal (`#10830` `STD2-NHI-P0-1`); shared transport
+/// API keys and self-asserted `X-Agent-Id` headers are unconditionally refused.
 fn resolve_authenticated_corroborator(
     app: &AppState,
     headers: &IdentityHeaders,
@@ -93,26 +95,8 @@ fn resolve_authenticated_corroborator(
         return Ok(caller);
     }
 
-    if !app.enrolled_agent_keys.snapshot().is_empty() {
-        return Err(refused_unauthenticated(
-            "per-agent api-keys are enrolled; corroboration requires a key-bound or certificate-bound principal",
-        ));
-    }
-
-    if app.http_identity_mode == HttpIdentityMode::Enforce {
-        return Err(refused_unauthenticated(
-            "attested identity enforcement is active; corroboration requires a key-bound principal",
-        ));
-    }
-
-    if crate::handlers::admin_role::request_authn_configured()
-        || crate::handlers::admin_role::admin_header_trust_enabled()
-    {
-        return Ok(caller);
-    }
-
     Err(refused_unauthenticated(
-        "corroboration refuses unauthenticated caller-identity claims; configure api_key, per-agent keys, or mTLS",
+        "corroboration requires a key-bound or certificate-bound principal; shared-key and self-asserted caller identity claims are refused",
     ))
 }
 
@@ -205,8 +189,11 @@ async fn corroborate_memory_write(
         Err(resp) => return resp,
     };
 
-    let operator_endorsed =
-        crate::handlers::admin_role::is_admin_caller_trusted(app, headers, &caller);
+    // #10830 (`STD2-NHI-P0-1`): `resolve_authenticated_corroborator` already
+    // proved `auth_level.is_key_bound()`. Re-check admin allowlist on the
+    // verified principal so shared-key / header-trust cannot mint endorsement.
+    let operator_endorsed = crate::handlers::admin_role::is_admin_caller(app, &caller)
+        && crate::handlers::admin_role::is_admin_caller_trusted(app, headers, &caller);
     let policy = active_corroboration_config();
 
     let input = CorroborateInput {

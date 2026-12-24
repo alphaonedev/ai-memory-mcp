@@ -3,7 +3,113 @@
 
 use super::*;
 
+const CTX_PARSE_URL: &str = "parse url";
+
+fn finish_store_options(
+    url: &str,
+    res: Result<PgConnectOptions, dsn::FlooredConnectError>,
+) -> StoreResult<PgConnectOptions> {
+    Ok(apply_default_statement_cache_capacity(
+        url,
+        res.map_err(|e| match e {
+            refused @ dsn::FlooredConnectError::Refused(_) => StoreError::InvalidInput {
+                detail: refused.to_string(),
+            },
+            // #1579 A3 (SECURITY) — the detail carries the allowlist
+            // rendering of the DSN and none of the driver's text
+            // (#3711 / #4934); it is safe to surface verbatim.
+            dsn::FlooredConnectError::Parse(detail) => StoreError::BackendUnavailable {
+                backend: "postgres".to_string(),
+                sqlstate: None,
+                detail: format!("{CTX_PARSE_URL}: {detail}"),
+            },
+            other => StoreError::InvalidInput {
+                detail: other.to_string(),
+            },
+        })?,
+    ))
+}
+
 impl PostgresStore {
+    /// Connect to an already-migrated PostgreSQL store WITHOUT running any
+    /// schema bootstrap, migration ladder, advisory lock, or write (`#4207` /
+    /// `DATA-P0-2`). Used by read-only operational commands such as
+    /// `ai-memory backup` and `ai-memory audit verify-rows --store-url` so they
+    /// never mutate or migrate a live primary.
+    ///
+    /// Still enforces the `#3705`/`#3866`/`#4333` TLS/DSN floor before opening
+    /// any socket, and sets `statement_timeout = 0` so long streaming dumps or
+    /// verifications never abort at 30s (`57014`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::InvalidInput`] on a refused DSN or
+    /// [`StoreError::BackendUnavailable`] if the server cannot be reached.
+    pub async fn connect_unmigrated(url: &str) -> StoreResult<Self> {
+        let options: PgConnectOptions =
+            finish_store_options(url, dsn::floored_connect_options(url))?;
+        let pool_config = PoolConfig {
+            max_connections: 4,
+            min_connections: 1,
+            acquire_timeout_secs: PoolConfig::default().acquire_timeout_secs,
+        };
+        let pool = PgPoolOptions::new()
+            .max_connections(pool_config.max_connections)
+            .min_connections(pool_config.min_connections)
+            .acquire_timeout(Duration::from_secs(pool_config.acquire_timeout_secs))
+            .after_connect(|conn, _meta| {
+                Box::pin(async move {
+                    use sqlx::Executor as _;
+                    conn.execute(
+                        "SET statement_timeout = 0; SET lock_timeout = 0; \
+                         SET default_transaction_read_only = on;",
+                    )
+                    .await?;
+                    Ok(())
+                })
+            })
+            .connect_with(options)
+            .await
+            .map_err(|e| StoreError::BackendUnavailable {
+                backend: "postgres".to_string(),
+                sqlstate: None,
+                detail: format!("connect (unmigrated): {e}"),
+            })?;
+
+        let has_schema_version: bool =
+            sqlx::query_scalar::<_, Option<String>>(SELECT_SCHEMA_VERSION_RELATION_SQL)
+                .fetch_one(&pool)
+                .await
+                .ok()
+                .flatten()
+                .is_some();
+        let observed_version: i64 = if has_schema_version {
+            sqlx::query_scalar(SELECT_SCHEMA_VERSION_BIGINT_SQL)
+                .fetch_one(&pool)
+                .await
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let kg_backend = detect_kg_backend(&pool).await;
+        Ok(Self {
+            pool,
+            kg_backend,
+            record_stop: ai_memory_sal::record_stop::RecordStopFlag::default(),
+            record_stop_refreshed_ms: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
+                record_stop_refresh_now_ms(),
+            )),
+            schema_observed: schema_live_5035::seed(observed_version),
+            embed_skip_amort: std::sync::Arc::new(
+                ai_memory_sal::sal_embed::EmbedSkipAmortisation::new(),
+            ),
+            age_session_ready: true,
+            age_graph_ensured: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            write_durability_cache: std::sync::Arc::new(tokio::sync::OnceCell::new()),
+            row_attest_runtime: std::sync::Arc::new(std::sync::RwLock::new(None)),
+        })
+    }
+
     /// Connect using a Postgres URL (e.g. `postgres://user:pass@host:5432/db`).
     /// Runs the bootstrap schema on the first connection acquired.
     ///
@@ -95,25 +201,8 @@ impl PostgresStore {
         // driver's "server does not support TLS" on the first connect.
         // #4333 — the floor and the DSN screen are ONE function shared with
         // every doctor / CLI probe (`dsn::floored_connect_options`).
-        let options: PgConnectOptions = apply_default_statement_cache_capacity(
-            url,
-            dsn::floored_connect_options(url).map_err(|e| match e {
-                refused @ dsn::FlooredConnectError::Refused(_) => StoreError::InvalidInput {
-                    detail: refused.to_string(),
-                },
-                // #1579 A3 (SECURITY) — the detail carries the allowlist
-                // rendering of the DSN and none of the driver's text
-                // (#3711 / #4934); it is safe to surface verbatim.
-                dsn::FlooredConnectError::Parse(detail) => StoreError::BackendUnavailable {
-                    backend: "postgres".to_string(),
-                    sqlstate: None,
-                    detail: format!("parse url: {detail}"),
-                },
-                other => StoreError::InvalidInput {
-                    detail: other.to_string(),
-                },
-            })?,
-        );
+        let options: PgConnectOptions =
+            finish_store_options(url, dsn::floored_connect_options(url))?;
         // v0.7.0 M4/M7 — `after_connect` hook fires the moment a new
         // connection is acquired. We use it to apply per-session
         // `statement_timeout` + `lock_timeout` so a runaway query
@@ -154,7 +243,7 @@ impl PostgresStore {
                         .await
                 })
             })
-            .connect_with(options)
+            .connect_with(options.clone())
             .await
             .map_err(|e| StoreError::BackendUnavailable {
                 backend: "postgres".to_string(),
@@ -162,52 +251,32 @@ impl PostgresStore {
                 detail: format!("connect: {e}"),
             })?;
 
-        // v0.7.0 ship-hardening: acquire MIGRATION_ADVISORY_LOCK_KEY
-        // across the entire bootstrap (INIT_SCHEMA + sanity checks +
-        // KG detection + migrate) so concurrent connect() callers on
-        // a fresh DB cannot race CREATE EXTENSION / CREATE INDEX /
-        // ADD CONSTRAINT statements. The legacy retry-on-race loop
-        // around INIT_SCHEMA (kept below as defense-in-depth) was
-        // insufficient under heavy parallel load — the LAN-parity
-        // audit on 2026-05-19 surfaced both "init schema: tuple
-        // concurrently updated" and "apply v32 ... constraint already
-        // exists" failures.
-        //
-        // The lock is held on a dedicated PoolConnection for the
-        // lifetime of the bootstrap; queue depth = other in-flight
-        // callers. Released explicitly via pg_advisory_unlock_all() +
-        // implicit drop. Reentrant within the same session, but we
-        // acquire ONCE here and switch the inner `store.migrate()`
-        // call to the lock-free `store.migrate_locked()` to avoid the
-        // second acquire-from-different-session that would deadlock.
-        let mut bootstrap_lock_conn =
-            pool.acquire()
+        // v0.7.0 ship-hardening / DATA-P0-3 (#10830): acquire
+        // MIGRATION_ADVISORY_LOCK_KEY on a dedicated standalone connection
+        // (outside `pool`) rather than borrowing from `pool`. Because
+        // `release_migration_advisory_lock` closes the relaxed connection
+        // anyway (#3074), keeping it outside `pool` also eliminates the
+        // `max_connections = 1` connect-time self-deadlock where the advisory
+        // lock held the pool's sole connection while bootstrap queries waited
+        // on `&pool`.
+        let mut bootstrap_lock_conn: sqlx::PgConnection = {
+            use sqlx::Connection as _;
+            let lock_options: PgConnectOptions =
+                finish_store_options(url, dsn::floored_connect_options(url))?;
+            sqlx::PgConnection::connect_with(&lock_options)
                 .await
                 .map_err(|e| StoreError::BackendUnavailable {
                     backend: "postgres".to_string(),
                     sqlstate: None,
                     detail: format!("acquire bootstrap lock connection: {e}"),
-                })?;
-        // v0.7.0 ship-hardening (2026-05-19, QC P0): the per-session
-        // statement_timeout=30s set in `after_connect` would abort a
-        // long-running statement on this connection. v1.0.0 #3519 turned the
-        // lock WAIT itself into a poll of short `pg_try_advisory_lock` probes
-        // — each its own statement, so a waiter never pins a snapshot for the
-        // holder's `CREATE INDEX CONCURRENTLY` to wait on — so the clearing is
-        // no longer what keeps the wait alive. It is KEPT deliberately: this
-        // is the connection an operator reaches for when debugging a stuck
-        // ladder, and clearing both keeps ONE relaxed-GUC posture (with its
-        // #3074 close-instead-of-return obligation) across the bootstrap and
-        // migrate twins.
+                })?
+        };
         if let Err(e) = prepare_migration_lock_connection(
             &mut bootstrap_lock_conn,
             MIGRATION_LOCK_SITE_BOOTSTRAP,
         )
         .await
         {
-            // #3074 — the GUC relaxations may already have applied, and a
-            // bounded wait makes this refusal an ordinary outcome; never leave
-            // a relaxed connection in the pool.
             release_migration_advisory_lock(bootstrap_lock_conn).await;
             return Err(e);
         }
@@ -669,6 +738,7 @@ impl PostgresStore {
                     std::sync::atomic::AtomicBool::new(age_graph_ready),
                 ),
                 write_durability_cache: std::sync::Arc::new(tokio::sync::OnceCell::new()),
+                row_attest_runtime: std::sync::Arc::new(std::sync::RwLock::new(None)),
             };
             // v1.0.0 #2445 — the ladder is skipped under the operator hatch for
             // the same reason the bootstrap is: the database is AHEAD, so there
@@ -682,6 +752,11 @@ impl PostgresStore {
                 // `Self::migrate` would cover the `ai-memory migrate` CLI and
                 // miss the daemon boot this issue is about.
                 store.migrate_locked_with_contention_retry().await?;
+                // NHI-P0-2 (#10830) — idempotently ensure `revoked_at` and
+                // `compromised_from` columns exist on `agent_pubkey_history` at
+                // connect time under the bootstrap advisory lock so runtime
+                // request transactions never execute DDL / ACCESS EXCLUSIVE locks.
+                store.ensure_pubkey_history_revocation_columns().await?;
                 // #9176 F6: the boot twin of the bind in `migrate`, under the
                 // bootstrap advisory lock, so a daemon opening a restored
                 // database re-mints its epoch (both call sites, per #2614).
@@ -720,9 +795,8 @@ impl PostgresStore {
         }
         .await;
 
-        // Always release the bootstrap advisory lock, even on the error path
-        // (see `release_migration_advisory_lock`: unlock-all, then the #3074
-        // close of the timeout-relaxed connection).
+        // Always release the bootstrap advisory lock and close the standalone
+        // timeout-relaxed connection, even on the error path (#3074).
         release_migration_advisory_lock(bootstrap_lock_conn).await;
 
         bootstrap_result

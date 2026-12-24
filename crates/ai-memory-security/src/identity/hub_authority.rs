@@ -67,6 +67,8 @@ mod tests {
             proof_nonce: Some("fixture".to_owned()),
             bound_at: "2026-09-04T11:00:00Z".to_owned(),
             superseded_at: None,
+            revoked_at: None,
+            compromised_from: None,
         }
     }
 

@@ -287,7 +287,7 @@ schema_version = 2          # shape MARKER, not a parser selector: omitted/1 =
                             # mixed-legacy-field warning (see below)
 
 # Postgres connection-pool + query bounds (resolved by AppConfig::resolve_pg_pool).
-postgres_pool_max_connections   = 16    # env: AI_MEMORY_PG_POOL_MAX
+postgres_pool_max_connections   = 32    # env: AI_MEMORY_PG_POOL_MAX (default: clamp(cores * 4, 32, 128))
 postgres_pool_min_connections   = 2     # env: AI_MEMORY_PG_POOL_MIN
 postgres_acquire_timeout_secs   = 30    # env: AI_MEMORY_PG_ACQUIRE_TIMEOUT_SECS
 postgres_statement_timeout_secs = 30    # after_connect SET statement_timeout; 0 = disable

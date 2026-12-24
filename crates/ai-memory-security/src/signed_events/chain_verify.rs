@@ -4,10 +4,8 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 
-use super::canonical::{SignedEvent, ZERO_HASH, canonical_chain_bytes};
-use super::row_signature::{
-    RowSignatureVerdict, SignatureFailure, classify_row_signature, resolve_sqlite_legacy_cutoff,
-};
+use super::canonical::{SignedEvent, ZERO_HASH, canonical_chain_bytes, canonical_chain_bytes_v2};
+use super::row_signature::{RowSignatureVerdict, SignatureFailure, resolve_sqlite_legacy_cutoff};
 
 /// #10802 — structured diagnostic for one failing row in [`ChainVerificationReport`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,20 +71,42 @@ pub fn verify_chain(
     since_sequence: Option<i64>,
     audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
 ) -> Result<ChainVerificationReport> {
+    if let Some(since) = since_sequence
+        && since < 0
+    {
+        anyhow::bail!("verify_chain: negative --since sequence ({since}) is invalid");
+    }
     let lower = since_sequence.unwrap_or(0);
+
+    // S3-P0-2 (#10830) — reject any row with NULL or <= 0 sequence instead of
+    // silently hiding it behind `WHERE COALESCE(sequence, 0) > 0`.
+    let (bad_seq_count, bad_seq_sample): (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(MIN(sequence), 0) \
+             FROM signed_events \
+             WHERE sequence IS NULL OR sequence <= 0",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .context("verify_chain: check for NULL or non-positive sequence rows")?;
+
     let mut stmt = conn
         .prepare(
             "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                    timestamp, prev_hash, COALESCE(sequence, 0), cause_hash \
+                    timestamp, prev_hash, sequence, cause_hash \
              FROM signed_events \
-             WHERE COALESCE(sequence, 0) > ?1 \
-             ORDER BY COALESCE(sequence, 0) ASC",
+             WHERE sequence IS NOT NULL AND sequence > ?1 \
+             ORDER BY sequence ASC",
         )
         .context("verify_chain: prepare")?;
     let mut rows = stmt.query(params![lower]).context("verify_chain: query")?;
 
     let mut rows_checked: u64 = 0;
-    let mut chain_break: Option<i64> = None;
+    let mut chain_break: Option<i64> = if bad_seq_count > 0 {
+        Some(bad_seq_sample)
+    } else {
+        None
+    };
     // v0.7.0 #1071 (SR-2 #1, HIGH) — actually walk Ed25519 signatures.
     // Resolved once outside the loop so we don't re-lock the OnceLock
     // per row. Returns `None` when the daemon process has no audit
@@ -105,15 +125,12 @@ pub fn verify_chain(
     let in_process: Option<ed25519_dalek::VerifyingKey> =
         crate::governance::audit::resolve_daemon_verifying_key();
     let verifier: Option<&ed25519_dalek::VerifyingKey> = audit_pubkey.or(in_process.as_ref());
-    // v0.9.0 G9 (#1826) — recorder K1 pin authority. When enrolled, a
-    // `recorder_signed` row is verified against THIS pubkey over the
-    // domain-separated preimage (never the daemon key), and a `daemon_signed`
-    // governance row is demoted (C2). When unenrolled, recorder rows are
-    // withheld/skipped (C6) rather than false-failed by the daemon verifier.
+    // v0.9.0 G9 (#1826) / S3-P0-2 (#10830) — recorder K1 pin authority.
+    // Fail closed when AI_MEMORY_RECORDER_PUBKEY is configured but malformed
+    // (never swallow load errors into None via `.ok().flatten()`).
     let recorder_verifier: Option<ed25519_dalek::VerifyingKey> =
         crate::governance::audit::load_enrolled_recorder_pubkey()
-            .ok()
-            .flatten();
+            .context("verify_chain: load enrolled recorder pubkey")?;
     // #10684 — operator pubkey authority (`AI_MEMORY_OPERATOR_PUBKEY` or
     // `operator.key.pub` in the key dir). Resolved once per walk so
     // `operator_signed` rows verify against the operator key instead of
@@ -132,17 +149,20 @@ pub fn verify_chain(
     let mut agent_signature_defects: Vec<(i64, SignatureFailure)> = Vec::new();
 
     let mut expected_seq = lower + 1;
-    let mut prev_canonical_hash: [u8; 32] = ZERO_HASH;
+    let mut prev_canonical_hash_v2: [u8; 32] = ZERO_HASH;
+    let mut prev_canonical_hash_v1: [u8; 32] = ZERO_HASH;
+    let mut seen_v2_link = false;
     // When resuming with `since_sequence`, the prior row's canonical
     // hash must be recomputed from the row immediately before `lower`
-    // so the chain check at `lower + 1` lines up.
+    // so the chain check at `lower + 1` lines up. S3-P0-2 (#10830):
+    // refuse (fail closed) if the requested `--since` boundary row is missing.
     if lower > 0 {
         let mut head_stmt = conn
             .prepare(
                 "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                        timestamp, COALESCE(sequence, 0), cause_hash \
+                        timestamp, sequence, cause_hash, prev_hash \
                  FROM signed_events \
-                 WHERE COALESCE(sequence, 0) = ?1",
+                 WHERE sequence = ?1",
             )
             .context("verify_chain: prepare head")?;
         let head: Option<SignedEvent> = head_stmt
@@ -159,18 +179,63 @@ pub fn verify_chain(
                     // v73: include the resume-boundary row's cause so the
                     // first in-window row's prev_hash lines up.
                     cause_hash: row.get::<_, Option<Vec<u8>>>(8)?,
-                    prev_hash: Vec::new(),
+                    // S3-P0-1: include prev_hash for v2 transitive chaining.
+                    prev_hash: row.get::<_, Option<Vec<u8>>>(9)?.unwrap_or_default(),
                 })
             })
             .context("verify_chain: head query")?
             .next()
             .transpose()
             .context("verify_chain: head collect")?;
-        if let Some(h) = head {
-            let canon = canonical_chain_bytes(&h);
-            let mut hasher = Sha256::new();
-            hasher.update(&canon);
-            prev_canonical_hash.copy_from_slice(&hasher.finalize());
+        let Some(h) = head else {
+            anyhow::bail!(
+                "verify_chain: missing --since boundary row at sequence={lower}; \
+                 cannot anchor chain verification"
+            );
+        };
+        let mut h2 = Sha256::new();
+        h2.update(canonical_chain_bytes_v2(&h));
+        prev_canonical_hash_v2.copy_from_slice(&h2.finalize());
+        let mut h1 = Sha256::new();
+        h1.update(canonical_chain_bytes(&h));
+        prev_canonical_hash_v1.copy_from_slice(&h1.finalize());
+
+        // S3-P0-1 (#10830) — seed `seen_v2_link` for windowed `--since` walks so
+        // an attacker cannot hide a v2->v1 downgrade at `lower + 1` behind a
+        // windowed resume. Inspect row `lower`'s v2 daemon signature form AND
+        // (when `lower > 1`) row `lower`'s `prev_hash` against `lower - 1`.
+        if let Some(vk) = verifier
+            && super::legacy_cutoff::is_v2_daemon_row_signature(vk, &h)
+        {
+            seen_v2_link = true;
+        }
+        if !seen_v2_link
+            && lower > 1
+            && let Some(prev_h) = head_stmt
+                .query_map(params![lower - 1], |row| {
+                    Ok(SignedEvent {
+                        id: row.get(0)?,
+                        agent_id: row.get(1)?,
+                        event_type: row.get(2)?,
+                        payload_hash: row.get(3)?,
+                        signature: row.get(4)?,
+                        attest_level: row.get(5)?,
+                        timestamp: row.get(6)?,
+                        sequence: row.get(7)?,
+                        cause_hash: row.get::<_, Option<Vec<u8>>>(8)?,
+                        prev_hash: row.get::<_, Option<Vec<u8>>>(9)?.unwrap_or_default(),
+                    })
+                })
+                .context("verify_chain: pre-boundary query")?
+                .next()
+                .transpose()
+                .context("verify_chain: pre-boundary collect")?
+        {
+            let mut ph2 = Sha256::new();
+            ph2.update(canonical_chain_bytes_v2(&prev_h));
+            if h.prev_hash.as_slice() == ph2.finalize().as_slice() {
+                seen_v2_link = true;
+            }
         }
     }
 
@@ -205,24 +270,40 @@ pub fn verify_chain(
             expected_seq = event.sequence;
         }
 
-        // (2) prev_hash chain.
-        if event.prev_hash.len() != 32 || event.prev_hash != prev_canonical_hash {
-            if chain_break.is_none() {
-                chain_break = Some(event.sequence);
-            }
+        // (2) prev_hash chain (S3-P0-1: transitive v2 with monotonic
+        // backward-verifying v1 support — never allows a v2->v1 downgrade).
+        let link_ok = if event.prev_hash.len() != 32 {
+            false
+        } else if event.sequence == 1 && lower == 0 {
+            event.prev_hash.as_slice() == ZERO_HASH.as_slice()
+        } else if event.prev_hash.as_slice() == prev_canonical_hash_v2.as_slice() {
+            seen_v2_link = true;
+            true
+        } else {
+            !seen_v2_link && event.prev_hash.as_slice() == prev_canonical_hash_v1.as_slice()
+        };
+        if !link_ok && chain_break.is_none() {
+            chain_break = Some(event.sequence);
         }
 
-        // (3) v0.7.0 #1071 / v0.9.0 G9 (#1826) — per-row Ed25519 verification,
-        // via the SHARED [`classify_row_signature`] so the sqlite walk here and
-        // the postgres verify twin (C7) surface IDENTICAL signature_failures +
-        // role_separation_failures (K3 parity). A signature failure is disjoint
-        // from a chain break by design (per-row forgery vs substrate tamper).
-        let rv = classify_row_signature(
+        if let Some(vk) = verifier
+            && super::legacy_cutoff::is_v2_daemon_row_signature(vk, &event)
+        {
+            seen_v2_link = true;
+        }
+
+        // (3) v0.7.0 #1071 / v0.9.0 G9 (#1826) / S3-P0-1 (#10830) — per-row
+        // Ed25519 verification via the SHARED [`classify_row_signature_v2`] so
+        // the sqlite walk and the postgres verify twin surface IDENTICAL
+        // signature_failures + role_separation_failures and reject v1 daemon
+        // signature downgrades once v2 is active.
+        let rv = super::row_signature::classify_row_signature_v2(
             &event,
             verifier,
             recorder_verifier.as_ref(),
             operator_verifier.as_ref(),
             &cutoff,
+            seen_v2_link,
         );
         if rv.is_verified() {
             rows_positively_verified += 1;
@@ -249,11 +330,14 @@ pub fn verify_chain(
             agent_signature_defects.push((event.sequence, f));
         }
 
-        // Recompute the canonical hash for the NEXT iteration.
-        let canon = canonical_chain_bytes(&event);
-        let mut hasher = Sha256::new();
-        hasher.update(&canon);
-        prev_canonical_hash.copy_from_slice(&hasher.finalize());
+        // Recompute both v2 (transitive) and v1 (legacy) canonical hashes for
+        // the NEXT iteration.
+        let mut h2 = Sha256::new();
+        h2.update(canonical_chain_bytes_v2(&event));
+        prev_canonical_hash_v2.copy_from_slice(&h2.finalize());
+        let mut h1 = Sha256::new();
+        h1.update(canonical_chain_bytes(&event));
+        prev_canonical_hash_v1.copy_from_slice(&h1.finalize());
 
         expected_seq += 1;
     }

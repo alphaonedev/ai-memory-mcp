@@ -58,7 +58,10 @@ fn seed_memory_with_confidence(conn: &rusqlite::Connection, id: &str, conf: f64)
     let now = chrono::Utc::now().to_rfc3339();
     let mem = Memory {
         id: id.to_string(),
-        tier: ai_memory::models::Tier::Long,
+        // NHI-P0-1 (#10830): Tier::Long is exempt from confidence decay, so
+        // use Tier::Mid here so `apply_decay_touch` genuinely executes the
+        // non-version-bumping UPDATE path under test.
+        tier: ai_memory::models::Tier::Mid,
         namespace: "1036/decay-pin".to_string(),
         title: format!("decay-{id}"),
         content: "decay-pin fixture".to_string(),
@@ -99,8 +102,13 @@ fn confidence_decay_does_not_bump_version_1036() {
     )
     .unwrap();
 
-    // Drive the production decay path via the public entry point.
-    let _ = ai_memory::confidence::decay::apply_decay_touch(&conn, &seeded.id);
+    // Drive the production decay path via the public entry point and assert
+    // the UPDATE actually executed.
+    assert!(
+        ai_memory::confidence::decay::apply_decay_touch(&conn, &seeded.id)
+            .expect("apply_decay_touch"),
+        "#1036: Mid-tier backdated row must execute the decay UPDATE"
+    );
 
     // Read the row back and assert version is UNCHANGED.
     let after: Memory = db::get(&conn, &seeded.id)
@@ -112,12 +120,9 @@ fn confidence_decay_does_not_bump_version_1036() {
          pre={}, post={}",
         seeded.version, after.version
     );
-    // Confidence should have decreased (or stayed equal — depends on
-    // whether the sweep was 'due'). Pin: confidence is still <=
-    // the original.
     assert!(
-        after.confidence <= seeded.confidence,
-        "#1036: confidence decay MUST be monotonic non-increasing; \
+        after.confidence < seeded.confidence,
+        "#1036: 30-day-old Mid-tier row must strictly decay; \
          pre={}, post={}",
         seeded.confidence,
         after.confidence

@@ -575,3 +575,155 @@ fn redact_before_sign_is_noop_on_clean_content_1801() {
     assert_eq!(m.content, mem.content, "clean content is left untouched");
     assert_eq!(m.title, mem.title);
 }
+
+#[test]
+fn s3_p0_3_sign_memory_write_covers_all_security_attributes() {
+    let kp = keypair::generate("ai:alice").unwrap();
+    let mut base = make_memory("critical production decision");
+    base.metadata = serde_json::json!({"scope": "private", "policy": "strict"});
+    base.tags = vec!["prod".to_string()];
+    base.expires_at = Some("2026-12-31T00:00:00+00:00".to_string());
+    base.source_uri = Some("https://internal.example/doc/1".to_string());
+    base.valid_from = Some("2026-06-01T00:00:00+00:00".to_string());
+    base.valid_until = Some("2026-12-01T00:00:00+00:00".to_string());
+    let sig = sign_memory_write(&kp, &base, "ai:alice").unwrap();
+    let pk = kp.public_base64();
+
+    // Unmodified memory verifies cleanly.
+    assert_eq!(
+        resolve_write_attest_level(&base, "ai:alice", Some(&pk), Some(&sig), true).unwrap(),
+        AttestLevel::AgentAttested
+    );
+
+    // Mutating ANY of the 11 security-critical attributes MUST fail verification.
+    let mutations: [(&str, Box<dyn FnOnce(&mut Memory)>); 11] = [
+        (
+            "scope",
+            Box::new(|m| {
+                m.metadata["scope"] = serde_json::json!("global");
+            }),
+        ),
+        ("tier", Box::new(|m| m.tier = Tier::Long)),
+        ("priority", Box::new(|m| m.priority = 10)),
+        ("confidence", Box::new(|m| m.confidence = 0.25)),
+        ("tags", Box::new(|m| m.tags.push("injected".to_string()))),
+        (
+            "user_metadata",
+            Box::new(|m| {
+                m.metadata["policy"] = serde_json::json!("bypassed");
+            }),
+        ),
+        ("expires_at", Box::new(|m| m.expires_at = None)),
+        (
+            "source_uri",
+            Box::new(|m| m.source_uri = Some("https://evil.example/".to_string())),
+        ),
+        ("valid_from", Box::new(|m| m.valid_from = None)),
+        ("valid_until", Box::new(|m| m.valid_until = None)),
+        (
+            "lifecycle_state",
+            Box::new(|m| m.lifecycle_state = crate::models::LifecycleState::Quarantined),
+        ),
+    ];
+
+    for (label, mutate) in mutations {
+        let mut tampered = base.clone();
+        mutate(&mut tampered);
+        let err = resolve_write_attest_level(&tampered, "ai:alice", Some(&pk), Some(&sig), true)
+            .expect_err(&format!(
+                "S3-P0-3: mutating `{label}` must invalidate SignableWrite v2 signature"
+            ));
+        assert!(
+            err.to_string().contains("forged")
+                || err.to_string().contains("signature")
+                || err.to_string().contains("attestation failed"),
+            "S3-P0-3 `{label}` expected forged-signature error, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn s3_p0_3_short_mid_default_ttl_and_non_z_offsets_round_trip() {
+    let kp = keypair::generate("ai:bob").expect("keypair");
+    let pk = kp.public_base64();
+    let created = now_attestable_rfc3339();
+    let mem = Memory {
+        id: "m-s3-p0-3-ttl".to_string(),
+        namespace: "team/alpha".to_string(),
+        title: "short ttl default".to_string(),
+        content: "signed before storage backfills effective_expires_at".to_string(),
+        memory_kind: MemoryKind::default(),
+        tier: Tier::Short,
+        expires_at: None,
+        valid_from: Some("2026-06-01T12:00:00Z".to_string()),
+        valid_until: Some("2026-07-01T12:00:00-02:00".to_string()),
+        created_at: created,
+        metadata: serde_json::json!({"agent_id": "ai:bob"}),
+        ..Memory::default()
+    };
+    let sig = sign_memory_write(&kp, &mem, "ai:bob").expect("sign short-tier memory");
+
+    // Simulate DB persistence: storage backfills `effective_expires_at()` and
+    // canonicalizes `valid_from` / `valid_until` to `+00:00` UTC.
+    let mut persisted = mem.clone();
+    persisted.expires_at = mem.effective_expires_at();
+    persisted.valid_from = crate::validate::canonical_valid_time_opt(mem.valid_from.as_deref());
+    persisted.valid_until = crate::validate::canonical_valid_time_opt(mem.valid_until.as_deref());
+    assert!(persisted.expires_at.is_some());
+
+    let level = resolve_write_attest_level(&persisted, "ai:bob", Some(&pk), Some(&sig), true)
+        .expect("persisted short-tier row with backfilled TTL must still verify");
+    assert_eq!(level, AttestLevel::AgentAttested);
+}
+
+#[test]
+fn s3_p0_3_require_write_v2_rejects_v1_fallback_as_forged() {
+    use crate::config::AppConfig;
+    use crate::effective_policy::{EffectivePolicy, EnvSnapshot, with_effective_policy};
+
+    let (kp, created) = (
+        keypair::generate("ai:v1-client").expect("kp"),
+        now_attestable_rfc3339(),
+    );
+    let (pk, digest) = (kp.public_base64(), content_sha256("legacy v1 payload"));
+    let user_meta = crate::identity::sign::canonical_user_metadata_sha256(&serde_json::json!({}));
+    let v1 = crate::identity::sign::SignableWrite {
+        agent_id: "ai:v1-client",
+        namespace: "team/alpha",
+        title: "v1 fallback gate",
+        kind: MemoryKind::default().as_str(),
+        created_at: &created,
+        content_sha256: &digest,
+    };
+    let v1_sig = crate::identity::sign::sign_write(&kp, &v1).expect("sign v1");
+    let v2 = crate::identity::sign::SignableWriteV2Attrs {
+        agent_id: v1.agent_id,
+        namespace: v1.namespace,
+        title: v1.title,
+        kind: v1.kind,
+        created_at: &created,
+        content_sha256: &digest,
+        scope: None,
+        tier: Tier::Long.as_str(),
+        priority: 0,
+        confidence_bits: crate::identity::sign::canonical_confidence_bits(1.0),
+        tags: &[],
+        user_metadata_sha256: &user_meta,
+        expires_at: None,
+        source_uri: None,
+        valid_from: None,
+        valid_until: None,
+        lifecycle_state: crate::models::LifecycleState::Open.as_str(),
+    };
+    let policy = EffectivePolicy::resolve(
+        &AppConfig::default(),
+        &EnvSnapshot::from_pairs([(crate::identity::verify::REQUIRE_WRITE_V2_ENV, "1")]),
+    )
+    .expect("resolve policy");
+    with_effective_policy(policy, || {
+        let err =
+            crate::identity::verify::attest_write_v2(&v2, &v1, Some(&pk), Some(&v1_sig), true)
+                .expect_err("AI_MEMORY_REQUIRE_WRITE_V2=1 must reject v1 write signatures");
+        assert_eq!(err, crate::identity::verify::AttestError::Forged);
+    });
+}

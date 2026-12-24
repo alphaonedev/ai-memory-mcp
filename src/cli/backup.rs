@@ -287,7 +287,8 @@ fn verify_staged_integrity(staged: &Path, out: &mut CliOutput<'_>, json_out: boo
     }
 }
 
-/// `backup` / `restore` entry point — the #2444 read-verb disposition.
+/// `backup` entry point — the #2444 read-verb disposition (`restore` is a
+/// destructive write verb and uses [`StoreDisagreement::Refuse`] directly).
 fn resolve_sqlite_source(
     db_path: &Path,
     store_url_arg: Option<&str>,

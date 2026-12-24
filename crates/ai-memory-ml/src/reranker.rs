@@ -26,7 +26,7 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -50,7 +50,7 @@ pub use crate::runtime_context::recall_tracker::{
 };
 pub use batched::{
     BATCHED_RERANK_MIN_CONCURRENCY, BatchedReranker, DEFAULT_MAX_BATCH, DEFAULT_MAX_WAIT_MS,
-    RerankerScoreFloor, use_batched_rerank_path,
+    DEFAULT_RERANK_QUEUE_CAP, RerankerScoreFloor, use_batched_rerank_path,
 };
 pub use scoring::{
     DEFAULT_REFLECTION_BOOST, DEFAULT_REFLECTION_MAX_DEPTH_CAP,

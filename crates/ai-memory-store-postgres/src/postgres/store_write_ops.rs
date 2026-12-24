@@ -51,6 +51,43 @@ impl PostgresStore {
             pg_admission_viewer(ctx),
         )
         .await?;
+        // #10830 (`STD2-NHI-P0-1`) — parity with SQLite `insert_inner`: under
+        // `cap_non_operator_writes`, refuse a non-operator `on_conflict=merge`
+        // content replacement over an already corroborated or elevated
+        // (`Tier::Long` / above-cap priority or confidence) row so SQL
+        // `GREATEST()` / sticky-`long` cannot launder new uncorroborated text
+        // into elevated caps.
+        if let Some(ref holder) = store_verdict.holder
+            && holder.content != memory.content
+        {
+            let corrob_policy = ai_memory_sal::sal_signals::active_corroboration_config();
+            let is_operator = ctx.bypass_visibility
+                || ai_memory_security::identity::is_admin_agent(&ctx.agent_id);
+            if corrob_policy.cap_non_operator_writes && !is_operator {
+                let existing_probe = Memory {
+                    title: memory.title.clone(),
+                    content: holder.content.clone(),
+                    metadata: holder.metadata.clone(),
+                    valid_from: holder.valid_from.clone(),
+                    valid_until: holder.valid_until.clone(),
+                    ..Memory::default()
+                };
+                let existing_corroborated =
+                    ai_memory_sal::sal_signals::corroboration_status_for_memory(&existing_probe)
+                        .is_some_and(
+                        ai_memory_sal::sal_signals::CorroborationStatus::is_corroborated_or_higher,
+                    );
+                let existing_elevated = existing_corroborated
+                    || holder.tier == Tier::Long
+                    || holder.priority > corrob_policy.non_operator_max_priority
+                    || holder.confidence > corrob_policy.non_operator_max_confidence;
+                if existing_elevated {
+                    return Err(StoreError::Conflict {
+                        id: holder.id.clone(),
+                    });
+                }
+            }
+        }
         let prior_version = store_verdict.prior_version;
 
         // Upsert contract matches SQLite: `ON CONFLICT (title, namespace)`.
@@ -131,6 +168,27 @@ impl PostgresStore {
         // the DO UPDATE SET below so a surviving upsert-merge row keeps its
         // own genesis cid.
         let store_cid = ai_memory_security::identity::cid::stamp_memory_cid(memory);
+        let pg_ra_rt = self.row_attest_runtime();
+        let quota_agent_id = resolve_quota_agent_id(ctx, &memory.metadata);
+        let (ra_old_mem, ra_old_quota) = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(tx).await?;
+            let old_m = row_attest_pg::read_pg_memory_pre_image_in_tx(
+                tx,
+                &memory.id,
+                &memory.title,
+                &memory.namespace,
+            )
+            .await?;
+            let old_q = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                tx,
+                ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                &[&quota_agent_id, &memory.namespace],
+            )
+            .await?;
+            (old_m, old_q)
+        } else {
+            (None, None)
+        };
 
         let id: String = sqlx::query(
         &format!(
@@ -381,7 +439,6 @@ impl PostgresStore {
         // extension). Best-effort resolution of agent_id; a missing
         // claim falls back to the SAL `CallerContext::agent_id` so
         // we never lose the count.
-        let quota_agent_id = resolve_quota_agent_id(ctx, &memory.metadata);
         let bytes_added = memory_storage_bytes(memory);
         // #2311 — tenant callers get the atomic in-tx ceiling guard (the
         // handler's `check_memory_quota` pre-check remains only the
@@ -395,6 +452,40 @@ impl PostgresStore {
             !ctx.bypass_visibility,
         )
         .await?;
+        if let Some(ref rt) = pg_ra_rt {
+            if let Some(new_mem) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                &[id.as_str()],
+            )
+            .await?
+            {
+                Self::attest_pg_row_upsert_in_tx(
+                    rt,
+                    tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORIES,
+                    ra_old_mem.as_deref(),
+                    &new_mem,
+                )
+                .await?;
+            }
+            if let Some(new_q) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                tx,
+                ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                &[&quota_agent_id, &memory.namespace],
+            )
+            .await?
+            {
+                Self::attest_pg_row_upsert_in_tx(
+                    rt,
+                    tx,
+                    ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                    ra_old_quota.as_deref(),
+                    &new_q,
+                )
+                .await?;
+            }
+        }
         Ok(id)
     }
 

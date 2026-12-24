@@ -117,6 +117,25 @@ impl PostgresStore {
         &self,
         namespace: &str,
     ) -> StoreResult<Option<ai_memory_core::models::GovernancePolicy>> {
+        let mut conn = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| to_store_err("resolve_governance_policy acquire", e))?;
+        self.resolve_governance_policy_on(&mut conn, namespace)
+            .await
+    }
+
+    /// Transaction-bound twin of [`Self::resolve_governance_policy_inner`]
+    /// (`DATA-P0-3` / `#10830`): performs the namespace-chain walk,
+    /// `namespace_meta` lookup, and standard-memory read exclusively on
+    /// `&mut *conn` so callers holding a write transaction never acquire a
+    /// second pooled connection.
+    pub(super) async fn resolve_governance_policy_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        namespace: &str,
+    ) -> StoreResult<Option<ai_memory_core::models::GovernancePolicy>> {
         // Walk leaf → root and return the most-specific policy.
         //
         // #2503 — a level whose `namespace_meta` row EXISTS but whose standard
@@ -129,13 +148,13 @@ impl PostgresStore {
         //
         // #2542 — GOVERNANCE view: entitled-parents only, so a cross-tenant
         // `parent_namespace` graft cannot layer its policy onto this namespace.
-        let chain = pg_namespace_chain(&self.pool, namespace, true).await?;
+        let chain = governance_chain_4477::build_chain_on(&mut *conn, namespace, true).await?;
         let mut severed = false;
         for ns in chain.into_iter().rev() {
             // Look up the standard memory.
             let row: Option<(Option<String>,)> = sqlx::query_as(SQL_SELECT_STANDARD_ID_BY_NS)
                 .bind(&ns)
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *conn)
                 .await
                 .map_err(|e| to_store_err("resolve_governance_policy lookup", e))?;
             let standard_id = match row {
@@ -152,18 +171,9 @@ impl PostgresStore {
             //
             // #955 SECURITY-medium (Track A QC sweep, 2026-05-20) —
             // use `for_admin` instead of `for_agent("governance")`.
-            // This is a substrate-internal policy read (called by
-            // other trait methods that have already resolved their
-            // own caller context); the standard memory is governance
-            // policy that the substrate itself needs to read
-            // regardless of `metadata.scope`. `for_admin` bypasses
-            // the #910 visibility filter to match that contract;
-            // `for_agent("governance")` would mismatch the standard's
-            // owner and drop the policy row when scope=private,
-            // breaking governance resolution for private namespaces.
             use ai_memory_security::identity::sentinels::GOVERNANCE_INTERNAL;
             let ctx = CallerContext::for_admin(GOVERNANCE_INTERNAL);
-            let mem = match self.get(&ctx, &standard_id).await {
+            let mem = match self.get_inner_on(&mut *conn, &ctx, &standard_id).await {
                 Ok(m) => m,
                 // #2503 — the row names a memory that is not there: a dangling
                 // pointer, same meaning as an explicit severance.

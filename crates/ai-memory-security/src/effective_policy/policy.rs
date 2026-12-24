@@ -121,6 +121,8 @@ const RETAINED_POLICY_ENV_KEYS: &[&str] = &[
     AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV,
     REQUIRE_FORENSIC_SINK_ENV,
     MTLS_AGENT_BINDING_ENV,
+    crate::identity::verify::REQUIRE_WRITE_V2_ENV,
+    crate::signed_events::CHAIN_HASH_V1_COMPAT_ENV,
 ];
 
 /// Three-way lookup outcome distinguishing an explicitly retained policy key

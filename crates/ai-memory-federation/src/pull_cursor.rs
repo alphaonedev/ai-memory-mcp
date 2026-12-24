@@ -560,6 +560,7 @@ pub fn apply_sync_cycle_window(
     tracker: &mut PullCursorTracker,
     peer_key: &str,
 ) {
+    let attest_cfg = crate::peer_attestation::PeerAttestationConfig::from_env();
     for mem in memories {
         if tracker.admit(Some(mem.updated_at.as_str()), peer_key, &mem.id) != RowAdmission::Admit {
             continue;
@@ -574,9 +575,8 @@ pub fn apply_sync_cycle_window(
             );
             continue;
         }
-        // #2715 (CB-11 / B-4) — per-write content attestation, the pull
-        // sibling of the `/sync/push` gate. #8788 — a refusal is recorded and
-        // settled (the cursor passes it) instead of halting every later row.
+        // #2715 (CB-11 / B-4) / #10830 (SEC-P0-3) — per-write content
+        // attestation + attribution enforcement against `peer_key`.
         let mut to_insert = mem.clone();
         crate::inbound_attest::sanitize_inbound_pull_memory(&mut to_insert);
         let author_bound_key =
@@ -591,6 +591,8 @@ pub fn apply_sync_cycle_window(
             });
         if !crate::inbound_attest::attest_inbound_pull_memory(
             &mut to_insert,
+            peer_key,
+            &attest_cfg,
             author_bound_key.as_ref(),
         ) {
             tracker.refused(
@@ -605,6 +607,20 @@ pub fn apply_sync_cycle_window(
         crate::inbound_attest::maybe_quarantine_unattributed(
             &mut to_insert,
             crate::receive_auth::flags::quarantine_unattributed_enabled(),
+        );
+        // #10830 (`STD2-NHI-P0-1`) — enforce non-operator write caps on inbound pull.
+        let pull_author = to_insert
+            .metadata
+            .get(crate::META_KEY_AGENT_ID)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let pull_is_admin = crate::identity::is_admin_agent(&pull_author);
+        crate::inbound_attest::apply_inbound_corroboration_caps(
+            &mut to_insert,
+            &pull_author,
+            pull_is_admin,
+            crate::config::ResolvedTtl::default().ttl_for_tier(&crate::models::Tier::Mid),
         );
         // #10646 G-05 — pre-apply inbound ancestor taint guard (sync-daemon pull).
         let inline_parents = crate::inbound_taint::collect_inline_parent_ids(&to_insert, &[]);

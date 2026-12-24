@@ -162,3 +162,33 @@ fn query_embed_cache_shared_concurrent_hits_share_single_allocation() {
     }
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn perf_p0_3_try_cached_query_embedding_shared_probes_without_double_miss() {
+    let _guard = CacheResetGuard::acquire(None);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let emb = StubCacheEmbedder {
+        calls: Arc::clone(&calls),
+        space: "probe-space#none".to_string(),
+    };
+
+    // Cold probe returns None and does NOT invoke the embedder or inflate misses.
+    assert!(super::try_cached_query_embedding_shared(&emb, "cold-query").is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(query_embed_cache_stats(), (0, 0, 0));
+
+    // Populate via normal funnel (1 miss, 1 embedder call).
+    let populated = recall_query_embedding_shared(&emb, "cold-query").expect("embed");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(query_embed_cache_stats(), (0, 1, 1));
+
+    // Warm probe returns the exact shared Arc<[f32]> and increments hits only.
+    let hit = super::try_cached_query_embedding_shared(&emb, "cold-query").expect("warm hit");
+    assert!(Arc::ptr_eq(&populated, &hit));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(query_embed_cache_stats(), (1, 1, 1));
+
+    // Capacity 0 disables cache probing cleanly.
+    set_query_embed_cache_capacity_for_test(Some(0));
+    assert!(super::try_cached_query_embedding_shared(&emb, "cold-query").is_none());
+}

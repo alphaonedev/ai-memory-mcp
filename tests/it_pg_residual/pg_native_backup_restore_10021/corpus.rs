@@ -358,11 +358,21 @@ pub const CORPUS: &[(&str, &[&[Cell]])] = &[
                 Some("2026-01-02T03:04:05Z"),
                 "2026-01-02T03:04:05Z",
             ),
+            (
+                "compromised_from",
+                Some("2026-01-02T12:00:00Z"),
+                "2026-01-02T12:00:00Z",
+            ),
             ("proof_nonce", Some("nonce-h-10021"), "nonce-h-10021"),
             (
                 "pubkey_b64",
                 Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE"),
                 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE",
+            ),
+            (
+                "revoked_at",
+                Some("2026-01-03T00:00:00Z"),
+                "2026-01-03T00:00:00Z",
             ),
             (
                 "superseded_at",

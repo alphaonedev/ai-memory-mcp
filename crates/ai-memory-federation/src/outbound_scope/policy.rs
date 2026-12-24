@@ -276,6 +276,7 @@ fn item_ids(item: &Value) -> Vec<&str> {
     }
     item.get(KEY_ID)
         .or_else(|| item.get(KEY_ACTION_ID))
+        .or_else(|| item.get("root_id"))
         .and_then(Value::as_str)
         .map_or_else(Vec::new, |id| vec![id])
 }
@@ -426,6 +427,12 @@ pub fn admit_counted(
                 }
             }
             kept
+        } else if k == crate::receive_auth::lanes::LANE_FLEET_RECORD_STOPS {
+            if matches!(scope, PeerOutboundScope::Deny) {
+                Vec::new()
+            } else {
+                values.clone()
+            }
         } else {
             let mut kept: Vec<Value> = Vec::with_capacity(values.len());
             for it in values {
