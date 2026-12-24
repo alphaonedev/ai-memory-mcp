@@ -97,6 +97,7 @@ pub use ai_memory_security::transit_encryption;
 pub use ai_memory_security::trust;
 
 // ---- Backend-agnostic Phase 3A SAL leaf modules (always compiled) ----------
+pub mod row_attest;
 pub mod sal_a2a;
 pub mod sal_admission_hook;
 pub mod sal_attest;
@@ -400,6 +401,10 @@ pub fn restamp_imported_agent_id(mem: &mut Memory, caller: &str) -> Option<Strin
             original.as_deref(),
             caller,
         );
+        // #10830 (STD2-NHI-P0-1) — never adopt wire corroboration or
+        // `model_family_attest` on import.
+        obj.remove(crate::models::config_section_types::CORROBORATION_METADATA_KEY);
+        obj.remove(ai_memory_security::identity::META_KEY_MODEL_FAMILY_ATTEST);
     }
     original
 }

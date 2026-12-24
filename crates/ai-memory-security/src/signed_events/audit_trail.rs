@@ -3,14 +3,15 @@
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 
-use super::canonical::{CHAIN_HEAD_SQL, genesis_db_id, recompute_signed_row_hash_at};
+use super::canonical::{CHAIN_HEAD_SQL, genesis_db_id, recompute_signed_row_hashes_at};
 use super::chain_verify::verify_chain;
 use super::verdicts::{
     CHAIN_MEMORY_REVISIONS, CHAIN_SIGNED_EVENTS, CauseBinding, HeadHashCheck, RoleSeparationCheck,
     RollbackCheck, TruncationCheck, WitnessCheck, compute_cause_binding_verdict,
-    compute_head_hash_verdict, compute_identity_lineage_verdict, compute_role_separation_verdict,
-    compute_witness_verdict, exoneration_gated_head_hash, fold_head_hash_verdicts,
-    read_latest_role_checkpoint, read_latest_witness_checkpoint, verified_witness_dual_head,
+    compute_head_hash_verdict_v2, compute_identity_lineage_verdict,
+    compute_role_separation_verdict, compute_witness_verdict, exoneration_gated_head_hash,
+    fold_head_hash_verdicts, read_latest_role_checkpoint, read_latest_witness_checkpoint,
+    verified_witness_dual_head,
 };
 
 /// v1.0.0 L4 (PR-3) — verdict of the per-row audit-SIGNATURE coverage check,
@@ -176,13 +177,18 @@ pub struct AuditTrailReport {
     /// is dirty. Populated IDENTICALLY by both backends via the SHARED
     /// [`compute_signature_verdict`] (K3 parity). See [`SignatureCheck`].
     pub signature_check: SignatureCheck,
+    /// S3-P0-2 (#10830) — full `memory_revisions` hash-chain + signature walk
+    /// verdict (SQLite + Postgres parity). Any chain break, sequence gap,
+    /// invalid sequence, unknown kind, or signature failure dirties `is_clean`.
+    pub revisions_chain: crate::revisions::RevisionChainReport,
 }
 
 impl AuditTrailReport {
-    /// `true` when the chain held, no sequence gaps were found, AND the
-    /// off-table anchor did not detect a tail truncation — the all-clear an
-    /// operator (or CI exit-code 0) wants. A chain break, a gap, OR a
-    /// [`TruncationCheck::Detected`] verdict makes this `false`.
+    /// `true` when the chain held, no sequence gaps were found, zero per-row
+    /// signature failures occurred, `memory_revisions` verified cleanly, AND
+    /// no off-table / witness / role-separation / lineage / rollback /
+    /// head-hash / audit-pin check reported a failure — the all-clear an
+    /// operator (or CI exit-code 0) wants.
     ///
     /// A [`TruncationCheck::Unknown`] verdict (no anchor available) does
     /// NOT make the report dirty — the off-table check withholds judgement
@@ -192,6 +198,12 @@ impl AuditTrailReport {
     pub fn is_clean(&self) -> bool {
         self.chain_intact
             && self.sequence_gaps.is_empty()
+            // S3-P0-2 (#10830) — fail closed on ANY per-row signature failure
+            // (forged daemon/operator/agent row) regardless of audit-pin mode.
+            && self.signature_failures.is_empty()
+            // S3-P0-2 (#10830) — fail closed on any `memory_revisions` chain
+            // break, sequence gap, or signature failure.
+            && self.revisions_chain.is_clean()
             && !matches!(self.truncation, TruncationCheck::Detected { .. })
             // v0.9.0 G5b (#1822) — witness Detected/Forged/Missing are dirty;
             // Unknown withholds (never dirties an otherwise-clean report).
@@ -444,24 +456,22 @@ pub fn verify_audit_trail(
         expected = seq + 1;
     }
 
-    // v0.9.0 G5b (#1822) — INDEPENDENT dual-chain witness verdict (K1 pin) +
-    // cause-binding coverage. Both use the SHARED verdict fns so the postgres
-    // twin ([`crate::store::postgres::PostgresStore::verify_audit_trail`])
-    // surfaces IDENTICAL verdicts (K3).
+    // v0.9.0 G5b (#1822) / S3-P0-2 (#10830) — INDEPENDENT dual-chain witness
+    // verdict (K1 pin) + cause-binding coverage + full `memory_revisions` chain
+    // walk. Fail closed if an enrolled witness pubkey env var is malformed.
     let require_witness = crate::governance::audit::require_witness_enabled();
     let require_cause = crate::governance::audit::require_cause_binding_enabled();
     let enrolled_pubkey = crate::governance::audit::load_enrolled_witness_pubkey()
-        .ok()
-        .flatten();
+        .context("verify_audit_trail: load enrolled witness pubkey")?;
     // The witness tier is ADDITIVE + optional: a legacy / minimal schema with
     // no `checkpoints` (or `memory_revisions`) table has definitionally no
     // witness, so any read failure degrades to "no anchor" → the safe withhold
     // (Unknown) posture — never aborts the whole verify. Require-mode
     // (`AI_MEMORY_REQUIRE_WITNESS`) still fail-closes on the resulting None.
     let latest_witness = read_latest_witness_checkpoint(conn).ok().flatten();
-    let revisions_head = crate::revisions::read_revision_chain_head(conn)
-        .map(|(seq, _)| seq)
-        .unwrap_or(0);
+    let revisions_chain = crate::revisions::verify_revisions_chain(conn, audit_pubkey)
+        .context("verify_audit_trail: verify_revisions_chain")?;
+    let revisions_head = revisions_chain.head_sequence;
     let witness = compute_witness_verdict(
         latest_witness.as_ref(),
         enrolled_pubkey.as_ref(),
@@ -482,19 +492,16 @@ pub fn verify_audit_trail(
         .unwrap_or(0);
     let cause_binding = compute_cause_binding_verdict(rows_without_cause, require_cause);
 
-    // v0.9.0 G9 (#1826) — three-key role-separation verdict. Same shared
-    // `compute_role_separation_verdict` the postgres twin calls (K3 parity).
-    // Additive/opt-in: absent role keys → Unknown → is_clean unchanged.
+    // v0.9.0 G9 (#1826) / S3-P0-2 (#10830) — three-key role-separation verdict.
+    // Fail closed if any enrolled role pubkey env var is malformed (never
+    // collapse load failures to None via `.ok().flatten()`).
     let require_role = crate::governance::audit::require_role_separation_enabled();
     let enrolled_recorder = crate::governance::audit::load_enrolled_recorder_pubkey()
-        .ok()
-        .flatten();
+        .context("verify_audit_trail: load enrolled recorder pubkey")?;
     let enrolled_judge = crate::governance::audit::load_enrolled_judge_pubkey()
-        .ok()
-        .flatten();
+        .context("verify_audit_trail: load enrolled judge pubkey")?;
     let enrolled_stopper = crate::governance::audit::load_enrolled_stopper_pubkey()
-        .ok()
-        .flatten();
+        .context("verify_audit_trail: load enrolled stopper pubkey")?;
     let latest_verdict = read_latest_role_checkpoint(
         conn,
         crate::governance::audit::GOVERNANCE_VERDICT_NAMESPACE,
@@ -573,13 +580,14 @@ pub fn verify_audit_trail(
             && anchored_head > 0
             && anchored_head <= head_sequence
         {
-            let recomputed = recompute_signed_row_hash_at(conn, anchored_head)
+            let recomputed = recompute_signed_row_hashes_at(conn, anchored_head)
                 .ok()
                 .flatten();
             verdicts.push(exoneration_gated_head_hash(
-                compute_head_hash_verdict(
+                compute_head_hash_verdict_v2(
                     Some(&anchored_hash),
-                    recomputed.as_deref(),
+                    recomputed.as_ref().map(|(v2, _)| v2.as_str()),
+                    recomputed.as_ref().map(|(_, v1)| v1.as_str()),
                     CHAIN_SIGNED_EVENTS,
                 ),
                 exonerate_ok,
@@ -589,25 +597,27 @@ pub fn verify_audit_trail(
         //     anchored sequences.
         if let Some(dual) = witness_dual {
             if dual.signed_head_sequence > 0 && dual.signed_head_sequence <= head_sequence {
-                let recomputed = recompute_signed_row_hash_at(conn, dual.signed_head_sequence)
+                let recomputed = recompute_signed_row_hashes_at(conn, dual.signed_head_sequence)
                     .ok()
                     .flatten();
-                verdicts.push(compute_head_hash_verdict(
+                verdicts.push(compute_head_hash_verdict_v2(
                     Some(&dual.signed_head_hash),
-                    recomputed.as_deref(),
+                    recomputed.as_ref().map(|(v2, _)| v2.as_str()),
+                    recomputed.as_ref().map(|(_, v1)| v1.as_str()),
                     CHAIN_SIGNED_EVENTS,
                 ));
             }
             if dual.revisions_head_sequence > 0 && dual.revisions_head_sequence <= revisions_head {
-                let recomputed = crate::revisions::recompute_revision_row_hash_at(
+                let recomputed = crate::revisions::recompute_revision_row_hashes_at(
                     conn,
                     dual.revisions_head_sequence,
                 )
                 .ok()
                 .flatten();
-                verdicts.push(compute_head_hash_verdict(
+                verdicts.push(compute_head_hash_verdict_v2(
                     Some(&dual.revisions_head_hash),
-                    recomputed.as_deref(),
+                    recomputed.as_ref().map(|(v2, _)| v2.as_str()),
+                    recomputed.as_ref().map(|(_, v1)| v1.as_str()),
                     CHAIN_MEMORY_REVISIONS,
                 ));
             }
@@ -638,5 +648,6 @@ pub fn verify_audit_trail(
             report.rows_positively_verified,
             audit_pubkey.is_some(),
         ),
+        revisions_chain,
     })
 }

@@ -264,7 +264,7 @@ pub(super) struct ConsolidateTombstoneBatch<'a> {
 
 /// Ensure `memory_graph` exists once per store (skipping `SAVEPOINT + create_graph`
 /// on steady-state calls when `age_graph_ensured` is already `true`).
-async fn ensure_age_graph_in_tx_cached(
+pub(super) async fn ensure_age_graph_in_tx_cached(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     age_graph_ensured: Option<&AtomicBool>,
 ) -> StoreResult<()> {
@@ -403,11 +403,11 @@ pub(super) async fn project_link_into_age_cached(
         vec![("src", source_id), ("dst", target_id), ("rel", relation)];
     if let Some(vf) = valid_from.as_deref() {
         set_clauses.push("r.valid_from = $valid_from");
-        edge_pairs.push(("valid_from", vf));
+        edge_pairs.push((ai_memory_core::models::field_names::VALID_FROM, vf));
     }
     if let Some(vu) = valid_until.as_deref() {
         set_clauses.push("r.valid_until = $valid_until");
-        edge_pairs.push(("valid_until", vu));
+        edge_pairs.push((ai_memory_core::models::field_names::VALID_UNTIL, vu));
     }
     let set_fragment = if set_clauses.is_empty() {
         String::new()
@@ -481,7 +481,10 @@ async fn project_consolidate_edges_into_age_inner(
             ("src", source_id),
             ("dst", target_id),
             ("rel", rel),
-            ("valid_from", &valid_from_stamp),
+            (
+                ai_memory_core::models::field_names::VALID_FROM,
+                &valid_from_stamp,
+            ),
         ]);
         if let Err(e) = sqlx::query(edge_sql)
             .bind(Agtype(edge_params))

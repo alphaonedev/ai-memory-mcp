@@ -1267,16 +1267,14 @@ Resolved via `AppConfig::resolve_storage()` (env > `[storage].age_projection_mod
 ### Connection pool
 
 The postgres adapter uses sqlx's connection pool. The defaults are
-min=2, max=16, with a 30-second connection-acquire timeout. For
-high-fanout multi-tenant deployments, raise `max` to 32-64; for
-single-daemon deployments the defaults are appropriate. Pool sizing and
+min=2, max=`clamp(cores * 4, 32, 128)` (floor `32`), with a 30-second connection-acquire timeout. Pool sizing and
 the acquire timeout are exposed via three env vars (each resolved by
 `AppConfig::resolve_pg_pool()`, env > `[storage]`-adjacent config field
 > compiled default):
 
 | Env var | Default | Effect |
 |---|---|---|
-| `AI_MEMORY_PG_POOL_MAX` | `16` (`DEFAULT_MAX_CONNECTIONS`) | `PgPoolOptions::max_connections` ceiling |
+| `AI_MEMORY_PG_POOL_MAX` | `clamp(cores * 4, 32, 128)` (floor `32`, `DEFAULT_MAX_CONNECTIONS`) | `PgPoolOptions::max_connections` ceiling |
 | `AI_MEMORY_PG_POOL_MIN` | `2` (`DEFAULT_MIN_CONNECTIONS`) | `PgPoolOptions::min_connections` warm floor |
 | `AI_MEMORY_PG_ACQUIRE_TIMEOUT_SECS` | `30` (`DEFAULT_ACQUIRE_TIMEOUT_SECS`) | `PgPoolOptions::acquire_timeout`, whole seconds |
 

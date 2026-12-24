@@ -195,26 +195,47 @@ pub(crate) fn body_has_only_fleet_control(body: &SyncPushBody) -> bool {
 
 /// #10646 (`G-02` Wave 2A) — render the HTTP response for a control-only push
 /// (`403` when every control envelope failed verification, `200` otherwise).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn fleet_control_only_response(
     rewind_applied: usize,
     rewind_rejected: usize,
     rewind_noop: usize,
+    rewind_failed: usize,
     stops_applied: usize,
     stops_rejected: usize,
     stops_noop: usize,
+    stops_failed: usize,
 ) -> Response {
     let total_applied = rewind_applied + stops_applied;
     let total_rejected = rewind_rejected + stops_rejected;
     let total_noop = rewind_noop + stops_noop;
+    let total_failed = rewind_failed + stops_failed;
+    if total_failed > 0 {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": "fleet_control_actuation_failed",
+                (ai_memory_core::models::field_names::REWIND_INTENTS_APPLIED): rewind_applied,
+                (ai_memory_core::models::field_names::REWIND_INTENTS_REJECTED): rewind_rejected,
+                (ai_memory_core::models::field_names::REWIND_INTENTS_FAILED): rewind_failed,
+                (ai_memory_core::models::field_names::FLEET_RECORD_STOPS_APPLIED): stops_applied,
+                (ai_memory_core::models::field_names::FLEET_RECORD_STOPS_REJECTED): stops_rejected,
+                (ai_memory_core::models::field_names::FLEET_RECORD_STOPS_FAILED): stops_failed,
+            })),
+        )
+            .into_response();
+    }
     if total_rejected > 0 && total_applied == 0 && total_noop == 0 {
         return (
             StatusCode::FORBIDDEN,
             Json(json!({
                 "error": "fleet_control_verification_failed",
-                "rewind_intents_applied": rewind_applied,
-                "rewind_intents_rejected": rewind_rejected,
-                "fleet_record_stops_applied": stops_applied,
-                "fleet_record_stops_rejected": stops_rejected,
+                (ai_memory_core::models::field_names::REWIND_INTENTS_APPLIED): rewind_applied,
+                (ai_memory_core::models::field_names::REWIND_INTENTS_REJECTED): rewind_rejected,
+                (ai_memory_core::models::field_names::REWIND_INTENTS_FAILED): rewind_failed,
+                (ai_memory_core::models::field_names::FLEET_RECORD_STOPS_APPLIED): stops_applied,
+                (ai_memory_core::models::field_names::FLEET_RECORD_STOPS_REJECTED): stops_rejected,
+                (ai_memory_core::models::field_names::FLEET_RECORD_STOPS_FAILED): stops_failed,
             })),
         )
             .into_response();
@@ -225,10 +246,12 @@ pub(crate) fn fleet_control_only_response(
         (crate::handlers::SKIPPED_FIELD): 0usize,
         (crate::handlers::MERGE_BARRIER_DROPPED_FIELD): 0usize,
         (crate::handlers::UNSUPPORTED_ON_POSTGRES_FIELD): 0usize,
-        "rewind_intents_applied": rewind_applied,
-        "rewind_intents_rejected": rewind_rejected,
-        "fleet_record_stops_applied": stops_applied,
-        "fleet_record_stops_rejected": stops_rejected,
+        (ai_memory_core::models::field_names::REWIND_INTENTS_APPLIED): rewind_applied,
+        (ai_memory_core::models::field_names::REWIND_INTENTS_REJECTED): rewind_rejected,
+        (ai_memory_core::models::field_names::REWIND_INTENTS_FAILED): rewind_failed,
+        (ai_memory_core::models::field_names::FLEET_RECORD_STOPS_APPLIED): stops_applied,
+        (ai_memory_core::models::field_names::FLEET_RECORD_STOPS_REJECTED): stops_rejected,
+        (ai_memory_core::models::field_names::FLEET_RECORD_STOPS_FAILED): stops_failed,
     }))
     .into_response()
 }

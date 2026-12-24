@@ -57,6 +57,7 @@ pub(super) fn prepare_session_sealed_memory(mem: &mut crate::models::Memory) {
     if let Some(obj) = mem.metadata.as_object_mut() {
         obj.remove(crate::models::field_names::ATTEST_LEVEL);
         obj.remove(crate::models::field_names::WRITE_SIGNATURE);
+        obj.remove(crate::identity::META_KEY_MODEL_FAMILY_ATTEST);
     }
     crate::identity::attest::stamp_claimed_if_absent(&mut mem.metadata);
     if !crate::identity::attest::created_at_is_storage_stable(&mem.created_at) {
@@ -106,6 +107,29 @@ fn apply_exact_dup_merge(
     }
     // #2121/#2122 funnel audit — clause-1 gate on the exact-dup merge detour.
     crate::storage::consult_why_trace_gate(mem).map_err(|e| ExactDupMergeError(e.to_string()))?;
+    // #10830 (`STD2-NHI-P0-1`) — under `cap_non_operator_writes`, refuse a
+    // non-operator `on_conflict=merge` content replacement over an already
+    // corroborated or elevated (`Tier::Long` / above-cap priority or
+    // confidence) row so sticky tier/cap preservation cannot launder new text.
+    if dup.content != mem.content {
+        let corrob_policy = crate::corroboration::active_corroboration_config();
+        let is_operator = crate::identity::is_admin_agent(agent_id);
+        if corrob_policy.cap_non_operator_writes && !is_operator {
+            let existing_corroborated = crate::corroboration::corroboration_status_for_memory(dup)
+                .is_some_and(crate::corroboration::CorroborationStatus::is_corroborated_or_higher);
+            let existing_elevated = existing_corroborated
+                || dup.tier == crate::models::Tier::Long
+                || dup.priority > corrob_policy.non_operator_max_priority
+                || dup.confidence > corrob_policy.non_operator_max_confidence;
+            if existing_elevated {
+                return Err(ExactDupMergeError(format!(
+                    "conflict: non-operator on_conflict=merge cannot replace content of \
+                     corroborated or elevated memory {} while cap_non_operator_writes is active",
+                    dup.id
+                )));
+            }
+        }
+    }
     // Update existing memory instead of creating a duplicate.
     // Preserve the original agent_id (provenance is immutable) — the
     // existing memory's metadata.agent_id wins over anything in the
@@ -612,6 +636,13 @@ fn handle_store_inner(
     let (mut mem, on_conflict, agent_id, explicit_scope) =
         validation::parse_and_build_memory(params, mcp_client, resolved_ttl, conn)?;
 
+    // #10830 (`STD2-NHI-P0-1`) — unconditionally scrub caller-supplied
+    // `model_family_attest` across ALL MCP store branches (v2, v1, session-
+    // sealed, unsigned) before attestation, caps, or persistence.
+    if let Some(obj) = mem.metadata.as_object_mut() {
+        obj.remove(crate::identity::META_KEY_MODEL_FAMILY_ATTEST);
+    }
+
     // #10646 G-03b — non-operator write caps & initial `asserted` corroboration stamp.
     let is_operator = crate::identity::is_admin_agent(&agent_id);
     let _ = crate::corroboration::apply_create_corroboration_policy(
@@ -734,6 +765,7 @@ fn handle_store_inner(
             if let Some(obj) = mem.metadata.as_object_mut() {
                 obj.remove(crate::models::field_names::ATTEST_LEVEL);
                 obj.remove(crate::models::field_names::WRITE_SIGNATURE);
+                obj.remove(crate::identity::META_KEY_MODEL_FAMILY_ATTEST);
             }
             // #3018 — stamp `attest_level` UNCONDITIONALLY on the unsigned
             // path (not only under strict), so the permissive MCP surface
@@ -1262,6 +1294,19 @@ fn handle_store_inner(
             bytes: payload_bytes,
         },
     ) {
+        if matches!(incoming, IncomingAttestation::SessionSealed)
+            && matches!(
+                &e,
+                crate::quotas::QuotaCheckError::Sql(sql_err)
+                    if format!("{sql_err:#}")
+                        .contains(crate::storage::row_attest::sqlite::REFUSE_KEY_MISMATCH)
+            )
+        {
+            return Err(format!(
+                "{}: bound session key mismatch or revoked",
+                crate::identity::session_signer::SEAL_REFUSAL_PREFIX
+            ));
+        }
         return Err(crate::error_text::mcp_foreign_err(
             SITE_HANDLE_STORE_INNER,
             e,

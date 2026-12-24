@@ -98,6 +98,10 @@ pub(super) fn update_with_expected_version_gated(
         let tags = tags.unwrap_or(&existing.tags);
         let priority = priority.unwrap_or(existing.priority);
         let confidence = confidence.unwrap_or(existing.confidence);
+        // S3-P0-3 (#10830): capture explicit clear BEFORE shadowing `expires_at`
+        // so `expires_at = Some("" | "null")` is never silently masked by
+        // `existing.effective_expires_at()` during attestation reconciliation.
+        let explicitly_cleared_expires_at = matches!(expires_at, Some("" | "null"));
         // Treat empty string as None (clear expiry) — don't store "" in the DB
         let expires_at = match expires_at {
             Some("" | "null") => None,
@@ -164,16 +168,15 @@ pub(super) fn update_with_expected_version_gated(
         // are the same on both sides — passed explicitly so the envelope field set
         // is stated in full at the site.
         let existing_agent_id = metadata_agent_id_slot(&existing.metadata).unwrap_or("");
+        let after_source_uri = source_uri.or(existing.source_uri.as_deref());
+        let after_valid_until = valid_until.or(existing.valid_until.as_deref());
+        let after_lifecycle = existing.lifecycle_state.as_str();
         let attest_entitled = crate::identity::attest::entitled_update_attestation(
             &existing.metadata,
-            crate::identity::attest::SignedEnvelopeFields {
-                agent_id: existing_agent_id,
-                namespace: &existing.namespace,
-                title: &existing.title,
-                kind: existing.memory_kind.as_str(),
-                created_at: &existing.created_at,
-                content: &existing.content,
-            },
+            crate::identity::attest::SignedEnvelopeFields::from_memory(
+                &existing,
+                existing_agent_id,
+            ),
             crate::identity::attest::SignedEnvelopeFields {
                 agent_id: existing_agent_id,
                 namespace,
@@ -181,6 +184,30 @@ pub(super) fn update_with_expected_version_gated(
                 kind: existing.memory_kind.as_str(),
                 created_at: &existing.created_at,
                 content: new_content,
+                scope: metadata.get("scope").and_then(serde_json::Value::as_str),
+                tier: effective_tier.as_str(),
+                priority,
+                confidence_bits: crate::identity::sign::canonical_confidence_bits(confidence),
+                tags,
+                user_metadata_sha256: crate::identity::sign::canonical_user_metadata_sha256(
+                    metadata,
+                ),
+                expires_at: if matches!(*effective_tier, Tier::Long)
+                    || explicitly_cleared_expires_at
+                {
+                    None
+                } else {
+                    expires_at
+                        .map(std::borrow::Cow::Borrowed)
+                        .or_else(|| existing.effective_expires_at().map(std::borrow::Cow::Owned))
+                },
+                source_uri: after_source_uri,
+                valid_from: existing
+                    .valid_from
+                    .as_deref()
+                    .map(std::borrow::Cow::Borrowed),
+                valid_until: after_valid_until.map(std::borrow::Cow::Borrowed),
+                lifecycle_state: after_lifecycle,
             },
         );
         let attest_reconciled =
@@ -200,7 +227,69 @@ pub(super) fn update_with_expected_version_gated(
         // overlay re-applies only an existing one).
         let scrubbed =
             crate::role_grounding::scrub_uninherited_principal(&existing.metadata, metadata);
-        let metadata = &*scrubbed;
+        // #10830 (`STD2-NHI-P0-1`) — bait-and-switch & metadata-TOCTOU
+        // defense-in-depth inside the write transaction:
+        // * Any mutation to `title`, `content`, or canonicalized `valid_until`
+        //   resets `metadata.corroboration` to `Asserted` bound to the new
+        //   content SHA-256 and version.
+        // * On a non-substantive metadata update, unconditionally preserve
+        //   `existing.metadata.corroboration` while holding the write lock so
+        //   concurrent corroborations cannot be clobbered by a stale pre-read.
+        // * Unconditionally downgrade caller-supplied `model_family_attest`.
+        let existing_valid_until_canon =
+            crate::validate::canonical_valid_time_opt(existing.valid_until.as_deref());
+        let effective_valid_until = valid_until.or(existing_valid_until_canon.as_deref());
+        let valid_until_changed =
+            valid_until.is_some() && valid_until != existing_valid_until_canon.as_deref();
+        let mut corrob_adjusted_meta: Option<serde_json::Value> = None;
+        if (content_changed || valid_until_changed)
+            && (existing
+                .metadata
+                .get(crate::corroboration::CORROBORATION_METADATA_KEY)
+                .is_some()
+                || scrubbed
+                    .get(crate::corroboration::CORROBORATION_METADATA_KEY)
+                    .is_some())
+        {
+            let mut m = (*scrubbed).clone();
+            let new_sha = crate::corroboration::corroboration_content_sha256(
+                new_title,
+                new_content,
+                existing.valid_from.as_deref(),
+                effective_valid_until,
+            );
+            crate::corroboration::reset_corroboration_metadata_for_mutation(
+                &existing.metadata,
+                &mut m,
+                crate::corroboration::active_corroboration_config(),
+                new_sha,
+                Some(existing.version.saturating_add(1)),
+            );
+            corrob_adjusted_meta = Some(m);
+        } else if !content_changed
+            && !valid_until_changed
+            && scrubbed.get(crate::corroboration::CORROBORATION_METADATA_KEY)
+                != existing
+                    .metadata
+                    .get(crate::corroboration::CORROBORATION_METADATA_KEY)
+        {
+            let mut m = (*scrubbed).clone();
+            crate::corroboration::preserve_corroboration_metadata(&existing.metadata, &mut m);
+            corrob_adjusted_meta = Some(m);
+        }
+        // Unconditionally downgrade caller-supplied `model_family_attest = "loader_observed"`
+        // even on content-changing updates of uncorroborated rows.
+        let has_loader_attest = corrob_adjusted_meta
+            .as_ref()
+            .unwrap_or(&scrubbed)
+            .get(crate::identity::META_KEY_MODEL_FAMILY_ATTEST)
+            .and_then(|v| v.as_str())
+            == Some("loader_observed");
+        if has_loader_attest {
+            let target = corrob_adjusted_meta.get_or_insert_with(|| (*scrubbed).clone());
+            crate::identity::downgrade_loader_attest_on_caller_mutation(target);
+        }
+        let metadata = corrob_adjusted_meta.as_ref().unwrap_or(&scrubbed);
 
         // #1451 (SEC, HIGH) — substrate governance pre-write gate on the
         // optimistic-update path. The insert/supersede/consolidate/restore
@@ -236,6 +325,102 @@ pub(super) fn update_with_expected_version_gated(
             (p.content.as_str(), &p.metadata)
         });
 
+        // v1.0.0 #2383 (N1) — resolve the retained agent id up front so both
+        // the atomic v2 pre-seal below and at-rest content encryption target
+        // the same owner the SQL `json_patch` overlay preserves.
+        let update_agent_id = metadata_agent_id_slot(&existing.metadata)
+            .or_else(|| metadata_agent_id_slot(metadata))
+            .unwrap_or("");
+
+        // S3-P0-3 (#10830) — atomic single-UPDATE v2 pre-seal. When a v2
+        // envelope field changed on an already-verified session-owned row whose
+        // bound key still matches the active session signer, sign the post-
+        // update row before the single `UPDATE memories` so the `#10012` AFTER
+        // UPDATE trigger sees `SealDecision::AlreadySealed` and `#10040`
+        // records exactly one `Op::Update` attestation. Tampered, unsigned,
+        // foreign, unanchored, unstable-`created_at`, or revoked/rebound rows
+        // never take this path and remain governed by the trigger funnel.
+        let mut pre_sealed_meta: Option<serde_json::Value> = None;
+        if attest_entitled.write_signature.is_none()
+            && !update_agent_id.is_empty()
+            && crate::identity::session_signer::covers(update_agent_id)
+            && let Some(keypair) = crate::identity::session_signer::session_keypair()
+            && crate::identity::attest::created_at_is_storage_stable(&existing.created_at)
+            && crate::identity::session_signer::verify_row_seal(&existing).is_verified()
+            && crate::storage::agent_pubkey(conn, update_agent_id)
+                .ok()
+                .flatten()
+                .and_then(|bound| crate::identity::keypair::canonical_public_base64(&bound).ok())
+                .is_some_and(|bound_canon| {
+                    bound_canon == crate::identity::keypair::encode_public_base64(&keypair.public)
+                })
+        {
+            let json_patch_preserved_keys = [
+                crate::models::mcp_names::AGENT_ID,
+                crate::META_KEY_DERIVED_FROM,
+                crate::META_KEY_CONSOLIDATED_FROM_AGENTS,
+                crate::models::sentinels::META_CONTENT_PRINCIPAL,
+                crate::models::field_names::AGENT_PUBKEY,
+                crate::models::field_names::PUBKEY_BOUND_AT,
+            ];
+            let mut post_mem = projected.as_ref().unwrap_or(&governed).clone();
+            if let (Some(existing_obj), Some(post_obj)) = (
+                existing.metadata.as_object(),
+                post_mem.metadata.as_object_mut(),
+            ) {
+                for key in json_patch_preserved_keys {
+                    if let Some(val) = existing_obj.get(key) {
+                        if val.is_null() {
+                            post_obj.remove(key);
+                        } else {
+                            post_obj.insert(key.to_string(), val.clone());
+                        }
+                    }
+                }
+            }
+            let before_redact = (
+                post_mem.title.clone(),
+                post_mem.content.clone(),
+                post_mem.tags.clone(),
+            );
+            crate::identity::attest::redact_before_sign(&mut post_mem);
+            if (&post_mem.title, &post_mem.content, &post_mem.tags)
+                == (&before_redact.0, &before_redact.1, &before_redact.2)
+                && let Ok(sig) =
+                    crate::identity::attest::sign_memory_write(&keypair, &post_mem, update_agent_id)
+            {
+                use base64::Engine as _;
+                let sig_b64 = base64::engine::general_purpose::STANDARD.encode(&sig);
+                let mut stamped_meta = metadata.clone();
+                if let Some(obj) = stamped_meta.as_object_mut() {
+                    obj.insert(
+                        crate::models::field_names::ATTEST_LEVEL.to_string(),
+                        serde_json::Value::String(
+                            crate::identity::verify::AttestLevel::AgentAttested
+                                .as_str()
+                                .to_string(),
+                        ),
+                    );
+                    obj.insert(
+                        crate::models::field_names::WRITE_SIGNATURE.to_string(),
+                        serde_json::Value::String(sig_b64),
+                    );
+                }
+                if crate::validate::validate_metadata(&stamped_meta).is_ok()
+                    && crate::identity::attest::admit_attested_write_sync(
+                        &crate::storage::attest_admission::SqliteAttestConn(conn),
+                        update_agent_id,
+                        &post_mem.created_at,
+                        &sig,
+                    )
+                    .is_ok()
+                {
+                    pre_sealed_meta = Some(stamped_meta);
+                }
+            }
+        }
+        let metadata = pre_sealed_meta.as_ref().unwrap_or(metadata);
+
         let tags_json = serde_json::to_string(tags)?;
         let metadata_json = serde_json::to_string(metadata)?;
         let now = crate::models::write_clock::WriteClock::now()?.canonical();
@@ -259,9 +444,6 @@ pub(super) fn update_with_expected_version_gated(
         // sealed to. Pre-#2383 this read the patch's metadata, so an omitting
         // patch sealed to `""` (a hard fail-closed error on an encrypted
         // deployment) and a differing one produced the #2383 unreadable row.
-        let update_agent_id = metadata_agent_id_slot(&existing.metadata)
-            .or_else(|| metadata_agent_id_slot(metadata))
-            .unwrap_or("");
         let update_sealed = seal_content_guarded(conn, new_content, update_agent_id)?;
         let update_content_to_store = update_sealed
             .as_ref()

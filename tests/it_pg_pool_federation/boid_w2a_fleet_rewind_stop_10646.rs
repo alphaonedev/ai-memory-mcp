@@ -65,6 +65,7 @@ struct FedEnvGuard {
     req_sig: Option<std::ffi::OsString>,
     trust_peer: Option<std::ffi::OsString>,
     outbound_scope: Option<std::ffi::OsString>,
+    control_signers: Option<std::ffi::OsString>,
 }
 
 impl Drop for FedEnvGuard {
@@ -90,6 +91,15 @@ impl Drop for FedEnvGuard {
             match &self.outbound_scope {
                 Some(v) => std::env::set_var("AI_MEMORY_FED_PEER_OUTBOUND_SCOPE", v),
                 None => std::env::remove_var("AI_MEMORY_FED_PEER_OUTBOUND_SCOPE"),
+            }
+            match &self.control_signers {
+                Some(v) => std::env::set_var(
+                    ai_memory::federation::rewind_intent::FED_CONTROL_SIGNERS_ENV,
+                    v,
+                ),
+                None => std::env::remove_var(
+                    ai_memory::federation::rewind_intent::FED_CONTROL_SIGNERS_ENV,
+                ),
             }
         }
     }
@@ -267,6 +277,9 @@ fn fed_env_guard() -> FedEnvGuard {
         req_sig: std::env::var_os("AI_MEMORY_FED_REQUIRE_SIG"),
         trust_peer: std::env::var_os("AI_MEMORY_FED_SYNC_TRUST_PEER"),
         outbound_scope: std::env::var_os("AI_MEMORY_FED_PEER_OUTBOUND_SCOPE"),
+        control_signers: std::env::var_os(
+            ai_memory::federation::rewind_intent::FED_CONTROL_SIGNERS_ENV,
+        ),
     };
     let outbound_scope = json!({
         "https://pull-peer.w2a.invalid:9077": {
@@ -282,6 +295,10 @@ fn fed_env_guard() -> FedEnvGuard {
         std::env::set_var("AI_MEMORY_FED_REQUIRE_SIG", "1");
         std::env::set_var("AI_MEMORY_FED_SYNC_TRUST_PEER", "1");
         std::env::set_var("AI_MEMORY_FED_PEER_OUTBOUND_SCOPE", outbound_scope);
+        std::env::set_var(
+            ai_memory::federation::rewind_intent::FED_CONTROL_SIGNERS_ENV,
+            NODE1_ID,
+        );
     }
     guard
 }
@@ -882,6 +899,770 @@ async fn sqlite_http_mutations_return_503_record_stopped_when_engaged_10681() {
         .await
         .expect("POST /api/v1/memories after lift");
     assert_eq!(post_after.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn sec_p0_1_claim_after_apply_retries_missing_root_and_dedups_once_applied() {
+    let _lock = TEST_LOCK.lock().await;
+    let _env = fed_env_guard();
+    let sk = enroll_node_key(NODE1_ID);
+
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let db2_path = dir.path().join("node2-claim-after-apply.db");
+    let conn2 = ai_memory::db::open(&db2_path).expect("open node2");
+    let store2: Arc<dyn MemoryStore> = Arc::new(SqliteStore::open(&db2_path).expect("store2"));
+    let app2 = build_app_state(
+        conn2,
+        db2_path.clone(),
+        StorageBackend::Sqlite,
+        store2,
+        None,
+    );
+    let url2 = spawn_http_server(app2).await;
+    let client = test_client();
+
+    let root_id = format!("sec-p0-1-late-root-{}", uuid::Uuid::new_v4());
+    let child_id = format!("sec-p0-1-late-child-{}", uuid::Uuid::new_v4());
+    let intent = SignedRewindIntent::sign(
+        &sk,
+        NODE1_ID.to_string(),
+        root_id.clone(),
+        4,
+        false,
+        "arrived-before-root".to_string(),
+        NODE1_ID.to_string(),
+    );
+
+    let push_intent = |intent: &SignedRewindIntent| {
+        let payload = json!({
+            "sender_agent_id": NODE1_ID,
+            "memories": [],
+            "rewind_intents": [intent],
+            "dry_run": false,
+        });
+        let bytes = serde_json::to_vec(&payload).expect("serialize");
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let sig_hdr =
+            ai_memory::federation::signing::sign_body_with_nonce_header(&sk, &bytes, &nonce);
+        client
+            .post(format!("{url2}/api/v1/sync/push"))
+            .header("content-type", "application/json")
+            .header("x-peer-id", NODE1_ID)
+            .header("x-memory-nonce", nonce)
+            .header("x-memory-sig", sig_hdr)
+            .body(bytes)
+    };
+
+    // 1. Push arrives before root_id exists locally -> noop, NOT claimed.
+    let r1 = push_intent(&intent).send().await.expect("push 1");
+    assert_eq!(r1.status(), StatusCode::OK);
+    let b1: Value = r1.json().await.expect("json 1");
+    assert_eq!(b1["rewind_intents_applied"], json!(0));
+    assert_eq!(b1["noop"], json!(1));
+
+    // 2. Root + derived child arrive later -> retrying the SAME intent_id applies it.
+    let seed_conn = ai_memory::db::open(&db2_path).expect("reopen for seed");
+    seed_root_and_child_sqlite(&seed_conn, &root_id, &child_id);
+    drop(seed_conn);
+
+    let r2 = push_intent(&intent).send().await.expect("push 2");
+    assert_eq!(r2.status(), StatusCode::OK);
+    let b2: Value = r2.json().await.expect("json 2");
+    assert_eq!(
+        b2["rewind_intents_applied"],
+        json!(1),
+        "retry must apply: {b2}"
+    );
+    let verify_conn = ai_memory::db::open(&db2_path).expect("reopen verify");
+    let root_state: String = verify_conn
+        .query_row(
+            "SELECT lifecycle_state FROM memories WHERE id = ?1",
+            rusqlite::params![root_id],
+            |r| r.get(0),
+        )
+        .expect("root row");
+    let child_state: String = verify_conn
+        .query_row(
+            "SELECT lifecycle_state FROM memories WHERE id = ?1",
+            rusqlite::params![child_id],
+            |r| r.get(0),
+        )
+        .expect("child row");
+    assert_eq!(root_state, "contaminated");
+    assert_eq!(child_state, "contaminated");
+
+    // 3. Third push of the same intent_id -> durably deduplicated as noop.
+    let r3 = push_intent(&intent).send().await.expect("push 3");
+    assert_eq!(r3.status(), StatusCode::OK);
+    let b3: Value = r3.json().await.expect("json 3");
+    assert_eq!(b3["rewind_intents_applied"], json!(0));
+    assert_eq!(b3["noop"], json!(1));
+}
+
+#[tokio::test]
+async fn sec_p0_1_unauthorized_mismatched_stale_and_out_of_scope_control_rejected() {
+    let _lock = TEST_LOCK.lock().await;
+    let _env = fed_env_guard();
+    let sk_auth = enroll_node_key(NODE1_ID);
+    let other_peer = "node-w2a-ordinary-peer";
+    let sk_other = enroll_node_key(other_peer);
+
+    // Enroll other_peer in peer attestation allowlist, but NOT in AI_MEMORY_FED_CONTROL_SIGNERS.
+    let allowlist = json!({
+        NODE1_ID: {
+            "allowed_sender_agent_ids": [NODE1_ID],
+            "allowed_namespaces": [TEST_NS],
+        },
+        other_peer: {
+            "allowed_sender_agent_ids": [other_peer],
+            "allowed_namespaces": [TEST_NS],
+        }
+    })
+    .to_string();
+    // SAFETY: caller holds `TEST_LOCK` and `_env` restores env on drop.
+    unsafe {
+        std::env::set_var(PEER_ATTESTATION_ENV, allowlist);
+    }
+
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let db2_path = dir.path().join("node2-sec-p0-1-authz.db");
+    let conn2 = ai_memory::db::open(&db2_path).expect("open node2");
+    let ok_root = format!("sec-p0-1-ok-root-{}", uuid::Uuid::new_v4());
+    let ok_child = format!("sec-p0-1-ok-child-{}", uuid::Uuid::new_v4());
+    seed_root_and_child_sqlite(&conn2, &ok_root, &ok_child);
+
+    let forbidden_root = format!("sec-p0-1-forbidden-root-{}", uuid::Uuid::new_v4());
+    let mut forbidden_mem = make_memory(&forbidden_root, "out-of-scope ns root");
+    forbidden_mem.namespace = "w2a/forbidden-ns".to_string();
+    ai_memory::db::insert(&conn2, &forbidden_mem).expect("insert forbidden ns memory");
+
+    let store2: Arc<dyn MemoryStore> = Arc::new(SqliteStore::open(&db2_path).expect("store2"));
+    let app2 = build_app_state(
+        conn2,
+        db2_path.clone(),
+        StorageBackend::Sqlite,
+        store2,
+        None,
+    );
+    let url2 = spawn_http_server(app2).await;
+    let client = test_client();
+
+    let send_signed = |peer_id: &str, outer_sk: &ed25519_dalek::SigningKey, payload: Value| {
+        let bytes = serde_json::to_vec(&payload).expect("serialize");
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let sig_hdr =
+            ai_memory::federation::signing::sign_body_with_nonce_header(outer_sk, &bytes, &nonce);
+        client
+            .post(format!("{url2}/api/v1/sync/push"))
+            .header("content-type", "application/json")
+            .header("x-peer-id", peer_id)
+            .header("x-memory-nonce", nonce)
+            .header("x-memory-sig", sig_hdr)
+            .body(bytes)
+    };
+
+    // (a) Ordinary enrolled peer NOT in AI_MEMORY_FED_CONTROL_SIGNERS -> 403.
+    let unauth_stop = SignedFleetRecordStop::sign(
+        &sk_other,
+        other_peer.to_string(),
+        FleetRecordStopAction::Engage,
+        true,
+        "ordinary-peer-stop".to_string(),
+        other_peer.to_string(),
+    );
+    let r_a = send_signed(
+        other_peer,
+        &sk_other,
+        json!({
+            "sender_agent_id": other_peer,
+            "memories": [],
+            "fleet_record_stops": [unauth_stop],
+            "dry_run": false,
+        }),
+    )
+    .send()
+    .await
+    .expect("push unauthorized peer stop");
+    assert_eq!(r_a.status(), StatusCode::FORBIDDEN);
+
+    // (b) Cross-peer binding mismatch: outer X-Peer-Id is other_peer, inner signer is NODE1_ID -> 403.
+    let mismatched_stop = SignedFleetRecordStop::sign(
+        &sk_auth,
+        NODE1_ID.to_string(),
+        FleetRecordStopAction::Engage,
+        true,
+        "replayed-across-peer".to_string(),
+        NODE1_ID.to_string(),
+    );
+    let r_b = send_signed(
+        other_peer,
+        &sk_other,
+        json!({
+            "sender_agent_id": other_peer,
+            "memories": [],
+            "fleet_record_stops": [mismatched_stop],
+            "dry_run": false,
+        }),
+    )
+    .send()
+    .await
+    .expect("push mismatched peer stop");
+    assert_eq!(r_b.status(), StatusCode::FORBIDDEN);
+
+    // (c) Stale RewindIntent (> 300s old) signed by authorized NODE1_ID -> 403.
+    let mut stale_intent = SignedRewindIntent::sign(
+        &sk_auth,
+        NODE1_ID.to_string(),
+        ok_root.clone(),
+        4,
+        false,
+        "stale-intent".to_string(),
+        NODE1_ID.to_string(),
+    );
+    stale_intent.issued_at = (chrono::Utc::now() - chrono::Duration::seconds(600)).to_rfc3339();
+    let r_c = send_signed(
+        NODE1_ID,
+        &sk_auth,
+        json!({
+            "sender_agent_id": NODE1_ID,
+            "memories": [],
+            "rewind_intents": [stale_intent],
+            "dry_run": false,
+        }),
+    )
+    .send()
+    .await
+    .expect("push stale intent");
+    assert_eq!(r_c.status(), StatusCode::FORBIDDEN);
+
+    // (d) Out-of-scope namespace intent.root_id signed by authorized NODE1_ID -> 403 & untouched.
+    let cross_ns_intent = SignedRewindIntent::sign(
+        &sk_auth,
+        NODE1_ID.to_string(),
+        forbidden_root.clone(),
+        4,
+        false,
+        "cross-ns-rewind".to_string(),
+        NODE1_ID.to_string(),
+    );
+    let r_d = send_signed(
+        NODE1_ID,
+        &sk_auth,
+        json!({
+            "sender_agent_id": NODE1_ID,
+            "memories": [],
+            "rewind_intents": [cross_ns_intent],
+            "dry_run": false,
+        }),
+    )
+    .send()
+    .await
+    .expect("push cross-ns intent");
+    assert_eq!(r_d.status(), StatusCode::FORBIDDEN);
+
+    // Zero mutations across all 4 rejected attacks.
+    let verify_conn = ai_memory::db::open(&db2_path).expect("reopen verify");
+    assert!(
+        !ai_memory::storage::record_stop::status_sqlite(&verify_conn)
+            .expect("status")
+            .stopped
+    );
+    assert_eq!(
+        ai_memory::db::get(&verify_conn, &ok_root)
+            .expect("get")
+            .expect("ok_root")
+            .lifecycle_state,
+        LifecycleState::Open
+    );
+    assert_eq!(
+        ai_memory::db::get(&verify_conn, &forbidden_root)
+            .expect("get")
+            .expect("forbidden_root")
+            .lifecycle_state,
+        LifecycleState::Open
+    );
+}
+
+#[tokio::test]
+async fn sec_p0_1_missing_signing_key_fails_before_local_mutation() {
+    let _lock = TEST_LOCK.lock().await;
+    let _env = fed_env_guard();
+    let _ = key_dir_sandbox::pin();
+
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("node1-nosig.db");
+    let conn = ai_memory::db::open(&db_path).expect("open db");
+    let root_id = format!("sec-p0-1-nosig-root-{}", uuid::Uuid::new_v4());
+    let child_id = format!("sec-p0-1-nosig-child-{}", uuid::Uuid::new_v4());
+    seed_root_and_child_sqlite(&conn, &root_id, &child_id);
+    let store: Arc<dyn MemoryStore> = Arc::new(SqliteStore::open(&db_path).expect("store"));
+
+    let fed_no_key = FederationConfig {
+        policy: QuorumPolicy::new(2, 2, Duration::from_secs(5), Duration::from_secs(10))
+            .expect("valid quorum policy"),
+        peers: vec![PeerEndpoint {
+            id: "peer-unused".to_string(),
+            sync_push_url: "http://127.0.0.1:1/api/v1/sync/push".to_string(),
+            outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(
+            ),
+        }],
+        client: reqwest::Client::new(),
+        sender_agent_id: "node-w2a-unprovisioned".to_string(),
+        api_key: Some(TEST_API_KEY.to_string()),
+        signing_key: None,
+        dlq_sink: None,
+    };
+    let app = build_app_state(
+        conn,
+        db_path.clone(),
+        StorageBackend::Sqlite,
+        store,
+        Some(fed_no_key),
+    );
+    let url = spawn_http_server(app).await;
+    let client = test_client();
+
+    // 1. fleet record-stop without signing key -> 500 & local record-stop stays false.
+    let stop_r = client
+        .post(format!("{url}/api/v1/admin/record-stop"))
+        .header("x-agent-id", ADMIN_ID)
+        .json(&json!({
+            "action": "engage",
+            "freeze_reads": true,
+            "fleet": true,
+            "reason": "no-key-must-not-mutate"
+        }))
+        .send()
+        .await
+        .expect("POST record-stop");
+    assert_eq!(stop_r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    // 2. propagate swarm_rewind without signing key -> 500 & local root stays Open.
+    let rw_r = client
+        .post(format!("{url}/api/v1/memory_swarm_rewind"))
+        .header("x-agent-id", ADMIN_ID)
+        .json(&json!({
+            "to": root_id,
+            "propagate": true,
+            "reason": "no-key-must-not-mutate"
+        }))
+        .send()
+        .await
+        .expect("POST swarm_rewind");
+    assert_eq!(rw_r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let verify_conn = ai_memory::db::open(&db_path).expect("reopen verify");
+    assert!(
+        !ai_memory::storage::record_stop::status_sqlite(&verify_conn)
+            .expect("status")
+            .stopped,
+        "local record-stop must not mutate when fleet signing key is missing"
+    );
+    assert_eq!(
+        ai_memory::db::get(&verify_conn, &root_id)
+            .expect("get")
+            .expect("root")
+            .lifecycle_state,
+        LifecycleState::Open,
+        "local root must not be contaminated when propagate signing key is missing"
+    );
+}
+
+#[tokio::test]
+async fn sec_p0_1_sync_since_scopes_rewind_intents_and_puller_actuates_fleet_control() {
+    let _lock = TEST_LOCK.lock().await;
+    let _env = fed_env_guard();
+    let sk = Arc::new(enroll_node_key(NODE1_ID));
+
+    // Allow both namespaces in inbound peer attestation, while restricting
+    // NODE1_ID's /sync/since PeerOutboundScope strictly to `w2a/allowed`
+    // (proving PeerOutboundScope filters out `w2a/secret`).
+    let allowlist = json!({
+        NODE1_ID: {
+            "allowed_sender_agent_ids": [NODE1_ID],
+            "allowed_namespaces": ["w2a/allowed", "w2a/secret"],
+        }
+    })
+    .to_string();
+    let outbound_scope = json!({
+        "https://pull-peer.w2a.invalid:9077": {
+            "allowed_namespaces": ["w2a/allowed"],
+            "peer_ids": [NODE1_ID],
+        }
+    })
+    .to_string();
+    // SAFETY: caller holds `TEST_LOCK` and `_env` restores env on drop.
+    unsafe {
+        std::env::set_var(PEER_ATTESTATION_ENV, allowlist);
+        std::env::set_var("AI_MEMORY_FED_PEER_OUTBOUND_SCOPE", outbound_scope);
+    }
+
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let db1_path = dir.path().join("node1-since-scope.db");
+    let db2_path = dir.path().join("node2-puller.db");
+    let conn1 = ai_memory::db::open(&db1_path).expect("open node1");
+    let conn2 = ai_memory::db::open(&db2_path).expect("open node2");
+
+    let allowed_root = format!("sec-p0-1-allowed-root-{}", uuid::Uuid::new_v4());
+    let allowed_child = format!("sec-p0-1-allowed-child-{}", uuid::Uuid::new_v4());
+    let secret_root = format!("sec-p0-1-secret-root-{}", uuid::Uuid::new_v4());
+
+    let mut r_mem = make_memory(&allowed_root, "allowed root");
+    r_mem.namespace = "w2a/allowed".to_string();
+    let mut c_mem = make_memory(&allowed_child, "allowed child");
+    c_mem.namespace = "w2a/allowed".to_string();
+    ai_memory::db::insert(&conn2, &r_mem).expect("insert allowed root on node2");
+    ai_memory::db::insert(&conn2, &c_mem).expect("insert allowed child on node2");
+    ai_memory::db::create_link(&conn2, &allowed_child, &allowed_root, "derived_from")
+        .expect("link on node2");
+
+    let allowed_intent = SignedRewindIntent::sign(
+        &sk,
+        NODE1_ID.to_string(),
+        allowed_root.clone(),
+        4,
+        false,
+        "allowed-ns".to_string(),
+        NODE1_ID.to_string(),
+    );
+    let secret_intent = SignedRewindIntent::sign(
+        &sk,
+        NODE1_ID.to_string(),
+        secret_root.clone(),
+        4,
+        false,
+        "secret-ns".to_string(),
+        NODE1_ID.to_string(),
+    );
+    let fleet_stop = SignedFleetRecordStop::sign(
+        &sk,
+        NODE1_ID.to_string(),
+        FleetRecordStopAction::Engage,
+        true,
+        "pull-actuated-stop".to_string(),
+        NODE1_ID.to_string(),
+    );
+
+    ai_memory::federation::rewind_intent::record_outbound_rewind_intent_sqlite(
+        &conn1,
+        &allowed_intent,
+        Some("w2a/allowed"),
+    )
+    .expect("record allowed intent");
+    ai_memory::federation::rewind_intent::record_outbound_rewind_intent_sqlite(
+        &conn1,
+        &secret_intent,
+        Some("w2a/secret"),
+    )
+    .expect("record secret intent");
+    ai_memory::federation::rewind_intent::record_outbound_fleet_record_stop_sqlite(
+        &conn1,
+        &fleet_stop,
+    )
+    .expect("record fleet stop");
+
+    let store1: Arc<dyn MemoryStore> = Arc::new(SqliteStore::open(&db1_path).expect("store1"));
+    let app1 = build_app_state(
+        conn1,
+        db1_path.clone(),
+        StorageBackend::Sqlite,
+        store1,
+        None,
+    );
+    let url1 = spawn_http_server(app1).await;
+    let client = test_client();
+
+    let since_url = format!("{url1}/api/v1/sync/since");
+    let (get_sig, get_nonce) =
+        ai_memory::federation::signing::sign_get_url(Some(&sk), &since_url).expect("sign_get_url");
+    let since_resp = client
+        .get(&since_url)
+        .header("x-peer-id", NODE1_ID)
+        .header("x-agent-id", NODE1_ID)
+        .header(ai_memory::federation::signing::SIGNATURE_HEADER, get_sig)
+        .header(ai_memory::federation::signing::NONCE_HEADER, get_nonce)
+        .send()
+        .await
+        .expect("GET sync/since");
+    assert_eq!(since_resp.status(), StatusCode::OK);
+    let since_body: Value = since_resp.json().await.expect("json");
+    let intents = since_body["rewind_intents"]
+        .as_array()
+        .expect("rewind_intents");
+    assert!(
+        intents
+            .iter()
+            .any(|i| i["intent_id"] == json!(allowed_intent.intent_id)),
+        "allowed namespace intent must be returned: {since_body}"
+    );
+    assert!(
+        !intents
+            .iter()
+            .any(|i| i["intent_id"] == json!(secret_intent.intent_id)),
+        "secret namespace intent MUST NOT leak to peer scoped to w2a/allowed: {since_body}"
+    );
+
+    // Feed `/sync/since` payload into the puller actuator on Node 2 -> applies both rewind & stop!
+    let (pulled_stops, pulled_intents) =
+        ai_memory::federation::rewind_intent::extract_pulled_fleet_control(&since_body);
+    let mut attest_cfg = ai_memory::federation::peer_attestation::PeerAttestationConfig::default();
+    attest_cfg.peers.insert(
+        NODE1_ID.to_string(),
+        ai_memory::federation::peer_attestation::PeerScope {
+            allowed_sender_agent_ids: vec![NODE1_ID.to_string()],
+            allowed_namespaces: vec!["w2a/allowed".to_string()],
+        },
+    );
+    let (stops_applied, rewinds_applied) =
+        ai_memory::federation::rewind_intent::apply_pulled_fleet_control_sqlite(
+            &conn2,
+            &pulled_stops,
+            &pulled_intents,
+            NODE1_ID,
+            &attest_cfg,
+            true,
+        );
+    assert_eq!(
+        stops_applied, 1,
+        "puller must actuate pulled fleet_record_stop"
+    );
+    assert_eq!(
+        rewinds_applied, 1,
+        "puller must actuate pulled rewind_intent"
+    );
+
+    let stop_status = ai_memory::storage::record_stop::status_sqlite(&conn2).expect("stop status");
+    assert!(
+        stop_status.stopped,
+        "Node 2 must be stopped via pull catch-up"
+    );
+    assert!(
+        stop_status.freeze_reads,
+        "Node 2 must freeze reads via pull catch-up"
+    );
+    let root_state: String = conn2
+        .query_row(
+            "SELECT lifecycle_state FROM memories WHERE id = ?1",
+            rusqlite::params![allowed_root],
+            |r| r.get(0),
+        )
+        .expect("root row");
+    let child_state: String = conn2
+        .query_row(
+            "SELECT lifecycle_state FROM memories WHERE id = ?1",
+            rusqlite::params![allowed_child],
+            |r| r.get(0),
+        )
+        .expect("child row");
+    assert_eq!(root_state, "contaminated");
+    assert_eq!(child_state, "contaminated");
+}
+
+#[tokio::test]
+async fn sec_p0_1_r2_caps_mixed_order_and_503_non_ack_on_actuation_failure() {
+    let _lock = TEST_LOCK.lock().await;
+    let _env = fed_env_guard();
+    let sk = enroll_node_key(NODE1_ID);
+
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let db2_path = dir.path().join("node2-r2-control.db");
+    let conn2 = ai_memory::db::open(&db2_path).expect("open node2");
+    let root_id = format!("sec-p0-1-r2-root-{}", uuid::Uuid::new_v4());
+    let child_id = format!("sec-p0-1-r2-child-{}", uuid::Uuid::new_v4());
+    seed_root_and_child_sqlite(&conn2, &root_id, &child_id);
+
+    // Engage record-stop on Node 2 before serving so a bare RewindIntent fails
+    // actuation (503 non-ack) until lifted.
+    ai_memory::storage::record_stop::actuate_sqlite(
+        &conn2,
+        true,
+        ADMIN_ID,
+        ai_memory::storage::record_stop::SCOPE_RECORD_PLANE,
+    )
+    .expect("engage pre-stop");
+
+    let store2: Arc<dyn MemoryStore> = Arc::new(SqliteStore::open(&db2_path).expect("store2"));
+    let mut app2 = build_app_state(
+        conn2,
+        db2_path.clone(),
+        StorageBackend::Sqlite,
+        store2,
+        None,
+    );
+    app2.max_page_size = 2;
+    let url2 = spawn_http_server(app2).await;
+    let client = test_client();
+
+    let send_signed = |payload: Value| {
+        let bytes = serde_json::to_vec(&payload).expect("serialize");
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let sig_hdr =
+            ai_memory::federation::signing::sign_body_with_nonce_header(&sk, &bytes, &nonce);
+        client
+            .post(format!("{url2}/api/v1/sync/push"))
+            .header("content-type", "application/json")
+            .header("x-peer-id", NODE1_ID)
+            .header("x-memory-nonce", nonce)
+            .header("x-memory-sig", sig_hdr)
+            .body(bytes)
+    };
+
+    // 1. Oversized fleet_record_stops (> max_page_size=2) -> 400 Bad Request pre-lock.
+    let stops3: Vec<_> = (0..3)
+        .map(|i| {
+            SignedFleetRecordStop::sign(
+                &sk,
+                NODE1_ID.to_string(),
+                FleetRecordStopAction::Engage,
+                false,
+                format!("cap-{i}"),
+                NODE1_ID.to_string(),
+            )
+        })
+        .collect();
+    let r_cap = send_signed(json!({
+        "sender_agent_id": NODE1_ID,
+        "memories": [],
+        "fleet_record_stops": stops3,
+        "dry_run": false,
+    }))
+    .send()
+    .await
+    .expect("POST oversized stops");
+    assert_eq!(r_cap.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Pushing a valid SignedRewindIntent while Node 2 is stopped -> 503 non-ack
+    //    (NOT HTTP 200 noop) and leaves intent unclaimed for retry.
+    let intent = SignedRewindIntent::sign(
+        &sk,
+        NODE1_ID.to_string(),
+        root_id.clone(),
+        4,
+        false,
+        "while-stopped".to_string(),
+        NODE1_ID.to_string(),
+    );
+    let r_fail = send_signed(json!({
+        "sender_agent_id": NODE1_ID,
+        "memories": [],
+        "rewind_intents": [intent.clone()],
+        "dry_run": false,
+    }))
+    .send()
+    .await
+    .expect("POST rewind while stopped");
+    assert_eq!(
+        r_fail.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "failed rewind actuation must return 503 non-ack so DLQ retries"
+    );
+    let b_fail: Value = r_fail.json().await.expect("json fail");
+    assert_eq!(b_fail["rewind_intents_failed"], json!(1));
+
+    // 3. Mixed batch [Engage, Lift] + same RewindIntent executes strictly as:
+    //    Lift -> RewindIntent (contaminates root+child) -> Engage (re-stops Node 2).
+    let lift_stop = SignedFleetRecordStop::sign(
+        &sk,
+        NODE1_ID.to_string(),
+        FleetRecordStopAction::Lift,
+        false,
+        "lift-before-rewind".to_string(),
+        NODE1_ID.to_string(),
+    );
+    let engage_stop = SignedFleetRecordStop::sign(
+        &sk,
+        NODE1_ID.to_string(),
+        FleetRecordStopAction::Engage,
+        true,
+        "engage-after-rewind".to_string(),
+        NODE1_ID.to_string(),
+    );
+    let r_mix = send_signed(json!({
+        "sender_agent_id": NODE1_ID,
+        "memories": [],
+        "fleet_record_stops": [engage_stop, lift_stop],
+        "rewind_intents": [intent],
+        "dry_run": false,
+    }))
+    .send()
+    .await
+    .expect("POST mixed control batch");
+    assert_eq!(r_mix.status(), StatusCode::OK);
+    let b_mix: Value = r_mix.json().await.expect("json mix");
+    assert_eq!(b_mix["rewind_intents_applied"], json!(1));
+    assert_eq!(b_mix["fleet_record_stops_applied"], json!(2));
+
+    let verify_conn = ai_memory::db::open(&db2_path).expect("reopen verify");
+    let root_state: String = verify_conn
+        .query_row(
+            "SELECT lifecycle_state FROM memories WHERE id = ?1",
+            rusqlite::params![root_id],
+            |r| r.get(0),
+        )
+        .expect("root");
+    let child_state: String = verify_conn
+        .query_row(
+            "SELECT lifecycle_state FROM memories WHERE id = ?1",
+            rusqlite::params![child_id],
+            |r| r.get(0),
+        )
+        .expect("child");
+    assert_eq!(root_state, "contaminated");
+    assert_eq!(child_state, "contaminated");
+    let st = ai_memory::storage::record_stop::status_sqlite(&verify_conn).expect("status");
+    assert!(st.stopped && st.freeze_reads, "Node 2 must end re-stopped");
+
+    // 4. Mixed `/sync/push` (non-empty `memories` + failing control directive)
+    //    returns 200 OK carrying `"rewind_intents_failed": 1` and
+    //    `"fleet_record_stops_failed": 0` so sender `success_report_non_ack_reason`
+    //    triggers DLQ retry instead of silently dropping the control failure.
+    ai_memory::storage::record_stop::actuate_sqlite(
+        &verify_conn,
+        false,
+        ADMIN_ID,
+        ai_memory::storage::record_stop::SCOPE_RECORD_PLANE,
+    )
+    .expect("lift stop for mixed test");
+    let mixed_root = format!("sec-p0-1-r3-mixed-root-{}", uuid::Uuid::new_v4());
+    ai_memory::db::insert(&verify_conn, &make_memory(&mixed_root, "mixed root"))
+        .expect("insert mixed root");
+    verify_conn
+        .execute_batch(
+            "CREATE TRIGGER fail_ledger_insert_r3 \
+             BEFORE INSERT ON fleet_control_ledger \
+             BEGIN SELECT RAISE(ABORT, 'simulated ledger failure'); END;",
+        )
+        .expect("install ledger failure trigger");
+    let mixed_intent = SignedRewindIntent::sign(
+        &sk,
+        NODE1_ID.to_string(),
+        mixed_root,
+        4,
+        false,
+        "mixed-push-control-fail".to_string(),
+        NODE1_ID.to_string(),
+    );
+    let mixed_mem = make_memory(
+        &format!("sec-p0-1-r3-mixed-mem-{}", uuid::Uuid::new_v4()),
+        "mixed payload memory",
+    );
+    let r_mixed_fail = send_signed(json!({
+        "sender_agent_id": NODE1_ID,
+        "memories": [mixed_mem],
+        "rewind_intents": [mixed_intent],
+        "dry_run": false,
+    }))
+    .send()
+    .await
+    .expect("POST mixed push with failing ledger");
+    assert_eq!(r_mixed_fail.status(), StatusCode::OK);
+    let b_mixed_fail: Value = r_mixed_fail.json().await.expect("json mixed fail");
+    assert_eq!(
+        b_mixed_fail["rewind_intents_failed"],
+        json!(1),
+        "mixed 200 OK response must surface rewind_intents_failed=1: {b_mixed_fail}"
+    );
+    assert_eq!(b_mixed_fail["fleet_record_stops_failed"], json!(0));
 }
 
 #[cfg(feature = "sal-postgres")]

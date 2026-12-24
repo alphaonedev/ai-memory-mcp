@@ -3,12 +3,17 @@
 
 //! PostgreSQL [`FederationDlqSink`] implementation backed by `PostgresStore`.
 
+#[cfg(feature = "sal-postgres")]
+use std::collections::HashMap;
+#[cfg(feature = "sal-postgres")]
+use std::sync::Mutex as StdMutex;
+
 use super::classify::{
     MAX_PENDING_DLQ_ROWS_PER_PEER, MAX_REPLAY_ATTEMPTS, REASON_DLQ_PEER_CAP,
-    REPLAYED_DLQ_PRUNE_BATCH_LIMIT,
+    classify_quarantine_cause,
 };
 use super::erased::{
-    ErasedStrip, payload_is_delete, payload_memory_ids, restore_supersedes, strip_erased_memories,
+    ErasedStrip, payload_is_delete, payload_memory_ids, strip_erased_memories,
     warn_enqueue_erased_skip,
 };
 use super::sink::{FederationDlqSink, FederationPushDlqRow, PeerDlqBacklog, SentinelExpansion};
@@ -21,6 +26,7 @@ use super::sink::{FederationDlqSink, FederationPushDlqRow, PeerDlqBacklog, Senti
 #[cfg(feature = "sal-postgres")]
 pub struct PostgresDlqSink {
     store: std::sync::Arc<crate::store::postgres::PostgresStore>,
+    peer_pending_counts: StdMutex<HashMap<String, i64>>,
 }
 
 #[cfg(feature = "sal-postgres")]
@@ -28,7 +34,44 @@ impl PostgresDlqSink {
     /// Build a new sink over the daemon's `PostgresStore` handle.
     #[must_use]
     pub fn new(store: std::sync::Arc<crate::store::postgres::PostgresStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            peer_pending_counts: StdMutex::new(HashMap::new()),
+        }
+    }
+
+    fn note_peer_count(&self, peer_id: &str, count: i64) {
+        let mut map = self
+            .peer_pending_counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.insert(peer_id.to_string(), count.max(0));
+    }
+
+    fn cached_peer_count(&self, peer_id: &str) -> Option<i64> {
+        let map = self
+            .peer_pending_counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.get(peer_id).copied()
+    }
+
+    fn bump_cached_peer_count(&self, peer_id: &str, delta: i64) {
+        let mut map = self
+            .peer_pending_counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(v) = map.get_mut(peer_id) {
+            *v = v.saturating_add(delta).max(0);
+        }
+    }
+
+    fn invalidate_peer_counts(&self) {
+        let mut map = self
+            .peer_pending_counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.clear();
     }
 }
 
@@ -63,62 +106,78 @@ impl FederationDlqSink for PostgresDlqSink {
             }
         };
         let remaining = payload_memory_ids(payload_json);
-        // The conflict path refreshes `payload_json` + `failed_at` to the
-        // newest failed push (mirrors the sqlite arm) so a later failure
-        // never coalesces onto the stale first-failure body. `failed_at`
-        // has a `DEFAULT now()` (see migrations/postgres/0030_*), so
-        // `EXCLUDED.failed_at` is the fresh insert-time instant.
-        // Combines #8744 (erased-id guard) and #9996 (per-peer DLQ cap;
-        // deletions are exempt).
-        let written = sqlx::query(
+        let is_delete = payload_is_delete(payload_json);
+        // `#10830` (`PERF-P0-2`) — replace inline `SELECT COUNT(*)` per enqueue
+        // with an O(1) cached per-peer count, re-checking exact count only on
+        // cold peer start or when at/above `MAX_PENDING_DLQ_ROWS_PER_PEER`.
+        if !is_delete {
+            let current = match self.cached_peer_count(peer_id) {
+                Some(c) if c < MAX_PENDING_DLQ_ROWS_PER_PEER => c,
+                _ => {
+                    let (exact,): (i64,) = sqlx::query_as(
+                        "SELECT COUNT(*) FROM federation_push_dlq \
+                         WHERE peer_id = $1 AND replayed_at IS NULL",
+                    )
+                    .bind(peer_id)
+                    .fetch_one(pool)
+                    .await
+                    .map_err(|e| format!("postgres enqueue_push_failure count: {e}"))?;
+                    self.note_peer_count(peer_id, exact);
+                    exact
+                }
+            };
+            if current >= MAX_PENDING_DLQ_ROWS_PER_PEER {
+                let exists: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM federation_push_dlq \
+                     WHERE memory_id = $1 AND peer_id = $2 AND replayed_at IS NULL)",
+                )
+                .bind(memory_id)
+                .bind(peer_id)
+                .fetch_one(pool)
+                .await
+                .map_err(|e| format!("postgres enqueue_push_failure exists: {e}"))?;
+                if !exists {
+                    crate::push_dlq_cap::record_cap_refusal(peer_id);
+                    return Err(format!(
+                        "{REASON_DLQ_PEER_CAP} ({MAX_PENDING_DLQ_ROWS_PER_PEER})"
+                    ));
+                }
+            }
+        }
+        let inserted_opt: Option<(bool,)> = sqlx::query_as(
             "INSERT INTO federation_push_dlq \
              (memory_id, peer_id, payload_json, attempt_count, last_error) \
              SELECT $1, $2, $3::jsonb, 1, $4 \
              WHERE NOT EXISTS \
                (SELECT 1 FROM forget_tombstones WHERE memory_id = ANY($5)) \
-               AND ((SELECT COUNT(*) FROM federation_push_dlq \
-                     WHERE peer_id = $2 AND replayed_at IS NULL) < $6 \
-                 OR EXISTS (SELECT 1 FROM federation_push_dlq \
-                     WHERE memory_id = $1 AND peer_id = $2 AND replayed_at IS NULL) \
-                 OR $7) \
              ON CONFLICT (memory_id, peer_id) WHERE replayed_at IS NULL \
              DO UPDATE SET \
                attempt_count = CASE \
-                 WHEN $7 OR federation_push_dlq.payload_json IS DISTINCT FROM EXCLUDED.payload_json THEN \
+                 WHEN $6 OR federation_push_dlq.payload_json IS DISTINCT FROM EXCLUDED.payload_json THEN \
                    CASE WHEN federation_push_dlq.attempt_count = 1 THEN 2 ELSE 1 END \
                  ELSE federation_push_dlq.attempt_count + 1 \
                END, \
                last_error    = EXCLUDED.last_error, \
                payload_json  = EXCLUDED.payload_json, \
-               failed_at     = EXCLUDED.failed_at",
+               failed_at     = EXCLUDED.failed_at \
+             RETURNING (xmax = 0)",
         )
         .bind(memory_id)
         .bind(peer_id)
         .bind(payload_json.to_string())
         .bind(last_error)
         .bind(&remaining)
-        .bind(MAX_PENDING_DLQ_ROWS_PER_PEER)
-        .bind(payload_is_delete(payload_json))
-        .execute(pool)
+        .bind(is_delete)
+        .fetch_optional(pool)
         .await
-        .map_err(|e| format!("postgres enqueue_push_failure: {e}"))?
-        .rows_affected();
-        if written == 0 {
-            let erased: bool = !remaining.is_empty()
-                && sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM forget_tombstones WHERE memory_id = ANY($1))",
-                )
-                .bind(&remaining)
-                .fetch_one(pool)
-                .await
-                .unwrap_or(false);
-            if erased {
+        .map_err(|e| format!("postgres enqueue_push_failure: {e}"))?;
+        match inserted_opt {
+            Some((true,)) => {
+                self.bump_cached_peer_count(peer_id, 1);
+            }
+            Some((false,)) => {}
+            None => {
                 warn_enqueue_erased_skip(memory_id, peer_id);
-            } else {
-                crate::push_dlq_cap::record_cap_refusal(peer_id);
-                return Err(format!(
-                    "{REASON_DLQ_PEER_CAP} ({MAX_PENDING_DLQ_ROWS_PER_PEER})"
-                ));
             }
         }
         Ok(())
@@ -128,8 +187,18 @@ impl FederationDlqSink for PostgresDlqSink {
         &self,
         limit: usize,
     ) -> Result<Vec<FederationPushDlqRow>, String> {
+        self.take_pending_dlq_rows_excluding_peers(limit, &[]).await
+    }
+
+    async fn take_pending_dlq_rows_excluding_peers(
+        &self,
+        limit: usize,
+        excluded_peers: &[String],
+    ) -> Result<Vec<FederationPushDlqRow>, String> {
         let pool = self.store.pool();
         let limit_i64: i64 = limit.try_into().unwrap_or(i64::MAX);
+        // `#10830` (`PERF-P0-2`) — fair per-peer round-robin window so one
+        // dead peer cannot starve healthy peers.
         let rows: Vec<(
             i64,
             String,
@@ -139,14 +208,22 @@ impl FederationDlqSink for PostgresDlqSink {
             String,
             chrono::DateTime<chrono::Utc>,
         )> = sqlx::query_as(
-            "SELECT id, memory_id, peer_id, payload_json, attempt_count, last_error, failed_at \
-             FROM federation_push_dlq \
-             WHERE replayed_at IS NULL AND attempt_count < $2 \
-             ORDER BY failed_at ASC \
+            "WITH ranked AS ( \
+               SELECT id, memory_id, peer_id, payload_json, attempt_count, last_error, \
+                      failed_at, \
+                      ROW_NUMBER() OVER (PARTITION BY peer_id ORDER BY failed_at ASC, id ASC) AS rn \
+               FROM federation_push_dlq \
+               WHERE replayed_at IS NULL AND attempt_count < $2 \
+                 AND NOT (peer_id = ANY($3)) \
+             ) \
+             SELECT id, memory_id, peer_id, payload_json, attempt_count, last_error, failed_at \
+             FROM ranked \
+             ORDER BY rn ASC, failed_at ASC, id ASC \
              LIMIT $1",
         )
         .bind(limit_i64)
         .bind(MAX_REPLAY_ATTEMPTS)
+        .bind(excluded_peers)
         .fetch_all(pool)
         .await
         .map_err(|e| format!("postgres take_pending_dlq_rows: {e}"))?;
@@ -161,8 +238,6 @@ impl FederationDlqSink for PostgresDlqSink {
                         payload_json,
                         attempt_count,
                         last_error,
-                        // #2716 — normalise the `TIMESTAMPTZ` to RFC3339 so
-                        // the backend-blind F9 guard compares identically.
                         failed_at: failed_at.to_rfc3339(),
                     }
                 },
@@ -176,34 +251,78 @@ impl FederationDlqSink for PostgresDlqSink {
         expected_attempt_count: i32,
     ) -> Result<bool, String> {
         let pool = self.store.pool();
-        // Optimistic-concurrency guard (mirrors the sqlite arm): only
-        // clear the row the worker drained. A concurrent
-        // `enqueue_push_failure` that bumped `attempt_count` mid-tick
-        // fails this match (0 rows) and the row stays pending.
-        let res = sqlx::query(
+        let peer: Option<(String,)> = sqlx::query_as(
             "UPDATE federation_push_dlq SET replayed_at = now() \
-             WHERE id = $1 AND attempt_count = $2 AND replayed_at IS NULL",
+             WHERE id = $1 AND attempt_count = $2 AND replayed_at IS NULL \
+             RETURNING peer_id",
         )
         .bind(id)
         .bind(expected_attempt_count)
-        .execute(pool)
+        .fetch_optional(pool)
         .await
         .map_err(|e| format!("postgres mark_dlq_row_replayed: {e}"))?;
-        Ok(res.rows_affected() == 1)
+        if let Some((peer_id,)) = peer {
+            self.bump_cached_peer_count(&peer_id, -1);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    async fn mark_dlq_rows_replayed_batch(&self, rows: &[(i64, i32)]) -> Result<Vec<i64>, String> {
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pool = self.store.pool();
+        let ids: Vec<i64> = rows.iter().map(|&(id, _)| id).collect();
+        let attempts: Vec<i32> = rows.iter().map(|&(_, a)| a).collect();
+        let updated: Vec<(i64, String)> = sqlx::query_as(
+            "UPDATE federation_push_dlq d SET replayed_at = now() \
+             FROM UNNEST($1::bigint[], $2::int[]) AS v(id, expected_attempt) \
+             WHERE d.id = v.id AND d.attempt_count = v.expected_attempt \
+               AND d.replayed_at IS NULL \
+             RETURNING d.id, d.peer_id",
+        )
+        .bind(&ids)
+        .bind(&attempts)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| format!("postgres mark_dlq_rows_replayed_batch: {e}"))?;
+        let mut marked = Vec::with_capacity(updated.len());
+        let mut dec_by_peer: HashMap<String, i64> = HashMap::new();
+        for (id, peer_id) in updated {
+            marked.push(id);
+            *dec_by_peer.entry(peer_id).or_insert(0) += 1;
+        }
+        for (peer_id, dec) in dec_by_peer {
+            self.bump_cached_peer_count(&peer_id, -dec);
+        }
+        Ok(marked)
     }
 
     async fn bump_dlq_attempt(&self, id: i64, last_error: &str) -> Result<(), String> {
         let pool = self.store.pool();
-        sqlx::query(
+        let updated: Option<(i32,)> = sqlx::query_as(
             "UPDATE federation_push_dlq \
              SET attempt_count = attempt_count + 1, last_error = $1 \
-             WHERE id = $2 AND replayed_at IS NULL",
+             WHERE id = $2 AND replayed_at IS NULL \
+             RETURNING attempt_count",
         )
         .bind(last_error)
         .bind(id)
-        .execute(pool)
+        .fetch_optional(pool)
         .await
         .map_err(|e| format!("postgres bump_dlq_attempt: {e}"))?;
+        if updated.is_some_and(|(c,)| c == MAX_REPLAY_ATTEMPTS) {
+            let cause = classify_quarantine_cause(last_error);
+            crate::metrics::registry()
+                .federation_push_dlq_quarantined
+                .inc();
+            crate::metrics::registry()
+                .federation_push_dlq_quarantined_by_cause
+                .with_label_values(&[cause])
+                .inc();
+        }
         Ok(())
     }
 
@@ -394,6 +513,7 @@ impl FederationDlqSink for PostgresDlqSink {
         tx.commit()
             .await
             .map_err(|e| format!("postgres expand_erasure_sentinel commit: {e}"))?;
+        self.invalidate_peer_counts();
         Ok(expansion)
     }
 
@@ -402,52 +522,22 @@ impl FederationDlqSink for PostgresDlqSink {
         memory_id: &str,
         erasure_failed_at: &str,
     ) -> Result<bool, String> {
-        let pool = self.store.pool();
-        let live: Option<(chrono::DateTime<chrono::Utc>,)> =
-            sqlx::query_as("SELECT updated_at FROM memories WHERE id = $1")
-                .bind(memory_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| format!("postgres erasure_delete_superseded_by_restore: {e}"))?;
-        // Normalise the typed `TIMESTAMPTZ` to RFC3339 and run the shared
-        // fail-safe comparator so both backends agree byte-for-byte.
-        Ok(live.is_some_and(|(u,)| restore_supersedes(&u.to_rfc3339(), erasure_failed_at)))
+        super::maintenance::pg_erasure_delete_superseded_by_restore(
+            self.store.pool(),
+            memory_id,
+            erasure_failed_at,
+        )
+        .await
     }
 
     async fn erased_memory_ids(&self, memory_ids: &[String]) -> Result<Vec<String>, String> {
-        if memory_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let rows: Vec<(String,)> =
-            sqlx::query_as("SELECT memory_id FROM forget_tombstones WHERE memory_id = ANY($1)")
-                .bind(memory_ids)
-                .fetch_all(self.store.pool())
-                .await
-                .map_err(|e| format!("postgres erased_memory_ids: {e}"))?;
-        Ok(rows.into_iter().map(|(id,)| id).collect())
+        super::maintenance::pg_erased_memory_ids(self.store.pool(), memory_ids).await
     }
 
     async fn prune_replayed_dlq_rows(
         &self,
         older_than: chrono::DateTime<chrono::Utc>,
     ) -> Result<u64, String> {
-        let pool = self.store.pool();
-        let batch = i64::try_from(REPLAYED_DLQ_PRUNE_BATCH_LIMIT).unwrap_or(i64::MAX);
-        let res = sqlx::query(
-            "DELETE FROM federation_push_dlq \
-             WHERE id IN ( \
-               SELECT id FROM federation_push_dlq \
-               WHERE replayed_at IS NOT NULL \
-                 AND replayed_at < $1 \
-               ORDER BY id ASC \
-               LIMIT $2 \
-             )",
-        )
-        .bind(older_than)
-        .bind(batch)
-        .execute(pool)
-        .await
-        .map_err(|e| format!("postgres prune_replayed_dlq_rows: {e}"))?;
-        Ok(res.rows_affected())
+        super::maintenance::pg_prune_replayed_dlq_rows(self.store.pool(), older_than).await
     }
 }

@@ -58,6 +58,10 @@ pub use ai_memory_core::visibility;
 pub use ai_memory_core::write_receipt;
 pub use ai_memory_core::yaml_frontmatter;
 
+// Re-export `zeroize` so downstream storage crates can zeroize local secret
+// buffers without adding duplicate Cargo dependencies (#10830 STD1-P1-5).
+pub use zeroize;
+
 // Shared L1 leaf constants re-exported at the root of `ai_memory`.
 pub const HEADER_AGENT_ID: &str = "x-agent-id";
 pub const REDACTED_PLACEHOLDER: &str = "<redacted>";

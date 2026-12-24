@@ -13,6 +13,13 @@ pub struct AgentPubkeyVersion {
     pub proof_nonce: Option<String>,
     pub bound_at: String,
     pub superseded_at: Option<String>,
+    /// NHI-P0-2 (#10830) — RFC3339 instant this key was revoked, if any.
+    /// A revoked key MUST NEVER mint new `agent_attested` writes (even with
+    /// backdated `created_at` timestamps inside its historical window).
+    pub revoked_at: Option<String>,
+    /// NHI-P0-2 (#10830) — optional RFC3339 instant from which compromise is
+    /// suspected (`LineageReason::Revocation` provenance).
+    pub compromised_from: Option<String>,
 }
 
 /// Timestamp-eligible historical public-key candidates for attestation verify.
@@ -20,4 +27,9 @@ pub struct AgentPubkeyVersion {
 pub struct AttestationPubkeyAt {
     pub candidate_pubkeys_b64: Vec<String>,
     pub history_exists: bool,
+    /// NHI-P0-2 (#10830) — public keys covering the queried timestamp (or
+    /// agent lineage) that have been REVOKED. Kept separate from
+    /// `candidate_pubkeys_b64` so write/ingest paths can distinguish "signed
+    /// by a revoked key" (hard refusal / quarantine) from "unenrolled".
+    pub revoked_pubkeys_b64: Vec<String>,
 }

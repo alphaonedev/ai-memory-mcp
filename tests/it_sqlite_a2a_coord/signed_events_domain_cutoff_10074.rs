@@ -20,8 +20,8 @@ use std::sync::OnceLock;
 
 use ai_memory::revisions::{RecordKind, RevisionLeaf};
 use ai_memory::signed_events::{
-    SignedEvent, ZERO_HASH, append_signed_event, canonical_chain_bytes, daemon_row_signing_input,
-    payload_hash, verify_audit_trail, verify_chain,
+    SignedEvent, ZERO_HASH, append_signed_event, canonical_chain_bytes_v2,
+    daemon_row_signing_input, payload_hash, verify_audit_trail, verify_chain,
 };
 use base64::Engine as _;
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
@@ -119,7 +119,7 @@ fn load_rows(conn: &rusqlite::Connection) -> Vec<SignedEvent> {
 }
 
 fn canon_hash(ev: &SignedEvent) -> Vec<u8> {
-    Sha256::digest(canonical_chain_bytes(ev)).to_vec()
+    Sha256::digest(canonical_chain_bytes_v2(ev)).to_vec()
 }
 
 /// Rewrite every `prev_hash` so the cross-row hash chain is intact again after

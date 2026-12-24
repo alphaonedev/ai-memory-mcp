@@ -291,6 +291,63 @@ fn open_new_private(path: &Path) -> Result<std::fs::File> {
     open_new_private_io(path).with_context(|| format!("creating {}", path.display()))
 }
 
+/// Open an owner-only (`0600`) regular lock file at `lock` under `anchor`
+/// after creating missing parent directories (`0700`) and verifying every
+/// directory up to `anchor` with [`crate::identity::keypair::enforce_key_path_chain_secure`]
+/// (`#10193`, `#10205`, `#10830`). Uses `O_NOFOLLOW | O_CLOEXEC` on Unix so a
+/// planted symlink is always refused.
+///
+/// # Errors
+///
+/// Missing parent directory, insecure directory ownership/permissions in the
+/// chain up to `anchor`, symlink or non-regular file at `lock`, or open error.
+pub fn open_private_lock_file(anchor: &Path, lock: &Path, what: &str) -> Result<std::fs::File> {
+    let dir = lock
+        .parent()
+        .context("a lock path always has a parent directory")?;
+    crate::identity::keypair::ensure_parent(lock)
+        .with_context(|| format!("securing the {what} directory {}", dir.display()))?;
+    crate::identity::keypair::enforce_key_path_chain_secure(anchor, lock).with_context(|| {
+        format!(
+            "checking the key directories of the {what} lock {}",
+            lock.display()
+        )
+    })?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).read(true).write(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options
+            .mode(OWNER_ONLY_MODE)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let file = options
+        .open(lock)
+        .with_context(|| format!("opening the {what} lock {}", lock.display()))?;
+    let meta = file
+        .metadata()
+        .with_context(|| format!("reading the {what} lock {}", lock.display()))?;
+    if !meta.file_type().is_file() {
+        anyhow::bail!("the {what} lock {} is not a regular file", lock.display());
+    }
+    Ok(file)
+}
+
+/// Open `lock` via [`open_private_lock_file`] and acquire an exclusive
+/// advisory `flock` on it (`#10193`, `#10830`). Holding the returned
+/// [`std::fs::File`] holds the lock until it is dropped.
+///
+/// # Errors
+///
+/// Propagates [`open_private_lock_file`] or exclusive `flock` failures.
+pub fn acquire_private_lock(anchor: &Path, lock: &Path, what: &str) -> Result<std::fs::File> {
+    let file = open_private_lock_file(anchor, lock, what)?;
+    file.lock()
+        .with_context(|| format!("locking the {what} lock {} exclusively", lock.display()))?;
+    Ok(file)
+}
+
 /// The ONE `link(2)` call of the publish (the test seam sees every call).
 fn link_no_replace(staged: &Path, dest: &Path) -> std::io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]

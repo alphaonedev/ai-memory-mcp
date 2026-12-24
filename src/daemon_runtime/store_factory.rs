@@ -268,6 +268,14 @@ pub(super) async fn build_store_handle_with_vector_index(
                         .await
                         .context(crate::store::postgres::CTX_CONNECT_POSTGRES_ADAPTER)?
                     };
+                    // S3-P0-4 (#10830) — arm PostgreSQL row_attestations at boot
+                    // when AI_MEMORY_MCP_SIGNING_KEY_FILE is configured (clean
+                    // no-op when unset; fails closed on unanchored/invalid key).
+                    let pg_session_agent = crate::identity::resolve_mcp_read_visibility_caller()?;
+                    store
+                        .arm_row_attestations_from_env(pg_session_agent.as_deref())
+                        .await
+                        .context("arm PostgreSQL row_attestations (S3-P0-4)")?;
                     Ok((StorageBackend::Postgres, Arc::new(store)))
                 }
                 #[cfg(not(feature = "sal-postgres"))]

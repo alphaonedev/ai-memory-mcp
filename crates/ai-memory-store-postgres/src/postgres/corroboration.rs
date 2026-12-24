@@ -27,9 +27,11 @@ use super::{
 };
 use ai_memory_core::models::{AttestLevel, LifecycleState, MemoryLinkRelation};
 use ai_memory_sal::sal_signals::{
-    CorroborateInput, CorroborationError, CorroborationOutcome, CorroborationRecord,
-    ResolvedCorroborationConfig, corroboration_audit_payload, corroboration_now,
-    lifecycle_allows_corroboration, validate_corroborate_input,
+    CorroborateInput, CorroborationError, CorroborationKeyBindings, CorroborationOutcome,
+    CorroborationRecord, ResolvedCorroborationConfig, collect_corroboration_author_identities,
+    corroboration_audit_payload, corroboration_content_sha256, corroboration_now,
+    lifecycle_allows_corroboration, normalize_model_family, pubkey_b64_sha256,
+    validate_corroborate_input,
 };
 use serde_json::{Value, json};
 use sqlx::Row as _;
@@ -48,7 +50,7 @@ impl PostgresStore {
     ) -> Result<CorroborationOutcome, CorroborationError> {
         self.gate_record_stop().await?;
 
-        let (normalized_model, evidence) = validate_corroborate_input(input)?;
+        let (_validated_claimed_model, evidence) = validate_corroborate_input(input)?;
         let writer_id = input.writer_id.trim().to_string();
         let source_memory_id = input
             .source_memory_id
@@ -66,7 +68,8 @@ impl PostgresStore {
             .map_err(|e| CorroborationError::Storage(e.to_string()))?;
 
         let row = sqlx::query(
-            "SELECT namespace, lifecycle_state, metadata FROM memories WHERE id = $1 FOR UPDATE",
+            "SELECT namespace, lifecycle_state, metadata, title, content, valid_from, valid_until, version \
+             FROM memories WHERE id = $1 FOR UPDATE",
         )
         .bind(&input.memory_id)
         .fetch_optional(&mut *tx)
@@ -87,6 +90,11 @@ impl PostgresStore {
             .flatten()
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({}));
+        let title: String = row.try_get(3).unwrap_or_default();
+        let content: String = row.try_get(4).unwrap_or_default();
+        let valid_from: Option<String> = row.try_get(5).ok().flatten();
+        let valid_until: Option<String> = row.try_get(6).ok().flatten();
+        let version: i64 = row.try_get(7).unwrap_or(1);
 
         // Enforce caller visibility BEFORE lifecycle or corroboration checks
         // so non-readable/private rows return 404 MemoryNotFound with zero
@@ -137,16 +145,128 @@ impl PostgresStore {
             .get(ai_memory_core::META_KEY_AGENT_ID)
             .and_then(Value::as_str)
             .map(str::to_string);
+        let provenance_authors = collect_corroboration_author_identities(&meta_val);
 
-        let mut record = CorroborationRecord::from_metadata_or_bootstrap(&meta_val, policy);
-        let (previous_status, new_status) = record.apply(
+        // #10830 (`STD2-NHI-P0-1`) — derive BOTH author and corroborator model
+        // families strictly from per-agent `model_attestations` rows (never
+        // trusting caller-supplied `input.model_family`, unattested
+        // `metadata.model_family`, or a global `model_family` fallback).
+        let attested_author_model: Option<String> = if let Some(aid) = author_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            sqlx::query_scalar::<_, String>(
+                "SELECT model_family FROM model_attestations \
+                 WHERE LOWER(agent_id) = LOWER($1) AND agent_id <> '' \
+                 ORDER BY created_at DESC, id DESC LIMIT 1",
+            )
+            .bind(aid)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| CorroborationError::Storage(e.to_string()))?
+            .as_deref()
+            .and_then(normalize_model_family)
+        } else {
+            None
+        };
+
+        let attested_writer_model: Option<String> = sqlx::query_scalar::<_, String>(
+            "SELECT model_family FROM model_attestations \
+             WHERE LOWER(agent_id) = LOWER($1) AND agent_id <> '' \
+             ORDER BY created_at DESC, id DESC LIMIT 1",
+        )
+        .bind(&writer_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| CorroborationError::Storage(e.to_string()))?
+        .as_deref()
+        .and_then(normalize_model_family);
+
+        // #10830 (`STD2-NHI-P0-1`) — resolve active Ed25519 pubkey hashes for
+        // writer, author/provenance authors, and prior corroborators inside
+        // the `FOR UPDATE` transaction so two `agent_id`s sharing one key
+        // cannot self- or duplicate-corroborate.
+        let writer_pubkeys = resolve_agent_pubkey_hashes_pg(&mut tx, &writer_id).await?;
+        let mut author_pubkeys = Vec::new();
+        if let Some(aid) = author_id.as_deref() {
+            extend_unique_hashes_pg(
+                &mut author_pubkeys,
+                resolve_agent_pubkey_hashes_pg(&mut tx, aid).await?,
+            );
+        }
+        for pa in &provenance_authors {
+            extend_unique_hashes_pg(
+                &mut author_pubkeys,
+                resolve_agent_pubkey_hashes_pg(&mut tx, pa).await?,
+            );
+        }
+
+        let has_unresolved_contradictions: bool = sqlx::query_scalar(
+            "SELECT EXISTS( \
+                SELECT 1 \
+                FROM memory_links ml \
+                JOIN memories other \
+                  ON other.id = CASE WHEN ml.source_id = $1 THEN ml.target_id ELSE ml.source_id END \
+                WHERE (ml.source_id = $1 OR ml.target_id = $1) \
+                  AND ml.relation = $2 \
+                  AND (ml.valid_until IS NULL OR ml.valid_until > $3) \
+                  AND other.lifecycle_state NOT IN ('tombstoned', 'quarantined', 'contaminated') \
+            )",
+        )
+        .bind(&input.memory_id)
+        .bind(MemoryLinkRelation::Contradicts.as_str())
+        .bind(now_dt)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| CorroborationError::Storage(e.to_string()))?;
+
+        let current_sha = corroboration_content_sha256(
+            &title,
+            &content,
+            valid_from.as_deref(),
+            valid_until.as_deref(),
+        );
+        let next_version = version.saturating_add(1);
+
+        let mut record = CorroborationRecord::from_metadata_bound(
+            &meta_val,
+            policy,
+            attested_author_model.as_deref(),
+            Some(&current_sha),
+            has_unresolved_contradictions,
+        );
+        let mut prior_writer_pubkeys = Vec::new();
+        for prior_w in &record.distinct_writers {
+            if author_id
+                .as_deref()
+                .is_some_and(|a| a.trim().eq_ignore_ascii_case(prior_w.trim()))
+            {
+                continue;
+            }
+            extend_unique_hashes_pg(
+                &mut prior_writer_pubkeys,
+                resolve_agent_pubkey_hashes_pg(&mut tx, prior_w).await?,
+            );
+        }
+        let key_bindings = CorroborationKeyBindings {
+            writer_pubkeys: &writer_pubkeys,
+            author_pubkeys: &author_pubkeys,
+            prior_writer_pubkeys: &prior_writer_pubkeys,
+        };
+        let (previous_status, new_status) = record.apply_with_context(
             author_id.as_deref(),
+            &provenance_authors,
+            key_bindings,
             &writer_id,
-            normalized_model.clone(),
+            attested_writer_model.clone(),
             evidence,
             source_memory_id.clone(),
             input.operator_endorsed,
             now.clone(),
+            has_unresolved_contradictions,
+            Some(current_sha),
+            Some(next_version),
         )?;
 
         let record_val = serde_json::to_value(&record)
@@ -199,7 +319,7 @@ impl PostgresStore {
             &writer_id,
             previous_status,
             &record,
-            normalized_model.as_deref(),
+            attested_writer_model.as_deref(),
             source_memory_id.as_deref(),
             input.operator_endorsed,
             &now,
@@ -246,4 +366,68 @@ impl PostgresStore {
             record,
         })
     }
+}
+
+fn extend_unique_hashes_pg(dst: &mut Vec<String>, src: Vec<String>) {
+    for h in src {
+        if !h.is_empty() && !dst.iter().any(|existing| existing.eq_ignore_ascii_case(&h)) {
+            dst.push(h);
+        }
+    }
+}
+
+/// Resolve SHA-256 hashes of all currently active Ed25519 public keys bound to
+/// `agent_id` on PostgreSQL across `agent_pubkey_history` (open versions) and
+/// the `_agents` registration row (`metadata.agent_pubkey`).
+async fn resolve_agent_pubkey_hashes_pg(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    agent_id: &str,
+) -> Result<Vec<String>, CorroborationError> {
+    let trimmed = agent_id.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut hashes = Vec::new();
+    let mut push_pubkey = |raw: &str| {
+        let canonical = ai_memory_security::identity::keypair::canonical_public_base64(raw)
+            .unwrap_or_else(|_| raw.trim().to_string());
+        if !canonical.is_empty() {
+            let h = pubkey_b64_sha256(&canonical);
+            if !hashes.iter().any(|e: &String| e.eq_ignore_ascii_case(&h)) {
+                hashes.push(h);
+            }
+        }
+    };
+
+    let hist_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT pubkey_b64 FROM agent_pubkey_history \
+         WHERE LOWER(agent_id) = LOWER($1)",
+    )
+    .bind(trimmed)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| CorroborationError::Storage(e.to_string()))?;
+    for pk in hist_keys {
+        push_pubkey(&pk);
+    }
+
+    let reg_title = ai_memory_core::models::agent_registration_title(trimmed);
+    let flat_meta: Option<Value> = sqlx::query_scalar(
+        "SELECT metadata FROM memories \
+         WHERE namespace = $1 AND LOWER(title) = LOWER($2) LIMIT 1",
+    )
+    .bind(ai_memory_core::models::AGENTS_NAMESPACE)
+    .bind(&reg_title)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| CorroborationError::Storage(e.to_string()))?;
+    if let Some(meta) = flat_meta
+        && let Some(pk) = meta
+            .get(ai_memory_core::models::field_names::AGENT_PUBKEY)
+            .and_then(Value::as_str)
+    {
+        push_pubkey(pk);
+    }
+
+    Ok(hashes)
 }

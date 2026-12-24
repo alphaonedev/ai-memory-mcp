@@ -662,6 +662,22 @@ pub const UPDATED_SINCE: &str = "updated_since";
 pub const VALID_FROM: &str = "valid_from";
 /// `valid_until` — wire/row field name.
 pub const VALID_UNTIL: &str = "valid_until";
+/// `required_corroboration` — corroboration policy/record field name (`#10830`).
+pub const REQUIRED_CORROBORATION: &str = "required_corroboration";
+/// `rewind_intents_applied` — `/sync/push` control-plane ack counter (`#10830`).
+pub const REWIND_INTENTS_APPLIED: &str = "rewind_intents_applied";
+/// `rewind_intents_rejected` — `/sync/push` control-plane ack counter (`#10830`).
+pub const REWIND_INTENTS_REJECTED: &str = "rewind_intents_rejected";
+/// `rewind_intents_failed` — `/sync/push` control-plane ack counter (`#10830`).
+pub const REWIND_INTENTS_FAILED: &str = "rewind_intents_failed";
+/// `fleet_record_stops_applied` — `/sync/push` control-plane ack counter (`#10830`).
+pub const FLEET_RECORD_STOPS_APPLIED: &str = "fleet_record_stops_applied";
+/// `fleet_record_stops_rejected` — `/sync/push` control-plane ack counter (`#10830`).
+pub const FLEET_RECORD_STOPS_REJECTED: &str = "fleet_record_stops_rejected";
+/// `fleet_record_stops_failed` — `/sync/push` control-plane ack counter (`#10830`).
+pub const FLEET_RECORD_STOPS_FAILED: &str = "fleet_record_stops_failed";
+/// `no such table` — SQLite missing-table error substring (`#10830`).
+pub const SQLITE_NO_SUCH_TABLE: &str = "no such table";
 /// `links_applied` — link-restore / federation receipt count of applied edges.
 pub const LINKS_APPLIED: &str = "links_applied";
 /// `source_cid` — lineage-DAG source content-id mirror column/wire field.

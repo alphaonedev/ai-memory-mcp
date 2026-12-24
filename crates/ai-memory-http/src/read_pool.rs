@@ -78,6 +78,17 @@ type DbInner = tokio::sync::Mutex<(rusqlite::Connection, PathBuf, ResolvedTtl, b
 /// descriptors even when several routers coexist in one process.
 pub const DEFAULT_READ_POOL_SIZE: usize = 8;
 
+/// RAII post-op sweep (OWNERSHIP-24, OWNERSHIP-25): ensures a pooled read-only
+/// connection always returns to autocommit mode after `op` finishes or unwinds,
+/// so an unclosed `BEGIN DEFERRED` cannot pin SQLite WAL truncation (#10830 SRE-P0-1).
+struct AutocommitSweepGuard<'a>(&'a rusqlite::Connection);
+
+impl Drop for AutocommitSweepGuard<'_> {
+    fn drop(&mut self) {
+        let _ = crate::storage::connection::ensure_autocommit(self.0);
+    }
+}
+
 /// A fixed-size set of read-only SQLite connections to one database.
 ///
 /// Each connection is guarded by its own [`std::sync::Mutex`] (not the
@@ -120,21 +131,41 @@ impl ReadPool {
     /// Round-robins the starting slot, then scans the ring with
     /// `try_lock` so a contended connection is skipped rather than
     /// waited on; if every connection is in use the call blocks on the
-    /// round-robin-selected slot. A poisoned slot mutex is recovered via
-    /// `into_inner` — a panic in a prior reader closure must not wedge
-    /// the whole pool.
+    /// round-robin-selected slot. Poisoned slot mutexes are recovered in
+    /// BOTH the `try_lock` ring scan and the blocking fallback via
+    /// `into_inner` + `clear_poison()` + `ensure_autocommit`, and an RAII
+    /// guard sweeps `ensure_autocommit` post-op (on return or panic unwind)
+    /// so no lingering read transaction can pin WAL checkpoints (#10830 SRE-P0-1).
     pub fn with_conn<T>(&self, op: impl FnOnce(&rusqlite::Connection) -> T) -> T {
         let n = self.slots.len();
         let start = self.rr.fetch_add(1, Ordering::Relaxed) % n;
         for i in 0..n {
             let idx = (start + i) % n;
-            if let Ok(guard) = self.slots[idx].try_lock() {
-                return op(&guard);
+            match self.slots[idx].try_lock() {
+                Ok(guard) => {
+                    let _sweep = AutocommitSweepGuard(&guard);
+                    return op(&guard);
+                }
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                    let guard = poisoned.into_inner();
+                    self.slots[idx].clear_poison();
+                    let _ = crate::storage::connection::ensure_autocommit(&guard);
+                    let _sweep = AutocommitSweepGuard(&guard);
+                    return op(&guard);
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {}
             }
         }
-        let guard = self.slots[start]
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = match self.slots[start].lock() {
+            Ok(g) => g,
+            Err(poisoned) => {
+                let g = poisoned.into_inner();
+                self.slots[start].clear_poison();
+                let _ = crate::storage::connection::ensure_autocommit(&g);
+                g
+            }
+        };
+        let _sweep = AutocommitSweepGuard(&guard);
         op(&guard)
     }
 
@@ -162,9 +193,19 @@ impl ReadPool {
 ///
 /// Lock order: `init_lock` -> `map` / `db` (never inverted; fast path never
 /// touches `init_lock`).
+/// Registry value: weak owner pin, normalized database path (for path-based
+/// eviction on restore/rekey), and the shared read-only pool.
+type RegistryEntry = (Weak<DbInner>, PathBuf, Arc<ReadPool>);
+
 struct PoolRegistry {
     init_lock: Mutex<()>,
-    map: Mutex<HashMap<usize, (Weak<DbInner>, Arc<ReadPool>)>>,
+    map: Mutex<HashMap<usize, RegistryEntry>>,
+}
+
+/// Normalize a database path for path-based pool eviction, falling back to the
+/// original path if canonicalization fails (e.g. during/after unlink).
+fn normalize_pool_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 static REGISTRY: OnceLock<PoolRegistry> = OnceLock::new();
@@ -199,7 +240,7 @@ fn pool_for(db: &Db) -> anyhow::Result<Arc<ReadPool>> {
             .map
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((weak, pool)) = map.get(&key) {
+        if let Some((weak, _, pool)) = map.get(&key) {
             if weak.strong_count() > 0 {
                 return Ok(Arc::clone(pool));
             }
@@ -219,7 +260,7 @@ fn pool_for(db: &Db) -> anyhow::Result<Arc<ReadPool>> {
             .map
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((weak, pool)) = map.get(&key) {
+        if let Some((weak, _, pool)) = map.get(&key) {
             if weak.strong_count() > 0 {
                 return Ok(Arc::clone(pool));
             }
@@ -242,6 +283,7 @@ fn pool_for(db: &Db) -> anyhow::Result<Arc<ReadPool>> {
     }
     let pool = Arc::new(ReadPool::open(&path, DEFAULT_READ_POOL_SIZE)?);
     let weak = Arc::downgrade(db);
+    let stored_path = normalize_pool_path(&path);
 
     let mut map = reg
         .map
@@ -249,9 +291,100 @@ fn pool_for(db: &Db) -> anyhow::Result<Arc<ReadPool>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Prune dead entries so the map can't grow unbounded across many
     // short-lived `Db`s (e.g. a test binary that builds hundreds).
-    map.retain(|_, (w, _)| w.strong_count() > 0);
-    map.insert(key, (weak, Arc::clone(&pool)));
+    map.retain(|_, (w, _, _)| w.strong_count() > 0);
+    map.insert(key, (weak, stored_path, Arc::clone(&pool)));
     Ok(pool)
+}
+
+/// Evict the cached [`ReadPool`] for `db` from the process-global registry
+/// (#10830 SRE-P0-1).
+///
+/// Called on daemon shutdown BEFORE final WAL `TRUNCATE` certification (and
+/// before locking `db`, preserving the `init_lock -> map` lock order) so all
+/// read-only SQLite file descriptors for `db` are dropped prior to final
+/// checkpointing. Also prunes stale dead entries and drops ALL removed
+/// [`ReadPool`]s outside registry locks. Returns `true` if a live pool was
+/// removed.
+pub fn evict_pool_for(db: &Db) -> bool {
+    let key = Arc::as_ptr(db) as usize;
+    let reg = registry();
+    let _init_guard = reg
+        .init_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut to_drop: Vec<RegistryEntry> = Vec::new();
+    let had_live = {
+        let mut map = reg
+            .map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let removed = map.remove(&key);
+        let had_live = removed
+            .as_ref()
+            .is_some_and(|(w, _, _)| w.strong_count() > 0);
+        if let Some(entry) = removed {
+            to_drop.push(entry);
+        }
+        let dead_keys: Vec<usize> = map
+            .iter()
+            .filter_map(|(&k, (w, _, _))| (w.strong_count() == 0).then_some(k))
+            .collect();
+        for k in dead_keys {
+            if let Some(entry) = map.remove(&k) {
+                to_drop.push(entry);
+            }
+        }
+        had_live
+    };
+    drop(_init_guard);
+    // Drop evicted and pruned ReadPools (closing SQLite FDs) outside all locks.
+    drop(to_drop);
+    had_live
+}
+
+/// Evict all cached [`ReadPool`] entries targeting `path` (comparing both raw
+/// and canonicalized paths) (#10830 SRE-P0-1).
+///
+/// Called prior to in-place SQLite restore or rekey so no pooled reader keeps
+/// an open file descriptor pinned to the old inode. Prunes stale dead entries
+/// and drops ALL removed pools outside registry locks. Returns the count of
+/// live evicted pools.
+pub fn evict_pools_for_path(path: &Path) -> usize {
+    let normalized = normalize_pool_path(path);
+    let reg = registry();
+    let _init_guard = reg
+        .init_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut to_drop: Vec<RegistryEntry> = Vec::new();
+    let mut live_evicted: usize = 0;
+    {
+        let mut map = reg
+            .map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let matching_keys: Vec<usize> = map
+            .iter()
+            .filter_map(|(&k, (w, stored_path, _))| {
+                let matches = stored_path == path
+                    || stored_path == &normalized
+                    || normalize_pool_path(stored_path) == normalized;
+                (matches || w.strong_count() == 0).then_some(k)
+            })
+            .collect();
+        for k in matching_keys {
+            if let Some(entry) = map.remove(&k) {
+                if entry.0.strong_count() > 0 {
+                    live_evicted += 1;
+                }
+                to_drop.push(entry);
+            }
+        }
+    }
+    drop(_init_guard);
+    // Drop all evicted and pruned pools outside registry locks so SQLite closes FDs cleanly.
+    drop(to_drop);
+    live_evicted
 }
 
 /// #1580 — the read-side narrow-waist helper, sibling of
@@ -537,5 +670,152 @@ mod tests {
             );
         }
         drop(tmp);
+    }
+
+    /// SRE-P0-1 (#10830): if a reader closure leaves a read transaction open
+    /// (`BEGIN DEFERRED` without `COMMIT`/`ROLLBACK`), `ReadPool::with_conn`
+    /// must sweep it back to autocommit post-op so the pooled reader cannot
+    /// pin WAL truncation.
+    #[test]
+    fn read_pool_sweeps_unclosed_read_txn_post_op_10830() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
+        let writer = crate::storage::open(tmp.path()).expect("open writer");
+        let pool = ReadPool::open(tmp.path(), 1).expect("open 1-slot pool");
+
+        pool.with_conn(|conn| {
+            conn.execute_batch("BEGIN DEFERRED;")
+                .expect("begin read txn");
+            let _: i64 = conn
+                .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+                .expect("select inside txn");
+            assert!(!conn.is_autocommit(), "txn open inside closure");
+        });
+
+        let autocommit_after = pool.with_conn(rusqlite::Connection::is_autocommit);
+        assert!(
+            autocommit_after,
+            "ReadPool::with_conn must run ensure_autocommit post-op"
+        );
+        // Verify WAL truncation is unblocked.
+        let (busy, log, ckpt): (i64, i64, i64) = writer
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .expect("wal_checkpoint");
+        assert_eq!(busy, 0, "unclosed read txn must not block WAL checkpoint");
+        assert!(ckpt >= log, "all WAL frames must checkpoint ({ckpt}/{log})");
+    }
+
+    /// SRE-P0-1 (#10830): a panicked reader closure poisons its slot mutex;
+    /// the next `with_conn` must recover the poisoned slot (including in the
+    /// `try_lock` ring scan), clear poison, and sweep autocommit.
+    #[test]
+    fn read_pool_recovers_and_clears_poisoned_slot_via_try_lock_10830() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
+        let _writer = crate::storage::open(tmp.path()).expect("open writer");
+        let pool = ReadPool::open(tmp.path(), 2).expect("open 2-slot pool");
+
+        // Poison slot 0 while inside an open read transaction.
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.with_conn(|conn| {
+                conn.execute_batch("BEGIN DEFERRED;")
+                    .expect("begin read txn");
+                panic!("simulated HTTP read-pool closure panic");
+            });
+        }));
+        assert!(panicked.is_err());
+        assert!(pool.slots[0].is_poisoned(), "slot 0 must be poisoned");
+
+        // Advance rr once (hits slot 1), then next call starts at slot 0 and
+        // MUST recover slot 0 via try_lock and clear its poison flag.
+        let _ = pool.with_conn(count_rows);
+        let (ac, n) = pool.with_conn(|conn| (conn.is_autocommit(), count_rows(conn)));
+        assert!(ac, "recovered slot must be in autocommit mode");
+        assert_eq!(n, 0);
+        assert!(
+            !pool.slots[0].is_poisoned(),
+            "slot 0 poison must be cleared after recovery"
+        );
+    }
+
+    /// SRE-P0-1 (#10830): `evict_pool_for` and `evict_pools_for_path` remove
+    /// cached pools from `REGISTRY` and drop their `ReadPool` connections so
+    /// final shutdown WAL TRUNCATE checkpointing and DB restore/rekey have zero
+    /// live read-pool connections or leaked FDs.
+    #[tokio::test]
+    async fn read_pool_evict_pool_for_and_evict_pools_for_path_release_fds_10830() {
+        let (tmp, db) = file_db();
+        seed_row(&db, "evict1").await;
+
+        // Warm pool via db_read_op and capture a Weak handle to prove the
+        // `ReadPool` itself is dropped (not retained in REGISTRY) on eviction.
+        let got = db_read_op(db.clone(), count_rows).await.expect("warm read");
+        assert_eq!(got, 1);
+        let first_pool_weak = {
+            let key = Arc::as_ptr(&db) as usize;
+            let map = registry()
+                .map
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (_, _, pool) = map.get(&key).expect("warmed pool must be registered");
+            Arc::downgrade(pool)
+        };
+        assert_eq!(first_pool_weak.strong_count(), 1);
+
+        // `evict_pool_for` removes the live entry, drops the ReadPool, and
+        // returns true, then false on a repeat call.
+        assert!(evict_pool_for(&db), "first evict_pool_for must remove pool");
+        assert_eq!(
+            first_pool_weak.strong_count(),
+            0,
+            "evicted ReadPool must be dropped with zero remaining Arc references"
+        );
+        assert!(
+            !evict_pool_for(&db),
+            "second evict_pool_for must report no entry"
+        );
+
+        // Final WAL TRUNCATE checkpoint on the writer must succeed cleanly.
+        {
+            let lock = db.lock().await;
+            crate::storage::checkpoint(&lock.0)
+                .expect("WAL TRUNCATE checkpoint must succeed after evict_pool_for");
+        }
+
+        // Re-warm and verify path-based eviction (`evict_pools_for_path`).
+        let got2 = db_read_op(db.clone(), count_rows)
+            .await
+            .expect("rewarm read");
+        assert_eq!(got2, 1);
+        assert_eq!(
+            evict_pools_for_path(tmp.path()),
+            1,
+            "evict_pools_for_path must evict the matching pool"
+        );
+        assert_eq!(
+            evict_pools_for_path(tmp.path()),
+            0,
+            "second evict_pools_for_path must find 0 entries"
+        );
+
+        // Once the writer `db` also drops, SQLite releases any POSIX-lock
+        // `pUnused` FDs and only `SidecarTempFile`'s own `NamedTempFile` handle
+        // (1 FD) remains open on the database inode (down from 10: 1 tmp + 1
+        // writer + 8 ReadPool readers).
+        drop(db);
+        #[cfg(target_os = "linux")]
+        {
+            let target = std::fs::canonicalize(tmp.path()).expect("canonicalize db path");
+            let open_after_drop = std::fs::read_dir("/proc/self/fd")
+                .expect("read /proc/self/fd")
+                .filter_map(Result::ok)
+                .filter_map(|e| std::fs::read_link(e.path()).ok())
+                .filter(|p| p == &target)
+                .count();
+            assert_eq!(
+                open_after_drop, 1,
+                "only SidecarTempFile's own handle must remain open after pool eviction and writer drop"
+            );
+        }
     }
 }

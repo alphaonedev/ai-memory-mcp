@@ -47,9 +47,10 @@ pub fn day_bucket(rfc3339: &str) -> String {
 
 /// #1558 batch 5 wave 2 — canonical `"update failed: {e}"` →
 /// [`QuotaCheckError::Sql`] mapping for the four `agent_quotas`
-/// UPDATE statements in [`check_and_record`]. Byte-identical detail.
-pub fn quota_update_failed(e: impl std::fmt::Display) -> QuotaCheckError {
-    QuotaCheckError::Sql(anyhow::anyhow!("update failed: {e}"))
+/// UPDATE statements in [`check_and_record`], preserving the underlying error
+/// source chain so callers can inspect typed `rusqlite::Error` causes.
+pub fn quota_update_failed(e: impl std::error::Error + Send + Sync + 'static) -> QuotaCheckError {
+    QuotaCheckError::Sql(anyhow::Error::new(e).context("update failed"))
 }
 
 /// #3181 — READ-ONLY, MULTI-ROW quota pre-check: the sqlite twin of

@@ -134,6 +134,45 @@ impl PostgresStore {
             pg_title_slot_admission(&mut tx, memory, conflict_arm, pg_admission_viewer(ctx))
                 .await?;
         let prior_version = slot_verdict.prior_version;
+        let pg_ra_rt = self.row_attest_runtime();
+        let quota_agent_id = resolve_quota_agent_id(ctx, &memory.metadata);
+        let ra_old_mem = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            row_attest_pg::read_pg_memory_pre_image_in_tx(
+                &mut tx,
+                &memory.id,
+                &memory.title,
+                &memory.namespace,
+            )
+            .await?
+        } else {
+            None
+        };
+        let ra_old_quota = if pg_ra_rt.is_some() {
+            row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                &[&quota_agent_id, &memory.namespace],
+            )
+            .await?
+        } else {
+            None
+        };
+        let ra_is_notify_inbox = !ctx.bypass_visibility
+            && ai_memory_core::visibility::inbox_delete_retains(&memory.namespace);
+        let ra_old_notify_quota = if pg_ra_rt.is_some() && ra_is_notify_inbox {
+            row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                &[
+                    &quota_agent_id,
+                    ai_memory_security::quotas::NOTIFY_AGGREGATE_NAMESPACE,
+                ],
+            )
+            .await?
+        } else {
+            None
+        };
 
         // #1383 — same denormalisation rationale as the regular
         // `store()` path above. Reflection-kind rows passed through
@@ -541,23 +580,68 @@ impl PostgresStore {
             conflict_arm,
             ai_memory_sal::sal_types::InsertConflictArm::RestoreSameId
         ) {
-            sqlx::query(SQL_DELETE_FORGET_TOMBSTONE_BY_MEMORY_ID)
+            let ra_old_tomb = if pg_ra_rt.is_some() {
+                row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_FORGET_TOMBSTONES,
+                    &[id.as_str()],
+                )
+                .await?
+            } else {
+                None
+            };
+            let ra_old_arch = if pg_ra_rt.is_some() {
+                row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+                    &[id.as_str()],
+                )
+                .await?
+            } else {
+                None
+            };
+            let tomb_del = sqlx::query(SQL_DELETE_FORGET_TOMBSTONE_BY_MEMORY_ID)
                 .bind(&id)
                 .execute(&mut *tx)
                 .await
-                .map_err(|e| to_store_err("restore clear forget tombstone", e))?;
+                .map_err(|e| to_store_err("restore clear forget tombstone", e))?
+                .rows_affected();
             // #9178 E: a live row never also keeps its consolidate archive row
             // (sqlite twin: `SQL_DELETE_ARCHIVE_ROW_BY_ID_REASON`, same tx).
-            sqlx::query(SQL_DELETE_ARCHIVE_ROW_BY_ID_REASON)
+            let arch_del = sqlx::query(SQL_DELETE_ARCHIVE_ROW_BY_ID_REASON)
                 .bind(&id)
                 .bind(field_names::ARCHIVE_REASON_CONSOLIDATE)
                 .execute(&mut *tx)
                 .await
-                .map_err(|e| to_store_err("restore clear consolidate archive row", e))?;
+                .map_err(|e| to_store_err("restore clear consolidate archive row", e))?
+                .rows_affected();
+            if let Some(ref rt) = pg_ra_rt {
+                if tomb_del > 0
+                    && let Some(ref old_t) = ra_old_tomb
+                {
+                    Self::attest_pg_row_delete_in_tx(
+                        rt,
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_FORGET_TOMBSTONES,
+                        old_t,
+                    )
+                    .await?;
+                }
+                if arch_del > 0
+                    && let Some(ref old_a) = ra_old_arch
+                {
+                    Self::attest_pg_row_delete_in_tx(
+                        rt,
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+                        old_a,
+                    )
+                    .await?;
+                }
+            }
         }
 
         // v0.7.0 #1156 — per-namespace quota dimension (v50 PK).
-        let quota_agent_id = resolve_quota_agent_id(ctx, &memory.metadata);
         let bytes_added = memory_storage_bytes(memory);
         // #4359 — a tenant write into a system inbox namespace is a notify
         // (#3362 refuses every other tenant write there): also charge the
@@ -567,9 +651,7 @@ impl PostgresStore {
         // both rows are exhausted the refusal names `_notify` on both backends.
         // Federation receive (`merge_inbound`, #4354) and admin contexts
         // (enforce=false) never take this branch.
-        if !ctx.bypass_visibility
-            && ai_memory_core::visibility::inbox_delete_retains(&memory.namespace)
-        {
+        if ra_is_notify_inbox {
             record_memory_quota_in_tx(
                 &mut tx,
                 &quota_agent_id,
@@ -592,6 +674,61 @@ impl PostgresStore {
             !ctx.bypass_visibility,
         )
         .await?;
+
+        if let Some(ref rt) = pg_ra_rt {
+            if let Some(new_mem) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                &[id.as_str()],
+            )
+            .await?
+            {
+                Self::attest_pg_row_upsert_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORIES,
+                    ra_old_mem.as_deref(),
+                    &new_mem,
+                )
+                .await?;
+            }
+            if ra_is_notify_inbox
+                && let Some(new_nq) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                    &[
+                        &quota_agent_id,
+                        ai_memory_security::quotas::NOTIFY_AGGREGATE_NAMESPACE,
+                    ],
+                )
+                .await?
+            {
+                Self::attest_pg_row_upsert_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                    ra_old_notify_quota.as_deref(),
+                    &new_nq,
+                )
+                .await?;
+            }
+            if let Some(new_q) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                &[&quota_agent_id, &memory.namespace],
+            )
+            .await?
+            {
+                Self::attest_pg_row_upsert_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                    ra_old_quota.as_deref(),
+                    &new_q,
+                )
+                .await?;
+            }
+        }
 
         tx.commit()
             .await

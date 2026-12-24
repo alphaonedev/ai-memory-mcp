@@ -48,7 +48,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ed25519_dalek::{Signer, Verifier};
+use ed25519_dalek::Signer;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -355,7 +355,9 @@ impl<'a> ContextOffloader<'a> {
             }));
         }
 
-        // Optional: verify the signature against the supplied key BEFORE
+        // Optional: verify the signature against the supplied key + historical
+        // verifying keys (NHI-P0-3: key rotation must not break historical
+        // offloaded blobs, and every check uses `verify_strict`) BEFORE
         // decompressing. Catches tampered blobs early without the zstd
         // round-trip cost. Skipped when the offloader has no keypair
         // (read-only workflows).
@@ -365,12 +367,32 @@ impl<'a> ContextOffloader<'a> {
                 let sig_bytes = URL_SAFE_NO_PAD
                     .decode(signature_b64.as_bytes())
                     .context("decode stored signature_b64")?;
-                let sig_arr: [u8; 64] = sig_bytes
-                    .as_slice()
-                    .try_into()
-                    .context("stored signature is not 64 bytes")?;
-                let sig = ed25519_dalek::Signature::from_bytes(&sig_arr);
-                if keypair.public.verify(&payload, &sig).is_err() {
+                let mut candidates = crate::storage::lookup_verifying_keys_at_sqlite(
+                    self.conn,
+                    &agent_id,
+                    Some(stored_at),
+                )
+                .context("resolve verifying keys for offload deref")?;
+                let signer_revoked = crate::storage::is_verifying_key_revoked_sqlite(
+                    self.conn,
+                    &agent_id,
+                    &keypair.public,
+                )
+                .context("check revocation status for offload signer key")?;
+                if !signer_revoked
+                    && !candidates
+                        .iter()
+                        .any(|k| k.to_bytes() == keypair.public.to_bytes())
+                {
+                    candidates.insert(0, keypair.public);
+                }
+                if crate::identity::verify::verify_strict_with_any_key(
+                    &candidates,
+                    &payload,
+                    &sig_bytes,
+                )
+                .is_none()
+                {
                     return Err(anyhow!(OffloadError::SignatureFailed {
                         ref_id: ref_id.to_string(),
                     }));

@@ -303,9 +303,10 @@ const FUNNEL_FILE: &str = "crates/ai-memory-security/src/transit_encryption/pg_d
 const LEDGER: &[(&str, usize, usize)] = &[
     (
         "crates/ai-memory-store-postgres/src/postgres/connect.rs",
-        1,
-        1,
+        3,
+        3,
     ),
+    ("src/cli/audit/ceremony.rs", 1, 1),
     ("src/cli/doctor.rs", 4, 4),
     ("src/cli/doctor_effect_marker_4345.rs", 1, 1),
     ("src/cli/keys.rs", 1, 1),

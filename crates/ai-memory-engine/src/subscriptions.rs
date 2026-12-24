@@ -89,12 +89,21 @@ static DISPATCH_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 /// is a no-op — production fire-and-forget is unchanged.
 static DISPATCH_IDLE: Notify = Notify::const_new();
 
-pub(super) struct DispatchInFlightGuard;
+pub struct DispatchInFlightGuard;
 
 impl DispatchInFlightGuard {
-    fn new() -> Self {
+    /// Enter an admitted webhook dispatch or retry task so shutdown
+    /// (`drain_dispatches_with_report`) waits for it to finish.
+    #[must_use]
+    pub fn new() -> Self {
         DISPATCH_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
         Self
+    }
+}
+
+impl Default for DispatchInFlightGuard {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

@@ -8,6 +8,7 @@ pub(crate) mod ack;
 mod broadcast_control;
 mod broadcast_graph;
 mod broadcast_memory;
+pub mod fanout_control;
 pub(crate) mod transport;
 
 pub use ack::{ActionTransitionOp, UNPARSEABLE_SUCCESS_BODY_REASON};
@@ -24,4 +25,8 @@ pub use broadcast_memory::{
     DELETE_BATCH_TOO_LARGE, broadcast_archive_quorum, broadcast_delete_batch_quorum,
     broadcast_delete_quorum, broadcast_restore_quorum, broadcast_store_quorum,
     broadcast_store_quorum_with_embedding,
+};
+pub use fanout_control::{
+    DEFAULT_MAX_IN_FLIGHT_PER_PEER, ENV_FED_MAX_IN_FLIGHT_PER_PEER, FanoutControl,
+    PEER_FANOUT_SATURATED_REASON, SHUTDOWN_INTERRUPTED_REASON, max_in_flight_per_peer,
 };

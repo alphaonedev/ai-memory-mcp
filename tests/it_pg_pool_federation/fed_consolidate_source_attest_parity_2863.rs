@@ -226,12 +226,14 @@ async fn rebroadcast_tombstoned_source_stays_agent_attested_2863() {
     // #3502: bind before signing; receiver history is authoritative at created_at.
     let created = ai_memory::identity::attest::now_attestable_rfc3339();
 
-    // Sign the 6-field SignableWrite exactly as the AUTHORING node would.
+    // Sign the SignableWrite envelope matching the wire payload fields (#10830 S3-P0-3).
     let to_sign = ai_memory::models::Memory {
         id: id.clone(),
+        tier: ai_memory::models::Tier::Long,
         namespace: ns.to_string(),
         title: title.to_string(),
         content: content.to_string(),
+        confidence: 1.0,
         created_at: created.clone(),
         metadata: json!({ "agent_id": author }),
         ..ai_memory::models::Memory::default()

@@ -655,7 +655,13 @@ fn write_over_a_raw_change_is_refused_exactly_10040() {
     let (sb, key, mut mcp) = armed();
     let id = mcp.store("attest drift 10040");
     drop(mcp);
-    sb.raw("UPDATE memories SET priority = 2 WHERE id = ?1", &id);
+    // S3-P0-3 (#10830): mutate a column covered by `#10040` (`SPEC_MEMORIES_V2`)
+    // that is NOT in `SignableWriteV2Attrs` (`source`) so the `#10012` v2 seal
+    // stays intact and `#10040` fires exact `REFUSE_ROW_DRIFT`.
+    sb.raw(
+        "UPDATE memories SET source = 'raw-drift-10040' WHERE id = ?1",
+        &id,
+    );
     let before = row_state(&sb, &id);
     let count = sb.attestation_count();
     let mut mcp = sb.start(&key);
@@ -1163,8 +1169,9 @@ fn memory_verify_returns_the_one_verifiers_verdict_10040() {
         "a raw change of a covered column must not report signature_verified"
     );
 
-    // The seal half: the title is under the in-row seal, not the row
-    // attestation, so the attestation still verifies and the seal does not.
+    // Under S3-P0-4 (`SPEC_MEMORIES_V2`), `title` is covered by BOTH the
+    // in-row seal and the row attestation, so a raw title change must fail
+    // both the store verifier and `MemoryStore::verify`.
     let copy = vacuum_copy(&sb, "verify-raw-title.db");
     let conn = rusqlite::Connection::open(&copy).expect("open copy");
     conn.execute(
@@ -1172,7 +1179,23 @@ fn memory_verify_returns_the_one_verifiers_verdict_10040() {
         [&id],
     )
     .expect("raw title change");
-    assert_ok(&sb.report_of(&conn), "raw title");
+    assert_defect(&sb.report_of(&conn), "memories:", "raw title");
+    drop(conn);
+    assert!(
+        !store_verdict(&sb, &copy, &id),
+        "a row with a raw title change must not report signature_verified"
+    );
+
+    // The seal-only half: `created_at` is under the in-row seal, not the row
+    // attestation, so the attestation still verifies and the seal does not.
+    let copy = vacuum_copy(&sb, "verify-raw-created-at.db");
+    let conn = rusqlite::Connection::open(&copy).expect("open copy");
+    conn.execute(
+        "UPDATE memories SET created_at = '2000-01-01T00:00:00Z' WHERE id = ?1",
+        [&id],
+    )
+    .expect("raw created_at change");
+    assert_ok(&sb.report_of(&conn), "raw created_at");
     drop(conn);
     assert!(
         !store_verdict(&sb, &copy, &id),
@@ -2351,13 +2374,30 @@ fn rotation_keeps_history_verifiable_and_never_re_signs_10089() {
     mcp.ok("memory_update", &json!({"id": second, "priority": 8}));
     drop(mcp);
     let after = read_attestations(&sb.conn()).expect("read attestations");
-    assert_eq!(
-        &after[..rotated.len()],
-        &rotated[..],
-        "a new-key session never re-signs or rewrites an old attestation"
-    );
-    let old_rows: Vec<&Attestation> = rotated.iter().filter(|a| a.key_id == old_key_id).collect();
-    let new_rows = &after[rotated.len()..];
+    let max_rotated_id = rotated.iter().map(|a| a.id).max().unwrap_or(0);
+    let retained: Vec<&Attestation> = after.iter().filter(|a| a.id <= max_rotated_id).collect();
+    let retained_by_id: BTreeMap<i64, &Attestation> = retained.iter().map(|a| (a.id, *a)).collect();
+    for prev in &rotated {
+        match retained_by_id.get(&prev.id) {
+            Some(curr) => assert_eq!(
+                *curr, prev,
+                "a new-key session never re-signs or rewrites an old attestation"
+            ),
+            None => assert!(
+                prev.table == "agent_quotas"
+                    && ai_memory::storage::row_attest::spec_for(&prev.table).is_some_and(|s| {
+                        s.retention == ai_memory::storage::row_attest::Retention::Supersede
+                    }),
+                "only Retention::Supersede (agent_quotas) attestations may be pruned on overwrite, missing: {prev:?}"
+            ),
+        }
+    }
+    let old_rows: Vec<&Attestation> = retained
+        .iter()
+        .copied()
+        .filter(|a| a.key_id == old_key_id)
+        .collect();
+    let new_rows: Vec<&Attestation> = after.iter().filter(|a| a.id > max_rotated_id).collect();
     assert!(!new_rows.is_empty(), "the new session wrote attestations");
     assert!(
         new_rows.iter().all(|a| a.key_id != old_key_id),

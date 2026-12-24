@@ -98,9 +98,13 @@ async fn bulk_delete_100k_ids_is_chunked_bounded_and_timed_8741() {
     let (a, ca) = spawn_counting_peer(Duration::ZERO).await;
     let (b, cb) = spawn_counting_peer(Duration::ZERO).await;
     let fed = config(&[a, b], Duration::from_secs(10));
+    let tracker = crate::runtime_context::TaskTracker::new();
+    let cancel = crate::runtime_context::CancellationToken::new();
     let started = Instant::now();
     let out = deliver_batch(
         &fed,
+        &tracker,
+        &cancel,
         bulk_effects(
             BulkEffect::Delete,
             &ids(BIG_BATCH_IDS),
@@ -136,9 +140,13 @@ async fn bulk_delete_100k_ids_is_chunked_bounded_and_timed_8741() {
 async fn bulk_delete_past_the_batch_deadline_is_the_exact_202_8741() {
     let (slow, _c) = spawn_counting_peer(SLOW_PEER_HOLD).await;
     let fed = config(&[slow], SLOW_ACK_TIMEOUT);
+    let tracker = crate::runtime_context::TaskTracker::new();
+    let cancel = crate::runtime_context::CancellationToken::new();
     let started = Instant::now();
     let out = deliver_batch(
         &fed,
+        &tracker,
+        &cancel,
         bulk_effects(
             BulkEffect::Delete,
             &ids(SLOW_BATCH_IDS),
@@ -207,7 +215,12 @@ async fn oversized_delete_chunk_is_refused_unsent_8741() {
 #[tokio::test]
 async fn empty_batch_reports_no_ack_count_8741() {
     let fed = config(&[], Duration::from_millis(100));
-    assert_eq!(deliver_batch(&fed, Vec::new()).await, Ok(None));
+    let tracker = crate::runtime_context::TaskTracker::new();
+    let cancel = crate::runtime_context::CancellationToken::new();
+    assert_eq!(
+        deliver_batch(&fed, &tracker, &cancel, Vec::new()).await,
+        Ok(None)
+    );
     assert!(bulk_effects(BulkEffect::Delete, &[], &ItemNamespaces::new()).is_empty());
 }
 

@@ -38,6 +38,7 @@ fn clean_report() -> AuditTrailReport {
             checked: 0,
             unverified: 0,
         },
+        revisions_chain: crate::revisions::RevisionChainReport::empty_clean(),
     }
 }
 

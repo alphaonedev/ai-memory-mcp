@@ -23,6 +23,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// parallel alongside the single writer.
 pub(super) const DEFAULT_WAL_READ_POOL_SIZE: usize = 4;
 
+/// RAII post-op sweep (OWNERSHIP-24, OWNERSHIP-25): guarantees every reader
+/// returns to autocommit mode after `op` completes or unwinds so no unclosed
+/// read transaction can pin WAL truncation (#10830 SRE-P0-1 sibling).
+struct AutocommitSweepGuard<'a>(&'a rusqlite::Connection);
+
+impl Drop for AutocommitSweepGuard<'_> {
+    fn drop(&mut self) {
+        let _ = crate::storage::connection::ensure_autocommit(self.0);
+    }
+}
+
 /// Fixed-size pool of read-only SQLite connections to one WAL database.
 ///
 /// Checkout uses a round-robin `try_lock` scan across all slots so an
@@ -59,19 +70,24 @@ impl SqliteReadPool {
     ///
     /// Poisoned slot mutexes are recovered cleanly in BOTH the `try_lock` ring
     /// scan and the blocking fallback (`clear_poison()` + `ensure_autocommit`
-    /// sweep) so a panicking reader closure neither permanently sidelines a
-    /// pool slot nor leaves an open read snapshot behind.
+    /// sweep), and an RAII guard runs `ensure_autocommit` post-op so a reader
+    /// closure can neither permanently sideline a pool slot nor leave an open
+    /// read snapshot behind.
     pub(super) fn with_conn<T>(&self, op: impl FnOnce(&rusqlite::Connection) -> T) -> T {
         let n = self.slots.len();
         let start = self.rr.fetch_add(1, Ordering::Relaxed) % n;
         for offset in 0..n {
             let idx = (start + offset) % n;
             match self.slots[idx].try_lock() {
-                Ok(guard) => return op(&guard),
+                Ok(guard) => {
+                    let _sweep = AutocommitSweepGuard(&guard);
+                    return op(&guard);
+                }
                 Err(std::sync::TryLockError::Poisoned(poisoned)) => {
                     let guard = poisoned.into_inner();
                     self.slots[idx].clear_poison();
                     let _ = crate::storage::connection::ensure_autocommit(&guard);
+                    let _sweep = AutocommitSweepGuard(&guard);
                     return op(&guard);
                 }
                 Err(std::sync::TryLockError::WouldBlock) => {}
@@ -86,6 +102,7 @@ impl SqliteReadPool {
                 g
             }
         };
+        let _sweep = AutocommitSweepGuard(&guard);
         op(&guard)
     }
 
@@ -206,6 +223,27 @@ mod tests {
         assert!(
             !pool.slots[0].is_poisoned(),
             "slot poison must be cleared after recovery"
+        );
+    }
+
+    /// SRE-P0-1 (#10830) sibling site: `SqliteReadPool::with_conn` must also
+    /// sweep an unclosed read transaction back to autocommit post-op.
+    #[test]
+    fn wal_read_pool_sweeps_unclosed_read_txn_post_op_10830() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("temp db");
+        let _writer = crate::db::open(tmp.path()).expect("open writer");
+        let pool = SqliteReadPool::open(tmp.path(), 1).expect("open 1-slot wal read pool");
+
+        pool.with_conn(|conn| {
+            conn.execute_batch("BEGIN DEFERRED;")
+                .expect("begin read txn");
+            assert!(!conn.is_autocommit());
+        });
+
+        let ac = pool.with_conn(rusqlite::Connection::is_autocommit);
+        assert!(
+            ac,
+            "SqliteReadPool::with_conn must run ensure_autocommit post-op"
         );
     }
 }

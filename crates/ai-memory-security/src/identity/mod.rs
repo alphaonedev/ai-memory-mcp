@@ -930,6 +930,9 @@ pub fn preserve_agent_id(
     {
         obj.insert("agent_id".to_string(), existing_id);
     }
+    // #10830 (`STD2-NHI-P0-1`) — a caller update can never inject or keep a
+    // `"loader_observed"` model-family attestation stamp.
+    downgrade_loader_attest_on_caller_mutation(&mut merged);
     merged
 }
 
@@ -1025,6 +1028,9 @@ pub fn preserve_provenance_keys(
             obj.remove(crate::role_grounding::META_CONTENT_PRINCIPAL);
         }
     }
+    // #10830 (`STD2-NHI-P0-1`) — a caller update can never inject or keep a
+    // `"loader_observed"` model-family attestation stamp.
+    downgrade_loader_attest_on_caller_mutation(&mut merged);
     merged
 }
 

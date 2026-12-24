@@ -229,7 +229,7 @@ fn with_scoped_catchup_env(
     start_paused: bool,
     test: impl std::future::Future<Output = ()>,
 ) {
-    const SCOPE: &str = r#"{"peer-0":{"allowed_namespaces":["catchup"]}}"#;
+    const SCOPE: &str = r#"{"peer-0":{"allowed_namespaces":["catchup"],"allowed_sender_agent_ids":["peer-0","ai:peer-0","ai:alice@plan-c"]}}"#;
     let full_name = format!("federation_catchup_tests::{name}");
     let args: Vec<String> = std::env::args().collect();
     let isolated = args.iter().any(|arg| arg == "--exact")
@@ -261,6 +261,10 @@ fn with_scoped_catchup_env(
             (
                 ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
                 "1",
+            ),
+            (
+                ai_memory::federation::receive_auth::REQUIRE_WRITE_SIG_ENV,
+                "0",
             ),
         ],
     );

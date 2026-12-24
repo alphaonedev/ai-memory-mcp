@@ -46,12 +46,23 @@ fn caller_context_with_capability_attaches_and_detaches() {
 #[test]
 fn pool_config_default_equals_named_constants() {
     let d = PoolConfig::default();
-    assert_eq!(d.max_connections, DEFAULT_MAX_CONNECTIONS);
+    assert_eq!(d.max_connections, default_max_connections());
+    assert!(
+        (DEFAULT_MAX_CONNECTIONS_MIN..=DEFAULT_MAX_CONNECTIONS_MAX).contains(&d.max_connections),
+        "default max_connections ({}) must stay in {}..={}",
+        d.max_connections,
+        DEFAULT_MAX_CONNECTIONS_MIN,
+        DEFAULT_MAX_CONNECTIONS_MAX
+    );
+    assert_eq!(DEFAULT_MAX_CONNECTIONS, 32);
+    assert_eq!(default_max_connections_for_cores(0), 32);
+    assert_eq!(default_max_connections_for_cores(1), 32);
+    assert_eq!(default_max_connections_for_cores(8), 32);
+    assert_eq!(default_max_connections_for_cores(16), 64);
+    assert_eq!(default_max_connections_for_cores(32), 128);
+    assert_eq!(default_max_connections_for_cores(64), 128);
     assert_eq!(d.min_connections, DEFAULT_MIN_CONNECTIONS);
     assert_eq!(d.acquire_timeout_secs, DEFAULT_ACQUIRE_TIMEOUT_SECS);
-    // Documented compiled defaults (ARCHITECTURE_REFERENCE.md env table + enterprise
-    // deployment §5.6): min=2, max=16, acquire-timeout=30s.
-    assert_eq!(d.max_connections, 16);
     assert_eq!(d.min_connections, 2);
     assert_eq!(d.acquire_timeout_secs, 30);
 }

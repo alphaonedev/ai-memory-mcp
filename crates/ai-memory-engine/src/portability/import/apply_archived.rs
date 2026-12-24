@@ -111,6 +111,10 @@ pub(super) fn apply_archived_memories(
         )? {
             continue;
         }
+        // #10830 (`STD2-NHI-P0-1`) — strip wire `metadata.corroboration` and
+        // `model_family_attest` (plus node-local overlays when not trusted) on
+        // archived imports identically to `apply_live.rs`.
+        super::types::normalise_import_overlay(&mut row.memory, opts.trust_source);
         if let Err(e) = crate::validate::validate_memory(&row.memory) {
             report.invalid_skipped += 1;
             report.warnings.push(format!(

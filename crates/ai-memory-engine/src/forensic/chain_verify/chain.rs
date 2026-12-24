@@ -348,8 +348,9 @@ pub fn verify_edge(
         );
     }
 
-    let pub_key = crate::identity::verify::lookup_peer_public_key(agent_id);
-    let Some(pub_key) = pub_key else {
+    let at_ts = created_at.and_then(crate::identity::verify::parse_rfc3339_unix_secs);
+    let keys = crate::identity::verify::lookup_verifying_keys_at(agent_id, at_ts);
+    if keys.is_empty() {
         return (
             false,
             Some(format!(
@@ -358,7 +359,7 @@ pub fn verify_edge(
             )),
             signature_hex,
         );
-    };
+    }
 
     let link = SignableLink {
         src_id: source_id,
@@ -370,8 +371,8 @@ pub fn verify_edge(
         valid_until,
     };
 
-    match crate::identity::verify::verify(&pub_key, &link, sig) {
-        Ok(()) => (true, None, signature_hex),
+    match crate::identity::verify::verify_link_with_any_key(&keys, &link, sig) {
+        Ok(_) => (true, None, signature_hex),
         Err(e) => (false, Some(e.to_string()), signature_hex),
     }
 }

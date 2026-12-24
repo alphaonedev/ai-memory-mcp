@@ -351,6 +351,31 @@ fn success_report_non_ack_reason_arms() {
     let skipped = serde_json::json!({"skipped": 2});
     let reason = success_report_non_ack_reason(&skipped).expect("non-ack");
     assert!(reason.contains("2 item(s) skipped"));
+    // Non-ack: mixed `/sync/push` 200 OK carrying failed fleet control directives (#10830).
+    let mixed_rw = serde_json::json!({
+        "applied": 1,
+        "skipped": 0,
+        "rewind_intents_failed": 1,
+        "fleet_record_stops_failed": 0,
+    });
+    let reason = success_report_non_ack_reason(&mixed_rw).expect("mixed rewind fail non-ack");
+    assert!(reason.contains("rewinds=1"));
+    let mixed_stop = serde_json::json!({
+        "applied": 1,
+        "skipped": 0,
+        "rewind_intents_failed": 0,
+        "fleet_record_stops_failed": 2,
+    });
+    let reason = success_report_non_ack_reason(&mixed_stop).expect("mixed stop fail non-ack");
+    assert!(reason.contains("stops=2"));
+    assert!(
+        success_report_non_ack_reason(&serde_json::json!({
+            "applied": 1,
+            "rewind_intents_failed": 0,
+            "fleet_record_stops_failed": 0,
+        }))
+        .is_none()
+    );
     // Ack: clean report, absent counters, non-numeric garbage.
     assert!(success_report_non_ack_reason(&serde_json::json!({"skipped": 0})).is_none());
     assert!(success_report_non_ack_reason(&serde_json::json!({})).is_none());

@@ -340,11 +340,16 @@ fn sr3_1087_hnsw_search_caches_valid_ids() {
         source.contains("valid_ids_cache: Option<std::collections::HashSet<std::sync::Arc<str>>>"),
         "IndexState must carry a cached valid_ids set typed as Arc<str> post-#1087/PERF-7"
     );
-    // The mutation paths must invalidate the cache.
-    let invalidations = source.matches("state.valid_ids_cache = None;").count();
+    // PERF-P0-1 (#10830) upgraded valid_ids_cache maintenance from full-set
+    // invalidation (`= None` on every mutation) to incremental O(1)/O(excess)
+    // updates (`cache.insert(...)` / `cache.remove(...)`), keeping the `= None`
+    // fallback for the duplicate-id eviction edge.
+    let cache_muts = source
+        .matches("if let Some(ref mut cache) = state.valid_ids_cache")
+        .count();
     assert!(
-        invalidations >= 3,
-        "expected ≥3 valid_ids_cache invalidation sites (insert push, eviction drain, remove retain), got {invalidations}"
+        cache_muts >= 3,
+        "expected >=3 incremental valid_ids_cache maintenance sites (insert, eviction, remove), got {cache_muts}"
     );
     // Overflow scan must use the slice-borrow cosine_distance helper.
     assert!(

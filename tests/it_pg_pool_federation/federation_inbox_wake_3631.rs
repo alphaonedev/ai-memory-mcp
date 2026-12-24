@@ -109,7 +109,7 @@ fn set_posture() -> PostureGuard {
         std::env::set_var(
             ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV,
             format!(
-                r#"{{"{PEER_ID}":{{"allowed_namespaces":["_inbox/**"],"allowed_sender_agent_ids":["{PEER_ID}","{AUTHOR}"]}},"{CATCHUP_PEER_ID}":{{"allowed_namespaces":["_inbox/**"]}}}}"#
+                r#"{{"{PEER_ID}":{{"allowed_namespaces":["_inbox/**"],"allowed_sender_agent_ids":["{PEER_ID}","{AUTHOR}"]}},"{CATCHUP_PEER_ID}":{{"allowed_namespaces":["_inbox/**"],"allowed_sender_agent_ids":["{CATCHUP_PEER_ID}","{AUTHOR}"]}}}}"#
             ),
         );
     }

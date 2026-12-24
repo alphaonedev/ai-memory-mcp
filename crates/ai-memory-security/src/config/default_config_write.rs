@@ -69,7 +69,7 @@ pub(super) const DEFAULT_CONFIG_TOML: &str = r#"# ai-memory configuration
 # Precedence per field: AI_MEMORY_PG_POOL_MAX / _MIN /
 # _ACQUIRE_TIMEOUT_SECS env > these fields > compiled default.
 # Non-positive / unparseable values fall through to the default.
-# postgres_pool_max_connections = 16        # hard ceiling on open connections
+# postgres_pool_max_connections = 32        # hard ceiling on open connections (default: clamp(cores * 4, 32, 128))
 # postgres_pool_min_connections = 2         # always-open warm-connection floor
 # postgres_acquire_timeout_secs = 30        # acquire() wait before erroring (secs)
 

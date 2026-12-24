@@ -280,37 +280,98 @@ pub(super) async fn prepare_tls_listener(
     })
 }
 
-/// Abort and join all background tasks, wait for tracked blocking tasks,
-/// drain subscription dispatches, and flush the deferred-audit supervisor
-/// before final witness/WAL certification.
+/// Cancel background fanouts/embeds, cooperatively drain periodic tasks before
+/// aborting stragglers, drain `TaskTracker`-tracked background tasks
+/// (post-quorum fanouts, `deliver_batch` drivers, deferred embeddings), join
+/// `atomise_worker`, wait for tracked blocking tasks, drain subscription
+/// dispatches, and ALWAYS flush the deferred-audit supervisor before returning
+/// so caller WAL/witness certification never gets skipped on a partial drain
+/// timeout (`#10830` `PERF-P0-4`).
 pub(super) async fn quiesce_and_drain_before_certification(
     task_handles: Vec<JoinHandle<()>>,
     blocking_tasks: Arc<std::sync::atomic::AtomicUsize>,
+    runtime: Arc<crate::runtime_context::RuntimeContext>,
+    atomise_worker_handle: Option<std::thread::JoinHandle<()>>,
     deferred_audit_shutdown: crate::governance::deferred_audit::DeferredAuditShutdown,
     drain_metrics: crate::governance::deferred_audit::DeferredAuditMetrics,
 ) -> Result<()> {
+    let mut first_err: Option<anyhow::Error> = None;
+    let mut record_err = |err: anyhow::Error| {
+        if first_err.is_none() {
+            first_err = Some(err);
+        }
+    };
+
+    // Signal cooperative cancellation so post-quorum fanout drainers land
+    // unfinished pushes into the push DLQ, DLQ replay batches flush pending
+    // acks, and deferred embedders exit cleanly.
+    runtime.shutdown_token.cancel();
+
+    // Give cooperative tasks a brief grace window to observe `shutdown_token`
+    // and flush in-progress batches before issuing `abort()` (#10830).
+    let coop_grace_deadline = tokio::time::Instant::now() + Duration::from_millis(200);
+    while tokio::time::Instant::now() < coop_grace_deadline
+        && task_handles.iter().any(|h| !h.is_finished())
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     for task in &task_handles {
-        task.abort();
+        if !task.is_finished() {
+            task.abort();
+        }
     }
     let task_join_deadline = tokio::time::Instant::now()
         + crate::governance::deferred_audit::DEFAULT_SHUTDOWN_DRAIN_TIMEOUT;
     for task in task_handles {
         match tokio::time::timeout_at(task_join_deadline, task).await {
             Err(_) => {
-                return Err(fatal_shutdown(
+                record_err(fatal_shutdown(
                     "background writer shutdown deadline exceeded",
                 ));
             }
             Ok(Err(error)) if !error.is_cancelled() => {
                 tracing::error!(%error, "background writer task failed before shutdown");
-                return Err(fatal_shutdown("background writer task failed"));
+                record_err(fatal_shutdown("background writer task failed"));
             }
             Ok(Ok(())) | Ok(Err(_)) => {}
         }
     }
+
+    let bg_remaining = task_join_deadline.saturating_duration_since(tokio::time::Instant::now());
+    if !runtime.background_tasks.close_and_wait(bg_remaining).await {
+        tracing::warn!(
+            "tracked background fanout/embed shutdown deadline exceeded; continuing to audit flush and WAL checkpoint"
+        );
+        record_err(fatal_shutdown(
+            "tracked background fanout/embed shutdown deadline exceeded",
+        ));
+    }
+
+    if let Some(atomise_handle) = atomise_worker_handle {
+        let mut join_task = tokio::task::spawn_blocking(move || atomise_handle.join());
+        match tokio::time::timeout_at(task_join_deadline, &mut join_task).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(_panic))) => {
+                tracing::error!("atomise_worker thread panicked before shutdown");
+                record_err(fatal_shutdown("atomise_worker panicked during shutdown"));
+            }
+            Ok(Err(error)) => {
+                tracing::error!(%error, "atomise_worker join task failed");
+                record_err(fatal_shutdown("atomise_worker join task failed"));
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "atomise_worker shutdown deadline exceeded; continuing to audit flush and WAL checkpoint"
+                );
+                record_err(fatal_shutdown("atomise_worker shutdown deadline exceeded"));
+            }
+        }
+    }
+
     while blocking_tasks.load(Ordering::SeqCst) != 0 {
         if tokio::time::Instant::now() >= task_join_deadline {
-            return Err(fatal_shutdown("blocking writer shutdown deadline exceeded"));
+            record_err(fatal_shutdown("blocking writer shutdown deadline exceeded"));
+            break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -320,7 +381,7 @@ pub(super) async fn quiesce_and_drain_before_certification(
     .await;
     drain.log_miss("daemon");
     if !drain.drained {
-        return Err(fatal_shutdown(
+        record_err(fatal_shutdown(
             "subscription dispatch shutdown deadline exceeded",
         ));
     }
@@ -335,18 +396,21 @@ pub(super) async fn quiesce_and_drain_before_certification(
             tracing::info!("{M_SRV_DA_A}{n} {M_SRV_DA_B}");
         }
         Ok(false) => {
-            return Err(fatal_shutdown(
+            record_err(fatal_shutdown(
                 "deferred-audit shutdown deadline exceeded; durable spool retained for boot recovery",
             ));
         }
         Err(error) => {
             tracing::error!(%error, "deferred-audit supervisor failed during shutdown");
-            return Err(fatal_shutdown(
+            record_err(fatal_shutdown(
                 "deferred-audit supervisor failed; durable spool retained for boot recovery",
             ));
         }
     }
-    Ok(())
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 /// L10 (Wave-2) relevance-at-scale sub-mode of `bench`.

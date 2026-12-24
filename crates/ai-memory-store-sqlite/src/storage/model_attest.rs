@@ -197,6 +197,45 @@ pub fn family_row_exists(conn: &Connection, model_family: &str) -> Result<bool> 
     Ok(found.is_some())
 }
 
+/// #10830 (`STD2-NHI-P0-1`) — resolve an agent's most recently enrolled /
+/// attested `model_family` from `model_attestations` (matching `agent_id`
+/// case-insensitively and ignoring empty loader-global rows).
+///
+/// Returns `Ok(None)` when the table is absent or the agent has no enrolled
+/// attestation row, so callers never fall back to self-claimed `model_family`.
+///
+/// # Errors
+///
+/// Propagates SQLite errors.
+pub fn attested_family_for_agent(conn: &Connection, agent_id: &str) -> Result<Option<String>> {
+    let trimmed = agent_id.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let table_present: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_attestations'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .context("model_attest::attested_family_for_agent: probe table")?;
+    if table_present.is_none() {
+        return Ok(None);
+    }
+    let found: Option<String> = conn
+        .query_row(
+            "SELECT model_family FROM model_attestations \
+             WHERE LOWER(agent_id) = LOWER(?1) AND agent_id <> '' \
+             ORDER BY created_at DESC, id DESC LIMIT 1",
+            [trimmed],
+            |row| row.get(0),
+        )
+        .optional()
+        .context("model_attest::attested_family_for_agent")?;
+    Ok(found)
+}
+
 /// v0.9.0 §25.3 S1 — the attested-read predicate. A memory's model
 /// family is ATTESTED iff:
 ///

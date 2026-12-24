@@ -15,8 +15,8 @@ use super::types::{
     sidecar_path, sync_dir,
 };
 use super::{
-    RestoreArgs, copy_into_new_file, lock_exclusive, note_unverified_restore,
-    open_target_for_rollback_copy, refuse_if_target_in_use, resolve_sqlite_source, restore_checks,
+    RestoreArgs, StoreDisagreement, copy_into_new_file, lock_exclusive, note_unverified_restore,
+    open_target_for_rollback_copy, refuse_if_target_in_use, resolve_sqlite_store, restore_checks,
     stage_snapshot, verify_staged_integrity,
 };
 use crate::cli::CliOutput;
@@ -179,11 +179,21 @@ pub(super) fn run_restore_with(
             return pg_native::run_pg_restore(&url, args, json_out, out, policy);
         }
     }
-    // #2444 — a restore onto a Postgres-backed deployment would copy a SQLite
-    // snapshot to a placeholder path, print "Restored", and exit 0 while the
-    // real corpus was never touched. That is the false-assurance half of the
-    // same defect, and it lands at the exact moment it cannot be fixed.
-    let target_db = resolve_sqlite_source(db_path, args.store_url.as_deref(), VERB_RESTORE, out)?;
+    // #2444 / #10830 DR-P0-2 — a restore onto a Postgres-backed deployment
+    // would copy a SQLite snapshot to a placeholder path, print "Restored",
+    // and exit 0 while the real corpus was never touched. And `restore` is a
+    // destructive WRITE verb, so a `--db` vs `sqlite://` store-URL
+    // disagreement MUST refuse (`StoreDisagreement::Refuse`, parity with
+    // `import` #2490) rather than silently redirecting a scratch DR drill onto
+    // production.
+    let target_db = resolve_sqlite_store(
+        db_path,
+        args.store_url.as_deref(),
+        VERB_RESTORE,
+        StoreDisagreement::Refuse,
+        None,
+        out,
+    )?;
     let target_db = resolve_restore_target(target_db, out, json_out)?;
     let SelectedSnapshot {
         snapshot: snapshot_path,
@@ -304,6 +314,10 @@ pub(super) fn run_restore_with(
     // Closing ANY descriptor on a file drops every POSIX lock this process
     // holds on it, so from here until the lock is released the old database
     // is read only through `old_file`, and `old_lock` is dropped before it.
+    // SRE-P0-1 (#10830) — evict any in-process HTTP WAL ReadPool entries
+    // holding open FDs against `target_db` before acquiring the exclusive
+    // restore lock and replacing the file.
+    crate::handlers::read_pool::evict_pools_for_path(&target_db);
     let mut held = HeldLocks {
         old_lock: refuse_if_target_in_use(&target_db)?,
         old_file: None,

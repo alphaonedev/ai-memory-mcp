@@ -278,6 +278,17 @@ pub(super) async fn apply_memories(
             &mut to_insert,
             crate::federation::receive_auth::quarantine_unattributed_enabled(),
         );
+        // #10830 (`STD2-NHI-P0-1`) — strip wire corroboration and enforce
+        // `cap_non_operator_writes` for non-operator inbound authors (PG twin).
+        let inbound_is_admin =
+            crate::handlers::admin_role::is_admin_caller(env.app, &attribute_agent)
+                || crate::identity::is_admin_agent(&attribute_agent);
+        crate::federation::inbound_attest::apply_inbound_corroboration_caps(
+            &mut to_insert,
+            &attribute_agent,
+            inbound_is_admin,
+            crate::config::ResolvedTtl::default().ttl_for_tier(&crate::models::Tier::Mid),
+        );
         let reputation_peer = env.peer_header.or(Some(env.body.sender_agent_id.as_str()));
         if to_insert.lifecycle_state == crate::models::LifecycleState::Quarantined
             && let Some(pid) = reputation_peer

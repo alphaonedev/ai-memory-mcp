@@ -256,6 +256,20 @@ pub(super) fn bring_up_remaining(report: &crate::signed_events::AuditTrailReport
                 .to_string(),
         );
     }
+    if !report.signature_failures.is_empty() {
+        v.push(
+            "signed_events has SIGNATURE FAILURES — triage with `ai-memory verify-audit-trail`; \
+             do NOT certify"
+                .to_string(),
+        );
+    }
+    if !report.revisions_chain.is_clean() {
+        v.push(
+            "memory_revisions hash chain is BROKEN or has GAPS — triage with \
+             `ai-memory verify-audit-trail`; do NOT certify"
+                .to_string(),
+        );
+    }
     if !report.sequence_gaps.is_empty() {
         v.push(
             "signed_events has sequence GAPS — triage with `ai-memory verify-audit-trail`; do \

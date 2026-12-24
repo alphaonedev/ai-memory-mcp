@@ -669,32 +669,38 @@ impl SqliteStore {
             // `sync_push`'s defensive accept-and-flag posture.
             let verified = if signature_present {
                 let observed = obs.as_deref().unwrap_or("");
-                match crate::identity::verify::lookup_peer_public_key(observed) {
-                    None => {
-                        findings.push(format!(
-                            "signature present but no enrolled public key for observed_by={observed}"
-                        ));
-                        // Without a key we cannot verify — surface false
-                        // here so callers don't treat the row as trusted.
-                        false
-                    }
-                    Some(pubkey) => {
-                        let signable = crate::identity::sign::SignableLink {
-                            src_id: &src,
-                            dst_id: &tgt,
-                            relation: &rel,
-                            observed_by: obs.as_deref(),
-                            created_at: ca.as_deref(),
-                            valid_from: vf.as_deref(),
-                            valid_until: vu.as_deref(),
-                        };
-                        let sig_bytes = sig.as_deref().unwrap_or(&[]);
-                        match crate::identity::verify::verify(&pubkey, &signable, sig_bytes) {
-                            Ok(()) => true,
-                            Err(e) => {
-                                findings.push(crate::errors::msg::signature_verify_failed(e));
-                                false
-                            }
+                let at_ts = ca
+                    .as_deref()
+                    .and_then(crate::identity::verify::parse_rfc3339_unix_secs);
+                let keys = crate::storage::lookup_verifying_keys_at_sqlite(&conn, observed, at_ts)
+                    .map_err(|e| StoreError::IntegrityFailed {
+                        detail: format!("verify_link: resolve verifying keys for {observed}: {e}"),
+                    })?;
+                if keys.is_empty() {
+                    findings.push(format!(
+                        "signature present but no enrolled public key for observed_by={observed}"
+                    ));
+                    // Without a key we cannot verify — surface false
+                    // here so callers don't treat the row as trusted.
+                    false
+                } else {
+                    let signable = crate::identity::sign::SignableLink {
+                        src_id: &src,
+                        dst_id: &tgt,
+                        relation: &rel,
+                        observed_by: obs.as_deref(),
+                        created_at: ca.as_deref(),
+                        valid_from: vf.as_deref(),
+                        valid_until: vu.as_deref(),
+                    };
+                    let sig_bytes = sig.as_deref().unwrap_or(&[]);
+                    match crate::identity::verify::verify_link_with_any_key(
+                        &keys, &signable, sig_bytes,
+                    ) {
+                        Ok(_) => true,
+                        Err(e) => {
+                            findings.push(crate::errors::msg::signature_verify_failed(e));
+                            false
                         }
                     }
                 }

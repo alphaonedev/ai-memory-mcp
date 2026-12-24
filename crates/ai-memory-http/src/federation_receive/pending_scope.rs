@@ -706,8 +706,14 @@ pub(super) fn spawn_deferred_embedding_refresh(app: &AppState, rows: Vec<(String
     let db = app.db.clone();
     let embedder = app.embedder.clone();
     let vector_index = app.vector_index.clone();
-    tokio::spawn(async move {
+    let cancel = app.runtime.shutdown_token.clone();
+    // `#10830` (`PERF-P0-4`) — track on `background_tasks` and stop cleanly on
+    // shutdown cancellation (remaining rows are picked up by boot backfill).
+    let _handle = app.runtime.background_tasks.spawn(async move {
         for (id, text) in rows {
+            if cancel.is_cancelled() {
+                break;
+            }
             let emb = embedder.clone();
             let embed_res =
                 tokio::task::spawn_blocking(move || emb.as_ref().as_ref().map(|e| e.embed(&text)))

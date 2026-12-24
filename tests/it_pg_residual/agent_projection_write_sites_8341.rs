@@ -75,7 +75,7 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
         "stamp_inbound_contaminated_sqlite",
         1,
     ),
-    ("storage/lifecycle_write.rs", "set_lifecycle_state", 1),
+    ("storage/lifecycle_write.rs", "set_lifecycle_state", 2),
     ("storage/merge_barrier_9147.rs", "dequarantine", 1),
     (
         "storage/merge_version_4216.rs",
@@ -175,7 +175,7 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
 ];
 /// Total of [`PINNED_WRITE_SITES_8341`]; a second pin so a table edit that
 /// drops a row is visible in review.
-const PINNED_WRITE_SITE_TOTAL_8341: usize = 55;
+const PINNED_WRITE_SITE_TOTAL_8341: usize = 56;
 /// Source size ceiling for the scanner time bound (bytes).
 const SCAN_BOUND_BYTES: usize = 200_000;
 /// Wall-clock ceiling for scanning [`SCAN_BOUND_BYTES`].

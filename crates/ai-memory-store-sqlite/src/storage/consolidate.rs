@@ -199,7 +199,9 @@ pub fn consolidate_with_expected_versions(
                                 }
                                 continue;
                             }
-                            if crate::identity::attest::is_source_attestation_key(&k) {
+                            if crate::identity::attest::is_source_attestation_key(&k)
+                                || k == crate::corroboration::CORROBORATION_METADATA_KEY
+                            {
                                 continue;
                             }
                             if let Some(existing) = merged_metadata.get(&k)

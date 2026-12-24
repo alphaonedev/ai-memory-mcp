@@ -255,9 +255,21 @@ pub(super) fn parse_and_build_memory(
     validate::validate_metadata(&metadata).map_err(|e| e.to_string())?;
 
     let now = chrono::Utc::now();
+    let has_sig = params[crate::param_names::SIGNATURE]
+        .as_str()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let expiry_base = if has_sig {
+        params[crate::param_names::CREATED_AT]
+            .as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map_or(now, |dt| dt.with_timezone(&chrono::Utc))
+    } else {
+        now
+    };
     let expires_at = resolved_ttl
         .ttl_for_tier(&tier)
-        .map(|s| (now + chrono::Duration::seconds(s)).to_rfc3339());
+        .map(|s| (expiry_base + chrono::Duration::seconds(s)).to_rfc3339());
 
     // v0.6.3.1 P2 (G6) — apply the conflict policy BEFORE building the
     // canonical Memory. `Version` mode rewrites `title` to a free suffix;

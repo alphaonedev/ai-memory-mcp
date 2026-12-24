@@ -1091,8 +1091,16 @@ fn r10_post_recovery_verify_rows_seal_advance_succeed_and_bind_10112() {
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        audit_verify_rows::run(&VerifyRowsArgs { json: true }, &fx.db_path, &mut out)
-            .expect("audit verify-rows")
+        audit_verify_rows::run(
+            &VerifyRowsArgs {
+                json: true,
+                store_url: None,
+            },
+            &fx.db_path,
+            false,
+            &mut out,
+        )
+        .expect("audit verify-rows")
     };
     let report: serde_json::Value =
         serde_json::from_slice(&stdout).expect("parse verify-rows json");
@@ -1934,8 +1942,16 @@ fn cf1_sf2_bare_anchor_swap_refused_by_production_verify_and_arm_10160() {
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        audit_verify_rows::run(&VerifyRowsArgs { json: true }, &fx.db_path, &mut out)
-            .expect("audit verify-rows")
+        audit_verify_rows::run(
+            &VerifyRowsArgs {
+                json: true,
+                store_url: None,
+            },
+            &fx.db_path,
+            false,
+            &mut out,
+        )
+        .expect("audit verify-rows")
     };
     assert_eq!(
         code,

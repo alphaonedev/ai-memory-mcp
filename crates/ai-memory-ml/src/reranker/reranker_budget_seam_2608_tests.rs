@@ -284,3 +284,188 @@ fn rerank_budget_degrade_still_applies_score_floor() {
     assert_eq!(out.len(), 1, "score floor applies on the degrade path");
     assert_eq!(out[0].0.title, "top");
 }
+
+#[test]
+fn perf_p0_3_coalesced_disconnected_channel_preserves_candidates() {
+    // PERF-P0-3 (#10830) — if the coalesced worker channel disconnects (or is
+    // backpressured), `rerank_coalesced` MUST preserve all input candidates
+    // instead of passing `Vec::new()` and returning empty results.
+    let mut br = BatchedReranker::new(super::CrossEncoder::new());
+    br.stop.store(true, Ordering::Release);
+    for w in br.workers.drain(..) {
+        let _ = w.join();
+    }
+    let out = br.rerank_coalesced(
+        "query",
+        vec![(mem("low", "aaaa"), 0.2), (mem("high", "bbbb"), 0.9)],
+    );
+    assert_eq!(
+        out.len(),
+        2,
+        "disconnected coalesced reranker must preserve candidates instead of dropping them to empty"
+    );
+}
+
+#[test]
+fn perf_p0_3_bounded_channel_backpressure_degrades_to_hybrid_preserving_candidates() {
+    use std::sync::mpsc::sync_channel;
+
+    // Construct a BatchedReranker whose bounded sync_channel has capacity 1
+    // and NO active draining consumer (simulating saturated workers).
+    let (tx, _rx_held) = sync_channel::<super::batched::RerankJob>(1);
+    let mut br = BatchedReranker::with_queue_cap_for_test(super::CrossEncoder::new(), 4, 5, 1);
+    // Stop real workers so `_rx_held` is the sole receiver and stays full.
+    br.stop.store(true, Ordering::Release);
+    br.sender.take();
+    for w in br.workers.drain(..) {
+        let _ = w.join();
+    }
+    // Fill the single slot of our bounded channel.
+    let (dummy_reply_tx, _dummy_reply_rx) = sync_channel(1);
+    tx.try_send(super::batched::RerankJob::new_for_test(
+        "blocker".to_string(),
+        Vec::new(),
+        dummy_reply_tx,
+    ))
+    .expect("first slot fills bounded channel");
+    br.sender = Some(tx);
+
+    let before = crate::metrics::registry()
+        .rerank_budget_degraded_total
+        .get();
+    let out = br.rerank_coalesced(
+        "query",
+        vec![(mem("low", "aaaa"), 0.15), (mem("high", "bbbb"), 0.85)],
+    );
+    assert_eq!(out.len(), 2, "full bounded queue must preserve candidates");
+    assert_eq!(out[0].0.title, "high", "degrade must sort hybrid desc");
+    assert!(
+        crate::metrics::registry()
+            .rerank_budget_degraded_total
+            .get()
+            > before,
+        "queue-full backpressure must increment rerank_budget_degraded_total"
+    );
+}
+
+#[test]
+fn perf_p0_3_worker_reply_timeout_degrades_to_hybrid_preserving_candidates() {
+    use std::sync::mpsc::sync_channel;
+    use std::time::{Duration, Instant};
+
+    let _guard = BUDGET_LOCK.lock().unwrap();
+    // Bounded channel with room to accept 1 job, but receiver never replies
+    // (simulating a stalled BERT forward).
+    let (tx, _rx_stalled) = sync_channel::<super::batched::RerankJob>(2);
+    let mut br = BatchedReranker::with_queue_cap_for_test(super::CrossEncoder::new(), 4, 5, 2);
+    br.stop.store(true, Ordering::Release);
+    br.sender.take();
+    for w in br.workers.drain(..) {
+        let _ = w.join();
+    }
+    br.sender = Some(tx);
+
+    let before = crate::metrics::registry()
+        .rerank_budget_degraded_total
+        .get();
+    set_rerank_budget_for_test(Some(25)); // 25 ms budget
+    let start = Instant::now();
+    let out = br.rerank_coalesced(
+        "query",
+        vec![(mem("low", "aaaa"), 0.2), (mem("high", "bbbb"), 0.9)],
+    );
+    let elapsed = start.elapsed();
+    set_rerank_budget_for_test(None);
+
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "stalled worker reply must time out near budget, took {elapsed:?}"
+    );
+    assert_eq!(out.len(), 2, "timeout degrade must preserve all candidates");
+    assert_eq!(
+        out[0].0.title, "high",
+        "timeout degrade preserves hybrid order"
+    );
+    assert!(
+        crate::metrics::registry()
+            .rerank_budget_degraded_total
+            .get()
+            > before,
+        "reply timeout must increment rerank_budget_degraded_total"
+    );
+}
+
+#[test]
+fn perf_p0_3_cancelled_and_expired_jobs_are_skipped_without_scoring() {
+    use std::sync::mpsc::{TryRecvError, sync_channel};
+    use std::time::{Duration, Instant};
+
+    let encoder = super::CrossEncoder::new();
+    let boost = super::ReflectionBoostConfig::disabled();
+
+    let (cancel_tx, cancel_rx) = sync_channel(1);
+    let cancelled_job = super::batched::RerankJob::new_abandoned_for_test(
+        "cancelled".to_string(),
+        vec![(mem("c", "cccc"), 0.5)],
+        cancel_tx,
+        true,
+        None,
+    );
+
+    let (expired_tx, expired_rx) = sync_channel(1);
+    let past_deadline = Instant::now().checked_sub(Duration::from_secs(1));
+    let expired_job = super::batched::RerankJob::new_abandoned_for_test(
+        "expired".to_string(),
+        vec![(mem("e", "eeee"), 0.5)],
+        expired_tx,
+        false,
+        past_deadline,
+    );
+
+    let (live_tx, live_rx) = sync_channel(1);
+    let live_job = super::batched::RerankJob::new_abandoned_for_test(
+        "live query".to_string(),
+        vec![(mem("live", "live query body"), 0.7)],
+        live_tx,
+        false,
+        Instant::now().checked_add(Duration::from_secs(30)),
+    );
+
+    super::batched::process_batch(&encoder, vec![cancelled_job, expired_job, live_job], &boost);
+
+    // Cancelled and expired jobs were skipped (reply senders dropped unsent).
+    assert!(
+        matches!(cancel_rx.try_recv(), Err(TryRecvError::Disconnected)),
+        "cancelled job must be skipped without sending a scored reply"
+    );
+    assert!(
+        matches!(expired_rx.try_recv(), Err(TryRecvError::Disconnected)),
+        "expired job must be skipped without sending a scored reply"
+    );
+    // Live job in the same batch was still scored and replied.
+    let live_out = live_rx.try_recv().expect("live job must receive reply");
+    assert_eq!(live_out.len(), 1);
+    assert_eq!(live_out[0].0.title, "live");
+
+    // Also verify the worker loop skips cancelled/expired jobs and still serves
+    // a subsequent live job.
+    let br = BatchedReranker::with_queue_cap_for_test(super::CrossEncoder::new(), 4, 5, 4);
+    let (w_cancel_tx, w_cancel_rx) = sync_channel(1);
+    br.sender
+        .as_ref()
+        .expect("sender")
+        .try_send(super::batched::RerankJob::new_abandoned_for_test(
+            "worker-cancelled".to_string(),
+            vec![(mem("wc", "wc"), 0.4)],
+            w_cancel_tx,
+            true,
+            None,
+        ))
+        .expect("enqueue cancelled job");
+    let worker_live = br.rerank_coalesced("live", vec![(mem("ok", "live body"), 0.8)]);
+    assert_eq!(worker_live.len(), 1);
+    assert!(
+        matches!(w_cancel_rx.recv(), Err(_)),
+        "worker loop must drop cancelled job without scoring"
+    );
+}

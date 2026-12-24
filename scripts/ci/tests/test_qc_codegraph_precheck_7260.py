@@ -151,7 +151,7 @@ class Exemption(Fixture):
 
     def test_shifting_the_exempt_site_by_inserted_lines_changes_nothing(self):
         self.write_src('dummy.rs', CLEAN_FN)
-        text = ('impl Store {\n    async fn resolve_governance_policy_inner(&self) {\n'
+        text = ('impl Store {\n    async fn resolve_governance_policy_on(&self) {\n'
                 + self.SITE + '\n    }\n}\n')
         verdicts = []
         for pad in (0, 1, 40, 31500):

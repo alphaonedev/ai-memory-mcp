@@ -213,17 +213,14 @@ impl PostgresStore {
         Ok(usize::try_from(folded + unfolded).unwrap_or(0))
     }
 
-    /// v0.9.0 P0-1 (#1869) — postgres confidence-decay stamp shared by
-    /// the explicit [`MemoryStore::touch_after_recall`] verb and the
-    /// FOLD job. #1572 parity contract preserved verbatim: same
-    /// `AI_MEMORY_CONFIDENCE_DECAY=1` gate, same math
-    /// (`base * 2^(-age_days / half_life)`, age anchored on
-    /// `confidence_decayed_at` falling back to `created_at`, negative
-    /// age clamped to 0, result clamped to [0,1]), same provenance
-    /// stamps (`confidence_source = 'decayed'`, fresh RFC3339
-    /// `confidence_decayed_at`), same non-version-bumping contract
-    /// (#1036), same n15 per-namespace half-life CASE. Failures degrade
-    /// to a WARN — decay is opportunistic, never a recall/fold failure.
+    /// v0.9.0 P0-1 (#1869) + NHI-P0-1 (#10830) — postgres confidence-decay
+    /// stamp shared by [`MemoryStore::touch_after_recall`] and the FOLD job.
+    /// #1572 parity contract preserved verbatim, extended with NHI-P0-1
+    /// exemptions: rows with `tier = 'long'`, `memory_kind IN ('persona',
+    /// 'reflection')`, or `metadata->'corroboration'->>'status' = 'established'`
+    /// are excluded from the UPDATE so core directives never collapse toward
+    /// zero or bloat `row_attestations`. Failures degrade to a WARN — decay is
+    /// opportunistic, never a recall/fold failure.
     pub(super) async fn apply_confidence_decay_stamp(&self, ids: &[String]) {
         if ids.is_empty() || !ai_memory_sal::sal_signals::decay_enabled() {
             return;
@@ -237,6 +234,15 @@ impl PostgresStore {
             WriteClock::canonical,
         );
         let source = ai_memory_core::models::ConfidenceSource::Decayed.as_str();
+        // NHI-P0-1 (#10830) — canonical SSOT exemption values matching SQLite
+        // `confidence::decay::is_exempt_from_decay`.
+        let exempt_tier = ai_memory_core::models::Tier::Long.as_str();
+        let exempt_kind_persona = ai_memory_core::models::MemoryKind::Persona.as_str();
+        let exempt_kind_reflection = ai_memory_core::models::MemoryKind::Reflection.as_str();
+        let corroboration_key =
+            ai_memory_core::models::config_section_types::CORROBORATION_METADATA_KEY;
+        let established_status =
+            ai_memory_sal::sal_signals::CorroborationStatus::Established.as_str();
         // n15 — when per-namespace half-life overrides are configured,
         // the divisor becomes a `CASE namespace ... ELSE default END`
         // so the postgres bulk path applies the SAME per-namespace
@@ -267,7 +273,16 @@ impl PostgresStore {
                 qb.push_bind(now_stamp.clone());
                 qb.push(" WHERE id = ANY(");
                 qb.push_bind(ids);
-                qb.push(")");
+                qb.push(") AND COALESCE(tier, '') <> ");
+                qb.push_bind(exempt_tier);
+                qb.push(" AND COALESCE(memory_kind, '') NOT IN (");
+                qb.push_bind(exempt_kind_persona);
+                qb.push(", ");
+                qb.push_bind(exempt_kind_reflection);
+                qb.push(") AND COALESCE(metadata->");
+                qb.push_bind(corroboration_key);
+                qb.push("->>'status', '') <> ");
+                qb.push_bind(established_status);
                 qb.build().execute(&self.pool).await
             } else {
                 sqlx::query(
@@ -281,13 +296,21 @@ impl PostgresStore {
                         0.0), 1.0),
                     confidence_source = $4,
                     confidence_decayed_at = $5
-                 WHERE id = ANY($1)",
+                 WHERE id = ANY($1)
+                   AND COALESCE(tier, '') <> $6
+                   AND COALESCE(memory_kind, '') NOT IN ($7, $8)
+                   AND COALESCE(metadata->$9->>'status', '') <> $10",
                 )
                 .bind(ids)
                 .bind(secs_per_day)
                 .bind(ai_memory_core::models::vocab::DEFAULT_HALF_LIFE_DAYS)
                 .bind(source)
                 .bind(now_stamp)
+                .bind(exempt_tier)
+                .bind(exempt_kind_persona)
+                .bind(exempt_kind_reflection)
+                .bind(corroboration_key)
+                .bind(established_status)
                 .execute(&self.pool)
                 .await
             };
@@ -327,6 +350,20 @@ impl PostgresStore {
     // (1 - cosine_distance) over the `embedding` column; the adaptive
     // blend (semantic_weight 0.50→0.15 by content length) plus tier
     // decay matches sqlite byte-for-byte at the trait surface.
+
+    /// Returns `true` when `pool` has at least two connections available
+    /// without queueing (`max_connections >= 2` and `free >= 2`), so running
+    /// FTS + ANN concurrently via `tokio::try_join!` will not saturate the
+    /// pool (`DATA-P0-3` / `#10830`).
+    pub(super) fn has_concurrent_recall_headroom(pool: &sqlx::PgPool) -> bool {
+        let max_conns = pool.options().get_max_connections();
+        if max_conns < 2 {
+            return false;
+        }
+        let idle = u32::try_from(pool.num_idle()).unwrap_or(u32::MAX);
+        let active = pool.size().saturating_sub(idle);
+        max_conns.saturating_sub(active) >= 2
+    }
 
     pub(super) async fn recall_hybrid_inner(
         &self,
@@ -445,7 +482,20 @@ impl PostgresStore {
             .map_err(|e| to_store_err("recall_hybrid semantic pool", e))
         };
 
-        let ((max_fts, mut scored), sem_rows) = tokio::try_join!(fts_fut, ann_fut)?;
+        // DATA-P0-3 (#10830): only run FTS + ANN concurrently via
+        // `tokio::try_join!` when the pool has headroom for both queries
+        // (`max_connections >= 2` and at least 2 connections available without
+        // queueing). Under pool saturation or `max_connections = 1`, degrade
+        // cleanly to sequential execution so hybrid recall never doubles peak
+        // connection demand into acquire-timeout cascades.
+        let ((max_fts, mut scored), sem_rows) =
+            if query_embedding.is_some() && Self::has_concurrent_recall_headroom(&self.pool) {
+                tokio::try_join!(fts_fut, ann_fut)?
+            } else {
+                let fts = fts_fut.await?;
+                let sem = ann_fut.await?;
+                (fts, sem)
+            };
 
         for r in &sem_rows {
             // #2383 (N1) — discovery scan: skip undecryptable rows, never deny the batch.
@@ -919,5 +969,47 @@ impl PostgresStore {
                 .await
                 .map_err(|e| to_store_err("get_embedding_with_space", e))?;
         Ok(row.and_then(|(emb, space)| emb.map(|vec| (vec.to_vec(), space))))
+    }
+}
+
+#[cfg(test)]
+mod recall_pool_guard_10830_tests {
+    use super::*;
+
+    /// DATA-P0-3 (#10830) — `recall_hybrid` on a `max_connections = 1` pool
+    /// runs FTS + ANN sequentially via `has_concurrent_recall_headroom` instead
+    /// of self-deadlocking inside `tokio::try_join!`.
+    #[tokio::test]
+    async fn recall_hybrid_does_not_self_deadlock_with_max_connections_1_10830() {
+        let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+            return;
+        };
+        let cfg = PoolConfig {
+            max_connections: 1,
+            acquire_timeout_secs: 2,
+            ..PoolConfig::default()
+        };
+        let store =
+            PostgresStore::connect_with_dim_and_timeout(&url, DEFAULT_EMBEDDING_DIM, 30_000, cfg)
+                .await
+                .expect("connect with max_connections=1");
+        assert!(
+            !PostgresStore::has_concurrent_recall_headroom(store.pool()),
+            "single-connection pool must not claim concurrent recall headroom"
+        );
+        let q = vec![0.1_f32; DEFAULT_EMBEDDING_DIM as usize];
+        let ctx = CallerContext::for_admin("ai:recall-10830");
+        let mut filter = Filter::default();
+        filter.namespace = Some("ns-10830-recall".to_string());
+        filter.limit = 5;
+        let res = store
+            .recall_hybrid_inner(&ctx, "pool headroom test", Some(&q), &filter)
+            .await;
+        assert!(
+            res.is_ok(),
+            "recall_hybrid on max_connections=1 must not pool-timeout: {res:?}"
+        );
+        store.pool().close().await;
     }
 }
