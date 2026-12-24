@@ -177,20 +177,18 @@ pub(super) fn lineage_would_close_cycle(
     }
 }
 
-/// #3041 completeness — is `needle_id` reachable as a lineage ancestor of
-/// `root_id` (a path `root -> … -> needle` over the provenance set P) within
-/// `max_depth` hops? Returns `Ok(true)` to REFUSE the would-be edge — either
-/// because `needle` WAS found, or because the walk hit `max_depth` and could
-/// therefore be hiding a deeper path (fail CLOSED on truncation, so a cycle
-/// can never be admitted on a silently-truncated "not found" read).
+/// #3041 completeness + #10830 (`STD2-P0-2`) — is `needle_id` reachable as a
+/// lineage ancestor of `root_id` (a path `root -> … -> needle` over the
+/// provenance set P) within `max_depth` hops? Returns `Ok(true)` to REFUSE the
+/// would-be edge — either because `needle` WAS found, because the walk hit
+/// `max_depth`, or because the visited set exceeded [`LINEAGE_MAX_NODES`]
+/// (fail CLOSED on truncation, so a cycle can never be admitted on a
+/// silently-truncated "not found" read).
 ///
-/// This is a lean, id-only twin of [`lineage_traverse`]: same per-hop P
-/// filter and same `json_each(path)` visited-set cycle guard (which alone
-/// guarantees termination — no path revisits a node — so `max_depth` is a
-/// pure safety valve, not a correctness bound), but it resolves no cids and
-/// aggregates to just `(found, max_depth_reached)`. The walk is purely
-/// STRUCTURAL (it follows edge ids, never re-compares `created_at`), so it is
-/// immune to mixed rfc3339 representation of the same instant.
+/// Bounded `O(V + E)` level-by-level BFS in Rust replacing the exponential
+/// `UNION ALL` recursive CTE (a 30-layer diamond DAG previously enumerated
+/// `2^30` paths). Purely STRUCTURAL (follows edge ids, never re-compares
+/// `created_at`).
 ///
 /// # Errors
 ///
@@ -202,38 +200,59 @@ fn lineage_ancestor_reachable(
     needle_id: &str,
     max_depth: usize,
 ) -> rusqlite::Result<bool> {
-    // Per-hop P predicate from the typed SSOT (M-STRONG-TYPES); the values are
-    // compile-time enum strings, so the interpolation carries no injection
-    // surface (identical construction to `lineage_traverse`).
+    use std::collections::HashSet;
+
+    const FRONTIER_CHUNK: usize = 400;
     let p_in_list = crate::models::MemoryLinkRelation::LINEAGE
         .iter()
         .map(|r| format!("'{}'", r.as_str()))
         .collect::<Vec<_>>()
         .join(", ");
-    let max_depth_i64 = i64::try_from(max_depth).unwrap_or(i64::MAX);
-    let sql = format!(
-        "WITH RECURSIVE walk(node_id, depth, path) AS (\
-            SELECT ml.target_id, 1, json_array(ml.source_id, ml.target_id) \
-            FROM memory_links ml \
-            WHERE ml.source_id = ?1 AND ml.relation IN ({p_in_list}) \
-            UNION ALL \
-            SELECT ml.target_id, w.depth + 1, \
-                   json_insert(w.path, '$[' || json_array_length(w.path) || ']', ml.target_id) \
-            FROM memory_links ml \
-            JOIN walk w ON ml.source_id = w.node_id \
-            WHERE w.depth < ?2 AND ml.relation IN ({p_in_list}) \
-              AND NOT EXISTS (SELECT 1 FROM json_each(w.path) WHERE value = ml.target_id)\
-         ) \
-         SELECT COALESCE(MAX(node_id = ?3), 0), COALESCE(MAX(depth), 0) FROM walk",
-    );
-    conn.query_row(&sql, params![root_id, max_depth_i64, needle_id], |r| {
-        let found: i64 = r.get(0)?;
-        let max_depth_reached: i64 = r.get(1)?;
-        // Refuse on a hit OR on truncation: the CTE caps `depth < ?2`, so a
-        // reached depth == the ceiling means the walk may have stopped short
-        // of a deeper `needle` — treat as a positive (fail CLOSED).
-        Ok(found == 1 || max_depth_reached >= max_depth_i64)
-    })
+
+    let mut visited: HashSet<String> = HashSet::new();
+    visited.insert(root_id.to_string());
+    let mut frontier: Vec<String> = vec![root_id.to_string()];
+
+    for depth in 1..=max_depth {
+        if frontier.is_empty() {
+            return Ok(false);
+        }
+        let mut next_frontier: Vec<String> = Vec::new();
+        for chunk in frontier.chunks(FRONTIER_CHUNK) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT DISTINCT ml.target_id \
+                 FROM memory_links ml \
+                 WHERE ml.source_id IN ({placeholders}) AND ml.relation IN ({p_in_list})"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                r.get::<_, String>(0)
+            })?;
+            for row in rows {
+                let target_id = row?;
+                if target_id == needle_id {
+                    return Ok(true);
+                }
+                if visited.insert(target_id.clone()) {
+                    if visited.len() > crate::models::vocab::LINEAGE_MAX_NODES {
+                        return Ok(true);
+                    }
+                    next_frontier.push(target_id);
+                }
+            }
+        }
+        if next_frontier.is_empty() {
+            return Ok(false);
+        }
+        // Fail CLOSED on depth truncation: reaching `depth == max_depth` with
+        // newly discovered nodes means a deeper path to `needle_id` may exist.
+        if depth >= max_depth {
+            return Ok(true);
+        }
+        frontier = next_frontier;
+    }
+    Ok(false)
 }
 
 /// v0.7.0 fix-campaign A3 (LINK-PARITY) — shared pre-create validator
@@ -386,3 +405,146 @@ pub fn validate_link_pre_create(
 /// interactive Ask handling (MCP) run `Permissions::evaluate`
 /// themselves BEFORE the storage write.
 pub use crate::store::sal_workflows::evaluate_link_permission;
+
+#[cfg(test)]
+mod std2_p0_2_tests {
+    use super::*;
+
+    fn seed_diamond_dag(conn: &Connection, layers: usize) -> (String, String) {
+        let now = "2026-12-24T00:00:00Z";
+        let insert_mem = |id: &str| {
+            conn.execute(
+                "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, confidence, source, created_at, updated_at, metadata) \
+                 VALUES (?1, 'mid', 'ns', ?1, 'body', '[]', 5, 0.8, 'test', ?2, ?2, '{}')",
+                params![id, now],
+            )
+            .expect("insert memory");
+        };
+        let insert_edge = |src: &str, dst: &str| {
+            conn.execute(
+                "INSERT INTO memory_links (source_id, target_id, relation, created_at) \
+                 VALUES (?1, ?2, 'derived_from', ?3)",
+                params![src, dst, now],
+            )
+            .expect("insert link");
+        };
+
+        insert_mem("v-0");
+        for i in 0..layers {
+            let v_prev = format!("v-{i}");
+            let a = format!("a-{i}");
+            let b = format!("b-{i}");
+            let v_next = format!("v-{}", i + 1);
+            insert_mem(&a);
+            insert_mem(&b);
+            insert_mem(&v_next);
+            insert_edge(&v_next, &a);
+            insert_edge(&v_next, &b);
+            insert_edge(&a, &v_prev);
+            insert_edge(&b, &v_prev);
+        }
+        ("v-0".to_string(), format!("v-{layers}"))
+    }
+
+    #[test]
+    fn std2_p0_2_diamond_dag_lineage_cycle_check_is_linear_time() {
+        let conn = crate::storage::open(std::path::Path::new(":memory:")).expect("open memory db");
+        // 30-layer diamond DAG = 2^30 (1.07 billion) paths, 91 nodes, 120 edges.
+        // Bounded BFS visits each node at most once in O(V + E) time.
+        let (root, tip) = seed_diamond_dag(&conn, 30);
+
+        // Positive reachability (cycle-closing edge): completes in linear time.
+        let start = std::time::Instant::now();
+        let closes_cycle = lineage_would_close_cycle(&conn, &root, &tip);
+        let elapsed_hit = start.elapsed();
+        assert!(
+            closes_cycle,
+            "root is an ancestor of tip; must detect cycle"
+        );
+        assert!(
+            elapsed_hit < std::time::Duration::from_millis(100),
+            "STD2-P0-2: 30-layer diamond cycle check (hit) must be linear (<100ms), took {elapsed_hit:?}"
+        );
+
+        // Exhaustive negative reachability across all 30 diamond layers (no early exit).
+        let start_miss = std::time::Instant::now();
+        let unrelated_cycle = lineage_would_close_cycle(&conn, "unrelated-node", &tip);
+        let elapsed_miss = start_miss.elapsed();
+        assert!(
+            !unrelated_cycle,
+            "unrelated node is not reachable across 30-layer diamond"
+        );
+        assert!(
+            elapsed_miss < std::time::Duration::from_millis(100),
+            "STD2-P0-2: 30-layer diamond exhaustive check must be linear (<100ms), took {elapsed_miss:?}"
+        );
+    }
+
+    #[test]
+    fn std2_p0_2_diamond_dag_lineage_traverse_and_kg_query_are_linear_time() {
+        let conn = crate::storage::open(std::path::Path::new(":memory:")).expect("open memory db");
+        let now = "2026-12-24T00:00:00Z";
+        // Build a 5-layer width-16 diamond DAG (16^5 = 1,048,576 paths, only 82 nodes!).
+        let width = 16usize;
+        let layers = 5usize;
+        let insert_mem = |id: &str| {
+            conn.execute(
+                "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, confidence, source, created_at, updated_at, metadata) \
+                 VALUES (?1, 'mid', 'ns', ?1, 'body', '[]', 5, 0.8, 'test', ?2, ?2, '{}')",
+                params![id, now],
+            )
+            .expect("insert memory");
+        };
+        let insert_edge = |src: &str, dst: &str| {
+            conn.execute(
+                "INSERT INTO memory_links (source_id, target_id, relation, created_at) \
+                 VALUES (?1, ?2, 'derived_from', ?3)",
+                params![src, dst, now],
+            )
+            .expect("insert link");
+        };
+        insert_mem("d-start");
+        let mut prev_layer = vec!["d-start".to_string()];
+        for layer in 0..layers {
+            let mut next_layer = Vec::with_capacity(width);
+            for slot in 0..width {
+                let id = format!("d-l{layer}-s{slot}");
+                insert_mem(&id);
+                for p in &prev_layer {
+                    insert_edge(p, &id);
+                }
+                next_layer.push(id);
+            }
+            prev_layer = next_layer;
+        }
+
+        let t0 = std::time::Instant::now();
+        let ancestors =
+            crate::storage::lineage_ancestors(&conn, "d-start", crate::storage::LINEAGE_MAX_DEPTH)
+                .expect("lineage_ancestors");
+        let lineage_elapsed = t0.elapsed();
+        assert_eq!(ancestors.len(), width * layers);
+        assert!(
+            lineage_elapsed < std::time::Duration::from_millis(200),
+            "STD2-P0-2: lineage_ancestors on 16^5 diamond must be O(V+E), took {lineage_elapsed:?}"
+        );
+
+        let t1 = std::time::Instant::now();
+        let kg_rows = crate::storage::kg_query(
+            &conn,
+            "d-start",
+            crate::storage::KG_QUERY_MAX_SUPPORTED_DEPTH,
+            None,
+            None,
+            Some(200),
+            false,
+        )
+        .expect("kg_query");
+        let kg_elapsed = t1.elapsed();
+        assert_eq!(kg_rows.len(), width * layers);
+        assert!(
+            kg_elapsed < std::time::Duration::from_millis(200),
+            "STD2-P0-2: kg_query on 16^5 diamond must be O(V+E), took {kg_elapsed:?}"
+        );
+    }
+}

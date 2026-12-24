@@ -400,6 +400,8 @@ pub fn restamp_imported_agent_id(mem: &mut Memory, caller: &str) -> Option<Strin
             original.as_deref(),
             caller,
         );
+        // #10830 (STD2-NHI-P0-1) — never adopt wire corroboration on import.
+        obj.remove(crate::models::config_section_types::CORROBORATION_METADATA_KEY);
     }
     original
 }

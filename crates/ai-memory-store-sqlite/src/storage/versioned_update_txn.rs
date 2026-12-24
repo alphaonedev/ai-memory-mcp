@@ -200,7 +200,40 @@ pub(super) fn update_with_expected_version_gated(
         // overlay re-applies only an existing one).
         let scrubbed =
             crate::role_grounding::scrub_uninherited_principal(&existing.metadata, metadata);
-        let metadata = &*scrubbed;
+        // #10830 (`STD2-NHI-P0-1`) — bait-and-switch defense-in-depth inside
+        // the write transaction: any mutation to `title`, `content`, or
+        // `valid_until` resets `metadata.corroboration` to `Asserted` bound to
+        // the new content SHA-256 and version.
+        let effective_valid_until = valid_until.or(existing.valid_until.as_deref());
+        let valid_until_changed =
+            valid_until.is_some() && effective_valid_until != existing.valid_until.as_deref();
+        let mut corrob_reset_meta: Option<serde_json::Value> = None;
+        if (content_changed || valid_until_changed)
+            && (existing
+                .metadata
+                .get(crate::corroboration::CORROBORATION_METADATA_KEY)
+                .is_some()
+                || scrubbed
+                    .get(crate::corroboration::CORROBORATION_METADATA_KEY)
+                    .is_some())
+        {
+            let mut m = (*scrubbed).clone();
+            let new_sha = crate::corroboration::corroboration_content_sha256(
+                new_title,
+                new_content,
+                existing.valid_from.as_deref(),
+                effective_valid_until,
+            );
+            crate::corroboration::reset_corroboration_metadata_for_mutation(
+                &existing.metadata,
+                &mut m,
+                crate::corroboration::active_corroboration_config(),
+                new_sha,
+                Some(existing.version.saturating_add(1)),
+            );
+            corrob_reset_meta = Some(m);
+        }
+        let metadata = corrob_reset_meta.as_ref().unwrap_or(&scrubbed);
 
         // #1451 (SEC, HIGH) — substrate governance pre-write gate on the
         // optimistic-update path. The insert/supersede/consolidate/restore

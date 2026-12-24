@@ -227,14 +227,23 @@ pub const IMPORT_QUARANTINE_REASON_KEY: &str = "quarantine_reason";
 /// imported rows when `--quarantine-unverified` / `quarantine_unverified` is enabled.
 pub const IMPORT_QUARANTINE_REASON_UNVERIFIED: &str = "import_unverified";
 
-/// #10646 (`G-16`) — strip untrusted inbound node-local containment overlays
-/// (`contaminated` / `quarantined` + `metadata.contamination`) on import unless
-/// the operator explicitly requested preserving source state (`preserve_overlay`).
+/// #10646 (`G-16`) + #10830 (`STD2-NHI-P0-1`) — strip untrusted inbound
+/// node-local containment overlays (`contaminated` / `quarantined` +
+/// `metadata.contamination`) on import unless the operator explicitly
+/// requested preserving source state (`preserve_overlay`), and UNCONDITIONALLY
+/// strip wire `metadata.corroboration` (corroboration is strictly node-local
+/// and never adopted from an import bundle).
 pub fn normalise_import_overlay(mem: &mut crate::models::Memory, preserve_overlay: bool) -> bool {
-    if preserve_overlay {
-        return false;
+    let mut stripped_corroboration = false;
+    if let Some(obj) = mem.metadata.as_object_mut() {
+        stripped_corroboration = obj
+            .remove(crate::models::config_section_types::CORROBORATION_METADATA_KEY)
+            .is_some();
     }
-    crate::models::crdt_merge::normalise_inbound_node_local_overlay(mem)
+    if preserve_overlay {
+        return stripped_corroboration;
+    }
+    crate::models::crdt_merge::normalise_inbound_node_local_overlay(mem) || stripped_corroboration
 }
 
 /// #10646 (`G-16`) — quarantine an imported row whose destination-reconciled

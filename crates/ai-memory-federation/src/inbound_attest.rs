@@ -323,3 +323,24 @@ pub fn row_is_agent_attested(mem: &Memory) -> bool {
         .and_then(serde_json::Value::as_str)
         == Some(crate::identity::verify::AttestLevel::AgentAttested.as_str())
 }
+
+/// `#10830` (`STD2-NHI-P0-1`) — scrub wire `metadata.corroboration` and enforce
+/// `cap_non_operator_writes` for non-operator inbound federation authors after
+/// attestation has resolved. Only an attested operator principal bypasses caps.
+pub fn apply_inbound_corroboration_caps(
+    mem: &mut Memory,
+    attributed_author: &str,
+    author_is_admin: bool,
+    mid_ttl_secs: Option<i64>,
+) {
+    let is_attested_operator = row_is_agent_attested(mem) && author_is_admin;
+    let now = chrono::Utc::now();
+    let _ = ai_memory_store_sqlite::corroboration::apply_create_corroboration_policy(
+        mem,
+        attributed_author,
+        is_attested_operator,
+        ai_memory_store_sqlite::corroboration::active_corroboration_config(),
+        mid_ttl_secs,
+        &now,
+    );
+}

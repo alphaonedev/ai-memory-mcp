@@ -150,6 +150,9 @@ pub async fn import_memories(
             }
             // #8443 (arXiv 2610.38209) - never keep a claimed content_principal.
             crate::role_grounding::restamp_untrusted_import(obj, original.as_deref(), &caller);
+            // #10830 (`STD2-NHI-P0-1`) — corroboration is node-local; scrub any
+            // wire `metadata.corroboration` on import.
+            obj.remove(crate::corroboration::CORROBORATION_METADATA_KEY);
         }
         original
     };

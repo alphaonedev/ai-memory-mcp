@@ -28,8 +28,9 @@ use super::{
 use ai_memory_core::models::{AttestLevel, LifecycleState, MemoryLinkRelation};
 use ai_memory_sal::sal_signals::{
     CorroborateInput, CorroborationError, CorroborationOutcome, CorroborationRecord,
-    ResolvedCorroborationConfig, corroboration_audit_payload, corroboration_now,
-    lifecycle_allows_corroboration, validate_corroborate_input,
+    ResolvedCorroborationConfig, collect_corroboration_author_identities,
+    corroboration_audit_payload, corroboration_content_sha256, corroboration_now,
+    lifecycle_allows_corroboration, normalize_model_family, validate_corroborate_input,
 };
 use serde_json::{Value, json};
 use sqlx::Row as _;
@@ -48,7 +49,7 @@ impl PostgresStore {
     ) -> Result<CorroborationOutcome, CorroborationError> {
         self.gate_record_stop().await?;
 
-        let (normalized_model, evidence) = validate_corroborate_input(input)?;
+        let (_validated_claimed_model, evidence) = validate_corroborate_input(input)?;
         let writer_id = input.writer_id.trim().to_string();
         let source_memory_id = input
             .source_memory_id
@@ -66,7 +67,8 @@ impl PostgresStore {
             .map_err(|e| CorroborationError::Storage(e.to_string()))?;
 
         let row = sqlx::query(
-            "SELECT namespace, lifecycle_state, metadata FROM memories WHERE id = $1 FOR UPDATE",
+            "SELECT namespace, lifecycle_state, metadata, title, content, valid_from, valid_until, version \
+             FROM memories WHERE id = $1 FOR UPDATE",
         )
         .bind(&input.memory_id)
         .fetch_optional(&mut *tx)
@@ -87,6 +89,11 @@ impl PostgresStore {
             .flatten()
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({}));
+        let title: String = row.try_get(3).unwrap_or_default();
+        let content: String = row.try_get(4).unwrap_or_default();
+        let valid_from: Option<String> = row.try_get(5).ok().flatten();
+        let valid_until: Option<String> = row.try_get(6).ok().flatten();
+        let version: i64 = row.try_get(7).unwrap_or(1);
 
         // Enforce caller visibility BEFORE lifecycle or corroboration checks
         // so non-readable/private rows return 404 MemoryNotFound with zero
@@ -137,16 +144,102 @@ impl PostgresStore {
             .get(ai_memory_core::META_KEY_AGENT_ID)
             .and_then(Value::as_str)
             .map(str::to_string);
+        let provenance_authors = collect_corroboration_author_identities(&meta_val);
 
-        let mut record = CorroborationRecord::from_metadata_or_bootstrap(&meta_val, policy);
-        let (previous_status, new_status) = record.apply(
+        // #10830 (`STD2-NHI-P0-1`) — derive BOTH author and corroborator model
+        // families strictly from attested `model_attestations` rows (never
+        // trusting caller-supplied `input.model_family` or unattested
+        // `metadata.model_family`).
+        let author_enrolled: Option<String> = if let Some(aid) = author_id.as_deref() {
+            sqlx::query_scalar(
+                "SELECT model_family FROM model_attestations \
+                 WHERE LOWER(agent_id) = LOWER($1) AND agent_id <> '' \
+                 ORDER BY created_at DESC, id DESC LIMIT 1",
+            )
+            .bind(aid)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| CorroborationError::Storage(e.to_string()))?
+        } else {
+            None
+        };
+        let author_loader_attested: Option<String> = if author_enrolled.is_none()
+            && let Some(cand) = ai_memory_sal::sal_reflect::attested_family_candidate(&meta_val)
+        {
+            let exists: Option<i32> = sqlx::query_scalar(
+                "SELECT 1 FROM model_attestations WHERE model_family = $1 LIMIT 1",
+            )
+            .bind(&cand)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| CorroborationError::Storage(e.to_string()))?;
+            exists.map(|_| cand)
+        } else {
+            None
+        };
+        let attested_author_model = author_enrolled
+            .or(author_loader_attested)
+            .as_deref()
+            .and_then(normalize_model_family);
+
+        let attested_writer_model: Option<String> = sqlx::query_scalar::<_, String>(
+            "SELECT model_family FROM model_attestations \
+             WHERE LOWER(agent_id) = LOWER($1) AND agent_id <> '' \
+             ORDER BY created_at DESC, id DESC LIMIT 1",
+        )
+        .bind(&writer_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| CorroborationError::Storage(e.to_string()))?
+        .as_deref()
+        .and_then(normalize_model_family);
+
+        let has_unresolved_contradictions: bool = sqlx::query_scalar(
+            "SELECT EXISTS( \
+                SELECT 1 \
+                FROM memory_links ml \
+                JOIN memories other \
+                  ON other.id = CASE WHEN ml.source_id = $1 THEN ml.target_id ELSE ml.source_id END \
+                WHERE (ml.source_id = $1 OR ml.target_id = $1) \
+                  AND ml.relation = $2 \
+                  AND (ml.valid_until IS NULL OR ml.valid_until > $3) \
+                  AND other.lifecycle_state NOT IN ('tombstoned', 'quarantined', 'contaminated') \
+            )",
+        )
+        .bind(&input.memory_id)
+        .bind(MemoryLinkRelation::Contradicts.as_str())
+        .bind(now_dt)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| CorroborationError::Storage(e.to_string()))?;
+
+        let current_sha = corroboration_content_sha256(
+            &title,
+            &content,
+            valid_from.as_deref(),
+            valid_until.as_deref(),
+        );
+        let next_version = version.saturating_add(1);
+
+        let mut record = CorroborationRecord::from_metadata_bound(
+            &meta_val,
+            policy,
+            attested_author_model.as_deref(),
+            Some(&current_sha),
+            has_unresolved_contradictions,
+        );
+        let (previous_status, new_status) = record.apply_with_context(
             author_id.as_deref(),
+            &provenance_authors,
             &writer_id,
-            normalized_model.clone(),
+            attested_writer_model.clone(),
             evidence,
             source_memory_id.clone(),
             input.operator_endorsed,
             now.clone(),
+            has_unresolved_contradictions,
+            Some(current_sha),
+            Some(next_version),
         )?;
 
         let record_val = serde_json::to_value(&record)
@@ -199,7 +292,7 @@ impl PostgresStore {
             &writer_id,
             previous_status,
             &record,
-            normalized_model.as_deref(),
+            attested_writer_model.as_deref(),
             source_memory_id.as_deref(),
             input.operator_endorsed,
             &now,

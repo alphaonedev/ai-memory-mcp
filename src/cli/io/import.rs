@@ -381,6 +381,9 @@ pub fn import_from_str(
                 mem.id
             ));
         }
+        // #10830 (`STD2-NHI-P0-1`) — corroboration is strictly node-local;
+        // scrub any wire `metadata.corroboration` unconditionally on import.
+        crate::corroboration::strip_caller_corroboration_metadata(&mut mem.metadata);
         if !args.trust_source {
             let original = mem
                 .metadata

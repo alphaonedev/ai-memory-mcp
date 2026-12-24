@@ -134,6 +134,15 @@ pub struct CorroborationRecord {
     pub operator_endorsed: bool,
     #[serde(default)]
     pub corroborations: Vec<CorroborationEntry>,
+    /// #10830 (`STD2-NHI-P0-1`) — SHA-256 hex digest binding this corroboration
+    /// record to `(title, content, valid_from, valid_until)` so bait-and-switch
+    /// updates invalidate prior corroborations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_sha256: Option<String>,
+    /// #10830 (`STD2-NHI-P0-1`) — memory row version associated with this
+    /// corroboration record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_version: Option<i64>,
 }
 
 /// Typed input to the corroboration state machine and storage funnels.
@@ -639,6 +648,136 @@ pub fn normalize_model_family(raw: &str) -> Option<String> {
     parse_model_family(Some(raw)).ok().flatten()
 }
 
+/// Deterministic length-prefixed SHA-256 hex digest binding corroboration
+/// entries to `(title, content, valid_from, valid_until)` (`#10830` `STD2-NHI-P0-1`).
+#[must_use]
+pub fn corroboration_content_sha256(
+    title: &str,
+    content: &str,
+    valid_from: Option<&str>,
+    valid_until: Option<&str>,
+) -> String {
+    use sha2::{Digest as _, Sha256};
+
+    let mut hasher = Sha256::new();
+    for part in [
+        title,
+        content,
+        valid_from.unwrap_or(""),
+        valid_until.unwrap_or(""),
+    ] {
+        let len = u64::try_from(part.len()).unwrap_or(u64::MAX);
+        hasher.update(len.to_be_bytes());
+        hasher.update(part.as_bytes());
+    }
+    hex::encode(hasher.finalize())
+}
+
+/// Collect every provenance author identity recorded in `metadata`
+/// (`agent_id`, `imported_from_agent_id`, `consolidated_from_agents`,
+/// `shared_from_agent_id`, `atomised_from_agent_id`, `promoted_from_agent_id`)
+/// so self-corroboration is refused across imports, consolidations, and clones.
+#[must_use]
+pub fn collect_corroboration_author_identities(metadata: &Value) -> Vec<String> {
+    use crate::models::field_names as f;
+
+    let mut out = Vec::new();
+    let mut push_unique = |raw: &str| {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !out.iter().any(|w: &String| w.eq_ignore_ascii_case(trimmed)) {
+            out.push(trimmed.to_string());
+        }
+    };
+
+    for key in [
+        crate::META_KEY_AGENT_ID,
+        f::IMPORTED_FROM_AGENT_ID,
+        f::SHARED_FROM_AGENT_ID,
+        f::ATOMISED_FROM_AGENT_ID,
+        f::PROMOTED_FROM_AGENT_ID,
+    ] {
+        if let Some(s) = metadata.get(key).and_then(Value::as_str) {
+            push_unique(s);
+        }
+    }
+    if let Some(authors) = metadata
+        .get(crate::META_KEY_CONSOLIDATED_FROM_AGENTS)
+        .and_then(Value::as_array)
+    {
+        for item in authors {
+            if let Some(s) = item.as_str() {
+                push_unique(s);
+            }
+        }
+    }
+    out
+}
+
+fn agent_id_matches_any(candidate: &str, list: &[String]) -> bool {
+    let trimmed = candidate.trim();
+    !trimmed.is_empty() && list.iter().any(|w| w.trim().eq_ignore_ascii_case(trimmed))
+}
+
+/// Reset `metadata.corroboration` to a fresh `Asserted` record bound to
+/// `new_content_sha256` whenever a memory's `title`, `content`, or validity
+/// bounds (`valid_until`) are mutated (`#10830` `STD2-NHI-P0-1`).
+///
+/// Returns `true` when `target_metadata` was updated with a reset record or
+/// stripped of a forged corroboration object.
+pub fn reset_corroboration_metadata_for_mutation(
+    existing_metadata: &Value,
+    target_metadata: &mut Value,
+    policy: ResolvedCorroborationConfig,
+    new_content_sha256: String,
+    new_version: Option<i64>,
+) -> bool {
+    let had_existing = existing_metadata.get(CORROBORATION_METADATA_KEY).is_some();
+    let had_incoming = target_metadata.get(CORROBORATION_METADATA_KEY).is_some();
+    if !had_existing && !had_incoming && !policy.corroboration_gate_enabled() {
+        return false;
+    }
+
+    if !target_metadata.is_object() {
+        *target_metadata = serde_json::json!({});
+    }
+    let Some(obj) = target_metadata.as_object_mut() else {
+        return false;
+    };
+
+    if !had_existing && !policy.corroboration_gate_enabled() {
+        return obj.remove(CORROBORATION_METADATA_KEY).is_some();
+    }
+
+    let author = existing_metadata
+        .get(crate::META_KEY_AGENT_ID)
+        .and_then(Value::as_str)
+        .or_else(|| obj.get(crate::META_KEY_AGENT_ID).and_then(Value::as_str))
+        .map(str::to_string);
+    let prior_required = existing_metadata
+        .get(CORROBORATION_METADATA_KEY)
+        .and_then(|c| c.get("required_corroboration"))
+        .and_then(Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(0);
+    let required = prior_required.max(policy.effective_threshold()).clamp(
+        MIN_ACTIVE_CORROBORATION_THRESHOLD,
+        MAX_REQUIRE_CORROBORATION,
+    );
+    let mut fresh = CorroborationRecord::initial(
+        author.as_deref(),
+        None,
+        required,
+        policy.same_model_family_discount,
+    );
+    fresh.content_sha256 = Some(new_content_sha256);
+    fresh.content_version = new_version;
+    if let Ok(val) = serde_json::to_value(fresh) {
+        obj.insert(CORROBORATION_METADATA_KEY.to_string(), val);
+        return true;
+    }
+    obj.remove(CORROBORATION_METADATA_KEY).is_some()
+}
+
 impl CorroborationRecord {
     /// Construct the initial `Asserted` corroboration record for a newly
     /// created memory.
@@ -673,71 +812,127 @@ impl CorroborationRecord {
             same_model_family_discount: discount,
             operator_endorsed: false,
             corroborations: Vec::new(),
+            content_sha256: None,
+            content_version: None,
         }
     }
 
     /// Reconstruct an existing [`CorroborationRecord`] from `metadata`, or
-    /// bootstrap one from the row's author (`metadata.agent_id`) and
-    /// `metadata.model_family` if the row was written before corroboration was
-    /// enabled.
+    /// bootstrap one from the row's author (`metadata.agent_id`), recomputing
+    /// every aggregate deterministically from the underlying `corroborations`
+    /// entry log (never trusting pre-computed `status`, `effective_weight`,
+    /// `distinct_writers`, `distinct_model_families`, or `operator_endorsed`).
     #[must_use]
     pub fn from_metadata_or_bootstrap(
         metadata: &Value,
         policy: ResolvedCorroborationConfig,
+    ) -> Self {
+        Self::from_metadata_bound(metadata, policy, None, None, false)
+    }
+
+    /// Reconstruct a [`CorroborationRecord`] deterministically with optional
+    /// server-attested author `model_family`, live `content_sha256` binding,
+    /// and unresolved-contradiction state (`#10830` `STD2-NHI-P0-1`).
+    ///
+    /// * Stored aggregate fields (`status`, `effective_weight`,
+    ///   `distinct_writers`, `distinct_model_families`, `operator_endorsed`)
+    ///   are NEVER trusted; they are deterministically replayed from the
+    ///   recorded `corroborations` entries.
+    /// * If `current_content_sha256` is supplied and disagrees with a stored
+    ///   `content_sha256`, all prior corroborations are discarded (reset to
+    ///   `Asserted`) to close bait-and-switch laundering.
+    #[must_use]
+    pub fn from_metadata_bound(
+        metadata: &Value,
+        policy: ResolvedCorroborationConfig,
+        attested_author_model_family: Option<&str>,
+        current_content_sha256: Option<&str>,
+        has_unresolved_contradictions: bool,
     ) -> Self {
         let author = metadata
             .get(crate::META_KEY_AGENT_ID)
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let author_model = metadata
-            .get(MODEL_FAMILY_METADATA_KEY)
-            .and_then(Value::as_str)
-            .and_then(normalize_model_family);
+        let provenance_authors = collect_corroboration_author_identities(metadata);
 
         let parsed = metadata
             .get(CORROBORATION_METADATA_KEY)
             .and_then(|v| serde_json::from_value::<Self>(v.clone()).ok());
 
-        let mut record = match parsed {
-            Some(mut existing) => {
-                existing.required_corroboration = existing
+        let (required, existing_entries, stored_sha, stored_ver) = match parsed {
+            Some(existing) => {
+                let req = existing
                     .required_corroboration
                     .max(policy.effective_threshold())
                     .clamp(
                         MIN_ACTIVE_CORROBORATION_THRESHOLD,
                         MAX_REQUIRE_CORROBORATION,
                     );
-                existing.same_model_family_discount =
-                    sanitize_discount(policy.same_model_family_discount);
-                if !existing.effective_weight.is_finite() || existing.effective_weight < 0.0 {
-                    existing.effective_weight = 0.0;
-                }
-                existing
+                (
+                    req,
+                    existing.corroborations,
+                    existing.content_sha256,
+                    existing.content_version,
+                )
             }
-            None => Self::initial(
-                author,
-                author_model.as_deref(),
-                policy.effective_threshold(),
-                policy.same_model_family_discount,
-            ),
+            None => (policy.effective_threshold(), Vec::new(), None, None),
         };
 
-        // Ensure original author is always represented in `distinct_writers`
-        // so self-corroboration cannot bypass via a partial record.
-        if let Some(a) = author
-            && !record.distinct_writers.iter().any(|w| w == a)
-        {
-            record.distinct_writers.insert(0, a.to_string());
-            if record.effective_weight < FULL_CORROBORATION_WEIGHT {
-                record.effective_weight += FULL_CORROBORATION_WEIGHT;
+        let content_mismatch = matches!(
+            (current_content_sha256, stored_sha.as_deref()),
+            (Some(cur), Some(prev)) if cur != prev
+        );
+
+        let mut record = Self::initial(
+            author,
+            attested_author_model_family,
+            required,
+            policy.same_model_family_discount,
+        );
+        record.content_sha256 = current_content_sha256
+            .map(str::to_string)
+            .or(if content_mismatch { None } else { stored_sha });
+        record.content_version = if content_mismatch { None } else { stored_ver };
+
+        if !content_mismatch {
+            let discount = sanitize_discount(record.same_model_family_discount);
+            for entry in existing_entries.into_iter().take(MAX_CORROBORATION_ENTRIES) {
+                let writer = entry.writer_id.trim();
+                if writer.is_empty()
+                    || agent_id_matches_any(writer, &provenance_authors)
+                    || agent_id_matches_any(writer, &record.distinct_writers)
+                {
+                    continue;
+                }
+                let norm_mf = entry
+                    .model_family
+                    .as_deref()
+                    .and_then(normalize_model_family);
+                let weight = compute_entry_weight(
+                    &mut record.distinct_model_families,
+                    norm_mf.as_ref(),
+                    entry.operator_endorsed,
+                    discount,
+                );
+                record.distinct_writers.push(writer.to_string());
+                record.effective_weight = round_weight(record.effective_weight + weight);
+                if entry.operator_endorsed {
+                    record.operator_endorsed = true;
+                }
+                record.corroborations.push(CorroborationEntry {
+                    writer_id: writer.to_string(),
+                    model_family: norm_mf,
+                    weight,
+                    operator_endorsed: entry.operator_endorsed,
+                    evidence: entry.evidence,
+                    source_memory_id: entry.source_memory_id,
+                    corroborated_at: entry.corroborated_at,
+                });
             }
         }
-        if let Some(mf) = author_model
-            && !record.distinct_model_families.iter().any(|m| m == &mf)
-        {
-            record.distinct_model_families.insert(0, mf);
-        }
+
+        record.status = compute_status(&record, has_unresolved_contradictions);
         record
     }
 
@@ -747,11 +942,12 @@ impl CorroborationRecord {
     /// # Errors
     ///
     /// * [`CorroborationError::SelfCorroboration`] if `writer_id` matches the
-    ///   original author.
+    ///   original author (case-insensitively).
     /// * [`CorroborationError::DuplicateCorroboration`] if `writer_id` is
-    ///   already in `distinct_writers`.
+    ///   already in `distinct_writers` (case-insensitively).
     /// * [`CorroborationError::LimitReached`] if [`MAX_CORROBORATION_ENTRIES`]
     ///   is already stored.
+    #[allow(clippy::too_many_arguments)]
     pub fn apply(
         &mut self,
         author_id: Option<&str>,
@@ -762,12 +958,55 @@ impl CorroborationRecord {
         operator_endorsed: bool,
         corroborated_at: String,
     ) -> Result<(CorroborationStatus, CorroborationStatus), CorroborationError> {
+        self.apply_with_context(
+            author_id,
+            &[],
+            writer_id,
+            normalized_model_family,
+            evidence,
+            source_memory_id,
+            operator_endorsed,
+            corroborated_at,
+            false,
+            None,
+            None,
+        )
+    }
+
+    /// Apply one corroboration attempt with full provenance self-corroboration
+    /// checking (`extra_author_ids`), unresolved-contradiction gating, and
+    /// content hash/version binding (`#10830` `STD2-NHI-P0-1`).
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::apply`], extended to refuse case-insensitive matches
+    /// against `extra_author_ids` (`imported_from_agent_id`,
+    /// `consolidated_from_agents`, etc.).
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_with_context(
+        &mut self,
+        author_id: Option<&str>,
+        extra_author_ids: &[String],
+        writer_id: &str,
+        normalized_model_family: Option<String>,
+        evidence: Option<String>,
+        source_memory_id: Option<String>,
+        operator_endorsed: bool,
+        corroborated_at: String,
+        has_unresolved_contradictions: bool,
+        content_sha256: Option<String>,
+        content_version: Option<i64>,
+    ) -> Result<(CorroborationStatus, CorroborationStatus), CorroborationError> {
+        let trimmed_writer = writer_id.trim();
         if let Some(author) = author_id.map(str::trim).filter(|s| !s.is_empty())
-            && author == writer_id
+            && author.eq_ignore_ascii_case(trimmed_writer)
         {
             return Err(CorroborationError::SelfCorroboration);
         }
-        if self.distinct_writers.iter().any(|w| w == writer_id) {
+        if agent_id_matches_any(trimmed_writer, extra_author_ids) {
+            return Err(CorroborationError::SelfCorroboration);
+        }
+        if agent_id_matches_any(trimmed_writer, &self.distinct_writers) {
             return Err(CorroborationError::DuplicateCorroboration);
         }
         if self.corroborations.len() >= MAX_CORROBORATION_ENTRIES {
@@ -776,31 +1015,26 @@ impl CorroborationRecord {
 
         let previous_status = self.status;
         let discount = sanitize_discount(self.same_model_family_discount);
-        let weight = if operator_endorsed {
-            if let Some(ref mf) = normalized_model_family
-                && !self.distinct_model_families.iter().any(|m| m == mf)
-            {
-                self.distinct_model_families.push(mf.clone());
-            }
-            FULL_CORROBORATION_WEIGHT
-        } else if let Some(ref mf) = normalized_model_family {
-            if self.distinct_model_families.iter().any(|m| m == mf) {
-                discount
-            } else {
-                self.distinct_model_families.push(mf.clone());
-                FULL_CORROBORATION_WEIGHT
-            }
-        } else {
-            FULL_CORROBORATION_WEIGHT
-        };
+        let weight = compute_entry_weight(
+            &mut self.distinct_model_families,
+            normalized_model_family.as_ref(),
+            operator_endorsed,
+            discount,
+        );
 
-        self.distinct_writers.push(writer_id.to_string());
+        self.distinct_writers.push(trimmed_writer.to_string());
         self.effective_weight = round_weight(self.effective_weight + weight);
         if operator_endorsed {
             self.operator_endorsed = true;
         }
+        if let Some(sha) = content_sha256 {
+            self.content_sha256 = Some(sha);
+        }
+        if let Some(ver) = content_version {
+            self.content_version = Some(ver);
+        }
         self.corroborations.push(CorroborationEntry {
-            writer_id: writer_id.to_string(),
+            writer_id: trimmed_writer.to_string(),
             model_family: normalized_model_family,
             weight,
             operator_endorsed,
@@ -809,10 +1043,50 @@ impl CorroborationRecord {
             corroborated_at,
         });
 
-        let computed = compute_status(self);
-        // Monotonicity: corroboration status never regresses.
-        self.status = self.status.max(computed);
+        let computed = compute_status(self, has_unresolved_contradictions);
+        if has_unresolved_contradictions {
+            self.status = self
+                .status
+                .min(CorroborationStatus::Corroborated)
+                .max(computed);
+        } else {
+            // Monotonicity when no unresolved contradictions block Established.
+            self.status = self.status.max(computed);
+        }
         Ok((previous_status, self.status))
+    }
+}
+
+fn compute_entry_weight(
+    distinct_model_families: &mut Vec<String>,
+    normalized_model_family: Option<&String>,
+    operator_endorsed: bool,
+    discount: f64,
+) -> f64 {
+    if operator_endorsed {
+        if let Some(mf) = normalized_model_family
+            && !distinct_model_families
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case(mf))
+        {
+            distinct_model_families.push(mf.clone());
+        }
+        FULL_CORROBORATION_WEIGHT
+    } else if let Some(mf) = normalized_model_family {
+        if distinct_model_families
+            .iter()
+            .any(|m| m.eq_ignore_ascii_case(mf))
+        {
+            discount
+        } else {
+            distinct_model_families.push(mf.clone());
+            FULL_CORROBORATION_WEIGHT
+        }
+    } else {
+        // #10830 (`STD2-NHI-P0-1`): unattested / absent model_family NEVER
+        // earns full cross-model weight — apply `same_model_family_discount`
+        // so monoculture callers cannot bypass the discount by omitting it.
+        discount
     }
 }
 
@@ -831,13 +1105,23 @@ fn round_weight(weight: f64) -> f64 {
     (weight * SCORE_DISPLAY_ROUND_FACTOR).round() / SCORE_DISPLAY_ROUND_FACTOR
 }
 
-fn compute_status(record: &CorroborationRecord) -> CorroborationStatus {
+fn compute_status(
+    record: &CorroborationRecord,
+    has_unresolved_contradictions: bool,
+) -> CorroborationStatus {
     let required = record.required_corroboration.clamp(
         MIN_ACTIVE_CORROBORATION_THRESHOLD,
         MAX_REQUIRE_CORROBORATION,
     );
     let required_u32 = u32::try_from(required).unwrap_or(u32::MAX);
     let required_weight = f64::from(required_u32);
+
+    if has_unresolved_contradictions {
+        if record.operator_endorsed || record.distinct_writers.len() >= required {
+            return CorroborationStatus::Corroborated;
+        }
+        return CorroborationStatus::Asserted;
+    }
 
     if record.operator_endorsed {
         return CorroborationStatus::Established;

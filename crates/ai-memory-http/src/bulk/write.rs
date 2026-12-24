@@ -245,7 +245,6 @@ async fn bulk_create_write(
         ledger,
         caller,
         secret_refused,
-        require_attest,
         capability,
     )
     .await;
@@ -283,7 +282,6 @@ async fn bulk_create_write_admitted(
     mut ledger: BulkLedger,
     caller: String,
     secret_refused: std::collections::HashSet<usize>,
-    require_attest: bool,
     capability: Option<crate::governance::capability::CapabilityToken>,
 ) -> axum::response::Response {
     // ---- Stage 1 (NO DB LOCK) — validate + project every row. --------------
@@ -399,7 +397,6 @@ async fn bulk_create_write_admitted(
             &headers,
             &caller,
             capability.as_ref(),
-            require_attest,
             prepared,
             embedding_space,
             ledger,
@@ -412,7 +409,6 @@ async fn bulk_create_write_admitted(
         &headers,
         &caller,
         capability.as_ref(),
-        require_attest,
         prepared,
         embedding_space,
         ledger,

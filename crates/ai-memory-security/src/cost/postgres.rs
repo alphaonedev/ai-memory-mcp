@@ -426,37 +426,49 @@ pub async fn lineage_descendant_ids_pg(
     root_id: &str,
     max_depth: usize,
 ) -> Result<Vec<String>, sqlx::Error> {
-    // Relation subset built from the typed SSOT (never a re-spelled literal
-    // list); the values are compile-time enum strings with no injection
-    // surface.
+    // #10830 (STD2-P0-2) — bounded O(V + E) level-by-level BFS replacing the
+    // exponential `UNION ALL` recursive CTE. Caps discovered descendants at
+    // `LINEAGE_MAX_NODES` (failing closed with `sqlx::Error::Protocol`).
     let p_in_list = crate::models::MemoryLinkRelation::LINEAGE
         .iter()
         .map(|r| format!("'{}'", r.as_str()))
         .collect::<Vec<_>>()
         .join(", ");
-    let max_depth_i64 = i64::try_from(max_depth).unwrap_or(i64::MAX);
-
-    let cte = format!(
-        "WITH RECURSIVE descendants(node_id, depth, path) AS ( \
-            SELECT ml.source_id, 1, ARRAY[ml.target_id, ml.source_id] \
-            FROM memory_links ml \
-            WHERE ml.target_id = $1 AND ml.relation IN ({p_in_list}) \
-            UNION ALL \
-            SELECT ml.source_id, d.depth + 1, d.path || ml.source_id \
-            FROM memory_links ml \
-            JOIN descendants d ON ml.target_id = d.node_id \
-            WHERE d.depth < $2 AND ml.relation IN ({p_in_list}) \
-              AND NOT (ml.source_id = ANY(d.path)) \
-        ), nodes(id) AS ( \
-            SELECT $1 UNION SELECT node_id FROM descendants \
-        )"
+    let sql = format!(
+        "SELECT DISTINCT ml.source_id \
+         FROM memory_links ml \
+         WHERE ml.target_id = ANY($1::text[]) AND ml.relation IN ({p_in_list})"
     );
+    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+    visited.insert(root_id.to_string());
+    let mut frontier: Vec<String> = vec![root_id.to_string()];
 
-    sqlx::query_scalar(&format!("{cte} SELECT id FROM nodes"))
-        .bind(root_id)
-        .bind(max_depth_i64)
-        .fetch_all(pool)
-        .await
+    for _depth in 1..=max_depth {
+        if frontier.is_empty() {
+            break;
+        }
+        let children: Vec<String> = sqlx::query_scalar(&sql)
+            .bind(&frontier)
+            .fetch_all(pool)
+            .await?;
+        let mut next_frontier: Vec<String> = Vec::new();
+        for child_id in children {
+            if visited.insert(child_id.clone()) {
+                if visited.len().saturating_sub(1) > crate::models::vocab::LINEAGE_MAX_NODES {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "lineage_descendant_ids_pg exceeded LINEAGE_MAX_NODES ({})",
+                        crate::models::vocab::LINEAGE_MAX_NODES
+                    )));
+                }
+                next_frontier.push(child_id);
+            }
+        }
+        frontier = next_frontier;
+    }
+
+    let mut out: Vec<String> = visited.into_iter().collect();
+    out.sort();
+    Ok(out)
 }
 
 /// The per-lineage-ROOT rollup: `root_id` plus every memory reachable

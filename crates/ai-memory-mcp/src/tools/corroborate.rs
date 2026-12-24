@@ -154,13 +154,17 @@ fn map_corroboration_error(err: CorroborationError) -> CorroborateToolError {
 
 /// Handle `memory_corroborate` on SQLite.
 ///
+/// `#10830` (`STD2-NHI-P0-1`): requires a server/session-bound identity
+/// (`AI_MEMORY_AGENT_ID` or an active session signer); never derives
+/// `writer_id` or `operator_endorsed` from untrusted `params["agent_id"]`.
+///
 /// # Errors
 ///
 /// Returns a closed-vocabulary [`CorroborateToolError`].
 pub fn handle_corroborate(
     conn: &rusqlite::Connection,
     params: &Value,
-    mcp_client: Option<&str>,
+    _mcp_client: Option<&str>,
 ) -> Result<Value, CorroborateToolError> {
     if crate::storage::record_stop::gate_storage_conn(conn).is_err() {
         return Err(CorroborateToolError::RecordStopped);
@@ -172,12 +176,29 @@ pub fn handle_corroborate(
         .filter(|s| !s.is_empty())
         .ok_or(CorroborateToolError::IdRequired)?;
 
-    let writer_id = crate::identity::resolve_governance_subject(
-        params[param_names::AGENT_ID].as_str(),
-        mcp_client,
-        "corroborate",
-    )
-    .map_err(|e| CorroborateToolError::InvalidIdentity(e.to_string()))?;
+    let bound_caller = crate::identity::resolve_read_visibility_caller().or_else(|| {
+        crate::identity::session_signer::session_signer().map(|s| s.agent_id().to_string())
+    });
+    let Some(writer_id) = bound_caller else {
+        return Err(CorroborateToolError::InvalidIdentity(
+            "attested_identity_required: MCP memory_corroborate requires a bound session identity (AI_MEMORY_AGENT_ID or session signer); caller-supplied params.agent_id is refused"
+                .to_string(),
+        ));
+    };
+
+    if let Some(requested) = params[param_names::AGENT_ID]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        crate::validate::validate_agent_id(requested)
+            .map_err(|e| CorroborateToolError::InvalidIdentity(e.to_string()))?;
+        if !requested.eq_ignore_ascii_case(&writer_id) {
+            return Err(CorroborateToolError::InvalidIdentity(format!(
+                "agent_id mismatch: caller '{writer_id}' may only corroborate as itself (requested '{requested}')"
+            )));
+        }
+    }
 
     let model_family = params[param_names::MODEL_FAMILY]
         .as_str()
@@ -187,6 +208,7 @@ pub fn handle_corroborate(
         .as_str()
         .map(str::to_string);
 
+    // `operator_endorsed` is derived strictly from the server-bound identity.
     let operator_endorsed = crate::identity::is_admin_agent(&writer_id);
     let policy = active_corroboration_config();
 

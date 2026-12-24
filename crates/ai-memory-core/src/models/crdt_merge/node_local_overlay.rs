@@ -100,15 +100,17 @@ pub fn lifecycle_local_taint_wins_case(new: &str, old: &str, newer_wins: &str) -
     )
 }
 
-/// The node-local metadata keys (#1824 G7 `contradiction_*` + the #3324
-/// `contamination` marker): a LOCAL value survives every federation merge and
-/// a peer's is never adopted — in [`merge_memory`] and in the title-slot
-/// newer-wins SQL arm of BOTH adapters (f1 goal4 FB). One source.
-pub const NODE_LOCAL_METADATA_KEYS: [&str; 4] = [
+/// The node-local metadata keys (#1824 G7 `contradiction_*`, the #3324
+/// `contamination` marker, and #10830 `STD2-NHI-P0-1` `corroboration`): a LOCAL
+/// value survives every federation merge and a peer's is never adopted — in
+/// [`merge_memory`] and in the title-slot newer-wins SQL arm of BOTH adapters
+/// (f1 goal4 FB). One source.
+pub const NODE_LOCAL_METADATA_KEYS: [&str; 5] = [
     field_names::CONTRADICTION_CONSERVED,
     field_names::CONTRADICTION_SOFT_LOSER,
     field_names::CONTRADICTION_WINNER_ID,
     crate::models::vocab::CONTAMINATION_METADATA_KEY,
+    crate::models::config_section_types::CORROBORATION_METADATA_KEY,
 ];
 
 fn node_local_keys_sql() -> String {
@@ -161,17 +163,18 @@ pub fn pg_node_local_overlay(incoming: &str) -> String {
     )
 }
 
-/// Boids item 3 R2.3 (#3266) — the receive-gate normalisation of an INBOUND
-/// row, applied by every federation funnel (push, both backends, and the pull
-/// lanes via `sanitize_inbound_pull_memory`) BEFORE the #1948 route-IN
-/// quarantine verdict:
+/// Boids item 3 R2.3 (#3266) + #10830 (`STD2-NHI-P0-1`) — the receive-gate
+/// normalisation of an INBOUND row, applied by every federation funnel (push,
+/// both backends, and the pull lanes via `sanitize_inbound_pull_memory`)
+/// BEFORE the #1948 route-IN quarantine verdict:
 ///
 /// * a wire `contaminated` / `quarantined` lifecycle becomes `open` — a fresh
 ///   row lands `open`, and over an existing row the LOCAL-wins merge applies;
-/// * a wire `metadata.contamination` marker is removed — never adopted, the
-///   same rule as the node-local `contradiction_*` keys.
+/// * wire `metadata.contamination` and `metadata.corroboration` markers are
+///   removed — never adopted from the wire, the same rule as the node-local
+///   `contradiction_*` keys.
 ///
-/// Neither field is inside the per-write signed surface (`SignableWrite`
+/// None of these fields are inside the per-write signed surface (`SignableWrite`
 /// commits agent / namespace / title / kind / created_at / content hash), so
 /// this never invalidates a presented `write_signature`. Returns `true` when
 /// the row was changed.
@@ -184,6 +187,9 @@ pub fn normalise_inbound_node_local_overlay(mem: &mut Memory) -> bool {
     if let Some(obj) = mem.metadata.as_object_mut() {
         changed |= obj
             .remove(crate::models::vocab::CONTAMINATION_METADATA_KEY)
+            .is_some();
+        changed |= obj
+            .remove(crate::models::config_section_types::CORROBORATION_METADATA_KEY)
             .is_some();
     }
     changed
