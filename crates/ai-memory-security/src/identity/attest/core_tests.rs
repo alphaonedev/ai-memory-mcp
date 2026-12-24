@@ -677,26 +677,10 @@ fn s3_p0_3_short_mid_default_ttl_and_non_z_offsets_round_trip() {
 }
 
 #[test]
-#[allow(unsafe_code)]
 fn s3_p0_3_require_write_v2_rejects_v1_fallback_as_forged() {
-    struct RestoreEnv(&'static str, Option<String>);
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            // SAFETY: held under `crate::config::test_env_lock()` for the test lifetime.
-            unsafe {
-                if let Some(v) = &self.1 {
-                    std::env::set_var(self.0, v);
-                } else {
-                    std::env::remove_var(self.0);
-                }
-            }
-        }
-    }
-    let _lock = crate::config::test_env_lock();
-    let _restore = RestoreEnv(
-        crate::identity::verify::REQUIRE_WRITE_V2_ENV,
-        std::env::var(crate::identity::verify::REQUIRE_WRITE_V2_ENV).ok(),
-    );
+    use crate::config::AppConfig;
+    use crate::effective_policy::{EffectivePolicy, EnvSnapshot, with_effective_policy};
+
     let (kp, created) = (
         keypair::generate("ai:v1-client").expect("kp"),
         now_attestable_rfc3339(),
@@ -731,9 +715,15 @@ fn s3_p0_3_require_write_v2_rejects_v1_fallback_as_forged() {
         valid_until: None,
         lifecycle_state: crate::models::LifecycleState::Open.as_str(),
     };
-    // SAFETY: `crate::config::test_env_lock()` is held.
-    unsafe { std::env::set_var(crate::identity::verify::REQUIRE_WRITE_V2_ENV, "1") };
-    let err = crate::identity::verify::attest_write_v2(&v2, &v1, Some(&pk), Some(&v1_sig), true)
-        .expect_err("AI_MEMORY_REQUIRE_WRITE_V2=1 must reject v1 write signatures");
-    assert_eq!(err, crate::identity::verify::AttestError::Forged);
+    let policy = EffectivePolicy::resolve(
+        &AppConfig::default(),
+        &EnvSnapshot::from_pairs([(crate::identity::verify::REQUIRE_WRITE_V2_ENV, "1")]),
+    )
+    .expect("resolve policy");
+    with_effective_policy(policy, || {
+        let err =
+            crate::identity::verify::attest_write_v2(&v2, &v1, Some(&pk), Some(&v1_sig), true)
+                .expect_err("AI_MEMORY_REQUIRE_WRITE_V2=1 must reject v1 write signatures");
+        assert_eq!(err, crate::identity::verify::AttestError::Forged);
+    });
 }

@@ -93,10 +93,16 @@ pub const CHAIN_HASH_V1_COMPAT_ENV: &str = "AI_MEMORY_CHAIN_HASH_V1_COMPAT";
 /// hardened node can never downgrade its hash chain to non-transitive v1.
 #[must_use]
 pub fn chain_hash_v2_enabled() -> bool {
-    let compat_requested = matches!(
-        std::env::var(CHAIN_HASH_V1_COMPAT_ENV).ok().as_deref(),
-        Some(v) if crate::security_profile::is_truthy(v)
-    );
+    let compat_requested = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        p.effective_env(CHAIN_HASH_V1_COMPAT_ENV)
+            .is_some_and(crate::security_profile::is_truthy)
+    })
+    .unwrap_or_else(|| {
+        std::env::var(CHAIN_HASH_V1_COMPAT_ENV)
+            .ok()
+            .as_deref()
+            .is_some_and(crate::security_profile::is_truthy)
+    });
     if !compat_requested {
         return true;
     }

@@ -337,9 +337,16 @@ pub fn verify_write_v2(
 pub const REQUIRE_WRITE_V2_ENV: &str = "AI_MEMORY_REQUIRE_WRITE_V2";
 
 /// Returns `true` when `AI_MEMORY_REQUIRE_WRITE_V2` is truthy, disabling v1
-/// fallback in [`attest_write_v2`].
+/// fallback in [`attest_write_v2`]. Consults [`crate::effective_policy::EffectivePolicy`]
+/// first when installed, falling back to process env.
 #[must_use]
 pub fn require_write_v2_enabled() -> bool {
+    if let Some(enabled) = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        p.effective_env(REQUIRE_WRITE_V2_ENV)
+            .is_some_and(crate::security_profile::is_truthy)
+    }) {
+        return enabled;
+    }
     std::env::var(REQUIRE_WRITE_V2_ENV)
         .ok()
         .as_deref()

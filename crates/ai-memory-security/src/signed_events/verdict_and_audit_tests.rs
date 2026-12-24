@@ -340,43 +340,34 @@ fn s3_p0_1_daemon_row_signing_input_v2_commits_to_prev_hash() {
 }
 
 #[test]
-#[allow(unsafe_code)]
 fn s3_p0_1_chain_hash_v1_compat_refused_under_asi_hard() {
-    struct RestoreEnv(&'static str, Option<String>);
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            // SAFETY: held under `crate::config::test_env_lock()` for the test lifetime.
-            unsafe {
-                match &self.1 {
-                    Some(v) => std::env::set_var(self.0, v),
-                    None => std::env::remove_var(self.0),
-                }
-            }
-        }
-    }
+    use crate::config::AppConfig;
+    use crate::effective_policy::{EffectivePolicy, EnvSnapshot, with_effective_policy};
 
-    let _lock = crate::config::test_env_lock();
-    let prev_compat = std::env::var(CHAIN_HASH_V1_COMPAT_ENV).ok();
-    let prev_profile = std::env::var(crate::security_profile::ENV_SECURITY_PROFILE).ok();
-    let _restore_compat = RestoreEnv(CHAIN_HASH_V1_COMPAT_ENV, prev_compat);
-    let _restore_profile = RestoreEnv(crate::security_profile::ENV_SECURITY_PROFILE, prev_profile);
+    let hard_policy = EffectivePolicy::resolve(
+        &AppConfig::default(),
+        &EnvSnapshot::from_pairs([
+            (CHAIN_HASH_V1_COMPAT_ENV, "1"),
+            (crate::security_profile::ENV_SECURITY_PROFILE, "asi-hard"),
+        ]),
+    )
+    .expect("resolve asi-hard policy");
+    with_effective_policy(hard_policy, || {
+        assert!(
+            chain_hash_v2_enabled(),
+            "S3-P0-1: asi-hard must refuse AI_MEMORY_CHAIN_HASH_V1_COMPAT=1"
+        );
+    });
 
-    // SAFETY: `crate::config::test_env_lock()` is held.
-    unsafe {
-        std::env::set_var(CHAIN_HASH_V1_COMPAT_ENV, "1");
-        std::env::set_var(crate::security_profile::ENV_SECURITY_PROFILE, "asi-hard");
-    }
-    assert!(
-        chain_hash_v2_enabled(),
-        "S3-P0-1: asi-hard must refuse AI_MEMORY_CHAIN_HASH_V1_COMPAT=1"
-    );
-
-    // SAFETY: `crate::config::test_env_lock()` is held.
-    unsafe {
-        std::env::remove_var(crate::security_profile::ENV_SECURITY_PROFILE);
-    }
-    assert!(
-        !chain_hash_v2_enabled(),
-        "S3-P0-1: default profile honors explicit AI_MEMORY_CHAIN_HASH_V1_COMPAT=1 for rolling upgrades"
-    );
+    let std_policy = EffectivePolicy::resolve(
+        &AppConfig::default(),
+        &EnvSnapshot::from_pairs([(CHAIN_HASH_V1_COMPAT_ENV, "1")]),
+    )
+    .expect("resolve standard policy");
+    with_effective_policy(std_policy, || {
+        assert!(
+            !chain_hash_v2_enabled(),
+            "S3-P0-1: default profile honors explicit AI_MEMORY_CHAIN_HASH_V1_COMPAT=1 for rolling upgrades"
+        );
+    });
 }
