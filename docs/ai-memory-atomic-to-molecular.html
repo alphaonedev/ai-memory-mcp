@@ -492,6 +492,59 @@
     footer { padding: 32px 0 60px; color: var(--faint); font-size: 12.8px; }
     .provenance { background: var(--panel); border: 1px solid var(--line); border-radius: 11px; padding: 13px 16px; margin-bottom: 14px; color: var(--muted); }
 
+
+    /* CodeGraph 6-Blueprint Architecture Suite */
+    .cg-meta-bar {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+      margin: 0 0 14px; padding: 10px 14px; border-radius: 11px;
+      background: var(--panel); border: 1px solid var(--line);
+      font-family: var(--mono); font-size: 11.5px; color: var(--muted);
+    }
+    .cg-meta-bar strong { color: var(--cyan); }
+    .cg-tabs {
+      display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; align-items: center;
+    }
+    .cg-tab {
+      font-family: var(--mono); font-size: 12px; padding: 7px 12px; border-radius: 9px;
+      background: var(--panel); border: 1px solid var(--line); color: var(--muted);
+      cursor: pointer; transition: all .15s ease;
+    }
+    .cg-tab:hover { border-color: var(--cyan); color: var(--ink); }
+    .cg-tab.active {
+      background: var(--cyan-dim); border-color: var(--cyan); color: var(--cyan); font-weight: 700;
+    }
+    .cg-stage {
+      background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+      padding: 16px; margin-bottom: 14px; overflow-x: auto;
+    }
+    .cg-stage-head {
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
+      flex-wrap: wrap; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--line);
+    }
+    .cg-stage-head h3 { margin: 0 0 4px; font-size: 1.08rem; color: var(--ink); }
+    .cg-stage-head p { margin: 0; font-size: 13px; color: var(--muted); max-width: 78ch; }
+    .cg-svg { width: 100%; min-width: 920px; height: auto; display: block; }
+    .cg-node { cursor: pointer; transition: opacity .15s ease; }
+    .cg-node:hover rect { stroke-width: 2.6; filter: url(#glow); }
+    .cg-node.selected rect { stroke-width: 3; filter: url(#glow); }
+    .cg-wire { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .cg-wire.dash { stroke-dasharray: 6 5; }
+    .cg-inspector {
+      background: var(--panel-2); border: 1px solid var(--line); border-left: 3px solid var(--cyan);
+      border-radius: 11px; padding: 13px 16px; margin-top: 12px;
+      display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px;
+    }
+    @media (max-width: 820px) { .cg-inspector { grid-template-columns: 1fr; } }
+    .cg-inspector h4 { margin: 0 0 4px; font-size: 0.98rem; color: var(--ink); font-family: var(--mono); }
+    .cg-inspector p { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
+    .cg-kv { font-family: var(--mono); font-size: 11.5px; color: var(--muted); line-height: 1.55; }
+    .cg-kv b { color: var(--cyan); font-weight: 600; }
+    .cg-legend {
+      display: flex; flex-wrap: wrap; gap: 14px; align-items: center;
+      font-family: var(--mono); font-size: 11px; color: var(--faint); margin-top: 10px;
+    }
+    .cg-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: middle; }
+
     @media print {
       header.site, aside.toc, .tour-banner, .sim-bar, .tool-controls, .facet-bar, .copy-btn { display: none !important; }
       .shell { grid-template-columns: 1fr; }
@@ -521,15 +574,16 @@
   <aside class="toc" aria-label="Section navigation">
     <div class="toc-title">On This Atlas</div>
     <a href="#ecosystem"><span class="toc-num">01</span> Ecosystem Photons</a>
-    <a href="#mesh"><span class="toc-num">02</span> 3-Continent Chaos Sim</a>
-    <a href="#trace"><span class="toc-num">03</span> Trace 1 Memory (10x)</a>
-    <a href="#boid"><span class="toc-num">04</span> Boid Red-Team Sim</a>
-    <a href="#recall-sim"><span class="toc-num">05</span> Hybrid Recall Math</a>
-    <a href="#molecule"><span class="toc-num">06</span> Orbital 30-Field Atom</a>
-    <a href="#crates"><span class="toc-num">07</span> 14-Crate Blast DAG</a>
-    <a href="#tools"><span class="toc-num">08</span> 106 Tools + 111 Routes</a>
-    <a href="#compare"><span class="toc-num">09</span> SQLite vs Federation</a>
-    <a href="#posture"><span class="toc-num">10</span> 5 Standards &amp; 25 Checks</a>
+    <a href="#codegraph-arch"><span class="toc-num">02</span> CodeGraph Blueprints (6x)</a>
+    <a href="#mesh"><span class="toc-num">03</span> 3-Continent Chaos Sim</a>
+    <a href="#trace"><span class="toc-num">04</span> Trace 1 Memory (10x)</a>
+    <a href="#boid"><span class="toc-num">05</span> Boid Red-Team Sim</a>
+    <a href="#recall-sim"><span class="toc-num">06</span> Hybrid Recall Math</a>
+    <a href="#molecule"><span class="toc-num">07</span> Orbital 30-Field Atom</a>
+    <a href="#crates"><span class="toc-num">08</span> 14-Crate Blast DAG</a>
+    <a href="#tools"><span class="toc-num">09</span> 106 Tools + 111 Routes</a>
+    <a href="#compare"><span class="toc-num">10</span> SQLite vs Federation</a>
+    <a href="#posture"><span class="toc-num">11</span> 5 Standards &amp; 25 Checks</a>
   </aside>
 
   <main class="content" id="top">
@@ -718,12 +772,66 @@
       </div>
     </section>
 
+
+    <!-- 02: CODEGRAPH FULL SOFTWARE ARCHITECTURE & COMMUNICATION FLOWS (6 INTERACTIVE BLUEPRINTS) -->
+    <section id="codegraph-arch">
+      <div class="wrap">
+        <div class="sec-head">
+          <div>
+            <div class="sec-tag">02 &middot; CodeGraph-Verified Systems Architecture &amp; Communication Flows</div>
+            <h2>Complete Software Architecture &amp; Wire-to-Storage Communication Blueprints (6 Diagrams)</h2>
+            <p class="sec-sub">
+              Every component, crate boundary, call chain, and network/IPC communication flow across the entire <strong>ai-memory</strong> ecosystem &mdash; extracted from the pinned <strong>CodeGraph</strong> symbol graph (<code>85,285</code> nodes &middot; <code>330,424</code> edges &middot; <code>36,093</code> functions &middot; <code>12,721</code> methods) and cross-verified against the live <strong>14-crate workspace</strong> (<code>L0&rarr;L5</code>, <code>2,112</code> Rust source files). Click any component box in any diagram to inspect its crate path, CodeGraph call graph, and exact communication flows.
+            </p>
+          </div>
+        </div>
+
+        <div class="cg-meta-bar">
+          <span><strong>CodeGraph Index:</strong> 85,285 nodes &middot; 330,424 edges &middot; 2,220 indexed files</span>
+          <span>&bull;</span>
+          <span><strong>Workspace DAG:</strong> 14 crates (L0&rarr;L5, 0 cycles) &middot; 2,112 <code>.rs</code> files</span>
+          <span>&bull;</span>
+          <span><strong>Key Hubs:</strong> <code>MemoryStore</code> (514 callers) &middot; <code>Action</code> (66 callers) &middot; <code>rerank</code> (51 callers)</span>
+        </div>
+
+        <div class="cg-tabs" role="tablist" aria-label="Architecture Blueprints">
+          <button class="cg-tab active" data-cg="0">01 &middot; 14-Crate Workspace DAG</button>
+          <button class="cg-tab" data-cg="1">02 &middot; Ingress &amp; 8-Stage Security</button>
+          <button class="cg-tab" data-cg="2">03 &middot; SAL &amp; Dual-Backend Persistence</button>
+          <button class="cg-tab" data-cg="3">04 &middot; Hybrid Recall &amp; 7 Async Workers</button>
+          <button class="cg-tab" data-cg="4">05 &middot; Federation Quorum, DLQ &amp; Control</button>
+          <button class="cg-tab" data-cg="5">06 &middot; Multi-Agent A2A, WakeHub &amp; DAG</button>
+          <button class="btn" id="cg-toggle-all" style="margin-left:auto;">&#9776; Show All 6 Stacked</button>
+        </div>
+
+        <div id="cg-diagrams-host"></div>
+
+        <div class="cg-inspector" id="cg-inspector">
+          <div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px;" id="cg-ins-badges"></div>
+            <h4 id="cg-ins-title">Click any component node in the blueprint above</h4>
+            <p id="cg-ins-desc">Every node displays its exact Rust crate, exported symbols verified via CodeGraph, protocol/wire contract, and upstream/downstream communication paths.</p>
+          </div>
+          <div class="cg-kv" id="cg-ins-meta"></div>
+        </div>
+
+        <div class="cg-legend">
+          <span><i class="cg-dot" style="background:#6ee7ff;"></i>Ingress / Transport / Sync Flow</span>
+          <span><i class="cg-dot" style="background:#3ddea8;"></i>Durable Data / SAL / Quorum ACK</span>
+          <span><i class="cg-dot" style="background:#f59e0b;"></i>Security Gate / Crypto / ML Inference</span>
+          <span><i class="cg-dot" style="background:#a78bfa;"></i>Federation Mesh / A2A / Coordination</span>
+          <span><i class="cg-dot" style="background:#fb7185;"></i>Fail-Closed Refusal / Brake / Quarantine</span>
+          <span>&mdash; Solid: synchronous call &middot; - - Dashed: async worker / detached fanout / DLQ</span>
+        </div>
+      </div>
+    </section>
+
     <!-- 02: INTERACTIVE 3-CONTINENT LIVE FEDERATION MESH & CHAOS SIMULATOR -->
     <section id="mesh">
       <div class="wrap">
         <div class="sec-head">
           <div>
-            <div class="sec-tag">02 &middot; Live Distributed Systems Simulator</div>
+            <div class="sec-tag">03 &middot; Live Distributed Systems Simulator</div>
             <h2>3-Continent Quorum Mesh, Partition Healing &amp; 9/9 Fleet Brake</h2>
             <p class="sec-sub">Modeled directly on the live 15-droplet DigitalOcean 3-continent Enterprise Federation mesh (<code>nyc1</code> &harr; <code>ams3</code> &harr; <code>sgp1</code>, 9 peers + 3 PG 19.0 + AGE 1.7.0 + pgvector 1.0.0 data nodes, 0.00% error across 6,951 ops).</p>
           </div>
@@ -749,7 +857,7 @@
       <div class="wrap">
         <div class="sec-head">
           <div>
-            <div class="sec-tag">03 &middot; Molecular Lifecycle Walkthrough</div>
+            <div class="sec-tag">04 &middot; Molecular Lifecycle Walkthrough</div>
             <h2>Tracing 1 Memory Through Every Atom &amp; Molecule (10 Stages)</h2>
             <p class="sec-sub">Step through the exact journey of <code>"Cross-continent mTLS latency budget"</code> from client wire bytes through Ed25519 CBOR attestation, neural indexing, ACID persistence, federation, recall, and signed DR.</p>
           </div>
@@ -800,7 +908,7 @@
       <div class="wrap">
         <div class="sec-head">
           <div>
-            <div class="sec-tag">04 &middot; Adversarial Defense Simulator</div>
+            <div class="sec-tag">05 &middot; Adversarial Defense Simulator</div>
             <h2>Boid Immune System (#10646) &mdash; Attack vs Zero-Trust Defense</h2>
             <p class="sec-sub">Click any red-team attack below to inspect the exact fail-closed defense chain verified live across our 3-continent cluster.</p>
           </div>
@@ -826,7 +934,7 @@
       <div class="wrap">
         <div class="sec-head">
           <div>
-            <div class="sec-tag">05 &middot; Retrieval Math Playground</div>
+            <div class="sec-tag">06 &middot; Retrieval Math Playground</div>
             <h2>Live Hybrid Recall Simulator (RRF + Confidence Decay + MMR)</h2>
             <p class="sec-sub">Adjust weights for query <code>"quorum mTLS latency budget"</code> and watch Reciprocal Rank Fusion (<code>&Sigma; 1/(60 + rank)</code>), epistemic decay, priority, and visibility/quarantine pre-filtering re-rank candidates in real time.</p>
           </div>
@@ -859,7 +967,7 @@
       <div class="wrap">
         <div class="sec-head">
           <div>
-            <div class="sec-tag">06 &middot; Atomic Data Anatomy</div>
+            <div class="sec-tag">07 &middot; Atomic Data Anatomy</div>
             <h2>Orbital 30-Field Memory Molecule, 5 Scopes, 9 Relations &amp; 22 Hooks</h2>
             <p class="sec-sub">Click any orbital node or field chip to inspect its exact Rust type in <code>crates/ai-memory-core/src/models/memory.rs</code> and its substrate invariant.</p>
           </div>
@@ -889,7 +997,7 @@
       <div class="wrap">
         <div class="sec-head">
           <div>
-            <div class="sec-tag">07 &middot; Software Engineering Architecture</div>
+            <div class="sec-tag">08 &middot; Software Engineering Architecture</div>
             <h2>14-Crate Blast-Radius DAG (L0 &rarr; L5, All 70 Exact Edges, 0 Cycles)</h2>
             <p class="sec-sub">Hover or click any of the <strong>14 workspace crates</strong> to highlight its exact <span style="color:var(--cyan); font-weight:700;">upstream callers</span> and <span style="color:var(--emerald); font-weight:700;">downstream dependencies</span> parsed live from <code>Cargo.toml</code> (enforced cycle-free by <code>layering_lint.py</code>).</p>
           </div>
@@ -910,7 +1018,7 @@
       <div class="wrap">
         <div class="sec-head">
           <div>
-            <div class="sec-tag">08 &middot; Complete Surface Reference</div>
+            <div class="sec-tag">09 &middot; Complete Surface Reference</div>
             <h2>All 106 MCP Tools (Click for Dossier) &amp; HTTP API Explorer</h2>
             <p class="sec-sub">Click any tool card to expand its live <strong>JSON-RPC call snippet</strong>, matching <strong>HTTP route</strong>, <strong>DB tables</strong>, <strong>lifecycle hooks</strong>, and <strong>SQLite vs PG 19 parity notes</strong>.</p>
           </div>
@@ -952,7 +1060,7 @@
       <div class="wrap">
         <div class="sec-head">
           <div>
-            <div class="sec-tag">09 &middot; Deployment Matrix</div>
+            <div class="sec-tag">10 &middot; Deployment Matrix</div>
             <h2>Endpoint SQLite / SQLCipher vs Enterprise Federation</h2>
             <p class="sec-sub">One Rust workspace, one schema (<code>v109</code>), one Storage Abstraction Layer (<code>ai-memory-sal</code>) &mdash; zero agent rewrite required when graduating from laptop to global 3-continent hive.</p>
           </div>
@@ -983,7 +1091,7 @@
       <div class="wrap">
         <div class="sec-head">
           <div>
-            <div class="sec-tag">10 &middot; Security Certification &amp; Trust Boundary</div>
+            <div class="sec-tag">11 &middot; Security Certification &amp; Trust Boundary</div>
             <h2>5 GA Trust Standards &amp; All 25 Enterprise-Federation Controls</h2>
             <p class="sec-sub">Enforced fail-closed on every release by <code>check_ga_signoff.py --enforce</code> (SSH-signed <code>#9941</code>) and <code>ai-memory doctor --posture enterprise-federation</code> (25 checks + 32 <code>asi-hard</code> hard-floor knobs).</p>
           </div>
@@ -1838,6 +1946,628 @@ document.getElementById("tab-http").addEventListener("click", () => {
 
 // 10: Doctor 25 Controls
 document.getElementById("doctor-tbody").innerHTML = DATA.doctor_checks.map((c, i) => `<tr><td style="font-family:var(--mono); color:var(--cyan); font-weight:700;">${String(i+1).padStart(2,'0')}</td><td><code>${esc(c.control)}</code></td><td style="color:var(--muted);">${esc(c.required)}</td></tr>`).join("");
+
+// =========================================================================
+// 02: CODEGRAPH 6-BLUEPRINT SOFTWARE ARCHITECTURE & COMMUNICATION FLOWS
+// =========================================================================
+(function initCodeGraphBlueprints() {
+  const host = document.getElementById("cg-diagrams-host");
+  if (!host) return;
+
+  const PALETTE = {
+    cyan:    { fill: "url(#gCyan)",    stroke: "#6ee7ff", title: "#6ee7ff", sub: "#cbd5e1" },
+    emerald: { fill: "url(#gEmerald)", stroke: "#3ddea8", title: "#3ddea8", sub: "#cbd5e1" },
+    violet:  { fill: "url(#gViolet)",  stroke: "#a78bfa", title: "#c4b5fd", sub: "#cbd5e1" },
+    amber:   { fill: "url(#gAmber)",   stroke: "#f59e0b", title: "#fcd34d", sub: "#cbd5e1" },
+    rose:    { fill: "#2a121b",        stroke: "#fb7185", title: "#fda4af", sub: "#fecdd3" },
+  };
+
+  const BLUEPRINTS = [
+    {
+      id: "bp-dag",
+      title: "Blueprint 01 — 14-Crate Workspace Architecture (L0 → L5 Acyclic Dependency Graph)",
+      desc: "Exact Cargo workspace compilation hierarchy verified against v1.0.4 manifests (2,112 .rs files, 0 circular dependencies). Lower layers never import higher layers; every runtime surface (MCP, HTTP, CLI, FFI) converges onto L4 Engine/Federation and L2 SAL.",
+      viewBox: "0 0 1160 490",
+      bands: [
+        { y: 12,  h: 72, label: "L5 · PROTOCOL & BINARY SURFACES" },
+        { y: 96,  h: 72, label: "L4 · COGNITIVE ENGINE & FEDERATION MESH" },
+        { y: 180, h: 72, label: "L3 · STORAGE BACKENDS (DUAL-ENGINE)" },
+        { y: 264, h: 66, label: "L2 · STORAGE ABSTRACTION LAYER (SAL)" },
+        { y: 342, h: 66, label: "L1 · ZERO-TRUST SECURITY & LOCAL ML" },
+        { y: 420, h: 62, label: "L0 · FOUNDATION TYPES, A2A PROTOCOL & FFI" },
+      ],
+      nodes: [
+        // L5
+        { id:"crate-root", x:180, y:22, w:260, h:52, c:"cyan", title:"ai-memory (bin + lib)", sub:"440 .rs · CLI, daemon serve, doctor",
+          crate:"./ (root package)", proto:"CLI / Daemon / MCP stdio / HTTPS", cg:"build_router, serve(), doctor",
+          flows:"Boots AppState, ReadPool/PgPool, TLS/mTLS, SIGHUP hot-reload, background workers, and CLI subcommands.",
+          edges:"Depends on all L0–L5 crates; compiles standalone binary + mobile/FFI bindings." },
+        { id:"crate-http", x:470, y:22, w:260, h:52, c:"cyan", title:"ai-memory-http", sub:"174 .rs · Axum HTTPS/mTLS + 111 routes",
+          crate:"crates/ai-memory-http", proto:"HTTPS/1.1+2, mTLS, SSE/JSON/TOON", cg:"create_memory, build_router, ReadPool",
+          flows:"All REST routes (/api/v1/*), auth/backoff middleware, federation receive, bulk writes, and Prometheus /metrics.",
+          edges:"Calls ai-memory-mcp, ai-memory-engine, ai-memory-federation, ai-memory-sal, ai-memory-security." },
+        { id:"crate-mcp", x:760, y:22, w:260, h:52, c:"cyan", title:"ai-memory-mcp", sub:"225 .rs · JSON-RPC 2.0 + 106 MCP tools",
+          crate:"crates/ai-memory-mcp", proto:"MCP stdio & Streamable HTTP (/mcp)", cg:"handle_request (14 callers, 127+ edges)",
+          flows:"Dispatches all 106 MCP tools with panic isolation, TOON formatting, smart-load families, and audit emission.",
+          edges:"Calls ai-memory-engine, ai-memory-federation, ai-memory-sal, ai-memory-security, ai-memory-ml." },
+        // L4
+        { id:"crate-engine", x:240, y:106, w:310, h:52, c:"violet", title:"ai-memory-engine", sub:"211 .rs · Recall, Atomiser, Curators, WakeHub",
+          crate:"crates/ai-memory-engine", proto:"In-process async + WakeHub UDS IPC", cg:"Hooks, Subscriptions, WakeHub, Curators",
+          flows:"Hybrid RRF/MMR recall, reflection/consolidation curators, L1-6 hooks, webhook dispatcher, WakeHub frame bus.",
+          edges:"Calls ai-memory-sal, store-sqlite/postgres, ai-memory-ml, ai-memory-security, ai-memory-a2a." },
+        { id:"crate-fed", x:610, y:106, w:340, h:52, c:"violet", title:"ai-memory-federation", sub:"78 .rs · Quorum W=2, Sync, DLQ, Rewind",
+          crate:"crates/ai-memory-federation", proto:"mTLS HTTPS (/api/v1/sync/push & /since)", cg:"broadcast_memory, push_dlq, rewind_intent",
+          flows:"Peer enrollment, vector clocks, W=2 quorum broadcast + detached fanout, DLQ replay, catchup pull, fleet record-stop.",
+          edges:"Calls ai-memory-sal, store-sqlite/postgres, ai-memory-security, ai-memory-ml, ai-memory-a2a." },
+        // L3
+        { id:"crate-sqlite", x:240, y:190, w:310, h:52, c:"emerald", title:"ai-memory-store-sqlite", sub:"233 .rs · SQLite/SQLCipher + WAL + FTS5",
+          crate:"crates/ai-memory-store-sqlite", proto:"rusqlite + SQLCipher AES-256 + WAL", cg:"SqliteStore impl MemoryStore",
+          flows:"Local durable storage, FTS5 BM25, atomic resolve_link_atomic (#10816), WriteClock, signed_events hash chain.",
+          edges:"Implements ai-memory-sal::MemoryStore; calls ai-memory-security, ai-memory-ml, ai-memory-a2a." },
+        { id:"crate-pg", x:610, y:190, w:340, h:52, c:"emerald", title:"ai-memory-store-postgres", sub:"135 .rs · PG 19.0 + AGE 1.7.0 + pgvector 1.0",
+          crate:"crates/ai-memory-store-postgres", proto:"sqlx PgPool (TLS sslmode=verify-full)", cg:"PostgresStore impl MemoryStore",
+          flows:"Enterprise multi-agent PG 19 data tier, GIN tsvector, pgvector HNSW, Apache AGE Cypher graph, retry-safe chain_append.",
+          edges:"Implements ai-memory-sal::MemoryStore; calls ai-memory-security, ai-memory-ml, ai-memory-a2a." },
+        // L2
+        { id:"crate-sal", x:380, y:272, w:400, h:50, c:"emerald", title:"ai-memory-sal (MemoryStore Trait Hub)", sub:"61 .rs · CallerContext, StoreError, 514 CodeGraph callers",
+          crate:"crates/ai-memory-sal", proto:"Async Rust trait boundary (dynamic dispatch)", cg:"MemoryStore (514 callers), CallerContext",
+          flows:"Single backend-agnostic contract unifying SQLite and PostgreSQL across CRUD, links, recall, actions, leases, checkpoints.",
+          edges:"Depends ONLY on ai-memory-security and ai-memory-a2a; implemented by L3 stores." },
+        // L1
+        { id:"crate-sec", x:240, y:350, w:330, h:50, c:"amber", title:"ai-memory-security", sub:"331 .rs · Ed25519, CBOR, mTLS, Governance, Audit",
+          crate:"crates/ai-memory-security", proto:"Ed25519 / CBOR / X.509 / Macaroon / BLAKE3", cg:"audit writer, attest, SwarmGuard, posture",
+          flows:"Cryptographic signing, PoP pubkey binding, canonical AutoSi UTC (#3422), secret screen, Boid SwarmGuard, 25/25 doctor.",
+          edges:"Depends only on L0 test-support; consumed by every L1–L5 crate." },
+        { id:"crate-ml", x:610, y:350, w:340, h:50, c:"amber", title:"ai-memory-ml", sub:"61 .rs · Candle MiniLM, Cross-Encoder, HNSW",
+          crate:"crates/ai-memory-ml", proto:"Pure-Rust Candle CPU/Metal + OpenRouter HTTPS", cg:"BatchedReranker::rerank (51 callers)",
+          flows:"Local offline all-MiniLM-L6-v2 (384d) embeddings, ms-marco-MiniLM-L-6-v2 reranker (0.6/0.4 blend), in-process HNSW.",
+          edges:"Depends on ai-memory-security; consumed by L3 stores, L4 engine/federation, L5 surfaces." },
+        // L0
+        { id:"crate-core", x:180, y:428, w:215, h:46, c:"cyan", title:"ai-memory-mcp-core", sub:"149 .rs · Shared domain DTOs",
+          crate:"crates/ai-memory-core", proto:"Zero internal workspace deps", cg:"Core Memory/Link/Recall schemas",
+          flows:"Leaf domain primitives, typed error codes, validation constants, and canonical serialization types.",
+          edges:"0 workspace dependencies (pure L0 leaf)." },
+        { id:"crate-a2a", x:410, y:428, w:215, h:46, c:"violet", title:"ai-memory-a2a", sub:"7 .rs · A2A Agent Card & RPC",
+          crate:"crates/ai-memory-a2a", proto:"A2A JSON-RPC 2.0 / AgentCard", cg:"a2a-lf protocol adapters",
+          flows:"Agent-to-Agent discovery card and JSON-RPC task/message envelope definitions.",
+          edges:"0 workspace dependencies (pure L0 leaf)." },
+        { id:"crate-ffi", x:640, y:428, w:190, h:46, c:"cyan", title:"ai-memory-ffi", sub:"1 .rs · UniFFI C/Swift/Kotlin",
+          crate:"crates/ai-memory-ffi", proto:"C ABI / iOS Swift / Android JNI", cg:"Mobile SDK FFI bridge",
+          flows:"Foreign-function interface surface verified by iOS Simulator & Android Emulator CI.",
+          edges:"0 workspace dependencies (pure L0 leaf)." },
+        { id:"crate-tsup", x:845, y:428, w:195, h:46, c:"amber", title:"ai-memory-test-support", sub:"6 .rs · Hermetic fixtures",
+          crate:"crates/ai-memory-test-support", proto:"Dev/test harness utilities", cg:"PgTestPool / TempDir guards",
+          flows:"Shared hermetic test infrastructure and zero-/tmp disk-backed fixture helpers.",
+          edges:"0 workspace dependencies (pure L0 leaf)." },
+      ],
+      wires: [
+        { d:"M310 74 L360 106", c:"#6ee7ff" }, { d:"M310 74 L720 106", c:"#6ee7ff" },
+        { d:"M600 74 L430 106", c:"#6ee7ff" }, { d:"M600 74 L760 106", c:"#6ee7ff" },
+        { d:"M890 74 L470 106", c:"#6ee7ff" }, { d:"M890 74 L810 106", c:"#6ee7ff" },
+        { d:"M600 48 L760 48", c:"#6ee7ff", dash:true },
+        { d:"M395 158 L395 190", c:"#a78bfa" }, { d:"M395 158 L740 190", c:"#a78bfa" },
+        { d:"M780 158 L440 190", c:"#a78bfa" }, { d:"M780 158 L780 190", c:"#a78bfa" },
+        { d:"M395 242 L510 272", c:"#3ddea8" }, { d:"M780 242 L650 272", c:"#3ddea8" },
+        { d:"M520 322 L420 350", c:"#f59e0b" }, { d:"M640 322 L760 350", c:"#f59e0b" },
+        { d:"M405 400 L290 428", c:"#6ee7ff" }, { d:"M405 400 L515 428", c:"#a78bfa" },
+        { d:"M780 400 L515 428", c:"#a78bfa" }, { d:"M780 400 L940 428", c:"#f59e0b", dash:true },
+      ]
+    },
+    {
+      id: "bp-ingress",
+      title: "Blueprint 02 — All Ingress Transports & 8-Stage Zero-Trust Security Pipeline",
+      desc: "Every inbound request from MCP, REST HTTPS, CLI, A2A, SDKs, or Mobile FFI traverses deterministic authentication, transport binding, admission control, secret screening, swarm circuit-breaking, cryptographic attestation, and governance hooks before touching storage.",
+      viewBox: "0 0 1160 470",
+      bands: [
+        { y: 12,  h: 446, label: "CLIENT SURFACES → TRANSPORT & AUTH → 8-STAGE SECURITY PIPELINE → CORE DISPATCH" },
+      ],
+      nodes: [
+        // Column 1: Clients (x=24, w=205)
+        { id:"in-mcp-stdio", x:24, y:44, w:205, h:54, c:"cyan", title:"MCP stdio (Local Agent)", sub:"JSON-RPC 2.0 over stdin/stdout",
+          crate:"ai-memory-mcp", proto:"MCP 2025 JSON-RPC 2.0 (local process)", cg:"handle_request → dispatch_with_panic_isolation",
+          flows:"Claude Code, Gemini CLI, Codex, Cursor connect directly to local SQLite/SQLCipher or forward over HTTPS.",
+          edges:"Enters MCP Dispatcher; writes can be unsigned by default unless AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1." },
+        { id:"in-mcp-http", x:24, y:112, w:205, h:54, c:"cyan", title:"MCP Streamable HTTP", sub:"POST /mcp · 106 tools over HTTPS",
+          crate:"ai-memory-http + ai-memory-mcp", proto:"HTTPS + mTLS + Streamable HTTP", cg:"build_router → /mcp handler",
+          flows:"Remote AI agents invoke all 106 MCP tools over authenticated TLS/mTLS sessions.",
+          edges:"Shares TLS/mTLS + API-key + per-agent auth stack with REST API." },
+        { id:"in-rest", x:24, y:180, w:205, h:54, c:"emerald", title:"REST API + Py/TS/Rust SDKs", sub:"111 routes / 97 paths · /api/v1/*",
+          crate:"ai-memory-http + sdk/*", proto:"HTTPS/mTLS JSON & TOON", cg:"create_memory, recall, links, sync",
+          flows:"Direct HTTP writes enforce #10040 Ed25519/CBOR attestation by default; SDKs auto-canonicalize AutoSi UTC (#3422).",
+          edges:"Enters Axum Router -> TLS/mTLS -> 8-stage pipeline." },
+        { id:"in-a2a", x:24, y:248, w:205, h:54, c:"violet", title:"A2A Agent-to-Agent", sub:"/.well-known/agent.json & /api/v1/a2a",
+          crate:"ai-memory-a2a + ai-memory-http", proto:"A2A JSON-RPC 2.0 + enrolled key (#3418)", cg:"a2a handlers + agent_card",
+          flows:"Peer agents discover capabilities via AgentCard and exchange signed tasks/signals.",
+          edges:"Requires per-agent enrolled API key (#3418) + mTLS in enterprise-federation posture." },
+        { id:"in-cli", x:24, y:316, w:205, h:54, c:"amber", title:"CLI & Operator Tools", sub:"ai-memory store/backup/doctor",
+          crate:"ai-memory (src/cli/)", proto:"Local CLI + SSH/Ed25519 operator keys", cg:"cli::run, backup, restore, doctor",
+          flows:"Operator-signed backup/restore (#4207/#9944), 25/25 posture doctor, record-stop brake, verify-signed-events-chain.",
+          edges:"Direct SAL/SQLite/PG access or admin HTTPS endpoints." },
+        { id:"in-ffi", x:24, y:384, w:205, h:54, c:"cyan", title:"Mobile / UniFFI Bridge", sub:"iOS Swift & Android Kotlin bindings",
+          crate:"ai-memory-ffi", proto:"C ABI / UniFFI (sqlite-bundled)", cg:"Cross-compiled aarch64-apple-ios & android",
+          flows:"On-device persistent memory for mobile AI agents with bundled SQLite and offline embeddings.",
+          edges:"In-process calls into SAL/SQLite engine." },
+
+        // Column 2: Transport & Identity Gates (x=275, w=255)
+        { id:"sec-tls", x:275, y:44, w:255, h:74, c:"amber", title:"Gate 1 · TLS 1.3 + mTLS Allowlist", sub:"Zero-config auto-TLS (#3709) or Fleet mTLS",
+          crate:"ai-memory-http / ai-memory-security", proto:"rustls + aws-lc-rs TLS 1.3 + X.509", cg:"transit_encryption_3705",
+          flows:"Auto-mints local CA cert on singleton; refuses plaintext fleet peers (#3705); enforces client cert allowlist under mTLS.",
+          edges:"Rejects missing/rogue client certs at TLS handshake before HTTP parsing." },
+        { id:"sec-bind", x:275, y:134, w:255, h:74, c:"amber", title:"Gate 2 · Cert↔Agent Binding & Keys", sub:"#8357 CN/SAN binding + #3418 key registry",
+          crate:"ai-memory-http::transport / auth_backoff", proto:"X-Agent-Id + X-API-Key + 15s refresh", cg:"auth_backoff (429), per-agent key registry",
+          flows:"Cross-checks mTLS client cert identity against claimed X-Agent-Id (403 mismatch); 429 edge-triggered backoff on auth failures.",
+          edges:"Feeds verified IdentityHeaders into route handlers." },
+        { id:"sec-admit", x:275, y:224, w:255, h:74, c:"rose", title:"Gate 3 · Admission & Record-Stop", sub:"In-flight cap (503) + Fleet Brake (503)",
+          crate:"ai-memory-http::errors_http", proto:"Lock-free atomic semaphore + audit check", cg:"record_stop_gate, admission_inflight",
+          flows:"Sheds overload cleanly with typed 503; fail-closed RECORD_STOPPED refuses all mutating writes while keeping reads 200 OK.",
+          edges:"Blocks mutations immediately on operator or fleet record-stop." },
+        { id:"sec-val", x:275, y:314, w:255, h:74, c:"amber", title:"Gate 4 · Validation & Secret Screen", sub:"RequestValidator + asi-hard credential scan",
+          crate:"ai-memory-http / ai-memory-security", proto:"Schema bounds + regex/entropy secret screen", cg:"validate_create, secret.refused (400)",
+          flows:"Enforces title/content/namespace/reserved-prefix rules and refuses leaked API keys/tokens (400) before persistence.",
+          edges:"Refuses reserved _* caller namespaces and credential material." },
+
+        // Column 3: Epistemic & Cryptographic Gates (x=580, w=275)
+        { id:"sec-swarm", x:580, y:44, w:275, h:78, c:"rose", title:"Gate 5 · Boid SwarmGuard (#10646)", sub:"Per-namespace write rate & token circuit breaker",
+          crate:"ai-memory-http::create / swarm_guard", proto:"acquire_write_probe() → 429 on trip", cg:"global_guard(), emit_swarm_guard_trip_audit",
+          flows:"Estimates write tokens, trips circuit breaker on runaway agent storms, emits signed audit event on state transitions.",
+          edges:"Disarms probe only when downstream commit succeeds." },
+        { id:"sec-attest", x:580, y:140, w:275, h:88, c:"amber", title:"Gate 6 · Ed25519/CBOR Attestation", sub:"#10040 SignableWrite + #3422 AutoSi UTC",
+          crate:"ai-memory-security::identity::attest", proto:"Deterministic CBOR (_dst=ai-memory/write/v1)", cg:"verify_and_admit_signed_pg (403 on fail)",
+          flows:"Verifies PoP-bound agent Ed25519 signature over canonical CBOR + BLAKE3/SHA-256 content digest + canonical AutoSi created_at.",
+          edges:"Direct HTTP writes fail-closed 403 ATTESTATION_FAILED if unsigned or forged." },
+        { id:"sec-gov", x:580, y:246, w:275, h:88, c:"violet", title:"Gate 7 · Capabilities & L1-6 Governance", sub:"Macaroon attenuation + Pre-Write Hook",
+          crate:"ai-memory-engine::hooks / governance", proto:"PreStore / PreAction rule engine + 403", cg:"enforce_pg_governance, wire_check",
+          flows:"Evaluates macaroon caveats, namespace permissions, and substrate-authoritative L1-6 governance rules; logs refusals to deferred audit.",
+          edges:"Refusals write signed governance.refusal rows via deferred-audit drainer." },
+        { id:"sec-quota", x:580, y:352, w:275, h:82, c:"emerald", title:"Gate 8 · Quota, Corroboration & Embed", sub:"Pre-lock Candle/OpenRouter + Quota (429)",
+          crate:"ai-memory-http::create / ai-memory-ml", proto:"Pre-lock async embed + tenant quota gate", cg:"embed_create_before_lock, check_pg_quota",
+          flows:"Computes vector embedding BEFORE taking any DB write lock (zero reader starvation), stamps corroboration cap, enforces 429 quota.",
+          edges:"Hands validated, attested, embedded Memory molecule to SAL commit." },
+
+        // Column 4: Downstream Dispatch (x=905, w=230)
+        { id:"dst-sal", x:905, y:88, w:230, h:96, c:"emerald", title:"SAL Durable Commit", sub:"MemoryStore (SQLite or PG 19)",
+          crate:"ai-memory-sal + L3 stores", proto:"ACID txn + hash-chained audit", cg:"store_and_broadcast_pg / insert_as",
+          flows:"Persists memory, embeddings, links, memory_revisions, and signed_events atomically.",
+          edges:"See Blueprint 03 for full SQLite vs PostgreSQL 19 persistence architecture." },
+        { id:"dst-fed", x:905, y:214, w:230, h:96, c:"violet", title:"Federation Quorum W=2", sub:"Sync push + Detached fanout + DLQ",
+          crate:"ai-memory-federation", proto:"mTLS POST /api/v1/sync/push", cg:"broadcast_memory + push_dlq",
+          flows:"Fans out committed write to peer mesh, returns 201 on W=2 ACK, drains remaining peers asynchronously.",
+          edges:"See Blueprint 05 for 3-continent quorum, DLQ, and catchup flows." },
+        { id:"dst-async", x:905, y:340, w:230, h:94, c:"cyan", title:"Async Post-Commit Bus", sub:"Auto-Tag · Atomise · Webhooks · Wake",
+          crate:"ai-memory-engine", proto:"Bounded tokio channels (degrade-safe)", cg:"try_enqueue_auto_tag, wake_hub",
+          flows:"Never fails a committed write: enqueues bounded background enrichment, webhook dispatch, and WakeHub notifications.",
+          edges:"See Blueprint 04 & 06 for background workers and coordination bus." },
+      ],
+      wires: [
+        { d:"M229 71 L275 71", c:"#6ee7ff" }, { d:"M229 139 L275 88", c:"#6ee7ff" },
+        { d:"M229 207 L275 160", c:"#3ddea8" }, { d:"M229 275 L275 180", c:"#a78bfa" },
+        { d:"M229 343 L275 343", c:"#f59e0b" }, { d:"M229 411 L905 160", c:"#6ee7ff", dash:true },
+        { d:"M402 118 L402 134", c:"#f59e0b" }, { d:"M402 208 L402 224", c:"#fb7185" },
+        { d:"M402 298 L402 314", c:"#f59e0b" }, { d:"M530 351 L556 351 L556 83 L580 83", c:"#f59e0b" },
+        { d:"M717 122 L717 140", c:"#fb7185" }, { d:"M717 228 L717 246", c:"#f59e0b" },
+        { d:"M717 334 L717 352", c:"#a78bfa" },
+        { d:"M855 393 L880 393 L880 136 L905 136", c:"#3ddea8" },
+        { d:"M1020 184 L1020 214", c:"#a78bfa" },
+        { d:"M1020 310 L1020 340", c:"#6ee7ff", dash:true },
+      ]
+    },
+    {
+      id: "bp-sal",
+      title: "Blueprint 03 — Storage Abstraction Layer (SAL) & Dual-Backend Persistence Architecture",
+      desc: "CodeGraph verifies MemoryStore (514 callers) as the single dynamic-dispatch boundary implemented by both SqliteStore (single-node endpoint) and PostgresStore (enterprise PG 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0), sharing unified schema v109 and WriteClock monotonicity.",
+      viewBox: "0 0 1160 470",
+      bands: [
+        { y: 12,  h: 92,  label: "TRAIT DISPATCH BOUNDARY (ai-memory-sal)" },
+        { y: 118, h: 162, label: "ENDPOINT BACKEND · SQLITE / SQLCIPHER (ai-memory-store-sqlite · 233 .rs)" },
+        { y: 294, h: 164, label: "ENTERPRISE DATA TIER · POSTGRESQL 19.0 + AGE 1.7.0 + PGVECTOR 1.0.0 (ai-memory-store-postgres · 135 .rs)" },
+      ],
+      nodes: [
+        // Top SAL
+        { id:"sal-ctx", x:40, y:36, w:270, h:56, c:"cyan", title:"CallerContext + Identity", sub:"agent_id · as_agent · correlation_id",
+          crate:"ai-memory-sal (src/store/mod.rs)", proto:"Explicit caller-scoped visibility (C8)", cg:"CallerContext::for_agent",
+          flows:"Carries verified agent identity into every read/write/delete/link/action call so private & quarantined rows never leak.",
+          edges:"Enforced across repo by C8 caller-context allowlist CI gate." },
+        { id:"sal-trait", x:360, y:36, w:430, h:56, c:"emerald", title:"trait MemoryStore (514 CodeGraph Callers)", sub:"CRUD · Recall · Links · Actions · Leases · Checkpoints · Audit",
+          crate:"ai-memory-sal", proto:"Async trait → StoreResult<T> / StoreError", cg:"Implements: SqliteStore, PostgresStore",
+          flows:"Unifies 100% of storage semantics: Conflict (409), QuotaExceeded (429), IntegrityFailed, UnsupportedCapability, LinkRefused.",
+          edges:"Single dispatch surface for MCP, HTTP, Engine, Federation, and CLI." },
+        { id:"sal-clock", x:840, y:36, w:280, h:56, c:"amber", title:"WriteClock & Canonical UTC", sub:"#4871 monotonic microsec + #3422 AutoSi",
+          crate:"ai-memory-security / L3 stores", proto:"Monotonic UTC +00:00 (0/3/6 frac digits)", cg:"WriteClock::now(), canonicalize_created_at",
+          flows:"Guarantees byte-for-byte timestamp round-trip between SQLite TEXT and PostgreSQL TIMESTAMPTZ for Ed25519 verification.",
+          edges:"Shared across links, memories, revisions, and signed_events." },
+
+        // SQLite Tier
+        { id:"sq-writer", x:40, y:146, w:245, h:116, c:"emerald", title:"WriterConnection Mutex", sub:"Single serialized ACID WAL writer",
+          crate:"ai-memory-store-sqlite", proto:"rusqlite + optional SQLCipher AES-256", cg:"db::insert_as, resolve_link_atomic (#10816)",
+          flows:"Executes transactional writes, atomic supersede+demote (#10816), triggers FTS5 update, and appends signed_events.",
+          edges:"Never blocks concurrent readers; pre-lock embeddings avoid lock contention." },
+        { id:"sq-pool", x:310, y:146, w:265, h:116, c:"cyan", title:"Singleflight ReadPool (v1.0.4)", sub:"OnceLock<PoolRegistry> + init_lock",
+          crate:"ai-memory-http::read_pool", proto:"8 read-only WAL connections per DB", cg:"db_read_op → pool_for → open_read_only",
+          flows:"v1.0.4 singleflight init_lock eliminates SQLite unixClose pUnused FD leaks under 100-agent cold-start storms (+308 → +19 FDs).",
+          edges:"Serves parallel recall, get, list, and link queries lock-free against WAL." },
+        { id:"sq-idx", x:600, y:146, w:250, h:116, c:"amber", title:"FTS5 + In-Process HNSW", sub:"BM25 lexical + 384d cosine index",
+          crate:"ai-memory-store-sqlite + ai-memory-ml", proto:"SQLite FTS5 virtual table + instant-distance", cg:"HNSW async warm build (#1579 B3)",
+          flows:"Warms in-memory HNSW asynchronously on boot (3ms for small DBs); combines with FTS5 BM25 inside RRF.",
+          edges:"Zero external DB or network dependency; runs fully offline." },
+        { id:"sq-audit", x:875, y:146, w:245, h:116, c:"violet", title:"Hash Chain & Audit Spool", sub:"signed_events + deferred-audit.spool",
+          crate:"ai-memory-security::audit", proto:"SHA-256 hash chain + Ed25519 + uappend", cg:"verify-signed-events-chain, head-anchor.log",
+          flows:"Append-only hash-chained audit trail + compacted witness head-anchor.log + macOS/Linux append-only deferred refusal spool.",
+          edges:"Proves zero tampering (Standard 3) and powers signed backup/restore (Standard 4)." },
+
+        // Postgres Tier
+        { id:"pg-pool", x:40, y:322, w:245, h:118, c:"emerald", title:"sqlx PgPool (TLS verify-full)", sub:"Per-peer schema ic_peer_N · hostssl",
+          crate:"ai-memory-store-postgres", proto:"PostgreSQL 19.0 (19.0-2.pgdg24.04+1)", cg:"PostgresStore, cross_build_db_compat_8677",
+          flows:"Multi-agent concurrent read/write pool over mandatory TLS verify-full; refuses schema downgrade (#2445) & wrong binary.",
+          edges:"Scales horizontally across multi-agent clusters & 3-continent meshes." },
+        { id:"pg-vec", x:310, y:322, w:265, h:118, c:"amber", title:"pgvector 1.0.0 + GIN tsvector", sub:"Native HNSW cosine <=> + parallel FTS",
+          crate:"ai-memory-store-postgres", proto:"pgvector 1.0.0 + PG GIN FTS index", cg:"parallel hybrid recall (1.31x faster)",
+          flows:"Executes dense vector search (384d Candle or 768d OpenRouter) and GIN lexical search concurrently inside PG 19.",
+          edges:"Supports UNNEST store_batch (1.77x) and get_batch (1.39x)." },
+        { id:"pg-age", x:600, y:322, w:250, h:118, c:"violet", title:"Apache AGE 1.7.0 Graph", sub:"memory_graph Cypher + deferred drain",
+          crate:"ai-memory-store-postgres", proto:"ag_catalog Cypher + 4-hop CTE (3.44x)", cg:"age_projection_pending_depth (#1735)",
+          flows:"Projects memory vertices & typed edges (supersedes, derives_from, reflects_on) into AGE with retry+quarantine drain.",
+          edges:"Enables deep multi-hop lineage, contradiction, and swarm-rewind traversal." },
+        { id:"pg-chain", x:875, y:322, w:245, h:118, c:"rose", title:"Chain Append & Signed DR", sub:"Retry-bounded 23505 + pg_dump manifest",
+          crate:"ai-memory-store-postgres", proto:"Optimistic sequence retry (max 8) + Ed25519", cg:"store::postgres::chain_append, restore_9944",
+          flows:"Serializes memory_revisions & signed_events sequences safely under 20+ concurrent writers; refuses unchained rows fail-closed.",
+          edges:"Operator-signed PG 19 DR backup & hash-verified restore (Standard 4)." },
+      ],
+      wires: [
+        { d:"M310 64 L360 64", c:"#6ee7ff" }, { d:"M840 64 L790 64", c:"#f59e0b" },
+        { d:"M470 92 L162 146", c:"#3ddea8" }, { d:"M520 92 L442 146", c:"#6ee7ff" },
+        { d:"M630 92 L630 112 L162 296 L162 322", c:"#3ddea8" },
+        { d:"M285 204 L310 204", c:"#6ee7ff", dash:true },
+        { d:"M575 204 L600 204", c:"#f59e0b" },
+        { d:"M850 204 L875 204", c:"#a78bfa" },
+        { d:"M285 381 L310 381", c:"#f59e0b" },
+        { d:"M575 381 L600 381", c:"#a78bfa" },
+        { d:"M850 381 L875 381", c:"#fb7185" },
+      ]
+    },
+    {
+      id: "bp-cognitive",
+      title: "Blueprint 04 — Hybrid Retrieval Pipeline (RRF + MMR + Rerank) & 7 Async Background Workers",
+      desc: "Exact retrieval math (96.4% LongMemEval-S R@5) verified via CodeGraph (BatchedReranker: 0.6 original + 0.4 cross-encoder weights, 51 callers) alongside all 7 degrade-safe asynchronous background workers that enrich, consolidate, and audit memory without blocking live traffic.",
+      viewBox: "0 0 1160 470",
+      bands: [
+        { y: 12,  h: 274, label: "SYNCHRONOUS HYBRID RETRIEVAL & SYNTHESIS PIPELINE" },
+        { y: 298, h: 160, label: "7 DEGRADE-SAFE ASYNC BACKGROUND WORKERS (BOUNDED QUEUES — NEVER FAIL A DURABLE WRITE)" },
+      ],
+      nodes: [
+        // Recall top flow
+        { id:"rc-in", x:24, y:44, w:175, h:92, c:"cyan", title:"Query Ingress", sub:"memory_recall / POST /recall",
+          crate:"ai-memory-http + ai-memory-mcp", proto:"query · namespace · k · filters", cg:"handle_recall_dto",
+          flows:"Checks Query Embed Cache first (zero inference cost on repeat queries); resolves caller visibility scope.",
+          edges:"Fans out to Lexical, Vector, and Knowledge Graph legs in parallel." },
+        { id:"rc-emb", x:24, y:160, w:175, h:96, c:"amber", title:"Query Embedder", sub:"MiniLM 384d / OpenRouter 768d",
+          crate:"ai-memory-ml", proto:"Budget guard (#2577) → keyword fallback", cg:"query_embed_cache_hits_total",
+          flows:"Embeds query within AI_MEMORY_RECALL_EMBED_BUDGET_MS; gracefully degrades to honest mode:keyword on provider hiccup.",
+          edges:"Feeds query vector to HNSW / pgvector leg." },
+
+        // 3 parallel retrieval legs
+        { id:"rc-fts", x:245, y:44, w:210, h:64, c:"emerald", title:"Leg 1 · Lexical BM25/FTS", sub:"SQLite FTS5 or PG GIN tsvector",
+          crate:"L3 stores", proto:"Exact tokens, IDs, code symbols", cg:"fts_search",
+          flows:"Captures exact issue IDs, error codes, and identifiers that dense embeddings blur.",
+          edges:"Feeds ranked lexical list into RRF fusion." },
+        { id:"rc-vec", x:245, y:122, w:210, h:64, c:"amber", title:"Leg 2 · Dense Vector ANN", sub:"In-process HNSW or pgvector 1.0",
+          crate:"ai-memory-ml / L3 stores", proto:"Cosine similarity <=>", cg:"hnsw / pgvector",
+          flows:"Captures semantic paraphrases, conceptual similarity, and cross-vocabulary recall.",
+          edges:"Feeds ranked semantic list into RRF fusion." },
+        { id:"rc-kg", x:245, y:200, w:210, h:64, c:"violet", title:"Leg 3 · Knowledge Graph", sub:"SQLite links / Apache AGE Cypher",
+          crate:"L3 stores + ai-memory-engine", proto:"Multi-hop typed edges + lineage", cg:"find_paths, 4-hop CTE",
+          flows:"Expands related_to, derives_from, reflects_on, and filters superseded/invalidated nodes.",
+          edges:"Enriches candidate pool and provenance graph." },
+
+        // Fusion, Filter, Rerank, Format
+        { id:"rc-rrf", x:500, y:56, w:200, h:92, c:"cyan", title:"Pre-Filter + RRF + Decay", sub:"1/(60+r) · Epistemic Decay · MMR",
+          crate:"ai-memory-engine", proto:"Strip quarantined/expired BEFORE score", cg:"rrf_fuse, mmr_diversify",
+          flows:"Strips quarantined, archived, expired, and private rows FIRST; fuses ranks via RRF; applies temporal decay & MMR diversity.",
+          edges:"Sends top-K candidate pool to BatchedReranker." },
+        { id:"rc-rerank", x:740, y:56, w:200, h:92, c:"amber", title:"Cross-Encoder Reranker", sub:"0.6 orig + 0.4 CE (#1597/#2608)",
+          crate:"ai-memory-ml (reranker.rs)", proto:"ms-marco-MiniLM-L-6-v2 (batched)", cg:"BatchedReranker::rerank (51 callers)",
+          flows:"Scores (query, candidate) pairs jointly with reflection boost & budget guard (#2608); degrades to hybrid if budget exceeded.",
+          edges:"Outputs final calibrated scores & top-K list." },
+        { id:"rc-out", x:975, y:56, w:160, h:92, c:"emerald", title:"Provenance + TOON", sub:"JSON or TOON (-30–70% tok)",
+          crate:"ai-memory-mcp / http", proto:"Accept-Provenance: verbose / #3802", cg:"memories_to_toon, search_to_toon",
+          flows:"Attaches attest_level, agent_id, cid, and renders compact TOON with exact truncation metadata (#3802).",
+          edges:"Returns response to agent context window." },
+        { id:"rc-synth", x:500, y:176, w:635, h:82, c:"violet", title:"Epistemic Integrity Controls on Every Read", sub:"Quarantine containment · Contradiction flags · Reflection invalidation · Supersession awareness",
+          crate:"ai-memory-engine + ai-memory-security", proto:"Fail-closed visibility & taint guards", cg:"detect_contradiction, dependents_of_invalidated",
+          flows:"Guarantees zero recall leak of rewound/quarantined rows (#10646) and surfaces supersession & contradiction signals.",
+          edges:"Enforced identically across MCP, HTTP, CLI, and multi-continent replicas." },
+
+        // 7 Async Background Workers (row at y=332)
+        { id:"wk-tag", x:24, y:330, w:150, h:110, c:"cyan", title:"1. Auto-Tag", sub:"Bounded LLM tagger (#2587)",
+          crate:"ai-memory-engine::background", proto:"Bounded mpsc queue", cg:"auto_tag_worker",
+          flows:"Asynchronously extracts semantic tags without blocking store latency; drops cleanly on queue saturation.",
+          edges:"Metric: ai_memory_autotag_dropped_total" },
+        { id:"wk-atom", x:184, y:330, w:150, h:110, c:"cyan", title:"2. Atomiser", sub:"Atomic fact splitter (cap=256)",
+          crate:"ai-memory-engine::atomisation", proto:"Single consumer (SQLite)", cg:"atomise_worker (#2986)",
+          flows:"Decomposes long memories into atomic fact nodes linked to source; reports backend_unsupported cleanly on PG.",
+          edges:"Metric: ai_memory_atomise_applied_total" },
+        { id:"wk-cur", x:344, y:330, w:150, h:110, c:"violet", title:"3. Curators", sub:"Consolidate, Reflect, Compact",
+          crate:"ai-memory-engine::curator", proto:"Periodic background sweeps", cg:"compaction, decorrelation_probe",
+          flows:"Deduplicates, synthesizes higher-order reflections, compacts stale memories, and detects knowledge drift.",
+          edges:"Metric: ai_memory_curator_cycles_total" },
+        { id:"wk-emb", x:504, y:330, w:150, h:110, c:"amber", title:"4. Embed Backfill", sub:"Boot & catchup vectors (#1579)",
+          crate:"ai-memory-sal / engine", proto:"Async batch embedding", cg:"embedding_backfill",
+          flows:"Embeds any unembedded or migrated rows in background and updates HNSW/pgvector indexes.",
+          edges:"Runs automatically on serve boot." },
+        { id:"wk-aud", x:664, y:330, w:150, h:110, c:"rose", title:"5. Audit Drainer", sub:"Deferred refusal chain-log",
+          crate:"ai-memory-security::audit", proto:"Spool → signed_events", cg:"deferred_audit_drainer",
+          flows:"Drains governance/storage refusal spool into the cryptographic hash-chained signed_events log.",
+          edges:"Metric: deferred_audit_drainer_terminal_state" },
+        { id:"wk-wh", x:824, y:330, w:150, h:110, c:"emerald", title:"6. Webhooks", sub:"HMAC delivery + DLQ audit",
+          crate:"ai-memory-engine::subscriptions", proto:"HTTPS POST + HMAC-SHA256", cg:"webhook_dispatcher",
+          flows:"Matches namespace/tag subscriptions, delivers signed HTTP callbacks, records ack/fail in subscription_events.",
+          edges:"Metric: ai_memory_webhook_dispatched_total" },
+        { id:"wk-lease", x:984, y:330, w:150, h:110, c:"violet", title:"7. Lease & Age", sub:"Lease reaper + AGE drain",
+          crate:"ai-memory-engine + store-pg", proto:"TTL sweep + AGE MERGE", cg:"lease_sweep_expired (#2419)",
+          flows:"Requeues stranded actions whose lease expired (#2419) and drains deferred Apache AGE graph projections (#1735).",
+          edges:"Zero stranded swarm tasks." },
+      ],
+      wires: [
+        { d:"M111 136 L111 160", c:"#f59e0b" },
+        { d:"M199 76 L245 76", c:"#3ddea8" },
+        { d:"M199 208 L222 208 L222 154 L245 154", c:"#f59e0b" },
+        { d:"M199 112 L222 112 L222 232 L245 232", c:"#a78bfa" },
+        { d:"M455 76 L500 88", c:"#3ddea8" }, { d:"M455 154 L500 102", c:"#f59e0b" },
+        { d:"M455 232 L478 232 L478 122 L500 122", c:"#a78bfa" },
+        { d:"M700 102 L740 102", c:"#f59e0b" }, { d:"M940 102 L975 102", c:"#3ddea8" },
+        { d:"M600 148 L600 176", c:"#a78bfa", dash:true }, { d:"M840 148 L840 176", c:"#a78bfa", dash:true },
+      ]
+    },
+    {
+      id: "bp-fed",
+      title: "Blueprint 05 — Multi-Continent Peer-to-Peer Federation, Quorum (W=2), DLQ & Control Plane",
+      desc: "Exact wire protocol across 3 continents (nyc1 ↔ ams3 ↔ sgp1, proven on 15 DigitalOcean droplets at 109.78 fleet ops/s & 0.00% error): synchronous W=2 quorum commit, detached post-quorum fanout, durable DLQ replay, catchup pull, zero-touch CA rotation, and 9/9 fleet record-stop.",
+      viewBox: "0 0 1160 470",
+      bands: [
+        { y: 12,  h: 224, label: "WRITE QUORUM (W=2), DETACHED FANOUT & INBOUND ZERO-TRUST VERIFICATION" },
+        { y: 248, h: 210, label: "PARTITION HEALING (DLQ + CATCHUP PULL), ZERO-TOUCH CA & FLEET CONTROL PLANE" },
+      ],
+      nodes: [
+        // Row 1: Quorum Write Flow
+        { id:"fd-origin", x:24, y:44, w:205, h:172, c:"emerald", title:"Origin Peer (nyc1-01)", sub:"Local PG 19 commit + W=2 coord",
+          crate:"ai-memory-federation::sync", proto:"Local ACID commit → parallel mTLS push", cg:"broadcast_memory, vector_clock",
+          flows:"Commits locally (counts as 1), checks outbound_scope allowlist, fans out signed payloads to all 8 peers in parallel.",
+          edges:"Returns HTTP 201 immediately once 1 remote peer ACKs (W=2); detaches remaining peer drain!" },
+        { id:"fd-qack", x:270, y:44, w:215, h:80, c:"cyan", title:"Fast Intra-Region Peer", sub:"nyc1-02 / nyc1-03 (~1.2ms RTT)",
+          crate:"ai-memory-http::federation_receive", proto:"mTLS POST /api/v1/sync/push", cg:"push_memories, peer_attestation",
+          flows:"Verifies peer mTLS pin, X-Peer-Id, peer cred, nonce replay cache, and origin author Ed25519 signature; ACKs W=2.",
+          edges:"Unblocks client 201 without waiting on trans-oceanic RTTs." },
+        { id:"fd-detach", x:270, y:136, w:215, h:80, c:"violet", title:"Detached Cross-Ocean Drain", sub:"ams3 (75ms) & sgp1 (230ms)",
+          crate:"ai-memory-federation::sync", proto:"Background tokio task (non-blocking)", cg:"federation_fanout_retry_total",
+          flows:"Delivers to distant continents asynchronously after client 201; retries transient drops; enqueues DLQ on deadline.",
+          edges:"Prevents slow/partitioned continents from stalling local writes." },
+        { id:"fd-inb", x:530, y:44, w:295, h:172, c:"amber", title:"Inbound Zero-Trust Gate (Remote Peer)", sub:"Never blindly trusts a relayer (#1464/#3901)",
+          crate:"ai-memory-federation::receive_auth", proto:"5-layer inbound verification", cg:"inbound_attest, inbound_taint, peer_reputation",
+          flows:"1) mTLS cert↔peer-id pin; 2) Signed peer cred (fed_issue CA); 3) Replay nonce claim (#9192); 4) Origin author Ed25519 sig (#1954); 5) Cross-ID title merge (#3699) + containment (#3901).",
+          edges:"Unattested relays quarantined fail-closed & penalize sender peer_reputation." },
+        { id:"fd-rep", x:870, y:44, w:265, h:172, c:"emerald", title:"Converged Continent Replicas", sub:"ams3-01..03 & sgp1-01..03 (PG 19)",
+          crate:"ai-memory-store-postgres", proto:"Causal version_vector + local reads", cg:"version_vector_parity_9949",
+          flows:"Applies convergent row into regional PG 19 + AGE + pgvector; serves low-latency local continental reads.",
+          edges:"Proven 9/9 convergence after SIGKILL and sgp1 continent partition heal." },
+
+        // Row 2: Healing & Control Plane
+        { id:"fd-dlq", x:24, y:280, w:255, h:158, c:"rose", title:"Push DLQ & Replay Worker", sub:"federation_push_dlq (max 100 attempts)",
+          crate:"ai-memory-federation::push_dlq", proto:"Durable table + exponential replay", cg:"push_dlq_cap, dlq_class",
+          flows:"Captures every deadline_exceeded/unreachable push per peer; replays automatically when peer heals; quarantines poison rows >100 attempts.",
+          edges:"Metrics: push_dlq_depth, push_dlq_quarantined_total." },
+        { id:"fd-pull", x:305, y:280, w:265, h:158, c:"cyan", title:"Periodic Catchup Pull Loop", sub:"GET /api/v1/sync/since (every 5s)",
+          crate:"ai-memory-federation::receive", proto:"Cursor watermark pull + erasure guard", cg:"pull_cursor, erasure_outbox (#2716)",
+          flows:"Pulls missed writes/tombstones since last peer watermark; #2716 guard prevents stale erasures from deleting resurrected rows.",
+          edges:"Guarantees eventual convergence even if push DLQ was purged." },
+        { id:"fd-ca", x:596, y:280, w:260, h:158, c:"amber", title:"Zero-Touch CA & Cred Rotation", sub:"fed_issue → live reload (9/9, 0 drop)",
+          crate:"ai-memory-federation::identity", proto:"Short-lived signed peer creds + TLS", cg:"federation_cred_verify_total, renewal_lag",
+          flows:"Issues fresh leaf creds from campaign/enterprise CA; peers hot-reload without restarting or dropping in-flight traffic.",
+          edges:"Proven live on 9/9 DO peers with 144/144 post-rotation ops (0 errors)." },
+        { id:"fd-ctrl", x:882, y:280, w:253, h:158, c:"rose", title:"Fleet Brake & Decontamination", sub:"record-stop (9/9) & release-subtree",
+          crate:"ai-memory-federation::rewind_intent", proto:"POST /api/v1/admin/fleet/record-stop", cg:"fleet_record_stop, release-subtree",
+          flows:"Signed operator brake halts mutations across 9/9 peers (503) with detached post-quorum drain while keeping reads 200 OK; atomic swarm-rewind + release-subtree.",
+          edges:"SIGHUP also hot-reloads [llm] config without restart (#2166)." },
+      ],
+      wires: [
+        { d:"M229 84 L270 84", c:"#6ee7ff" },
+        { d:"M229 176 L270 176", c:"#a78bfa", dash:true },
+        { d:"M485 84 L530 96", c:"#f59e0b" },
+        { d:"M485 176 L530 160", c:"#a78bfa", dash:true },
+        { d:"M825 130 L870 130", c:"#3ddea8" },
+        { d:"M377 216 L377 248 L151 248 L151 280", c:"#fb7185", dash:true },
+        { d:"M279 359 L305 359", c:"#6ee7ff", dash:true },
+        { d:"M570 359 L596 359", c:"#f59e0b", dash:true },
+        { d:"M856 359 L882 359", c:"#fb7185", dash:true },
+      ]
+    },
+    {
+      id: "bp-coord",
+      title: "Blueprint 06 — Multi-Agent Coordination, A2A, WakeHub IPC, Action DAG & Continuity Flows",
+      desc: "How autonomous AI agents and swarms coordinate across epochs and continents: A2A JSON-RPC discovery, signed inbox signals, WakeHub framed IPC, Action DAG frontiers (66 CodeGraph callers), distributed leases with expiry requeue, verification checkpoints, outbound HMAC webhooks, and observability.",
+      viewBox: "0 0 1160 470",
+      bands: [
+        { y: 12,  h: 146, label: "AGENT-TO-AGENT MESSAGING, SIGNALS & WAKEHUB IPC BUS" },
+        { y: 170, h: 146, label: "DISTRIBUTED WORK ORCHESTRATION (ACTION DAG ↔ LEASES ↔ CHECKPOINTS ↔ EPOCH CONTINUITY)" },
+        { y: 328, h: 130, label: "OUTBOUND EVENTING, SUBSCRIPTIONS & PRODUCTION OBSERVABILITY" },
+      ],
+      nodes: [
+        // Band 1: A2A / Signals / WakeHub
+        { id:"co-a2a", x:24, y:40, w:260, h:100, c:"violet", title:"A2A Discovery & JSON-RPC", sub:"GET /.well-known/agent.json · /api/v1/a2a",
+          crate:"ai-memory-a2a + ai-memory-http", proto:"A2A JSON-RPC 2.0 + enrolled keys", cg:"a2a_server, agent_card",
+          flows:"Publishes machine-readable AgentCard capabilities and dispatches authenticated inter-agent task requests.",
+          edges:"Bridges external A2A ecosystems directly into ai-memory." },
+        { id:"co-sig", x:314, y:40, w:270, h:100, c:"cyan", title:"Signed Signal Bus & Inboxes", sub:"signal_send → _inbox/<agent> → ack",
+          crate:"ai-memory-http / mcp / federation", proto:"POST /api/v1/notify · GET /api/v1/inbox", cg:"memory_signal_send, signal_thread, #1843",
+          flows:"Delivers signed agent-to-agent messages with thread correlation and ACK receipts; federated relays require sender key (#1843).",
+          edges:"Triggers WakeHub instant wakeup so idle agents avoid polling." },
+        { id:"co-wake", x:614, y:40, w:260, h:100, c:"amber", title:"WakeHub Length-Prefixed IPC", sub:"FrameBuffer (MAX_FRAME_BYTES cap)",
+          crate:"ai-memory-engine::wake_hub / wake_client", proto:"Unix socket / framed IPC (#3971 two-uid)", cg:"FrameBuffer, inbox_wake, wake_sink",
+          flows:"Broadcasts low-latency wakeup frames when signals, actions, or federated writes land; capped framing prevents 4 GiB DoS.",
+          edges:"Wakes sleeping agent harnesses immediately with zero polling waste." },
+        { id:"co-peer", x:904, y:40, w:232, h:100, c:"emerald", title:"Agent Swarm & Subagents", sub:"Local + Cross-Continent NHIs",
+          crate:"SDKs (Python / TypeScript / Rust)", proto:"MCP + HTTPS/mTLS + A2A", cg:"swarm/choreography.py",
+          flows:"15 → 1,000+ concurrent NHIs share persistent memory, signals, and work frontiers without state loss.",
+          edges:"Operates across clean 1–4h context epochs indefinitely (#10819)." },
+
+        // Band 2: Orchestration & Continuity
+        { id:"co-dag", x:24, y:198, w:260, h:100, c:"emerald", title:"Action DAG & Frontier", sub:"66 CodeGraph callers · Ready queue",
+          crate:"ai-memory-sal + L3 stores + mcp", proto:"action_create → add_edge → frontier", cg:"Action (66 callers), action_frontier",
+          flows:"Models multi-step agent plans as a persisted DAG; action_frontier computes unblocked ready work atomically.",
+          edges:"Coordinates with Leases for exclusive multi-agent claiming." },
+        { id:"co-lease", x:314, y:198, w:270, h:100, c:"amber", title:"Distributed Leases & Requeue", sub:"acquire → renew → release / #2419",
+          crate:"ai-memory-sal + L3 stores", proto:"TTL-bounded exclusive resource locks", cg:"lease_sweep_expired_requeues (#2419)",
+          flows:"Prevents two agents from executing the same action simultaneously; expired leases auto-requeue stranded work.",
+          edges:"Guarantees crash-safe multi-agent handoff." },
+        { id:"co-ckpt", x:614, y:198, w:260, h:100, c:"violet", title:"Verification Checkpoints", sub:"checkpoint_create → verify → resolve",
+          crate:"ai-memory-sal + mcp", proto:"CAP_CHECKPOINTS (SQLite + PG)", cg:"checkpoint_create, checkpoint_verify",
+          flows:"Persists verifiable state gates between autonomous stages so operators or verifiers sign off before irreversible transitions.",
+          edges:"Integrates with Action DAG transitions." },
+        { id:"co-epoch", x:904, y:198, w:232, h:100, c:"cyan", title:"Epoch Continuity Primitives", sub:"session_start · capture_turn · offload",
+          crate:"ai-memory-mcp + engine", proto:"memory_offload / deref + #10816 resolve", cg:"resolve_link_atomic, capture_turn",
+          flows:"Offloads large tool outputs out of context, captures structured turns, and atomically resolves superseded beliefs (#10816).",
+          edges:"Powers weeks-to-indefinite continuous AI agent runs (#10819)." },
+
+        // Band 3: Outbound & Observability
+        { id:"co-wh", x:24, y:354, w:350, h:88, c:"emerald", title:"Subscriptions & HMAC Webhook Engine", sub:"memory_subscribe → HMAC-SHA256 → subscription_events",
+          crate:"ai-memory-engine::subscriptions", proto:"HTTPS outbound + replay DLQ", cg:"webhook_audit_status_persisted_total",
+          flows:"Pushes real-time memory/coordination events to external CI, Slack, or agent orchestrators with auditable delivery receipts.",
+          edges:"Supports DLQ listing & replay via MCP/HTTP." },
+        { id:"co-met", x:404, y:354, w:350, h:88, c:"cyan", title:"Prometheus /metrics & Audit Forensics", sub:"50+ live counters/histograms + verify-chain",
+          crate:"ai-memory-http + ai-memory-security", proto:"OpenMetrics text + signed_events CLI", cg:"recall_latency_seconds, push_dlq_depth",
+          flows:"Exposes real-time recall latency histograms, DLQ depth, swarm guard state, embed/rerank degrade counters, and cost telemetry.",
+          edges:"Feeds fleet dashboards & SLA alerts." },
+        { id:"co-doc", x:784, y:354, w:352, h:88, c:"amber", title:"25/25 Posture Doctor & #9941 Sign-Off", sub:"ai-memory doctor --posture enterprise-federation",
+          crate:"ai-memory + ai-memory-security", proto:"Fail-closed exit code (#3003) + SSH sig", cg:"doctor_posture_exit_code_3003",
+          flows:"Validates all 25 security controls & 32 asi-hard knobs on live daemons; gates every release on 5 GA Trust Standards.",
+          edges:"Zero-drift compliance proof across bare-metal and cloud fleets." },
+      ],
+      wires: [
+        { d:"M284 90 L314 90", c:"#a78bfa" }, { d:"M584 90 L614 90", c:"#f59e0b" },
+        { d:"M874 90 L904 90", c:"#3ddea8" },
+        { d:"M1020 140 L1020 198", c:"#6ee7ff", dash:true },
+        { d:"M284 248 L314 248", c:"#3ddea8" }, { d:"M584 248 L614 248", c:"#f59e0b" },
+        { d:"M874 248 L904 248", c:"#a78bfa" },
+        { d:"M154 298 L154 354", c:"#3ddea8", dash:true },
+        { d:"M449 298 L579 354", c:"#6ee7ff", dash:true },
+        { d:"M744 298 L960 354", c:"#f59e0b", dash:true },
+      ]
+    }
+  ];
+
+  let activeIdx = 0;
+  let showAll = false;
+  let selectedNodeId = null;
+  const nodeIndex = {};
+  BLUEPRINTS.forEach(bp => bp.nodes.forEach(n => { nodeIndex[n.id] = { bp, node: n }; }));
+
+  function renderBlueprintSvg(bp) {
+    const bands = (bp.bands || []).map(b => `
+      <rect x="8" y="${b.y}" width="1144" height="${b.h}" rx="10" fill="rgba(110,231,255,0.03)" stroke="rgba(148,163,184,0.2)" stroke-dasharray="4 4"/>
+      <text x="18" y="${b.y + 15}" fill="#94a3b8" font-family="var(--mono)" font-size="10.5" font-weight="700" letter-spacing="0.08em">${esc(b.label)}</text>
+    `).join("");
+
+    const wires = (bp.wires || []).map((w, i) => `
+      <path class="cg-wire ${w.dash ? 'dash' : ''}" d="${w.d}" stroke="${w.c}" marker-end="url(#cg-arrow-${w.c.replace('#','')})"/>
+      <circle r="3.2" fill="${w.c}" opacity="0.9">
+        <animateMotion dur="${(2.0 + (i % 5) * 0.35).toFixed(2)}s" repeatCount="indefinite" path="${w.d}"/>
+      </circle>
+    `).join("");
+
+    const nodes = bp.nodes.map(n => {
+      const p = PALETTE[n.c] || PALETTE.cyan;
+      const sel = selectedNodeId === n.id ? " selected" : "";
+      const ty = n.y + (n.h >= 80 ? 28 : 21);
+      const sy = ty + 18;
+      const sy2 = sy + 16;
+      return `
+        <g class="cg-node${sel}" data-node="${n.id}" tabindex="0" role="button" aria-label="${esc(n.title)}">
+          <rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="10" fill="${p.fill}" stroke="${p.stroke}" stroke-width="1.6"/>
+          <text x="${n.x + 12}" y="${ty}" fill="${p.title}" font-family="var(--mono)" font-size="12.5" font-weight="700">${esc(n.title)}</text>
+          <text x="${n.x + 12}" y="${sy}" fill="${p.sub}" font-family="var(--sans)" font-size="11.5">${esc(n.sub)}</text>
+          ${n.h >= 86 ? `<text x="${n.x + 12}" y="${sy2 + 12}" fill="#94a3b8" font-family="var(--mono)" font-size="10.2">crate: ${esc(n.crate.slice(0, 34))}</text>` : ""}
+        </g>`;
+    }).join("");
+
+    const markerColors = ["6ee7ff", "3ddea8", "f59e0b", "a78bfa", "fb7185"];
+    const markers = markerColors.map(hex => `
+      <marker id="cg-arrow-${hex}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#${hex}"/>
+      </marker>`).join("");
+
+    return `
+      <div class="cg-stage">
+        <div class="cg-stage-head">
+          <div>
+            <h3>${esc(bp.title)}</h3>
+            <p>${esc(bp.desc)}</p>
+          </div>
+          <span class="badge cyan">${bp.nodes.length} components &middot; ${bp.wires.length} comm flows</span>
+        </div>
+        <svg class="cg-svg" viewBox="${bp.viewBox}" role="img" aria-label="${esc(bp.title)}">
+          <defs>${markers}</defs>
+          ${bands}
+          ${wires}
+          ${nodes}
+        </svg>
+      </div>`;
+  }
+
+  function inspectNode(nodeId) {
+    const entry = nodeIndex[nodeId];
+    if (!entry) return;
+    selectedNodeId = nodeId;
+    const { bp, node } = entry;
+    document.querySelectorAll(".cg-node").forEach(el => {
+      el.classList.toggle("selected", el.dataset.node === nodeId);
+    });
+    document.getElementById("cg-ins-badges").innerHTML = `
+      <span class="badge ${node.c}">${esc(node.crate)}</span>
+      <span class="badge cyan">${esc(bp.title.split("—")[0].trim())}</span>
+    `;
+    document.getElementById("cg-ins-title").textContent = `${node.title} — ${node.sub}`;
+    document.getElementById("cg-ins-desc").textContent = node.flows;
+    document.getElementById("cg-ins-meta").innerHTML = `
+      <div><b>Protocol / Wire:</b> ${esc(node.proto)}</div>
+      <div><b>CodeGraph Symbols:</b> <code>${esc(node.cg)}</code></div>
+      <div><b>Upstream / Downstream:</b> ${esc(node.edges)}</div>
+    `;
+  }
+
+  function render() {
+    const list = showAll ? BLUEPRINTS : [BLUEPRINTS[activeIdx]];
+    host.innerHTML = list.map(renderBlueprintSvg).join("");
+    host.querySelectorAll(".cg-node").forEach(el => {
+      el.addEventListener("click", () => inspectNode(el.dataset.node));
+      el.addEventListener("keydown", e => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); inspectNode(el.dataset.node); }
+      });
+    });
+    const firstNode = list[0].nodes[0];
+    if (!selectedNodeId || !list.some(b => b.nodes.some(n => n.id === selectedNodeId))) {
+      inspectNode(firstNode.id);
+    } else {
+      inspectNode(selectedNodeId);
+    }
+  }
+
+  document.querySelectorAll(".cg-tab").forEach(btn => {
+    btn.addEventListener("click", () => {
+      showAll = false;
+      document.getElementById("cg-toggle-all").textContent = "\u2630 Show All 6 Stacked";
+      activeIdx = Number(btn.dataset.cg);
+      document.querySelectorAll(".cg-tab").forEach(x => x.classList.toggle("active", Number(x.dataset.cg) === activeIdx));
+      render();
+    });
+  });
+
+  document.getElementById("cg-toggle-all").addEventListener("click", () => {
+    showAll = !showAll;
+    document.getElementById("cg-toggle-all").textContent = showAll ? "\u25a3 Tabbed View" : "\u2630 Show All 6 Stacked";
+    render();
+  });
+
+  render();
+})();
+
 </script>
 </body>
 </html>
