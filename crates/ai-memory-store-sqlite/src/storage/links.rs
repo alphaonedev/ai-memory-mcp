@@ -224,31 +224,35 @@ pub fn create_link_signed_with_window(
     // Every value is truncated to microseconds BEFORE it is signed or
     // persisted (see the H6/G3 rationale above and on this function's
     // docblock) so the CBOR pre-image survives a postgres round-trip.
-    let now_dt = Utc::now();
-    let parse_claim = |label: &str, raw: &str| -> Result<DateTime<Utc>> {
-        DateTime::parse_from_rfc3339(raw)
-            .map(|dt| dt.with_timezone(&Utc))
-            .map_err(|e| anyhow::anyhow!("invalid rfc3339 link {label} {raw}: {e}"))
-    };
+    let now_clock = crate::models::write_clock::WriteClock::now()?;
     // Field labels come from the `field_names` SSOT (pm-v3.1 no-scattered-
     // literal rule) so a refusal names the same spelling the column does.
-    let created_at_dt = match window.created_at {
-        Some(raw) if !raw.is_empty() => parse_claim(crate::models::field_names::CREATED_AT, raw)?,
-        _ => now_dt,
+    let created_at_str = match window.created_at {
+        Some(raw) if !raw.is_empty() => crate::models::write_clock::WriteClock::from_caller(
+            crate::models::field_names::CREATED_AT,
+            raw,
+        )?
+        .canonical(),
+        _ => now_clock.canonical(),
     };
-    let valid_from_dt = match window.valid_from {
-        Some(raw) if !raw.is_empty() => parse_claim(crate::models::field_names::VALID_FROM, raw)?,
-        _ => now_dt,
+    let valid_from_str = match window.valid_from {
+        Some(raw) if !raw.is_empty() => crate::models::write_clock::WriteClock::from_caller(
+            crate::models::field_names::VALID_FROM,
+            raw,
+        )?
+        .canonical(),
+        _ => now_clock.canonical(),
     };
-    let valid_until_dt = match window.valid_until {
-        Some(raw) if !raw.is_empty() => {
-            Some(parse_claim(crate::models::field_names::VALID_UNTIL, raw)?)
-        }
+    let valid_until_str = match window.valid_until {
+        Some(raw) if !raw.is_empty() => Some(
+            crate::models::write_clock::WriteClock::from_caller(
+                crate::models::field_names::VALID_UNTIL,
+                raw,
+            )?
+            .canonical(),
+        ),
         _ => None,
     };
-    let created_at_str = truncate_to_microseconds(created_at_dt).to_rfc3339();
-    let valid_from_str = truncate_to_microseconds(valid_from_dt).to_rfc3339();
-    let valid_until_str = valid_until_dt.map(|t| truncate_to_microseconds(t).to_rfc3339());
 
     // v0.7 H2 — sign if we have a private key. We compute the signature
     // BEFORE issuing INSERT so a CBOR/sign failure surfaces as an
@@ -573,7 +577,28 @@ pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &
     // re-derives the pre-image from the stored row and reported `Tampered`
     // (fail-closed, but FALSE). A peer-SUPPLIED value is still preserved
     // byte-identical below: the receiver must never rewrite an attested claim.
-    let now = truncate_to_microseconds(Utc::now()).to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
+    // #10430 — fail closed on unparseable, overlong, or out-of-range peer
+    // timestamps while preserving valid peer-supplied bytes verbatim so
+    // `memory_verify` (H4) can re-derive the signed payload from the row.
+    if !link.created_at.is_empty() {
+        crate::models::write_clock::WriteClock::from_caller(
+            crate::models::field_names::CREATED_AT,
+            &link.created_at,
+        )?;
+    }
+    if let Some(vf) = link.valid_from.as_deref() {
+        crate::models::write_clock::WriteClock::from_caller(
+            crate::models::field_names::VALID_FROM,
+            vf,
+        )?;
+    }
+    if let Some(vu) = link.valid_until.as_deref() {
+        crate::models::write_clock::WriteClock::from_caller(
+            crate::models::field_names::VALID_UNTIL,
+            vu,
+        )?;
+    }
     // Preserve peer's `valid_from` byte-identical so `memory_verify`
     // (H4) can re-derive the signed payload from the stored row.
     let valid_from = link.valid_from.clone().unwrap_or_else(|| now.clone());
@@ -809,3 +834,131 @@ pub fn get_link_for_verify(
 }
 
 // --- Consolidation ---
+
+#[cfg(test)]
+mod write_clock_10430_tests {
+    use super::*;
+
+    fn fresh_conn(tag: &str) -> (tempfile::TempDir, Connection) {
+        let root = std::env::current_dir()
+            .unwrap_or_else(|_| std::path::PathBuf::from("."))
+            .join(".local-runs")
+            .join("w1-write-clock-10430");
+        std::fs::create_dir_all(&root).ok();
+        let dir = tempfile::Builder::new()
+            .prefix(tag)
+            .tempdir_in(&root)
+            .expect("tempdir");
+        let conn = crate::storage::connection::open(&dir.path().join("db.sqlite")).expect("open");
+        for id in ["src-10430", "dst-10430"] {
+            let mem = crate::models::Memory {
+                id: id.into(),
+                namespace: "global".into(),
+                title: id.into(),
+                content: "body".into(),
+                created_at: "2026-07-14T00:00:00+00:00".into(),
+                updated_at: "2026-07-14T00:00:00+00:00".into(),
+                ..crate::models::Memory::default()
+            };
+            crate::storage::insert(&conn, &mem).expect("insert endpoint");
+        }
+        (dir, conn)
+    }
+
+    #[test]
+    fn signed_link_folds_leap_second_and_refuses_bad_clocks_10430() {
+        let (_dir, conn) = fresh_conn("signed-");
+        let overlong = "9".repeat(crate::models::write_clock::MAX_CLOCK_TEXT_BYTES + 1);
+        for bad in [
+            "not-a-timestamp",
+            "10000-01-01T00:00:00Z",
+            overlong.as_str(),
+        ] {
+            let err = create_link_signed_with_window(
+                &conn,
+                "src-10430",
+                "dst-10430",
+                "related_to",
+                None,
+                LinkClaimWindow {
+                    created_at: Some(bad),
+                    valid_from: None,
+                    valid_until: None,
+                },
+            )
+            .expect_err("bad created_at must be refused");
+            assert!(
+                crate::models::write_clock::is_write_clock_refusal_detail(&err.to_string()),
+                "unexpected error for {bad}: {err}"
+            );
+        }
+
+        create_link_signed_with_window(
+            &conn,
+            "src-10430",
+            "dst-10430",
+            "related_to",
+            None,
+            LinkClaimWindow {
+                created_at: Some("2016-12-31T23:59:60.123456789Z"),
+                valid_from: Some("2016-12-31T23:59:60Z"),
+                valid_until: Some("2027-01-01T02:00:00+02:00"),
+            },
+        )
+        .expect("leap second link should fold cleanly");
+
+        let (c, vf, vu): (String, String, Option<String>) = conn
+            .query_row(
+                "SELECT created_at, valid_from, valid_until FROM memory_links
+                 WHERE source_id = 'src-10430' AND target_id = 'dst-10430' AND relation = 'related_to'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("select link");
+        assert_eq!(c, "2017-01-01T00:00:00.123456+00:00");
+        assert_eq!(vf, "2017-01-01T00:00:00+00:00");
+        assert_eq!(vu.as_deref(), Some("2027-01-01T00:00:00+00:00"));
+    }
+
+    #[test]
+    fn inbound_link_refuses_bad_clocks_and_keeps_valid_legacy_bytes_10430() {
+        let (_dir, conn) = fresh_conn("inbound-");
+        let base = crate::models::MemoryLink {
+            source_id: "src-10430".into(),
+            target_id: "dst-10430".into(),
+            relation: crate::models::MemoryLinkRelation::RelatedTo,
+            created_at: "2026-07-14T00:00:00Z".into(),
+            signature: None,
+            observed_by: None,
+            valid_from: Some("2026-07-14T00:00:00Z".into()),
+            valid_until: None,
+            attest_level: None,
+            source_cid: None,
+            target_cid: None,
+        };
+
+        let mut bad_vf = base.clone();
+        bad_vf.valid_from = Some("not-a-date".into());
+        assert!(create_link_inbound(&conn, &bad_vf, "unsigned").is_err());
+
+        let mut bad_vu = base.clone();
+        bad_vu.valid_until = Some("9".repeat(65));
+        assert!(create_link_inbound(&conn, &bad_vu, "unsigned").is_err());
+
+        let mut bad_ca = base.clone();
+        bad_ca.created_at = "garbage".into();
+        assert!(create_link_inbound(&conn, &bad_ca, "unsigned").is_err());
+
+        create_link_inbound(&conn, &base, "unsigned").expect("valid legacy Z bytes allowed");
+        let (c, vf): (String, String) = conn
+            .query_row(
+                "SELECT created_at, valid_from FROM memory_links
+                 WHERE source_id = 'src-10430' AND target_id = 'dst-10430' AND relation = 'related_to'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("select inbound link");
+        assert_eq!(c, "2026-07-14T00:00:00Z");
+        assert_eq!(vf, "2026-07-14T00:00:00Z");
+    }
+}

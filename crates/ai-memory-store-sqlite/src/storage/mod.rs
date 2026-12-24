@@ -10,7 +10,7 @@
 
 use crate::models::field_names;
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
 use std::path::Path;

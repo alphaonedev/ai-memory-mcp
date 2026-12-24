@@ -264,7 +264,7 @@ class MutatedDocNegativeTests(unittest.TestCase):
 
         # Restore arch, drop DenyAllVerifier from wake_hub/mod.rs
         arch.write_text(orig_arch, encoding="utf-8")
-        wh_mod = self.work.joinpath("crates", "ai-memory-engine", SRC_DIR, "wake_hub", "mod.rs")
+        wh_mod = self.work.joinpath(*gate.WAKE_HUB_MOD_REL)
         wh_mod.write_text(
             wh_mod.read_text(encoding="utf-8").replace(gate.WAKE_HUB_FALLBACK_VERIFIER, "AllowAll"),
             encoding="utf-8",
@@ -280,7 +280,7 @@ class MutatedDocNegativeTests(unittest.TestCase):
         gate.check_wake_sink_scope_wording_7790(self.work)
 
         # Stale clause in wake_sink/uds.rs comment
-        uds = self.work.joinpath("crates", "ai-memory-engine", SRC_DIR, "wake_sink", "uds.rs")
+        uds = self.work.joinpath(*gate.WAKE_SINK_SITES[2])
         orig_uds = uds.read_text(encoding="utf-8")
         uds.write_text(orig_uds + "\n// own-inbox only until\n// #3505\n", encoding="utf-8")
         with self.assertRaises(gate.GateFailure) as ctx:
@@ -289,7 +289,7 @@ class MutatedDocNegativeTests(unittest.TestCase):
 
         # Restore uds, remove own-inbox sentence from wake_sink/mod.rs
         uds.write_text(orig_uds, encoding="utf-8")
-        ws_mod = self.work.joinpath("crates", "ai-memory-engine", SRC_DIR, "wake_sink", "mod.rs")
+        ws_mod = self.work.joinpath(*gate.WAKE_SINK_MOD_REL)
         ws_mod.write_text("// empty doc\n", encoding="utf-8")
         with self.assertRaises(gate.GateFailure) as ctx:
             gate.check_wake_sink_scope_wording_7790(self.work)
@@ -500,6 +500,19 @@ class FalseDefaultClaimInflectionsR2L1(unittest.TestCase):
         self.assertEqual(gate.false_claim_form(big + "sync accepts any client."), "accept any client")
         elapsed = time.monotonic() - t0
         self.assertLess(elapsed, 5.0, f"1 MiB scan took {elapsed:.2f}s")
+
+
+class RustLinesEofBareCrTests(unittest.TestCase):
+    """#10753: _rust_lines() must match Rust str::lines() for bare CR at EOF."""
+
+    def test_eof_bare_cr_preserved_and_lf_terminated_cr_stripped(self):
+        self.assertEqual(gate._rust_lines(""), [])
+        self.assertEqual(gate._rust_lines("a\r"), ["a\r"])
+        self.assertEqual(gate._rust_lines("\r"), ["\r"])
+        self.assertEqual(gate._rust_lines("a\r\nb\r"), ["a", "b\r"])
+        self.assertEqual(gate._rust_lines("a\r\n"), ["a"])
+        self.assertEqual(gate._rust_lines("\r\n"), [""])
+        self.assertEqual(gate._rust_lines("a\nb\r\n"), ["a", "b"])
 
 
 if __name__ == "__main__":
