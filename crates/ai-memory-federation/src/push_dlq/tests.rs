@@ -917,3 +917,256 @@ fn strip_erased_memories_is_linear_at_100k_8744() {
         "#8744: strip of {STRIP_BOUND_MEMORIES} took {took:?}"
     );
 }
+
+#[tokio::test]
+async fn perf_p0_2_dead_peer_does_not_starve_healthy_peer_in_sqlite_dlq() {
+    use super::SqliteDlqSink;
+    let dir = tempfile::TempDir::new().expect("scratch tempdir");
+    let db_path = dir.path().join("dlq-fair.db");
+    let conn = crate::storage::open(&db_path).expect("open sqlite");
+    let db: crate::db_handle::Db = std::sync::Arc::new(tokio::sync::Mutex::new((
+        conn,
+        db_path,
+        crate::config::ResolvedTtl::default(),
+        false,
+    )));
+    let sink = SqliteDlqSink::new(db).await.expect("sqlite dlq sink");
+    for i in 0..30 {
+        sink.enqueue_push_failure(
+            &format!("dead-{i}"),
+            "peer-dead",
+            &store_payload(&[&format!("dead-{i}")]),
+            "timeout",
+        )
+        .await
+        .expect("enqueue dead");
+    }
+    for i in 0..10 {
+        sink.enqueue_push_failure(
+            &format!("healthy-{i}"),
+            "peer-healthy",
+            &store_payload(&[&format!("healthy-{i}")]),
+            "timeout",
+        )
+        .await
+        .expect("enqueue healthy");
+    }
+    let taken = sink.take_pending_dlq_rows(20).await.expect("take 20");
+    let healthy_count = taken.iter().filter(|r| r.peer_id == "peer-healthy").count();
+    let dead_count = taken.iter().filter(|r| r.peer_id == "peer-dead").count();
+    assert_eq!(taken.len(), 20);
+    assert!(
+        healthy_count >= 10,
+        "PERF-P0-2: dead peer starved healthy peer (dead={dead_count}, healthy={healthy_count})"
+    );
+}
+
+#[tokio::test]
+async fn perf_p0_2_bump_dlq_attempt_emits_quarantine_metric_at_ceiling() {
+    use super::SqliteDlqSink;
+    let dir = tempfile::TempDir::new().expect("scratch tempdir");
+    let db_path = dir.path().join("dlq-quarantine.db");
+    let conn = crate::storage::open(&db_path).expect("open sqlite");
+    let db: crate::db_handle::Db = std::sync::Arc::new(tokio::sync::Mutex::new((
+        conn,
+        db_path.clone(),
+        crate::config::ResolvedTtl::default(),
+        false,
+    )));
+    let sink = SqliteDlqSink::new(db).await.expect("sqlite dlq sink");
+    sink.enqueue_push_failure("mem-q1", "peer-q", &store_payload(&["mem-q1"]), "http 400")
+        .await
+        .expect("enqueue");
+    {
+        let c = crate::storage::open(&db_path).expect("reopen");
+        c.execute(
+            "UPDATE federation_push_dlq SET attempt_count = ?1 WHERE memory_id = 'mem-q1'",
+            rusqlite::params![MAX_REPLAY_ATTEMPTS - 1],
+        )
+        .expect("set attempt_count");
+    }
+    let rows = sink.take_pending_dlq_rows(10).await.expect("take");
+    assert_eq!(rows.len(), 1);
+    let before = crate::metrics::registry()
+        .federation_push_dlq_quarantined
+        .get();
+    sink.bump_dlq_attempt(
+        rows[0].id,
+        &crate::dlq_class::DlqErrorClass::Permanent.stamp("http 400"),
+    )
+    .await
+    .expect("bump");
+    let after = crate::metrics::registry()
+        .federation_push_dlq_quarantined
+        .get();
+    assert!(
+        after > before,
+        "PERF-P0-2: bump_dlq_attempt crossing MAX_REPLAY_ATTEMPTS must emit federation_push_dlq_quarantined (before={before}, after={after})"
+    );
+}
+
+#[tokio::test]
+async fn perf_p0_2_concurrent_replay_short_circuits_dead_peer_and_drains_healthy() {
+    use super::{PeerBackoffTracker, SqliteDlqSink, replay_once_with_backoff};
+    use axum::{Router, http::StatusCode, routing::post};
+    use std::sync::Arc;
+
+    let dead_hits = Arc::new(AtomicUsize::new(0));
+    let healthy_hits = Arc::new(AtomicUsize::new(0));
+    let dh = Arc::clone(&dead_hits);
+    let hh = Arc::clone(&healthy_hits);
+
+    let dead_app = Router::new().route(
+        "/api/v1/sync/push",
+        post(move || {
+            let dh = Arc::clone(&dh);
+            async move {
+                dh.fetch_add(1, Ordering::SeqCst);
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+        }),
+    );
+    let healthy_app = Router::new().route(
+        "/api/v1/sync/push",
+        post(move || {
+            let hh = Arc::clone(&hh);
+            async move {
+                hh.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::OK,
+                    axum::Json(serde_json::json!({"applied": 1})),
+                )
+            }
+        }),
+    );
+
+    let l_dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr_dead = l_dead.local_addr().unwrap();
+    let srv_dead = tokio::spawn(async move {
+        let _ = axum::serve(l_dead, dead_app).await;
+    });
+    let l_healthy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr_healthy = l_healthy.local_addr().unwrap();
+    let srv_healthy = tokio::spawn(async move {
+        let _ = axum::serve(l_healthy, healthy_app).await;
+    });
+
+    let dir = tempfile::TempDir::new().expect("scratch tempdir");
+    let db_path = dir.path().join("dlq-concurrent.db");
+    let conn = crate::storage::open(&db_path).expect("open");
+    let db: crate::db_handle::Db = Arc::new(tokio::sync::Mutex::new((
+        conn,
+        db_path,
+        crate::config::ResolvedTtl::default(),
+        false,
+    )));
+    let sink = SqliteDlqSink::new(db).await.expect("sink");
+
+    for i in 0..8 {
+        sink.enqueue_push_failure(
+            &format!("d-{i}"),
+            "peer-dead",
+            &store_payload(&[&format!("d-{i}")]),
+            "http 503",
+        )
+        .await
+        .expect("enqueue dead");
+        sink.enqueue_push_failure(
+            &format!("h-{i}"),
+            "peer-healthy",
+            &store_payload(&[&format!("h-{i}")]),
+            "timeout",
+        )
+        .await
+        .expect("enqueue healthy");
+    }
+
+    let cfg = FederationConfig {
+        policy: QuorumPolicy::new(3, 2, Duration::from_secs(2), Duration::from_secs(5)).unwrap(),
+        peers: vec![
+            PeerEndpoint {
+                id: "peer-dead".to_string(),
+                sync_push_url: format!("http://{addr_dead}/api/v1/sync/push"),
+                outbound_scope: crate::outbound_scope::PeerOutboundScope::all_explicit(),
+            },
+            PeerEndpoint {
+                id: "peer-healthy".to_string(),
+                sync_push_url: format!("http://{addr_healthy}/api/v1/sync/push"),
+                outbound_scope: crate::outbound_scope::PeerOutboundScope::all_explicit(),
+            },
+        ],
+        client: reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap(),
+        sender_agent_id: "ai:leader".to_string(),
+        api_key: None,
+        signing_key: None,
+        dlq_sink: None,
+    };
+
+    let backoff = PeerBackoffTracker::new(Duration::from_secs(30), Duration::from_secs(300));
+    let stats = replay_once_with_backoff(&cfg, &sink, &backoff).await;
+    assert_eq!(stats.acked, 8, "all 8 healthy rows must drain");
+    assert_eq!(
+        healthy_hits.load(Ordering::SeqCst),
+        8,
+        "healthy peer must receive all 8 rows"
+    );
+    assert_eq!(
+        dead_hits.load(Ordering::SeqCst),
+        1,
+        "dead peer must short-circuit after 1st 503 instead of hammering all 8 rows"
+    );
+    assert!(backoff.is_backed_off("peer-dead", std::time::Instant::now()));
+    assert!(!backoff.is_backed_off("peer-healthy", std::time::Instant::now()));
+
+    // Second pass while dead peer is backed off sends 0 requests to dead peer.
+    let _ = replay_once_with_backoff(&cfg, &sink, &backoff).await;
+    assert_eq!(
+        dead_hits.load(Ordering::SeqCst),
+        1,
+        "backed-off dead peer must receive 0 requests on subsequent tick"
+    );
+
+    srv_dead.abort();
+    srv_healthy.abort();
+}
+
+#[test]
+fn perf_p0_2_backoff_exponential_progression_and_drain_predicate() {
+    use super::{PeerBackoffTracker, ReplayPassStats};
+    let tracker = PeerBackoffTracker::new(Duration::from_secs(5), Duration::from_secs(20));
+    let now = std::time::Instant::now();
+    assert_eq!(tracker.record_failure("p1", now), Duration::from_secs(5));
+    assert_eq!(tracker.record_failure("p1", now), Duration::from_secs(10));
+    assert_eq!(tracker.record_failure("p1", now), Duration::from_secs(20));
+    assert_eq!(tracker.record_failure("p1", now), Duration::from_secs(20));
+    tracker.record_success("p1");
+    assert!(!tracker.is_backed_off("p1", now));
+
+    assert!(
+        ReplayPassStats {
+            taken: 64,
+            acked: 1,
+            batch_limit: 64,
+        }
+        .should_continue_draining()
+    );
+    assert!(
+        !ReplayPassStats {
+            taken: 63,
+            acked: 63,
+            batch_limit: 64,
+        }
+        .should_continue_draining()
+    );
+    assert!(
+        !ReplayPassStats {
+            taken: 64,
+            acked: 0,
+            batch_limit: 64,
+        }
+        .should_continue_draining()
+    );
+}

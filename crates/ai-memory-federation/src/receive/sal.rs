@@ -137,6 +137,35 @@ pub async fn catchup_once_with_store(
         // #2480 — load peer-attestation once per peer tick (not per row).
         let attest_cfg = crate::peer_attestation::PeerAttestationConfig::from_env();
         let require_push_ns_scope = crate::receive_auth::require_push_namespace_scope_enabled();
+        // #10830 (SEC-P0-1) — consume signed fleet control-plane directives
+        // (`fleet_record_stops` & `rewind_intents`) from `/sync/since` BEFORE
+        // applying memories so a pulled stop/lift or rewind takes effect.
+        let (pulled_stops, pulled_intents) =
+            crate::rewind_intent::extract_pulled_fleet_control(&body);
+        if !pulled_stops.is_empty() || !pulled_intents.is_empty() {
+            if let Some(store) = store {
+                let _ = crate::rewind_intent::apply_pulled_fleet_control_store(
+                    store.as_ref(),
+                    db,
+                    &pulled_stops,
+                    &pulled_intents,
+                    peer.id.as_str(),
+                    &attest_cfg,
+                    require_push_ns_scope,
+                )
+                .await;
+            } else {
+                let lock = db.lock().await;
+                let _ = crate::rewind_intent::apply_pulled_fleet_control_sqlite(
+                    &lock.0,
+                    &pulled_stops,
+                    &pulled_intents,
+                    peer.id.as_str(),
+                    &attest_cfg,
+                    require_push_ns_scope,
+                );
+            }
+        }
         // #3195 — elide the stored-namespace probe unless Layer 1 is
         // armed for this peer (same predicate the push lane uses).
         // Zero-config stays at ZERO extra reads.
@@ -248,6 +277,8 @@ pub async fn catchup_once_with_store(
                 };
                 if !crate::inbound_attest::attest_inbound_pull_memory(
                     &mut mem,
+                    peer.id.as_str(),
+                    &attest_cfg,
                     author_bound_key.as_ref(),
                 ) {
                     catchup_refuse(
@@ -439,6 +470,8 @@ pub async fn catchup_once_with_store(
                     });
                 if !crate::inbound_attest::attest_inbound_pull_memory(
                     &mut mem,
+                    peer.id.as_str(),
+                    &attest_cfg,
                     author_bound_key.as_ref(),
                 ) {
                     catchup_refuse(

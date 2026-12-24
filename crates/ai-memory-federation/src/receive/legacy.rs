@@ -114,6 +114,19 @@ pub(super) async fn catchup_once_legacy(
         // #2480 — load peer-attestation once per peer tick (not per row).
         let attest_cfg = crate::peer_attestation::PeerAttestationConfig::from_env();
         let require_push_ns_scope = crate::receive_auth::require_push_namespace_scope_enabled();
+        let (pulled_stops, pulled_intents) =
+            crate::rewind_intent::extract_pulled_fleet_control(&body);
+        if !pulled_stops.is_empty() || !pulled_intents.is_empty() {
+            let lock = db.lock().await;
+            let _ = crate::rewind_intent::apply_pulled_fleet_control_sqlite(
+                &lock.0,
+                &pulled_stops,
+                &pulled_intents,
+                peer.id.as_str(),
+                &attest_cfg,
+                require_push_ns_scope,
+            );
+        }
         let ns_scope_needs_existing = crate::receive_auth::inbound_write_needs_existing_namespace(
             Some(peer.id.as_str()),
             &attest_cfg,
@@ -194,6 +207,8 @@ pub(super) async fn catchup_once_legacy(
                     });
                 if !crate::inbound_attest::attest_inbound_pull_memory(
                     &mut mem,
+                    peer.id.as_str(),
+                    &attest_cfg,
                     author_bound_key.as_ref(),
                 ) {
                     catchup_refuse(

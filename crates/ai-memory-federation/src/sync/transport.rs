@@ -548,24 +548,326 @@ pub(crate) async fn land_push_failures(
             .enqueue_push_failure(dlq_key, peer_id, scoped.stored(), &reason)
             .await
         {
-            tracing::warn!(
-                target: crate::constants::PUSH_DLQ_TRACE_TARGET,
-                dlq_key = %dlq_key,
-                peer_id = %peer_id,
-                lane = %lane,
-                "federation: failed to enqueue {lane} push-failure DLQ row for peer \
-                 {peer_id} on {dlq_key}: {e}",
-            );
+            const M_DLQ_ERR: &str = "federation: failed to enqueue push-failure DLQ row";
+            tracing::warn!(target: crate::constants::PUSH_DLQ_TRACE_TARGET, dlq_key = %dlq_key, peer_id = %peer_id, lane = %lane, error = %e, "{M_DLQ_ERR}");
         } else {
-            tracing::info!(
-                target: crate::constants::PUSH_DLQ_TRACE_TARGET,
-                dlq_key = %dlq_key,
-                peer_id = %peer_id,
-                reason = %reason,
-                lane = %lane,
-                "federation: enqueued {lane} push-failure DLQ row for peer {peer_id} \
-                 on {dlq_key} (reason: {reason})",
-            );
+            const M_DLQ_OK: &str = "federation: enqueued push-failure DLQ row";
+            tracing::info!(target: crate::constants::PUSH_DLQ_TRACE_TARGET, dlq_key = %dlq_key, peer_id = %peer_id, reason = %reason, lane = %lane, "{M_DLQ_OK}");
         }
     }
+}
+
+/// Build per-peer single-key DLQ payload entries from a [`DispatchPlan`].
+pub(crate) fn single_key_dlq_entries(
+    plan: &crate::outbound_scope::dispatch::DispatchPlan,
+    dlq_key: &str,
+) -> std::collections::HashMap<String, Vec<(String, serde_json::Value)>> {
+    plan.admitted()
+        .map(|(peer, scoped)| {
+            (
+                peer.id.clone(),
+                vec![(dlq_key.to_string(), scoped.stored().clone())],
+            )
+        })
+        .collect()
+}
+
+async fn enqueue_dlq_entries_for_peer(
+    sink: &dyn crate::push_dlq::sink::FederationDlqSink,
+    peer_id: &str,
+    entries: &[(String, serde_json::Value)],
+    reason: &str,
+    lane: &str,
+) {
+    for (dlq_key, payload) in entries {
+        if let Err(e) = sink
+            .enqueue_push_failure(dlq_key, peer_id, payload, reason)
+            .await
+        {
+            const M_DLQ_ERR: &str = "federation: failed to enqueue push-failure DLQ row";
+            tracing::warn!(target: crate::constants::PUSH_DLQ_TRACE_TARGET, dlq_key = %dlq_key, peer_id = %peer_id, lane = %lane, error = %e, "{M_DLQ_ERR}");
+        } else {
+            const M_DLQ_OK: &str = "federation: enqueued push-failure DLQ row";
+            tracing::info!(target: crate::constants::PUSH_DLQ_TRACE_TARGET, dlq_key = %dlq_key, peer_id = %peer_id, reason = %reason, lane = %lane, "{M_DLQ_OK}");
+        }
+    }
+}
+
+/// `#10830` (`PERF-P0-4`) — unified bounded quorum fan-out and post-quorum
+/// drain helper shared by every `broadcast_*_quorum` lane and control-plane
+/// broadcast (`rewind_intent`, `fleet_record_stop`).
+///
+/// Guarantees:
+/// 1. Each peer POST acquires a non-blocking permit from its per-peer
+///    [`super::fanout_control::FanoutControl`] `Semaphore`; saturated peers
+///    divert directly to the push DLQ without spawning unbounded tasks.
+/// 2. When quorum is met early, still-in-flight healthy stragglers are NOT
+///    pre-enqueued into the push DLQ; instead, a `TaskTracker`-tracked drainer
+///    awaits them and enqueues to DLQ ONLY on actual failure, post-quorum
+///    timeout, or `SIGTERM`/`SIGINT` shutdown cancellation.
+/// 3. When the quorum deadline expires before quorum is met, timed-out peers
+///    land `deadline_exceeded` in the push DLQ synchronously before return
+///    (preserving the `#2498`/`#2667` contract) while any remaining tasks are
+///    still tracked and cancelled cleanly on shutdown.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_quorum_fanout(
+    config: &FederationConfig,
+    plan: &crate::outbound_scope::dispatch::DispatchPlan,
+    expected_id: &str,
+    idempotency_key: Option<&str>,
+    mut dlq_entries_by_peer: std::collections::HashMap<String, Vec<(String, serde_json::Value)>>,
+    lane: &str,
+    emit_drop_metrics: bool,
+) -> Result<AckTracker, crate::replication::QuorumError> {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::ack::TRACKER_ARC_STILL_REFERENCED;
+    use super::fanout_control::{
+        FanoutControl, PEER_FANOUT_SATURATED_REASON, SHUTDOWN_INTERRUPTED_REASON,
+    };
+    use crate::peer_tasks::PeerTasks;
+    use crate::replication::QuorumError;
+
+    let control = FanoutControl::current();
+    let now = Instant::now();
+    let tracker = Arc::new(tokio::sync::Mutex::new(AckTracker::new(
+        config.policy.clone(),
+        now,
+    )));
+    {
+        let mut guard = tracker.lock().await;
+        guard.record_local();
+        plan.record_quorum_scope(&mut guard, lane);
+    }
+
+    let mut joins: PeerTasks<(String, AckOutcome)> = PeerTasks::new();
+    let mut explicit_failures: Vec<(String, String)> = Vec::new();
+    let mut in_flight_peers: HashSet<String> = HashSet::new();
+
+    for (peer, scoped) in plan.admitted() {
+        let Some(permit) = control.try_acquire_peer_permit(&peer.id) else {
+            const M_SAT: &str = "federation: per-peer outbound fanout semaphore saturated; diverting directly to push DLQ";
+            tracing::warn!(target: crate::constants::SYNC_TRACE_TARGET, peer_id = %peer.id, lane = %lane, expected_id = %expected_id, "{M_SAT}");
+            explicit_failures.push((peer.id.clone(), PEER_FANOUT_SATURATED_REASON.to_string()));
+            continue;
+        };
+        let client = config.client.clone();
+        let endpoint = peer.clone();
+        let peer_id = peer.id.clone();
+        let payload = scoped.clone();
+        let target = expected_id.to_string();
+        let idem = idempotency_key.map(str::to_string);
+        let api_key = config.api_key.clone();
+        let signing_key = config.signing_key.clone();
+        in_flight_peers.insert(peer.id.clone());
+        joins.spawn(peer.id.clone(), async move {
+            let _permit = permit;
+            let outcome = post_and_classify(
+                &client,
+                &endpoint,
+                &payload,
+                &target,
+                idem.as_deref(),
+                api_key.as_deref(),
+                signing_key.as_deref(),
+            )
+            .await;
+            (peer_id, outcome)
+        });
+    }
+
+    let deadline = now + config.policy.ack_timeout;
+    let mut exited_early_on_quorum = false;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(remaining, joins.join_next()).await {
+            Ok(Some(Ok((peer_id, AckOutcome::Ack)))) => {
+                in_flight_peers.remove(&peer_id);
+                dlq_entries_by_peer.remove(&peer_id);
+                tracker.lock().await.record_peer_ack(peer_id);
+            }
+            Ok(Some(Ok((peer_id, AckOutcome::IdDrift)))) => {
+                in_flight_peers.remove(&peer_id);
+                explicit_failures.push((
+                    peer_id.clone(),
+                    crate::dlq_class::DlqErrorClass::IdDrift
+                        .stamp("fanout observed id_drift on peer ack"),
+                ));
+                tracker.lock().await.record_id_drift(peer_id);
+            }
+            Ok(Some(Ok((peer_id, AckOutcome::Fail(reason) | AckOutcome::Throttled(reason))))) => {
+                in_flight_peers.remove(&peer_id);
+                const M_PEER_FAIL: &str = "federation: peer failed during quorum fanout";
+                tracing::warn!(peer_id = %peer_id, lane = %lane, expected_id = %expected_id, reason = %reason, "{M_PEER_FAIL}");
+                explicit_failures.push((peer_id, reason));
+            }
+            Ok(Some(Err(e))) => {
+                in_flight_peers.remove(&e.peer_id);
+                const M_JOIN_ERR: &str = "federation: peer join error during quorum fanout";
+                tracing::warn!(lane = %lane, error = %e, "{M_JOIN_ERR}");
+                explicit_failures.push((e.peer_id, "task_failed".to_string()));
+            }
+            Ok(None) | Err(_) => break,
+        }
+        if tracker.lock().await.is_quorum_met(Instant::now()) {
+            exited_early_on_quorum = true;
+            break;
+        }
+    }
+
+    let tracker = Arc::try_unwrap(tracker)
+        .map_err(|_| QuorumError::LocalWriteFailed {
+            detail: TRACKER_ARC_STILL_REFERENCED.to_string(),
+        })?
+        .into_inner();
+
+    // Always land failures already observed inside the quorum window.
+    if let Some(sink) = config.dlq_sink.as_ref() {
+        for (peer_id, reason) in explicit_failures {
+            if let Some(entries) = dlq_entries_by_peer.remove(&peer_id) {
+                enqueue_dlq_entries_for_peer(sink.as_ref(), &peer_id, &entries, &reason, lane)
+                    .await;
+            }
+        }
+        // When quorum timed out (not an early quorum exit), land `deadline_exceeded`
+        // synchronously before returning so callers/tests observe durable DLQ rows.
+        if !exited_early_on_quorum {
+            for peer_id in &in_flight_peers {
+                if let Some(entries) = dlq_entries_by_peer.remove(peer_id) {
+                    enqueue_dlq_entries_for_peer(
+                        sink.as_ref(),
+                        peer_id,
+                        &entries,
+                        DEADLINE_EXCEEDED_REASON,
+                        lane,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
+    // Track remaining post-quorum stragglers on the `TaskTracker` so shutdown
+    // drains them cleanly and DLQ rows are enqueued ONLY on actual failure,
+    // post-quorum timeout, or shutdown cancellation.
+    if !joins.is_empty() {
+        let dlq_sink = config.dlq_sink.clone();
+        let pending_dlq: std::collections::HashMap<String, Vec<(String, serde_json::Value)>> =
+            if exited_early_on_quorum {
+                dlq_entries_by_peer
+                    .into_iter()
+                    .filter(|(peer_id, _)| in_flight_peers.contains(peer_id))
+                    .collect()
+            } else {
+                std::collections::HashMap::new()
+            };
+        let cancel = control.cancel_token().clone();
+        let drain_budget = config.policy.ack_timeout.max(Duration::from_secs(5));
+        let lane_owned = lane.to_string();
+        let target_owned = expected_id.to_string();
+        let _drain_handle = control.tracker().spawn(async move {
+            let mut pending_dlq = pending_dlq;
+            let drain_deadline = Instant::now() + drain_budget;
+            let mut terminal_reason: Option<&'static str> = None;
+            loop {
+                if joins.is_empty() {
+                    break;
+                }
+                let remaining = drain_deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    joins.abort_all();
+                    terminal_reason = Some(DEADLINE_EXCEEDED_REASON);
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => {
+                        joins.abort_all();
+                        terminal_reason = Some(SHUTDOWN_INTERRUPTED_REASON);
+                        break;
+                    }
+                    res = tokio::time::timeout(remaining, joins.join_next()) => {
+                        match res {
+                            Ok(Some(Ok((peer_id, AckOutcome::Ack)))) => {
+                                pending_dlq.remove(&peer_id);
+                                tracing::debug!(peer_id = %peer_id, lane = %lane_owned, "federation: post-quorum ack");
+                            }
+                            Ok(Some(Ok((peer_id, AckOutcome::IdDrift)))) => {
+                                const M_PQ_DRIFT: &str = "federation: post-quorum id-drift";
+                                tracing::warn!(peer_id = %peer_id, lane = %lane_owned, "{M_PQ_DRIFT}");
+                                if emit_drop_metrics {
+                                    crate::metrics::registry()
+                                        .federation_fanout_dropped_total
+                                        .with_label_values(&["id_drift"])
+                                        .inc();
+                                }
+                                if let Some(sink) = dlq_sink.as_ref()
+                                    && let Some(entries) = pending_dlq.remove(&peer_id)
+                                {
+                                    let reason = crate::dlq_class::DlqErrorClass::IdDrift
+                                        .stamp("post-quorum id_drift on peer ack");
+                                    enqueue_dlq_entries_for_peer(sink.as_ref(), &peer_id, &entries, &reason, &lane_owned).await;
+                                }
+                            }
+                            Ok(Some(Ok((peer_id, AckOutcome::Fail(reason) | AckOutcome::Throttled(reason))))) => {
+                                const M_PQ_FAIL: &str = "federation: post-quorum peer did not ack";
+                                tracing::warn!(peer_id = %peer_id, lane = %lane_owned, expected_id = %target_owned, reason = %reason, "{M_PQ_FAIL}");
+                                if emit_drop_metrics {
+                                    crate::metrics::registry()
+                                        .federation_fanout_dropped_total
+                                        .with_label_values(&["peer_fail"])
+                                        .inc();
+                                }
+                                if let Some(sink) = dlq_sink.as_ref()
+                                    && let Some(entries) = pending_dlq.remove(&peer_id)
+                                {
+                                    enqueue_dlq_entries_for_peer(sink.as_ref(), &peer_id, &entries, &reason, &lane_owned).await;
+                                }
+                            }
+                            Ok(Some(Err(e))) => {
+                                const M_PQ_JOIN: &str = "federation: post-quorum join error";
+                                tracing::warn!(lane = %lane_owned, expected_id = %target_owned, error = %e, "{M_PQ_JOIN}");
+                                if emit_drop_metrics {
+                                    crate::metrics::registry()
+                                        .federation_fanout_dropped_total
+                                        .with_label_values(&["join_error"])
+                                        .inc();
+                                }
+                                if let Some(sink) = dlq_sink.as_ref()
+                                    && let Some(entries) = pending_dlq.remove(&e.peer_id)
+                                {
+                                    enqueue_dlq_entries_for_peer(sink.as_ref(), &e.peer_id, &entries, "task_failed", &lane_owned).await;
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(_) => {
+                                joins.abort_all();
+                                terminal_reason = Some(DEADLINE_EXCEEDED_REASON);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if let (Some(reason), Some(sink)) = (terminal_reason, dlq_sink.as_ref()) {
+                for (peer_id, entries) in pending_dlq {
+                    enqueue_dlq_entries_for_peer(
+                        sink.as_ref(),
+                        &peer_id,
+                        &entries,
+                        reason,
+                        &lane_owned,
+                    )
+                    .await;
+                }
+            }
+        });
+    }
+
+    Ok(tracker)
 }

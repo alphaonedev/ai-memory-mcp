@@ -280,15 +280,24 @@ pub(super) async fn prepare_tls_listener(
     })
 }
 
-/// Abort and join all background tasks, wait for tracked blocking tasks,
-/// drain subscription dispatches, and flush the deferred-audit supervisor
-/// before final witness/WAL certification.
+/// Cancel background fanouts/embeds, abort and join periodic tasks, drain
+/// `TaskTracker`-tracked background tasks (post-quorum fanouts, `deliver_batch`
+/// drivers, deferred embeddings, PG webhook retries), join `atomise_worker`,
+/// wait for tracked blocking tasks, drain subscription dispatches, and flush
+/// the deferred-audit supervisor before final witness/WAL certification
+/// (`#10830` `PERF-P0-4`).
 pub(super) async fn quiesce_and_drain_before_certification(
     task_handles: Vec<JoinHandle<()>>,
     blocking_tasks: Arc<std::sync::atomic::AtomicUsize>,
+    runtime: Arc<crate::runtime_context::RuntimeContext>,
+    atomise_worker_handle: Option<std::thread::JoinHandle<()>>,
     deferred_audit_shutdown: crate::governance::deferred_audit::DeferredAuditShutdown,
     drain_metrics: crate::governance::deferred_audit::DeferredAuditMetrics,
 ) -> Result<()> {
+    // Signal cooperative cancellation so post-quorum fanout drainers land
+    // unfinished pushes into the push DLQ and deferred embedders exit cleanly.
+    runtime.shutdown_token.cancel();
+
     for task in &task_handles {
         task.abort();
     }
@@ -308,6 +317,32 @@ pub(super) async fn quiesce_and_drain_before_certification(
             Ok(Ok(())) | Ok(Err(_)) => {}
         }
     }
+
+    let bg_remaining = task_join_deadline.saturating_duration_since(tokio::time::Instant::now());
+    if !runtime.background_tasks.close_and_wait(bg_remaining).await {
+        return Err(fatal_shutdown(
+            "tracked background fanout/embed shutdown deadline exceeded",
+        ));
+    }
+
+    if let Some(atomise_handle) = atomise_worker_handle {
+        let mut join_task = tokio::task::spawn_blocking(move || atomise_handle.join());
+        match tokio::time::timeout_at(task_join_deadline, &mut join_task).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(_panic))) => {
+                tracing::error!("atomise_worker thread panicked before shutdown");
+                return Err(fatal_shutdown("atomise_worker panicked during shutdown"));
+            }
+            Ok(Err(error)) => {
+                tracing::error!(%error, "atomise_worker join task failed");
+                return Err(fatal_shutdown("atomise_worker join task failed"));
+            }
+            Err(_) => {
+                return Err(fatal_shutdown("atomise_worker shutdown deadline exceeded"));
+            }
+        }
+    }
+
     while blocking_tasks.load(Ordering::SeqCst) != 0 {
         if tokio::time::Instant::now() >= task_join_deadline {
             return Err(fatal_shutdown("blocking writer shutdown deadline exceeded"));

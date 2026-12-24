@@ -146,15 +146,30 @@ pub(super) async fn execute_sync_pull_and_push(
     }
     let pull_count = pulled.memories.len();
     let page_limit = batch_size.min(pulled.limit);
-    let seq = crate::federation::pull_seq::classify(
-        &serde_json::Value::Object(pulled.rest),
-        seq_cursor,
-        peer_key,
-    )
-    .ok_or_else(|| anyhow::anyhow!("sync-daemon: malformed sequence answer"))?;
+    let rest_val = serde_json::Value::Object(pulled.rest);
+    let seq = crate::federation::pull_seq::classify(&rest_val, seq_cursor, peer_key)
+        .ok_or_else(|| anyhow::anyhow!("sync-daemon: malformed sequence answer"))?;
     let mut tracker = crate::federation::pull_seq::tracker_for(&seq, since, page_limit);
     {
         let conn = db::open(db_path)?;
+        // `#10830` (`SEC-P0-1`) — consume signed fleet control-plane lanes
+        // (`fleet_record_stops` & `rewind_intents`) from `/sync/since` in
+        // `sync_cycle_once` before applying memories.
+        let (pulled_stops, pulled_intents) =
+            crate::federation::rewind_intent::extract_pulled_fleet_control(&rest_val);
+        if !pulled_stops.is_empty() || !pulled_intents.is_empty() {
+            let attest_cfg = crate::federation::peer_attestation::PeerAttestationConfig::from_env();
+            let require_push_ns_scope =
+                crate::federation::receive_auth::require_push_namespace_scope_enabled();
+            let _ = crate::federation::rewind_intent::apply_pulled_fleet_control_sqlite(
+                &conn,
+                &pulled_stops,
+                &pulled_intents,
+                peer_key,
+                &attest_cfg,
+                require_push_ns_scope,
+            );
+        }
         crate::federation::pull_cursor::apply_sync_cycle_window(
             &conn,
             &pulled.memories,

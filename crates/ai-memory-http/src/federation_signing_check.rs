@@ -205,8 +205,26 @@ pub(super) async fn sync_push_via_store(
     let probe_ctx = federation_probe_ctx(body.sender_agent_id.clone());
     let apply_ctx = federation_apply_ctx(body.sender_agent_id.clone());
     let inbox_wake_ctx = federation_apply_ctx(body.sender_agent_id.clone());
+    let peer_header_owned = extract_peer_id(&headers).map(str::to_string);
+    let attest_cfg = crate::federation::peer_attestation::PeerAttestationConfig::from_env();
+    let require_push_ns_scope =
+        crate::federation::receive_auth::require_push_namespace_scope_enabled();
+    let by_id_needs_stored = crate::federation::receive_auth::peer_declares_namespace_scope(
+        peer_header_owned.as_deref(),
+        &attest_cfg,
+    );
 
-    if let Some(resp) = fleet_control::process_fleet_control(&app, &body).await {
+    if let Some(resp) = fleet_control::process_fleet_control(
+        &app,
+        &body,
+        peer_header_owned.as_deref(),
+        &attest_cfg,
+        require_push_ns_scope,
+        by_id_needs_stored,
+        &probe_ctx,
+    )
+    .await
+    {
         return resp;
     }
 
@@ -230,10 +248,6 @@ pub(super) async fn sync_push_via_store(
     }
 
     check_sender_clock_skew(&body.sender_agent_id, &body);
-    let peer_header_owned = extract_peer_id(&headers).map(str::to_string);
-    let attest_cfg = crate::federation::peer_attestation::PeerAttestationConfig::from_env();
-    let require_push_ns_scope =
-        crate::federation::receive_auth::require_push_namespace_scope_enabled();
     let ns_scope_needs_existing =
         crate::federation::receive_auth::inbound_write_needs_existing_namespace(
             peer_header_owned.as_deref(),
@@ -242,10 +256,6 @@ pub(super) async fn sync_push_via_store(
     let ns_gate_enabled = crate::federation::receive_auth::inbound_namespace_gate_enabled(
         &attest_cfg,
         require_push_ns_scope,
-    );
-    let by_id_needs_stored = crate::federation::receive_auth::peer_declares_namespace_scope(
-        peer_header_owned.as_deref(),
-        &attest_cfg,
     );
 
     let env = push_types::PushEnv {

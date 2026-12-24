@@ -50,6 +50,7 @@ pub(crate) use ai_memory_security::governance;
 pub(crate) use ai_memory_security::identity;
 pub(crate) use ai_memory_security::metrics;
 pub(crate) use ai_memory_security::ns_standard_ancestor;
+pub(crate) use ai_memory_security::runtime_context;
 pub(crate) use ai_memory_security::secret_screen;
 pub(crate) use ai_memory_security::security_profile;
 pub(crate) use ai_memory_security::signed_events;
@@ -121,6 +122,8 @@ pub mod receive_auth;
 pub mod reflection_bookkeeping;
 /// #10646 (`G-02` Wave 2A) — signed cross-node `RewindIntent` & fleet `record-stop`.
 pub mod rewind_intent;
+/// #10830 (`SEC-P0-1`) — durable SQLite/PG `fleet_control_ledger` and puller consumption.
+pub mod rewind_intent_ledger;
 /// #10059 — the shared peer-list and outbound-scope source of the posture.
 pub mod shared_source;
 // v0.7.0 #791 — per-message Ed25519 signing of federation POSTs.

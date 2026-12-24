@@ -939,3 +939,168 @@ async fn fleet_record_stop_and_rewind_intent_detach_and_drain_all_peers_after_qu
     assert_eq!(rc_fast.load(Ordering::Relaxed), 1);
     assert_eq!(rc_slow.load(Ordering::Relaxed), 1);
 }
+
+#[tokio::test]
+async fn perf_p0_4_healthy_straggler_not_pre_enqueued_to_dlq_on_quorum_exit() {
+    let dir = tempfile::TempDir::new().expect("scratch tempdir");
+    let db_path = dir.path().join("straggler-dlq.db");
+    let conn = crate::storage::open(&db_path).expect("open");
+    let db: crate::db_handle::Db = Arc::new(tokio::sync::Mutex::new((
+        conn,
+        db_path,
+        crate::config::ResolvedTtl::default(),
+        false,
+    )));
+    let sink = Arc::new(crate::push_dlq::SqliteDlqSink::new(db).await.expect("sink"));
+
+    let (url_fast, c_fast) = spawn_mock_peer(MockBehaviour::Ack).await;
+    let (url_slow, c_slow) = spawn_mock_peer(MockBehaviour::SlowAck).await;
+    let mut cfg = build_config(vec![url_fast, url_slow], 2, 2000);
+    cfg.dlq_sink = Some(sink.clone());
+
+    let mut mem = sample_memory();
+    mem.id = "mem-perf-p0-4-straggler".to_string();
+    let tracker = broadcast_store_quorum(&cfg, &mem).await.expect("broadcast");
+    assert!(finalise_quorum(&tracker).is_ok());
+
+    for _ in 0..40 {
+        if c_fast.load(Ordering::Relaxed) >= 1 && c_slow.load(Ordering::Relaxed) >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    use crate::push_dlq::FederationDlqSink as _;
+    let pending = sink.pending_dlq_count().await.expect("count");
+    assert_eq!(
+        pending, 0,
+        "PERF-P0-4: healthy SlowAck straggler must NOT be pre-enqueued into DLQ at quorum exit"
+    );
+}
+
+#[tokio::test]
+async fn perf_p0_4_bounded_semaphore_and_shutdown_drain_enqueues_unfinished_to_dlq() {
+    use crate::push_dlq::FederationDlqSink as _;
+    use crate::sync::{FanoutControl, PEER_FANOUT_SATURATED_REASON, SHUTDOWN_INTERRUPTED_REASON};
+
+    let dir = tempfile::TempDir::new().expect("scratch tempdir");
+    let db_path = dir.path().join("fanout-shutdown.db");
+    let conn = crate::storage::open(&db_path).expect("open");
+    let db: crate::db_handle::Db = Arc::new(tokio::sync::Mutex::new((
+        conn,
+        db_path,
+        crate::config::ResolvedTtl::default(),
+        false,
+    )));
+    let sink = Arc::new(crate::push_dlq::SqliteDlqSink::new(db).await.expect("sink"));
+
+    let (url_fast, _c_fast) = spawn_mock_peer(MockBehaviour::Ack).await;
+    let (url_hang, _c_hang) = spawn_mock_peer(MockBehaviour::Hang).await;
+    let mut cfg = build_config(vec![url_fast, url_hang], 2, 2000);
+    cfg.dlq_sink = Some(sink.clone());
+
+    // Cap per-peer concurrency at 1 so a second write while the first is hanging
+    // hits the semaphore bound and diverts straight to DLQ.
+    let control = Arc::new(FanoutControl::new(1));
+    FanoutControl::scope(Arc::clone(&control), async {
+        let mut m1 = sample_memory();
+        m1.id = "mem-shutdown-1".to_string();
+        let t1 = broadcast_store_quorum(&cfg, &m1).await.expect("b1");
+        assert!(finalise_quorum(&t1).is_ok());
+        assert_eq!(
+            control.tracker().len(),
+            1,
+            "hanging straggler drain must be tracked on TaskTracker"
+        );
+
+        let mut m2 = sample_memory();
+        m2.id = "mem-saturated-2".to_string();
+        let t2 = broadcast_store_quorum(&cfg, &m2).await.expect("b2");
+        assert!(finalise_quorum(&t2).is_ok());
+
+        let rows_before_cancel = sink.take_pending_dlq_rows(10).await.expect("take");
+        assert_eq!(rows_before_cancel.len(), 1);
+        assert_eq!(rows_before_cancel[0].memory_id, "mem-saturated-2");
+        assert_eq!(
+            rows_before_cancel[0].last_error,
+            PEER_FANOUT_SATURATED_REASON
+        );
+
+        // Fire graceful shutdown cancel: tracked straggler must abort, enqueue
+        // its DLQ row with `shutdown_interrupted`, and drain the TaskTracker!
+        control.cancel_token().cancel();
+        assert!(
+            control
+                .tracker()
+                .close_and_wait(Duration::from_secs(2))
+                .await,
+            "PERF-P0-4: TaskTracker must drain cleanly after shutdown cancel"
+        );
+        let rows_after_cancel = sink.take_pending_dlq_rows(10).await.expect("take after");
+        assert_eq!(rows_after_cancel.len(), 2);
+        let m1_row = rows_after_cancel
+            .iter()
+            .find(|r| r.memory_id == "mem-shutdown-1")
+            .expect("m1 landed in DLQ on shutdown");
+        assert_eq!(m1_row.last_error, SHUTDOWN_INTERRUPTED_REASON);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sec_p0_1_broadcast_control_body_lands_dlq_on_peer_failure() {
+    use crate::push_dlq::FederationDlqSink as _;
+    use crate::rewind_intent::{
+        FleetRecordStopAction, SignedFleetRecordStop, broadcast_fleet_record_stop_quorum,
+    };
+    use ed25519_dalek::SigningKey;
+
+    let dir = tempfile::TempDir::new().expect("scratch tempdir");
+    let db_path = dir.path().join("control-dlq.db");
+    let conn = crate::storage::open(&db_path).expect("open");
+    let db: crate::db_handle::Db = Arc::new(tokio::sync::Mutex::new((
+        conn,
+        db_path,
+        crate::config::ResolvedTtl::default(),
+        false,
+    )));
+    let sink = Arc::new(crate::push_dlq::SqliteDlqSink::new(db).await.expect("sink"));
+
+    let (url_fast, _) = spawn_mock_peer(MockBehaviour::Ack).await;
+    let (url_fail, _) = spawn_mock_peer(MockBehaviour::Fail).await;
+    let mut cfg = build_config(vec![url_fast, url_fail], 2, 2000);
+    cfg.dlq_sink = Some(sink.clone());
+
+    let key = SigningKey::from_bytes(&[88u8; 32]);
+    let stop = SignedFleetRecordStop::sign(
+        &key,
+        "ai:node-1".to_string(),
+        FleetRecordStopAction::Engage,
+        true,
+        "dlq fallback".to_string(),
+        "ai:node-1".to_string(),
+    );
+    let tracker = broadcast_fleet_record_stop_quorum(&cfg, &stop)
+        .await
+        .expect("broadcast stop");
+    assert!(finalise_quorum(&tracker).is_ok());
+
+    // Wait briefly for post-quorum Fail500 drain to enqueue DLQ.
+    let mut rows = Vec::new();
+    for _ in 0..40 {
+        rows = sink.take_pending_dlq_rows(10).await.expect("take");
+        if !rows.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        rows.len(),
+        1,
+        "SEC-P0-1: failed control peer must land in DLQ"
+    );
+    assert_eq!(
+        rows[0].memory_id,
+        format!("fleet_record_stop:{}", stop.stop_id)
+    );
+}

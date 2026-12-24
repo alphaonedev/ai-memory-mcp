@@ -105,6 +105,12 @@ impl<T: Send + 'static> PeerTasks<T> {
     pub(super) fn is_empty(&self) -> bool {
         self.set.is_empty()
     }
+
+    /// Abort all remaining tasks in this set (used on shutdown cancellation or
+    /// post-quorum drain timeout).
+    pub(super) fn abort_all(&mut self) {
+        self.set.abort_all();
+    }
 }
 
 #[cfg(test)]

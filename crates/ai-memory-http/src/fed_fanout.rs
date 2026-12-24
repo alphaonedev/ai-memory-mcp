@@ -101,8 +101,13 @@ pub(crate) enum FanoutEffect<'a> {
     NamespaceMeta(&'a NamespaceMetaEntry),
     /// Cleared namespace standards (`sync_push.namespace_meta_clears`).
     NamespaceMetaClear(&'a [String]),
-    /// #10646 (`G-02` Wave 2A) — signed cross-node cascade rewind intent.
-    RewindIntent(&'a crate::federation::rewind_intent::SignedRewindIntent),
+    /// #10646 (`G-02` Wave 2A) / `#10830` (`SEC-P0-1`) — signed cross-node
+    /// cascade rewind intent plus optional cascade root namespace for outbound
+    /// scoping.
+    RewindIntent(
+        &'a crate::federation::rewind_intent::SignedRewindIntent,
+        Option<&'a str>,
+    ),
     /// #10646 (`G-02` Wave 2A) — signed fleet record-stop actuation.
     FleetRecordStop(&'a crate::federation::rewind_intent::SignedFleetRecordStop),
 }
@@ -137,8 +142,13 @@ async fn broadcast(
         FanoutEffect::NamespaceMetaClear(namespaces) => {
             crate::federation::broadcast_namespace_meta_clear_quorum(fed, namespaces).await
         }
-        FanoutEffect::RewindIntent(intent) => {
-            crate::federation::rewind_intent::broadcast_rewind_intent_quorum(fed, intent).await
+        FanoutEffect::RewindIntent(intent, root_namespace) => {
+            crate::federation::rewind_intent::broadcast_rewind_intent_quorum_scoped(
+                fed,
+                intent,
+                *root_namespace,
+            )
+            .await
         }
         FanoutEffect::FleetRecordStop(stop) => {
             crate::federation::rewind_intent::broadcast_fleet_record_stop_quorum(fed, stop).await
@@ -484,7 +494,7 @@ pub(crate) async fn fanout_effects_into(
     let Some(fed) = app.federation.as_ref().as_ref() else {
         return Ok(());
     };
-    match deliver_batch(fed, effects).await {
+    match deliver_batch(fed, &app.runtime.background_tasks, effects).await {
         Ok(Some(acks)) => {
             stamp_quorum(receipt, fed, acks);
             Ok(())
@@ -502,6 +512,7 @@ pub(crate) async fn fanout_effects_into(
 /// effect is still delivered or DLQ-landed by its own lane.
 async fn deliver_batch(
     fed: &FederationConfig,
+    tracker: &crate::runtime_context::TaskTracker,
     effects: Vec<OwnedEffect>,
 ) -> Result<Option<usize>, QuorumError> {
     if effects.is_empty() {
@@ -511,7 +522,10 @@ async fn deliver_batch(
         .policy
         .ack_timeout
         .saturating_mul(FANOUT_BATCH_DEADLINE_ACK_TIMEOUTS);
-    let driver = tokio::spawn(drive(Arc::new(fed.clone()), effects));
+    // `#10830` (`PERF-P0-4`) — track the detached batch driver on
+    // `AppState::runtime.background_tasks` so graceful shutdown awaits it
+    // instead of abandoning in-flight effects.
+    let driver = tracker.spawn(drive(Arc::new(fed.clone()), effects));
     let out = match tokio::time::timeout(deadline, driver).await {
         Ok(Ok(out)) => out,
         Ok(Err(join_err)) => {

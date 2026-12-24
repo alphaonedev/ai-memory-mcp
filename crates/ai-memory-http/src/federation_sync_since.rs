@@ -347,6 +347,62 @@ async fn read_seq_page(
     })
 }
 
+/// `#10830` (`SEC-P0-1`) — load durable recent `rewind_intents` scoped to the
+/// authenticated peer's `ServeScope` + inbound `allowed` namespace predicate,
+/// plus durable recent `fleet_record_stops`.
+async fn load_scoped_fleet_control(
+    app: &AppState,
+    since: Option<&str>,
+    serve_scope: &crate::federation::outbound_scope_serve::ServeScope,
+    allow_all_legacy: bool,
+    allowed: &(impl Fn(&str) -> bool + ?Sized),
+) -> (
+    Vec<crate::federation::rewind_intent::SignedRewindIntent>,
+    Vec<crate::federation::rewind_intent::SignedFleetRecordStop>,
+) {
+    let (raw_intents, stops) = {
+        #[cfg(feature = "sal-postgres")]
+        if matches!(app.storage_backend, StorageBackend::Postgres)
+            && let Some(pg) = app
+                .store
+                .as_any()
+                .downcast_ref::<crate::store::postgres::PostgresStore>()
+        {
+            let intents =
+                crate::federation::rewind_intent::recent_rewind_intents_pg(pg.pool(), since).await;
+            let stops =
+                crate::federation::rewind_intent::recent_fleet_record_stops_pg(pg.pool(), since)
+                    .await;
+            (intents, stops)
+        } else {
+            let lock = app.db.lock().await;
+            let intents =
+                crate::federation::rewind_intent::recent_rewind_intents_sqlite(&lock.0, since);
+            let stops =
+                crate::federation::rewind_intent::recent_fleet_record_stops_sqlite(&lock.0, since);
+            (intents, stops)
+        }
+        #[cfg(not(feature = "sal-postgres"))]
+        {
+            let lock = app.db.lock().await;
+            let intents =
+                crate::federation::rewind_intent::recent_rewind_intents_sqlite(&lock.0, since);
+            let stops =
+                crate::federation::rewind_intent::recent_fleet_record_stops_sqlite(&lock.0, since);
+            (intents, stops)
+        }
+    };
+    let scoped_intents = raw_intents
+        .into_iter()
+        .filter(|(_, root_ns)| match root_ns.as_deref() {
+            Some(ns) => serve_scope.scope().allows(ns) && allowed(ns),
+            None => serve_scope.scope().is_all() && allow_all_legacy,
+        })
+        .map(|(intent, _)| intent)
+        .collect();
+    (scoped_intents, stops)
+}
+
 pub async fn sync_since(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -633,6 +689,14 @@ pub async fn sync_since(
         let excluded_for_scope_private = after_ns.saturating_sub(filtered.len());
         let earliest_updated_at = filtered.first().map(|m| m.updated_at.clone());
         let latest_updated_at = filtered.last().map(|m| m.updated_at.clone());
+        let (scoped_intents, fleet_stops) = load_scoped_fleet_control(
+            &app,
+            q.since.as_deref(),
+            &serve_scope,
+            allow_all_legacy,
+            &allowed,
+        )
+        .await;
         return (
             StatusCode::OK,
             Json(json!({
@@ -646,8 +710,8 @@ pub async fn sync_since(
                 (crate::federation::pull_seq::NEXT_SEQ): page.next_seq,
                 (crate::federation::pull_seq::SEQ_EPOCH): page.head.epoch,
                 "memories": filtered,
-                (crate::federation::receive_auth::LANE_REWIND_INTENTS): crate::federation::rewind_intent::recent_rewind_intents(q.since.as_deref()),
-                (crate::federation::receive_auth::LANE_FLEET_RECORD_STOPS): crate::federation::rewind_intent::recent_fleet_record_stops(q.since.as_deref()),
+                (crate::federation::receive_auth::LANE_REWIND_INTENTS): scoped_intents,
+                (crate::federation::receive_auth::LANE_FLEET_RECORD_STOPS): fleet_stops,
                 (field_names::EXCLUDED_FOR_SCOPE): excluded,
                 (field_names::EXCLUDED_FOR_SCOPE_PRIVATE): excluded_for_scope_private,
                 (field_names::SCOPE_STATUS): scope_status(allow_all_legacy),
@@ -699,6 +763,14 @@ pub async fn sync_since(
         let excluded_for_scope_private = after_ns.saturating_sub(filtered.len());
         let earliest_updated_at = filtered.first().map(|m| m.updated_at.clone());
         let latest_updated_at = filtered.last().map(|m| m.updated_at.clone());
+        let (scoped_intents, fleet_stops) = load_scoped_fleet_control(
+            &app,
+            q.since.as_deref(),
+            &serve_scope,
+            allow_all_legacy,
+            &allowed,
+        )
+        .await;
         return (
             StatusCode::OK,
             Json(json!({
@@ -709,8 +781,8 @@ pub async fn sync_since(
                 (field_names::LATEST_UPDATED_AT): latest_updated_at,
                 (field_names::NEXT_SINCE): next_since,
                 "memories": filtered,
-                (crate::federation::receive_auth::LANE_REWIND_INTENTS): crate::federation::rewind_intent::recent_rewind_intents(q.since.as_deref()),
-                (crate::federation::receive_auth::LANE_FLEET_RECORD_STOPS): crate::federation::rewind_intent::recent_fleet_record_stops(q.since.as_deref()),
+                (crate::federation::receive_auth::LANE_REWIND_INTENTS): scoped_intents,
+                (crate::federation::receive_auth::LANE_FLEET_RECORD_STOPS): fleet_stops,
                 (field_names::STORAGE_BACKEND): "postgres",
                 (field_names::EXCLUDED_FOR_SCOPE): excluded,
                 (field_names::EXCLUDED_FOR_SCOPE_PRIVATE): excluded_for_scope_private,
@@ -806,6 +878,20 @@ pub async fn sync_since(
     // are additive — no existing caller assertion regresses.
     let earliest_updated_at = mems.first().map(|m| m.updated_at.clone());
     let latest_updated_at = mems.last().map(|m| m.updated_at.clone());
+    let raw_intents =
+        crate::federation::rewind_intent::recent_rewind_intents_sqlite(&lock.0, q.since.as_deref());
+    let scoped_intents: Vec<crate::federation::rewind_intent::SignedRewindIntent> = raw_intents
+        .into_iter()
+        .filter(|(_, root_ns)| match root_ns.as_deref() {
+            Some(ns) => serve_scope.scope().allows(ns) && allowed(ns),
+            None => serve_scope.scope().is_all() && allow_all_legacy,
+        })
+        .map(|(intent, _)| intent)
+        .collect();
+    let fleet_stops = crate::federation::rewind_intent::recent_fleet_record_stops_sqlite(
+        &lock.0,
+        q.since.as_deref(),
+    );
 
     (
         StatusCode::OK,
@@ -817,8 +903,8 @@ pub async fn sync_since(
             (field_names::LATEST_UPDATED_AT): latest_updated_at,
             (field_names::NEXT_SINCE): next_since,
             "memories": mems,
-            (crate::federation::receive_auth::LANE_REWIND_INTENTS): crate::federation::rewind_intent::recent_rewind_intents(q.since.as_deref()),
-            (crate::federation::receive_auth::LANE_FLEET_RECORD_STOPS): crate::federation::rewind_intent::recent_fleet_record_stops(q.since.as_deref()),
+            (crate::federation::receive_auth::LANE_REWIND_INTENTS): scoped_intents,
+            (crate::federation::receive_auth::LANE_FLEET_RECORD_STOPS): fleet_stops,
             (field_names::EXCLUDED_FOR_SCOPE): excluded,
             (field_names::EXCLUDED_FOR_SCOPE_PRIVATE): excluded_for_scope_private,
             (field_names::SCOPE_STATUS): scope_status(allow_all_legacy),
