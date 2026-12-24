@@ -1010,7 +1010,9 @@ CENSUS_ALLOWLIST = {
     'evidence/prep.py': (('__import__(non-constant)', 'spec_from_file_location'), REASON_LEFT_TO_9857),
     'evidence/run_cert.py': (('__import__(non-constant)',), REASON_POSIX_REEXEC),
     'regen-cloud-init-token-allow.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
+    'release/sync_release_docs.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
     'render-a2a-integration.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
+    'soak/run_100_agent_soak.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
     'test/failure_injection.py': (('spec_from_file_location',), REASON_TEST_MODULE),
     'test/mutation_sweep_release_features.py': (
         ('import check_release_features', 'spec_from_file_location', 'sys.path.insert'), REASON_TEST_MODULE),

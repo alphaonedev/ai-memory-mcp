@@ -375,8 +375,6 @@ YAML_EXEMPT_LINES = {
     ('workflows/release-shape.yml', 'release-shape', 'Start a TLS PostgreSQL service (throwaway CA, hostssl-only)', 'echo "::add-mask::$pw"'): (1, 'add-mask must carry the generated password raw: an escaped copy would mask a different string'),
     ('workflows/release.yml', 'copr', 'Build source RPM', 'echo "::error::${ASSET}.sha256 does not contain a valid SHA-256 digest"'): (1, YAML_PR4_REASON),
     ('workflows/release.yml', 'copr', 'Build source RPM', 'echo "::error::checksum mismatch for ${ASSET} (published ${EXPECTED}, downloaded ${ACTUAL}) - refusing to build an SRPM"'): (1, YAML_PR4_REASON),
-    ('workflows/release.yml', 'crates-io', 'Publish to crates.io (with retry)', 'echo "::notice::crates.io publish succeeded on attempt $attempt"'): (1, YAML_PR4_REASON),
-    ('workflows/release.yml', 'crates-io', 'Publish to crates.io (with retry)', 'echo "::warning::crates.io publish failed on attempt $attempt — retrying after 30s"'): (1, YAML_PR4_REASON),
     ('workflows/release.yml', 'homebrew', 'Verify release assets and pin SHA256', 'echo "::error::${ASSET}.sha256 does not contain a valid SHA-256 digest"'): (1, YAML_PR4_REASON),
     ('workflows/release.yml', 'homebrew', 'Verify release assets and pin SHA256', 'echo "::error::checksum mismatch for ${ASSET} (published ${EXPECTED}, downloaded ${ACTUAL}) - refusing to mint a Homebrew formula"'): (1, YAML_PR4_REASON),
     ('workflows/release.yml', 'mobile-android', 'Build .so for each ABI', 'echo "::group::cargo build --target $TARGET ($ABI)"'): (1, YAML_PR4_REASON),

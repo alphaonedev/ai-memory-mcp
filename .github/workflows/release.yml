@@ -1027,37 +1027,37 @@ jobs:
             published=0
             for attempt in 1 2 3 4 5 6; do
               if output=$(cargo publish -p "$pkg" --locked 2>&1); then
-                echo "::notice::crates.io: published ${pkg}@${ver} on attempt ${attempt}"
+                echo "crates.io: published ${pkg}@${ver} on attempt ${attempt}"
                 echo "$output" | tail -15
                 published=1
                 break
               fi
               echo "$output" | tail -25
               if echo "$output" | grep -q "already exists\|crate version .* is already uploaded"; then
-                echo "::notice::crates.io: ${pkg}@${ver} already published (idempotent)"
+                echo "crates.io: ${pkg}@${ver} already published (idempotent)"
                 published=1
                 break
               fi
               if echo "$output" | grep -qiE "status 429|too many new crates|Please try again after"; then
-                echo "::warning::crates.io rate limit hit on ${pkg}@${ver} — waiting 615s before retry"
+                echo "crates.io: rate limit hit on ${pkg}@${ver} — waiting 615s before retry"
                 sleep 615
                 continue
               fi
               transient_failures=$((transient_failures + 1))
               if [ "$transient_failures" -lt 3 ]; then
-                echo "::warning::crates.io publish of ${pkg}@${ver} failed (attempt ${attempt}) — retrying after 30s"
+                echo "crates.io: publish of ${pkg}@${ver} failed (attempt ${attempt}) — retrying after 30s"
                 sleep 30
                 continue
               fi
-              echo "::error::crates.io publish of ${pkg}@${ver} failed after 3 transient errors"
+              echo "crates.io: ERROR publish of ${pkg}@${ver} failed after 3 transient errors"
               exit 1
             done
             if [ "$published" -ne 1 ]; then
-              echo "::error::crates.io publish of ${pkg}@${ver} exhausted retry attempts"
+              echo "crates.io: ERROR publish of ${pkg}@${ver} exhausted retry attempts"
               exit 1
             fi
           done
-          echo "::notice::crates.io: all 14/14 workspace crates verified published at ${ver}"
+          echo "crates.io: all 14/14 workspace crates verified published at ${ver}"
 
   # --------------------------------------------------------------------
   # Homebrew tap formula update (stable releases only).

@@ -53,6 +53,45 @@ from typing import Any
 import urllib.parse
 import uuid
 
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+WA_PROG = "run_100_agent_soak"
+WA_RELATIVE_PATH = "../ci/workflow_annotation.py"
+WA_REQUIRED = ("err", "out")
+WA_EXIT_LOAD_REFUSED = 3
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=run_100_agent_soak refused::run_100_agent_soak: refused: shared module"
+          " workflow_annotation.py next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
+
 EXIT_OK = 0
 EXIT_GATE_FAIL = 1
 EXIT_USAGE = 2
@@ -1415,7 +1454,7 @@ def run_self_test(work_dir_raw: str) -> int:
             report_md=str(work_dir / "self-test-report.md"),
         )
         report = run_soak(ns)
-        print(render_markdown_report(report), end="")
+        wa.out(render_markdown_report(report), end="")
         return EXIT_OK if report["gates"]["passed"] else EXIT_GATE_FAIL
     finally:
         server.shutdown()
@@ -1486,9 +1525,9 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--base-url is required unless --self-test is set")
         report = run_soak(args)
     except ValueError as exc:
-        print(f"soak harness usage error: {exc}", file=sys.stderr)
+        wa.err(f"soak harness usage error: {exc}")
         return EXIT_USAGE
-    print(render_markdown_report(report), end="")
+    wa.out(render_markdown_report(report), end="")
     return EXIT_OK if report["gates"]["passed"] else EXIT_GATE_FAIL
 
 

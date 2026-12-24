@@ -20,6 +20,45 @@ import re
 import sys
 from dataclasses import dataclass
 
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+WA_PROG = "sync_release_docs"
+WA_RELATIVE_PATH = "../ci/workflow_annotation.py"
+WA_REQUIRED = ("err", "out")
+WA_EXIT_LOAD_REFUSED = 3
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=sync_release_docs refused::sync_release_docs: refused: shared module"
+          " workflow_annotation.py next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
+
 SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
 # Lines matching these historical markers are NEVER rewritten by --apply
@@ -453,7 +492,7 @@ def main(argv: list[str] | None = None) -> int:
     repo_root = args.repo_root.resolve()
     target_ver = args.version or read_cargo_version(repo_root)
     if not SEMVER_RE.match(target_ver):
-        print(f"ERROR: invalid --version {target_ver!r}", file=sys.stderr)
+        wa.err(f"ERROR: invalid --version {target_ver!r}")
         return 2
     patch_label = args.patch_label or default_patch_label(target_ver)
 
@@ -467,7 +506,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if args.apply:
-        print(f"sync_release_docs: updated {changed} file(s) ({len(findings)} marker(s)) for v{target_ver} ({patch_label})")
+        wa.out(f"sync_release_docs: updated {changed} file(s) ({len(findings)} marker(s)) for v{target_ver} ({patch_label})")
         # Re-run check immediately to report any remaining manual items (e.g. whats-new section)
         remaining, _ = run(
             repo_root=repo_root,
@@ -478,20 +517,20 @@ def main(argv: list[str] | None = None) -> int:
             docs_only=args.docs_only,
         )
         if remaining:
-            print(f"Remaining manual drift items ({len(remaining)}):")
+            wa.out(f"Remaining manual drift items ({len(remaining)}):")
             for f in remaining:
-                print(f"  {f.rel_path}:{f.line_no} [{f.rule}] {f.snippet}")
+                wa.out(f"  {f.rel_path}:{f.line_no} [{f.rule}] {f.snippet}")
             return 1
-        print(f"PASS: 0 current-release docs drift items remaining for v{target_ver}")
+        wa.out(f"PASS: 0 current-release docs drift items remaining for v{target_ver}")
         return 0
 
     if findings:
-        print(f"FAIL: {len(findings)} release-docs drift item(s) found for v{target_ver} ({patch_label}):")
+        wa.out(f"FAIL: {len(findings)} release-docs drift item(s) found for v{target_ver} ({patch_label}):")
         for f in findings:
-            print(f"  {f.rel_path}:{f.line_no} [{f.rule}] {f.snippet}")
+            wa.out(f"  {f.rel_path}:{f.line_no} [{f.rule}] {f.snippet}")
         return 1
 
-    print(f"PASS: 0 release-docs drift items for v{target_ver} ({patch_label})")
+    wa.out(f"PASS: 0 release-docs drift items for v{target_ver} ({patch_label})")
     return 0
 
 

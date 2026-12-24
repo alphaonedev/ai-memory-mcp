@@ -306,7 +306,11 @@ class TestSoakHarness(unittest.TestCase):
 
     def test_child_process_tracker_detects_live_spawn(self) -> None:
         tracker = soak.ChildProcessTracker()
-        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(5)"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         try:
             tracker.register(proc.pid)
             self.assertIn(proc.pid, tracker.find_leaked())
