@@ -51,6 +51,43 @@ impl PostgresStore {
             pg_admission_viewer(ctx),
         )
         .await?;
+        // #10830 (`STD2-NHI-P0-1`) — parity with SQLite `insert_inner`: under
+        // `cap_non_operator_writes`, refuse a non-operator `on_conflict=merge`
+        // content replacement over an already corroborated or elevated
+        // (`Tier::Long` / above-cap priority or confidence) row so SQL
+        // `GREATEST()` / sticky-`long` cannot launder new uncorroborated text
+        // into elevated caps.
+        if let Some(ref holder) = store_verdict.holder
+            && holder.content != memory.content
+        {
+            let corrob_policy = ai_memory_sal::sal_signals::active_corroboration_config();
+            let is_operator = ctx.bypass_visibility
+                || ai_memory_security::identity::is_admin_agent(&ctx.agent_id);
+            if corrob_policy.cap_non_operator_writes && !is_operator {
+                let existing_probe = Memory {
+                    title: memory.title.clone(),
+                    content: holder.content.clone(),
+                    metadata: holder.metadata.clone(),
+                    valid_from: holder.valid_from.clone(),
+                    valid_until: holder.valid_until.clone(),
+                    ..Memory::default()
+                };
+                let existing_corroborated =
+                    ai_memory_sal::sal_signals::corroboration_status_for_memory(&existing_probe)
+                        .is_some_and(
+                        ai_memory_sal::sal_signals::CorroborationStatus::is_corroborated_or_higher,
+                    );
+                let existing_elevated = existing_corroborated
+                    || holder.tier == Tier::Long
+                    || holder.priority > corrob_policy.non_operator_max_priority
+                    || holder.confidence > corrob_policy.non_operator_max_confidence;
+                if existing_elevated {
+                    return Err(StoreError::Conflict {
+                        id: holder.id.clone(),
+                    });
+                }
+            }
+        }
         let prior_version = store_verdict.prior_version;
 
         // Upsert contract matches SQLite: `ON CONFLICT (title, namespace)`.

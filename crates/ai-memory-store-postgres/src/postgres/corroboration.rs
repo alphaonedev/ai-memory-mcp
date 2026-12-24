@@ -27,10 +27,11 @@ use super::{
 };
 use ai_memory_core::models::{AttestLevel, LifecycleState, MemoryLinkRelation};
 use ai_memory_sal::sal_signals::{
-    CorroborateInput, CorroborationError, CorroborationOutcome, CorroborationRecord,
-    ResolvedCorroborationConfig, collect_corroboration_author_identities,
+    CorroborateInput, CorroborationError, CorroborationKeyBindings, CorroborationOutcome,
+    CorroborationRecord, ResolvedCorroborationConfig, collect_corroboration_author_identities,
     corroboration_audit_payload, corroboration_content_sha256, corroboration_now,
-    lifecycle_allows_corroboration, normalize_model_family, validate_corroborate_input,
+    lifecycle_allows_corroboration, normalize_model_family, pubkey_b64_sha256,
+    validate_corroborate_input,
 };
 use serde_json::{Value, json};
 use sqlx::Row as _;
@@ -147,11 +148,15 @@ impl PostgresStore {
         let provenance_authors = collect_corroboration_author_identities(&meta_val);
 
         // #10830 (`STD2-NHI-P0-1`) — derive BOTH author and corroborator model
-        // families strictly from attested `model_attestations` rows (never
-        // trusting caller-supplied `input.model_family` or unattested
-        // `metadata.model_family`).
-        let author_enrolled: Option<String> = if let Some(aid) = author_id.as_deref() {
-            sqlx::query_scalar(
+        // families strictly from per-agent `model_attestations` rows (never
+        // trusting caller-supplied `input.model_family`, unattested
+        // `metadata.model_family`, or a global `model_family` fallback).
+        let attested_author_model: Option<String> = if let Some(aid) = author_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            sqlx::query_scalar::<_, String>(
                 "SELECT model_family FROM model_attestations \
                  WHERE LOWER(agent_id) = LOWER($1) AND agent_id <> '' \
                  ORDER BY created_at DESC, id DESC LIMIT 1",
@@ -160,27 +165,11 @@ impl PostgresStore {
             .fetch_optional(&mut *tx)
             .await
             .map_err(|e| CorroborationError::Storage(e.to_string()))?
-        } else {
-            None
-        };
-        let author_loader_attested: Option<String> = if author_enrolled.is_none()
-            && let Some(cand) = ai_memory_sal::sal_reflect::attested_family_candidate(&meta_val)
-        {
-            let exists: Option<i32> = sqlx::query_scalar(
-                "SELECT 1 FROM model_attestations WHERE model_family = $1 LIMIT 1",
-            )
-            .bind(&cand)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| CorroborationError::Storage(e.to_string()))?;
-            exists.map(|_| cand)
-        } else {
-            None
-        };
-        let attested_author_model = author_enrolled
-            .or(author_loader_attested)
             .as_deref()
-            .and_then(normalize_model_family);
+            .and_then(normalize_model_family)
+        } else {
+            None
+        };
 
         let attested_writer_model: Option<String> = sqlx::query_scalar::<_, String>(
             "SELECT model_family FROM model_attestations \
@@ -193,6 +182,25 @@ impl PostgresStore {
         .map_err(|e| CorroborationError::Storage(e.to_string()))?
         .as_deref()
         .and_then(normalize_model_family);
+
+        // #10830 (`STD2-NHI-P0-1`) — resolve active Ed25519 pubkey hashes for
+        // writer, author/provenance authors, and prior corroborators inside
+        // the `FOR UPDATE` transaction so two `agent_id`s sharing one key
+        // cannot self- or duplicate-corroborate.
+        let writer_pubkeys = resolve_agent_pubkey_hashes_pg(&mut tx, &writer_id).await?;
+        let mut author_pubkeys = Vec::new();
+        if let Some(aid) = author_id.as_deref() {
+            extend_unique_hashes_pg(
+                &mut author_pubkeys,
+                resolve_agent_pubkey_hashes_pg(&mut tx, aid).await?,
+            );
+        }
+        for pa in &provenance_authors {
+            extend_unique_hashes_pg(
+                &mut author_pubkeys,
+                resolve_agent_pubkey_hashes_pg(&mut tx, pa).await?,
+            );
+        }
 
         let has_unresolved_contradictions: bool = sqlx::query_scalar(
             "SELECT EXISTS( \
@@ -228,9 +236,28 @@ impl PostgresStore {
             Some(&current_sha),
             has_unresolved_contradictions,
         );
+        let mut prior_writer_pubkeys = Vec::new();
+        for prior_w in &record.distinct_writers {
+            if author_id
+                .as_deref()
+                .is_some_and(|a| a.trim().eq_ignore_ascii_case(prior_w.trim()))
+            {
+                continue;
+            }
+            extend_unique_hashes_pg(
+                &mut prior_writer_pubkeys,
+                resolve_agent_pubkey_hashes_pg(&mut tx, prior_w).await?,
+            );
+        }
+        let key_bindings = CorroborationKeyBindings {
+            writer_pubkeys: &writer_pubkeys,
+            author_pubkeys: &author_pubkeys,
+            prior_writer_pubkeys: &prior_writer_pubkeys,
+        };
         let (previous_status, new_status) = record.apply_with_context(
             author_id.as_deref(),
             &provenance_authors,
+            key_bindings,
             &writer_id,
             attested_writer_model.clone(),
             evidence,
@@ -339,4 +366,68 @@ impl PostgresStore {
             record,
         })
     }
+}
+
+fn extend_unique_hashes_pg(dst: &mut Vec<String>, src: Vec<String>) {
+    for h in src {
+        if !h.is_empty() && !dst.iter().any(|existing| existing.eq_ignore_ascii_case(&h)) {
+            dst.push(h);
+        }
+    }
+}
+
+/// Resolve SHA-256 hashes of all currently active Ed25519 public keys bound to
+/// `agent_id` on PostgreSQL across `agent_pubkey_history` (open versions) and
+/// the `_agents` registration row (`metadata.agent_pubkey`).
+async fn resolve_agent_pubkey_hashes_pg(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    agent_id: &str,
+) -> Result<Vec<String>, CorroborationError> {
+    let trimmed = agent_id.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut hashes = Vec::new();
+    let mut push_pubkey = |raw: &str| {
+        let canonical = ai_memory_security::identity::keypair::canonical_public_base64(raw)
+            .unwrap_or_else(|_| raw.trim().to_string());
+        if !canonical.is_empty() {
+            let h = pubkey_b64_sha256(&canonical);
+            if !hashes.iter().any(|e: &String| e.eq_ignore_ascii_case(&h)) {
+                hashes.push(h);
+            }
+        }
+    };
+
+    let hist_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT pubkey_b64 FROM agent_pubkey_history \
+         WHERE LOWER(agent_id) = LOWER($1) AND superseded_at IS NULL",
+    )
+    .bind(trimmed)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| CorroborationError::Storage(e.to_string()))?;
+    for pk in hist_keys {
+        push_pubkey(&pk);
+    }
+
+    let reg_title = ai_memory_core::models::agent_registration_title(trimmed);
+    let flat_meta: Option<Value> = sqlx::query_scalar(
+        "SELECT metadata FROM memories \
+         WHERE namespace = $1 AND LOWER(title) = LOWER($2) LIMIT 1",
+    )
+    .bind(ai_memory_core::models::AGENTS_NAMESPACE)
+    .bind(&reg_title)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| CorroborationError::Storage(e.to_string()))?;
+    if let Some(meta) = flat_meta
+        && let Some(pk) = meta
+            .get(ai_memory_core::models::field_names::AGENT_PUBKEY)
+            .and_then(Value::as_str)
+    {
+        push_pubkey(pk);
+    }
+
+    Ok(hashes)
 }

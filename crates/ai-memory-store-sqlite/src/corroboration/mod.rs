@@ -61,8 +61,9 @@ pub use crate::store::sal_signals::{
 
 pub use crate::store::sal_signals::caller_can_read_for_corroboration;
 pub use crate::store::sal_signals::{
-    collect_corroboration_author_identities, corroboration_audit_payload,
-    corroboration_content_sha256, parse_model_family, reset_corroboration_metadata_for_mutation,
+    CorroborationKeyBindings, collect_corroboration_author_identities, corroboration_audit_payload,
+    corroboration_content_sha256, corroboration_status_for_memory, parse_model_family,
+    preserve_corroboration_metadata, pubkey_b64_sha256, reset_corroboration_metadata_for_mutation,
     validate_corroborate_input,
 };
 
@@ -87,22 +88,6 @@ pub use crate::store::sal_signals::lifecycle_allows_corroboration;
 pub fn strip_caller_corroboration_metadata(metadata: &mut Value) {
     if let Some(obj) = metadata.as_object_mut() {
         obj.remove(CORROBORATION_METADATA_KEY);
-    }
-}
-
-/// Preserve the authoritative stored `metadata.corroboration` across a
-/// caller-initiated update so a caller cannot overwrite corroboration state via
-/// `PUT /memories/{id}` or `memory_update`.
-pub fn preserve_corroboration_metadata(existing: &Value, incoming: &mut Value) {
-    if let Some(obj) = incoming.as_object_mut() {
-        match existing.get(CORROBORATION_METADATA_KEY) {
-            Some(stored) => {
-                obj.insert(CORROBORATION_METADATA_KEY.to_string(), stored.clone());
-            }
-            None => {
-                obj.remove(CORROBORATION_METADATA_KEY);
-            }
-        }
     }
 }
 
@@ -261,7 +246,7 @@ pub fn apply_update_corroboration_policy_with_mutation(
     let existing = existing_metadata.unwrap_or(&empty);
 
     if substantive_change {
-        let sha = new_content_sha256.unwrap_or_default();
+        let sha = new_content_sha256.clone().unwrap_or_default();
         let had_corroboration = existing.get(CORROBORATION_METADATA_KEY).is_some()
             || incoming_metadata
                 .as_ref()
@@ -296,7 +281,18 @@ pub fn apply_update_corroboration_policy_with_mutation(
         outcome.priority_capped = true;
     }
     if matches!(tier, Some(Tier::Long)) {
+        let hash_matches = match (
+            existing_metadata
+                .and_then(|m| m.get(CORROBORATION_METADATA_KEY))
+                .and_then(|c| c.get("content_sha256"))
+                .and_then(Value::as_str),
+            new_content_sha256.as_deref(),
+        ) {
+            (Some(stored), Some(cur)) => stored == cur,
+            _ => true,
+        };
         let already_corroborated = !substantive_change
+            && hash_matches
             && existing_metadata
                 .and_then(corroboration_status_from_metadata)
                 .is_some_and(CorroborationStatus::is_corroborated_or_higher);
@@ -467,16 +463,17 @@ pub fn corroborate_sqlite(
         let provenance_authors = collect_corroboration_author_identities(&meta_val);
 
         // #10830 (`STD2-NHI-P0-1`) — derive BOTH author and corroborator model
-        // families strictly from attested/enrolled `model_attestations` rows
-        // (or `loader_observed` backed by `model_attestations`), NEVER from
-        // caller-supplied `input.model_family` or unattested `metadata.model_family`.
-        let attested_author_model = match author_id.as_deref() {
+        // families strictly from per-agent `model_attestations` rows, NEVER
+        // trusting caller-supplied `input.model_family`, unattested
+        // `metadata.model_family`, or a global `model_family` fallback.
+        let attested_author_model = match author_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             Some(aid) => crate::storage::model_attest::attested_family_for_agent(conn, aid)?,
             None => None,
         }
-        .or(crate::storage::model_attest::attested_family_of(
-            conn, &meta_val,
-        )?)
         .as_deref()
         .and_then(normalize_model_family);
 
@@ -484,6 +481,25 @@ pub fn corroborate_sqlite(
             crate::storage::model_attest::attested_family_for_agent(conn, &writer_id)?
                 .as_deref()
                 .and_then(normalize_model_family);
+
+        // #10830 (`STD2-NHI-P0-1`) — resolve active Ed25519 pubkey hashes for
+        // writer, author/provenance authors, and prior corroborators inside
+        // the write lock so two `agent_id`s sharing one key cannot self- or
+        // duplicate-corroborate.
+        let writer_pubkeys = resolve_agent_pubkey_hashes_sqlite(conn, &writer_id)?;
+        let mut author_pubkeys = Vec::new();
+        if let Some(aid) = author_id.as_deref() {
+            extend_unique_hashes(
+                &mut author_pubkeys,
+                resolve_agent_pubkey_hashes_sqlite(conn, aid)?,
+            );
+        }
+        for pa in &provenance_authors {
+            extend_unique_hashes(
+                &mut author_pubkeys,
+                resolve_agent_pubkey_hashes_sqlite(conn, pa)?,
+            );
+        }
 
         // #10830 (`STD2-NHI-P0-1`) — block `Established` while any unresolved
         // `contradicts` edge points to/from a live opposing memory.
@@ -525,9 +541,28 @@ pub fn corroborate_sqlite(
             Some(&current_sha),
             has_unresolved_contradictions,
         );
+        let mut prior_writer_pubkeys = Vec::new();
+        for prior_w in &record.distinct_writers {
+            if author_id
+                .as_deref()
+                .is_some_and(|a| a.trim().eq_ignore_ascii_case(prior_w.trim()))
+            {
+                continue;
+            }
+            extend_unique_hashes(
+                &mut prior_writer_pubkeys,
+                resolve_agent_pubkey_hashes_sqlite(conn, prior_w)?,
+            );
+        }
+        let key_bindings = CorroborationKeyBindings {
+            writer_pubkeys: &writer_pubkeys,
+            author_pubkeys: &author_pubkeys,
+            prior_writer_pubkeys: &prior_writer_pubkeys,
+        };
         let (previous_status, new_status) = match record.apply_with_context(
             author_id.as_deref(),
             &provenance_authors,
+            key_bindings,
             &writer_id,
             attested_writer_model.clone(),
             evidence.clone(),
@@ -628,6 +663,69 @@ pub fn corroborate_sqlite(
     let (outcome, anchor) = tx_result.map_err(|e| CorroborationError::Storage(e.to_string()))?;
     anchor.emit_after_commit();
     Ok(outcome)
+}
+
+fn extend_unique_hashes(dst: &mut Vec<String>, src: Vec<String>) {
+    for h in src {
+        if !h.is_empty() && !dst.iter().any(|existing| existing.eq_ignore_ascii_case(&h)) {
+            dst.push(h);
+        }
+    }
+}
+
+/// Resolve SHA-256 hashes of all currently active Ed25519 public keys bound to
+/// `agent_id` across both `agent_pubkey_history` (open versions) and the
+/// `_agents` registration row (`metadata.agent_pubkey`).
+fn resolve_agent_pubkey_hashes_sqlite(
+    conn: &rusqlite::Connection,
+    agent_id: &str,
+) -> anyhow::Result<Vec<String>> {
+    use rusqlite::OptionalExtension as _;
+
+    let trimmed = agent_id.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut hashes = Vec::new();
+    let mut push_pubkey = |raw: &str| {
+        let canonical = crate::identity::keypair::canonical_public_base64(raw)
+            .unwrap_or_else(|_| raw.trim().to_string());
+        if !canonical.is_empty() {
+            let h = pubkey_b64_sha256(&canonical);
+            if !hashes.iter().any(|e: &String| e.eq_ignore_ascii_case(&h)) {
+                hashes.push(h);
+            }
+        }
+    };
+
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT pubkey_b64 FROM agent_pubkey_history \
+         WHERE LOWER(agent_id) = LOWER(?1) AND superseded_at IS NULL",
+    ) {
+        let rows = stmt.query_map(rusqlite::params![trimmed], |r| r.get::<_, String>(0))?;
+        for r in rows {
+            push_pubkey(&r?);
+        }
+    }
+
+    let reg_title = crate::models::agent_registration_title(trimmed);
+    let flat_meta: Option<String> = conn
+        .query_row(
+            "SELECT metadata FROM memories WHERE namespace = ?1 AND LOWER(title) = LOWER(?2) LIMIT 1",
+            rusqlite::params![crate::models::AGENTS_NAMESPACE, &reg_title],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(raw_meta) = flat_meta
+        && let Ok(val) = serde_json::from_str::<Value>(&raw_meta)
+        && let Some(pk) = val
+            .get(crate::models::field_names::AGENT_PUBKEY)
+            .and_then(Value::as_str)
+    {
+        push_pubkey(pk);
+    }
+
+    Ok(hashes)
 }
 
 #[cfg(test)]

@@ -236,8 +236,11 @@ pub const IMPORT_QUARANTINE_REASON_UNVERIFIED: &str = "import_unverified";
 pub fn normalise_import_overlay(mem: &mut crate::models::Memory, preserve_overlay: bool) -> bool {
     let mut stripped_corroboration = false;
     if let Some(obj) = mem.metadata.as_object_mut() {
-        stripped_corroboration = obj
+        stripped_corroboration |= obj
             .remove(crate::models::config_section_types::CORROBORATION_METADATA_KEY)
+            .is_some();
+        stripped_corroboration |= obj
+            .remove(crate::identity::META_KEY_MODEL_FAMILY_ATTEST)
             .is_some();
     }
     if preserve_overlay {

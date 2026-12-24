@@ -188,10 +188,10 @@ pub use attest_and_clock::{
 use attest_and_clock::{attest_rank, parse_version_vector};
 use node_local_overlay::max_opt_string;
 pub use node_local_overlay::{
-    NODE_LOCAL_LIFECYCLE_STATES, NODE_LOCAL_METADATA_KEYS, is_node_local_lifecycle,
-    lifecycle_local_taint_wins_case, merge_lifecycle_local_taint_wins,
-    normalise_inbound_node_local_overlay, pg_node_local_overlay, pg_title_slot_newer_metadata,
-    sqlite_title_slot_newer_metadata,
+    NODE_LOCAL_LIFECYCLE_STATES, NODE_LOCAL_METADATA_KEYS, corroboration_content_sha256,
+    is_node_local_lifecycle, lifecycle_local_taint_wins_case, merge_lifecycle_local_taint_wins,
+    normalise_inbound_node_local_overlay, pg_merge_inbound_node_local_overlay,
+    pg_node_local_overlay, pg_title_slot_newer_metadata, sqlite_title_slot_newer_metadata,
 };
 
 /// Delegate a #224 max-merged counter field to the [`PnCounter`] lattice
@@ -585,7 +585,7 @@ pub fn merge_memory(local: &Memory, remote: &Memory) -> Memory {
         clocked = resolve_clocked_fields(local, remote, true);
     }
     let ClockedFields {
-        metadata,
+        mut metadata,
         valid_until,
         entity_id,
         persona_version,
@@ -595,6 +595,71 @@ pub fn merge_memory(local: &Memory, remote: &Memory) -> Memory {
         confidence_signals,
         confidence_decayed_at,
     } = clocked;
+
+    let merged_valid_from = local.valid_from.clone();
+    let merged_title = lww(local, remote, &local.title, &remote.title);
+    let merged_content = lww(local, remote, &local.content, &remote.content);
+    let merged_version = merge_counter(local.version, remote.version);
+
+    // #10830 (`STD2-NHI-P0-1`) — `NODE_LOCAL_METADATA_KEYS` prevents adopting
+    // wire `corroboration`, but if a newer remote changed `(title, content,
+    // valid_until)` relative to `local`, we must NOT blindly keep `local`'s
+    // prior `Corroborated`/`Established` record bound to the old text. Reset
+    // `metadata.corroboration` to `Asserted` bound to the new `content_sha256`.
+    let local_vu_canon = crate::validate::canonical_valid_time_opt(local.valid_until.as_deref());
+    let merged_vu_canon = crate::validate::canonical_valid_time_opt(valid_until.as_deref());
+    let substantive_changed = merged_title != local.title
+        || merged_content != local.content
+        || merged_vu_canon != local_vu_canon;
+    if substantive_changed {
+        let corrob_key = crate::models::config_section_types::CORROBORATION_METADATA_KEY;
+        if let Some(obj) = metadata.as_object_mut()
+            && let Some(prev) = obj.get(corrob_key).cloned()
+        {
+            let author = obj
+                .get(param_names::AGENT_ID)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let required = prev
+                .get("required_corroboration")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(2)
+                .clamp(2, 16);
+            let discount = prev
+                .get("same_model_family_discount")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite())
+                .map_or(0.5, |v| v.clamp(0.0, 1.0));
+            let (distinct_writers, effective_weight): (Vec<String>, f64) = match author {
+                Some(a) => (vec![a], 1.0),
+                None => (Vec::new(), 0.0),
+            };
+            let new_sha = corroboration_content_sha256(
+                &merged_title,
+                &merged_content,
+                merged_valid_from.as_deref(),
+                valid_until.as_deref(),
+            );
+            obj.insert(
+                corrob_key.to_string(),
+                serde_json::json!({
+                    "status": "asserted",
+                    "distinct_writers": distinct_writers,
+                    "distinct_model_families": [],
+                    "required_corroboration": required,
+                    "effective_weight": effective_weight,
+                    "same_model_family_discount": discount,
+                    "operator_endorsed": false,
+                    "corroborations": [],
+                    "content_sha256": new_sha,
+                    "content_version": merged_version,
+                }),
+            );
+        }
+    }
 
     Memory {
         // `id` — equality (precondition above). Both args share it; take
@@ -618,16 +683,16 @@ pub fn merge_memory(local: &Memory, remote: &Memory) -> Memory {
         // receiver would keep returning the closed claim as still-asserted).
         // Present beats absent, so a close is sticky against a stale remote
         // reopen-to-`None`; #4031 — with the close's OWN clock.
-        valid_from: local.valid_from.clone(),
+        valid_from: merged_valid_from,
         valid_until,
         // `tier` — max durability (short < mid < long); never downgrade.
         tier: merge_tier(&local.tier, &remote.tier),
         // `namespace` — LWW by updated_at (tiebreak id).
         namespace: lww(local, remote, &local.namespace, &remote.namespace),
         // `title` — LWW by updated_at.
-        title: lww(local, remote, &local.title, &remote.title),
+        title: merged_title,
         // `content` — LWW by updated_at.
-        content: lww(local, remote, &local.content, &remote.content),
+        content: merged_content,
         // `tags` — union (dedup, stable local-first order).
         tags: merge_tags(&local.tags, &remote.tags),
         // `priority` — max (PN-Counter).
@@ -684,7 +749,7 @@ pub fn merge_memory(local: &Memory, remote: &Memory) -> Memory {
         confidence_decayed_at,
         // #224: version not in design table — max (PN-Counter; monotonic
         // optimistic-concurrency counter; never roll backwards).
-        version: merge_counter(local.version, remote.version),
+        version: merged_version,
         // Boids item 3 R2.1 (#3266 / #3750 / #3905, vote `4d3ea1c5`, ruling
         // variant B): LWW for ordinary states (tombstoned included), but a
         // LOCAL contaminated / quarantined overlay is never replaced and a

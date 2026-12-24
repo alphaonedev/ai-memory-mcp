@@ -248,7 +248,9 @@ pub fn update_with_archive_on_supersede(
             );
         }
         // #10830 (`STD2-NHI-P0-1`) — a superseding row carrying changed title
-        // or content cannot inherit the archived row's prior corroboration.
+        // or content cannot inherit the archived row's prior corroboration; a
+        // metadata-only supersede preserves the locked row's corroboration and
+        // never adopts caller-forged `corroboration` or `loader_observed`.
         if new_title != existing.title || new_content != existing.content {
             let new_sha = crate::corroboration::corroboration_content_sha256(
                 &new_title,
@@ -263,7 +265,13 @@ pub fn update_with_archive_on_supersede(
                 new_sha,
                 Some(1),
             );
+        } else {
+            crate::corroboration::preserve_corroboration_metadata(
+                &existing.metadata,
+                &mut new_metadata,
+            );
         }
+        crate::identity::downgrade_loader_attest_on_caller_mutation(&mut new_metadata);
         // #3420 — the SUPERSEDING row is a FRESH row: new id and, below, a fresh
         // `created_at` (= `now`). `created_at` is inside the signed
         // `SignableWrite` envelope, so a carried `write_signature` can NEVER

@@ -170,30 +170,28 @@ async fn update_memory_write(
         // corroboration to `Asserted` on any title/content/valid_until mutation.
         let is_operator =
             crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &ctx.agent_id);
-        let (substantive_change, new_sha, next_ver) = match existing_for_quota.as_ref() {
+        let (substantive_change, eff_sha, next_ver) = match existing_for_quota.as_ref() {
             Some(existing) => {
                 let eff_title = patch.title.as_deref().unwrap_or(existing.title.as_str());
                 let eff_content = patch
                     .content
                     .as_deref()
                     .unwrap_or(existing.content.as_str());
-                let eff_valid_until = patch
-                    .valid_until
-                    .as_deref()
-                    .or(existing.valid_until.as_deref());
+                let cur_vu_canon =
+                    crate::validate::canonical_valid_time_opt(existing.valid_until.as_deref());
+                let patch_vu_canon =
+                    crate::validate::canonical_valid_time_opt(patch.valid_until.as_deref());
+                let eff_valid_until = patch_vu_canon.as_deref().or(cur_vu_canon.as_deref());
                 let changed = eff_title != existing.title
                     || eff_content != existing.content
-                    || (patch.valid_until.is_some()
-                        && eff_valid_until != existing.valid_until.as_deref());
-                let sha = changed.then(|| {
-                    crate::corroboration::corroboration_content_sha256(
-                        eff_title,
-                        eff_content,
-                        existing.valid_from.as_deref(),
-                        eff_valid_until,
-                    )
-                });
-                (changed, sha, Some(existing.version.saturating_add(1)))
+                    || (patch_vu_canon.is_some() && patch_vu_canon != cur_vu_canon);
+                let sha = crate::corroboration::corroboration_content_sha256(
+                    eff_title,
+                    eff_content,
+                    existing.valid_from.as_deref(),
+                    eff_valid_until,
+                );
+                (changed, Some(sha), Some(existing.version.saturating_add(1)))
             }
             None => (false, None, None),
         };
@@ -206,7 +204,7 @@ async fn update_memory_write(
             is_operator,
             crate::corroboration::active_corroboration_config(),
             substantive_change,
-            new_sha,
+            eff_sha,
             next_ver,
         );
         let quota_charge: Option<(String, String, i64)> = match existing_for_quota.as_ref() {
@@ -535,27 +533,25 @@ async fn update_memory_write(
     let mut effective_priority = body.priority;
     let mut effective_confidence = body.confidence;
     let is_operator = crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &caller);
-    let (substantive_change, new_sha, next_ver) = match existing_for_authz.as_ref() {
+    let (substantive_change, eff_sha, next_ver) = match existing_for_authz.as_ref() {
         Some(existing) => {
             let eff_title = body.title.as_deref().unwrap_or(existing.title.as_str());
             let eff_content = body.content.as_deref().unwrap_or(existing.content.as_str());
-            let eff_valid_until = body
-                .valid_until
-                .as_deref()
-                .or(existing.valid_until.as_deref());
+            let cur_vu_canon =
+                crate::validate::canonical_valid_time_opt(existing.valid_until.as_deref());
+            let body_vu_canon =
+                crate::validate::canonical_valid_time_opt(body.valid_until.as_deref());
+            let eff_valid_until = body_vu_canon.as_deref().or(cur_vu_canon.as_deref());
             let changed = eff_title != existing.title
                 || eff_content != existing.content
-                || (body.valid_until.is_some()
-                    && eff_valid_until != existing.valid_until.as_deref());
-            let sha = changed.then(|| {
-                crate::corroboration::corroboration_content_sha256(
-                    eff_title,
-                    eff_content,
-                    existing.valid_from.as_deref(),
-                    eff_valid_until,
-                )
-            });
-            (changed, sha, Some(existing.version.saturating_add(1)))
+                || (body_vu_canon.is_some() && body_vu_canon != cur_vu_canon);
+            let sha = crate::corroboration::corroboration_content_sha256(
+                eff_title,
+                eff_content,
+                existing.valid_from.as_deref(),
+                eff_valid_until,
+            );
+            (changed, Some(sha), Some(existing.version.saturating_add(1)))
         }
         None => (false, None, None),
     };
@@ -568,7 +564,7 @@ async fn update_memory_write(
         is_operator,
         crate::corroboration::active_corroboration_config(),
         substantive_change,
-        new_sha,
+        eff_sha,
         next_ver,
     );
     // FBL-12 (v1.0.0 pre-ship 3x7) — charge the storage-byte GROWTH of

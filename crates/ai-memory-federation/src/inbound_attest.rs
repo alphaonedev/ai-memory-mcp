@@ -334,13 +334,24 @@ pub fn apply_inbound_corroboration_caps(
     mid_ttl_secs: Option<i64>,
 ) {
     let is_attested_operator = row_is_agent_attested(mem) && author_is_admin;
+    let policy = ai_memory_store_sqlite::corroboration::active_corroboration_config();
     let now = chrono::Utc::now();
     let _ = ai_memory_store_sqlite::corroboration::apply_create_corroboration_policy(
         mem,
         attributed_author,
         is_attested_operator,
-        ai_memory_store_sqlite::corroboration::active_corroboration_config(),
+        policy,
         mid_ttl_secs,
         &now,
     );
+    // #10830 (`STD2-NHI-P0-1`) — an untrusted federation peer can forge wire
+    // `confidence_source = "calibrated"` to bypass the `CallerProvided`-only
+    // clamp inside `apply_create_corroboration_policy`. Clamp `mem.confidence`
+    // unconditionally for non-operator inbound writes.
+    if !is_attested_operator
+        && policy.cap_non_operator_writes
+        && mem.confidence > policy.non_operator_max_confidence
+    {
+        mem.confidence = policy.non_operator_max_confidence;
+    }
 }

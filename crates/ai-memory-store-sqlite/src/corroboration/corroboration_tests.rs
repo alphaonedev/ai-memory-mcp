@@ -887,3 +887,294 @@ fn std2_nhi_p0_1_bait_and_switch_update_resets_corroboration_and_consolidate_str
         cons_mem.metadata
     );
 }
+
+#[test]
+fn std2_nhi_p0_1_shared_pubkey_sybil_and_rotation_rejected_10830() {
+    let conn = crate::storage::open(std::path::Path::new(":memory:")).expect("open memory db");
+    let policy = ResolvedCorroborationConfig {
+        require_corroboration: 2,
+        cap_non_operator_writes: false,
+        same_model_family_discount: 0.5,
+        non_operator_max_confidence: 0.75,
+        non_operator_max_priority: 7,
+    };
+
+    let register_with_key = |agent_id: &str, sk: &ed25519_dalek::SigningKey| {
+        crate::storage::register_agent(&conn, agent_id, "worker", &[]).expect("register agent");
+        crate::storage::bind_agent_pubkey_with_signing_key(&conn, agent_id, sk)
+            .expect("bind pubkey");
+    };
+
+    // Two distinct agent_ids sharing the SAME Ed25519 key (author Sybil).
+    let author_sk = ed25519_dalek::SigningKey::from_bytes(&[0x11; 32]);
+    register_with_key("ai:author-real", &author_sk);
+    register_with_key("ai:author-sybil", &author_sk);
+
+    // Two distinct corroborator agent_ids sharing ONE Ed25519 key (corroborator Sybil).
+    let corrob_sk = ed25519_dalek::SigningKey::from_bytes(&[0x22; 32]);
+    register_with_key("ai:corrob-real", &corrob_sk);
+    register_with_key("ai:corrob-sybil", &corrob_sk);
+
+    seed_memory(
+        &conn,
+        "mem-sybil",
+        "sybil-claim",
+        "Shared-key Sybil defense test",
+        json!({ "agent_id": "ai:author-real", "scope": "collective" }),
+    );
+
+    // 1. Author-Sybil sharing author's Ed25519 key must be refused as SelfCorroboration.
+    let err = corroborate_sqlite(
+        &conn,
+        &CorroborateInput {
+            memory_id: "mem-sybil".to_string(),
+            writer_id: "ai:author-sybil".to_string(),
+            model_family: None,
+            evidence: None,
+            source_memory_id: None,
+            operator_endorsed: false,
+        },
+        policy,
+    )
+    .expect_err("shared author pubkey must fail SelfCorroboration");
+    assert_eq!(err, CorroborationError::SelfCorroboration);
+
+    // 2. First corroborator succeeds and persists `writer_pubkey_sha256`.
+    let corrob_pk = crate::identity::keypair::encode_public_base64(&corrob_sk.verifying_key());
+    let ok = corroborate_sqlite(
+        &conn,
+        &CorroborateInput {
+            memory_id: "mem-sybil".to_string(),
+            writer_id: "ai:corrob-real".to_string(),
+            model_family: None,
+            evidence: None,
+            source_memory_id: None,
+            operator_endorsed: false,
+        },
+        policy,
+    )
+    .expect("first independent corroborator succeeds");
+    assert_eq!(
+        ok.record.corroborations[0].writer_pubkey_sha256.as_deref(),
+        Some(pubkey_b64_sha256(&corrob_pk).as_str()),
+        "corroboration entry must persist writer_pubkey_sha256"
+    );
+
+    // 3. Corroborator-Sybil sharing the same key must be refused as DuplicateCorroboration.
+    let dup = corroborate_sqlite(
+        &conn,
+        &CorroborateInput {
+            memory_id: "mem-sybil".to_string(),
+            writer_id: "ai:corrob-sybil".to_string(),
+            model_family: None,
+            evidence: None,
+            source_memory_id: None,
+            operator_endorsed: false,
+        },
+        policy,
+    )
+    .expect_err("shared corroborator pubkey must fail DuplicateCorroboration");
+    assert_eq!(dup, CorroborationError::DuplicateCorroboration);
+
+    // 4. Even if `ai:corrob-real` rotates to a brand-new key through the real
+    //    key-rotation path, `ai:corrob-sybil` (still holding the rotated-out
+    //    key) remains blocked via persisted `writer_pubkey_sha256` on the
+    //    corroboration entry!
+    let rotated_sk = ed25519_dalek::SigningKey::from_bytes(&[0x33; 32]);
+    let rotated_pk = crate::identity::keypair::encode_public_base64(&rotated_sk.verifying_key());
+    let rot_proof =
+        crate::identity::pubkey_bind::PossessionProof::from_verified_lineage_succession(
+            "ai:corrob-real",
+            &corrob_pk,
+            &rotated_pk,
+        )
+        .expect("lineage succession proof");
+    crate::storage::bind_agent_pubkey(&conn, "ai:corrob-real", &rotated_pk, rot_proof)
+        .expect("rotate corrob-real pubkey");
+    let dup_after_rot = corroborate_sqlite(
+        &conn,
+        &CorroborateInput {
+            memory_id: "mem-sybil".to_string(),
+            writer_id: "ai:corrob-sybil".to_string(),
+            model_family: None,
+            evidence: None,
+            source_memory_id: None,
+            operator_endorsed: false,
+        },
+        policy,
+    )
+    .expect_err("persisted writer_pubkey_sha256 must keep blocking Sybil after rotation");
+    assert_eq!(dup_after_rot, CorroborationError::DuplicateCorroboration);
+}
+
+#[test]
+fn std2_nhi_p0_1_crdt_merge_reset_and_status_hash_check_and_no_global_fallback_10830() {
+    let conn = crate::storage::open(std::path::Path::new(":memory:")).expect("open memory db");
+    let policy = ResolvedCorroborationConfig {
+        require_corroboration: 2,
+        cap_non_operator_writes: false,
+        same_model_family_discount: 0.5,
+        non_operator_max_confidence: 0.75,
+        non_operator_max_priority: 7,
+    };
+
+    // 1. Global `model_attestations` row for another agent (`claude`) must NOT
+    //    grant cross-model credit to an unenrolled author carrying forged
+    //    `model_family_attest: "loader_observed"`.
+    crate::storage::model_attest::record_loader_observed(
+        &conn,
+        "anthropic",
+        "claude-3-5-sonnet",
+        "claude",
+    )
+    .expect("global loader row");
+    crate::storage::model_attest::enroll_operator_signed(
+        &conn,
+        "google",
+        "gemini-2.5-pro",
+        "gemini",
+        "ai:bob",
+        b"sig",
+    )
+    .expect("enroll bob");
+    seed_memory(
+        &conn,
+        "mem-no-fallback",
+        "forged-loader-claim",
+        "Unenrolled author forging loader_observed",
+        json!({
+            "agent_id": "ai:unenrolled-author",
+            "scope": "collective",
+            "model_family": "claude",
+            "model_family_attest": "loader_observed"
+        }),
+    );
+    let out = corroborate_sqlite(
+        &conn,
+        &CorroborateInput {
+            memory_id: "mem-no-fallback".to_string(),
+            writer_id: "ai:bob".to_string(),
+            model_family: None,
+            evidence: None,
+            source_memory_id: None,
+            operator_endorsed: false,
+        },
+        policy,
+    )
+    .expect("corroborate");
+    assert_eq!(
+        out.record.distinct_model_families,
+        vec!["gemini".to_string()],
+        "unenrolled author must NOT inherit claude from global model_attestations"
+    );
+    assert_eq!(
+        out.status,
+        CorroborationStatus::Corroborated,
+        "only 1 attested model family must not reach Established"
+    );
+
+    // 2. `corroboration_status_for_memory` downgrades mismatched `content_sha256` to Asserted.
+    let mut mem = crate::storage::get(&conn, "mem-no-fallback")
+        .expect("get")
+        .expect("exists");
+    assert_eq!(
+        corroboration_status_for_memory(&mem),
+        Some(CorroborationStatus::Corroborated)
+    );
+    mem.content = "Tampered content bypassing write path".to_string();
+    assert_eq!(
+        corroboration_status_for_memory(&mem),
+        Some(CorroborationStatus::Asserted),
+        "corroboration_status_for_memory must return Asserted on content_sha256 mismatch"
+    );
+
+    // 3. `merge_memory` resets `metadata.corroboration` when remote changes content,
+    //    and preserves local corroboration when substantive fields are unchanged.
+    let mut local = crate::storage::get(&conn, "mem-no-fallback")
+        .expect("get")
+        .expect("exists");
+    local.updated_at = "2026-01-01T00:00:00Z".to_string();
+    let mut remote_same = local.clone();
+    remote_same.updated_at = "2026-01-02T00:00:00Z".to_string();
+    remote_same.metadata = json!({
+        "agent_id": "ai:unenrolled-author",
+        "corroboration": { "status": "established", "effective_weight": 9.0 }
+    });
+    let merged_same = crate::models::crdt_merge::merge_memory(&local, &remote_same);
+    assert_eq!(
+        corroboration_status_for_memory(&merged_same),
+        Some(CorroborationStatus::Corroborated),
+        "unchanged content CRDT merge keeps local corroboration and ignores remote wire status"
+    );
+
+    let mut remote_changed = local.clone();
+    remote_changed.updated_at = "2026-01-03T00:00:00Z".to_string();
+    remote_changed.content = "Remote newer content overwriting corroborated local text".to_string();
+    let merged_changed = crate::models::crdt_merge::merge_memory(&local, &remote_changed);
+    assert_eq!(
+        corroboration_status_for_memory(&merged_changed),
+        Some(CorroborationStatus::Asserted),
+        "substantive CRDT merge must reset local corroboration to Asserted"
+    );
+    assert_eq!(
+        merged_changed.metadata["corroboration"]["content_sha256"].as_str(),
+        Some(
+            corroboration_content_sha256(
+                &merged_changed.title,
+                &merged_changed.content,
+                merged_changed.valid_from.as_deref(),
+                merged_changed.valid_until.as_deref(),
+            )
+            .as_str()
+        )
+    );
+
+    // 4. `corroboration_content_sha256` canonicalizes `+00:00` vs `Z` identically.
+    assert_eq!(
+        corroboration_content_sha256(
+            "t",
+            "c",
+            Some("2026-01-01T00:00:00+00:00"),
+            Some("2027-06-01T12:30:00+00:00"),
+        ),
+        corroboration_content_sha256(
+            "t",
+            "c",
+            Some("2026-01-01T00:00:00Z"),
+            Some("2027-06-01T12:30:00Z"),
+        ),
+    );
+
+    // 5. `preserve_update_provenance_keys` downgrades `loader_observed` and
+    //    `reset_for_reowned_row` strips `corroboration` and `model_family_attest`.
+    let upd_merged = crate::identity::preserve_update_provenance_keys(
+        &json!({ "agent_id": "ai:a" }),
+        &json!({ "agent_id": "ai:a", "model_family_attest": "loader_observed" }),
+    );
+    assert_ne!(
+        upd_merged
+            .get(crate::identity::META_KEY_MODEL_FAMILY_ATTEST)
+            .and_then(|v| v.as_str()),
+        Some("loader_observed")
+    );
+    let mut reowned = json!({
+        "agent_id": "ai:old",
+        "corroboration": { "status": "established" },
+        "model_family_attest": "loader_observed"
+    });
+    crate::identity::attest::reset_for_reowned_row(
+        &mut reowned,
+        Some("ai:new"),
+        &crate::identity::attest::ReownProvenance {
+            kind: crate::identity::attest::ReownKind::Share,
+            source_id: "src-1",
+            source_owner: Some("ai:old"),
+        },
+    );
+    assert!(reowned.get(CORROBORATION_METADATA_KEY).is_none());
+    assert!(
+        reowned
+            .get(crate::identity::META_KEY_MODEL_FAMILY_ATTEST)
+            .is_none()
+    );
+}

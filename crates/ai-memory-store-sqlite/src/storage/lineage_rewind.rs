@@ -105,13 +105,15 @@ fn lineage_traverse(
         let mut next_frontier: Vec<String> = Vec::new();
         for chunk in frontier.chunks(FRONTIER_CHUNK) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
+            let step_limit = crate::models::vocab::LINEAGE_MAX_NODES.saturating_add(2);
             let sql = format!(
                 "SELECT ml.{node_col}, COALESCE(ml.{edge_cid_col}, m.cid), ml.relation, \
                         COALESCE(m.lifecycle_state, '') \
                  FROM memory_links ml \
                  LEFT JOIN memories m ON m.id = ml.{node_col} \
                  WHERE ml.{anchor_col} IN ({placeholders}) AND ml.relation IN ({p_in_list}) \
-                 ORDER BY ml.{node_col} ASC, ml.relation ASC"
+                 ORDER BY ml.{node_col} ASC, ml.relation ASC \
+                 LIMIT {step_limit}"
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
@@ -122,7 +124,12 @@ fn lineage_traverse(
                     row.get::<_, String>(3)?,
                 ))
             })?;
+            let mut step_seen = 0usize;
             for row in rows {
+                step_seen += 1;
+                if step_seen > crate::models::vocab::LINEAGE_MAX_NODES.saturating_add(1) {
+                    return Err(anyhow::Error::new(StorageError::TraversalBudgetExceeded));
+                }
                 let (node_id, cid, relation, lifecycle_state) = row?;
                 if !visited.insert(node_id.clone()) {
                     continue;

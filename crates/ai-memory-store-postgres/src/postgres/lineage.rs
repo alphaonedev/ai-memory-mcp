@@ -66,6 +66,9 @@ impl PostgresStore {
         visited.insert(root_id.to_string());
         let mut frontier: Vec<String> = vec![root_id.to_string()];
         let mut nodes: Vec<ai_memory_core::models::LineageNode> = Vec::new();
+        let step_limit =
+            i64::try_from(ai_memory_core::models::vocab::LINEAGE_MAX_NODES.saturating_add(2))
+                .unwrap_or(i64::MAX);
         let sql = format!(
             "SELECT ml.{node_col} AS node_id, \
                     COALESCE(ml.{edge_cid_col}, m.cid) AS cid, \
@@ -74,7 +77,8 @@ impl PostgresStore {
              FROM memory_links ml \
              LEFT JOIN memories m ON m.id = ml.{node_col} \
              WHERE ml.{anchor_col} = ANY($1::text[]) AND ml.relation IN ({p_in_list}) \
-             ORDER BY ml.{node_col} COLLATE \"C\" ASC, ml.relation COLLATE \"C\" ASC"
+             ORDER BY ml.{node_col} COLLATE \"C\" ASC, ml.relation COLLATE \"C\" ASC \
+             LIMIT $2"
         );
 
         for depth in 1..=max_depth {
@@ -83,9 +87,15 @@ impl PostgresStore {
             }
             let rows = sqlx::query(&sql)
                 .bind(&frontier)
+                .bind(step_limit)
                 .fetch_all(&self.pool)
                 .await
                 .map_err(|e| to_store_err("bfs lineage", e))?;
+            if rows.len() > ai_memory_core::models::vocab::LINEAGE_MAX_NODES.saturating_add(1) {
+                return Err(StoreError::TraversalBudgetExceeded {
+                    detail: ai_memory_core::models::sal_pure::find_paths_budget_exceeded_message(),
+                });
+            }
             let mut next_frontier: Vec<String> = Vec::new();
             for r in &rows {
                 use sqlx::Row;
@@ -165,10 +175,14 @@ impl PostgresStore {
         // the exponential `UNION ALL` recursive CTE (exact parity with SQLite
         // `lineage_ancestor_reachable`). Fails CLOSED on hit, depth truncation,
         // `LINEAGE_MAX_NODES` budget overflow, or sqlx error.
+        let step_limit =
+            i64::try_from(ai_memory_core::models::vocab::LINEAGE_MAX_NODES.saturating_add(2))
+                .unwrap_or(i64::MAX);
         let sql = format!(
             "SELECT DISTINCT ml.target_id \
              FROM memory_links ml \
-             WHERE ml.source_id = ANY($1::text[]) AND ml.relation IN ({p_in_list})"
+             WHERE ml.source_id = ANY($1::text[]) AND ml.relation IN ({p_in_list}) \
+             LIMIT $2"
         );
         let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
         visited.insert(target_id.to_string());
@@ -180,6 +194,7 @@ impl PostgresStore {
             }
             let targets: Vec<String> = match sqlx::query_scalar(&sql)
                 .bind(&frontier)
+                .bind(step_limit)
                 .fetch_all(&self.pool)
                 .await
             {
@@ -192,6 +207,8 @@ impl PostgresStore {
                     return true;
                 }
             };
+            let hit_limit =
+                targets.len() > ai_memory_core::models::vocab::LINEAGE_MAX_NODES.saturating_add(1);
             let mut next_frontier: Vec<String> = Vec::new();
             for next_id in targets {
                 if next_id == source_id {
@@ -203,6 +220,9 @@ impl PostgresStore {
                     }
                     next_frontier.push(next_id);
                 }
+            }
+            if hit_limit {
+                return true;
             }
             if next_frontier.is_empty() {
                 return false;

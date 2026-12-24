@@ -195,6 +195,51 @@ pub(super) fn insert_inner(
                     .into());
                 }
             };
+        // #10830 (`STD2-NHI-P0-1`) — under `cap_non_operator_writes`, refuse a
+        // non-operator `on_conflict=merge` content replacement over an already
+        // corroborated or elevated (`Tier::Long` / above-cap priority or
+        // confidence) row so SQL `MAX()` / sticky-`long` cannot launder new
+        // uncorroborated text into elevated caps.
+        if matches!(conflict_arm, InsertConflictArm::Merge)
+            && let Some(ref holder) = slot_holder
+            && holder.content != mem.content
+        {
+            let corrob_policy = crate::corroboration::active_corroboration_config();
+            if corrob_policy.cap_non_operator_writes {
+                let caller_id = viewer
+                    .or_else(|| mem.metadata.get("agent_id").and_then(|v| v.as_str()))
+                    .unwrap_or("");
+                let is_operator =
+                    !caller_id.is_empty() && crate::identity::is_admin_agent(caller_id);
+                if !is_operator {
+                    let existing_probe = Memory {
+                        title: mem.title.clone(),
+                        content: holder.content.clone(),
+                        metadata: holder.metadata.clone(),
+                        valid_from: holder.valid_from.clone(),
+                        valid_until: holder.valid_until.clone(),
+                        ..Memory::default()
+                    };
+                    let existing_corroborated =
+                        crate::corroboration::corroboration_status_for_memory(&existing_probe)
+                            .is_some_and(
+                            crate::corroboration::CorroborationStatus::is_corroborated_or_higher,
+                        );
+                    let existing_elevated = existing_corroborated
+                        || holder.tier == Tier::Long
+                        || holder.priority > corrob_policy.non_operator_max_priority
+                        || holder.confidence > corrob_policy.non_operator_max_confidence;
+                    if existing_elevated {
+                        return Err(ConflictError {
+                            existing_id: holder.id.clone(),
+                            title: mem.title.clone(),
+                            namespace: mem.namespace.clone(),
+                        }
+                        .into());
+                    }
+                }
+            }
+        }
         let prior_version_on_conflict: Option<i64> = if crate::config::append_only_enabled() {
             slot_holder
                 .as_ref()

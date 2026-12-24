@@ -395,6 +395,8 @@ pub fn reset_for_reowned_row(
         f::PUBKEY_BOUND_AT,
         f::ATTESTATION_DOWNGRADED,
         f::FORGED_SIGNATURE_SKIPPED,
+        crate::models::config_section_types::CORROBORATION_METADATA_KEY,
+        crate::identity::META_KEY_MODEL_FAMILY_ATTEST,
     ] {
         obj.remove(key);
     }

@@ -434,10 +434,13 @@ pub async fn lineage_descendant_ids_pg(
         .map(|r| format!("'{}'", r.as_str()))
         .collect::<Vec<_>>()
         .join(", ");
+    let step_limit = i64::try_from(crate::models::vocab::LINEAGE_MAX_NODES.saturating_add(2))
+        .unwrap_or(i64::MAX);
     let sql = format!(
         "SELECT DISTINCT ml.source_id \
          FROM memory_links ml \
-         WHERE ml.target_id = ANY($1::text[]) AND ml.relation IN ({p_in_list})"
+         WHERE ml.target_id = ANY($1::text[]) AND ml.relation IN ({p_in_list}) \
+         LIMIT $2"
     );
     let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
     visited.insert(root_id.to_string());
@@ -449,8 +452,15 @@ pub async fn lineage_descendant_ids_pg(
         }
         let children: Vec<String> = sqlx::query_scalar(&sql)
             .bind(&frontier)
+            .bind(step_limit)
             .fetch_all(pool)
             .await?;
+        if children.len() > crate::models::vocab::LINEAGE_MAX_NODES.saturating_add(1) {
+            return Err(sqlx::Error::Protocol(format!(
+                "lineage_descendant_ids_pg exceeded LINEAGE_MAX_NODES ({})",
+                crate::models::vocab::LINEAGE_MAX_NODES
+            )));
+        }
         let mut next_frontier: Vec<String> = Vec::new();
         for child_id in children {
             if visited.insert(child_id.clone()) {

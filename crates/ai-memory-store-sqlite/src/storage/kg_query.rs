@@ -560,6 +560,7 @@ pub fn kg_query(
                 src_placeholders.push_str(&chunk_binds.len().to_string());
             }
 
+            let step_limit = crate::models::vocab::FIND_PATHS_MAX_PREFIXES.saturating_add(1);
             let sql = format!(
                 "SELECT ml.source_id, ml.target_id, ml.relation, ml.valid_from, ml.valid_until, \
                         ml.observed_by, ml.created_at, \
@@ -567,7 +568,8 @@ pub fn kg_query(
                         m.title, m.namespace, m.lifecycle_state \
                  FROM memory_links ml \
                  LEFT JOIN memories m ON m.id = ml.target_id \
-                 WHERE ml.source_id IN ({src_placeholders}){chunk_filter}"
+                 WHERE ml.source_id IN ({src_placeholders}){chunk_filter} \
+                 LIMIT {step_limit}"
             );
             let mut stmt = conn.prepare(&sql)?;
             let bind_refs: Vec<&dyn rusqlite::ToSql> = chunk_binds
@@ -589,7 +591,12 @@ pub fn kg_query(
                     row.get::<_, Option<String>>(10)?,
                 ))
             })?;
+            let mut step_seen = 0usize;
             for row in rows {
+                step_seen += 1;
+                if step_seen > crate::models::vocab::FIND_PATHS_MAX_PREFIXES {
+                    return Err(anyhow::Error::new(StorageError::TraversalBudgetExceeded));
+                }
                 let (
                     edge_src,
                     target_id,

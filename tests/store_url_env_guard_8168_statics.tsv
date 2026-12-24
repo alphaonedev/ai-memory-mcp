@@ -153,6 +153,7 @@ crates/ai-memory-sal/src/sal_embed.rs	LOGGED	atomic: atomic value; single atomic
 crates/ai-memory-sal/src/sal_hooks.rs	NOTIFY_WAKE_HOOK	once: value computed once; no lock is held after init (Callback signature for the low-latency agent_notified wake hook.)
 crates/ai-memory-sal/src/sal_hooks.rs	PRE_GOV_DECISION_HOOK	once: value computed once; no lock is held after init (Pre-governance decision gate hook installed by mcp::governance_gates::set_pre_event_enforce_gate.)
 crates/ai-memory-sal/src/sal_schema.rs	LIVE_HATCH_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment
+crates/ai-memory-sal/src/sal_signals.rs	BOOT_CONFIG	lock: shared state behind a lock; guards data, not the process environment (Process-wide corroboration policy config seeded at daemon boot (#10646).)
 crates/ai-memory-sal/src/sal_signals.rs	NAMESPACE_HALF_LIFE	once: value computed once; no lock is held after init (n15 — process-global per-namespace confidence-decay half-life overrides (days), seeded once at boot from ...)
 crates/ai-memory-sal/src/sal_types/governance_helpers.rs	GOVERNANCE_PRE_WRITE	once: value computed once; no lock is held after init (Optional governance pre-write hook.)
 crates/ai-memory-security/src/approvals.rs	APPROVAL_BUS	once: value computed once; no lock is held after init (Process-wide broadcast channel for [`ApprovalEvent`].)
@@ -296,7 +297,6 @@ crates/ai-memory-store-postgres/src/test_hooks.rs	FAIL_BEFORE_SIGNED_COMMIT_HOOK
 crates/ai-memory-store-postgres/src/test_hooks.rs	INJECTED_BEFORE_SIGNED_COMMIT_MSG	once: value computed once; no lock is held after init (Test-only #7029 H1 injected message slot.)
 crates/ai-memory-store-postgres/src/test_hooks.rs	IN_TX_FAULT_HOOK	once: value computed once; no lock is held after init (Test-only #3152 in-transaction fault hook slot.)
 crates/ai-memory-store-sqlite/src/confidence/shadow.rs	SHADOW_CONFIG	once: value computed once; no lock is held after init
-crates/ai-memory-store-sqlite/src/corroboration/config.rs	BOOT_CONFIG	lock: shared state behind a lock; guards data, not the process environment (Process-wide corroboration policy config seeded at daemon boot (#10646).)
 crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs	CURSORS	lock: shared state behind a lock; guards data, not the process environment (Per-store in-process cache for the durable rotating reconcile cursor.)
 crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs	FRONTIER	lock: shared state behind a lock; guards data, not the process environment (In-process cache of the DURABLE keyset resume frontier per store dir:)
 crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs	REG	lock: shared state behind a lock; guards data, not the process environment (Process-static poison registry, keyed by store dir (the [`sweep_frontier`] precedent).)

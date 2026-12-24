@@ -116,6 +116,11 @@ pub struct CorroborationEntry {
     pub evidence: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_memory_id: Option<String>,
+    /// #10830 (`STD2-NHI-P0-1`) — SHA-256 hex digest of the writer's bound
+    /// Ed25519 public key at corroboration time, persisted so key-rotation or
+    /// multi-alias Sybils sharing a key remain blocked across rotations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer_pubkey_sha256: Option<String>,
     pub corroborated_at: String,
 }
 
@@ -384,6 +389,16 @@ impl<'a> ObservationScope<'a> {
 
 // ---- Corroboration config DTO & pure helpers -------------------------------
 
+/// Env override for `[corroboration].require_corroboration` (default `0`).
+pub const ENV_REQUIRE_CORROBORATION: &str = "AI_MEMORY_REQUIRE_CORROBORATION";
+/// Env override for `[corroboration].cap_non_operator_writes` (default `false`).
+pub const ENV_CAP_NON_OPERATOR_WRITES: &str = "AI_MEMORY_CAP_NON_OPERATOR_WRITES";
+/// Env override for `[corroboration].same_model_family_discount` (default `0.5`).
+pub const ENV_SAME_MODEL_FAMILY_DISCOUNT: &str = "AI_MEMORY_CORROBORATION_SAME_MODEL_DISCOUNT";
+/// Env override for `[corroboration].non_operator_max_confidence` (default `0.75`).
+pub const ENV_NON_OPERATOR_MAX_CONFIDENCE: &str = "AI_MEMORY_NON_OPERATOR_MAX_CONFIDENCE";
+/// Env override for `[corroboration].non_operator_max_priority` (default `7`).
+pub const ENV_NON_OPERATOR_MAX_PRIORITY: &str = "AI_MEMORY_NON_OPERATOR_MAX_PRIORITY";
 /// Compiled default for `require_corroboration` (`0` = disabled).
 pub const DEFAULT_REQUIRE_CORROBORATION: usize = 0;
 /// Minimum threshold used when corroboration progression is active.
@@ -394,10 +409,165 @@ pub const MAX_REQUIRE_CORROBORATION: usize = 64;
 pub const DEFAULT_CAP_NON_OPERATOR_WRITES: bool = false;
 /// Compiled default for `same_model_family_discount` (`0.5`).
 pub const DEFAULT_SAME_MODEL_FAMILY_DISCOUNT: f64 = 0.5;
+/// Minimum allowed same-model-family discount (strictly positive or zero).
+pub const MIN_SAME_MODEL_FAMILY_DISCOUNT: f64 = 0.0;
+/// Maximum allowed same-model-family discount (`1.0` = no discount).
+pub const MAX_SAME_MODEL_FAMILY_DISCOUNT: f64 = 1.0;
 /// Compiled default for `non_operator_max_confidence` (`0.75`).
 pub const DEFAULT_NON_OPERATOR_MAX_CONFIDENCE: f64 = 0.75;
 /// Compiled default for `non_operator_max_priority` (`7`).
 pub const DEFAULT_NON_OPERATOR_MAX_PRIORITY: i32 = 7;
+/// Minimum valid memory priority.
+pub const MIN_PRIORITY: i32 = 1;
+/// Maximum valid memory priority.
+pub const MAX_PRIORITY: i32 = 10;
+
+/// Process-wide TOML seed updated at daemon / MCP boot. Env vars always win
+/// over this seed when resolved via [`active_corroboration_config`].
+static BOOT_CONFIG: std::sync::LazyLock<
+    std::sync::RwLock<crate::models::config_section_types::CorroborationConfig>,
+> = std::sync::LazyLock::new(|| {
+    std::sync::RwLock::new(crate::models::config_section_types::CorroborationConfig::default())
+});
+
+/// Seed the process-wide `[corroboration]` TOML configuration at boot.
+pub fn set_boot_corroboration_config(
+    cfg: Option<&crate::models::config_section_types::CorroborationConfig>,
+) {
+    let next = cfg.cloned().unwrap_or_default();
+    match BOOT_CONFIG.write() {
+        Ok(mut guard) => *guard = next,
+        Err(poisoned) => *poisoned.into_inner() = next,
+    }
+}
+
+/// Read a snapshot of the boot-seeded `[corroboration]` TOML config.
+#[must_use]
+pub fn boot_corroboration_config() -> crate::models::config_section_types::CorroborationConfig {
+    match BOOT_CONFIG.read() {
+        Ok(guard) => guard.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    }
+}
+
+/// Resolve `[corroboration]` policy using `env > file > compiled defaults`.
+#[must_use]
+pub fn resolve_corroboration_config(
+    file_cfg: Option<&crate::models::config_section_types::CorroborationConfig>,
+) -> ResolvedCorroborationConfig {
+    let require_corroboration = parse_usize_env(std::env::var(ENV_REQUIRE_CORROBORATION).ok())
+        .or_else(|| file_cfg.and_then(|c| c.require_corroboration))
+        .unwrap_or(DEFAULT_REQUIRE_CORROBORATION)
+        .min(MAX_REQUIRE_CORROBORATION);
+
+    let cap_non_operator_writes = parse_bool_env(std::env::var(ENV_CAP_NON_OPERATOR_WRITES).ok())
+        .or_else(|| file_cfg.and_then(|c| c.cap_non_operator_writes))
+        .unwrap_or(DEFAULT_CAP_NON_OPERATOR_WRITES);
+
+    let same_model_family_discount = parse_f64_in_range_env(
+        std::env::var(ENV_SAME_MODEL_FAMILY_DISCOUNT).ok(),
+        MIN_SAME_MODEL_FAMILY_DISCOUNT,
+        MAX_SAME_MODEL_FAMILY_DISCOUNT,
+    )
+    .or_else(|| {
+        file_cfg
+            .and_then(|c| c.same_model_family_discount)
+            .filter(|v| {
+                v.is_finite()
+                    && *v >= MIN_SAME_MODEL_FAMILY_DISCOUNT
+                    && *v <= MAX_SAME_MODEL_FAMILY_DISCOUNT
+            })
+    })
+    .unwrap_or(DEFAULT_SAME_MODEL_FAMILY_DISCOUNT);
+
+    let non_operator_max_confidence = parse_f64_in_range_env(
+        std::env::var(ENV_NON_OPERATOR_MAX_CONFIDENCE).ok(),
+        0.0,
+        1.0,
+    )
+    .or_else(|| {
+        file_cfg
+            .and_then(|c| c.non_operator_max_confidence)
+            .filter(|v| v.is_finite() && *v >= 0.0 && *v <= 1.0)
+    })
+    .unwrap_or(DEFAULT_NON_OPERATOR_MAX_CONFIDENCE);
+
+    let non_operator_max_priority = parse_i32_in_range_env(
+        std::env::var(ENV_NON_OPERATOR_MAX_PRIORITY).ok(),
+        MIN_PRIORITY,
+        MAX_PRIORITY,
+    )
+    .or_else(|| {
+        file_cfg
+            .and_then(|c| c.non_operator_max_priority)
+            .filter(|v| *v >= MIN_PRIORITY && *v <= MAX_PRIORITY)
+    })
+    .unwrap_or(DEFAULT_NON_OPERATOR_MAX_PRIORITY);
+
+    ResolvedCorroborationConfig {
+        require_corroboration,
+        cap_non_operator_writes,
+        same_model_family_discount,
+        non_operator_max_confidence,
+        non_operator_max_priority,
+    }
+}
+
+/// Resolve the currently active `[corroboration]` policy (env > boot-seeded
+/// TOML > compiled defaults). Shared across SQLite and PostgreSQL backends.
+#[must_use]
+pub fn active_corroboration_config() -> ResolvedCorroborationConfig {
+    let seeded = boot_corroboration_config();
+    resolve_corroboration_config(Some(&seeded))
+}
+
+fn parse_usize_env(raw: Option<String>) -> Option<usize> {
+    let raw = raw?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    trimmed.parse::<usize>().ok()
+}
+
+fn parse_bool_env(raw: Option<String>) -> Option<bool> {
+    let raw = raw?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if ai_memory_security::security_profile::is_truthy(trimmed) {
+        Some(true)
+    } else if ai_memory_security::security_profile::is_falsy(trimmed) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn parse_f64_in_range_env(raw: Option<String>, min: f64, max: f64) -> Option<f64> {
+    let raw = raw?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    trimmed
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= min && *v <= max)
+}
+
+fn parse_i32_in_range_env(raw: Option<String>, min: i32, max: i32) -> Option<i32> {
+    let raw = raw?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    trimmed
+        .parse::<i32>()
+        .ok()
+        .filter(|v| *v >= min && *v <= max)
+}
 
 /// Fully resolved corroboration policy (env > TOML > compiled defaults).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -648,29 +818,74 @@ pub fn normalize_model_family(raw: &str) -> Option<String> {
     parse_model_family(Some(raw)).ok().flatten()
 }
 
-/// Deterministic length-prefixed SHA-256 hex digest binding corroboration
-/// entries to `(title, content, valid_from, valid_until)` (`#10830` `STD2-NHI-P0-1`).
+pub use crate::models::crdt_merge::corroboration_content_sha256;
+
+/// Deterministic SHA-256 hex digest of a canonical base64 Ed25519 public key
+/// for Sybil / key-reuse corroboration checks (`#10830` `STD2-NHI-P0-1`).
 #[must_use]
-pub fn corroboration_content_sha256(
-    title: &str,
-    content: &str,
-    valid_from: Option<&str>,
-    valid_until: Option<&str>,
-) -> String {
+pub fn pubkey_b64_sha256(pubkey_b64: &str) -> String {
     use sha2::{Digest as _, Sha256};
 
+    let trimmed = pubkey_b64.trim();
     let mut hasher = Sha256::new();
-    for part in [
-        title,
-        content,
-        valid_from.unwrap_or(""),
-        valid_until.unwrap_or(""),
-    ] {
-        let len = u64::try_from(part.len()).unwrap_or(u64::MAX);
-        hasher.update(len.to_be_bytes());
-        hasher.update(part.as_bytes());
-    }
+    hasher.update(trimmed.as_bytes());
     hex::encode(hasher.finalize())
+}
+
+/// Inspect a full [`crate::models::Memory`] and return its validated
+/// [`CorroborationStatus`], returning `Some(CorroborationStatus::Asserted)` if
+/// the stored `content_sha256` does not match `(title, content, valid_from,
+/// valid_until)` (`#10830` `STD2-NHI-P0-1`).
+#[must_use]
+pub fn corroboration_status_for_memory(mem: &crate::models::Memory) -> Option<CorroborationStatus> {
+    let corrob = mem.metadata.get(CORROBORATION_METADATA_KEY)?;
+    let status = corrob
+        .get("status")
+        .and_then(Value::as_str)
+        .and_then(CorroborationStatus::from_str_opt)?;
+    if let Some(stored_sha) = corrob.get("content_sha256").and_then(Value::as_str) {
+        let current_sha = corroboration_content_sha256(
+            &mem.title,
+            &mem.content,
+            mem.valid_from.as_deref(),
+            mem.valid_until.as_deref(),
+        );
+        if stored_sha != current_sha {
+            return Some(CorroborationStatus::Asserted);
+        }
+    }
+    Some(status)
+}
+
+/// Preserve the authoritative stored `metadata.corroboration` across a
+/// non-substantive caller update while holding the storage write lock.
+pub fn preserve_corroboration_metadata(existing: &Value, incoming: &mut Value) {
+    if let Some(obj) = incoming.as_object_mut() {
+        match existing.get(CORROBORATION_METADATA_KEY) {
+            Some(stored) => {
+                obj.insert(CORROBORATION_METADATA_KEY.to_string(), stored.clone());
+            }
+            None => {
+                obj.remove(CORROBORATION_METADATA_KEY);
+            }
+        }
+    }
+}
+
+/// Resolved Ed25519 public-key SHA-256 hashes for anti-Sybil corroboration
+/// enforcement (`#10830` `STD2-NHI-P0-1`).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CorroborationKeyBindings<'a> {
+    pub writer_pubkeys: &'a [String],
+    pub author_pubkeys: &'a [String],
+    pub prior_writer_pubkeys: &'a [String],
+}
+
+fn any_pubkey_hash_matches(lhs: &[String], rhs: &[String]) -> bool {
+    lhs.iter().any(|l| {
+        let l = l.trim();
+        !l.is_empty() && rhs.iter().any(|r| r.trim().eq_ignore_ascii_case(l))
+    })
 }
 
 /// Collect every provenance author identity recorded in `metadata`
@@ -897,13 +1112,26 @@ impl CorroborationRecord {
 
         if !content_mismatch {
             let discount = sanitize_discount(record.same_model_family_discount);
+            let mut seen_pubkeys: Vec<String> = Vec::new();
             for entry in existing_entries.into_iter().take(MAX_CORROBORATION_ENTRIES) {
                 let writer = entry.writer_id.trim();
+                let entry_pk = entry
+                    .writer_pubkey_sha256
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
                 if writer.is_empty()
                     || agent_id_matches_any(writer, &provenance_authors)
                     || agent_id_matches_any(writer, &record.distinct_writers)
+                    || entry_pk
+                        .as_deref()
+                        .is_some_and(|pk| agent_id_matches_any(pk, &seen_pubkeys))
                 {
                     continue;
+                }
+                if let Some(ref pk) = entry_pk {
+                    seen_pubkeys.push(pk.clone());
                 }
                 let norm_mf = entry
                     .model_family
@@ -927,6 +1155,7 @@ impl CorroborationRecord {
                     operator_endorsed: entry.operator_endorsed,
                     evidence: entry.evidence,
                     source_memory_id: entry.source_memory_id,
+                    writer_pubkey_sha256: entry_pk,
                     corroborated_at: entry.corroborated_at,
                 });
             }
@@ -961,6 +1190,7 @@ impl CorroborationRecord {
         self.apply_with_context(
             author_id,
             &[],
+            CorroborationKeyBindings::default(),
             writer_id,
             normalized_model_family,
             evidence,
@@ -974,19 +1204,23 @@ impl CorroborationRecord {
     }
 
     /// Apply one corroboration attempt with full provenance self-corroboration
-    /// checking (`extra_author_ids`), unresolved-contradiction gating, and
-    /// content hash/version binding (`#10830` `STD2-NHI-P0-1`).
+    /// checking (`extra_author_ids`), shared-pubkey Sybil enforcement (`keys`),
+    /// unresolved-contradiction gating, and content hash/version binding
+    /// (`#10830` `STD2-NHI-P0-1`).
     ///
     /// # Errors
     ///
     /// Same as [`Self::apply`], extended to refuse case-insensitive matches
     /// against `extra_author_ids` (`imported_from_agent_id`,
-    /// `consolidated_from_agents`, etc.).
+    /// `consolidated_from_agents`, etc.) and shared Ed25519 pubkey matches
+    /// against author (`SelfCorroboration`) or prior corroborators
+    /// (`DuplicateCorroboration`).
     #[allow(clippy::too_many_arguments)]
     pub fn apply_with_context(
         &mut self,
         author_id: Option<&str>,
         extra_author_ids: &[String],
+        keys: CorroborationKeyBindings<'_>,
         writer_id: &str,
         normalized_model_family: Option<String>,
         evidence: Option<String>,
@@ -1006,7 +1240,21 @@ impl CorroborationRecord {
         if agent_id_matches_any(trimmed_writer, extra_author_ids) {
             return Err(CorroborationError::SelfCorroboration);
         }
+        if any_pubkey_hash_matches(keys.writer_pubkeys, keys.author_pubkeys) {
+            return Err(CorroborationError::SelfCorroboration);
+        }
         if agent_id_matches_any(trimmed_writer, &self.distinct_writers) {
+            return Err(CorroborationError::DuplicateCorroboration);
+        }
+        if any_pubkey_hash_matches(keys.writer_pubkeys, keys.prior_writer_pubkeys) {
+            return Err(CorroborationError::DuplicateCorroboration);
+        }
+        let persisted_prior_pks: Vec<String> = self
+            .corroborations
+            .iter()
+            .filter_map(|e| e.writer_pubkey_sha256.clone())
+            .collect();
+        if any_pubkey_hash_matches(keys.writer_pubkeys, &persisted_prior_pks) {
             return Err(CorroborationError::DuplicateCorroboration);
         }
         if self.corroborations.len() >= MAX_CORROBORATION_ENTRIES {
@@ -1040,6 +1288,7 @@ impl CorroborationRecord {
             operator_endorsed,
             evidence,
             source_memory_id,
+            writer_pubkey_sha256: keys.writer_pubkeys.first().cloned(),
             corroborated_at,
         });
 

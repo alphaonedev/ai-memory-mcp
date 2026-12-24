@@ -220,18 +220,25 @@ fn lineage_ancestor_reachable(
         let mut next_frontier: Vec<String> = Vec::new();
         for chunk in frontier.chunks(FRONTIER_CHUNK) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
+            let step_limit = crate::models::vocab::LINEAGE_MAX_NODES.saturating_add(2);
             let sql = format!(
                 "SELECT DISTINCT ml.target_id \
                  FROM memory_links ml \
-                 WHERE ml.source_id IN ({placeholders}) AND ml.relation IN ({p_in_list})"
+                 WHERE ml.source_id IN ({placeholders}) AND ml.relation IN ({p_in_list}) \
+                 LIMIT {step_limit}"
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
                 r.get::<_, String>(0)
             })?;
+            let mut step_seen = 0usize;
             for row in rows {
+                step_seen += 1;
                 let target_id = row?;
                 if target_id == needle_id {
+                    return Ok(true);
+                }
+                if step_seen > crate::models::vocab::LINEAGE_MAX_NODES.saturating_add(1) {
                     return Ok(true);
                 }
                 if visited.insert(target_id.clone()) {
