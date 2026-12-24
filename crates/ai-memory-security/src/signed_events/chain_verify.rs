@@ -205,8 +205,7 @@ pub fn verify_chain(
         // windowed resume. Inspect row `lower`'s v2 daemon signature form AND
         // (when `lower > 1`) row `lower`'s `prev_hash` against `lower - 1`.
         if let Some(vk) = verifier
-            && super::legacy_cutoff::daemon_signature_form(vk, &h)
-                == super::legacy_cutoff::DaemonForm::EventRowV2Tagged
+            && super::legacy_cutoff::is_v2_daemon_row_signature(vk, &h)
         {
             seen_v2_link = true;
         }
@@ -288,8 +287,7 @@ pub fn verify_chain(
         }
 
         if let Some(vk) = verifier
-            && super::legacy_cutoff::daemon_signature_form(vk, &event)
-                == super::legacy_cutoff::DaemonForm::EventRowV2Tagged
+            && super::legacy_cutoff::is_v2_daemon_row_signature(vk, &event)
         {
             seen_v2_link = true;
         }

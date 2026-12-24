@@ -675,3 +675,65 @@ fn s3_p0_3_short_mid_default_ttl_and_non_z_offsets_round_trip() {
         .expect("persisted short-tier row with backfilled TTL must still verify");
     assert_eq!(level, AttestLevel::AgentAttested);
 }
+
+#[test]
+#[allow(unsafe_code)]
+fn s3_p0_3_require_write_v2_rejects_v1_fallback_as_forged() {
+    struct RestoreEnv(&'static str, Option<String>);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            // SAFETY: held under `crate::config::test_env_lock()` for the test lifetime.
+            unsafe {
+                if let Some(v) = &self.1 {
+                    std::env::set_var(self.0, v);
+                } else {
+                    std::env::remove_var(self.0);
+                }
+            }
+        }
+    }
+    let _lock = crate::config::test_env_lock();
+    let _restore = RestoreEnv(
+        crate::identity::verify::REQUIRE_WRITE_V2_ENV,
+        std::env::var(crate::identity::verify::REQUIRE_WRITE_V2_ENV).ok(),
+    );
+    let (kp, created) = (
+        keypair::generate("ai:v1-client").expect("kp"),
+        now_attestable_rfc3339(),
+    );
+    let (pk, digest) = (kp.public_base64(), content_sha256("legacy v1 payload"));
+    let user_meta = crate::identity::sign::canonical_user_metadata_sha256(&serde_json::json!({}));
+    let v1 = crate::identity::sign::SignableWrite {
+        agent_id: "ai:v1-client",
+        namespace: "team/alpha",
+        title: "v1 fallback gate",
+        kind: MemoryKind::default().as_str(),
+        created_at: &created,
+        content_sha256: &digest,
+    };
+    let v1_sig = crate::identity::sign::sign_write(&kp, &v1).expect("sign v1");
+    let v2 = crate::identity::sign::SignableWriteV2Attrs {
+        agent_id: v1.agent_id,
+        namespace: v1.namespace,
+        title: v1.title,
+        kind: v1.kind,
+        created_at: &created,
+        content_sha256: &digest,
+        scope: None,
+        tier: Tier::Long.as_str(),
+        priority: 0,
+        confidence_bits: crate::identity::sign::canonical_confidence_bits(1.0),
+        tags: &[],
+        user_metadata_sha256: &user_meta,
+        expires_at: None,
+        source_uri: None,
+        valid_from: None,
+        valid_until: None,
+        lifecycle_state: crate::models::LifecycleState::Open.as_str(),
+    };
+    // SAFETY: `crate::config::test_env_lock()` is held.
+    unsafe { std::env::set_var(crate::identity::verify::REQUIRE_WRITE_V2_ENV, "1") };
+    let err = crate::identity::verify::attest_write_v2(&v2, &v1, Some(&pk), Some(&v1_sig), true)
+        .expect_err("AI_MEMORY_REQUIRE_WRITE_V2=1 must reject v1 write signatures");
+    assert_eq!(err, crate::identity::verify::AttestError::Forged);
+}

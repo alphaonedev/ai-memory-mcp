@@ -488,7 +488,12 @@ fn classify_daemon_row(
                 {
                     RowSignatureVerdict::Verified
                 }
-                DaemonForm::CutoffTagged if cutoff.row_sequence() == Some(event.sequence) => {
+                DaemonForm::CutoffV2Tagged if cutoff.row_sequence() == Some(event.sequence) => {
+                    RowSignatureVerdict::Verified
+                }
+                DaemonForm::CutoffTagged
+                    if !require_v2_sig && cutoff.row_sequence() == Some(event.sequence) =>
+                {
                     RowSignatureVerdict::Verified
                 }
                 DaemonForm::LegacyIdentity | DaemonForm::LegacyPayloadOnly

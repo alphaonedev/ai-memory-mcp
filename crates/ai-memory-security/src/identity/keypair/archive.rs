@@ -62,7 +62,7 @@ pub fn load_archived_public_keys(agent_id: &str, dir: &Path) -> Result<Vec<(i64,
 
     let mut entries: Vec<(i64, VerifyingKey)> = Vec::new();
     for entry in fs::read_dir(parent)
-        .with_context(|| format!("reading key directory {}", parent.display()))?
+        .with_context(|| format!("reading archived key directory {}", parent.display()))?
     {
         let entry = entry?;
         let name = entry.file_name();

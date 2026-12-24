@@ -94,24 +94,14 @@ impl LegacyCutoff {
 }
 
 /// S3-P0-1 (`#10830`) — returns `true` iff `event` carries a valid v2
-/// transitive daemon row signature (`EventRow` or `LegacyCutoff` over
-/// [`daemon_row_signing_input_v2`]) under `vk`.
+/// transitive daemon row signature (`DaemonForm::EventRowV2Tagged` or
+/// `DaemonForm::CutoffV2Tagged`) under `vk`.
 #[must_use]
 pub fn is_v2_daemon_row_signature(vk: &ed25519_dalek::VerifyingKey, event: &SignedEvent) -> bool {
-    let Some(sig) = event
-        .signature
-        .as_deref()
-        .and_then(|b| <[u8; 64]>::try_from(b).ok())
-    else {
-        return false;
-    };
-    let domain = if event.event_type == LEGACY_CUTOFF_EVENT_TYPE {
-        DaemonDomain::LegacyCutoff
-    } else {
-        DaemonDomain::EventRow
-    };
-    let id_input_v2 = daemon_row_signing_input_v2(event);
-    daemon_signer::verify(vk, domain, &id_input_v2, &sig)
+    matches!(
+        daemon_signature_form(vk, event),
+        DaemonForm::EventRowV2Tagged | DaemonForm::CutoffV2Tagged
+    )
 }
 
 /// #10074 — the cutoff row's `payload_hash`:
@@ -179,8 +169,11 @@ pub(crate) enum DaemonForm {
     /// bytes where those bytes are not a payload digest (the forensic sink's
     /// form). Never a legacy form, never accepted.
     UntaggedForeign,
-    /// The `DaemonDomain::LegacyCutoff` form over `daemon_row_signing_input`;
-    /// valid only on the cutoff row itself.
+    /// S3-P0-1: `DaemonDomain::LegacyCutoff` over `daemon_row_signing_input_v2`
+    /// (commits to `prev_hash`); valid only on the cutoff row itself.
+    CutoffV2Tagged,
+    /// `DaemonDomain::LegacyCutoff` over v1 `daemon_row_signing_input`
+    /// (rolling-upgrade compat); valid only on a pre-v2 cutoff row.
     CutoffTagged,
     /// No form verifies, or the signature is malformed / absent.
     NoMatch,
@@ -199,22 +192,21 @@ pub(crate) fn daemon_signature_form(vk: &VerifyingKey, event: &SignedEvent) -> D
     let id_input_v2 = daemon_row_signing_input_v2(event);
     let id_input = daemon_row_signing_input(event);
     if event.event_type == LEGACY_CUTOFF_EVENT_TYPE {
-        // The cutoff row verifies under its own domain only (v2 or backward-compat v1).
-        return if daemon_signer::verify(
+        // The cutoff row verifies under its own domain only, distinguishing v2
+        // (commits to `prev_hash`) from legacy v1 so post-v2 chains and v2
+        // cutoffs reject v1 signature downgrades.
+        if daemon_signer::verify(
             vk,
             DaemonDomain::LegacyCutoff,
             &id_input_v2,
             &sig.to_bytes(),
-        ) || daemon_signer::verify(
-            vk,
-            DaemonDomain::LegacyCutoff,
-            &id_input,
-            &sig.to_bytes(),
         ) {
-            DaemonForm::CutoffTagged
-        } else {
-            DaemonForm::NoMatch
-        };
+            return DaemonForm::CutoffV2Tagged;
+        }
+        if daemon_signer::verify(vk, DaemonDomain::LegacyCutoff, &id_input, &sig.to_bytes()) {
+            return DaemonForm::CutoffTagged;
+        }
+        return DaemonForm::NoMatch;
     }
     if daemon_signer::verify(vk, DaemonDomain::EventRow, &id_input_v2, &sig.to_bytes()) {
         return DaemonForm::EventRowV2Tagged;
@@ -277,7 +269,9 @@ pub(crate) fn prefix_row_form(vk: &VerifyingKey, row: &SignedEvent) -> PrefixRow
         DaemonForm::LegacyPayloadOnly => PrefixRowForm::LegacyPayloadOnly,
         DaemonForm::UntaggedForeign => PrefixRowForm::Foreign,
         // A cutoff-domain form is reachable only on the cutoff type (above).
-        DaemonForm::CutoffTagged | DaemonForm::NoMatch => PrefixRowForm::Unverifiable,
+        DaemonForm::CutoffV2Tagged | DaemonForm::CutoffTagged | DaemonForm::NoMatch => {
+            PrefixRowForm::Unverifiable
+        }
     }
 }
 
@@ -503,7 +497,12 @@ impl<'a> LegacyCutoffResolver<'a> {
         if !matches_v2 && !matches_v1 {
             return LegacyCutoff::none();
         }
-        if daemon_signature_form(vk, c) != DaemonForm::CutoffTagged {
+        let form = daemon_signature_form(vk, c);
+        if matches_v2 {
+            if form != DaemonForm::CutoffV2Tagged {
+                return LegacyCutoff::none();
+            }
+        } else if !matches!(form, DaemonForm::CutoffV2Tagged | DaemonForm::CutoffTagged) {
             return LegacyCutoff::none();
         }
         LegacyCutoff {

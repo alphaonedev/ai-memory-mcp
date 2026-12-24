@@ -231,7 +231,7 @@ impl SignedRewindIntent {
         }
         if self.signer_key_id.trim().is_empty() {
             return Err(RewindIntentError::InvalidField {
-                reason: "signer_key_id must not be empty".to_string(),
+                reason: ERR_EMPTY_SIGNER_KEY_ID.to_string(),
             });
         }
         verify_canonical(key, &self.canonical_bytes(), &self.ed25519_sig)
@@ -296,26 +296,31 @@ impl SignedFleetRecordStop {
         }
         if self.signer_key_id.trim().is_empty() {
             return Err(RewindIntentError::InvalidField {
-                reason: "signer_key_id must not be empty".to_string(),
+                reason: ERR_EMPTY_SIGNER_KEY_ID.to_string(),
             });
         }
         verify_canonical(key, &self.canonical_bytes(), &self.ed25519_sig)
     }
 }
 
+const ERR_EMPTY_SIGNER_KEY_ID: &str = "signer_key_id must not be empty";
+
 /// Resolve an enrolled verifying key for `signer_key_id` from the node's key
 /// directory (`default_key_dir()`). Fails closed (`None`) when no enrolled key
-/// exists for `signer_key_id`.
+/// exists for `signer_key_id` or when `<id>.pub.revoked` is present.
 #[must_use]
 pub fn resolve_trusted_verifying_key(signer_key_id: &str) -> Option<VerifyingKey> {
     let id = signer_key_id.trim();
     if id.is_empty() {
         return None;
     }
-    if let Some(vk) = crate::identity::verify::lookup_peer_public_key(id) {
+    let dir = crate::identity::keypair::default_key_dir().ok()?;
+    if crate::identity::keypair::is_active_pubkey_revoked_in(id, &dir) {
+        return None;
+    }
+    if let Some(vk) = crate::identity::verify::lookup_peer_public_key_in(id, &dir) {
         return Some(vk);
     }
-    let dir = crate::identity::keypair::default_key_dir().ok()?;
     crate::identity::keypair::load_public(id, &dir).ok()
 }
 
@@ -347,16 +352,11 @@ pub fn verify_rewind_intent(intent: &SignedRewindIntent) -> Result<(), RewindInt
     let id = intent.signer_key_id.trim();
     if id.is_empty() {
         return Err(RewindIntentError::InvalidField {
-            reason: "signer_key_id must not be empty".to_string(),
+            reason: ERR_EMPTY_SIGNER_KEY_ID.to_string(),
         });
     }
     let at_ts = crate::identity::verify::parse_rfc3339_unix_secs(&intent.issued_at);
-    let mut keys = crate::identity::verify::lookup_verifying_keys_at(id, at_ts);
-    if keys.is_empty()
-        && let Some(vk) = resolve_trusted_verifying_key(id)
-    {
-        keys.push(vk);
-    }
+    let keys = crate::identity::verify::lookup_verifying_keys_at(id, at_ts);
     if keys.is_empty() {
         return Err(RewindIntentError::UntrustedSigner {
             signer_key_id: intent.signer_key_id.clone(),

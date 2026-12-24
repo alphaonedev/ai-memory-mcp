@@ -539,6 +539,10 @@ pub(super) type PgLinkInvalidation = (
 // threshold).
 // ---------------------------------------------------------------------------
 pub(super) const READ_NAMESPACE: &str = "read namespace";
+pub(super) const READ_CONTENT: &str = "read content";
+pub(super) const READ_METADATA: &str = "read metadata";
+pub(super) const READ_PRIORITY: &str = "read priority";
+pub(super) const READ_CONFIDENCE: &str = "read confidence";
 pub(crate) const READ_RELATION: &str = "read relation";
 /// v0.9.0 G13-mem (#1859) — shared `relation` column name for the lineage
 /// row decodes.

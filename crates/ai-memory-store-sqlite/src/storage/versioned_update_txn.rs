@@ -98,6 +98,10 @@ pub(super) fn update_with_expected_version_gated(
         let tags = tags.unwrap_or(&existing.tags);
         let priority = priority.unwrap_or(existing.priority);
         let confidence = confidence.unwrap_or(existing.confidence);
+        // S3-P0-3 (#10830): capture explicit clear BEFORE shadowing `expires_at`
+        // so `expires_at = Some("" | "null")` is never silently masked by
+        // `existing.effective_expires_at()` during attestation reconciliation.
+        let explicitly_cleared_expires_at = matches!(expires_at, Some("" | "null"));
         // Treat empty string as None (clear expiry) — don't store "" in the DB
         let expires_at = match expires_at {
             Some("" | "null") => None,
@@ -188,7 +192,9 @@ pub(super) fn update_with_expected_version_gated(
                 user_metadata_sha256: crate::identity::sign::canonical_user_metadata_sha256(
                     metadata,
                 ),
-                expires_at: if matches!(*effective_tier, Tier::Long) {
+                expires_at: if matches!(*effective_tier, Tier::Long)
+                    || explicitly_cleared_expires_at
+                {
                     None
                 } else {
                     expires_at

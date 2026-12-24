@@ -652,6 +652,11 @@ pub fn lookup_peer_public_key_in(observed_by: &str, dir: &Path) -> Option<Verify
     if observed_by.is_empty() {
         return None;
     }
+    // NHI-P0-2/3 (#10830) — defense-in-depth: refuse active keys marked
+    // revoked via `<id>.pub.revoked` sidecar in disk-only paths.
+    if keypair::is_active_pubkey_revoked_in(observed_by, dir) {
+        return None;
+    }
     // #3229 — `load_public` never opens `.priv`. A missing `.pub` is the
     // only silent `None` (unenrolled). Any other load fault is logged so
     // it is not indistinguishable from "no key enrolled" (#3051).

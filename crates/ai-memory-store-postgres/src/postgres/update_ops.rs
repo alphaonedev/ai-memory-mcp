@@ -97,16 +97,16 @@ impl PostgresStore {
         };
         let cur_title: String = row
             .try_get("title")
-            .map_err(|e| to_store_err("read title", e))?;
+            .map_err(|e| to_store_err(READ_TITLE, e))?;
         let cur_content: String = row
             .try_get("content")
-            .map_err(|e| to_store_err("read content", e))?;
+            .map_err(|e| to_store_err(READ_CONTENT, e))?;
         let cur_meta: serde_json::Value = row
             .try_get("metadata")
-            .map_err(|e| to_store_err("read metadata", e))?;
+            .map_err(|e| to_store_err(READ_METADATA, e))?;
         let cur_ns: String = row
             .try_get("namespace")
-            .map_err(|e| to_store_err("read namespace", e))?;
+            .map_err(|e| to_store_err(READ_NAMESPACE, e))?;
         let cur_tier: String = row
             .try_get("tier")
             .map_err(|e| to_store_err("read tier", e))?;
@@ -115,27 +115,40 @@ impl PostgresStore {
             .map_err(|e| to_store_err("read memory_kind", e))?;
         let cur_priority: i32 = row
             .try_get("priority")
-            .map_err(|e| to_store_err("read priority", e))?;
+            .map_err(|e| to_store_err(READ_PRIORITY, e))?;
         let cur_confidence: f64 = row
-            .try_get("confidence")
-            .map_err(|e| to_store_err("read confidence", e))?;
+            .try_get(ai_memory_core::models::field_names::CONFIDENCE)
+            .map_err(|e| to_store_err(READ_CONFIDENCE, e))?;
         let cur_tags_json: serde_json::Value = row
             .try_get("tags")
             .map_err(|e| to_store_err("read tags", e))?;
         let cur_tags: Vec<String> = serde_json::from_value(cur_tags_json).unwrap_or_default();
         let cur_expires_at: Option<String> = row
-            .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("expires_at")
+            .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(
+                ai_memory_core::models::field_names::EXPIRES_AT,
+            )
             .ok()
             .flatten()
             .map(ai_memory_core::validate::render_canonical_utc);
-        let cur_source_uri: Option<String> = row.try_get("source_uri").ok().flatten();
-        let cur_valid_from: Option<String> = row.try_get("valid_from").ok().flatten();
-        let cur_valid_until: Option<String> = row.try_get("valid_until").ok().flatten();
-        let cur_lifecycle: String = row.try_get("lifecycle_state").unwrap_or_else(|_| {
-            ai_memory_core::models::LifecycleState::Open
-                .as_str()
-                .to_string()
-        });
+        let cur_source_uri: Option<String> = row
+            .try_get(ai_memory_core::models::field_names::SOURCE_URI)
+            .ok()
+            .flatten();
+        let cur_valid_from: Option<String> = row
+            .try_get(ai_memory_core::models::field_names::VALID_FROM)
+            .ok()
+            .flatten();
+        let cur_valid_until: Option<String> = row
+            .try_get(ai_memory_core::models::field_names::VALID_UNTIL)
+            .ok()
+            .flatten();
+        let cur_lifecycle: String = row
+            .try_get(ai_memory_core::models::field_names::LIFECYCLE_STATE)
+            .unwrap_or_else(|_| {
+                ai_memory_core::models::LifecycleState::Open
+                    .as_str()
+                    .to_string()
+            });
 
         // #2060/#2103 — TRACT covenant clause 2: authorship-immutability gate
         // on the DEFAULT (non-If-Match) postgres update path. Pre-#2103 this

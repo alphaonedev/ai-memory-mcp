@@ -165,15 +165,20 @@ fn s3_p0_2_signature_failure_and_bad_since_fail_closed() {
         append_signed_event(&conn, &ev).expect("append");
     }
 
-    // Corrupt row 2's daemon signature (length 64 bytes of 0xAA).
+    // Corrupt row 2's daemon signature (length 64 bytes of 0xAA) and verify
+    // against an explicit audit pubkey so this test is self-contained under
+    // single-test process isolation (nextest).
+    let audit_kp = keypair::generate("ai:audit-pin-10830").expect("gen audit key");
+    let audit_vk = audit_kp.public;
+    let audit_pk_b64 = audit_kp.public_base64();
     let bad_sig = vec![0xAAu8; 64];
     conn.execute(
-        "UPDATE signed_events SET signature = ?1 WHERE sequence = 2",
+        "UPDATE signed_events SET signature = ?1, attest_level = 'daemon_signed' WHERE sequence = 2",
         params![bad_sig],
     )
     .expect("corrupt signature");
 
-    let report = verify_audit_trail(&conn, None, None).expect("verify_audit_trail");
+    let report = verify_audit_trail(&conn, None, Some(&audit_vk)).expect("verify_audit_trail");
     assert!(
         !report.signature_failures.is_empty(),
         "corrupted signature must populate signature_failures"
@@ -191,9 +196,9 @@ fn s3_p0_2_signature_failure_and_bad_since_fail_closed() {
         since: None,
         json: false,
         store_url: None,
-        audit_pubkey: None,
+        audit_pubkey: Some(audit_pk_b64),
     };
-    let code = ai_memory::cli::verify_audit_trail::run(&path, &args, None, &mut cli_out)
+    let code = ai_memory::cli::verify_audit_trail::run(&path, &args, Some(&audit_vk), &mut cli_out)
         .expect("run verify-audit-trail");
     let stdout = String::from_utf8(out_buf).expect("utf8");
     assert_eq!(code, 1, "CLI must exit 1 on signature failure: {stdout}");
@@ -467,6 +472,70 @@ fn s3_p0_3_short_tier_default_ttl_round_trips_through_sqlite_and_verifies() {
         outcome.disposition,
         ImportAttestDisposition::Attested,
         "persisted Short-tier row with backfilled TTL and canonicalized valid_from/valid_until must verify"
+    );
+}
+
+#[test]
+fn s3_p0_3_explicit_clear_expires_at_invalidates_attestation() {
+    let (_dir, _path, conn) = open_temp_db("clear-expires-at");
+    let author = "ai:ttl-clear-tester";
+    let kp = keypair::generate(author).expect("gen key");
+    let mut mem = Memory {
+        id: "mem-short-clear-exp".to_string(),
+        namespace: "team/alpha".to_string(),
+        title: "short tier explicit expiry".to_string(),
+        content: "signed with explicit expires_at then cleared via empty string".to_string(),
+        memory_kind: MemoryKind::default(),
+        tier: Tier::Short,
+        expires_at: Some("2027-01-01T00:00:00+00:00".to_string()),
+        created_at: now_attestable_rfc3339(),
+        updated_at: now_attestable_rfc3339(),
+        metadata: serde_json::json!({ "agent_id": author }),
+        ..Memory::default()
+    };
+    let sig = sign_memory_write(&kp, &mem, author).expect("sign short-tier memory");
+    mem.metadata.as_object_mut().expect("obj").insert(
+        field_names::WRITE_SIGNATURE.to_string(),
+        serde_json::Value::String(base64::engine::general_purpose::STANDARD.encode(&sig)),
+    );
+    mem.metadata.as_object_mut().expect("obj").insert(
+        field_names::ATTEST_LEVEL.to_string(),
+        serde_json::Value::String("agent_attested".to_string()),
+    );
+
+    let id = db::insert(&conn, &mem).expect("insert");
+    let (found, _) = db::update_with_expected_version(
+        &conn,
+        &id,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(""),
+        None,
+        None,
+        None,
+        None,
+    )
+    .expect("update clearing expires_at");
+    assert!(found);
+
+    let after = db::get(&conn, &id).expect("get").expect("row exists");
+    assert_eq!(after.expires_at, None, "expires_at must be cleared to None");
+    assert_eq!(
+        after
+            .metadata
+            .get(field_names::ATTEST_LEVEL)
+            .and_then(serde_json::Value::as_str),
+        Some("claimed"),
+        "S3-P0-3: clearing expires_at with Some(\"\") MUST downgrade agent_attested -> claimed"
+    );
+    assert!(
+        after.metadata.get(field_names::WRITE_SIGNATURE).is_none(),
+        "S3-P0-3: clearing expires_at MUST strip stale write_signature"
     );
 }
 
