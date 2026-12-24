@@ -5,7 +5,7 @@ HTTP API. Wraps the daemon's `/api/v1/` surface with sync and async clients,
 Pydantic v2 models that mirror the Rust structs, Ed25519 write attestation,
 and HMAC-SHA256 webhook verification.
 
-**Status:** `1.0.3`
+**Status:** `1.0.4`
 
 <!-- The version above is checked against ai_memory/_version.py by
      tests/test_version.py — update the literal there, never here. -->

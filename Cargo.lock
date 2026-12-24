@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "ai-memory"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "ai-memory",
  "ai-memory-a2a",
@@ -149,7 +149,7 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-a2a"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "a2a-lf",
  "anyhow",
@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-engine"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "ai-memory-a2a",
  "ai-memory-mcp-core",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-federation"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "ai-memory-a2a",
  "ai-memory-mcp-core",
@@ -246,11 +246,11 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-ffi"
-version = "1.0.3"
+version = "1.0.4"
 
 [[package]]
 name = "ai-memory-http"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "ai-memory-a2a",
  "ai-memory-engine",
@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-mcp"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "ai-memory-a2a",
  "ai-memory-engine",
@@ -332,7 +332,7 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-mcp-core"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "ai-memory-test-support",
  "anyhow",
@@ -360,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-ml"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "ai-memory-mcp-core",
  "ai-memory-security",
@@ -393,7 +393,7 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-sal"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "ai-memory-a2a",
  "ai-memory-mcp-core",
@@ -420,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-security"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "ai-memory-mcp-core",
  "ai-memory-test-support",
@@ -474,7 +474,7 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-store-postgres"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "ai-memory-a2a",
  "ai-memory-mcp-core",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-store-sqlite"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "ai-memory-a2a",
  "ai-memory-mcp-core",
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "ai-memory-test-support"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "libc",
  "proptest",

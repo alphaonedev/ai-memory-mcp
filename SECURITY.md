@@ -8,7 +8,7 @@ ai-memory is a substrate for persistent AI/agent memory. Customers and AgenticMe
 
 | Version    | Supported |
 |------------|-----------|
-| v1.0.x     | ✅ Active (current published line — `v1.0.0` GA shipped 2026-12-12, `v1.0.1` Patch 1, `v1.0.2` Patch 2, `v1.0.3` Patch 3 on schema `v109`) |
+| v1.0.x     | ✅ Active (current published line — `v1.0.0` GA shipped 2026-12-12, `v1.0.1` Patch 1, `v1.0.2` Patch 2, `v1.0.3` Patch 3, `v1.0.4` Patch 4 on schema `v109`) |
 | v0.10.x    | ✅ Active (prior minor release — `v0.10.0`, 2026-07-12, the `warn-carrier` line) |
 | v0.9.x     | ❌ End of life (upgrade to `v1.0.x`) |
 | v0.8.x     | ❌ End of life (upgrade to `v1.0.x`) |
@@ -17,7 +17,7 @@ ai-memory is a substrate for persistent AI/agent memory. Customers and AgenticMe
 | v0.6.3.1   | ❌ End of life |
 | v0.6.3 and earlier | ❌ End of life |
 
-With the `v1.0.x` line shipped (`v1.0.0` GA + `v1.0.1` Patch 1 + `v1.0.2` Patch 2 + `v1.0.3` Patch 3), active security support covers the two most recent minor lines (`v1.0.x` and `v0.10.x`). Report vulnerabilities against `v1.0.x` (`main` / release branch); older `0.x` lines should upgrade through `v0.10.0` (`warn-carrier`) to `v1.0.x`.
+With the `v1.0.x` line shipped (`v1.0.0` GA + `v1.0.1` Patch 1 + `v1.0.2` Patch 2 + `v1.0.3` Patch 3 + `v1.0.4` Patch 4), active security support covers the two most recent minor lines (`v1.0.x` and `v0.10.x`). Report vulnerabilities against `v1.0.x` (`main` / release branch); older `0.x` lines should upgrade through `v0.10.0` (`warn-carrier`) to `v1.0.x`.
 
 ## Federation namespace authorization correction (#3582)
 

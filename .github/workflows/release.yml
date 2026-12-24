@@ -1023,11 +1023,6 @@ jobs:
             ai-memory
           )
           for pkg in "${crates[@]}"; do
-            if curl -sf -H "User-Agent: ai-memory-release" \
-              "https://crates.io/api/v1/crates/${pkg}/${ver}" >/dev/null 2>&1; then
-              echo "::notice::crates.io: ${pkg}@${ver} already live — skipping"
-              continue
-            fi
             transient_failures=0
             published=0
             for attempt in 1 2 3 4 5 6; do
