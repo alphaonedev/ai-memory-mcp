@@ -15,7 +15,6 @@ use crate::handlers::identity_binding::IdentityHeaders;
 
 use crate::models::field_names;
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
-#[cfg(feature = "sal")]
 use chrono::Utc;
 use serde_json::json;
 
