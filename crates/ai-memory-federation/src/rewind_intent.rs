@@ -383,7 +383,7 @@ impl SignedRewindIntent {
         }
         if self.signer_key_id.trim().is_empty() {
             return Err(RewindIntentError::InvalidField {
-                reason: "signer_key_id must not be empty".to_string(),
+                reason: ERR_EMPTY_SIGNER_KEY_ID.to_string(),
             });
         }
         verify_freshness_window_at(&self.issued_at, now, max_past_secs, max_future_secs)?;
@@ -493,13 +493,15 @@ impl SignedFleetRecordStop {
         }
         if self.signer_key_id.trim().is_empty() {
             return Err(RewindIntentError::InvalidField {
-                reason: "signer_key_id must not be empty".to_string(),
+                reason: ERR_EMPTY_SIGNER_KEY_ID.to_string(),
             });
         }
         verify_freshness_window_at(&self.issued_at, now, max_past_secs, max_future_secs)?;
         verify_canonical(key, &self.canonical_bytes(), &self.ed25519_sig)
     }
 }
+
+const ERR_EMPTY_SIGNER_KEY_ID: &str = "signer_key_id must not be empty";
 
 fn signer_in_allowlist_raw(signer_key_id: &str, raw: &str) -> bool {
     raw.split(',')
@@ -515,33 +517,47 @@ fn signer_in_control_allowlist(signer_key_id: &str) -> bool {
     signer_in_allowlist_raw(signer_key_id, &raw)
 }
 
-/// Resolve an authorized control-plane verifying key for `signer_key_id`.
-///
-/// `#10830` (`SEC-P0-1`) fail-closed authorization:
+/// Resolve all authorized control-plane verifying keys for `signer_key_id`
+/// valid at `at_ts` (combining `#10830` `SEC-P0-1` fail-closed authorization
+/// with `NHI-P0-2`/`NHI-P0-3` historical key-rotation verification and
+/// `.revoked` exclusion):
 /// 1. If `signer_key_id` is explicitly listed in [`FED_CONTROL_SIGNERS_ENV`],
-///    resolve its enrolled key from the node key directory (falling back to
-///    `resolve_operator_pubkey()` if it names the operator).
-/// 2. Otherwise, accept ONLY the configured operator public key
+///    resolve its active + historical non-revoked keys via
+///    `lookup_verifying_keys_at(id, at_ts)`.
+/// 2. Always include the configured operator public key
 ///    (`resolve_operator_pubkey()`), which cryptographically verifies ONLY
 ///    envelopes genuinely signed by the operator's private key.
-/// 3. If neither allowlist nor operator key matches, returns `None` (refused).
+/// 3. If neither allowlist nor operator key yields a key, returns empty
+///    (fail closed).
 #[must_use]
-pub fn resolve_trusted_verifying_key(signer_key_id: &str) -> Option<VerifyingKey> {
+pub fn resolve_trusted_verifying_keys_at(
+    signer_key_id: &str,
+    at_ts: Option<i64>,
+) -> Vec<VerifyingKey> {
     let id = signer_key_id.trim();
     if id.is_empty() {
-        return None;
+        return Vec::new();
     }
-    if signer_in_control_allowlist(id) {
-        if let Some(vk) = crate::identity::verify::lookup_peer_public_key(id) {
-            return Some(vk);
-        }
-        if let Ok(dir) = crate::identity::keypair::default_key_dir()
-            && let Ok(vk) = crate::identity::keypair::load_public(id, &dir)
-        {
-            return Some(vk);
-        }
+    let mut keys = if signer_in_control_allowlist(id) {
+        crate::identity::verify::lookup_verifying_keys_at(id, at_ts)
+    } else {
+        Vec::new()
+    };
+    if let Some(op_vk) = crate::governance::rules_store::resolve_operator_pubkey()
+        && !keys.contains(&op_vk)
+    {
+        keys.push(op_vk);
     }
-    crate::governance::rules_store::resolve_operator_pubkey()
+    keys
+}
+
+/// Resolve an authorized control-plane verifying key for `signer_key_id`
+/// (`#10830` `SEC-P0-1` + `NHI-P0-2` `.revoked` exclusion).
+#[must_use]
+pub fn resolve_trusted_verifying_key(signer_key_id: &str) -> Option<VerifyingKey> {
+    resolve_trusted_verifying_keys_at(signer_key_id, None)
+        .into_iter()
+        .next()
 }
 
 /// Load the local node's already-enrolled Ed25519 signing key from the default
@@ -571,26 +587,45 @@ fn check_peer_binding(
 }
 
 /// Fail-closed verification of a [`SignedRewindIntent`] against authorized
-/// control-plane signers (`AI_MEMORY_FED_CONTROL_SIGNERS` / operator key).
+/// control-plane signers (`AI_MEMORY_FED_CONTROL_SIGNERS` / operator key)
+/// with historical key-rotation continuity and `.revoked` exclusion
+/// (`#10830` `SEC-P0-1` + `NHI-P0-2` + `NHI-P0-3`).
 ///
 /// # Errors
 ///
 /// Returns [`RewindIntentError`] on invalid fields, stale timestamp,
 /// unauthorized signer, or strict signature failure.
 pub fn verify_rewind_intent(intent: &SignedRewindIntent) -> Result<(), RewindIntentError> {
-    let Some(vk) = resolve_trusted_verifying_key(&intent.signer_key_id) else {
+    let id = intent.signer_key_id.trim();
+    if id.is_empty() {
+        return Err(RewindIntentError::InvalidField {
+            reason: ERR_EMPTY_SIGNER_KEY_ID.to_string(),
+        });
+    }
+    let at_ts = crate::identity::verify::parse_rfc3339_unix_secs(&intent.issued_at);
+    let keys = resolve_trusted_verifying_keys_at(id, at_ts);
+    if keys.is_empty() {
         return Err(RewindIntentError::UntrustedSigner {
             signer_key_id: intent.signer_key_id.clone(),
         });
-    };
-    intent.verify_with_key(&vk)
+    }
+    let mut last_err = None;
+    for vk in &keys {
+        match intent.verify_with_key(vk) {
+            Ok(()) => return Ok(()),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or(RewindIntentError::UntrustedSigner {
+        signer_key_id: intent.signer_key_id.clone(),
+    }))
 }
 
 /// Catch-up verification of a pulled [`SignedRewindIntent`] (`/sync/since`):
-/// enforces the same control-plane signer allowlist and strict Ed25519
-/// signature verification as [`verify_rewind_intent`], with a 24h past age
-/// window ([`FLEET_CONTROL_CATCHUP_MAX_AGE_SECS`]) so peers returning from
-/// multi-minute partitions still converge (`#10830` `SEC-P0-1`).
+/// enforces the same control-plane signer allowlist, historical key continuity,
+/// and strict Ed25519 signature verification as [`verify_rewind_intent`], with
+/// a 24h past age window ([`FLEET_CONTROL_CATCHUP_MAX_AGE_SECS`]) so peers
+/// returning from multi-minute partitions still converge (`#10830` `SEC-P0-1`).
 ///
 /// # Errors
 ///
@@ -599,12 +634,29 @@ pub fn verify_rewind_intent(intent: &SignedRewindIntent) -> Result<(), RewindInt
 pub fn verify_rewind_intent_for_catchup(
     intent: &SignedRewindIntent,
 ) -> Result<(), RewindIntentError> {
-    let Some(vk) = resolve_trusted_verifying_key(&intent.signer_key_id) else {
+    let id = intent.signer_key_id.trim();
+    if id.is_empty() {
+        return Err(RewindIntentError::InvalidField {
+            reason: ERR_EMPTY_SIGNER_KEY_ID.to_string(),
+        });
+    }
+    let at_ts = crate::identity::verify::parse_rfc3339_unix_secs(&intent.issued_at);
+    let keys = resolve_trusted_verifying_keys_at(id, at_ts);
+    if keys.is_empty() {
         return Err(RewindIntentError::UntrustedSigner {
             signer_key_id: intent.signer_key_id.clone(),
         });
-    };
-    intent.verify_with_key_for_catchup(&vk)
+    }
+    let mut last_err = None;
+    for vk in &keys {
+        match intent.verify_with_key_for_catchup(vk) {
+            Ok(()) => return Ok(()),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or(RewindIntentError::UntrustedSigner {
+        signer_key_id: intent.signer_key_id.clone(),
+    }))
 }
 
 /// Push-boundary verification of a [`SignedRewindIntent`] that ALSO binds
@@ -623,25 +675,45 @@ pub fn verify_rewind_intent_from_peer(
 }
 
 /// Fail-closed verification of a [`SignedFleetRecordStop`] against authorized
-/// control-plane signers (`AI_MEMORY_FED_CONTROL_SIGNERS` / operator key).
+/// control-plane signers (`AI_MEMORY_FED_CONTROL_SIGNERS` / operator key)
+/// with historical key-rotation continuity and `.revoked` exclusion
+/// (`#10830` `SEC-P0-1` + `NHI-P0-2` + `NHI-P0-3`).
 ///
 /// # Errors
 ///
 /// Returns [`RewindIntentError`] on invalid fields, stale timestamp,
 /// unauthorized signer, or strict signature failure.
 pub fn verify_fleet_record_stop(stop: &SignedFleetRecordStop) -> Result<(), RewindIntentError> {
-    let Some(vk) = resolve_trusted_verifying_key(&stop.signer_key_id) else {
+    let id = stop.signer_key_id.trim();
+    if id.is_empty() {
+        return Err(RewindIntentError::InvalidField {
+            reason: ERR_EMPTY_SIGNER_KEY_ID.to_string(),
+        });
+    }
+    let at_ts = crate::identity::verify::parse_rfc3339_unix_secs(&stop.issued_at);
+    let keys = resolve_trusted_verifying_keys_at(id, at_ts);
+    if keys.is_empty() {
         return Err(RewindIntentError::UntrustedSigner {
             signer_key_id: stop.signer_key_id.clone(),
         });
-    };
-    stop.verify_with_key(&vk)
+    }
+    let mut last_err = None;
+    for vk in &keys {
+        match stop.verify_with_key(vk) {
+            Ok(()) => return Ok(()),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or(RewindIntentError::UntrustedSigner {
+        signer_key_id: stop.signer_key_id.clone(),
+    }))
 }
 
 /// Catch-up verification of a pulled [`SignedFleetRecordStop`] (`/sync/since`):
-/// enforces the same control-plane signer allowlist and strict Ed25519
-/// signature verification as [`verify_fleet_record_stop`], with a 24h past age
-/// window ([`FLEET_CONTROL_CATCHUP_MAX_AGE_SECS`]) (`#10830` `SEC-P0-1`).
+/// enforces the same control-plane signer allowlist, historical key continuity,
+/// and strict Ed25519 signature verification as [`verify_fleet_record_stop`],
+/// with a 24h past age window ([`FLEET_CONTROL_CATCHUP_MAX_AGE_SECS`])
+/// (`#10830` `SEC-P0-1`).
 ///
 /// # Errors
 ///
@@ -650,12 +722,29 @@ pub fn verify_fleet_record_stop(stop: &SignedFleetRecordStop) -> Result<(), Rewi
 pub fn verify_fleet_record_stop_for_catchup(
     stop: &SignedFleetRecordStop,
 ) -> Result<(), RewindIntentError> {
-    let Some(vk) = resolve_trusted_verifying_key(&stop.signer_key_id) else {
+    let id = stop.signer_key_id.trim();
+    if id.is_empty() {
+        return Err(RewindIntentError::InvalidField {
+            reason: ERR_EMPTY_SIGNER_KEY_ID.to_string(),
+        });
+    }
+    let at_ts = crate::identity::verify::parse_rfc3339_unix_secs(&stop.issued_at);
+    let keys = resolve_trusted_verifying_keys_at(id, at_ts);
+    if keys.is_empty() {
         return Err(RewindIntentError::UntrustedSigner {
             signer_key_id: stop.signer_key_id.clone(),
         });
-    };
-    stop.verify_with_key_for_catchup(&vk)
+    }
+    let mut last_err = None;
+    for vk in &keys {
+        match stop.verify_with_key_for_catchup(vk) {
+            Ok(()) => return Ok(()),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or(RewindIntentError::UntrustedSigner {
+        signer_key_id: stop.signer_key_id.clone(),
+    }))
 }
 
 /// Push-boundary verification of a [`SignedFleetRecordStop`] that ALSO binds

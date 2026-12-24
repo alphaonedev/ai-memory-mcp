@@ -134,6 +134,18 @@ pub fn append_lineage_record_in_tx(
     let successor_pubkey =
         crate::identity::keypair::canonical_public_base64(&record.successor_pubkey_b64)?;
     let _sync = bind_agent_pubkey_no_tx(conn, agent_id, &successor_pubkey, &proof)?;
+    // NHI-P0-2 (#10830) — stamp `revoked_at` + `compromised_from` on the
+    // predecessor's `agent_pubkey_history` row in the same atomic transaction
+    // so revoked keys immediately lose write-path attestation authority.
+    if record.reason == LineageReason::Revocation {
+        pubkey_history::mark_agent_pubkey_revoked_no_tx(
+            conn,
+            agent_id,
+            &record.predecessor_pubkey_b64,
+            &now,
+            Some(&record.not_before),
+        )?;
+    }
 
     let witness = crate::signed_events::SignedEvent {
         id: uuid::Uuid::new_v4().to_string(),

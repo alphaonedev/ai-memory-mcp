@@ -30,15 +30,15 @@ pub enum LineageReason {
     /// under-specified) — [`verify_lineage`] fail-closes on it and the
     /// append paths refuse to mint it.
     Recovery,
-    /// v1.0.0 #1949 (R13) — the current head signs a record at epoch
-    /// N+1 that REVOKES the chain from a suspected-compromise witness
+    /// v1.0.0 #1949 (R13) + NHI-P0-2 (#10830) — the current head signs a record
+    /// at epoch N+1 that REVOKES the chain from a suspected-compromise witness
     /// SEQUENCE high-water mark ([`LineageRecord::suspected_compromise_from_seq`]).
     /// Rides the same chain (`LINEAGE_DOMAIN`, C1/C3/C5, single
     /// [`verify_lineage`] walk) as a rotation — the successor is the
-    /// fresh post-revocation head. Entries in
-    /// `[suspected_compromise_from_seq, S_rev)` are DOWNGRADED to a
-    /// Suspect verdict (never cryptographically un-verified — R13).
-    /// **Verdict-surface-only this train** (no write-path teeth).
+    /// fresh post-revocation head. Enforced on the write/ingest path: revoked
+    /// keys are stamped in `agent_pubkey_history.revoked_at` and cross-checked
+    /// in `agent_pubkey_for_attestation_at`, blocking backdated `agent_attested`
+    /// writes signed by revoked keys.
     Revocation,
 }
 
@@ -342,7 +342,12 @@ impl LineageRecord {
     /// inside the signed bytes. Chains exactly like a rotation
     /// (epoch +1, `predecessor == prev.successor`, hash-linked, clamped
     /// monotonic `not_before`) so the single [`verify_lineage`] walk
-    /// carries it. **Verdict-surface-only** — no write-path teeth.
+    /// chains exactly like a rotation
+    /// (epoch +1, `predecessor == prev.successor`, hash-linked, clamped
+    /// monotonic `not_before`) so the single [`verify_lineage`] walk
+    /// carries it. Enforced on the write path (NHI-P0-2, `#10830`): any
+    /// newly-ingested or backdated write signed by the revoked key is refused
+    /// from landing as `agent_attested`.
     ///
     /// # Errors
     ///

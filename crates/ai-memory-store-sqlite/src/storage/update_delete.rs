@@ -283,14 +283,10 @@ pub fn update_with_archive_on_supersede(
             let existing_agent_id = metadata_agent_id_slot(&existing.metadata).unwrap_or("");
             let entitled = crate::identity::attest::entitled_update_attestation(
                 &existing.metadata,
-                crate::identity::attest::SignedEnvelopeFields {
-                    agent_id: existing_agent_id,
-                    namespace: &existing.namespace,
-                    title: &existing.title,
-                    kind: existing.memory_kind.as_str(),
-                    created_at: &existing.created_at,
-                    content: &existing.content,
-                },
+                crate::identity::attest::SignedEnvelopeFields::from_memory(
+                    &existing,
+                    existing_agent_id,
+                ),
                 crate::identity::attest::SignedEnvelopeFields {
                     agent_id: existing_agent_id,
                     namespace: &new_namespace,
@@ -298,6 +294,29 @@ pub fn update_with_archive_on_supersede(
                     kind: existing.memory_kind.as_str(),
                     created_at: &now,
                     content: &new_content,
+                    scope: new_metadata
+                        .get("scope")
+                        .and_then(serde_json::Value::as_str),
+                    tier: new_tier.as_str(),
+                    priority: new_priority,
+                    confidence_bits: crate::identity::sign::canonical_confidence_bits(
+                        new_confidence,
+                    ),
+                    tags: &new_tags,
+                    user_metadata_sha256: crate::identity::sign::canonical_user_metadata_sha256(
+                        &new_metadata,
+                    ),
+                    expires_at: new_expires.as_deref().map(std::borrow::Cow::Borrowed),
+                    source_uri: new_source_uri.as_deref(),
+                    valid_from: existing
+                        .valid_from
+                        .as_deref()
+                        .map(std::borrow::Cow::Borrowed),
+                    valid_until: existing
+                        .valid_until
+                        .as_deref()
+                        .map(std::borrow::Cow::Borrowed),
+                    lifecycle_state: existing.lifecycle_state.as_str(),
                 },
             );
             if let Some(reconciled) =

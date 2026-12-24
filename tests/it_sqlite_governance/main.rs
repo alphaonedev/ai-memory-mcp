@@ -186,6 +186,7 @@ mod ns_standard_parent_graft_2542;
 mod ns_standard_read_leak_2537;
 mod p1_8_screen_redact_9555;
 mod p1_8_screen_refuse_9555;
+mod patch5_w1a_crypto_chains_10830;
 mod pending_payload_strip_4416;
 #[allow(clippy::doc_markdown)]
 mod per_namespace_quota;

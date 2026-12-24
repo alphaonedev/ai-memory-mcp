@@ -422,40 +422,49 @@ pub(super) fn apply_inbound_mutations(
         // Decide attest_level via the H3 verify path before insert.
         let attest_level = match (link.signature.as_deref(), link.observed_by.as_deref()) {
             (Some(sig_bytes), Some(observed_by)) => {
-                match crate::identity::verify::lookup_peer_public_key(observed_by) {
-                    Some(pubkey) => {
-                        let signable = crate::identity::sign::SignableLink {
-                            src_id: &link.source_id,
-                            dst_id: &link.target_id,
-                            relation: link.relation.as_str(),
-                            observed_by: Some(observed_by),
-                            created_at: Some(link.created_at.as_str()),
-                            valid_from: link.valid_from.as_deref(),
-                            valid_until: link.valid_until.as_deref(),
-                        };
-                        match crate::identity::verify::verify(&pubkey, &signable, sig_bytes) {
-                            Ok(()) => crate::models::AttestLevel::PeerAttested.as_str(),
-                            Err(e) => {
-                                // Tampered / malformed-sig: refuse to land
-                                // the row. The receiver-side warn log is
-                                // the operator's signal that a peer is
-                                // misbehaving (or that a key rotation
-                                // got out of sync).
-                                let (sr, tg) = (&link.source_id, &link.target_id);
-                                let (rl, ob) = (&link.relation, observed_by);
-                                tracing::warn!("{M_LA}{sr} -> {tg} / {rl}{M_LB}{ob}: {e}");
-                                skipped += 1;
-                                continue;
-                            }
-                        }
+                let at_ts = crate::identity::verify::parse_rfc3339_unix_secs(&link.created_at);
+                let pubkeys = match db::lookup_verifying_keys_at_sqlite(conn, observed_by, at_ts) {
+                    Ok(keys) => keys,
+                    Err(e) => {
+                        const M_LK: &str = "sync_push: verifying-key lookup failed for link";
+                        tracing::warn!(target: T, observed_by = %observed_by, error = %e, "{M_LK}");
+                        skipped += 1;
+                        continue;
                     }
-                    None => {
-                        // No public key enrolled for this peer →
-                        // accept-and-flag as unsigned. Operators can
-                        // later enroll the key (`identity import`) and
-                        // re-sync to upgrade the row's attest_level on
-                        // a subsequent re-send.
-                        crate::models::AttestLevel::Unsigned.as_str()
+                };
+                if pubkeys.is_empty() {
+                    // No public key enrolled for this peer →
+                    // accept-and-flag as unsigned. Operators can
+                    // later enroll the key (`identity import`) and
+                    // re-sync to upgrade the row's attest_level on
+                    // a subsequent re-send.
+                    crate::models::AttestLevel::Unsigned.as_str()
+                } else {
+                    let signable = crate::identity::sign::SignableLink {
+                        src_id: &link.source_id,
+                        dst_id: &link.target_id,
+                        relation: link.relation.as_str(),
+                        observed_by: Some(observed_by),
+                        created_at: Some(link.created_at.as_str()),
+                        valid_from: link.valid_from.as_deref(),
+                        valid_until: link.valid_until.as_deref(),
+                    };
+                    match crate::identity::verify::verify_link_with_any_key(
+                        &pubkeys, &signable, sig_bytes,
+                    ) {
+                        Ok(_) => crate::models::AttestLevel::PeerAttested.as_str(),
+                        Err(e) => {
+                            // Tampered / malformed-sig: refuse to land
+                            // the row. The receiver-side warn log is
+                            // the operator's signal that a peer is
+                            // misbehaving (or that a key rotation
+                            // got out of sync).
+                            let (sr, tg) = (&link.source_id, &link.target_id);
+                            let (rl, ob) = (&link.relation, observed_by);
+                            tracing::warn!("{M_LA}{sr} -> {tg} / {rl}{M_LB}{ob}: {e}");
+                            skipped += 1;
+                            continue;
+                        }
                     }
                 }
             }

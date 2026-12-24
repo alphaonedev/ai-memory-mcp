@@ -345,39 +345,69 @@ impl PostgresStore {
         }))
     }
 
+    /// NHI-P0-2 (`#10830`) — idempotently ensure `revoked_at` and
+    /// `compromised_from` columns exist on `agent_pubkey_history` at connect
+    /// time under the bootstrap advisory lock (never inside a runtime request
+    /// transaction).
+    pub(super) async fn ensure_pubkey_history_revocation_columns(&self) -> StoreResult<()> {
+        let has_rev_cols: bool = sqlx::query_scalar(
+            "SELECT COUNT(*) = 2 FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'agent_pubkey_history' \
+               AND column_name IN ('revoked_at', 'compromised_from')",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| to_store_err("check agent_pubkey_history revocation columns", e))?;
+        if !has_rev_cols {
+            sqlx::query(
+                "ALTER TABLE agent_pubkey_history \
+                 ADD COLUMN IF NOT EXISTS revoked_at TEXT, \
+                 ADD COLUMN IF NOT EXISTS compromised_from TEXT",
+            )
+            .execute(&self.pool)
+            .await
+            .map_err(|e| to_store_err("ensure agent_pubkey_history revocation columns", e))?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn agent_pubkey_versions_inner(
         &self,
         agent_id: &str,
     ) -> StoreResult<Vec<ai_memory_sal::sal_types::AgentPubkeyVersion>> {
-        let rows: Vec<(
-            String,
-            i64,
-            String,
-            String,
-            Option<String>,
-            String,
-            Option<String>,
-        )> = sqlx::query_as(
-            "SELECT agent_id, version, pubkey_b64, bind_authority, proof_nonce, bound_at, \
-                 superseded_at FROM agent_pubkey_history WHERE agent_id = $1 ORDER BY version",
+        let has_rev_cols: bool = sqlx::query_scalar(
+            "SELECT COUNT(*) = 2 FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'agent_pubkey_history' \
+               AND column_name IN ('revoked_at', 'compromised_from')",
         )
-        .bind(agent_id)
-        .fetch_all(&self.pool)
+        .fetch_one(&self.pool)
         .await
-        .map_err(|e| to_store_err("agent_pubkey_versions", e))?;
-        Ok(rows
-            .into_iter()
-            .map(
-                |(
-                    agent_id,
-                    version,
-                    pubkey_b64,
-                    bind_authority,
-                    proof_nonce,
-                    bound_at,
-                    superseded_at,
-                )| {
-                    ai_memory_sal::sal_types::AgentPubkeyVersion {
+        .map_err(|e| to_store_err("agent_pubkey_versions.check_rev_cols", e))?;
+
+        let mut versions: Vec<ai_memory_sal::sal_types::AgentPubkeyVersion> = if has_rev_cols {
+            type PgVersionRow = (
+                String,
+                i64,
+                String,
+                String,
+                Option<String>,
+                String,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            );
+            let rows: Vec<PgVersionRow> = sqlx::query_as(
+                "SELECT agent_id, version, pubkey_b64, bind_authority, proof_nonce, bound_at, \
+                        superseded_at, revoked_at, compromised_from \
+                 FROM agent_pubkey_history WHERE agent_id = $1 ORDER BY version",
+            )
+            .bind(agent_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| to_store_err("agent_pubkey_versions", e))?;
+            rows.into_iter()
+                .map(
+                    |(
                         agent_id,
                         version,
                         pubkey_b64,
@@ -385,10 +415,125 @@ impl PostgresStore {
                         proof_nonce,
                         bound_at,
                         superseded_at,
-                    }
-                },
+                        revoked_at,
+                        compromised_from,
+                    )| {
+                        ai_memory_sal::sal_types::AgentPubkeyVersion {
+                            agent_id,
+                            version,
+                            pubkey_b64,
+                            bind_authority,
+                            proof_nonce,
+                            bound_at,
+                            superseded_at,
+                            revoked_at,
+                            compromised_from,
+                        }
+                    },
+                )
+                .collect()
+        } else {
+            let rows: Vec<(
+                String,
+                i64,
+                String,
+                String,
+                Option<String>,
+                String,
+                Option<String>,
+            )> = sqlx::query_as(
+                "SELECT agent_id, version, pubkey_b64, bind_authority, proof_nonce, bound_at, \
+                        superseded_at FROM agent_pubkey_history WHERE agent_id = $1 ORDER BY version",
             )
-            .collect())
+            .bind(agent_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| to_store_err("agent_pubkey_versions", e))?;
+            rows.into_iter()
+                .map(
+                    |(
+                        agent_id,
+                        version,
+                        pubkey_b64,
+                        bind_authority,
+                        proof_nonce,
+                        bound_at,
+                        superseded_at,
+                    )| {
+                        ai_memory_sal::sal_types::AgentPubkeyVersion {
+                            agent_id,
+                            version,
+                            pubkey_b64,
+                            bind_authority,
+                            proof_nonce,
+                            bound_at,
+                            superseded_at,
+                            revoked_at: None,
+                            compromised_from: None,
+                        }
+                    },
+                )
+                .collect()
+        };
+
+        // NHI-P0-2 (#10830) — cross-check `agent_lineage` for `LineageReason::Revocation`
+        // (fail-closed: propagate query errors rather than flattening to empty).
+        let lineage_revoked: Vec<(String, String)> = sqlx::query_as(
+            "SELECT predecessor_pubkey, not_before FROM agent_lineage \
+             WHERE agent_id = $1 AND reason = $2 ORDER BY epoch ASC",
+        )
+        .bind(agent_id)
+        .bind(ai_memory_security::identity::lineage::LINEAGE_REASON_REVOCATION)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| to_store_err("agent_pubkey_versions.lineage_revocations", e))?;
+        for row in &mut versions {
+            if row.revoked_at.is_none()
+                && let Some((_, not_before)) = lineage_revoked.iter().find(|(pk, _)| {
+                    ai_memory_security::identity::keypair::canonical_public_base64(pk)
+                        .unwrap_or_else(|_| pk.clone())
+                        == row.pubkey_b64
+                })
+            {
+                row.revoked_at = Some(not_before.clone());
+            }
+        }
+        Ok(versions)
+    }
+
+    /// NHI-P0-3 + NHI-P0-2 (`#10830`) — Postgres-backed history-aware key lookup
+    /// excluding all revoked keys from both `agent_pubkey_history` and
+    /// `agent_lineage` (fail-closed on DB errors).
+    pub(super) async fn lookup_verifying_keys_at_pg(
+        &self,
+        agent_id: &str,
+        at_ts: Option<i64>,
+    ) -> StoreResult<Vec<ed25519_dalek::VerifyingKey>> {
+        let versions = self.agent_pubkey_versions_inner(agent_id).await?;
+        let lineage_revoked: Vec<(String,)> = sqlx::query_as(
+            "SELECT predecessor_pubkey FROM agent_lineage \
+             WHERE agent_id = $1 AND reason = $2 ORDER BY epoch ASC",
+        )
+        .bind(agent_id)
+        .bind(ai_memory_security::identity::lineage::LINEAGE_REASON_REVOCATION)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| to_store_err("lookup_verifying_keys_at_pg.lineage_revocations", e))?;
+        let extra_revoked: Vec<String> = lineage_revoked
+            .into_iter()
+            .map(|(pk,)| {
+                ai_memory_security::identity::keypair::canonical_public_base64(&pk).unwrap_or(pk)
+            })
+            .collect();
+        Ok(
+            ai_memory_security::identity::verify::lookup_verifying_keys_at_with_history_and_revocations(
+                agent_id,
+                at_ts,
+                None,
+                Some(&versions),
+                &extra_revoked,
+            ),
+        )
     }
 
     pub(super) async fn agent_pubkey_for_attestation_at_inner(
@@ -398,11 +543,15 @@ impl PostgresStore {
     ) -> StoreResult<ai_memory_sal::sal_types::AttestationPubkeyAt> {
         use ai_memory_core::models::AGENTS_NAMESPACE;
 
-        // History plus the legacy flat binding are captured by ONE statement
-        // snapshot. Two separate READ COMMITTED statements could observe no
-        // history before a concurrent bootstrap commits, then observe its flat
-        // key afterwards and incorrectly classify the new binding as a legacy
-        // fallback.
+        let has_rev_cols: bool = sqlx::query_scalar(
+            "SELECT COUNT(*) = 2 FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'agent_pubkey_history' \
+               AND column_name IN ('revoked_at', 'compromised_from')",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| to_store_err("agent_pubkey_for_attestation_at.check_rev_cols", e))?;
+
         type HistoryAndFlat = (
             Option<String>,
             Option<i64>,
@@ -412,9 +561,26 @@ impl PostgresStore {
             Option<String>,
             Option<String>,
             Option<String>,
+            Option<String>,
+            Option<String>,
         );
         let title = ai_memory_core::models::agent_registration_title(agent_id);
-        let rows: Vec<HistoryAndFlat> = sqlx::query_as(
+        let sql = if has_rev_cols {
+            "WITH flat AS (
+                 SELECT metadata->>'agent_pubkey' AS pubkey_b64
+                 FROM memories WHERE namespace = $2 AND title = $3 LIMIT 1
+             ), history AS (
+                 SELECT agent_id, version, pubkey_b64, bind_authority,
+                        proof_nonce, bound_at, superseded_at, revoked_at, compromised_from
+                 FROM agent_pubkey_history WHERE agent_id = $1
+             )
+             SELECT history.agent_id, history.version, history.pubkey_b64,
+                    history.bind_authority, history.proof_nonce,
+                    history.bound_at, history.superseded_at,
+                    history.revoked_at, history.compromised_from, flat.pubkey_b64
+             FROM history FULL OUTER JOIN flat ON TRUE
+             ORDER BY history.version NULLS LAST"
+        } else {
             "WITH flat AS (
                  SELECT metadata->>'agent_pubkey' AS pubkey_b64
                  FROM memories WHERE namespace = $2 AND title = $3 LIMIT 1
@@ -425,18 +591,20 @@ impl PostgresStore {
              )
              SELECT history.agent_id, history.version, history.pubkey_b64,
                     history.bind_authority, history.proof_nonce,
-                    history.bound_at, history.superseded_at, flat.pubkey_b64
+                    history.bound_at, history.superseded_at,
+                    NULL::TEXT, NULL::TEXT, flat.pubkey_b64
              FROM history FULL OUTER JOIN flat ON TRUE
-             ORDER BY history.version NULLS LAST",
-        )
-        .bind(agent_id)
-        .bind(AGENTS_NAMESPACE)
-        .bind(&title)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| to_store_err("agent_pubkey_for_attestation_at", e))?;
+             ORDER BY history.version NULLS LAST"
+        };
+        let rows: Vec<HistoryAndFlat> = sqlx::query_as(sql)
+            .bind(agent_id)
+            .bind(AGENTS_NAMESPACE)
+            .bind(&title)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| to_store_err("agent_pubkey_for_attestation_at", e))?;
 
-        let legacy_flat = rows.first().and_then(|row| row.7.clone());
+        let legacy_flat = rows.first().and_then(|row| row.9.clone());
         let mut versions = Vec::new();
         for row in rows {
             let Some(history_agent_id) = row.0 else {
@@ -459,26 +627,70 @@ impl PostgresStore {
                 proof_nonce: row.4,
                 bound_at,
                 superseded_at: row.6,
+                revoked_at: row.7,
+                compromised_from: row.8,
             });
         }
+
+        // NHI-P0-2 (#10830) — cross-check `agent_lineage` for `LineageReason::Revocation`
+        // (fail-closed: propagate query errors rather than flattening to empty).
+        let lineage_revoked: Vec<(String, String)> = sqlx::query_as(
+            "SELECT predecessor_pubkey, not_before FROM agent_lineage \
+             WHERE agent_id = $1 AND reason = $2 ORDER BY epoch ASC",
+        )
+        .bind(agent_id)
+        .bind(ai_memory_security::identity::lineage::LINEAGE_REASON_REVOCATION)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| to_store_err("agent_pubkey_for_attestation_at.lineage_revocations", e))?;
+        let mut revoked_pubkeys_b64: Vec<String> = Vec::new();
+        for (pk, not_before) in &lineage_revoked {
+            let canon = ai_memory_security::identity::keypair::canonical_public_base64(pk)
+                .unwrap_or_else(|_| pk.clone());
+            if !revoked_pubkeys_b64.contains(&canon) {
+                revoked_pubkeys_b64.push(canon.clone());
+            }
+            for row in &mut versions {
+                if row.revoked_at.is_none() && row.pubkey_b64 == canon {
+                    row.revoked_at = Some(not_before.clone());
+                }
+            }
+        }
+
         if versions.is_empty() {
+            let candidate_pubkeys_b64: Vec<String> = legacy_flat
+                .into_iter()
+                .filter(|pk| {
+                    let canon = ai_memory_security::identity::keypair::canonical_public_base64(pk)
+                        .unwrap_or_else(|_| pk.clone());
+                    !revoked_pubkeys_b64.contains(&canon)
+                })
+                .collect();
             return Ok(ai_memory_sal::sal_types::AttestationPubkeyAt {
-                candidate_pubkeys_b64: legacy_flat.into_iter().collect(),
+                candidate_pubkeys_b64,
                 history_exists: false,
+                revoked_pubkeys_b64,
             });
         }
-        let selected = ai_memory_sal::sal_types::select_agent_pubkey_versions_for_attestation(
+        let selected = ai_memory_sal::sal_types::select_agent_pubkey_versions_with_revocations(
             &versions, at_rfc3339,
         )
         .map_err(|error| StoreError::IntegrityFailed {
             detail: error.to_string(),
         })?;
+        for row in selected.revoked_keys {
+            if !revoked_pubkeys_b64.contains(&row.pubkey_b64) {
+                revoked_pubkeys_b64.push(row.pubkey_b64.clone());
+            }
+        }
         Ok(ai_memory_sal::sal_types::AttestationPubkeyAt {
             candidate_pubkeys_b64: selected
+                .active_candidates
                 .into_iter()
                 .map(|version| version.pubkey_b64.clone())
                 .collect(),
             history_exists: true,
+            revoked_pubkeys_b64,
         })
     }
 
@@ -622,10 +834,13 @@ impl PostgresStore {
             detail: format!("serialize agent metadata for pubkey revoke: {e}"),
         })?;
 
-        // Close history before removing the flat projection; otherwise the
-        // authoritative trigger restores the still-open key.
+        // Close history and stamp `revoked_at` (NHI-P0-2) before removing the
+        // flat projection; otherwise the authoritative trigger restores the
+        // still-open key.
         sqlx::query(
-            "UPDATE agent_pubkey_history SET superseded_at = $2
+            "UPDATE agent_pubkey_history
+             SET superseded_at = $2,
+                 revoked_at = COALESCE(revoked_at, $2)
              WHERE agent_id = $1 AND superseded_at IS NULL",
         )
         .bind(agent_id)

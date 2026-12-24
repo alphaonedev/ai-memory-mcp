@@ -315,6 +315,8 @@ mod owner_gate_store_8557_8790;
 mod owner_gate_toctou_pg_3953;
 #[cfg(feature = "sal")]
 mod parity_x8_lease_audit;
+#[cfg(all(feature = "sal", feature = "sal-postgres"))]
+mod patch5_w1a_pg_parity_10830;
 #[cfg(feature = "sal")]
 mod pending_decision_signature_8542;
 #[cfg(feature = "sal")]

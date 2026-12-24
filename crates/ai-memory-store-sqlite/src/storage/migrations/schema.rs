@@ -500,6 +500,8 @@ CREATE TABLE IF NOT EXISTS agent_pubkey_history (
     proof_nonce    TEXT,
     bound_at       TEXT    NOT NULL,
     superseded_at  TEXT,
+    revoked_at     TEXT,
+    compromised_from TEXT,
     PRIMARY KEY (agent_id, version)
 );
 

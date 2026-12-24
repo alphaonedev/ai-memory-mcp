@@ -155,6 +155,25 @@ pub fn render(
             writeln!(out.stdout, "  chain break first detected at sequence={seq}")
                 .context(CTX_WRITE_AUDIT_REPORT)?;
         }
+        if !report.signature_failures.is_empty() {
+            writeln!(
+                out.stdout,
+                "  signature verification FAIL: {} row(s) failed signature check at sequence(s) {:?}",
+                report.signature_failures.len(),
+                report.signature_failures,
+            )
+            .context(CTX_WRITE_AUDIT_REPORT)?;
+        }
+        if !report.revisions_chain.is_clean() {
+            writeln!(
+                out.stdout,
+                "  memory_revisions chain FAIL: {} row(s) checked, first_break={:?}, gaps={:?}",
+                report.revisions_chain.rows_checked,
+                report.revisions_chain.first_break_sequence,
+                report.revisions_chain.sequence_gaps,
+            )
+            .context(CTX_WRITE_AUDIT_REPORT)?;
+        }
         // #1850 (CWE-354) — surface an off-table tail-truncation verdict.
         if let crate::signed_events::TruncationCheck::Detected {
             anchored_head,

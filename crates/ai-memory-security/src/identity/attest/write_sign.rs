@@ -7,11 +7,61 @@
 use super::timestamp::{
     ATTEST_CREATED_AT_SKEW_SECS, canonical_created_at_stamp, created_at_is_storage_stable,
 };
-use crate::identity::sign::SignableWrite;
+use crate::identity::sign::{
+    SignableWrite, SignableWriteV2Attrs, canonical_confidence_bits, canonical_user_metadata_sha256,
+};
 use crate::identity::verify::AttestLevel;
 use crate::models::Memory;
 use anyhow::Result;
 use sha2::{Digest, Sha256};
+
+/// Helper: build the full security-critical [`SignableWriteV2Attrs`] view for
+/// `mem` (`S3-P0-3`, `#10830`), using canonical storage-stable timestamps for
+/// `expires_at` (including `Short`/`Mid` default TTL backfill via
+/// `effective_expires_at`), `valid_from`, and `valid_until`.
+fn build_write_v2_attrs<'a>(
+    mem: &'a Memory,
+    agent_id: &'a str,
+    content_hash: &'a [u8; 32],
+    user_meta_hash: &'a [u8; 32],
+    expires_at: Option<&'a str>,
+    valid_from: Option<&'a str>,
+    valid_until: Option<&'a str>,
+) -> SignableWriteV2Attrs<'a> {
+    let scope = mem
+        .metadata
+        .get("scope")
+        .and_then(serde_json::Value::as_str);
+    SignableWriteV2Attrs {
+        agent_id,
+        namespace: &mem.namespace,
+        title: &mem.title,
+        kind: mem.memory_kind.as_str(),
+        created_at: &mem.created_at,
+        content_sha256: content_hash,
+        scope,
+        tier: mem.tier.as_str(),
+        priority: mem.priority,
+        confidence_bits: canonical_confidence_bits(mem.confidence),
+        tags: &mem.tags,
+        user_metadata_sha256: user_meta_hash,
+        expires_at,
+        source_uri: mem.source_uri.as_deref(),
+        valid_from,
+        valid_until,
+        lifecycle_state: mem.lifecycle_state.as_str(),
+    }
+}
+
+fn canonical_write_temporal_fields(
+    mem: &Memory,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let effective_exp = mem.effective_expires_at();
+    let expires_at = crate::validate::canonical_valid_time_opt(effective_exp.as_deref());
+    let valid_from = crate::validate::canonical_valid_time_opt(mem.valid_from.as_deref());
+    let valid_until = crate::validate::canonical_valid_time_opt(mem.valid_until.as_deref());
+    (expires_at, valid_from, valid_until)
+}
 
 /// Validate the transport fields of a *signed* remote store (#626
 /// Layer-3, C7) — shared by every write surface that accepts a
@@ -145,15 +195,18 @@ pub fn sign_memory_write(
         ));
     }
     let content_hash = content_sha256(&mem.content);
-    let write = SignableWrite {
+    let user_meta_hash = canonical_user_metadata_sha256(&mem.metadata);
+    let (expires_at, valid_from, valid_until) = canonical_write_temporal_fields(mem);
+    let write_v2 = build_write_v2_attrs(
+        mem,
         agent_id,
-        namespace: &mem.namespace,
-        title: &mem.title,
-        kind: mem.memory_kind.as_str(),
-        created_at: &mem.created_at,
-        content_sha256: &content_hash,
-    };
-    crate::identity::sign::sign_write(keypair, &write)
+        &content_hash,
+        &user_meta_hash,
+        expires_at.as_deref(),
+        valid_from.as_deref(),
+        valid_until.as_deref(),
+    );
+    crate::identity::sign::sign_write_v2(keypair, &write_v2)
 }
 
 /// Fold the storage-funnel credential redaction into `mem` BEFORE the write is
@@ -206,7 +259,18 @@ pub fn resolve_write_attest_level(
     require: bool,
 ) -> Result<AttestLevel> {
     let content_hash = content_sha256(&mem.content);
-    let write = SignableWrite {
+    let user_meta_hash = canonical_user_metadata_sha256(&mem.metadata);
+    let (expires_at, valid_from, valid_until) = canonical_write_temporal_fields(mem);
+    let write_v2 = build_write_v2_attrs(
+        mem,
+        agent_id,
+        &content_hash,
+        &user_meta_hash,
+        expires_at.as_deref(),
+        valid_from.as_deref(),
+        valid_until.as_deref(),
+    );
+    let write_v1 = SignableWrite {
         agent_id,
         namespace: &mem.namespace,
         title: &mem.title,
@@ -214,8 +278,14 @@ pub fn resolve_write_attest_level(
         created_at: &mem.created_at,
         content_sha256: &content_hash,
     };
-    crate::identity::verify::attest_write(&write, bound_pubkey_b64, signature, require)
-        .map_err(|e| crate::errors::refusal(format!("agent attestation failed: {e}")))
+    crate::identity::verify::attest_write_v2(
+        &write_v2,
+        &write_v1,
+        bound_pubkey_b64,
+        signature,
+        require,
+    )
+    .map_err(|e| crate::errors::refusal(format!("agent attestation failed: {e}")))
 }
 
 /// Resolve the [`AttestLevel`] for `mem` written by `agent_id` (via
@@ -263,10 +333,26 @@ pub fn resolve_historical_write_attest_level(
     let Some(resolved) = resolved else {
         return resolve_write_attest_level(mem, agent_id, None, Some(signature), require);
     };
+    // NHI-P0-2 (#10830) — refuse any write signed by a revoked key BEFORE
+    // checking active candidates or legacy fallbacks so a compromised key
+    // can NEVER mint backdated `agent_attested` writes.
+    for revoked in &resolved.revoked_pubkeys_b64 {
+        if resolve_write_attest_level(mem, agent_id, Some(revoked), Some(signature), true).is_ok() {
+            return Err(crate::errors::refusal(
+                "write signature was minted by a revoked agent key (NHI-P0-2)",
+            ));
+        }
+    }
+
     if !resolved.history_exists {
         if resolved.candidate_pubkeys_b64.len() > 1 {
             return Err(crate::errors::refusal(
                 "legacy attestation lookup returned multiple keys",
+            ));
+        }
+        if resolved.candidate_pubkeys_b64.is_empty() && !resolved.revoked_pubkeys_b64.is_empty() {
+            return Err(crate::errors::refusal(
+                "agent key has been revoked; refusing write attestation (NHI-P0-2)",
             ));
         }
         return resolve_write_attest_level(
@@ -289,9 +375,17 @@ pub fn resolve_historical_write_attest_level(
     }
     match verified {
         1 => Ok(AttestLevel::AgentAttested),
-        0 => Err(crate::errors::refusal(
-            "no timestamp-eligible history key verifies the write signature",
-        )),
+        0 => {
+            if !resolved.revoked_pubkeys_b64.is_empty() {
+                Err(crate::errors::refusal(
+                    "no active (non-revoked) timestamp-eligible history key verifies the write signature (NHI-P0-2)",
+                ))
+            } else {
+                Err(crate::errors::refusal(
+                    "no timestamp-eligible history key verifies the write signature",
+                ))
+            }
+        }
         _ => Err(crate::errors::refusal(
             "ambiguous pubkey history: multiple eligible keys verify the signature",
         )),

@@ -98,6 +98,10 @@ pub(super) fn update_with_expected_version_gated(
         let tags = tags.unwrap_or(&existing.tags);
         let priority = priority.unwrap_or(existing.priority);
         let confidence = confidence.unwrap_or(existing.confidence);
+        // S3-P0-3 (#10830): capture explicit clear BEFORE shadowing `expires_at`
+        // so `expires_at = Some("" | "null")` is never silently masked by
+        // `existing.effective_expires_at()` during attestation reconciliation.
+        let explicitly_cleared_expires_at = matches!(expires_at, Some("" | "null"));
         // Treat empty string as None (clear expiry) — don't store "" in the DB
         let expires_at = match expires_at {
             Some("" | "null") => None,
@@ -164,16 +168,15 @@ pub(super) fn update_with_expected_version_gated(
         // are the same on both sides — passed explicitly so the envelope field set
         // is stated in full at the site.
         let existing_agent_id = metadata_agent_id_slot(&existing.metadata).unwrap_or("");
+        let after_source_uri = source_uri.or(existing.source_uri.as_deref());
+        let after_valid_until = valid_until.or(existing.valid_until.as_deref());
+        let after_lifecycle = existing.lifecycle_state.as_str();
         let attest_entitled = crate::identity::attest::entitled_update_attestation(
             &existing.metadata,
-            crate::identity::attest::SignedEnvelopeFields {
-                agent_id: existing_agent_id,
-                namespace: &existing.namespace,
-                title: &existing.title,
-                kind: existing.memory_kind.as_str(),
-                created_at: &existing.created_at,
-                content: &existing.content,
-            },
+            crate::identity::attest::SignedEnvelopeFields::from_memory(
+                &existing,
+                existing_agent_id,
+            ),
             crate::identity::attest::SignedEnvelopeFields {
                 agent_id: existing_agent_id,
                 namespace,
@@ -181,6 +184,30 @@ pub(super) fn update_with_expected_version_gated(
                 kind: existing.memory_kind.as_str(),
                 created_at: &existing.created_at,
                 content: new_content,
+                scope: metadata.get("scope").and_then(serde_json::Value::as_str),
+                tier: effective_tier.as_str(),
+                priority,
+                confidence_bits: crate::identity::sign::canonical_confidence_bits(confidence),
+                tags,
+                user_metadata_sha256: crate::identity::sign::canonical_user_metadata_sha256(
+                    metadata,
+                ),
+                expires_at: if matches!(*effective_tier, Tier::Long)
+                    || explicitly_cleared_expires_at
+                {
+                    None
+                } else {
+                    expires_at
+                        .map(std::borrow::Cow::Borrowed)
+                        .or_else(|| existing.effective_expires_at().map(std::borrow::Cow::Owned))
+                },
+                source_uri: after_source_uri,
+                valid_from: existing
+                    .valid_from
+                    .as_deref()
+                    .map(std::borrow::Cow::Borrowed),
+                valid_until: after_valid_until.map(std::borrow::Cow::Borrowed),
+                lifecycle_state: after_lifecycle,
             },
         );
         let attest_reconciled =

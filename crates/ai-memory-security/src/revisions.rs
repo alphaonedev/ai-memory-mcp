@@ -24,12 +24,22 @@ use anyhow::{Context, Result, anyhow};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
-use crate::signed_events::ZERO_HASH;
+use crate::signed_events::{ZERO_HASH, chain_hash_v2_enabled};
 
-/// Field separator for [`canonical_revision_chain_bytes`]. ASCII 0x1F
-/// ("Unit Separator") — present in neither RFC3339 timestamps, UUID-ish
-/// ids, nor namespace strings, so it cannot collide with field content.
+/// Field separator formerly used by [`canonical_revision_chain_bytes`] (v1).
+/// Retained strictly for v1 backward verification; v2
+/// ([`canonical_revision_chain_bytes_v2`]) uses injective length-prefixing and
+/// commits to `prev_hash`.
 const FIELD_SEP: u8 = 0x1F;
+
+/// S3-P0-1 (#10830) — domain-separation prefix for transitive, length-prefixed
+/// `memory_revisions` chain bytes ([`canonical_revision_chain_bytes_v2`]).
+const REVISION_CHAIN_V2_DOMAIN: &[u8] = b"ai-memory/memory-revisions/chain-v2\0";
+
+fn push_len_prefixed(out: &mut Vec<u8>, field: &[u8]) {
+    out.extend_from_slice(&u64::try_from(field.len()).unwrap_or(u64::MAX).to_be_bytes());
+    out.extend_from_slice(field);
+}
 
 /// The seven append-only revision kinds. Mirrors the `kind` CHECK
 /// constraint on `memory_revisions` (sqlite migration v72 / postgres
@@ -296,6 +306,64 @@ pub fn canonical_revision_chain_bytes(leaf: &RevisionLeaf, sequence: i64) -> Vec
     out
 }
 
+/// S3-P0-1 (#10830) — transitive, length-prefixed v2 canonical chain-bytes
+/// encoding of a `memory_revisions` row at `(sequence, prev_hash)`.
+///
+/// Replaces the legacy `0x1F` delimiter format (vulnerable to CWE-345
+/// delimiter collision in arbitrary signature / text bytes) with injective
+/// u64-BE length-prefixing + explicit presence tags for optional columns, AND
+/// commits to `prev_hash` (32 bytes) so the revision chain is cryptographically
+/// transitive.
+#[must_use]
+pub fn canonical_revision_chain_bytes_v2(
+    leaf: &RevisionLeaf,
+    sequence: i64,
+    prev_hash: &[u8],
+) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(
+        REVISION_CHAIN_V2_DOMAIN.len()
+            + leaf.id.len()
+            + leaf.memory_id.len()
+            + leaf.kind.as_str().len()
+            + leaf.namespace.len()
+            + leaf.agent_id.as_deref().map_or(0, str::len)
+            + leaf.created_at.len()
+            + leaf.signature.as_ref().map_or(0, Vec::len)
+            + prev_hash.len()
+            + 96,
+    );
+    out.extend_from_slice(REVISION_CHAIN_V2_DOMAIN);
+    push_len_prefixed(&mut out, leaf.id.as_bytes());
+    push_len_prefixed(&mut out, leaf.memory_id.as_bytes());
+    push_len_prefixed(&mut out, leaf.kind.as_str().as_bytes());
+    match leaf.prior_version {
+        Some(v) => {
+            out.push(1);
+            out.extend_from_slice(&v.to_be_bytes());
+        }
+        None => out.push(0),
+    }
+    push_len_prefixed(&mut out, leaf.namespace.as_bytes());
+    match leaf.agent_id.as_deref() {
+        Some(a) => {
+            out.push(1);
+            push_len_prefixed(&mut out, a.as_bytes());
+        }
+        None => out.push(0),
+    }
+    push_len_prefixed(&mut out, leaf.created_at.as_bytes());
+    match leaf.signature.as_deref() {
+        Some(sig) => {
+            out.push(1);
+            push_len_prefixed(&mut out, sig);
+        }
+        None => out.push(0),
+    }
+    out.extend_from_slice(&sequence.to_be_bytes());
+    push_len_prefixed(&mut out, prev_hash);
+    out
+}
+
 /// Read the `memory_revisions` chain head — `(max_sequence,
 /// prev_canonical_hash)`. Returns `(0, ZERO_HASH)` on an empty table.
 /// Mirrors [`crate::signed_events`]' `read_chain_head`.
@@ -305,6 +373,7 @@ pub fn canonical_revision_chain_bytes(leaf: &RevisionLeaf, sequence: i64) -> Vec
 /// the dual-chain [`crate::models::ConditionType::AuditHeadWitness`] anchor
 /// alongside the `signed_events` head.
 pub fn read_revision_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
+    #[allow(clippy::type_complexity)]
     let head: Option<(
         String,
         String,
@@ -315,10 +384,11 @@ pub fn read_revision_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
         String,
         Option<Vec<u8>>,
         i64,
+        Vec<u8>,
     )> = conn
         .query_row(
             "SELECT id, memory_id, kind, prior_version, namespace, agent_id, created_at, \
-                    signature, sequence \
+                    signature, sequence, prev_hash \
              FROM memory_revisions \
              ORDER BY sequence DESC \
              LIMIT 1",
@@ -334,6 +404,7 @@ pub fn read_revision_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
                     r.get(6)?,
                     r.get(7)?,
                     r.get(8)?,
+                    r.get::<_, Option<Vec<u8>>>(9)?.unwrap_or_default(),
                 ))
             },
         )
@@ -352,6 +423,7 @@ pub fn read_revision_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
             created_at,
             signature,
             sequence,
+            prev_hash,
         )) => {
             let kind = RecordKind::from_str_opt(&kind_s).ok_or_else(|| {
                 anyhow!("memory_revisions chain head has unknown kind {kind_s:?}")
@@ -366,7 +438,11 @@ pub fn read_revision_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
                 created_at,
                 signature,
             };
-            let canon = canonical_revision_chain_bytes(&leaf, sequence);
+            let canon = if chain_hash_v2_enabled() {
+                canonical_revision_chain_bytes_v2(&leaf, sequence, &prev_hash)
+            } else {
+                canonical_revision_chain_bytes(&leaf, sequence)
+            };
             let mut hasher = Sha256::new();
             hasher.update(&canon);
             let mut digest = [0u8; 32];
@@ -376,21 +452,16 @@ pub fn read_revision_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
     }
 }
 
-/// v1.0.0 #2202 (CWE-354) — recompute
-/// `SHA-256(canonical_revision_chain_bytes(row, sequence))` as lowercase hex for
-/// the SURVIVING `memory_revisions` row at `sequence`, or `None` when no row
-/// survives there (or its `kind` is unknown → the head-hash lane withholds
-/// `Unknown`). The `memory_revisions` twin of
-/// [`crate::signed_events`]'s `recompute_signed_row_hash_at`: the #1873 witness
-/// head-hash lane compares the witnessed revision head hash against THIS
-/// recompute AT the anchored sequence. `canonical_revision_chain_bytes` excludes
-/// `prev_hash` and rows are append-immutable, so the anchored row's hash is
-/// stable under later appends and comparing whenever `anchored_seq <= db_head`
-/// can never false-positive on a clean chain.
+/// S3-P0-1 (#10830) — recompute BOTH the transitive v2 hash and legacy v1 hash
+/// (lowercase hex) for the surviving `memory_revisions` row at `sequence`, or
+/// `None` when absent / unknown kind.
 ///
 /// # Errors
 /// Propagates the `rusqlite` query error.
-pub fn recompute_revision_row_hash_at(conn: &Connection, sequence: i64) -> Result<Option<String>> {
+pub fn recompute_revision_row_hashes_at(
+    conn: &Connection,
+    sequence: i64,
+) -> Result<Option<(String, String)>> {
     #[allow(clippy::type_complexity)]
     let row: Option<(
         String,
@@ -401,10 +472,11 @@ pub fn recompute_revision_row_hash_at(conn: &Connection, sequence: i64) -> Resul
         Option<String>,
         String,
         Option<Vec<u8>>,
+        Vec<u8>,
     )> = conn
         .query_row(
             "SELECT id, memory_id, kind, prior_version, namespace, agent_id, created_at, \
-                    signature \
+                    signature, prev_hash \
              FROM memory_revisions \
              WHERE sequence = ?1 \
              LIMIT 1",
@@ -419,13 +491,23 @@ pub fn recompute_revision_row_hash_at(conn: &Connection, sequence: i64) -> Resul
                     r.get(5)?,
                     r.get(6)?,
                     r.get(7)?,
+                    r.get::<_, Option<Vec<u8>>>(8)?.unwrap_or_default(),
                 ))
             },
         )
         .optional()
         .context("recompute memory_revisions row at sequence")?;
-    let Some((id, memory_id, kind_s, prior_version, namespace, agent_id, created_at, signature)) =
-        row
+    let Some((
+        id,
+        memory_id,
+        kind_s,
+        prior_version,
+        namespace,
+        agent_id,
+        created_at,
+        signature,
+        prev_hash,
+    )) = row
     else {
         return Ok(None);
     };
@@ -442,12 +524,312 @@ pub fn recompute_revision_row_hash_at(conn: &Connection, sequence: i64) -> Resul
         created_at,
         signature,
     };
-    let canon = canonical_revision_chain_bytes(&leaf, sequence);
-    let mut hasher = Sha256::new();
-    hasher.update(&canon);
-    Ok(Some(crate::signed_events::hex_lower(
-        hasher.finalize().as_slice(),
-    )))
+    let mut h2 = Sha256::new();
+    h2.update(canonical_revision_chain_bytes_v2(
+        &leaf, sequence, &prev_hash,
+    ));
+    let v2_hex = crate::signed_events::hex_lower(h2.finalize().as_slice());
+    let mut h1 = Sha256::new();
+    h1.update(canonical_revision_chain_bytes(&leaf, sequence));
+    let v1_hex = crate::signed_events::hex_lower(h1.finalize().as_slice());
+    Ok(Some((v2_hex, v1_hex)))
+}
+
+/// Backward-compatible single-hash wrapper over
+/// [`recompute_revision_row_hashes_at`].
+///
+/// # Errors
+/// Propagates the `rusqlite` query error.
+pub fn recompute_revision_row_hash_at(conn: &Connection, sequence: i64) -> Result<Option<String>> {
+    Ok(recompute_revision_row_hashes_at(conn, sequence)?
+        .map(|(v2, v1)| if chain_hash_v2_enabled() { v2 } else { v1 }))
+}
+
+/// S3-P0-2 (#10830) — outcome of walking the full `memory_revisions` hash chain
+/// (shared across SQLite and Postgres).
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
+pub struct RevisionChainReport {
+    /// Total rows walked in `memory_revisions`.
+    pub rows_checked: u64,
+    /// `true` when every row had a valid positive contiguous sequence, valid
+    /// `RecordKind`, and verified `prev_hash` chain link (with monotonic v1->v2
+    /// cutover, no downgrade).
+    pub chain_intact: bool,
+    /// First sequence where a chain or structural break was observed.
+    pub first_break_sequence: Option<i64>,
+    /// Inclusive `(from, to)` missing sequence ranges.
+    pub sequence_gaps: Vec<(i64, i64)>,
+    /// Highest valid sequence present (`0` when empty).
+    pub head_sequence: i64,
+    /// Sequences whose Ed25519 signature failed verification or was malformed.
+    pub signature_failures: Vec<i64>,
+}
+
+impl RevisionChainReport {
+    /// Empty clean report (vacuously valid when no revision rows exist).
+    #[must_use]
+    pub const fn empty_clean() -> Self {
+        Self {
+            rows_checked: 0,
+            chain_intact: true,
+            first_break_sequence: None,
+            sequence_gaps: Vec::new(),
+            head_sequence: 0,
+            signature_failures: Vec::new(),
+        }
+    }
+
+    /// `true` iff the `memory_revisions` chain held with no gaps and no
+    /// signature failures.
+    #[must_use]
+    pub fn is_clean(&self) -> bool {
+        self.chain_intact && self.sequence_gaps.is_empty() && self.signature_failures.is_empty()
+    }
+}
+
+/// One raw stored `memory_revisions` row fed to [`RevisionChainWalker`].
+#[derive(Debug, Clone)]
+pub struct StoredRevisionRow {
+    pub id: String,
+    pub memory_id: String,
+    pub kind_raw: String,
+    pub prior_version: Option<i64>,
+    pub namespace: String,
+    pub agent_id: Option<String>,
+    pub created_at: String,
+    pub signature: Option<Vec<u8>>,
+    pub prev_hash: Vec<u8>,
+    pub sequence: i64,
+}
+
+/// S3-P0-2 (#10830) — shared streaming verifier for `memory_revisions` used by
+/// both SQLite ([`verify_revisions_chain`]) and Postgres (K3 parity).
+pub struct RevisionChainWalker<'a> {
+    verifier: Option<&'a ed25519_dalek::VerifyingKey>,
+    pin_enrolled: bool,
+    rows_checked: u64,
+    chain_intact: bool,
+    first_break_sequence: Option<i64>,
+    sequence_gaps: Vec<(i64, i64)>,
+    head_sequence: i64,
+    signature_failures: Vec<i64>,
+    expected_seq: i64,
+    prev_hash_v2: [u8; 32],
+    prev_hash_v1: [u8; 32],
+    seen_v2_link: bool,
+}
+
+impl<'a> RevisionChainWalker<'a> {
+    /// Start a new full-table revision-chain walk.
+    #[must_use]
+    pub fn new(
+        verifier: Option<&'a ed25519_dalek::VerifyingKey>,
+        pin_enrolled: bool,
+        invalid_sequence_sample: Option<i64>,
+    ) -> Self {
+        Self {
+            verifier,
+            pin_enrolled,
+            rows_checked: 0,
+            chain_intact: invalid_sequence_sample.is_none(),
+            first_break_sequence: invalid_sequence_sample,
+            sequence_gaps: Vec::new(),
+            head_sequence: 0,
+            signature_failures: Vec::new(),
+            expected_seq: 1,
+            prev_hash_v2: ZERO_HASH,
+            prev_hash_v1: ZERO_HASH,
+            seen_v2_link: false,
+        }
+    }
+
+    /// Feed the next row ordered by `sequence ASC`.
+    pub fn feed(&mut self, row: &StoredRevisionRow) {
+        self.rows_checked = self.rows_checked.saturating_add(1);
+        let seq = row.sequence;
+        if seq > self.head_sequence {
+            self.head_sequence = seq;
+        }
+        if seq != self.expected_seq {
+            if seq > self.expected_seq {
+                self.sequence_gaps.push((self.expected_seq, seq - 1));
+            }
+            self.chain_intact = false;
+            if self.first_break_sequence.is_none() {
+                self.first_break_sequence = Some(seq);
+            }
+            self.expected_seq = seq;
+        }
+
+        let link_ok = if row.prev_hash.len() != 32 {
+            false
+        } else if seq == 1 {
+            row.prev_hash.as_slice() == ZERO_HASH.as_slice()
+        } else if row.prev_hash.as_slice() == self.prev_hash_v2.as_slice() {
+            self.seen_v2_link = true;
+            true
+        } else {
+            !self.seen_v2_link && row.prev_hash.as_slice() == self.prev_hash_v1.as_slice()
+        };
+        if !link_ok {
+            self.chain_intact = false;
+            if self.first_break_sequence.is_none() {
+                self.first_break_sequence = Some(seq);
+            }
+        }
+
+        let Some(kind) = RecordKind::from_str_opt(&row.kind_raw) else {
+            self.chain_intact = false;
+            if self.first_break_sequence.is_none() {
+                self.first_break_sequence = Some(seq);
+            }
+            self.expected_seq = self.expected_seq.saturating_add(1);
+            return;
+        };
+
+        let leaf = RevisionLeaf {
+            id: row.id.clone(),
+            memory_id: row.memory_id.clone(),
+            kind,
+            prior_version: row.prior_version,
+            namespace: row.namespace.clone(),
+            agent_id: row.agent_id.clone(),
+            created_at: row.created_at.clone(),
+            signature: row.signature.clone(),
+        };
+
+        // Per-row signature verification (when a signature is present, or when
+        // an audit pin is enrolled and signature is missing).
+        match row.signature.as_deref() {
+            Some(sig) if sig.len() != ed25519_dalek::SIGNATURE_LENGTH => {
+                self.signature_failures.push(seq);
+            }
+            Some(sig) => {
+                if let Some(vk) = self.verifier {
+                    let body = revision_leaf_signing_body(
+                        &leaf.memory_id,
+                        leaf.kind,
+                        leaf.prior_version,
+                        &leaf.namespace,
+                        leaf.agent_id.as_deref(),
+                        &leaf.created_at,
+                    );
+                    if !crate::governance::daemon_signer::verify(
+                        vk,
+                        crate::governance::daemon_signer::DaemonDomain::RevisionLeaf,
+                        &body,
+                        sig,
+                    ) {
+                        self.signature_failures.push(seq);
+                    }
+                }
+            }
+            None => {
+                if self.pin_enrolled {
+                    self.signature_failures.push(seq);
+                }
+            }
+        }
+
+        let mut h2 = Sha256::new();
+        h2.update(canonical_revision_chain_bytes_v2(
+            &leaf,
+            seq,
+            &row.prev_hash,
+        ));
+        self.prev_hash_v2.copy_from_slice(&h2.finalize());
+        let mut h1 = Sha256::new();
+        h1.update(canonical_revision_chain_bytes(&leaf, seq));
+        self.prev_hash_v1.copy_from_slice(&h1.finalize());
+
+        self.expected_seq = self.expected_seq.saturating_add(1);
+    }
+
+    /// Finalize the walk into a [`RevisionChainReport`].
+    #[must_use]
+    pub fn finish(self) -> RevisionChainReport {
+        RevisionChainReport {
+            rows_checked: self.rows_checked,
+            chain_intact: self.chain_intact,
+            first_break_sequence: self.first_break_sequence,
+            sequence_gaps: self.sequence_gaps,
+            head_sequence: self.head_sequence,
+            signature_failures: self.signature_failures,
+        }
+    }
+}
+
+/// S3-P0-2 (#10830) — full SQLite `memory_revisions` hash-chain + signature
+/// walk. Returns an empty clean report if the table does not exist (legacy
+/// minimal schema); otherwise walks every row in `sequence ASC` order.
+///
+/// # Errors
+/// Propagates underlying SQLite read errors.
+pub fn verify_revisions_chain(
+    conn: &Connection,
+    audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
+) -> Result<RevisionChainReport> {
+    let table_exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+             WHERE type = 'table' AND name = 'memory_revisions')",
+            [],
+            |r| r.get(0),
+        )
+        .context("verify_revisions_chain: check table existence")?;
+    if !table_exists {
+        return Ok(RevisionChainReport::empty_clean());
+    }
+
+    let (bad_count, bad_sample): (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(MIN(sequence), 0) \
+             FROM memory_revisions \
+             WHERE sequence IS NULL OR sequence <= 0",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .context("verify_revisions_chain: check invalid sequence rows")?;
+
+    let in_process = crate::governance::audit::resolve_daemon_verifying_key();
+    let verifier = audit_pubkey.or(in_process.as_ref());
+    let mut walker = RevisionChainWalker::new(
+        verifier,
+        audit_pubkey.is_some(),
+        (bad_count > 0).then_some(bad_sample),
+    );
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, memory_id, kind, prior_version, namespace, agent_id, created_at, \
+                    signature, prev_hash, sequence \
+             FROM memory_revisions \
+             WHERE sequence IS NOT NULL AND sequence > 0 \
+             ORDER BY sequence ASC",
+        )
+        .context("verify_revisions_chain: prepare")?;
+    let mut rows = stmt.query([]).context("verify_revisions_chain: query")?;
+    while let Some(row) = rows.next().context("verify_revisions_chain: next row")? {
+        let stored = StoredRevisionRow {
+            id: row.get(0).context("verify_revisions_chain: id")?,
+            memory_id: row.get(1).context("verify_revisions_chain: memory_id")?,
+            kind_raw: row.get(2).context("verify_revisions_chain: kind")?,
+            prior_version: row
+                .get(3)
+                .context("verify_revisions_chain: prior_version")?,
+            namespace: row.get(4).context("verify_revisions_chain: namespace")?,
+            agent_id: row.get(5).context("verify_revisions_chain: agent_id")?,
+            created_at: row.get(6).context("verify_revisions_chain: created_at")?,
+            signature: row.get(7).context("verify_revisions_chain: signature")?,
+            prev_hash: row
+                .get::<_, Option<Vec<u8>>>(8)
+                .context("verify_revisions_chain: prev_hash")?
+                .unwrap_or_default(),
+            sequence: row.get(9).context("verify_revisions_chain: sequence")?,
+        };
+        walker.feed(&stored);
+    }
+    Ok(walker.finish())
 }
 
 /// Append ONE signed identity-only leaf to `memory_revisions`, computing
@@ -669,10 +1051,150 @@ mod tests {
         assert_eq!(seq2, 2);
         // First row anchors to the all-zero head.
         assert_eq!(ph1, ZERO_HASH.to_vec());
-        // Second row's prev_hash is the SHA-256 over leaf1's canonical
-        // chain bytes at sequence 1 — non-zero, and recomputable.
+        // Second row's prev_hash is the SHA-256 over leaf1's transitive v2
+        // canonical chain bytes at (sequence=1, prev_hash=ZERO_HASH).
         let mut hasher = Sha256::new();
-        hasher.update(canonical_revision_chain_bytes(&leaf1, 1));
+        hasher.update(canonical_revision_chain_bytes_v2(&leaf1, 1, &ZERO_HASH));
         assert_eq!(ph2, hasher.finalize().as_slice());
+    }
+
+    #[test]
+    fn s3_p0_1_revision_chain_is_transitive() {
+        let setup = |first_mem_id: &str| {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch(
+                "CREATE TABLE memory_revisions (\
+                     id TEXT PRIMARY KEY, memory_id TEXT NOT NULL, kind TEXT NOT NULL, \
+                     prior_version INTEGER, namespace TEXT NOT NULL, agent_id TEXT, \
+                     created_at TEXT NOT NULL, signature BLOB, prev_hash BLOB NOT NULL, \
+                     sequence INTEGER NOT NULL);",
+            )
+            .unwrap();
+            let leaf1 = RevisionLeaf::new(
+                "rev-1",
+                first_mem_id,
+                RecordKind::Supersede,
+                Some(1),
+                "global",
+                Some("ai:alice".to_string()),
+                "2026-06-30T00:00:00Z",
+            );
+            append_revision_leaf(&conn, &leaf1).unwrap();
+            let leaf2 = RevisionLeaf::new(
+                "rev-2",
+                "mem-2",
+                RecordKind::Tombstone,
+                Some(2),
+                "global",
+                Some("ai:alice".to_string()),
+                "2026-06-30T00:00:01Z",
+            );
+            append_revision_leaf(&conn, &leaf2).unwrap();
+            let leaf3 = RevisionLeaf::new(
+                "rev-3",
+                "mem-3",
+                RecordKind::Archive,
+                Some(3),
+                "global",
+                Some("ai:alice".to_string()),
+                "2026-06-30T00:00:02Z",
+            );
+            append_revision_leaf(&conn, &leaf3).unwrap();
+            conn.query_row(
+                "SELECT prev_hash FROM memory_revisions WHERE sequence = 3",
+                [],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .unwrap()
+        };
+        assert_ne!(
+            setup("mem-1"),
+            setup("mem-1-TAMPERED"),
+            "S3-P0-1: revision 3's prev_hash must transitively commit to revision 1 via revision 2's prev_hash"
+        );
+    }
+
+    #[test]
+    fn s3_p0_1_revision_v2_prevents_0x1f_delimiter_collision() {
+        let a = RevisionLeaf::new(
+            "a\x1fb",
+            "c",
+            RecordKind::Supersede,
+            None,
+            "ns",
+            None,
+            "2026-06-30T00:00:00Z",
+        );
+        let b = RevisionLeaf::new(
+            "a",
+            "b\x1fc",
+            RecordKind::Supersede,
+            None,
+            "ns",
+            None,
+            "2026-06-30T00:00:00Z",
+        );
+        // Legacy v1 collided on 0x1F; v2 length-prefixing is injective!
+        assert_eq!(
+            canonical_revision_chain_bytes(&a, 1),
+            canonical_revision_chain_bytes(&b, 1),
+            "v1 demonstrably suffered 0x1F delimiter collision"
+        );
+        assert_ne!(
+            canonical_revision_chain_bytes_v2(&a, 1, &ZERO_HASH),
+            canonical_revision_chain_bytes_v2(&b, 1, &ZERO_HASH),
+            "S3-P0-1: v2 must be injective and immune to 0x1F delimiter collisions"
+        );
+    }
+
+    #[test]
+    fn s3_p0_2_verify_revisions_chain_detects_tamper_gaps_and_bad_sig() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE memory_revisions (\
+                 id TEXT PRIMARY KEY, memory_id TEXT NOT NULL, kind TEXT NOT NULL, \
+                 prior_version INTEGER, namespace TEXT NOT NULL, agent_id TEXT, \
+                 created_at TEXT NOT NULL, signature BLOB, prev_hash BLOB NOT NULL, \
+                 sequence INTEGER NOT NULL);",
+        )
+        .unwrap();
+        for i in 1..=3 {
+            let leaf = RevisionLeaf::new(
+                format!("rev-{i}"),
+                format!("mem-{i}"),
+                RecordKind::Supersede,
+                Some(i),
+                "global",
+                Some("ai:alice".to_string()),
+                "2026-06-30T00:00:00Z",
+            );
+            append_revision_leaf(&conn, &leaf).unwrap();
+        }
+        let clean = verify_revisions_chain(&conn, None).unwrap();
+        assert!(clean.is_clean(), "clean chain must verify: {clean:?}");
+        assert_eq!(clean.rows_checked, 3);
+        assert_eq!(clean.head_sequence, 3);
+
+        // Tamper a middle row's memory_id -> breaks sequence 3's prev_hash!
+        conn.execute(
+            "UPDATE memory_revisions SET memory_id = 'tampered' WHERE sequence = 2",
+            [],
+        )
+        .unwrap();
+        let broken = verify_revisions_chain(&conn, None).unwrap();
+        assert!(
+            !broken.is_clean(),
+            "tampered revision chain must fail closed"
+        );
+        assert_eq!(broken.first_break_sequence, Some(3));
+
+        // Malformed signature length -> recorded in signature_failures!
+        conn.execute(
+            "UPDATE memory_revisions SET signature = X'deadbeef' WHERE sequence = 1",
+            [],
+        )
+        .unwrap();
+        let bad_sig = verify_revisions_chain(&conn, None).unwrap();
+        assert_eq!(bad_sig.signature_failures, vec![1]);
     }
 }

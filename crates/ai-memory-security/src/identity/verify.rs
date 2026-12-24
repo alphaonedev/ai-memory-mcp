@@ -43,9 +43,9 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use crate::identity::keypair;
 use crate::identity::sign::{
     SignableCheckpointResolution, SignableLink, SignableRoutineFreeze, SignableSignal,
-    SignableTransition, SignableWrite, canonical_cbor, canonical_cbor_checkpoint_resolution,
-    canonical_cbor_routine_freeze, canonical_cbor_signal, canonical_cbor_transition,
-    canonical_cbor_write,
+    SignableTransition, SignableWrite, SignableWriteV2Attrs, canonical_cbor,
+    canonical_cbor_checkpoint_resolution, canonical_cbor_routine_freeze, canonical_cbor_signal,
+    canonical_cbor_transition, canonical_cbor_write, canonical_cbor_write_v2_attrs,
 };
 
 /// Length of an Ed25519 signature in bytes. Mirrors the constant
@@ -303,6 +303,101 @@ pub fn verify_write(
     public
         .verify_strict(&payload, &sig)
         .map_err(|_| VerifyError::Tampered)
+}
+
+/// S3-P0-3 (#10830) — verify `signature` over the full security-critical
+/// `SignableWrite` v2 CBOR map (`_dst = "ai-memory/write/v2"`) using
+/// `verify_strict`.
+///
+/// # Errors
+/// - [`VerifyError::MalformedSignature`] when `signature.len() != 64`.
+/// - [`VerifyError::Tampered`] when verification fails.
+pub fn verify_write_v2(
+    public: &VerifyingKey,
+    write: &SignableWriteV2Attrs<'_>,
+    signature: &[u8],
+) -> Result<(), VerifyError> {
+    if signature.len() != SIGNATURE_LEN {
+        return Err(VerifyError::MalformedSignature);
+    }
+    let mut sig_arr = [0u8; SIGNATURE_LEN];
+    sig_arr.copy_from_slice(signature);
+    let sig = Signature::from_bytes(&sig_arr);
+
+    let payload = canonical_cbor_write_v2_attrs(write).map_err(|_| VerifyError::Tampered)?;
+    public
+        .verify_strict(&payload, &sig)
+        .map_err(|_| VerifyError::Tampered)
+}
+
+/// S3-P0-3 (`#10830`) — opt-in strict gate refusing `SignableWrite` v1
+/// fallback so only `ai-memory/write/v2` signatures (covering all 11
+/// security-critical attributes) are accepted. Default (`false` / unset)
+/// preserves rolling-upgrade compatibility with `v1.0.4` SDKs/peers.
+pub const REQUIRE_WRITE_V2_ENV: &str = "AI_MEMORY_REQUIRE_WRITE_V2";
+
+/// Returns `true` when `AI_MEMORY_REQUIRE_WRITE_V2` is truthy, disabling v1
+/// fallback in [`attest_write_v2`]. Consults [`crate::effective_policy::EffectivePolicy`]
+/// first when installed, falling back to process env.
+#[must_use]
+pub fn require_write_v2_enabled() -> bool {
+    if let Some(enabled) = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        p.effective_env(REQUIRE_WRITE_V2_ENV)
+            .is_some_and(crate::security_profile::is_truthy)
+    }) {
+        return enabled;
+    }
+    std::env::var(REQUIRE_WRITE_V2_ENV)
+        .ok()
+        .as_deref()
+        .is_some_and(crate::security_profile::is_truthy)
+}
+
+/// S3-P0-3 (#10830) — rolling-upgrade write attestation gate: verifies the full
+/// security-critical `SignableWrite` v2 envelope (`_dst = "ai-memory/write/v2"`)
+/// first, and falls back to the legacy v1 6-field envelope
+/// (`_dst = "ai-memory/write/v1"`) unless `AI_MEMORY_REQUIRE_WRITE_V2=1` is set.
+/// Because the two envelopes carry distinct `_dst` tags, a v2 signature can
+/// NEVER verify as v1 — mutating any of the 11 newly covered attributes fails
+/// closed with [`AttestError::Forged`].
+///
+/// # Errors
+/// [`AttestError::Forged`], [`AttestError::AttestationRequired`],
+/// [`AttestError::BadBoundKey`], or [`AttestError::MalformedSignature`].
+pub fn attest_write_v2(
+    write_v2: &SignableWriteV2Attrs<'_>,
+    write_v1: &SignableWrite<'_>,
+    bound_pubkey_b64: Option<&str>,
+    signature: Option<&[u8]>,
+    require: bool,
+) -> Result<AttestLevel, AttestError> {
+    match (signature, bound_pubkey_b64) {
+        (Some(sig), Some(pk_b64)) => {
+            let public =
+                keypair::decode_public_base64(pk_b64).map_err(|_| AttestError::BadBoundKey)?;
+            match verify_write_v2(&public, write_v2, sig) {
+                Ok(()) => Ok(AttestLevel::AgentAttested),
+                Err(VerifyError::MalformedSignature) => Err(AttestError::MalformedSignature),
+                Err(VerifyError::Tampered | VerifyError::NoPublicKey) => {
+                    if require_write_v2_enabled() {
+                        return Err(AttestError::Forged);
+                    }
+                    verify_write(&public, write_v1, sig).map_err(|e| match e {
+                        VerifyError::MalformedSignature => AttestError::MalformedSignature,
+                        VerifyError::Tampered | VerifyError::NoPublicKey => AttestError::Forged,
+                    })?;
+                    Ok(AttestLevel::AgentAttested)
+                }
+            }
+        }
+        _ => {
+            if require {
+                Err(AttestError::AttestationRequired)
+            } else {
+                Ok(AttestLevel::Claimed)
+            }
+        }
+    }
 }
 
 /// Resolve the [`AttestLevel`] for a store-path write — the C4 gate.
@@ -564,6 +659,11 @@ pub fn lookup_peer_public_key_in(observed_by: &str, dir: &Path) -> Option<Verify
     if observed_by.is_empty() {
         return None;
     }
+    // NHI-P0-2/3 (#10830) — defense-in-depth: refuse active keys marked
+    // revoked via `<id>.pub.revoked` sidecar in disk-only paths.
+    if keypair::is_active_pubkey_revoked_in(observed_by, dir) {
+        return None;
+    }
     // #3229 — `load_public` never opens `.priv`. A missing `.pub` is the
     // only silent `None` (unenrolled). Any other load fault is logged so
     // it is not indistinguishable from "no key enrolled" (#3051).
@@ -580,6 +680,13 @@ pub fn lookup_peer_public_key_in(observed_by: &str, dir: &Path) -> Option<Verify
         }
     }
 }
+
+mod history_lookup;
+pub use history_lookup::{
+    lookup_verifying_keys_at, lookup_verifying_keys_at_in, lookup_verifying_keys_at_with_history,
+    lookup_verifying_keys_at_with_history_and_revocations, parse_rfc3339_unix_secs,
+    verify_link_with_any_key, verify_strict_with_any_key,
+};
 
 #[cfg(test)]
 mod tests {
@@ -712,6 +819,48 @@ mod tests {
         // accept-and-flag-as-unsigned posture; verify() is not invoked.
         let host_b_keys = crate::identity::test_key_dir::private_tempdir();
         assert!(lookup_peer_public_key_in("alice", host_b_keys.path()).is_none());
+    }
+
+    #[test]
+    fn nhi_p0_3_rotated_key_verifies_historical_link_and_blocks_post_retirement() {
+        let dir = crate::identity::test_key_dir::private_tempdir();
+        let old_kp = kp_mod::generate("alice").unwrap();
+        kp_mod::save(&old_kp, dir.path()).unwrap();
+
+        let link = link_fixture();
+        let sig_old = sign::sign(&old_kp, &link).unwrap();
+        let link_ts = parse_rfc3339_unix_secs(link.created_at.unwrap()).unwrap();
+
+        // Rotate alice's key -> archives old pubkey as `alice.pub.<now>` and
+        // overwrites `alice.pub` with a fresh keypair.
+        let outcome = kp_mod::rotate("alice", dir.path()).unwrap();
+        assert!(outcome.archived_pub.exists());
+
+        // Single-key lookup now returns ONLY the new key, so verifying the
+        // historical link against it fails.
+        let current = lookup_peer_public_key_in("alice", dir.path()).unwrap();
+        assert_ne!(current.to_bytes(), old_kp.public.to_bytes());
+        assert_eq!(
+            verify(&current, &link, &sig_old),
+            Err(VerifyError::Tampered)
+        );
+
+        // History-aware lookup at `link_ts` (before rotation) returns BOTH the
+        // active key and the archived historical key -> verifies cleanly!
+        let keys_at_historical = lookup_verifying_keys_at_in("alice", Some(link_ts), dir.path());
+        assert!(keys_at_historical.len() >= 2);
+        let matched = verify_link_with_any_key(&keys_at_historical, &link, &sig_old)
+            .expect("NHI-P0-3: historical link must verify after key rotation");
+        assert_eq!(matched.to_bytes(), old_kp.public.to_bytes());
+
+        // A future timestamp well past archive_ts + skew must NOT return the
+        // retired key.
+        let far_future = chrono::Utc::now().timestamp()
+            + crate::identity::attest::ATTEST_CREATED_AT_SKEW_SECS
+            + 3600;
+        let keys_future = lookup_verifying_keys_at_in("alice", Some(far_future), dir.path());
+        assert_eq!(keys_future.len(), 1);
+        assert_eq!(keys_future[0].to_bytes(), current.to_bytes());
     }
 }
 

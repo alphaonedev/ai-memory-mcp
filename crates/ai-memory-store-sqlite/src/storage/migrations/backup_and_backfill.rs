@@ -310,7 +310,10 @@ pub fn backfill_memory_cids(conn: &Connection) -> Result<usize> {
 /// Returns the underlying `rusqlite` error if the SELECT or any
 /// UPDATE fails.
 pub fn migrate_v34_backfill_chain(conn: &Connection) -> Result<()> {
-    use crate::signed_events::{SignedEvent, ZERO_HASH, canonical_chain_bytes};
+    use crate::signed_events::{
+        SignedEvent, ZERO_HASH, canonical_chain_bytes, canonical_chain_bytes_v2,
+        chain_hash_v2_enabled,
+    };
     use sha2::{Digest, Sha256};
 
     // Pull rows that still have NULL sequence, ordered by rowid so
@@ -363,12 +366,13 @@ pub fn migrate_v34_backfill_chain(conn: &Connection) -> Result<()> {
     // Recompute prev canonical hash from the row at MAX(sequence)
     // (if any). For a totally-fresh backfill (next_seq == 0) the
     // first prev_hash is ZERO_HASH.
+    let use_v2 = chain_hash_v2_enabled();
     let mut prev_hash: [u8; 32] = ZERO_HASH;
     if next_seq > 0 {
         let head: Option<SignedEvent> = conn
             .query_row(
                 "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                        timestamp, COALESCE(sequence, 0) \
+                        timestamp, COALESCE(sequence, 0), prev_hash \
                  FROM signed_events \
                  WHERE sequence = ?1",
                 params![next_seq],
@@ -382,7 +386,7 @@ pub fn migrate_v34_backfill_chain(conn: &Connection) -> Result<()> {
                         attest_level: row.get(5)?,
                         timestamp: row.get(6)?,
                         sequence: row.get(7)?,
-                        prev_hash: Vec::new(),
+                        prev_hash: row.get::<_, Option<Vec<u8>>>(8)?.unwrap_or_default(),
                         // v73: v34 backfill predates cause_hash.
                         cause_hash: None,
                     })
@@ -394,7 +398,11 @@ pub fn migrate_v34_backfill_chain(conn: &Connection) -> Result<()> {
                 other => Err(other),
             })?;
         if let Some(h) = head {
-            let canon = canonical_chain_bytes(&h);
+            let canon = if use_v2 {
+                canonical_chain_bytes_v2(&h)
+            } else {
+                canonical_chain_bytes(&h)
+            };
             let mut hasher = Sha256::new();
             hasher.update(&canon);
             prev_hash.copy_from_slice(&hasher.finalize());
@@ -405,12 +413,17 @@ pub fn migrate_v34_backfill_chain(conn: &Connection) -> Result<()> {
     for (rowid, mut event) in pending {
         next_seq += 1;
         event.sequence = next_seq;
+        event.prev_hash = prev_hash.to_vec();
         conn.execute(
             "UPDATE signed_events SET prev_hash = ?1, sequence = ?2 WHERE rowid = ?3",
             params![prev_hash.to_vec(), next_seq, rowid],
         )?;
         // Recompute prev_hash for the NEXT row.
-        let canon = canonical_chain_bytes(&event);
+        let canon = if use_v2 {
+            canonical_chain_bytes_v2(&event)
+        } else {
+            canonical_chain_bytes(&event)
+        };
         let mut hasher = Sha256::new();
         hasher.update(&canon);
         prev_hash.copy_from_slice(&hasher.finalize());

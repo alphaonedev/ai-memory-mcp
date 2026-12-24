@@ -206,9 +206,11 @@ fn sqlite_update_cannot_mint_an_attestation_3420() {
     assert_eq!(signature_of(&row.metadata), None, "{}", row.metadata);
 }
 
-/// ALLOWED — an update that leaves every signed field alone (tags / priority /
-/// confidence) preserves the attestation verbatim: the signature still
-/// re-derives, so nothing is lost. This is the #3015 contract, kept.
+/// ALLOWED + S3-P0-3 (`#10830`) — an update that leaves every covered signed
+/// field alone (no-op patch omitting `attest_level`) preserves the attestation
+/// verbatim (`#3015`), while mutating `tags` or `priority` (now inside
+/// `SignableWrite` v2) downgrades `agent_attested` -> `claimed` and strips
+/// the stale `write_signature`.
 #[test]
 fn sqlite_envelope_preserving_update_keeps_attestation_3420() {
     let (conn, _dir) = sqlite_conn();
@@ -219,6 +221,29 @@ fn sqlite_envelope_preserving_update_keeps_attestation_3420() {
         .to_string();
     ai_memory::db::insert(&conn, &mem).expect("insert");
 
+    // (1) Envelope-preserving update (omits attest_level, mutates no covered field).
+    let (found, _) = ai_memory::db::update_with_expected_version(
+        &conn, &id, None, None, None, None, None, None, None, None, None, None, None, None,
+    )
+    .expect("no-op update");
+    assert!(found);
+
+    let row = ai_memory::db::get(&conn, &id).expect("get").expect("row");
+    assert_eq!(
+        level_of(&row.metadata),
+        Some(AttestLevel::AgentAttested.as_str()),
+        "an envelope-preserving patch must not cost the row its attestation: {}",
+        row.metadata
+    );
+    assert_eq!(
+        signature_of(&row.metadata),
+        Some(signature.as_str()),
+        "{}",
+        row.metadata
+    );
+
+    // (2) S3-P0-3: mutating `tags` / `priority` without re-signing invalidates
+    // the v2 attestation and strips the stale signature.
     let (found, _) = ai_memory::db::update_with_expected_version(
         &conn,
         &id,
@@ -235,22 +260,17 @@ fn sqlite_envelope_preserving_update_keeps_attestation_3420() {
         None,
         None,
     )
-    .expect("update");
+    .expect("update covered attrs");
     assert!(found);
 
     let row = ai_memory::db::get(&conn, &id).expect("get").expect("row");
     assert_eq!(
         level_of(&row.metadata),
-        Some(AttestLevel::AgentAttested.as_str()),
-        "an envelope-preserving patch must not cost the row its attestation: {}",
+        Some(AttestLevel::Claimed.as_str()),
+        "S3-P0-3: mutating tags/priority must downgrade agent_attested -> claimed: {}",
         row.metadata
     );
-    assert_eq!(
-        signature_of(&row.metadata),
-        Some(signature.as_str()),
-        "{}",
-        row.metadata
-    );
+    assert_eq!(signature_of(&row.metadata), None, "{}", row.metadata);
     assert_eq!(row.priority, 9);
     assert!(row.tags.iter().any(|t| t == "fresh-tag"));
 }
@@ -421,7 +441,10 @@ mod postgres {
         let _ = store.delete(&ctx, &id).await;
     }
 
-    /// ALLOWED — an envelope-preserving patch keeps the attestation verbatim.
+    /// ALLOWED + S3-P0-3 (`#10830`) — an envelope-preserving patch keeps the
+    /// attestation verbatim (`#3015`), while mutating `priority` (covered by
+    /// `SignableWrite` v2) downgrades `agent_attested` -> `claimed` and strips
+    /// the stale `write_signature`.
     #[tokio::test]
     async fn pg_envelope_preserving_update_keeps_attestation_3420() {
         let Some(store) = live().await else { return };
@@ -434,17 +457,11 @@ mod postgres {
             .to_string();
         store.store(&ctx, &mem).await.expect("store");
 
+        // (1) Envelope-preserving patch (no covered attribute changed).
         store
-            .update(
-                &ctx,
-                &id,
-                UpdatePatch {
-                    priority: Some(9),
-                    ..UpdatePatch::default()
-                },
-            )
+            .update(&ctx, &id, UpdatePatch::default())
             .await
-            .expect("update");
+            .expect("no-op update");
 
         let row = store.get(&ctx, &id).await.expect("get");
         assert_eq!(
@@ -459,6 +476,28 @@ mod postgres {
             "{}",
             row.metadata
         );
+
+        // (2) S3-P0-3: unsigned `priority` mutation invalidates v2 attestation.
+        store
+            .update(
+                &ctx,
+                &id,
+                UpdatePatch {
+                    priority: Some(9),
+                    ..UpdatePatch::default()
+                },
+            )
+            .await
+            .expect("update priority");
+
+        let row = store.get(&ctx, &id).await.expect("get");
+        assert_eq!(
+            level_of(&row.metadata),
+            Some(AttestLevel::Claimed.as_str()),
+            "S3-P0-3: mutating priority must downgrade agent_attested -> claimed: {}",
+            row.metadata
+        );
+        assert_eq!(signature_of(&row.metadata), None, "{}", row.metadata);
         assert_eq!(row.priority, 9);
         let _ = store.delete(&ctx, &id).await;
     }

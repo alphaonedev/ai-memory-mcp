@@ -473,8 +473,10 @@ use pubkey_history::bind_agent_pubkey_no_tx;
 pub use pubkey_history::{
     AgentPubkeyVersion, AttestationPubkeyAt, agent_pubkey_at, agent_pubkey_for_attestation_at,
     agent_pubkey_versions, bind_agent_pubkey, bind_agent_pubkey_with_keypair,
-    bind_agent_pubkey_with_signing_key, consume_pubkey_bind_challenge, issue_pubkey_bind_challenge,
-    prove_possession_with_conn, reap_expired_pubkey_bind_challenges,
+    bind_agent_pubkey_with_signing_key, consume_pubkey_bind_challenge,
+    is_verifying_key_revoked_sqlite, issue_pubkey_bind_challenge, lookup_verifying_keys_at_sqlite,
+    mark_agent_pubkey_revoked_no_tx, prove_possession_with_conn,
+    reap_expired_pubkey_bind_challenges,
 };
 pub use pubkey_history::{
     restore_lineage_bindings_no_tx, select_agent_pubkey_version_at,
