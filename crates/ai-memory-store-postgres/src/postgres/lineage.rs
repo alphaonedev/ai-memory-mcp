@@ -169,6 +169,24 @@ impl PostgresStore {
         source_id: &str,
         target_id: &str,
     ) -> bool {
+        let Ok(mut conn) = self.pool.acquire().await else {
+            tracing::warn!(
+                "lineage cycle-check acquire failed; refusing edge {source_id} -> {target_id}"
+            );
+            return true;
+        };
+        Self::lineage_would_close_cycle_pg_on(&mut conn, source_id, target_id).await
+    }
+
+    /// Transaction-bound twin of [`Self::lineage_would_close_cycle_pg`]
+    /// (`DATA-P0-3` / `#10830`): runs the cycle walk on the caller's held
+    /// connection `&mut *conn` so `validate_link_pre_create_pg` never borrows
+    /// a second connection from `self.pool` while holding a transaction.
+    pub(super) async fn lineage_would_close_cycle_pg_on(
+        conn: &mut sqlx::PgConnection,
+        source_id: &str,
+        target_id: &str,
+    ) -> bool {
         let p_in_list = lineage_relation_in_list();
         let ceiling = ai_memory_core::models::vocab::LINEAGE_CYCLE_CHECK_MAX_DEPTH;
         // #10830 (STD2-P0-2) — bounded O(V + E) level-by-level BFS replacing
@@ -195,7 +213,7 @@ impl PostgresStore {
             let targets: Vec<String> = match sqlx::query_scalar(&sql)
                 .bind(&frontier)
                 .bind(step_limit)
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *conn)
                 .await
             {
                 Ok(rows) => rows,

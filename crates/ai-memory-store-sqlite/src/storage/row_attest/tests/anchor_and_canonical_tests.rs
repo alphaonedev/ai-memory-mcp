@@ -318,6 +318,7 @@ fn key_dir_archives_load_as_retired_windows_10086() {
 #[test]
 fn no_verify_path_reads_a_key_from_the_database_ratchet_10086() {
     const CONSTRUCTS_VERIFY_INPUT: &[&str] = &[
+        "src/postgres/row_attest_pg.rs",
         "src/storage/row_attest/sqlite.rs",
         "src/storage/row_attest/tests.rs",
         "src/storage/row_attest/tests/anchor_and_canonical_tests.rs",
@@ -329,8 +330,11 @@ fn no_verify_path_reads_a_key_from_the_database_ratchet_10086() {
     /// decoder and the key history table reader.
     const DB_KEY_READERS: &[&str] = &["agent_pubkey", "decode_public_base64", "pubkey_history"];
     /// `(file, reader, count)` allowed under row_attest/: the arm-time
-    /// `session_identity`.
+    /// `session_identity`, plus the `"agent_pubkey_history"` table-name literal
+    /// in `tables.rs` (substring match only; never a DB key reader).
     const ARM_SITE: &[(&str, &str, usize)] = &[
+        ("src/row_attest/tables.rs", "agent_pubkey", 1),
+        ("src/row_attest/tables.rs", "pubkey_history", 1),
         ("src/storage/row_attest/sqlite.rs", "agent_pubkey", 1),
         (
             "src/storage/row_attest/sqlite.rs",
@@ -388,7 +392,9 @@ fn no_verify_path_reads_a_key_from_the_database_ratchet_10086() {
         if compact.contains("VerifyInput{") && !CONSTRUCTS_VERIFY_INPUT.contains(&logical) {
             builders.push(repo_rel.clone());
         }
-        if logical.starts_with("src/storage/row_attest/")
+        if (logical.starts_with("src/storage/row_attest/")
+            || logical.starts_with("src/row_attest/")
+            || logical == "src/postgres/row_attest_pg.rs")
             && logical != "src/storage/row_attest/tests.rs"
             && !logical.starts_with("src/storage/row_attest/tests/")
         {

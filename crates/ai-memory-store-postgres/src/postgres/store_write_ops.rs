@@ -168,6 +168,27 @@ impl PostgresStore {
         // the DO UPDATE SET below so a surviving upsert-merge row keeps its
         // own genesis cid.
         let store_cid = ai_memory_security::identity::cid::stamp_memory_cid(memory);
+        let pg_ra_rt = self.row_attest_runtime();
+        let quota_agent_id = resolve_quota_agent_id(ctx, &memory.metadata);
+        let (ra_old_mem, ra_old_quota) = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(tx).await?;
+            let old_m = row_attest_pg::read_pg_memory_pre_image_in_tx(
+                tx,
+                &memory.id,
+                &memory.title,
+                &memory.namespace,
+            )
+            .await?;
+            let old_q = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                tx,
+                ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                &[&quota_agent_id, &memory.namespace],
+            )
+            .await?;
+            (old_m, old_q)
+        } else {
+            (None, None)
+        };
 
         let id: String = sqlx::query(
         &format!(
@@ -418,7 +439,6 @@ impl PostgresStore {
         // extension). Best-effort resolution of agent_id; a missing
         // claim falls back to the SAL `CallerContext::agent_id` so
         // we never lose the count.
-        let quota_agent_id = resolve_quota_agent_id(ctx, &memory.metadata);
         let bytes_added = memory_storage_bytes(memory);
         // #2311 — tenant callers get the atomic in-tx ceiling guard (the
         // handler's `check_memory_quota` pre-check remains only the
@@ -432,6 +452,40 @@ impl PostgresStore {
             !ctx.bypass_visibility,
         )
         .await?;
+        if let Some(ref rt) = pg_ra_rt {
+            if let Some(new_mem) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                &[id.as_str()],
+            )
+            .await?
+            {
+                Self::attest_pg_row_upsert_in_tx(
+                    rt,
+                    tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORIES,
+                    ra_old_mem.as_deref(),
+                    &new_mem,
+                )
+                .await?;
+            }
+            if let Some(new_q) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                tx,
+                ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                &[&quota_agent_id, &memory.namespace],
+            )
+            .await?
+            {
+                Self::attest_pg_row_upsert_in_tx(
+                    rt,
+                    tx,
+                    ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                    ra_old_quota.as_deref(),
+                    &new_q,
+                )
+                .await?;
+            }
+        }
         Ok(id)
     }
 

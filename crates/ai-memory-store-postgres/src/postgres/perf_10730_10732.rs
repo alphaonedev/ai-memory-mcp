@@ -264,7 +264,7 @@ pub(super) struct ConsolidateTombstoneBatch<'a> {
 
 /// Ensure `memory_graph` exists once per store (skipping `SAVEPOINT + create_graph`
 /// on steady-state calls when `age_graph_ensured` is already `true`).
-async fn ensure_age_graph_in_tx_cached(
+pub(super) async fn ensure_age_graph_in_tx_cached(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     age_graph_ensured: Option<&AtomicBool>,
 ) -> StoreResult<()> {

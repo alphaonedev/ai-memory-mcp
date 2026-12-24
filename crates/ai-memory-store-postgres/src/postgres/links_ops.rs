@@ -264,6 +264,22 @@ impl PostgresStore {
             return Ok(false);
         }
 
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_links = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            row_attest_pg::read_pg_rows_where_two_cols_eq_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+                "source_id",
+                source_id,
+                "target_id",
+                target_id,
+            )
+            .await?
+        } else {
+            Vec::new()
+        };
+
         let res = sqlx::query("DELETE FROM memory_links WHERE source_id = $1 AND target_id = $2")
             .bind(source_id)
             .bind(target_id)
@@ -271,6 +287,17 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("delete memory_link", e))?;
         let removed = res.rows_affected() > 0;
+        if removed && let Some(ref rt) = pg_ra_rt {
+            for old_link in &ra_old_links {
+                Self::attest_pg_row_delete_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+                    old_link,
+                )
+                .await?;
+            }
+        }
 
         if removed && matches!(self.kg_backend, KgBackend::Age) {
             // #2376 (FIX #8) — unproject UNCONDITIONALLY on `KgBackend::Age`,

@@ -97,6 +97,7 @@ pub use ai_memory_security::transit_encryption;
 pub use ai_memory_security::trust;
 
 // ---- Backend-agnostic Phase 3A SAL leaf modules (always compiled) ----------
+pub mod row_attest;
 pub mod sal_a2a;
 pub mod sal_admission_hook;
 pub mod sal_attest;

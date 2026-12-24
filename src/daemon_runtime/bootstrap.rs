@@ -370,6 +370,11 @@ pub(super) fn preflight_and_open_sqlite(
     let resolved_ttl = app_config.effective_ttl();
     let archive_on_gc = app_config.effective_archive_on_gc();
     let conn = db::open(db_path)?;
+    // S3-P0-4 (#10830) — arm SQLite row_attestations and the session write-seal
+    // funnel on `serve` when AI_MEMORY_MCP_SIGNING_KEY_FILE is configured
+    // (clean no-op when unset; fails closed on key drift or unanchored key).
+    let serve_session_agent = crate::identity::resolve_mcp_read_visibility_caller()?;
+    crate::storage::session_signer::install_from_env(&conn, serve_session_agent.as_deref(), false)?;
     db::boot_warn_corrupt_governance_standards(&conn); // #4285
     // v1.0.0 #3700 — read the sqlite agent registry while the connection is
     // still ours (it moves into the shared `Db` state below); the shape gate

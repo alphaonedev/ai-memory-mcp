@@ -449,8 +449,42 @@ pub struct MonitoringConfig {
 /// `build_store_handle` — which is `#[cfg(feature = "sal")]` and must
 /// name `PoolConfig` in its signature even in a `sal`-only build with no
 /// postgres adapter compiled — can reference the type.
+/// Minimum compiled connection pool ceiling (`DATA-P0-3` / `#10830`).
 #[cfg(feature = "sal")]
-pub const DEFAULT_MAX_CONNECTIONS: u32 = 16;
+pub const DEFAULT_MAX_CONNECTIONS: u32 = 32;
+
+/// Minimum bound of the CPU-scaled default pool ceiling (`clamp(cores * 4, 32, 128)`).
+#[cfg(feature = "sal")]
+pub const DEFAULT_MAX_CONNECTIONS_MIN: u32 = 32;
+
+/// Maximum bound of the CPU-scaled default pool ceiling (`clamp(cores * 4, 32, 128)`).
+#[cfg(feature = "sal")]
+pub const DEFAULT_MAX_CONNECTIONS_MAX: u32 = 128;
+
+/// Connections per logical CPU core in [`default_max_connections_for_cores`].
+#[cfg(feature = "sal")]
+pub const DEFAULT_MAX_CONNECTIONS_PER_CORE: u32 = 4;
+
+/// Computes the default PostgreSQL pool ceiling for `cores` logical CPUs:
+/// `clamp(cores * 4, 32, 128)` (`DATA-P0-3` / `#10830`).
+#[cfg(feature = "sal")]
+#[must_use]
+pub fn default_max_connections_for_cores(cores: usize) -> u32 {
+    u32::try_from(cores)
+        .unwrap_or(u32::MAX)
+        .saturating_mul(DEFAULT_MAX_CONNECTIONS_PER_CORE)
+        .clamp(DEFAULT_MAX_CONNECTIONS_MIN, DEFAULT_MAX_CONNECTIONS_MAX)
+}
+
+/// Computes the host-scaled default PostgreSQL pool ceiling
+/// (`clamp(cores * 4, 32, 128)`, falling back to [`DEFAULT_MAX_CONNECTIONS`]
+/// when parallelism cannot be queried).
+#[cfg(feature = "sal")]
+#[must_use]
+pub fn default_max_connections() -> u32 {
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    default_max_connections_for_cores(cores)
+}
 
 /// Default floor of always-open connections kept warm in the pool.
 /// Mirrors the long-documented `min=2` posture so a daemon that has
@@ -488,7 +522,7 @@ pub struct PoolConfig {
 impl Default for PoolConfig {
     fn default() -> Self {
         Self {
-            max_connections: DEFAULT_MAX_CONNECTIONS,
+            max_connections: default_max_connections(),
             min_connections: DEFAULT_MIN_CONNECTIONS,
             acquire_timeout_secs: DEFAULT_ACQUIRE_TIMEOUT_SECS,
         }

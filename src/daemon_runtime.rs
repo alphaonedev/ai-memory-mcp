@@ -390,8 +390,33 @@ pub async fn run(
     }
 
     let cli_agent_id: Option<String> = cli.agent_id.clone();
+
     // Track whether command writes to DB (for WAL checkpoint)
     let needs_checkpoint = is_write_command(&cli.command);
+    // S3-P0-4 (#10830) — arm SQLite row_attestations for every SQLite-mutating
+    // CLI verb (exhaustive match, zero wildcard) when
+    // AI_MEMORY_MCP_SIGNING_KEY_FILE is configured and the resolved store is
+    // not PostgreSQL (fail-closed on resolve_store_url errors).
+    if needs_cli_sqlite_row_attest_arm(&cli.command)
+        && !command_explicit_pg_store_url(&cli.command)
+        && std::env::var_os(crate::identity::session_signer::MCP_SIGNING_KEY_FILE_ENV).is_some()
+    {
+        let env_is_pg = crate::store_url::resolve_store_url(None)?
+            .as_deref()
+            .is_some_and(crate::store_url::is_postgres_url);
+        if !env_is_pg {
+            let cli_session_agent = match cli_agent_id.as_deref() {
+                Some(a) if !a.trim().is_empty() => Some(a.trim().to_string()),
+                _ => crate::identity::resolve_mcp_read_visibility_caller()?,
+            };
+            let arm_conn = db::open(&db_path)?;
+            crate::storage::session_signer::install_from_env(
+                &arm_conn,
+                cli_session_agent.as_deref(),
+                false,
+            )?;
+        }
+    }
     let db_path_for_checkpoint = if needs_checkpoint {
         Some(db_path.clone())
     } else {
@@ -482,6 +507,285 @@ const GC_INTERVAL_SECS: u64 = constants::GC_INTERVAL_SECS;
 
 /// Re-export the `Instant`/`Duration` types so test crate use sites stay
 /// terse.  Kept private — internal to this module.
+/// S3-P0-4 (#10830) — exhaustive classification of every `Command` variant
+/// that can mutate a local SQLite database through the CLI (no wildcard).
+/// `Serve` and `Mcp` arm inside their own boot paths; `Identity` and `Restore`
+/// manage their own transactional arming (`#10141`).
+const fn needs_cli_sqlite_row_attest_arm(cmd: &Command) -> bool {
+    match cmd {
+        // SQLite-mutating CLI verbs that should arm the session funnel when
+        // AI_MEMORY_MCP_SIGNING_KEY_FILE is configured:
+        Command::Store(_)
+        | Command::Update(_)
+        | Command::Delete(_)
+        | Command::Promote(_)
+        | Command::Forget(_)
+        | Command::Link(_)
+        | Command::Links(_)
+        | Command::Consolidate(_)
+        | Command::Gc
+        | Command::Namespace(_)
+        | Command::Import(_)
+        | Command::Resolve(_)
+        | Command::Shell
+        | Command::Sync(_)
+        | Command::SyncDaemon(_)
+        | Command::AutoConsolidate(_)
+        | Command::Mine(_)
+        | Command::Archive(_)
+        | Command::Agents(_)
+        | Command::Offload(_)
+        | Command::Rules(_)
+        | Command::ModelAttest(_)
+        | Command::Quarantine(_)
+        | Command::EpochApply(_)
+        | Command::Pending(_)
+        | Command::Curator(_)
+        | Command::RecoverPreviousSession(_)
+        | Command::Watch(_)
+        | Command::Atomise(_)
+        | Command::Persona(_)
+        | Command::Skill(_)
+        | Command::Share(_)
+        | Command::Reembed(_)
+        | Command::UndoEdit(_)
+        | Command::Reown(_)
+        | Command::Stop(_)
+        | Command::Reflect(_)
+        | Command::Subscribe(_)
+        | Command::Unsubscribe(_)
+        | Command::Notify(_)
+        | Command::CaptureTurn(_)
+        | Command::IngestMultistep(_)
+        | Command::KgInvalidate(_)
+        | Command::EntityRegister(_)
+        | Command::SwarmRewind(_) => true,
+
+        // Commands that arm in their own boot/txn path or do not mutate SQLite:
+        Command::Serve(_)
+        | Command::Mcp { .. }
+        | Command::Identity(_)
+        | Command::Restore(_)
+        | Command::Recall(_)
+        | Command::Search(_)
+        | Command::Get(_)
+        | Command::List(_)
+        | Command::Stats
+        | Command::Namespaces
+        | Command::Config(_)
+        | Command::Export(_)
+        | Command::Completions(_)
+        | Command::Man
+        | Command::Keys(_)
+        | Command::Tls(_)
+        | Command::Capability(_)
+        | Command::Deref(_)
+        | Command::Backup(_)
+        | Command::Bench(_)
+        | Command::Doctor(_)
+        | Command::Boot(_)
+        | Command::Install(_)
+        | Command::Wrap(_)
+        | Command::Logs(_)
+        | Command::Audit(_)
+        | Command::Governance(_)
+        | Command::VerifyReflectionChain(_)
+        | Command::VerifySignedEventsChain(_)
+        | Command::VerifyAuditTrail(_)
+        | Command::ExportForensicBundle(_)
+        | Command::VerifyForensicBundle(_)
+        | Command::ExportReflections(_)
+        | Command::WakeHub(_)
+        | Command::WakeListen(_)
+        | Command::Calibrate(_)
+        | Command::KgQuery(_)
+        | Command::FindPaths(_)
+        | Command::Lineage(_)
+        | Command::RecallObservations(_)
+        | Command::Expand(_)
+        | Command::CheckDuplicate(_)
+        | Command::Replay(_)
+        | Command::ListSubscriptions(_)
+        | Command::SubscriptionReplay(_)
+        | Command::SubscriptionDlqList(_)
+        | Command::Inbox(_)
+        | Command::KgTimeline(_)
+        | Command::EntityGetByAlias(_)
+        | Command::DependentsOfInvalidated(_)
+        | Command::ReflectionOrigin(_)
+        | Command::QuotaStatus(_)
+        | Command::Cost(_)
+        | Command::Features => false,
+        #[cfg(feature = "sal")]
+        Command::Migrate(_) | Command::SchemaInit(_) => false,
+    }
+}
+
+/// Returns `true` when `cmd` carries an explicit PostgreSQL `--store-url`
+/// argument so SQLite pre-arming is skipped for that invocation (`S3-P0-4`).
+/// Exhaustive over `Command` (no wildcard) so future subcommands carrying
+/// `--store-url` cannot silently bypass PostgreSQL detection.
+fn command_explicit_pg_store_url(cmd: &Command) -> bool {
+    let url: Option<&str> = match cmd {
+        #[cfg(feature = "sal")]
+        Command::Serve(a) => a.store_url.as_deref(),
+        #[cfg(not(feature = "sal"))]
+        Command::Serve(_) => None,
+        #[cfg(feature = "sal")]
+        Command::Curator(a) => a.store_url.as_deref(),
+        #[cfg(not(feature = "sal"))]
+        Command::Curator(_) => None,
+        #[cfg(feature = "sal")]
+        Command::UndoEdit(a) => a.store_url.as_deref(),
+        #[cfg(not(feature = "sal"))]
+        Command::UndoEdit(_) => None,
+        #[cfg(feature = "sal")]
+        Command::SchemaInit(a) => a.store_url.as_deref(),
+        #[cfg(feature = "sal")]
+        Command::Migrate(_) => None,
+
+        Command::Quarantine(a) => a.store_url.as_deref(),
+        Command::Reown(a) => a.store_url.as_deref(),
+        Command::Stop(a) => a.store_url.as_deref(),
+        Command::Import(a) => a.store_url.as_deref(),
+        Command::Export(a) => a.store_url.as_deref(),
+        Command::RecoverPreviousSession(a) => a.store_url.as_deref(),
+        Command::SwarmRewind(a) => a.store_url.as_deref(),
+        Command::Backup(a) => a.store_url.as_deref(),
+        Command::Restore(a) => a.store_url.as_deref(),
+        Command::Keys(a) => a.store_url.as_deref(),
+        Command::Cost(a) => a.store_url.as_deref(),
+        Command::VerifyAuditTrail(a) => a.store_url.as_deref(),
+        Command::VerifySignedEventsChain(a) => a.store_url.as_deref(),
+        Command::Audit(a) => match &a.action {
+            crate::cli::audit::AuditAction::VerifyRows(v) => v.store_url.as_deref(),
+            crate::cli::audit::AuditAction::BootstrapNode(b) => b.store_url.as_deref(),
+            crate::cli::audit::AuditAction::Verify(_)
+            | crate::cli::audit::AuditAction::Tail(_)
+            | crate::cli::audit::AuditAction::Path
+            | crate::cli::audit::AuditAction::Show(_)
+            | crate::cli::audit::AuditAction::RestoreAttest(_)
+            | crate::cli::audit::AuditAction::ReAnchor(_) => None,
+        },
+        Command::Identity(a) => match &a.action {
+            crate::cli::identity::IdentityAction::HubCache(h) => h.store_url.as_deref(),
+            crate::cli::identity::IdentityAction::Delegate { store_url, .. } => {
+                store_url.as_deref()
+            }
+            crate::cli::identity::IdentityAction::Generate { .. }
+            | crate::cli::identity::IdentityAction::Import { .. }
+            | crate::cli::identity::IdentityAction::List
+            | crate::cli::identity::IdentityAction::ExportPub { .. }
+            | crate::cli::identity::IdentityAction::EnrollLineage { .. }
+            | crate::cli::identity::IdentityAction::Succeed { .. }
+            | crate::cli::identity::IdentityAction::RegisterRecoveryKey { .. }
+            | crate::cli::identity::IdentityAction::RecoverPrepare { .. }
+            | crate::cli::identity::IdentityAction::SignRecovery { .. }
+            | crate::cli::identity::IdentityAction::Recover { .. } => None,
+        },
+        Command::Agents(a) => match a.action.as_ref() {
+            Some(
+                crate::cli::agents::AgentsAction::BindApiKey { store_url, .. }
+                | crate::cli::agents::AgentsAction::RevokeApiKey { store_url, .. },
+            ) => store_url.as_deref(),
+            Some(
+                crate::cli::agents::AgentsAction::List
+                | crate::cli::agents::AgentsAction::Register { .. }
+                | crate::cli::agents::AgentsAction::BindKey { .. }
+                | crate::cli::agents::AgentsAction::BindChallenge { .. }
+                | crate::cli::agents::AgentsAction::RevokeSubkeyCert { .. }
+                | crate::cli::agents::AgentsAction::RevokeKey { .. }
+                | crate::cli::agents::AgentsAction::EnrollSubkeyCert { .. }
+                | crate::cli::agents::AgentsAction::SubkeyCerts { .. },
+            )
+            | None => None,
+        },
+
+        // Subcommands without a `--store-url` argument:
+        Command::Mcp { .. }
+        | Command::Store(_)
+        | Command::Update(_)
+        | Command::Recall(_)
+        | Command::Search(_)
+        | Command::Get(_)
+        | Command::List(_)
+        | Command::Delete(_)
+        | Command::Promote(_)
+        | Command::Forget(_)
+        | Command::Link(_)
+        | Command::Consolidate(_)
+        | Command::Gc
+        | Command::Stats
+        | Command::Namespaces
+        | Command::Namespace(_)
+        | Command::Config(_)
+        | Command::Resolve(_)
+        | Command::Shell
+        | Command::Sync(_)
+        | Command::SyncDaemon(_)
+        | Command::AutoConsolidate(_)
+        | Command::Completions(_)
+        | Command::Man
+        | Command::Mine(_)
+        | Command::Archive(_)
+        | Command::Links(_)
+        | Command::Tls(_)
+        | Command::Capability(_)
+        | Command::Offload(_)
+        | Command::Deref(_)
+        | Command::Rules(_)
+        | Command::ModelAttest(_)
+        | Command::EpochApply(_)
+        | Command::Pending(_)
+        | Command::Bench(_)
+        | Command::Doctor(_)
+        | Command::Boot(_)
+        | Command::Install(_)
+        | Command::Wrap(_)
+        | Command::Logs(_)
+        | Command::Governance(_)
+        | Command::VerifyReflectionChain(_)
+        | Command::ExportForensicBundle(_)
+        | Command::VerifyForensicBundle(_)
+        | Command::ExportReflections(_)
+        | Command::Watch(_)
+        | Command::WakeHub(_)
+        | Command::WakeListen(_)
+        | Command::Atomise(_)
+        | Command::Persona(_)
+        | Command::Calibrate(_)
+        | Command::Skill(_)
+        | Command::Share(_)
+        | Command::KgQuery(_)
+        | Command::FindPaths(_)
+        | Command::Lineage(_)
+        | Command::RecallObservations(_)
+        | Command::Expand(_)
+        | Command::CheckDuplicate(_)
+        | Command::Reembed(_)
+        | Command::Replay(_)
+        | Command::Reflect(_)
+        | Command::Subscribe(_)
+        | Command::Unsubscribe(_)
+        | Command::ListSubscriptions(_)
+        | Command::SubscriptionReplay(_)
+        | Command::SubscriptionDlqList(_)
+        | Command::Notify(_)
+        | Command::CaptureTurn(_)
+        | Command::Inbox(_)
+        | Command::IngestMultistep(_)
+        | Command::KgInvalidate(_)
+        | Command::KgTimeline(_)
+        | Command::EntityRegister(_)
+        | Command::EntityGetByAlias(_)
+        | Command::DependentsOfInvalidated(_)
+        | Command::ReflectionOrigin(_)
+        | Command::QuotaStatus(_)
+        | Command::Features => None,
+    };
+    url.is_some_and(crate::store_url::is_postgres_url)
+}
+
 #[allow(dead_code)]
 fn _imports_in_use(_: Instant, _: Duration) {}
 
@@ -767,3 +1071,60 @@ mod cov_boot_degrade_arms_3521 {
 
 #[cfg(test)]
 mod cov_cli_dispatch_arms_3521_tests;
+
+#[cfg(test)]
+mod command_explicit_pg_store_url_10830_tests {
+    use super::*;
+
+    #[test]
+    fn command_explicit_pg_store_url_detects_nested_subcommands_10830() {
+        const PG_URL: &str = "postgres://db.invalid/aimem";
+        const TEST_AGENT: &str = "ai:test-10830";
+
+        let bind_cmd = Command::Agents(crate::cli::agents::AgentsArgs {
+            action: Some(crate::cli::agents::AgentsAction::BindApiKey {
+                agent_id: TEST_AGENT.to_string(),
+                token: None,
+                token_file: None,
+                store_url: Some(PG_URL.to_string()),
+            }),
+        });
+        assert!(command_explicit_pg_store_url(&bind_cmd));
+
+        let revoke_cmd = Command::Agents(crate::cli::agents::AgentsArgs {
+            action: Some(crate::cli::agents::AgentsAction::RevokeApiKey {
+                agent_id: TEST_AGENT.to_string(),
+                store_url: Some(PG_URL.to_string()),
+            }),
+        });
+        assert!(command_explicit_pg_store_url(&revoke_cmd));
+
+        let delegate_cmd = Command::Identity(crate::cli::identity::IdentityArgs {
+            key_dir: None,
+            action: crate::cli::identity::IdentityAction::Delegate {
+                store_url: Some(PG_URL.to_string()),
+                agent_id: Some(TEST_AGENT.to_string()),
+                scope: crate::identity::hub_delegation::A2A_HUB_SCOPE.to_string(),
+                hub_id: crate::wake_hub::DEFAULT_HUB_ID.to_string(),
+                ttl_secs: crate::cli::identity_delegate::DEFAULT_DELEGATION_TTL_SECS,
+                out: None,
+            },
+        });
+        assert!(command_explicit_pg_store_url(&delegate_cmd));
+
+        let sqlite_bind = Command::Agents(crate::cli::agents::AgentsArgs {
+            action: Some(crate::cli::agents::AgentsAction::BindApiKey {
+                agent_id: TEST_AGENT.to_string(),
+                token: None,
+                token_file: None,
+                store_url: Some("sqlite:///var/lib/ai-memory/local.db".to_string()),
+            }),
+        });
+        assert!(!command_explicit_pg_store_url(&sqlite_bind));
+
+        let list_agents = Command::Agents(crate::cli::agents::AgentsArgs {
+            action: Some(crate::cli::agents::AgentsAction::List),
+        });
+        assert!(!command_explicit_pg_store_url(&list_agents));
+    }
+}

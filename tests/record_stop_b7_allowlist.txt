@@ -227,6 +227,8 @@ crates/ai-memory-store-postgres/src/postgres/lineage_import_10402.rs	stage_and_r
 crates/ai-memory-store-postgres/src/postgres/lineage_import_10402.rs	restore_lineage_bindings_pg_in_tx
 crates/ai-memory-store-postgres/src/postgres/merge_version_4216.rs	bump_if_user_data_changed
 crates/ai-memory-store-postgres/src/postgres/pubkey_history.rs	backfill_flat_only_pubkey_version_tx
+crates/ai-memory-store-postgres/src/postgres/row_attest_pg.rs	insert_pg_attestation
+crates/ai-memory-store-postgres/src/postgres/row_attest_pg.rs	attest_pg_row_change_in_tx_with_anchor
 crates/ai-memory-store-postgres/src/postgres/version_repair_4371.rs	repair_poisoned_versions
 crates/ai-memory-store-postgres/src/postgres_atom_columns.rs	apply_in_tx
 crates/ai-memory-store-sqlite/src/sqlite/archive_migrate_9946.rs	import_archived_sqlite

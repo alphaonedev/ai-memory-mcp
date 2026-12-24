@@ -459,10 +459,6 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("src/recover/transcript_paths.rs", 7),
     ("src/recover/watcher.rs", 2),
     ("crates/ai-memory-ml/src/reranker.rs", 3),
-    // #10193 / #10205: SealLock::acquire opens `<seal>.lock` with
-    // O_NOFOLLOW | O_CLOEXEC and mode 0o600 after enforce_key_path_chain_secure
-    // (precedent: src/encryption/scope/store.rs).
-    ("src/storage/row_attest/seal.rs", 1),
     // r1 (X-1): the pre-migration VACUUM INTO moved into snapshot_file.rs
     // (migrations.rs 1 -> 0); create_private_target and the by-name settle
     // are gone (snapshot_file.rs 3 -> 2: open_new_private + the VACUUM).
@@ -470,7 +466,11 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     // `sync_dir` (`.read(true)`, no create/truncate/write flag): it fsyncs a
     // directory and creates or replaces nothing. Guard:
     // `storage::snapshot_dir_sync_10214_tests::sync_dir_opens_read_only_and_creates_nothing_10214`.
-    ("crates/ai-memory-security/src/models/fs_durability.rs", 2),
+    // #10830 (2 -> 3, replacing src/storage/row_attest/seal.rs 1 -> 0):
+    // `open_private_lock_file` opens `<seal>.lock` with `O_NOFOLLOW | O_CLOEXEC`
+    // and mode `0o600` after `enforce_key_path_chain_secure`, shared by both
+    // SQLite `seal.rs` and PostgreSQL `row_attest_pg.rs`.
+    ("crates/ai-memory-security/src/models/fs_durability.rs", 3),
     ("src/storage/snapshot_file.rs", 1),
     ("src/storage/sqlite_integrity.rs", 1),
     ("src/store_url.rs", 1),
