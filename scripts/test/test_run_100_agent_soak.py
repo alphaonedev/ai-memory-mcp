@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -102,11 +103,15 @@ class TestSoakHarness(unittest.TestCase):
         os.chmod(key_file, 0o600)
         self.assertEqual(soak.load_api_key(str(key_file)), "sample-key-alpha")
 
-        # Group-readable (non-owner-only) key file must be refused without making it world-readable.
-        os.chmod(key_file, 0o640)
-        with self.assertRaises(ValueError):
-            soak.load_api_key(str(key_file))
-        os.chmod(key_file, 0o600)
+        # Non-owner-only (group-readable) key file must be refused fail-closed.
+        # Patch lstat rather than calling chmod with permissive bits on disk.
+        real_st = os.lstat(key_file)
+        fake_st = os.stat_result(
+            (stat.S_IFREG | 0o640,) + tuple(real_st[1:])
+        )
+        with unittest.mock.patch("os.lstat", return_value=fake_st):
+            with self.assertRaises(ValueError):
+                soak.load_api_key(str(key_file))
 
         empty_file = self.work_dir / "empty.key"
         empty_file.write_text("   \n", encoding="utf-8")
