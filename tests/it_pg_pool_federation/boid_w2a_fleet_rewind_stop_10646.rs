@@ -1611,6 +1611,58 @@ async fn sec_p0_1_r2_caps_mixed_order_and_503_non_ack_on_actuation_failure() {
     assert_eq!(child_state, "contaminated");
     let st = ai_memory::storage::record_stop::status_sqlite(&verify_conn).expect("status");
     assert!(st.stopped && st.freeze_reads, "Node 2 must end re-stopped");
+
+    // 4. Mixed `/sync/push` (non-empty `memories` + failing control directive)
+    //    returns 200 OK carrying `"rewind_intents_failed": 1` and
+    //    `"fleet_record_stops_failed": 0` so sender `success_report_non_ack_reason`
+    //    triggers DLQ retry instead of silently dropping the control failure.
+    ai_memory::storage::record_stop::actuate_sqlite(
+        &verify_conn,
+        false,
+        ADMIN_ID,
+        ai_memory::storage::record_stop::SCOPE_RECORD_PLANE,
+    )
+    .expect("lift stop for mixed test");
+    let mixed_root = format!("sec-p0-1-r3-mixed-root-{}", uuid::Uuid::new_v4());
+    ai_memory::db::insert(&verify_conn, &make_memory(&mixed_root, "mixed root"))
+        .expect("insert mixed root");
+    verify_conn
+        .execute_batch(
+            "CREATE TRIGGER fail_ledger_insert_r3 \
+             BEFORE INSERT ON fleet_control_ledger \
+             BEGIN SELECT RAISE(ABORT, 'simulated ledger failure'); END;",
+        )
+        .expect("install ledger failure trigger");
+    let mixed_intent = SignedRewindIntent::sign(
+        &sk,
+        NODE1_ID.to_string(),
+        mixed_root,
+        4,
+        false,
+        "mixed-push-control-fail".to_string(),
+        NODE1_ID.to_string(),
+    );
+    let mixed_mem = make_memory(
+        &format!("sec-p0-1-r3-mixed-mem-{}", uuid::Uuid::new_v4()),
+        "mixed payload memory",
+    );
+    let r_mixed_fail = send_signed(json!({
+        "sender_agent_id": NODE1_ID,
+        "memories": [mixed_mem],
+        "rewind_intents": [mixed_intent],
+        "dry_run": false,
+    }))
+    .send()
+    .await
+    .expect("POST mixed push with failing ledger");
+    assert_eq!(r_mixed_fail.status(), StatusCode::OK);
+    let b_mixed_fail: Value = r_mixed_fail.json().await.expect("json mixed fail");
+    assert_eq!(
+        b_mixed_fail["rewind_intents_failed"],
+        json!(1),
+        "mixed 200 OK response must surface rewind_intents_failed=1: {b_mixed_fail}"
+    );
+    assert_eq!(b_mixed_fail["fleet_record_stops_failed"], json!(0));
 }
 
 #[cfg(feature = "sal-postgres")]

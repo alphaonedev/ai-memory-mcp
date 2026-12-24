@@ -102,6 +102,19 @@ async fn record_outbound_rewind_durable(
     record_outbound_rewind_intent_sqlite(&lock.0, intent, root_ns)
 }
 
+/// Result of processing fleet control-plane lanes in `/sync/push` (`#10830`).
+pub(super) enum FleetControlOutcome {
+    /// Request carried only fleet control lanes; return this HTTP response.
+    Respond(Response),
+    /// Mixed request with non-control lanes; continue processing and surface
+    /// any control-plane actuation failures in the final `200 OK` report so
+    /// `success_report_non_ack_reason` triggers push-DLQ retry.
+    Continue {
+        rewind_failed: usize,
+        stops_failed: usize,
+    },
+}
+
 #[derive(Default)]
 struct StopCounts {
     applied: usize,
@@ -147,13 +160,8 @@ async fn actuate_verified_stop(
         Ok(true) => {
             counts.noop += 1;
             #[cfg(feature = "sal-postgres")]
-            if let Some(conn) = pg_lock {
-                crate::federation::rewind_intent::release_pg_control_lock(
-                    conn,
-                    CONTROL_KIND_FLEET_RECORD_STOP,
-                    &stop.stop_id,
-                )
-                .await;
+            if let Some(tx) = pg_lock {
+                crate::federation::rewind_intent::release_pg_control_lock(tx).await;
             }
             return;
         }
@@ -164,13 +172,8 @@ async fn actuate_verified_stop(
             tracing::warn!(stop_id = %stop.stop_id, error = %e, "{M_PG_STOP_LED}");
             counts.failed += 1;
             #[cfg(feature = "sal-postgres")]
-            if let Some(conn) = pg_lock {
-                crate::federation::rewind_intent::release_pg_control_lock(
-                    conn,
-                    CONTROL_KIND_FLEET_RECORD_STOP,
-                    &stop.stop_id,
-                )
-                .await;
+            if let Some(tx) = pg_lock {
+                crate::federation::rewind_intent::release_pg_control_lock(tx).await;
             }
             return;
         }
@@ -227,13 +230,8 @@ async fn actuate_verified_stop(
     }
 
     #[cfg(feature = "sal-postgres")]
-    if let Some(conn) = pg_lock {
-        crate::federation::rewind_intent::release_pg_control_lock(
-            conn,
-            CONTROL_KIND_FLEET_RECORD_STOP,
-            &stop.stop_id,
-        )
-        .await;
+    if let Some(tx) = pg_lock {
+        crate::federation::rewind_intent::release_pg_control_lock(tx).await;
     }
 }
 
@@ -251,9 +249,12 @@ pub(super) async fn process_fleet_control(
     require_push_ns_scope: bool,
     by_id_needs_stored: bool,
     probe_ctx: &CallerContext,
-) -> Option<Response> {
+) -> FleetControlOutcome {
     if body.fleet_record_stops.is_empty() && body.rewind_intents.is_empty() {
-        return None;
+        return FleetControlOutcome::Continue {
+            rewind_failed: 0,
+            stops_failed: 0,
+        };
     }
 
     let mut verified_stops = Vec::with_capacity(body.fleet_record_stops.len());
@@ -325,13 +326,8 @@ pub(super) async fn process_fleet_control(
             Ok(true) => {
                 rewind_noop += 1;
                 #[cfg(feature = "sal-postgres")]
-                if let Some(conn) = pg_lock {
-                    crate::federation::rewind_intent::release_pg_control_lock(
-                        conn,
-                        CONTROL_KIND_REWIND_INTENT,
-                        &intent.intent_id,
-                    )
-                    .await;
+                if let Some(tx) = pg_lock {
+                    crate::federation::rewind_intent::release_pg_control_lock(tx).await;
                 }
                 continue;
             }
@@ -342,13 +338,8 @@ pub(super) async fn process_fleet_control(
                 tracing::warn!(intent_id = %intent.intent_id, error = %e, "{M_PG_RW_LED}");
                 rewind_failed += 1;
                 #[cfg(feature = "sal-postgres")]
-                if let Some(conn) = pg_lock {
-                    crate::federation::rewind_intent::release_pg_control_lock(
-                        conn,
-                        CONTROL_KIND_REWIND_INTENT,
-                        &intent.intent_id,
-                    )
-                    .await;
+                if let Some(tx) = pg_lock {
+                    crate::federation::rewind_intent::release_pg_control_lock(tx).await;
                 }
                 continue;
             }
@@ -360,13 +351,8 @@ pub(super) async fn process_fleet_control(
                 // Root has not replicated yet: leave UNCLAIMED so a retry succeeds once it lands.
                 rewind_noop += 1;
                 #[cfg(feature = "sal-postgres")]
-                if let Some(conn) = pg_lock {
-                    crate::federation::rewind_intent::release_pg_control_lock(
-                        conn,
-                        CONTROL_KIND_REWIND_INTENT,
-                        &intent.intent_id,
-                    )
-                    .await;
+                if let Some(tx) = pg_lock {
+                    crate::federation::rewind_intent::release_pg_control_lock(tx).await;
                 }
                 continue;
             }
@@ -376,13 +362,8 @@ pub(super) async fn process_fleet_control(
                 tracing::warn!(intent_id = %intent.intent_id, root_id = %intent.root_id, error = %e, "{M_PG_RW_NS}");
                 rewind_failed += 1;
                 #[cfg(feature = "sal-postgres")]
-                if let Some(conn) = pg_lock {
-                    crate::federation::rewind_intent::release_pg_control_lock(
-                        conn,
-                        CONTROL_KIND_REWIND_INTENT,
-                        &intent.intent_id,
-                    )
-                    .await;
+                if let Some(tx) = pg_lock {
+                    crate::federation::rewind_intent::release_pg_control_lock(tx).await;
                 }
                 continue;
             }
@@ -397,13 +378,8 @@ pub(super) async fn process_fleet_control(
         ) {
             rewind_rejected += 1;
             #[cfg(feature = "sal-postgres")]
-            if let Some(conn) = pg_lock {
-                crate::federation::rewind_intent::release_pg_control_lock(
-                    conn,
-                    CONTROL_KIND_REWIND_INTENT,
-                    &intent.intent_id,
-                )
-                .await;
+            if let Some(tx) = pg_lock {
+                crate::federation::rewind_intent::release_pg_control_lock(tx).await;
             }
             continue;
         }
@@ -461,13 +437,8 @@ pub(super) async fn process_fleet_control(
             }
         }
         #[cfg(feature = "sal-postgres")]
-        if let Some(conn) = pg_lock {
-            crate::federation::rewind_intent::release_pg_control_lock(
-                conn,
-                CONTROL_KIND_REWIND_INTENT,
-                &intent.intent_id,
-            )
-            .await;
+        if let Some(tx) = pg_lock {
+            crate::federation::rewind_intent::release_pg_control_lock(tx).await;
         }
     }
 
@@ -480,7 +451,7 @@ pub(super) async fn process_fleet_control(
     }
 
     if super::super::federation_receive::body_has_only_fleet_control(body) {
-        return Some(
+        return FleetControlOutcome::Respond(
             super::super::federation_receive::fleet_control_only_response(
                 rewind_applied,
                 rewind_rejected,
@@ -493,5 +464,8 @@ pub(super) async fn process_fleet_control(
             ),
         );
     }
-    None
+    FleetControlOutcome::Continue {
+        rewind_failed,
+        stops_failed: stop_counts.failed,
+    }
 }

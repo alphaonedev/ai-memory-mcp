@@ -496,6 +496,9 @@ async fn sync_push_write(
 
     let lock = state.lock().await;
 
+    let mut stops_failed = 0usize;
+    let mut rewind_failed = 0usize;
+
     // #10646 (`G-02` Wave 2A) / #10830 (`SEC-P0-1`) — process signed fleet
     // control-plane lanes BEFORE `refuse_if_record_stopped`. Order is strictly
     // `Lift` stops -> `rewind_intents` -> `Engage` stops so a mixed batch
@@ -509,10 +512,8 @@ async fn sync_push_write(
         );
         let mut stops_applied = 0usize;
         let mut stops_noop = 0usize;
-        let mut stops_failed = 0usize;
         let mut rewind_applied = 0usize;
         let mut rewind_noop = 0usize;
-        let mut rewind_failed = 0usize;
 
         let mut actuate_stop = |stop: &crate::federation::rewind_intent::SignedFleetRecordStop| {
             if body.dry_run {
@@ -890,6 +891,8 @@ async fn sync_push_write(
             (crate::handlers::SKIPPED_FIELD): counters.skipped,
             (crate::handlers::QUOTA_REFUSED_FIELD): counters.quota_refused,
             (crate::handlers::ATTESTATION_REJECTIONS_FIELD): rejections_in_wire_order(&counters.attestation_rejections),
+            "rewind_intents_failed": rewind_failed,
+            "fleet_record_stops_failed": stops_failed,
             "dry_run": body.dry_run,
             "receiver_agent_id": local_agent_id,
             "receiver_clock": receiver_clock,

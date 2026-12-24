@@ -439,51 +439,46 @@ pub async fn ensure_fleet_control_ledger_pg(pool: &sqlx::PgPool) -> Result<()> {
     Ok(())
 }
 
-/// Acquire a PostgreSQL session advisory lock keyed on `(entry_kind, entry_id)`
-/// to serialize concurrent check-actuate-claim deliveries (`#10830` `SEC-P0-1`).
-/// Callers MUST pair every `Ok(conn)` with [`release_pg_control_lock`].
+/// Acquire a transaction-scoped PostgreSQL advisory lock
+/// (`pg_advisory_xact_lock`) keyed on `(entry_kind, entry_id)` to serialize
+/// concurrent check-actuate-claim deliveries (`#10830` `SEC-P0-1`).
+///
+/// Cancel-safe: if the request is disconnected, aborted, or panicked before
+/// [`release_pg_control_lock`] runs, `sqlx::Transaction::drop` automatically
+/// rolls back the transaction and releases the lock before the connection is
+/// returned to the pool.
 ///
 /// # Errors
 ///
-/// Returns an error if acquiring a pooled connection or advisory lock fails.
+/// Returns an error if starting the transaction or acquiring the advisory lock
+/// fails.
 #[cfg(feature = "sal-postgres")]
 pub async fn acquire_pg_control_lock(
     pool: &sqlx::PgPool,
     entry_kind: &str,
     entry_id: &str,
-) -> Result<sqlx::pool::PoolConnection<sqlx::Postgres>> {
-    let mut conn = pool
-        .acquire()
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = pool
+        .begin()
         .await
-        .context("acquire pg connection for fleet control advisory lock")?;
-    sqlx::query("SELECT pg_advisory_lock(hashtext($1), hashtext($2))")
+        .context("begin pg transaction for fleet control advisory lock")?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
         .bind(entry_kind)
         .bind(entry_id)
-        .execute(&mut *conn)
+        .execute(&mut *tx)
         .await
-        .context("acquire pg_advisory_lock for fleet control")?;
-    Ok(conn)
+        .context("acquire pg_advisory_xact_lock for fleet control")?;
+    Ok(tx)
 }
 
-/// Release a PostgreSQL session advisory lock previously acquired by
-/// [`acquire_pg_control_lock`].
+/// Explicitly release a transaction-scoped PostgreSQL advisory lock previously
+/// acquired by [`acquire_pg_control_lock`].
 #[cfg(feature = "sal-postgres")]
-pub async fn release_pg_control_lock(
-    mut conn: sqlx::pool::PoolConnection<sqlx::Postgres>,
-    entry_kind: &str,
-    entry_id: &str,
-) {
-    if let Err(e) = sqlx::query("SELECT pg_advisory_unlock(hashtext($1), hashtext($2))")
-        .bind(entry_kind)
-        .bind(entry_id)
-        .execute(&mut *conn)
-        .await
-    {
+pub async fn release_pg_control_lock(tx: sqlx::Transaction<'static, sqlx::Postgres>) {
+    if let Err(e) = tx.rollback().await {
         tracing::warn!(
-            entry_kind,
-            entry_id,
             error = %e,
-            "fleet_control_ledger: pg_advisory_unlock failed"
+            "fleet_control_ledger: pg_advisory_xact_lock rollback failed"
         );
     }
 }
@@ -1104,17 +1099,16 @@ pub async fn apply_pulled_fleet_stops_store(
             Err(e) => {
                 tracing::warn!(stop_id = %stop.stop_id, error = %e, "catchup (SAL): fleet_control_ledger check failed for stop");
                 #[cfg(feature = "sal-postgres")]
-                if let Some(conn) = pg_lock {
-                    release_pg_control_lock(conn, CONTROL_KIND_FLEET_RECORD_STOP, &stop.stop_id)
-                        .await;
+                if let Some(tx) = pg_lock {
+                    release_pg_control_lock(tx).await;
                 }
                 continue;
             }
         };
         if already_applied {
             #[cfg(feature = "sal-postgres")]
-            if let Some(conn) = pg_lock {
-                release_pg_control_lock(conn, CONTROL_KIND_FLEET_RECORD_STOP, &stop.stop_id).await;
+            if let Some(tx) = pg_lock {
+                release_pg_control_lock(tx).await;
             }
             continue;
         }
@@ -1200,8 +1194,8 @@ pub async fn apply_pulled_fleet_stops_store(
             }
         }
         #[cfg(feature = "sal-postgres")]
-        if let Some(conn) = pg_lock {
-            release_pg_control_lock(conn, CONTROL_KIND_FLEET_RECORD_STOP, &stop.stop_id).await;
+        if let Some(tx) = pg_lock {
+            release_pg_control_lock(tx).await;
         }
     }
     stops_applied
@@ -1274,17 +1268,16 @@ pub async fn apply_pulled_rewind_intents_store(
             Err(e) => {
                 tracing::warn!(intent_id = %intent.intent_id, error = %e, "catchup (SAL): fleet_control_ledger check failed for intent");
                 #[cfg(feature = "sal-postgres")]
-                if let Some(conn) = pg_lock {
-                    release_pg_control_lock(conn, CONTROL_KIND_REWIND_INTENT, &intent.intent_id)
-                        .await;
+                if let Some(tx) = pg_lock {
+                    release_pg_control_lock(tx).await;
                 }
                 continue;
             }
         };
         if already_applied {
             #[cfg(feature = "sal-postgres")]
-            if let Some(conn) = pg_lock {
-                release_pg_control_lock(conn, CONTROL_KIND_REWIND_INTENT, &intent.intent_id).await;
+            if let Some(tx) = pg_lock {
+                release_pg_control_lock(tx).await;
             }
             continue;
         }
@@ -1292,9 +1285,8 @@ pub async fn apply_pulled_rewind_intents_store(
             Ok(Some(ns)) => ns,
             Ok(None) => {
                 #[cfg(feature = "sal-postgres")]
-                if let Some(conn) = pg_lock {
-                    release_pg_control_lock(conn, CONTROL_KIND_REWIND_INTENT, &intent.intent_id)
-                        .await;
+                if let Some(tx) = pg_lock {
+                    release_pg_control_lock(tx).await;
                 }
                 continue;
             }
@@ -1303,9 +1295,8 @@ pub async fn apply_pulled_rewind_intents_store(
                     "catchup (SAL): root namespace lookup failed for pulled intent";
                 tracing::warn!(intent_id = %intent.intent_id, root_id = %intent.root_id, error = %e, "{M_PI_NS}");
                 #[cfg(feature = "sal-postgres")]
-                if let Some(conn) = pg_lock {
-                    release_pg_control_lock(conn, CONTROL_KIND_REWIND_INTENT, &intent.intent_id)
-                        .await;
+                if let Some(tx) = pg_lock {
+                    release_pg_control_lock(tx).await;
                 }
                 continue;
             }
@@ -1319,8 +1310,8 @@ pub async fn apply_pulled_rewind_intents_store(
             require_push_ns_scope,
         ) {
             #[cfg(feature = "sal-postgres")]
-            if let Some(conn) = pg_lock {
-                release_pg_control_lock(conn, CONTROL_KIND_REWIND_INTENT, &intent.intent_id).await;
+            if let Some(tx) = pg_lock {
+                release_pg_control_lock(tx).await;
             }
             continue;
         }
@@ -1411,8 +1402,8 @@ pub async fn apply_pulled_rewind_intents_store(
             }
         }
         #[cfg(feature = "sal-postgres")]
-        if let Some(conn) = pg_lock {
-            release_pg_control_lock(conn, CONTROL_KIND_REWIND_INTENT, &intent.intent_id).await;
+        if let Some(tx) = pg_lock {
+            release_pg_control_lock(tx).await;
         }
     }
     intents_applied

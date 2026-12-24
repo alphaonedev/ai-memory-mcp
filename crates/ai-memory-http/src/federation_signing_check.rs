@@ -216,19 +216,24 @@ pub(super) async fn sync_push_via_store(
         &attest_cfg,
     );
 
-    if let Some(resp) = fleet_control::process_fleet_control(
-        &app,
-        &body,
-        peer_header_owned.as_deref(),
-        &attest_cfg,
-        require_push_ns_scope,
-        by_id_needs_stored,
-        &probe_ctx,
-    )
-    .await
-    {
-        return resp;
-    }
+    let (rewind_intents_failed, fleet_record_stops_failed) =
+        match fleet_control::process_fleet_control(
+            &app,
+            &body,
+            peer_header_owned.as_deref(),
+            &attest_cfg,
+            require_push_ns_scope,
+            by_id_needs_stored,
+            &probe_ctx,
+        )
+        .await
+        {
+            fleet_control::FleetControlOutcome::Respond(resp) => return resp,
+            fleet_control::FleetControlOutcome::Continue {
+                rewind_failed,
+                stops_failed,
+            } => (rewind_failed, stops_failed),
+        };
 
     match app.store.record_stop_status(&ctx).await {
         Ok(st) if st.stopped => {
@@ -315,6 +320,8 @@ pub(super) async fn sync_push_via_store(
             (crate::handlers::QUOTA_REFUSED_FIELD): counters.quota_refused,
             (crate::handlers::ATTESTATION_REJECTIONS_FIELD): crate::handlers::federation_receive::rejections_in_wire_order(&counters.attestation_rejections),
             (crate::handlers::UNSUPPORTED_ON_POSTGRES_FIELD): unsupported_on_postgres,
+            "rewind_intents_failed": rewind_intents_failed,
+            "fleet_record_stops_failed": fleet_record_stops_failed,
             "dry_run": body.dry_run,
             "receiver_agent_id": body.sender_agent_id,
             (field_names::STORAGE_BACKEND): "postgres",
