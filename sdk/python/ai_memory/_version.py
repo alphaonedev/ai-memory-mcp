@@ -26,4 +26,4 @@ All four now derive from this literal (the README quotes it and is pinned by
 Bump HERE and nowhere else.
 """
 
-__version__ = "1.0.3"
+__version__ = "1.0.4"
