@@ -124,12 +124,27 @@ async fn probe_live_pg_data_tier_inner(dsn: &str) -> LivePgDataTierObservation {
         }
     }
 
+    let row_attest_active: Option<bool> = sqlx::query_scalar(
+        "SELECT CASE \
+             WHEN to_regclass('row_attestations') IS NULL THEN false \
+             ELSE EXISTS ( \
+                 SELECT 1 FROM row_attestations \
+                 WHERE op = 'cutover' AND signature IS NOT NULL \
+             ) \
+         END",
+    )
+    .fetch_optional(&pool)
+    .await
+    .ok()
+    .flatten();
+
     pool.close().await;
     LivePgDataTierObservation {
         server_version,
         vector_version,
         age_version,
         synchronous_commit,
+        row_attest_active,
         probe_error: None,
     }
 }

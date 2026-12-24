@@ -118,6 +118,9 @@ mod federation_by_id_4447; // #9018 archive-first consolidate source (qual_10 bu
 mod merge_barrier_9147;
 // #8542 — v109 pending_actions at-rest decision signature (own module: qual_10 budget).
 mod pending_decision_sig_8542;
+// #10040 / #10830 (S3-P0-4) — PostgreSQL row_attestations write-guard triggers,
+// transactional signing funnel, and read-only completeness verifier.
+pub mod row_attest_pg;
 // v1.0.0 #3124 R4 — audited `reown` sweep (own module: qual_10 budget).
 pub mod contradiction_10646;
 mod corroboration;

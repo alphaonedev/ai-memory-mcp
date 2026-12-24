@@ -328,6 +328,20 @@ impl PostgresStore {
     // blend (semantic_weight 0.50→0.15 by content length) plus tier
     // decay matches sqlite byte-for-byte at the trait surface.
 
+    /// Returns `true` when `pool` has at least two connections available
+    /// without queueing (`max_connections >= 2` and `free >= 2`), so running
+    /// FTS + ANN concurrently via `tokio::try_join!` will not saturate the
+    /// pool (`DATA-P0-3` / `#10830`).
+    pub(super) fn has_concurrent_recall_headroom(pool: &sqlx::PgPool) -> bool {
+        let max_conns = pool.options().get_max_connections();
+        if max_conns < 2 {
+            return false;
+        }
+        let idle = u32::try_from(pool.num_idle()).unwrap_or(u32::MAX);
+        let active = pool.size().saturating_sub(idle);
+        max_conns.saturating_sub(active) >= 2
+    }
+
     pub(super) async fn recall_hybrid_inner(
         &self,
         ctx: &CallerContext,
@@ -445,7 +459,20 @@ impl PostgresStore {
             .map_err(|e| to_store_err("recall_hybrid semantic pool", e))
         };
 
-        let ((max_fts, mut scored), sem_rows) = tokio::try_join!(fts_fut, ann_fut)?;
+        // DATA-P0-3 (#10830): only run FTS + ANN concurrently via
+        // `tokio::try_join!` when the pool has headroom for both queries
+        // (`max_connections >= 2` and at least 2 connections available without
+        // queueing). Under pool saturation or `max_connections = 1`, degrade
+        // cleanly to sequential execution so hybrid recall never doubles peak
+        // connection demand into acquire-timeout cascades.
+        let ((max_fts, mut scored), sem_rows) =
+            if query_embedding.is_some() && Self::has_concurrent_recall_headroom(&self.pool) {
+                tokio::try_join!(fts_fut, ann_fut)?
+            } else {
+                let fts = fts_fut.await?;
+                let sem = ann_fut.await?;
+                (fts, sem)
+            };
 
         for r in &sem_rows {
             // #2383 (N1) — discovery scan: skip undecryptable rows, never deny the batch.
@@ -919,5 +946,47 @@ impl PostgresStore {
                 .await
                 .map_err(|e| to_store_err("get_embedding_with_space", e))?;
         Ok(row.and_then(|(emb, space)| emb.map(|vec| (vec.to_vec(), space))))
+    }
+}
+
+#[cfg(test)]
+mod recall_pool_guard_10830_tests {
+    use super::*;
+
+    /// DATA-P0-3 (#10830) — `recall_hybrid` on a `max_connections = 1` pool
+    /// runs FTS + ANN sequentially via `has_concurrent_recall_headroom` instead
+    /// of self-deadlocking inside `tokio::try_join!`.
+    #[tokio::test]
+    async fn recall_hybrid_does_not_self_deadlock_with_max_connections_1_10830() {
+        let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+            return;
+        };
+        let cfg = PoolConfig {
+            max_connections: 1,
+            acquire_timeout_secs: 2,
+            ..PoolConfig::default()
+        };
+        let store =
+            PostgresStore::connect_with_dim_and_timeout(&url, DEFAULT_EMBEDDING_DIM, 30_000, cfg)
+                .await
+                .expect("connect with max_connections=1");
+        assert!(
+            !PostgresStore::has_concurrent_recall_headroom(store.pool()),
+            "single-connection pool must not claim concurrent recall headroom"
+        );
+        let q = vec![0.1_f32; DEFAULT_EMBEDDING_DIM as usize];
+        let ctx = CallerContext::for_admin("ai:recall-10830");
+        let mut filter = Filter::default();
+        filter.namespace = Some("ns-10830-recall".to_string());
+        filter.limit = 5;
+        let res = store
+            .recall_hybrid_inner(&ctx, "pool headroom test", Some(&q), &filter)
+            .await;
+        assert!(
+            res.is_ok(),
+            "recall_hybrid on max_connections=1 must not pool-timeout: {res:?}"
+        );
+        store.pool().close().await;
     }
 }

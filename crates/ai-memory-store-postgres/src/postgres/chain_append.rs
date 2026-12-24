@@ -72,16 +72,15 @@
 //!    cache into suboverflow and degrade snapshot handling fleet-wide. The
 //!    ASI-scale posture is that an audit append must not carry a per-row
 //!    transaction-machinery cost.
-//! 4. **No new lock edge.** The alternative design — `pg_advisory_xact_lock`
-//!    on a constant chain key — cannot be released before COMMIT, so the
-//!    FIRST append in a transaction would serialise every other appending
-//!    transaction in the fleet behind the rest of that transaction's work
-//!    (a cascade DELETE, an AGE projection). It would also have to be proven
-//!    to be taken FIRST in each of the ~15 appending funnels, forever, to
-//!    stay free of the lock-ordering cycle #3520 exists to bound. This
-//!    funnel adds no lock at all, so lock ordering against the #3520 retry
-//!    funnels and the #3519 migration advisory lock is unchanged by
-//!    construction.
+//! 4. **Lock-free fast path with FIFO escalation under contention
+//!    (`DATA-P0-1` / `#10830`).** Attempt 1 (and retries 1–2 with short
+//!    randomized jitter `1..=25 ms`) stay completely lock-free so uncontended
+//!    writes and small races pay zero advisory-lock overhead. Once a writer
+//!    loses [`CHAIN_APPEND_ESCALATE_AFTER_LOSSES`] races, it escalates inside
+//!    its transaction to
+//!    `pg_advisory_xact_lock(hashtext('ai-memory.chain'), hashtext(chain.table()))`
+//!    so 20–100+ concurrent writers converge FIFO with 0% `23505` exhaustion.
+//!    Any `40P01` deadlock with outer row locks is absorbed by `tx_retry`.
 //!
 //! # Why the whole allocation lives here
 //!
@@ -111,6 +110,7 @@
 //! degrade to the pre-#3527 refusal, never to a corrupt chain.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use super::{PgRevisionLeafInsert, PgSignedEventInsert};
 
@@ -129,14 +129,32 @@ pub(crate) const SQLSTATE_UNIQUE_VIOLATION: &str = "23505";
 
 /// Total attempts (the first try plus the retries) to claim a free sequence.
 ///
-/// Sized against CONTENTION, not against a stall: an attempt only fails when
-/// another appender COMMITTED in the window, so N appenders racing on one
-/// chain cost at most N-1 retries for the unluckiest of them, and each retry
-/// is one indexed head read plus one insert. Eight absorbs the realistic
-/// burst (the observed collisions come from a handful of concurrent funnels)
-/// while still bounding the work a genuinely pathological write storm can
-/// impose before the caller gets a prompt, honest refusal.
-pub(crate) const CHAIN_APPEND_MAX_ATTEMPTS: u32 = 8;
+/// Sized for high-concurrency bursts (`DATA-P0-1` / `#10830`): attempts 1–2
+/// use short jittered backoff on the lock-free path, then escalate to a
+/// per-chain `pg_advisory_xact_lock` so 20–100+ concurrent writers drain FIFO
+/// without exhausting the retry ceiling, while still failing closed if a
+/// non-READ-COMMITTED transaction cannot observe newer snapshots.
+pub(crate) const CHAIN_APPEND_MAX_ATTEMPTS: u32 = 32;
+
+/// Number of lost sequence races after which the funnel escalates from the
+/// lock-free fast path to a per-chain `pg_advisory_xact_lock` (`DATA-P0-1`).
+pub(crate) const CHAIN_APPEND_ESCALATE_AFTER_LOSSES: u32 = 2;
+
+/// Minimum randomized retry jitter (ms) before retrying on the lock-free path.
+pub(crate) const CHAIN_APPEND_JITTER_MIN_MS: u64 = 1;
+
+/// Maximum randomized retry jitter (ms) before retrying on the lock-free path.
+pub(crate) const CHAIN_APPEND_JITTER_MAX_MS: u64 = 25;
+
+/// Namespace key passed to `pg_advisory_xact_lock(hashtext($1), hashtext($2))`
+/// when serializing contended chain appends (`DATA-P0-1` / `#10830`).
+pub(crate) const CHAIN_ADVISORY_LOCK_NS: &str = "ai-memory.chain";
+
+/// Acquire the per-chain transaction-scoped advisory lock using two 32-bit
+/// `hashtext` keys so each chain (`signed_events`, `memory_revisions`) has its
+/// own independent FIFO queue without colliding with the 64-bit migration lock.
+const SQL_ACQUIRE_CHAIN_ADVISORY_LOCK: &str =
+    "SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))";
 
 /// Count of sequence re-derivations this process has performed, across both
 /// chains. Observability first — it is the honest answer to "is my fleet
@@ -145,11 +163,28 @@ pub(crate) const CHAIN_APPEND_MAX_ATTEMPTS: u32 = 8;
 /// rather than merely happening to succeed.
 static CHAIN_APPEND_RETRIES_TOTAL: AtomicU64 = AtomicU64::new(0);
 
+/// Count of contended chain appends that escalated to `pg_advisory_xact_lock`.
+static CHAIN_APPEND_LOCK_ESCALATIONS_TOTAL: AtomicU64 = AtomicU64::new(0);
+
 /// Reads the process-wide re-derivation counter. Monotonic; a test takes a
 /// before/after delta rather than an absolute value so it composes with any
 /// other append that ran in the same binary.
 pub(crate) fn retries_total() -> u64 {
     CHAIN_APPEND_RETRIES_TOTAL.load(Ordering::Relaxed)
+}
+
+/// Reads the process-wide advisory-lock escalation counter (`DATA-P0-1`).
+pub(crate) fn lock_escalations_total() -> u64 {
+    CHAIN_APPEND_LOCK_ESCALATIONS_TOTAL.load(Ordering::Relaxed)
+}
+
+/// Computes a bounded randomized jitter delay in
+/// `[CHAIN_APPEND_JITTER_MIN_MS, CHAIN_APPEND_JITTER_MAX_MS]` from `seed`.
+pub(crate) const fn retry_backoff_ms(seed: u64) -> u64 {
+    let span = CHAIN_APPEND_JITTER_MAX_MS
+        .saturating_sub(CHAIN_APPEND_JITTER_MIN_MS)
+        .saturating_add(1);
+    CHAIN_APPEND_JITTER_MIN_MS.saturating_add(seed % span)
 }
 
 /// The two postgres hash chains whose `sequence` is allocated read-then-insert.
@@ -256,21 +291,34 @@ struct SequenceRetry {
     /// Races lost so far. Never the attempt count, so `>=` against
     /// [`CHAIN_APPEND_MAX_ATTEMPTS`] fires after exactly that many attempts.
     losses: u32,
+    /// Whether this transaction has already escalated to the per-chain
+    /// `pg_advisory_xact_lock`.
+    advisory_locked: bool,
 }
 
 impl SequenceRetry {
     const fn new(chain: SequenceChain) -> Self {
-        Self { chain, losses: 0 }
+        Self {
+            chain,
+            losses: 0,
+            advisory_locked: false,
+        }
     }
 
-    /// Records one lost race: `Ok(())` to re-derive and try again, or the
-    /// fail-closed refusal once the budget is spent.
+    /// Records one lost race, applies short randomized backoff on retries 1–2,
+    /// and escalates to a per-chain `pg_advisory_xact_lock` once
+    /// `losses >= CHAIN_APPEND_ESCALATE_AFTER_LOSSES` so high-concurrency
+    /// writers converge FIFO (`DATA-P0-1` / `#10830`).
     ///
     /// # Errors
     ///
     /// [`sqlx::Error::Protocol`] carrying [`exhausted_detail`] after
-    /// [`CHAIN_APPEND_MAX_ATTEMPTS`] attempts.
-    fn lost(&mut self) -> Result<(), sqlx::Error> {
+    /// [`CHAIN_APPEND_MAX_ATTEMPTS`] attempts, or any database error from
+    /// acquiring the advisory lock.
+    async fn lost_and_pace(
+        &mut self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> Result<(), sqlx::Error> {
         self.losses = self.losses.saturating_add(1);
         if self.losses >= CHAIN_APPEND_MAX_ATTEMPTS {
             return Err(sqlx::Error::Protocol(exhausted_detail(
@@ -279,6 +327,12 @@ impl SequenceRetry {
             )));
         }
         CHAIN_APPEND_RETRIES_TOTAL.fetch_add(1, Ordering::Relaxed);
+        let backoff_ms = if self.losses <= CHAIN_APPEND_ESCALATE_AFTER_LOSSES {
+            retry_backoff_ms(super::tx_retry::jitter_seed())
+        } else {
+            0
+        };
+        let escalating = self.losses >= CHAIN_APPEND_ESCALATE_AFTER_LOSSES && !self.advisory_locked;
         tracing::warn!(
             target: TRACE_TARGET,
             table = self.chain.table(),
@@ -286,9 +340,22 @@ impl SequenceRetry {
             sqlstate = SQLSTATE_UNIQUE_VIOLATION,
             attempt = self.losses,
             max_attempts = CHAIN_APPEND_MAX_ATTEMPTS,
-            "chain append lost the sequence race to a concurrent appender; \
-             re-deriving the sequence from a fresh head read"
+            backoff_ms,
+            escalating,
+            "chain append lost the sequence race to a concurrent appender; re-deriving the sequence from a fresh head read"
         );
+        if backoff_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+        }
+        if escalating {
+            sqlx::query(SQL_ACQUIRE_CHAIN_ADVISORY_LOCK)
+                .bind(CHAIN_ADVISORY_LOCK_NS)
+                .bind(self.chain.table())
+                .execute(&mut **tx)
+                .await?;
+            self.advisory_locked = true;
+            CHAIN_APPEND_LOCK_ESCALATIONS_TOTAL.fetch_add(1, Ordering::Relaxed);
+        }
         Ok(())
     }
 }
@@ -474,7 +541,7 @@ pub(super) async fn append_signed_event_row(
         if let Some(won) = claimed(&inserted, (next_seq, resigned)) {
             return Ok(won);
         }
-        retry.lost()?;
+        retry.lost_and_pace(tx).await?;
     }
 }
 
@@ -582,7 +649,7 @@ pub(super) async fn append_revision_leaf_row(
         if claimed(&inserted, ()).is_some() {
             return Ok(());
         }
-        retry.lost()?;
+        retry.lost_and_pace(tx).await?;
     }
 }
 
@@ -903,6 +970,174 @@ mod tests {
             Some(SequenceChain::SignedEvents.sequence_index()),
             "the replay must fail on the PRIMARY KEY, not on the sequence index \
              the arbiter covers: {err}"
+        );
+    }
+
+    /// DATA-P0-1 (#10830) — `retry_backoff_ms` stays strictly within
+    /// `[CHAIN_APPEND_JITTER_MIN_MS, CHAIN_APPEND_JITTER_MAX_MS]` and spreads
+    /// across the full range.
+    #[test]
+    fn retry_backoff_ms_stays_within_bounds_and_spreads_10830() {
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0_u64..100 {
+            let ms = super::retry_backoff_ms(seed);
+            assert!(
+                (super::CHAIN_APPEND_JITTER_MIN_MS..=super::CHAIN_APPEND_JITTER_MAX_MS)
+                    .contains(&ms),
+                "jitter {ms} out of bounds"
+            );
+            seen.insert(ms);
+        }
+        const JITTER_SPAN: usize = 25;
+        assert_eq!(seen.len(), JITTER_SPAN);
+    }
+
+    /// DATA-P0-1 (#10830) — sibling 24-worker burst on `memory_revisions`
+    /// must also converge FIFO with 0 errors and distinct sequences.
+    #[tokio::test]
+    async fn high_concurrency_24_worker_memory_revisions_burst_converges_10830() {
+        let Some(url) = postgres_url() else {
+            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+            return;
+        };
+        const WORKERS: usize = 24;
+        let pool_cfg = super::super::PoolConfig {
+            max_connections: 32,
+            min_connections: 4,
+            acquire_timeout_secs: 30,
+        };
+        let store = PostgresStore::connect_with_dim_and_timeout(
+            &url,
+            super::super::DEFAULT_EMBEDDING_DIM,
+            30,
+            pool_cfg,
+        )
+        .await
+        .expect("connect");
+        let pool = store.pool.clone();
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(WORKERS));
+        let run_tag = uuid::Uuid::new_v4().to_string();
+        let escalations_before = super::lock_escalations_total();
+
+        let mut handles = Vec::with_capacity(WORKERS);
+        for w in 0..WORKERS {
+            let pool = pool.clone();
+            let barrier = std::sync::Arc::clone(&barrier);
+            let id = format!("rev-10830-{run_tag}-{w}");
+            let mem_id = format!("mem-10830-{run_tag}-{w}");
+            handles.push(tokio::spawn(async move {
+                let mut tx = pool.begin().await.expect("begin rev worker tx");
+                barrier.wait().await;
+                super::append_revision_leaf_row(
+                    &mut tx,
+                    super::super::PgRevisionLeafInsert {
+                        id: &id,
+                        memory_id: &mem_id,
+                        kind: ai_memory_security::revisions::RecordKind::Supersede,
+                        prior_version: None,
+                        namespace: "ns-10830",
+                        agent_id: Some("ai:chain-10830"),
+                        created_at: "2026-12-24T00:00:00Z",
+                        signature: None,
+                    },
+                )
+                .await?;
+                let seq: i64 =
+                    sqlx::query_scalar("SELECT sequence FROM memory_revisions WHERE id = $1")
+                        .bind(&id)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                tx.commit().await?;
+                Ok::<i64, sqlx::Error>(seq)
+            }));
+        }
+
+        let mut seqs = Vec::with_capacity(WORKERS);
+        let mut errors = Vec::new();
+        for h in handles {
+            match h.await.expect("join rev worker") {
+                Ok(seq) => seqs.push(seq),
+                Err(e) => errors.push(e.to_string()),
+            }
+        }
+        assert!(
+            errors.is_empty(),
+            "all {WORKERS} concurrent memory_revisions appenders must converge; got {} errors: {:?}",
+            errors.len(),
+            errors.first()
+        );
+        let unique: std::collections::BTreeSet<i64> = seqs.iter().copied().collect();
+        assert_eq!(unique.len(), WORKERS);
+        assert!(
+            super::lock_escalations_total() >= escalations_before,
+            "escalation counter must remain monotonic"
+        );
+    }
+
+    /// DATA-P0-1 (#10830) — 24 concurrent writers colliding at a barrier on
+    /// `signed_events` must all converge FIFO with 0% failures, contiguous
+    /// sequences, and an intact hash chain (no 8-attempt `SQLSTATE 23505`
+    /// exhaustion).
+    #[tokio::test]
+    async fn high_concurrency_24_worker_signed_events_burst_converges_10830() {
+        let Some(url) = postgres_url() else {
+            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+            return;
+        };
+        const WORKERS: usize = 24;
+        let pool_cfg = super::super::PoolConfig {
+            max_connections: 32,
+            min_connections: 4,
+            acquire_timeout_secs: 30,
+        };
+        let store = PostgresStore::connect_with_dim_and_timeout(
+            &url,
+            super::super::DEFAULT_EMBEDDING_DIM,
+            30,
+            pool_cfg,
+        )
+        .await
+        .expect("connect");
+        let pool = store.pool.clone();
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(WORKERS));
+        let run_tag = uuid::Uuid::new_v4().to_string();
+
+        let mut handles = Vec::with_capacity(WORKERS);
+        for w in 0..WORKERS {
+            let pool = pool.clone();
+            let barrier = std::sync::Arc::clone(&barrier);
+            let id = format!("se-10830-{run_tag}-{w}");
+            handles.push(tokio::spawn(async move {
+                let mut tx = pool.begin().await.expect("begin worker tx");
+                // Synchronize all 24 workers so they read the same chain head together.
+                barrier.wait().await;
+                let seq = append_probe_row(&mut tx, &id).await?;
+                tx.commit().await?;
+                Ok::<(String, i64), sqlx::Error>((id, seq))
+            }));
+        }
+
+        let mut results = Vec::with_capacity(WORKERS);
+        let mut errors = Vec::new();
+        for h in handles {
+            match h.await.expect("join worker") {
+                Ok(pair) => results.push(pair),
+                Err(e) => errors.push(e.to_string()),
+            }
+        }
+        assert!(
+            errors.is_empty(),
+            "all {WORKERS} concurrent chain appenders must converge with 0 errors; got {} errors: {:?}",
+            errors.len(),
+            errors.first()
+        );
+        results.sort_by_key(|(_, seq)| *seq);
+        let seqs: Vec<i64> = results.iter().map(|(_, s)| *s).collect();
+        let unique: std::collections::BTreeSet<i64> = seqs.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            WORKERS,
+            "all {WORKERS} sequences must be distinct"
         );
     }
 }

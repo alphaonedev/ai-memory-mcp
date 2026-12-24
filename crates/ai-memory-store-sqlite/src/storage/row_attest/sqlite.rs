@@ -769,11 +769,14 @@ pub(super) fn sign_cutovers_at(
         sign(&mut cut, &who.signing);
         conn.execute(
             "UPDATE row_attestations SET agent_id = ?1, key_id = ?2, attested_at = ?3, \
-             table_acc = ?4, signature = ?5, attestation_digest = ?6 WHERE id = ?7",
+             format_version = ?4, covered_columns = ?5, table_acc = ?6, signature = ?7, \
+             attestation_digest = ?8 WHERE id = ?9",
             params![
                 cut.agent_id,
                 cut.key_id,
                 cut.attested_at,
+                cut.format_version,
+                cut.covered_columns,
                 cut.table_acc,
                 cut.signature,
                 cut.attestation_digest,

@@ -23,12 +23,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::SeekFrom;
+use std::sync::atomic::AtomicBool;
 
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
-use super::{project_link_into_age, to_store_err};
+use super::{SQL_SET_AGE_SEARCH_PATH, load_age_tolerated, perf_10730_10732, to_store_err};
 use ai_memory_sal::native_backup::{
     ColumnSpec, Exclusion, NativeBackupError, NativeDumpBody, NativeRestoreReport,
     PG_BACKUP_BACKEND, PG_BACKUP_CHUNK_BYTES, PG_BACKUP_DOMAIN, PG_BACKUP_LAYOUT_VERSION,
@@ -103,9 +104,20 @@ const SQL_RELATIONS: &str = "SELECT n.nspname::text, c.relname::text, c.relkind:
        AND ($1::text = 'public' OR n.nspname = $1) \
      ORDER BY 1, 2";
 
-/// Every column of every ordinary table, in `attnum` order.
+/// Disable per-session `statement_timeout` inside the current backup/restore
+/// transaction so large binary `COPY` dumps/loads never abort at 30s (`57014`,
+/// `DATA-P0-2` / `#10830`).
+const SQL_LOCAL_CLEAR_STATEMENT_TIMEOUT: &str = "SET LOCAL statement_timeout = 0";
+
+/// Disable per-session `lock_timeout` inside the current backup/restore
+/// transaction (`DATA-P0-2` / `#10830`).
+const SQL_LOCAL_CLEAR_LOCK_TIMEOUT: &str = "SET LOCAL lock_timeout = 0";
+
+/// Every column of every ordinary table, in `attnum` order (including
+/// `a.atttypmod` so parameterized types such as `vector(768)` preserve and
+/// validate their dimension across backup/restore, `DATA-P0-2` / `#10830`).
 const SQL_COLUMNS: &str = "SELECT n.nspname::text, c.relname::text, a.attname::text, \
-       t.typname::text, a.attgenerated::text \
+       t.typname::text, a.attgenerated::text, a.atttypmod \
      FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
      JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_type t ON t.oid = a.atttypid \
      WHERE c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped \
@@ -307,13 +319,13 @@ async fn read_catalog(
     }
 
     let dumped: BTreeSet<(String, String)> = table_names.iter().cloned().collect();
-    let cols: Vec<(String, String, String, String, String)> = sqlx::query_as(SQL_COLUMNS)
+    let cols: Vec<(String, String, String, String, String, i32)> = sqlx::query_as(SQL_COLUMNS)
         .bind(store_schema)
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| to_store_err("native backup: list columns", e))?;
     let mut by_table: BTreeMap<(String, String), Vec<ColumnSpec>> = BTreeMap::new();
-    for (schema, table, col, type_name, generated) in cols {
+    for (schema, table, col, type_name, generated, typmod) in cols {
         let key = (schema, table);
         if !dumped.contains(&key) {
             continue;
@@ -334,6 +346,7 @@ async fn read_catalog(
         by_table.entry(key).or_default().push(ColumnSpec {
             name: col,
             type_name,
+            type_mod: (typmod >= 0).then_some(typmod),
         });
     }
 
@@ -470,9 +483,25 @@ pub(super) async fn native_backup_pg(
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("native backup: snapshot", e))?;
+    sqlx::query(SQL_LOCAL_CLEAR_STATEMENT_TIMEOUT)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("native backup: clear statement_timeout", e))?;
+    sqlx::query(SQL_LOCAL_CLEAR_LOCK_TIMEOUT)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("native backup: clear lock_timeout", e))?;
     let store_schema = active_store_schema(&mut tx).await?;
     let version = schema_version(&mut tx, &store_schema).await?;
     let catalog = read_catalog(&mut tx, &store_schema).await?;
+    let embedding_dim = catalog
+        .tables
+        .iter()
+        .find(|t| t.schema == store_schema && t.name == MEMORIES_TABLE_NAME)
+        .and_then(|t| t.columns.iter().find(|c| c.name == "embedding"))
+        .and_then(|c| c.type_mod)
+        .and_then(|m| u32::try_from(m).ok())
+        .filter(|&d| d > 0);
 
     let mut whole = Sha256::new();
     let mut offset = 0_u64;
@@ -561,6 +590,25 @@ pub(super) async fn native_backup_pg(
         data_len: offset,
         data_sha256: hex::encode(whole.finalize()),
         created_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        embedding_dim,
+    })
+}
+
+/// Compare target and artifact column lists. When the artifact carries
+/// `type_mod: Some(m)` (e.g. `vector(768)`), the target must match `type_mod`
+/// identically (`DATA-P0-2` / `#10830`). Older v1 manifests that omit
+/// `type_mod` (`None`) stay backward-compatible on `(name, type_name)`.
+fn columns_match(target: &[ColumnSpec], artifact: &[ColumnSpec]) -> bool {
+    if target.len() != artifact.len() {
+        return false;
+    }
+    target.iter().zip(artifact.iter()).all(|(t, a)| {
+        t.name == a.name
+            && t.type_name == a.type_name
+            && match a.type_mod {
+                Some(want) => t.type_mod == Some(want),
+                None => true,
+            }
     })
 }
 
@@ -586,7 +634,7 @@ fn check_catalog(body: &NativeDumpBody, target: &Catalog) -> StoreResult<()> {
                 "table {q} does not exist on the target"
             )));
         };
-        if t.columns != seg.columns {
+        if !columns_match(&t.columns, &seg.columns) {
             return Err(catalog_err(format!(
                 "columns of table {q} differ from the target"
             )));
@@ -770,6 +818,8 @@ async fn reproject_links(
     );
     let mut projected = 0_u64;
     let mut after: Option<(String, String, String)> = None;
+    let mut age_prepared = false;
+    let tx_graph_ready = AtomicBool::new(true);
     loop {
         let page: Vec<LinkRow> = match &after {
             None => {
@@ -790,8 +840,31 @@ async fn reproject_links(
         }
         .map_err(|e| to_store_err("native restore: read links", e))?;
         let full = i64::try_from(page.len()).is_ok_and(|n| n == LINK_PAGE_ROWS);
+        if !page.is_empty() && !age_prepared {
+            // DATA-P0-2 (#10830): load AGE, set search_path, and ensure
+            // `memory_graph` ONCE per restore transaction before projecting
+            // rows so restoring >32 links never overflows PostgreSQL's
+            // 64-subxid `PGPROC` cache with per-link SAVEPOINTs.
+            load_age_tolerated(tx).await?;
+            sqlx::query(SQL_SET_AGE_SEARCH_PATH)
+                .execute(&mut **tx)
+                .await
+                .map_err(|e| to_store_err("native restore: set AGE search_path", e))?;
+            perf_10730_10732::ensure_age_graph_in_tx_cached(tx, None).await?;
+            age_prepared = true;
+        }
         for (src, tgt, rel, vf, vu) in page {
-            project_link_into_age(tx, &src, &tgt, &rel, vf, vu).await?;
+            perf_10730_10732::project_link_into_age_cached(
+                tx,
+                &src,
+                &tgt,
+                &rel,
+                vf,
+                vu,
+                true,
+                Some(&tx_graph_ready),
+            )
+            .await?;
             projected = projected.saturating_add(1);
             after = Some((src, tgt, rel));
         }
@@ -813,6 +886,14 @@ pub(super) async fn native_restore_pg(
         .begin()
         .await
         .map_err(|e| to_store_err("native restore: begin", e))?;
+    sqlx::query(SQL_LOCAL_CLEAR_STATEMENT_TIMEOUT)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("native restore: clear statement_timeout", e))?;
+    sqlx::query(SQL_LOCAL_CLEAR_LOCK_TIMEOUT)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("native restore: clear lock_timeout", e))?;
 
     let store_schema = active_store_schema(&mut tx).await?;
     let target_version = schema_version(&mut tx, &store_schema).await?;
@@ -1040,6 +1121,7 @@ mod tests {
             columns: vec![ColumnSpec {
                 name: "id".to_string(),
                 type_name: "text".to_string(),
+                type_mod: None,
             }],
         };
         let seg = |s: &str, n: &str| TableSegment {
@@ -1062,6 +1144,7 @@ mod tests {
             data_len: 0,
             data_sha256: String::new(),
             created_at: String::new(),
+            embedding_dim: None,
         };
         let target = Catalog {
             tables: vec![spec("a.b", "c"), spec("a", "b.c")],
@@ -1088,3 +1171,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "native_backup_10830_tests.rs"]
+mod tests_10830;

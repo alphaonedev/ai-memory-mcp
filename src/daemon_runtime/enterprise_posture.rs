@@ -305,8 +305,11 @@ fn evaluate_with_source(
     out.push(backup_signing::check_backup_signing(backend_is_postgres));
     // ---- 23. federation outbound scope (#9996) -------------------------
     out.push(outbound_scope::check_outbound_scope());
-    // ---- 24. row attestation trust anchor (#10086 A-4) -----------------
-    out.push(row_attest_anchor::check_row_attest_anchor());
+    // ---- 24. row attestation trust anchor (#10086 A-4, S3-P0-4) --------
+    out.push(row_attest_anchor::check_row_attest_anchor(
+        backend_is_postgres,
+        live_pg,
+    ));
     // ---- 25. storage data tier (#9921) ---------------------------------
     out.push(pg_data_tier::check_data_tier(
         resolved_store_url.as_deref(),

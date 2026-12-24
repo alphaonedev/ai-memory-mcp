@@ -31,6 +31,10 @@ pub struct LivePgDataTierObservation {
     pub age_version: Option<String>,
     /// Server `SHOW synchronous_commit` setting, if observed.
     pub synchronous_commit: Option<String>,
+    /// Whether `row_attestations` carries at least one signed cutover
+    /// watermark on this PostgreSQL store (`S3-P0-4` / `#10830`), so doctor
+    /// Check #24 never reports a false-green on an unarmed PostgreSQL backend.
+    pub row_attest_active: Option<bool>,
     /// Credential-free error string if connecting or querying failed.
     pub probe_error: Option<String>,
 }

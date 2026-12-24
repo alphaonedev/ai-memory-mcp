@@ -22,9 +22,23 @@ fn every_attested_table_has_a_spec_and_its_key_columns() {
         "action_edges",
         "leases",
         "routine_runs",
+        "memory_links",
+        "agent_api_keys",
+        "offloaded_blobs",
+        "governance_rules",
+        "agent_quotas",
+        "agent_pubkey_history",
+        "agent_subkey_certs",
+        "forget_tombstones",
+        "archived_memories",
+        "archived_memory_links",
     ];
     let names: Vec<&str> = TABLES.iter().map(|s| s.table).collect();
     assert_eq!(names, expected);
+    assert_eq!(FORMAT_VERSION, 2);
+    assert_eq!(FORMAT_VERSION_V1, 1);
+    assert_eq!(TABLES_V1.len(), 14);
+    assert_eq!(tables_for_postgres().len(), 23);
     for s in TABLES {
         for k in s.key {
             assert!(s.index_of(k).is_some(), "{}: key {k} not covered", s.table);
@@ -37,8 +51,13 @@ fn every_attested_table_has_a_spec_and_its_key_columns() {
 
 #[test]
 fn retention_rule_per_table_c8() {
-    // Hand-written: only the three operational tables supersede.
-    let supersede = ["subscription_dlq", "recall_observations", "leases"];
+    // Hand-written: operational counter tables supersede; security/audit tables append.
+    let supersede = [
+        "subscription_dlq",
+        "recall_observations",
+        "leases",
+        "agent_quotas",
+    ];
     for s in TABLES {
         let want = if supersede.contains(&s.table) {
             Retention::Supersede
@@ -51,8 +70,10 @@ fn retention_rule_per_table_c8() {
 
 #[test]
 fn golden_memories_digest_sqlite_and_pg_forms_c2() {
-    let s = spec("memories");
-    let sqlite = [
+    // Pin the historical FORMAT_VERSION_V1 golden digest (backward compatibility)
+    // AND verify SQLite vs PostgreSQL parity on the expanded FORMAT_VERSION = 2 spec.
+    let s_v1 = v1_spec_for("memories").expect("v1 memories spec");
+    let sqlite_v1 = [
         t("m1"),
         t(r#"["b","a"]"#),
         Cell::Int(5),
@@ -62,7 +83,7 @@ fn golden_memories_digest_sqlite_and_pg_forms_c2() {
         t("2026-11-23T10:00:00+02:00"),
         Cell::Real(0.5),
     ];
-    let pg = [
+    let pg_v1 = [
         t("m1"),
         Cell::Json(serde_json::json!(["a", "b"])),
         Cell::Int(5),
@@ -72,8 +93,61 @@ fn golden_memories_digest_sqlite_and_pg_forms_c2() {
         t("2026-11-23T10:00:00+02:00"),
         Cell::Real(0.5),
     ];
-    assert_eq!(hex::encode(row_digest(s, &sqlite)), GOLDEN_MEMORIES);
-    assert_eq!(hex::encode(row_digest(s, &pg)), GOLDEN_MEMORIES);
+    assert_eq!(hex::encode(row_digest(s_v1, &sqlite_v1)), GOLDEN_MEMORIES);
+    assert_eq!(hex::encode(row_digest(s_v1, &pg_v1)), GOLDEN_MEMORIES);
+
+    let s_v2 = spec("memories");
+    let sqlite_v2 = [
+        t("m1"),
+        t(r#"["b","a"]"#),
+        Cell::Int(5),
+        t("long"),
+        t("hello"),
+        t(r#"{"scope": "team", "b": 1}"#),
+        t("2026-11-23T10:00:00+02:00"),
+        Cell::Real(0.5),
+        t("open"),
+        t("ns-a"),
+        t("title-1"),
+        t("api"),
+        t("observation"),
+        Cell::Null,
+        Cell::Null,
+        Cell::Null,
+        t("b3:deadbeef"),
+        Cell::Null,
+        Cell::Null,
+        Cell::Int(1),
+        Cell::Int(0),
+    ];
+    let pg_v2 = [
+        t("m1"),
+        Cell::Json(serde_json::json!(["a", "b"])),
+        Cell::Int(5),
+        t("long"),
+        t("hello"),
+        Cell::Json(serde_json::json!({"b": 1, "scope": "team"})),
+        t("2026-11-23T10:00:00+02:00"),
+        Cell::Real(0.5),
+        t("open"),
+        t("ns-a"),
+        t("title-1"),
+        t("api"),
+        t("observation"),
+        Cell::Null,
+        Cell::Null,
+        Cell::Null,
+        t("b3:deadbeef"),
+        Cell::Null,
+        Cell::Null,
+        Cell::Int(1),
+        Cell::Int(0),
+    ];
+    assert_eq!(row_digest(s_v2, &sqlite_v2), row_digest(s_v2, &pg_v2));
+    assert_eq!(
+        v1_row_digest_from_v2_cells(s_v2, &sqlite_v2).map(hex::encode),
+        Some(GOLDEN_MEMORIES.to_string())
+    );
 }
 
 #[test]
@@ -142,7 +216,7 @@ fn null_differs_from_empty_and_tags_order_is_canonical_e4() {
 #[test]
 fn each_memory_field_changes_the_digest_e1() {
     let s = spec("memories");
-    // Expected covered set written out (NOTICE 4a): not derived from TABLES.
+    // Expected covered set written out (FORMAT_VERSION=2): not derived from TABLES.
     let base = [
         t("m1"),
         t(r#"["a"]"#),
@@ -152,8 +226,21 @@ fn each_memory_field_changes_the_digest_e1() {
         t(r#"{"scope":"team"}"#),
         t("2099-01-01T00:00:00Z"),
         Cell::Real(1.0),
+        t("open"),
+        t("default"),
+        t("title"),
+        t("api"),
+        t("observation"),
+        t("caller"),
+        t("2026-01-01T00:00:00Z"),
+        t("2099-01-01T00:00:00Z"),
+        t("b3:abc"),
+        Cell::Blob(vec![1, 2, 3]),
+        Cell::Blob(vec![4, 5, 6]),
+        Cell::Int(1),
+        Cell::Int(0),
     ];
-    let mutants: [(&str, Cell); 10] = [
+    let mutants: [(&str, Cell); 23] = [
         ("id", t("m2")),
         ("tags", t(r#"["a","c"]"#)),
         ("priority", Cell::Int(6)),
@@ -164,6 +251,19 @@ fn each_memory_field_changes_the_digest_e1() {
         ("expires_at", t("2098-01-01T00:00:00Z")),
         ("expires_at", Cell::Null),
         ("confidence", Cell::Real(0.5)),
+        ("lifecycle_state", t("tombstoned")),
+        ("namespace", t("other-ns")),
+        ("title", t("other-title")),
+        ("source", t("federation")),
+        ("memory_kind", t("decision")),
+        ("kind_provenance", t("inferred")),
+        ("valid_from", t("2025-01-01T00:00:00Z")),
+        ("valid_until", Cell::Null),
+        ("cid", t("b3:def")),
+        ("cid_genesis", Cell::Blob(vec![9, 9])),
+        ("encrypted_envelope", Cell::Blob(vec![7, 8])),
+        ("version", Cell::Int(2)),
+        ("reflection_depth", Cell::Int(3)),
     ];
     for (name, cell) in mutants {
         let i = s
@@ -173,6 +273,120 @@ fn each_memory_field_changes_the_digest_e1() {
         row[i] = cell;
         assert_ne!(row_digest(s, &row), row_digest(s, &base), "{name}");
     }
+}
+
+/// S3-P0-4 (#10830): a store written under FORMAT_VERSION_V1 (14 tables,
+/// 8-column memories) must verify `Outcome::Clean` under the v2 verifier.
+#[test]
+fn v1_store_verifies_clean_under_v2_verifier_10830() {
+    let signing = keypair();
+    let key_id = key_id_of(&signing.verifying_key());
+    let mut atts = Vec::new();
+    let mut next_id = 1_i64;
+    let mut push_signed = |mut a: Attestation| {
+        a.id = next_id;
+        next_id += 1;
+        sign(&mut a, &signing);
+        atts.push(a);
+    };
+    push_signed(Attestation {
+        id: 0,
+        table: STORE_ROW_TABLE.to_string(),
+        row_key: Vec::new(),
+        seq: 0,
+        op: Op::Store.as_str().to_string(),
+        row_digest: None,
+        prior_digest: ZERO_DIGEST.to_vec(),
+        agent_id: AGENT.to_string(),
+        key_id: key_id.clone(),
+        attested_at: "2026-11-23T00:00:00.000000Z".to_string(),
+        format_version: FORMAT_VERSION_V1,
+        covered_columns: String::new(),
+        store_id: STORE.to_string(),
+        table_seq: 0,
+        table_acc: ZERO_DIGEST.to_vec(),
+        signature: None,
+        attestation_digest: Vec::new(),
+    });
+    for s in TABLES_V1 {
+        push_signed(Attestation {
+            id: 0,
+            table: s.table.to_string(),
+            row_key: Vec::new(),
+            seq: 0,
+            op: Op::Cutover.as_str().to_string(),
+            row_digest: None,
+            prior_digest: ZERO_DIGEST.to_vec(),
+            agent_id: AGENT.to_string(),
+            key_id: key_id.clone(),
+            attested_at: "2026-11-23T00:00:00.000000Z".to_string(),
+            format_version: FORMAT_VERSION_V1,
+            covered_columns: s.covered(),
+            store_id: STORE.to_string(),
+            table_seq: 0,
+            table_acc: ZERO_DIGEST.to_vec(),
+            signature: None,
+            attestation_digest: Vec::new(),
+        });
+    }
+    let s_v1 = v1_spec_for("memories").expect("v1 memories");
+    let s_v2 = spec("memories");
+    let v2_cells = [
+        t("m-v1"),
+        t("[]"),
+        Cell::Int(5),
+        t("long"),
+        t("legacy-content"),
+        t("{}"),
+        Cell::Null,
+        Cell::Real(1.0),
+        t("open"),
+        t("default"),
+        t("title"),
+        t("api"),
+        t("observation"),
+    ];
+    let v1_d = v1_row_digest_from_v2_cells(s_v2, &v2_cells).expect("v1 digest");
+    let v2_d = row_digest(s_v2, &v2_cells);
+    let key = encode_key(s_v2, &v2_cells);
+    let acc = acc_add(&ZERO_DIGEST, &acc_term("memories", &key, &v1_d));
+    push_signed(Attestation {
+        id: 0,
+        table: "memories".to_string(),
+        row_key: key.clone(),
+        seq: 1,
+        op: Op::Insert.as_str().to_string(),
+        row_digest: Some(v1_d.to_vec()),
+        prior_digest: ZERO_DIGEST.to_vec(),
+        agent_id: AGENT.to_string(),
+        key_id,
+        attested_at: "2026-11-23T00:00:00.000000Z".to_string(),
+        format_version: FORMAT_VERSION_V1,
+        covered_columns: s_v1.covered(),
+        store_id: STORE.to_string(),
+        table_seq: 1,
+        table_acc: acc.to_vec(),
+        signature: None,
+        attestation_digest: Vec::new(),
+    });
+    let live = [LiveRow {
+        table: "memories".to_string(),
+        key,
+        digest: v2_d,
+        v1_digest: Some(v1_d),
+    }];
+    let anchor = anchored(&[(AGENT, signing.verifying_key(), None, None)]);
+    let high = atts.iter().map(|a| a.id).max();
+    let report = verify(&VerifyInput {
+        live: &live,
+        attestations: &atts,
+        anchor: &anchor,
+        id_high_water: high,
+        memory_id_of_key: &memory_id_of_key,
+        non_canonical: &[],
+        seal: &super::seal::SealState::NotSealed,
+    });
+    assert_eq!(report.outcome(), Outcome::Clean, "{:?}", report.defects);
 }
 
 /// NOTICE 4a / E-4: NULL is distinct from empty for every added field, and
@@ -609,6 +823,7 @@ fn stripped_non_head_supersede_attestation_is_a_defect_10095() {
             table: "leases".to_string(),
             key,
             digest,
+            v1_digest: None,
         });
     }
     assert!(f.report().ok(), "{:?}", f.report().defects);
@@ -654,6 +869,7 @@ fn a_side_row_covered_only_by_the_cutover_is_a_defect_10095() {
         table: "leases".to_string(),
         key,
         digest,
+        v1_digest: None,
     });
     let r = f.report();
     assert_eq!(
@@ -720,6 +936,231 @@ fn small_order_key_signature_is_refused_by_strict_verify_10040() {
     assert_eq!(
         sig_defect(&honest, &anchored(&[(AGENT, good, None, None)])),
         None
+    );
+}
+
+/// S3-P0-4 (#10830) — FORMAT_VERSION = 2 covers 24 SQLite tables (23 PG tables,
+/// excluding sqlite-only `governance_rules`), includes `memories.lifecycle_state`
+/// as a transition column, and preserves backward-compatible verification of
+/// `FORMAT_VERSION_V1 = 1` stores (14 tables, 8 `memories` columns).
+#[test]
+fn v2_covers_all_24_tables_and_verifies_v1_backward_compat_10830() {
+    assert_eq!(FORMAT_VERSION, 2);
+    assert_eq!(FORMAT_VERSION_V1, 1);
+    assert_eq!(TABLES.len(), 24);
+    assert_eq!(TABLES_V1.len(), 14);
+    assert_eq!(tables_for_postgres().len(), 23);
+
+    let mem_spec = spec_for("memories").expect("memories spec");
+    assert_eq!(mem_spec.transition, Some("lifecycle_state"));
+    assert_eq!(mem_spec.cols.len(), 21);
+
+    // Construct a legacy FORMAT_VERSION = 1 store (14 tables, 8 memories cols)
+    // and verify it returns Outcome::Clean under the v2 verifier.
+    let signing = keypair();
+    let key_id = key_id_of(&signing.verifying_key());
+    let mut atts = Vec::new();
+    let mut next_id = 1_i64;
+    let store_id = "store-v1-compat-10830".to_string();
+    let mut store_row = Attestation {
+        id: next_id,
+        table: STORE_ROW_TABLE.to_string(),
+        row_key: Vec::new(),
+        seq: 0,
+        op: Op::Store.as_str().to_string(),
+        row_digest: None,
+        prior_digest: ZERO_DIGEST.to_vec(),
+        agent_id: String::new(),
+        key_id: String::new(),
+        attested_at: "2026-12-24T00:00:00.000000Z".to_string(),
+        format_version: FORMAT_VERSION_V1,
+        covered_columns: String::new(),
+        store_id: store_id.clone(),
+        table_seq: 0,
+        table_acc: ZERO_DIGEST.to_vec(),
+        signature: None,
+        attestation_digest: Vec::new(),
+    };
+    store_row.attestation_digest = attestation_digest(&store_row);
+    atts.push(store_row);
+    next_id += 1;
+
+    for v1_spec in TABLES_V1 {
+        let mut cut = Attestation {
+            id: next_id,
+            table: v1_spec.table.to_string(),
+            row_key: Vec::new(),
+            seq: 0,
+            op: Op::Cutover.as_str().to_string(),
+            row_digest: None,
+            prior_digest: ZERO_DIGEST.to_vec(),
+            agent_id: AGENT.to_string(),
+            key_id: key_id.clone(),
+            attested_at: "2026-12-24T00:00:01.000000Z".to_string(),
+            format_version: FORMAT_VERSION_V1,
+            covered_columns: v1_spec.covered(),
+            store_id: store_id.clone(),
+            table_seq: 0,
+            table_acc: ZERO_DIGEST.to_vec(),
+            signature: None,
+            attestation_digest: Vec::new(),
+        };
+        sign(&mut cut, &signing);
+        atts.push(cut);
+        next_id += 1;
+    }
+
+    // Add one v1-attested memory row (digested over the 8 v1 columns) while
+    // presenting the full 21-column live row via `v1_digest`.
+    let v2_cells = vec![
+        Cell::Text("m-v1".to_string()),
+        Cell::Text("[]".to_string()),
+        Cell::Int(5),
+        Cell::Text("long".to_string()),
+        Cell::Text("v1-body".to_string()),
+        Cell::Text("{}".to_string()),
+        Cell::Null,
+        Cell::Real(1.0),
+        Cell::Text("active".to_string()),
+        Cell::Text("default".to_string()),
+        Cell::Text("title".to_string()),
+        Cell::Text("test".to_string()),
+        Cell::Text("fact".to_string()),
+        Cell::Null,
+        Cell::Null,
+        Cell::Null,
+        Cell::Null,
+        Cell::Null,
+        Cell::Null,
+        Cell::Int(1),
+        Cell::Int(0),
+    ];
+    let v1_d = v1_row_digest_from_v2_cells(mem_spec, &v2_cells).expect("v1 digest");
+    let v2_d = row_digest(mem_spec, &v2_cells);
+    let key = encode_key(mem_spec, &v2_cells);
+    let acc = acc_add(&ZERO_DIGEST, &acc_term("memories", &key, &v1_d));
+    let v1_mem_spec = TABLES_V1
+        .iter()
+        .find(|s| s.table == "memories")
+        .expect("v1 memories spec");
+    let mut ins = Attestation {
+        id: next_id,
+        table: "memories".to_string(),
+        row_key: key.clone(),
+        seq: 1,
+        op: Op::Insert.as_str().to_string(),
+        row_digest: Some(v1_d.to_vec()),
+        prior_digest: ZERO_DIGEST.to_vec(),
+        agent_id: AGENT.to_string(),
+        key_id,
+        attested_at: "2026-12-24T00:00:02.000000Z".to_string(),
+        format_version: FORMAT_VERSION_V1,
+        covered_columns: v1_mem_spec.covered(),
+        store_id,
+        table_seq: 1,
+        table_acc: acc.to_vec(),
+        signature: None,
+        attestation_digest: Vec::new(),
+    };
+    sign(&mut ins, &signing);
+    atts.push(ins);
+
+    let live = vec![LiveRow {
+        table: "memories".to_string(),
+        key,
+        digest: v2_d,
+        v1_digest: Some(v1_d),
+    }];
+    let anchor = anchored(&[(AGENT, signing.verifying_key(), None, None)]);
+    let report = verify(&VerifyInput {
+        live: &live,
+        attestations: &atts,
+        anchor: &anchor,
+        id_high_water: Some(next_id),
+        memory_id_of_key: &memory_id_of_key,
+        non_canonical: &[],
+        seal: &super::seal::SealState::NotSealed,
+    });
+    assert_eq!(report.outcome(), Outcome::Clean, "{:?}", report.defects);
+    assert_eq!(report.tables["memories"].verified, 1);
+}
+
+/// S3-P0-4 (#10830) — updating `memories.lifecycle_state` on an armed SQLite
+/// store emits an `Op::Transition` attestation and verifies Clean; tampering
+/// `lifecycle_state` out-of-band is detected as a defect.
+#[test]
+fn memories_lifecycle_state_transition_emits_transition_op_10830() {
+    let sandbox = crate::test_support::TestSandbox::new();
+    let anchor_dir = sandbox.root().join("keys");
+    let db_path = sandbox.root().join("lifecycle.db");
+    let agent = "ai:lifecycle-10830";
+    let k0 = crate::identity::keypair::generate(agent).expect("k0");
+    let cold = crate::identity::keypair::generate("cold-lc-10830").expect("cold");
+    crate::identity::keypair::save(&k0, &anchor_dir).expect("save k0");
+    let conn = crate::db::open(&db_path).expect("open db");
+    crate::db::register_agent(&conn, agent, "ai:test", &[]).expect("register");
+    crate::db::enroll_lineage(&conn, agent, &k0, Some(&cold.public_base64())).expect("enroll");
+
+    let txn = crate::storage::connection::WriteTxn::begin(&conn).expect("begin");
+    let armed = super::sqlite::TxnArmed::arm_for_recovery(
+        txn,
+        agent,
+        k0.private.as_ref().expect("priv"),
+        &anchor_dir,
+        "2026-12-24T00:00:10.000000Z",
+    )
+    .expect("arm");
+    let now = chrono::Utc::now().to_rfc3339();
+    let mem = crate::models::Memory {
+        id: "m-lc-10830".to_string(),
+        namespace: "ns-lc".to_string(),
+        title: "lc-title".to_string(),
+        content: "lc-body".to_string(),
+        created_at: now.clone(),
+        updated_at: now,
+        ..crate::models::Memory::default()
+    };
+    crate::db::insert(armed.conn(), &mem).expect("insert memory");
+    armed
+        .conn()
+        .execute(
+            "UPDATE memories SET lifecycle_state = 'archived' WHERE id = 'm-lc-10830'",
+            [],
+        )
+        .expect("transition lifecycle_state");
+    let op: String = armed
+        .conn()
+        .query_row(
+            "SELECT op FROM row_attestations WHERE table_name = 'memories' \
+             ORDER BY table_seq DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .expect("latest op");
+    assert_eq!(op, Op::Transition.as_str());
+    armed
+        .commit()
+        .expect("commit")
+        .into_result()
+        .expect("clean commit");
+    drop(conn);
+
+    let ro = rusqlite::Connection::open(&db_path).expect("reopen");
+    let anchor = anchor::TrustAnchor::load_dir(&anchor_dir);
+    let clean = super::sqlite::verify_sqlite_with(&ro, &anchor).expect("verify clean");
+    assert_eq!(clean.outcome(), Outcome::Clean, "{:?}", clean.defects);
+
+    // Out-of-band tamper of lifecycle_state (raw connection without triggers).
+    ro.execute(
+        "UPDATE memories SET lifecycle_state = 'active' WHERE id = 'm-lc-10830'",
+        [],
+    )
+    .expect("raw tamper");
+    let tampered = super::sqlite::verify_sqlite_with(&ro, &anchor).expect("verify tampered");
+    assert!(
+        matches!(tampered.outcome(), Outcome::Defective { .. }),
+        "tampering memories.lifecycle_state must fail verification, got {:?}",
+        tampered.outcome()
     );
 }
 

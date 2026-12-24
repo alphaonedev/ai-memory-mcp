@@ -415,6 +415,31 @@ impl PostgresStore {
             .fetch_optional(&self.pool)
             .await
             .map_err(|e| to_store_err("select by id", e))?;
+        Self::finish_get_row(row, ctx, id)
+    }
+
+    /// Transaction-bound twin of [`Self::get_inner`] (`DATA-P0-3` / `#10830`):
+    /// reads on `&mut *conn` so callers holding an open transaction never
+    /// borrow a second connection from `self.pool`.
+    pub(super) async fn get_inner_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        ctx: &CallerContext,
+        id: &str,
+    ) -> StoreResult<Memory> {
+        let row = sqlx::query(&SQL_SELECT_MEMORY_ROW_BY_ID)
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| to_store_err("select by id", e))?;
+        Self::finish_get_row(row, ctx, id)
+    }
+
+    fn finish_get_row(
+        row: Option<sqlx::postgres::PgRow>,
+        ctx: &CallerContext,
+        id: &str,
+    ) -> StoreResult<Memory> {
         match row {
             Some(r) => {
                 let mem = Self::row_to_memory(&r)?;

@@ -29,41 +29,46 @@ pub struct VerifyRowsArgs {
     /// Emit a JSON report instead of text.
     #[arg(long)]
     pub json: bool,
+    /// Optional PostgreSQL store URL (`postgres://...`) to verify instead of
+    /// the local SQLite database (`S3-P0-4` / `#10830`).
+    #[arg(long)]
+    pub store_url: Option<String>,
 }
 
-/// Run the verifier on `db_path` and print the report; returns the exit code.
+/// Run the verifier on `db_path` (or the resolved PostgreSQL store) and print
+/// the report; returns the exit code.
 ///
 /// # Errors
 ///
 /// The store cannot be opened, or the verifier cannot read it.
 pub fn run(args: &VerifyRowsArgs, db_path: &Path, out: &mut CliOutput<'_>) -> Result<i32> {
-    // The verifier reads the sqlite store. A node whose resolved store is
-    // postgres (or cannot be determined) is never reported from the local
-    // sqlite file: that would certify a store that is not the one in use.
-    let refusal = match crate::store_url::resolve_store_url(None) {
-        Ok(Some(url)) if crate::store_url::is_postgres_url(&url) => Some((
-            "postgres_store_not_verified",
-            "the resolved store is postgres; this verifier reads the sqlite store only".to_string(),
-        )),
-        Ok(_) => None,
-        Err(e) => Some((
-            "store_indeterminate",
-            format!("the store backend cannot be determined: {e:#}"),
-        )),
-    };
-    if let Some((reason, detail)) = refusal {
-        if args.json {
-            writeln!(
-                out.stdout,
-                "{}",
-                json!({"outcome": "error", "signatures_checked": false, "reason": reason, "detail": detail})
-            )?;
+    let resolved = match crate::store_url::resolve_store_url(args.store_url.as_deref()) {
+        Ok(u) => u,
+        Err(e) => {
+            let detail = format!("the store backend cannot be determined: {e:#}");
+            if args.json {
+                writeln!(
+                    out.stdout,
+                    "{}",
+                    json!({"outcome": "error", "signatures_checked": false, "reason": "store_indeterminate", "detail": detail})
+                )?;
+            }
+            writeln!(out.stderr, "audit verify-rows: {detail}")?;
+            return Ok(VERIFY_EXIT_ERROR);
         }
-        writeln!(out.stderr, "audit verify-rows: {detail}")?;
+    };
+    let report = match resolved {
+        Some(url) if crate::store_url::is_postgres_url(&url) => {
+            verify_postgres_cli(&url, args.json, out)?
+        }
+        _ => {
+            let conn = crate::db::open(db_path)?;
+            Some(crate::storage::row_attest::sqlite::verify_sqlite(&conn)?)
+        }
+    };
+    let Some(report) = report else {
         return Ok(VERIFY_EXIT_ERROR);
-    }
-    let conn = crate::db::open(db_path)?;
-    let report = crate::storage::row_attest::sqlite::verify_sqlite(&conn)?;
+    };
     let outcome = report.outcome();
     if args.json {
         writeln!(out.stdout, "{}", report_json(&report, &outcome))?;
@@ -71,6 +76,55 @@ pub fn run(args: &VerifyRowsArgs, db_path: &Path, out: &mut CliOutput<'_>) -> Re
         writeln!(out.stdout, "{}", report_line(&report, &outcome))?;
     }
     Ok(outcome.exit_code())
+}
+
+#[cfg(feature = "sal-postgres")]
+fn verify_postgres_cli(
+    url: &str,
+    _json_out: bool,
+    _out: &mut CliOutput<'_>,
+) -> Result<Option<Report>> {
+    let anchor = crate::storage::row_attest::anchor::TrustAnchor::from_key_dir();
+    let url_owned = url.to_string();
+    let report = std::thread::scope(|scope| {
+        scope
+            .spawn(move || -> Result<Report> {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                rt.block_on(async move {
+                    let store =
+                        crate::store::postgres::PostgresStore::connect_unmigrated(&url_owned)
+                            .await
+                            .map_err(anyhow::Error::new)?;
+                    store
+                        .verify_row_attestations(&anchor)
+                        .await
+                        .map_err(anyhow::Error::new)
+                })
+            })
+            .join()
+    })
+    .map_err(|_| anyhow::anyhow!("audit verify-rows postgres worker panicked"))??;
+    Ok(Some(report))
+}
+
+#[cfg(not(feature = "sal-postgres"))]
+fn verify_postgres_cli(
+    _url: &str,
+    json_out: bool,
+    out: &mut CliOutput<'_>,
+) -> Result<Option<Report>> {
+    let detail = "the resolved store is postgres; rebuild with --features sal-postgres to verify PostgreSQL row_attestations";
+    if json_out {
+        writeln!(
+            out.stdout,
+            "{}",
+            json!({"outcome": "error", "signatures_checked": false, "reason": "postgres_feature_disabled", "detail": detail})
+        )?;
+    }
+    writeln!(out.stderr, "audit verify-rows: {detail}")?;
+    Ok(None)
 }
 
 /// The JSON report: `outcome` is the machine name of [`Outcome`].

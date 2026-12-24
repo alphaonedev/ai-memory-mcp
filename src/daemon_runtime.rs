@@ -392,6 +392,32 @@ pub async fn run(
     let cli_agent_id: Option<String> = cli.agent_id.clone();
     // Track whether command writes to DB (for WAL checkpoint)
     let needs_checkpoint = is_write_command(&cli.command);
+    // S3-P0-4 (#10830) — arm SQLite row_attestations for CLI write verbs when
+    // AI_MEMORY_MCP_SIGNING_KEY_FILE is configured (Serve and Mcp arm inside
+    // their own boot paths; Identity/Restore manage their own transactional
+    // arming). No-op when the env var is unset or the resolved store is PG.
+    if needs_checkpoint
+        && !matches!(
+            cli.command,
+            Command::Serve(_) | Command::Mcp { .. } | Command::Identity(_) | Command::Restore(_)
+        )
+        && std::env::var_os(crate::identity::session_signer::MCP_SIGNING_KEY_FILE_ENV).is_some()
+        && !matches!(
+            crate::store_url::resolve_store_url(None),
+            Ok(Some(ref u)) if crate::store_url::is_postgres_url(u)
+        )
+    {
+        let cli_session_agent = match cli_agent_id.as_deref() {
+            Some(a) if !a.trim().is_empty() => Some(a.trim().to_string()),
+            _ => crate::identity::resolve_mcp_read_visibility_caller()?,
+        };
+        let arm_conn = db::open(&db_path)?;
+        crate::storage::session_signer::install_from_env(
+            &arm_conn,
+            cli_session_agent.as_deref(),
+            false,
+        )?;
+    }
     let db_path_for_checkpoint = if needs_checkpoint {
         Some(db_path.clone())
     } else {

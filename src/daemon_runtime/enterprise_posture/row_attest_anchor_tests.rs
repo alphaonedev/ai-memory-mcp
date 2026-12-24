@@ -8,7 +8,8 @@
 //! `std::env::set_var` (end-to-end env-driven posture check #23 coverage lives
 //! in `tests/row_attestations_10040.rs` via `Command::env`).
 
-use super::row_from;
+use super::{row_from, row_from_backend};
+use crate::enterprise_federation_posture::pg_data_tier::LivePgDataTierObservation;
 use crate::storage::row_attest::anchor::TrustAnchor;
 
 /// Test fixture for `set_fully_hardened_env`: one agent public key in the
@@ -66,4 +67,70 @@ fn unanchored_is_a_failing_posture_row_10086() {
         format!("anchored at {} (1 key(s))", dir.path().display()),
         "{row:?}"
     );
+}
+
+/// S3-P0-4 (#10830): Check #24 must NEVER false-green on PostgreSQL when
+/// `row_attestations` is inactive, errored, or unobserved.
+#[test]
+fn postgres_check_24_fails_closed_until_pg_row_attest_is_active_10830() {
+    let dir = scratch_dir();
+    seed_anchor_key(dir.path());
+    let anchored = TrustAnchor::load_dir(dir.path());
+
+    // 1. Anchored key dir, PG row_attestations inactive -> MUST FAIL (removes false-green).
+    let inactive = LivePgDataTierObservation {
+        row_attest_active: Some(false),
+        ..LivePgDataTierObservation::default()
+    };
+    let row = row_from_backend(&anchored, true, Some(&inactive));
+    assert!(
+        !row.pass,
+        "Check #24 must FAIL on PG when row_attestations is inactive: {row:?}"
+    );
+    assert!(row.actual.contains("inactive"), "{row:?}");
+
+    // 2. Anchored key dir, PG probe returned None (unobserved query) -> MUST FAIL.
+    let unknown = LivePgDataTierObservation {
+        row_attest_active: None,
+        ..LivePgDataTierObservation::default()
+    };
+    let row = row_from_backend(&anchored, true, Some(&unknown));
+    assert!(
+        !row.pass,
+        "Check #24 must FAIL on PG when row_attest_active is None: {row:?}"
+    );
+
+    // 3. Anchored key dir, PG probe errored -> MUST FAIL closed.
+    let errored = LivePgDataTierObservation {
+        probe_error: Some("connection refused".to_string()),
+        ..LivePgDataTierObservation::default()
+    };
+    let row = row_from_backend(&anchored, true, Some(&errored));
+    assert!(
+        !row.pass,
+        "Check #24 must FAIL closed on PG probe error: {row:?}"
+    );
+    assert!(row.actual.contains("probe failed"), "{row:?}");
+
+    // 4. Anchored key dir, PG row_attestations active -> PASS.
+    let active = LivePgDataTierObservation {
+        row_attest_active: Some(true),
+        ..LivePgDataTierObservation::default()
+    };
+    let row = row_from_backend(&anchored, true, Some(&active));
+    assert!(
+        row.pass,
+        "Check #24 must PASS on PG when anchored and row_attestations is active: {row:?}"
+    );
+    assert!(row.actual.contains("active"), "{row:?}");
+
+    // 5. Unanchored key dir even when PG row_attestations active -> MUST FAIL.
+    let missing = dir.path().join("absent");
+    let unanchored = TrustAnchor::load_dir(&missing);
+    let row = row_from_backend(&unanchored, true, Some(&active));
+    assert!(
+        !row.pass,
+        "Check #24 must FAIL when trust anchor is unanchored even if PG is active: {row:?}"
+    );
+    assert!(row.actual.contains("unanchored"), "{row:?}");
 }

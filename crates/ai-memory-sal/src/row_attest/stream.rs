@@ -1,20 +1,19 @@
-//! #10116: the streaming completeness verifier. [`run`] reads every
-//! attestation and every live row once, from a [`Source`], and keeps only
-//! per-table accumulators and per-key chain state: never every row or every
-//! attestation at once. Its report is the one the slice verifier of #10040
-//! gave (same fields, same defect lines in the same order).
-//!
-//! Test builds also count each row read, attestation visit, signature check
-//! and defect-index comparison per thread, so a test can hold the verifier to
-//! a linear operation count; in every other build the probe is a no-op.
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
 
-use super::seal::{SealRecord, SealState};
+//! #10116 / #10830 (`S3-P0-4`): the backend-neutral streaming completeness
+//! verifier for `row_attestations`, supporting `FORMAT_VERSION = 2` and
+//! backward-compatible verification of `FORMAT_VERSION_V1 = 1` stores.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use super::seal_types::{SealRecord, SealState};
 use super::{
     AnchorStatus, Attestation, DEFECT_SEAL_HEAD_ROLLED_BACK, DEFECT_SEAL_ROLLED_BACK,
-    FORMAT_VERSION, LiveRow, Op, Report, Retention, STORE_ROW_TABLE, TABLES, TableSpec,
-    TableVerdict, VerifyInput, ZERO_DIGEST, acc_add, acc_term, anchor, sig_defect,
+    FORMAT_VERSION, FORMAT_VERSION_V1, LiveRow, Op, Report, Retention, STORE_ROW_TABLE, TABLES,
+    TableSpec, TableVerdict, VerifyInput, ZERO_DIGEST, acc_add, acc_term, anchor, sig_defect,
+    v1_spec_for,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// One counted verifier operation (#10116).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,9 +143,13 @@ impl std::hash::Hash for RowIx {
 /// Where [`run`] reads a store from (#10116). Each method streams its rows
 /// to `f` in the order it names; a read error ends the run with that error
 /// (fail closed: a cut read is never a clean verdict).
-pub(crate) trait Source {
+pub trait Source {
     /// The read error.
     type Error;
+    /// Whether to skip SQLite-only tables (true for PostgreSQL sources).
+    fn skip_sqlite_only(&self) -> bool {
+        false
+    }
     /// Every attestation whose table is not one of [`TABLES`] (the store
     /// identity row among them), any order.
     fn other_atts(&mut self, f: &mut dyn FnMut(&Attestation)) -> Result<(), Self::Error>;
@@ -192,11 +195,11 @@ pub(crate) trait Source {
 /// What [`run`] needs beside the source.
 pub struct Ctx<'a> {
     /// The out-of-database trust anchor (A-2).
-    pub(crate) anchor: &'a anchor::AnchorLoad,
+    pub anchor: &'a anchor::AnchorLoad,
     /// Decode a memories key to its id.
-    pub(crate) memory_id_of_key: &'a dyn Fn(&[u8]) -> Option<String>,
+    pub memory_id_of_key: &'a dyn Fn(&[u8]) -> Option<String>,
     /// The anchored seal of the store.
-    pub(crate) seal: &'a SealState,
+    pub seal: &'a SealState,
 }
 
 /// The newest attestation of one row key.
@@ -204,6 +207,7 @@ struct Latest {
     id: i64,
     seq: i64,
     delete: bool,
+    format_version: i64,
     row_digest: Option<Vec<u8>>,
 }
 
@@ -256,6 +260,7 @@ impl Latest {
             id: a.id,
             seq: a.seq,
             delete: a.op == Op::Delete.as_str(),
+            format_version: a.format_version,
             row_digest: a.row_digest.clone(),
         }
     }
@@ -268,6 +273,7 @@ struct Visit {
     seal: SealRecord,
     stores: u64,
     store_id: Option<String>,
+    store_format_version: Option<i64>,
 }
 
 impl Visit {
@@ -283,7 +289,8 @@ impl Visit {
 struct TableRun<'s> {
     spec: &'static TableSpec,
     store_id: &'s str,
-    covered: String,
+    covered_v2: String,
+    covered_v1: Option<String>,
     anchor: &'s anchor::AnchorLoad,
     per_att: Vec<String>,
     windows: Vec<String>,
@@ -295,6 +302,18 @@ struct TableRun<'s> {
 }
 
 impl TableRun<'_> {
+    fn format_and_columns_valid(&self, a: &Attestation) -> bool {
+        if a.format_version == FORMAT_VERSION && a.covered_columns == self.covered_v2 {
+            return true;
+        }
+        if a.format_version == FORMAT_VERSION_V1
+            && self.covered_v1.as_deref() == Some(a.covered_columns.as_str())
+        {
+            return true;
+        }
+        false
+    }
+
     fn att(&mut self, a: &Attestation) {
         let t = self.spec.table;
         self.count = self.count.saturating_add(1);
@@ -305,7 +324,7 @@ impl TableRun<'_> {
             self.per_att
                 .push(format!("{t}: attestation {} names another store", a.id));
         }
-        if a.format_version != FORMAT_VERSION || a.covered_columns != self.covered {
+        if !self.format_and_columns_valid(a) {
             self.per_att.push(format!(
                 "{t}: attestation {} format or covered columns differ",
                 a.id
@@ -364,20 +383,20 @@ impl TableRun<'_> {
 }
 
 /// The verdict of one store, read once from `src` (#10116), with the seal
-/// marks of every attestation it read ([`SealRecord::of`] of the store). The
-/// marks are the store's seal only when the report is clean; the caller
-/// advances a seal on [`super::Outcome::Clean`] alone.
+/// marks of every attestation it read ([`SealRecord::of`] of the store).
 ///
 /// # Errors
 ///
 /// The first read error of `src`; never a partial report.
 pub fn run<S: Source>(src: &mut S, ctx: &Ctx<'_>) -> Result<(Report, SealRecord), S::Error> {
+    let skip_sqlite_only = src.skip_sqlite_only();
     let mut visit = Visit {
         seen: 0,
         max_id: None,
         seal: SealRecord::default(),
         stores: 0,
         store_id: None,
+        store_format_version: None,
     };
     src.other_atts(&mut |a| {
         visit.att(a);
@@ -385,6 +404,7 @@ pub fn run<S: Source>(src: &mut S, ctx: &Ctx<'_>) -> Result<(Report, SealRecord)
             visit.stores = visit.stores.saturating_add(1);
             if visit.store_id.is_none() {
                 visit.store_id = Some(a.store_id.clone());
+                visit.store_format_version = Some(a.format_version);
             }
         }
     })?;
@@ -396,10 +416,10 @@ pub fn run<S: Source>(src: &mut S, ctx: &Ctx<'_>) -> Result<(Report, SealRecord)
     let store_id = match store_id {
         Ok(id) => id,
         Err(line) => {
-            // No store identity: no table is judged, but every row is still
-            // read (a cut read is an error) and every non-canonical row is
-            // still a defect, as before.
             for spec in TABLES {
+                if skip_sqlite_only && spec.sqlite_only {
+                    continue;
+                }
                 src.table_atts(spec, &mut |a| visit.att(a))?;
                 src.live_rows(spec, &mut |_| tick(Count::RowVisit))?;
             }
@@ -417,6 +437,7 @@ pub fn run<S: Source>(src: &mut S, ctx: &Ctx<'_>) -> Result<(Report, SealRecord)
             return Ok((report, visit.seal));
         }
     };
+    let is_legacy_v1_store = visit.store_format_version == Some(FORMAT_VERSION_V1);
     let sealed = match ctx.seal {
         SealState::Sealed(rec) => Some(rec),
         SealState::NotSealed | SealState::Unreadable { .. } => None,
@@ -426,10 +447,15 @@ pub fn run<S: Source>(src: &mut S, ctx: &Ctx<'_>) -> Result<(Report, SealRecord)
     let mut tables: BTreeMap<String, TableVerdict> = BTreeMap::new();
     let mut unverified = BTreeSet::new();
     for spec in TABLES {
+        if skip_sqlite_only && spec.sqlite_only {
+            continue;
+        }
+        let v1_spec = v1_spec_for(spec.table);
         let mut tr = TableRun {
             spec,
             store_id: &store_id,
-            covered: spec.covered(),
+            covered_v2: spec.covered(),
+            covered_v1: v1_spec.map(TableSpec::covered),
             anchor: ctx.anchor,
             per_att: Vec::new(),
             windows: Vec::new(),
@@ -443,6 +469,15 @@ pub fn run<S: Source>(src: &mut S, ctx: &Ctx<'_>) -> Result<(Report, SealRecord)
             visit.att(a);
             tr.att(a);
         })?;
+        // Backward-compatible v1 store verification: a store created at
+        // FORMAT_VERSION = 1 has cutovers for the 14 v1 tables only. If a
+        // v2-only table has zero attestations in a pure v1 store, do not
+        // falsely fail it as "no cutover watermark" (still verify if it HAS
+        // attestations, and ALWAYS require cutovers for every table once
+        // upgraded to FORMAT_VERSION = 2).
+        if is_legacy_v1_store && v1_spec.is_none() && tr.count == 0 {
+            continue;
+        }
         let verdict = tables.entry(spec.table.to_string()).or_default();
         verdict.attestations = tr.count;
         let t = spec.table;
@@ -485,11 +520,19 @@ pub fn run<S: Source>(src: &mut S, ctx: &Ctx<'_>) -> Result<(Report, SealRecord)
         let mut drifted = false;
         src.live_rows(spec, &mut |row| {
             tick(Count::RowVisit);
-            acc = acc_add(&acc, &acc_term(t, &row.key, &row.digest));
             let latest = tr.keys.get_mut(row.key.as_slice()).map(|k| {
                 k.seen_live = true;
                 &k.latest
             });
+            // Select the v1 digest when the row's latest attestation was
+            // written under FORMAT_VERSION = 1 (backward-compat), else v2.
+            let effective_digest = match latest {
+                Some(l) if l.format_version == FORMAT_VERSION_V1 => {
+                    row.v1_digest.unwrap_or(row.digest)
+                }
+                _ => row.digest,
+            };
+            acc = acc_add(&acc, &acc_term(t, &row.key, &effective_digest));
             if let Some(attested) = latest
                 .filter(|l| !l.delete)
                 .and_then(|l| l.row_digest.as_deref())
@@ -499,7 +542,7 @@ pub fn run<S: Source>(src: &mut S, ctx: &Ctx<'_>) -> Result<(Report, SealRecord)
             }
             let line = match latest {
                 Some(l) if l.delete => format!("{t}: live row has a delete as latest attestation"),
-                Some(l) if l.row_digest.as_deref() == Some(&row.digest[..]) => {
+                Some(l) if l.row_digest.as_deref() == Some(&effective_digest[..]) => {
                     verdict.verified += 1;
                     return;
                 }
@@ -585,15 +628,21 @@ pub struct SliceSource<'a> {
     others: Vec<&'a Attestation>,
     buckets: Vec<Vec<&'a Attestation>>,
     live: Vec<Vec<&'a LiveRow>>,
-    /// Per table, the non-cutover attestations by (row key, seq), built on
-    /// the first out-of-order chain.
     chains: Vec<Option<Vec<&'a Attestation>>>,
+    skip_sqlite_only: bool,
 }
 
 impl<'a> SliceSource<'a> {
     /// Bucket `input` by table (stable, so equal table sequences keep their
     /// input order).
+    #[must_use]
     pub fn new(input: &'a VerifyInput<'a>) -> Self {
+        Self::with_backend(input, false)
+    }
+
+    /// Bucket `input` by table, optionally skipping SQLite-only tables.
+    #[must_use]
+    pub fn with_backend(input: &'a VerifyInput<'a>, skip_sqlite_only: bool) -> Self {
         let index: HashMap<&str, usize> = TABLES
             .iter()
             .enumerate()
@@ -625,6 +674,7 @@ impl<'a> SliceSource<'a> {
             buckets,
             live,
             chains: TABLES.iter().map(|_| None).collect(),
+            skip_sqlite_only,
         }
     }
 
@@ -635,6 +685,10 @@ impl<'a> SliceSource<'a> {
 
 impl Source for SliceSource<'_> {
     type Error = std::convert::Infallible;
+
+    fn skip_sqlite_only(&self) -> bool {
+        self.skip_sqlite_only
+    }
 
     fn other_atts(&mut self, f: &mut dyn FnMut(&Attestation)) -> Result<(), Self::Error> {
         for a in &self.others {

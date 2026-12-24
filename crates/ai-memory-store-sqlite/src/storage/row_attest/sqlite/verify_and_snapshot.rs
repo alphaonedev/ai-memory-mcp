@@ -15,7 +15,7 @@ use crate::storage::row_attest::anchor::{AnchorLoad, TrustAnchor};
 use crate::storage::row_attest::seal::{self, SealRecord, SealState};
 use crate::storage::row_attest::{
     Attestation, CanonicalRow, Cell, LiveRow, Op, Outcome, Report, STORE_ROW_TABLE, TABLES,
-    TableSpec, ZERO_DIGEST, encode_key, memory_id_of_key, row_digest,
+    TableSpec, ZERO_DIGEST, encode_key, memory_id_of_key, row_digest, v1_row_digest_from_v2_cells,
 };
 
 /// #10112 (R-10) — advance the anchored seal strictly under `anchor_dir` after
@@ -295,10 +295,12 @@ impl crate::storage::row_attest::stream::Source for SqliteSource<'_> {
                     ZERO_DIGEST
                 }
             };
+            let v1_digest = v1_row_digest_from_v2_cells(spec, cells);
             f(&LiveRow {
                 table: spec.table.to_string(),
                 key: encode_key(spec, cells),
                 digest,
+                v1_digest,
             });
         })
     }
