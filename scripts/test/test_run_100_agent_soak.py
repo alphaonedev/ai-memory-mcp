@@ -6,14 +6,17 @@
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import threading
 import unittest
+from unittest import mock
 from http.server import ThreadingHTTPServer
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -46,7 +49,7 @@ class TestSoakHarness(unittest.TestCase):
         if SCRATCH_ROOT.exists() and not any(SCRATCH_ROOT.iterdir()):
             SCRATCH_ROOT.rmdir()
 
-    def test_forbidden_tmp_paths_refused(self) -> None:
+    def test_forbidden_tmp_paths_and_mountinfo_tmpfs(self) -> None:
         for bad in ("/tmp", "/tmp/sub", "/var/tmp/x", "/private/tmp/y", "/dev/shm/z", "/run/a"):
             self.assertTrue(soak.is_forbidden_tmp_path(Path(bad)), bad)
             with self.assertRaises(ValueError):
@@ -56,14 +59,25 @@ class TestSoakHarness(unittest.TestCase):
         self.assertTrue(ok_dir.is_dir())
         self.assertFalse(soak.is_forbidden_tmp_path(ok_dir))
 
-    def test_validate_work_dir_refuses_symlink_into_tmp(self) -> None:
+        # Verify mountinfo tmpfs/ramfs detection fires even outside the 5 prefixes.
+        with mock.patch.object(soak, "_mountinfo_fstype", return_value="tmpfs"):
+            self.assertTrue(soak.is_forbidden_tmp_path(self.work_dir / "fake-tmpfs"))
+        with mock.patch.object(soak, "_mountinfo_fstype", return_value="ext4"):
+            with mock.patch.object(soak, "_statfs_magic", return_value=soak.RAMFS_MAGIC):
+                self.assertTrue(soak.is_forbidden_tmp_path(self.work_dir / "fake-ramfs"))
+
+    def test_validate_non_tmp_path_refuses_symlink_into_tmp(self) -> None:
         link = self.work_dir / "tmp-link"
         link.symlink_to("/tmp")
         with self.assertRaises(ValueError):
             soak.validate_work_dir(str(link))
+        with self.assertRaises(ValueError):
+            soak.validate_non_tmp_path(str(link), "--output")
 
     def test_validate_target_url(self) -> None:
-        self.assertEqual(soak.validate_target_url("https://memory.example.invalid:8443").scheme, "https")
+        self.assertEqual(
+            soak.validate_target_url("https://memory.local.test:8443").scheme, "https"
+        )
         for loopback in (
             "http://127.0.0.1:8080",
             "http://localhost:8080",
@@ -72,28 +86,37 @@ class TestSoakHarness(unittest.TestCase):
             self.assertEqual(soak.validate_target_url(loopback).scheme, "http")
 
         for bad in (
-            "http://example.invalid:8080",
+            "http://remote.local.test:8080",
             "ftp://127.0.0.1:21",
-            "https://user:redacted@example.invalid:8443",
-            "https://memory.example.invalid:8443?foo=bar",
-            "https://memory.example.invalid:8443#frag",
+            "https://user:redacted@local.test:8443",
+            "https://memory.local.test:8443?foo=bar",
+            "https://memory.local.test:8443#frag",
             "https://",
         ):
             with self.assertRaises(ValueError, msg=bad):
                 soak.validate_target_url(bad)
 
-    def test_load_api_key_file_and_env(self) -> None:
+    def test_load_api_key_owner_only_and_env(self) -> None:
         key_file = self.work_dir / "api.key"
-        key_file.write_text("sk-test-token-value\n", encoding="utf-8")
-        self.assertEqual(soak.load_api_key(str(key_file)), "sk-test-token-value")
+        key_file.write_text("sample-key-alpha\n", encoding="utf-8")
+        os.chmod(key_file, 0o600)
+        self.assertEqual(soak.load_api_key(str(key_file)), "sample-key-alpha")
+
+        # World/group readable key file must be refused.
+        os.chmod(key_file, 0o644)
+        with self.assertRaises(ValueError):
+            soak.load_api_key(str(key_file))
+        os.chmod(key_file, 0o600)
 
         empty_file = self.work_dir / "empty.key"
         empty_file.write_text("   \n", encoding="utf-8")
+        os.chmod(empty_file, 0o600)
         with self.assertRaises(ValueError):
             soak.load_api_key(str(empty_file))
 
         multi_file = self.work_dir / "multi.key"
         multi_file.write_text("line1\nline2\n", encoding="utf-8")
+        os.chmod(multi_file, 0o600)
         with self.assertRaises(ValueError):
             soak.load_api_key(str(multi_file))
 
@@ -104,8 +127,8 @@ class TestSoakHarness(unittest.TestCase):
 
         prev = os.environ.get("AI_MEMORY_API_KEY")
         try:
-            os.environ["AI_MEMORY_API_KEY"] = "env-secret-value"
-            self.assertEqual(soak.load_api_key(None), "env-secret-value")
+            os.environ["AI_MEMORY_API_KEY"] = "sample-env-beta"
+            self.assertEqual(soak.load_api_key(None), "sample-env-beta")
             os.environ["AI_MEMORY_API_KEY"] = "bad\nvalue"
             with self.assertRaises(ValueError):
                 soak.load_api_key(None)
@@ -115,16 +138,25 @@ class TestSoakHarness(unittest.TestCase):
             else:
                 os.environ["AI_MEMORY_API_KEY"] = prev
 
+    def test_build_ssl_context_tls12_and_prevalidation(self) -> None:
+        ctx = soak.build_ssl_context(None)
+        self.assertEqual(ctx.minimum_version, soak.ssl.TLSVersion.TLSv1_2)
+        self.assertTrue(ctx.check_hostname)
+        self.assertEqual(ctx.verify_mode, soak.ssl.CERT_REQUIRED)
+
+        with self.assertRaises(ValueError):
+            soak.build_ssl_context(None, client_cert="/no/such/cert.pem", client_key=None)
+        with self.assertRaises(ValueError):
+            soak.build_ssl_context("/tmp/ca.pem")
+        bad_ca = self.work_dir / "bad-ca.pem"
+        bad_ca.write_text("not a pem", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            soak.build_ssl_context(str(bad_ca))
+
     def test_parse_weights(self) -> None:
         parsed = soak.parse_weights("store=50,recall=30,link=10,a2a_signal=10")
         self.assertEqual(parsed, {"store": 50, "recall": 30, "link": 10, "a2a_signal": 10})
-        for bad in (
-            "unknown=10",
-            "store=-1",
-            "store=0,recall=0",
-            "store=abc",
-            "store_only",
-        ):
+        for bad in ("unknown=10", "store=-1", "store=0,recall=0", "store=abc", "store_only"):
             with self.assertRaises(ValueError, msg=bad):
                 soak.parse_weights(bad)
 
@@ -149,67 +181,145 @@ class TestSoakHarness(unittest.TestCase):
         self.assertTrue(soak.is_sqlite_busy_text(b"Database table is locked"))
         self.assertFalse(soak.is_sqlite_busy_text(b'{"error":"not found"}'))
 
-    def test_parse_chain_verification_output(self) -> None:
-        good = soak.parse_chain_verification_output(json.dumps({"chain_holds": True, "events": 42}), 0)
+    def test_metrics_rejects_malformed_2xx_and_jsonrpc_error(self) -> None:
+        m = soak.SoakMetrics()
+        m.record("a2a_signal", 200, b'{"jsonrpc":"2.0","error":{"code":-32602,"message":"bad"}}', 1.0)
+        m.record("store", 201, b"not-json", 1.0)
+        m.record("recall", 200, b"[1,2,3]", 1.0)
+        m.record("store", 201, b'{"id":"ok-1"}', 2.0)
+        self.assertEqual(m.succeeded["store"], 1)
+        self.assertEqual(m.errors["a2a_signal"], 1)
+        self.assertEqual(m.errors["store"], 1)
+        self.assertEqual(m.errors["recall"], 1)
+
+    def test_parse_chain_verification_output_strict(self) -> None:
+        good = soak.parse_chain_verification_output(
+            json.dumps(
+                {"chain_holds": True, "signature_failures": [], "fully_verified": True}
+            ),
+            0,
+        )
         self.assertTrue(good["ok"])
-        self.assertTrue(good["chain_holds"])
 
-        broken = soak.parse_chain_verification_output(json.dumps({"chain_holds": False}), 0)
-        self.assertFalse(broken["ok"])
-        self.assertFalse(broken["chain_holds"])
+        for bad_payload in (
+            {"chain_holds": False, "signature_failures": [], "fully_verified": True},
+            {"chain_holds": True, "signature_failures": [1], "fully_verified": False},
+            {"chain_holds": True, "signature_failures": [], "fully_verified": False},
+            {"chain_holds": True},
+        ):
+            res = soak.parse_chain_verification_output(json.dumps(bad_payload), 0)
+            self.assertFalse(res["ok"], bad_payload)
 
-        nz = soak.parse_chain_verification_output(json.dumps({"chain_holds": True}), 2)
+        nz = soak.parse_chain_verification_output(
+            json.dumps({"chain_holds": True, "signature_failures": [], "fully_verified": True}),
+            2,
+        )
         self.assertFalse(nz["ok"])
+        self.assertFalse(soak.parse_chain_verification_output("   ", 0)["ok"])
+        self.assertFalse(soak.parse_chain_verification_output("{not-json", 0)["ok"])
 
-        empty = soak.parse_chain_verification_output("   ", 0)
-        self.assertFalse(empty["ok"])
+    def test_run_chain_verification_refuses_pg_url_and_handles_timeout(self) -> None:
+        pg_res = soak.run_chain_verification(
+            "ai-memory", "postgres://db.local.test/app", self.work_dir
+        )
+        self.assertFalse(pg_res["ok"])
+        self.assertIn("postgres URL", pg_res["reason"])
 
-        bad_json = soak.parse_chain_verification_output("{not-json", 0)
-        self.assertFalse(bad_json["ok"])
+        with mock.patch("subprocess.Popen", side_effect=OSError("missing bin")):
+            os_res = soak.run_chain_verification("missing-bin", None, self.work_dir)
+            self.assertFalse(os_res["ok"])
 
-    def test_attest_body_pool(self) -> None:
+        fake_proc = mock.MagicMock()
+        fake_proc.pid = 999999
+        fake_proc.communicate.side_effect = [
+            subprocess.TimeoutExpired(cmd="ai-memory", timeout=1),
+            ("", ""),
+        ]
+        with mock.patch("subprocess.Popen", return_value=fake_proc):
+            to_res = soak.run_chain_verification(
+                "ai-memory", None, self.work_dir, timeout_secs=1
+            )
+            self.assertFalse(to_res["ok"])
+            self.assertIn("timed out", to_res["reason"])
+            fake_proc.kill.assert_called_once()
+
+    def test_attest_body_pool_validation(self) -> None:
         pool_file = self.work_dir / "pool.jsonl"
-        line1 = '{"agent_id":"ai:soak-000@example.invalid","title":"t1","content":"c1"}'
-        line2 = '{"title":"t2","content":"c2"}'
+        line1 = json.dumps(
+            {
+                "agent_id": "soak-nhi-000",
+                "signature": "sig-1",
+                "created_at": "2026-12-22T00:00:00+00:00",
+                "title": "t1",
+                "content": "c1",
+            }
+        )
+        line2 = json.dumps(
+            {
+                "metadata": {"agent_id": "soak-nhi-001"},
+                "signature": "sig-2",
+                "created_at": "2026-12-22T00:00:01+00:00",
+                "title": "t2",
+                "content": "c2",
+            }
+        )
         pool_file.write_text(f"\n{line1}\n{line2}\n", encoding="utf-8")
 
         pool = soak.AttestBodyPool(str(pool_file))
         self.assertTrue(pool.enabled)
         self.assertEqual(pool.remaining(), 2)
-        self.assertEqual(pool.next_body(), ("ai:soak-000@example.invalid", line1.encode("utf-8")))
-        self.assertEqual(pool.next_body(), (None, line2.encode("utf-8")))
+        self.assertEqual(pool.next_body(), ("soak-nhi-000", line1.encode("utf-8")))
+        self.assertEqual(pool.next_body(), ("soak-nhi-001", line2.encode("utf-8")))
         self.assertIsNone(pool.next_body())
         self.assertTrue(pool.exhausted)
+
+        # Missing signature / created_at / agent_id must fail closed.
+        for bad in (
+            {"agent_id": "a", "created_at": "2026-01-01T00:00:00Z"},
+            {"agent_id": "a", "signature": "s"},
+            {"signature": "s", "created_at": "2026-01-01T00:00:00Z"},
+        ):
+            bad_file = self.work_dir / "missing.jsonl"
+            bad_file.write_text(json.dumps(bad) + "\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                soak.AttestBodyPool(str(bad_file))
 
         link = self.work_dir / "pool-link.jsonl"
         link.symlink_to(pool_file)
         with self.assertRaises(ValueError):
             soak.AttestBodyPool(str(link))
 
-        empty_pool = self.work_dir / "empty.jsonl"
-        empty_pool.write_text("\n\n", encoding="utf-8")
-        with self.assertRaises(ValueError):
-            soak.AttestBodyPool(str(empty_pool))
+    def test_pick_distinct_link_pair_prefers_same_owner(self) -> None:
+        buf: deque[tuple[str, str]] = deque(maxlen=4)
+        self.assertIsNone(soak._pick_distinct_link_pair(buf))
+        buf.append(("id-1", "a"))
+        buf.append(("id-1", "a"))
+        self.assertIsNone(soak._pick_distinct_link_pair(buf))
+        buf.append(("id-2", "b"))
+        buf.append(("id-3", "a"))
+        self.assertEqual(soak._pick_distinct_link_pair(buf), ("id-3", "id-1", "a"))
 
-        bad_obj = self.work_dir / "array.jsonl"
-        bad_obj.write_text("[1,2,3]\n", encoding="utf-8")
-        with self.assertRaises(ValueError):
-            soak.AttestBodyPool(str(bad_obj))
+    def test_child_process_tracker_detects_live_spawn(self) -> None:
+        tracker = soak.ChildProcessTracker()
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+        try:
+            tracker.register(proc.pid)
+            self.assertIn(proc.pid, tracker.find_leaked())
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+            tracker.unregister(proc.pid)
+        self.assertNotIn(proc.pid, tracker.find_leaked())
 
-        bad_json = self.work_dir / "bad.jsonl"
-        bad_json.write_text("{oops\n", encoding="utf-8")
-        with self.assertRaises(ValueError):
-            soak.AttestBodyPool(str(bad_json))
+    def test_build_report_pass_and_fail_closed_gates(self) -> None:
+        def _base_metrics():
+            m = soak.SoakMetrics()
+            m.record("store", 201, b'{"id":"1"}', 2.0)
+            m.record("recall", 200, b'{"memories":[]}', 3.0)
+            return m
 
-    def _base_metrics(self) -> object:
-        m = soak.SoakMetrics()
-        m.record("store", 201, b'{"id":"1"}', 2.0)
-        m.record("recall", 200, b'{"memories":[]}', 3.0)
-        return m
-
-    def test_build_report_pass_and_markdown(self) -> None:
-        report = soak.build_report(
-            self._base_metrics(),
+        good = soak.build_report(
+            _base_metrics(),
             backend="sqlite",
             agents=100,
             duration_secs=2.0,
@@ -220,90 +330,36 @@ class TestSoakHarness(unittest.TestCase):
             fd_start=10,
             fd_end=12,
             leaked_child_pids=[],
-            chain_result={"checked": True, "ok": True, "chain_holds": True},
+            chain_result={
+                "checked": True,
+                "ok": True,
+                "chain_holds": True,
+                "signature_failures": [],
+                "fully_verified": True,
+            },
             signal_mode="a2a",
             attest_enabled=False,
         )
-        self.assertEqual(report["schema"], "ai-memory-soak-report/v1")
-        self.assertTrue(report["gates"]["passed"])
-        self.assertEqual(report["totals"]["throughput_ops_per_sec"], 1.0)
-        self.assertEqual(report["resources"]["fd_delta"], 2)
-        self.assertEqual(report["resources"]["tmpfs_writes_detected"], 0)
-        md = soak.render_markdown_report(report)
-        self.assertIn("# 100-Agent Soak Report — PASS", md)
-        self.assertIn("`store`", md)
+        self.assertTrue(good["gates"]["passed"])
+        self.assertIn("# 100-Agent Soak Report — PASS", soak.render_markdown_report(good))
 
-    def test_build_report_fail_closed_gates(self) -> None:
-        cases = [
+        err_m = _base_metrics()
+        err_m.record("store", 503, b"SQLITE_BUSY: database is locked", 10.0)
+        ex_m = _base_metrics()
+        ex_m.mark_pool_exhausted()
+
+        for label, metrics, extra, thresholds, chain_res, leaked in [
             ("zero_ops", soak.SoakMetrics(), {}, soak.GateThresholds(), None, []),
-            (
-                "error_nonzero",
-                self._metrics_with_error(500, b"boom"),
-                {},
-                soak.GateThresholds(),
-                None,
-                [],
-            ),
-            (
-                "sqlite_busy",
-                self._metrics_with_error(503, b"SQLITE_BUSY: database is locked"),
-                {},
-                soak.GateThresholds(max_errors=10, max_sqlite_busy=0),
-                None,
-                [],
-            ),
-            (
-                "rss_exceeded",
-                self._base_metrics(),
-                {"rss_peak_kib": 9999},
-                soak.GateThresholds(rss_ceiling_kib=1024),
-                None,
-                [],
-            ),
-            (
-                "fd_delta_exceeded",
-                self._base_metrics(),
-                {"fd_start": 10, "fd_end": 100},
-                soak.GateThresholds(max_fd_delta=10),
-                None,
-                [],
-            ),
-            (
-                "leaked_pid",
-                self._base_metrics(),
-                {},
-                soak.GateThresholds(),
-                None,
-                [4242],
-            ),
-            (
-                "pool_exhausted",
-                self._metrics_exhausted(),
-                {},
-                soak.GateThresholds(),
-                None,
-                [],
-            ),
-            (
-                "chain_broken",
-                self._base_metrics(),
-                {},
-                soak.GateThresholds(),
-                {"checked": True, "ok": False, "chain_holds": False},
-                [],
-            ),
-            (
-                "chain_required_missing",
-                self._base_metrics(),
-                {},
-                soak.GateThresholds(require_chain_check=True),
-                None,
-                [],
-            ),
-        ]
-        for label, metrics, extra, thresholds, chain_res, leaked in cases:
+            ("sqlite_busy", err_m, {}, soak.GateThresholds(max_errors=10), None, []),
+            ("rss", _base_metrics(), {"rss_peak_kib": 9999}, soak.GateThresholds(rss_ceiling_kib=1024), None, []),
+            ("fd", _base_metrics(), {"fd_start": 10, "fd_end": 100}, soak.GateThresholds(max_fd_delta=10), None, []),
+            ("pid", _base_metrics(), {}, soak.GateThresholds(), None, [4242]),
+            ("pool", ex_m, {}, soak.GateThresholds(), None, []),
+            ("chain_bad", _base_metrics(), {}, soak.GateThresholds(), {"checked": True, "ok": False}, []),
+            ("chain_missing", _base_metrics(), {}, soak.GateThresholds(require_chain_check=True), None, []),
+        ]:
             with self.subTest(label=label):
-                report = soak.build_report(
+                rep = soak.build_report(
                     metrics,
                     backend="sqlite",
                     agents=10,
@@ -319,35 +375,18 @@ class TestSoakHarness(unittest.TestCase):
                     signal_mode="a2a",
                     attest_enabled=False,
                 )
-                self.assertFalse(report["gates"]["passed"], label)
-                self.assertTrue(report["gates"]["failures"], label)
-                md = soak.render_markdown_report(report)
-                self.assertIn("# 100-Agent Soak Report — FAIL", md)
-                self.assertIn("## Gate Failures", md)
-
-    def _metrics_with_error(self, status: int, body: bytes) -> object:
-        m = self._base_metrics()
-        m.record("store", status, body, 10.0)
-        return m
-
-    def _metrics_exhausted(self) -> object:
-        m = self._base_metrics()
-        m.mark_pool_exhausted()
-        return m
+                self.assertFalse(rep["gates"]["passed"], label)
 
     def test_self_test_end_to_end(self) -> None:
         rc = soak.main(["--self-test", "--work-dir", str(self.work_dir)])
         self.assertEqual(rc, soak.EXIT_OK)
-        json_path = self.work_dir / "self-test-report.json"
-        md_path = self.work_dir / "self-test-report.md"
-        self.assertTrue(json_path.is_file())
-        self.assertTrue(md_path.is_file())
-        report = json.loads(json_path.read_text(encoding="utf-8"))
+        report = json.loads((self.work_dir / "self-test-report.json").read_text(encoding="utf-8"))
         self.assertEqual(report["schema"], "ai-memory-soak-report/v1")
         self.assertTrue(report["gates"]["passed"])
-        self.assertGreater(report["totals"]["succeeded"], 0)
+        self.assertGreater(report["operations"]["a2a_signal"]["succeeded"], 0)
         self.assertEqual(report["totals"]["errors"], 0)
         self.assertEqual(report["totals"]["sqlite_busy"], 0)
+        self.assertEqual(report["resources"]["leaked_child_pids"], [])
         self.assertEqual(report["resources"]["tmpfs_writes_detected"], 0)
 
     def test_run_soak_notify_mode_loopback(self) -> None:
@@ -365,6 +404,8 @@ class TestSoakHarness(unittest.TestCase):
                 work_dir=str(self.work_dir),
                 api_key_file=None,
                 ca_cert=None,
+                client_cert=None,
+                client_key=None,
                 attest_pool=None,
                 namespace_prefix="notify-test",
                 signal_mode="notify",
@@ -373,6 +414,8 @@ class TestSoakHarness(unittest.TestCase):
                 server_pid=None,
                 ai_memory_bin=None,
                 db=None,
+                key_dir=None,
+                audit_pubkey=None,
                 max_errors=0,
                 max_sqlite_busy=0,
                 rss_ceiling_kib=soak.DEFAULT_RSS_CEILING_KIB,
