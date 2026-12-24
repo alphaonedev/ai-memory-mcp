@@ -107,10 +107,10 @@ tr:last-child td{border-bottom:none}
 
 <nav class="topnav">
   <div class="inner">
-    <a class="home-link" href="./">ai-memory <span style="opacity:.5">&#x25B8; What's New in v1.0.2 (Patch 2), v1.0.1 &amp; v1.0.0 GA</span></a>
+    <a class="home-link" href="./">ai-memory <span style="opacity:.5">&#x25B8; What's New in v1.0.3 (Patch 3), v1.0.2, v1.0.1 &amp; v1.0.0 GA</span></a>
     <div class="links">
       <a href="./">Home</a>
-      <a href="whats-new-v10.html" class="active">What's New (v1.0.2)</a>
+      <a href="whats-new-v10.html" class="active">What's New (v1.0.3)</a>
       <a href="north-star-moonshot.html">North Star &amp; Moonshot</a>
       <a href="at-a-glance.html">Atlas</a>
       <a href="configuration.html">config.toml</a>
@@ -125,15 +125,15 @@ tr:last-child td{border-bottom:none}
 
 <header class="hero">
   <div class="container">
-    <span class="eyebrow">Current Release &middot; v1.0.2 (Patch 2) &middot; Released 2026-12-18</span>
-    <h1>What's New in <span class="a">ai-memory v1.0.2 (Patch 2)</span>, v1.0.1 &amp; v1.0.0 GA</h1>
-    <p class="tagline"><strong>v1.0.2 (Patch 2, <code>384c42425</code>)</strong> ships as a zero-migration drop-in over <strong>v1.0.1</strong> &amp; <strong>v1.0.0 GA</strong> (schema <code>v109</code>) — delivering PostgreSQL 19.0 <code>UNNEST</code> <code>store_batch</code> (<strong>1.77&times;</strong>), recursive CTE <code>find_paths</code> (<strong>3.44&times;</strong>), parallel <code>FTS || ANN</code> hybrid recall (<strong>1.31&times;</strong>), batched <code>get_batch</code> (<strong>1.39&times;</strong>), SQLite concurrent WAL read pooling, the <strong>190.9&times;</strong> linear <code>count_tokens_cl100k_linear</code> O(L&sup2;) DoS fix, bounded LRU/<code>Arc</code> memory, and <strong>92.72%</strong> global line coverage across <strong>708/708</strong> per-module floors.</p>
+    <span class="eyebrow">Current Release &middot; v1.0.3 (Patch 3) &middot; Released 2026-12-23</span>
+    <h1>What's New in <span class="a">ai-memory v1.0.3 (Patch 3)</span>, v1.0.2, v1.0.1 &amp; v1.0.0 GA</h1>
+    <p class="tagline"><strong>v1.0.3 (Patch 3, <code>95d65e029</code>)</strong> ships as a zero-migration drop-in over <strong>v1.0.2</strong>, <strong>v1.0.1</strong> &amp; <strong>v1.0.0 GA</strong> (schema <code>v109</code>) — completing the <strong>14-crate acyclic Rust workspace</strong> (<code>629 &rarr; 0</code> upward edges, all <strong>14/14 crates published on crates.io</strong>), certified <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0</strong>, detached 3-continent quorum straggler drain (<code>9/9</code> fleet <code>record-stop</code> across <code>nyc1</code>/<code>ams3</code>/<code>sgp1</code>), <strong>18 A2A &amp; hygiene fixes</strong>, <strong>180/180</strong> per-module line coverage &ge;90%, and <strong>5/5 GA Trust Standards + AI NHI Existence-Bet CERTIFIED YES</strong>.</p>
     <div class="pills">
       <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
-      <a class="pill hi" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.2">v1.0.2 (Patch 2) RELEASED &middot; 384c42425</a>
-      <span class="pill hi">Zero Schema Migration (v109) &middot; 92.72% Line Cov (708/708)</span>
-      <span class="pill hi">190.9&times; O(L&sup2;) Token DoS Fix &middot; PG 19 CTE 3.44&times; &middot; UNNEST 1.77&times;</span>
-      <span class="pill">5-Min 8-Agent Soak: 96,765 Ops / 0 Errors</span>
+      <a class="pill hi" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.3">v1.0.3 (Patch 3) RELEASED &middot; 95d65e029</a>
+      <span class="pill hi">14-Crate Acyclic Workspace (14/14 crates.io) &middot; 0 Upward Edges</span>
+      <span class="pill hi">5/5 GA Trust Standards &middot; AI NHI Existence-Bet Certified YES</span>
+      <span class="pill">15-Droplet 3-Continent DO V&amp;V: 6,951/6,951 Ops (0.00% Err)</span>
       <span class="pill">32/32 asi-hard Knobs &middot; 25 EF Checks &middot; 43/43 CI Gates</span>
       <span class="pill">106 Full / 7 Core MCP Tools</span>
       <span class="pill">111 HTTP Routes / 97 Paths (84/97 PG)</span>
@@ -141,15 +141,37 @@ tr:last-child td{border-bottom:none}
       <span class="pill">Rust 1.100.1 (MSRV 1.98)</span>
     </div>
     <div class="cta-row">
-      <a class="btn primary" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.2">Download v1.0.2 (Patch 2)</a>
-      <a class="btn teal" href="benchmarks.html">v1.0.2 Bare-Metal Benchmarks</a>
+      <a class="btn primary" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.3">Download v1.0.3 (Patch 3)</a>
+      <a class="btn teal" href="ai-memory-atomic-to-molecular.html">Atomic-to-Molecular Atlas (v2)</a>
+      <a class="btn" href="unbounded-continuity.html">Unbounded Continuity</a>
+      <a class="btn" href="benchmarks.html">Bare-Metal Benchmarks</a>
       <a class="btn" href="enterprise-federation-pg19.html">Enterprise Federation PG 19 Guide</a>
       <a class="btn" href="singleton-mcp-sqlite.html">Singleton MCP SQLite Guide</a>
-      <a class="btn" href="configuration.html">Complete config.toml Reference</a>
-      <a class="btn" href="whats-new-v09.html">Prior Release: v0.9.0 Archive</a>
     </div>
   </div>
 </header>
+
+<section id="v103-patch3">
+  <div class="container">
+    <span class="eyebrow">Patch 3 Release &middot; 2026-12-23 &middot; Commit 95d65e029</span>
+    <h2>v1.0.3 (Patch 3) Highlights &mdash; 14-Crate Workspace, 3-Continent V&amp;V &amp; 5/5 GA Certification</h2>
+    <p class="lede">Published on <strong>2026-12-23</strong> at signed tag <a href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.3"><code>v1.0.3</code></a> (Commit A <code>95d65e029</code>, <code>#9941</code> SSH-signed Commit B by <code>ai-nhi:alphaonedev</code>), Patch 3 is a zero-migration drop-in on schema <code>v109</code> live across all 7 channels: GitHub Releases (23 signed assets), crates.io (all 14/14 workspace crates), GHCR Docker (<code>ghcr.io/alphaonedev/ai-memory:1.0.3</code>), Homebrew, Fedora COPR, PyPI (<code>ai-memory-mcp==1.0.3</code>), and npm (<code>@alphaone/ai-memory@1.0.3</code>).</p>
+    <div class="grid-3">
+      <div class="card vital">
+        <h3>14-Crate Acyclic Workspace (<code>#10749</code>)</h3>
+        <p>Decomposed the monolith into 14 publishable crates (<code>L0 &rarr; L5</code>, <code>629 &rarr; 0</code> upward edges, <code>14/14</code> live on crates.io) with <code>180/180</code> per-module line coverage &ge;90% and Rust <code>1.100.1</code> standardization.</p>
+      </div>
+      <div class="card">
+        <h3>3-Continent Fleet Control Fix (<code>rewind_intent.rs</code>)</h3>
+        <p>Caught live during 15-droplet DigitalOcean V&amp;V: replaced post-quorum <code>JoinSet</code> drop with detached straggler drain — verified <code>9/9</code> peers engaging &amp; lifting <code>fleet record-stop</code> across <code>nyc1</code>/<code>ams3</code>/<code>sgp1</code>, <code>6,951/6,951</code> ops (<code>0.00%</code> err) up to 1,000 NHIs, and <code>9/9</code> live CA rotation.</p>
+      </div>
+      <div class="card">
+        <h3>PG 19.0 Tier + 18 A2A &amp; CI Gains</h3>
+        <p>Certified PostgreSQL <code>19.0</code> + Apache AGE <code>1.7.0</code> + <code>pgvector 1.0.0</code>, 18 A2A protocol/hygiene fixes, scoped <code>PgTestPool</code> eliminating 4,500+ redundant test resets, and bare-metal Linux + Apple Silicon macOS dogfooding 100% PASS.</p>
+      </div>
+    </div>
+  </div>
+</section>
 
 <section id="v102-patch2" class="alt">
   <div class="container">
