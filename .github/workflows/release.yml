@@ -994,6 +994,7 @@ jobs:
         if: github.event.inputs.dry_run == 'false'
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          RELEASE_TAG: ${{ github.event.inputs.tag }}
         run: |
           set -euo pipefail
           # #2895 — `--locked` (build the crates against the COMMITTED Cargo.lock)
@@ -1001,38 +1002,67 @@ jobs:
           # tree is already clean; `--allow-dirty` only ever masked a tree that
           # DIVERGED from the committed source, which is exactly what a
           # supply-chain gate must not paper over on the publish path.
-          # Stage B multi-crate workspace publish: crates.io enforces a burst-5 +
-          # 1-per-10min new-crate rate limit (HTTP 429) on initial creation of
-          # brand-new crates; retry cleanly after the cooldown while capping
-          # non-429 transient failures at 3 attempts.
-          transient_failures=0
-          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18; do
-            if output=$(cargo publish --workspace --locked 2>&1); then
-              echo "::notice::crates.io publish succeeded on attempt $attempt"
-              echo "$output" | tail -20
-              exit 0
-            fi
-            echo "$output" | tail -30
-            if echo "$output" | grep -qiE "status 429|too many new crates|Please try again after"; then
-              echo "::warning::crates.io new-crate rate limit hit — waiting 615s before resuming workspace publish"
-              sleep 615
+          # Stage B multi-crate workspace publish: publish each crate in strict
+          # topological L0->L5 order so an already-published earlier crate never
+          # aborts remaining crates after a 429 cooldown resume.
+          ver="${RELEASE_TAG#v}"
+          crates=(
+            ai-memory-mcp-core
+            ai-memory-a2a
+            ai-memory-ffi
+            ai-memory-test-support
+            ai-memory-security
+            ai-memory-ml
+            ai-memory-sal
+            ai-memory-store-sqlite
+            ai-memory-store-postgres
+            ai-memory-federation
+            ai-memory-engine
+            ai-memory-mcp
+            ai-memory-http
+            ai-memory
+          )
+          for pkg in "${crates[@]}"; do
+            if curl -sf -H "User-Agent: ai-memory-release" \
+              "https://crates.io/api/v1/crates/${pkg}/${ver}" >/dev/null 2>&1; then
+              echo "::notice::crates.io: ${pkg}@${ver} already live — skipping"
               continue
             fi
-            if echo "$output" | grep -q "already exists\|crate version .* is already uploaded"; then
-              echo "::notice::crates.io: version already published (idempotent no-op)"
-              exit 0
+            transient_failures=0
+            published=0
+            for attempt in 1 2 3 4 5 6; do
+              if output=$(cargo publish -p "$pkg" --locked 2>&1); then
+                echo "::notice::crates.io: published ${pkg}@${ver} on attempt ${attempt}"
+                echo "$output" | tail -15
+                published=1
+                break
+              fi
+              echo "$output" | tail -25
+              if echo "$output" | grep -q "already exists\|crate version .* is already uploaded"; then
+                echo "::notice::crates.io: ${pkg}@${ver} already published (idempotent)"
+                published=1
+                break
+              fi
+              if echo "$output" | grep -qiE "status 429|too many new crates|Please try again after"; then
+                echo "::warning::crates.io rate limit hit on ${pkg}@${ver} — waiting 615s before retry"
+                sleep 615
+                continue
+              fi
+              transient_failures=$((transient_failures + 1))
+              if [ "$transient_failures" -lt 3 ]; then
+                echo "::warning::crates.io publish of ${pkg}@${ver} failed (attempt ${attempt}) — retrying after 30s"
+                sleep 30
+                continue
+              fi
+              echo "::error::crates.io publish of ${pkg}@${ver} failed after 3 transient errors"
+              exit 1
+            done
+            if [ "$published" -ne 1 ]; then
+              echo "::error::crates.io publish of ${pkg}@${ver} exhausted retry attempts"
+              exit 1
             fi
-            transient_failures=$((transient_failures + 1))
-            if [ "$transient_failures" -lt 3 ]; then
-              echo "::warning::crates.io publish failed on attempt $attempt — retrying after 30s"
-              sleep 30
-              continue
-            fi
-            echo "::error::crates.io publish failed after 3 transient errors"
-            exit 1
           done
-          echo "::error::crates.io workspace publish exhausted all 18 attempts"
-          exit 1
+          echo "::notice::crates.io: all 14/14 workspace crates verified published at ${ver}"
 
   # --------------------------------------------------------------------
   # Homebrew tap formula update (stable releases only).
