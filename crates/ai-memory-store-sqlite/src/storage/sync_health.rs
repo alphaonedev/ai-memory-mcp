@@ -3,9 +3,36 @@
 
 use super::*;
 
-/// Checkpoint WAL for clean shutdown.
+/// Tracing target and message for incomplete WAL TRUNCATE checkpoints (#10830 SRE-P0-1).
+const T_SYNC_HEALTH: &str = "ai_memory::storage::sync_health";
+const M_WAL_CKPT_INCOMPLETE: &str =
+    "WAL TRUNCATE checkpoint incomplete (active reader or lock prevented full truncation)";
+
+/// Checkpoint WAL (`TRUNCATE`) for clean shutdown and verify completion.
+///
+/// Queries `(busy, log, checkpointed)` from `PRAGMA wal_checkpoint(TRUNCATE)`
+/// instead of discarding the result row via `pragma_update`. Returns an error
+/// (and emits a `WARN`) if `busy != 0 || checkpointed < log`, ensuring shutdown
+/// certification never falsely claims a clean checkpoint while active readers
+/// pin WAL frames. Non-WAL databases return `(0, -1, -1)`, which passes.
+///
+/// # Errors
+///
+/// Propagates any SQLite error or returns an error when WAL truncation is
+/// incomplete (`busy != 0 || checkpointed < log`).
 pub fn checkpoint(conn: &Connection) -> Result<()> {
-    conn.pragma_update(None, "wal_checkpoint", "TRUNCATE")?;
+    use anyhow::Context as _;
+    let (busy, log, checkpointed): (i64, i64, i64) = conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .context("PRAGMA wal_checkpoint(TRUNCATE) failed")?;
+    if busy != 0 || checkpointed < log {
+        tracing::warn!(target: T_SYNC_HEALTH, busy, log, checkpointed, "{M_WAL_CKPT_INCOMPLETE}");
+        anyhow::bail!(
+            "WAL TRUNCATE checkpoint incomplete (busy={busy}, log={log}, checkpointed={checkpointed})"
+        );
+    }
     Ok(())
 }
 
@@ -469,3 +496,71 @@ pub fn fts_integrity_check(conn: &Connection) -> Result<()> {
 // ---------------------------------------------------------------------------
 // Namespace standards
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod wal_checkpoint_10830_tests {
+    use super::*;
+
+    /// SRE-P0-1 (#10830): `checkpoint` must inspect `(busy, log, checkpointed)`
+    /// from `PRAGMA wal_checkpoint(TRUNCATE)` and return `Err` when an active
+    /// reader blocks WAL truncation (`busy != 0 || checkpointed < log`).
+    #[test]
+    fn checkpoint_errors_when_active_reader_blocks_wal_truncation_10830() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("temp db");
+        let writer = crate::storage::open(tmp.path()).expect("open writer");
+        let now = Utc::now().to_rfc3339();
+        writer
+            .execute(
+                "INSERT INTO memories \
+                 (id, tier, namespace, title, content, tags, priority, confidence, \
+                  source, access_count, created_at, updated_at, metadata, reflection_depth) \
+                 VALUES ('ckpt-1', 'mid', 'ns', 't', 'c', '[]', 5, 1.0, 's', 0, ?1, ?1, '{}', 0)",
+                params![now],
+            )
+            .expect("seed memory");
+
+        // Open a read-only connection and hold an active read transaction so
+        // SQLite cannot truncate the WAL while this reader holds a read-mark.
+        let reader = crate::storage::open_read_only(tmp.path()).expect("open reader");
+        reader
+            .execute_batch("BEGIN DEFERRED;")
+            .expect("begin read txn");
+        let count: i64 = reader
+            .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+            .expect("reader count");
+        assert_eq!(count, 1);
+
+        // Insert a second frame so the WAL has frames ahead of the reader's
+        // snapshot and TRUNCATE cannot complete.
+        writer
+            .execute(
+                "INSERT INTO memories \
+                 (id, tier, namespace, title, content, tags, priority, confidence, \
+                  source, access_count, created_at, updated_at, metadata, reflection_depth) \
+                 VALUES ('ckpt-2', 'mid', 'ns', 't2', 'c2', '[]', 5, 1.0, 's', 0, ?1, ?1, '{}', 0)",
+                params![now],
+            )
+            .expect("seed second memory");
+
+        let err = checkpoint(&writer)
+            .expect_err("checkpoint must fail when an active reader blocks WAL truncation");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("busy=") && msg.contains("log=") && msg.contains("checkpointed="),
+            "error must report (busy, log, checkpointed), got: {msg}"
+        );
+
+        // Once the reader ends its transaction, TRUNCATE must succeed cleanly.
+        reader.execute_batch("COMMIT;").expect("end read txn");
+        drop(reader);
+        checkpoint(&writer).expect("checkpoint must succeed after reader releases WAL");
+    }
+
+    /// Non-WAL (in-memory) DB returns `(0, -1, -1)` from `PRAGMA wal_checkpoint`;
+    /// `checkpoint` must treat `(busy=0, log=-1, checkpointed=-1)` as clean.
+    #[test]
+    fn checkpoint_succeeds_on_non_wal_in_memory_db_10830() {
+        let conn = crate::storage::open(std::path::Path::new(":memory:")).expect("open :memory:");
+        checkpoint(&conn).expect("in-memory non-WAL checkpoint must succeed");
+    }
+}

@@ -926,6 +926,13 @@ fn open_keyed(
 /// asked for whole-DB encryption via a passphrase (Wave-1 S1 / Wave-2 B3)
 /// — never silently persist plaintext while a passphrase is set.
 /// `AI_MEMORY_ENCRYPT_AT_REST` is app-level ChaCha and is allowed here.
+/// Tracing target and warning text for non-destructive SQLCipher legacy
+/// double-quoted key fallback (#10830 STD1-P1-5).
+#[cfg(feature = "sqlcipher")]
+const T_SQLCIPHER: &str = "ai_memory::storage::connection";
+#[cfg(feature = "sqlcipher")]
+const M_SQLCIPHER_LEGACY_KEY: &str = "SQLCipher database unlocked using legacy double-quoted key format (#10830 STD1-P1-5); re-export or rekey to a canonical passphrase-keyed database for standard sqlcipher CLI interoperability";
+
 #[cfg(feature = "sqlcipher")]
 pub fn apply_sqlcipher_key(conn: &Connection) -> Result<()> {
     // #6590 / #6581 (CodeQL rust/cleartext-logging) — the passphrase is
@@ -933,22 +940,50 @@ pub fn apply_sqlcipher_key(conn: &Connection) -> Result<()> {
     // propagates: a `?` on a passphrase-bearing `Result` makes this
     // function's return value (and every error message a caller derives
     // from it) data-dependent on the secret.
+    // STD1-P1-5 (#10830): reject both unset and empty ("") passphrases with
+    // the typed `SqlcipherMissingPassphrase` error.
     let Some(passphrase) = db_passphrase().or_else(|| std::env::var(ENV_DB_PASSPHRASE).ok()) else {
         // #962 typed envelope — fatal boot refusal.
         return Err(anyhow::Error::new(
             super::error::StorageError::SqlcipherMissingPassphrase,
         ));
     };
-    // PRAGMA key must be the FIRST operation on a new connection. The
-    // passphrase is quoted with SQL string-literal quoting rules.
-    let escaped = passphrase.replace('\'', "''");
-    conn.pragma_update(None, "key", format!("'{escaped}'"))
+    if passphrase.is_empty() {
+        return Err(anyhow::Error::new(
+            super::error::StorageError::SqlcipherMissingPassphrase,
+        ));
+    }
+    // PRAGMA key must be the FIRST operation on a new connection.
+    // STD1-P1-5 (#10830): `rusqlite::Connection::pragma_update` binds the
+    // value as a SQL parameter; wrapping it in `'...'` double-quoted the key
+    // and broke interoperability with standard SQLCipher. Pass the raw
+    // passphrase first, then fall back non-destructively to the legacy
+    // double-quoted format for pre-existing databases.
+    conn.pragma_update(None, "key", &passphrase)
         .context("PRAGMA key failed (wrong passphrase or unencrypted DB?)")?;
-    // Verify the key opened the database by running a cheap query.
-    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+    let canonical_verify = conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
         r.get::<_, i64>(0)
-    })
-    .context("SQLCipher unlock verification failed — wrong passphrase?")?;
+    });
+    if canonical_verify.is_ok() {
+        return Ok(());
+    }
+
+    // Non-destructive fallback for existing DBs encrypted under the legacy
+    // double-quoted key format (`format!("'{}'", passphrase.replace('\'', "''"))`).
+    let legacy_escaped = passphrase.replace('\'', "''");
+    let legacy_key = format!("'{legacy_escaped}'");
+    if conn.pragma_update(None, "key", &legacy_key).is_ok()
+        && conn
+            .query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .is_ok()
+    {
+        tracing::warn!(target: T_SQLCIPHER, "{M_SQLCIPHER_LEGACY_KEY}");
+        return Ok(());
+    }
+
+    canonical_verify.context("SQLCipher unlock verification failed — wrong passphrase?")?;
     Ok(())
 }
 

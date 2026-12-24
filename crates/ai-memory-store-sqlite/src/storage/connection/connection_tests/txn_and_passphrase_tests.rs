@@ -530,3 +530,155 @@ fn db_passphrase_test_reset_does_not_poison_later_open_b11() {
     let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
     open(tmp.path()).expect("store-open after reset must succeed on non-sqlcipher");
 }
+
+/// STD1-P1-5 (#10830): empty `AI_MEMORY_DB_PASSPHRASE=""` must be rejected with
+/// `StorageError::SqlcipherMissingPassphrase` (never treated as an empty key).
+#[cfg(feature = "sqlcipher")]
+#[test]
+fn sqlcipher_empty_env_passphrase_returns_missing_passphrase_error_10830() {
+    const CHILD_MARKER: &str = "AI_MEMORY_TEST_SQLCIPHER_EMPTY_ENV_10830";
+    if std::env::var_os(CHILD_MARKER).is_some() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
+        let err = open(tmp.path()).expect_err("empty AI_MEMORY_DB_PASSPHRASE must fail closed");
+        assert!(
+            matches!(
+                err.downcast_ref::<crate::storage::error::StorageError>(),
+                Some(crate::storage::error::StorageError::SqlcipherMissingPassphrase)
+            ),
+            "expected SqlcipherMissingPassphrase, got: {err:#}"
+        );
+        return;
+    }
+    let sandbox = crate::test_support::TestSandbox::new();
+    let out = crate::test_support::SandboxedTestChild::new(
+        "sqlcipher_empty_env_passphrase_10830",
+        &sandbox,
+    )
+    .args([
+        "--exact",
+        "storage::connection::connection_tests::txn_and_passphrase_tests::sqlcipher_empty_env_passphrase_returns_missing_passphrase_error_10830",
+        "--nocapture",
+    ])
+    .env(CHILD_MARKER, "1")
+    .env(ENV_DB_PASSPHRASE, "")
+    .run_bounded(
+        crate::test_support::TEST_CHILD_TIMEOUT,
+        "sqlcipher_empty_env_passphrase_10830",
+    )
+    .expect("run sandboxed child");
+    assert!(
+        out.status.success(),
+        "child failed: stdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// STD1-P1-5 (#10830): empty process-private passphrase seed must also be
+/// rejected with `StorageError::SqlcipherMissingPassphrase`.
+#[cfg(feature = "sqlcipher")]
+#[test]
+fn sqlcipher_empty_seeded_passphrase_returns_missing_passphrase_error_10830() {
+    let iso = super::PassphraseEnvIsolation::enter();
+    let _pass = DbPassphraseGuard::enter(&iso);
+    set_db_passphrase(String::new()).expect("seed empty passphrase for test");
+    let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
+    let err = open(tmp.path()).expect_err("empty seeded passphrase must fail closed");
+    assert!(
+        matches!(
+            err.downcast_ref::<crate::storage::error::StorageError>(),
+            Some(crate::storage::error::StorageError::SqlcipherMissingPassphrase)
+        ),
+        "expected SqlcipherMissingPassphrase, got: {err:#}"
+    );
+}
+
+/// STD1-P1-5 (#10830): `apply_sqlcipher_key` must pass the raw passphrase
+/// directly to `pragma_update(None, "key", &passphrase)` without double-quoting
+/// so databases are interoperable with standard SQLCipher `PRAGMA key`.
+#[cfg(feature = "sqlcipher")]
+#[test]
+fn sqlcipher_uses_canonical_unquoted_key_interoperable_with_raw_pragma_key_10830() {
+    let iso = super::PassphraseEnvIsolation::enter();
+    let _pass = DbPassphraseGuard::enter(&iso);
+    let passphrase = "canonical'pass\"10830";
+    set_db_passphrase(passphrase.to_string()).expect("seed passphrase");
+    let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
+    {
+        let conn = open(tmp.path()).expect("open new sqlcipher DB");
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+            .expect("query memories");
+        assert_eq!(count, 0);
+    }
+
+    // Standard SQLCipher `pragma_update(None, "key", passphrase)` (no extra
+    // surrounding single quotes) must unlock the newly created database.
+    let raw = rusqlite::Connection::open(tmp.path()).expect("raw open");
+    raw.pragma_update(None, "key", passphrase)
+        .expect("canonical pragma_update key");
+    let count: i64 = raw
+        .query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| r.get(0))
+        .expect("canonical key must unlock DB created by ai-memory");
+    assert!(count > 0);
+}
+
+/// STD1-P1-5 (#10830): an existing DB encrypted under the legacy double-quoted
+/// key format must still unlock non-destructively via fallback (with WARN), and
+/// wrong passphrases must still fail without leaking the secret.
+#[cfg(feature = "sqlcipher")]
+#[test]
+fn sqlcipher_legacy_double_quoted_db_opens_via_fallback_and_wrong_key_fails_10830() {
+    let iso = super::PassphraseEnvIsolation::enter();
+    let _pass = DbPassphraseGuard::enter(&iso);
+    let passphrase = "legacy'secret-canary-10830";
+    let legacy_key = format!("'{}'", passphrase.replace('\'', "''"));
+    let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
+
+    // Create a legacy-keyed database directly via raw rusqlite.
+    {
+        let raw = rusqlite::Connection::open(tmp.path()).expect("raw create");
+        raw.pragma_update(None, "key", &legacy_key)
+            .expect("legacy pragma key");
+        raw.execute_batch(
+            "CREATE TABLE legacy_probe (v TEXT); INSERT INTO legacy_probe VALUES ('ok');",
+        )
+        .expect("seed legacy table");
+    }
+
+    // Unlocking via `apply_sqlcipher_key` must succeed via the legacy fallback.
+    set_db_passphrase(passphrase.to_string()).expect("seed passphrase");
+    {
+        let conn = rusqlite::Connection::open(tmp.path()).expect("open for fallback");
+        apply_sqlcipher_key(&conn).expect("legacy double-quoted DB must unlock via fallback");
+        let v: String = conn
+            .query_row("SELECT v FROM legacy_probe", [], |r| r.get(0))
+            .expect("read legacy row");
+        assert_eq!(v, "ok");
+    }
+
+    // Non-destructive: the DB must STILL unlock with the legacy key (no silent rekey).
+    {
+        let verify = rusqlite::Connection::open(tmp.path()).expect("raw reopen");
+        verify
+            .pragma_update(None, "key", &legacy_key)
+            .expect("legacy key");
+        let v: String = verify
+            .query_row("SELECT v FROM legacy_probe", [], |r| r.get(0))
+            .expect("legacy DB must remain non-destructively readable by legacy key");
+        assert_eq!(v, "ok");
+    }
+
+    // Wrong passphrase must fail both canonical and legacy attempts and never leak secret.
+    drop(_pass);
+    let _pass2 = DbPassphraseGuard::enter(&iso);
+    let wrong_canary = "wrong-passphrase-canary-998877";
+    set_db_passphrase(wrong_canary.to_string()).expect("seed wrong passphrase");
+    let conn = rusqlite::Connection::open(tmp.path()).expect("open for wrong key");
+    let err = apply_sqlcipher_key(&conn).expect_err("wrong passphrase must fail");
+    let msg = format!("{err:#}");
+    assert!(
+        !msg.contains(wrong_canary),
+        "error message must never leak the passphrase: {msg}"
+    );
+}

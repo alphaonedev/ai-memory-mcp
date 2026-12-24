@@ -358,10 +358,56 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
 /// # Errors
 /// Returns an error when final witness emission or the WAL checkpoint fails.
 pub async fn shutdown_witness_flush_and_checkpoint(db_state: &Db) -> Result<()> {
+    // SRE-P0-1 (#10830) — evict any cached HTTP WAL ReadPool connections BEFORE
+    // locking the writer (preserves `read_pool::init_lock -> map` then `db`
+    // lock order) so pooled readers release their file descriptors before final
+    // WAL TRUNCATE checkpoint certification.
+    crate::handlers::read_pool::evict_pool_for(db_state);
     let lock = db_state.lock().await;
     crate::signed_events::try_force_emit_audit_head_witness(&lock.0)?;
     tracing::info!("final witness flushed (a no-op when no witness key is enrolled)");
     db::checkpoint(&lock.0)?;
     tracing::info!("final WAL checkpoint complete");
     Ok(())
+}
+
+#[cfg(test)]
+mod shutdown_evict_10830_tests {
+    use super::*;
+    use std::sync::Arc;
+    use tokio::sync::Mutex as TokioMutex;
+
+    /// SRE-P0-1 (#10830): `shutdown_witness_flush_and_checkpoint` must evict
+    /// the cached HTTP WAL ReadPool for `db_state` BEFORE running the final
+    /// WAL TRUNCATE checkpoint certification.
+    #[tokio::test]
+    async fn shutdown_witness_flush_and_checkpoint_evicts_read_pool_10830() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
+        let conn = crate::db::open(tmp.path()).expect("open db");
+        let db: Db = Arc::new(TokioMutex::new((
+            conn,
+            tmp.path().to_path_buf(),
+            crate::config::ResolvedTtl::default(),
+            true,
+        )));
+
+        // Warm the HTTP ReadPool for `db`.
+        let n = crate::handlers::read_pool::db_read_op(db.clone(), |c| {
+            c.query_row("SELECT COUNT(*) FROM memories", [], |r| r.get::<_, i64>(0))
+                .expect("count")
+        })
+        .await
+        .expect("warm read_pool");
+        assert_eq!(n, 0);
+
+        shutdown_witness_flush_and_checkpoint(&db)
+            .await
+            .expect("shutdown witness flush + WAL checkpoint must succeed");
+
+        // Pool must already be evicted by shutdown_witness_flush_and_checkpoint.
+        assert!(
+            !crate::handlers::read_pool::evict_pool_for(&db),
+            "ReadPool must have been evicted during shutdown certification"
+        );
+    }
 }

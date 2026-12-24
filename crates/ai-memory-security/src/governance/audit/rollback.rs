@@ -98,9 +98,9 @@ fn try_append_head_anchor(cp: &crate::models::Checkpoint, durable: bool) -> Resu
 #[cfg(unix)]
 fn sync_anchor_directory(dir: &Path) -> Result<()> {
     File::open(dir)
-        .with_context(|| format!("open head-anchor directory at {}", dir.display()))?
+        .with_context(|| format!("open witness anchor directory at {}", dir.display()))?
         .sync_all()
-        .context("fsync head-anchor directory")
+        .context("fsync witness anchor directory")
 }
 
 #[cfg(not(unix))]
@@ -407,6 +407,11 @@ pub fn append_restore_sanction(line: &str) -> Result<()> {
     let mut f = open_for_append_line_aligned(&path)
         .with_context(|| format!("open restore-sanction log at {}", path.display()))?;
     writeln!(f, "{line}").context("append restore-sanction line")?;
+    // DR-P0-1 (#10830): make the operator-signed sanction durable on disk and
+    // in its parent directory entry before reporting success, so a crash or
+    // power loss right after `restore-attest --sign` cannot lose the sanction.
+    f.sync_all().context("fsync restore-sanction log")?;
+    sync_anchor_directory(&dir)?;
     Ok(())
 }
 

@@ -215,6 +215,157 @@ impl ReadBack {
     }
 }
 
+/// Bounded timeout for the unmigrated read-only PostgreSQL query in
+/// `run_restore_attest` (#10830 DR-P0-1).
+#[cfg(feature = "sal-postgres")]
+const PG_RESTORE_ATTEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Normalize a `sqlite://` store URL to its filesystem path (`sqlite:///abs` ->
+/// `/abs`, `sqlite://./rel` -> `./rel`), refusing an empty path.
+fn parse_sqlite_store_url(url: &str) -> Result<Option<&str>> {
+    let Some(path) = url
+        .strip_prefix("sqlite://")
+        .or_else(|| url.strip_prefix("SQLITE://"))
+    else {
+        return Ok(None);
+    };
+    let clean = path
+        .strip_prefix('/')
+        .map_or(path, |p| if p.starts_with('/') { p } else { path });
+    if clean.is_empty() {
+        anyhow::bail!(
+            "store URL sqlite:// names no path — refusing to guess which database \
+             `restore-attest` should read"
+        );
+    }
+    Ok(Some(clean))
+}
+
+/// Read `(db_head, db_id)` from an existing local SQLite store via
+/// [`crate::db::open_existing_read_only`].
+///
+/// Using `open_existing_read_only` instead of `db::open` breaks the #10830
+/// DR-P0-1 chicken-and-egg lockout: `db::open` enforces
+/// `AI_MEMORY_REQUIRE_ROLLBACK_CHECK=1`, which refused to open the very
+/// rolled-back database the operator was trying to sanction. It also never
+/// creates a missing file or runs migrations.
+fn read_sqlite_chain_head_and_db_id(db_path: &Path) -> Result<(i64, Option<String>)> {
+    use anyhow::Context;
+    let conn = crate::db::open_existing_read_only(db_path).with_context(|| {
+        format!(
+            "audit restore-attest: open db read-only at {}",
+            db_path.display()
+        )
+    })?;
+    let db_head: i64 = conn
+        .query_row(crate::signed_events::CHAIN_HEAD_SQL, [], |row| row.get(0))
+        .context("audit restore-attest: read signed_events chain head")?;
+    // #2370 — this database's genesis-derived identity: scopes BOTH the
+    // anchor high-water read below AND the signed sanction record, so the
+    // ceremony can neither read a sibling database's anchors nor mint a
+    // sanction replayable against one.
+    let db_id = crate::signed_events::genesis_db_id(&conn)
+        .context("audit restore-attest: read signed_events genesis db_id")?;
+    Ok((db_head, db_id))
+}
+
+/// Read `(db_head, db_id)` from a PostgreSQL store over an unmigrated,
+/// read-only connection using the exact same `CHAIN_HEAD_SQL` and
+/// `GENESIS_ROW_SQL` + `db_id_from_genesis_parts` derivation as
+/// `PostgresStore::verify_audit_trail` (#10830 DR-P0-1).
+#[cfg(feature = "sal-postgres")]
+fn read_postgres_chain_head_and_db_id(url: &str) -> Result<(i64, Option<String>)> {
+    use anyhow::Context;
+    let display = crate::url_display::store_url_display(url);
+    let options = crate::store::postgres::dsn::floored_connect_options(url)
+        .with_context(|| format!("audit restore-attest: parse postgres store URL ({display})"))?;
+    crate::cli::doctor::run_pg_probe(move || async move {
+        use sqlx::Connection as _;
+        let query_op = async {
+            let mut conn = sqlx::PgConnection::connect_with(&options)
+                .await
+                .with_context(|| {
+                    format!("audit restore-attest: connect unmigrated postgres store ({display})")
+                })?;
+            let db_head: i64 = sqlx::query_scalar(crate::signed_events::CHAIN_HEAD_SQL)
+                .fetch_one(&mut conn)
+                .await
+                .with_context(|| {
+                    format!(
+                        "audit restore-attest: read postgres signed_events chain head ({display})"
+                    )
+                })?;
+            let genesis: Option<(String, String, Vec<u8>)> =
+                sqlx::query_as(crate::signed_events::GENESIS_ROW_SQL)
+                    .fetch_optional(&mut conn)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "audit restore-attest: read postgres signed_events genesis ({display})"
+                        )
+                    })?;
+            let db_id = genesis.map(|(gid, gagent, gpayload)| {
+                crate::signed_events::db_id_from_genesis_parts(&gid, &gagent, &gpayload)
+            });
+            Ok((db_head, db_id))
+        };
+        tokio::time::timeout(PG_RESTORE_ATTEST_TIMEOUT, query_op)
+            .await
+            .with_context(|| {
+                format!(
+                    "audit restore-attest: postgres read timed out after {}s ({display})",
+                    PG_RESTORE_ATTEST_TIMEOUT.as_secs()
+                )
+            })?
+    })?
+}
+
+/// Fail-closed stub when built without `--features sal-postgres` (#10830 DR-P0-1).
+#[cfg(not(feature = "sal-postgres"))]
+fn read_postgres_chain_head_and_db_id(url: &str) -> Result<(i64, Option<String>)> {
+    anyhow::bail!(
+        "--store-url postgres:// requires the binary to be built with \
+         --features sal-postgres; this binary was built without it (attesting {})",
+        crate::url_display::store_url_display(url)
+    )
+}
+
+/// Resolve the target store for `restore-attest` (honouring `--store-url`,
+/// `AI_MEMORY_STORE_URL`, `AI_MEMORY_STORE_URL_FILE`, and `--db`) and read its
+/// `(db_head, db_id)` without triggering migrations or rollback-check lockout.
+fn read_restore_attest_head_and_db_id(
+    db_path: &Path,
+    store_url_arg: Option<&str>,
+) -> Result<(i64, Option<String>)> {
+    use crate::store_url::{is_postgres_url, resolve_store_url};
+    use crate::url_display::store_url_display;
+
+    if let Some(arg) = store_url_arg
+        && let Some(env_url) = resolve_store_url(None)?
+        && env_url.trim() != arg.trim()
+    {
+        anyhow::bail!(
+            "ambiguous store: --store-url names {} but the environment \
+             (AI_MEMORY_STORE_URL / AI_MEMORY_STORE_URL_FILE) names {}. \
+             Refusing to guess which store `restore-attest` should read — unset one of them",
+            store_url_display(arg),
+            store_url_display(&env_url),
+        );
+    }
+
+    match resolve_store_url(store_url_arg)? {
+        Some(url) if is_postgres_url(&url) => read_postgres_chain_head_and_db_id(&url),
+        Some(url) => match parse_sqlite_store_url(&url)? {
+            Some(path) => read_sqlite_chain_head_and_db_id(Path::new(path)),
+            None => anyhow::bail!(
+                "unrecognised --store-url: {} (expected postgres://... or sqlite:///path)",
+                store_url_display(&url)
+            ),
+        },
+        None => read_sqlite_chain_head_and_db_id(db_path),
+    }
+}
+
 /// v1.0.0 #1946 (A1) — the sanctioned-restore ceremony. Reads the
 /// off-table witness anchor high-water (`old_head`) + the surviving in-DB
 /// head (`new_head`); with `--sign` it signs a `{old_head, new_head, gap,
@@ -227,16 +378,7 @@ pub(super) fn run_restore_attest(
     out: &mut CliOutput<'_>,
 ) -> Result<i32> {
     use anyhow::{Context, bail};
-    let conn = crate::db::open(db_path)
-        .with_context(|| format!("audit restore-attest: open db at {}", db_path.display()))?;
-    let db_head: i64 = conn
-        .query_row(crate::signed_events::CHAIN_HEAD_SQL, [], |row| row.get(0))
-        .unwrap_or(0);
-    // #2370 — this database's genesis-derived identity: scopes BOTH the
-    // anchor high-water read below AND the signed sanction record, so the
-    // ceremony can neither read a sibling database's anchors nor mint a
-    // sanction replayable against one.
-    let db_id = crate::signed_events::genesis_db_id(&conn).ok().flatten();
+    let (db_head, db_id) = read_restore_attest_head_and_db_id(db_path, args.store_url.as_deref())?;
     let Some(old_head) = crate::governance::audit::read_head_anchor_high_water(db_id.as_deref())
     else {
         bail!(
