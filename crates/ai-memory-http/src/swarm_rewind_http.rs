@@ -144,16 +144,27 @@ pub async fn handle_swarm_rewind_http(
         crate::governance::audit::ForensicPayload::new().ident("to", &args.to),
     );
 
+    // `#10830` (`SEC-P0-1`) — validate signing key before local mutation when
+    // `propagate: true && !dry_run` (sibling parity with `handle_record_stop_http`).
+    let propagate_signing = if args.propagate && !args.dry_run {
+        match resolve_propagate_signing_key(&app) {
+            Ok(pair) => Some(pair),
+            Err(resp) => return resp,
+        }
+    } else {
+        None
+    };
+
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
-        return rewind_via_store(&app, &caller, is_admin, &args).await;
+        return rewind_via_store(&app, &caller, is_admin, &args, propagate_signing).await;
     }
     // Only the Postgres arm builds an admin context; the sqlite funnel takes
     // the principal directly, so the proof is consumed here in that build.
     #[cfg(not(feature = "sal"))]
     let _ = is_admin;
 
-    let report = {
+    let (root_id, root_namespace, report) = {
         let lock = app.db.lock().await;
         let (root_id, kind) = match resolve_target_sqlite(&lock.0, &args.to) {
             Ok(t) => t,
@@ -167,6 +178,9 @@ pub async fn handle_swarm_rewind_http(
         {
             return crate::handlers::errors::record_stopped_response(&e);
         }
+        let root_namespace = crate::storage::namespace_by_id(&lock.0, &root_id)
+            .ok()
+            .flatten();
         let options = crate::storage::SwarmRewindOptions {
             include_recall_consumers: args.include_recall_consumers,
             auto_freeze_routines: args.auto_freeze_routines || !args.freeze_routines.is_empty(),
@@ -182,7 +196,7 @@ pub async fn handle_swarm_rewind_http(
             args.dry_run,
             &options,
         ) {
-            Ok(report) => (root_id, report),
+            Ok(report) => (root_id, root_namespace, report),
             // Our own typed refusals (root not found / already contained / changed
             // under us) are safe to show; anything else is a substrate failure and
             // goes through the sanitising funnel, never rendered to the caller.
@@ -196,24 +210,28 @@ pub async fn handle_swarm_rewind_http(
             }
         }
     };
-    let (root_id, report) = report;
     let mut receipt = crate::mcp::render_swarm_rewind_report(&report);
-    if args.propagate && !args.dry_run {
-        if let Err(resp) = propagate_rewind_intent(&app, &root_id, &args, &mut receipt).await {
+    if let Some((origin_node_id, sk)) = propagate_signing {
+        if let Err(resp) = propagate_rewind_intent(
+            &app,
+            &root_id,
+            root_namespace.as_deref(),
+            &args,
+            origin_node_id,
+            &sk,
+            &mut receipt,
+        )
+        .await
+        {
             return resp;
         }
     }
     Json(receipt).into_response()
 }
 
-/// #10646 (`G-02` Wave 2A) — sign, record in `/sync/since` catch-up ring, and
-/// fan out a `SignedRewindIntent` to all enrolled federation peers.
-async fn propagate_rewind_intent(
+fn resolve_propagate_signing_key(
     app: &AppState,
-    root_id: &str,
-    args: &RewindArgs,
-    receipt: &mut Value,
-) -> Result<(), Response> {
+) -> Result<(String, std::sync::Arc<ed25519_dalek::SigningKey>), Response> {
     let origin_node_id = app.federation.as_ref().as_ref().map_or_else(
         || crate::federation::identity::resolver::resolve_federation_identity(None),
         |f| f.sender_agent_id.clone(),
@@ -234,8 +252,22 @@ async fn propagate_rewind_intent(
         )
             .into_response());
     };
+    Ok((origin_node_id, sk))
+}
+
+/// #10646 (`G-02` Wave 2A) / `#10830` (`SEC-P0-1`) — sign, record durably in
+/// `fleet_control_ledger`, and fan out a `SignedRewindIntent`.
+async fn propagate_rewind_intent(
+    app: &AppState,
+    root_id: &str,
+    root_namespace: Option<&str>,
+    args: &RewindArgs,
+    origin_node_id: String,
+    sk: &ed25519_dalek::SigningKey,
+    receipt: &mut Value,
+) -> Result<(), Response> {
     let intent = crate::federation::rewind_intent::SignedRewindIntent::sign(
-        &sk,
+        sk,
         origin_node_id.clone(),
         root_id.to_string(),
         args.max_depth,
@@ -243,17 +275,52 @@ async fn propagate_rewind_intent(
         args.reason.clone(),
         origin_node_id,
     );
-    crate::federation::rewind_intent::record_outbound_rewind_intent(intent.clone());
+    record_outbound_rewind_durable(app, &intent, root_namespace).await;
     if let Some(obj) = receipt.as_object_mut() {
         obj.insert("intent_id".to_string(), json!(intent.intent_id));
         obj.insert("propagated".to_string(), json!(true));
     }
     super::fed_fanout::fanout_into(
         app,
-        super::fed_fanout::FanoutEffect::RewindIntent(&intent),
+        super::fed_fanout::FanoutEffect::RewindIntent(&intent, root_namespace),
         receipt,
     )
     .await
+}
+
+async fn record_outbound_rewind_durable(
+    app: &AppState,
+    intent: &crate::federation::rewind_intent::SignedRewindIntent,
+    root_namespace: Option<&str>,
+) {
+    #[cfg(feature = "sal-postgres")]
+    if matches!(app.storage_backend, StorageBackend::Postgres)
+        && let Some(pg) = app
+            .store
+            .as_any()
+            .downcast_ref::<crate::store::postgres::PostgresStore>()
+    {
+        if let Err(e) = crate::federation::rewind_intent::record_outbound_rewind_intent_pg(
+            pg.pool(),
+            intent,
+            root_namespace,
+        )
+        .await
+        {
+            const M_PG_RW: &str = "swarm_rewind: failed to record outbound intent in pg ledger";
+            tracing::warn!(intent_id = %intent.intent_id, error = %e, "{M_PG_RW}");
+        }
+        return;
+    }
+    let lock = app.db.lock().await;
+    if let Err(e) = crate::federation::rewind_intent::record_outbound_rewind_intent_sqlite(
+        &lock.0,
+        intent,
+        root_namespace,
+    ) {
+        const M_SQ_RW: &str = "swarm_rewind: failed to record outbound intent in sqlite ledger";
+        tracing::warn!(intent_id = %intent.intent_id, error = %e, "{M_SQ_RW}");
+    }
 }
 
 /// The SQLite target resolution, typed at every exit: our own refusals are
@@ -296,6 +363,7 @@ async fn rewind_via_store(
     caller: &str,
     is_admin: bool,
     args: &RewindArgs,
+    propagate_signing: Option<(String, std::sync::Arc<ed25519_dalek::SigningKey>)>,
 ) -> Response {
     // `is_admin` is threaded from the `require_admin` Ok arm (never a literal):
     // the type-level dependency `for_admin_checked` exists for.
@@ -307,6 +375,12 @@ async fn rewind_via_store(
     if let Err(e) = crate::validate::RequestValidator::validate_id(&root_id) {
         return bad_request(e);
     }
+    let root_namespace = app
+        .store
+        .namespace_by_id(&ctx, &root_id)
+        .await
+        .ok()
+        .flatten();
     let options = crate::storage::SwarmRewindOptions {
         include_recall_consumers: args.include_recall_consumers,
         auto_freeze_routines: args.auto_freeze_routines || !args.freeze_routines.is_empty(),
@@ -327,8 +401,17 @@ async fn rewind_via_store(
     {
         Ok(report) => {
             let mut receipt = crate::mcp::render_swarm_rewind_report(&report);
-            if args.propagate && !args.dry_run {
-                if let Err(resp) = propagate_rewind_intent(app, &root_id, args, &mut receipt).await
+            if let Some((origin_node_id, sk)) = propagate_signing {
+                if let Err(resp) = propagate_rewind_intent(
+                    app,
+                    &root_id,
+                    root_namespace.as_deref(),
+                    args,
+                    origin_node_id,
+                    &sk,
+                    &mut receipt,
+                )
+                .await
                 {
                     return resp;
                 }

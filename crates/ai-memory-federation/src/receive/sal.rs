@@ -137,6 +137,35 @@ pub async fn catchup_once_with_store(
         // #2480 — load peer-attestation once per peer tick (not per row).
         let attest_cfg = crate::peer_attestation::PeerAttestationConfig::from_env();
         let require_push_ns_scope = crate::receive_auth::require_push_namespace_scope_enabled();
+        // #10830 (SEC-P0-1) — extract signed fleet control-plane lanes from
+        // `/sync/since`. Actuation order is strictly:
+        //   1. `Lift` stops (resume before applying rows)
+        //   2. `memories` (so a poisoned root on the same page lands first)
+        //   3. `rewind_intents` (quarantine the landed root + descendants)
+        //   4. `Engage` stops (lock the record plane last)
+        let (pulled_stops, pulled_intents) =
+            crate::rewind_intent::extract_pulled_fleet_control(&body);
+        let has_pulled_control = !pulled_stops.is_empty() || !pulled_intents.is_empty();
+        if !pulled_stops.is_empty() {
+            if let Some(store) = store {
+                let _ = crate::rewind_intent::apply_pulled_fleet_stops_store(
+                    store.as_ref(),
+                    db,
+                    &pulled_stops,
+                    peer.id.as_str(),
+                    Some(crate::rewind_intent::FleetRecordStopAction::Lift),
+                )
+                .await;
+            } else {
+                let lock = db.lock().await;
+                let _ = crate::rewind_intent::apply_pulled_fleet_stops_sqlite(
+                    &lock.0,
+                    &pulled_stops,
+                    peer.id.as_str(),
+                    Some(crate::rewind_intent::FleetRecordStopAction::Lift),
+                );
+            }
+        }
         // #3195 — elide the stored-namespace probe unless Layer 1 is
         // armed for this peer (same predicate the push lane uses).
         // Zero-config stays at ZERO extra reads.
@@ -248,6 +277,8 @@ pub async fn catchup_once_with_store(
                 };
                 if !crate::inbound_attest::attest_inbound_pull_memory(
                     &mut mem,
+                    peer.id.as_str(),
+                    &attest_cfg,
                     author_bound_key.as_ref(),
                 ) {
                     catchup_refuse(
@@ -361,6 +392,29 @@ pub async fn catchup_once_with_store(
                     ),
                 }
             }
+            // #10830 (SEC-P0-1) — phase 3 & 4: actuate pulled `rewind_intents`
+            // (after memories landed, threading our existing allowlisted `ctx`)
+            // and then `Engage` stops.
+            if has_pulled_control {
+                let _ = crate::rewind_intent::apply_pulled_rewind_intents_store(
+                    store.as_ref(),
+                    db,
+                    &ctx,
+                    &pulled_intents,
+                    peer.id.as_str(),
+                    &attest_cfg,
+                    require_push_ns_scope,
+                )
+                .await;
+                let _ = crate::rewind_intent::apply_pulled_fleet_stops_store(
+                    store.as_ref(),
+                    db,
+                    &pulled_stops,
+                    peer.id.as_str(),
+                    Some(crate::rewind_intent::FleetRecordStopAction::Engage),
+                )
+                .await;
+            }
             // #2714 + #2441 — advance to the peer's examined-watermark on a clean
             // window; hold at the last durable success when an apply halted.
             {
@@ -453,6 +507,8 @@ pub async fn catchup_once_with_store(
                     });
                 if !crate::inbound_attest::attest_inbound_pull_memory(
                     &mut mem,
+                    peer.id.as_str(),
+                    &attest_cfg,
                     author_bound_key.as_ref(),
                 ) {
                     catchup_refuse(
@@ -554,6 +610,23 @@ pub async fn catchup_once_with_store(
                         &e,
                     ),
                 }
+            }
+            // #10830 (SEC-P0-1) — phase 3 & 4: actuate pulled `rewind_intents`
+            // after memories landed, then `Engage` stops.
+            if has_pulled_control {
+                let _ = crate::rewind_intent::apply_pulled_rewind_intents_sqlite(
+                    &lock.0,
+                    &pulled_intents,
+                    peer.id.as_str(),
+                    &attest_cfg,
+                    require_push_ns_scope,
+                );
+                let _ = crate::rewind_intent::apply_pulled_fleet_stops_sqlite(
+                    &lock.0,
+                    &pulled_stops,
+                    peer.id.as_str(),
+                    Some(crate::rewind_intent::FleetRecordStopAction::Engage),
+                );
             }
             // #2714 + #2441 — halt-gated, validated cursor advance.
             if let Err(e) = crate::pull_seq::persist_cursor(

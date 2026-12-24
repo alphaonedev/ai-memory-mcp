@@ -46,6 +46,9 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 pub mod recall_tracker;
+pub mod task_tracker;
+
+pub use task_tracker::{CancellationToken, TaskGuard, TaskTracker};
 
 /// Cross-surface substrate state.
 ///
@@ -129,6 +132,17 @@ pub struct RuntimeContext {
     /// running as a direct library / unbooted test caller (in which case every
     /// policy reader falls back to its legacy static / env resolution).
     pub(crate) policy: OnceLock<Arc<crate::effective_policy::EffectivePolicy>>,
+
+    /// `#10830` (`PERF-P0-4`) — process-wide tracker for background async
+    /// tasks (post-quorum federation fanout drainers, batch delivery drivers,
+    /// deferred embedding refreshers, and PG webhook retry tasks) drained on
+    /// `SIGTERM`/`SIGINT` before final WAL checkpoint.
+    pub background_tasks: TaskTracker,
+
+    /// `#10830` (`PERF-P0-4`) — cooperative shutdown cancellation signal fired
+    /// on `SIGTERM`/`SIGINT` so background fanout drainers enqueue unfinished
+    /// pushes to the push DLQ and deferred embedders exit cleanly.
+    pub shutdown_token: CancellationToken,
 }
 
 impl std::fmt::Debug for RuntimeContext {

@@ -1830,7 +1830,7 @@ const MIN_REASON_CHARS: usize = 10;
 
 /// #10251: the number of rows of [`STATICS_TABLE`], pinned exactly, so a
 /// row cannot be swapped or added without a change to this file.
-const STATICS_TABLE_ROWS: usize = 768;
+const STATICS_TABLE_ROWS: usize = 769;
 
 /// #10251: the closed vocabulary a row's reason starts with, as
 /// `<category>: <reason>`.
@@ -7208,11 +7208,15 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "crates/ai-memory-federation/src/push_dlq_cap.rs",
         "CAP_REFUSALS",
     ),
-    (
-        "crates/ai-memory-federation/src/rewind_intent.rs",
-        "FLEET_CONTROL_STATE",
-    ),
     ("crates/ai-memory-federation/src/signing.rs", "M"),
+    (
+        "crates/ai-memory-federation/src/sync/fanout_control.rs",
+        "GLOBAL",
+    ),
+    (
+        "crates/ai-memory-federation/src/sync/fanout_control.rs",
+        "SCOPED_CONTROL",
+    ),
     (
         "crates/ai-memory-federation/src/sync_daemon_push.rs",
         "RESCAN",
@@ -8385,7 +8389,7 @@ fn lock_rows_are_the_hand_written_set_10251() {
         .map(|r| (r.path.as_str(), r.name.as_str()))
         .collect();
     let want: BTreeSet<(&str, &str)> = LOCK_ROWS.iter().copied().collect();
-    assert_eq!(want.len(), 377, "LOCK_ROWS holds a duplicate");
+    assert_eq!(want.len(), 378, "LOCK_ROWS holds a duplicate");
     let extra: Vec<_> = got.difference(&want).collect();
     let lost: Vec<_> = want.difference(&got).collect();
     assert_eq!((extra, lost), (Vec::new(), Vec::new()));

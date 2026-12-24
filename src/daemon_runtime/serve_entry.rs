@@ -226,6 +226,7 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
 
     let checkpoint_state = bootstrap.db_state.clone();
     let drain_metrics = bootstrap.deferred_audit_metrics.clone();
+    let runtime_for_shutdown = Arc::clone(&bootstrap.app_state.runtime);
     let mut stop = crate::stop_signal::StopListener::install();
     let signalled_at = Arc::new(std::sync::OnceLock::<std::time::Instant>::new());
     let signalled_at_for_shutdown = Arc::clone(&signalled_at);
@@ -302,14 +303,19 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
             .expect(SERVER_AUX_TASK_REGISTRY_POISONED)
             .drain(..),
     );
-    serve_helpers::quiesce_and_drain_before_certification(
+    let quiesce_result = serve_helpers::quiesce_and_drain_before_certification(
         bootstrap.task_handles,
         bootstrap.blocking_tasks,
+        runtime_for_shutdown,
+        bootstrap.atomise_worker_handle,
         bootstrap.deferred_audit_shutdown,
         drain_metrics,
     )
-    .await?;
+    .await;
 
+    // `#10830` (`PERF-P0-4`) — ALWAYS run final witness flush & WAL checkpoint
+    // even when a background/atomise drain timed out, then propagate the drain
+    // error afterward.
     let certification_state = checkpoint_state.clone();
     let mut certification_task =
         tokio::spawn(
@@ -334,6 +340,8 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
             ));
         }
     }
+
+    quiesce_result?;
 
     if let Err(error) = server_result {
         return Err(classify_server_failure(error));

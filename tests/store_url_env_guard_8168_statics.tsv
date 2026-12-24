@@ -91,8 +91,9 @@ crates/ai-memory-federation/src/push_dlq_cap.rs	CAP_REFUSALS	lock: shared state 
 crates/ai-memory-federation/src/receive/helpers.rs	CATCHUP_VALIDATION_REFUSED	atomic: atomic value; single atomic operations, not a lock over the environment
 crates/ai-memory-federation/src/receive_auth/flags.rs	SIGNAL_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment (v0.10.0 Gate-1' (#1954) — emit the write-sig + signal-sig default-flip WARNs at most once per process, each ...)
 crates/ai-memory-federation/src/receive_auth/flags.rs	WRITE_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment (v0.10.0 Gate-1' (#1954) — emit the write-sig + signal-sig default-flip WARNs at most once per process, each ...)
-crates/ai-memory-federation/src/rewind_intent.rs	FLEET_CONTROL_STATE	lock: shared state behind a lock; guards bounded fleet control replay dedup and /sync/since catch-up ring, not the process environment
 crates/ai-memory-federation/src/signing.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (`REQUIRE_SIG_ENV` is a PROCESS-WIDE env var;)
+crates/ai-memory-federation/src/sync/fanout_control.rs	GLOBAL	lock: value computed once that holds a lock; guards per-peer outbound fanout semaphores, not the process environment
+crates/ai-memory-federation/src/sync/fanout_control.rs	SCOPED_CONTROL	lock: tokio task-local holding Arc<FanoutControl> (contains a Mutex); guards per-task test isolation, not the process environment
 crates/ai-memory-federation/src/sync_daemon_push.rs	RESCAN	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 crates/ai-memory-federation/src/sync_daemon_push.rs	TIE_CURSORS	lock: shared state behind a lock; guards boundary tie-group push cursors per peer lane, not the store-url environment
 crates/ai-memory-http/src/admin_role.rs	REQUEST_AUTHN_CONFIGURED	atomic: atomic value; single atomic operations, not a lock over the environment (#1570 — process-wide marker:)
