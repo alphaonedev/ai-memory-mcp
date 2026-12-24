@@ -562,12 +562,22 @@ fn purity_decay_variant_confidence_untouched_on_recall_then_stamped_by_fold() {
     // SAFETY: serialized via env_lock.
     unsafe { std::env::set_var("AI_MEMORY_CONFIDENCE_DECAY", "1") };
     let (conn, _dir) = fresh_db();
-    let m = mem("decayfox row", "decayfox content", Tier::Long, "decay-ns");
-    let id = db::insert(&conn, &m).expect("insert");
-    // Age the anchor so a decay would visibly move confidence.
+    // NHI-P0-1 (#10830): Mid-tier observation decays on fold, while a
+    // companion Tier::Long row in the same recall/fold remains exempt.
+    let m = mem("decayfox row", "decayfox content", Tier::Mid, "decay-ns");
+    let id = db::insert(&conn, &m).expect("insert mid");
+    let long_m = mem(
+        "decayfox long directive",
+        "decayfox long content",
+        Tier::Long,
+        "decay-ns",
+    );
+    let long_id = db::insert(&conn, &long_m).expect("insert long");
+    // Age both anchors so a decay would visibly move confidence.
     conn.execute(
-        "UPDATE memories SET created_at = '2025-01-01T00:00:00Z', confidence = 0.9 WHERE id = ?1",
-        [id.as_str()],
+        "UPDATE memories SET created_at = '2025-01-01T00:00:00Z', confidence = 0.9 \
+         WHERE id IN (?1, ?2)",
+        [id.as_str(), long_id.as_str()],
     )
     .unwrap();
 
@@ -585,28 +595,30 @@ fn purity_decay_variant_confidence_untouched_on_recall_then_stamped_by_fold() {
         None,
     )
     .expect("mcp recall");
-    assert_ne!(resp["memories"].as_array().unwrap().len(), 0);
+    assert_eq!(resp["memories"].as_array().unwrap().len(), 2);
 
-    let (recall_conf, recall_stamp): (f64, Option<String>) = conn
-        .query_row(
-            "SELECT confidence, confidence_decayed_at FROM memories WHERE id = ?1",
-            [id.as_str()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert!(
-        (recall_conf - 0.9).abs() < f64::EPSILON,
-        "pure recall must not overwrite confidence (got {recall_conf})"
-    );
-    assert!(
-        recall_stamp.is_none(),
-        "pure recall must not stamp confidence_decayed_at"
-    );
+    for check_id in [id.as_str(), long_id.as_str()] {
+        let (recall_conf, recall_stamp): (f64, Option<String>) = conn
+            .query_row(
+                "SELECT confidence, confidence_decayed_at FROM memories WHERE id = ?1",
+                [check_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(
+            (recall_conf - 0.9).abs() < f64::EPSILON,
+            "pure recall must not overwrite confidence for {check_id} (got {recall_conf})"
+        );
+        assert!(
+            recall_stamp.is_none(),
+            "pure recall must not stamp confidence_decayed_at for {check_id}"
+        );
+    }
 
-    // The fold applies the decay stamp instead.
+    // The fold applies the decay stamp to the Mid row while exempting Tier::Long.
     let folded =
         db::fold_recall_accesses(&conn, ttl.short_extend_secs, ttl.mid_extend_secs).unwrap();
-    assert_eq!(folded, 1);
+    assert_eq!(folded, 2);
     let (folded_conf, folded_stamp, source): (f64, Option<String>, String) = conn
         .query_row(
             "SELECT confidence, confidence_decayed_at, confidence_source \
@@ -617,10 +629,25 @@ fn purity_decay_variant_confidence_untouched_on_recall_then_stamped_by_fold() {
         .unwrap();
     assert!(
         folded_conf < 0.9,
-        "fold applies the decay stamp (got {folded_conf})"
+        "fold applies the decay stamp to Mid row (got {folded_conf})"
     );
     assert!(folded_stamp.is_some());
     assert_eq!(source, "decayed");
+
+    let (long_conf, long_stamp, long_source): (f64, Option<String>, String) = conn
+        .query_row(
+            "SELECT confidence, confidence_decayed_at, confidence_source \
+             FROM memories WHERE id = ?1",
+            [long_id.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert!(
+        (long_conf - 0.9).abs() < f64::EPSILON,
+        "NHI-P0-1: Tier::Long row must stay untouched by fold decay (got {long_conf})"
+    );
+    assert!(long_stamp.is_none());
+    assert_eq!(long_source, "caller_provided");
     clear_flags();
 }
 

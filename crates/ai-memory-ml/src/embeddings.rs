@@ -26,7 +26,7 @@ pub use cache::{
     RECALL_EMBED_BUDGET_MS_DEFAULT, clear_query_embed_cache, query_embed_cache_capacity,
     query_embed_cache_stats, recall_embed_budget, recall_query_embedding,
     recall_query_embedding_shared, set_query_embed_cache_capacity_for_test,
-    set_recall_embed_budget_for_test,
+    set_recall_embed_budget_for_test, try_cached_query_embedding_shared,
 };
 pub use codec::{
     CosineComparison, EMBED_FAILED_REASON, EMBED_MAX_BYTES, EMBED_TASK_INCOMPLETE_REASON,

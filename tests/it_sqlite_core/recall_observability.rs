@@ -346,12 +346,16 @@ fn recall_response_meta_reports_lexical_when_neural_unavailable() {
 
 #[test]
 fn hnsw_eviction_increments_counter() {
-    // The MAX_ENTRIES cap is 100_000 — building the index at the cap and
-    // inserting one more row trips the eviction path. We seed the build
-    // call with `MAX_ENTRIES` synthetic vectors (2-d, L2-normalized to
-    // satisfy the cosine-distance contract) so the `insert` exceeds the
-    // cap by exactly one and we can assert the counter delta precisely.
-    const MAX_ENTRIES: usize = 100_000;
+    // PERF-P0-1 (#10830): HNSW capacity eviction uses a 5% hysteresis band
+    // (`1.05 * max_entries` -> `max_entries`) to prevent per-insert rebuild
+    // livelock. With `cap = 100`, inserting 5 rows into the hysteresis band
+    // produces 0 evictions; the 6th insert crosses 105 and batch-evicts 6
+    // oldest entries down to 100, updating `index_evictions_total()`,
+    // `evicted_recently(60)`, and `db::stats().index_evictions_total`.
+    const EVICTION_TEST_CAP: usize = 100;
+    const EVICTION_HYSTERESIS_BAND: usize = 5;
+    const EVICTION_HIGH_WATER: usize = 105;
+    const EXPECTED_BATCH_EVICTED: u64 = 6;
 
     // Reset the process-local counter so concurrent tests don't bleed.
     ai_memory::hnsw::reset_eviction_counters_for_test();
@@ -365,27 +369,43 @@ fn hnsw_eviction_increments_counter() {
         "test precondition: no recent evictions after reset"
     );
 
-    let entries: Vec<(String, Vec<f32>)> = (0..MAX_ENTRIES)
-        .map(|i| {
-            // 2-d L2-normalized vector with a small per-i variation so
-            // build_hnsw doesn't degenerate on identical points.
-            #[allow(clippy::cast_precision_loss)]
-            let theta = (i as f32).mul_add(0.0001, 0.001);
-            let v = vec![theta.cos(), theta.sin()];
-            (format!("seed-{i}"), v)
-        })
-        .collect();
-    let idx = VectorIndex::build(entries);
-    assert_eq!(idx.len(), MAX_ENTRIES, "index should be full at cap");
+    let idx = VectorIndex::with_max_entries_for_test(EVICTION_TEST_CAP);
+    for i in 0..EVICTION_TEST_CAP {
+        #[allow(clippy::cast_precision_loss)]
+        let theta = (i as f32).mul_add(0.01, 0.001);
+        idx.insert(format!("seed-{i}"), vec![theta.cos(), theta.sin()]);
+    }
+    assert_eq!(idx.len(), EVICTION_TEST_CAP, "index should be full at cap");
 
-    // One more insert — must trip the eviction branch and bump the
-    // counter by exactly 1.
-    idx.insert("overflow-1".to_string(), vec![1.0_f32, 0.0]);
+    // Inserts within the 5% hysteresis band (101..=105) must NOT evict.
+    for i in 0..EVICTION_HYSTERESIS_BAND {
+        #[allow(clippy::cast_precision_loss)]
+        let theta = ((EVICTION_TEST_CAP + i) as f32).mul_add(0.01, 0.001);
+        idx.insert(format!("band-{i}"), vec![theta.cos(), theta.sin()]);
+    }
+    assert_eq!(
+        idx.len(),
+        EVICTION_HIGH_WATER,
+        "inserts inside the 5% hysteresis band must not trigger per-insert eviction"
+    );
+    assert_eq!(
+        ai_memory::hnsw::index_evictions_total(),
+        0,
+        "no evictions expected before crossing 1.05 * cap"
+    );
+
+    // Crossing the high-water mark triggers a single batch eviction back to cap.
+    idx.insert("overflow-trigger".to_string(), vec![1.0_f32, 0.0]);
+    assert_eq!(
+        idx.len(),
+        EVICTION_TEST_CAP,
+        "batch eviction must bring index back to cap"
+    );
 
     let after = ai_memory::hnsw::index_evictions_total();
     assert_eq!(
-        after, 1,
-        "single overflow insert must evict exactly one entry (got {after})"
+        after, EXPECTED_BATCH_EVICTED,
+        "crossing 1.05 * cap must batch-evict exactly {EXPECTED_BATCH_EVICTED} entries (got {after})"
     );
     assert!(
         ai_memory::hnsw::evicted_recently(60),

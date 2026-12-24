@@ -325,6 +325,9 @@ fn test_rebuild_after_batch_insert_settles() {
 /// milliseconds without touching the production 100k cap.
 #[test]
 fn test_hnsw_eviction_fires_hook() {
+    let _ev_guard = EVICTION_COUNTER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (tx, rx) = std::sync::mpsc::channel::<EvictionEvent>();
     let idx = VectorIndex::with_max_entries_for_test(4);
     idx.set_eviction_sink(tx);
@@ -412,6 +415,9 @@ fn test_hnsw_eviction_fires_hook() {
 /// isolated to this index instance and deterministic.
 #[test]
 fn test_hnsw_eviction_without_sink_is_noop_for_hook() {
+    let _ev_guard = EVICTION_COUNTER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let idx = VectorIndex::with_max_entries_for_test(4);
     // No `set_eviction_sink` call here — the index runs as in
     // CLI / pre-R3-S1 builds without a hooks pipeline.
@@ -463,6 +469,9 @@ fn record_eviction_and_count_recent_bounds_ring_and_prunes_stale() {
 
 #[test]
 fn eviction_rate_ceiling_and_recent_window_accessors() {
+    let _ev_guard = EVICTION_COUNTER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let idx = VectorIndex::with_max_entries_for_test(1);
     let total_inserts = EVICTION_RATE_CEILING_PER_HOUR + 4;
     for i in 0..total_inserts {
@@ -482,6 +491,9 @@ fn eviction_rate_ceiling_and_recent_window_accessors() {
 
 #[test]
 fn evicted_recently_reports_false_after_reset_and_true_after_eviction() {
+    let _ev_guard = EVICTION_COUNTER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     reset_eviction_counters_for_test();
     assert!(!evicted_recently(60));
     let idx = VectorIndex::with_max_entries_for_test(1);
@@ -529,6 +541,9 @@ fn rebuild_waits_for_in_flight_background_build() {
 
 #[test]
 fn hard_fail_at_cap_rejects_insert_and_eviction_sink_receives_payload() {
+    let _ev_guard = EVICTION_COUNTER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let idx = VectorIndex::with_max_entries_for_test(2);
     idx.inner.lock().unwrap().hard_fail_at_cap = true;
     idx.insert("a".into(), make_embedding(&[1.0, 0.0, 0.0]));

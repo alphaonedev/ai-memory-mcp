@@ -10,6 +10,12 @@ use super::*;
 /// Default upper bound on how many requests we coalesce per BERT call.
 pub const DEFAULT_MAX_BATCH: usize = 32;
 
+/// PERF-P0-3 (#10830) — default bounded queue capacity for the coalescer
+/// worker channel (`sync_channel`). Prevents unbounded in-memory queue OOM
+/// under traffic spikes when neural BERT forwards saturate the worker pool;
+/// callers hitting a full queue degrade gracefully to pre-rerank hybrid order.
+pub const DEFAULT_RERANK_QUEUE_CAP: usize = 64;
+
 /// Default flush latency (ms) — how long the worker waits for more requests
 /// before processing a non-full batch. 5ms keeps single-request latency
 /// negligible while still benefiting parallel callers.
@@ -47,8 +53,53 @@ pub const fn use_batched_rerank_path(encoder_is_neural: bool, inflight_now: usiz
 /// Job submitted to the coalescer worker.
 pub(super) struct RerankJob {
     query: String,
-    candidates: Vec<(Memory, f64)>,
+    candidates: Arc<Vec<(Memory, f64)>>,
     reply: std::sync::mpsc::SyncSender<Vec<(Memory, f64)>>,
+    /// Flipped to `true` when the waiting caller times out, disconnects, or
+    /// panics so workers skip zombie inference work (PERF-P0-3, #10830).
+    cancelled: Arc<AtomicBool>,
+    /// Optional caller deadline derived from `rerank_budget()`.
+    deadline: Option<Instant>,
+}
+
+impl RerankJob {
+    fn is_abandoned(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+            || self.deadline.is_some_and(|dl| Instant::now() >= dl)
+    }
+}
+
+#[cfg(test)]
+impl RerankJob {
+    pub(super) fn new_for_test(
+        query: String,
+        candidates: Vec<(Memory, f64)>,
+        reply: std::sync::mpsc::SyncSender<Vec<(Memory, f64)>>,
+    ) -> Self {
+        Self {
+            query,
+            candidates: Arc::new(candidates),
+            reply,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            deadline: None,
+        }
+    }
+
+    pub(super) fn new_abandoned_for_test(
+        query: String,
+        candidates: Vec<(Memory, f64)>,
+        reply: std::sync::mpsc::SyncSender<Vec<(Memory, f64)>>,
+        cancelled: bool,
+        deadline: Option<Instant>,
+    ) -> Self {
+        Self {
+            query,
+            candidates: Arc::new(candidates),
+            reply,
+            cancelled: Arc::new(AtomicBool::new(cancelled)),
+            deadline,
+        }
+    }
 }
 
 /// Concurrent rerank coalescer.
@@ -64,7 +115,7 @@ pub(super) struct RerankJob {
 /// queue is empty after pulling the first job, so a lone request only
 /// pays one `recv_timeout(0)` round-trip — no artificial waiting.
 pub struct BatchedReranker {
-    pub(super) sender: Option<Sender<RerankJob>>,
+    pub(super) sender: Option<SyncSender<RerankJob>>,
     /// H2 (v0.7.0 round-2) + #1867 B7-RR-2 — shared shutdown flag. Every
     /// worker in the pool observes this at the top of its loop and on
     /// each `recv_timeout` wake, so it exits deterministically even when
@@ -141,6 +192,28 @@ impl BatchedReranker {
             encoder,
             max_batch,
             max_wait_ms,
+            max_batch.saturating_mul(2).max(1),
+            ReflectionBoostConfig::default(),
+            RerankerScoreFloor::Off,
+        )
+    }
+
+    /// PERF-P0-3 (#10830) — test constructor with explicit bounded channel
+    /// capacity so tests can deterministically exercise `TrySendError::Full`
+    /// backpressure and `recv_timeout` budget enforcement.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_queue_cap_for_test(
+        encoder: CrossEncoder,
+        max_batch: usize,
+        max_wait_ms: u64,
+        queue_cap: usize,
+    ) -> Self {
+        Self::with_full_params(
+            encoder,
+            max_batch,
+            max_wait_ms,
+            queue_cap.max(1),
             ReflectionBoostConfig::default(),
             RerankerScoreFloor::Off,
         )
@@ -155,6 +228,7 @@ impl BatchedReranker {
             encoder,
             DEFAULT_MAX_BATCH,
             DEFAULT_MAX_WAIT_MS,
+            DEFAULT_RERANK_QUEUE_CAP,
             boost,
             RerankerScoreFloor::Off,
         )
@@ -171,6 +245,7 @@ impl BatchedReranker {
             encoder,
             DEFAULT_MAX_BATCH,
             DEFAULT_MAX_WAIT_MS,
+            DEFAULT_RERANK_QUEUE_CAP,
             ReflectionBoostConfig::default(),
             floor,
         )
@@ -181,11 +256,12 @@ impl BatchedReranker {
         encoder: CrossEncoder,
         max_batch: usize,
         max_wait_ms: u64,
+        queue_cap: usize,
         reflection_boost: ReflectionBoostConfig,
         score_floor: RerankerScoreFloor,
     ) -> Self {
         let encoder = Arc::new(encoder);
-        let (tx, rx) = std::sync::mpsc::channel::<RerankJob>();
+        let (tx, rx) = sync_channel::<RerankJob>(queue_cap.max(1));
         // #1867 B7-RR-2 — the receiver is shared across the whole worker
         // pool behind a Mutex (std `Receiver` is `!Sync`). A worker holds
         // the lock only while accepting + coalescing a batch; it releases
@@ -437,10 +513,18 @@ impl BatchedReranker {
             .rerank_with_reflection_boost(query, candidates, &self.reflection_boost)
     }
 
-    /// The COALESCED path: submit to the worker thread and block for
-    /// the reply. Concurrent callers are coalesced into a single
-    /// `rerank_batch` call inside the worker. (Pre-#1579-B10 this was
-    /// the body of `rerank_unfloored`.)
+    /// The COALESCED path: submit to the bounded worker channel via `try_send`
+    /// and wait up to `rerank_budget()` for the reply (PERF-P0-3, #10830).
+    ///
+    /// - If the bounded queue is full (`TrySendError::Full`), applies immediate
+    ///   backpressure and degrades to pre-rerank hybrid ordering (preserving
+    ///   all candidates instead of growing an unbounded queue to OOM).
+    /// - If the worker pool is disconnected (`TrySendError::Disconnected`),
+    ///   falls back directly to the underlying encoder with all candidates
+    ///   intact.
+    /// - If the worker reply exceeds `rerank_budget()` (`RecvTimeoutError::Timeout`),
+    ///   degrades cleanly to pre-rerank hybrid ordering instead of blocking
+    ///   indefinitely.
     fn rerank_coalesced_unfloored(
         &self,
         query: &str,
@@ -449,23 +533,71 @@ impl BatchedReranker {
         let Some(sender) = self.sender.as_ref() else {
             return self.rerank_direct_unfloored(query, candidates);
         };
+        let budget = rerank_budget();
+        let deadline = budget.and_then(|d| Instant::now().checked_add(d));
+        let shared_candidates = Arc::new(candidates);
+        let cancelled = Arc::new(AtomicBool::new(false));
         let (reply_tx, reply_rx) = sync_channel::<Vec<(Memory, f64)>>(1);
         let job = RerankJob {
             query: query.to_string(),
-            candidates,
+            candidates: Arc::clone(&shared_candidates),
             reply: reply_tx,
+            cancelled: Arc::clone(&cancelled),
+            deadline,
         };
-        if sender.send(job).is_err() {
-            return self.encoder.rerank_with_reflection_boost(
-                query,
-                Vec::new(),
-                &self.reflection_boost,
-            );
+        match sender.try_send(job) {
+            Ok(()) => {}
+            Err(TrySendError::Full(rejected)) => {
+                const T: &str = "rerank.budget.degraded";
+                const M_QFULL: &str = "rerank coalescer queue full; applying backpressure and degrading to pre-rerank hybrid ordering (PERF-P0-3)";
+                drop(rejected);
+                let recovered =
+                    Arc::try_unwrap(shared_candidates).unwrap_or_else(|arc| (*arc).clone());
+                let candidates = recovered.len();
+                tracing::warn!(target: T, candidates, "{M_QFULL}");
+                crate::metrics::inc_rerank_budget_degraded();
+                return degrade_to_hybrid_ordering(recovered);
+            }
+            Err(TrySendError::Disconnected(rejected)) => {
+                drop(rejected);
+                let recovered =
+                    Arc::try_unwrap(shared_candidates).unwrap_or_else(|arc| (*arc).clone());
+                return self.rerank_direct_unfloored(query, recovered);
+            }
         }
+
+        // Flip `cancelled` on ANY non-success exit (timeout, disconnect, or
+        // panic unwind) so queued jobs are skipped by workers without running
+        // zombie BERT inference passes.
+        struct CancelOnDrop<'a>(&'a AtomicBool);
+        impl Drop for CancelOnDrop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let _cancel_guard = CancelOnDrop(&cancelled);
+
         self.worker_submissions.fetch_add(1, Ordering::Relaxed);
-        reply_rx.recv().unwrap_or_else(|_| {
-            self.encoder
-                .rerank_with_reflection_boost(query, Vec::new(), &self.reflection_boost)
+        let reply: Option<Vec<(Memory, f64)>> = match budget {
+            Some(timeout) => match reply_rx.recv_timeout(timeout) {
+                Ok(out) => Some(out),
+                Err(RecvTimeoutError::Timeout) => {
+                    const T: &str = "rerank.budget.degraded";
+                    const M_TIMEOUT: &str = "rerank coalescer worker reply timed out; degrading to pre-rerank hybrid ordering (PERF-P0-3)";
+                    let budget_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+                    let candidates = shared_candidates.len();
+                    tracing::warn!(target: T, budget_ms, candidates, "{M_TIMEOUT}");
+                    crate::metrics::inc_rerank_budget_degraded();
+                    None
+                }
+                Err(RecvTimeoutError::Disconnected) => None,
+            },
+            None => reply_rx.recv().ok(),
+        };
+        reply.unwrap_or_else(|| {
+            cancelled.store(true, Ordering::Release);
+            let recovered = Arc::try_unwrap(shared_candidates).unwrap_or_else(|arc| (*arc).clone());
+            degrade_to_hybrid_ordering(recovered)
         })
     }
 
@@ -599,6 +731,7 @@ fn run_reranker_worker(
                     return;
                 }
                 match rx.recv_timeout(SHUTDOWN_POLL) {
+                    Ok(job) if job.is_abandoned() => continue,
                     Ok(job) => break job,
                     Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -607,10 +740,8 @@ fn run_reranker_worker(
 
             let mut batch = Vec::with_capacity(max_batch);
             batch.push(first);
-            // Coalesce additional jobs that arrive within the window,
-            // up to the batch cap. A disconnect here still processes the
-            // jobs already gathered (below) before the next iteration
-            // observes the disconnect and exits.
+            // Coalesce additional live jobs that arrive within the window,
+            // skipping any already-cancelled or past-deadline requests.
             let deadline = Instant::now() + max_wait;
             while batch.len() < max_batch {
                 let now = Instant::now();
@@ -618,6 +749,7 @@ fn run_reranker_worker(
                     break;
                 }
                 match rx.recv_timeout(deadline - now) {
+                    Ok(j) if j.is_abandoned() => continue,
                     Ok(j) => batch.push(j),
                     Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
                 }
@@ -629,11 +761,14 @@ fn run_reranker_worker(
     }
 }
 
-fn process_batch(
+pub(super) fn process_batch(
     encoder: &CrossEncoder,
-    batch: Vec<RerankJob>,
+    mut batch: Vec<RerankJob>,
     boost_config: &ReflectionBoostConfig,
 ) {
+    // Re-check abandonment right before launching BERT inference so jobs
+    // whose callers timed out during the coalescing wait are never scored.
+    batch.retain(|job| !job.is_abandoned());
     if batch.is_empty() {
         return;
     }
@@ -643,18 +778,19 @@ fn process_batch(
     if batch.len() == 1 {
         let mut iter = batch.into_iter();
         let job = iter.next().expect("len == 1");
-        let result = encoder.rerank_with_reflection_boost(&job.query, job.candidates, boost_config);
+        let candidates = Arc::try_unwrap(job.candidates).unwrap_or_else(|arc| (*arc).clone());
+        let result = encoder.rerank_with_reflection_boost(&job.query, candidates, boost_config);
         let _ = job.reply.send(result);
         return;
     }
 
-    // Build the input vector for the batched call. Use placeholder
-    // `Memory` clones via `take` to avoid copying — we move out.
+    // Build the input vector for the batched call.
     let mut queries: Vec<(String, Vec<(Memory, f64)>)> = Vec::with_capacity(batch.len());
     let mut replies: Vec<std::sync::mpsc::SyncSender<Vec<(Memory, f64)>>> =
         Vec::with_capacity(batch.len());
     for job in batch {
-        queries.push((job.query, job.candidates));
+        let candidates = Arc::try_unwrap(job.candidates).unwrap_or_else(|arc| (*arc).clone());
+        queries.push((job.query, candidates));
         replies.push(job.reply);
     }
 

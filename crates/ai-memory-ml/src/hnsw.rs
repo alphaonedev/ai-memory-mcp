@@ -225,10 +225,13 @@ pub struct VectorIndex {
 
 struct IndexState {
     hnsw: Option<HnswMap<EmbeddingPoint, String>>,
-    /// Entries added after the last rebuild. Searched linearly.
-    overflow: Vec<(String, Vec<f32>)>,
-    /// All entries (for rebuild). Kept in sync with the index + overflow.
-    all_entries: Vec<(String, Vec<f32>)>,
+    /// Entries added after the last rebuild. Searched linearly and keyed by
+    /// monotonic `seq_id` so eviction and rebuild swaps preserve non-evicted /
+    /// post-snapshot rows without clearing or discarding in-flight rebuilds.
+    overflow: std::collections::VecDeque<IndexedEntry>,
+    /// All live entries (for rebuild and FIFO eviction). Stored in a `VecDeque`
+    /// so batch eviction from the front is O(excess) instead of O(N) shifting.
+    all_entries: std::collections::VecDeque<IndexedEntry>,
     /// v0.7.0 R3-S1 — per-instance eviction cap. Defaults to
     /// [`DEFAULT_MAX_ENTRIES`] (the production 100k). Tests construct an
     /// index with a smaller cap via
@@ -251,41 +254,104 @@ struct IndexState {
     /// of evicting the oldest entries. `false` (default) preserves
     /// the legacy evict-oldest behavior byte-identically.
     hard_fail_at_cap: bool,
-    /// v0.7.0 #1074 (SR-2 #2, HIGH) — generation counter bumped on
-    /// every `overflow.clear()` (eviction-edge path). Snapshots
-    /// captured before a clear carry the old generation; the swap
-    /// path compares against the current generation and drops the
-    /// warming result without swapping when they don't match. Closes
-    /// the gap where an entry inserted between a snapshot capture
-    /// and the eviction-clear was incorrectly drained by the swap.
-    overflow_generation: u64,
-    /// v0.7.0 #1087 — cached HashSet view of `all_entries` ids used
-    /// by [`VectorIndex::search`] as the stale-id filter. Built
-    /// lazily on the first search after a mutation; invalidated to
-    /// `None` on insert push, eviction drain, and remove retain.
-    /// Pre-#1087 this set was rebuilt on EVERY recall.
+    /// PERF-P0-1 (#10830) — next monotonic sequence ID assigned to entries
+    /// pushed into `all_entries` (and `overflow`). Starts at 1 so `0` is the
+    /// "no entries" sentinel. If `next_seq_id` ever reaches `u64::MAX`,
+    /// [`IndexState::compact_seq_ids`] renumbers live entries in O(N) time and
+    /// bumps `seq_epoch`.
+    next_seq_id: u64,
+    /// PERF-P0-1 (#10830) — epoch counter bumped ONLY on `u64::MAX` `seq_id`
+    /// compaction. Normal evictions and `remove()` calls no longer discard
+    /// in-flight rebuilds because `try_swap_warming` trims `overflow` by
+    /// `seq_id <= snapshot_max_seq_id` instead of positional count.
+    seq_epoch: u64,
+    /// v0.7.0 #1087 / PERF-P0-1 (#10830) — cached HashSet view of `all_entries`
+    /// ids used by [`VectorIndex::search`] as the stale-id filter. Built lazily
+    /// on the first search, then maintained incrementally in O(1) on `insert` /
+    /// `remove` and O(excess) on batch eviction (falling back to lazy rebuild
+    /// only if duplicate IDs exist in `all_entries`).
     ///
-    /// PERF-7 (FX-C4-batch2, 2026-05-26): the cache stores
-    /// `Arc<str>` per id instead of `String`. UUID strings are 36
-    /// bytes; `Arc<str>` is a 16-byte fat pointer with the bytes
-    /// heap-allocated once, whereas a `String` is a 24-byte
-    /// (ptr/len/cap) struct with the bytes heap-allocated PLUS the
-    /// 24 bytes inline. On a 100 000-entry warm-up the change
-    /// halves the per-rebuild allocator pressure (16 vs 24+ bytes
-    /// per entry plus the no-spare-capacity heap-side). HashSet
-    /// lookup against `&str` works through the `Borrow<str>` impl.
+    /// PERF-7 (FX-C4-batch2, 2026-05-26): the cache stores `Arc<str>` per id
+    /// instead of `String`. HashSet lookup against `&str` works through the
+    /// `Borrow<str>` impl.
     valid_ids_cache: Option<std::collections::HashSet<std::sync::Arc<str>>>,
-    /// #1579 — number of entries baked into the ACTIVE graph (the
-    /// snapshot length at its build time; 0 when `hnsw` is `None`).
-    /// Together with `overflow.len()` this tells whether a search can
-    /// see every live entry: entries seeded into `all_entries` by the
-    /// async-boot loader ([`VectorIndex::seed_entries`]) are in
-    /// NEITHER the graph NOR `overflow` until the boot rebuild swaps
-    /// in, and [`VectorIndex::is_fully_searchable`] reports `false`
-    /// for that window so callers (the #519 proactive conflict check)
-    /// can route to their non-index fallback instead of silently
-    /// searching an index that cannot return the seeded rows.
-    graph_entry_count: usize,
+    /// #1579 / PERF-P0-1 (#10830) — highest `seq_id` baked into the ACTIVE
+    /// graph (`0` when `hnsw` is `None`). Together with `overflow.len()` and
+    /// `all_entries.partition_point`, this gives exact coverage accounting for
+    /// [`VectorIndex::is_fully_searchable`] even across concurrent removes,
+    /// evictions, and async-boot seeds.
+    graph_max_seq_id: u64,
+    /// PERF-P0-1 (#10830, R1 fix) — monotonic counter stamped onto each
+    /// [`RebuildSnapshot`]. Prevents a preempted older rebuild from
+    /// overwriting a newer active graph or regressing `graph_max_seq_id`.
+    next_rebuild_seq: u64,
+    /// Highest `rebuild_seq` currently installed in `hnsw`.
+    active_rebuild_seq: u64,
+}
+
+/// One live entry stored in `IndexState::all_entries` / `overflow`, tagged with
+/// its monotonically increasing `seq_id` (PERF-P0-1, #10830).
+#[derive(Clone, Debug)]
+pub(super) struct IndexedEntry {
+    pub(super) seq_id: u64,
+    pub(super) id: String,
+    pub(super) embedding: Vec<f32>,
+}
+
+/// PERF-P0-1 (#10830) — 5% hysteresis band above `max_entries` (`1.05 * cap`)
+/// before batch eviction fires, preventing per-insert rebuild livelock once
+/// the index reaches capacity. Small caps (`< 20`) yield `headroom = 0` so
+/// exact-cap unit tests keep firing immediately at `max_entries + 1`.
+const EVICTION_HYSTERESIS_DIVISOR: usize = 20;
+
+#[must_use]
+const fn eviction_high_water(max_entries: usize) -> usize {
+    max_entries.saturating_add(max_entries / EVICTION_HYSTERESIS_DIVISOR)
+}
+
+impl IndexState {
+    /// Allocate the next monotonic `seq_id`, compacting live sequence numbers
+    /// in O(N) time if `next_seq_id` would overflow `u64::MAX`.
+    pub(super) fn alloc_seq_id(&mut self) -> u64 {
+        if self.next_seq_id == u64::MAX {
+            self.compact_seq_ids();
+        }
+        let seq = self.next_seq_id;
+        self.next_seq_id = self.next_seq_id.saturating_add(1);
+        seq
+    }
+
+    /// Renumber `all_entries` and `overflow` contiguously starting at `1` in
+    /// linear O(N) time and O(1) extra memory, updating `graph_max_seq_id` and
+    /// bumping `seq_epoch` so any pre-compaction in-flight snapshot is safely
+    /// dropped at swap time.
+    pub(super) fn compact_seq_ids(&mut self) {
+        let old_graph_max = self.graph_max_seq_id;
+        let mut new_graph_max = 0_u64;
+        let mut next_seq = 1_u64;
+        let mut overflow_idx = 0_usize;
+
+        for entry in &mut self.all_entries {
+            let old_seq = entry.seq_id;
+            let assigned = next_seq;
+            next_seq = next_seq.saturating_add(1);
+            entry.seq_id = assigned;
+            if old_seq <= old_graph_max {
+                new_graph_max = assigned;
+            }
+            while overflow_idx < self.overflow.len() && self.overflow[overflow_idx].seq_id < old_seq
+            {
+                overflow_idx += 1;
+            }
+            if overflow_idx < self.overflow.len() && self.overflow[overflow_idx].seq_id == old_seq {
+                self.overflow[overflow_idx].seq_id = assigned;
+                overflow_idx += 1;
+            }
+        }
+        self.graph_max_seq_id = new_graph_max;
+        self.next_seq_id = next_seq;
+        self.seq_epoch = self.seq_epoch.wrapping_add(1);
+    }
 }
 
 impl VectorIndex {
@@ -297,10 +363,17 @@ impl VectorIndex {
         // inserts. Cheap: the warming-mutex contention is microseconds.
         self.try_swap_warming();
 
-        // #968 — capture the snapshot for a potential auto-rebuild OUTSIDE
-        // the inner lock so the build thread can be spawned without
-        // holding the writers' mutex.
-        let snapshot_for_rebuild: Option<RebuildSnapshot> = {
+        // #968 / PERF-P0-1 (#10830) — mutate state, apply hysteresis batch
+        // eviction if `len > 1.05 * max_entries`, and capture any rebuild
+        // snapshot under ONE lock acquisition. Eviction warning logs, hook
+        // sink emission, and rate metrics run AFTER releasing `self.inner` so
+        // concurrent searches/writes never block behind 5,000+ tracing/sink
+        // calls.
+        let (snapshot_for_rebuild, evicted_ids, evicted_max_entries): (
+            Option<RebuildSnapshot>,
+            Vec<String>,
+            usize,
+        ) = {
             let mut state = match self.inner.lock() {
                 Ok(s) => s,
                 Err(poisoned) => poisoned.into_inner(),
@@ -313,11 +386,11 @@ impl VectorIndex {
             // zip-truncate). Tolerant default: no check, legacy
             // byte-identical.
             if strict_dim_enabled()
-                && let Some((_, first)) = state.all_entries.first()
-                && first.len() != embedding.len()
+                && let Some(first) = state.all_entries.front()
+                && first.embedding.len() != embedding.len()
             {
                 let mismatch = EmbeddingDimMismatch {
-                    expected: first.len(),
+                    expected: first.embedding.len(),
                     actual: embedding.len(),
                 };
                 tracing::error!(
@@ -334,7 +407,7 @@ impl VectorIndex {
             // an index AT capacity rejects the NEW insert (index
             // unchanged) instead of silently evicting the oldest
             // entries. Legacy default: fall through to the
-            // evict-oldest edge below, byte-identical.
+            // hysteresis batch-evict edge below.
             if state.hard_fail_at_cap && state.all_entries.len() >= state.max_entries {
                 tracing::error!(
                     target: EVICTION_TRACE_TARGET,
@@ -345,35 +418,97 @@ impl VectorIndex {
                 );
                 return;
             }
-            state.all_entries.push((id.clone(), embedding.clone()));
-            state.overflow.push((id, embedding));
-            // v0.7.0 #1087 — invalidate cached valid_ids set; rebuilt
-            // lazily on the next search.
-            state.valid_ids_cache = None;
 
-            // #968 — async auto-rebuild: when overflow crosses the
-            // threshold, snapshot the entries and let the caller (below,
-            // outside the lock) spawn the background build. We do NOT
-            // build the graph synchronously here anymore; that was the
-            // multi-second request-thread block #968 fixes. The
-            // `rebuild_in_flight` CAS prevents the same `insert` call
-            // from racing a previously-scheduled rebuild — only one
-            // background build runs at a time; the next snapshot is
-            // captured after the current build's swap lands.
-            if state.overflow.len() >= REBUILD_THRESHOLD
+            let seq_id = state.alloc_seq_id();
+            // Maintain `valid_ids_cache` incrementally in O(1) when already populated.
+            if let Some(ref mut cache) = state.valid_ids_cache {
+                cache.insert(std::sync::Arc::<str>::from(id.as_str()));
+            }
+            state.all_entries.push_back(IndexedEntry {
+                seq_id,
+                id: id.clone(),
+                embedding: embedding.clone(),
+            });
+            state.overflow.push_back(IndexedEntry {
+                seq_id,
+                id,
+                embedding,
+            });
+
+            // PERF-P0-1 (#10830) — hysteresis batch eviction (`1.05 * max_entries`
+            // -> `max_entries`). Evicts from the front of `VecDeque` in O(excess),
+            // preserves non-evicted overflow rows by monotonic `seq_id`, and
+            // updates `valid_ids_cache` incrementally without discarding in-flight
+            // rebuilds.
+            let max_entries = state.max_entries;
+            let high_water = eviction_high_water(max_entries);
+            let mut evicted_ids = Vec::new();
+            if state.all_entries.len() > high_water {
+                let excess = state.all_entries.len() - max_entries;
+                // By pigeonhole principle, if `all_entries.len() == cache.len()`
+                // every entry has a unique ID so removing drained IDs from the
+                // cache cannot hide a surviving duplicate. Otherwise fall back
+                // to lazy cache rebuild on next search.
+                let had_duplicates = state
+                    .valid_ids_cache
+                    .as_ref()
+                    .is_some_and(|cache| state.all_entries.len() > cache.len());
+                let mut max_evicted_seq = 0_u64;
+                evicted_ids.reserve(excess);
+                for entry in state.all_entries.drain(..excess) {
+                    max_evicted_seq = entry.seq_id;
+                    evicted_ids.push(entry.id);
+                }
+
+                // Drop ONLY overflow entries that were actually evicted (whose
+                // `seq_id <= max_evicted_seq`). Newer, non-evicted overflow rows
+                // stay searchable immediately — no `overflow.clear()` visibility gap.
+                while state
+                    .overflow
+                    .front()
+                    .is_some_and(|e| e.seq_id <= max_evicted_seq)
+                {
+                    state.overflow.pop_front();
+                }
+
+                if had_duplicates {
+                    state.valid_ids_cache = None;
+                } else if let Some(ref mut cache) = state.valid_ids_cache {
+                    for evicted_id in &evicted_ids {
+                        cache.remove(evicted_id.as_str());
+                    }
+                }
+            }
+
+            // #968 — async auto-rebuild when overflow reaches threshold OR a
+            // batch eviction just dropped stale vectors. Only one background
+            // build runs at a time (`rebuild_in_flight` CAS).
+            let should_rebuild =
+                !evicted_ids.is_empty() || state.overflow.len() >= REBUILD_THRESHOLD;
+            let snap = if should_rebuild
                 && self
                     .rebuild_in_flight
                     .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
             {
+                let snapshot_max_seq_id = state.all_entries.back().map_or(0, |e| e.seq_id);
+                let rebuild_seq = state.next_rebuild_seq;
+                state.next_rebuild_seq = state.next_rebuild_seq.saturating_add(1);
+                let entries: Vec<(String, Vec<f32>)> = state
+                    .all_entries
+                    .iter()
+                    .map(|e| (e.id.clone(), e.embedding.clone()))
+                    .collect();
                 Some(RebuildSnapshot {
-                    entries: state.all_entries.clone(),
-                    overflow_at_snapshot: state.overflow.len(),
-                    overflow_generation: state.overflow_generation,
+                    entries,
+                    snapshot_max_seq_id,
+                    seq_epoch: state.seq_epoch,
+                    rebuild_seq,
                 })
             } else {
                 None
-            }
+            };
+            (snap, evicted_ids, max_entries)
         };
         if let Some(snap) = snapshot_for_rebuild {
             // Spawn-and-forget. The handle is consumed inside the thread
@@ -381,77 +516,12 @@ impl VectorIndex {
             // a handle should use [`Self::rebuild_async`].
             let _ = self.spawn_rebuild(snap);
         }
-
-        // Evict oldest entries if over capacity
-        let mut state = match self.inner.lock() {
-            Ok(s) => s,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let max_entries = state.max_entries;
-        if state.all_entries.len() > max_entries {
-            let excess = state.all_entries.len() - max_entries;
-            self.emit_eviction_warnings_and_events(&state.all_entries[..excess], max_entries);
-            #[allow(clippy::cast_possible_truncation)]
-            let evicted = excess as u64;
-            // pm-v3.1 PR8 (issue #1174): counter sink moved to the
-            // metrics registry. We defer the actual `record_hnsw_eviction`
-            // call until `now_nanos_u64` is computed below so the
-            // counter and last-eviction timestamp move in lockstep.
-            let evicted_count_to_record = evicted;
-
-            state.all_entries.drain(..excess);
-            // v0.7.0 #1087 — invalidate cached valid_ids set after the
-            // eviction drain.
-            state.valid_ids_cache = None;
-            // #968 — defer the post-eviction graph rebuild to the async
-            // path. Correctness is preserved by the `valid_ids` filter
-            // in `search()` — evicted IDs are scrubbed from results
-            // immediately, even though the underlying HNSW graph still
-            // contains them until the next swap. Clearing `overflow`
-            // here was the v0.6 behavior tied to the synchronous
-            // rebuild; we preserve it so the linear-scan path doesn't
-            // re-surface evicted IDs. The next `insert()` past
-            // `REBUILD_THRESHOLD` (or an explicit `rebuild_async()`
-            // call) schedules the actual graph rebuild off-thread.
-            state.overflow.clear();
-            // v0.7.0 #1074 (SR-2 #2, HIGH) — bump the generation
-            // counter on every overflow.clear(). Any in-flight rebuild
-            // snapshot captured BEFORE this bump now carries a stale
-            // generation; the swap path detects the mismatch and
-            // drops the warming result without draining overflow,
-            // preventing the lose-an-insert race where an entry
-            // landed between snapshot and clear() was incorrectly
-            // drained by the eventual swap.
-            state.overflow_generation = state.overflow_generation.wrapping_add(1);
-            // Schedule the rebuild via the async path so the eviction
-            // edge no longer blocks the writer for the multi-second
-            // `build_hnsw` cost at 100k cap. The CAS skips if a
-            // previously-scheduled rebuild is still in flight; the
-            // next insert past threshold picks up the post-eviction
-            // state.
-            if self
-                .rebuild_in_flight
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-            {
-                let snap = RebuildSnapshot {
-                    entries: state.all_entries.clone(),
-                    // overflow was just cleared above so the snapshot
-                    // captures an empty overflow window — anything
-                    // inserted post-eviction will be a fresh suffix.
-                    overflow_at_snapshot: state.overflow.len(),
-                    overflow_generation: state.overflow_generation,
-                };
-                // Release the inner lock before spawning so the
-                // background thread can take it on swap. The
-                // observability path below only reads counters /
-                // statics, not `state`, so we do not need to
-                // re-acquire.
-                drop(state);
-                let _ = self.spawn_rebuild(snap);
-            }
-
-            eviction::record_eviction_metrics_and_rate(evicted_count_to_record);
+        if !evicted_ids.is_empty() {
+            // Emit warnings/hook events and update rolling metrics OUTSIDE
+            // `self.inner` so readers/writers never stall behind batch logging.
+            self.emit_eviction_warnings_and_events(&evicted_ids, evicted_max_entries);
+            let evicted_count = u64::try_from(evicted_ids.len()).unwrap_or(u64::MAX);
+            eviction::record_eviction_metrics_and_rate(evicted_count);
         }
     }
 
@@ -461,33 +531,17 @@ impl VectorIndex {
             Ok(s) => s,
             Err(poisoned) => poisoned.into_inner(),
         };
-        state.all_entries.retain(|(eid, _)| eid != id);
-        let overflow_len_before = state.overflow.len();
-        state.overflow.retain(|(eid, _)| eid != id);
-        // v1.0.0 FBL-05 — bump the overflow generation whenever a remove
-        // actually drops an entry from `overflow`. `try_swap_warming` trims
-        // overflow by COUNT (`drain(..overflow_at_snapshot)`), assuming the
-        // first N entries are exactly the snapshot-covered ones now in the
-        // rebuilt graph. A `retain` that removes an entry from within that
-        // covered prefix SHIFTS every later overflow entry left by one, so a
-        // positional drain would reap a post-snapshot insert that is NOT in
-        // the new graph — silently dropping it from BOTH overflow and the
-        // graph (a searchability data-loss), while `is_fully_searchable`
-        // still reads true because `graph_entry_count` counts the
-        // removed-but-in-graph entry. Bumping the generation makes the
-        // in-flight rebuild's snapshot detected as stale at swap time
-        // (`result.overflow_generation != state.overflow_generation`), so the
-        // warming result is DROPPED without draining and the next rebuild
-        // captures the post-remove state cleanly — mirroring the eviction
-        // `overflow.clear()` guard (#1074). Only bump when overflow actually
-        // shrank: a remove that touched only `all_entries` (id absent from
-        // overflow) leaves overflow positions intact and must not needlessly
-        // discard a valid in-flight rebuild.
-        if state.overflow.len() != overflow_len_before {
-            state.overflow_generation = state.overflow_generation.wrapping_add(1);
+        state.all_entries.retain(|e| e.id != id);
+        state.overflow.retain(|e| e.id != id);
+        // PERF-P0-1 (#10830) — update `valid_ids_cache` incrementally in O(1)
+        // instead of forcing a full O(N) rebuild on the next search. Because
+        // `try_swap_warming` trims `overflow` by monotonic `seq_id` rather than
+        // positional count, removing from `overflow` preserves post-snapshot
+        // inserts without discarding an in-flight rebuild (FBL-05 solved by
+        // construction).
+        if let Some(ref mut cache) = state.valid_ids_cache {
+            cache.remove(id);
         }
-        // v0.7.0 #1087 — invalidate cached valid_ids set after remove.
-        state.valid_ids_cache = None;
         // Note: the HNSW index itself is immutable — removed IDs are filtered
         // from search results. A rebuild will fully remove them.
     }
@@ -554,7 +608,7 @@ impl VectorIndex {
             let set: std::collections::HashSet<std::sync::Arc<str>> = state
                 .all_entries
                 .iter()
-                .map(|(id, _)| std::sync::Arc::<str>::from(id.as_str()))
+                .map(|entry| std::sync::Arc::<str>::from(entry.id.as_str()))
                 .collect();
             state.valid_ids_cache = Some(set);
         }
@@ -621,7 +675,10 @@ impl VectorIndex {
         // cosine-distance helper takes `&[f32]` so we inline against
         // the stored slice instead.
         let mut overflow_hits: Vec<VectorHit> = Vec::with_capacity(state.overflow.len());
-        for (id, emb) in &state.overflow {
+        for IndexedEntry {
+            id, embedding: emb, ..
+        } in &state.overflow
+        {
             // v0.9 #1005 (§5.2) — the overflow scan is already
             // exhaustive (no cutoff), so the allowlist is a pure
             // membership filter here.
@@ -696,6 +753,9 @@ impl VectorIndex {
         self.try_swap_warming();
     }
 }
+
+#[cfg(test)]
+pub(super) static EVICTION_COUNTER_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 mod core_tests;
