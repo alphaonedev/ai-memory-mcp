@@ -51,6 +51,20 @@ pub fn run(
     app_config: &AppConfig,
     out: &mut CliOutput<'_>,
 ) -> Result<i32> {
+    run_with_db_explicit(db_path, false, args, app_config, out)
+}
+
+/// [`run`] with structural `--db`/`AI_MEMORY_DB` explicitness threaded from the
+/// top-level CLI parser (`cli.db.is_some()`), so `restore-attest` can refuse an
+/// explicit `--db` that disagrees with an ambient `AI_MEMORY_STORE_URL`
+/// (#10830 DR-P0-1).
+pub fn run_with_db_explicit(
+    db_path: &Path,
+    db_explicit: bool,
+    args: AuditArgs,
+    app_config: &AppConfig,
+    out: &mut CliOutput<'_>,
+) -> Result<i32> {
     let audit_dir = args.audit_dir.clone();
     match args.action {
         AuditAction::Verify(v) => run_verify(&v, audit_dir.as_deref(), app_config, out),
@@ -58,7 +72,7 @@ pub fn run(
         AuditAction::Tail(t) => run_tail(&t, audit_dir.as_deref(), app_config, out),
         AuditAction::Path => run_path(audit_dir.as_deref(), app_config, out),
         AuditAction::Show(s) => run_show(&s, db_path, out),
-        AuditAction::RestoreAttest(r) => run_restore_attest(&r, db_path, out),
+        AuditAction::RestoreAttest(r) => run_restore_attest(&r, db_path, db_explicit, out),
         AuditAction::ReAnchor(r) => run_re_anchor(&r, db_path, out),
         AuditAction::BootstrapNode(b) => run_bootstrap_node(&b, db_path, out),
     }

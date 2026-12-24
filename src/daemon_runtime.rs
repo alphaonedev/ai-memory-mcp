@@ -420,8 +420,16 @@ pub async fn run(
             {
                 Ok(res) => res,
                 Err(cmd) => {
-                    dispatch_ops_command(cmd, db_path, app_config, audit_pubkey, j, cli_agent_id)
-                        .await
+                    dispatch_ops_command(
+                        cmd,
+                        db_path,
+                        db_was_explicit,
+                        app_config,
+                        audit_pubkey,
+                        j,
+                        cli_agent_id,
+                    )
+                    .await
                 }
             }
         }

@@ -358,11 +358,19 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
 /// # Errors
 /// Returns an error when final witness emission or the WAL checkpoint fails.
 pub async fn shutdown_witness_flush_and_checkpoint(db_state: &Db) -> Result<()> {
-    // SRE-P0-1 (#10830) — evict any cached HTTP WAL ReadPool connections BEFORE
-    // locking the writer (preserves `read_pool::init_lock -> map` then `db`
-    // lock order) so pooled readers release their file descriptors before final
-    // WAL TRUNCATE checkpoint certification.
-    crate::handlers::read_pool::evict_pool_for(db_state);
+    // SRE-P0-1 (#10830) — evict any cached HTTP WAL ReadPool connections on a
+    // blocking thread BEFORE locking the writer (preserves `read_pool::init_lock
+    // -> map` then `db` lock order and avoids blocking a Tokio worker thread on
+    // mutex acquisition or SQLite fd teardown) so pooled readers release their
+    // connections before final WAL TRUNCATE checkpoint certification.
+    let db_for_evict = Arc::clone(db_state);
+    if let Err(err) = tokio::task::spawn_blocking(move || {
+        crate::handlers::read_pool::evict_pool_for(&db_for_evict);
+    })
+    .await
+    {
+        tracing::warn!(%err, "read_pool eviction blocking task failed during shutdown");
+    }
     let lock = db_state.lock().await;
     crate::signed_events::try_force_emit_audit_head_witness(&lock.0)?;
     tracing::info!("final witness flushed (a no-op when no witness key is enrolled)");

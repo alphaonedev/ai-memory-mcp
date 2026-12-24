@@ -935,44 +935,65 @@ const M_SQLCIPHER_LEGACY_KEY: &str = "SQLCipher database unlocked using legacy d
 
 #[cfg(feature = "sqlcipher")]
 pub fn apply_sqlcipher_key(conn: &Connection) -> Result<()> {
+    use ai_memory_security::zeroize::Zeroizing;
+
     // #6590 / #6581 (CodeQL rust/cleartext-logging) — the passphrase is
     // bound by `let … else`, never carried inside a `Result` that `?`
     // propagates: a `?` on a passphrase-bearing `Result` makes this
     // function's return value (and every error message a caller derives
     // from it) data-dependent on the secret.
-    // STD1-P1-5 (#10830): reject both unset and empty ("") passphrases with
-    // the typed `SqlcipherMissingPassphrase` error.
+    // STD1-P1-5 (#10830): reject unset, empty (""), and NUL-containing
+    // passphrases before invoking `pragma_update`, and keep owned passphrase
+    // buffers in `Zeroizing<String>` so they are wiped on every exit path.
     let Some(passphrase) = db_passphrase().or_else(|| std::env::var(ENV_DB_PASSPHRASE).ok()) else {
         // #962 typed envelope — fatal boot refusal.
         return Err(anyhow::Error::new(
             super::error::StorageError::SqlcipherMissingPassphrase,
         ));
     };
+    let passphrase = Zeroizing::new(passphrase);
     if passphrase.is_empty() {
         return Err(anyhow::Error::new(
             super::error::StorageError::SqlcipherMissingPassphrase,
         ));
     }
+    if passphrase.contains('\0') {
+        anyhow::bail!("invalid SQLCipher passphrase: NUL byte is not allowed");
+    }
     // PRAGMA key must be the FIRST operation on a new connection.
-    // STD1-P1-5 (#10830): `rusqlite::Connection::pragma_update` binds the
-    // value as a SQL parameter; wrapping it in `'...'` double-quoted the key
-    // and broke interoperability with standard SQLCipher. Pass the raw
-    // passphrase first, then fall back non-destructively to the legacy
-    // double-quoted format for pre-existing databases.
-    conn.pragma_update(None, "key", &passphrase)
-        .context("PRAGMA key failed (wrong passphrase or unencrypted DB?)")?;
+    // STD1-P1-5 (#10830): `rusqlite::Connection::pragma_update` formats string
+    // values as a single-quoted SQL string literal (escaping internal single
+    // quotes), not a bound SQL parameter; wrapping the value in `'...'`
+    // beforehand double-quoted the key and broke standard SQLCipher CLI
+    // interoperability. Discard any `rusqlite::Error` from `pragma_update` via
+    // `map_err` so `SqlInputError.sql` (which embeds the formatted PRAGMA SQL)
+    // can never leak the passphrase into logs or error chains.
+    conn.pragma_update(None, "key", passphrase.as_str())
+        .map_err(|_| anyhow::anyhow!("PRAGMA key failed (wrong passphrase or unencrypted DB?)"))?;
     let canonical_verify = conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
         r.get::<_, i64>(0)
     });
-    if canonical_verify.is_ok() {
-        return Ok(());
+    let canonical_err = match canonical_verify {
+        Ok(_) => return Ok(()),
+        Err(e) => e,
+    };
+
+    // Only attempt the non-destructive legacy double-quoted fallback when
+    // canonical unlock failed specifically with `SQLITE_NOTADB` (never on
+    // transient `SQLITE_BUSY` / `SQLITE_LOCKED` or I/O faults).
+    let is_not_a_db = matches!(
+        &canonical_err,
+        rusqlite::Error::SqliteFailure(err, _) if err.code == rusqlite::ErrorCode::NotADatabase
+    );
+    if !is_not_a_db {
+        return Err(canonical_err).context("SQLCipher unlock verification failed");
     }
 
     // Non-destructive fallback for existing DBs encrypted under the legacy
     // double-quoted key format (`format!("'{}'", passphrase.replace('\'', "''"))`).
-    let legacy_escaped = passphrase.replace('\'', "''");
-    let legacy_key = format!("'{legacy_escaped}'");
-    if conn.pragma_update(None, "key", &legacy_key).is_ok()
+    let legacy_escaped = Zeroizing::new(passphrase.replace('\'', "''"));
+    let legacy_key = Zeroizing::new(format!("'{}'", legacy_escaped.as_str()));
+    if conn.pragma_update(None, "key", legacy_key.as_str()).is_ok()
         && conn
             .query_row("SELECT count(*) FROM sqlite_master", [], |r| {
                 r.get::<_, i64>(0)
@@ -983,8 +1004,9 @@ pub fn apply_sqlcipher_key(conn: &Connection) -> Result<()> {
         return Ok(());
     }
 
-    canonical_verify.context("SQLCipher unlock verification failed — wrong passphrase?")?;
-    Ok(())
+    Err(anyhow::anyhow!(
+        "SQLCipher unlock verification failed — wrong passphrase?"
+    ))
 }
 
 #[cfg(not(feature = "sqlcipher"))]

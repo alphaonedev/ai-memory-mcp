@@ -302,15 +302,16 @@ fn audit_bootstrap_node_writes_the_resolved_db_not_the_config_store_3429() {
 // OPEN path — `audit re-anchor` / `audit restore-attest`
 // ---------------------------------------------------------------------------
 
-/// `re-anchor` and `restore-attest` both `db::open` before any ceremony
-/// decision, so the store they OPEN is the discriminator: post-fix the
-/// resolved `--db` is created/migrated (ALLOWED) and the config store is
-/// untouched (DENIED). Pre-fix it was exactly inverted — the resolved path
-/// was never opened at all.
+/// `re-anchor` calls `db::open` (creating/migrating the resolved `--db`) while
+/// `restore-attest` (#10830 DR-P0-1) opens read-only via
+/// `db::open_existing_read_only`: it refuses a missing resolved `--db` without
+/// creating it, and opens a pre-materialized resolved `--db` while leaving the
+/// config decoy store untouched in every case.
 #[test]
 fn audit_re_anchor_and_restore_attest_open_the_resolved_db_3429() {
-    for verb in ["re-anchor", "restore-attest"] {
-        let sb = Sandbox::new(verb);
+    // (a) `re-anchor` creates/migrates the resolved `--db` and leaves decoy untouched.
+    {
+        let sb = Sandbox::new("re-anchor");
         {
             let _ = ai_memory::db::open(&sb.decoy_db).expect("open + migrate decoy");
         }
@@ -319,17 +320,66 @@ fn audit_re_anchor_and_restore_attest_open_the_resolved_db_3429() {
             !sb.resolved_db.exists(),
             "fixture: the resolved store must not exist yet"
         );
-
-        // Neither verb can complete its ceremony on a bare node (nothing
-        // enrolled / no anchor to attest against); both nonetheless open the
-        // store FIRST, which is the store-selection behaviour under test.
-        let out = sb.run(&["audit", verb]);
+        let out = sb.run(&["audit", "re-anchor"]);
         assert!(
             sb.resolved_db.exists(),
-            "#3429: `audit {verb}` must open the RESOLVED --db ({}); stderr={}",
+            "#3429: `audit re-anchor` must open the RESOLVED --db ({}); stderr={}",
             sb.resolved_db.display(),
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_decoy_untouched(&sb, &decoy_before, verb);
+        assert_decoy_untouched(&sb, &decoy_before, "re-anchor");
+    }
+
+    // (b) `restore-attest` with a missing resolved `--db`: refuses with
+    // `MISSING_DATABASE_REFUSAL`, does NOT create `sb.resolved_db`, and leaves
+    // `sb.decoy_db` untouched.
+    {
+        let sb = Sandbox::new("restore-attest-missing");
+        {
+            let _ = ai_memory::db::open(&sb.decoy_db).expect("open + migrate decoy");
+        }
+        let decoy_before = bytes_of(&sb.decoy_db);
+        assert!(
+            !sb.resolved_db.exists(),
+            "fixture: the resolved store must not exist yet"
+        );
+        let out = sb.run(&["audit", "restore-attest"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "#10830: `audit restore-attest` must fail on missing resolved --db"
+        );
+        assert!(
+            stderr.contains(ai_memory::storage::connection::MISSING_DATABASE_REFUSAL),
+            "#10830: expected MISSING_DATABASE_REFUSAL for missing resolved --db, got: {stderr}"
+        );
+        assert!(
+            !sb.resolved_db.exists(),
+            "#10830: `audit restore-attest` must not create a missing resolved --db"
+        );
+        assert_decoy_untouched(&sb, &decoy_before, "restore-attest-missing");
+    }
+
+    // (c) `restore-attest` with a pre-materialized resolved `--db`: opens
+    // `sb.resolved_db` (reaches the off-table anchor check, not missing DB) and
+    // leaves `sb.decoy_db` untouched.
+    {
+        let sb = Sandbox::new("restore-attest-existing");
+        {
+            let _ = ai_memory::db::open(&sb.decoy_db).expect("open + migrate decoy");
+            let _ = ai_memory::db::open(&sb.resolved_db).expect("materialize resolved");
+        }
+        let decoy_before = bytes_of(&sb.decoy_db);
+        let out = sb.run(&["audit", "restore-attest"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "bare node has no off-table anchor to attest against"
+        );
+        assert!(
+            stderr.contains("no pinnable off-table head anchor"),
+            "#3429/#10830: pre-materialized resolved --db must open and reach anchor check, got: {stderr}"
+        );
+        assert_decoy_untouched(&sb, &decoy_before, "restore-attest-existing");
     }
 }

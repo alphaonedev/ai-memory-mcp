@@ -682,3 +682,27 @@ fn sqlcipher_legacy_double_quoted_db_opens_via_fallback_and_wrong_key_fails_1083
         "error message must never leak the passphrase: {msg}"
     );
 }
+
+/// STD1-P1-5 (#10830 Sec #1): a passphrase containing a NUL byte must be
+/// rejected before `pragma_update` and must NEVER leak any passphrase bytes
+/// (e.g. via `rusqlite::Error::SqlInputError.sql`).
+#[cfg(feature = "sqlcipher")]
+#[test]
+fn sqlcipher_nul_byte_passphrase_fails_without_leaking_secret_10830() {
+    let iso = super::PassphraseEnvIsolation::enter();
+    let _pass = DbPassphraseGuard::enter(&iso);
+    let prefix_canary = "nul-secret-prefix-10830";
+    let suffix_canary = "nul-secret-suffix-10830";
+    set_db_passphrase(format!("{prefix_canary}\0{suffix_canary}")).expect("seed nul passphrase");
+    let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
+    let err = open(tmp.path()).expect_err("passphrase containing NUL byte must be refused");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("NUL byte"),
+        "expected NUL-byte refusal message, got: {msg}"
+    );
+    assert!(
+        !msg.contains(prefix_canary) && !msg.contains(suffix_canary),
+        "error message leaked passphrase bytes: {msg}"
+    );
+}

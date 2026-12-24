@@ -12,6 +12,14 @@ use super::*;
 use crate::cli::test_utils::TestEnv;
 use crate::governance::audit as witness;
 
+fn run_ra(
+    a: &RestoreAttestArgs,
+    db_path: &std::path::Path,
+    out: &mut crate::cli::CliOutput<'_>,
+) -> anyhow::Result<i32> {
+    run_restore_attest(a, db_path, false, out)
+}
+
 fn args(sign: bool, json: bool, key_dir: Option<std::path::PathBuf>) -> RestoreAttestArgs {
     args_with_store_url(sign, json, key_dir, None)
 }
@@ -70,7 +78,7 @@ fn no_anchor_bails_with_enrolment_hint() {
     crate::cli::test_utils::materialize_empty_schema(&env.db_path);
     let db_path = env.db_path.clone();
     let mut out = env.output();
-    let err = run_restore_attest(&args(false, false, None), &db_path, &mut out)
+    let err = run_ra(&args(false, false, None), &db_path, &mut out)
         .expect_err("must bail without an anchor");
     assert!(
         err.to_string()
@@ -106,7 +114,7 @@ fn gap_zero_reports_no_rollback_and_exits_zero() {
     }
     let db_path = env.db_path.clone();
     let mut out = env.output();
-    let code = run_restore_attest(&args(false, false, None), &db_path, &mut out).expect("ok");
+    let code = run_ra(&args(false, false, None), &db_path, &mut out).expect("ok");
     assert_eq!(code, 0);
     drop(out);
     assert!(
@@ -125,22 +133,25 @@ fn dry_run_prints_gap_text_and_json_without_signing() {
     let db_path = env.db_path.clone();
     {
         let mut out = env.output();
-        let code = run_restore_attest(&args(false, false, None), &db_path, &mut out).expect("ok");
+        let code = run_ra(&args(false, false, None), &db_path, &mut out).expect("ok");
         assert_eq!(code, 0);
     }
     assert!(
-        env.stdout_str().contains("dry-run") && env.stdout_str().contains("gap=3"),
+        env.stdout_str().contains("dry-run")
+            && env.stdout_str().contains("gap=3")
+            && env.stdout_str().contains(&db_path.display().to_string()),
         "got: {}",
         env.stdout_str()
     );
     env.stdout.clear();
     {
         let mut out = env.output();
-        let code = run_restore_attest(&args(false, true, None), &db_path, &mut out).expect("ok");
+        let code = run_ra(&args(false, true, None), &db_path, &mut out).expect("ok");
         assert_eq!(code, 0);
     }
     let v: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).expect("json");
     assert_eq!(v["status"], "dry_run");
+    assert_eq!(v["target"], db_path.display().to_string());
     assert_eq!(v["old_head"], 3);
     assert_eq!(v["new_head"], 0);
     assert_eq!(v["gap"], 3);
@@ -163,7 +174,7 @@ fn sign_missing_operator_key_errors() {
     let db_path = env.db_path.clone();
     let empty_keys = crate::identity::test_key_dir::private_tempdir();
     let mut out = env.output();
-    let err = run_restore_attest(
+    let err = run_ra(
         &args(true, false, Some(empty_keys.path().to_path_buf())),
         &db_path,
         &mut out,
@@ -185,7 +196,7 @@ fn sign_happy_path_appends_sanction_text_and_json() {
     let db_path = env.db_path.clone();
     {
         let mut out = env.output();
-        let code = run_restore_attest(
+        let code = run_ra(
             &args(true, false, Some(op_dir.path().to_path_buf())),
             &db_path,
             &mut out,
@@ -194,14 +205,15 @@ fn sign_happy_path_appends_sanction_text_and_json() {
         assert_eq!(code, 0);
     }
     assert!(
-        env.stdout_str().contains("restore-attest OK"),
+        env.stdout_str().contains("restore-attest OK")
+            && env.stdout_str().contains(&db_path.display().to_string()),
         "got: {}",
         env.stdout_str()
     );
     env.stdout.clear();
     {
         let mut out = env.output();
-        let code = run_restore_attest(
+        let code = run_ra(
             &args(true, true, Some(op_dir.path().to_path_buf())),
             &db_path,
             &mut out,
@@ -211,6 +223,7 @@ fn sign_happy_path_appends_sanction_text_and_json() {
     }
     let v: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).expect("json");
     assert_eq!(v["status"], "ok");
+    assert_eq!(v["target"], db_path.display().to_string());
     assert_eq!(v["gap"], 3);
 }
 
@@ -295,7 +308,7 @@ fn restore_attest_succeeds_under_require_rollback_check_lockout_10830() {
         let mut stderr = Vec::new();
         let code = {
             let mut out = crate::cli::CliOutput::from_std(&mut stdout, &mut stderr);
-            run_restore_attest(&args(true, false, Some(op_dir)), &db_path, &mut out)
+            run_ra(&args(true, false, Some(op_dir)), &db_path, &mut out)
                 .expect("restore-attest --sign must break the chicken-and-egg lockout")
         };
         assert_eq!(code, 0);
@@ -344,7 +357,7 @@ fn restore_attest_refuses_missing_db_without_creating_file_10830() {
     let missing_db = env.db_path.clone();
     assert!(!missing_db.exists());
     let mut out = env.output();
-    let err = run_restore_attest(&args(false, false, None), &missing_db, &mut out)
+    let err = run_ra(&args(false, false, None), &missing_db, &mut out)
         .expect_err("missing DB must be refused by open_existing_read_only");
     assert!(
         format!("{err:#}").contains(crate::storage::connection::MISSING_DATABASE_REFUSAL),
@@ -375,7 +388,7 @@ fn restore_attest_store_url_routing_and_redaction_10830() {
     // 1. `sqlite:///path` targets `target_db` (dry-run succeeds, gap=3).
     {
         let mut out = env.output();
-        let code = run_restore_attest(
+        let code = run_ra(
             &args_with_store_url(
                 false,
                 true,
@@ -390,12 +403,13 @@ fn restore_attest_store_url_routing_and_redaction_10830() {
     }
     let v: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).expect("json");
     assert_eq!(v["status"], "dry_run");
+    assert_eq!(v["target"], target_db.display().to_string());
     assert_eq!(v["gap"], 3);
 
     // 2. Empty `sqlite://` refuses.
     {
         let mut out = env.output();
-        let err = run_restore_attest(
+        let err = run_ra(
             &args_with_store_url(false, false, None, Some("sqlite://".to_string())),
             &dummy_db,
             &mut out,
@@ -411,7 +425,7 @@ fn restore_attest_store_url_routing_and_redaction_10830() {
     {
         let mut out = env.output();
         let canary = "mysql-secret-canary-10830";
-        let err = run_restore_attest(
+        let err = run_ra(
             &args_with_store_url(
                 false,
                 false,
@@ -432,7 +446,7 @@ fn restore_attest_store_url_routing_and_redaction_10830() {
     {
         let mut out = env.output();
         let canary = "pg-secret-canary-10830";
-        let err = run_restore_attest(
+        let err = run_ra(
             &args_with_store_url(
                 false,
                 false,
@@ -447,6 +461,65 @@ fn restore_attest_store_url_routing_and_redaction_10830() {
         .expect_err("unreachable postgres or missing sal-postgres feature must error");
         let msg = format!("{err:#}");
         assert!(!msg.contains(canary), "pg secret leaked in error: {msg}");
+    }
+
+    // 5. Explicit `--db` (`db_explicit = true`) disagreeing with `--store-url`
+    // (Postgres or a different SQLite path) MUST refuse fail-closed; matching
+    // SQLite path succeeds.
+    {
+        let mut out = env.output();
+        let canary = "explicit-db-pg-secret-10830";
+        let err = run_restore_attest(
+            &args_with_store_url(
+                false,
+                false,
+                None,
+                Some(format!(
+                    "postgres://admin:{canary}@127.0.0.1:1/mem?sslmode=verify-full"
+                )),
+            ),
+            &target_db,
+            true,
+            &mut out,
+        )
+        .expect_err("explicit --db + postgres store URL must refuse");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("ambiguous target"), "got: {msg}");
+        assert!(!msg.contains(canary), "secret leaked: {msg}");
+    }
+    {
+        let mut out = env.output();
+        let err = run_restore_attest(
+            &args_with_store_url(
+                false,
+                false,
+                None,
+                Some(format!("sqlite://{}", target_db.display())),
+            ),
+            &dummy_db,
+            true,
+            &mut out,
+        )
+        .expect_err("explicit --db disagreeing with sqlite:// store URL must refuse");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("ambiguous target"), "got: {msg}");
+    }
+    {
+        env.stdout.clear();
+        let mut out = env.output();
+        let code = run_restore_attest(
+            &args_with_store_url(
+                false,
+                true,
+                None,
+                Some(format!("sqlite://{}", target_db.display())),
+            ),
+            &target_db,
+            true,
+            &mut out,
+        )
+        .expect("explicit --db matching sqlite:// store URL must succeed");
+        assert_eq!(code, 0);
     }
 }
 
@@ -466,7 +539,7 @@ fn restore_attest_store_url_env_disagreement_refuses_10830() {
         let dummy_db = env.db_path.clone();
         let mut out = env.output();
         if mode == "disagree" {
-            let err = run_restore_attest(
+            let err = run_ra(
                 &args_with_store_url(
                     false,
                     false,
@@ -480,11 +553,20 @@ fn restore_attest_store_url_env_disagreement_refuses_10830() {
             )
             .expect_err("argv vs env store URL disagreement must refuse");
             let msg = format!("{err:#}");
-            assert!(msg.contains("ambiguous store"), "got: {msg}");
+            assert!(
+                msg.contains("name different stores (#4600)"),
+                "expected StoreUrlConflict from store_url_writer::resolve, got: {msg}"
+            );
             assert!(!msg.contains(ENV_CANARY), "env secret leaked: {msg}");
             assert!(!msg.contains(ARG_CANARY), "arg secret leaked: {msg}");
+        } else if mode == "explicit_db_vs_env" {
+            let err = run_restore_attest(&args(false, false, None), &dummy_db, true, &mut out)
+                .expect_err("explicit --db vs ambient AI_MEMORY_STORE_URL must refuse");
+            let msg = format!("{err:#}");
+            assert!(msg.contains("ambiguous target"), "got: {msg}");
+            assert!(!msg.contains(ENV_CANARY), "env secret leaked: {msg}");
         } else {
-            let code = run_restore_attest(&args(false, true, None), &dummy_db, &mut out)
+            let code = run_ra(&args(false, true, None), &dummy_db, &mut out)
                 .expect("env-file sqlite:// store URL must succeed");
             assert_eq!(code, 0);
             drop(out);
@@ -550,5 +632,29 @@ fn restore_attest_store_url_env_disagreement_refuses_10830() {
         "env_only child failed: stdout={}\nstderr={}",
         String::from_utf8_lossy(&out2.stdout),
         String::from_utf8_lossy(&out2.stderr)
+    );
+
+    // Case 3: explicit `--db` vs ambient `AI_MEMORY_STORE_URL` refuses fail-closed.
+    let sandbox3 = crate::test_support::TestSandbox::new();
+    let out3 = crate::test_support::SandboxedTestChild::new(
+        "restore_attest_explicit_db_vs_env_10830",
+        &sandbox3,
+    )
+    .args(["--exact", test_name, "--nocapture"])
+    .env(CHILD_MODE_ENV, "explicit_db_vs_env")
+    .env(
+        "AI_MEMORY_STORE_URL",
+        format!("postgres://u:{ENV_CANARY}@127.0.0.1:1/envdb?sslmode=verify-full"),
+    )
+    .run_bounded(
+        crate::test_support::TEST_CHILD_TIMEOUT,
+        "restore_attest_explicit_db_vs_env_10830",
+    )
+    .expect("run explicit_db_vs_env child");
+    assert!(
+        out3.status.success(),
+        "explicit_db_vs_env child failed: stdout={}\nstderr={}",
+        String::from_utf8_lossy(&out3.stdout),
+        String::from_utf8_lossy(&out3.stderr)
     );
 }

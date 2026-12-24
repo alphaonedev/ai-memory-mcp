@@ -287,6 +287,20 @@ fn read_postgres_chain_head_and_db_id(url: &str) -> Result<(i64, Option<String>)
                 .with_context(|| {
                     format!("audit restore-attest: connect unmigrated postgres store ({display})")
                 })?;
+            // Enforce read-only at the PostgreSQL session and transaction level
+            // so `restore-attest` can never mutate the target database.
+            sqlx::query("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+                .execute(&mut conn)
+                .await
+                .with_context(|| {
+                    format!("audit restore-attest: enforce postgres read-only session ({display})")
+                })?;
+            sqlx::query("BEGIN TRANSACTION READ ONLY")
+                .execute(&mut conn)
+                .await
+                .with_context(|| {
+                    format!("audit restore-attest: begin postgres read-only txn ({display})")
+                })?;
             let db_head: i64 = sqlx::query_scalar(crate::signed_events::CHAIN_HEAD_SQL)
                 .fetch_one(&mut conn)
                 .await
@@ -304,6 +318,12 @@ fn read_postgres_chain_head_and_db_id(url: &str) -> Result<(i64, Option<String>)
                             "audit restore-attest: read postgres signed_events genesis ({display})"
                         )
                     })?;
+            sqlx::query("COMMIT")
+                .execute(&mut conn)
+                .await
+                .with_context(|| {
+                    format!("audit restore-attest: close postgres read-only txn ({display})")
+                })?;
             let db_id = genesis.map(|(gid, gagent, gpayload)| {
                 crate::signed_events::db_id_from_genesis_parts(&gid, &gagent, &gpayload)
             });
@@ -332,37 +352,60 @@ fn read_postgres_chain_head_and_db_id(url: &str) -> Result<(i64, Option<String>)
 
 /// Resolve the target store for `restore-attest` (honouring `--store-url`,
 /// `AI_MEMORY_STORE_URL`, `AI_MEMORY_STORE_URL_FILE`, and `--db`) and read its
-/// `(db_head, db_id)` without triggering migrations or rollback-check lockout.
+/// `(db_head, db_id, target_display)` without triggering migrations or
+/// rollback-check lockout.
+///
+/// Uses [`crate::store_url_writer::resolve`] so `FILE` vs `ENV` vs `--store-url`
+/// conflicts fail closed (`StoreUrlConflict`) and `--store-url` credentials emit
+/// `ARGV_CREDENTIAL_WARNING` to stderr. When `db_explicit` is true (`--db` or
+/// `AI_MEMORY_DB` was explicitly supplied), any resolved store URL naming
+/// PostgreSQL or a different SQLite path is refused fail-closed.
 fn read_restore_attest_head_and_db_id(
     db_path: &Path,
+    db_explicit: bool,
     store_url_arg: Option<&str>,
-) -> Result<(i64, Option<String>)> {
-    use crate::store_url::{is_postgres_url, resolve_store_url};
+) -> Result<(i64, Option<String>, String)> {
+    use crate::store_url::is_postgres_url;
     use crate::url_display::store_url_display;
 
-    if let Some(arg) = store_url_arg
-        && let Some(env_url) = resolve_store_url(None)?
-        && env_url.trim() != arg.trim()
-    {
-        anyhow::bail!(
-            "ambiguous store: --store-url names {} but the environment \
-             (AI_MEMORY_STORE_URL / AI_MEMORY_STORE_URL_FILE) names {}. \
-             Refusing to guess which store `restore-attest` should read — unset one of them",
-            store_url_display(arg),
-            store_url_display(&env_url),
-        );
-    }
-
-    match resolve_store_url(store_url_arg)? {
-        Some(url) if is_postgres_url(&url) => read_postgres_chain_head_and_db_id(&url),
+    match crate::store_url_writer::resolve(store_url_arg)? {
+        Some(url) if is_postgres_url(&url) => {
+            let target_display = store_url_display(&url);
+            if db_explicit {
+                anyhow::bail!(
+                    "ambiguous target: --db ({}) disagrees with configured Postgres store ({target_display}) \
+                     — refusing to guess which store `restore-attest` should attest; pass --db alone \
+                     or unset AI_MEMORY_STORE_URL / AI_MEMORY_STORE_URL_FILE",
+                    db_path.display()
+                );
+            }
+            let (db_head, db_id) = read_postgres_chain_head_and_db_id(&url)?;
+            Ok((db_head, db_id, target_display))
+        }
         Some(url) => match parse_sqlite_store_url(&url)? {
-            Some(path) => read_sqlite_chain_head_and_db_id(Path::new(path)),
+            Some(path) => {
+                let target_path = Path::new(path);
+                if db_explicit && target_path != db_path {
+                    anyhow::bail!(
+                        "ambiguous target: --db ({}) and configured store ({}) name different \
+                         SQLite databases — refusing to guess which store `restore-attest` should \
+                         attest; pass matching paths or unset the store URL",
+                        db_path.display(),
+                        target_path.display()
+                    );
+                }
+                let (db_head, db_id) = read_sqlite_chain_head_and_db_id(target_path)?;
+                Ok((db_head, db_id, target_path.display().to_string()))
+            }
             None => anyhow::bail!(
                 "unrecognised --store-url: {} (expected postgres://... or sqlite:///path)",
                 store_url_display(&url)
             ),
         },
-        None => read_sqlite_chain_head_and_db_id(db_path),
+        None => {
+            let (db_head, db_id) = read_sqlite_chain_head_and_db_id(db_path)?;
+            Ok((db_head, db_id, db_path.display().to_string()))
+        }
     }
 }
 
@@ -375,10 +418,12 @@ fn read_restore_attest_head_and_db_id(
 pub(super) fn run_restore_attest(
     args: &RestoreAttestArgs,
     db_path: &Path,
+    db_explicit: bool,
     out: &mut CliOutput<'_>,
 ) -> Result<i32> {
     use anyhow::{Context, bail};
-    let (db_head, db_id) = read_restore_attest_head_and_db_id(db_path, args.store_url.as_deref())?;
+    let (db_head, db_id, target_display) =
+        read_restore_attest_head_and_db_id(db_path, db_explicit, args.store_url.as_deref())?;
     let Some(old_head) = crate::governance::audit::read_head_anchor_high_water(db_id.as_deref())
     else {
         bail!(
@@ -391,8 +436,8 @@ pub(super) fn run_restore_attest(
     if gap <= 0 {
         writeln!(
             out.stderr,
-            "restore-attest: in-DB head ({new_head}) is not below the anchor ({old_head}) — \
-             there is no rollback to sanction"
+            "restore-attest: in-DB head ({new_head}) on {target_display} is not below the anchor \
+             ({old_head}) — there is no rollback to sanction"
         )?;
         return Ok(0);
     }
@@ -403,6 +448,7 @@ pub(super) fn run_restore_attest(
                 "{}",
                 serde_json::json!({
                     "status": "dry_run",
+                    "target": target_display,
                     "old_head": old_head,
                     "new_head": new_head,
                     "gap": gap,
@@ -411,8 +457,8 @@ pub(super) fn run_restore_attest(
         } else {
             writeln!(
                 out.stdout,
-                "restore-attest (dry-run): would sanction restore old_head={old_head} \
-                 new_head={new_head} gap={gap} — re-run with --sign to emit"
+                "restore-attest (dry-run): would sanction restore on {target_display} \
+                 old_head={old_head} new_head={new_head} gap={gap} — re-run with --sign to emit"
             )?;
         }
         return Ok(0);
@@ -440,6 +486,7 @@ pub(super) fn run_restore_attest(
             "{}",
             serde_json::json!({
                 "status": "ok",
+                "target": target_display,
                 "old_head": old_head,
                 "new_head": new_head,
                 "gap": gap,
@@ -449,8 +496,9 @@ pub(super) fn run_restore_attest(
     } else {
         writeln!(
             out.stdout,
-            "restore-attest OK: operator-signed sanction recorded — restore {old_head} -> \
-             {new_head} (gap {gap}); the open-time rollback check will treat this DR window as cleared"
+            "restore-attest OK: operator-signed sanction recorded for {target_display} — \
+             restore {old_head} -> {new_head} (gap {gap}); the open-time rollback check will \
+             treat this DR window as cleared"
         )?;
     }
     Ok(0)

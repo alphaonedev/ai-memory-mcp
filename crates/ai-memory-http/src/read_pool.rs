@@ -302,7 +302,9 @@ fn pool_for(db: &Db) -> anyhow::Result<Arc<ReadPool>> {
 /// Called on daemon shutdown BEFORE final WAL `TRUNCATE` certification (and
 /// before locking `db`, preserving the `init_lock -> map` lock order) so all
 /// read-only SQLite file descriptors for `db` are dropped prior to final
-/// checkpointing. Returns `true` if a live pool was removed.
+/// checkpointing. Also prunes stale dead entries and drops ALL removed
+/// [`ReadPool`]s outside registry locks. Returns `true` if a live pool was
+/// removed.
 pub fn evict_pool_for(db: &Db) -> bool {
     let key = Arc::as_ptr(db) as usize;
     let reg = registry();
@@ -310,28 +312,43 @@ pub fn evict_pool_for(db: &Db) -> bool {
         .init_lock
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let removed = {
+    let mut to_drop: Vec<RegistryEntry> = Vec::new();
+    let had_live = {
         let mut map = reg
             .map
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let removed = map.remove(&key);
-        map.retain(|_, (w, _, _)| w.strong_count() > 0);
-        removed
+        let had_live = removed
+            .as_ref()
+            .is_some_and(|(w, _, _)| w.strong_count() > 0);
+        if let Some(entry) = removed {
+            to_drop.push(entry);
+        }
+        let dead_keys: Vec<usize> = map
+            .iter()
+            .filter_map(|(&k, (w, _, _))| (w.strong_count() == 0).then_some(k))
+            .collect();
+        for k in dead_keys {
+            if let Some(entry) = map.remove(&k) {
+                to_drop.push(entry);
+            }
+        }
+        had_live
     };
     drop(_init_guard);
-    // Drop the evicted ReadPool (closing its SQLite FDs) outside all registry locks.
-    let had_entry = removed.is_some();
-    drop(removed);
-    had_entry
+    // Drop evicted and pruned ReadPools (closing SQLite FDs) outside all locks.
+    drop(to_drop);
+    had_live
 }
 
 /// Evict all cached [`ReadPool`] entries targeting `path` (comparing both raw
 /// and canonicalized paths) (#10830 SRE-P0-1).
 ///
 /// Called prior to in-place SQLite restore or rekey so no pooled reader keeps
-/// an open file descriptor pinned to the old inode. Returns the count of
-/// evicted pools.
+/// an open file descriptor pinned to the old inode. Prunes stale dead entries
+/// and drops ALL removed pools outside registry locks. Returns the count of
+/// live evicted pools.
 pub fn evict_pools_for_path(path: &Path) -> usize {
     let normalized = normalize_pool_path(path);
     let reg = registry();
@@ -339,7 +356,8 @@ pub fn evict_pools_for_path(path: &Path) -> usize {
         .init_lock
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut evicted: Vec<RegistryEntry> = Vec::new();
+    let mut to_drop: Vec<RegistryEntry> = Vec::new();
+    let mut live_evicted: usize = 0;
     {
         let mut map = reg
             .map
@@ -351,26 +369,22 @@ pub fn evict_pools_for_path(path: &Path) -> usize {
                 let matches = stored_path == path
                     || stored_path == &normalized
                     || normalize_pool_path(stored_path) == normalized;
-                if matches || w.strong_count() == 0 {
-                    Some(k)
-                } else {
-                    None
-                }
+                (matches || w.strong_count() == 0).then_some(k)
             })
             .collect();
         for k in matching_keys {
             if let Some(entry) = map.remove(&k) {
                 if entry.0.strong_count() > 0 {
-                    evicted.push(entry);
+                    live_evicted += 1;
                 }
+                to_drop.push(entry);
             }
         }
     }
     drop(_init_guard);
-    let count = evicted.len();
-    // Drop all evicted pools outside registry locks so SQLite closes FDs cleanly.
-    drop(evicted);
-    count
+    // Drop all evicted and pruned pools outside registry locks so SQLite closes FDs cleanly.
+    drop(to_drop);
+    live_evicted
 }
 
 /// #1580 — the read-side narrow-waist helper, sibling of
