@@ -2,19 +2,34 @@
 
 from __future__ import annotations
 
+import importlib.util
 import pathlib
 import shutil
+import sys
 import tempfile
 import unittest
 
-from scripts.release import sync_release_docs as srd
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+SCRIPT_PATH = REPO_ROOT / "scripts" / "release" / "sync_release_docs.py"
+SCRATCH_ROOT = REPO_ROOT / ".local-runs" / "sync-docs-unit-tests"
+
+
+def _load_srd():
+    spec = importlib.util.spec_from_file_location("sync_release_docs", SCRIPT_PATH)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+srd = _load_srd()
 
 
 class SyncReleaseDocsTests(unittest.TestCase):
     def setUp(self) -> None:
-        base = pathlib.Path("/ai-scratch/v104-release/tmp")
-        base.mkdir(parents=True, exist_ok=True)
-        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="sync_docs_test_", dir=str(base)))
+        SCRATCH_ROOT.mkdir(parents=True, exist_ok=True)
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="sync_docs_test_", dir=str(SCRATCH_ROOT)))
         (self.tmp / "docs").mkdir()
         (self.tmp / "Cargo.toml").write_text('[package]\nname = "ai-memory"\nversion = "1.0.3"\n', encoding="utf-8")
 

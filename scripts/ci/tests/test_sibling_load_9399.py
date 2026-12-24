@@ -1023,7 +1023,9 @@ CENSUS_ALLOWLIST = {
     'test/test_ensure_age_extension_6161.py': (('load_module', 'spec_from_file_location'), REASON_TEST_MODULE),
     'test/test_pr_retarget_check_8332.py': (('spec_from_file_location',), REASON_TEST_MODULE),
     'test/test_render_a2a_integration_10798.py': (('spec_from_file_location',), REASON_TEST_MODULE),
+    'test/test_run_100_agent_soak.py': (('spec_from_file_location',), REASON_TEST_MODULE),
     'test/test_run_parity_tests_7086.py': (('spec_from_file_location',), REASON_TEST_MODULE),
+    'test/test_sync_release_docs.py': (('spec_from_file_location',), REASON_TEST_MODULE),
     'test/test_workflow_python_isolation_8202.py': (('spec_from_file_location',), REASON_TEST_MODULE),
 }
 

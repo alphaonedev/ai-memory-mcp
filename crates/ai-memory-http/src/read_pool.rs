@@ -150,34 +150,37 @@ impl ReadPool {
 /// Keyed by the raw `Arc::as_ptr` address; the stored [`Weak`] pins the
 /// allocation so the address cannot be recycled by a different database
 /// while the entry lives (ABA-safe).
-static REGISTRY: OnceLock<Mutex<HashMap<usize, (Weak<DbInner>, Arc<ReadPool>)>>> = OnceLock::new();
-
-/// Singleflight mutex for cold-start [`ReadPool::open`] calls.
 ///
-/// Without singleflight, a cold-start thundering herd of N concurrent HTTP
-/// readers all miss `REGISTRY` simultaneously and open `N * DEFAULT_READ_POOL_SIZE`
-/// SQLite connections against the same file. When the N-1 losing pools drop
-/// while sibling connections hold POSIX byte-range locks on the same inode,
-/// SQLite's `unixClose` defers `close(fd)` onto `unixInodeInfo.pUnused`,
-/// leaking `8 * (N - 1)` main-DB file descriptors for the daemon's lifetime.
+/// `init_lock` singleflights cold-start [`ReadPool::open`] calls inside the
+/// same static (avoiding a second `OnceLock` static). Without singleflight,
+/// a cold-start thundering herd of N concurrent HTTP readers all miss `map`
+/// simultaneously and open `N * DEFAULT_READ_POOL_SIZE` SQLite connections
+/// against the same file; when the N-1 losing pools drop while sibling
+/// connections hold POSIX byte-range locks on the same inode, SQLite's
+/// `unixClose` defers `close(fd)` onto `unixInodeInfo.pUnused`, leaking
+/// `8 * (N - 1)` main-DB file descriptors for the daemon's lifetime.
 ///
-/// Lock order: `INIT_LOCK` -> `REGISTRY` / `db` (never inverted; fast path
-/// never touches `INIT_LOCK`).
-static INIT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-
-fn registry() -> &'static Mutex<HashMap<usize, (Weak<DbInner>, Arc<ReadPool>)>> {
-    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+/// Lock order: `init_lock` -> `map` / `db` (never inverted; fast path never
+/// touches `init_lock`).
+struct PoolRegistry {
+    init_lock: Mutex<()>,
+    map: Mutex<HashMap<usize, (Weak<DbInner>, Arc<ReadPool>)>>,
 }
 
-fn init_lock() -> &'static Mutex<()> {
-    INIT_LOCK.get_or_init(|| Mutex::new(()))
+static REGISTRY: OnceLock<PoolRegistry> = OnceLock::new();
+
+fn registry() -> &'static PoolRegistry {
+    REGISTRY.get_or_init(|| PoolRegistry {
+        init_lock: Mutex::new(()),
+        map: Mutex::new(HashMap::new()),
+    })
 }
 
 /// Resolve (or lazily build) the [`ReadPool`] for a given writer [`Db`].
 ///
 /// Fast path: a registry hit whose [`Weak`] still upgrades returns the
 /// cached pool with no writer lock and no init lock. Slow path (cold or stale
-/// entry): serialize under `INIT_LOCK`, re-check the registry so racing
+/// entry): serialize under `init_lock`, re-check the registry so racing
 /// readers reuse the single opened pool without triggering redundant
 /// `ReadPool::open` calls (which leak SQLite POSIX-lock `pUnused` FDs on drop),
 /// take one brief writer lock to read the on-disk path, open the pool once,
@@ -188,10 +191,12 @@ fn init_lock() -> &'static Mutex<()> {
 /// thread.
 fn pool_for(db: &Db) -> anyhow::Result<Arc<ReadPool>> {
     let key = Arc::as_ptr(db) as usize;
+    let reg = registry();
 
     // Fast path — live cached entry, no writer lock, no init lock.
     {
-        let map = registry()
+        let map = reg
+            .map
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((weak, pool)) = map.get(&key) {
@@ -203,13 +208,15 @@ fn pool_for(db: &Db) -> anyhow::Result<Arc<ReadPool>> {
 
     // Slow path — serialize cold-start initialization so only one thread opens
     // `DEFAULT_READ_POOL_SIZE` connections for this database.
-    let _init_guard = init_lock()
+    let _init_guard = reg
+        .init_lock
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    // Double-check under INIT_LOCK: a peer may have just populated the entry.
+    // Double-check under init_lock: a peer may have just populated the entry.
     {
-        let map = registry()
+        let map = reg
+            .map
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((weak, pool)) = map.get(&key) {
@@ -236,7 +243,8 @@ fn pool_for(db: &Db) -> anyhow::Result<Arc<ReadPool>> {
     let pool = Arc::new(ReadPool::open(&path, DEFAULT_READ_POOL_SIZE)?);
     let weak = Arc::downgrade(db);
 
-    let mut map = registry()
+    let mut map = reg
+        .map
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Prune dead entries so the map can't grow unbounded across many

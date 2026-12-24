@@ -3446,6 +3446,11 @@ const NON_RUST: &[NonRustRow] = &[
         reason: TOOLING,
     },
     NonRustRow {
+        path: "scripts/soak/run_100_agent_soak.py",
+        mentions: 4,
+        reason: TOOLING,
+    },
+    NonRustRow {
         path: "scripts/test/overload_campaign.py",
         mentions: 1,
         reason: TOOLING,
@@ -6178,7 +6183,7 @@ const ALLOWED_SITES_COUNT: usize = 458;
 /// Rows of `ALLOWED_FRAGMENTS`.
 const ALLOWED_FRAGMENTS_COUNT: usize = 49;
 /// Rows of `NON_RUST`.
-const NON_RUST_COUNT: usize = 37;
+const NON_RUST_COUNT: usize = 38;
 /// Rows of `known_green_rows`, the forms tracked at `KNOWN_GREEN_TRACKER`.
 const KNOWN_GREEN_COUNT: usize = 10;
 /// Entries of `DOCTEST_SKIPPED_INFO`.
