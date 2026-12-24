@@ -292,7 +292,7 @@ pub(super) fn restore_archived_impl(
     gate: RestoreTombstoneGate,
 ) -> Result<bool> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     let _erasure_guard = crate::erasure::archive_sync::coordination_lock_if_enabled(conn)?;
     let write_txn = connection::WriteTxn::begin(conn)?;
     let result = (|| -> Result<bool> {
@@ -552,7 +552,7 @@ pub(super) fn restore_archived_impl(
 /// surface cannot be used to probe other owners' archived ids.
 pub fn restore_archived_for_caller(conn: &Connection, id: &str, caller: &str) -> Result<bool> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     let _erasure_guard = crate::erasure::archive_sync::coordination_lock_if_enabled(conn)?;
     let write_txn = connection::WriteTxn::begin(conn)?;
     let result = (|| -> Result<bool> {
