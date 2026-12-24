@@ -221,6 +221,47 @@ pub fn clear_query_embed_cache() {
     }
 }
 
+/// PERF-P0-3 (#10830) — fast, non-blocking probe of [`QueryEmbedCache`] meant
+/// to run BEFORE acquiring a blocking-pool semaphore permit or hopping onto
+/// `tokio::task::spawn_blocking`.
+///
+/// Returns `Some(Arc<[f32]>)` on a fresh cache hit (updating LRU recency and
+/// hit metrics) and `None` on a miss, expired entry, disabled cache, or
+/// non-cacheable embedder. Does NOT increment `cache.misses` on miss because
+/// the caller immediately follows up with [`recall_query_embedding_shared`] on
+/// the blocking pool, which records either a single-flight hit or a single
+/// miss.
+#[must_use]
+pub fn try_cached_query_embedding_shared(embedder: &dyn Embed, text: &str) -> Option<Arc<[f32]>> {
+    let capacity = query_embed_cache_capacity();
+    let key = embedder
+        .query_cache_space()
+        .filter(|_| capacity > 0)
+        .map(|space| query_embed_key(text, &space))?;
+
+    let mut cache = query_embed_cache().lock().ok()?;
+    let ttl = std::time::Duration::from_secs(QUERY_EMBED_CACHE_TTL_SECS);
+    let fresh = cache
+        .entries
+        .get(&key)
+        .is_some_and(|e| e.inserted.elapsed() < ttl);
+    if fresh {
+        cache.tick = cache.tick.wrapping_add(1);
+        let tick = cache.tick;
+        if let Some(e) = cache.entries.get_mut(&key) {
+            e.last_used = tick;
+            let hit = Arc::clone(&e.vector);
+            cache.hits = cache.hits.saturating_add(1);
+            drop(cache);
+            crate::metrics::inc_query_embed_cache_hit();
+            return Some(hit);
+        }
+    } else {
+        cache.entries.remove(&key);
+    }
+    None
+}
+
 /// #2577 / #10749 — zero-copy variant of [`recall_query_embedding`] returning
 /// a shared `Arc<[f32]>` directly from [`QueryEmbedCache`].
 ///

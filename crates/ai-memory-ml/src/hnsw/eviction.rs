@@ -97,7 +97,7 @@ impl VectorIndex {
     /// to be drained from `all_entries`.
     pub(super) fn emit_eviction_warnings_and_events(
         &self,
-        evicted: &[(String, Vec<f32>)],
+        evicted: &[super::IndexedEntry],
         max_entries: usize,
     ) {
         let excess = evicted.len();
@@ -132,7 +132,8 @@ impl VectorIndex {
         // without hooks configured still see eviction pressure in
         // daemon logs, matching the v0.6.3.1 observability contract.
         let sink_guard = self.eviction_sink.lock().ok();
-        for (evicted_id, _) in evicted {
+        for entry in evicted {
+            let evicted_id = &entry.id;
             let reason = EVICTION_REASON_MAX_ENTRIES;
             tracing::warn!(target: T, evicted_id = %evicted_id, reason, max_entries, "{M_EVICT_ID}");
             if let Some(sink) = sink_guard.as_ref().and_then(|g| g.as_ref()) {

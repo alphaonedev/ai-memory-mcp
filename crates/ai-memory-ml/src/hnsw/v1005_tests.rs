@@ -183,7 +183,7 @@ fn search_filtered_none_is_byte_identical_to_legacy_1005() {
         state
             .all_entries
             .iter()
-            .map(|(id, emb)| (id.clone(), cosine_distance(&query, emb)))
+            .map(|entry| (entry.id.clone(), cosine_distance(&query, &entry.embedding)))
             .collect()
     };
     expected.sort_by(|a, b| a.1.total_cmp(&b.1));

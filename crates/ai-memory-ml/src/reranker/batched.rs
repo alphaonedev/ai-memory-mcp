@@ -10,6 +10,12 @@ use super::*;
 /// Default upper bound on how many requests we coalesce per BERT call.
 pub const DEFAULT_MAX_BATCH: usize = 32;
 
+/// PERF-P0-3 (#10830) — default bounded queue capacity for the coalescer
+/// worker channel (`sync_channel`). Prevents unbounded in-memory queue OOM
+/// under traffic spikes when neural BERT forwards saturate the worker pool;
+/// callers hitting a full queue degrade gracefully to pre-rerank hybrid order.
+pub const DEFAULT_RERANK_QUEUE_CAP: usize = 64;
+
 /// Default flush latency (ms) — how long the worker waits for more requests
 /// before processing a non-full batch. 5ms keeps single-request latency
 /// negligible while still benefiting parallel callers.
@@ -51,6 +57,21 @@ pub(super) struct RerankJob {
     reply: std::sync::mpsc::SyncSender<Vec<(Memory, f64)>>,
 }
 
+#[cfg(test)]
+impl RerankJob {
+    pub(super) fn new_for_test(
+        query: String,
+        candidates: Vec<(Memory, f64)>,
+        reply: std::sync::mpsc::SyncSender<Vec<(Memory, f64)>>,
+    ) -> Self {
+        Self {
+            query,
+            candidates,
+            reply,
+        }
+    }
+}
+
 /// Concurrent rerank coalescer.
 ///
 /// Wraps a `CrossEncoder` and serializes concurrent recall reranks through
@@ -64,7 +85,7 @@ pub(super) struct RerankJob {
 /// queue is empty after pulling the first job, so a lone request only
 /// pays one `recv_timeout(0)` round-trip — no artificial waiting.
 pub struct BatchedReranker {
-    pub(super) sender: Option<Sender<RerankJob>>,
+    pub(super) sender: Option<SyncSender<RerankJob>>,
     /// H2 (v0.7.0 round-2) + #1867 B7-RR-2 — shared shutdown flag. Every
     /// worker in the pool observes this at the top of its loop and on
     /// each `recv_timeout` wake, so it exits deterministically even when
@@ -141,6 +162,28 @@ impl BatchedReranker {
             encoder,
             max_batch,
             max_wait_ms,
+            max_batch.saturating_mul(2).max(1),
+            ReflectionBoostConfig::default(),
+            RerankerScoreFloor::Off,
+        )
+    }
+
+    /// PERF-P0-3 (#10830) — test constructor with explicit bounded channel
+    /// capacity so tests can deterministically exercise `TrySendError::Full`
+    /// backpressure and `recv_timeout` budget enforcement.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_queue_cap_for_test(
+        encoder: CrossEncoder,
+        max_batch: usize,
+        max_wait_ms: u64,
+        queue_cap: usize,
+    ) -> Self {
+        Self::with_full_params(
+            encoder,
+            max_batch,
+            max_wait_ms,
+            queue_cap.max(1),
             ReflectionBoostConfig::default(),
             RerankerScoreFloor::Off,
         )
@@ -155,6 +198,7 @@ impl BatchedReranker {
             encoder,
             DEFAULT_MAX_BATCH,
             DEFAULT_MAX_WAIT_MS,
+            DEFAULT_RERANK_QUEUE_CAP,
             boost,
             RerankerScoreFloor::Off,
         )
@@ -171,6 +215,7 @@ impl BatchedReranker {
             encoder,
             DEFAULT_MAX_BATCH,
             DEFAULT_MAX_WAIT_MS,
+            DEFAULT_RERANK_QUEUE_CAP,
             ReflectionBoostConfig::default(),
             floor,
         )
@@ -181,11 +226,12 @@ impl BatchedReranker {
         encoder: CrossEncoder,
         max_batch: usize,
         max_wait_ms: u64,
+        queue_cap: usize,
         reflection_boost: ReflectionBoostConfig,
         score_floor: RerankerScoreFloor,
     ) -> Self {
         let encoder = Arc::new(encoder);
-        let (tx, rx) = std::sync::mpsc::channel::<RerankJob>();
+        let (tx, rx) = sync_channel::<RerankJob>(queue_cap.max(1));
         // #1867 B7-RR-2 — the receiver is shared across the whole worker
         // pool behind a Mutex (std `Receiver` is `!Sync`). A worker holds
         // the lock only while accepting + coalescing a batch; it releases
@@ -437,10 +483,18 @@ impl BatchedReranker {
             .rerank_with_reflection_boost(query, candidates, &self.reflection_boost)
     }
 
-    /// The COALESCED path: submit to the worker thread and block for
-    /// the reply. Concurrent callers are coalesced into a single
-    /// `rerank_batch` call inside the worker. (Pre-#1579-B10 this was
-    /// the body of `rerank_unfloored`.)
+    /// The COALESCED path: submit to the bounded worker channel via `try_send`
+    /// and wait up to `rerank_budget()` for the reply (PERF-P0-3, #10830).
+    ///
+    /// - If the bounded queue is full (`TrySendError::Full`), applies immediate
+    ///   backpressure and degrades to pre-rerank hybrid ordering (preserving
+    ///   all candidates instead of growing an unbounded queue to OOM).
+    /// - If the worker pool is disconnected (`TrySendError::Disconnected`),
+    ///   falls back directly to the underlying encoder with all candidates
+    ///   intact.
+    /// - If the worker reply exceeds `rerank_budget()` (`RecvTimeoutError::Timeout`),
+    ///   degrades cleanly to pre-rerank hybrid ordering instead of blocking
+    ///   indefinitely.
     fn rerank_coalesced_unfloored(
         &self,
         query: &str,
@@ -449,24 +503,46 @@ impl BatchedReranker {
         let Some(sender) = self.sender.as_ref() else {
             return self.rerank_direct_unfloored(query, candidates);
         };
+        let budget = rerank_budget();
+        let fallback = candidates.clone();
         let (reply_tx, reply_rx) = sync_channel::<Vec<(Memory, f64)>>(1);
         let job = RerankJob {
             query: query.to_string(),
             candidates,
             reply: reply_tx,
         };
-        if sender.send(job).is_err() {
-            return self.encoder.rerank_with_reflection_boost(
-                query,
-                Vec::new(),
-                &self.reflection_boost,
-            );
+        match sender.try_send(job) {
+            Ok(()) => {}
+            Err(TrySendError::Full(rejected)) => {
+                const T: &str = "rerank.budget.degraded";
+                const M_QFULL: &str = "rerank coalescer queue full; applying backpressure and degrading to pre-rerank hybrid ordering (PERF-P0-3)";
+                let candidates = rejected.candidates.len();
+                tracing::warn!(target: T, candidates, "{M_QFULL}");
+                crate::metrics::inc_rerank_budget_degraded();
+                return degrade_to_hybrid_ordering(rejected.candidates);
+            }
+            Err(TrySendError::Disconnected(rejected)) => {
+                return self.rerank_direct_unfloored(query, rejected.candidates);
+            }
         }
         self.worker_submissions.fetch_add(1, Ordering::Relaxed);
-        reply_rx.recv().unwrap_or_else(|_| {
-            self.encoder
-                .rerank_with_reflection_boost(query, Vec::new(), &self.reflection_boost)
-        })
+        let reply = match budget {
+            Some(timeout) => match reply_rx.recv_timeout(timeout) {
+                Ok(out) => Ok(out),
+                Err(RecvTimeoutError::Timeout) => {
+                    const T: &str = "rerank.budget.degraded";
+                    const M_TIMEOUT: &str = "rerank coalescer worker reply timed out; degrading to pre-rerank hybrid ordering (PERF-P0-3)";
+                    let budget_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+                    let candidates = fallback.len();
+                    tracing::warn!(target: T, budget_ms, candidates, "{M_TIMEOUT}");
+                    crate::metrics::inc_rerank_budget_degraded();
+                    Err(())
+                }
+                Err(RecvTimeoutError::Disconnected) => Err(()),
+            },
+            None => reply_rx.recv().map_err(|_| ()),
+        };
+        reply.unwrap_or_else(|()| degrade_to_hybrid_ordering(fallback))
     }
 
     /// #1579 B10 — lifetime count of jobs submitted to the coalescing

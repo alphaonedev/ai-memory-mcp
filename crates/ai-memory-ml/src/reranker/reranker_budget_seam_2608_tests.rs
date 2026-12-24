@@ -284,3 +284,113 @@ fn rerank_budget_degrade_still_applies_score_floor() {
     assert_eq!(out.len(), 1, "score floor applies on the degrade path");
     assert_eq!(out[0].0.title, "top");
 }
+
+#[test]
+fn perf_p0_3_coalesced_disconnected_channel_preserves_candidates() {
+    // PERF-P0-3 (#10830) — if the coalesced worker channel disconnects (or is
+    // backpressured), `rerank_coalesced` MUST preserve all input candidates
+    // instead of passing `Vec::new()` and returning empty results.
+    let mut br = BatchedReranker::new(super::CrossEncoder::new());
+    br.stop.store(true, Ordering::Release);
+    for w in br.workers.drain(..) {
+        let _ = w.join();
+    }
+    let out = br.rerank_coalesced(
+        "query",
+        vec![(mem("low", "aaaa"), 0.2), (mem("high", "bbbb"), 0.9)],
+    );
+    assert_eq!(
+        out.len(),
+        2,
+        "disconnected coalesced reranker must preserve candidates instead of dropping them to empty"
+    );
+}
+
+#[test]
+fn perf_p0_3_bounded_channel_backpressure_degrades_to_hybrid_preserving_candidates() {
+    use std::sync::mpsc::sync_channel;
+
+    // Construct a BatchedReranker whose bounded sync_channel has capacity 1
+    // and NO active draining consumer (simulating saturated workers).
+    let (tx, _rx_held) = sync_channel::<super::batched::RerankJob>(1);
+    let mut br = BatchedReranker::with_queue_cap_for_test(super::CrossEncoder::new(), 4, 5, 1);
+    // Stop real workers so `_rx_held` is the sole receiver and stays full.
+    br.stop.store(true, Ordering::Release);
+    br.sender.take();
+    for w in br.workers.drain(..) {
+        let _ = w.join();
+    }
+    // Fill the single slot of our bounded channel.
+    let (dummy_reply_tx, _dummy_reply_rx) = sync_channel(1);
+    tx.try_send(super::batched::RerankJob::new_for_test(
+        "blocker".to_string(),
+        Vec::new(),
+        dummy_reply_tx,
+    ))
+    .expect("first slot fills bounded channel");
+    br.sender = Some(tx);
+
+    let before = crate::metrics::registry()
+        .rerank_budget_degraded_total
+        .get();
+    let out = br.rerank_coalesced(
+        "query",
+        vec![(mem("low", "aaaa"), 0.15), (mem("high", "bbbb"), 0.85)],
+    );
+    assert_eq!(out.len(), 2, "full bounded queue must preserve candidates");
+    assert_eq!(out[0].0.title, "high", "degrade must sort hybrid desc");
+    assert!(
+        crate::metrics::registry()
+            .rerank_budget_degraded_total
+            .get()
+            > before,
+        "queue-full backpressure must increment rerank_budget_degraded_total"
+    );
+}
+
+#[test]
+fn perf_p0_3_worker_reply_timeout_degrades_to_hybrid_preserving_candidates() {
+    use std::sync::mpsc::sync_channel;
+    use std::time::{Duration, Instant};
+
+    let _guard = BUDGET_LOCK.lock().unwrap();
+    // Bounded channel with room to accept 1 job, but receiver never replies
+    // (simulating a stalled BERT forward).
+    let (tx, _rx_stalled) = sync_channel::<super::batched::RerankJob>(2);
+    let mut br = BatchedReranker::with_queue_cap_for_test(super::CrossEncoder::new(), 4, 5, 2);
+    br.stop.store(true, Ordering::Release);
+    br.sender.take();
+    for w in br.workers.drain(..) {
+        let _ = w.join();
+    }
+    br.sender = Some(tx);
+
+    let before = crate::metrics::registry()
+        .rerank_budget_degraded_total
+        .get();
+    set_rerank_budget_for_test(Some(25)); // 25 ms budget
+    let start = Instant::now();
+    let out = br.rerank_coalesced(
+        "query",
+        vec![(mem("low", "aaaa"), 0.2), (mem("high", "bbbb"), 0.9)],
+    );
+    let elapsed = start.elapsed();
+    set_rerank_budget_for_test(None);
+
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "stalled worker reply must time out near budget, took {elapsed:?}"
+    );
+    assert_eq!(out.len(), 2, "timeout degrade must preserve all candidates");
+    assert_eq!(
+        out[0].0.title, "high",
+        "timeout degrade preserves hybrid order"
+    );
+    assert!(
+        crate::metrics::registry()
+            .rerank_budget_degraded_total
+            .get()
+            > before,
+        "reply timeout must increment rerank_budget_degraded_total"
+    );
+}

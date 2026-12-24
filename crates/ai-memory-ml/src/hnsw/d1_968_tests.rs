@@ -243,7 +243,7 @@ fn concurrent_writes_during_rebuild_consistent_968() {
     // loses a write) still names the failure mode in one read.
     let present: std::collections::HashSet<String> = {
         let state = idx.inner.lock().expect("inner mutex poisoned");
-        state.all_entries.iter().map(|(id, _)| id.clone()).collect()
+        state.all_entries.iter().map(|e| e.id.clone()).collect()
     };
     let missing: Vec<String> = (0..30)
         .map(|i| format!("concurrent-{i}"))
@@ -290,14 +290,10 @@ fn rebuild_swap_is_atomic_968() {
     assert_eq!(idx.len(), baseline_len);
 }
 
-// v0.7.0 #1074 (SR-2 #2, HIGH) — eviction-then-rebuild gap.
-// The swap path must DROP a warming result whose
-// `overflow_generation` doesn't match the current state, so an
-// entry inserted into overflow AFTER a clear() bump is not
-// mistakenly drained out as if it were a captured snapshot
-// entry. We park a stale-gen result directly in the warming
-// slot and confirm try_swap_warming refuses to swap AND does
-// not drain overflow.
+// v0.7.0 #1074 / PERF-P0-1 (#10830) — stale-epoch warming swap is dropped
+// without draining overflow. When a `seq_id` compaction bumps `seq_epoch`
+// mid-rebuild, any pre-compaction warming result carrying an older epoch
+// MUST be dropped without draining overflow entries.
 #[test]
 fn stale_warming_swap_is_dropped_1074() {
     let idx = VectorIndex::empty();
@@ -310,16 +306,15 @@ fn stale_warming_swap_is_dropped_1074() {
     let before_overflow = idx.inner.lock().unwrap().overflow.len();
     assert_eq!(before_overflow, 1);
 
-    // Park a STALE-generation warming result with a swap that
+    // Park a STALE-epoch warming result with a snapshot_max_seq_id that
     // would otherwise drain everything.
     {
-        let current_gen = idx.inner.lock().unwrap().overflow_generation;
+        let current_epoch = idx.inner.lock().unwrap().seq_epoch;
         let mut w = idx.warming.lock().unwrap();
         *w = Some(RebuildResult {
             hnsw: None,
-            overflow_at_snapshot: 999, // would have drained the whole overflow
-            overflow_generation: current_gen.wrapping_add(1), // mismatched
-            entries_in_graph: 0,
+            snapshot_max_seq_id: u64::MAX,
+            seq_epoch: current_epoch.wrapping_add(1), // mismatched
         });
     }
 
@@ -327,12 +322,12 @@ fn stale_warming_swap_is_dropped_1074() {
     let swapped = idx.try_swap_warming();
     assert!(
         !swapped,
-        "stale-by-generation warming must NOT swap in (#1074)"
+        "stale-by-epoch warming must NOT swap in (#1074 / PERF-P0-1)"
     );
     let after_overflow = idx.inner.lock().unwrap().overflow.len();
     assert_eq!(
         after_overflow, before_overflow,
-        "stale swap must NOT drain overflow (#1074 regression)"
+        "stale swap must NOT drain overflow (#1074 / PERF-P0-1 regression)"
     );
     // The alpha entry must still be findable via the linear
     // overflow scan (no graph yet).
@@ -340,126 +335,169 @@ fn stale_warming_swap_is_dropped_1074() {
     assert!(hits.iter().any(|h| h.id == "alpha"));
 }
 
-// v0.7.0 #1074 — confirm overflow.clear() in the eviction path
-// bumps the generation counter so a snapshot captured BEFORE the
-// eviction will fail the gen check on swap. This pins the load-
-// bearing invariant: clear() must always bump.
+// PERF-P0-1 (#10830) — eviction no longer clears non-evicted overflow entries
+// or bumps an invalidation epoch that discards in-flight rebuilds. Evicted
+// overflow entries are popped by monotonic `seq_id` while surviving overflow
+// entries remain searchable.
 #[test]
-fn eviction_clear_bumps_overflow_generation_1074() {
+fn eviction_preserves_surviving_overflow_and_does_not_bump_epoch_1074() {
+    let _ev_guard = EVICTION_COUNTER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let idx = VectorIndex::with_max_entries_for_test(2);
-    let gen_initial = idx.inner.lock().unwrap().overflow_generation;
-    // 3 inserts past cap=2 → at least one eviction-clear fires.
+    let epoch_initial = idx.inner.lock().unwrap().seq_epoch;
     for i in 0..3 {
         let mut v = vec![0.0_f32; 4];
         v[i % 4] = 1.0;
         idx.insert(format!("e{i}"), make_embedding(&v));
     }
-    let gen_after = idx.inner.lock().unwrap().overflow_generation;
-    assert!(
-        gen_after > gen_initial,
-        "eviction-clear path must bump overflow_generation (#1074)"
-    );
-}
-
-// v1.0.0 FBL-05 — `remove()` that drops an entry from `overflow` must
-// bump `overflow_generation` (the same invariant eviction's
-// `overflow.clear()` upholds). A `retain` that removes an overflow entry
-// shifts every later overflow position left by one; the positional
-// `try_swap_warming` drain would then reap a DIFFERENT entry than the
-// snapshot covered. Only a remove that actually shrinks overflow bumps —
-// a remove of a graph-only entry (absent from overflow) leaves positions
-// intact and must NOT needlessly discard an in-flight rebuild.
-#[test]
-fn remove_from_overflow_bumps_generation_fbl_05() {
-    let idx = VectorIndex::empty();
-    idx.insert("alpha".to_string(), make_embedding(&[1.0, 0.0, 0.0, 0.0]));
-    idx.insert("beta".to_string(), make_embedding(&[0.0, 1.0, 0.0, 0.0]));
-    let gen_before = idx.inner.lock().unwrap().overflow_generation;
-
-    // Removing an entry PRESENT in overflow shrinks it → generation bumps.
-    idx.remove("alpha");
-    let gen_after_present = idx.inner.lock().unwrap().overflow_generation;
-    assert!(
-        gen_after_present > gen_before,
-        "remove() of an overflow-resident entry must bump overflow_generation (FBL-05)"
-    );
-
-    // Removing an ABSENT id does not touch overflow → generation stable.
-    idx.remove("never-existed");
-    let gen_after_absent = idx.inner.lock().unwrap().overflow_generation;
+    let state = idx.inner.lock().unwrap();
     assert_eq!(
-        gen_after_absent, gen_after_present,
-        "remove() of an absent id must NOT bump the generation (no wasted rebuild)"
+        state.seq_epoch, epoch_initial,
+        "normal eviction must not bump seq_epoch (avoiding rebuild livelock)"
+    );
+    let remaining_ids: Vec<&str> = state.overflow.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(
+        remaining_ids,
+        vec!["e1", "e2"],
+        "eviction must drop only evicted seq_id prefix from overflow"
     );
 }
 
-// v1.0.0 FBL-05 regression — a `remove()` during an in-flight rebuild
-// must NOT let the double-buffer swap silently drop a post-snapshot
-// insert. The swap trims overflow POSITIONALLY (`drain(..N)` where N is
-// the snapshot-time overflow length), assuming the first N entries are
-// exactly the snapshot-covered ones now in the rebuilt graph. A remove
-// inside that prefix shifts a post-snapshot insert INTO the drained
-// window, so a stale swap would reap it from BOTH overflow and the graph.
-// With the generation guard, the mid-rebuild remove bumps the generation,
-// the swap detects its snapshot as stale, and DROPS the warming result
-// without draining — the post-snapshot insert survives (searchable via
-// the overflow linear scan) and the next rebuild captures cleanly.
+// v1.0.0 FBL-05 / PERF-P0-1 (#10830) — `remove()` during an in-flight rebuild
+// must NOT let the double-buffer swap drop a post-snapshot insert, AND because
+// trimming is keyed by monotonic `seq_id <= snapshot_max_seq_id` rather than
+// positional count, the warmed graph can still swap in safely without being
+// discarded.
 #[test]
 fn remove_during_rebuild_does_not_drop_post_snapshot_insert_fbl_05() {
     let idx = VectorIndex::empty();
-    // `alpha` + `beta` are the snapshot-covered prefix (overflow_at_snapshot
-    // = 2); `gamma` is the post-snapshot insert that is NOT in the graph.
+    // `alpha` + `beta` are the snapshot-covered prefix; `gamma` is the
+    // post-snapshot insert that is NOT in the snapshot.
     idx.insert("alpha".to_string(), make_embedding(&[1.0, 0.0, 0.0, 0.0]));
     idx.insert("beta".to_string(), make_embedding(&[0.0, 1.0, 0.0, 0.0]));
+    let (snapshot_max_seq_id, snapshot_epoch) = {
+        let st = idx.inner.lock().unwrap();
+        (st.all_entries.back().unwrap().seq_id, st.seq_epoch)
+    };
     idx.insert("gamma".to_string(), make_embedding(&[0.0, 0.0, 1.0, 0.0]));
 
-    // Capture the generation the (fictional) rebuild snapshot would carry
-    // BEFORE the racing remove — exactly what `rebuild_async` records.
-    let snapshot_generation = idx.inner.lock().unwrap().overflow_generation;
-
-    // A remove() lands mid-rebuild, dropping `alpha` from the snapshot
-    // prefix. `beta` + `gamma` shift left; with the FBL-05 fix the
-    // generation bumps so the snapshot below is now stale.
+    // A remove() lands mid-rebuild, dropping `alpha` from the snapshot prefix.
     idx.remove("alpha");
 
-    // Park a warming result carrying the PRE-remove snapshot generation +
-    // the snapshot-time overflow length (2) — the shape `rebuild_async`
-    // would have produced had it completed just as the remove landed.
+    // Park a warming result built from the pre-remove snapshot (`alpha`, `beta`).
+    let pre_remove_hnsw = VectorIndex::build_hnsw(&[
+        ("alpha".to_string(), make_embedding(&[1.0, 0.0, 0.0, 0.0])),
+        ("beta".to_string(), make_embedding(&[0.0, 1.0, 0.0, 0.0])),
+    ]);
     {
         let mut w = idx.warming.lock().unwrap();
         *w = Some(RebuildResult {
-            hnsw: None,
-            overflow_at_snapshot: 2,
-            overflow_generation: snapshot_generation,
-            entries_in_graph: 2,
+            hnsw: pre_remove_hnsw,
+            snapshot_max_seq_id,
+            seq_epoch: snapshot_epoch,
         });
     }
 
-    // The swap MUST refuse (stale-by-generation) and MUST NOT drain.
+    // Swap succeeds AND trims ONLY entries with `seq_id <= snapshot_max_seq_id`
+    // (`beta`), leaving post-snapshot `gamma` in overflow intact!
     let swapped = idx.try_swap_warming();
     assert!(
-        !swapped,
-        "a remove() mid-rebuild must invalidate the snapshot so the swap is dropped (FBL-05)"
+        swapped,
+        "seq_id-keyed swap succeeds cleanly after mid-rebuild remove (PERF-P0-1)"
     );
 
-    // `gamma` — the post-snapshot insert — must still be searchable. Under
-    // the pre-fix positional drain it would have been reaped out of
-    // overflow (and it is not in any graph), i.e. silently lost.
-    let hits = idx.search(&make_embedding(&[0.0, 0.0, 1.0, 0.0]), 5);
-    assert!(
-        hits.iter().any(|h| h.id == "gamma"),
-        "the post-snapshot insert must survive a remove-during-rebuild (FBL-05); hits={:?}",
-        hits.iter().map(|h| &h.id).collect::<Vec<_>>()
-    );
-    // `beta` (also shifted by the remove) survives too.
+    // `gamma` — the post-snapshot insert — MUST still be in overflow and searchable.
     assert!(
         idx.inner
             .lock()
             .unwrap()
             .overflow
             .iter()
-            .any(|(id, _)| id == "beta"),
-        "beta must remain in overflow (no positional drain occurred)"
+            .any(|e| e.id == "gamma"),
+        "post-snapshot insert gamma must remain in overflow (FBL-05 / PERF-P0-1)"
+    );
+    let hits = idx.search(&make_embedding(&[0.0, 0.0, 1.0, 0.0]), 5);
+    assert!(
+        hits.iter().any(|h| h.id == "gamma"),
+        "the post-snapshot insert must survive a remove-during-rebuild (FBL-05); hits={:?}",
+        hits.iter().map(|h| &h.id).collect::<Vec<_>>()
+    );
+    // Removed `alpha` must NEVER resurface even though it was in the pre-remove graph.
+    let alpha_hits = idx.search(&make_embedding(&[1.0, 0.0, 0.0, 0.0]), 5);
+    assert!(
+        alpha_hits.iter().all(|h| h.id != "alpha"),
+        "removed id alpha must remain excluded by valid_ids_cache after swap"
+    );
+    // Surviving `beta` is searchable via the newly swapped graph.
+    let beta_hits = idx.search(&make_embedding(&[0.0, 1.0, 0.0, 0.0]), 5);
+    assert!(
+        beta_hits.iter().any(|h| h.id == "beta"),
+        "beta must be searchable from the swapped graph"
+    );
+}
+
+// PERF-P0-1 (#10830) — `seq_id` overflow/compaction handles `u64::MAX` safely
+// in linear time without wraparound or losing overflow entries.
+#[test]
+fn perf_p0_1_seq_id_compaction_handles_u64_max_safely() {
+    let idx = VectorIndex::build(vec![
+        ("g0".into(), make_embedding(&[1.0, 0.0, 0.0, 0.0])),
+        ("g1".into(), make_embedding(&[0.0, 1.0, 0.0, 0.0])),
+    ]);
+    idx.insert("o0".into(), make_embedding(&[0.0, 0.0, 1.0, 0.0]));
+
+    // Simulate approaching u64::MAX right before the next insert.
+    let pre_epoch = {
+        let mut st = idx.inner.lock().unwrap();
+        let last_seq = st.all_entries.back().unwrap().seq_id;
+        assert!(last_seq >= 3);
+        st.next_seq_id = u64::MAX;
+        st.seq_epoch
+    };
+
+    // Next insert must compact seq_ids cleanly to 1..=N, bump seq_epoch, and
+    // assign the new entry a fresh monotonic seq_id without wrapping or panicking.
+    idx.insert("o1".into(), make_embedding(&[0.0, 0.0, 0.0, 1.0]));
+
+    {
+        let st = idx.inner.lock().unwrap();
+        assert_eq!(st.seq_epoch, pre_epoch.wrapping_add(1));
+        assert_eq!(st.all_entries.len(), 4);
+        let all_seqs: Vec<u64> = st.all_entries.iter().map(|e| e.seq_id).collect();
+        assert_eq!(all_seqs, vec![1, 2, 3, 4]);
+        let ovf_seqs: Vec<(u64, &str)> = st
+            .overflow
+            .iter()
+            .map(|e| (e.seq_id, e.id.as_str()))
+            .collect();
+        assert_eq!(ovf_seqs, vec![(3, "o0"), (4, "o1")]);
+        assert_eq!(st.graph_max_seq_id, 2);
+        assert_eq!(st.next_seq_id, 5);
+    }
+    assert!(idx.is_fully_searchable());
+    let hits = idx.search(&make_embedding(&[0.0, 0.0, 0.0, 1.0]), 4);
+    assert_eq!(hits.first().map(|h| h.id.as_str()), Some("o1"));
+}
+
+// PERF-P0-1 (#10830) — duplicate-id eviction safely invalidates `valid_ids_cache`
+// rather than falsely hiding a surviving newer copy of the same ID.
+#[test]
+fn perf_p0_1_duplicate_id_eviction_preserves_surviving_copy_in_search() {
+    let _ev_guard = EVICTION_COUNTER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let idx = VectorIndex::with_max_entries_for_test(2);
+    idx.insert("dup".into(), make_embedding(&[1.0, 0.0, 0.0]));
+    idx.insert("other".into(), make_embedding(&[0.0, 1.0, 0.0]));
+    // Populate valid_ids_cache while len == 2, unique == 2.
+    let _ = idx.search(&make_embedding(&[1.0, 0.0, 0.0]), 5);
+    // Insert a newer copy of "dup" -> len == 3 > high_water(2), evicts older "dup".
+    idx.insert("dup".into(), make_embedding(&[0.0, 0.0, 1.0]));
+    let hits = idx.search(&make_embedding(&[0.0, 0.0, 1.0]), 5);
+    assert!(
+        hits.iter().any(|h| h.id == "dup"),
+        "newer copy of duplicate id must remain searchable after older copy is evicted"
     );
 }
 
@@ -531,5 +569,120 @@ fn build_and_insert_preserve_full_searchability_1579() {
     assert!(
         idx.is_fully_searchable(),
         "remove only shrinks all_entries — coverage preserved"
+    );
+}
+
+// -----------------------------------------------------------------
+// PERF-P0-1 (#10830) — hysteresis batch eviction, seq_id overflow
+// preservation, and incremental valid_ids_cache maintenance
+// -----------------------------------------------------------------
+
+#[test]
+fn perf_p0_1_hysteresis_batch_eviction_avoids_per_insert_livelock() {
+    let _ev_guard = EVICTION_COUNTER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (tx, rx) = std::sync::mpsc::channel::<EvictionEvent>();
+    let idx = VectorIndex::with_max_entries_for_test(100);
+    idx.set_eviction_sink(tx);
+
+    for i in 0..100_usize {
+        let mut v = vec![0.0_f32; 8];
+        v[i % 8] = 1.0 + (i as f32) * 0.001;
+        idx.insert(format!("base-{i}"), make_embedding(&v));
+    }
+    assert_eq!(idx.len(), 100);
+    assert!(
+        rx.try_recv().is_err(),
+        "filling up to max_entries must not evict"
+    );
+
+    // 1.05 * 100 = 105: inserts 100..105 sit inside the 5% hysteresis band
+    // and must NOT trigger per-insert eviction livelock.
+    for i in 100..105_usize {
+        let mut v = vec![0.0_f32; 8];
+        v[i % 8] = 1.0 + (i as f32) * 0.001;
+        idx.insert(format!("band-{i}"), make_embedding(&v));
+    }
+    assert_eq!(
+        idx.len(),
+        105,
+        "entries within 5% hysteresis band must not be evicted one-by-one"
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "no eviction events should fire before crossing 1.05 * max_entries"
+    );
+
+    // Insert 106th entry (exceeds 105 high-water mark): batch-evict 6 oldest down to 100.
+    idx.insert("trigger-105".into(), make_embedding(&[1.0; 8]));
+    assert_eq!(
+        idx.len(),
+        100,
+        "crossing high-water mark must batch-evict down to max_entries"
+    );
+    let mut evicted_ids = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        evicted_ids.push(ev.memory_id);
+    }
+    assert_eq!(
+        evicted_ids,
+        vec!["base-0", "base-1", "base-2", "base-3", "base-4", "base-5"],
+        "batch eviction must drop the 6 oldest entries in FIFO order"
+    );
+}
+
+#[test]
+fn perf_p0_1_eviction_preserves_non_evicted_overflow_and_valid_ids_cache() {
+    let _ev_guard = EVICTION_COUNTER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let idx = VectorIndex::with_max_entries_for_test(100);
+    let seed: Vec<(String, Vec<f32>)> = (0..95_usize)
+        .map(|i| {
+            let mut v = vec![0.0_f32; 8];
+            v[i % 8] = 1.0 + (i as f32) * 0.001;
+            (format!("seed-{i}"), make_embedding(&v))
+        })
+        .collect();
+    idx.warm_boot(seed);
+
+    // Populate valid_ids_cache via one search.
+    let _ = idx.search(&make_embedding(&[1.0; 8]), 5);
+    assert!(
+        idx.inner.lock().unwrap().valid_ids_cache.is_some(),
+        "search must populate valid_ids_cache"
+    );
+
+    // Insert 11 new entries (95 + 11 = 106 > 105): batch-evicts seed-0..6,
+    // while new-0..11 MUST remain in overflow AND valid_ids_cache must be
+    // updated incrementally (never dropped to None).
+    for i in 0..11_usize {
+        let mut v = vec![0.0_f32; 8];
+        v[i % 8] = 1.0 + (i as f32) * 0.01;
+        idx.insert(format!("new-{i}"), make_embedding(&v));
+    }
+
+    let state = idx.inner.lock().unwrap();
+    let cache = state
+        .valid_ids_cache
+        .as_ref()
+        .expect("valid_ids_cache must be maintained incrementally across insert/eviction");
+    assert_eq!(cache.len(), 100);
+    for i in 0..6_usize {
+        assert!(
+            !cache.contains(format!("seed-{i}").as_str()),
+            "evicted id seed-{i} must be removed from valid_ids_cache"
+        );
+    }
+    for i in 0..11_usize {
+        assert!(
+            cache.contains(format!("new-{i}").as_str()),
+            "non-evicted id new-{i} must stay in valid_ids_cache"
+        );
+    }
+    assert!(
+        !state.overflow.is_empty(),
+        "eviction must preserve non-evicted overflow rows instead of calling overflow.clear()"
     );
 }

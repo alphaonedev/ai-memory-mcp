@@ -213,17 +213,14 @@ impl PostgresStore {
         Ok(usize::try_from(folded + unfolded).unwrap_or(0))
     }
 
-    /// v0.9.0 P0-1 (#1869) — postgres confidence-decay stamp shared by
-    /// the explicit [`MemoryStore::touch_after_recall`] verb and the
-    /// FOLD job. #1572 parity contract preserved verbatim: same
-    /// `AI_MEMORY_CONFIDENCE_DECAY=1` gate, same math
-    /// (`base * 2^(-age_days / half_life)`, age anchored on
-    /// `confidence_decayed_at` falling back to `created_at`, negative
-    /// age clamped to 0, result clamped to [0,1]), same provenance
-    /// stamps (`confidence_source = 'decayed'`, fresh RFC3339
-    /// `confidence_decayed_at`), same non-version-bumping contract
-    /// (#1036), same n15 per-namespace half-life CASE. Failures degrade
-    /// to a WARN — decay is opportunistic, never a recall/fold failure.
+    /// v0.9.0 P0-1 (#1869) + NHI-P0-1 (#10830) — postgres confidence-decay
+    /// stamp shared by [`MemoryStore::touch_after_recall`] and the FOLD job.
+    /// #1572 parity contract preserved verbatim, extended with NHI-P0-1
+    /// exemptions: rows with `tier = 'long'`, `memory_kind IN ('persona',
+    /// 'reflection')`, or `metadata->'corroboration'->>'status' = 'established'`
+    /// are excluded from the UPDATE so core directives never collapse toward
+    /// zero or bloat `row_attestations`. Failures degrade to a WARN — decay is
+    /// opportunistic, never a recall/fold failure.
     pub(super) async fn apply_confidence_decay_stamp(&self, ids: &[String]) {
         if ids.is_empty() || !ai_memory_sal::sal_signals::decay_enabled() {
             return;
@@ -237,6 +234,15 @@ impl PostgresStore {
             WriteClock::canonical,
         );
         let source = ai_memory_core::models::ConfidenceSource::Decayed.as_str();
+        // NHI-P0-1 (#10830) — canonical SSOT exemption values matching SQLite
+        // `confidence::decay::is_exempt_from_decay`.
+        let exempt_tier = ai_memory_core::models::Tier::Long.as_str();
+        let exempt_kind_persona = ai_memory_core::models::MemoryKind::Persona.as_str();
+        let exempt_kind_reflection = ai_memory_core::models::MemoryKind::Reflection.as_str();
+        let corroboration_key =
+            ai_memory_core::models::config_section_types::CORROBORATION_METADATA_KEY;
+        let established_status =
+            ai_memory_sal::sal_signals::CorroborationStatus::Established.as_str();
         // n15 — when per-namespace half-life overrides are configured,
         // the divisor becomes a `CASE namespace ... ELSE default END`
         // so the postgres bulk path applies the SAME per-namespace
@@ -267,7 +273,16 @@ impl PostgresStore {
                 qb.push_bind(now_stamp.clone());
                 qb.push(" WHERE id = ANY(");
                 qb.push_bind(ids);
-                qb.push(")");
+                qb.push(") AND COALESCE(tier, '') <> ");
+                qb.push_bind(exempt_tier);
+                qb.push(" AND COALESCE(memory_kind, '') NOT IN (");
+                qb.push_bind(exempt_kind_persona);
+                qb.push(", ");
+                qb.push_bind(exempt_kind_reflection);
+                qb.push(") AND COALESCE(metadata->");
+                qb.push_bind(corroboration_key);
+                qb.push("->>'status', '') <> ");
+                qb.push_bind(established_status);
                 qb.build().execute(&self.pool).await
             } else {
                 sqlx::query(
@@ -281,13 +296,21 @@ impl PostgresStore {
                         0.0), 1.0),
                     confidence_source = $4,
                     confidence_decayed_at = $5
-                 WHERE id = ANY($1)",
+                 WHERE id = ANY($1)
+                   AND COALESCE(tier, '') <> $6
+                   AND COALESCE(memory_kind, '') NOT IN ($7, $8)
+                   AND COALESCE(metadata->$9->>'status', '') <> $10",
                 )
                 .bind(ids)
                 .bind(secs_per_day)
                 .bind(ai_memory_core::models::vocab::DEFAULT_HALF_LIFE_DAYS)
                 .bind(source)
                 .bind(now_stamp)
+                .bind(exempt_tier)
+                .bind(exempt_kind_persona)
+                .bind(exempt_kind_reflection)
+                .bind(corroboration_key)
+                .bind(established_status)
                 .execute(&self.pool)
                 .await
             };

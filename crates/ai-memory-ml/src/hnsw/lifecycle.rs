@@ -41,34 +41,20 @@ use super::*;
 // ---------------------------------------------------------------------------
 
 /// Snapshot-bound rebuild job. Carries the captured `all_entries` plus
-/// the overflow length at snapshot time so the post-swap overflow trim
-/// is deterministic. The trim must use the overflow length specifically
-/// (NOT `all_entries.len()`) because writes between snapshot and swap
-/// extend overflow; only the overflow PREFIX whose entries are now in
-/// the new graph is safe to drop.
+/// the highest `seq_id` covered by the snapshot so the post-swap overflow
+/// trim drops ONLY entries with `seq_id <= snapshot_max_seq_id`. Entries
+/// inserted AFTER the snapshot carry strictly larger `seq_id`s and remain
+/// in overflow untouched even if concurrent evictions or `remove()` calls
+/// occurred mid-rebuild (PERF-P0-1, #10830).
 pub(super) struct RebuildSnapshot {
     pub(super) entries: Vec<(String, Vec<f32>)>,
-    /// Length of `overflow` at the moment the snapshot was taken. The
-    /// swap path drains the first `overflow_at_snapshot` entries from
-    /// `state.overflow` — those entries are now in the new graph.
-    /// Anything inserted AFTER the snapshot remains in overflow for
-    /// the next rebuild cycle. Capturing the OVERFLOW length (not the
-    /// all-entries length) is load-bearing for correctness under
-    /// concurrent writes during rebuild.
-    pub(super) overflow_at_snapshot: usize,
-    /// v0.7.0 #1074 (SR-2 #2, HIGH) — generation counter snapshot.
-    /// The eviction path bumps `state.overflow_generation` and
-    /// `state.clear()`s `overflow`. If a rebuild snapshot was
-    /// captured BEFORE the eviction, its `overflow_generation` will
-    /// not match the post-eviction `state.overflow_generation`, and
-    /// the swap path knows the snapshot is stale: it must NOT drain
-    /// overflow entries (those entries are post-eviction inserts not
-    /// in the snapshot's `entries`), and the warmed graph itself is
-    /// stale (it was built from pre-eviction `all_entries` that have
-    /// since been shrunk). The safe action is to drop the warmed
-    /// result without swapping AND without draining, then let the
-    /// next rebuild capture the current state.
-    pub(super) overflow_generation: u64,
+    /// Highest `seq_id` present in `all_entries` when the snapshot was captured
+    /// (`0` if empty). On swap, `try_swap_warming` pops `overflow` entries from
+    /// the front while `entry.seq_id <= snapshot_max_seq_id`.
+    pub(super) snapshot_max_seq_id: u64,
+    /// PERF-P0-1 (#10830) — `IndexState::seq_epoch` at snapshot time. Only
+    /// mismatches if `u64::MAX` `seq_id` compaction happened mid-rebuild.
+    pub(super) seq_epoch: u64,
 }
 
 /// Drop-guard that clears the `rebuild_in_flight` flag even if the
@@ -85,23 +71,16 @@ impl Drop for RebuildGuard {
     }
 }
 
-/// #968 — payload the rebuild thread parks in the `warming` slot when
-/// the build completes. Carries the new graph PLUS the overflow length
-/// at snapshot time so the swap path can trim `overflow` deterministically:
-/// the prefix `..overflow_at_snapshot` is now in the graph; entries
-/// inserted AFTER the snapshot (the suffix) remain in `overflow` for
-/// the next cycle.
+/// #968 / PERF-P0-1 (#10830) — payload the rebuild thread parks in the
+/// `warming` slot when the build completes. Carries the new graph plus the
+/// highest `seq_id` covered by the snapshot and its `seq_epoch`, so the swap
+/// path trims `overflow` by monotonic `seq_id` rather than positional count.
 pub(super) struct RebuildResult {
     pub(super) hnsw: Option<HnswMap<EmbeddingPoint, String>>,
-    pub(super) overflow_at_snapshot: usize,
-    /// v0.7.0 #1074 — propagated from the snapshot so the swap path
-    /// can detect a stale-by-eviction warming result.
-    pub(super) overflow_generation: u64,
-    /// #1579 — number of entries captured in the snapshot this graph
-    /// was built from. On swap it becomes the new
-    /// `IndexState::graph_entry_count`, the coverage accounting behind
-    /// [`VectorIndex::is_fully_searchable`].
-    pub(super) entries_in_graph: usize,
+    /// Highest `seq_id` captured in the snapshot this graph was built from.
+    pub(super) snapshot_max_seq_id: u64,
+    /// `IndexState::seq_epoch` when the snapshot was captured.
+    pub(super) seq_epoch: u64,
 }
 
 /// A search result from the vector index.
@@ -282,17 +261,33 @@ impl VectorIndex {
         hard_fail_at_cap: bool,
     ) -> Self {
         let hnsw = Self::build_hnsw(&entries);
-        let graph_entry_count = entries.len();
+        let mut all_entries = std::collections::VecDeque::with_capacity(entries.len());
+        let mut next_seq_id = 1_u64;
+        for (id, embedding) in entries {
+            let seq_id = next_seq_id;
+            next_seq_id = next_seq_id.saturating_add(1);
+            all_entries.push_back(IndexedEntry {
+                seq_id,
+                id,
+                embedding,
+            });
+        }
+        let graph_max_seq_id = if hnsw.is_some() {
+            all_entries.back().map_or(0, |e| e.seq_id)
+        } else {
+            0
+        };
         VectorIndex {
             inner: Mutex::new(IndexState {
                 hnsw,
-                overflow: Vec::new(),
-                all_entries: entries,
+                overflow: std::collections::VecDeque::new(),
+                all_entries,
                 max_entries,
                 hard_fail_at_cap,
-                overflow_generation: 0,
+                next_seq_id,
+                seq_epoch: 0,
                 valid_ids_cache: None,
-                graph_entry_count,
+                graph_max_seq_id,
             }),
             eviction_sink: Mutex::new(None),
             warming: Arc::new(Mutex::new(None)),
@@ -370,7 +365,9 @@ impl VectorIndex {
         }
     }
 
-    fn build_hnsw(entries: &[(String, Vec<f32>)]) -> Option<HnswMap<EmbeddingPoint, String>> {
+    pub(super) fn build_hnsw(
+        entries: &[(String, Vec<f32>)],
+    ) -> Option<HnswMap<EmbeddingPoint, String>> {
         if entries.is_empty() {
             return None;
         }
@@ -455,10 +452,16 @@ impl VectorIndex {
                 // handle. The caller's `join()` returns `Ok(())`.
                 return std::thread::spawn(|| {});
             }
+            let snapshot_max_seq_id = state.all_entries.back().map_or(0, |e| e.seq_id);
+            let entries: Vec<(String, Vec<f32>)> = state
+                .all_entries
+                .iter()
+                .map(|e| (e.id.clone(), e.embedding.clone()))
+                .collect();
             RebuildSnapshot {
-                entries: state.all_entries.clone(),
-                overflow_at_snapshot: state.overflow.len(),
-                overflow_generation: state.overflow_generation,
+                entries,
+                snapshot_max_seq_id,
+                seq_epoch: state.seq_epoch,
             }
         };
         self.spawn_rebuild(snapshot)
@@ -481,9 +484,8 @@ impl VectorIndex {
             let hnsw = VectorIndex::build_hnsw(&snapshot.entries);
             let result = RebuildResult {
                 hnsw,
-                overflow_at_snapshot: snapshot.overflow_at_snapshot,
-                overflow_generation: snapshot.overflow_generation,
-                entries_in_graph: snapshot.entries.len(),
+                snapshot_max_seq_id: snapshot.snapshot_max_seq_id,
+                seq_epoch: snapshot.seq_epoch,
             };
             // Park the result in the warming slot. The next caller
             // through `try_swap_warming` will move it into `active`.
@@ -499,15 +501,13 @@ impl VectorIndex {
         })
     }
 
-    /// #968 — Swap the warming slot into active if a warmed graph is
-    /// ready. Called opportunistically from `search`, `insert`, and
-    /// the post-join path of the sync `rebuild` shim. The swap holds
-    /// the inner mutex for microseconds — just long enough to
-    /// `std::mem::replace` the graph and trim the overflow.
+    /// #968 / PERF-P0-1 (#10830) — Swap the warming slot into active if a
+    /// warmed graph is ready. Called opportunistically from `search`,
+    /// `insert`, and the post-join path of the sync `rebuild` shim. The swap
+    /// holds the inner mutex for microseconds — just long enough to swap the
+    /// graph and pop overflow entries with `seq_id <= snapshot_max_seq_id`.
     ///
-    /// Returns `true` if a swap occurred, `false` otherwise. Test
-    /// code uses the return value to verify the swap landed before
-    /// asserting post-rebuild state.
+    /// Returns `true` if a swap occurred, `false` otherwise.
     pub fn try_swap_warming(&self) -> bool {
         // Pop the warmed result FIRST so we hold the warming mutex
         // only long enough to take ownership. We then re-acquire the
@@ -520,53 +520,45 @@ impl VectorIndex {
             Ok(s) => s,
             Err(poisoned) => poisoned.into_inner(),
         };
-        // v0.7.0 #1074 (SR-2 #2, HIGH) — generation check. If the
-        // overflow generation has bumped since the rebuild captured
-        // its snapshot, the warming graph was built from pre-eviction
-        // all_entries and the current overflow contains post-eviction
-        // inserts that are NOT in that graph. Drop the warming result
-        // entirely without swapping (the next rebuild captures the
-        // current state cleanly). Pre-#1074 the swap would have
-        // overwritten the live graph with a stale one AND drained
-        // the post-eviction inserts from overflow — silently losing
-        // them until the next rebuild.
-        if result.overflow_generation != state.overflow_generation {
-            tracing::warn!(
-                target: "hnsw.rebuild",
-                snapshot_gen = result.overflow_generation,
-                current_gen = state.overflow_generation,
-                "dropping stale warming result (eviction occurred mid-rebuild, #1074)"
-            );
+        // PERF-P0-1 (#10830) — epoch check protects against the theoretical
+        // `u64::MAX` `seq_id` compaction mid-rebuild. Normal evictions and
+        // `remove()` calls do NOT bump `seq_epoch`, so in-flight rebuilds are
+        // no longer discarded at capacity (fixing the rebuild livelock).
+        if result.seq_epoch != state.seq_epoch {
+            const T: &str = "hnsw.rebuild";
+            const M_STALE_EPOCH: &str =
+                "dropping stale warming result (seq_id compaction occurred mid-rebuild, PERF-P0-1)";
+            let (se, ce) = (result.seq_epoch, state.seq_epoch);
+            tracing::warn!(target: T, snapshot_epoch = se, current_epoch = ce, "{M_STALE_EPOCH}");
             return false;
         }
         state.hnsw = result.hnsw;
-        // #1579 — coverage accounting for `is_fully_searchable`.
-        state.graph_entry_count = result.entries_in_graph;
-        // Trim overflow: the first `overflow_at_snapshot` entries are
-        // now in the graph; entries inserted AFTER the snapshot
-        // remain. Defensive `min` in case `remove` or eviction
-        // shortened overflow while the build was running.
-        let to_drain = result.overflow_at_snapshot.min(state.overflow.len());
-        state.overflow.drain(..to_drain);
+        state.graph_max_seq_id = if state.hnsw.is_some() {
+            result.snapshot_max_seq_id
+        } else {
+            0
+        };
+        // Trim overflow by monotonic `seq_id`: pop ONLY entries already
+        // captured in the rebuilt graph (`seq_id <= snapshot_max_seq_id`).
+        // Post-snapshot inserts carry `seq_id > snapshot_max_seq_id` and
+        // remain in overflow untouched even if earlier entries were evicted
+        // or removed mid-rebuild.
+        while state
+            .overflow
+            .front()
+            .is_some_and(|e| e.seq_id <= result.snapshot_max_seq_id)
+        {
+            state.overflow.pop_front();
+        }
         true
     }
 
-    /// #1579 — `true` when a search against this index can observe
-    /// every live entry: the active graph (its build-time snapshot
-    /// length) plus the linearly-scanned `overflow` cover
-    /// `all_entries`. `false` exactly during the async-boot warm
-    /// window, when [`Self::seed_entries`] has parked DB-loaded
-    /// entries in `all_entries` but the background graph build has
-    /// not swapped in yet — sequenced writes flow through `insert()`
-    /// (graph- or overflow-visible) so they never break coverage, and
-    /// removals/evictions only shrink `all_entries` (stale graph ids
-    /// are filtered at search time), so the inequality is conservative
-    /// in the safe direction.
-    ///
-    /// Consumers: the #519 proactive conflict check routes to its
-    /// bounded-scan fallback while this is `false`; the boot loader
-    /// uses it to decide whether a make-up rebuild is needed after a
-    /// racing routine rebuild swallowed its CAS.
+    /// #1579 / PERF-P0-1 (#10830) — `true` when a search against this index
+    /// can observe every live entry: the entries in `all_entries` covered by
+    /// the active graph (`seq_id <= graph_max_seq_id`) plus the linearly-scanned
+    /// `overflow` cover `all_entries`. `false` during the async-boot warm
+    /// window when [`Self::seed_entries`] has parked DB-loaded entries in
+    /// `all_entries` that are in neither the active graph nor `overflow`.
     pub fn is_fully_searchable(&self) -> bool {
         // Opportunistically land any warmed graph first so a caller
         // probing right after a rebuild finished sees the swapped
@@ -576,7 +568,14 @@ impl VectorIndex {
             Ok(s) => s,
             Err(poisoned) => poisoned.into_inner(),
         };
-        state.graph_entry_count + state.overflow.len() >= state.all_entries.len()
+        let covered_in_graph = if state.hnsw.is_some() {
+            state
+                .all_entries
+                .partition_point(|e| e.seq_id <= state.graph_max_seq_id)
+        } else {
+            0
+        };
+        covered_in_graph + state.overflow.len() >= state.all_entries.len()
     }
 
     /// #1579 B3 — bulk-load DB-resident entries into the index
@@ -600,18 +599,23 @@ impl VectorIndex {
         let existing: std::collections::HashSet<std::sync::Arc<str>> = state
             .all_entries
             .iter()
-            .map(|(id, _)| std::sync::Arc::<str>::from(id.as_str()))
+            .map(|entry| std::sync::Arc::<str>::from(entry.id.as_str()))
             .collect();
         let mut seeded = 0usize;
-        for (id, emb) in entries {
+        for (id, embedding) in entries {
             if existing.contains(id.as_str()) {
                 continue;
             }
-            state.all_entries.push((id, emb));
+            let seq_id = state.alloc_seq_id();
+            if let Some(ref mut cache) = state.valid_ids_cache {
+                cache.insert(std::sync::Arc::<str>::from(id.as_str()));
+            }
+            state.all_entries.push_back(IndexedEntry {
+                seq_id,
+                id,
+                embedding,
+            });
             seeded += 1;
-        }
-        if seeded > 0 {
-            state.valid_ids_cache = None;
         }
         seeded
     }
