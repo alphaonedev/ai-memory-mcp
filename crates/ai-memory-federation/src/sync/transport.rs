@@ -471,92 +471,6 @@ pub(crate) async fn post_and_classify(
     }
 }
 
-/// #2667 — the SINGLE implementation of the federation push-DLQ landing pass,
-/// the #933 (store) / #2498 (delete) pattern now applied to EVERY fanout lane.
-/// For each dispatched peer that did NOT ack inside the deadline (explicit
-/// `Fail`/`Throttled` outcomes AND deadline-evicted tasks whose outcome was
-/// never observed), enqueue a `federation_push_dlq` row keyed on `dlq_key` so
-/// `replay_federation_push_dlq` re-POSTs `body` when the peer recovers.
-///
-/// Pre-#2667 ONLY the store + delete lanes did this; the other 11
-/// `broadcast_*_quorum` lanes emitted a lone `tracing::warn!` and then dropped
-/// the failure — permanent, silent replica divergence, including governance
-/// (`namespace_meta`) and authority (`pending` / `pending_decision` /
-/// checkpoint-resolution / action-transition) state that the anti-entropy
-/// catch-up loop — which pulls MEMORY rows only — never reconciles.
-///
-/// ## DLQ key contract (`dlq_key` → `federation_push_dlq.memory_id`)
-///
-/// The DLQ row upserts on `(memory_id, peer_id)` (last-failure-wins) and the
-/// replay worker's #2716 restore-race guard consults `row.memory_id` as a
-/// LIVE-memory lookup ONLY for delete-shaped payloads (`payload_is_delete`):
-///
-/// - `store` + `delete` pass the BARE memory id: the delete lane's guard needs
-///   the real id, and their documented store-then-delete last-wins collision is
-///   deliberate (the newer delete supersedes a superseded pending store).
-/// - every OTHER lane passes a LANE-PREFIXED key (`archive:{id}`,
-///   `link:{s}:{t}:{rel}`, `namespace_meta:{ns}`,
-///   `action_transition:{id}:{to}:{ts}`, …). The `:`-bearing prefix can NEVER
-///   collide with a bare memory UUID (a store/delete row) nor with another
-///   lane's rows, so distinct pending ops on the same subject never clobber
-///   each other's `payload_json`. It is also load-bearing for `consolidate`:
-///   its legacy-mode body carries `deletions[]`, so a BARE `new_mem.id` key
-///   would trip `payload_is_delete`, the guard would find `new_mem.id` LIVE,
-///   and the whole consolidation would be SUPERSEDED (never replayed). The
-///   prefix makes the guard's lookup miss → the replay proceeds.
-///
-/// Best-effort: a sink error NEVER propagates — the local write already
-/// committed and the quorum verdict is already computed. `expected_id` on the
-/// replay POST is inert for these subcollection lanes (a `sync_push` 200 body
-/// carries no per-item `ids` echo), so a synthetic `dlq_key` is safe there.
-pub(crate) async fn land_push_failures(
-    config: &FederationConfig,
-    tracker: &AckTracker,
-    plan: &crate::outbound_scope::dispatch::DispatchPlan,
-    explicit_failures: Vec<(String, String)>,
-    dlq_key: &str,
-    lane: &str,
-) {
-    let Some(sink) = config.dlq_sink.as_ref() else {
-        return;
-    };
-    let acked = tracker.acked_peer_ids();
-    let explicit_map: std::collections::HashMap<String, String> =
-        explicit_failures.into_iter().collect();
-    // #9996 — only admitted peers can have a row, and only with the body cut
-    // to their scope.
-    for (peer, scoped) in plan.admitted() {
-        let peer_id = &peer.id;
-        if acked.contains(peer_id) {
-            continue;
-        }
-        // #2672 — DELIBERATELY left untagged. A deadline eviction is a fixed
-        // LOCAL literal with no peer-derived bytes and no digits, so it can
-        // never satisfy the legacy `LIKE '%429%'` arm nor any digit-keyed
-        // classifier token. What the class tag must cover is every reason that
-        // can EMBED peer-supplied data (the HTTP status line, the 2xx
-        // non-ack counts, the transport error) — those are stamped at the
-        // point they are minted, in `post_once` /
-        // `success_report_non_ack_reason`. Keeping this literal verbatim also
-        // preserves the exact-match `last_error == "deadline_exceeded"`
-        // contract the #2498 / #2667 lane suites pin.
-        let reason = explicit_map
-            .get(peer_id)
-            .cloned()
-            .unwrap_or_else(|| DEADLINE_EXCEEDED_REASON.to_string());
-        if let Err(e) = sink
-            .enqueue_push_failure(dlq_key, peer_id, scoped.stored(), &reason)
-            .await
-        {
-            const M_DLQ_ERR: &str = "federation: failed to enqueue push-failure DLQ row";
-            tracing::warn!(target: crate::constants::PUSH_DLQ_TRACE_TARGET, dlq_key = %dlq_key, peer_id = %peer_id, lane = %lane, error = %e, "{M_DLQ_ERR}");
-        } else {
-            const M_DLQ_OK: &str = "federation: enqueued push-failure DLQ row";
-            tracing::info!(target: crate::constants::PUSH_DLQ_TRACE_TARGET, dlq_key = %dlq_key, peer_id = %peer_id, reason = %reason, lane = %lane, "{M_DLQ_OK}");
-        }
-    }
-}
-
 /// Build per-peer single-key DLQ payload entries from a [`DispatchPlan`].
 pub(crate) fn single_key_dlq_entries(
     plan: &crate::outbound_scope::dispatch::DispatchPlan,
@@ -593,9 +507,22 @@ async fn enqueue_dlq_entries_for_peer(
     }
 }
 
-/// `#10830` (`PERF-P0-4`) — unified bounded quorum fan-out and post-quorum
-/// drain helper shared by every `broadcast_*_quorum` lane and control-plane
-/// broadcast (`rewind_intent`, `fleet_record_stop`).
+/// `#10830` (`PERF-P0-4`) / `#2667` — unified bounded quorum fan-out,
+/// push-DLQ landing, and post-quorum drain helper shared by every
+/// `broadcast_*_quorum` lane and control-plane broadcast (`rewind_intent`,
+/// `fleet_record_stop`).
+///
+/// ## DLQ key contract (`dlq_key` -> `federation_push_dlq.memory_id`)
+///
+/// The DLQ row upserts on `(memory_id, peer_id)` (last-failure-wins) and the
+/// replay worker's `#2716` restore-race guard consults `row.memory_id` as a
+/// LIVE-memory lookup ONLY for delete-shaped payloads (`payload_is_delete`):
+/// - `store` + `delete` pass the bare memory id so store-then-delete collisions
+///   remain intentional and the delete restore-race guard finds the live row.
+/// - Every other lane passes a lane-prefixed key (`archive:{id}`,
+///   `link:{s}:{t}:{rel}`, `namespace_meta:{ns}`, `rewind_intent:{id}`, …) so
+///   distinct pending operations never clobber one another or trip the delete
+///   guard on consolidation payloads.
 ///
 /// Guarantees:
 /// 1. Each peer POST acquires a non-blocking permit from its per-peer
@@ -605,10 +532,10 @@ async fn enqueue_dlq_entries_for_peer(
 ///    pre-enqueued into the push DLQ; instead, a `TaskTracker`-tracked drainer
 ///    awaits them and enqueues to DLQ ONLY on actual failure, post-quorum
 ///    timeout, or `SIGTERM`/`SIGINT` shutdown cancellation.
-/// 3. When the quorum deadline expires before quorum is met, timed-out peers
-///    land `deadline_exceeded` in the push DLQ synchronously before return
-///    (preserving the `#2498`/`#2667` contract) while any remaining tasks are
-///    still tracked and cancelled cleanly on shutdown.
+/// 3. When the quorum deadline expires or shutdown cancellation fires before
+///    quorum is met, unfinished peers land synchronously in the push DLQ
+///    (`deadline_exceeded` on timeout preserving `#2498`/`#2667`, or
+///    `shutdown_interrupted` on cancel).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_quorum_fanout(
     config: &FederationConfig,
@@ -679,40 +606,57 @@ pub(crate) async fn execute_quorum_fanout(
     }
 
     let deadline = now + config.policy.ack_timeout;
+    let quorum_cancel = control.cancel_token().clone();
     let mut exited_early_on_quorum = false;
+    let mut cancelled_before_quorum = false;
     loop {
+        if quorum_cancel.is_cancelled() {
+            cancelled_before_quorum = true;
+            joins.abort_all();
+            break;
+        }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
         }
-        match tokio::time::timeout(remaining, joins.join_next()).await {
-            Ok(Some(Ok((peer_id, AckOutcome::Ack)))) => {
-                in_flight_peers.remove(&peer_id);
-                dlq_entries_by_peer.remove(&peer_id);
-                tracker.lock().await.record_peer_ack(peer_id);
+        tokio::select! {
+            biased;
+            () = quorum_cancel.cancelled() => {
+                cancelled_before_quorum = true;
+                joins.abort_all();
+                break;
             }
-            Ok(Some(Ok((peer_id, AckOutcome::IdDrift)))) => {
-                in_flight_peers.remove(&peer_id);
-                explicit_failures.push((
-                    peer_id.clone(),
-                    crate::dlq_class::DlqErrorClass::IdDrift
-                        .stamp("fanout observed id_drift on peer ack"),
-                ));
-                tracker.lock().await.record_id_drift(peer_id);
+            res = tokio::time::timeout(remaining, joins.join_next()) => {
+                match res {
+                    Ok(Some(Ok((peer_id, AckOutcome::Ack)))) => {
+                        in_flight_peers.remove(&peer_id);
+                        dlq_entries_by_peer.remove(&peer_id);
+                        tracker.lock().await.record_peer_ack(peer_id);
+                    }
+                    Ok(Some(Ok((peer_id, AckOutcome::IdDrift)))) => {
+                        in_flight_peers.remove(&peer_id);
+                        explicit_failures.push((
+                            peer_id.clone(),
+                            crate::dlq_class::DlqErrorClass::IdDrift
+                                .stamp("fanout observed id_drift on peer ack"),
+                        ));
+                        tracker.lock().await.record_id_drift(peer_id);
+                    }
+                    Ok(Some(Ok((peer_id, AckOutcome::Fail(reason) | AckOutcome::Throttled(reason))))) => {
+                        in_flight_peers.remove(&peer_id);
+                        const M_PEER_FAIL: &str = "federation: peer failed during quorum fanout";
+                        tracing::warn!(peer_id = %peer_id, lane = %lane, expected_id = %expected_id, reason = %reason, "{M_PEER_FAIL}");
+                        explicit_failures.push((peer_id, reason));
+                    }
+                    Ok(Some(Err(e))) => {
+                        in_flight_peers.remove(&e.peer_id);
+                        const M_JOIN_ERR: &str = "federation: peer join error during quorum fanout";
+                        tracing::warn!(lane = %lane, error = %e, "{M_JOIN_ERR}");
+                        explicit_failures.push((e.peer_id, "task_failed".to_string()));
+                    }
+                    Ok(None) | Err(_) => break,
+                }
             }
-            Ok(Some(Ok((peer_id, AckOutcome::Fail(reason) | AckOutcome::Throttled(reason))))) => {
-                in_flight_peers.remove(&peer_id);
-                const M_PEER_FAIL: &str = "federation: peer failed during quorum fanout";
-                tracing::warn!(peer_id = %peer_id, lane = %lane, expected_id = %expected_id, reason = %reason, "{M_PEER_FAIL}");
-                explicit_failures.push((peer_id, reason));
-            }
-            Ok(Some(Err(e))) => {
-                in_flight_peers.remove(&e.peer_id);
-                const M_JOIN_ERR: &str = "federation: peer join error during quorum fanout";
-                tracing::warn!(lane = %lane, error = %e, "{M_JOIN_ERR}");
-                explicit_failures.push((e.peer_id, "task_failed".to_string()));
-            }
-            Ok(None) | Err(_) => break,
         }
         if tracker.lock().await.is_quorum_met(Instant::now()) {
             exited_early_on_quorum = true;
@@ -734,16 +678,22 @@ pub(crate) async fn execute_quorum_fanout(
                     .await;
             }
         }
-        // When quorum timed out (not an early quorum exit), land `deadline_exceeded`
-        // synchronously before returning so callers/tests observe durable DLQ rows.
+        // When quorum timed out or shutdown cancelled before quorum was met,
+        // land unfinished peers synchronously before returning so callers/tests
+        // observe durable DLQ rows.
         if !exited_early_on_quorum {
+            let sync_reason = if cancelled_before_quorum {
+                SHUTDOWN_INTERRUPTED_REASON
+            } else {
+                DEADLINE_EXCEEDED_REASON
+            };
             for peer_id in &in_flight_peers {
                 if let Some(entries) = dlq_entries_by_peer.remove(peer_id) {
                     enqueue_dlq_entries_for_peer(
                         sink.as_ref(),
                         peer_id,
                         &entries,
-                        DEADLINE_EXCEEDED_REASON,
+                        sync_reason,
                         lane,
                     )
                     .await;

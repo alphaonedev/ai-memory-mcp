@@ -45,12 +45,14 @@ impl CancellationToken {
         self.inner.cancelled.load(Ordering::Acquire)
     }
 
-    /// Future that resolves immediately once cancelled. Uses subscribe-first
-    /// notification (CONCURRENCY-17) so a concurrent [`Self::cancel`] cannot
-    /// lose a wakeup.
+    /// Future that resolves immediately once cancelled. Uses pinned, enabled
+    /// subscribe-first notification (CONCURRENCY-17) so a concurrent
+    /// [`Self::cancel`] cannot lose a wakeup between the check and `.await`.
     pub async fn cancelled(&self) {
         loop {
             let notified = self.inner.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.is_cancelled() {
                 return;
             }
@@ -148,9 +150,13 @@ impl TaskTracker {
     }
 
     /// Wait until all currently tracked tasks have completed (`len() == 0`).
+    /// Uses pinned, enabled subscribe-first notification so a concurrent last
+    /// guard drop cannot lose a wakeup between `is_empty()` and `.await`.
     pub async fn wait(&self) {
         loop {
             let notified = self.inner.idle_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.is_empty() {
                 return;
             }
@@ -212,5 +218,27 @@ mod tests {
         token.cancel();
         assert!(tracker.close_and_wait(Duration::from_secs(2)).await);
         assert!(tracker.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancellation_and_tracker_wait_never_lose_concurrent_wakeup() {
+        for _ in 0..200 {
+            let token = CancellationToken::new();
+            let tracker = TaskTracker::new();
+            let guard = tracker.track_guard();
+
+            let t_wait = token.clone();
+            let tr_wait = tracker.clone();
+            let waiter = tokio::spawn(async move {
+                t_wait.cancelled().await;
+                tr_wait.wait().await;
+            });
+            token.cancel();
+            drop(guard);
+            tokio::time::timeout(Duration::from_secs(2), waiter)
+                .await
+                .expect("waiter must not deadlock on concurrent wakeup")
+                .expect("waiter task ok");
+        }
     }
 }

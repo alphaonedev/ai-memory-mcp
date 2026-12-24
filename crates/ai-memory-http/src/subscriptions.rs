@@ -541,12 +541,17 @@ async fn postgres_lookup_failed(
         postgres::settle_postgres(&db_path, &owned, &class, row, 1).await;
         return;
     };
+    if app.runtime.shutdown_token.is_cancelled() {
+        postgres::settle_postgres(&db_path, &owned, &class, row, 1).await;
+        return;
+    }
     let app_for_task = app.clone();
-    // `#10830` (`PERF-P0-4`) — track PG webhook retry under both
-    // `DispatchInFlightGuard` (so `drain_dispatches_with_report` waits for it)
-    // and `AppState::runtime.background_tasks`.
+    // `#10830` (`PERF-P0-4`) — track PG webhook scan retries under
+    // `DispatchInFlightGuard` (awaited by `drain_dispatches_with_report` under
+    // its 30s webhook drain budget rather than the 5s `background_tasks` gate
+    // which would prematurely time out multi-step retry ladders).
     let in_flight = crate::subscriptions::DispatchInFlightGuard::new();
-    let _handle = app.runtime.background_tasks.spawn(async move {
+    let _handle = tokio::spawn(async move {
         let _in_flight = in_flight;
         let _slot = slot;
         let app = app_for_task;

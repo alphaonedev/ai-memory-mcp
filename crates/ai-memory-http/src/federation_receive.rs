@@ -425,6 +425,31 @@ async fn sync_push_write(
         )
             .into_response();
     }
+    // `#10830` (`SEC-P0-1`) — cap fleet control arrays pre-lock like sibling lanes.
+    if body.fleet_record_stops.len() > app.max_page_size {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": format!(
+                    "sync_push limited to {} fleet_record_stops per request",
+                    app.max_page_size
+                )
+            })),
+        )
+            .into_response();
+    }
+    if body.rewind_intents.len() > app.max_page_size {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": format!(
+                    "sync_push limited to {} rewind_intents per request",
+                    app.max_page_size
+                )
+            })),
+        )
+            .into_response();
+    }
     // Receiver's local identity — default to the caller-supplied header,
     // fall back to the anonymous placeholder. Recorded in sync_state rows.
     let local_agent_id = match crate::handlers::caller_identity::http_caller(&headers) {
@@ -437,12 +462,44 @@ async fn sync_push_write(
     // does not gate the push. Federation must be tolerant of drift.
     check_sender_clock_skew(&body.sender_agent_id, &body);
 
+    // `#10830` (`SEC-P0-1`) — verify all fleet control-plane Ed25519 signatures
+    // BEFORE acquiring the SQLite write mutex so forged/flooded control arrays
+    // cannot stall the writer lock.
+    let mut verified_stops = Vec::with_capacity(body.fleet_record_stops.len());
+    let mut stops_rejected = 0usize;
+    for stop in &body.fleet_record_stops {
+        if let Err(e) = crate::federation::rewind_intent::verify_fleet_record_stop_from_peer(
+            stop,
+            peer_header_owned.as_deref(),
+        ) {
+            const M_STOP_REJ: &str = "federation: rejected SignedFleetRecordStop";
+            tracing::warn!(stop_id = %stop.stop_id, origin = %stop.origin_node_id, error = %e, "{M_STOP_REJ}");
+            stops_rejected += 1;
+        } else {
+            verified_stops.push(stop);
+        }
+    }
+    let mut verified_intents = Vec::with_capacity(body.rewind_intents.len());
+    let mut rewind_rejected = 0usize;
+    for intent in &body.rewind_intents {
+        if let Err(e) = crate::federation::rewind_intent::verify_rewind_intent_from_peer(
+            intent,
+            peer_header_owned.as_deref(),
+        ) {
+            const M_RW_REJ: &str = "federation: rejected SignedRewindIntent";
+            tracing::warn!(intent_id = %intent.intent_id, origin = %intent.origin_node_id, error = %e, "{M_RW_REJ}");
+            rewind_rejected += 1;
+        } else {
+            verified_intents.push(intent);
+        }
+    }
+
     let lock = state.lock().await;
 
     // #10646 (`G-02` Wave 2A) / #10830 (`SEC-P0-1`) — process signed fleet
-    // control-plane lanes (`fleet_record_stops` & `rewind_intents`) BEFORE
-    // `refuse_if_record_stopped` so a signed `Lift` or emergency `RewindIntent`
-    // can execute on a stopped peer.
+    // control-plane lanes BEFORE `refuse_if_record_stopped`. Order is strictly
+    // `Lift` stops -> `rewind_intents` -> `Engage` stops so a mixed batch
+    // resumes and quarantines before locking the record plane.
     if !body.fleet_record_stops.is_empty() || !body.rewind_intents.is_empty() {
         let require_push_ns_scope =
             crate::federation::receive_auth::require_push_namespace_scope_enabled();
@@ -451,21 +508,16 @@ async fn sync_push_write(
             &attest_cfg,
         );
         let mut stops_applied = 0usize;
-        let mut stops_rejected = 0usize;
         let mut stops_noop = 0usize;
-        for stop in &body.fleet_record_stops {
-            if let Err(e) = crate::federation::rewind_intent::verify_fleet_record_stop_from_peer(
-                stop,
-                peer_header_owned.as_deref(),
-            ) {
-                const M_STOP_REJ: &str = "federation: rejected SignedFleetRecordStop";
-                tracing::warn!(stop_id = %stop.stop_id, origin = %stop.origin_node_id, error = %e, "{M_STOP_REJ}");
-                stops_rejected += 1;
-                continue;
-            }
+        let mut stops_failed = 0usize;
+        let mut rewind_applied = 0usize;
+        let mut rewind_noop = 0usize;
+        let mut rewind_failed = 0usize;
+
+        let mut actuate_stop = |stop: &crate::federation::rewind_intent::SignedFleetRecordStop| {
             if body.dry_run {
                 stops_noop += 1;
-                continue;
+                return;
             }
             match crate::federation::rewind_intent::is_control_applied_sqlite(
                 &lock.0,
@@ -474,15 +526,15 @@ async fn sync_push_write(
             ) {
                 Ok(true) => {
                     stops_noop += 1;
-                    continue;
+                    return;
                 }
                 Ok(false) => {}
                 Err(e) => {
                     const M_STOP_LED: &str =
                         "federation: fleet_control_ledger check failed for stop";
                     tracing::warn!(stop_id = %stop.stop_id, error = %e, "{M_STOP_LED}");
-                    stops_rejected += 1;
-                    continue;
+                    stops_failed += 1;
+                    return;
                 }
             }
             let engage = matches!(
@@ -498,45 +550,50 @@ async fn sync_push_write(
             match crate::storage::record_stop::actuate_sqlite(&lock.0, engage, &issued_by, scope) {
                 Ok(_) => {
                     // Claim-after-apply (`SEC-P0-1`): record durable claim ONLY
-                    // after local actuation succeeded so transient errors never
-                    // lock out retries.
-                    if let Ok(json) = serde_json::to_string(stop) {
-                        let _ = crate::federation::rewind_intent::record_applied_control_sqlite(
-                            &lock.0,
-                            crate::federation::rewind_intent::CONTROL_KIND_FLEET_RECORD_STOP,
-                            &stop.stop_id,
-                            &stop.issued_at,
-                            None,
-                            &json,
-                        );
+                    // after local actuation succeeded; surface claim errors as
+                    // retryable non-ack rather than swallowing them.
+                    match serde_json::to_string(stop)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|json| {
+                            crate::federation::rewind_intent::record_applied_control_sqlite(
+                                &lock.0,
+                                crate::federation::rewind_intent::CONTROL_KIND_FLEET_RECORD_STOP,
+                                &stop.stop_id,
+                                &stop.issued_at,
+                                None,
+                                &json,
+                            )
+                        }) {
+                        Ok(_) => {
+                            if let Err(e) = crate::federation::rewind_intent::record_outbound_fleet_record_stop_sqlite(&lock.0, stop) {
+                                    tracing::warn!(stop_id = %stop.stop_id, error = %e, "federation: failed to record outbound stop on sqlite");
+                                }
+                            stops_applied += 1;
+                        }
+                        Err(e) => {
+                            tracing::warn!(stop_id = %stop.stop_id, error = %e, "federation: failed to persist applied stop claim on sqlite");
+                            stops_failed += 1;
+                        }
                     }
-                    let _ =
-                        crate::federation::rewind_intent::record_outbound_fleet_record_stop_sqlite(
-                            &lock.0, stop,
-                        );
-                    stops_applied += 1;
                 }
                 Err(e) => {
                     const M_STOP_ACT: &str = "federation: failed to actuate SignedFleetRecordStop on sqlite; leaving unclaimed";
                     tracing::warn!(stop_id = %stop.stop_id, error = %e, "{M_STOP_ACT}");
-                    stops_rejected += 1;
+                    stops_failed += 1;
                 }
             }
+        };
+
+        for stop in verified_stops.iter().copied().filter(|s| {
+            matches!(
+                s.action,
+                crate::federation::rewind_intent::FleetRecordStopAction::Lift
+            )
+        }) {
+            actuate_stop(stop);
         }
 
-        let mut rewind_applied = 0usize;
-        let mut rewind_rejected = 0usize;
-        let mut rewind_noop = 0usize;
-        for intent in &body.rewind_intents {
-            if let Err(e) = crate::federation::rewind_intent::verify_rewind_intent_from_peer(
-                intent,
-                peer_header_owned.as_deref(),
-            ) {
-                const M_RW_REJ: &str = "federation: rejected SignedRewindIntent";
-                tracing::warn!(intent_id = %intent.intent_id, origin = %intent.origin_node_id, error = %e, "{M_RW_REJ}");
-                rewind_rejected += 1;
-                continue;
-            }
+        for intent in &verified_intents {
             if body.dry_run {
                 rewind_noop += 1;
                 continue;
@@ -555,7 +612,7 @@ async fn sync_push_write(
                     const M_RW_LED: &str =
                         "federation: fleet_control_ledger check failed for intent";
                     tracing::warn!(intent_id = %intent.intent_id, error = %e, "{M_RW_LED}");
-                    rewind_rejected += 1;
+                    rewind_failed += 1;
                     continue;
                 }
             }
@@ -571,7 +628,7 @@ async fn sync_push_write(
                     const M_RW_NS: &str =
                         "federation: namespace lookup failed for SignedRewindIntent root";
                     tracing::warn!(intent_id = %intent.intent_id, root_id = %intent.root_id, error = %e, "{M_RW_NS}");
-                    rewind_rejected += 1;
+                    rewind_failed += 1;
                     continue;
                 }
             };
@@ -598,29 +655,49 @@ async fn sync_push_write(
                 false,
             ) {
                 Ok(_) => {
-                    if let Ok(json) = serde_json::to_string(intent) {
-                        let _ = crate::federation::rewind_intent::record_applied_control_sqlite(
-                            &lock.0,
-                            crate::federation::rewind_intent::CONTROL_KIND_REWIND_INTENT,
-                            &intent.intent_id,
-                            &intent.issued_at,
-                            Some(&stored_ns),
-                            &json,
-                        );
+                    match serde_json::to_string(intent)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|json| {
+                            crate::federation::rewind_intent::record_applied_control_sqlite(
+                                &lock.0,
+                                crate::federation::rewind_intent::CONTROL_KIND_REWIND_INTENT,
+                                &intent.intent_id,
+                                &intent.issued_at,
+                                Some(&stored_ns),
+                                &json,
+                            )
+                        }) {
+                        Ok(_) => {
+                            if let Err(e) = crate::federation::rewind_intent::record_outbound_rewind_intent_sqlite(
+                                &lock.0,
+                                intent,
+                                Some(&stored_ns),
+                            ) {
+                                tracing::warn!(intent_id = %intent.intent_id, error = %e, "federation: failed to record outbound intent on sqlite");
+                            }
+                            rewind_applied += 1;
+                        }
+                        Err(e) => {
+                            tracing::warn!(intent_id = %intent.intent_id, error = %e, "federation: failed to persist applied intent claim on sqlite");
+                            rewind_failed += 1;
+                        }
                     }
-                    let _ = crate::federation::rewind_intent::record_outbound_rewind_intent_sqlite(
-                        &lock.0,
-                        intent,
-                        Some(&stored_ns),
-                    );
-                    rewind_applied += 1;
                 }
                 Err(e) => {
                     const M_RW_ACT: &str = "federation: SignedRewindIntent execution failed on sqlite; leaving unclaimed";
                     tracing::warn!(intent_id = %intent.intent_id, root_id = %intent.root_id, error = %e, "{M_RW_ACT}");
-                    rewind_noop += 1;
+                    rewind_failed += 1;
                 }
             }
+        }
+
+        for stop in verified_stops.iter().copied().filter(|s| {
+            matches!(
+                s.action,
+                crate::federation::rewind_intent::FleetRecordStopAction::Engage
+            )
+        }) {
+            actuate_stop(stop);
         }
 
         if body_has_only_fleet_control(&body) {
@@ -628,9 +705,11 @@ async fn sync_push_write(
                 rewind_applied,
                 rewind_rejected,
                 rewind_noop,
+                rewind_failed,
                 stops_applied,
                 stops_rejected,
                 stops_noop,
+                stops_failed,
             );
         }
     }

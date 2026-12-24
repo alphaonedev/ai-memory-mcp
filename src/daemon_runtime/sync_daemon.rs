@@ -14,6 +14,34 @@ use tokio::sync::Notify;
 
 use crate::db;
 
+/// Resolve the enrolled logical peer ID for a `sync-daemon` peer URL (`#10830`
+/// `SEC-P0-1`/`SEC-P0-3`): prefers an explicit `peer_ids` binding from
+/// `AI_MEMORY_FED_PEER_OUTBOUND_SCOPE` (preferring an entry enrolled in
+/// `AI_MEMORY_FED_PEER_ATTESTATION`), falling back to `stable_peer_id(peer_url)`
+/// rather than the raw URL `peer_key`.
+fn resolve_sync_daemon_peer_id(
+    peer_url: &str,
+    attest_cfg: &crate::federation::peer_attestation::PeerAttestationConfig,
+) -> String {
+    let stable = crate::federation::peer_id::stable_peer_id(peer_url);
+    if let Ok(raw) = std::env::var(crate::federation::outbound_scope::OUTBOUND_SCOPE_ENV)
+        && let Ok(entries) = crate::federation::outbound_scope::policy::parse_entries(&raw)
+        && let Some(entry) = entries.get(&stable)
+    {
+        if let Some(enrolled) = entry
+            .peer_ids
+            .iter()
+            .find(|id| attest_cfg.peers.contains_key(id.as_str()))
+        {
+            return enrolled.clone();
+        }
+        if let Some(first) = entry.peer_ids.first() {
+            return first.clone();
+        }
+    }
+    stable
+}
+
 /// Pre-pull cursor + URL metadata derived from local SQLite `sync_state`.
 pub(super) struct PreparedSyncPull {
     pub(super) peer_url: String,
@@ -152,30 +180,47 @@ pub(super) async fn execute_sync_pull_and_push(
     let mut tracker = crate::federation::pull_seq::tracker_for(&seq, since, page_limit);
     {
         let conn = db::open(db_path)?;
-        // `#10830` (`SEC-P0-1`) — consume signed fleet control-plane lanes
-        // (`fleet_record_stops` & `rewind_intents`) from `/sync/since` in
-        // `sync_cycle_once` before applying memories.
+        // `#10830` (`SEC-P0-1` / `SEC-P0-3`) — resolve the peer's enrolled
+        // logical peer ID (from `AI_MEMORY_FED_PEER_OUTBOUND_SCOPE` `peer_ids`
+        // matching `AI_MEMORY_FED_PEER_ATTESTATION`, or `stable_peer_id(url)`)
+        // instead of passing the raw URL `peer_key`.
+        let attest_cfg = crate::federation::peer_attestation::PeerAttestationConfig::from_env();
+        let enrolled_peer_id = resolve_sync_daemon_peer_id(peer_url, &attest_cfg);
+        let require_push_ns_scope =
+            crate::federation::receive_auth::require_push_namespace_scope_enabled();
         let (pulled_stops, pulled_intents) =
             crate::federation::rewind_intent::extract_pulled_fleet_control(&rest_val);
-        if !pulled_stops.is_empty() || !pulled_intents.is_empty() {
-            let attest_cfg = crate::federation::peer_attestation::PeerAttestationConfig::from_env();
-            let require_push_ns_scope =
-                crate::federation::receive_auth::require_push_namespace_scope_enabled();
-            let _ = crate::federation::rewind_intent::apply_pulled_fleet_control_sqlite(
+        let has_pulled_control = !pulled_stops.is_empty() || !pulled_intents.is_empty();
+        // Actuation order: Lift -> memories -> rewind_intents -> Engage.
+        if !pulled_stops.is_empty() {
+            let _ = crate::federation::rewind_intent::apply_pulled_fleet_stops_sqlite(
                 &conn,
                 &pulled_stops,
-                &pulled_intents,
-                peer_key,
-                &attest_cfg,
-                require_push_ns_scope,
+                &enrolled_peer_id,
+                Some(crate::federation::rewind_intent::FleetRecordStopAction::Lift),
             );
         }
         crate::federation::pull_cursor::apply_sync_cycle_window(
             &conn,
             &pulled.memories,
             &mut tracker,
-            peer_key,
+            &enrolled_peer_id,
         );
+        if has_pulled_control {
+            let _ = crate::federation::rewind_intent::apply_pulled_rewind_intents_sqlite(
+                &conn,
+                &pulled_intents,
+                &enrolled_peer_id,
+                &attest_cfg,
+                require_push_ns_scope,
+            );
+            let _ = crate::federation::rewind_intent::apply_pulled_fleet_stops_sqlite(
+                &conn,
+                &pulled_stops,
+                &enrolled_peer_id,
+                Some(crate::federation::rewind_intent::FleetRecordStopAction::Engage),
+            );
+        }
         crate::federation::pull_seq::persist_cursor(
             &conn,
             &mut tracker,

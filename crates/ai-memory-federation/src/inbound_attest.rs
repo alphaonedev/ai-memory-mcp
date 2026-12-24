@@ -187,10 +187,17 @@ pub fn apply_inbound_write_attestation(
     resolved_pubkeys: Option<&crate::storage::AttestationPubkeyAt>,
     require_write_sig_env: bool,
 ) -> anyhow::Result<()> {
-    // Skip re-attributed rows — the original claimant's signature would not
-    // verify against the re-attributed sender, and the row already correctly
-    // landed `claimed`.
+    // On re-attribution (`SEC-P0-3`), strip any presented `write_signature`
+    // and ensure `attest_level` stays `claimed` so a foreign or forged
+    // signature is never persisted alongside the re-attributed sender.
     if original_claim.is_some_and(|c| c != attribute_agent) {
+        if let Some(obj) = to_insert.metadata.as_object_mut() {
+            obj.remove(crate::models::field_names::WRITE_SIGNATURE);
+            obj.insert(
+                crate::models::field_names::ATTEST_LEVEL.to_string(),
+                serde_json::json!(crate::identity::verify::AttestLevel::Claimed.as_str()),
+            );
+        }
         return Ok(());
     }
     let presented_sig: Option<Vec<u8>> = match to_insert
@@ -456,8 +463,10 @@ mod sec_p0_3_tests {
         );
         let cfg = PeerAttestationConfig::from_peers(peers);
 
-        // Unauthorized third-party claim gets re-attributed to peer-relay (claimed).
+        // Unauthorized third-party claim gets re-attributed to peer-relay (claimed)
+        // and any presented `write_signature` is stripped (`SEC-P0-3`).
         let mut unauthorized = third_party_mem("ai:impersonated");
+        unauthorized.metadata["write_signature"] = serde_json::json!("forged-sig-bytes");
         assert!(attest_inbound_pull_memory_with_policy(
             &mut unauthorized,
             "peer-relay",
@@ -467,6 +476,10 @@ mod sec_p0_3_tests {
         ));
         assert_eq!(unauthorized.metadata["agent_id"], "peer-relay");
         assert_eq!(unauthorized.metadata["attest_level"], "claimed");
+        assert!(
+            unauthorized.metadata.get("write_signature").is_none(),
+            "re-attributed row must strip presented write_signature"
+        );
 
         // Authorized third-party claim without write_sig is rejected under strict mode.
         let mut authorized_unsigned = third_party_mem("ai:allowed-author");

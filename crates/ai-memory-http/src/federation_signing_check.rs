@@ -191,6 +191,8 @@ pub(super) async fn sync_push_via_store(
         || body.signals.len() > cap
         || body.action_transitions.len() > cap
         || body.checkpoints.len() > cap
+        || body.fleet_record_stops.len() > cap
+        || body.rewind_intents.len() > cap
     {
         return (
             StatusCode::BAD_REQUEST,

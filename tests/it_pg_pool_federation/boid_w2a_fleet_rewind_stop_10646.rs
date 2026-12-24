@@ -1458,6 +1458,161 @@ async fn sec_p0_1_sync_since_scopes_rewind_intents_and_puller_actuates_fleet_con
     assert_eq!(child_state, "contaminated");
 }
 
+#[tokio::test]
+async fn sec_p0_1_r2_caps_mixed_order_and_503_non_ack_on_actuation_failure() {
+    let _lock = TEST_LOCK.lock().await;
+    let _env = fed_env_guard();
+    let sk = enroll_node_key(NODE1_ID);
+
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let db2_path = dir.path().join("node2-r2-control.db");
+    let conn2 = ai_memory::db::open(&db2_path).expect("open node2");
+    let root_id = format!("sec-p0-1-r2-root-{}", uuid::Uuid::new_v4());
+    let child_id = format!("sec-p0-1-r2-child-{}", uuid::Uuid::new_v4());
+    seed_root_and_child_sqlite(&conn2, &root_id, &child_id);
+
+    // Engage record-stop on Node 2 before serving so a bare RewindIntent fails
+    // actuation (503 non-ack) until lifted.
+    ai_memory::storage::record_stop::actuate_sqlite(
+        &conn2,
+        true,
+        ADMIN_ID,
+        ai_memory::storage::record_stop::SCOPE_RECORD_PLANE,
+    )
+    .expect("engage pre-stop");
+
+    let store2: Arc<dyn MemoryStore> = Arc::new(SqliteStore::open(&db2_path).expect("store2"));
+    let mut app2 = build_app_state(
+        conn2,
+        db2_path.clone(),
+        StorageBackend::Sqlite,
+        store2,
+        None,
+    );
+    app2.max_page_size = 2;
+    let url2 = spawn_http_server(app2).await;
+    let client = test_client();
+
+    let send_signed = |payload: Value| {
+        let bytes = serde_json::to_vec(&payload).expect("serialize");
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let sig_hdr =
+            ai_memory::federation::signing::sign_body_with_nonce_header(&sk, &bytes, &nonce);
+        client
+            .post(format!("{url2}/api/v1/sync/push"))
+            .header("content-type", "application/json")
+            .header("x-peer-id", NODE1_ID)
+            .header("x-memory-nonce", nonce)
+            .header("x-memory-sig", sig_hdr)
+            .body(bytes)
+    };
+
+    // 1. Oversized fleet_record_stops (> max_page_size=2) -> 400 Bad Request pre-lock.
+    let stops3: Vec<_> = (0..3)
+        .map(|i| {
+            SignedFleetRecordStop::sign(
+                &sk,
+                NODE1_ID.to_string(),
+                FleetRecordStopAction::Engage,
+                false,
+                format!("cap-{i}"),
+                NODE1_ID.to_string(),
+            )
+        })
+        .collect();
+    let r_cap = send_signed(json!({
+        "sender_agent_id": NODE1_ID,
+        "memories": [],
+        "fleet_record_stops": stops3,
+        "dry_run": false,
+    }))
+    .send()
+    .await
+    .expect("POST oversized stops");
+    assert_eq!(r_cap.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Pushing a valid SignedRewindIntent while Node 2 is stopped -> 503 non-ack
+    //    (NOT HTTP 200 noop) and leaves intent unclaimed for retry.
+    let intent = SignedRewindIntent::sign(
+        &sk,
+        NODE1_ID.to_string(),
+        root_id.clone(),
+        4,
+        false,
+        "while-stopped".to_string(),
+        NODE1_ID.to_string(),
+    );
+    let r_fail = send_signed(json!({
+        "sender_agent_id": NODE1_ID,
+        "memories": [],
+        "rewind_intents": [intent.clone()],
+        "dry_run": false,
+    }))
+    .send()
+    .await
+    .expect("POST rewind while stopped");
+    assert_eq!(
+        r_fail.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "failed rewind actuation must return 503 non-ack so DLQ retries"
+    );
+    let b_fail: Value = r_fail.json().await.expect("json fail");
+    assert_eq!(b_fail["rewind_intents_failed"], json!(1));
+
+    // 3. Mixed batch [Engage, Lift] + same RewindIntent executes strictly as:
+    //    Lift -> RewindIntent (contaminates root+child) -> Engage (re-stops Node 2).
+    let lift_stop = SignedFleetRecordStop::sign(
+        &sk,
+        NODE1_ID.to_string(),
+        FleetRecordStopAction::Lift,
+        false,
+        "lift-before-rewind".to_string(),
+        NODE1_ID.to_string(),
+    );
+    let engage_stop = SignedFleetRecordStop::sign(
+        &sk,
+        NODE1_ID.to_string(),
+        FleetRecordStopAction::Engage,
+        true,
+        "engage-after-rewind".to_string(),
+        NODE1_ID.to_string(),
+    );
+    let r_mix = send_signed(json!({
+        "sender_agent_id": NODE1_ID,
+        "memories": [],
+        "fleet_record_stops": [engage_stop, lift_stop],
+        "rewind_intents": [intent],
+        "dry_run": false,
+    }))
+    .send()
+    .await
+    .expect("POST mixed control batch");
+    assert_eq!(r_mix.status(), StatusCode::OK);
+    let b_mix: Value = r_mix.json().await.expect("json mix");
+    assert_eq!(b_mix["rewind_intents_applied"], json!(1));
+    assert_eq!(b_mix["fleet_record_stops_applied"], json!(2));
+
+    let verify_conn = ai_memory::db::open(&db2_path).expect("reopen verify");
+    let root_state: String = verify_conn
+        .query_row(
+            "SELECT lifecycle_state FROM memories WHERE id = ?1",
+            rusqlite::params![root_id],
+            |r| r.get(0),
+        )
+        .expect("root");
+    let child_state: String = verify_conn
+        .query_row(
+            "SELECT lifecycle_state FROM memories WHERE id = ?1",
+            rusqlite::params![child_id],
+            |r| r.get(0),
+        )
+        .expect("child");
+    assert_eq!(root_state, "contaminated");
+    assert_eq!(child_state, "contaminated");
+    let st = ai_memory::storage::record_stop::status_sqlite(&verify_conn).expect("status");
+    assert!(st.stopped && st.freeze_reads, "Node 2 must end re-stopped");
+}
+
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn pg_two_node_signed_rewind_intent_and_fleet_record_stop_with_read_freeze() {

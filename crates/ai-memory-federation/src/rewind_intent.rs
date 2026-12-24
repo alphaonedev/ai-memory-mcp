@@ -36,20 +36,25 @@ use super::sync::transport::{execute_quorum_fanout, single_key_dlq_entries};
 use crate::models::field_names;
 use crate::replication::{AckTracker, QuorumError};
 
-#[cfg(feature = "sal")]
-pub use crate::rewind_intent_ledger::apply_pulled_fleet_control_store;
 pub use crate::rewind_intent_ledger::{
     CONTROL_DIR_APPLIED, CONTROL_DIR_OUTBOUND, CONTROL_KIND_FLEET_RECORD_STOP,
-    CONTROL_KIND_REWIND_INTENT, apply_pulled_fleet_control_sqlite,
-    ensure_fleet_control_ledger_sqlite, extract_pulled_fleet_control, is_control_applied_sqlite,
-    recent_fleet_record_stops_sqlite, recent_rewind_intents_sqlite, record_applied_control_sqlite,
+    CONTROL_KIND_REWIND_INTENT, apply_pulled_fleet_control_sqlite, apply_pulled_fleet_stops_sqlite,
+    apply_pulled_rewind_intents_sqlite, ensure_fleet_control_ledger_sqlite,
+    extract_pulled_fleet_control, is_control_applied_sqlite, recent_fleet_record_stops_sqlite,
+    recent_rewind_intents_sqlite, record_applied_control_sqlite,
     record_outbound_fleet_record_stop_sqlite, record_outbound_rewind_intent_sqlite,
 };
 #[cfg(feature = "sal-postgres")]
 pub use crate::rewind_intent_ledger::{
-    ensure_fleet_control_ledger_pg, is_control_applied_pg, recent_fleet_record_stops_pg,
-    recent_rewind_intents_pg, record_applied_control_pg, record_outbound_fleet_record_stop_pg,
-    record_outbound_rewind_intent_pg,
+    acquire_pg_control_lock, ensure_fleet_control_ledger_pg, is_control_applied_pg,
+    recent_fleet_record_stops_pg, recent_rewind_intents_pg, record_applied_control_pg,
+    record_outbound_fleet_record_stop_pg, record_outbound_rewind_intent_pg,
+    release_pg_control_lock,
+};
+#[cfg(feature = "sal")]
+pub use crate::rewind_intent_ledger::{
+    apply_pulled_fleet_control_store, apply_pulled_fleet_stops_store,
+    apply_pulled_rewind_intents_store,
 };
 
 /// Explicit comma-separated allowlist of peer/operator key IDs authorized to
@@ -57,9 +62,14 @@ pub use crate::rewind_intent_ledger::{
 /// `SignedFleetRecordStop`). Wildcards (`*`) are ignored (fail closed).
 pub const FED_CONTROL_SIGNERS_ENV: &str = "AI_MEMORY_FED_CONTROL_SIGNERS";
 
-/// Maximum clock skew / replay freshness window for fleet control envelopes
-/// (`±300s`).
+/// Maximum clock skew / replay freshness window for live `/sync/push` fleet
+/// control envelopes (`±300s`).
 pub const FLEET_CONTROL_MAX_CLOCK_SKEW_SECS: i64 = 300;
+
+/// Maximum age accepted for `/sync/since` pull catch-up fleet control
+/// envelopes (`24h`), allowing partitioned peers to converge while bounding
+/// outbound catch-up retention and replay exposure (`#10830` `SEC-P0-1`).
+pub const FLEET_CONTROL_CATCHUP_MAX_AGE_SECS: i64 = 86_400;
 
 /// Domain separation prefix for [`SignedRewindIntent`] canonical bytes.
 const REWIND_INTENT_DOMAIN: &[u8] = b"ai-memory.rewind_intent.v1\n";
@@ -195,9 +205,11 @@ fn sign_canonical(key: &SigningKey, canonical: &[u8]) -> String {
     format!("{ED25519_PREFIX}{}", B64.encode(sig.to_bytes()))
 }
 
-fn verify_freshness_at(
+fn verify_freshness_window_at(
     issued_at: &str,
     now: chrono::DateTime<chrono::Utc>,
+    max_past_secs: i64,
+    max_future_secs: i64,
 ) -> Result<(), RewindIntentError> {
     let trimmed = issued_at.trim();
     if trimmed.is_empty() {
@@ -211,13 +223,25 @@ fn verify_freshness_at(
         }
     })?;
     let skew_secs = (dt.with_timezone(&chrono::Utc) - now).num_seconds();
-    if skew_secs.abs() > FLEET_CONTROL_MAX_CLOCK_SKEW_SECS {
+    if skew_secs < -max_past_secs || skew_secs > max_future_secs {
         return Err(RewindIntentError::ExpiredOrFutureTimestamp {
             issued_at: trimmed.to_string(),
             skew_secs,
         });
     }
     Ok(())
+}
+
+fn verify_freshness_at(
+    issued_at: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(), RewindIntentError> {
+    verify_freshness_window_at(
+        issued_at,
+        now,
+        FLEET_CONTROL_MAX_CLOCK_SKEW_SECS,
+        FLEET_CONTROL_MAX_CLOCK_SKEW_SECS,
+    )
 }
 
 fn verify_canonical(
@@ -317,6 +341,36 @@ impl SignedRewindIntent {
         key: &VerifyingKey,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), RewindIntentError> {
+        self.verify_with_key_window(
+            key,
+            now,
+            FLEET_CONTROL_MAX_CLOCK_SKEW_SECS,
+            FLEET_CONTROL_MAX_CLOCK_SKEW_SECS,
+        )
+    }
+
+    /// Catch-up verifier allowing up to [`FLEET_CONTROL_CATCHUP_MAX_AGE_SECS`]
+    /// (24h) of past age while still rejecting future skew beyond `+300s`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RewindIntentError`] on validation, age, or signature failure.
+    pub fn verify_with_key_for_catchup(&self, key: &VerifyingKey) -> Result<(), RewindIntentError> {
+        self.verify_with_key_window(
+            key,
+            chrono::Utc::now(),
+            FLEET_CONTROL_CATCHUP_MAX_AGE_SECS,
+            FLEET_CONTROL_MAX_CLOCK_SKEW_SECS,
+        )
+    }
+
+    fn verify_with_key_window(
+        &self,
+        key: &VerifyingKey,
+        now: chrono::DateTime<chrono::Utc>,
+        max_past_secs: i64,
+        max_future_secs: i64,
+    ) -> Result<(), RewindIntentError> {
         if self.intent_id.trim().is_empty() {
             return Err(RewindIntentError::InvalidField {
                 reason: "intent_id must not be empty".to_string(),
@@ -332,7 +386,7 @@ impl SignedRewindIntent {
                 reason: "signer_key_id must not be empty".to_string(),
             });
         }
-        verify_freshness_at(&self.issued_at, now)?;
+        verify_freshness_window_at(&self.issued_at, now, max_past_secs, max_future_secs)?;
         verify_canonical(key, &self.canonical_bytes(), &self.ed25519_sig)
     }
 }
@@ -402,6 +456,36 @@ impl SignedFleetRecordStop {
         key: &VerifyingKey,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), RewindIntentError> {
+        self.verify_with_key_window(
+            key,
+            now,
+            FLEET_CONTROL_MAX_CLOCK_SKEW_SECS,
+            FLEET_CONTROL_MAX_CLOCK_SKEW_SECS,
+        )
+    }
+
+    /// Catch-up verifier allowing up to [`FLEET_CONTROL_CATCHUP_MAX_AGE_SECS`]
+    /// (24h) of past age while still rejecting future skew beyond `+300s`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RewindIntentError`] on validation, age, or signature failure.
+    pub fn verify_with_key_for_catchup(&self, key: &VerifyingKey) -> Result<(), RewindIntentError> {
+        self.verify_with_key_window(
+            key,
+            chrono::Utc::now(),
+            FLEET_CONTROL_CATCHUP_MAX_AGE_SECS,
+            FLEET_CONTROL_MAX_CLOCK_SKEW_SECS,
+        )
+    }
+
+    fn verify_with_key_window(
+        &self,
+        key: &VerifyingKey,
+        now: chrono::DateTime<chrono::Utc>,
+        max_past_secs: i64,
+        max_future_secs: i64,
+    ) -> Result<(), RewindIntentError> {
         if self.stop_id.trim().is_empty() {
             return Err(RewindIntentError::InvalidField {
                 reason: "stop_id must not be empty".to_string(),
@@ -412,19 +496,23 @@ impl SignedFleetRecordStop {
                 reason: "signer_key_id must not be empty".to_string(),
             });
         }
-        verify_freshness_at(&self.issued_at, now)?;
+        verify_freshness_window_at(&self.issued_at, now, max_past_secs, max_future_secs)?;
         verify_canonical(key, &self.canonical_bytes(), &self.ed25519_sig)
     }
+}
+
+fn signer_in_allowlist_raw(signer_key_id: &str, raw: &str) -> bool {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty() && *entry != "*")
+        .any(|entry| entry == signer_key_id)
 }
 
 fn signer_in_control_allowlist(signer_key_id: &str) -> bool {
     let Ok(raw) = std::env::var(FED_CONTROL_SIGNERS_ENV) else {
         return false;
     };
-    raw.split(',')
-        .map(str::trim)
-        .filter(|entry| !entry.is_empty() && *entry != "*")
-        .any(|entry| entry == signer_key_id)
+    signer_in_allowlist_raw(signer_key_id, &raw)
 }
 
 /// Resolve an authorized control-plane verifying key for `signer_key_id`.
@@ -456,8 +544,6 @@ pub fn resolve_trusted_verifying_key(signer_key_id: &str) -> Option<VerifyingKey
     crate::governance::rules_store::resolve_operator_pubkey()
 }
 
-/// Load (or generate in `default_key_dir()`) the local Ed25519 signing key for
-/// `node_id`.
 /// Load the local node's already-enrolled Ed25519 signing key from the default
 /// key directory. Never auto-generates an unenrolled keypair on the fly so
 /// callers fail closed when no signing key is provisioned (`#10830` `SEC-P0-1`).
@@ -500,6 +586,27 @@ pub fn verify_rewind_intent(intent: &SignedRewindIntent) -> Result<(), RewindInt
     intent.verify_with_key(&vk)
 }
 
+/// Catch-up verification of a pulled [`SignedRewindIntent`] (`/sync/since`):
+/// enforces the same control-plane signer allowlist and strict Ed25519
+/// signature verification as [`verify_rewind_intent`], with a 24h past age
+/// window ([`FLEET_CONTROL_CATCHUP_MAX_AGE_SECS`]) so peers returning from
+/// multi-minute partitions still converge (`#10830` `SEC-P0-1`).
+///
+/// # Errors
+///
+/// Returns [`RewindIntentError`] on invalid fields, expired/future timestamp,
+/// unauthorized signer, or strict signature failure.
+pub fn verify_rewind_intent_for_catchup(
+    intent: &SignedRewindIntent,
+) -> Result<(), RewindIntentError> {
+    let Some(vk) = resolve_trusted_verifying_key(&intent.signer_key_id) else {
+        return Err(RewindIntentError::UntrustedSigner {
+            signer_key_id: intent.signer_key_id.clone(),
+        });
+    };
+    intent.verify_with_key_for_catchup(&vk)
+}
+
 /// Push-boundary verification of a [`SignedRewindIntent`] that ALSO binds
 /// `intent.signer_key_id` to the authenticated `X-Peer-Id` (`#10830` `SEC-P0-1`).
 ///
@@ -529,6 +636,26 @@ pub fn verify_fleet_record_stop(stop: &SignedFleetRecordStop) -> Result<(), Rewi
         });
     };
     stop.verify_with_key(&vk)
+}
+
+/// Catch-up verification of a pulled [`SignedFleetRecordStop`] (`/sync/since`):
+/// enforces the same control-plane signer allowlist and strict Ed25519
+/// signature verification as [`verify_fleet_record_stop`], with a 24h past age
+/// window ([`FLEET_CONTROL_CATCHUP_MAX_AGE_SECS`]) (`#10830` `SEC-P0-1`).
+///
+/// # Errors
+///
+/// Returns [`RewindIntentError`] on invalid fields, expired/future timestamp,
+/// unauthorized signer, or strict signature failure.
+pub fn verify_fleet_record_stop_for_catchup(
+    stop: &SignedFleetRecordStop,
+) -> Result<(), RewindIntentError> {
+    let Some(vk) = resolve_trusted_verifying_key(&stop.signer_key_id) else {
+        return Err(RewindIntentError::UntrustedSigner {
+            signer_key_id: stop.signer_key_id.clone(),
+        });
+    };
+    stop.verify_with_key_for_catchup(&vk)
 }
 
 /// Push-boundary verification of a [`SignedFleetRecordStop`] that ALSO binds
@@ -730,81 +857,62 @@ mod tests {
 
     #[test]
     fn sec_p0_1_peer_binding_and_control_signer_allowlist_fail_closed() {
-        let _lock = crate::identity::keypair::key_dir_env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let dir = crate::identity::test_key_dir::private_tempdir();
-        let prev_key_dir = std::env::var_os(crate::identity::keypair::KEY_DIR_ENV);
-        let prev_signers = std::env::var_os(FED_CONTROL_SIGNERS_ENV);
-        let prev_op = std::env::var_os("AI_MEMORY_OPERATOR_PUBKEY");
-
         let peer_id = "peer-enrolled-not-control";
-        let kp = crate::identity::keypair::generate(peer_id).expect("keygen");
-        crate::identity::keypair::save(&kp, dir.path()).expect("save");
-        let sk = kp.private.expect("priv");
+        // Empty allowlist and wildcard "*" MUST fail closed (zero env mutation).
+        assert!(!signer_in_allowlist_raw(peer_id, ""));
+        assert!(!signer_in_allowlist_raw(peer_id, "*"));
+        assert!(!signer_in_allowlist_raw(peer_id, "*, other-peer"));
+        assert!(signer_in_allowlist_raw(
+            peer_id,
+            "other-peer, peer-enrolled-not-control"
+        ));
 
-        // SAFETY: serialized by key_dir_env_lock().
-        unsafe {
-            std::env::set_var(crate::identity::keypair::KEY_DIR_ENV, dir.path());
-            std::env::remove_var(FED_CONTROL_SIGNERS_ENV);
-            std::env::remove_var("AI_MEMORY_OPERATOR_PUBKEY");
-        }
-
-        let stop = SignedFleetRecordStop::sign(
-            &sk,
-            peer_id.to_string(),
-            FleetRecordStopAction::Engage,
-            false,
-            "unauth".to_string(),
-            peer_id.to_string(),
-        );
-        // Enrolled peer NOT in AI_MEMORY_FED_CONTROL_SIGNERS must fail closed.
+        // Peer-binding check fails closed on missing or mismatched peer header.
         assert_eq!(
-            verify_fleet_record_stop_from_peer(&stop, Some(peer_id)),
-            Err(RewindIntentError::UntrustedSigner {
-                signer_key_id: peer_id.to_string()
-            })
-        );
-        // Wildcard "*" in AI_MEMORY_FED_CONTROL_SIGNERS must fail closed.
-        unsafe { std::env::set_var(FED_CONTROL_SIGNERS_ENV, "*") };
-        assert_eq!(
-            verify_fleet_record_stop_from_peer(&stop, Some(peer_id)),
-            Err(RewindIntentError::UntrustedSigner {
-                signer_key_id: peer_id.to_string()
-            })
-        );
-        // Missing authenticated peer header fails closed.
-        unsafe { std::env::set_var(FED_CONTROL_SIGNERS_ENV, peer_id) };
-        assert_eq!(
-            verify_fleet_record_stop_from_peer(&stop, None),
+            check_peer_binding(peer_id, None),
             Err(RewindIntentError::MissingAuthenticatedPeer)
         );
-        // Mismatched authenticated peer fails closed.
         assert_eq!(
-            verify_fleet_record_stop_from_peer(&stop, Some("other-peer")),
+            check_peer_binding(peer_id, Some("other-peer")),
             Err(RewindIntentError::SignerPeerMismatch {
                 signer_key_id: peer_id.to_string(),
-                authenticated_peer: "other-peer".to_string()
+                authenticated_peer: "other-peer".to_string(),
             })
         );
-        // Explicit allowlist + matching authenticated peer passes!
-        assert!(verify_fleet_record_stop_from_peer(&stop, Some(peer_id)).is_ok());
+        assert!(check_peer_binding(peer_id, Some(peer_id)).is_ok());
 
-        // Restore env.
-        unsafe {
-            match prev_key_dir {
-                Some(v) => std::env::set_var(crate::identity::keypair::KEY_DIR_ENV, v),
-                None => std::env::remove_var(crate::identity::keypair::KEY_DIR_ENV),
-            }
-            match prev_signers {
-                Some(v) => std::env::set_var(FED_CONTROL_SIGNERS_ENV, v),
-                None => std::env::remove_var(FED_CONTROL_SIGNERS_ENV),
-            }
-            match prev_op {
-                Some(v) => std::env::set_var("AI_MEMORY_OPERATOR_PUBKEY", v),
-                None => std::env::remove_var("AI_MEMORY_OPERATOR_PUBKEY"),
-            }
-        }
+        // Catch-up verifier accepts a 1-hour-old envelope (partition recovery)
+        // while live verifier rejects it (> 300s), and both reject > 24h old.
+        let key = test_key(77);
+        let now = chrono::Utc::now();
+        let mut partition_stop = SignedFleetRecordStop {
+            stop_id: "stop-1h".to_string(),
+            origin_node_id: peer_id.to_string(),
+            action: FleetRecordStopAction::Engage,
+            freeze_reads: false,
+            reason: "partition-catchup".to_string(),
+            issued_at: (now - chrono::Duration::hours(1)).to_rfc3339(),
+            signer_key_id: peer_id.to_string(),
+            ed25519_sig: String::new(),
+        };
+        partition_stop.ed25519_sig = sign_canonical(&key, &partition_stop.canonical_bytes());
+        assert!(matches!(
+            partition_stop.verify_with_key_at(&key.verifying_key(), now),
+            Err(RewindIntentError::ExpiredOrFutureTimestamp { .. })
+        ));
+        assert!(
+            partition_stop
+                .verify_with_key_for_catchup(&key.verifying_key())
+                .is_ok()
+        );
+
+        let mut too_old = partition_stop.clone();
+        too_old.issued_at = (now - chrono::Duration::hours(25)).to_rfc3339();
+        too_old.ed25519_sig = sign_canonical(&key, &too_old.canonical_bytes());
+        assert!(matches!(
+            too_old.verify_with_key_for_catchup(&key.verifying_key()),
+            Err(RewindIntentError::ExpiredOrFutureTimestamp { .. })
+        ));
     }
 
     #[test]

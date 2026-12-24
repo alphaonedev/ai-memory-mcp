@@ -96,11 +96,20 @@ impl PeerBackoffTracker {
     }
 
     /// Return peer IDs whose backoff window has not yet elapsed at `now`.
+    ///
+    /// Read-only filtering: failure counts are preserved across expired backoff
+    /// windows and cleared ONLY by [`Self::record_success`] (or after an idle
+    /// TTL far beyond `max`) so repeated failures escalate exponentially
+    /// (`5s -> 10s -> 20s -> ...`) instead of resetting to `base` (`#10830`).
     #[must_use]
     pub fn backed_off_peers(&self, now: Instant) -> Vec<String> {
         let mut map = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        map.retain(|_, (_, until)| *until > now);
-        map.keys().cloned().collect()
+        let idle_ttl = self.max.saturating_mul(4);
+        map.retain(|_, (_, until)| now.saturating_duration_since(*until) < idle_ttl);
+        map.iter()
+            .filter(|(_, (_, until))| *until > now)
+            .map(|(peer_id, _)| peer_id.clone())
+            .collect()
     }
 
     /// Return `true` when `peer_id` is currently in backoff at `now`.
@@ -161,7 +170,8 @@ pub fn spawn_replay_federation_push_dlq(
                     return;
                 }
                 let run_housekeeping = round == 0;
-                let stats = replay_pass(&config, sink.as_ref(), &backoff, run_housekeeping).await;
+                let stats =
+                    replay_pass(&config, sink.as_ref(), &backoff, &cancel, run_housekeeping).await;
                 if !stats.should_continue_draining() {
                     break;
                 }
@@ -193,7 +203,8 @@ pub async fn redrive_out_of_scope_once(sink: &dyn FederationDlqSink) {
 /// `tokio::time::sleep`.
 pub async fn replay_once(config: &FederationConfig, sink: &dyn FederationDlqSink) {
     let backoff = PeerBackoffTracker::default();
-    let _ = replay_pass(config, sink, &backoff, true).await;
+    let cancel = crate::runtime_context::CancellationToken::new();
+    let _ = replay_pass(config, sink, &backoff, &cancel, true).await;
 }
 
 /// Drive one replay pass using a caller-owned [`PeerBackoffTracker`], returning
@@ -203,13 +214,15 @@ pub async fn replay_once_with_backoff(
     sink: &dyn FederationDlqSink,
     backoff: &PeerBackoffTracker,
 ) -> ReplayPassStats {
-    replay_pass(config, sink, backoff, true).await
+    let cancel = crate::runtime_context::CancellationToken::new();
+    replay_pass(config, sink, backoff, &cancel, true).await
 }
 
 async fn replay_pass(
     config: &FederationConfig,
     sink: &dyn FederationDlqSink,
     backoff: &PeerBackoffTracker,
+    cancel: &crate::runtime_context::CancellationToken,
     run_housekeeping: bool,
 ) -> ReplayPassStats {
     if run_housekeeping {
@@ -305,7 +318,7 @@ async fn replay_pass(
     for (peer_id, peer_rows) in per_peer {
         if let Some(peer) = config.peers.iter().find(|p| p.id == peer_id) {
             peer_futures.push(replay_peer_batch(
-                config, sink, peer, peer_rows, backoff, &sem,
+                config, sink, peer, peer_rows, backoff, cancel, &sem,
             ));
         }
     }
@@ -404,6 +417,7 @@ async fn replay_peer_batch(
     peer: &PeerEndpoint,
     rows: Vec<FederationPushDlqRow>,
     backoff: &PeerBackoffTracker,
+    cancel: &crate::runtime_context::CancellationToken,
     sem: &Semaphore,
 ) -> usize {
     let Ok(_permit) = sem.acquire().await else {
@@ -413,6 +427,9 @@ async fn replay_peer_batch(
     let mut pending_acks: Vec<(i64, i32)> = Vec::with_capacity(REPLAY_ACK_FLUSH_BATCH);
 
     for row in rows {
+        if cancel.is_cancelled() {
+            break;
+        }
         if payload_is_delete(&row.payload_json) {
             match sink
                 .erasure_delete_superseded_by_restore(&row.memory_id, &row.failed_at)

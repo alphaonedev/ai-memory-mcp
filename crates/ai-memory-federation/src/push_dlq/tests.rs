@@ -1139,11 +1139,36 @@ fn perf_p0_2_backoff_exponential_progression_and_drain_predicate() {
     let tracker = PeerBackoffTracker::new(Duration::from_secs(5), Duration::from_secs(20));
     let now = std::time::Instant::now();
     assert_eq!(tracker.record_failure("p1", now), Duration::from_secs(5));
-    assert_eq!(tracker.record_failure("p1", now), Duration::from_secs(10));
-    assert_eq!(tracker.record_failure("p1", now), Duration::from_secs(20));
-    assert_eq!(tracker.record_failure("p1", now), Duration::from_secs(20));
+    // Calling backed_off_peers after the 5s window expires MUST NOT wipe the
+    // failure counter — the next failure must escalate to 10s, then 20s (#10830).
+    let after_first = now + Duration::from_secs(6);
+    assert!(
+        tracker.backed_off_peers(after_first).is_empty(),
+        "expired window must not exclude peer"
+    );
+    assert_eq!(
+        tracker.record_failure("p1", after_first),
+        Duration::from_secs(10)
+    );
+    let after_second = after_first + Duration::from_secs(11);
+    assert!(tracker.backed_off_peers(after_second).is_empty());
+    assert_eq!(
+        tracker.record_failure("p1", after_second),
+        Duration::from_secs(20)
+    );
+    let after_third = after_second + Duration::from_secs(21);
+    assert!(tracker.backed_off_peers(after_third).is_empty());
+    assert_eq!(
+        tracker.record_failure("p1", after_third),
+        Duration::from_secs(20)
+    );
     tracker.record_success("p1");
-    assert!(!tracker.is_backed_off("p1", now));
+    assert!(!tracker.is_backed_off("p1", after_third));
+    // After success, failure count resets to base (5s).
+    assert_eq!(
+        tracker.record_failure("p1", after_third),
+        Duration::from_secs(5)
+    );
 
     assert!(
         ReplayPassStats {

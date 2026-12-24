@@ -445,7 +445,12 @@ impl BatchOutcome {
 /// Deliver every effect with at most [`BULK_FANOUT_CONCURRENCY`] live
 /// tasks: the permit is acquired BEFORE each spawn, so a batch of any size
 /// never holds more than that many tasks, and every task shares `fed`.
-async fn drive(fed: Arc<FederationConfig>, effects: Vec<OwnedEffect>) -> BatchOutcome {
+/// Stops launching new effects cooperatively once `cancel` fires (`#10830`).
+async fn drive(
+    fed: Arc<FederationConfig>,
+    cancel: crate::runtime_context::CancellationToken,
+    effects: Vec<OwnedEffect>,
+) -> BatchOutcome {
     let sem = Arc::new(tokio::sync::Semaphore::new(BULK_FANOUT_CONCURRENCY));
     let mut joins: tokio::task::JoinSet<Result<usize, QuorumError>> = tokio::task::JoinSet::new();
     let mut out = BatchOutcome {
@@ -453,6 +458,11 @@ async fn drive(fed: Arc<FederationConfig>, effects: Vec<OwnedEffect>) -> BatchOu
         first_err: None,
     };
     for effect in effects {
+        if cancel.is_cancelled() {
+            out.first_err
+                .get_or_insert_with(|| local_code(FANOUT_DEADLINE_EXCEEDED));
+            break;
+        }
         let Ok(permit) = Arc::clone(&sem).acquire_owned().await else {
             // The semaphore is local and never closed; fail closed anyway.
             out.first_err.get_or_insert(local_code(FANOUT_TASK_FAILED));
@@ -494,7 +504,14 @@ pub(crate) async fn fanout_effects_into(
     let Some(fed) = app.federation.as_ref().as_ref() else {
         return Ok(());
     };
-    match deliver_batch(fed, &app.runtime.background_tasks, effects).await {
+    match deliver_batch(
+        fed,
+        &app.runtime.background_tasks,
+        &app.runtime.shutdown_token,
+        effects,
+    )
+    .await
+    {
         Ok(Some(acks)) => {
             stamp_quorum(receipt, fed, acks);
             Ok(())
@@ -513,6 +530,7 @@ pub(crate) async fn fanout_effects_into(
 async fn deliver_batch(
     fed: &FederationConfig,
     tracker: &crate::runtime_context::TaskTracker,
+    cancel: &crate::runtime_context::CancellationToken,
     effects: Vec<OwnedEffect>,
 ) -> Result<Option<usize>, QuorumError> {
     if effects.is_empty() {
@@ -523,9 +541,9 @@ async fn deliver_batch(
         .ack_timeout
         .saturating_mul(FANOUT_BATCH_DEADLINE_ACK_TIMEOUTS);
     // `#10830` (`PERF-P0-4`) — track the detached batch driver on
-    // `AppState::runtime.background_tasks` so graceful shutdown awaits it
-    // instead of abandoning in-flight effects.
-    let driver = tracker.spawn(drive(Arc::new(fed.clone()), effects));
+    // `AppState::runtime.background_tasks` and wire `shutdown_token` so
+    // graceful shutdown stops launching new effects and drains cleanly.
+    let driver = tracker.spawn(drive(Arc::new(fed.clone()), cancel.clone(), effects));
     let out = match tokio::time::timeout(deadline, driver).await {
         Ok(Ok(out)) => out,
         Ok(Err(join_err)) => {

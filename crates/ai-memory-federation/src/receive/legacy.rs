@@ -114,17 +114,19 @@ pub(super) async fn catchup_once_legacy(
         // #2480 — load peer-attestation once per peer tick (not per row).
         let attest_cfg = crate::peer_attestation::PeerAttestationConfig::from_env();
         let require_push_ns_scope = crate::receive_auth::require_push_namespace_scope_enabled();
+        // #10830 (SEC-P0-1) — phase 1: apply pulled `Lift` stops before
+        // memories; phases 3 & 4 (`rewind_intents` -> `Engage`) run after
+        // memories land on this page.
         let (pulled_stops, pulled_intents) =
             crate::rewind_intent::extract_pulled_fleet_control(&body);
-        if !pulled_stops.is_empty() || !pulled_intents.is_empty() {
+        let has_pulled_control = !pulled_stops.is_empty() || !pulled_intents.is_empty();
+        if !pulled_stops.is_empty() {
             let lock = db.lock().await;
-            let _ = crate::rewind_intent::apply_pulled_fleet_control_sqlite(
+            let _ = crate::rewind_intent::apply_pulled_fleet_stops_sqlite(
                 &lock.0,
                 &pulled_stops,
-                &pulled_intents,
                 peer.id.as_str(),
-                &attest_cfg,
-                require_push_ns_scope,
+                Some(crate::rewind_intent::FleetRecordStopAction::Lift),
             );
         }
         let ns_scope_needs_existing = crate::receive_auth::inbound_write_needs_existing_namespace(
@@ -296,6 +298,23 @@ pub(super) async fn catchup_once_legacy(
                         &e,
                     ),
                 }
+            }
+            // #10830 (SEC-P0-1) — phase 3 & 4: actuate pulled `rewind_intents`
+            // after memories landed, then `Engage` stops.
+            if has_pulled_control {
+                let _ = crate::rewind_intent::apply_pulled_rewind_intents_sqlite(
+                    &lock.0,
+                    &pulled_intents,
+                    peer.id.as_str(),
+                    &attest_cfg,
+                    require_push_ns_scope,
+                );
+                let _ = crate::rewind_intent::apply_pulled_fleet_stops_sqlite(
+                    &lock.0,
+                    &pulled_stops,
+                    peer.id.as_str(),
+                    Some(crate::rewind_intent::FleetRecordStopAction::Engage),
+                );
             }
             // #2714 + #2441 — halt-gated, validated cursor advance.
             if let Err(e) = crate::pull_seq::persist_cursor(
