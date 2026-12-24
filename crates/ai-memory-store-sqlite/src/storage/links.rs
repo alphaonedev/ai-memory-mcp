@@ -18,6 +18,67 @@ pub fn create_link(
     create_link_signed(conn, source_id, target_id, relation, None).map(|_| ())
 }
 
+/// #10816 / #8913 — Atomically insert `winner supersedes loser`, demote loser
+/// (`priority = 1`, `confidence = 0.1`), and refresh winner's TTL inside a
+/// single `BEGIN IMMEDIATE` write transaction so a demotion or touch failure
+/// rolls back the `supersedes` edge completely.
+///
+/// # Errors
+///
+/// Returns any error raised by the link insert, loser demotion, winner TTL
+/// touch, or transaction commit after rolling back the transaction.
+pub fn resolve_link_atomic(
+    conn: &Connection,
+    winner_id: &str,
+    loser_id: &str,
+    short_extend: i64,
+    mid_extend: i64,
+) -> Result<()> {
+    let owns_tx = conn.is_autocommit();
+    let write_txn = if owns_tx {
+        Some(connection::WriteTxn::begin(conn)?)
+    } else {
+        None
+    };
+    let result = (|| -> Result<()> {
+        create_link(
+            conn,
+            winner_id,
+            loser_id,
+            crate::models::MemoryLinkRelation::Supersedes.as_str(),
+        )?;
+        let _ = update(
+            conn,
+            loser_id,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(1),
+            Some(0.1),
+            None,
+            None,
+        )?;
+        touch(conn, winner_id, short_extend, mid_extend)?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            if let Some(txn) = write_txn {
+                txn.commit()?;
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if let Some(txn) = write_txn {
+                txn.rollback();
+            }
+            Err(e)
+        }
+    }
+}
+
 /// v0.7 H2 — link write that optionally signs with the active agent's
 /// Ed25519 keypair.
 ///
@@ -958,5 +1019,106 @@ mod write_clock_10430_tests {
             .expect("select inbound link");
         assert_eq!(c, "2026-07-14T00:00:00Z");
         assert_eq!(vf, "2026-07-14T00:00:00Z");
+    }
+
+    #[test]
+    fn resolve_link_atomic_rolls_back_supersedes_edge_on_demotion_failure_10816() {
+        let (_dir, conn) = fresh_conn("resolve-10816-");
+
+        let winner = crate::models::Memory {
+            id: "win-10816".into(),
+            namespace: "global".into(),
+            title: "winner".into(),
+            content: "new truth".into(),
+            tier: crate::models::Tier::Mid,
+            created_at: "2026-07-14T00:00:00+00:00".into(),
+            updated_at: "2026-07-14T00:00:00+00:00".into(),
+            ..crate::models::Memory::default()
+        };
+        let loser = crate::models::Memory {
+            id: "lose-10816".into(),
+            namespace: "global".into(),
+            title: "loser".into(),
+            content: "old truth".into(),
+            tier: crate::models::Tier::Mid,
+            priority: 3,
+            confidence: 0.9,
+            created_at: "2026-07-14T00:00:00+00:00".into(),
+            updated_at: "2026-07-14T00:00:00+00:00".into(),
+            ..crate::models::Memory::default()
+        };
+        crate::storage::insert(&conn, &winner).expect("insert winner");
+        crate::storage::insert(&conn, &loser).expect("insert loser");
+
+        // Fault injection: abort the loser demotion UPDATE inside the transaction.
+        conn.execute_batch(
+            "CREATE TRIGGER fail_loser_demote_10816
+             BEFORE UPDATE ON memories
+             WHEN NEW.id = 'lose-10816'
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected demotion failure');
+             END;",
+        )
+        .expect("install fault trigger");
+
+        let err = resolve_link_atomic(&conn, "win-10816", "lose-10816", 3600, 86400)
+            .expect_err("demotion failure must fail resolve_link_atomic");
+        assert!(
+            err.to_string().contains("constraint violation"),
+            "unexpected error: {err}"
+        );
+
+        let edge_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memory_links
+                 WHERE source_id = 'win-10816' AND target_id = 'lose-10816'
+                   AND relation = 'supersedes'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count edges");
+        assert_eq!(
+            edge_count, 0,
+            "dangling supersedes edge must be rolled back"
+        );
+
+        let loser_after = crate::storage::get(&conn, "lose-10816")
+            .expect("get loser")
+            .expect("loser present");
+        assert_eq!(loser_after.priority, 3);
+        assert!((loser_after.confidence - 0.9).abs() < 1e-9);
+
+        let winner_after = crate::storage::get(&conn, "win-10816")
+            .expect("get winner")
+            .expect("winner present");
+        assert_eq!(winner_after.access_count, 0);
+
+        // Drop the trigger and prove the happy path commits all three mutations.
+        conn.execute_batch("DROP TRIGGER fail_loser_demote_10816;")
+            .expect("drop trigger");
+        resolve_link_atomic(&conn, "win-10816", "lose-10816", 3600, 86400)
+            .expect("atomic resolve succeeds");
+
+        let edge_count_ok: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memory_links
+                 WHERE source_id = 'win-10816' AND target_id = 'lose-10816'
+                   AND relation = 'supersedes'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count edges after ok");
+        assert_eq!(edge_count_ok, 1);
+
+        let loser_demoted = crate::storage::get(&conn, "lose-10816")
+            .expect("get loser")
+            .expect("loser present");
+        assert_eq!(loser_demoted.priority, 1);
+        assert!((loser_demoted.confidence - 0.1).abs() < 1e-9);
+
+        let winner_touched = crate::storage::get(&conn, "win-10816")
+            .expect("get winner")
+            .expect("winner present");
+        assert_eq!(winner_touched.access_count, 1);
     }
 }
