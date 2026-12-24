@@ -528,7 +528,13 @@ static SQL_MERGE_INBOUND_FULL_ROW_UPDATE: std::sync::LazyLock<String> =
                                             OR encrypted_envelope IS DISTINCT FROM $31
                                        THEN NULL ELSE embedding_space END
              WHERE id = $1",
-            metadata = ai_memory_core::models::crdt_merge::pg_node_local_overlay("$15::jsonb"),
+            metadata = ai_memory_core::models::crdt_merge::pg_merge_inbound_node_local_overlay(
+                "$15::jsonb",
+                "$4",
+                "$5",
+                "$29",
+                "$30",
+            ),
         )
     });
 

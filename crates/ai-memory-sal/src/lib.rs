@@ -400,6 +400,10 @@ pub fn restamp_imported_agent_id(mem: &mut Memory, caller: &str) -> Option<Strin
             original.as_deref(),
             caller,
         );
+        // #10830 (STD2-NHI-P0-1) — never adopt wire corroboration or
+        // `model_family_attest` on import.
+        obj.remove(crate::models::config_section_types::CORROBORATION_METADATA_KEY);
+        obj.remove(ai_memory_security::identity::META_KEY_MODEL_FAMILY_ATTEST);
     }
     original
 }

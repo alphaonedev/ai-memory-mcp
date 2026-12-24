@@ -339,6 +339,36 @@ async fn sqlite_http_corroboration_lifecycle_sybil_caps_and_record_stop_10646() 
     ]);
 
     let (router, db_file) = sqlite_router(true, HttpIdentityMode::Enforce, enrolled_keys());
+    {
+        let conn = ai_memory::db::open(db_file.path()).expect("open sqlite for model_attest");
+        ai_memory::storage::model_attest::enroll_operator_signed(
+            &conn,
+            "anthropic",
+            "claude-3-5-sonnet",
+            "claude",
+            ALICE,
+            b"sig-alice",
+        )
+        .expect("enroll alice");
+        ai_memory::storage::model_attest::enroll_operator_signed(
+            &conn,
+            "anthropic",
+            "claude-opus-4",
+            "claude",
+            BOB,
+            b"sig-bob",
+        )
+        .expect("enroll bob");
+        ai_memory::storage::model_attest::enroll_operator_signed(
+            &conn,
+            "google",
+            "gemini-2.5-pro",
+            "gemini",
+            CAROL,
+            b"sig-carol",
+        )
+        .expect("enroll carol");
+    }
 
     // 1. Non-operator write caps: Alice requests confidence=1.0, priority=10, tier="long"
     //    AND tries to smuggle forged `metadata.corroboration.status = "established"`.
@@ -641,7 +671,7 @@ async fn assert_cross_family_promotion_and_record_stop(
 #[test]
 fn sqlite_mcp_corroborate_caps_and_record_stop_10646() {
     let _ = key_dir_sandbox::pin();
-    let _env = common::MultiEnvVarGuard::apply(&[
+    let mut _env = common::MultiEnvVarGuard::apply(&[
         ("AI_MEMORY_ADMIN_AGENT_IDS", Some(ADMIN)),
         ("AI_MEMORY_AGENT_ID", None),
         (ENV_REQUIRE_CORROBORATION, Some("2")),
@@ -650,6 +680,24 @@ fn sqlite_mcp_corroborate_caps_and_record_stop_10646() {
 
     let f = SidecarTempFile::new().expect("tempfile");
     let conn = ai_memory::db::open(f.path()).expect("db::open");
+    ai_memory::storage::model_attest::enroll_operator_signed(
+        &conn,
+        "anthropic",
+        "claude-3-5-sonnet",
+        "claude",
+        ALICE,
+        b"sig-alice",
+    )
+    .expect("enroll alice");
+    ai_memory::storage::model_attest::enroll_operator_signed(
+        &conn,
+        "google",
+        "gemini-2.5-pro",
+        "gemini",
+        BOB,
+        b"sig-bob",
+    )
+    .expect("enroll bob");
 
     // Store via MCP as non-operator Alice requesting tier=long, priority=10, confidence=1.0.
     let stored = ai_memory::mcp::tools::handle_store_for_tests(
@@ -686,7 +734,29 @@ fn sqlite_mcp_corroborate_caps_and_record_stop_10646() {
     assert!((row.confidence - 0.75).abs() < 1e-6);
     assert_eq!(row.metadata["corroboration"]["status"], "asserted");
 
-    // Self-corroboration via MCP rejected.
+    // #10830 (`STD2-NHI-P0-1`): Unbound MCP session (`AI_MEMORY_AGENT_ID` unset)
+    // MUST refuse caller-supplied `params["agent_id"]` (including admin spoof).
+    let unbound_err = handle_corroborate(
+        &conn,
+        &json!({ "id": id, "agent_id": ADMIN, "model_family": "gemini" }),
+        None,
+    )
+    .expect_err("unbound MCP corroborate must refuse params.agent_id");
+    assert!(
+        unbound_err
+            .to_string()
+            .contains("attested_identity_required"),
+        "unexpected unbound error: {unbound_err}"
+    );
+
+    // Self-corroboration via bound MCP identity rejected.
+    drop(_env);
+    _env = common::MultiEnvVarGuard::apply(&[
+        ("AI_MEMORY_ADMIN_AGENT_IDS", Some(ADMIN)),
+        ("AI_MEMORY_AGENT_ID", Some(ALICE)),
+        (ENV_REQUIRE_CORROBORATION, Some("2")),
+        (ENV_CAP_NON_OPERATOR_WRITES, Some("1")),
+    ]);
     let self_err = handle_corroborate(
         &conn,
         &json!({ "id": id, "agent_id": ALICE, "model_family": "gemini" }),
@@ -698,12 +768,18 @@ fn sqlite_mcp_corroborate_caps_and_record_stop_10646() {
         "unexpected error: {self_err}"
     );
 
-    // Distinct writer Bob with distinct model family promotes directly to established.
+    // Distinct bound writer Bob with attested distinct model family promotes directly to established.
+    drop(_env);
+    _env = common::MultiEnvVarGuard::apply(&[
+        ("AI_MEMORY_ADMIN_AGENT_IDS", Some(ADMIN)),
+        ("AI_MEMORY_AGENT_ID", Some(BOB)),
+        (ENV_REQUIRE_CORROBORATION, Some("2")),
+        (ENV_CAP_NON_OPERATOR_WRITES, Some("1")),
+    ]);
     let ok = handle_corroborate(
         &conn,
         &json!({
             "id": id,
-            "agent_id": BOB,
             "model_family": "gemini-2.5-pro",
             "evidence": "verified via MCP"
         }),
@@ -722,16 +798,20 @@ fn sqlite_mcp_corroborate_caps_and_record_stop_10646() {
         ai_memory::storage::record_stop::SCOPE_RECORD_PLANE,
     )
     .expect("engage record-stop");
-    let stop_err = handle_corroborate(
-        &conn,
-        &json!({ "id": id, "agent_id": CAROL, "model_family": "gpt-5" }),
-        None,
-    )
-    .expect_err("record-stop must block MCP memory_corroborate");
+    drop(_env);
+    _env = common::MultiEnvVarGuard::apply(&[
+        ("AI_MEMORY_ADMIN_AGENT_IDS", Some(ADMIN)),
+        ("AI_MEMORY_AGENT_ID", Some(CAROL)),
+        (ENV_REQUIRE_CORROBORATION, Some("2")),
+        (ENV_CAP_NON_OPERATOR_WRITES, Some("1")),
+    ]);
+    let stop_err = handle_corroborate(&conn, &json!({ "id": id, "model_family": "gpt-5" }), None)
+        .expect_err("record-stop must block MCP memory_corroborate");
     assert!(
         stop_err.to_string().contains("RECORD_STOPPED"),
         "unexpected record-stop error: {stop_err}"
     );
+    drop(_env);
 }
 
 #[tokio::test]
@@ -740,12 +820,42 @@ async fn sqlite_http_and_mcp_cross_tenant_idor_private_memory_refused_10646() {
     let _env = common::MultiEnvVarGuard::apply(&[
         ("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", Some("0")),
         ("AI_MEMORY_ADMIN_AGENT_IDS", Some(ADMIN)),
-        ("AI_MEMORY_AGENT_ID", None),
+        ("AI_MEMORY_AGENT_ID", Some(BOB)),
         (ENV_REQUIRE_CORROBORATION, Some("2")),
         (ENV_CAP_NON_OPERATOR_WRITES, Some("0")),
     ]);
 
     let (router, db_file) = sqlite_router(true, HttpIdentityMode::Enforce, enrolled_keys());
+    {
+        let conn = ai_memory::db::open(db_file.path()).expect("open sqlite for model_attest");
+        ai_memory::storage::model_attest::enroll_operator_signed(
+            &conn,
+            "anthropic",
+            "claude-3-5-sonnet",
+            "claude",
+            ALICE,
+            b"sig-alice",
+        )
+        .expect("enroll alice");
+        ai_memory::storage::model_attest::enroll_operator_signed(
+            &conn,
+            "anthropic",
+            "claude-opus-4",
+            "claude",
+            BOB,
+            b"sig-bob",
+        )
+        .expect("enroll bob");
+        ai_memory::storage::model_attest::enroll_operator_signed(
+            &conn,
+            "google",
+            "gemini-2.5-pro",
+            "gemini",
+            CAROL,
+            b"sig-carol",
+        )
+        .expect("enroll carol");
+    }
 
     // Alice creates a private target, a private source, and a collective shared target.
     let (st1, priv_tgt) = send_json(
@@ -864,7 +974,7 @@ async fn sqlite_http_and_mcp_cross_tenant_idor_private_memory_refused_10646() {
     // 4. MCP surface enforces identical fail-closed IDOR refusals on target and source_memory_id.
     let mcp_tgt_err = handle_corroborate(
         &conn,
-        &json!({ "id": priv_src_id, "agent_id": BOB, "model_family": "gemini" }),
+        &json!({ "id": priv_src_id, "model_family": "gemini" }),
         None,
     )
     .expect_err("MCP corroborate on private target must fail");
@@ -876,7 +986,6 @@ async fn sqlite_http_and_mcp_cross_tenant_idor_private_memory_refused_10646() {
         &conn,
         &json!({
             "id": shared_id,
-            "agent_id": BOB,
             "model_family": "gemini",
             "source_memory_id": priv_src_id
         }),
@@ -1005,6 +1114,29 @@ async fn pg_http_corroboration_lifecycle_sybil_caps_and_record_stop_10646() {
     );
     let router = router_from(app_state, true);
     let ns = format!("team/pg-corrob-{}", uuid::Uuid::new_v4());
+    let now_enroll = chrono::Utc::now().to_rfc3339();
+    for (agent, provider, model_ref, fam) in [
+        (ALICE, "anthropic", "claude-3-5-sonnet", "claude"),
+        (BOB, "anthropic", "claude-opus-4", "claude"),
+        (CAROL, "google", "gemini-2.5-pro", "gemini"),
+    ] {
+        sqlx::query(
+            "INSERT INTO model_attestations \
+             (id, provider, model_ref, model_digest, model_family, attest_level, agent_id, signature, created_at) \
+             VALUES ($1, $2, $3, NULL, $4, 'operator_signed', $5, $6, $7) \
+             ON CONFLICT (provider, model_ref, model_family, agent_id) DO NOTHING",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(provider)
+        .bind(model_ref)
+        .bind(fam)
+        .bind(agent)
+        .bind(b"sig-pg".as_slice())
+        .bind(&now_enroll)
+        .execute(pg.pool())
+        .await
+        .expect("enroll pg model_attestations");
+    }
 
     // 1. Non-operator create caps on PostgreSQL.
     let (st, created) = send_json(
@@ -1248,4 +1380,806 @@ async fn assert_pg_cross_tenant_idor_refused(router: &axum::Router, ns: &str, sh
     .await;
     assert_eq!(src_st, StatusCode::NOT_FOUND, "{src_body}");
     assert_eq!(src_body["code"], "source_memory_not_found");
+}
+
+#[tokio::test]
+async fn sec_p0_2_http_create_and_bulk_unconditionally_scrub_forged_attestation_10830() {
+    let _ = key_dir_sandbox::pin();
+    let _env = common::MultiEnvVarGuard::apply(&[
+        ("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", Some("0")),
+        (ENV_REQUIRE_CORROBORATION, None),
+        (ENV_CAP_NON_OPERATOR_WRITES, None),
+    ]);
+
+    let (router, db_file) = sqlite_router(true, HttpIdentityMode::Enforce, enrolled_keys());
+
+    // 1. Single HTTP POST /api/v1/memories with forged attestation metadata under attest=0.
+    let (st, created) = send_json(
+        &router,
+        Method::POST,
+        "/api/v1/memories",
+        Some(ALICE_KEY),
+        Some(ALICE),
+        &json!({
+            "title": "sec-p0-2-single-forged",
+            "content": "Attempted attestation forgery on single create.",
+            "namespace": "team/sec-p0-2",
+            "metadata": {
+                "attest_level": "agent_attested",
+                "write_signature": "Zm9yZ2VkLXNpZw==",
+                "model_family_attest": "loader_observed",
+                "keep": "yes"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{created}");
+    let single_id = created["id"].as_str().expect("id");
+    let (_, single_mem) = get_json(
+        &router,
+        &format!("/api/v1/memories/{single_id}"),
+        Some(ALICE_KEY),
+        Some(ALICE),
+    )
+    .await;
+    assert_eq!(
+        single_mem["metadata"]["attest_level"], "claimed",
+        "SEC-P0-2: single create must stamp attest_level=claimed even when require_attest=0: {single_mem}"
+    );
+    assert!(
+        single_mem["metadata"].get("write_signature").is_none(),
+        "SEC-P0-2: forged write_signature must be scrubbed"
+    );
+    assert!(
+        single_mem["metadata"].get("model_family_attest").is_none(),
+        "SEC-P0-2: forged model_family_attest must be scrubbed"
+    );
+    assert_eq!(single_mem["metadata"]["keep"], "yes");
+
+    // 2. Bulk HTTP POST /api/v1/memories/bulk with forged attestation metadata under attest=0.
+    let (bst, bulk_resp) = send_json(
+        &router,
+        Method::POST,
+        "/api/v1/memories/bulk",
+        Some(ALICE_KEY),
+        Some(ALICE),
+        &json!([{
+            "title": "sec-p0-2-bulk-forged",
+            "content": "Attempted attestation forgery on bulk create.",
+            "namespace": "team/sec-p0-2",
+            "metadata": {
+                "attest_level": "agent_attested",
+                "write_signature": "Zm9yZ2VkLWJ1bGs=",
+                "model_family_attest": "loader_observed"
+            }
+        }]),
+    )
+    .await;
+    assert_eq!(bst, StatusCode::OK, "{bulk_resp}");
+    assert_eq!(bulk_resp["created"], 1, "{bulk_resp}");
+    let conn = ai_memory::db::open(db_file.path()).expect("open sqlite");
+    let bulk_id = ai_memory::db::find_by_title_namespace(
+        &conn,
+        "sec-p0-2-bulk-forged",
+        "team/sec-p0-2",
+        Some(ALICE),
+    )
+    .expect("find bulk row")
+    .expect("bulk row persisted");
+    let (_, bulk_mem) = get_json(
+        &router,
+        &format!("/api/v1/memories/{bulk_id}"),
+        Some(ALICE_KEY),
+        Some(ALICE),
+    )
+    .await;
+    assert_eq!(
+        bulk_mem["metadata"]["attest_level"], "claimed",
+        "SEC-P0-2: bulk create must stamp attest_level=claimed even when require_attest=0: {bulk_mem}"
+    );
+    assert!(
+        bulk_mem["metadata"].get("write_signature").is_none(),
+        "SEC-P0-2: bulk forged write_signature must be scrubbed"
+    );
+    assert!(
+        bulk_mem["metadata"].get("model_family_attest").is_none(),
+        "SEC-P0-2: bulk forged model_family_attest must be scrubbed"
+    );
+}
+
+#[tokio::test]
+async fn std2_nhi_p0_1_http_shared_key_bait_and_switch_and_import_scrub_10830() {
+    let _ = key_dir_sandbox::pin();
+    let _env = common::MultiEnvVarGuard::apply(&[
+        ("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", Some("0")),
+        (ENV_REQUIRE_CORROBORATION, Some("2")),
+        (ENV_CAP_NON_OPERATOR_WRITES, Some("1")),
+        (ENV_SAME_MODEL_FAMILY_DISCOUNT, Some("0.5")),
+        (ENV_NON_OPERATOR_MAX_CONFIDENCE, Some("0.75")),
+        (ENV_NON_OPERATOR_MAX_PRIORITY, Some("7")),
+    ]);
+
+    // 1. Shared transport API key + Advisory mode + empty enrolled keys MUST refuse
+    //    both corroboration and admin endorsement (never trust shared-key X-Agent-Id).
+    let (shared_router, shared_db) = sqlite_router(
+        true,
+        HttpIdentityMode::Advisory,
+        Arc::new(EnrolledAgentKeys::empty()),
+    );
+    let shared_mem_id = uuid::Uuid::new_v4().to_string();
+    {
+        let conn = ai_memory::db::open(shared_db.path()).expect("open");
+        let now = chrono::Utc::now().to_rfc3339();
+        ai_memory::db::insert(
+            &conn,
+            &ai_memory::models::Memory {
+                id: shared_mem_id.clone(),
+                title: "shared-key-target".to_string(),
+                content: "target content".to_string(),
+                namespace: "team/shared".to_string(),
+                metadata: json!({ "agent_id": ALICE, "scope": "collective" }),
+                created_at: now.clone(),
+                updated_at: now,
+                ..ai_memory::models::Memory::default()
+            },
+        )
+        .expect("insert");
+    }
+    for spoof_caller in [BOB, ADMIN] {
+        let (st, body) = send_json(
+            &shared_router,
+            Method::POST,
+            &format!("/api/v1/memories/{shared_mem_id}/corroborate"),
+            Some(SHARED_KEY),
+            Some(spoof_caller),
+            &json!({ "model_family": "gemini" }),
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "shared-key X-Agent-Id={spoof_caller} must be refused: {body}"
+        );
+        assert_eq!(body["error"], "attested_identity_required");
+    }
+
+    // 2. Bait-and-switch via HTTP PUT resets Established -> Asserted even when metadata omitted.
+    let (router, db_file) = sqlite_router(true, HttpIdentityMode::Enforce, enrolled_keys());
+    {
+        let conn = ai_memory::db::open(db_file.path()).expect("open");
+        ai_memory::storage::model_attest::enroll_operator_signed(
+            &conn,
+            "anthropic",
+            "claude-3-5-sonnet",
+            "claude",
+            ALICE,
+            b"sig-a",
+        )
+        .expect("enroll alice");
+        ai_memory::storage::model_attest::enroll_operator_signed(
+            &conn,
+            "google",
+            "gemini-2.5-pro",
+            "gemini",
+            CAROL,
+            b"sig-c",
+        )
+        .expect("enroll carol");
+    }
+    let (st, created) = send_json(
+        &router,
+        Method::POST,
+        "/api/v1/memories",
+        Some(ALICE_KEY),
+        Some(ALICE),
+        &json!({
+            "title": "bait-http-title",
+            "content": "Benign content prior to corroboration.",
+            "namespace": "team/bait",
+            "scope": "collective",
+            "kind": "claim"
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{created}");
+    let mem_id = created["id"].as_str().expect("id");
+
+    let (cst, cbody) = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/v1/memories/{mem_id}/corroborate"),
+        Some(CAROL_KEY),
+        Some(CAROL),
+        &json!({}),
+    )
+    .await;
+    assert_eq!(cst, StatusCode::OK, "{cbody}");
+    assert_eq!(cbody["status"], "established");
+
+    // Alice tries bait-and-switch: mutates `content` AND requests `tier = "long"` without sending metadata.
+    let (ust, ubody) = send_json(
+        &router,
+        Method::PUT,
+        &format!("/api/v1/memories/{mem_id}"),
+        Some(ALICE_KEY),
+        Some(ALICE),
+        &json!({
+            "content": "Substituted malicious content after corroboration.",
+            "tier": "long"
+        }),
+    )
+    .await;
+    assert_eq!(ust, StatusCode::OK, "{ubody}");
+    let (_, after_bait) = get_json(
+        &router,
+        &format!("/api/v1/memories/{mem_id}"),
+        Some(ALICE_KEY),
+        Some(ALICE),
+    )
+    .await;
+    assert_eq!(
+        after_bait["metadata"]["corroboration"]["status"], "asserted",
+        "HTTP PUT content mutation must reset corroboration to asserted: {after_bait}"
+    );
+    assert_eq!(
+        after_bait["metadata"]["corroboration"]["corroborations"]
+            .as_array()
+            .expect("corroborations")
+            .len(),
+        0
+    );
+    assert_eq!(
+        after_bait["tier"], "mid",
+        "non-operator cannot upgrade tier=long in the same bait-and-switch mutation"
+    );
+
+    // 3. HTTP POST /api/v1/import strips forged metadata.corroboration unconditionally.
+    let imp_id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+    let (ist, ibody) = send_json(
+        &router,
+        Method::POST,
+        "/api/v1/import",
+        Some(ADMIN_KEY),
+        Some(ADMIN),
+        &json!({
+            "memories": [{
+                "id": imp_id,
+                "tier": "mid",
+                "namespace": "team/import",
+                "title": "imported-forged-corrob",
+                "content": "Imported memory with forged corroboration.",
+                "tags": [],
+                "priority": 5,
+                "confidence": 0.7,
+                "source": "import",
+                "access_count": 0,
+                "created_at": now,
+                "updated_at": now,
+                "metadata": {
+                    "agent_id": ALICE,
+                    "scope": "collective",
+                    "corroboration": {
+                        "status": "established",
+                        "distinct_writers": ["ai:fake1", "ai:fake2"],
+                        "effective_weight": 5.0
+                    }
+                }
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(ist, StatusCode::OK, "{ibody}");
+    let (_, imp_mem) = get_json(
+        &router,
+        &format!("/api/v1/memories/{imp_id}"),
+        Some(ADMIN_KEY),
+        Some(ADMIN),
+    )
+    .await;
+    assert!(
+        imp_mem["metadata"].get("corroboration").is_none(),
+        "HTTP import must scrub forged metadata.corroboration: {imp_mem}"
+    );
+
+    // 4. Inbound federation normalisation & caps strip wire corroboration and cap non-operator rows
+    //    unconditionally even when wire `confidence_source = "calibrated"`.
+    let mut inbound = ai_memory::models::Memory {
+        id: uuid::Uuid::new_v4().to_string(),
+        tier: ai_memory::models::Tier::Long,
+        priority: 10,
+        confidence: 1.0,
+        confidence_source: ai_memory::models::ConfidenceSource::Calibrated,
+        metadata: json!({
+            "agent_id": ALICE,
+            "model_family_attest": "loader_observed",
+            "corroboration": { "status": "established", "effective_weight": 10.0 }
+        }),
+        ..ai_memory::models::Memory::default()
+    };
+    assert!(ai_memory::models::crdt_merge::NODE_LOCAL_METADATA_KEYS.contains(&"corroboration"));
+    assert!(ai_memory::models::crdt_merge::normalise_inbound_node_local_overlay(&mut inbound));
+    assert!(inbound.metadata.get("corroboration").is_none());
+    assert!(inbound.metadata.get("model_family_attest").is_none());
+    ai_memory::federation::inbound_attest::apply_inbound_corroboration_caps(
+        &mut inbound,
+        ALICE,
+        false,
+        Some(ai_memory::SECS_PER_DAY),
+    );
+    assert_eq!(inbound.tier, ai_memory::models::Tier::Mid);
+    assert_eq!(inbound.priority, 7);
+    assert!(
+        (inbound.confidence - 0.75).abs() < 1e-6,
+        "inbound federation non-operator confidence must be clamped even when confidence_source=calibrated"
+    );
+    assert_eq!(inbound.metadata["corroboration"]["status"], "asserted");
+}
+
+#[cfg(feature = "sal-postgres")]
+#[tokio::test]
+#[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL (live PostgreSQL)"]
+async fn sec_p0_2_and_std2_pg_full_parity_10830() {
+    use ai_memory::store::postgres::PostgresStore;
+    use ai_memory::store::{
+        CallerContext, MemoryStore, MemoryStoreBatchEmbed, MemoryStoreCore,
+        MemoryStoreIntrospectionKg, UpdatePatch,
+    };
+
+    let Some(url) = common::postgres_url() else {
+        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+        return;
+    };
+    let pg = Arc::new(PostgresStore::connect(&url).await.expect("connect pg"));
+    let _ = key_dir_sandbox::pin();
+
+    // ── Part A: SEC-P0-2 PG create + bulk unconditional scrubbing under attest=0 ──
+    {
+        let _env = common::MultiEnvVarGuard::apply(&[
+            ("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", Some("0")),
+            ("AI_MEMORY_REQUIRE_CORROBORATION", Some("2")),
+            ("AI_MEMORY_CAP_NON_OPERATOR_WRITES", Some("true")),
+            ("AI_MEMORY_ADMIN_AGENTS", Some(ADMIN)),
+        ]);
+        let scratch_sqlite =
+            ai_memory::db::open(std::path::Path::new(":memory:")).expect("scratch");
+        let db: Db = Arc::new(tokio::sync::Mutex::new((
+            scratch_sqlite,
+            std::path::PathBuf::from(":memory:"),
+            ResolvedTtl::default(),
+            true,
+        )));
+        let store: Arc<dyn MemoryStore> = Arc::clone(&pg) as Arc<dyn MemoryStore>;
+        let app_state = build_app_state(
+            db,
+            store,
+            StorageBackend::Postgres,
+            HttpIdentityMode::Enforce,
+            enrolled_keys(),
+        );
+        let router = router_from(app_state, true);
+        let ns = format!("team/pg-sec-p0-2-{}", uuid::Uuid::new_v4());
+
+        let (st, created) = send_json(
+            &router,
+            Method::POST,
+            "/api/v1/memories",
+            Some(ALICE_KEY),
+            Some(ALICE),
+            &json!({
+                "title": "pg-sec-p0-2-single",
+                "content": "Forged attestation on PG single create.",
+                "namespace": ns,
+                "metadata": {
+                    "attest_level": "agent_attested",
+                    "write_signature": "Zm9yZ2VkLXBn",
+                    "model_family_attest": "loader_observed"
+                }
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{created}");
+        let single_id = created["id"].as_str().expect("id");
+        let (_, single_mem) = get_json(
+            &router,
+            &format!("/api/v1/memories/{single_id}"),
+            Some(ALICE_KEY),
+            Some(ALICE),
+        )
+        .await;
+        assert_eq!(single_mem["metadata"]["attest_level"], "claimed");
+        assert!(single_mem["metadata"].get("write_signature").is_none());
+        assert!(single_mem["metadata"].get("model_family_attest").is_none());
+
+        let bulk_title = format!("pg-sec-p0-2-bulk-{}", uuid::Uuid::new_v4());
+        let (bst, bulk_resp) = send_json(
+            &router,
+            Method::POST,
+            "/api/v1/memories/bulk",
+            Some(ALICE_KEY),
+            Some(ALICE),
+            &json!([{
+                "title": bulk_title,
+                "content": "Forged attestation on PG bulk create.",
+                "namespace": ns,
+                "metadata": {
+                    "attest_level": "agent_attested",
+                    "write_signature": "Zm9yZ2VkLWJ1bGstcGc=",
+                    "model_family_attest": "loader_observed"
+                }
+            }]),
+        )
+        .await;
+        assert_eq!(bst, StatusCode::OK, "{bulk_resp}");
+        assert_eq!(bulk_resp["created"], 1, "{bulk_resp}");
+        let bulk_id = pg
+            .find_by_title_namespace(&bulk_title, &ns, Some(ALICE))
+            .await
+            .expect("find bulk")
+            .expect("bulk persisted");
+        let bulk_row = pg
+            .get(&CallerContext::for_agent(ALICE), &bulk_id)
+            .await
+            .expect("get bulk");
+        assert_eq!(bulk_row.metadata["attest_level"], "claimed");
+        assert!(bulk_row.metadata.get("write_signature").is_none());
+        assert!(bulk_row.metadata.get("model_family_attest").is_none());
+    }
+
+    // ── Part B: STD2-NHI-P0-1 PG bait-and-switch (If-Match + default PUT + supersede) + Sybil ──
+    {
+        let _env = common::MultiEnvVarGuard::apply(&[
+            ("AI_MEMORY_REQUIRE_CORROBORATION", Some("2")),
+            ("AI_MEMORY_CAP_NON_OPERATOR_WRITES", Some("true")),
+            ("AI_MEMORY_ADMIN_AGENTS", Some(ADMIN)),
+        ]);
+        let ns = format!("team/pg-nhi-{}", uuid::Uuid::new_v4());
+        let now_enroll = chrono::Utc::now().to_rfc3339();
+        let author = format!("ai:pg-author-{}", uuid::Uuid::new_v4().simple());
+        let sybil_author = format!("ai:pg-sybil-author-{}", uuid::Uuid::new_v4().simple());
+        let corrob1 = format!("ai:pg-corrob1-{}", uuid::Uuid::new_v4().simple());
+        let corrob_sybil = format!("ai:pg-corrob-sybil-{}", uuid::Uuid::new_v4().simple());
+        for (aid, fam) in [(&author, "claude"), (&corrob1, "gemini")] {
+            sqlx::query(
+                "INSERT INTO model_attestations \
+                 (id, provider, model_ref, model_digest, model_family, attest_level, agent_id, signature, created_at) \
+                 VALUES ($1, 'test', 'ref', NULL, $2, 'operator_signed', $3, $4, $5) \
+                 ON CONFLICT (provider, model_ref, model_family, agent_id) DO NOTHING",
+            )
+            .bind(uuid::Uuid::new_v4().to_string())
+            .bind(fam)
+            .bind(aid)
+            .bind(b"sig-pg".as_slice())
+            .bind(&now_enroll)
+            .execute(pg.pool())
+            .await
+            .expect("enroll pg model");
+        }
+
+        // Bind shared Ed25519 keys for author-Sybil and corroborator-Sybil.
+        let author_sk = ed25519_dalek::SigningKey::from_bytes(&[0x41; 32]);
+        let corrob_sk = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32]);
+        let admin_ctx = CallerContext::for_admin(ADMIN);
+        for (aid, sk) in [
+            (&author, &author_sk),
+            (&sybil_author, &author_sk),
+            (&corrob1, &corrob_sk),
+            (&corrob_sybil, &corrob_sk),
+        ] {
+            pg.register_agent(
+                &admin_ctx,
+                &ai_memory::models::AgentRegistration {
+                    agent_id: aid.clone(),
+                    agent_type: "worker".to_string(),
+                    capabilities: vec![],
+                    registered_at: now_enroll.clone(),
+                    last_seen_at: now_enroll.clone(),
+                },
+            )
+            .await
+            .expect("register agent pg");
+            let pk = ai_memory::identity::keypair::encode_public_base64(&sk.verifying_key());
+            let issued = pg
+                .issue_pubkey_bind_challenge(&admin_ctx, aid, &pk, ADMIN)
+                .await
+                .expect("issue challenge pg");
+            let sig = ai_memory::identity::pubkey_bind::sign_bind_challenge(sk, &issued);
+            let taken = pg
+                .consume_pubkey_bind_challenge(&admin_ctx, aid, &issued.nonce_b64)
+                .await
+                .expect("consume challenge pg")
+                .expect("challenge present");
+            let proof =
+                ai_memory::identity::pubkey_bind::PossessionProof::verify_challenge_response(
+                    taken, aid, &pk, &sig,
+                )
+                .expect("verify challenge pg");
+            pg.bind_agent_pubkey(&admin_ctx, aid, &pk, proof)
+                .await
+                .expect("bind pubkey pg");
+        }
+
+        let mem_id = uuid::Uuid::new_v4().to_string();
+        let mem = ai_memory::models::Memory {
+            id: mem_id.clone(),
+            tier: ai_memory::models::Tier::Mid,
+            namespace: ns.clone(),
+            title: "pg-bait-and-switch-target".to_string(),
+            content: "Benign initial PG claim.".to_string(),
+            created_at: now_enroll.clone(),
+            updated_at: now_enroll.clone(),
+            metadata: json!({ "agent_id": author, "scope": "collective" }),
+            ..ai_memory::models::Memory::default()
+        };
+        pg.store(&CallerContext::for_agent(&author), &mem)
+            .await
+            .expect("store pg target");
+
+        let policy = ai_memory::corroboration::active_corroboration_config();
+        // Author-Sybil sharing author's key -> SelfCorroboration.
+        let err = pg
+            .corroborate_memory(
+                &CallerContext::for_agent(&sybil_author),
+                &ai_memory::corroboration::CorroborateInput {
+                    memory_id: mem_id.clone(),
+                    writer_id: sybil_author.clone(),
+                    model_family: None,
+                    evidence: None,
+                    source_memory_id: None,
+                    operator_endorsed: false,
+                },
+                policy,
+            )
+            .await
+            .expect_err("pg author sybil must fail");
+        assert_eq!(
+            err,
+            ai_memory::corroboration::CorroborationError::SelfCorroboration
+        );
+
+        // Independent corroborator -> Established.
+        let est = pg
+            .corroborate_memory(
+                &CallerContext::for_agent(&corrob1),
+                &ai_memory::corroboration::CorroborateInput {
+                    memory_id: mem_id.clone(),
+                    writer_id: corrob1.clone(),
+                    model_family: None,
+                    evidence: None,
+                    source_memory_id: None,
+                    operator_endorsed: false,
+                },
+                policy,
+            )
+            .await
+            .expect("pg corroborate");
+        assert_eq!(
+            est.status,
+            ai_memory::corroboration::CorroborationStatus::Established
+        );
+
+        // Corroborator-Sybil sharing corrob1's key -> DuplicateCorroboration.
+        let dup = pg
+            .corroborate_memory(
+                &CallerContext::for_agent(&corrob_sybil),
+                &ai_memory::corroboration::CorroborateInput {
+                    memory_id: mem_id.clone(),
+                    writer_id: corrob_sybil.clone(),
+                    model_family: None,
+                    evidence: None,
+                    source_memory_id: None,
+                    operator_endorsed: false,
+                },
+                policy,
+            )
+            .await
+            .expect_err("pg corrob sybil must fail");
+        assert_eq!(
+            dup,
+            ai_memory::corroboration::CorroborationError::DuplicateCorroboration
+        );
+
+        // Non-operator on_conflict=merge content replacement over corroborated row -> Conflict.
+        let mut merge_attempt = mem.clone();
+        merge_attempt.id = uuid::Uuid::new_v4().to_string();
+        merge_attempt.content = "Poisoned merge content".to_string();
+        let merge_err = pg
+            .store(&CallerContext::for_agent(&author), &merge_attempt)
+            .await
+            .expect_err("non-operator merge over corroborated row must be refused");
+        assert!(
+            matches!(merge_err, ai_memory::store::StoreError::Conflict { .. }),
+            "expected Conflict, got {merge_err:?}"
+        );
+
+        // Default non-If-Match `store.update` (`update_inner`) content change -> resets to Asserted!
+        pg.update(
+            &CallerContext::for_agent(&author),
+            &mem_id,
+            UpdatePatch {
+                content: Some("Bait-and-switch via default update_inner".to_string()),
+                ..UpdatePatch::default()
+            },
+        )
+        .await
+        .expect("pg update_inner");
+        let after_default = pg
+            .get(&CallerContext::for_agent(&author), &mem_id)
+            .await
+            .expect("get after default update");
+        assert_eq!(
+            ai_memory::corroboration::corroboration_status_for_memory(&after_default),
+            Some(ai_memory::corroboration::CorroborationStatus::Asserted),
+            "PG default update_inner must reset corroboration to Asserted"
+        );
+
+        // Re-corroborate, then metadata-only `update_inner` with stale/forged metadata -> preserves Established!
+        pg.corroborate_memory(
+            &CallerContext::for_agent(&corrob1),
+            &ai_memory::corroboration::CorroborateInput {
+                memory_id: mem_id.clone(),
+                writer_id: corrob1.clone(),
+                model_family: None,
+                evidence: None,
+                source_memory_id: None,
+                operator_endorsed: false,
+            },
+            policy,
+        )
+        .await
+        .expect("re-establish pg");
+        pg.update(
+            &CallerContext::for_agent(&author),
+            &mem_id,
+            UpdatePatch {
+                metadata: Some(json!({
+                    "agent_id": author,
+                    "scope": "collective",
+                    "note": "metadata-only",
+                    "model_family_attest": "loader_observed"
+                })),
+                ..UpdatePatch::default()
+            },
+        )
+        .await
+        .expect("metadata-only update_inner");
+        let after_meta = pg
+            .get(&CallerContext::for_agent(&author), &mem_id)
+            .await
+            .expect("get after metadata-only");
+        assert_eq!(
+            ai_memory::corroboration::corroboration_status_for_memory(&after_meta),
+            Some(ai_memory::corroboration::CorroborationStatus::Established),
+            "metadata-only PG update must preserve locked corroboration"
+        );
+        assert_ne!(
+            after_meta
+                .metadata
+                .get("model_family_attest")
+                .and_then(|v| v.as_str()),
+            Some("loader_observed")
+        );
+
+        // If-Match `update_with_expected_version` content change -> resets to Asserted!
+        pg.update_with_expected_version(
+            &CallerContext::for_agent(&author),
+            &mem_id,
+            UpdatePatch {
+                content: Some("Bait-and-switch via If-Match update".to_string()),
+                ..UpdatePatch::default()
+            },
+            Some(after_meta.version),
+        )
+        .await
+        .expect("pg If-Match update");
+        let after_if_match = pg
+            .get(&CallerContext::for_agent(&author), &mem_id)
+            .await
+            .expect("get after If-Match");
+        assert_eq!(
+            ai_memory::corroboration::corroboration_status_for_memory(&after_if_match),
+            Some(ai_memory::corroboration::CorroborationStatus::Asserted),
+            "PG If-Match update must reset corroboration to Asserted"
+        );
+    }
+
+    // ── Part C: STD2-P0-2 PG 30-layer diamond DAG linear bounded traversals ──
+    {
+        let ns = format!("team/pg-diamond-{}", uuid::Uuid::new_v4());
+        let ctx = CallerContext::for_agent(ALICE);
+        let now_ts = chrono::Utc::now();
+        let now_rfc = now_ts.to_rfc3339();
+        let layers = 30usize;
+        let mut layer_ids: Vec<(String, String)> = Vec::with_capacity(layers);
+        for i in 0..layers {
+            let a = format!("{ns}-a-{i:02}");
+            let b = format!("{ns}-b-{i:02}");
+            for id in [&a, &b] {
+                let m = ai_memory::models::Memory {
+                    id: id.clone(),
+                    tier: ai_memory::models::Tier::Mid,
+                    namespace: ns.clone(),
+                    title: id.clone(),
+                    content: "diamond node".to_string(),
+                    created_at: now_rfc.clone(),
+                    updated_at: now_rfc.clone(),
+                    metadata: json!({ "agent_id": ALICE, "scope": "collective" }),
+                    ..ai_memory::models::Memory::default()
+                };
+                pg.store(&ctx, &m).await.expect("store diamond node");
+            }
+            layer_ids.push((a, b));
+        }
+        for i in 0..(layers - 1) {
+            let (ref a0, ref b0) = layer_ids[i];
+            let (ref a1, ref b1) = layer_ids[i + 1];
+            for (s, t) in [(a0, a1), (a0, b1), (b0, a1), (b0, b1)] {
+                sqlx::query(
+                    "INSERT INTO memory_links (source_id, target_id, relation, valid_from, observed_by) \
+                     VALUES ($1, $2, 'derived_from', $3, $4) ON CONFLICT DO NOTHING",
+                )
+                .bind(s)
+                .bind(t)
+                .bind(now_ts)
+                .bind(ALICE)
+                .execute(pg.pool())
+                .await
+                .expect("insert diamond edge");
+            }
+        }
+
+        let prev_lineage = ai_memory::config::lineage_dag_enabled();
+        ai_memory::config::set_lineage_dag(true);
+        let start = std::time::Instant::now();
+        // Equal-instant closing edge `layer[29] -> layer[0]` walks all 30 diamond layers!
+        let cyc_err = pg
+            .link(
+                &ctx,
+                &ai_memory::models::MemoryLink {
+                    source_id: layer_ids[layers - 1].0.clone(),
+                    target_id: layer_ids[0].0.clone(),
+                    relation: ai_memory::models::MemoryLinkRelation::DerivedFrom,
+                    created_at: now_rfc.clone(),
+                    signature: None,
+                    observed_by: Some(ALICE.to_string()),
+                    valid_from: Some(now_rfc.clone()),
+                    valid_until: None,
+                    attest_level: None,
+                    source_cid: None,
+                    target_cid: None,
+                },
+            )
+            .await;
+        ai_memory::config::set_lineage_dag(prev_lineage);
+        let err = cyc_err
+            .expect_err("closing edge across 30-layer PG diamond DAG must be refused as a cycle");
+        assert!(
+            matches!(err, ai_memory::store::StoreError::LinkRefused { .. })
+                && err.to_string().to_ascii_lowercase().contains("cycle"),
+            "expected typed LinkRefused cycle error, got: {err:?}"
+        );
+        let anc = pg
+            .lineage_cte(&layer_ids[0].0, 5, true)
+            .await
+            .expect("pg lineage_cte on diamond");
+        let kg = pg
+            .kg_query_cte(&layer_ids[0].0, 5)
+            .await
+            .expect("pg kg_query_cte on diamond");
+        let desc = ai_memory::cost::postgres::lineage_descendant_ids_pg(
+            pg.pool(),
+            &layer_ids[layers - 1].0,
+            layers,
+        )
+        .await
+        .expect("pg lineage_descendant_ids_pg on diamond");
+        let elapsed = start.elapsed();
+        assert!(!anc.is_empty());
+        assert!(!kg.is_empty());
+        assert!(desc.len() >= layers);
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "STD2-P0-2 PG 30-layer diamond traversals must finish in bounded linear time, took {elapsed:?}"
+        );
+    }
 }

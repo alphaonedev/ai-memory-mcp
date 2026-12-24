@@ -343,10 +343,14 @@ impl PostgresStore {
         let cypher = build_kg_query_current_view_cypher(max_depth);
         let now_stamp = Utc::now().to_rfc3339();
         let params = age_params_jsonb(&[("start_id", source_id)]);
+        let age_row_limit =
+            i64::try_from(ai_memory_core::models::vocab::FIND_PATHS_MAX_PREFIXES.saturating_add(1))
+                .unwrap_or(i64::MAX);
         let sql = format!(
             "SELECT target_id, path_nodes, path_edges \
              FROM cypher('memory_graph', $$ {cypher} $$, $1) AS \
-             (target_id agtype, path_nodes agtype, path_edges agtype)"
+             (target_id agtype, path_nodes agtype, path_edges agtype) \
+             LIMIT $2"
         );
 
         // #10732 — `after_connect` already ran tolerated `LOAD 'age'` and
@@ -358,6 +362,7 @@ impl PostgresStore {
         let rows = if self.age_session_ready {
             sqlx::query(&sql)
                 .bind(Agtype(params))
+                .bind(age_row_limit)
                 .persistent(false)
                 .fetch_all(&self.pool)
                 .await
@@ -375,6 +380,7 @@ impl PostgresStore {
                 .map_err(|e| to_store_err(CTX_SET_SEARCH_PATH, e))?;
             let rows = sqlx::query(&sql)
                 .bind(Agtype(params))
+                .bind(age_row_limit)
                 .persistent(false)
                 .fetch_all(&mut *tx)
                 .await
@@ -384,6 +390,11 @@ impl PostgresStore {
                 .map_err(|e| to_store_err(CTX_COMMIT_AGE_TX, e))?;
             rows
         };
+        if rows.len() > ai_memory_core::models::vocab::FIND_PATHS_MAX_PREFIXES {
+            return Err(StoreError::TraversalBudgetExceeded {
+                detail: ai_memory_core::models::sal_pure::find_paths_budget_exceeded_message(),
+            });
+        }
 
         // #2511 — decode, then apply Rust-side the three traversal
         // semantics AGE's parser cannot express, so the AGE branch stays
@@ -479,6 +490,15 @@ impl PostgresStore {
         if decoded.is_empty() {
             return Ok(decoded);
         }
+        // #10830 (`STD2-P0-2`) — apply the IDENTICAL shortest-hop `visited` +
+        // per-depth `(target_id, relation)` canonical-path deduplication as
+        // `kg_query_cte_filtered` so `kg_query_cypher` and `kg_query_cte` stay
+        // row-for-row equivalent (including diamonds, parallel edges, and
+        // hidden intermediate pass-through).
+        decoded = deduplicate_kg_rows_shortest_hop_bfs(source_id, max_depth, decoded)?;
+        if decoded.is_empty() {
+            return Ok(decoded);
+        }
         let candidate_ids: Vec<String> = decoded
             .iter()
             .map(|r| r.target_id.clone())
@@ -553,103 +573,168 @@ impl PostgresStore {
     ) -> StoreResult<Vec<KgQueryRow>> {
         validate_depth(max_depth)?;
 
-        let depth_cap = i32::try_from(max_depth).unwrap_or(i32::MAX);
-        // v0.7.0 Wave-3 Continuation 5 — filter out invalidated edges
-        // (`valid_until` set in the past) so `as_of=now` queries
-        // only see currently-valid edges. The filter clause is
-        // dropped in via format! when include_invalidated is false;
-        // the historical view (`include_invalidated=true`) issues
-        // the same SQL with `TRUE` in place of the predicate so the
-        // query plan stays uniform across views.
+        let snapshot_now = chrono::Utc::now();
         let valid_filter = if include_invalidated {
             "TRUE"
         } else {
-            "(ml.valid_until IS NULL OR ml.valid_until > NOW())"
+            "(ml.valid_until IS NULL OR ml.valid_until > $2)"
         };
-        // v0.7.0 #1086 (SR-2 #4, MEDIUM) — array-based cycle
-        // detection in the runtime kg_query CTE. Mirrors the view
-        // fix; closes the substring false-positive when one id is a
-        // substring of another at the `->` boundary.
+        // #10830 (STD2-P0-2) — bounded O(V + E) level-by-level BFS replacing
+        // the exponential `UNION ALL` recursive CTE (exact parity with SQLite
+        // `db::kg_query`). Caps discovered nodes at `LINEAGE_MAX_NODES` and
+        // emitted rows at `FIND_PATHS_MAX_PREFIXES` (failing closed with
+        // `StoreError::TraversalBudgetExceeded`), with an explicit SQL `LIMIT`
+        // so a dense 1-hop star never materializes unboundedly.
+        let step_limit_param = if include_invalidated { "$2" } else { "$3" };
+        let step_limit =
+            i64::try_from(ai_memory_core::models::vocab::FIND_PATHS_MAX_PREFIXES.saturating_add(1))
+                .unwrap_or(i64::MAX);
         let sql = format!(
-            "WITH RECURSIVE traversal(target_id, relation, depth, nodes) AS (
-                SELECT ml.target_id, ml.relation, 1,
-                       ARRAY[ml.source_id, ml.target_id]::TEXT[]
-                FROM memory_links ml
-                WHERE ml.source_id = $1
-                  AND {valid_filter}
-                UNION ALL
-                SELECT ml.target_id, ml.relation, t.depth + 1,
-                       t.nodes || ml.target_id
-                FROM memory_links ml
-                JOIN traversal t ON ml.source_id = t.target_id
-                WHERE t.depth < $2
-                  AND NOT (ml.target_id = ANY(t.nodes))
-                  AND {valid_filter}
-            )
-            SELECT target_id, relation, depth,
-                   array_to_string(nodes, '->') AS path
-            FROM traversal
-            WHERE EXISTS (SELECT 1 FROM memories m WHERE m.id = traversal.target_id {lifecycle_vis})
-            ORDER BY depth ASC,
-                     target_id COLLATE \"C\" ASC,
-                     relation COLLATE \"C\" ASC,
-                     array_to_string(nodes, '->') COLLATE \"C\" ASC
-            LIMIT $3",
-            // v1.0.0 R19/A3 (#1948) — fail-closed lifecycle allow-list on the
-            // general KG graph traversal, matching the SQLite `kg_query`
-            // memories-JOIN. The EXISTS also converges postgres to SQLite's
-            // require-target-exists semantics. (The lineage-DAG walk
-            // `lineage_cte` deliberately does NOT filter — a Tombstoned
-            // ancestor is the point of a conserved lineage.)
+            "SELECT ml.source_id, ml.target_id, ml.relation, \
+                    EXISTS (SELECT 1 FROM memories m WHERE m.id = ml.target_id {lifecycle_vis}) AS target_visible \
+             FROM memory_links ml \
+             WHERE ml.source_id = ANY($1::text[]) \
+               AND {valid_filter} \
+             ORDER BY ml.target_id COLLATE \"C\" ASC, ml.relation COLLATE \"C\" ASC \
+             LIMIT {step_limit_param}",
             lifecycle_vis = ai_memory_core::models::lifecycle_visible_clause("m"),
         );
 
-        // v1.0.0 batch-2 parity — bound the result set exactly as the sqlite
-        // SSOT does (`crate::storage::kg_query` clamps to
-        // KG_QUERY_DEFAULT_LIMIT/KG_QUERY_MAX_LIMIT). Applied AFTER the
-        // total `ORDER BY depth, target_id, relation, path` (#3810; byte order via COLLATE "C"), so the capped page
-        // is a stable prefix, never a random subset. PERF-07 — `TryFrom`,
-        // never `as`.
-        let row_cap = i64::try_from(kg_query_row_cap(None)).unwrap_or(i64::MAX);
-        let rows = sqlx::query(&sql)
-            .bind(source_id)
-            .bind(depth_cap)
-            .bind(row_cap)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| to_store_err("cte kg_query", e))?;
+        let row_cap = kg_query_row_cap(None);
+        let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+        visited.insert(source_id.to_string());
+        let mut frontier: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        frontier.insert(source_id.to_string(), source_id.to_string());
+        let mut rows: Vec<KgQueryRow> = Vec::new();
 
-        // Shadow the raw sqlx rows with the decoded traversal set.
-        let mut rows = rows
-            .iter()
-            .map(|r| {
+        for depth in 1..=max_depth {
+            if frontier.is_empty() {
+                break;
+            }
+            let frontier_ids: Vec<String> = frontier.keys().cloned().collect();
+            let raw_rows = if include_invalidated {
+                sqlx::query(&sql)
+                    .bind(&frontier_ids)
+                    .bind(step_limit)
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(|e| to_store_err("bfs kg_query", e))?
+            } else {
+                sqlx::query(&sql)
+                    .bind(&frontier_ids)
+                    .bind(snapshot_now)
+                    .bind(step_limit)
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(|e| to_store_err("bfs kg_query", e))?
+            };
+            if raw_rows.len() > ai_memory_core::models::vocab::FIND_PATHS_MAX_PREFIXES {
+                return Err(StoreError::TraversalBudgetExceeded {
+                    detail: ai_memory_core::models::sal_pure::find_paths_budget_exceeded_message(),
+                });
+            }
+
+            let mut next_frontier: std::collections::BTreeMap<String, String> =
+                std::collections::BTreeMap::new();
+            let mut level_rows: std::collections::HashMap<(String, String), KgQueryRow> =
+                std::collections::HashMap::new();
+
+            for r in &raw_rows {
+                let edge_src: String = r
+                    .try_get::<String, _>("source_id")
+                    .map_err(|e| to_store_err("read source_id", e))?;
                 let target_id: String = r
                     .try_get::<String, _>("target_id")
                     .map_err(|e| to_store_err(READ_TARGET_ID, e))?;
                 let relation: String = r
                     .try_get::<String, _>("relation")
                     .map_err(|e| to_store_err(READ_RELATION, e))?;
-                let depth_i: i32 = r
-                    .try_get::<i32, _>("depth")
-                    .map_err(|e| to_store_err(READ_DEPTH, e))?;
-                let path: String = r
-                    .try_get::<String, _>("path")
-                    .map_err(|e| to_store_err("read path", e))?;
-                Ok(KgQueryRow {
-                    target_id,
-                    relation,
-                    depth: usize::try_from(depth_i).unwrap_or(0),
-                    path,
-                    // #3424 — see the AGE twin: filled by the shared hydration
-                    // step, never projected differently per traversal path.
-                    title: String::new(),
-                    target_namespace: String::new(),
-                    valid_from: None,
-                    valid_until: None,
-                    observed_by: None,
-                })
-            })
-            .collect::<StoreResult<Vec<KgQueryRow>>>()?;
+                let target_visible: bool = r
+                    .try_get::<bool, _>("target_visible")
+                    .map_err(|e| to_store_err("read target_visible", e))?;
+
+                if visited.contains(&target_id) {
+                    continue;
+                }
+                let Some(parent_path) = frontier.get(&edge_src) else {
+                    continue;
+                };
+                let candidate_path = format!("{parent_path}->{target_id}");
+
+                let is_new_next = match next_frontier.get_mut(&target_id) {
+                    Some(existing_path) => {
+                        if candidate_path < *existing_path {
+                            *existing_path = candidate_path.clone();
+                        }
+                        false
+                    }
+                    None => {
+                        next_frontier.insert(target_id.clone(), candidate_path.clone());
+                        true
+                    }
+                };
+                if is_new_next
+                    && visited
+                        .len()
+                        .saturating_add(next_frontier.len())
+                        .saturating_sub(1)
+                        > ai_memory_core::models::vocab::LINEAGE_MAX_NODES
+                {
+                    return Err(StoreError::TraversalBudgetExceeded {
+                        detail:
+                            ai_memory_core::models::sal_pure::find_paths_budget_exceeded_message(),
+                    });
+                }
+
+                if target_visible {
+                    let key = (target_id.clone(), relation.clone());
+                    let entry = KgQueryRow {
+                        target_id,
+                        relation,
+                        depth,
+                        path: candidate_path,
+                        title: String::new(),
+                        target_namespace: String::new(),
+                        valid_from: None,
+                        valid_until: None,
+                        observed_by: None,
+                    };
+                    match level_rows.get_mut(&key) {
+                        Some(existing) => {
+                            if entry.path < existing.path {
+                                *existing = entry;
+                            }
+                        }
+                        None => {
+                            if rows.len().saturating_add(level_rows.len())
+                                >= ai_memory_core::models::vocab::FIND_PATHS_MAX_PREFIXES
+                            {
+                                return Err(StoreError::TraversalBudgetExceeded {
+                                    detail: ai_memory_core::models::sal_pure::find_paths_budget_exceeded_message(),
+                                });
+                            }
+                            level_rows.insert(key, entry);
+                        }
+                    }
+                }
+            }
+
+            for id in next_frontier.keys() {
+                visited.insert(id.clone());
+            }
+            rows.extend(level_rows.into_values());
+            frontier = next_frontier;
+        }
+
+        rows.sort_by(|a, b| {
+            a.depth
+                .cmp(&b.depth)
+                .then_with(|| a.target_id.cmp(&b.target_id))
+                .then_with(|| a.relation.cmp(&b.relation))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        rows.truncate(row_cap);
         // #3424 — hydrate inside the traversal, so a DIRECT `kg_query_cte`
         // caller gets the same fully-populated row the public dispatcher
         // returns. `age_cte_equivalence` compares exactly those two, and the
@@ -658,4 +743,109 @@ impl PostgresStore {
         self.hydrate_kg_query_rows(&mut rows).await?;
         Ok(rows)
     }
+}
+
+/// `#10830` (`STD2-P0-2`) — apply the identical shortest-hop `visited` +
+/// per-depth `(target_id, relation)` canonical-path deduplication used by
+/// `kg_query_cte_filtered` onto decoded AGE paths so `kg_query_cypher` and
+/// `kg_query_cte` return row-for-row identical results.
+fn deduplicate_kg_rows_shortest_hop_bfs(
+    source_id: &str,
+    max_depth: usize,
+    decoded: Vec<KgQueryRow>,
+) -> StoreResult<Vec<KgQueryRow>> {
+    let mut by_depth: Vec<Vec<KgQueryRow>> = vec![Vec::new(); max_depth.saturating_add(1)];
+    for row in decoded {
+        if row.depth >= 1 && row.depth <= max_depth {
+            by_depth[row.depth].push(row);
+        }
+    }
+
+    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+    visited.insert(source_id.to_string());
+    let mut frontier: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    frontier.insert(source_id.to_string(), source_id.to_string());
+    let mut out: Vec<KgQueryRow> = Vec::new();
+
+    for level in by_depth.into_iter().skip(1) {
+        if frontier.is_empty() {
+            break;
+        }
+        let mut next_frontier: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        let mut level_rows: std::collections::HashMap<(String, String), KgQueryRow> =
+            std::collections::HashMap::new();
+
+        for row in level {
+            if visited.contains(&row.target_id) {
+                continue;
+            }
+            let Some((parent_prefix, _last)) = row.path.rsplit_once("->") else {
+                continue;
+            };
+            let parent_id = parent_prefix
+                .rsplit_once("->")
+                .map_or(parent_prefix, |(_, id)| id);
+            let Some(canonical_parent_path) = frontier.get(parent_id) else {
+                continue;
+            };
+            if parent_prefix != canonical_parent_path {
+                continue;
+            }
+
+            let is_new_next = match next_frontier.get_mut(&row.target_id) {
+                Some(existing_path) => {
+                    if row.path < *existing_path {
+                        *existing_path = row.path.clone();
+                    }
+                    false
+                }
+                None => {
+                    next_frontier.insert(row.target_id.clone(), row.path.clone());
+                    true
+                }
+            };
+            if is_new_next
+                && visited
+                    .len()
+                    .saturating_add(next_frontier.len())
+                    .saturating_sub(1)
+                    > ai_memory_core::models::vocab::LINEAGE_MAX_NODES
+            {
+                return Err(StoreError::TraversalBudgetExceeded {
+                    detail: ai_memory_core::models::sal_pure::find_paths_budget_exceeded_message(),
+                });
+            }
+
+            let key = (row.target_id.clone(), row.relation.clone());
+            match level_rows.get_mut(&key) {
+                Some(existing) => {
+                    if row.path < existing.path {
+                        *existing = row;
+                    }
+                }
+                None => {
+                    if out.len().saturating_add(level_rows.len())
+                        >= ai_memory_core::models::vocab::FIND_PATHS_MAX_PREFIXES
+                    {
+                        return Err(StoreError::TraversalBudgetExceeded {
+                            detail:
+                                ai_memory_core::models::sal_pure::find_paths_budget_exceeded_message(
+                                ),
+                        });
+                    }
+                    level_rows.insert(key, row);
+                }
+            }
+        }
+
+        for id in next_frontier.keys() {
+            visited.insert(id.clone());
+        }
+        out.extend(level_rows.into_values());
+        frontier = next_frontier;
+    }
+
+    Ok(out)
 }

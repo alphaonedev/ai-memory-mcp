@@ -30,7 +30,6 @@ pub(super) async fn bulk_create_postgres(
     headers: &HeaderMap,
     caller: &str,
     capability: Option<&crate::governance::capability::CapabilityToken>,
-    require_attest: bool,
     prepared: Vec<PreparedRow>,
     embedding_space: Option<String>,
     mut ledger: BulkLedger,
@@ -183,15 +182,14 @@ pub(super) async fn bulk_create_postgres(
                     continue;
                 }
             }
-        } else if require_attest
-            && let Err(e) = crate::store::identity_sal::stamp_attestation_async(
-                app.store.as_ref(),
-                &mut row.mem,
-                caller,
-                None,
-                crate::identity::attest::WriteSurface::HttpDirect,
-            )
-            .await
+        } else if let Err(e) = crate::store::identity_sal::stamp_attestation_async(
+            app.store.as_ref(),
+            &mut row.mem,
+            caller,
+            None,
+            crate::identity::attest::WriteSurface::HttpDirect,
+        )
+        .await
         {
             ledger.reject(row.index, "signature", &e.to_string());
             continue;

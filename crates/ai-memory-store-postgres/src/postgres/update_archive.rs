@@ -236,6 +236,38 @@ impl PostgresStore {
                 serde_json::Value::String(existing.id.clone()),
             );
         }
+        // #10830 (`STD2-NHI-P0-1`) — parity with SQLite
+        // `update_with_archive_on_supersede`: reset corroboration on any
+        // substantive `(title, content, valid_from, valid_until)` change under
+        // `FOR UPDATE`, preserve locked corroboration otherwise, and never
+        // adopt caller-forged `model_family_attest`.
+        let cur_vu_canon =
+            ai_memory_core::validate::canonical_valid_time_opt(existing.valid_until.as_deref());
+        let substantive_change = new_title != existing.title
+            || new_content != existing.content
+            || existing.valid_from.is_some()
+            || cur_vu_canon.is_some();
+        if substantive_change {
+            let new_sha = ai_memory_sal::sal_signals::corroboration_content_sha256(
+                &new_title,
+                &new_content,
+                None,
+                None,
+            );
+            ai_memory_sal::sal_signals::reset_corroboration_metadata_for_mutation(
+                &existing.metadata,
+                &mut new_metadata,
+                ai_memory_sal::sal_signals::active_corroboration_config(),
+                new_sha,
+                Some(ai_memory_core::models::default_memory_version()),
+            );
+        } else {
+            ai_memory_sal::sal_signals::preserve_corroboration_metadata(
+                &existing.metadata,
+                &mut new_metadata,
+            );
+        }
+        ai_memory_security::identity::downgrade_loader_attest_on_caller_mutation(&mut new_metadata);
 
         // FX-C5 — substrate governance pre-write hook parity. The
         // supersede path mints a NEW live row via a raw INSERT inside

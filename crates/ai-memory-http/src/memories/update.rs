@@ -165,10 +165,37 @@ async fn update_memory_write(
                 );
             }
         };
-        // #10646 G-03b — enforce non-operator update caps & preserve corroboration metadata.
+        // #10646 G-03b + #10830 (`STD2-NHI-P0-1`) — enforce non-operator update
+        // caps, preserve corroboration on metadata-only patches, and reset
+        // corroboration to `Asserted` on any title/content/valid_until mutation.
         let is_operator =
             crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &ctx.agent_id);
-        let _ = crate::corroboration::apply_update_corroboration_policy(
+        let (substantive_change, eff_sha, next_ver) = match existing_for_quota.as_ref() {
+            Some(existing) => {
+                let eff_title = patch.title.as_deref().unwrap_or(existing.title.as_str());
+                let eff_content = patch
+                    .content
+                    .as_deref()
+                    .unwrap_or(existing.content.as_str());
+                let cur_vu_canon =
+                    crate::validate::canonical_valid_time_opt(existing.valid_until.as_deref());
+                let patch_vu_canon =
+                    crate::validate::canonical_valid_time_opt(patch.valid_until.as_deref());
+                let eff_valid_until = patch_vu_canon.as_deref().or(cur_vu_canon.as_deref());
+                let changed = eff_title != existing.title
+                    || eff_content != existing.content
+                    || (patch_vu_canon.is_some() && patch_vu_canon != cur_vu_canon);
+                let sha = crate::corroboration::corroboration_content_sha256(
+                    eff_title,
+                    eff_content,
+                    existing.valid_from.as_deref(),
+                    eff_valid_until,
+                );
+                (changed, Some(sha), Some(existing.version.saturating_add(1)))
+            }
+            None => (false, None, None),
+        };
+        let _ = crate::corroboration::apply_update_corroboration_policy_with_mutation(
             existing_for_quota.as_ref().map(|m| &m.metadata),
             &mut patch.tier,
             &mut patch.priority,
@@ -176,6 +203,9 @@ async fn update_memory_write(
             &mut patch.metadata,
             is_operator,
             crate::corroboration::active_corroboration_config(),
+            substantive_change,
+            eff_sha,
+            next_ver,
         );
         let quota_charge: Option<(String, String, i64)> = match existing_for_quota.as_ref() {
             Some(existing) => {
@@ -496,12 +526,36 @@ async fn update_memory_write(
         );
         crate::identity::preserve_update_provenance_keys(&existing_meta, new_meta)
     });
-    // #10646 G-03b — enforce non-operator update caps & preserve corroboration metadata.
+    // #10646 G-03b + #10830 (`STD2-NHI-P0-1`) — enforce non-operator update
+    // caps, preserve corroboration on metadata-only patches, and reset
+    // corroboration to `Asserted` on any title/content/valid_until mutation.
     let mut effective_tier = body.tier.clone();
     let mut effective_priority = body.priority;
     let mut effective_confidence = body.confidence;
     let is_operator = crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &caller);
-    let _ = crate::corroboration::apply_update_corroboration_policy(
+    let (substantive_change, eff_sha, next_ver) = match existing_for_authz.as_ref() {
+        Some(existing) => {
+            let eff_title = body.title.as_deref().unwrap_or(existing.title.as_str());
+            let eff_content = body.content.as_deref().unwrap_or(existing.content.as_str());
+            let cur_vu_canon =
+                crate::validate::canonical_valid_time_opt(existing.valid_until.as_deref());
+            let body_vu_canon =
+                crate::validate::canonical_valid_time_opt(body.valid_until.as_deref());
+            let eff_valid_until = body_vu_canon.as_deref().or(cur_vu_canon.as_deref());
+            let changed = eff_title != existing.title
+                || eff_content != existing.content
+                || (body_vu_canon.is_some() && body_vu_canon != cur_vu_canon);
+            let sha = crate::corroboration::corroboration_content_sha256(
+                eff_title,
+                eff_content,
+                existing.valid_from.as_deref(),
+                eff_valid_until,
+            );
+            (changed, Some(sha), Some(existing.version.saturating_add(1)))
+        }
+        None => (false, None, None),
+    };
+    let _ = crate::corroboration::apply_update_corroboration_policy_with_mutation(
         existing_for_authz.as_ref().map(|m| &m.metadata),
         &mut effective_tier,
         &mut effective_priority,
@@ -509,6 +563,9 @@ async fn update_memory_write(
         &mut preserved_metadata,
         is_operator,
         crate::corroboration::active_corroboration_config(),
+        substantive_change,
+        eff_sha,
+        next_ver,
     );
     // FBL-12 (v1.0.0 pre-ship 3x7) — charge the storage-byte GROWTH of
     // this in-place update against the row OWNER's per-namespace storage

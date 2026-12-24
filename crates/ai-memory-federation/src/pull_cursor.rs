@@ -606,6 +606,20 @@ pub fn apply_sync_cycle_window(
             &mut to_insert,
             crate::receive_auth::flags::quarantine_unattributed_enabled(),
         );
+        // #10830 (`STD2-NHI-P0-1`) — enforce non-operator write caps on inbound pull.
+        let pull_author = to_insert
+            .metadata
+            .get(crate::META_KEY_AGENT_ID)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let pull_is_admin = crate::identity::is_admin_agent(&pull_author);
+        crate::inbound_attest::apply_inbound_corroboration_caps(
+            &mut to_insert,
+            &pull_author,
+            pull_is_admin,
+            crate::config::ResolvedTtl::default().ttl_for_tier(&crate::models::Tier::Mid),
+        );
         // #10646 G-05 — pre-apply inbound ancestor taint guard (sync-daemon pull).
         let inline_parents = crate::inbound_taint::collect_inline_parent_ids(&to_insert, &[]);
         let inbound_taint_root = match crate::inbound_taint::find_contaminated_ancestor_sqlite(

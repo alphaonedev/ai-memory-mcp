@@ -115,6 +115,11 @@ pub(crate) fn resolve_create_metadata(
     // #8443: `content_principal` is server-stamped; drop a caller-supplied one.
     crate::role_grounding::strip_content_principal(&mut metadata);
     if let Some(obj) = metadata.as_object_mut() {
+        // #10830 SEC-P0-2: attestation keys are strictly server-stamped; scrub
+        // caller-supplied values unconditionally regardless of attestation posture.
+        obj.remove(field_names::ATTEST_LEVEL);
+        obj.remove(field_names::WRITE_SIGNATURE);
+        obj.remove(crate::identity::META_KEY_MODEL_FAMILY_ATTEST);
         obj.insert(
             "agent_id".to_string(),
             serde_json::Value::String(agent_id.to_string()),
@@ -358,9 +363,7 @@ async fn create_memory_postgres(
         {
             return resp;
         }
-    } else if crate::identity::attest::require_agent_attestation_for(
-        crate::identity::attest::WriteSurface::HttpDirect,
-    ) && let Err(e) = crate::store::identity_sal::stamp_attestation_async(
+    } else if let Err(e) = crate::store::identity_sal::stamp_attestation_async(
         app.store.as_ref(),
         &mut mem,
         agent_id,
@@ -604,9 +607,7 @@ async fn create_memory_write_admitted(
         ) {
             return resp;
         }
-    } else if crate::identity::attest::require_agent_attestation_for(
-        crate::identity::attest::WriteSurface::HttpDirect,
-    ) && let Err(e) = crate::storage::attest_admission::stamp_attestation_sync(
+    } else if let Err(e) = crate::storage::attest_admission::stamp_attestation_sync(
         &lock.0,
         &mut mem,
         &agent_id,
@@ -781,6 +782,36 @@ mod tests {
         let (aid, metadata) = resolve_create_agent_id(&headers, &body).expect("resolve ok");
         assert_eq!(aid, "ai:from-header");
         assert_eq!(metadata["agent_id"], json!("ai:from-header"));
+    }
+
+    #[test]
+    fn sec_p0_2_resolve_create_metadata_unconditionally_scrubs_attestation_keys() {
+        let mut body = make_body("title-forged-attest");
+        body.metadata = json!({
+            "attest_level": "agent_attested",
+            "write_signature": "Zm9yZ2VkLXNpZw==",
+            "model_family_attest": "loader_observed",
+            "user_tag": "keep-me"
+        });
+        let metadata = match resolve_create_metadata("ai:caller", &body) {
+            Ok(m) => m,
+            Err(e) => panic!("resolve_create_metadata failed: {}", e.message),
+        };
+        assert!(
+            metadata.get(field_names::ATTEST_LEVEL).is_none(),
+            "SEC-P0-2: forged attest_level must be scrubbed: {metadata}"
+        );
+        assert!(
+            metadata.get(field_names::WRITE_SIGNATURE).is_none(),
+            "SEC-P0-2: forged write_signature must be scrubbed: {metadata}"
+        );
+        assert!(
+            metadata
+                .get(crate::identity::META_KEY_MODEL_FAMILY_ATTEST)
+                .is_none(),
+            "SEC-P0-2: forged model_family_attest must be scrubbed: {metadata}"
+        );
+        assert_eq!(metadata["user_tag"], json!("keep-me"));
     }
 }
 

@@ -210,6 +210,20 @@ pub(super) async fn catchup_once_legacy(
                     &mut mem,
                     crate::receive_auth::quarantine_unattributed_enabled(),
                 );
+                // #10830 (`STD2-NHI-P0-1`) — enforce non-operator write caps on inbound pull.
+                let pull_author = mem
+                    .metadata
+                    .get(crate::META_KEY_AGENT_ID)
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let pull_is_admin = crate::identity::is_admin_agent(&pull_author);
+                crate::inbound_attest::apply_inbound_corroboration_caps(
+                    &mut mem,
+                    &pull_author,
+                    pull_is_admin,
+                    crate::config::ResolvedTtl::default().ttl_for_tier(&crate::models::Tier::Mid),
+                );
                 // #10646 G-05 — pre-apply inbound ancestor taint guard (sqlite pull).
                 let inline_parents = crate::inbound_taint::collect_inline_parent_ids(&mem, &[]);
                 let inbound_taint_root =

@@ -169,7 +169,9 @@ impl PostgresStore {
                         }
                         continue;
                     }
-                    if ai_memory_security::identity::attest::is_source_attestation_key(k) {
+                    if ai_memory_security::identity::attest::is_source_attestation_key(k)
+                        || k == ai_memory_core::models::config_section_types::CORROBORATION_METADATA_KEY
+                    {
                         continue;
                     }
                     merged_metadata.insert(k.clone(), v.clone());

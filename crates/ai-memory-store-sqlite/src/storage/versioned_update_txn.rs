@@ -200,7 +200,69 @@ pub(super) fn update_with_expected_version_gated(
         // overlay re-applies only an existing one).
         let scrubbed =
             crate::role_grounding::scrub_uninherited_principal(&existing.metadata, metadata);
-        let metadata = &*scrubbed;
+        // #10830 (`STD2-NHI-P0-1`) — bait-and-switch & metadata-TOCTOU
+        // defense-in-depth inside the write transaction:
+        // * Any mutation to `title`, `content`, or canonicalized `valid_until`
+        //   resets `metadata.corroboration` to `Asserted` bound to the new
+        //   content SHA-256 and version.
+        // * On a non-substantive metadata update, unconditionally preserve
+        //   `existing.metadata.corroboration` while holding the write lock so
+        //   concurrent corroborations cannot be clobbered by a stale pre-read.
+        // * Unconditionally downgrade caller-supplied `model_family_attest`.
+        let existing_valid_until_canon =
+            crate::validate::canonical_valid_time_opt(existing.valid_until.as_deref());
+        let effective_valid_until = valid_until.or(existing_valid_until_canon.as_deref());
+        let valid_until_changed =
+            valid_until.is_some() && valid_until != existing_valid_until_canon.as_deref();
+        let mut corrob_adjusted_meta: Option<serde_json::Value> = None;
+        if (content_changed || valid_until_changed)
+            && (existing
+                .metadata
+                .get(crate::corroboration::CORROBORATION_METADATA_KEY)
+                .is_some()
+                || scrubbed
+                    .get(crate::corroboration::CORROBORATION_METADATA_KEY)
+                    .is_some())
+        {
+            let mut m = (*scrubbed).clone();
+            let new_sha = crate::corroboration::corroboration_content_sha256(
+                new_title,
+                new_content,
+                existing.valid_from.as_deref(),
+                effective_valid_until,
+            );
+            crate::corroboration::reset_corroboration_metadata_for_mutation(
+                &existing.metadata,
+                &mut m,
+                crate::corroboration::active_corroboration_config(),
+                new_sha,
+                Some(existing.version.saturating_add(1)),
+            );
+            corrob_adjusted_meta = Some(m);
+        } else if !content_changed
+            && !valid_until_changed
+            && scrubbed.get(crate::corroboration::CORROBORATION_METADATA_KEY)
+                != existing
+                    .metadata
+                    .get(crate::corroboration::CORROBORATION_METADATA_KEY)
+        {
+            let mut m = (*scrubbed).clone();
+            crate::corroboration::preserve_corroboration_metadata(&existing.metadata, &mut m);
+            corrob_adjusted_meta = Some(m);
+        }
+        // Unconditionally downgrade caller-supplied `model_family_attest = "loader_observed"`
+        // even on content-changing updates of uncorroborated rows.
+        let has_loader_attest = corrob_adjusted_meta
+            .as_ref()
+            .unwrap_or(&scrubbed)
+            .get(crate::identity::META_KEY_MODEL_FAMILY_ATTEST)
+            .and_then(|v| v.as_str())
+            == Some("loader_observed");
+        if has_loader_attest {
+            let target = corrob_adjusted_meta.get_or_insert_with(|| (*scrubbed).clone());
+            crate::identity::downgrade_loader_attest_on_caller_mutation(target);
+        }
+        let metadata = corrob_adjusted_meta.as_ref().unwrap_or(&scrubbed);
 
         // #1451 (SEC, HIGH) — substrate governance pre-write gate on the
         // optimistic-update path. The insert/supersede/consolidate/restore

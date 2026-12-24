@@ -7144,10 +7144,7 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "crates/ai-memory-security/src/config/shape/detector.rs",
         "BOOT_ASSESSMENT",
     ),
-    (
-        "crates/ai-memory-store-sqlite/src/corroboration/config.rs",
-        "BOOT_CONFIG",
-    ),
+    ("crates/ai-memory-sal/src/sal_signals.rs", "BOOT_CONFIG"),
     (
         "crates/ai-memory-core/src/models/embedding_contract.rs",
         "ACTIVE_EMBEDDING_SPACE",

@@ -84,47 +84,75 @@ fn lineage_traverse(
         LineageDirection::Descendants => ("target_id", "source_id", "source_cid"),
     };
 
-    let max_depth_i64 = i64::try_from(max_depth).unwrap_or(i64::MAX);
-    let sql = format!(
-        "WITH RECURSIVE lineage(node_id, relation, edge_cid, depth, path) AS (\
-            SELECT ml.{node_col}, ml.relation, ml.{edge_cid_col}, 1, \
-                   json_array(ml.{anchor_col}, ml.{node_col}) \
-            FROM memory_links ml \
-            WHERE ml.{anchor_col} = ?1 AND ml.relation IN ({p_in_list}) \
-            UNION ALL \
-            SELECT ml.{node_col}, ml.relation, ml.{edge_cid_col}, t.depth + 1, \
-                   json_insert(t.path, '$[' || json_array_length(t.path) || ']', ml.{node_col}) \
-            FROM memory_links ml \
-            JOIN lineage t ON ml.{anchor_col} = t.node_id \
-            WHERE t.depth < ?2 AND ml.relation IN ({p_in_list}) \
-              AND NOT EXISTS (SELECT 1 FROM json_each(t.path) WHERE value = ml.{node_col})\
-         ) \
-         SELECT t.node_id, COALESCE(t.edge_cid, m.cid), t.relation, MIN(t.depth) AS depth \
-         FROM lineage t \
-         LEFT JOIN memories m ON m.id = t.node_id \
-         WHERE 1 = 1 {quarantine_hidden} \
-         GROUP BY t.node_id \
-         ORDER BY depth ASC, t.node_id ASC",
-        // #3614 (transitive arm) — a #1948 QUARANTINED node is hidden from every
-        // read/egress lane; the walk still passes THROUGH it (its descendants
-        // keep their depth) but its id / cid never render. Tombstoned nodes
-        // stay (a conserved lineage is the point, #1859). A dangling link with
-        // no `memories` row keeps its pre-#3614 listing (`m.*` is NULL).
-        quarantine_hidden = crate::models::quarantine_hidden_clause("m"),
-    );
+    // #10830 (STD2-P0-2) — bounded O(V + E) level-by-level BFS replacing the
+    // exponential `UNION ALL` recursive CTE. Each reachable node is visited
+    // once at its shortest hop distance, capped at `LINEAGE_MAX_NODES`
+    // (failing closed with `StorageError::TraversalBudgetExceeded`).
+    // Preserves `#3614` quarantined-node pass-through (traverses through
+    // quarantined rows without rendering them) and keeps tombstoned / dangling
+    // nodes.
+    const FRONTIER_CHUNK: usize = 400;
+    let quarantined_slug = crate::models::LifecycleState::Quarantined.as_str();
+    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+    visited.insert(root_id.to_string());
+    let mut frontier: Vec<String> = vec![root_id.to_string()];
+    let mut nodes: Vec<crate::models::LineageNode> = Vec::new();
 
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params![root_id, max_depth_i64], |row| {
-        let depth: i64 = row.get(3)?;
-        Ok(crate::models::LineageNode {
-            id: row.get(0)?,
-            cid: row.get(1)?,
-            relation: row.get(2)?,
-            depth: usize::try_from(depth).unwrap_or(0),
-        })
-    })?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(Into::into)
+    for depth in 1..=max_depth {
+        if frontier.is_empty() {
+            break;
+        }
+        let mut next_frontier: Vec<String> = Vec::new();
+        for chunk in frontier.chunks(FRONTIER_CHUNK) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let step_limit = crate::models::vocab::LINEAGE_MAX_NODES.saturating_add(2);
+            let sql = format!(
+                "SELECT ml.{node_col}, COALESCE(ml.{edge_cid_col}, m.cid), ml.relation, \
+                        COALESCE(m.lifecycle_state, '') \
+                 FROM memory_links ml \
+                 LEFT JOIN memories m ON m.id = ml.{node_col} \
+                 WHERE ml.{anchor_col} IN ({placeholders}) AND ml.relation IN ({p_in_list}) \
+                 ORDER BY ml.{node_col} ASC, ml.relation ASC \
+                 LIMIT {step_limit}"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?;
+            let mut step_seen = 0usize;
+            for row in rows {
+                step_seen += 1;
+                if step_seen > crate::models::vocab::LINEAGE_MAX_NODES.saturating_add(1) {
+                    return Err(anyhow::Error::new(StorageError::TraversalBudgetExceeded));
+                }
+                let (node_id, cid, relation, lifecycle_state) = row?;
+                if !visited.insert(node_id.clone()) {
+                    continue;
+                }
+                if visited.len().saturating_sub(1) > crate::models::vocab::LINEAGE_MAX_NODES {
+                    return Err(anyhow::Error::new(StorageError::TraversalBudgetExceeded));
+                }
+                next_frontier.push(node_id.clone());
+                if lifecycle_state != quarantined_slug {
+                    nodes.push(crate::models::LineageNode {
+                        id: node_id,
+                        cid,
+                        relation,
+                        depth,
+                    });
+                }
+            }
+        }
+        frontier = next_frontier;
+    }
+
+    nodes.sort_by(|a, b| a.depth.cmp(&b.depth).then_with(|| a.id.cmp(&b.id)));
+    Ok(nodes)
 }
 
 /// v0.9.0 G13-mem (#1859) — the lineage ANCESTORS of `root_id`: every

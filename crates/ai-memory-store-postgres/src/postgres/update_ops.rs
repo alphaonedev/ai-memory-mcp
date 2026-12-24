@@ -81,17 +81,39 @@ impl PostgresStore {
         // governance pre-write gate below can evaluate the POST-MERGE row
         // (the hook payload is namespace/tier/memory_kind/title, see
         // `install_governance_pre_write_hook` in src/daemon_runtime.rs).
-        let cur: Option<(String, String, serde_json::Value, String, String, String)> =
-            sqlx::query_as(
-                // #4034 — FOR UPDATE: hold the row the merge reads until commit.
-                "SELECT title, content, metadata, namespace, tier, memory_kind \
-                 FROM memories WHERE id = $1 FOR UPDATE",
-            )
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| to_store_err("update read current", e))?;
-        let Some((cur_title, cur_content, cur_meta, cur_ns, cur_tier, cur_kind)) = cur else {
+        #[allow(clippy::type_complexity)]
+        let cur: Option<(
+            String,
+            String,
+            serde_json::Value,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            i64,
+        )> = sqlx::query_as(
+            // #4034 — FOR UPDATE: hold the row the merge reads until commit.
+            "SELECT title, content, metadata, namespace, tier, memory_kind, \
+                    valid_from, valid_until, version \
+             FROM memories WHERE id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("update read current", e))?;
+        let Some((
+            cur_title,
+            cur_content,
+            cur_meta,
+            cur_ns,
+            cur_tier,
+            cur_kind,
+            cur_valid_from,
+            cur_valid_until,
+            cur_version,
+        )) = cur
+        else {
             return Err(StoreError::NotFound { id: id.to_string() });
         };
 
@@ -141,6 +163,57 @@ impl PostgresStore {
         // an exact title/content comparison.
         let content_changed = snap_title.as_deref().is_some_and(|t| t != cur_title)
             || snap_content.as_deref().is_some_and(|c| c != cur_content);
+        let cur_vu_canon =
+            ai_memory_core::validate::canonical_valid_time_opt(cur_valid_until.as_deref());
+        let patch_vu_canon =
+            ai_memory_core::validate::canonical_valid_time_opt(patch.valid_until.as_deref());
+        let valid_until_changed = patch_vu_canon.is_some() && patch_vu_canon != cur_vu_canon;
+        // #10830 (`STD2-NHI-P0-1`) — parity with `update_with_expected_version_once`
+        // inside the PG `FOR UPDATE` transaction: reset corroboration on any
+        // substantive `(title, content, valid_until)` mutation, preserve locked
+        // `cur_meta.corroboration` on metadata-only updates (closing TOCTOU),
+        // and downgrade caller-supplied `model_family_attest`.
+        if (content_changed || valid_until_changed)
+            && (cur_meta
+                .get(ai_memory_core::models::config_section_types::CORROBORATION_METADATA_KEY)
+                .is_some()
+                || patch
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| {
+                        m.get(
+                            ai_memory_core::models::config_section_types::CORROBORATION_METADATA_KEY,
+                        )
+                    })
+                    .is_some())
+        {
+            let eff_title = patch.title.as_deref().unwrap_or(cur_title.as_str());
+            let eff_content = patch.content.as_deref().unwrap_or(cur_content.as_str());
+            let eff_valid_until = patch_vu_canon.as_deref().or(cur_vu_canon.as_deref());
+            let new_sha = ai_memory_sal::sal_signals::corroboration_content_sha256(
+                eff_title,
+                eff_content,
+                cur_valid_from.as_deref(),
+                eff_valid_until,
+            );
+            let mut target_meta = patch.metadata.clone().unwrap_or_else(|| cur_meta.clone());
+            ai_memory_sal::sal_signals::reset_corroboration_metadata_for_mutation(
+                &cur_meta,
+                &mut target_meta,
+                ai_memory_sal::sal_signals::active_corroboration_config(),
+                new_sha,
+                Some(cur_version.saturating_add(1)),
+            );
+            patch.metadata = Some(target_meta);
+        } else if !content_changed
+            && !valid_until_changed
+            && let Some(target_meta) = patch.metadata.as_mut()
+        {
+            ai_memory_sal::sal_signals::preserve_corroboration_metadata(&cur_meta, target_meta);
+        }
+        if let Some(target_meta) = patch.metadata.as_mut() {
+            ai_memory_security::identity::downgrade_loader_attest_on_caller_mutation(target_meta);
+        }
 
         // #3420 (security-high) — decide the attestation this row is ENTITLED
         // to BEFORE the governance builder consumes `cur_meta` / `cur_ns` /
