@@ -2151,9 +2151,12 @@ async fn sec_p0_2_and_std2_pg_full_parity_10830() {
             )
             .await;
         ai_memory::config::set_lineage_dag(prev_lineage);
+        let err = cyc_err
+            .expect_err("closing edge across 30-layer PG diamond DAG must be refused as a cycle");
         assert!(
-            cyc_err.is_err(),
-            "closing edge across 30-layer PG diamond DAG must be refused as a cycle"
+            matches!(err, ai_memory::store::StoreError::LinkRefused { .. })
+                && err.to_string().to_ascii_lowercase().contains("cycle"),
+            "expected typed LinkRefused cycle error, got: {err:?}"
         );
         let anc = pg
             .lineage_cte(&layer_ids[0].0, 5, true)

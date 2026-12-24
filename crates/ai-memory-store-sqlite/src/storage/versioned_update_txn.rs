@@ -238,23 +238,29 @@ pub(super) fn update_with_expected_version_gated(
                 new_sha,
                 Some(existing.version.saturating_add(1)),
             );
-            crate::identity::downgrade_loader_attest_on_caller_mutation(&mut m);
             corrob_adjusted_meta = Some(m);
-        } else if !content_changed && !valid_until_changed {
-            let needs_preserve = scrubbed.get(crate::corroboration::CORROBORATION_METADATA_KEY)
+        } else if !content_changed
+            && !valid_until_changed
+            && scrubbed.get(crate::corroboration::CORROBORATION_METADATA_KEY)
                 != existing
                     .metadata
-                    .get(crate::corroboration::CORROBORATION_METADATA_KEY);
-            let has_loader_attest = scrubbed
-                .get(crate::identity::META_KEY_MODEL_FAMILY_ATTEST)
-                .and_then(|v| v.as_str())
-                == Some("loader_observed");
-            if needs_preserve || has_loader_attest {
-                let mut m = (*scrubbed).clone();
-                crate::corroboration::preserve_corroboration_metadata(&existing.metadata, &mut m);
-                crate::identity::downgrade_loader_attest_on_caller_mutation(&mut m);
-                corrob_adjusted_meta = Some(m);
-            }
+                    .get(crate::corroboration::CORROBORATION_METADATA_KEY)
+        {
+            let mut m = (*scrubbed).clone();
+            crate::corroboration::preserve_corroboration_metadata(&existing.metadata, &mut m);
+            corrob_adjusted_meta = Some(m);
+        }
+        // Unconditionally downgrade caller-supplied `model_family_attest = "loader_observed"`
+        // even on content-changing updates of uncorroborated rows.
+        let has_loader_attest = corrob_adjusted_meta
+            .as_ref()
+            .unwrap_or(&scrubbed)
+            .get(crate::identity::META_KEY_MODEL_FAMILY_ATTEST)
+            .and_then(|v| v.as_str())
+            == Some("loader_observed");
+        if has_loader_attest {
+            let target = corrob_adjusted_meta.get_or_insert_with(|| (*scrubbed).clone());
+            crate::identity::downgrade_loader_attest_on_caller_mutation(target);
         }
         let metadata = corrob_adjusted_meta.as_ref().unwrap_or(&scrubbed);
 

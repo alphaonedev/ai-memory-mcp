@@ -636,6 +636,13 @@ fn handle_store_inner(
     let (mut mem, on_conflict, agent_id, explicit_scope) =
         validation::parse_and_build_memory(params, mcp_client, resolved_ttl, conn)?;
 
+    // #10830 (`STD2-NHI-P0-1`) — unconditionally scrub caller-supplied
+    // `model_family_attest` across ALL MCP store branches (v2, v1, session-
+    // sealed, unsigned) before attestation, caps, or persistence.
+    if let Some(obj) = mem.metadata.as_object_mut() {
+        obj.remove(crate::identity::META_KEY_MODEL_FAMILY_ATTEST);
+    }
+
     // #10646 G-03b — non-operator write caps & initial `asserted` corroboration stamp.
     let is_operator = crate::identity::is_admin_agent(&agent_id);
     let _ = crate::corroboration::apply_create_corroboration_policy(

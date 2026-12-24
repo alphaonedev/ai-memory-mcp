@@ -292,15 +292,14 @@ impl PostgresStore {
                 new_sha,
                 Some(current.saturating_add(1)),
             );
-            ai_memory_security::identity::downgrade_loader_attest_on_caller_mutation(
-                &mut target_meta,
-            );
             patch.metadata = Some(target_meta);
         } else if !content_changed
             && !valid_until_changed
             && let Some(target_meta) = patch.metadata.as_mut()
         {
             ai_memory_sal::sal_signals::preserve_corroboration_metadata(&cur_meta, target_meta);
+        }
+        if let Some(target_meta) = patch.metadata.as_mut() {
             ai_memory_security::identity::downgrade_loader_attest_on_caller_mutation(target_meta);
         }
 

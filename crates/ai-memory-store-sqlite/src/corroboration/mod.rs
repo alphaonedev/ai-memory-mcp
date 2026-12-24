@@ -700,7 +700,7 @@ fn resolve_agent_pubkey_hashes_sqlite(
 
     if let Ok(mut stmt) = conn.prepare(
         "SELECT pubkey_b64 FROM agent_pubkey_history \
-         WHERE LOWER(agent_id) = LOWER(?1) AND superseded_at IS NULL",
+         WHERE LOWER(agent_id) = LOWER(?1)",
     ) {
         let rows = stmt.query_map(rusqlite::params![trimmed], |r| r.get::<_, String>(0))?;
         for r in rows {

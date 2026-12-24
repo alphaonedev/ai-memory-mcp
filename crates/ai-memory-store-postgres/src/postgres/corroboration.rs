@@ -401,7 +401,7 @@ async fn resolve_agent_pubkey_hashes_pg(
 
     let hist_keys: Vec<String> = sqlx::query_scalar(
         "SELECT pubkey_b64 FROM agent_pubkey_history \
-         WHERE LOWER(agent_id) = LOWER($1) AND superseded_at IS NULL",
+         WHERE LOWER(agent_id) = LOWER($1)",
     )
     .bind(trimmed)
     .fetch_all(&mut **tx)

@@ -1005,6 +1005,83 @@ fn std2_nhi_p0_1_shared_pubkey_sybil_and_rotation_rejected_10830() {
     )
     .expect_err("persisted writer_pubkey_sha256 must keep blocking Sybil after rotation");
     assert_eq!(dup_after_rot, CorroborationError::DuplicateCorroboration);
+
+    // 5. Author key rotation `K1 -> K2`: `ai:author-real` rotates to a fresh
+    //    key `K2`, yet `ai:author-sybil` (still bound to historical key `K1`)
+    //    must STILL be refused with `SelfCorroboration` because all historical
+    //    `agent_pubkey_history` keys are checked.
+    let author_pk_k1 = crate::identity::keypair::encode_public_base64(&author_sk.verifying_key());
+    let author_sk_k2 = ed25519_dalek::SigningKey::from_bytes(&[0x44; 32]);
+    let author_pk_k2 =
+        crate::identity::keypair::encode_public_base64(&author_sk_k2.verifying_key());
+    let author_rot_proof =
+        crate::identity::pubkey_bind::PossessionProof::from_verified_lineage_succession(
+            "ai:author-real",
+            &author_pk_k1,
+            &author_pk_k2,
+        )
+        .expect("author lineage succession proof");
+    crate::storage::bind_agent_pubkey(&conn, "ai:author-real", &author_pk_k2, author_rot_proof)
+        .expect("rotate author-real pubkey K1 -> K2");
+    let err_after_author_rot = corroborate_sqlite(
+        &conn,
+        &CorroborateInput {
+            memory_id: "mem-sybil".to_string(),
+            writer_id: "ai:author-sybil".to_string(),
+            model_family: None,
+            evidence: None,
+            source_memory_id: None,
+            operator_endorsed: false,
+        },
+        policy,
+    )
+    .expect_err("author key rotation K1 -> K2 must still refuse Sybil holding K1");
+    assert_eq!(err_after_author_rot, CorroborationError::SelfCorroboration);
+
+    // 6. Content-changing update on an uncorroborated row still downgrades
+    //    caller-supplied `model_family_attest = "loader_observed"`.
+    seed_memory(
+        &conn,
+        "mem-uncorrob-loader",
+        "uncorrob-title",
+        "Initial uncorroborated body",
+        json!({ "agent_id": "ai:author-real", "scope": "collective" }),
+    );
+    let forged_meta = json!({
+        "agent_id": "ai:author-real",
+        "scope": "collective",
+        "model_family": "claude",
+        "model_family_attest": "loader_observed"
+    });
+    let (found_u, changed_u) = crate::storage::update_with_expected_version(
+        &conn,
+        "mem-uncorrob-loader",
+        None,
+        Some("Updated uncorroborated body"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(&forged_meta),
+        None,
+        None,
+        None,
+    )
+    .expect("update uncorroborated row");
+    assert!(found_u && changed_u);
+    let updated_u = crate::storage::get(&conn, "mem-uncorrob-loader")
+        .expect("get")
+        .expect("exists");
+    assert_ne!(
+        updated_u
+            .metadata
+            .get(crate::identity::META_KEY_MODEL_FAMILY_ATTEST)
+            .and_then(|v| v.as_str()),
+        Some("loader_observed"),
+        "content-changing update on uncorroborated row must downgrade loader_observed"
+    );
 }
 
 #[test]
