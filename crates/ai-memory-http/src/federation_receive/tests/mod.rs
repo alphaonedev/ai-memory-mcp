@@ -72,6 +72,7 @@ fn fast_old_key_signature_is_rechecked_across_rotation_skew_3464() {
             Some(author),
             Some(&crate::storage::AttestationPubkeyAt {
                 candidate_pubkeys_b64: authoritative,
+                revoked_pubkeys_b64: Vec::new(),
                 history_exists: true,
             }),
             false,
@@ -288,6 +289,7 @@ fn historical_registry_miss_never_falls_back_to_current_keydir_3464() {
     let history_miss = historical_author_key_or_warn(
         Ok::<_, &str>(crate::storage::AttestationPubkeyAt {
             candidate_pubkeys_b64: Vec::new(),
+            revoked_pubkeys_b64: Vec::new(),
             history_exists: true,
         }),
         author,
@@ -302,6 +304,7 @@ fn historical_registry_miss_never_falls_back_to_current_keydir_3464() {
     let legacy = historical_author_key_or_warn(
         Ok::<_, &str>(crate::storage::AttestationPubkeyAt {
             candidate_pubkeys_b64: Vec::new(),
+            revoked_pubkeys_b64: Vec::new(),
             history_exists: false,
         }),
         author,

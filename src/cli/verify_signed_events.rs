@@ -114,6 +114,18 @@ pub struct ChainVerifyReportJson {
     /// `true` only when the chain holds, no row failed, and EVERY walked row
     /// positively verified (so never while `agent_signed_rows_not_verified > 0`).
     pub fully_verified: bool,
+    /// S3-P0-2 (#10830) — off-table truncation check verdict.
+    pub truncation: crate::signed_events::TruncationCheck,
+    /// S3-P0-2 (#10830) — off-table head-hash check verdict.
+    pub head_hash: crate::signed_events::HeadHashCheck,
+    /// S3-P0-2 (#10830) — dual-chain witness check verdict.
+    pub witness: crate::signed_events::WitnessCheck,
+    /// S3-P0-2 (#10830) — three-key role-separation check verdict.
+    pub role_separation: crate::signed_events::RoleSeparationCheck,
+    /// S3-P0-2 (#10830) — off-table rollback check verdict.
+    pub rollback: crate::signed_events::RollbackCheck,
+    /// S3-P0-2 (#10830) — `true` iff none of the off-table checks detected tampering or missing custody.
+    pub off_table_clean: bool,
 }
 
 /// #10802 — one failing `signed_events` row on the JSON wire, with its
@@ -292,6 +304,9 @@ pub fn run(
             .context("mint legacy cutoff over signed_events")?;
         return render_mint(minted, out);
     }
+    if args.since < 0 {
+        anyhow::bail!("--since must be non-negative, got {}", args.since);
+    }
     let since = if args.since > 0 {
         Some(args.since)
     } else {
@@ -299,8 +314,37 @@ pub fn run(
     };
     let report = crate::signed_events::verify_chain(&conn, since, audit_pubkey)
         .context("verify_chain over signed_events")?;
+    let audit = crate::signed_events::verify_audit_trail(&conn, None, audit_pubkey)
+        .context("verify_audit_trail off-table checks over signed_events")?;
+    let truncation_dirty = matches!(
+        audit.truncation,
+        crate::signed_events::TruncationCheck::Detected { .. }
+    );
+    let head_hash_dirty = matches!(
+        audit.head_hash,
+        crate::signed_events::HeadHashCheck::Mismatch { .. }
+    );
+    let witness_dirty = matches!(
+        audit.witness,
+        crate::signed_events::WitnessCheck::Detected { .. }
+            | crate::signed_events::WitnessCheck::Forged { .. }
+            | crate::signed_events::WitnessCheck::Missing
+    );
+    let role_sep_dirty = matches!(
+        audit.role_separation,
+        crate::signed_events::RoleSeparationCheck::Forged { .. }
+            | crate::signed_events::RoleSeparationCheck::Misconfigured { .. }
+            | crate::signed_events::RoleSeparationCheck::Missing
+    );
+    let rollback_dirty = matches!(
+        audit.rollback,
+        crate::signed_events::RollbackCheck::Evidence { .. }
+            | crate::signed_events::RollbackCheck::Missing
+    );
+    let off_table_clean =
+        !(truncation_dirty || head_hash_dirty || witness_dirty || role_sep_dirty || rollback_dirty);
     let holds = report.chain_holds();
-    let clean = holds && report.signature_failures.is_empty();
+    let clean = holds && report.signature_failures.is_empty() && off_table_clean;
     let fully_verified = clean && report.rows_positively_verified == report.rows_checked;
 
     match args.format.as_str() {
@@ -332,6 +376,12 @@ pub fn run(
                     })
                     .collect(),
                 fully_verified,
+                truncation: audit.truncation,
+                head_hash: audit.head_hash,
+                witness: audit.witness,
+                role_separation: audit.role_separation,
+                rollback: audit.rollback,
+                off_table_clean,
             };
             let json = serde_json::to_string_pretty(&wire).context("serialize chain report")?;
             writeln!(out.stdout, "{json}").context(CTX_WRITE_CHAIN_REPORT)?;
@@ -345,13 +395,27 @@ pub fn run(
                     report.rows_checked,
                 )
                 .context(CTX_WRITE_CHAIN_REPORT)?;
-            } else if holds {
+            } else if holds && !report.signature_failures.is_empty() {
                 writeln!(
                     out.stdout,
                     "verify-signed-events-chain FAIL: {} row(s) failed the signature check \
                      at sequence(s) {:?} ({} row(s) walked)",
                     report.signature_failures.len(),
                     report.signature_failures,
+                    report.rows_checked,
+                )
+                .context(CTX_WRITE_CHAIN_REPORT)?;
+            } else if holds {
+                writeln!(
+                    out.stdout,
+                    "verify-signed-events-chain FAIL: off-table integrity check failed \
+                     (truncation={:?}, head_hash={:?}, witness={:?}, role_separation={:?}, \
+                     rollback={:?}; {} row(s) walked)",
+                    audit.truncation,
+                    audit.head_hash,
+                    audit.witness,
+                    audit.role_separation,
+                    audit.rollback,
                     report.rows_checked,
                 )
                 .context(CTX_WRITE_CHAIN_REPORT)?;

@@ -271,14 +271,10 @@ impl PostgresStore {
             let existing_agent_id = metadata_agent_id_slot(&existing.metadata).unwrap_or("");
             let entitled = ai_memory_security::identity::attest::entitled_update_attestation(
                 &existing.metadata,
-                ai_memory_security::identity::attest::SignedEnvelopeFields {
-                    agent_id: existing_agent_id,
-                    namespace: &existing.namespace,
-                    title: &existing.title,
-                    kind: existing.memory_kind.as_str(),
-                    created_at: &existing.created_at,
-                    content: &existing.content,
-                },
+                ai_memory_security::identity::attest::SignedEnvelopeFields::from_memory(
+                    &existing,
+                    existing_agent_id,
+                ),
                 ai_memory_security::identity::attest::SignedEnvelopeFields {
                     agent_id: existing_agent_id,
                     namespace: &new_namespace,
@@ -286,6 +282,24 @@ impl PostgresStore {
                     kind: existing.memory_kind.as_str(),
                     created_at: &now_rfc,
                     content: &new_content,
+                    scope: new_metadata
+                        .get("scope")
+                        .and_then(serde_json::Value::as_str),
+                    tier: new_tier.as_str(),
+                    priority: new_priority,
+                    confidence_bits: ai_memory_security::identity::sign::canonical_confidence_bits(
+                        new_confidence,
+                    ),
+                    tags: &new_tags,
+                    user_metadata_sha256:
+                        ai_memory_security::identity::sign::canonical_user_metadata_sha256(
+                            &new_metadata,
+                        ),
+                    expires_at: new_expires.as_deref(),
+                    source_uri: new_source_uri.as_deref(),
+                    valid_from: existing.valid_from.as_deref(),
+                    valid_until: existing.valid_until.as_deref(),
+                    lifecycle_state: existing.lifecycle_state.as_str(),
                 },
             );
             if let Some(reconciled) =

@@ -17,8 +17,8 @@ use ai_memory_security::signed_events::legacy_cutoff::LEGACY_CUTOFF_AGENT_ID;
 use ai_memory_security::signed_events::{
     AnchorDue, ExistingCutoff, LEGACY_CUTOFF_EVENT_TYPE, LegacyCutoff, LegacyCutoffMint,
     LegacyCutoffMintRefusal, LegacyCutoffMinted, LegacyCutoffResolver, MintStep, SignedEvent,
-    ZERO_HASH, canonical_chain_bytes, commit_pg_mint, daemon_row_signing_input, finish_mint,
-    mint_step,
+    ZERO_HASH, canonical_chain_bytes, canonical_chain_bytes_v2, chain_hash_v2_enabled,
+    commit_pg_mint, daemon_row_signing_input, daemon_row_signing_input_v2, finish_mint, mint_step,
 };
 
 /// The full-row projection, in [`PgSignedEventWalkRow`] order.
@@ -295,15 +295,28 @@ impl PostgresStore {
         let mut resolver = LegacyCutoffResolver::new(&row, Some(&vk), Some(&db_id));
         // The same structural check the sqlite mint runs through
         // `verify_chain`; the row forms are the resolver's (#10101 / #10102).
-        let mut expected_prev = ZERO_HASH.to_vec();
+        let mut expected_prev_v2 = ZERO_HASH.to_vec();
+        let mut expected_prev_v1 = ZERO_HASH.to_vec();
+        let mut seen_v2_link = false;
         let mut expected_seq = 1_i64;
         let mut pages = PrefixPages::below(head.saturating_add(1));
         while let Some(page) = pages.next(&mut tx, "mint_legacy_cutoff.walk").await? {
             for r in &page {
-                if r.sequence != expected_seq || r.prev_hash != expected_prev {
+                let link_ok = if r.prev_hash.len() != 32 {
+                    false
+                } else if r.sequence == 1 {
+                    r.prev_hash.as_slice() == ZERO_HASH.as_slice()
+                } else if r.prev_hash == expected_prev_v2 {
+                    seen_v2_link = true;
+                    true
+                } else {
+                    !seen_v2_link && r.prev_hash == expected_prev_v1
+                };
+                if r.sequence != expected_seq || !link_ok {
                     return Ok(Err(LegacyCutoffMintRefusal::ChainBreak(r.sequence)));
                 }
-                expected_prev = Sha256::digest(canonical_chain_bytes(r)).to_vec();
+                expected_prev_v2 = Sha256::digest(canonical_chain_bytes_v2(r)).to_vec();
+                expected_prev_v1 = Sha256::digest(canonical_chain_bytes(r)).to_vec();
                 expected_seq = expected_seq.saturating_add(1);
                 resolver.feed(r);
             }
@@ -314,10 +327,14 @@ impl PostgresStore {
         };
         row.payload_hash = payload_hash;
         row.prev_hash = last_hash;
-        let Some((sig, _)) = daemon_signer::sign(
-            daemon_signer::DaemonDomain::LegacyCutoff,
-            &daemon_row_signing_input(&row),
-        ) else {
+        let sig_input = if chain_hash_v2_enabled() {
+            daemon_row_signing_input_v2(&row)
+        } else {
+            daemon_row_signing_input(&row)
+        };
+        let Some((sig, _)) =
+            daemon_signer::sign(daemon_signer::DaemonDomain::LegacyCutoff, &sig_input)
+        else {
             return Ok(Err(LegacyCutoffMintRefusal::NoDaemonKey));
         };
         sqlx::query(

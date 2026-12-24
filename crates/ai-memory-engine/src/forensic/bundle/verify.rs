@@ -79,35 +79,35 @@ pub fn verify(bundle_path: &Path) -> Result<VerificationReport> {
         }
     }
 
-    // 2) Manifest signature.
+    // 2) Manifest signature (NHI-P0-3: history-aware key lookup + verify_strict).
     if let (Some(signer), Some(sig_b64)) = (
         manifest.signer_agent_id.as_ref(),
         manifest.signature.as_ref(),
     ) {
-        let pubkey_opt = crate::identity::verify::lookup_peer_public_key(signer);
-        match pubkey_opt {
-            Some(pubkey) => {
-                let signed_bytes = canonical_signed_bytes(&Manifest {
-                    signer_agent_id: None,
-                    signature: None,
-                    ..manifest.clone()
-                });
-                let sig_bytes = STANDARD_NO_PAD
-                    .decode(sig_b64)
-                    .context("decode manifest signature")?;
-                let sig_arr: [u8; ed25519_dalek::SIGNATURE_LENGTH] = sig_bytes
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| anyhow!("manifest signature has wrong length"))?;
-                let sig = ed25519_dalek::Signature::from_bytes(&sig_arr);
-                report.signature_status = match pubkey.verify_strict(&signed_bytes, &sig) {
-                    Ok(()) => SignatureStatus::Verified,
-                    Err(_) => SignatureStatus::Failed,
-                };
+        let at_ts = crate::identity::verify::parse_rfc3339_unix_secs(&manifest.generated_at);
+        let keys = crate::identity::verify::lookup_verifying_keys_at(signer, at_ts);
+        if keys.is_empty() {
+            report.signature_status = SignatureStatus::UnknownSigner;
+        } else {
+            let signed_bytes = canonical_signed_bytes(&Manifest {
+                signer_agent_id: None,
+                signature: None,
+                ..manifest.clone()
+            });
+            let sig_bytes = STANDARD_NO_PAD
+                .decode(sig_b64)
+                .context("decode manifest signature")?;
+            if sig_bytes.len() != ed25519_dalek::SIGNATURE_LENGTH {
+                anyhow::bail!("manifest signature has wrong length");
             }
-            None => {
-                report.signature_status = SignatureStatus::UnknownSigner;
-            }
+            report.signature_status = match crate::identity::verify::verify_strict_with_any_key(
+                &keys,
+                &signed_bytes,
+                &sig_bytes,
+            ) {
+                Some(_) => SignatureStatus::Verified,
+                None => SignatureStatus::Failed,
+            };
         }
     }
 
@@ -157,13 +157,15 @@ pub(super) fn verify_edge_envelope(edge: &EdgeEnvelope) -> bool {
     let Some(observed_by) = edge.observed_by.as_ref() else {
         return false; // signed but no agent_id — broken envelope
     };
-    let Some(pubkey) = crate::identity::verify::lookup_peer_public_key(observed_by) else {
+    let at_ts = crate::identity::verify::parse_rfc3339_unix_secs(&edge.created_at);
+    let keys = crate::identity::verify::lookup_verifying_keys_at(observed_by, at_ts);
+    if keys.is_empty() {
         // Signer key not enrolled locally — auditor can't decide, but
         // we treat this as a verification failure on the conservative
         // side (the auditor running `verify-forensic-bundle` is
         // expected to have the chain's signers in their key dir).
         return false;
-    };
+    }
     let Ok(sig_bytes) = hex_to_bytes(sig_hex) else {
         return false;
     };
@@ -176,7 +178,7 @@ pub(super) fn verify_edge_envelope(edge: &EdgeEnvelope) -> bool {
         valid_from: edge.valid_from.as_deref(),
         valid_until: edge.valid_until.as_deref(),
     };
-    crate::identity::verify::verify(&pubkey, &link, &sig_bytes).is_ok()
+    crate::identity::verify::verify_link_with_any_key(&keys, &link, &sig_bytes).is_ok()
 }
 
 // ─────────────────────────────────────────────────────────────────────

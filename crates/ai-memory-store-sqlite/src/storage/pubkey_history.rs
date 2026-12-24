@@ -10,9 +10,11 @@ use chrono::Utc;
 use rusqlite::{Connection, params};
 
 #[cfg(feature = "sal-postgres")]
-pub use crate::store::sal_types::downgrade_registration_attestation;
 pub use crate::store::sal_types::{
-    select_agent_pubkey_version_at, select_agent_pubkey_versions_for_attestation,
+    downgrade_registration_attestation, select_agent_pubkey_versions_for_attestation,
+};
+pub use crate::store::sal_types::{
+    select_agent_pubkey_version_at, select_agent_pubkey_versions_with_revocations,
     strip_unproven_agent_pubkey_binding, validate_agent_pubkey_transition_time,
 };
 
@@ -612,6 +614,110 @@ pub fn bind_agent_pubkey_with_keypair(
 
 pub use crate::store::sal_types::{AgentPubkeyVersion, AttestationPubkeyAt};
 
+fn has_revocation_columns(conn: &Connection) -> bool {
+    let mut stmt = match conn.prepare("PRAGMA table_info(agent_pubkey_history)") {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))
+        .ok()
+        .map(|it| it.filter_map(std::result::Result::ok).collect())
+        .unwrap_or_default();
+    cols.iter().any(|c| c == "revoked_at") && cols.iter().any(|c| c == "compromised_from")
+}
+
+/// NHI-P0-2 (#10830) — idempotently ensure `revoked_at` and `compromised_from`
+/// exist on `agent_pubkey_history` (covers upgraded pre-Patch-5 DBs without
+/// requiring a schema-version bump).
+///
+/// # Errors
+/// Propagates SQLite `ALTER TABLE` failures.
+pub fn ensure_pubkey_history_revocation_columns(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(agent_pubkey_history)")?;
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !cols.iter().any(|c| c == "revoked_at") {
+        conn.execute(
+            "ALTER TABLE agent_pubkey_history ADD COLUMN revoked_at TEXT",
+            [],
+        )?;
+    }
+    if !cols.iter().any(|c| c == "compromised_from") {
+        conn.execute(
+            "ALTER TABLE agent_pubkey_history ADD COLUMN compromised_from TEXT",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+/// NHI-P0-2 (#10830) — stamp `revoked_at` and optional `compromised_from` on
+/// `agent_pubkey_history` for `(agent_id, pubkey_b64)` inside the caller's
+/// open transaction (called atomically by `append_lineage_record_in_tx` on
+/// `LineageReason::Revocation`).
+///
+/// # Errors
+/// Propagates canonicalization, DDL, or UPDATE failures.
+pub fn mark_agent_pubkey_revoked_no_tx(
+    conn: &Connection,
+    agent_id: &str,
+    pubkey_b64: &str,
+    revoked_at: &str,
+    compromised_from: Option<&str>,
+) -> Result<()> {
+    crate::storage::record_stop::gate_storage_conn(conn)?;
+    let canonical = crate::identity::keypair::canonical_public_base64(pubkey_b64)
+        .context("canonicalizing revoked agent pubkey")?;
+    ensure_pubkey_history_revocation_columns(conn)?;
+    conn.execute(
+        "UPDATE agent_pubkey_history
+         SET revoked_at = COALESCE(revoked_at, ?3),
+             compromised_from = COALESCE(compromised_from, ?4),
+             superseded_at = COALESCE(superseded_at, ?3)
+         WHERE agent_id = ?1 AND pubkey_b64 = ?2",
+        params![agent_id, canonical, revoked_at, compromised_from],
+    )
+    .context("stamping revoked_at on agent_pubkey_history")?;
+    Ok(())
+}
+
+/// NHI-P0-2 (#10830) — read every revoked `(predecessor_pubkey, not_before)`
+/// pair from `agent_lineage` for `agent_id`. Tolerates an absent
+/// `agent_lineage` table on minimal fixtures.
+fn lineage_revoked_keys_sqlite(conn: &Connection, agent_id: &str) -> Result<Vec<(String, String)>> {
+    let table_exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+             WHERE type = 'table' AND name = 'agent_lineage')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    if !table_exists {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT predecessor_pubkey, not_before FROM agent_lineage \
+         WHERE agent_id = ?1 AND reason = ?2 ORDER BY epoch ASC",
+    )?;
+    let rows = stmt.query_map(
+        params![
+            agent_id,
+            crate::identity::lineage::LINEAGE_REASON_REVOCATION
+        ],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    )?;
+    let mut out = Vec::new();
+    for r in rows {
+        let (pk, not_before) = r.context("reading agent_lineage revocation rows")?;
+        let canon = crate::identity::keypair::canonical_public_base64(&pk).unwrap_or(pk);
+        out.push((canon, not_before));
+    }
+    Ok(out)
+}
+
 fn map_agent_pubkey_version(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentPubkeyVersion> {
     Ok(AgentPubkeyVersion {
         agent_id: row.get(0)?,
@@ -621,11 +727,34 @@ fn map_agent_pubkey_version(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentPu
         proof_nonce: row.get(4)?,
         bound_at: row.get(5)?,
         superseded_at: row.get(6)?,
+        revoked_at: None,
+        compromised_from: None,
+    })
+}
+
+fn map_agent_pubkey_version_with_rev(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<AgentPubkeyVersion> {
+    Ok(AgentPubkeyVersion {
+        agent_id: row.get(0)?,
+        version: row.get(1)?,
+        pubkey_b64: row.get(2)?,
+        bind_authority: row.get(3)?,
+        proof_nonce: row.get(4)?,
+        bound_at: row.get(5)?,
+        superseded_at: row.get(6)?,
+        revoked_at: row.get(7)?,
+        compromised_from: row.get(8)?,
     })
 }
 
 const SQL_SELECT_AGENT_PUBKEY_HISTORY: &str =
     "SELECT agent_id, version, pubkey_b64, bind_authority, proof_nonce, bound_at, superseded_at
+     FROM agent_pubkey_history WHERE agent_id = ?1 ORDER BY version";
+
+const SQL_SELECT_AGENT_PUBKEY_HISTORY_WITH_REV: &str =
+    "SELECT agent_id, version, pubkey_b64, bind_authority, proof_nonce, bound_at, superseded_at,
+            revoked_at, compromised_from
      FROM agent_pubkey_history WHERE agent_id = ?1 ORDER BY version";
 
 /// #10231 — insert the single version-1 backfill row into `agent_pubkey_history`
@@ -763,13 +892,50 @@ fn append_agent_pubkey_version(
 /// claim, and a swallowed error would make old attested rows look unanchored
 /// (the #3145 lesson on [`agent_pubkey`]).
 pub fn agent_pubkey_versions(conn: &Connection, agent_id: &str) -> Result<Vec<AgentPubkeyVersion>> {
-    let mut stmt = conn.prepare(SQL_SELECT_AGENT_PUBKEY_HISTORY)?;
-    let rows = stmt.query_map(params![agent_id], map_agent_pubkey_version)?;
+    let with_rev = has_revocation_columns(conn);
     let mut out = Vec::new();
-    for r in rows {
-        out.push(r.with_context(|| format!("reading pubkey history for {agent_id}"))?);
+    if with_rev {
+        let mut stmt = conn.prepare(SQL_SELECT_AGENT_PUBKEY_HISTORY_WITH_REV)?;
+        let rows = stmt.query_map(params![agent_id], map_agent_pubkey_version_with_rev)?;
+        for r in rows {
+            out.push(r.with_context(|| format!("reading pubkey history for {agent_id}"))?);
+        }
+    } else {
+        let mut stmt = conn.prepare(SQL_SELECT_AGENT_PUBKEY_HISTORY)?;
+        let rows = stmt.query_map(params![agent_id], map_agent_pubkey_version)?;
+        for r in rows {
+            out.push(r.with_context(|| format!("reading pubkey history for {agent_id}"))?);
+        }
+    }
+    // NHI-P0-2: overlay any `LineageReason::Revocation` record from `agent_lineage`.
+    let lineage_revoked = lineage_revoked_keys_sqlite(conn, agent_id)?;
+    for row in &mut out {
+        if row.revoked_at.is_none()
+            && let Some((_, revoked_at)) =
+                lineage_revoked.iter().find(|(pk, _)| pk == &row.pubkey_b64)
+        {
+            row.revoked_at = Some(revoked_at.clone());
+        }
     }
     Ok(out)
+}
+
+/// NHI-P0-3 (#10830) — SQLite-backed history-aware verifying-key lookup:
+/// merges `agent_pubkey_history` (with `agent_lineage` revocations excluded)
+/// and on-disk active + archived `.pub.<ts>` keys.
+#[must_use]
+pub fn lookup_verifying_keys_at_sqlite(
+    conn: &Connection,
+    agent_id: &str,
+    at_ts: Option<i64>,
+) -> Vec<ed25519_dalek::VerifyingKey> {
+    let history = agent_pubkey_versions(conn, agent_id).ok();
+    crate::identity::verify::lookup_verifying_keys_at_with_history(
+        agent_id,
+        at_ts,
+        None,
+        history.as_deref(),
+    )
 }
 
 /// v1.0.0 #3464 — the key that was live for `agent_id` at `at_rfc3339`.
@@ -790,9 +956,11 @@ pub fn agent_pubkey_at(
     Ok(select_agent_pubkey_version_at(&versions, at_rfc3339)?.cloned())
 }
 
-/// Resolve skew-eligible keys for PERSISTED re-verification. History misses
-/// never fall through to the current flat key; only zero-history identities
-/// may use the legacy fallback. Live admission must call [`agent_pubkey`].
+/// Resolve skew-eligible non-revoked keys for PERSISTED re-verification,
+/// cross-checking `agent_lineage` for `LineageReason::Revocation` (NHI-P0-2).
+/// History misses never fall through to the current flat key; only
+/// zero-history identities may use the legacy fallback. Live admission must
+/// call [`agent_pubkey`].
 ///
 /// # Errors
 ///
@@ -804,20 +972,29 @@ pub fn agent_pubkey_for_attestation_at(
     at_rfc3339: &str,
 ) -> Result<AttestationPubkeyAt> {
     let title = crate::models::agent_registration_title(agent_id);
-    // History and flat fallback come from ONE SQLite statement snapshot. This
-    // function is also used on direct CLI connections without `SqliteStore`'s
-    // mutex, and may run inside an existing portability transaction, so neither
-    // two independent SELECTs nor an internally-started transaction is safe.
-    let mut statement = conn.prepare(
+    let with_rev = has_revocation_columns(conn);
+    let sql = if with_rev {
         "SELECT history.agent_id, history.version, history.pubkey_b64,
                 history.bind_authority, history.proof_nonce,
                 history.bound_at, history.superseded_at,
+                history.revoked_at, history.compromised_from,
                 (SELECT json_extract(metadata, '$.agent_pubkey')
                  FROM memories WHERE namespace = ?2 AND title = ?3 LIMIT 1)
          FROM (SELECT 1) AS snapshot
          LEFT JOIN agent_pubkey_history AS history ON history.agent_id = ?1
-         ORDER BY history.version",
-    )?;
+         ORDER BY history.version"
+    } else {
+        "SELECT history.agent_id, history.version, history.pubkey_b64,
+                history.bind_authority, history.proof_nonce,
+                history.bound_at, history.superseded_at,
+                NULL, NULL,
+                (SELECT json_extract(metadata, '$.agent_pubkey')
+                 FROM memories WHERE namespace = ?2 AND title = ?3 LIMIT 1)
+         FROM (SELECT 1) AS snapshot
+         LEFT JOIN agent_pubkey_history AS history ON history.agent_id = ?1
+         ORDER BY history.version"
+    };
+    let mut statement = conn.prepare(sql)?;
     let rows = statement.query_map(params![agent_id, AGENTS_NAMESPACE, title], |row| {
         let history_agent_id: Option<String> = row.get(0)?;
         let version = match history_agent_id {
@@ -829,10 +1006,12 @@ pub fn agent_pubkey_for_attestation_at(
                 proof_nonce: row.get(4)?,
                 bound_at: row.get(5)?,
                 superseded_at: row.get(6)?,
+                revoked_at: row.get(7)?,
+                compromised_from: row.get(8)?,
             }),
             None => None,
         };
-        Ok((version, row.get::<_, Option<String>>(7)?))
+        Ok((version, row.get::<_, Option<String>>(9)?))
     })?;
     let mut versions = Vec::new();
     let mut legacy_flat = None;
@@ -846,17 +1025,49 @@ pub fn agent_pubkey_for_attestation_at(
             versions.push(version);
         }
     }
+
+    // NHI-P0-2 (#10830) — cross-check `agent_lineage` for `LineageReason::Revocation`.
+    let lineage_revoked = lineage_revoked_keys_sqlite(conn, agent_id)?;
+    let mut revoked_pubkeys_b64: Vec<String> = Vec::new();
+    for (pk, revoked_at) in &lineage_revoked {
+        if !revoked_pubkeys_b64.contains(pk) {
+            revoked_pubkeys_b64.push(pk.clone());
+        }
+        for row in &mut versions {
+            if row.revoked_at.is_none() && &row.pubkey_b64 == pk {
+                row.revoked_at = Some(revoked_at.clone());
+            }
+        }
+    }
+
     if versions.is_empty() {
+        let candidate_pubkeys_b64: Vec<String> = legacy_flat
+            .into_iter()
+            .filter(|pk| {
+                let canon = crate::identity::keypair::canonical_public_base64(pk)
+                    .unwrap_or_else(|_| pk.clone());
+                !revoked_pubkeys_b64.contains(&canon)
+            })
+            .collect();
         return Ok(AttestationPubkeyAt {
-            candidate_pubkeys_b64: legacy_flat.into_iter().collect(),
+            candidate_pubkeys_b64,
             history_exists: false,
+            revoked_pubkeys_b64,
         });
     }
+    let selected = select_agent_pubkey_versions_with_revocations(&versions, at_rfc3339)?;
+    for row in selected.revoked_keys {
+        if !revoked_pubkeys_b64.contains(&row.pubkey_b64) {
+            revoked_pubkeys_b64.push(row.pubkey_b64.clone());
+        }
+    }
     Ok(AttestationPubkeyAt {
-        candidate_pubkeys_b64: select_agent_pubkey_versions_for_attestation(&versions, at_rfc3339)?
+        candidate_pubkeys_b64: selected
+            .active_candidates
             .into_iter()
             .map(|version| version.pubkey_b64.clone())
             .collect(),
         history_exists: true,
+        revoked_pubkeys_b64,
     })
 }

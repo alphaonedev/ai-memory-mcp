@@ -227,7 +227,28 @@ async fn http_metadata_update_does_not_downgrade_agent_attested_3015() {
     );
     let id = resp["id"].as_str().expect("id in response").to_string();
 
-    // A metadata-only update that does NOT re-supply attest_level.
+    // 1. #3015 guard: a no-op PUT that does NOT re-supply attest_level /
+    //    write_signature and does not alter any S3-P0-3 covered field must
+    //    preserve `agent_attested`.
+    let (nstatus, nresp) = put_update(&router, "ai:carol", &id, json!({ "metadata": {} })).await;
+    assert_eq!(
+        nstatus,
+        StatusCode::OK,
+        "no-op metadata update must 200; got {nresp}"
+    );
+    let conn = ai_memory::db::open(&db_path).expect("reopen for read");
+    let stored = ai_memory::db::get(&conn, &id).expect("get").expect("row");
+    assert_eq!(
+        stored.metadata["attest_level"].as_str(),
+        Some("agent_attested"),
+        "a no-op update omitting attest_level must preserve agent_attested (#3015); full metadata = {}",
+        stored.metadata
+    );
+
+    // 2. S3-P0-3 (#10830): an unsigned mutation to user metadata changes
+    //    `canonical_user_metadata_sha256`, which IS covered by SignableWrite v2,
+    //    so it MUST downgrade `agent_attested` -> `claimed` and strip the stale
+    //    `write_signature` while still landing the new metadata key.
     let (ustatus, uresp) = put_update(
         &router,
         "ai:carol",
@@ -241,14 +262,17 @@ async fn http_metadata_update_does_not_downgrade_agent_attested_3015() {
         "metadata update must 200; got {uresp}"
     );
 
-    let conn = ai_memory::db::open(&db_path).expect("reopen for read");
     let stored = ai_memory::db::get(&conn, &id).expect("get").expect("row");
     assert_eq!(
         stored.metadata["attest_level"].as_str(),
-        Some("agent_attested"),
-        "a subsequent metadata update must NOT downgrade agent_attested->claimed \
-         (preserve_update_provenance_keys, #3015); full metadata = {}",
+        Some("claimed"),
+        "S3-P0-3: an unsigned mutation to user metadata MUST downgrade agent_attested->claimed; \
+         full metadata = {}",
         stored.metadata
+    );
+    assert!(
+        stored.metadata.get("write_signature").is_none(),
+        "S3-P0-3: stale write_signature must be stripped when user metadata is mutated"
     );
     assert_eq!(
         stored.metadata.get("note").and_then(Value::as_str),

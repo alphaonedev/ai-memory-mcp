@@ -335,19 +335,43 @@ pub fn load_local_signing_key(node_id: &str) -> Option<SigningKey> {
     kp.private
 }
 
-/// Fail-closed verification of a [`SignedRewindIntent`] against enrolled keys.
+/// Fail-closed verification of a [`SignedRewindIntent`] against enrolled +
+/// historical verifying keys (NHI-P0-3: key rotation must not invalidate
+/// historical rewind intents).
 ///
 /// # Errors
 ///
 /// Returns [`RewindIntentError`] if any field is invalid, no enrolled key
 /// exists for `signer_key_id`, or the Ed25519 signature fails verification.
 pub fn verify_rewind_intent(intent: &SignedRewindIntent) -> Result<(), RewindIntentError> {
-    let Some(vk) = resolve_trusted_verifying_key(&intent.signer_key_id) else {
+    let id = intent.signer_key_id.trim();
+    if id.is_empty() {
+        return Err(RewindIntentError::InvalidField {
+            reason: "signer_key_id must not be empty".to_string(),
+        });
+    }
+    let at_ts = crate::identity::verify::parse_rfc3339_unix_secs(&intent.issued_at);
+    let mut keys = crate::identity::verify::lookup_verifying_keys_at(id, at_ts);
+    if keys.is_empty()
+        && let Some(vk) = resolve_trusted_verifying_key(id)
+    {
+        keys.push(vk);
+    }
+    if keys.is_empty() {
         return Err(RewindIntentError::UntrustedSigner {
             signer_key_id: intent.signer_key_id.clone(),
         });
-    };
-    intent.verify_with_key(&vk)
+    }
+    let mut last_err = None;
+    for vk in &keys {
+        match intent.verify_with_key(vk) {
+            Ok(()) => return Ok(()),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or(RewindIntentError::UntrustedSigner {
+        signer_key_id: intent.signer_key_id.clone(),
+    }))
 }
 
 /// Fail-closed verification of a [`SignedFleetRecordStop`] against enrolled keys.

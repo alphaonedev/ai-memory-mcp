@@ -4,8 +4,8 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 
 use super::canonical::{
-    SIGNED_EVENT_ROW_COLUMNS, SignedEvent, daemon_row_signing_input, genesis_db_id, hex_lower,
-    read_chain_head, read_signed_event_row,
+    SIGNED_EVENT_ROW_COLUMNS, SignedEvent, chain_hash_v2_enabled, daemon_row_signing_input,
+    daemon_row_signing_input_v2, genesis_db_id, hex_lower, read_chain_head, read_signed_event_row,
 };
 use super::chain_verify::verify_chain;
 use super::legacy_cutoff::{self, LEGACY_CUTOFF_EVENT_TYPE, LegacyCutoffResolver};
@@ -487,10 +487,13 @@ fn mint_legacy_cutoff_in_tx(
     };
     row.payload_hash = payload_hash;
     row.prev_hash = last_hash;
-    let Some((sig, _)) = daemon_signer::sign(
-        daemon_signer::DaemonDomain::LegacyCutoff,
-        &daemon_row_signing_input(&row),
-    ) else {
+    let sig_input = if chain_hash_v2_enabled() {
+        daemon_row_signing_input_v2(&row)
+    } else {
+        daemon_row_signing_input(&row)
+    };
+    let Some((sig, _)) = daemon_signer::sign(daemon_signer::DaemonDomain::LegacyCutoff, &sig_input)
+    else {
         return Ok(Err(LegacyCutoffMintRefusal::NoDaemonKey));
     };
     row.signature = Some(sig);

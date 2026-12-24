@@ -171,29 +171,65 @@ impl PostgresStore {
             false,
         )
         .await?;
-        let current_row: Option<(
-            i64,
-            String,
-            String,
-            String,
-            String,
-            serde_json::Value,
-            String,
-        )> = sqlx::query_as(
+        let current_row = sqlx::query(
             // #4034 — FOR UPDATE: the merge below is composed from this read,
             // so the row is held until commit (the owner gate may be bypassed).
-            "SELECT version, namespace, tier, title, memory_kind, metadata, content \
-                 FROM memories WHERE id = $1 FOR UPDATE",
+            "SELECT version, namespace, tier, title, memory_kind, metadata, content, \
+                    priority, confidence, tags, expires_at, source_uri, valid_from, \
+                    valid_until, lifecycle_state \
+             FROM memories WHERE id = $1 FOR UPDATE",
         )
         .bind(id)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| to_store_err("read memories row for update gate", e))?;
-        let Some((current, cur_ns, cur_tier, cur_title, cur_kind, cur_meta, cur_content)) =
-            current_row
-        else {
+        let Some(row) = current_row else {
             return Err(StoreError::NotFound { id: id.to_string() });
         };
+        let current: i64 = row
+            .try_get("version")
+            .map_err(|e| to_store_err("read version", e))?;
+        let cur_ns: String = row
+            .try_get("namespace")
+            .map_err(|e| to_store_err("read namespace", e))?;
+        let cur_tier: String = row
+            .try_get("tier")
+            .map_err(|e| to_store_err("read tier", e))?;
+        let cur_title: String = row
+            .try_get("title")
+            .map_err(|e| to_store_err("read title", e))?;
+        let cur_kind: String = row
+            .try_get("memory_kind")
+            .map_err(|e| to_store_err("read memory_kind", e))?;
+        let cur_meta: serde_json::Value = row
+            .try_get("metadata")
+            .map_err(|e| to_store_err("read metadata", e))?;
+        let cur_content: String = row
+            .try_get("content")
+            .map_err(|e| to_store_err("read content", e))?;
+        let cur_priority: i32 = row
+            .try_get("priority")
+            .map_err(|e| to_store_err("read priority", e))?;
+        let cur_confidence: f64 = row
+            .try_get("confidence")
+            .map_err(|e| to_store_err("read confidence", e))?;
+        let cur_tags_json: serde_json::Value = row
+            .try_get("tags")
+            .map_err(|e| to_store_err("read tags", e))?;
+        let cur_tags: Vec<String> = serde_json::from_value(cur_tags_json).unwrap_or_default();
+        let cur_expires_at: Option<String> = row
+            .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("expires_at")
+            .ok()
+            .flatten()
+            .map(ai_memory_core::validate::render_canonical_utc);
+        let cur_source_uri: Option<String> = row.try_get("source_uri").ok().flatten();
+        let cur_valid_from: Option<String> = row.try_get("valid_from").ok().flatten();
+        let cur_valid_until: Option<String> = row.try_get("valid_until").ok().flatten();
+        let cur_lifecycle: String = row.try_get("lifecycle_state").unwrap_or_else(|_| {
+            ai_memory_core::models::LifecycleState::Open
+                .as_str()
+                .to_string()
+        });
         // #1823 G6 — capture the COW SUPERSEDE leaf's identity fields now,
         // before the governance builder below consumes `cur_meta` / `cur_ns`.
         let leaf_agent_id = cur_meta
@@ -234,14 +270,39 @@ impl PostgresStore {
                 .as_deref()
                 .is_some_and(|c| c != cur_content.as_str());
 
-        // #3420 (security-high) — decide the attestation this row is ENTITLED
-        // to, BEFORE the governance builder consumes `cur_meta` / `cur_ns` /
-        // `cur_title`. `title` / `content` / `namespace` all sit INSIDE the
-        // signed `SignableWrite` envelope, while #3015 preserves
-        // `metadata.attest_level` / `metadata.write_signature` across the
-        // patch — so an unreconciled update persisted `agent_attested` beside a
-        // signature that can never again be re-derived from the row. The
-        // decision is the SAME shared funnel the sqlite twin uses.
+        // #3420 / S3-P0-3 (#10830) — decide the attestation this row is ENTITLED
+        // to across ALL covered security-critical attributes BEFORE the
+        // governance builder consumes `cur_meta` / `cur_ns` / `cur_title`.
+        let existing_tier = Tier::from_str(&cur_tier).unwrap_or(Tier::Long);
+        let effective_tier = match (patch.tier.as_ref(), existing_tier) {
+            (Some(_), Tier::Long) => Tier::Long,
+            (Some(Tier::Short), Tier::Mid) => Tier::Mid,
+            (Some(req), _) => req.clone(),
+            (None, existing) => existing,
+        };
+        let attest_post_merge = patch.metadata.clone().unwrap_or_else(|| cur_meta.clone());
+        let after_tags = patch.tags.as_deref().unwrap_or(cur_tags.as_slice());
+        let after_priority = patch.priority.unwrap_or(cur_priority);
+        let after_confidence = patch.confidence.unwrap_or(cur_confidence);
+        let after_expires_at: Option<String> = if matches!(effective_tier, Tier::Long) {
+            None
+        } else {
+            match patch.expires_at.as_deref() {
+                Some("" | "null") => None,
+                Some(v) => ai_memory_core::validate::canonical_valid_time_opt(Some(v)),
+                None => cur_expires_at.clone(),
+            }
+        };
+        let after_source_uri = patch.source_uri.as_deref().or(cur_source_uri.as_deref());
+        let after_valid_until_canon =
+            ai_memory_core::validate::canonical_valid_time_opt(patch.valid_until.as_deref());
+        let after_valid_until = after_valid_until_canon
+            .as_deref()
+            .or(cur_valid_until.as_deref());
+        let after_lifecycle: &str = match lifecycle_target {
+            Some(ref s) => s.as_str(),
+            None => cur_lifecycle.as_str(),
+        };
         let attest_entitled = ai_memory_security::identity::attest::entitled_update_attestation(
             &cur_meta,
             ai_memory_security::identity::attest::SignedEnvelopeFields {
@@ -251,6 +312,20 @@ impl PostgresStore {
                 kind: &cur_kind,
                 created_at: PG_CREATED_AT_NOT_PATCHABLE,
                 content: &cur_content,
+                scope: cur_meta.get("scope").and_then(serde_json::Value::as_str),
+                tier: cur_tier.as_str(),
+                priority: cur_priority,
+                confidence_bits: ai_memory_security::identity::sign::canonical_confidence_bits(
+                    cur_confidence,
+                ),
+                tags: &cur_tags,
+                user_metadata_sha256:
+                    ai_memory_security::identity::sign::canonical_user_metadata_sha256(&cur_meta),
+                expires_at: cur_expires_at.as_deref(),
+                source_uri: cur_source_uri.as_deref(),
+                valid_from: cur_valid_from.as_deref(),
+                valid_until: cur_valid_until.as_deref(),
+                lifecycle_state: cur_lifecycle.as_str(),
             },
             ai_memory_security::identity::attest::SignedEnvelopeFields {
                 agent_id: leaf_agent_id.as_deref().unwrap_or(""),
@@ -259,13 +334,26 @@ impl PostgresStore {
                 kind: &cur_kind,
                 created_at: PG_CREATED_AT_NOT_PATCHABLE,
                 content: patch.content.as_deref().unwrap_or(cur_content.as_str()),
+                scope: attest_post_merge
+                    .get("scope")
+                    .and_then(serde_json::Value::as_str),
+                tier: effective_tier.as_str(),
+                priority: after_priority,
+                confidence_bits: ai_memory_security::identity::sign::canonical_confidence_bits(
+                    after_confidence,
+                ),
+                tags: after_tags,
+                user_metadata_sha256:
+                    ai_memory_security::identity::sign::canonical_user_metadata_sha256(
+                        &attest_post_merge,
+                    ),
+                expires_at: after_expires_at.as_deref(),
+                source_uri: after_source_uri,
+                valid_from: cur_valid_from.as_deref(),
+                valid_until: after_valid_until,
+                lifecycle_state: after_lifecycle,
             },
         );
-        // The blob the SQL `metadata` CASE below will land is exactly
-        // `patch.metadata` when supplied (with only the reserved provenance
-        // keys overlaid — the attestation keys are NOT in that reserved set)
-        // and the stored blob otherwise; that is precisely `governed.metadata`.
-        let attest_post_merge = patch.metadata.clone().unwrap_or_else(|| cur_meta.clone());
         let attest_needs_reconcile =
             ai_memory_security::identity::attest::apply_entitled_attestation(
                 &attest_post_merge,
@@ -274,17 +362,6 @@ impl PostgresStore {
             .is_some();
         let attest_downgrade = attest_entitled.is_downgrade_from(&cur_meta);
 
-        // #1451 — consult GOVERNANCE_PRE_WRITE on the post-merge row.
-        // Mirror the SQLite tier-downgrade protection so the gate sees
-        // the tier that will actually be written (Long never downgrades;
-        // Mid never downgrades to Short).
-        let existing_tier = Tier::from_str(&cur_tier).unwrap_or(Tier::Long);
-        let effective_tier = match (patch.tier.as_ref(), existing_tier) {
-            (Some(_), Tier::Long) => Tier::Long,
-            (Some(Tier::Short), Tier::Mid) => Tier::Mid,
-            (Some(req), _) => req.clone(),
-            (None, existing) => existing,
-        };
         let governed = Memory {
             namespace: patch.namespace.clone().unwrap_or(cur_ns),
             tier: effective_tier,

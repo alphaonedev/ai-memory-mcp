@@ -520,32 +520,36 @@ impl PostgresStore {
 
         let verified = if signature_present {
             let observed = obs.as_deref().unwrap_or("");
-            match ai_memory_security::identity::verify::lookup_peer_public_key(observed) {
-                None => {
-                    findings.push(format!(
-                        "signature present but no enrolled public key for observed_by={observed}"
-                    ));
-                    false
-                }
-                Some(pubkey) => {
-                    let signable = ai_memory_security::identity::sign::SignableLink {
-                        src_id: &src,
-                        dst_id: &tgt,
-                        relation: &rel,
-                        observed_by: obs.as_deref(),
-                        created_at: Some(ca_str.as_str()),
-                        valid_from: vf_str.as_deref(),
-                        valid_until: vu_str.as_deref(),
-                    };
-                    let sig_bytes = sig.as_deref().unwrap_or(&[]);
-                    match ai_memory_security::identity::verify::verify(
-                        &pubkey, &signable, sig_bytes,
-                    ) {
-                        Ok(()) => true,
-                        Err(e) => {
-                            findings.push(ai_memory_core::errors::msg::signature_verify_failed(e));
-                            false
-                        }
+            let history = self.agent_pubkey_versions_inner(observed).await.ok();
+            let keys = ai_memory_security::identity::verify::lookup_verifying_keys_at_with_history(
+                observed,
+                Some(ca.timestamp()),
+                None,
+                history.as_deref(),
+            );
+            if keys.is_empty() {
+                findings.push(format!(
+                    "signature present but no enrolled public key for observed_by={observed}"
+                ));
+                false
+            } else {
+                let signable = ai_memory_security::identity::sign::SignableLink {
+                    src_id: &src,
+                    dst_id: &tgt,
+                    relation: &rel,
+                    observed_by: obs.as_deref(),
+                    created_at: Some(ca_str.as_str()),
+                    valid_from: vf_str.as_deref(),
+                    valid_until: vu_str.as_deref(),
+                };
+                let sig_bytes = sig.as_deref().unwrap_or(&[]);
+                match ai_memory_security::identity::verify::verify_link_with_any_key(
+                    &keys, &signable, sig_bytes,
+                ) {
+                    Ok(_) => true,
+                    Err(e) => {
+                        findings.push(ai_memory_core::errors::msg::signature_verify_failed(e));
+                        false
                     }
                 }
             }

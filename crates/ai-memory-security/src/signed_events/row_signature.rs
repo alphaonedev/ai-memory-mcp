@@ -454,7 +454,9 @@ fn classify_daemon_row(
             let form = daemon_signature_form(vk, event);
             let in_prefix = event.sequence >= 1 && event.sequence <= cutoff.sequence();
             match form {
-                DaemonForm::EventRowTagged if event.event_type != LEGACY_CUTOFF_EVENT_TYPE => {
+                DaemonForm::EventRowV2Tagged | DaemonForm::EventRowTagged
+                    if event.event_type != LEGACY_CUTOFF_EVENT_TYPE =>
+                {
                     RowSignatureVerdict::Verified
                 }
                 DaemonForm::CutoffTagged if cutoff.row_sequence() == Some(event.sequence) => {

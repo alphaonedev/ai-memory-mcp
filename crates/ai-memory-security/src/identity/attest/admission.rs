@@ -199,18 +199,10 @@ pub async fn admit_attested_write_async<S: AsyncAttestedWriteLedger + ?Sized>(
 // #3420 — attestation reconciliation across an UPDATE
 // ---------------------------------------------------------------------------
 
-/// #3420 — the exact field set the signed [`SignableWrite`] envelope commits
-/// to, captured BEFORE and AFTER an update so a funnel can decide whether a
-/// carried `write_signature` can still be re-derived from the row it now
-/// describes.
-///
-/// The envelope commits to
-/// `agent_id + namespace + title + kind + created_at + sha256(content)`
-/// (see [`sign_memory_write`] / [`resolve_write_attest_level`]);
-/// `content` is compared verbatim here rather than by digest because equal
-/// bytes trivially imply an equal digest and an unequal one is what matters.
-/// Every update funnel supplies both snapshots so no site can silently forget
-/// a field the envelope covers.
+/// #3420 / S3-P0-3 (#10830) — the exact field set the signed `SignableWrite`
+/// v2 envelope commits to, captured BEFORE and AFTER an update so every update
+/// funnel invalidates any carried `write_signature` when ANY security-critical
+/// attribute is mutated without re-signing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignedEnvelopeFields<'a> {
     /// `metadata.agent_id` — the row's immutable author.
@@ -225,6 +217,59 @@ pub struct SignedEnvelopeFields<'a> {
     pub created_at: &'a str,
     /// The row's persisted content bytes.
     pub content: &'a str,
+    /// S3-P0-3: `metadata.scope`.
+    pub scope: Option<&'a str>,
+    /// S3-P0-3: [`crate::models::Tier::as_str`].
+    pub tier: &'a str,
+    /// S3-P0-3: priority.
+    pub priority: i32,
+    /// S3-P0-3: canonical IEEE-754 confidence bits.
+    pub confidence_bits: u64,
+    /// S3-P0-3: tag list.
+    pub tags: &'a [String],
+    /// S3-P0-3: SHA-256 of canonical user metadata (including `scope`).
+    pub user_metadata_sha256: [u8; 32],
+    /// S3-P0-3: expiry timestamp.
+    pub expires_at: Option<&'a str>,
+    /// S3-P0-3: source URI.
+    pub source_uri: Option<&'a str>,
+    /// S3-P0-3: temporal validity start.
+    pub valid_from: Option<&'a str>,
+    /// S3-P0-3: temporal validity end.
+    pub valid_until: Option<&'a str>,
+    /// S3-P0-3: [`crate::models::LifecycleState::as_str`].
+    pub lifecycle_state: &'a str,
+}
+
+impl<'a> SignedEnvelopeFields<'a> {
+    /// Capture every covered security-critical attribute from a [`crate::models::Memory`].
+    #[must_use]
+    pub fn from_memory(mem: &'a crate::models::Memory, agent_id: &'a str) -> Self {
+        Self {
+            agent_id,
+            namespace: &mem.namespace,
+            title: &mem.title,
+            kind: mem.memory_kind.as_str(),
+            created_at: &mem.created_at,
+            content: &mem.content,
+            scope: mem
+                .metadata
+                .get("scope")
+                .and_then(serde_json::Value::as_str),
+            tier: mem.tier.as_str(),
+            priority: mem.priority,
+            confidence_bits: crate::identity::sign::canonical_confidence_bits(mem.confidence),
+            tags: &mem.tags,
+            user_metadata_sha256: crate::identity::sign::canonical_user_metadata_sha256(
+                &mem.metadata,
+            ),
+            expires_at: mem.expires_at.as_deref(),
+            source_uri: mem.source_uri.as_deref(),
+            valid_from: mem.valid_from.as_deref(),
+            valid_until: mem.valid_until.as_deref(),
+            lifecycle_state: mem.lifecycle_state.as_str(),
+        }
+    }
 }
 
 /// #3420 — the attestation an updated row is ENTITLED to carry.

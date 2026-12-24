@@ -129,13 +129,14 @@ pub fn handle_checkpoint_resolve(
             ..stored.clone()
         };
         let signable = crate::checkpoints::resolution_signable(&synthetic);
-        let enrolled = crate::identity::verify::lookup_peer_public_key(resolved_by);
+        let enrolled =
+            crate::db::lookup_verifying_keys_at_sqlite(conn, resolved_by, Some(signed_at));
         // Reuse the federation receive verdict fn VERBATIM. `require_sig = true`:
         // the gate is engaged, so an absent signature fails closed to Unsigned.
-        match crate::federation::receive_auth::authorize_remote_checkpoint_resolution(
+        match crate::federation::receive_auth::authorize_remote_checkpoint_resolution_any(
             &signable,
             &presented_sig,
-            enrolled.as_ref(),
+            &enrolled,
             true,
         ) {
             // v1.0.0 #3164 (ERRORS-09) — the verdict CARRIES the verifying key

@@ -129,8 +129,9 @@ pub use fs_ops::{
 };
 use store::read_private_key_file;
 pub use store::{
-    AgentKeypair, RotateOutcome, encode_public_base64, generate, list, load, load_public,
-    public_key_bound_at, read_raw_key_file, rotate, rotate_with_succession, save, save_public_only,
+    AgentKeypair, RotateOutcome, encode_public_base64, generate, list, load,
+    load_archived_public_keys, load_public, public_key_bound_at, read_raw_key_file, rotate,
+    rotate_with_succession, save, save_public_only,
 };
 
 pub use crate::models::pubkey::decode_public_base64;

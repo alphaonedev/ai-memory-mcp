@@ -30,7 +30,8 @@ use ed25519_dalek::VerifyingKey;
 use sha2::{Digest, Sha256};
 
 use super::canonical::{
-    SignedEvent, canonical_chain_bytes, daemon_row_signing_input, signing_input_bytes,
+    SignedEvent, canonical_chain_bytes, canonical_chain_bytes_v2, chain_hash_v2_enabled,
+    daemon_row_signing_input, daemon_row_signing_input_v2, signing_input_bytes,
 };
 use crate::governance::daemon_signer::{self, DaemonDomain};
 
@@ -123,20 +124,30 @@ fn len_prefix(len: usize) -> [u8; 8] {
     u64::try_from(len).unwrap_or(u64::MAX).to_be_bytes()
 }
 
-/// #10074 — the exact bytes the daemon key signs for a `signed_events` row:
+/// #10074 — the exact bytes the daemon key signs for a v1 `signed_events` row:
 /// the `DaemonDomain::EventRow` tag, then [`daemon_row_signing_input`].
-/// Public so an external auditor can recompute and re-verify a row.
+/// Public so an external auditor can recompute and re-verify a v1 row.
 #[must_use]
 pub fn daemon_row_signing_preimage(event: &SignedEvent) -> Vec<u8> {
     daemon_signer::preimage(DaemonDomain::EventRow, &daemon_row_signing_input(event))
 }
 
-/// #10074 — which single form a daemon signature verifies under. The forms are
-/// tested in a fixed order and the first match wins, so a verdict always names
-/// exactly one preimage (no accept-either).
+/// S3-P0-1 (#10830) — the exact bytes the daemon key signs for a transitive v2
+/// `signed_events` row: the `DaemonDomain::EventRow` tag, then
+/// [`daemon_row_signing_input_v2`] (which commits to `prev_hash`).
+#[must_use]
+pub fn daemon_row_signing_preimage_v2(event: &SignedEvent) -> Vec<u8> {
+    daemon_signer::preimage(DaemonDomain::EventRow, &daemon_row_signing_input_v2(event))
+}
+
+/// #10074 / S3-P0-1 — which single form a daemon signature verifies under. The
+/// forms are tested in a fixed order and the first match wins, so a verdict
+/// always names exactly one preimage (no accept-either).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DaemonForm {
-    /// `EventRow tag || daemon_row_signing_input` — the only current form.
+    /// S3-P0-1: `EventRow tag || daemon_row_signing_input_v2` (commits to `prev_hash`).
+    EventRowV2Tagged,
+    /// `EventRow tag || daemon_row_signing_input` — v1 tagged form (rolling-upgrade compat).
     EventRowTagged,
     /// Untagged `daemon_row_signing_input` (#1925 legacy).
     LegacyIdentity,
@@ -164,15 +175,28 @@ pub(crate) fn daemon_signature_form(vk: &VerifyingKey, event: &SignedEvent) -> D
     else {
         return DaemonForm::NoMatch;
     };
+    let id_input_v2 = daemon_row_signing_input_v2(event);
     let id_input = daemon_row_signing_input(event);
     if event.event_type == LEGACY_CUTOFF_EVENT_TYPE {
-        // The cutoff row verifies under its own domain only.
-        return if daemon_signer::verify(vk, DaemonDomain::LegacyCutoff, &id_input, &sig.to_bytes())
-        {
+        // The cutoff row verifies under its own domain only (v2 or backward-compat v1).
+        return if daemon_signer::verify(
+            vk,
+            DaemonDomain::LegacyCutoff,
+            &id_input_v2,
+            &sig.to_bytes(),
+        ) || daemon_signer::verify(
+            vk,
+            DaemonDomain::LegacyCutoff,
+            &id_input,
+            &sig.to_bytes(),
+        ) {
             DaemonForm::CutoffTagged
         } else {
             DaemonForm::NoMatch
         };
+    }
+    if daemon_signer::verify(vk, DaemonDomain::EventRow, &id_input_v2, &sig.to_bytes()) {
+        return DaemonForm::EventRowV2Tagged;
     }
     if daemon_signer::verify(vk, DaemonDomain::EventRow, &id_input, &sig.to_bytes()) {
         return DaemonForm::EventRowTagged;
@@ -227,7 +251,7 @@ pub(crate) fn prefix_row_form(vk: &VerifyingKey, row: &SignedEvent) -> PrefixRow
         return PrefixRowForm::DaemonUnsigned;
     }
     match daemon_signature_form(vk, row) {
-        DaemonForm::EventRowTagged => PrefixRowForm::EventRowTagged,
+        DaemonForm::EventRowV2Tagged | DaemonForm::EventRowTagged => PrefixRowForm::EventRowTagged,
         DaemonForm::LegacyIdentity => PrefixRowForm::LegacyIdentity,
         DaemonForm::LegacyPayloadOnly => PrefixRowForm::LegacyPayloadOnly,
         DaemonForm::UntaggedForeign => PrefixRowForm::Foreign,
@@ -270,19 +294,33 @@ pub enum PrefixRefusal {
 pub(crate) struct CertifiedPrefix {
     cutoff_sequence: i64,
     legacy_end: i64,
-    last_hash: Vec<u8>,
-    prefix_digest: Vec<u8>,
+    last_hash_v1: Vec<u8>,
+    last_hash_v2: Vec<u8>,
+    prefix_digest_v1: Vec<u8>,
+    prefix_digest_v2: Vec<u8>,
     payload_only: u64,
     db_id: String,
 }
 
 impl CertifiedPrefix {
-    /// The cutoff row's `payload_hash` for this prefix.
-    fn payload_hash(&self) -> Vec<u8> {
+    /// The v1 cutoff row's `payload_hash` for this prefix.
+    fn payload_hash_v1(&self) -> Vec<u8> {
         legacy_cutoff_payload_hash(
             self.cutoff_sequence,
-            &self.last_hash,
-            &self.prefix_digest,
+            &self.last_hash_v1,
+            &self.prefix_digest_v1,
+            self.payload_only,
+            &self.db_id,
+        )
+    }
+
+    /// The v2 cutoff row's `payload_hash` for this prefix (commits to v2
+    /// transitive chain hashes).
+    fn payload_hash_v2(&self) -> Vec<u8> {
+        legacy_cutoff_payload_hash(
+            self.cutoff_sequence,
+            &self.last_hash_v2,
+            &self.prefix_digest_v2,
             self.payload_only,
             &self.db_id,
         )
@@ -301,10 +339,12 @@ pub struct LegacyCutoffResolver<'a> {
     cutoff_row: &'a SignedEvent,
     vk: Option<&'a VerifyingKey>,
     db_id: Option<&'a str>,
-    prefix: Sha256,
+    prefix_v1: Sha256,
+    prefix_v2: Sha256,
     expected_next: i64,
     payload_only: u64,
-    last_hash: Option<Vec<u8>>,
+    last_hash_v1: Option<Vec<u8>>,
+    last_hash_v2: Option<Vec<u8>>,
     legacy_end: i64,
     first_tagged: Option<i64>,
     refusal: Option<PrefixRefusal>,
@@ -318,16 +358,20 @@ impl<'a> LegacyCutoffResolver<'a> {
         vk: Option<&'a VerifyingKey>,
         db_id: Option<&'a str>,
     ) -> Self {
-        let mut prefix = Sha256::new();
-        prefix.update(LEGACY_CUTOFF_PREFIX_DOMAIN);
+        let mut prefix_v1 = Sha256::new();
+        prefix_v1.update(LEGACY_CUTOFF_PREFIX_DOMAIN);
+        let mut prefix_v2 = Sha256::new();
+        prefix_v2.update(LEGACY_CUTOFF_PREFIX_DOMAIN);
         Self {
             cutoff_row,
             vk,
             db_id,
-            prefix,
+            prefix_v1,
+            prefix_v2,
             expected_next: 1,
             payload_only: 0,
-            last_hash: None,
+            last_hash_v1: None,
+            last_hash_v2: None,
             legacy_end: 0,
             first_tagged: None,
             refusal: None,
@@ -377,9 +421,12 @@ impl<'a> LegacyCutoffResolver<'a> {
             self.refusal = refusal;
             return;
         }
-        let hash = Sha256::digest(canonical_chain_bytes(row)).to_vec();
-        self.prefix.update(&hash);
-        self.last_hash = Some(hash);
+        let hash_v1 = Sha256::digest(canonical_chain_bytes(row)).to_vec();
+        self.prefix_v1.update(&hash_v1);
+        self.last_hash_v1 = Some(hash_v1);
+        let hash_v2 = Sha256::digest(canonical_chain_bytes_v2(row)).to_vec();
+        self.prefix_v2.update(&hash_v2);
+        self.last_hash_v2 = Some(hash_v2);
         self.expected_next = self.expected_next.saturating_add(1);
     }
 
@@ -394,15 +441,18 @@ impl<'a> LegacyCutoffResolver<'a> {
             return Err(PrefixRefusal::NoVerifier);
         }
         let db_id = self.db_id.ok_or(PrefixRefusal::NoDatabaseIdentity)?;
-        let last_hash = self.last_hash.ok_or(PrefixRefusal::EmptyPrefix)?;
+        let last_hash_v1 = self.last_hash_v1.ok_or(PrefixRefusal::EmptyPrefix)?;
+        let last_hash_v2 = self.last_hash_v2.ok_or(PrefixRefusal::EmptyPrefix)?;
         if self.expected_next != self.cutoff_row.sequence {
             return Err(PrefixRefusal::ChainBreak(self.expected_next));
         }
         Ok(CertifiedPrefix {
             cutoff_sequence: self.cutoff_row.sequence.saturating_sub(1),
             legacy_end: self.legacy_end,
-            last_hash,
-            prefix_digest: self.prefix.finalize().to_vec(),
+            last_hash_v1,
+            last_hash_v2,
+            prefix_digest_v1: self.prefix_v1.finalize().to_vec(),
+            prefix_digest_v2: self.prefix_v2.finalize().to_vec(),
             payload_only: self.payload_only,
             db_id: db_id.to_owned(),
         })
@@ -422,11 +472,14 @@ impl<'a> LegacyCutoffResolver<'a> {
             || c.event_type != LEGACY_CUTOFF_EVENT_TYPE
             || c.attest_level != crate::models::AttestLevel::DaemonSigned.as_str()
             || c.cause_hash.is_some()
-            || c.prev_hash.as_slice() != prefix.last_hash.as_slice()
         {
             return LegacyCutoff::none();
         }
-        if c.payload_hash != prefix.payload_hash() {
+        let matches_v2 = c.prev_hash.as_slice() == prefix.last_hash_v2.as_slice()
+            && c.payload_hash == prefix.payload_hash_v2();
+        let matches_v1 = c.prev_hash.as_slice() == prefix.last_hash_v1.as_slice()
+            && c.payload_hash == prefix.payload_hash_v1();
+        if !matches_v2 && !matches_v1 {
             return LegacyCutoff::none();
         }
         if daemon_signature_form(vk, c) != DaemonForm::CutoffTagged {
@@ -443,8 +496,13 @@ impl<'a> LegacyCutoffResolver<'a> {
     /// the exact reason the prefix cannot be certified.
     pub fn mint_payload_hash(self) -> Result<(Vec<u8>, Vec<u8>), PrefixRefusal> {
         let prefix = self.certify()?;
-        let ph = prefix.payload_hash();
-        Ok((ph, prefix.last_hash))
+        if chain_hash_v2_enabled() {
+            let ph = prefix.payload_hash_v2();
+            Ok((ph, prefix.last_hash_v2))
+        } else {
+            let ph = prefix.payload_hash_v1();
+            Ok((ph, prefix.last_hash_v1))
+        }
     }
 }
 

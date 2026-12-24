@@ -213,7 +213,8 @@ pub(super) fn apply_inbound_coordination(
         let enrolled = op
             .claimed_by
             .as_deref()
-            .and_then(crate::identity::verify::lookup_peer_public_key);
+            .map(|a| crate::db::lookup_verifying_keys_at_sqlite(conn, a, Some(op.updated_at)))
+            .unwrap_or_default();
         let lease_holder = crate::actions::lease_get(conn, &op.action_id)
             .ok()
             .flatten()
@@ -227,10 +228,10 @@ pub(super) fn apply_inbound_coordination(
             nonce: &op.nonce,
             created_at: op.updated_at,
         };
-        match crate::federation::receive_auth::authorize_remote_transition(
+        match crate::federation::receive_auth::authorize_remote_transition_any(
             &signable,
             &op.signature,
-            enrolled.as_ref(),
+            &enrolled,
             lease_holder.as_deref(),
             require_tx_sig,
         ) {
@@ -377,12 +378,13 @@ pub(super) fn apply_inbound_coordination(
         let enrolled = cp
             .resolved_by
             .as_deref()
-            .and_then(crate::identity::verify::lookup_peer_public_key);
+            .map(|a| crate::db::lookup_verifying_keys_at_sqlite(conn, a, cp.resolved_at))
+            .unwrap_or_default();
         let signable = crate::checkpoints::resolution_signable(cp);
-        match crate::federation::receive_auth::authorize_remote_checkpoint_resolution(
+        match crate::federation::receive_auth::authorize_remote_checkpoint_resolution_any(
             &signable,
             &cp.signature,
-            enrolled.as_ref(),
+            &enrolled,
             require_checkpoint_sig,
         ) {
             // #3164 — `Accept(key)` is the authenticated verdict (the key that

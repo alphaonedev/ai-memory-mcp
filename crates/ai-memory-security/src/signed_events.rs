@@ -204,8 +204,9 @@ pub use audit_trail::{
     AuditTrailReport, SignatureCheck, compute_signature_verdict, verify_audit_trail,
 };
 pub use canonical::{
-    CHAIN_HEAD_SQL, GENESIS_ROW_SQL, SignedEvent, ZERO_HASH, canonical_chain_bytes,
-    compute_cause_hash, daemon_row_signing_input, db_id_from_genesis_parts, genesis_db_id,
+    CHAIN_HASH_V1_COMPAT_ENV, CHAIN_HEAD_SQL, GENESIS_ROW_SQL, SignedEvent, ZERO_HASH,
+    canonical_chain_bytes, canonical_chain_bytes_v2, chain_hash_v2_enabled, compute_cause_hash,
+    daemon_row_signing_input, daemon_row_signing_input_v2, db_id_from_genesis_parts, genesis_db_id,
     payload_hash, with_daemon_signature,
 };
 pub use canonical::{SIGNED_EVENTS_TRACE_TARGET, hex_lower, signing_input_bytes};
@@ -219,7 +220,7 @@ pub use cutoff_mint::{
 };
 pub use legacy_cutoff::{
     LEGACY_CUTOFF_EVENT_TYPE, LegacyCutoff, LegacyCutoffResolver, daemon_row_signing_preimage,
-    legacy_cutoff_payload_hash,
+    daemon_row_signing_preimage_v2, legacy_cutoff_payload_hash,
 };
 pub use row_signature::{
     AgentAttestation, RowSignatureVerdict, SignatureFailure, SignerIdentity, SkipReason,
@@ -229,8 +230,9 @@ pub use verdicts::{
     CHAIN_MEMORY_REVISIONS, CHAIN_SIGNED_EVENTS, CauseBinding, HeadHashCheck, RoleSeparationCheck,
     RollbackCheck, TruncationCheck, WITNESS_CHAIN_MEMORY_REVISIONS, WITNESS_CHAIN_SIGNED_EVENTS,
     WitnessCheck, compute_cause_binding_verdict, compute_head_hash_verdict,
-    compute_role_separation_verdict, compute_rollback_verdict, compute_witness_verdict,
-    exoneration_gated_head_hash, fold_head_hash_verdicts, verified_witness_dual_head,
+    compute_head_hash_verdict_v2, compute_role_separation_verdict, compute_rollback_verdict,
+    compute_witness_verdict, exoneration_gated_head_hash, fold_head_hash_verdicts,
+    verified_witness_dual_head,
 };
 pub use witness_emit::{force_emit_audit_head_witness, try_force_emit_audit_head_witness};
 
@@ -361,26 +363,26 @@ pub fn append_signed_event_no_tx(
     // untouched (their signatures carry a distinct role and MUST NOT be
     // replaced). #10074: the row signature is made under
     // `DaemonDomain::EventRow` and verifies under that one form only.
+    let use_v2 = chain_hash_v2_enabled();
     let signature: Option<Vec<u8>> = if event.attest_level
         == crate::models::AttestLevel::DaemonSigned.as_str()
         && event.signature.is_some()
     {
         let row_view = SignedEvent {
             sequence: next_seq,
+            prev_hash: prev_hash.to_vec(),
             ..event.clone()
         };
-        let input = daemon_row_signing_input(&row_view);
+        let input = if use_v2 {
+            daemon_row_signing_input_v2(&row_view)
+        } else {
+            daemon_row_signing_input(&row_view)
+        };
         match crate::governance::daemon_signer::sign(
             crate::governance::daemon_signer::DaemonDomain::EventRow,
             &input,
         ) {
             Some((sig, _)) => Some(sig),
-            // No daemon key installed at append time — keep the caller's
-            // signature verbatim. #10074: it was made under
-            // `DaemonDomain::EventPayload`, which no row verifier accepts, so
-            // such a row reads as a daemon-signature failure (fail closed).
-            // Vanishingly rare: a daemon-signed row implies the key existed
-            // when it was minted.
             None => event.signature.clone(),
         }
     } else {
@@ -432,14 +434,19 @@ pub fn append_signed_event_no_tx(
     // anchors every write path.
     let head_view = SignedEvent {
         sequence: next_seq,
+        prev_hash: prev_hash.to_vec(),
         // #1925 — anchor the STORED (re-signed) signature so the off-table
         // watermark matches what a verifier recomputes for the next row's
-        // prev_hash (canonical_chain_bytes commits the signature column).
+        // prev_hash (canonical_chain_bytes_v2 commits signature + prev_hash).
         signature: signature.clone(),
         ..event.clone()
     };
     let mut hasher = Sha256::new();
-    hasher.update(canonical_chain_bytes(&head_view));
+    if use_v2 {
+        hasher.update(canonical_chain_bytes_v2(&head_view));
+    } else {
+        hasher.update(canonical_chain_bytes(&head_view));
+    }
     let head_hash_hex = hex_lower(hasher.finalize().as_slice());
     // v1.0.0 #2955 — stamp this database's genesis-derived identity into the
     // shared on-host watermark so a restored / rotated / co-located sibling DB's
@@ -634,6 +641,21 @@ fn dirty_chain_summary(report: &AuditTrailReport) -> String {
     }
     if !report.sequence_gaps.is_empty() {
         parts.push(format!("sequence gaps {:?}", report.sequence_gaps));
+    }
+    if !report.signature_failures.is_empty() {
+        parts.push(format!(
+            "signature failures at sequence(s) {:?}",
+            report.signature_failures
+        ));
+    }
+    if !report.revisions_chain.is_clean() {
+        parts.push(format!(
+            "memory_revisions chain dirty (intact={}, first_break={:?}, gaps={:?}, sig_failures={:?})",
+            report.revisions_chain.chain_intact,
+            report.revisions_chain.first_break_sequence,
+            report.revisions_chain.sequence_gaps,
+            report.revisions_chain.signature_failures,
+        ));
     }
     if matches!(report.truncation, TruncationCheck::Detected { .. }) {
         parts.push(format!("tail truncation {:?}", report.truncation));

@@ -198,7 +198,9 @@ pub(super) fn verify_staged_revision_chain(conn: &Connection) -> Result<Option<S
     use sha2::{Digest, Sha256};
 
     let rows = crate::portability::read::read_all_memory_revisions(conn)?;
-    let mut expected_prev: [u8; 32] = crate::signed_events::ZERO_HASH;
+    let mut expected_prev_v2: [u8; 32] = crate::signed_events::ZERO_HASH;
+    let mut expected_prev_v1: [u8; 32] = crate::signed_events::ZERO_HASH;
+    let mut seen_v2 = false;
     let mut prev_seq: i64 = 0;
     for row in &rows {
         let seq = row.sequence;
@@ -216,17 +218,34 @@ pub(super) fn verify_staged_revision_chain(conn: &Connection) -> Result<Option<S
                 row.leaf.id
             )));
         }
-        if row.prev_hash.as_slice() != expected_prev.as_slice() {
+        let link_ok = if row.prev_hash.len() != 32 {
+            false
+        } else if seq == 1 {
+            row.prev_hash.as_slice() == crate::signed_events::ZERO_HASH.as_slice()
+        } else if row.prev_hash.as_slice() == expected_prev_v2.as_slice() {
+            seen_v2 = true;
+            true
+        } else {
+            !seen_v2 && row.prev_hash.as_slice() == expected_prev_v1.as_slice()
+        };
+        if !link_ok {
             return Ok(Some(format!(
                 "broken prev_hash link at sequence {seq} (id {})",
                 row.leaf.id
             )));
         }
-        let mut hasher = Sha256::new();
-        hasher.update(crate::revisions::canonical_revision_chain_bytes(
+        let mut h2 = Sha256::new();
+        h2.update(crate::revisions::canonical_revision_chain_bytes_v2(
+            &row.leaf,
+            seq,
+            &row.prev_hash,
+        ));
+        expected_prev_v2.copy_from_slice(&h2.finalize());
+        let mut h1 = Sha256::new();
+        h1.update(crate::revisions::canonical_revision_chain_bytes(
             &row.leaf, seq,
         ));
-        expected_prev.copy_from_slice(&hasher.finalize());
+        expected_prev_v1.copy_from_slice(&h1.finalize());
         prev_seq = seq;
     }
     Ok(None)

@@ -575,3 +575,63 @@ fn redact_before_sign_is_noop_on_clean_content_1801() {
     assert_eq!(m.content, mem.content, "clean content is left untouched");
     assert_eq!(m.title, mem.title);
 }
+
+#[test]
+fn s3_p0_3_sign_memory_write_covers_all_security_attributes() {
+    let kp = keypair::generate("ai:alice").unwrap();
+    let mut base = make_memory("critical production decision");
+    base.metadata = serde_json::json!({"scope": "private", "policy": "strict"});
+    base.tags = vec!["prod".to_string()];
+    base.expires_at = Some("2026-12-31T00:00:00+00:00".to_string());
+    base.source_uri = Some("https://internal.example/doc/1".to_string());
+    base.valid_from = Some("2026-06-01T00:00:00+00:00".to_string());
+    base.valid_until = Some("2026-12-01T00:00:00+00:00".to_string());
+    let sig = sign_memory_write(&kp, &base, "ai:alice").unwrap();
+    let pk = kp.public_base64();
+
+    // Unmodified memory verifies cleanly.
+    assert_eq!(
+        resolve_write_attest_level(&base, "ai:alice", Some(&pk), Some(&sig), true).unwrap(),
+        AttestLevel::AgentAttested
+    );
+
+    // Mutating ANY of the 11 security-critical attributes MUST fail verification.
+    let mutations: [(&str, Box<dyn FnOnce(&mut Memory)>); 11] = [
+        (
+            "scope",
+            Box::new(|m| {
+                m.metadata["scope"] = serde_json::json!("global");
+            }),
+        ),
+        ("tier", Box::new(|m| m.tier = Tier::Long)),
+        ("priority", Box::new(|m| m.priority = 10)),
+        ("confidence", Box::new(|m| m.confidence = 0.25)),
+        ("tags", Box::new(|m| m.tags.push("injected".to_string()))),
+        (
+            "user_metadata",
+            Box::new(|m| {
+                m.metadata["policy"] = serde_json::json!("bypassed");
+            }),
+        ),
+        ("expires_at", Box::new(|m| m.expires_at = None)),
+        (
+            "source_uri",
+            Box::new(|m| m.source_uri = Some("https://evil.example/".to_string())),
+        ),
+        ("valid_from", Box::new(|m| m.valid_from = None)),
+        ("valid_until", Box::new(|m| m.valid_until = None)),
+        (
+            "lifecycle_state",
+            Box::new(|m| m.lifecycle_state = crate::models::LifecycleState::Quarantined),
+        ),
+    ];
+
+    for (label, mutate) in mutations {
+        let mut tampered = base.clone();
+        mutate(&mut tampered);
+        assert!(
+            resolve_write_attest_level(&tampered, "ai:alice", Some(&pk), Some(&sig), true).is_err(),
+            "S3-P0-3: mutating `{label}` must invalidate SignableWrite v2 signature"
+        );
+    }
+}

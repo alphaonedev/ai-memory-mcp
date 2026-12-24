@@ -164,16 +164,15 @@ pub(super) fn update_with_expected_version_gated(
         // are the same on both sides — passed explicitly so the envelope field set
         // is stated in full at the site.
         let existing_agent_id = metadata_agent_id_slot(&existing.metadata).unwrap_or("");
+        let after_source_uri = source_uri.or(existing.source_uri.as_deref());
+        let after_valid_until = valid_until.or(existing.valid_until.as_deref());
+        let after_lifecycle = existing.lifecycle_state.as_str();
         let attest_entitled = crate::identity::attest::entitled_update_attestation(
             &existing.metadata,
-            crate::identity::attest::SignedEnvelopeFields {
-                agent_id: existing_agent_id,
-                namespace: &existing.namespace,
-                title: &existing.title,
-                kind: existing.memory_kind.as_str(),
-                created_at: &existing.created_at,
-                content: &existing.content,
-            },
+            crate::identity::attest::SignedEnvelopeFields::from_memory(
+                &existing,
+                existing_agent_id,
+            ),
             crate::identity::attest::SignedEnvelopeFields {
                 agent_id: existing_agent_id,
                 namespace,
@@ -181,6 +180,19 @@ pub(super) fn update_with_expected_version_gated(
                 kind: existing.memory_kind.as_str(),
                 created_at: &existing.created_at,
                 content: new_content,
+                scope: metadata.get("scope").and_then(serde_json::Value::as_str),
+                tier: effective_tier.as_str(),
+                priority,
+                confidence_bits: crate::identity::sign::canonical_confidence_bits(confidence),
+                tags,
+                user_metadata_sha256: crate::identity::sign::canonical_user_metadata_sha256(
+                    metadata,
+                ),
+                expires_at,
+                source_uri: after_source_uri,
+                valid_from: existing.valid_from.as_deref(),
+                valid_until: after_valid_until,
+                lifecycle_state: after_lifecycle,
             },
         );
         let attest_reconciled =

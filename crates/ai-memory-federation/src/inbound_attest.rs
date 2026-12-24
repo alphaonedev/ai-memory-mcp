@@ -39,6 +39,7 @@ pub fn historical_author_key_or_warn<E: std::fmt::Display>(
             resolved.candidate_pubkeys_b64 =
                 resolve_author_bound_key(registry_key, attribute_agent)
                     .into_iter()
+                    .filter(|k| !resolved.revoked_pubkeys_b64.iter().any(|r| r == k))
                     .collect();
             Some(resolved)
         }
@@ -56,6 +57,7 @@ pub fn historical_author_key_or_warn<E: std::fmt::Display>(
             // silently downgrading it or consulting the key directory.
             Some(crate::storage::AttestationPubkeyAt {
                 candidate_pubkeys_b64: Vec::new(),
+                revoked_pubkeys_b64: Vec::new(),
                 history_exists: true,
             })
         }

@@ -196,31 +196,34 @@ pub(super) async fn apply_links(env: &PushEnv<'_>, counters: &mut PushCounters) 
         }
         let attest_level = match (link.signature.as_deref(), link.observed_by.as_deref()) {
             (Some(sig_bytes), Some(observed_by)) => {
-                match crate::identity::verify::lookup_peer_public_key(observed_by) {
-                    Some(pubkey) => {
-                        let signable = crate::identity::sign::SignableLink {
-                            src_id: &link.source_id,
-                            dst_id: &link.target_id,
-                            relation: link.relation.as_str(),
-                            observed_by: Some(observed_by),
-                            created_at: Some(link.created_at.as_str()),
-                            valid_from: link.valid_from.as_deref(),
-                            valid_until: link.valid_until.as_deref(),
-                        };
-                        match crate::identity::verify::verify(&pubkey, &signable, sig_bytes) {
-                            Ok(()) => crate::models::AttestLevel::PeerAttested.as_str(),
-                            Err(e) => {
-                                const M_G05A: &str = "sync_push: signature rejected for link";
-                                const M_G05B: &str = "from observed_by=";
-                                let (s, t, r) = (&link.source_id, &link.target_id, &link.relation);
-                                let o = observed_by;
-                                tracing::warn!("{M_G05A} ({s} -> {t} / {r}) {M_G05B}{o}: {e}");
-                                counters.skipped += 1;
-                                continue;
-                            }
+                let at_ts = crate::identity::verify::parse_rfc3339_unix_secs(&link.created_at);
+                let pubkeys = crate::identity::verify::lookup_verifying_keys_at(observed_by, at_ts);
+                if pubkeys.is_empty() {
+                    crate::models::AttestLevel::Unsigned.as_str()
+                } else {
+                    let signable = crate::identity::sign::SignableLink {
+                        src_id: &link.source_id,
+                        dst_id: &link.target_id,
+                        relation: link.relation.as_str(),
+                        observed_by: Some(observed_by),
+                        created_at: Some(link.created_at.as_str()),
+                        valid_from: link.valid_from.as_deref(),
+                        valid_until: link.valid_until.as_deref(),
+                    };
+                    match crate::identity::verify::verify_link_with_any_key(
+                        &pubkeys, &signable, sig_bytes,
+                    ) {
+                        Ok(_) => crate::models::AttestLevel::PeerAttested.as_str(),
+                        Err(e) => {
+                            const M_G05A: &str = "sync_push: signature rejected for link";
+                            const M_G05B: &str = "from observed_by=";
+                            let (s, t, r) = (&link.source_id, &link.target_id, &link.relation);
+                            let o = observed_by;
+                            tracing::warn!("{M_G05A} ({s} -> {t} / {r}) {M_G05B}{o}: {e}");
+                            counters.skipped += 1;
+                            continue;
                         }
                     }
-                    None => crate::models::AttestLevel::Unsigned.as_str(),
                 }
             }
             _ => crate::models::AttestLevel::Unsigned.as_str(),
@@ -472,7 +475,8 @@ pub(super) async fn apply_action_transitions(env: &PushEnv<'_>, counters: &mut P
         let enrolled = op
             .claimed_by
             .as_deref()
-            .and_then(crate::identity::verify::lookup_peer_public_key);
+            .map(|a| crate::identity::verify::lookup_verifying_keys_at(a, Some(op.updated_at)))
+            .unwrap_or_default();
         let lease_holder = env
             .app
             .store
@@ -490,10 +494,10 @@ pub(super) async fn apply_action_transitions(env: &PushEnv<'_>, counters: &mut P
             nonce: &op.nonce,
             created_at: op.updated_at,
         };
-        match crate::federation::receive_auth::authorize_remote_transition(
+        match crate::federation::receive_auth::authorize_remote_transition_any(
             &signable,
             &op.signature,
-            enrolled.as_ref(),
+            &enrolled,
             lease_holder.as_deref(),
             require_tx_sig,
         ) {

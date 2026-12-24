@@ -334,10 +334,15 @@ pub(crate) fn signal_author_authorized(
             return false;
         }
     }
-    // Layer 2 — opt-in strict author-signature against the enrolled key.
+    // Layer 2 — opt-in strict author-signature against the enrolled key
+    // (NHI-P0-3: history-aware lookup across active + archived keys).
     if require_signal_sig {
-        let verified = crate::identity::verify::lookup_peer_public_key(&sig.from_agent)
-            .is_some_and(|key| crate::signals::verify_with_key(sig, key.as_bytes()));
+        let verified = crate::identity::verify::lookup_verifying_keys_at(
+            &sig.from_agent,
+            Some(sig.created_at),
+        )
+        .iter()
+        .any(|key| crate::signals::verify_with_key(sig, key.as_bytes()));
         if !verified {
             tracing::warn!(
                 target: ATTESTATION_TRACE_TARGET,

@@ -205,46 +205,50 @@ pub fn handle_verify(
                     valid_from: record.valid_from.as_deref(),
                     valid_until: record.valid_until.as_deref(),
                 };
-                match crate::identity::verify::lookup_peer_public_key(observed_by) {
-                    Some(pubkey) => {
-                        let ok =
-                            crate::identity::verify::verify(&pubkey, &signable, sig_bytes).is_ok();
-                        if ok {
-                            // On a successful re-verify, prefer the stored
-                            // attest_level — it distinguishes self_signed
-                            // (this host wrote+signed) from peer_attested
-                            // (a peer signed and we accepted on inbound).
-                            // If the column drifted to None on a very old
-                            // row, fall back to PeerAttested (the only
-                            // attestation we can re-derive without
-                            // knowing whether the signing key is our own).
-                            let level = match stored_attest {
-                                crate::models::AttestLevel::Unsigned => {
-                                    crate::models::AttestLevel::PeerAttested
-                                }
-                                other => other,
-                            };
-                            (true, level)
-                        } else {
-                            // #3021 — a FORGED signature must NOT be relabelled
-                            // `unsigned`. Collapsing "signature present but
-                            // INVALID" into "never signed" ERASES the tamper
-                            // evidence: an auditor sweeping
-                            // `attest_level != 'unsigned'` for signed edges to
-                            // re-check would skip exactly the forged rows. Report
-                            // the STORED level (what the inbound path recorded)
-                            // alongside `signature_verified: false` — the same
-                            // posture the adjacent pubkey-not-found arm already
-                            // takes. `signed_by` / `signed_at` stay `null`
-                            // because nothing was proven.
-                            (false, stored_attest)
-                        }
-                    }
-                    None => {
-                        // Signature is present but we can't look up the
-                        // pubkey on this host — surface as not-verified.
-                        // Keep the stored attest_level so callers can see
-                        // what the inbound path originally decided.
+                let at_ts = record
+                    .created_at
+                    .as_deref()
+                    .and_then(crate::identity::verify::parse_rfc3339_unix_secs);
+                let pubkeys = db::lookup_verifying_keys_at_sqlite(conn, observed_by, at_ts);
+                if pubkeys.is_empty() {
+                    // Signature is present but we can't look up the
+                    // pubkey on this host — surface as not-verified.
+                    // Keep the stored attest_level so callers can see
+                    // what the inbound path originally decided.
+                    (false, stored_attest)
+                } else {
+                    let ok = crate::identity::verify::verify_link_with_any_key(
+                        &pubkeys, &signable, sig_bytes,
+                    )
+                    .is_ok();
+                    if ok {
+                        // On a successful re-verify, prefer the stored
+                        // attest_level — it distinguishes self_signed
+                        // (this host wrote+signed) from peer_attested
+                        // (a peer signed and we accepted on inbound).
+                        // If the column drifted to None on a very old
+                        // row, fall back to PeerAttested (the only
+                        // attestation we can re-derive without
+                        // knowing whether the signing key is our own).
+                        let level = match stored_attest {
+                            crate::models::AttestLevel::Unsigned => {
+                                crate::models::AttestLevel::PeerAttested
+                            }
+                            other => other,
+                        };
+                        (true, level)
+                    } else {
+                        // #3021 — a FORGED signature must NOT be relabelled
+                        // `unsigned`. Collapsing "signature present but
+                        // INVALID" into "never signed" ERASES the tamper
+                        // evidence: an auditor sweeping
+                        // `attest_level != 'unsigned'` for signed edges to
+                        // re-check would skip exactly the forged rows. Report
+                        // the STORED level (what the inbound path recorded)
+                        // alongside `signature_verified: false` — the same
+                        // posture the adjacent pubkey-not-found arm already
+                        // takes. `signed_by` / `signed_at` stay `null`
+                        // because nothing was proven.
                         (false, stored_attest)
                     }
                 }

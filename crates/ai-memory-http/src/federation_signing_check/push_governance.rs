@@ -449,12 +449,13 @@ pub(super) async fn apply_checkpoints(env: &PushEnv<'_>, counters: &mut PushCoun
         let enrolled = cp
             .resolved_by
             .as_deref()
-            .and_then(crate::identity::verify::lookup_peer_public_key);
+            .map(|a| crate::identity::verify::lookup_verifying_keys_at(a, cp.resolved_at))
+            .unwrap_or_default();
         let signable = crate::checkpoints::resolution_signable(cp);
-        match crate::federation::receive_auth::authorize_remote_checkpoint_resolution(
+        match crate::federation::receive_auth::authorize_remote_checkpoint_resolution_any(
             &signable,
             &cp.signature,
-            enrolled.as_ref(),
+            &enrolled,
             require_checkpoint_sig,
         ) {
             // #3164 — `Accept(key)` is the authenticated verdict;

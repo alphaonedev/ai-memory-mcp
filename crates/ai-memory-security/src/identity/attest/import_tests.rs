@@ -71,6 +71,7 @@ fn legacy_attestation_key(
     crate::models::pubkey_history::AttestationPubkeyAt {
         candidate_pubkeys_b64: vec![pubkey_b64],
         history_exists: false,
+        revoked_pubkeys_b64: Vec::new(),
     }
 }
 
@@ -83,6 +84,7 @@ fn historical_candidate_verifier_requires_exactly_one_cryptographic_match_3464()
     let candidates = crate::models::pubkey_history::AttestationPubkeyAt {
         candidate_pubkeys_b64: vec![other.public_base64(), signer.public_base64()],
         history_exists: true,
+        revoked_pubkeys_b64: Vec::new(),
     };
     assert_eq!(
         resolve_historical_write_attest_level(
@@ -99,6 +101,7 @@ fn historical_candidate_verifier_requires_exactly_one_cryptographic_match_3464()
     let no_match = crate::models::pubkey_history::AttestationPubkeyAt {
         candidate_pubkeys_b64: vec![other.public_base64()],
         history_exists: true,
+        revoked_pubkeys_b64: Vec::new(),
     };
     assert!(
         resolve_historical_write_attest_level(
@@ -113,6 +116,7 @@ fn historical_candidate_verifier_requires_exactly_one_cryptographic_match_3464()
     let ambiguous = crate::models::pubkey_history::AttestationPubkeyAt {
         candidate_pubkeys_b64: vec![signer.public_base64(), signer.public_base64()],
         history_exists: true,
+        revoked_pubkeys_b64: Vec::new(),
     };
     assert!(
         resolve_historical_write_attest_level(
@@ -129,6 +133,7 @@ fn historical_candidate_verifier_requires_exactly_one_cryptographic_match_3464()
     let corrupt = crate::models::pubkey_history::AttestationPubkeyAt {
         candidate_pubkeys_b64: vec!["not-a-key".to_string(), signer.public_base64()],
         history_exists: true,
+        revoked_pubkeys_b64: Vec::new(),
     };
     assert!(
         resolve_historical_write_attest_level(
@@ -323,7 +328,139 @@ fn envelope<'a>(namespace: &'a str, title: &'a str, content: &'a str) -> SignedE
         kind: "observation",
         created_at: "2026-06-01T12:00:00+00:00",
         content,
+        scope: None,
+        tier: "mid",
+        priority: 5,
+        confidence_bits: crate::identity::sign::canonical_confidence_bits(1.0),
+        tags: &[],
+        user_metadata_sha256: crate::identity::sign::canonical_user_metadata_sha256(
+            &serde_json::json!({}),
+        ),
+        expires_at: None,
+        source_uri: None,
+        valid_from: None,
+        valid_until: None,
+        lifecycle_state: "open",
     }
+}
+
+#[test]
+fn s3_p0_3_entitled_update_attestation_invalidates_on_any_covered_attribute() {
+    let existing = attested_meta();
+    let base = envelope("ns", "title", "body");
+    let extra_tags = vec!["injected".to_string()];
+    let mutated_meta = crate::identity::sign::canonical_user_metadata_sha256(
+        &serde_json::json!({"policy": "changed"}),
+    );
+    for (label, after) in [
+        (
+            "scope",
+            SignedEnvelopeFields {
+                scope: Some("global"),
+                ..base
+            },
+        ),
+        (
+            "tier",
+            SignedEnvelopeFields {
+                tier: "long",
+                ..base
+            },
+        ),
+        (
+            "priority",
+            SignedEnvelopeFields {
+                priority: 10,
+                ..base
+            },
+        ),
+        (
+            "confidence",
+            SignedEnvelopeFields {
+                confidence_bits: crate::identity::sign::canonical_confidence_bits(0.5),
+                ..base
+            },
+        ),
+        (
+            "tags",
+            SignedEnvelopeFields {
+                tags: &extra_tags,
+                ..base
+            },
+        ),
+        (
+            "user_metadata",
+            SignedEnvelopeFields {
+                user_metadata_sha256: mutated_meta,
+                ..base
+            },
+        ),
+        (
+            "expires_at",
+            SignedEnvelopeFields {
+                expires_at: Some("2026-12-31T00:00:00+00:00"),
+                ..base
+            },
+        ),
+        (
+            "source_uri",
+            SignedEnvelopeFields {
+                source_uri: Some("https://evil.example"),
+                ..base
+            },
+        ),
+        (
+            "valid_from",
+            SignedEnvelopeFields {
+                valid_from: Some("2026-06-02T00:00:00+00:00"),
+                ..base
+            },
+        ),
+        (
+            "valid_until",
+            SignedEnvelopeFields {
+                valid_until: Some("2026-07-01T00:00:00+00:00"),
+                ..base
+            },
+        ),
+        (
+            "lifecycle_state",
+            SignedEnvelopeFields {
+                lifecycle_state: "quarantined",
+                ..base
+            },
+        ),
+    ] {
+        let e = entitled_update_attestation(&existing, base, after);
+        assert_eq!(
+            e.attest_level.as_deref(),
+            Some("claimed"),
+            "S3-P0-3: mutating {label} must downgrade agent_attested -> claimed"
+        );
+        assert_eq!(
+            e.write_signature, None,
+            "S3-P0-3: mutating {label} must strip write_signature"
+        );
+    }
+}
+
+#[test]
+fn nhi_p0_2_revoked_key_refused_for_historical_write_attestation() {
+    let revoked_kp = keypair::generate("ai:alice").expect("revoked key");
+    let mem = make_memory("backdated write signed by stolen key");
+    let sig = sign_memory_write(&revoked_kp, &mem, "ai:alice").expect("sign");
+    let resolved = crate::models::pubkey_history::AttestationPubkeyAt {
+        candidate_pubkeys_b64: Vec::new(),
+        history_exists: true,
+        revoked_pubkeys_b64: vec![revoked_kp.public_base64()],
+    };
+    let err =
+        resolve_historical_write_attest_level(&mem, "ai:alice", Some(&resolved), Some(&sig), false)
+            .expect_err("NHI-P0-2: backdated write signed by revoked key must be refused");
+    assert!(
+        err.to_string().contains("revoked"),
+        "expected revoked refusal, got: {err}"
+    );
 }
 
 fn attested_meta() -> serde_json::Value {

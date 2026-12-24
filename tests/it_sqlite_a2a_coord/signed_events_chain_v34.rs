@@ -29,8 +29,7 @@ use ai_memory::governance::deferred_audit::{
     DeferredAuditEvent, GOVERNANCE_REFUSAL_EVENT_TYPE, close_and_flush,
 };
 use ai_memory::signed_events::{
-    SignedEvent, ZERO_HASH, append_signed_event, canonical_chain_bytes, list_signed_events,
-    payload_hash, verify_chain,
+    SignedEvent, ZERO_HASH, append_signed_event, list_signed_events, payload_hash, verify_chain,
 };
 use ai_memory::storage::deferred_audit::install_deferred_audit_drainer;
 use rusqlite::Connection;
@@ -139,25 +138,29 @@ fn subsequent_rows_chain_correctly() {
 
     // Row 0's prev_hash is ZERO_HASH.
     assert_eq!(by_seq[0].prev_hash, ZERO_HASH.to_vec());
-    // Row 1's prev_hash is SHA-256(canonical_chain_bytes(row 0)).
+    // Row 1's prev_hash is SHA-256(canonical_chain_bytes_v2(row 0)) (S3-P0-1).
     let h0 = {
         let mut hasher = Sha256::new();
-        hasher.update(canonical_chain_bytes(&by_seq[0]));
+        hasher.update(ai_memory::signed_events::canonical_chain_bytes_v2(
+            &by_seq[0],
+        ));
         hasher.finalize().to_vec()
     };
     assert_eq!(
         by_seq[1].prev_hash, h0,
-        "row 1's prev_hash MUST equal SHA-256(canonical_chain_bytes(row 0))"
+        "row 1's prev_hash MUST equal SHA-256(canonical_chain_bytes_v2(row 0))"
     );
-    // Row 2's prev_hash is SHA-256(canonical_chain_bytes(row 1)).
+    // Row 2's prev_hash is SHA-256(canonical_chain_bytes_v2(row 1)).
     let h1 = {
         let mut hasher = Sha256::new();
-        hasher.update(canonical_chain_bytes(&by_seq[1]));
+        hasher.update(ai_memory::signed_events::canonical_chain_bytes_v2(
+            &by_seq[1],
+        ));
         hasher.finalize().to_vec()
     };
     assert_eq!(
         by_seq[2].prev_hash, h1,
-        "row 2's prev_hash MUST equal SHA-256(canonical_chain_bytes(row 1))"
+        "row 2's prev_hash MUST equal SHA-256(canonical_chain_bytes_v2(row 1))"
     );
 
     let report = verify_chain(&conn, None, None).expect("verify_chain");

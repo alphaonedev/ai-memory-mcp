@@ -77,6 +77,28 @@ pub fn with_daemon_signature(
 /// All-zeros 32-byte digest used as `prev_hash` for the first row.
 pub const ZERO_HASH: [u8; 32] = [0u8; 32];
 
+/// S3-P0-1 (#10830) — opt-out env toggle for rolling-upgrade v1 chain-hash
+/// emission. Default (`false` / unset): new rows emit transitive v2 chain
+/// hashes ([`canonical_chain_bytes_v2`]) and v2 daemon signatures
+/// ([`daemon_row_signing_input_v2`]), both committing to `prev_hash`. Setting
+/// `AI_MEMORY_CHAIN_HASH_V1_COMPAT=1` temporarily emits v1 during a mixed-fleet
+/// upgrade before all verifiers are upgraded.
+pub const CHAIN_HASH_V1_COMPAT_ENV: &str = "AI_MEMORY_CHAIN_HASH_V1_COMPAT";
+
+/// Returns `true` when new `signed_events` and `memory_revisions` rows should
+/// emit transitive v2 chain hashes and v2 daemon row signatures (the default).
+#[must_use]
+pub fn chain_hash_v2_enabled() -> bool {
+    !matches!(
+        std::env::var(CHAIN_HASH_V1_COMPAT_ENV).ok().as_deref(),
+        Some(v) if crate::security_profile::is_truthy(v)
+    )
+}
+
+/// S3-P0-1 (#10830) — domain-separation prefix for transitive v2
+/// `signed_events` chain-hash bytes ([`canonical_chain_bytes_v2`]).
+const CHAIN_BYTES_V2_DOMAIN: &[u8] = b"ai-memory/signed-events/chain-v2\0";
+
 /// SQL that reads the `signed_events` chain HEAD — the highest surviving
 /// `sequence` in the whole table (`NULL`/empty → 0). Shared SSOT so the
 /// sqlite `verify_audit_trail`, the postgres twin, the #1946 open-time
@@ -160,6 +182,54 @@ pub fn canonical_chain_bytes(event: &SignedEvent) -> Vec<u8> {
         }
         None => out.push(0),
     }
+    out
+}
+
+/// S3-P0-1 (#10830) — transitive v2 canonical chain-hash bytes for a
+/// `signed_events` row.
+///
+/// Domain-separated (`ai-memory/signed-events/chain-v2\0`) and fully
+/// length-prefixed over every v1 column PLUS `prev_hash` (32 bytes on every
+/// valid row). Committing `prev_hash` into the row's own hash makes the
+/// `signed_events` chain cryptographically transitive: a single head hash at
+/// sequence `N` transitively commits to every row `1..=N`, so rewriting any
+/// interior row changes the head hash even if row `N`'s own payload columns
+/// are left untouched.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)] // field lengths fit u64 on every supported target
+pub fn canonical_chain_bytes_v2(event: &SignedEvent) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(
+        CHAIN_BYTES_V2_DOMAIN.len()
+            + event.id.len()
+            + event.agent_id.len()
+            + event.event_type.len()
+            + event.payload_hash.len()
+            + event.signature.as_ref().map_or(0, Vec::len)
+            + event.attest_level.len()
+            + event.timestamp.len()
+            + 8 // sequence
+            + 9 * 8 // nine u64 length prefixes
+            + 1 // cause presence tag
+            + event.cause_hash.as_ref().map_or(0, |c| 8 + c.len())
+            + event.prev_hash.len(),
+    );
+    out.extend_from_slice(CHAIN_BYTES_V2_DOMAIN);
+    push_len_prefixed(&mut out, event.id.as_bytes());
+    push_len_prefixed(&mut out, event.agent_id.as_bytes());
+    push_len_prefixed(&mut out, event.event_type.as_bytes());
+    push_len_prefixed(&mut out, &event.payload_hash);
+    push_len_prefixed(&mut out, event.signature.as_deref().unwrap_or(&[]));
+    push_len_prefixed(&mut out, event.attest_level.as_bytes());
+    push_len_prefixed(&mut out, event.timestamp.as_bytes());
+    out.extend_from_slice(&event.sequence.to_be_bytes());
+    match event.cause_hash.as_deref() {
+        Some(cause) => {
+            out.push(1);
+            push_len_prefixed(&mut out, cause);
+        }
+        None => out.push(0),
+    }
+    push_len_prefixed(&mut out, &event.prev_hash);
     out
 }
 
@@ -364,6 +434,47 @@ pub fn daemon_row_signing_input(event: &SignedEvent) -> Vec<u8> {
     h.finalize().to_vec()
 }
 
+/// S3-P0-1 (#10830) — domain tag for the transitive v2 daemon per-row
+/// signature input committing to `prev_hash`.
+const DAEMON_ROW_SIG_V2_DOMAIN: &[u8] = b"ai-memory/signed-events/row-v2\0";
+
+/// S3-P0-1 (#10830) — transitive v2 daemon row signing input: commits to the
+/// full attribution tuple (`id`, `agent_id`, `event_type`, `attest_level`,
+/// `timestamp`, `sequence`, `payload_hash`, `cause_hash`) AND length-prefixed
+/// `prev_hash` (32 bytes on every valid row). Mutating `prev_hash` (or any
+/// interior row whose hash feeds `prev_hash`) invalidates this row's Ed25519
+/// signature directly.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)] // field lengths fit u64 on every supported target
+pub fn daemon_row_signing_input_v2(event: &SignedEvent) -> Vec<u8> {
+    let mut h = Sha256::new();
+    h.update(DAEMON_ROW_SIG_V2_DOMAIN);
+    for field in [
+        event.id.as_bytes(),
+        event.agent_id.as_bytes(),
+        event.event_type.as_bytes(),
+        event.attest_level.as_bytes(),
+        event.timestamp.as_bytes(),
+    ] {
+        h.update((field.len() as u64).to_be_bytes());
+        h.update(field);
+    }
+    h.update(event.sequence.to_be_bytes());
+    h.update((event.payload_hash.len() as u64).to_be_bytes());
+    h.update(&event.payload_hash);
+    match event.cause_hash.as_deref() {
+        Some(c) => {
+            h.update([1u8]);
+            h.update((c.len() as u64).to_be_bytes());
+            h.update(c);
+        }
+        None => h.update([0u8]),
+    }
+    h.update((event.prev_hash.len() as u64).to_be_bytes());
+    h.update(&event.prev_hash);
+    h.finalize().to_vec()
+}
+
 /// Read the chain head — `(max_sequence, prev_canonical_hash)`.
 ///
 /// Returns `(0, ZERO_HASH)` for an empty table. The "previous"
@@ -423,7 +534,7 @@ pub(super) fn read_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
     let mut stmt = conn
         .prepare(
             "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                    timestamp, sequence, cause_hash \
+                    timestamp, sequence, cause_hash, prev_hash \
              FROM signed_events \
              WHERE sequence IS NOT NULL \
              ORDER BY sequence DESC, rowid DESC \
@@ -444,7 +555,9 @@ pub(super) fn read_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
                 // v73: read the head's cause so the next row's prev_hash
                 // commits to it (present-only in the canonical bytes).
                 cause_hash: row.get::<_, Option<Vec<u8>>>(8)?,
-                prev_hash: Vec::new(), // not part of the canonical bytes
+                // S3-P0-1: read the head's prev_hash so v2 chain bytes commit
+                // transitively to the full history.
+                prev_hash: row.get::<_, Option<Vec<u8>>>(9)?.unwrap_or_default(),
             })
         })
         .context("read_chain_head: query_map")?
@@ -455,7 +568,11 @@ pub(super) fn read_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
         None => Ok((0, ZERO_HASH)),
         Some(prev) => {
             let max_seq = prev.sequence;
-            let canon = canonical_chain_bytes(&prev);
+            let canon = if chain_hash_v2_enabled() {
+                canonical_chain_bytes_v2(&prev)
+            } else {
+                canonical_chain_bytes(&prev)
+            };
             let mut hasher = Sha256::new();
             hasher.update(&canon);
             let mut digest = [0u8; 32];
@@ -465,29 +582,19 @@ pub(super) fn read_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
     }
 }
 
-/// v1.0.0 #2202 (CWE-354) — recompute `SHA-256(canonical_chain_bytes(row))` as
-/// lowercase hex for the SURVIVING `signed_events` row at `sequence`, or `None`
-/// when no row survives there (a gap the monotonic-sequence scan already
-/// surfaces → the head-hash lane withholds `Unknown`).
-///
-/// This is the #1873 "compare AT the anchored sequence" primitive: the anchored
-/// row's canonical hash is STABLE under later appends (`canonical_chain_bytes`
-/// deliberately excludes `prev_hash`, and rows are append-immutable), so
-/// comparing an off-table / witness anchor against this recompute whenever
-/// `anchored_seq <= db_head` can NEVER false-positive on a clean chain — yet it
-/// convicts a same-length whole-suffix rewrite that spans the anchored row even
-/// after the daemon has appended past the watermark (the steady state) or the
-/// attacker appended one linked row to push the head past the anchor. Shared by
-/// the forensic-watermark + witness lanes on both backends (K3 parity).
-pub(super) fn recompute_signed_row_hash_at(
+/// S3-P0-1 (#10830) — recompute BOTH the transitive v2 hash
+/// (`SHA-256(canonical_chain_bytes_v2(row))`) and legacy v1 hash
+/// (`SHA-256(canonical_chain_bytes(row))`) as lowercase hex for the surviving
+/// `signed_events` row at `sequence`, or `None` when absent.
+pub(super) fn recompute_signed_row_hashes_at(
     conn: &Connection,
     sequence: i64,
-) -> Result<Option<String>> {
+) -> Result<Option<(String, String)>> {
     use rusqlite::OptionalExtension;
     let event: Option<SignedEvent> = conn
         .query_row(
             "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                    timestamp, sequence, cause_hash \
+                    timestamp, sequence, cause_hash, prev_hash \
              FROM signed_events \
              WHERE sequence = ?1 \
              LIMIT 1",
@@ -503,16 +610,20 @@ pub(super) fn recompute_signed_row_hash_at(
                     timestamp: row.get(6)?,
                     sequence: row.get(7)?,
                     cause_hash: row.get::<_, Option<Vec<u8>>>(8)?,
-                    prev_hash: Vec::new(), // not part of the canonical bytes
+                    prev_hash: row.get::<_, Option<Vec<u8>>>(9)?.unwrap_or_default(),
                 })
             },
         )
         .optional()
-        .context("recompute_signed_row_hash_at: read row at sequence")?;
+        .context("recompute_signed_row_hashes_at: read row at sequence")?;
     Ok(event.map(|ev| {
-        let mut hasher = Sha256::new();
-        hasher.update(canonical_chain_bytes(&ev));
-        hex_lower(hasher.finalize().as_slice())
+        let mut h2 = Sha256::new();
+        h2.update(canonical_chain_bytes_v2(&ev));
+        let v2_hex = hex_lower(h2.finalize().as_slice());
+        let mut h1 = Sha256::new();
+        h1.update(canonical_chain_bytes(&ev));
+        let v1_hex = hex_lower(h1.finalize().as_slice());
+        (v2_hex, v1_hex)
     }))
 }
 
