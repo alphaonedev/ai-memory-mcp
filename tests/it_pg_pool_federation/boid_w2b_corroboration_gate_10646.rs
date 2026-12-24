@@ -2230,8 +2230,8 @@ async fn sec_p0_2_and_std2_pg_full_parity_10830() {
         .await
         .expect("pg lineage_descendant_ids_pg on diamond");
         let elapsed = start.elapsed();
-        assert!(!anc.is_empty());
-        assert!(!kg.is_empty());
+        assert_ne!(anc.len(), 0, "lineage ancestors must be non-empty");
+        assert_ne!(kg.len(), 0, "kg_query results must be non-empty");
         assert!(desc.len() >= layers);
         assert!(
             elapsed < std::time::Duration::from_secs(5),

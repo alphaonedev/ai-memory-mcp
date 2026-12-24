@@ -646,7 +646,10 @@ fn command_explicit_pg_store_url(cmd: &Command) -> bool {
 
         Command::Quarantine(a) => a.store_url.as_deref(),
         Command::Reown(a) => a.store_url.as_deref(),
+        #[cfg(feature = "sal")]
         Command::Stop(a) => a.store_url.as_deref(),
+        #[cfg(not(feature = "sal"))]
+        Command::Stop(_) => None,
         Command::Import(a) => a.store_url.as_deref(),
         Command::Export(a) => a.store_url.as_deref(),
         Command::RecoverPreviousSession(a) => a.store_url.as_deref(),

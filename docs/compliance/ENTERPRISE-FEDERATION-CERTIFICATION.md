@@ -20,7 +20,7 @@ re-issue at `b0483115`, the 2026-09-11 #3595 re-issue at `ad60bead` and the orig
 mint `e22bc93c` remain as historical records. Any change to the federation wire path or the `AI_MEMORY_FED_*` surface **voids this
 certification and triggers re-cert** (see §7).
 
-## STATUS — **VOID as of 2026-12-12** (§7 voiding triggered by `#8261` federation visibility hardening touching `src/federation/peer_attestation.rs` and `AI_MEMORY_FED_SYNC_TRUST_PEER`; prior LIVE bind `246fec10efa98ecbf7564f24898e310aedb015bc` in `docs/compliance/evidence/cert-246fec10e/` remains historical until Patch 1 §5.4(2)–(5) re-issue)
+## STATUS — **VOID as of 2026-12-24** (§7 voiding reaffirmed by Patch 5 Wave-1 `#10830` federation control-plane, push-DLQ, fanout-bound, pull-attestation, and corroboration hardening touching `crates/ai-memory-federation/src/*` and `crates/ai-memory-http/src/federation_*`, adding `AI_MEMORY_FED_CONTROL_SIGNERS` and `AI_MEMORY_FED_MAX_IN_FLIGHT_PER_PEER`; prior VOID trigger `#8261` on 2026-12-12 and prior LIVE bind `246fec10efa98ecbf7564f24898e310aedb015bc` in `docs/compliance/evidence/cert-246fec10e/` remain historical until `v1.0.5` code-freeze §5.4(2)–(5) re-issue)
 
 > **Amendment (2026-10-07, #6063 WP-B1 — §7 EXPIRY RECORD, certification EXPIRED).**
 > The federation certification **expired** per §7 when four §7-watched
