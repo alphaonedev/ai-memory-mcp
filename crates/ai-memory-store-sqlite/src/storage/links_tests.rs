@@ -116,9 +116,24 @@ fn inbound_link_refuses_bad_clocks_and_keeps_valid_legacy_bytes_10430() {
     bad_ca.created_at = "garbage".into();
     assert!(create_link_inbound(&conn, &bad_ca, "unsigned").is_err());
 
+    // #3204: an absent (`""`) inbound created_at is substituted with
+    // microsecond-truncated `WriteClock::now()` (not rejected).
     let mut empty_ca = base.clone();
+    empty_ca.relation = crate::models::MemoryLinkRelation::DependsOn;
     empty_ca.created_at = String::new();
-    assert!(create_link_inbound(&conn, &empty_ca, "unsigned").is_err());
+    empty_ca.valid_from = None;
+    create_link_inbound(&conn, &empty_ca, "unsigned")
+        .expect("empty inbound created_at substitutes microsecond-truncated WriteClock::now()");
+    let (sub_c, sub_vf): (String, String) = conn
+        .query_row(
+            "SELECT created_at, valid_from FROM memory_links
+             WHERE source_id = 'src-10430' AND target_id = 'dst-10430' AND relation = 'depends_on'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("select substituted inbound link");
+    assert_eq!(sub_c, sub_vf);
+    assert!(!sub_c.is_empty());
 
     create_link_inbound(&conn, &base, "unsigned").expect("valid legacy Z bytes allowed");
     let (c, vf): (String, String) = conn

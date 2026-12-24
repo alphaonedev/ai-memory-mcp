@@ -286,31 +286,24 @@ pub fn create_link_signed_with_window(
     // docblock) so the CBOR pre-image survives a postgres round-trip.
     let now_clock = crate::models::write_clock::WriteClock::now()?;
     // Field labels come from the `field_names` SSOT (pm-v3.1 no-scattered-
-    // literal rule) so a refusal names the same spelling the column does.
+    // literal rule) so a refusal names the same spelling the column does (#3178).
+    let parse_claim = |label: &'static str, raw: &str| -> Result<String> {
+        crate::models::write_clock::WriteClock::from_caller(label, raw)
+            .map(crate::models::write_clock::WriteClock::canonical)
+            .map_err(|e| anyhow::anyhow!("{e} (field: {label})"))
+    };
     let created_at_str = match window.created_at {
-        Some(raw) if !raw.is_empty() => crate::models::write_clock::WriteClock::from_caller(
-            crate::models::field_names::CREATED_AT,
-            raw,
-        )?
-        .canonical(),
+        Some(raw) if !raw.is_empty() => parse_claim(crate::models::field_names::CREATED_AT, raw)?,
         _ => now_clock.canonical(),
     };
     let valid_from_str = match window.valid_from {
-        Some(raw) if !raw.is_empty() => crate::models::write_clock::WriteClock::from_caller(
-            crate::models::field_names::VALID_FROM,
-            raw,
-        )?
-        .canonical(),
+        Some(raw) if !raw.is_empty() => parse_claim(crate::models::field_names::VALID_FROM, raw)?,
         _ => now_clock.canonical(),
     };
     let valid_until_str = match window.valid_until {
-        Some(raw) if !raw.is_empty() => Some(
-            crate::models::write_clock::WriteClock::from_caller(
-                crate::models::field_names::VALID_UNTIL,
-                raw,
-            )?
-            .canonical(),
-        ),
+        Some(raw) if !raw.is_empty() => {
+            Some(parse_claim(crate::models::field_names::VALID_UNTIL, raw)?)
+        }
         _ => None,
     };
 
@@ -638,13 +631,20 @@ pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &
     // (fail-closed, but FALSE). A peer-SUPPLIED value is still preserved
     // byte-identical below: the receiver must never rewrite an attested claim.
     let now = crate::models::write_clock::WriteClock::now()?.canonical();
-    // #10430 / W1-M1 — fail closed on empty, unparseable, overlong, or
-    // out-of-range peer timestamps while preserving valid peer-supplied bytes
-    // verbatim so `memory_verify` (H4) can re-derive the signed payload from the row.
-    crate::models::write_clock::WriteClock::from_caller(
-        crate::models::field_names::CREATED_AT,
-        &link.created_at,
-    )?;
+    // #10430 / W1-M1 + #3204 — fail closed on unparseable, overlong, or
+    // out-of-range non-empty peer timestamps while preserving valid
+    // peer-supplied bytes verbatim (for H4 `memory_verify`) and substituting
+    // microsecond-truncated `now` when an inbound peer omitted `created_at`
+    // or `valid_from` (#3204).
+    let created_at = if link.created_at.is_empty() {
+        now.clone()
+    } else {
+        crate::models::write_clock::WriteClock::from_caller(
+            crate::models::field_names::CREATED_AT,
+            &link.created_at,
+        )?;
+        link.created_at.clone()
+    };
     if let Some(vf) = link.valid_from.as_deref() {
         crate::models::write_clock::WriteClock::from_caller(
             crate::models::field_names::VALID_FROM,
@@ -659,8 +659,7 @@ pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &
     }
     // Preserve peer's `valid_from` byte-identical so `memory_verify`
     // (H4) can re-derive the signed payload from the stored row.
-    let valid_from = link.valid_from.clone().unwrap_or_else(|| now.clone());
-    let created_at = link.created_at.clone();
+    let valid_from = link.valid_from.clone().unwrap_or(now);
 
     let inserted = conn.execute(
         "INSERT OR IGNORE INTO memory_links \
