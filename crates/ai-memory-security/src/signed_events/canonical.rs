@@ -87,12 +87,28 @@ pub const CHAIN_HASH_V1_COMPAT_ENV: &str = "AI_MEMORY_CHAIN_HASH_V1_COMPAT";
 
 /// Returns `true` when new `signed_events` and `memory_revisions` rows should
 /// emit transitive v2 chain hashes and v2 daemon row signatures (the default).
+///
+/// Under `asi-hard` (`AI_MEMORY_SECURITY_PROFILE=asi-hard`), truthy
+/// `AI_MEMORY_CHAIN_HASH_V1_COMPAT` is refused (ignored with a warning) so a
+/// hardened node can never downgrade its hash chain to non-transitive v1.
 #[must_use]
 pub fn chain_hash_v2_enabled() -> bool {
-    !matches!(
+    let compat_requested = matches!(
         std::env::var(CHAIN_HASH_V1_COMPAT_ENV).ok().as_deref(),
         Some(v) if crate::security_profile::is_truthy(v)
-    )
+    );
+    if !compat_requested {
+        return true;
+    }
+    if crate::security_profile::is_asi_hard() {
+        tracing::warn!(
+            target: SIGNED_EVENTS_TRACE_TARGET,
+            env = CHAIN_HASH_V1_COMPAT_ENV,
+            "refusing AI_MEMORY_CHAIN_HASH_V1_COMPAT under asi-hard security profile; keeping transitive v2 chain hashes enabled"
+        );
+        return true;
+    }
+    false
 }
 
 /// S3-P0-1 (#10830) — domain-separation prefix for transitive v2
@@ -445,7 +461,6 @@ const DAEMON_ROW_SIG_V2_DOMAIN: &[u8] = b"ai-memory/signed-events/row-v2\0";
 /// interior row whose hash feeds `prev_hash`) invalidates this row's Ed25519
 /// signature directly.
 #[must_use]
-#[allow(clippy::cast_possible_truncation)] // field lengths fit u64 on every supported target
 pub fn daemon_row_signing_input_v2(event: &SignedEvent) -> Vec<u8> {
     let mut h = Sha256::new();
     h.update(DAEMON_ROW_SIG_V2_DOMAIN);
@@ -456,21 +471,29 @@ pub fn daemon_row_signing_input_v2(event: &SignedEvent) -> Vec<u8> {
         event.attest_level.as_bytes(),
         event.timestamp.as_bytes(),
     ] {
-        h.update((field.len() as u64).to_be_bytes());
+        h.update(u64::try_from(field.len()).unwrap_or(u64::MAX).to_be_bytes());
         h.update(field);
     }
     h.update(event.sequence.to_be_bytes());
-    h.update((event.payload_hash.len() as u64).to_be_bytes());
+    h.update(
+        u64::try_from(event.payload_hash.len())
+            .unwrap_or(u64::MAX)
+            .to_be_bytes(),
+    );
     h.update(&event.payload_hash);
     match event.cause_hash.as_deref() {
         Some(c) => {
             h.update([1u8]);
-            h.update((c.len() as u64).to_be_bytes());
+            h.update(u64::try_from(c.len()).unwrap_or(u64::MAX).to_be_bytes());
             h.update(c);
         }
         None => h.update([0u8]),
     }
-    h.update((event.prev_hash.len() as u64).to_be_bytes());
+    h.update(
+        u64::try_from(event.prev_hash.len())
+            .unwrap_or(u64::MAX)
+            .to_be_bytes(),
+    );
     h.update(&event.prev_hash);
     h.finalize().to_vec()
 }

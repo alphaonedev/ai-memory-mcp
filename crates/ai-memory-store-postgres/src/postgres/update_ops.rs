@@ -241,10 +241,10 @@ impl PostgresStore {
                 tags: &cur_tags,
                 user_metadata_sha256:
                     ai_memory_security::identity::sign::canonical_user_metadata_sha256(&cur_meta),
-                expires_at: cur_expires_at.as_deref(),
+                expires_at: cur_expires_at.as_deref().map(std::borrow::Cow::Borrowed),
                 source_uri: cur_source_uri.as_deref(),
-                valid_from: cur_valid_from.as_deref(),
-                valid_until: cur_valid_until.as_deref(),
+                valid_from: cur_valid_from.as_deref().map(std::borrow::Cow::Borrowed),
+                valid_until: cur_valid_until.as_deref().map(std::borrow::Cow::Borrowed),
                 lifecycle_state: cur_lifecycle.as_str(),
             },
             ai_memory_security::identity::attest::SignedEnvelopeFields {
@@ -267,10 +267,10 @@ impl PostgresStore {
                     ai_memory_security::identity::sign::canonical_user_metadata_sha256(
                         &attest_post_merge,
                     ),
-                expires_at: after_expires_at.as_deref(),
+                expires_at: after_expires_at.as_deref().map(std::borrow::Cow::Borrowed),
                 source_uri: after_source_uri,
-                valid_from: cur_valid_from.as_deref(),
-                valid_until: after_valid_until,
+                valid_from: cur_valid_from.as_deref().map(std::borrow::Cow::Borrowed),
+                valid_until: after_valid_until.map(std::borrow::Cow::Borrowed),
                 lifecycle_state: after_lifecycle,
             },
         );

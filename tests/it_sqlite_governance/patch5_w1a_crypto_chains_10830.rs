@@ -211,9 +211,11 @@ fn s3_p0_2_signature_failure_and_bad_since_fail_closed() {
         format: "json".to_string(),
         ..Default::default()
     };
+    let neg_err = ai_memory::cli::verify_signed_events::run(&path, &neg_args, None, &mut cli2)
+        .expect_err("negative --since must fail closed");
     assert!(
-        ai_memory::cli::verify_signed_events::run(&path, &neg_args, None, &mut cli2).is_err(),
-        "negative --since must fail closed"
+        neg_err.to_string().contains("--since must be non-negative"),
+        "expected non-negative --since error, got: {neg_err}"
     );
 
     let missing_args = VerifySignedEventsChainArgs {
@@ -221,9 +223,13 @@ fn s3_p0_2_signature_failure_and_bad_since_fail_closed() {
         format: "json".to_string(),
         ..Default::default()
     };
+    let missing_err =
+        ai_memory::cli::verify_signed_events::run(&path, &missing_args, None, &mut cli2)
+            .expect_err("missing --since boundary row must fail closed");
     assert!(
-        ai_memory::cli::verify_signed_events::run(&path, &missing_args, None, &mut cli2).is_err(),
-        "missing --since boundary row must fail closed"
+        missing_err.to_string().contains("verify_chain")
+            || missing_err.to_string().contains("missing --since boundary"),
+        "expected missing --since boundary error, got: {missing_err}"
     );
 }
 
@@ -398,17 +404,69 @@ fn nhi_p0_2_revoked_key_cannot_mint_backdated_agent_attested_writes() {
 
     // 6. Federation inbound attestation MUST also refuse the revoked-key write.
     let mut fed_row = backdated.clone();
-    let fed_res = ai_memory::federation::inbound_attest::apply_inbound_write_attestation(
+    let fed_err = ai_memory::federation::inbound_attest::apply_inbound_write_attestation(
         &mut fed_row,
         author,
         "ai:relay",
         Some(author),
         Some(&resolved),
         false,
-    );
+    )
+    .expect_err("backdated write signed by revoked key MUST be refused on federation receive");
     assert!(
-        fed_res.is_err(),
-        "backdated write signed by revoked key MUST be refused on federation receive"
+        fed_err.to_string().contains("revoked"),
+        "expected revoked-key refusal, got: {fed_err}"
+    );
+}
+
+#[test]
+fn s3_p0_3_short_tier_default_ttl_round_trips_through_sqlite_and_verifies() {
+    let (_dir, _path, conn) = open_temp_db("short-ttl-rt");
+    let author = "ai:ttl-tester";
+    let kp = keypair::generate(author).expect("gen key");
+    let mut mem = Memory {
+        id: "mem-short-ttl-rt".to_string(),
+        namespace: "team/alpha".to_string(),
+        title: "short tier default TTL".to_string(),
+        content: "signed before db::insert backfills expires_at".to_string(),
+        memory_kind: MemoryKind::default(),
+        tier: Tier::Short,
+        expires_at: None,
+        valid_from: Some("2026-06-01T12:00:00Z".to_string()),
+        valid_until: Some("2026-07-01T12:00:00-02:00".to_string()),
+        created_at: now_attestable_rfc3339(),
+        updated_at: now_attestable_rfc3339(),
+        metadata: serde_json::json!({ "agent_id": author }),
+        ..Memory::default()
+    };
+    let sig = sign_memory_write(&kp, &mem, author).expect("sign short-tier memory");
+    mem.metadata.as_object_mut().expect("obj").insert(
+        field_names::WRITE_SIGNATURE.to_string(),
+        serde_json::Value::String(base64::engine::general_purpose::STANDARD.encode(&sig)),
+    );
+    mem.metadata.as_object_mut().expect("obj").insert(
+        field_names::ATTEST_LEVEL.to_string(),
+        serde_json::Value::String("agent_attested".to_string()),
+    );
+
+    let id = db::insert(&conn, &mem).expect("insert short-tier memory");
+    let mut persisted = db::get(&conn, &id).expect("get").expect("row exists");
+    assert!(
+        persisted.expires_at.is_some(),
+        "storage must backfill effective_expires_at for Short tier"
+    );
+
+    let resolved = ai_memory::storage::AttestationPubkeyAt {
+        candidate_pubkeys_b64: vec![kp.public_base64()],
+        revoked_pubkeys_b64: Vec::new(),
+        history_exists: false,
+    };
+    let outcome =
+        reconcile_imported_attestation(&mut persisted, Some(author), false, Some(&resolved));
+    assert_eq!(
+        outcome.disposition,
+        ImportAttestDisposition::Attested,
+        "persisted Short-tier row with backfilled TTL and canonicalized valid_from/valid_until must verify"
     );
 }
 

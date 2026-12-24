@@ -412,9 +412,11 @@ fn verify_signature(
             None => Ok(false),
         };
     };
-    let keys = signing_agent
-        .map(|agent| crate::db::lookup_verifying_keys_at_sqlite(conn, agent, Some(created_at)))
-        .unwrap_or_default();
+    let keys = match signing_agent {
+        Some(agent) => crate::db::lookup_verifying_keys_at_sqlite(conn, agent, Some(created_at))
+            .map_err(|_| msg::skill_signer_key_unavailable(skill_id))?,
+        None => Vec::new(),
+    };
     if keys.is_empty() {
         return Err(msg::skill_signer_key_unavailable(skill_id));
     }

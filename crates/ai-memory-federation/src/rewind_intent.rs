@@ -374,19 +374,32 @@ pub fn verify_rewind_intent(intent: &SignedRewindIntent) -> Result<(), RewindInt
     }))
 }
 
-/// Fail-closed verification of a [`SignedFleetRecordStop`] against enrolled keys.
+/// Fail-closed verification of a [`SignedFleetRecordStop`] against enrolled +
+/// historical verifying keys (`NHI-P0-3`: key rotation must not invalidate
+/// historical fleet record-stop directives).
 ///
 /// # Errors
 ///
 /// Returns [`RewindIntentError`] if any field is invalid, no enrolled key
 /// exists for `signer_key_id`, or the Ed25519 signature fails verification.
 pub fn verify_fleet_record_stop(stop: &SignedFleetRecordStop) -> Result<(), RewindIntentError> {
-    let Some(vk) = resolve_trusted_verifying_key(&stop.signer_key_id) else {
+    let at_ts = crate::identity::verify::parse_rfc3339_unix_secs(&stop.issued_at);
+    let keys = crate::identity::verify::lookup_verifying_keys_at(stop.signer_key_id.trim(), at_ts);
+    if keys.is_empty() {
         return Err(RewindIntentError::UntrustedSigner {
             signer_key_id: stop.signer_key_id.clone(),
         });
-    };
-    stop.verify_with_key(&vk)
+    }
+    let mut last_err = None;
+    for vk in &keys {
+        match stop.verify_with_key(vk) {
+            Ok(()) => return Ok(()),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or(RewindIntentError::UntrustedSigner {
+        signer_key_id: stop.signer_key_id.clone(),
+    }))
 }
 
 // ---------------------------------------------------------------------------

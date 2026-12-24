@@ -197,7 +197,20 @@ pub(super) async fn apply_links(env: &PushEnv<'_>, counters: &mut PushCounters) 
         let attest_level = match (link.signature.as_deref(), link.observed_by.as_deref()) {
             (Some(sig_bytes), Some(observed_by)) => {
                 let at_ts = crate::identity::verify::parse_rfc3339_unix_secs(&link.created_at);
-                let pubkeys = crate::identity::verify::lookup_verifying_keys_at(observed_by, at_ts);
+                let pubkeys = match env
+                    .app
+                    .store
+                    .lookup_verifying_keys_at(observed_by, at_ts)
+                    .await
+                {
+                    Ok(keys) => keys,
+                    Err(e) => {
+                        const M_G05K: &str = "sync_push: verifying-key lookup failed for link";
+                        tracing::warn!(target: ATTESTATION_TRACE_TARGET, observed_by = %observed_by, error = %e, "{M_G05K}");
+                        counters.skipped += 1;
+                        continue;
+                    }
+                };
                 if pubkeys.is_empty() {
                     crate::models::AttestLevel::Unsigned.as_str()
                 } else {
@@ -315,12 +328,31 @@ pub(super) async fn apply_signals(env: &PushEnv<'_>, counters: &mut PushCounters
         // (sqlite-twin parity; see `federation_receive::signal_author_authorized`).
         // The author binding is checked here, before the quota charge + trait
         // write, and is a PER-SIGNAL skip — the rest of the push still applies.
+        let sig_keys = if require_signal_sig {
+            match env
+                .app
+                .store
+                .lookup_verifying_keys_at(&sig.from_agent, Some(sig.created_at))
+                .await
+            {
+                Ok(keys) => Some(keys),
+                Err(e) => {
+                    const M_G08K: &str = "sync_push(store): verifying-key lookup failed for signal";
+                    tracing::warn!(target: ATTESTATION_TRACE_TARGET, signal_id = %sig.id, from_agent = %sig.from_agent, error = %e, "{M_G08K}");
+                    counters.skipped += 1;
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
         if !signal_author_authorized(
             sig,
             &env.body.sender_agent_id,
             env.attest_cfg,
             env.peer_header,
             require_signal_sig,
+            sig_keys.as_deref(),
         ) {
             counters.skipped += 1;
             continue;
@@ -472,11 +504,24 @@ pub(super) async fn apply_action_transitions(env: &PushEnv<'_>, counters: &mut P
             counters.noop += 1;
             continue;
         }
-        let enrolled = op
-            .claimed_by
-            .as_deref()
-            .map(|a| crate::identity::verify::lookup_verifying_keys_at(a, Some(op.updated_at)))
-            .unwrap_or_default();
+        let enrolled = match op.claimed_by.as_deref() {
+            Some(a) => match env
+                .app
+                .store
+                .lookup_verifying_keys_at(a, Some(op.updated_at))
+                .await
+            {
+                Ok(keys) => keys,
+                Err(e) => {
+                    const M_G11K: &str =
+                        "sync_push(store): verifying-key lookup failed for transition";
+                    tracing::warn!(target: ATTESTATION_TRACE_TARGET, action_id = %op.action_id, actor = %a, error = %e, "{M_G11K}");
+                    counters.skipped += 1;
+                    continue;
+                }
+            },
+            None => Vec::new(),
+        };
         let lease_holder = env
             .app
             .store

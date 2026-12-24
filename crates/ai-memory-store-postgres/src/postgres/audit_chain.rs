@@ -120,10 +120,11 @@ pub(crate) async fn pg_append_signed_event_with_chain_in_tx(
     // replayed `id` still fails PERMANENTLY on the primary key, which the
     // `ON CONFLICT (sequence)` arbiter deliberately does not cover.
     //
-    // Returns the sequence the WINNING attempt claimed and the signature it
-    // actually stored, so the watermark + witness anchors below commit to the
-    // row as it landed and can never carry a losing attempt's values.
-    let (next_seq, resigned) = chain_append::append_signed_event_row(tx, &row, timestamp).await?;
+    // Returns the sequence the WINNING attempt claimed, the signature it
+    // actually stored, and the winning `prev_hash`, so the watermark + witness
+    // anchors below commit to the exact v2/v1 row as it landed.
+    let (next_seq, resigned, prev_hash) =
+        chain_append::append_signed_event_row(tx, &row, timestamp).await?;
 
     // Compute the just-written head row's canonical hash (exactly what the
     // NEXT row's prev_hash would be) — shared by the #1850 watermark (item 7)
@@ -135,19 +136,24 @@ pub(crate) async fn pg_append_signed_event_with_chain_in_tx(
         payload_hash: payload_hash.to_vec(),
         // v1.0.0 L4 (PR-3) — anchor the STORED (re-signed) signature so the
         // off-table watermark / witness head hash matches what a verifier
-        // recomputes for the next row's prev_hash (`canonical_chain_bytes`
-        // commits the signature column). Mirrors the sqlite append discipline.
+        // recomputes for the next row's prev_hash.
         // #3527 — this is the signature the WINNING attempt actually stored
         // (the retry funnel returns it), never a value from a lost attempt.
         signature: resigned,
         attest_level: attest_level.to_string(),
         timestamp: timestamp.to_rfc3339(),
-        prev_hash: Vec::new(),
+        prev_hash,
         sequence: next_seq,
         cause_hash: cause_hash.map(<[u8]>::to_vec),
     };
     let mut head_hasher = Sha256::new();
-    head_hasher.update(canonical_chain_bytes(&head_view));
+    if ai_memory_security::signed_events::chain_hash_v2_enabled() {
+        head_hasher.update(ai_memory_security::signed_events::canonical_chain_bytes_v2(
+            &head_view,
+        ));
+    } else {
+        head_hasher.update(canonical_chain_bytes(&head_view));
+    }
     let head_hash_hex =
         ai_memory_security::signed_events::hex_lower(head_hasher.finalize().as_slice());
 
@@ -319,10 +325,12 @@ pub(super) async fn pg_emit_audit_head_witness_in_tx(
 pub(super) async fn pg_read_revision_head_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<(i64, String), sqlx::Error> {
-    use ai_memory_security::revisions::{RevisionLeaf, canonical_revision_chain_bytes};
-    use ai_memory_security::signed_events::ZERO_HASH;
+    use ai_memory_security::revisions::{
+        RevisionLeaf, canonical_revision_chain_bytes, canonical_revision_chain_bytes_v2,
+    };
+    use ai_memory_security::signed_events::{ZERO_HASH, chain_hash_v2_enabled};
     use sha2::{Digest, Sha256};
-    let head: Option<(
+    type RevHeadRow = (
         String,
         String,
         String,
@@ -332,7 +340,9 @@ pub(super) async fn pg_read_revision_head_in_tx(
         String,
         Option<Vec<u8>>,
         i64,
-    )> = sqlx::query_as(chain_append::SQL_MEMORY_REVISIONS_HEAD)
+        Vec<u8>,
+    );
+    let head: Option<RevHeadRow> = sqlx::query_as(chain_append::SQL_MEMORY_REVISIONS_HEAD)
         .fetch_optional(&mut **tx)
         .await?;
     match head {
@@ -347,6 +357,7 @@ pub(super) async fn pg_read_revision_head_in_tx(
             h_created_at,
             h_sig,
             h_seq,
+            h_prev_hash,
         )) => {
             let h_kind = ai_memory_security::revisions::RecordKind::from_str_opt(&h_kind)
                 .ok_or(sqlx::Error::Decode("memory_revisions: unknown kind".into()))?;
@@ -360,7 +371,11 @@ pub(super) async fn pg_read_revision_head_in_tx(
                 created_at: h_created_at,
                 signature: h_sig,
             };
-            let canon = canonical_revision_chain_bytes(&leaf, h_seq);
+            let canon = if chain_hash_v2_enabled() {
+                canonical_revision_chain_bytes_v2(&leaf, h_seq, &h_prev_hash)
+            } else {
+                canonical_revision_chain_bytes(&leaf, h_seq)
+            };
             let mut hasher = Sha256::new();
             hasher.update(&canon);
             Ok((

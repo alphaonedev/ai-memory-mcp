@@ -220,11 +220,11 @@ pub use cutoff_mint::{
 };
 pub use legacy_cutoff::{
     LEGACY_CUTOFF_EVENT_TYPE, LegacyCutoff, LegacyCutoffResolver, daemon_row_signing_preimage,
-    daemon_row_signing_preimage_v2, legacy_cutoff_payload_hash,
+    daemon_row_signing_preimage_v2, is_v2_daemon_row_signature, legacy_cutoff_payload_hash,
 };
 pub use row_signature::{
     AgentAttestation, RowSignatureVerdict, SignatureFailure, SignerIdentity, SkipReason,
-    classify_row_signature, resolve_sqlite_legacy_cutoff,
+    classify_row_signature, classify_row_signature_v2, resolve_sqlite_legacy_cutoff,
 };
 pub use verdicts::{
     CHAIN_MEMORY_REVISIONS, CHAIN_SIGNED_EVENTS, CauseBinding, HeadHashCheck, RoleSeparationCheck,

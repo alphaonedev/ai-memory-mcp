@@ -16,12 +16,17 @@ use anyhow::Result;
 use sha2::{Digest, Sha256};
 
 /// Helper: build the full security-critical [`SignableWriteV2Attrs`] view for
-/// `mem` (S3-P0-3, #10830).
+/// `mem` (`S3-P0-3`, `#10830`), using canonical storage-stable timestamps for
+/// `expires_at` (including `Short`/`Mid` default TTL backfill via
+/// `effective_expires_at`), `valid_from`, and `valid_until`.
 fn build_write_v2_attrs<'a>(
     mem: &'a Memory,
     agent_id: &'a str,
     content_hash: &'a [u8; 32],
     user_meta_hash: &'a [u8; 32],
+    expires_at: Option<&'a str>,
+    valid_from: Option<&'a str>,
+    valid_until: Option<&'a str>,
 ) -> SignableWriteV2Attrs<'a> {
     let scope = mem
         .metadata
@@ -40,12 +45,22 @@ fn build_write_v2_attrs<'a>(
         confidence_bits: canonical_confidence_bits(mem.confidence),
         tags: &mem.tags,
         user_metadata_sha256: user_meta_hash,
-        expires_at: mem.expires_at.as_deref(),
+        expires_at,
         source_uri: mem.source_uri.as_deref(),
-        valid_from: mem.valid_from.as_deref(),
-        valid_until: mem.valid_until.as_deref(),
+        valid_from,
+        valid_until,
         lifecycle_state: mem.lifecycle_state.as_str(),
     }
+}
+
+fn canonical_write_temporal_fields(
+    mem: &Memory,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let effective_exp = mem.effective_expires_at();
+    let expires_at = crate::validate::canonical_valid_time_opt(effective_exp.as_deref());
+    let valid_from = crate::validate::canonical_valid_time_opt(mem.valid_from.as_deref());
+    let valid_until = crate::validate::canonical_valid_time_opt(mem.valid_until.as_deref());
+    (expires_at, valid_from, valid_until)
 }
 
 /// Validate the transport fields of a *signed* remote store (#626
@@ -181,7 +196,16 @@ pub fn sign_memory_write(
     }
     let content_hash = content_sha256(&mem.content);
     let user_meta_hash = canonical_user_metadata_sha256(&mem.metadata);
-    let write_v2 = build_write_v2_attrs(mem, agent_id, &content_hash, &user_meta_hash);
+    let (expires_at, valid_from, valid_until) = canonical_write_temporal_fields(mem);
+    let write_v2 = build_write_v2_attrs(
+        mem,
+        agent_id,
+        &content_hash,
+        &user_meta_hash,
+        expires_at.as_deref(),
+        valid_from.as_deref(),
+        valid_until.as_deref(),
+    );
     crate::identity::sign::sign_write_v2(keypair, &write_v2)
 }
 
@@ -236,7 +260,16 @@ pub fn resolve_write_attest_level(
 ) -> Result<AttestLevel> {
     let content_hash = content_sha256(&mem.content);
     let user_meta_hash = canonical_user_metadata_sha256(&mem.metadata);
-    let write_v2 = build_write_v2_attrs(mem, agent_id, &content_hash, &user_meta_hash);
+    let (expires_at, valid_from, valid_until) = canonical_write_temporal_fields(mem);
+    let write_v2 = build_write_v2_attrs(
+        mem,
+        agent_id,
+        &content_hash,
+        &user_meta_hash,
+        expires_at.as_deref(),
+        valid_from.as_deref(),
+        valid_until.as_deref(),
+    );
     let write_v1 = SignableWrite {
         agent_id,
         namespace: &mem.namespace,

@@ -5,9 +5,7 @@ use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 
 use super::canonical::{SignedEvent, ZERO_HASH, canonical_chain_bytes, canonical_chain_bytes_v2};
-use super::row_signature::{
-    RowSignatureVerdict, SignatureFailure, classify_row_signature, resolve_sqlite_legacy_cutoff,
-};
+use super::row_signature::{RowSignatureVerdict, SignatureFailure, resolve_sqlite_legacy_cutoff};
 
 /// #10802 — structured diagnostic for one failing row in [`ChainVerificationReport`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,6 +199,45 @@ pub fn verify_chain(
         let mut h1 = Sha256::new();
         h1.update(canonical_chain_bytes(&h));
         prev_canonical_hash_v1.copy_from_slice(&h1.finalize());
+
+        // S3-P0-1 (#10830) — seed `seen_v2_link` for windowed `--since` walks so
+        // an attacker cannot hide a v2->v1 downgrade at `lower + 1` behind a
+        // windowed resume. Inspect row `lower`'s v2 daemon signature form AND
+        // (when `lower > 1`) row `lower`'s `prev_hash` against `lower - 1`.
+        if let Some(vk) = verifier
+            && super::legacy_cutoff::daemon_signature_form(vk, &h)
+                == super::legacy_cutoff::DaemonForm::EventRowV2Tagged
+        {
+            seen_v2_link = true;
+        }
+        if !seen_v2_link
+            && lower > 1
+            && let Some(prev_h) = head_stmt
+                .query_map(params![lower - 1], |row| {
+                    Ok(SignedEvent {
+                        id: row.get(0)?,
+                        agent_id: row.get(1)?,
+                        event_type: row.get(2)?,
+                        payload_hash: row.get(3)?,
+                        signature: row.get(4)?,
+                        attest_level: row.get(5)?,
+                        timestamp: row.get(6)?,
+                        sequence: row.get(7)?,
+                        cause_hash: row.get::<_, Option<Vec<u8>>>(8)?,
+                        prev_hash: row.get::<_, Option<Vec<u8>>>(9)?.unwrap_or_default(),
+                    })
+                })
+                .context("verify_chain: pre-boundary query")?
+                .next()
+                .transpose()
+                .context("verify_chain: pre-boundary collect")?
+        {
+            let mut ph2 = Sha256::new();
+            ph2.update(canonical_chain_bytes_v2(&prev_h));
+            if h.prev_hash.as_slice() == ph2.finalize().as_slice() {
+                seen_v2_link = true;
+            }
+        }
     }
 
     while let Some(row) = rows.next().context("verify_chain: next row")? {
@@ -250,17 +287,25 @@ pub fn verify_chain(
             chain_break = Some(event.sequence);
         }
 
-        // (3) v0.7.0 #1071 / v0.9.0 G9 (#1826) — per-row Ed25519 verification,
-        // via the SHARED [`classify_row_signature`] so the sqlite walk here and
-        // the postgres verify twin (C7) surface IDENTICAL signature_failures +
-        // role_separation_failures (K3 parity). A signature failure is disjoint
-        // from a chain break by design (per-row forgery vs substrate tamper).
-        let rv = classify_row_signature(
+        if let Some(vk) = verifier
+            && super::legacy_cutoff::daemon_signature_form(vk, &event)
+                == super::legacy_cutoff::DaemonForm::EventRowV2Tagged
+        {
+            seen_v2_link = true;
+        }
+
+        // (3) v0.7.0 #1071 / v0.9.0 G9 (#1826) / S3-P0-1 (#10830) — per-row
+        // Ed25519 verification via the SHARED [`classify_row_signature_v2`] so
+        // the sqlite walk and the postgres verify twin surface IDENTICAL
+        // signature_failures + role_separation_failures and reject v1 daemon
+        // signature downgrades once v2 is active.
+        let rv = super::row_signature::classify_row_signature_v2(
             &event,
             verifier,
             recorder_verifier.as_ref(),
             operator_verifier.as_ref(),
             &cutoff,
+            seen_v2_link,
         );
         if rv.is_verified() {
             rows_positively_verified += 1;

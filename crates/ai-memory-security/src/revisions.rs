@@ -36,9 +36,8 @@ const FIELD_SEP: u8 = 0x1F;
 /// `memory_revisions` chain bytes ([`canonical_revision_chain_bytes_v2`]).
 const REVISION_CHAIN_V2_DOMAIN: &[u8] = b"ai-memory/memory-revisions/chain-v2\0";
 
-#[allow(clippy::cast_possible_truncation)]
 fn push_len_prefixed(out: &mut Vec<u8>, field: &[u8]) {
-    out.extend_from_slice(&(field.len() as u64).to_be_bytes());
+    out.extend_from_slice(&u64::try_from(field.len()).unwrap_or(u64::MAX).to_be_bytes());
     out.extend_from_slice(field);
 }
 

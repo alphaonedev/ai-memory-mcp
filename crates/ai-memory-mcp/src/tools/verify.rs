@@ -209,7 +209,10 @@ pub fn handle_verify(
                     .created_at
                     .as_deref()
                     .and_then(crate::identity::verify::parse_rfc3339_unix_secs);
-                let pubkeys = db::lookup_verifying_keys_at_sqlite(conn, observed_by, at_ts);
+                let pubkeys = db::lookup_verifying_keys_at_sqlite(conn, observed_by, at_ts)
+                    .map_err(|e| {
+                        crate::error_text::mcp_foreign_err("lookup_verifying_keys_at_sqlite", e)
+                    })?;
                 if pubkeys.is_empty() {
                     // Signature is present but we can't look up the
                     // pubkey on this host — surface as not-verified.

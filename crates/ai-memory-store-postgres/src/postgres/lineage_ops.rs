@@ -276,7 +276,8 @@ impl PostgresStore {
         })?;
 
         // NHI-P0-2 (#10830) — stamp `revoked_at` + `compromised_from` on the
-        // predecessor's `agent_pubkey_history` row in the same atomic tx.
+        // predecessor's `agent_pubkey_history` row in the same atomic tx
+        // (columns are ensured at connect time under the bootstrap advisory lock).
         if record.reason == LineageReason::Revocation {
             let pred_canon = ai_memory_security::identity::keypair::canonical_public_base64(
                 &record.predecessor_pubkey_b64,
@@ -284,14 +285,6 @@ impl PostgresStore {
             .map_err(|e| StoreError::IntegrityFailed {
                 detail: format!("canonicalize revoked predecessor pubkey: {e}"),
             })?;
-            sqlx::query(
-                "ALTER TABLE agent_pubkey_history \
-                 ADD COLUMN IF NOT EXISTS revoked_at TEXT, \
-                 ADD COLUMN IF NOT EXISTS compromised_from TEXT",
-            )
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| to_store_err("ensure pubkey history revocation columns", e))?;
             sqlx::query(
                 "UPDATE agent_pubkey_history \
                  SET revoked_at = COALESCE(revoked_at, $3), \

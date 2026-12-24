@@ -310,6 +310,7 @@ pub(crate) fn signal_author_authorized(
     attest_cfg: &PeerAttestationConfig,
     peer_id: Option<&str>,
     require_signal_sig: bool,
+    store_keys: Option<&[ed25519_dalek::VerifyingKey]>,
 ) -> bool {
     // Layer 1 — enrolled-posture authorship allowlist (mirrors the memory lane).
     if attest_cfg.has_allowlist() && sig.from_agent != sender_agent_id {
@@ -334,15 +335,20 @@ pub(crate) fn signal_author_authorized(
             return false;
         }
     }
-    // Layer 2 — opt-in strict author-signature against the enrolled key
-    // (NHI-P0-3: history-aware lookup across active + archived keys).
+    // Layer 2 — opt-in strict author-signature against store-backed + historical
+    // enrolled keys (NHI-P0-2/NHI-P0-3: revoked keys excluded, rotations preserved).
     if require_signal_sig {
-        let verified = crate::identity::verify::lookup_verifying_keys_at(
-            &sig.from_agent,
-            Some(sig.created_at),
-        )
-        .iter()
-        .any(|key| crate::signals::verify_with_key(sig, key.as_bytes()));
+        let verified = match store_keys {
+            Some(keys) => keys
+                .iter()
+                .any(|key| crate::signals::verify_with_key(sig, key.as_bytes())),
+            None => crate::identity::verify::lookup_verifying_keys_at(
+                &sig.from_agent,
+                Some(sig.created_at),
+            )
+            .iter()
+            .any(|key| crate::signals::verify_with_key(sig, key.as_bytes())),
+        };
         if !verified {
             tracing::warn!(
                 target: ATTESTATION_TRACE_TARGET,

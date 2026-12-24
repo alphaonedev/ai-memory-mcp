@@ -629,9 +629,49 @@ fn s3_p0_3_sign_memory_write_covers_all_security_attributes() {
     for (label, mutate) in mutations {
         let mut tampered = base.clone();
         mutate(&mut tampered);
+        let err = resolve_write_attest_level(&tampered, "ai:alice", Some(&pk), Some(&sig), true)
+            .expect_err(&format!(
+                "S3-P0-3: mutating `{label}` must invalidate SignableWrite v2 signature"
+            ));
         assert!(
-            resolve_write_attest_level(&tampered, "ai:alice", Some(&pk), Some(&sig), true).is_err(),
-            "S3-P0-3: mutating `{label}` must invalidate SignableWrite v2 signature"
+            err.to_string().contains("forged")
+                || err.to_string().contains("signature")
+                || err.to_string().contains("attestation failed"),
+            "S3-P0-3 `{label}` expected forged-signature error, got: {err}"
         );
     }
+}
+
+#[test]
+fn s3_p0_3_short_mid_default_ttl_and_non_z_offsets_round_trip() {
+    let kp = keypair::generate("ai:bob").expect("keypair");
+    let pk = kp.public_base64();
+    let created = now_attestable_rfc3339();
+    let mem = Memory {
+        id: "m-s3-p0-3-ttl".to_string(),
+        namespace: "team/alpha".to_string(),
+        title: "short ttl default".to_string(),
+        content: "signed before storage backfills effective_expires_at".to_string(),
+        memory_kind: MemoryKind::default(),
+        tier: Tier::Short,
+        expires_at: None,
+        valid_from: Some("2026-06-01T12:00:00Z".to_string()),
+        valid_until: Some("2026-07-01T12:00:00-02:00".to_string()),
+        created_at: created,
+        metadata: serde_json::json!({"agent_id": "ai:bob"}),
+        ..Memory::default()
+    };
+    let sig = sign_memory_write(&kp, &mem, "ai:bob").expect("sign short-tier memory");
+
+    // Simulate DB persistence: storage backfills `effective_expires_at()` and
+    // canonicalizes `valid_from` / `valid_until` to `+00:00` UTC.
+    let mut persisted = mem.clone();
+    persisted.expires_at = mem.effective_expires_at();
+    persisted.valid_from = crate::validate::canonical_valid_time_opt(mem.valid_from.as_deref());
+    persisted.valid_until = crate::validate::canonical_valid_time_opt(mem.valid_until.as_deref());
+    assert!(persisted.expires_at.is_some());
+
+    let level = resolve_write_attest_level(&persisted, "ai:bob", Some(&pk), Some(&sig), true)
+        .expect("persisted short-tier row with backfilled TTL must still verify");
+    assert_eq!(level, AttestLevel::AgentAttested);
 }

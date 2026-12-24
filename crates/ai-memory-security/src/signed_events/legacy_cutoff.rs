@@ -93,6 +93,27 @@ impl LegacyCutoff {
     }
 }
 
+/// S3-P0-1 (`#10830`) — returns `true` iff `event` carries a valid v2
+/// transitive daemon row signature (`EventRow` or `LegacyCutoff` over
+/// [`daemon_row_signing_input_v2`]) under `vk`.
+#[must_use]
+pub fn is_v2_daemon_row_signature(vk: &ed25519_dalek::VerifyingKey, event: &SignedEvent) -> bool {
+    let Some(sig) = event
+        .signature
+        .as_deref()
+        .and_then(|b| <[u8; 64]>::try_from(b).ok())
+    else {
+        return false;
+    };
+    let domain = if event.event_type == LEGACY_CUTOFF_EVENT_TYPE {
+        DaemonDomain::LegacyCutoff
+    } else {
+        DaemonDomain::EventRow
+    };
+    let id_input_v2 = daemon_row_signing_input_v2(event);
+    daemon_signer::verify(vk, domain, &id_input_v2, &sig)
+}
+
 /// #10074 — the cutoff row's `payload_hash`:
 /// `SHA-256(domain || u64be(cutoff_seq) || lp(last_hash) || lp(prefix_digest)
 /// || u64be(payload_only_count) || lp(db_id))`.

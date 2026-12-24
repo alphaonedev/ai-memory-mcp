@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 use ai_memory::governance::daemon_signer::{self, DaemonDomain};
 use ai_memory::signed_events::{
     LEGACY_CUTOFF_EVENT_TYPE, LegacyCutoffMintRefusal, LegacyCutoffMinted, SignedEvent, ZERO_HASH,
-    canonical_chain_bytes, daemon_row_signing_input, payload_hash, verify_audit_trail,
+    daemon_row_signing_input, payload_hash, verify_audit_trail,
 };
 use ai_memory::store::postgres::PostgresStore;
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
@@ -212,7 +212,13 @@ const SCENARIOS: &[Scenario] = &[
     },
 ];
 
-fn make_row(kind: Row, sequence: i64, timestamp: String) -> SignedEvent {
+fn make_row(
+    kind: Row,
+    sequence: i64,
+    timestamp: String,
+    prev_hash: Vec<u8>,
+    use_v2_sig: bool,
+) -> SignedEvent {
     let mut ev = SignedEvent {
         id: uuid::Uuid::new_v4().to_string(),
         agent_id: "daemon".to_string(),
@@ -221,7 +227,7 @@ fn make_row(kind: Row, sequence: i64, timestamp: String) -> SignedEvent {
         signature: None,
         attest_level: "daemon_signed".to_string(),
         timestamp,
-        prev_hash: ZERO_HASH.to_vec(),
+        prev_hash,
         sequence,
         cause_hash: None,
     };
@@ -232,9 +238,12 @@ fn make_row(kind: Row, sequence: i64, timestamp: String) -> SignedEvent {
             .to_bytes()
             .to_vec(),
         Row::Tagged(d) => {
-            daemon_signer::sign(d, &daemon_row_signing_input(&ev))
-                .expect("signer installed")
-                .0
+            let input = if use_v2_sig {
+                ai_memory::signed_events::daemon_row_signing_input_v2(&ev)
+            } else {
+                daemon_row_signing_input(&ev)
+            };
+            daemon_signer::sign(d, &input).expect("signer installed").0
         }
         Row::Garbage => vec![7u8; 64],
         Row::Sink => {
@@ -268,16 +277,27 @@ fn micros_now() -> chrono::DateTime<chrono::Utc> {
     chrono::DateTime::from_timestamp_micros(now.timestamp_micros()).expect("in range")
 }
 
-/// The canonical chain hash of `row` (the next row's `prev_hash`).
-fn chain_hash(row: &SignedEvent) -> Vec<u8> {
-    Sha256::digest(canonical_chain_bytes(row)).to_vec()
+/// The canonical chain hash of `row` (v1 before upgrade, v2 once v2 started).
+fn chain_hash(row: &SignedEvent, use_v2: bool) -> Vec<u8> {
+    if use_v2 {
+        Sha256::digest(ai_memory::signed_events::canonical_chain_bytes_v2(row)).to_vec()
+    } else {
+        Sha256::digest(ai_memory::signed_events::canonical_chain_bytes(row)).to_vec()
+    }
 }
 
 fn relinked(mut rows: Vec<SignedEvent>) -> Vec<SignedEvent> {
-    let mut prev = ZERO_HASH.to_vec();
+    let vk = sink();
+    let mut prev_row: Option<SignedEvent> = None;
+    let mut seen_v2 = false;
     for r in &mut rows {
-        r.prev_hash.clone_from(&prev);
-        prev = Sha256::digest(canonical_chain_bytes(r)).to_vec();
+        if ai_memory::signed_events::is_v2_daemon_row_signature(&vk, r) {
+            seen_v2 = true;
+        }
+        r.prev_hash = prev_row
+            .as_ref()
+            .map_or_else(|| ZERO_HASH.to_vec(), |prior| chain_hash(prior, seen_v2));
+        prev_row = Some(r.clone());
     }
     rows
 }
@@ -393,13 +413,18 @@ mod sqlite {
     }
 
     pub fn append(conn: &rusqlite::Connection, kinds: &[Row]) {
+        let vk = super::sink();
         for &k in kinds {
             let rows = load(conn);
             let seq = rows.last().map_or(1, |r| r.sequence + 1);
-            let mut row = super::make_row(k, seq, micros_now().to_rfc3339());
-            if let Some(last) = rows.last() {
-                row.prev_hash = super::chain_hash(last);
-            }
+            let chain_is_v2 = rows
+                .iter()
+                .any(|r| ai_memory::signed_events::is_v2_daemon_row_signature(&vk, r));
+            let prev_hash = rows.last().map_or_else(
+                || super::ZERO_HASH.to_vec(),
+                |last| super::chain_hash(last, chain_is_v2),
+            );
+            let row = super::make_row(k, seq, micros_now().to_rfc3339(), prev_hash, chain_is_v2);
             insert(conn, &row);
         }
     }
@@ -486,13 +511,18 @@ mod pg {
     }
 
     pub async fn append(store: &PostgresStore, kinds: &[Row]) {
+        let vk = super::sink();
         for &k in kinds {
             let rows = load(store).await;
             let seq = rows.last().map_or(1, |r| r.sequence + 1);
-            let mut row = super::make_row(k, seq, micros_now().to_rfc3339());
-            if let Some(last) = rows.last() {
-                row.prev_hash = super::chain_hash(last);
-            }
+            let chain_is_v2 = rows
+                .iter()
+                .any(|r| ai_memory::signed_events::is_v2_daemon_row_signature(&vk, r));
+            let prev_hash = rows.last().map_or_else(
+                || super::ZERO_HASH.to_vec(),
+                |last| super::chain_hash(last, chain_is_v2),
+            );
+            let row = super::make_row(k, seq, micros_now().to_rfc3339(), prev_hash, chain_is_v2);
             insert(store, &row).await;
         }
     }
@@ -815,7 +845,11 @@ async fn c3_pg_cutoff_domain_bytes_are_pinned_10106() {
         .iter_mut()
         .find(|r| r.event_type == LEGACY_CUTOFF_EVENT_TYPE)
         .expect("the cutoff row");
-    let preimage = [LEGACY_CUTOFF_TAG_BYTES, &daemon_row_signing_input(cutoff)].concat();
+    let preimage = [
+        LEGACY_CUTOFF_TAG_BYTES,
+        &ai_memory::signed_events::daemon_row_signing_input_v2(cutoff),
+    ]
+    .concat();
     let sig = ed25519_dalek::Signature::from_slice(cutoff.signature.as_deref().expect("signed"))
         .expect("64-byte signature");
     assert!(
@@ -825,7 +859,11 @@ async fn c3_pg_cutoff_domain_bytes_are_pinned_10106() {
     // Verify side: the test's own signature over the pinned bytes (fresh id,
     // so the bytes are not the mint's) is accepted.
     cutoff.id = uuid::Uuid::new_v4().to_string();
-    let preimage = [LEGACY_CUTOFF_TAG_BYTES, &daemon_row_signing_input(cutoff)].concat();
+    let preimage = [
+        LEGACY_CUTOFF_TAG_BYTES,
+        &ai_memory::signed_events::daemon_row_signing_input_v2(cutoff),
+    ]
+    .concat();
     cutoff.signature = Some(legacy_key().sign(&preimage).to_bytes().to_vec());
     pg::replace_all(&store, &relinked(rows)).await;
     let trail = store
@@ -1020,7 +1058,7 @@ fn long_legacy_prefix() -> Vec<SignedEvent> {
     let ts = micros_now().to_rfc3339();
     relinked(
         (1..=LONG_PREFIX_ROWS)
-            .map(|seq| make_row(P, seq, ts.clone()))
+            .map(|seq| make_row(P, seq, ts.clone(), ZERO_HASH.to_vec(), false))
             .collect(),
     )
 }

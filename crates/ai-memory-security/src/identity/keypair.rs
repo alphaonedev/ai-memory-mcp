@@ -109,6 +109,7 @@ use ed25519_dalek::VerifyingKey;
 #[cfg(test)]
 const PUBLIC_KEY_LEN: usize = ed25519_dalek::PUBLIC_KEY_LENGTH;
 
+mod archive;
 mod fs_ops;
 mod store;
 
@@ -118,6 +119,7 @@ pub use fs_ops::{KEY_DIR_ENV, default_key_dir, key_dir_env_override, write_with_
 pub fn resolved_default_key_dir_path_for_test() -> Result<PathBuf> {
     resolved_default_key_dir_path()
 }
+pub use archive::{REVOKED_MARKER_SUFFIX, is_active_pubkey_revoked_in, load_archived_public_keys};
 use fs_ops::{
     KEYPAIR_TRACE_TARGET, PUBLIC_KEY_WHAT, claim_new_with_mode, writing_public_key_context,
 };
@@ -129,9 +131,8 @@ pub use fs_ops::{
 };
 use store::read_private_key_file;
 pub use store::{
-    AgentKeypair, RotateOutcome, encode_public_base64, generate, list, load,
-    load_archived_public_keys, load_public, public_key_bound_at, read_raw_key_file, rotate,
-    rotate_with_succession, save, save_public_only,
+    AgentKeypair, RotateOutcome, encode_public_base64, generate, list, load, load_public,
+    public_key_bound_at, read_raw_key_file, rotate, rotate_with_succession, save, save_public_only,
 };
 
 pub use crate::models::pubkey::decode_public_base64;

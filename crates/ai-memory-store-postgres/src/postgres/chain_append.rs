@@ -207,7 +207,7 @@ impl SequenceChain {
 /// `sequence`) from sorting above the real head, and the `ctid` tiebreak
 /// makes the choice among those legacy rows deterministic.
 const SQL_SIGNED_EVENTS_HEAD: &str = "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, timestamp, \
-            sequence, cause_hash \
+            sequence, cause_hash, prev_hash \
      FROM signed_events \
      ORDER BY COALESCE(sequence, 0) DESC, ctid DESC \
      LIMIT 1";
@@ -232,7 +232,7 @@ const SQL_INSERT_SIGNED_EVENT: &str = "INSERT INTO signed_events \
 /// witness's head read (`pg_read_revision_head_in_tx`) so the two cannot
 /// drift into disagreeing about which row is the head.
 pub(super) const SQL_MEMORY_REVISIONS_HEAD: &str = "SELECT id, memory_id, kind, prior_version, namespace, agent_id, created_at, \
-            signature, sequence \
+            signature, sequence, prev_hash \
      FROM memory_revisions \
      ORDER BY sequence DESC \
      LIMIT 1";
@@ -344,8 +344,11 @@ pub(super) async fn append_signed_event_row(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     row: &PgSignedEventInsert<'_>,
     timestamp: chrono::DateTime<chrono::Utc>,
-) -> Result<(i64, Option<Vec<u8>>), sqlx::Error> {
-    use ai_memory_security::signed_events::{ZERO_HASH, canonical_chain_bytes};
+) -> Result<(i64, Option<Vec<u8>>, Vec<u8>), sqlx::Error> {
+    use ai_memory_security::signed_events::{
+        ZERO_HASH, canonical_chain_bytes, canonical_chain_bytes_v2, chain_hash_v2_enabled,
+        daemon_row_signing_input, daemon_row_signing_input_v2,
+    };
     use sha2::{Digest, Sha256};
 
     let &PgSignedEventInsert {
@@ -367,11 +370,12 @@ pub(super) async fn append_signed_event_row(
         )));
     }
 
+    let use_v2 = chain_hash_v2_enabled();
     let mut retry = SequenceRetry::new(SequenceChain::SignedEvents);
     loop {
-        // Read the chain head — including its cause_hash so the next row's
-        // prev_hash commits to the head's present-only cause fold (v73).
-        let head: Option<(
+        // Read the chain head — including its cause_hash and prev_hash so the
+        // next row's prev_hash commits transitively to the full chain (S3-P0-1).
+        type HeadRow = (
             String,
             String,
             String,
@@ -381,13 +385,26 @@ pub(super) async fn append_signed_event_row(
             chrono::DateTime<chrono::Utc>,
             Option<i64>,
             Option<Vec<u8>>,
-        )> = sqlx::query_as(SQL_SIGNED_EVENTS_HEAD)
+            Vec<u8>,
+        );
+        let head: Option<HeadRow> = sqlx::query_as(SQL_SIGNED_EVENTS_HEAD)
             .fetch_optional(&mut **tx)
             .await?;
 
         let (next_seq, prev_hash) = match head {
             None => (1_i64, ZERO_HASH.to_vec()),
-            Some((h_id, h_agent, h_type, h_payload, h_sig, h_attest, h_ts, h_seq, h_cause)) => {
+            Some((
+                h_id,
+                h_agent,
+                h_type,
+                h_payload,
+                h_sig,
+                h_attest,
+                h_ts,
+                h_seq,
+                h_cause,
+                h_prev_hash,
+            )) => {
                 let seq = h_seq.unwrap_or(0);
                 let event = ai_memory_security::signed_events::SignedEvent {
                     id: h_id,
@@ -397,11 +414,15 @@ pub(super) async fn append_signed_event_row(
                     signature: h_sig,
                     attest_level: h_attest,
                     timestamp: h_ts.to_rfc3339(),
-                    prev_hash: Vec::new(),
+                    prev_hash: h_prev_hash,
                     sequence: seq,
                     cause_hash: h_cause,
                 };
-                let canon = canonical_chain_bytes(&event);
+                let canon = if use_v2 {
+                    canonical_chain_bytes_v2(&event)
+                } else {
+                    canonical_chain_bytes(&event)
+                };
                 let mut hasher = Sha256::new();
                 hasher.update(&canon);
                 let mut digest = [0u8; 32];
@@ -410,26 +431,6 @@ pub(super) async fn append_signed_event_row(
             }
         };
 
-        // v1.0.0 L4 (PR-3) / #1925 (CWE-347) — POSTGRES identity-binding parity.
-        // Re-sign a daemon-signed row over the identity-bearing tuple now that
-        // `sequence` is assigned, EXACTLY like the sqlite chokepoint
-        // `crate::signed_events::append_signed_event_no_tx`. The pre-image
-        // (`daemon_row_signing_input`) commits to `timestamp`, so it MUST be the
-        // ALREADY-TRUNCATED microsecond value the TIMESTAMPTZ column durably stores
-        // (`truncate_to_microseconds`, applied by the caller) — otherwise the
-        // signed bytes would commit to the in-memory NANOSECOND `Utc::now()` while a
-        // verifier recomputes the pre-image from the microsecond readback, and the
-        // identity-bound signature would false-fail on essentially every pg row.
-        // Signing over the truncated timestamp makes signed-bytes == stored-bytes by
-        // construction. Only when a daemon key is installed AND the row is
-        // daemon-signed; recorder/lineage/unsigned rows keep their distinct-role
-        // signatures untouched. #10074: the signature is made under
-        // `DaemonDomain::EventRow`; a process with no key keeps the caller's
-        // `EventPayload` signature, which no row verifier accepts (fail closed).
-        //
-        // #3527 — re-signed INSIDE the attempt, because the pre-image commits
-        // to `sequence`: a signature computed for a sequence this attempt then
-        // lost would attest a row that does not exist.
         let resigned: Option<Vec<u8>> = if attest_level
             == ai_memory_core::models::AttestLevel::DaemonSigned.as_str()
             && signature.is_some()
@@ -442,11 +443,15 @@ pub(super) async fn append_signed_event_row(
                 signature: signature.map(<[u8]>::to_vec),
                 attest_level: attest_level.to_string(),
                 timestamp: timestamp.to_rfc3339(),
-                prev_hash: Vec::new(),
+                prev_hash: prev_hash.clone(),
                 sequence: next_seq,
                 cause_hash: cause_hash.map(<[u8]>::to_vec),
             };
-            let input = ai_memory_security::signed_events::daemon_row_signing_input(&row_view);
+            let input = if use_v2 {
+                daemon_row_signing_input_v2(&row_view)
+            } else {
+                daemon_row_signing_input(&row_view)
+            };
             ai_memory_security::governance::daemon_signer::sign(
                 ai_memory_security::governance::daemon_signer::DaemonDomain::EventRow,
                 &input,
@@ -471,7 +476,7 @@ pub(super) async fn append_signed_event_row(
             .execute(&mut **tx)
             .await?;
 
-        if let Some(won) = claimed(&inserted, (next_seq, resigned)) {
+        if let Some(won) = claimed(&inserted, (next_seq, resigned, prev_hash)) {
             return Ok(won);
         }
         retry.lost()?;
@@ -497,8 +502,10 @@ pub(super) async fn append_revision_leaf_row(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     row: PgRevisionLeafInsert<'_>,
 ) -> Result<(), sqlx::Error> {
-    use ai_memory_security::revisions::{RevisionLeaf, canonical_revision_chain_bytes};
-    use ai_memory_security::signed_events::ZERO_HASH;
+    use ai_memory_security::revisions::{
+        RevisionLeaf, canonical_revision_chain_bytes, canonical_revision_chain_bytes_v2,
+    };
+    use ai_memory_security::signed_events::{ZERO_HASH, chain_hash_v2_enabled};
     use sha2::{Digest, Sha256};
 
     let PgRevisionLeafInsert {
@@ -512,10 +519,11 @@ pub(super) async fn append_revision_leaf_row(
         signature,
     } = row;
 
+    let use_v2 = chain_hash_v2_enabled();
     let mut retry = SequenceRetry::new(SequenceChain::MemoryRevisions);
     loop {
-        // Read the chain head.
-        let head: Option<(
+        // Read the chain head (including `prev_hash` for transitive v2 chaining).
+        type RevHeadRow = (
             String,
             String,
             String,
@@ -525,7 +533,9 @@ pub(super) async fn append_revision_leaf_row(
             String,
             Option<Vec<u8>>,
             i64,
-        )> = sqlx::query_as(SQL_MEMORY_REVISIONS_HEAD)
+            Vec<u8>,
+        );
+        let head: Option<RevHeadRow> = sqlx::query_as(SQL_MEMORY_REVISIONS_HEAD)
             .fetch_optional(&mut **tx)
             .await?;
 
@@ -541,6 +551,7 @@ pub(super) async fn append_revision_leaf_row(
                 h_created_at,
                 h_sig,
                 h_seq,
+                h_prev_hash,
             )) => {
                 // An unknown kind in the head row is a corrupted ledger; map it
                 // to a decode error rather than silently rehashing a bad row.
@@ -556,7 +567,11 @@ pub(super) async fn append_revision_leaf_row(
                     created_at: h_created_at,
                     signature: h_sig,
                 };
-                let canon = canonical_revision_chain_bytes(&leaf, h_seq);
+                let canon = if use_v2 {
+                    canonical_revision_chain_bytes_v2(&leaf, h_seq, &h_prev_hash)
+                } else {
+                    canonical_revision_chain_bytes(&leaf, h_seq)
+                };
                 let mut hasher = Sha256::new();
                 hasher.update(&canon);
                 let mut digest = [0u8; 32];
@@ -812,7 +827,7 @@ mod tests {
 
         // Chain continuity: B's prev_hash must be the canonical hash of the
         // row that now sits immediately below it.
-        let prev_row: (
+        type PrevRow = (
             String,
             String,
             String,
@@ -822,9 +837,11 @@ mod tests {
             chrono::DateTime<chrono::Utc>,
             Option<i64>,
             Option<Vec<u8>>,
-        ) = sqlx::query_as(
+            Vec<u8>,
+        );
+        let prev_row: PrevRow = sqlx::query_as(
             "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                    timestamp, sequence, cause_hash \
+                    timestamp, sequence, cause_hash, prev_hash \
              FROM signed_events WHERE sequence = $1",
         )
         .bind(seq_b - 1)
@@ -841,12 +858,12 @@ mod tests {
                 signature: prev_row.4,
                 attest_level: prev_row.5,
                 timestamp: prev_row.6.to_rfc3339(),
-                prev_hash: Vec::new(),
+                prev_hash: prev_row.9,
                 sequence: prev_row.7.unwrap_or(0),
                 cause_hash: prev_row.8,
             };
             let mut h = Sha256::new();
-            h.update(ai_memory_security::signed_events::canonical_chain_bytes(
+            h.update(ai_memory_security::signed_events::canonical_chain_bytes_v2(
                 &ev,
             ));
             h.finalize().to_vec()

@@ -371,10 +371,18 @@ impl<'a> ContextOffloader<'a> {
                     self.conn,
                     &agent_id,
                     Some(stored_at),
-                );
-                if !candidates
-                    .iter()
-                    .any(|k| k.to_bytes() == keypair.public.to_bytes())
+                )
+                .context("resolve verifying keys for offload deref")?;
+                let signer_revoked = crate::storage::is_verifying_key_revoked_sqlite(
+                    self.conn,
+                    &agent_id,
+                    &keypair.public,
+                )
+                .context("check revocation status for offload signer key")?;
+                if !signer_revoked
+                    && !candidates
+                        .iter()
+                        .any(|k| k.to_bytes() == keypair.public.to_bytes())
                 {
                     candidates.insert(0, keypair.public);
                 }

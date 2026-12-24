@@ -423,7 +423,15 @@ pub(super) fn apply_inbound_mutations(
         let attest_level = match (link.signature.as_deref(), link.observed_by.as_deref()) {
             (Some(sig_bytes), Some(observed_by)) => {
                 let at_ts = crate::identity::verify::parse_rfc3339_unix_secs(&link.created_at);
-                let pubkeys = db::lookup_verifying_keys_at_sqlite(conn, observed_by, at_ts);
+                let pubkeys = match db::lookup_verifying_keys_at_sqlite(conn, observed_by, at_ts) {
+                    Ok(keys) => keys,
+                    Err(e) => {
+                        const M_LK: &str = "sync_push: verifying-key lookup failed for link";
+                        tracing::warn!(target: T, observed_by = %observed_by, error = %e, "{M_LK}");
+                        skipped += 1;
+                        continue;
+                    }
+                };
                 if pubkeys.is_empty() {
                     // No public key enrolled for this peer →
                     // accept-and-flag as unsigned. Operators can

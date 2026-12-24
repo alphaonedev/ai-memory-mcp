@@ -295,10 +295,16 @@ impl PostgresStore {
                         ai_memory_security::identity::sign::canonical_user_metadata_sha256(
                             &new_metadata,
                         ),
-                    expires_at: new_expires.as_deref(),
+                    expires_at: new_expires.as_deref().map(std::borrow::Cow::Borrowed),
                     source_uri: new_source_uri.as_deref(),
-                    valid_from: existing.valid_from.as_deref(),
-                    valid_until: existing.valid_until.as_deref(),
+                    valid_from: existing
+                        .valid_from
+                        .as_deref()
+                        .map(std::borrow::Cow::Borrowed),
+                    valid_until: existing
+                        .valid_until
+                        .as_deref()
+                        .map(std::borrow::Cow::Borrowed),
                     lifecycle_state: existing.lifecycle_state.as_str(),
                 },
             );

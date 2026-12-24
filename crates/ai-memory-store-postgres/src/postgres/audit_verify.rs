@@ -127,9 +127,16 @@ impl PostgresStore {
             None => 0,
         };
 
+        let in_process = ai_memory_security::governance::audit::resolve_daemon_verifying_key();
+        let daemon_verifier: Option<&ed25519_dalek::VerifyingKey> =
+            audit_pubkey.or(in_process.as_ref());
+
         // Expected prev_hash for the first in-window row: ZERO_HASH at floor 0,
         // else BOTH v2 and v1 canonical hashes of the row AT the floor.
         // S3-P0-2 (#10830): fail closed if `floor > 0` and the boundary row is missing.
+        // S3-P0-1 (#10830): seed `seen_v2_link` from row `floor` so windowed
+        // `--since` walks cannot hide a v2->v1 downgrade at `floor + 1`.
+        let mut seen_v2_link = false;
         let (mut expected_prev_v2, mut expected_prev_v1): (Vec<u8>, Vec<u8>) = if floor == 0 {
             (ZERO_HASH.to_vec(), ZERO_HASH.to_vec())
         } else {
@@ -162,6 +169,41 @@ impl PostgresStore {
                 sequence: seq,
                 cause_hash: cause,
             };
+            if let Some(vk) = daemon_verifier
+                && ai_memory_security::signed_events::is_v2_daemon_row_signature(vk, &ev)
+            {
+                seen_v2_link = true;
+            }
+            if !seen_v2_link && floor > 1 {
+                let pre_row: Option<PgSignedEventWalkRow> = sqlx::query_as(
+                    "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
+                            timestamp, prev_hash, sequence, cause_hash \
+                     FROM signed_events WHERE sequence = $1",
+                )
+                .bind(floor - 1)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| to_store_err("verify_audit_trail.pre_floor_row", e))?;
+                if let Some((pid, pag, pet, pph, psig, pat, pts, pprev, pseq, pcause)) = pre_row {
+                    let prev_ev = SignedEvent {
+                        id: pid,
+                        agent_id: pag,
+                        event_type: pet,
+                        payload_hash: pph,
+                        signature: psig,
+                        attest_level: pat,
+                        timestamp: pts.to_rfc3339(),
+                        prev_hash: pprev,
+                        sequence: pseq,
+                        cause_hash: pcause,
+                    };
+                    let mut ph2 = Sha256::new();
+                    ph2.update(canonical_chain_bytes_v2(&prev_ev));
+                    if ev.prev_hash.as_slice() == ph2.finalize().as_slice() {
+                        seen_v2_link = true;
+                    }
+                }
+            }
             let mut h2 = Sha256::new();
             h2.update(canonical_chain_bytes_v2(&ev));
             let mut h1 = Sha256::new();
@@ -181,18 +223,6 @@ impl PostgresStore {
         .await
         .map_err(|e| to_store_err("verify_audit_trail.walk", e))?;
 
-        // v0.9.0 G9 (#1826), C7 — per-row Ed25519 verification, which the pg
-        // twin did ZERO of before. Resolve the daemon + recorder verifiers once
-        // and classify each row with the SHARED
-        // [`crate::signed_events::classify_row_signature`] so BOTH backends
-        // surface IDENTICAL signature_failures + role_separation_failures (K3).
-        // v1.0.0 L4 (PR-3) — the EFFECTIVE daemon verifier: the out-of-band
-        // `AI_MEMORY_AUDIT_PUBKEY` pin takes precedence when enrolled, else the
-        // in-process daemon key (byte-identical legacy when no pin). Same
-        // resolution as the sqlite `verify_chain` (K3 parity).
-        let in_process = ai_memory_security::governance::audit::resolve_daemon_verifying_key();
-        let daemon_verifier: Option<&ed25519_dalek::VerifyingKey> =
-            audit_pubkey.or(in_process.as_ref());
         // #10074 (S-2, S-7) — the whole-table cutoff, as on sqlite.
         let cutoff = legacy_cutoff_10074::resolve_pg_legacy_cutoff(
             &self.pool,
@@ -220,7 +250,6 @@ impl PostgresStore {
         let mut first_break_sequence: Option<i64> = (bad_seq_count > 0).then_some(bad_seq_sample);
         let mut sequence_gaps: Vec<(i64, i64)> = Vec::new();
         let mut expected_seq = floor + 1;
-        let mut seen_v2_link = false;
         for (id, agent, etype, ph, sig, attest, ts, prev_hash, seq, cause) in rows {
             if seq != expected_seq {
                 if seq > expected_seq {
@@ -259,12 +288,18 @@ impl PostgresStore {
                 sequence: seq,
                 cause_hash: cause,
             };
-            let rv = ai_memory_security::signed_events::classify_row_signature(
+            if let Some(vk) = daemon_verifier
+                && ai_memory_security::signed_events::is_v2_daemon_row_signature(vk, &ev)
+            {
+                seen_v2_link = true;
+            }
+            let rv = ai_memory_security::signed_events::classify_row_signature_v2(
                 &ev,
                 daemon_verifier,
                 recorder_verifier.as_ref(),
                 operator_verifier.as_ref(),
                 &cutoff,
+                seen_v2_link,
             );
             if rv.is_verified() {
                 rows_positively_verified += 1;

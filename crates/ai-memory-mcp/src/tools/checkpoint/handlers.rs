@@ -130,7 +130,10 @@ pub fn handle_checkpoint_resolve(
         };
         let signable = crate::checkpoints::resolution_signable(&synthetic);
         let enrolled =
-            crate::db::lookup_verifying_keys_at_sqlite(conn, resolved_by, Some(signed_at));
+            crate::db::lookup_verifying_keys_at_sqlite(conn, resolved_by, Some(signed_at))
+                .map_err(|e| {
+                    crate::error_text::mcp_foreign_err("lookup_verifying_keys_at_sqlite", e)
+                })?;
         // Reuse the federation receive verdict fn VERBATIM. `require_sig = true`:
         // the gate is engaged, so an absent signature fails closed to Unsigned.
         match crate::federation::receive_auth::authorize_remote_checkpoint_resolution_any(

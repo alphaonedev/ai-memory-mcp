@@ -357,81 +357,81 @@ fn s3_p0_3_entitled_update_attestation_invalidates_on_any_covered_attribute() {
             "scope",
             SignedEnvelopeFields {
                 scope: Some("global"),
-                ..base
+                ..base.clone()
             },
         ),
         (
             "tier",
             SignedEnvelopeFields {
                 tier: "long",
-                ..base
+                ..base.clone()
             },
         ),
         (
             "priority",
             SignedEnvelopeFields {
                 priority: 10,
-                ..base
+                ..base.clone()
             },
         ),
         (
             "confidence",
             SignedEnvelopeFields {
                 confidence_bits: crate::identity::sign::canonical_confidence_bits(0.5),
-                ..base
+                ..base.clone()
             },
         ),
         (
             "tags",
             SignedEnvelopeFields {
                 tags: &extra_tags,
-                ..base
+                ..base.clone()
             },
         ),
         (
             "user_metadata",
             SignedEnvelopeFields {
                 user_metadata_sha256: mutated_meta,
-                ..base
+                ..base.clone()
             },
         ),
         (
             "expires_at",
             SignedEnvelopeFields {
-                expires_at: Some("2026-12-31T00:00:00+00:00"),
-                ..base
+                expires_at: Some(std::borrow::Cow::Borrowed("2026-12-31T00:00:00+00:00")),
+                ..base.clone()
             },
         ),
         (
             "source_uri",
             SignedEnvelopeFields {
                 source_uri: Some("https://evil.example"),
-                ..base
+                ..base.clone()
             },
         ),
         (
             "valid_from",
             SignedEnvelopeFields {
-                valid_from: Some("2026-06-02T00:00:00+00:00"),
-                ..base
+                valid_from: Some(std::borrow::Cow::Borrowed("2026-06-02T00:00:00+00:00")),
+                ..base.clone()
             },
         ),
         (
             "valid_until",
             SignedEnvelopeFields {
-                valid_until: Some("2026-07-01T00:00:00+00:00"),
-                ..base
+                valid_until: Some(std::borrow::Cow::Borrowed("2026-07-01T00:00:00+00:00")),
+                ..base.clone()
             },
         ),
         (
             "lifecycle_state",
             SignedEnvelopeFields {
                 lifecycle_state: "quarantined",
-                ..base
+                ..base.clone()
             },
         ),
     ] {
-        let e = entitled_update_attestation(&existing, base, after);
+        let e = entitled_update_attestation(&existing, base.clone(), after);
         assert_eq!(
             e.attest_level.as_deref(),
             Some("claimed"),
@@ -513,7 +513,8 @@ fn entitled_update_attestation_drops_on_a_rewritten_envelope_3420() {
             ..envelope("ns", "title", "body")
         },
     ] {
-        let e = entitled_update_attestation(&existing, envelope("ns", "title", "body"), after);
+        let e =
+            entitled_update_attestation(&existing, envelope("ns", "title", "body"), after.clone());
         assert_eq!(e.attest_level.as_deref(), Some("claimed"), "{after:?}");
         assert_eq!(e.write_signature, None, "{after:?}");
         assert!(e.is_downgrade_from(&existing), "{after:?}");

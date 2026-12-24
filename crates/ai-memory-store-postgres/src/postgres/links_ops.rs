@@ -520,13 +520,9 @@ impl PostgresStore {
 
         let verified = if signature_present {
             let observed = obs.as_deref().unwrap_or("");
-            let history = self.agent_pubkey_versions_inner(observed).await.ok();
-            let keys = ai_memory_security::identity::verify::lookup_verifying_keys_at_with_history(
-                observed,
-                Some(ca.timestamp()),
-                None,
-                history.as_deref(),
-            );
+            let keys = self
+                .lookup_verifying_keys_at_pg(observed, Some(ca.timestamp()))
+                .await?;
             if keys.is_empty() {
                 findings.push(format!(
                     "signature present but no enrolled public key for observed_by={observed}"

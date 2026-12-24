@@ -45,8 +45,8 @@ use ai_memory::governance::audit as witness;
 use ai_memory::models::ConditionType;
 use ai_memory::signed_events::{
     CauseBinding, HeadHashCheck, SignedEvent, TruncationCheck, WitnessCheck, append_signed_event,
-    canonical_chain_bytes, force_emit_audit_head_witness, payload_hash,
-    try_force_emit_audit_head_witness, verify_audit_trail,
+    force_emit_audit_head_witness, payload_hash, try_force_emit_audit_head_witness,
+    verify_audit_trail,
 };
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
@@ -1021,7 +1021,7 @@ fn relink_prev_hash(conn: &Connection, seq: i64) {
     let prev_hash: Vec<u8> = conn
         .query_row(
             "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                    timestamp, sequence, cause_hash \
+                    timestamp, sequence, cause_hash, prev_hash \
              FROM signed_events WHERE sequence = ?1",
             params![seq - 1],
             |row| {
@@ -1035,10 +1035,10 @@ fn relink_prev_hash(conn: &Connection, seq: i64) {
                     timestamp: row.get(6)?,
                     sequence: row.get(7)?,
                     cause_hash: row.get::<_, Option<Vec<u8>>>(8)?,
-                    prev_hash: Vec::new(),
+                    prev_hash: row.get::<_, Vec<u8>>(9)?,
                 };
                 let mut h = Sha256::new();
-                h.update(canonical_chain_bytes(&ev));
+                h.update(ai_memory::signed_events::canonical_chain_bytes_v2(&ev));
                 Ok(h.finalize().to_vec())
             },
         )
@@ -1079,13 +1079,15 @@ fn witness_signed_events_rewrite_below_head_after_appends_is_head_hash_mismatch(
     assert_eq!(base.head_hash, HeadHashCheck::NotDetected, "base={base:?}");
     assert!(base.is_clean(), "base={base:?}");
 
-    // SAME-LENGTH rewrite of the WITNESSED signed_events row + relink.
+    // SAME-LENGTH rewrite of the WITNESSED signed_events row + transitive v2 relink.
     conn.execute(
         "UPDATE signed_events SET payload_hash = ?1 WHERE sequence = ?2",
         params![vec![0xEEu8; 32], anchored],
     )
     .expect("rewrite witnessed row payload in place");
-    relink_prev_hash(&conn, anchored + 1);
+    for seq in (anchored + 1)..=8 {
+        relink_prev_hash(&conn, seq);
+    }
 
     let report = verify_audit_trail(&conn, None, None).expect("verify rewritten");
     assert!(report.chain_intact, "report={report:?}");

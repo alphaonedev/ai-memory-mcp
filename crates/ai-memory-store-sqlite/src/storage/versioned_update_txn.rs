@@ -188,10 +188,19 @@ pub(super) fn update_with_expected_version_gated(
                 user_metadata_sha256: crate::identity::sign::canonical_user_metadata_sha256(
                     metadata,
                 ),
-                expires_at,
+                expires_at: if matches!(*effective_tier, Tier::Long) {
+                    None
+                } else {
+                    expires_at
+                        .map(std::borrow::Cow::Borrowed)
+                        .or_else(|| existing.effective_expires_at().map(std::borrow::Cow::Owned))
+                },
                 source_uri: after_source_uri,
-                valid_from: existing.valid_from.as_deref(),
-                valid_until: after_valid_until,
+                valid_from: existing
+                    .valid_from
+                    .as_deref()
+                    .map(std::borrow::Cow::Borrowed),
+                valid_until: after_valid_until.map(std::borrow::Cow::Borrowed),
                 lifecycle_state: after_lifecycle,
             },
         );

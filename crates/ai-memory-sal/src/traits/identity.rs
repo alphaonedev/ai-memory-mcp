@@ -150,6 +150,45 @@ pub trait MemoryStoreIdentity: Send + Sync {
         })
     }
 
+    /// NHI-P0-3 + NHI-P0-2 (`#10830`) — resolve all non-revoked verifying keys
+    /// for `agent_id` covering `at_ts` (DB `agent_pubkey_history` +
+    /// `agent_lineage` revocations + on-disk active/archived `.pub.<ts>` keys).
+    ///
+    /// Fails closed on backend errors (only `UnsupportedCapability` falls back
+    /// to disk-only keys for stores without identity tables).
+    async fn lookup_verifying_keys_at(
+        &self,
+        agent_id: &str,
+        at_ts: Option<i64>,
+    ) -> StoreResult<Vec<ed25519_dalek::VerifyingKey>> {
+        let versions = match self.agent_pubkey_versions(agent_id).await {
+            Ok(v) => Some(v),
+            Err(StoreError::UnsupportedCapability { .. }) => None,
+            Err(e) => return Err(e),
+        };
+        let at_rfc3339 = at_ts
+            .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
+            .unwrap_or_else(chrono::Utc::now)
+            .to_rfc3339();
+        let extra_revoked = match self
+            .agent_pubkey_for_attestation_at(agent_id, &at_rfc3339)
+            .await
+        {
+            Ok(resolved) => resolved.revoked_pubkeys_b64,
+            Err(StoreError::UnsupportedCapability { .. }) => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        Ok(
+            ai_memory_security::identity::verify::lookup_verifying_keys_at_with_history_and_revocations(
+                agent_id,
+                at_ts,
+                None,
+                versions.as_deref(),
+                &extra_revoked,
+            ),
+        )
+    }
+
     /// Fetch the Ed25519 public key bound to `agent_id`, if any (#626
     /// Layer-3, Task 1.3 / C3).
     ///

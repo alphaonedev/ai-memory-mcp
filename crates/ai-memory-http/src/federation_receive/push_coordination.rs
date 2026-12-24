@@ -78,12 +78,30 @@ pub(super) fn apply_inbound_coordination(
         // disposition is a PER-SIGNAL skip — never a re-attribution and never a
         // drop of the rest of the batch (co-resident memories/links/transitions
         // in the same push still apply). 5-agent vote `4d3ea1c5`.
+        let sig_keys = if require_signal_sig {
+            match crate::db::lookup_verifying_keys_at_sqlite(
+                conn,
+                &sig.from_agent,
+                Some(sig.created_at),
+            ) {
+                Ok(keys) => Some(keys),
+                Err(e) => {
+                    const M_PCO_SIGK: &str = "sync_push: verifying-key lookup failed for signal";
+                    tracing::warn!(target: ATTESTATION_TRACE_TARGET, signal_id = %sig.id, from_agent = %sig.from_agent, error = %e, "{M_PCO_SIGK}");
+                    skipped += 1;
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
         if !signal_author_authorized(
             sig,
             &body.sender_agent_id,
             &attest_cfg,
             peer_header_owned,
             require_signal_sig,
+            sig_keys.as_deref(),
         ) {
             skipped += 1;
             continue;
@@ -210,11 +228,21 @@ pub(super) fn apply_inbound_coordination(
             noop += 1;
             continue;
         }
-        let enrolled = op
-            .claimed_by
-            .as_deref()
-            .map(|a| crate::db::lookup_verifying_keys_at_sqlite(conn, a, Some(op.updated_at)))
-            .unwrap_or_default();
+        let enrolled = match op.claimed_by.as_deref() {
+            Some(a) => {
+                match crate::db::lookup_verifying_keys_at_sqlite(conn, a, Some(op.updated_at)) {
+                    Ok(keys) => keys,
+                    Err(e) => {
+                        const M_PCO_TK: &str =
+                            "sync_push: verifying-key lookup failed for transition";
+                        tracing::warn!(target: ATTESTATION_TRACE_TARGET, action_id = %op.action_id, actor = %a, error = %e, "{M_PCO_TK}");
+                        skipped += 1;
+                        continue;
+                    }
+                }
+            }
+            None => Vec::new(),
+        };
         let lease_holder = crate::actions::lease_get(conn, &op.action_id)
             .ok()
             .flatten()
@@ -375,11 +403,18 @@ pub(super) fn apply_inbound_coordination(
             skipped += 1;
             continue;
         }
-        let enrolled = cp
-            .resolved_by
-            .as_deref()
-            .map(|a| crate::db::lookup_verifying_keys_at_sqlite(conn, a, cp.resolved_at))
-            .unwrap_or_default();
+        let enrolled = match cp.resolved_by.as_deref() {
+            Some(a) => match crate::db::lookup_verifying_keys_at_sqlite(conn, a, cp.resolved_at) {
+                Ok(keys) => keys,
+                Err(e) => {
+                    const M_PCO_CK: &str = "sync_push: verifying-key lookup failed for checkpoint";
+                    tracing::warn!(target: ATTESTATION_TRACE_TARGET, checkpoint_id = %cp.id, actor = %a, error = %e, "{M_PCO_CK}");
+                    skipped += 1;
+                    continue;
+                }
+            },
+            None => Vec::new(),
+        };
         let signable = crate::checkpoints::resolution_signable(cp);
         match crate::federation::receive_auth::authorize_remote_checkpoint_resolution_any(
             &signable,

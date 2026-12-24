@@ -61,10 +61,10 @@ pub fn authorize_remote_transition(
     local_lease_holder: Option<&str>,
     require_sig: bool,
 ) -> TransitionAuthz {
-    if let (Some(holder), Some(actor)) = (local_lease_holder, signable.claimed_by) {
-        if holder != actor {
-            return TransitionAuthz::RejectLeaseConflict;
-        }
+    if let (Some(holder), Some(actor)) = (local_lease_holder, signable.claimed_by)
+        && holder != actor
+    {
+        return TransitionAuthz::RejectLeaseConflict;
     }
     if signature.is_empty() {
         return if require_sig {
@@ -97,10 +97,10 @@ pub fn authorize_remote_transition_any(
     local_lease_holder: Option<&str>,
     require_sig: bool,
 ) -> TransitionAuthz {
-    if let (Some(holder), Some(actor)) = (local_lease_holder, signable.claimed_by) {
-        if holder != actor {
-            return TransitionAuthz::RejectLeaseConflict;
-        }
+    if let (Some(holder), Some(actor)) = (local_lease_holder, signable.claimed_by)
+        && holder != actor
+    {
+        return TransitionAuthz::RejectLeaseConflict;
     }
     if signature.is_empty() {
         return if require_sig {

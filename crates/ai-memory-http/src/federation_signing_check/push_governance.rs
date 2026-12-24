@@ -446,11 +446,24 @@ pub(super) async fn apply_checkpoints(env: &PushEnv<'_>, counters: &mut PushCoun
             counters.skipped += 1;
             continue;
         }
-        let enrolled = cp
-            .resolved_by
-            .as_deref()
-            .map(|a| crate::identity::verify::lookup_verifying_keys_at(a, cp.resolved_at))
-            .unwrap_or_default();
+        let enrolled = match cp.resolved_by.as_deref() {
+            Some(a) => match env
+                .app
+                .store
+                .lookup_verifying_keys_at(a, cp.resolved_at)
+                .await
+            {
+                Ok(keys) => keys,
+                Err(e) => {
+                    const M_14K: &str =
+                        "sync_push(store): verifying-key lookup failed for checkpoint";
+                    tracing::warn!(target: T, checkpoint_id = %cp.id, actor = %a, error = %e, "{M_14K}");
+                    counters.skipped += 1;
+                    continue;
+                }
+            },
+            None => Vec::new(),
+        };
         let signable = crate::checkpoints::resolution_signable(cp);
         match crate::federation::receive_auth::authorize_remote_checkpoint_resolution_any(
             &signable,

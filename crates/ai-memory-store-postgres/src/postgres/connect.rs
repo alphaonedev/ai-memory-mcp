@@ -682,6 +682,11 @@ impl PostgresStore {
                 // `Self::migrate` would cover the `ai-memory migrate` CLI and
                 // miss the daemon boot this issue is about.
                 store.migrate_locked_with_contention_retry().await?;
+                // NHI-P0-2 (#10830) — idempotently ensure `revoked_at` and
+                // `compromised_from` columns exist on `agent_pubkey_history` at
+                // connect time under the bootstrap advisory lock so runtime
+                // request transactions never execute DDL / ACCESS EXCLUSIVE locks.
+                store.ensure_pubkey_history_revocation_columns().await?;
                 // #9176 F6: the boot twin of the bind in `migrate`, under the
                 // bootstrap advisory lock, so a daemon opening a restored
                 // database re-mints its epoch (both call sites, per #2614).

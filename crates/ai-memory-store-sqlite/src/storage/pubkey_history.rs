@@ -614,17 +614,15 @@ pub fn bind_agent_pubkey_with_keypair(
 
 pub use crate::store::sal_types::{AgentPubkeyVersion, AttestationPubkeyAt};
 
-fn has_revocation_columns(conn: &Connection) -> bool {
-    let mut stmt = match conn.prepare("PRAGMA table_info(agent_pubkey_history)") {
-        Ok(s) => s,
-        Err(_) => return false,
-    };
+fn has_revocation_columns(conn: &Connection) -> Result<bool> {
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(agent_pubkey_history)")
+        .context("inspecting agent_pubkey_history columns")?;
     let cols: Vec<String> = stmt
-        .query_map([], |r| r.get::<_, String>(1))
-        .ok()
-        .map(|it| it.filter_map(std::result::Result::ok).collect())
-        .unwrap_or_default();
-    cols.iter().any(|c| c == "revoked_at") && cols.iter().any(|c| c == "compromised_from")
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .context("reading agent_pubkey_history columns")?;
+    Ok(cols.iter().any(|c| c == "revoked_at") && cols.iter().any(|c| c == "compromised_from"))
 }
 
 /// NHI-P0-2 (#10830) — idempotently ensure `revoked_at` and `compromised_from`
@@ -694,7 +692,7 @@ fn lineage_revoked_keys_sqlite(conn: &Connection, agent_id: &str) -> Result<Vec<
             [],
             |r| r.get(0),
         )
-        .unwrap_or(false);
+        .context("checking agent_lineage table existence")?;
     if !table_exists {
         return Ok(Vec::new());
     }
@@ -892,7 +890,7 @@ fn append_agent_pubkey_version(
 /// claim, and a swallowed error would make old attested rows look unanchored
 /// (the #3145 lesson on [`agent_pubkey`]).
 pub fn agent_pubkey_versions(conn: &Connection, agent_id: &str) -> Result<Vec<AgentPubkeyVersion>> {
-    let with_rev = has_revocation_columns(conn);
+    let with_rev = has_revocation_columns(conn)?;
     let mut out = Vec::new();
     if with_rev {
         let mut stmt = conn.prepare(SQL_SELECT_AGENT_PUBKEY_HISTORY_WITH_REV)?;
@@ -920,22 +918,62 @@ pub fn agent_pubkey_versions(conn: &Connection, agent_id: &str) -> Result<Vec<Ag
     Ok(out)
 }
 
-/// NHI-P0-3 (#10830) — SQLite-backed history-aware verifying-key lookup:
-/// merges `agent_pubkey_history` (with `agent_lineage` revocations excluded)
-/// and on-disk active + archived `.pub.<ts>` keys.
-#[must_use]
+/// NHI-P0-3 + NHI-P0-2 (`#10830`) — SQLite-backed history-aware verifying-key
+/// lookup: merges `agent_pubkey_history`, `agent_lineage` revocations (even
+/// when `agent_pubkey_history` is empty), and on-disk active + archived
+/// `.pub.<ts>` keys. Fails closed on DB query errors.
+///
+/// # Errors
+/// Propagates SQLite query errors reading `agent_pubkey_history` or
+/// `agent_lineage`.
 pub fn lookup_verifying_keys_at_sqlite(
     conn: &Connection,
     agent_id: &str,
     at_ts: Option<i64>,
-) -> Vec<ed25519_dalek::VerifyingKey> {
-    let history = agent_pubkey_versions(conn, agent_id).ok();
-    crate::identity::verify::lookup_verifying_keys_at_with_history(
-        agent_id,
-        at_ts,
-        None,
-        history.as_deref(),
+) -> Result<Vec<ed25519_dalek::VerifyingKey>> {
+    let history = agent_pubkey_versions(conn, agent_id)?;
+    let extra_revoked: Vec<String> = lineage_revoked_keys_sqlite(conn, agent_id)?
+        .into_iter()
+        .map(|(pk, _)| pk)
+        .collect();
+    Ok(
+        crate::identity::verify::lookup_verifying_keys_at_with_history_and_revocations(
+            agent_id,
+            at_ts,
+            None,
+            Some(&history),
+            &extra_revoked,
+        ),
     )
+}
+
+/// NHI-P0-2 (`#10830`) — returns `true` if `key` is marked revoked for
+/// `agent_id` in either `agent_pubkey_history` or `agent_lineage`.
+///
+/// # Errors
+/// Propagates SQLite query errors (fail-closed).
+pub fn is_verifying_key_revoked_sqlite(
+    conn: &Connection,
+    agent_id: &str,
+    key: &ed25519_dalek::VerifyingKey,
+) -> Result<bool> {
+    let target = key.to_bytes();
+    for row in agent_pubkey_versions(conn, agent_id)? {
+        if row.revoked_at.is_some()
+            && let Ok(vk) = crate::identity::keypair::decode_public_base64(&row.pubkey_b64)
+            && vk.to_bytes() == target
+        {
+            return Ok(true);
+        }
+    }
+    for (pk, _) in lineage_revoked_keys_sqlite(conn, agent_id)? {
+        if let Ok(vk) = crate::identity::keypair::decode_public_base64(&pk)
+            && vk.to_bytes() == target
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// v1.0.0 #3464 — the key that was live for `agent_id` at `at_rfc3339`.
@@ -972,7 +1010,7 @@ pub fn agent_pubkey_for_attestation_at(
     at_rfc3339: &str,
 ) -> Result<AttestationPubkeyAt> {
     let title = crate::models::agent_registration_title(agent_id);
-    let with_rev = has_revocation_columns(conn);
+    let with_rev = has_revocation_columns(conn)?;
     let sql = if with_rev {
         "SELECT history.agent_id, history.version, history.pubkey_b64,
                 history.bind_authority, history.proof_nonce,
