@@ -456,6 +456,7 @@ mod sec_p0_3_tests {
         let pubkeys = crate::storage::AttestationPubkeyAt {
             candidate_pubkeys_b64: vec![kp.public_base64()],
             history_exists: false,
+            revoked_pubkeys_b64: Vec::new(),
         };
         assert!(
             attest_inbound_pull_memory_with_policy(

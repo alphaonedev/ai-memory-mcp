@@ -9,12 +9,13 @@ use std::sync::Mutex as StdMutex;
 
 use super::classify::{
     MAX_PENDING_DLQ_ROWS_PER_PEER, MAX_REPLAY_ATTEMPTS, REASON_DLQ_PEER_CAP,
-    REPLAYED_DLQ_PRUNE_BATCH_LIMIT, classify_quarantine_cause,
+    classify_quarantine_cause,
 };
 use super::erased::{
     ErasedStrip, payload_is_delete, payload_memory_ids, restore_supersedes, strip_erased_memories,
     warn_enqueue_erased_skip,
 };
+use super::maintenance::sqlite_erased_ids;
 use super::sink::{FederationDlqSink, FederationPushDlqRow, PeerDlqBacklog, SentinelExpansion};
 
 /// Sqlite implementation of [`FederationDlqSink`] backed by a
@@ -387,65 +388,22 @@ impl FederationDlqSink for SqliteDlqSink {
 
     async fn quarantine_dlq_row(&self, id: i64, last_error: &str) -> anyhow::Result<()> {
         let conn = self.conn.lock().await;
-        conn.execute(
-            "UPDATE federation_push_dlq \
-                 SET attempt_count = MAX(attempt_count, ?3), last_error = ?1 \
-                 WHERE id = ?2 AND replayed_at IS NULL",
-            rusqlite::params![last_error, id, MAX_REPLAY_ATTEMPTS],
-        )
-        .map_err(|e| anyhow::anyhow!("sqlite quarantine_dlq_row: {e}"))?;
-        Ok(())
+        super::maintenance::sqlite_quarantine_dlq_row(&conn, id, last_error)
     }
 
     async fn pending_dlq_count(&self) -> Result<i64, String> {
         let conn = self.conn.lock().await;
-        conn.query_row(
-            "SELECT COUNT(*) FROM federation_push_dlq WHERE replayed_at IS NULL",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
-        .map_err(|e| format!("sqlite pending_dlq_count: {e}"))
+        super::maintenance::sqlite_pending_dlq_count(&conn)
     }
 
     async fn pending_dlq_backlog_by_peer(&self) -> Result<Vec<PeerDlqBacklog>, String> {
-        // `failed_at` is RFC3339 TEXT whose offset spelling has varied across
-        // releases (see `restore_supersedes`), so the minimum is taken over
-        // the PARSED instant, never over the raw string. `strftime('%s')` is
-        // exact integer seconds; the float `julianday` arithmetic it replaces
-        // truncated to one second early on most instants. A row whose
-        // `failed_at` does not parse yields NULL, so it still counts toward
-        // the depth and simply cannot be the oldest.
         let conn = self.conn.lock().await;
-        let mut stmt = conn
-            .prepare(
-                "SELECT peer_id, COUNT(*), \
-                 MIN(CAST(strftime('%s', failed_at) AS INTEGER)) \
-                 FROM federation_push_dlq WHERE replayed_at IS NULL GROUP BY peer_id",
-            )
-            .map_err(|e| format!("sqlite pending_dlq_backlog_by_peer prepare: {e}"))?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok(PeerDlqBacklog {
-                    peer_id: r.get(0)?,
-                    pending: r.get(1)?,
-                    oldest_failed_unix: r.get(2)?,
-                })
-            })
-            .map_err(|e| format!("sqlite pending_dlq_backlog_by_peer query: {e}"))?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("sqlite pending_dlq_backlog_by_peer collect: {e}"))
+        super::maintenance::sqlite_pending_dlq_backlog_by_peer(&conn)
     }
 
     async fn note_dlq_throttled(&self, id: i64, last_error: &str) -> Result<(), String> {
-        // #1544 — refresh last_error ONLY; do NOT touch attempt_count.
         let conn = self.conn.lock().await;
-        conn.execute(
-            "UPDATE federation_push_dlq SET last_error = ?1 \
-             WHERE id = ?2 AND replayed_at IS NULL",
-            rusqlite::params![last_error, id],
-        )
-        .map_err(|e| format!("sqlite note_dlq_throttled: {e}"))?;
-        Ok(())
+        super::maintenance::sqlite_note_dlq_throttled(&conn, id, last_error)
     }
 
     async fn reset_throttled_quarantine(&self) -> Result<u64, String> {
@@ -617,63 +575,24 @@ impl FederationDlqSink for SqliteDlqSink {
         memory_id: &str,
         erasure_failed_at: &str,
     ) -> Result<bool, String> {
-        use rusqlite::OptionalExtension as _;
         let conn = self.conn.lock().await;
-        let live_updated_at: Option<String> = conn
-            .query_row(
-                "SELECT updated_at FROM memories WHERE id = ?1",
-                rusqlite::params![memory_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| format!("sqlite erasure_delete_superseded_by_restore: {e}"))?;
-        Ok(live_updated_at
-            .as_deref()
-            .is_some_and(|u| restore_supersedes(u, erasure_failed_at)))
+        super::maintenance::sqlite_erasure_delete_superseded_by_restore(
+            &conn,
+            memory_id,
+            erasure_failed_at,
+        )
     }
 
     async fn erased_memory_ids(&self, memory_ids: &[String]) -> Result<Vec<String>, String> {
         let conn = self.conn.lock().await;
-        sqlite_erased_ids(&conn, memory_ids)
+        super::maintenance::sqlite_erased_ids(&conn, memory_ids)
     }
 
     async fn prune_replayed_dlq_rows(
         &self,
         older_than: chrono::DateTime<chrono::Utc>,
     ) -> Result<u64, String> {
-        let cutoff = older_than.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
-        let batch = i64::try_from(REPLAYED_DLQ_PRUNE_BATCH_LIMIT).unwrap_or(i64::MAX);
         let conn = self.conn.lock().await;
-        let n = conn
-            .execute(
-                "DELETE FROM federation_push_dlq \
-                 WHERE id IN ( \
-                   SELECT id FROM federation_push_dlq \
-                   WHERE replayed_at IS NOT NULL \
-                     AND strftime('%Y-%m-%dT%H:%M:%fZ', replayed_at) < ?1 \
-                   ORDER BY id ASC \
-                   LIMIT ?2 \
-                 )",
-                rusqlite::params![cutoff, batch],
-            )
-            .map_err(|e| format!("sqlite prune_replayed_dlq_rows: {e}"))?;
-        Ok(n as u64)
+        super::maintenance::sqlite_prune_replayed_dlq_rows(&conn, older_than)
     }
-}
-
-/// #8744 — the tombstoned subset of `memory_ids` on one sqlite connection
-/// (one indexed probe per id; `memory_id` is the tombstone primary key).
-fn sqlite_erased_ids(
-    conn: &rusqlite::Connection,
-    memory_ids: &[String],
-) -> Result<Vec<String>, String> {
-    let mut erased = Vec::new();
-    for id in memory_ids {
-        if crate::storage::memory_is_tombstoned(conn, id)
-            .map_err(|e| format!("sqlite erased_memory_ids: {e}"))?
-        {
-            erased.push(id.clone());
-        }
-    }
-    Ok(erased)
 }

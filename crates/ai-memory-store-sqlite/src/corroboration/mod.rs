@@ -284,7 +284,7 @@ pub fn apply_update_corroboration_policy_with_mutation(
         let hash_matches = match (
             existing_metadata
                 .and_then(|m| m.get(CORROBORATION_METADATA_KEY))
-                .and_then(|c| c.get("content_sha256"))
+                .and_then(|c| c.get(crate::models::field_names::CONTENT_SHA256))
                 .and_then(Value::as_str),
             new_content_sha256.as_deref(),
         ) {

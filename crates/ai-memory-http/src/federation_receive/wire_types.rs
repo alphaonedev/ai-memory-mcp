@@ -215,12 +215,12 @@ pub(crate) fn fleet_control_only_response(
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({
                 "error": "fleet_control_actuation_failed",
-                "rewind_intents_applied": rewind_applied,
-                "rewind_intents_rejected": rewind_rejected,
-                "rewind_intents_failed": rewind_failed,
-                "fleet_record_stops_applied": stops_applied,
-                "fleet_record_stops_rejected": stops_rejected,
-                "fleet_record_stops_failed": stops_failed,
+                (ai_memory_core::models::field_names::REWIND_INTENTS_APPLIED): rewind_applied,
+                (ai_memory_core::models::field_names::REWIND_INTENTS_REJECTED): rewind_rejected,
+                (ai_memory_core::models::field_names::REWIND_INTENTS_FAILED): rewind_failed,
+                (ai_memory_core::models::field_names::FLEET_RECORD_STOPS_APPLIED): stops_applied,
+                (ai_memory_core::models::field_names::FLEET_RECORD_STOPS_REJECTED): stops_rejected,
+                (ai_memory_core::models::field_names::FLEET_RECORD_STOPS_FAILED): stops_failed,
             })),
         )
             .into_response();
@@ -230,12 +230,12 @@ pub(crate) fn fleet_control_only_response(
             StatusCode::FORBIDDEN,
             Json(json!({
                 "error": "fleet_control_verification_failed",
-                "rewind_intents_applied": rewind_applied,
-                "rewind_intents_rejected": rewind_rejected,
-                "rewind_intents_failed": rewind_failed,
-                "fleet_record_stops_applied": stops_applied,
-                "fleet_record_stops_rejected": stops_rejected,
-                "fleet_record_stops_failed": stops_failed,
+                (ai_memory_core::models::field_names::REWIND_INTENTS_APPLIED): rewind_applied,
+                (ai_memory_core::models::field_names::REWIND_INTENTS_REJECTED): rewind_rejected,
+                (ai_memory_core::models::field_names::REWIND_INTENTS_FAILED): rewind_failed,
+                (ai_memory_core::models::field_names::FLEET_RECORD_STOPS_APPLIED): stops_applied,
+                (ai_memory_core::models::field_names::FLEET_RECORD_STOPS_REJECTED): stops_rejected,
+                (ai_memory_core::models::field_names::FLEET_RECORD_STOPS_FAILED): stops_failed,
             })),
         )
             .into_response();
@@ -246,12 +246,12 @@ pub(crate) fn fleet_control_only_response(
         (crate::handlers::SKIPPED_FIELD): 0usize,
         (crate::handlers::MERGE_BARRIER_DROPPED_FIELD): 0usize,
         (crate::handlers::UNSUPPORTED_ON_POSTGRES_FIELD): 0usize,
-        "rewind_intents_applied": rewind_applied,
-        "rewind_intents_rejected": rewind_rejected,
-        "rewind_intents_failed": rewind_failed,
-        "fleet_record_stops_applied": stops_applied,
-        "fleet_record_stops_rejected": stops_rejected,
-        "fleet_record_stops_failed": stops_failed,
+        (ai_memory_core::models::field_names::REWIND_INTENTS_APPLIED): rewind_applied,
+        (ai_memory_core::models::field_names::REWIND_INTENTS_REJECTED): rewind_rejected,
+        (ai_memory_core::models::field_names::REWIND_INTENTS_FAILED): rewind_failed,
+        (ai_memory_core::models::field_names::FLEET_RECORD_STOPS_APPLIED): stops_applied,
+        (ai_memory_core::models::field_names::FLEET_RECORD_STOPS_REJECTED): stops_rejected,
+        (ai_memory_core::models::field_names::FLEET_RECORD_STOPS_FAILED): stops_failed,
     }))
     .into_response()
 }

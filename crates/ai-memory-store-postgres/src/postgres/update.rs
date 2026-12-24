@@ -199,7 +199,7 @@ impl PostgresStore {
             .try_get("title")
             .map_err(|e| to_store_err(READ_TITLE, e))?;
         let cur_kind: String = row
-            .try_get("memory_kind")
+            .try_get(ai_memory_core::models::field_names::MEMORY_KIND)
             .map_err(|e| to_store_err("read memory_kind", e))?;
         let cur_meta: serde_json::Value = row
             .try_get("metadata")

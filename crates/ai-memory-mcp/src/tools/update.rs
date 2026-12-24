@@ -84,7 +84,7 @@ fn handle_update_inner(
     let source_uri = params["source_uri"].as_str();
     // v1.0.0 #1834 — opt-in claim-bitemporal valid_until patch (valid_from
     // immutable). Validated below before reaching storage.
-    let valid_until = params["valid_until"].as_str();
+    let valid_until = params[ai_memory_core::models::field_names::VALID_UNTIL].as_str();
     // v0.7.0 Provenance Gap 1 (#884) — optimistic-concurrency
     // `expected_version` param. When supplied + non-null, the
     // underlying storage::update_with_expected_version refuses the
@@ -144,7 +144,7 @@ fn handle_update_inner(
     // An explicit, non-parseable value is REJECTED here (naming the valid
     // set); the legality of a parseable transition (current → requested)
     // is enforced after the in-place update lands (below).
-    let lifecycle_state_req = params["lifecycle_state"].as_str();
+    let lifecycle_state_req = params[ai_memory_core::models::field_names::LIFECYCLE_STATE].as_str();
     validate::validate_lifecycle_state(lifecycle_state_req).map_err(|e| e.to_string())?;
     let requested_lifecycle = lifecycle_state_req.and_then(LifecycleState::from_str);
     // #1600 — resolve the caller agent id ONCE, up front: it feeds

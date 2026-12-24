@@ -120,7 +120,7 @@ impl PostgresStore {
                     .try_get::<String, _>(READ_RELATION_COL)
                     .map_err(|e| to_store_err(READ_RELATION, e))?;
                 let lifecycle_state: String = r
-                    .try_get::<String, _>("lifecycle_state")
+                    .try_get::<String, _>(ai_memory_core::models::field_names::LIFECYCLE_STATE)
                     .map_err(|e| to_store_err("read lifecycle_state", e))?;
                 next_frontier.push(node_id.clone());
                 if lifecycle_state != quarantined_slug {

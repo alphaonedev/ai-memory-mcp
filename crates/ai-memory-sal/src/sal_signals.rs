@@ -728,7 +728,7 @@ pub fn corroboration_audit_payload(
         "status": record.status.as_str(),
         "distinct_writers": record.distinct_writers.len(),
         "distinct_model_families": record.distinct_model_families.len(),
-        "required_corroboration": record.required_corroboration,
+        (crate::models::field_names::REQUIRED_CORROBORATION): record.required_corroboration,
         "effective_weight": record.effective_weight,
         (MODEL_FAMILY_METADATA_KEY): model_family,
         "source_memory_id": source_memory_id,
@@ -843,7 +843,10 @@ pub fn corroboration_status_for_memory(mem: &crate::models::Memory) -> Option<Co
         .get("status")
         .and_then(Value::as_str)
         .and_then(CorroborationStatus::from_str_opt)?;
-    if let Some(stored_sha) = corrob.get("content_sha256").and_then(Value::as_str) {
+    if let Some(stored_sha) = corrob
+        .get(crate::models::field_names::CONTENT_SHA256)
+        .and_then(Value::as_str)
+    {
         let current_sha = corroboration_content_sha256(
             &mem.title,
             &mem.content,
@@ -970,7 +973,7 @@ pub fn reset_corroboration_metadata_for_mutation(
         .map(str::to_string);
     let prior_required = existing_metadata
         .get(CORROBORATION_METADATA_KEY)
-        .and_then(|c| c.get("required_corroboration"))
+        .and_then(|c| c.get(crate::models::field_names::REQUIRED_CORROBORATION))
         .and_then(Value::as_u64)
         .and_then(|v| usize::try_from(v).ok())
         .unwrap_or(0);

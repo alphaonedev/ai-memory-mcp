@@ -668,16 +668,7 @@ async fn assert_cross_family_promotion_and_record_stop(
     assert_eq!(rbody["code"], "RECORD_STOPPED");
 }
 
-#[test]
-fn sqlite_mcp_corroborate_caps_and_record_stop_10646() {
-    let _ = key_dir_sandbox::pin();
-    let mut _env = common::MultiEnvVarGuard::apply(&[
-        ("AI_MEMORY_ADMIN_AGENT_IDS", Some(ADMIN)),
-        ("AI_MEMORY_AGENT_ID", None),
-        (ENV_REQUIRE_CORROBORATION, Some("2")),
-        (ENV_CAP_NON_OPERATOR_WRITES, Some("1")),
-    ]);
-
+fn seed_mcp_corrob_fixture() -> (SidecarTempFile, rusqlite::Connection, String) {
     let f = SidecarTempFile::new().expect("tempfile");
     let conn = ai_memory::db::open(f.path()).expect("db::open");
     ai_memory::storage::model_attest::enroll_operator_signed(
@@ -699,7 +690,6 @@ fn sqlite_mcp_corroborate_caps_and_record_stop_10646() {
     )
     .expect("enroll bob");
 
-    // Store via MCP as non-operator Alice requesting tier=long, priority=10, confidence=1.0.
     let stored = ai_memory::mcp::tools::handle_store_for_tests(
         &conn,
         f.path(),
@@ -725,7 +715,20 @@ fn sqlite_mcp_corroborate_caps_and_record_stop_10646() {
     )
     .expect("mcp store");
     let id = stored["id"].as_str().expect("id").to_string();
+    (f, conn, id)
+}
 
+#[test]
+fn sqlite_mcp_corroborate_caps_and_unbound_refusal_10646() {
+    let _ = key_dir_sandbox::pin();
+    let _env = common::MultiEnvVarGuard::apply(&[
+        ("AI_MEMORY_ADMIN_AGENT_IDS", Some(ADMIN)),
+        ("AI_MEMORY_AGENT_ID", None),
+        (ENV_REQUIRE_CORROBORATION, Some("2")),
+        (ENV_CAP_NON_OPERATOR_WRITES, Some("1")),
+    ]);
+
+    let (_f, conn, id) = seed_mcp_corrob_fixture();
     let row = ai_memory::db::get(&conn, &id)
         .expect("db::get")
         .expect("row exists");
@@ -748,15 +751,19 @@ fn sqlite_mcp_corroborate_caps_and_record_stop_10646() {
             .contains("attested_identity_required"),
         "unexpected unbound error: {unbound_err}"
     );
+}
 
-    // Self-corroboration via bound MCP identity rejected.
-    drop(_env);
-    _env = common::MultiEnvVarGuard::apply(&[
+#[test]
+fn sqlite_mcp_corroborate_self_refusal_10646() {
+    let _ = key_dir_sandbox::pin();
+    let _env = common::MultiEnvVarGuard::apply(&[
         ("AI_MEMORY_ADMIN_AGENT_IDS", Some(ADMIN)),
         ("AI_MEMORY_AGENT_ID", Some(ALICE)),
         (ENV_REQUIRE_CORROBORATION, Some("2")),
         (ENV_CAP_NON_OPERATOR_WRITES, Some("1")),
     ]);
+
+    let (_f, conn, id) = seed_mcp_corrob_fixture();
     let self_err = handle_corroborate(
         &conn,
         &json!({ "id": id, "agent_id": ALICE, "model_family": "gemini" }),
@@ -767,15 +774,71 @@ fn sqlite_mcp_corroborate_caps_and_record_stop_10646() {
         self_err.to_string().contains("self_corroboration_rejected"),
         "unexpected error: {self_err}"
     );
+}
 
-    // Distinct bound writer Bob with attested distinct model family promotes directly to established.
-    drop(_env);
-    _env = common::MultiEnvVarGuard::apply(&[
+#[test]
+fn sqlite_mcp_corroborate_distinct_promotion_and_record_stop_10646() {
+    let _ = key_dir_sandbox::pin();
+    let _env = common::MultiEnvVarGuard::apply(&[
         ("AI_MEMORY_ADMIN_AGENT_IDS", Some(ADMIN)),
         ("AI_MEMORY_AGENT_ID", Some(BOB)),
         (ENV_REQUIRE_CORROBORATION, Some("2")),
         (ENV_CAP_NON_OPERATOR_WRITES, Some("1")),
     ]);
+
+    let f = SidecarTempFile::new().expect("tempfile");
+    let conn = ai_memory::db::open(f.path()).expect("db::open");
+    ai_memory::storage::model_attest::enroll_operator_signed(
+        &conn,
+        "anthropic",
+        "claude-3-5-sonnet",
+        "claude",
+        ALICE,
+        b"sig-alice",
+    )
+    .expect("enroll alice");
+    ai_memory::storage::model_attest::enroll_operator_signed(
+        &conn,
+        "google",
+        "gemini-2.5-pro",
+        "gemini",
+        BOB,
+        b"sig-bob",
+    )
+    .expect("enroll bob");
+
+    let now = chrono::Utc::now();
+    let now_iso = now.to_rfc3339();
+    let mut alice_mem = ai_memory::models::Memory {
+        id: "mcp-claim-distinct-10646".to_string(),
+        namespace: "team/mcp".to_string(),
+        title: "mcp-claim-10646".to_string(),
+        content: "MCP claim needing corroboration.".to_string(),
+        tier: ai_memory::models::Tier::Mid,
+        priority: 7,
+        confidence: 0.75,
+        memory_kind: ai_memory::models::MemoryKind::Claim,
+        created_at: now_iso.clone(),
+        updated_at: now_iso,
+        metadata: json!({
+            "agent_id": ALICE,
+            "scope": "collective",
+            "model_family": "claude-3-5-sonnet",
+        }),
+        ..ai_memory::models::Memory::default()
+    };
+    let policy = ai_memory::corroboration::active_corroboration_config();
+    let _ = ai_memory::corroboration::apply_create_corroboration_policy(
+        &mut alice_mem,
+        ALICE,
+        false,
+        policy,
+        None,
+        &now,
+    );
+    ai_memory::db::insert(&conn, &alice_mem).expect("insert alice claim");
+    let id = alice_mem.id;
+
     let ok = handle_corroborate(
         &conn,
         &json!({
@@ -798,20 +861,12 @@ fn sqlite_mcp_corroborate_caps_and_record_stop_10646() {
         ai_memory::storage::record_stop::SCOPE_RECORD_PLANE,
     )
     .expect("engage record-stop");
-    drop(_env);
-    _env = common::MultiEnvVarGuard::apply(&[
-        ("AI_MEMORY_ADMIN_AGENT_IDS", Some(ADMIN)),
-        ("AI_MEMORY_AGENT_ID", Some(CAROL)),
-        (ENV_REQUIRE_CORROBORATION, Some("2")),
-        (ENV_CAP_NON_OPERATOR_WRITES, Some("1")),
-    ]);
     let stop_err = handle_corroborate(&conn, &json!({ "id": id, "model_family": "gpt-5" }), None)
         .expect_err("record-stop must block MCP memory_corroborate");
     assert!(
         stop_err.to_string().contains("RECORD_STOPPED"),
         "unexpected record-stop error: {stop_err}"
     );
-    drop(_env);
 }
 
 #[tokio::test]
@@ -1719,6 +1774,7 @@ async fn std2_nhi_p0_1_http_shared_key_bait_and_switch_and_import_scrub_10830() 
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL (live PostgreSQL)"]
+#[allow(clippy::too_many_lines)]
 async fn sec_p0_2_and_std2_pg_full_parity_10830() {
     use ai_memory::store::postgres::PostgresStore;
     use ai_memory::store::{

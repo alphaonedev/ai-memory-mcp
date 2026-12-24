@@ -95,7 +95,18 @@ pub fn run(
     db_was_explicit: bool,
     out: &mut CliOutput<'_>,
 ) -> Result<i32> {
-    let resolved = match crate::store_url_writer::resolve(args.store_url.as_deref()) {
+    let resolved_res = crate::store_url_writer::resolve(args.store_url.as_deref());
+    run_with_resolved(args, db_path, db_was_explicit, resolved_res, out)
+}
+
+fn run_with_resolved(
+    args: &VerifyRowsArgs,
+    db_path: &Path,
+    db_was_explicit: bool,
+    resolved_res: anyhow::Result<Option<String>>,
+    out: &mut CliOutput<'_>,
+) -> Result<i32> {
+    let resolved = match resolved_res {
         Ok(u) => u,
         Err(e) => {
             return emit_error(
@@ -312,16 +323,6 @@ mod tests {
 
     #[test]
     fn verify_rows_refuses_explicit_db_with_flag_and_env_store_url_in_json_10830() {
-        let store_url_outer_env =
-            crate::enterprise_federation_posture::hardened_env_fixture_tests::EnvLockGuard::acquire(
-            );
-        let _g = crate::store_url::StoreUrlEnvGuard::acquire(&store_url_outer_env);
-        // SAFETY: env mutation is serialized by StoreUrlEnvGuard.
-        unsafe {
-            std::env::remove_var(crate::store_url::STORE_URL_ENV);
-            std::env::remove_var(crate::store_url::STORE_URL_FILE_ENV);
-        }
-
         const FLAG_PW: &str = "flag-pw-10830";
         const ENV_PW: &str = "env-pw-10830";
         let db_path = Path::new("/var/lib/ai-memory/explicit.db");
@@ -329,16 +330,18 @@ mod tests {
         // 1. Explicit `--db` + `--store-url` with `--json` emits structured JSON envelope.
         let mut so = Vec::new();
         let mut se = Vec::new();
+        let flag_url = format!("postgres://u:{FLAG_PW}@db.invalid/aimem");
         let args = VerifyRowsArgs {
             json: true,
-            store_url: Some(format!("postgres://u:{FLAG_PW}@db.invalid/aimem")),
+            store_url: Some(flag_url.clone()),
         };
         let code = {
             let mut out = CliOutput {
                 stdout: &mut so,
                 stderr: &mut se,
             };
-            run(&args, db_path, true, &mut out).expect("json error envelope")
+            run_with_resolved(&args, db_path, true, Ok(Some(flag_url)), &mut out)
+                .expect("json error envelope")
         };
         assert_eq!(code, VERIFY_EXIT_ERROR);
         let v: serde_json::Value = serde_json::from_slice(&so).expect("valid json error");
@@ -348,30 +351,21 @@ mod tests {
         assert!(!String::from_utf8_lossy(&so).contains(FLAG_PW));
 
         // 2. Explicit `--db` + env `AI_MEMORY_STORE_URL` with `--json` emits the same envelope.
-        // SAFETY: env mutation is serialized by StoreUrlEnvGuard.
-        unsafe {
-            std::env::set_var(
-                crate::store_url::STORE_URL_ENV,
-                format!("postgres://u:{ENV_PW}@db.invalid/aimem"),
-            );
-        }
         let mut so2 = Vec::new();
         let mut se2 = Vec::new();
         let args_env = VerifyRowsArgs {
             json: true,
             store_url: None,
         };
+        let env_url = format!("postgres://u:{ENV_PW}@db.invalid/aimem");
         let code2 = {
             let mut out = CliOutput {
                 stdout: &mut so2,
                 stderr: &mut se2,
             };
-            run(&args_env, db_path, true, &mut out).expect("json error envelope for env")
+            run_with_resolved(&args_env, db_path, true, Ok(Some(env_url)), &mut out)
+                .expect("json error envelope for env")
         };
-        // SAFETY: env mutation is serialized by StoreUrlEnvGuard.
-        unsafe {
-            std::env::remove_var(crate::store_url::STORE_URL_ENV);
-        }
         assert_eq!(code2, VERIFY_EXIT_ERROR);
         let v2: serde_json::Value = serde_json::from_slice(&so2).expect("valid json error env");
         assert_eq!(v2["outcome"], "error");
@@ -391,7 +385,14 @@ mod tests {
                 stdout: &mut so3,
                 stderr: &mut se3,
             };
-            run(&args_utf8, db_path, false, &mut out).expect("utf8 scheme error")
+            run_with_resolved(
+                &args_utf8,
+                db_path,
+                false,
+                Ok(Some("🦀🦀🦀".to_string())),
+                &mut out,
+            )
+            .expect("utf8 scheme error")
         };
         assert_eq!(code3, VERIFY_EXIT_ERROR);
         let v3: serde_json::Value = serde_json::from_slice(&so3).expect("valid json utf8");

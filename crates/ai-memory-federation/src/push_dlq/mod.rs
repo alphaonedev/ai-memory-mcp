@@ -55,6 +55,7 @@
 
 mod classify;
 mod erased;
+mod maintenance;
 #[cfg(feature = "sal-postgres")]
 mod postgres;
 mod replay;

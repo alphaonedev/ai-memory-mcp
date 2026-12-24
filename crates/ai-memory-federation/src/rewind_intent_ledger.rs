@@ -66,7 +66,8 @@ CREATE INDEX IF NOT EXISTS idx_fleet_control_ledger_outbound
     ON fleet_control_ledger (entry_kind, direction, issued_at)";
 
 fn is_sqlite_missing_table(err: &rusqlite::Error) -> bool {
-    err.to_string().contains("no such table")
+    err.to_string()
+        .contains(crate::models::field_names::SQLITE_NO_SUCH_TABLE)
 }
 
 #[cfg(feature = "sal-postgres")]

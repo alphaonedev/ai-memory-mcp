@@ -114,7 +114,7 @@ impl PostgresStore {
             .try_get("tier")
             .map_err(|e| to_store_err("read tier", e))?;
         let cur_kind: String = row
-            .try_get("memory_kind")
+            .try_get(ai_memory_core::models::field_names::MEMORY_KIND)
             .map_err(|e| to_store_err("read memory_kind", e))?;
         let cur_priority: i32 = row
             .try_get("priority")

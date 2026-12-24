@@ -58,7 +58,8 @@ fn sample_memory(id: &str, ns: &str, title: &str, content: &str) -> Memory {
 /// and a fresh `confidence_decayed_at` stamp; with the env unset,
 /// the touch leaves confidence calibration untouched.
 #[tokio::test]
-async fn live_touch_after_recall_applies_decay_parity_1572() {
+async fn live_touch_after_recall_leaves_confidence_untouched_when_decay_disabled_1572() {
+    let _decay_guard = crate::common::EnvVarGuard::remove(ai_memory::confidence::decay::ENV_DECAY);
     let Some(url) = postgres_url() else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
@@ -66,7 +67,7 @@ async fn live_touch_after_recall_applies_decay_parity_1572() {
     let store = PostgresStore::connect(&url).await.expect("connect");
     let ctx = CallerContext::for_agent("ai:sal-test");
     let unique = uuid::Uuid::new_v4();
-    let ns = format!("m1res-decay-{unique}");
+    let ns = format!("m1res-decay-ctl-{unique}");
 
     // Control row — decay disabled: calibration columns untouched.
     let control = sample_memory(&format!("decay-ctl-{unique}"), &ns, "decay-ctl", "body");
@@ -79,6 +80,20 @@ async fn live_touch_after_recall_applies_decay_parity_1572() {
     assert_eq!(got.confidence_source, ConfidenceSource::CallerProvided);
     assert!(got.confidence_decayed_at.is_none());
     assert!((got.confidence - 1.0).abs() < f64::EPSILON);
+}
+
+#[tokio::test]
+async fn live_touch_after_recall_applies_decay_parity_1572() {
+    let _decay_guard =
+        crate::common::EnvVarGuard::set(ai_memory::confidence::decay::ENV_DECAY, "1".to_string());
+    let Some(url) = postgres_url() else {
+        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+        return;
+    };
+    let store = PostgresStore::connect(&url).await.expect("connect");
+    let ctx = CallerContext::for_agent("ai:sal-test");
+    let unique = uuid::Uuid::new_v4();
+    let ns = format!("m1res-decay-{unique}");
 
     // Decay row — backdate created_at by one half-life, enable the
     // opt-in, touch, and expect the half-life collapse to ~0.5.
@@ -91,14 +106,10 @@ async fn live_touch_after_recall_applies_decay_parity_1572() {
         .await
         .expect("backdate created_at");
 
-    let touch_result = {
-        let _decay_guard = crate::common::EnvVarGuard::set(
-            ai_memory::confidence::decay::ENV_DECAY,
-            "1".to_string(),
-        );
-        store.touch_after_recall(std::slice::from_ref(&id)).await
-    };
-    touch_result.expect("touch with decay enabled");
+    store
+        .touch_after_recall(std::slice::from_ref(&id))
+        .await
+        .expect("touch with decay enabled");
 
     let got = store.get(&ctx, &id).await.expect("get decayed row");
     assert_eq!(
@@ -123,6 +134,8 @@ async fn live_touch_after_recall_applies_decay_parity_1572() {
 /// exponential decay, while `Short`/`Mid` unconfirmed observations still decay.
 #[tokio::test]
 async fn live_touch_after_recall_exempts_long_persona_reflection_and_established_nhi_p0_1() {
+    let _decay_guard =
+        crate::common::EnvVarGuard::set(ai_memory::confidence::decay::ENV_DECAY, "1".to_string());
     let Some(url) = postgres_url() else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
@@ -166,14 +179,10 @@ async fn live_touch_after_recall_exempts_long_persona_reflection_and_established
         ids.push(id);
     }
 
-    let touch_result = {
-        let _decay_guard = crate::common::EnvVarGuard::set(
-            ai_memory::confidence::decay::ENV_DECAY,
-            "1".to_string(),
-        );
-        store.touch_after_recall(&ids).await
-    };
-    touch_result.expect("touch with decay enabled");
+    store
+        .touch_after_recall(&ids)
+        .await
+        .expect("touch with decay enabled");
 
     for exempt_id in &ids[..4] {
         let got = store.get(&ctx, exempt_id).await.expect("get exempt row");

@@ -107,7 +107,7 @@ const COL_FINISHED_AT: &str = "finished_at";
 const COL_FORGOTTEN_AT: &str = "forgotten_at";
 const COL_HEARTBEAT_AT: &str = "heartbeat_at";
 const COL_KIND_PROVENANCE: &str = "kind_provenance";
-const COL_LIFECYCLE_STATE: &str = "lifecycle_state";
+const COL_LIFECYCLE_STATE: &str = field_names::LIFECYCLE_STATE;
 const COL_NOT_BEFORE: &str = "not_before";
 const COL_OBSERVED_AT: &str = "observed_at";
 const COL_PUBKEY_B64: &str = "pubkey_b64";
@@ -155,7 +155,7 @@ const SPEC_MEMORIES_V2: TableSpec = TableSpec {
         ("namespace", Text),
         ("title", Text),
         ("source", Text),
-        ("memory_kind", Text),
+        (field_names::MEMORY_KIND, Text),
         (COL_KIND_PROVENANCE, Text),
         (field_names::VALID_FROM, Text),
         (field_names::VALID_UNTIL, Text),
@@ -486,7 +486,7 @@ pub const TABLES: &[TableSpec] = &[
             ("ref_id", Text),
             ("namespace", Text),
             ("content_zstd", Blob),
-            ("content_sha256", Text),
+            (field_names::CONTENT_SHA256, Text),
             ("stored_at", Int),
             ("ttl_seconds", Int),
             ("agent_id", Text),

@@ -623,7 +623,7 @@ pub fn merge_memory(local: &Memory, remote: &Memory) -> Memory {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
             let required = prev
-                .get("required_corroboration")
+                .get(crate::models::field_names::REQUIRED_CORROBORATION)
                 .and_then(Value::as_u64)
                 .and_then(|v| usize::try_from(v).ok())
                 .unwrap_or(2)
@@ -649,12 +649,12 @@ pub fn merge_memory(local: &Memory, remote: &Memory) -> Memory {
                     "status": "asserted",
                     "distinct_writers": distinct_writers,
                     "distinct_model_families": [],
-                    "required_corroboration": required,
+                    (crate::models::field_names::REQUIRED_CORROBORATION): required,
                     "effective_weight": effective_weight,
                     "same_model_family_discount": discount,
                     "operator_endorsed": false,
                     "corroborations": [],
-                    "content_sha256": new_sha,
+                    (crate::models::field_names::CONTENT_SHA256): new_sha,
                     "content_version": merged_version,
                 }),
             );

@@ -10,10 +10,10 @@ use std::sync::Mutex as StdMutex;
 
 use super::classify::{
     MAX_PENDING_DLQ_ROWS_PER_PEER, MAX_REPLAY_ATTEMPTS, REASON_DLQ_PEER_CAP,
-    REPLAYED_DLQ_PRUNE_BATCH_LIMIT, classify_quarantine_cause,
+    classify_quarantine_cause,
 };
 use super::erased::{
-    ErasedStrip, payload_is_delete, payload_memory_ids, restore_supersedes, strip_erased_memories,
+    ErasedStrip, payload_is_delete, payload_memory_ids, strip_erased_memories,
     warn_enqueue_erased_skip,
 };
 use super::sink::{FederationDlqSink, FederationPushDlqRow, PeerDlqBacklog, SentinelExpansion};
@@ -522,52 +522,22 @@ impl FederationDlqSink for PostgresDlqSink {
         memory_id: &str,
         erasure_failed_at: &str,
     ) -> Result<bool, String> {
-        let pool = self.store.pool();
-        let live: Option<(chrono::DateTime<chrono::Utc>,)> =
-            sqlx::query_as("SELECT updated_at FROM memories WHERE id = $1")
-                .bind(memory_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| format!("postgres erasure_delete_superseded_by_restore: {e}"))?;
-        // Normalise the typed `TIMESTAMPTZ` to RFC3339 and run the shared
-        // fail-safe comparator so both backends agree byte-for-byte.
-        Ok(live.is_some_and(|(u,)| restore_supersedes(&u.to_rfc3339(), erasure_failed_at)))
+        super::maintenance::pg_erasure_delete_superseded_by_restore(
+            self.store.pool(),
+            memory_id,
+            erasure_failed_at,
+        )
+        .await
     }
 
     async fn erased_memory_ids(&self, memory_ids: &[String]) -> Result<Vec<String>, String> {
-        if memory_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let rows: Vec<(String,)> =
-            sqlx::query_as("SELECT memory_id FROM forget_tombstones WHERE memory_id = ANY($1)")
-                .bind(memory_ids)
-                .fetch_all(self.store.pool())
-                .await
-                .map_err(|e| format!("postgres erased_memory_ids: {e}"))?;
-        Ok(rows.into_iter().map(|(id,)| id).collect())
+        super::maintenance::pg_erased_memory_ids(self.store.pool(), memory_ids).await
     }
 
     async fn prune_replayed_dlq_rows(
         &self,
         older_than: chrono::DateTime<chrono::Utc>,
     ) -> Result<u64, String> {
-        let pool = self.store.pool();
-        let batch = i64::try_from(REPLAYED_DLQ_PRUNE_BATCH_LIMIT).unwrap_or(i64::MAX);
-        let res = sqlx::query(
-            "DELETE FROM federation_push_dlq \
-             WHERE id IN ( \
-               SELECT id FROM federation_push_dlq \
-               WHERE replayed_at IS NOT NULL \
-                 AND replayed_at < $1 \
-               ORDER BY id ASC \
-               LIMIT $2 \
-             )",
-        )
-        .bind(older_than)
-        .bind(batch)
-        .execute(pool)
-        .await
-        .map_err(|e| format!("postgres prune_replayed_dlq_rows: {e}"))?;
-        Ok(res.rows_affected())
+        super::maintenance::pg_prune_replayed_dlq_rows(self.store.pool(), older_than).await
     }
 }

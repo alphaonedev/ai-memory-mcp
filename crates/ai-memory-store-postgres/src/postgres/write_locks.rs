@@ -242,8 +242,10 @@ where
             priority: r.try_get("priority")?,
             confidence: r.try_get("confidence")?,
             metadata,
-            valid_from: r.try_get::<Option<String>, _>("valid_from")?,
-            valid_until: r.try_get::<Option<String>, _>("valid_until")?,
+            valid_from: r
+                .try_get::<Option<String>, _>(ai_memory_core::models::field_names::VALID_FROM)?,
+            valid_until: r
+                .try_get::<Option<String>, _>(ai_memory_core::models::field_names::VALID_UNTIL)?,
         })
     })
     .transpose()
