@@ -98,7 +98,7 @@
 <main id="main">
 <section class="am-hero"><div class="am-wrap">
   <nav class="am-rail" aria-label="Tiers"><a href="architectures-t1.html">T1 · Single node</a><a href="architectures-t2.html">T2 · Shared daemon</a><a href="architectures-t3.html" aria-current="page">T3 · Federated cluster</a><a href="architectures-t4.html">T4 · Data-center swarm</a><a href="architectures-t5.html">T5 · Federated hive</a><a href="architectures.html">Overview</a></nav>
-  <span class="am-pill" style="margin-top:18px"><i></i>Tier 3 · ships in v1.0.3</span>
+  <span class="am-pill" style="margin-top:18px"><i></i>Tier 3 · ships in v1.0.4</span>
   <h1 class="am-h1">A cluster that <span class="a">agrees enough</span>, and never loses a write.</h1>
   <p class="am-sub">Several ai-memory daemons in one rack or data center replicate every HTTPS write over <b>mutual TLS</b> with <b>Ed25519-signed</b> pushes. A write commits locally first, then waits for a <b>W-of-N quorum</b>; a miss is answered with <b>202</b> and the row stays safe. Peers that were away catch up by pulling, erasures travel through a durable outbox, and a replicated message wakes its recipient on the receiving host.</p>
   <div class="am-proof">

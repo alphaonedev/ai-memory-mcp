@@ -1,0 +1,165 @@
+{
+  "passed": 16,
+  "failed": 0,
+  "total": 16,
+  "telemetry": {
+    "llm_model": "google/gemini-2.5-flash-lite",
+    "waves": [
+      {
+        "wave": "wave1_cluster_15",
+        "nhis": 15,
+        "llm_calls": 15,
+        "duration_s": 5.04,
+        "ok_ops": 45,
+        "err_ops": 0,
+        "ops_per_sec": 8.93,
+        "store_p50_ms": 907.9,
+        "store_p95_ms": 1519.9,
+        "recall_p50_ms": 1031.5,
+        "recall_p95_ms": 1592.9,
+        "search_p50_ms": 272.8,
+        "search_p95_ms": 684.3,
+        "llm_p50_ms": 571.6,
+        "llm_p95_ms": 598.9
+      },
+      {
+        "wave": "wave2_swarm_50",
+        "nhis": 50,
+        "llm_calls": 20,
+        "duration_s": 5.28,
+        "ok_ops": 130,
+        "err_ops": 0,
+        "ops_per_sec": 24.62,
+        "store_p50_ms": 1052.0,
+        "store_p95_ms": 1727.8,
+        "recall_p50_ms": 1204.2,
+        "recall_p95_ms": 2080.8,
+        "search_p50_ms": 278.3,
+        "search_p95_ms": 709.6,
+        "llm_p50_ms": 506.4,
+        "llm_p95_ms": 598.5
+      },
+      {
+        "wave": "wave3_swarm_150",
+        "nhis": 150,
+        "llm_calls": 25,
+        "duration_s": 9.2,
+        "ok_ops": 366,
+        "err_ops": 0,
+        "ops_per_sec": 39.78,
+        "store_p50_ms": 859.5,
+        "store_p95_ms": 1742.6,
+        "recall_p50_ms": 999.7,
+        "recall_p95_ms": 1808.0,
+        "search_p50_ms": 289.6,
+        "search_p95_ms": 709.5,
+        "llm_p50_ms": 483.8,
+        "llm_p95_ms": 660.1
+      }
+    ],
+    "openrouter_usage": {
+      "calls": 60,
+      "prompt_tokens": 9006,
+      "completion_tokens": 4792,
+      "cost_usd": 0.00282
+    }
+  },
+  "results": [
+    {
+      "group": "p2_3_setup",
+      "name": "pop_bind_3_identities_all_9_peers",
+      "pass": true,
+      "detail": "bound=9/9"
+    },
+    {
+      "group": "p2_3_swarm",
+      "name": "wave1_cluster_15_execution",
+      "pass": true,
+      "detail": "{\"wave\": \"wave1_cluster_15\", \"nhis\": 15, \"llm_calls\": 15, \"duration_s\": 5.04, \"ok_ops\": 45, \"err_ops\": 0, \"ops_per_sec\": 8.93, \"store_p50_ms\": 907.9, \"store_p95_ms\": 1519.9, \"recall_p50_ms\": 1031.5, \"recall_p95_ms\": 1592.9, \"search_p50_ms\": 272.8, \"search_p95_ms\": 684.3, \"llm_p50_ms\": 571.6, \"llm_p95_ms\": 598.9}"
+    },
+    {
+      "group": "p2_3_swarm",
+      "name": "wave2_swarm_50_execution",
+      "pass": true,
+      "detail": "{\"wave\": \"wave2_swarm_50\", \"nhis\": 50, \"llm_calls\": 20, \"duration_s\": 5.28, \"ok_ops\": 130, \"err_ops\": 0, \"ops_per_sec\": 24.62, \"store_p50_ms\": 1052.0, \"store_p95_ms\": 1727.8, \"recall_p50_ms\": 1204.2, \"recall_p95_ms\": 2080.8, \"search_p50_ms\": 278.3, \"search_p95_ms\": 709.6, \"llm_p50_ms\": 506.4, \"llm_p95_ms\": 598.5}"
+    },
+    {
+      "group": "p2_3_swarm",
+      "name": "wave3_swarm_150_execution",
+      "pass": true,
+      "detail": "{\"wave\": \"wave3_swarm_150\", \"nhis\": 150, \"llm_calls\": 25, \"duration_s\": 9.2, \"ok_ops\": 366, \"err_ops\": 0, \"ops_per_sec\": 39.78, \"store_p50_ms\": 859.5, \"store_p95_ms\": 1742.6, \"recall_p50_ms\": 999.7, \"recall_p95_ms\": 1808.0, \"search_p50_ms\": 289.6, \"search_p95_ms\": 709.5, \"llm_p50_ms\": 483.8, \"llm_p95_ms\": 660.1}"
+    },
+    {
+      "group": "p2_3_swarm",
+      "name": "flash_llm_memory_converged_9_peers_and_cross_continent_corroborated",
+      "pass": true,
+      "detail": "seen=9/9 cor_st=200"
+    },
+    {
+      "group": "p2_3_swarm",
+      "name": "a2a_choreography_probes",
+      "pass": true,
+      "detail": "{\"agent_card\": 200, \"notify\": 202, \"inbox\": 200, \"monitoring_status\": 200}"
+    },
+    {
+      "group": "p2_4_boid_redteam",
+      "name": "redteam_self_corroboration_blocked_409",
+      "pass": true,
+      "detail": "st=409"
+    },
+    {
+      "group": "p2_4_boid_redteam",
+      "name": "cascade_swarm_rewind_zero_recall_leak_and_decontaminate",
+      "pass": true,
+      "detail": "rw=200 qi=200 post_recall_leaked=False decon=200"
+    },
+    {
+      "group": "p2_4_boid_redteam",
+      "name": "fleet_record_stop_3continents_503_readonly_live_and_resume",
+      "pass": true,
+      "detail": "engage=200 blk={'nyc1': (503, True), 'ams3': (503, True), 'sgp1': (503, True)} reads={'nyc1': 200, 'ams3': 200, 'sgp1': 200} lift=200 after_sgp1=201"
+    },
+    {
+      "group": "p2_5_chaos",
+      "name": "hard_sigkill_ams3_02_systemd_recovery_and_continuity",
+      "pass": true,
+      "detail": "peer=do-v104-peer-ams3-02 write=201 recovered_and_converged=True"
+    },
+    {
+      "group": "p2_5_chaos",
+      "name": "continent_partition_sgp1_heal_and_convergence",
+      "pass": true,
+      "detail": "write_during_part=201 id=4335e45b-69ea-4e27-87d0-256df2b7c9ea healed_on_sgp1=True"
+    },
+    {
+      "group": "p2_5_dr_std4",
+      "name": "native_operator_signed_cloud_pg19_backup",
+      "pass": true,
+      "detail": "56:07485e3c4f620d05 | Durable : yes | Rotation: not applied to PostgreSQL backups (--keep counts SQLite snapshots) | /var/lib/ai-memory/dr-signed-backup/ai-memory-2026-12-24T152907Z.pgmanifest.json | SIGNED_PGMANIFEST_OK"
+    },
+    {
+      "group": "p2_5_dr_std4",
+      "name": "cloud_pg19_age_pgvector_dump_restore_hash_parity",
+      "pass": true,
+      "detail": "DR_PARITY;src=103|1a1f87708022b01ffc587a581147af8b|99;dst=103|1a1f87708022b01ffc587a581147af8b|99;graph=1"
+    },
+    {
+      "group": "p2_5_audit_std3",
+      "name": "audit_chain_pg19_and_sidecar_nyc1",
+      "pass": true,
+      "detail": "sidecar_ok=True pg=(events=9 intact=True sig_fail=0)"
+    },
+    {
+      "group": "p2_5_audit_std3",
+      "name": "audit_chain_pg19_and_sidecar_ams3",
+      "pass": true,
+      "detail": "sidecar_ok=True pg=(events=3 intact=True sig_fail=0)"
+    },
+    {
+      "group": "p2_5_audit_std3",
+      "name": "audit_chain_pg19_and_sidecar_sgp1",
+      "pass": true,
+      "detail": "sidecar_ok=True pg=(events=4 intact=True sig_fail=0)"
+    }
+  ]
+}

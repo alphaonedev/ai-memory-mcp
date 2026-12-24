@@ -16,10 +16,12 @@ layout: doc
 > growth.
 >
 > **Design scale envelope (derived topology ceiling): a 500–1000 agent
-> cluster, composed modularly in 500-agent blocks.** This is the
-> ARCHITECTED envelope, not a measured capacity — the largest
-> real-mesh-measured federation is 2 nodes; a full-scale USL capacity
-> projection is deferred to a dedicated capacity bench ([#2438](https://github.com/alphaonedev/ai-memory-mcp/issues/2438)).
+> cluster, composed modularly in 500-agent blocks.** Within this
+> envelope, we have measured live **1,000 concurrent simulated AI NHI
+> agents across 9 federated peers in 3 continents (`nyc1`, `ams3`,
+> `sgp1`) with 9/9 zero-touch live CA rotation and a 15-minute
+> continuous soak** ([peer-review report](benchmarks/v1.0.4-cloud-3continent-1000nhi-vv.md);
+> larger peer counts and ≥24h soaks planned next, [#2438](https://github.com/alphaonedev/ai-memory-mcp/issues/2438)).
 > Scale past one cluster by adding
 > independent clusters — never by growing one mesh, which
 > [`docs/federation.md`](federation.html) §"Multi-peer scaling guidance"
