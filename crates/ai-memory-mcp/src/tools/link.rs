@@ -442,11 +442,12 @@ mod tests {
         assert_eq!(out["relation"].as_str(), Some("related_to"));
         assert_eq!(out["attest_level"].as_str(), Some("unsigned"));
         assert!(out.get("warning").is_none());
+        // Run #10816 bare-supersedes advisory checks under the same unset-env
+        // lock (fresh DB) to avoid adding a helper-routed env mutation (#3523).
+        verify_supersedes_warning_10816();
     }
 
-    #[test]
-    fn supersedes_warns_when_target_active_and_silent_when_demoted_10816() {
-        let _agent_env = crate::identity::agent_id_env_unset_guard();
+    fn verify_supersedes_warning_10816() {
         let conn = fresh_conn();
         let db_path = db_path();
 

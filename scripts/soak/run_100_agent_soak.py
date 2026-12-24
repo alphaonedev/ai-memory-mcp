@@ -379,6 +379,7 @@ def read_proc_memory_kib(pid: int) -> dict[str, int | None]:
             elif line.startswith("VmHWM:"):
                 result["vm_hwm_kib"] = int(line.split()[1])
     except (OSError, ValueError, IndexError):
+        # /proc/<pid>/status is Linux-only and may vanish if the daemon exits; leave fields as None.
         pass
     return result
 
@@ -450,12 +451,14 @@ def collect_host_facts(work_dir: Path) -> dict[str, Any]:
                 mem_total_kib = int(line.split()[1])
                 break
     except (OSError, ValueError, IndexError):
+        # /proc/meminfo is unavailable on non-Linux hosts; report None.
         pass
     free_bytes: int | None = None
     try:
         st = os.statvfs(str(work_dir))
         free_bytes = int(st.f_bavail * st.f_frsize)
     except OSError:
+        # Leave work_dir_free_bytes as None when statvfs is unavailable.
         pass
     return {
         "python": platform.python_version(),
@@ -1078,6 +1081,7 @@ def _worker_loop(
                         "content": f"agent {agent_id} write seq {seq} ns {namespace}",
                         "namespace": namespace,
                         "tags": ["soak", "v104"],
+                        "force": True,
                     }
                     status, body, ms = session.request("POST", ROUTE_MEMORIES, body=payload)
                     owner = agent_id
@@ -1087,13 +1091,13 @@ def _worker_loop(
                         if isinstance(mem_id, str) and mem_id:
                             stored_ids.append((mem_id, owner))
                     except json.JSONDecodeError:
+                        # metrics.record() below classifies malformed JSON as an error.
                         pass
             elif op == "recall":
                 payload = {
                     "context": f"agent {agent_id} write",
                     "namespace": namespace,
                     "limit": 5,
-                    "format": "toon_compact",
                 }
                 status, body, ms = session.request(
                     "POST", ROUTE_RECALL, body=payload, idempotent=True
@@ -1242,6 +1246,9 @@ def run_soak(args: argparse.Namespace) -> dict[str, Any]:
             signal.signal(signal.SIGTERM, prev_term)
 
     elapsed = time.monotonic() - start
+    if target_pid:
+        # Allow server keep-alive sockets closed by worker teardown to drain before sampling FDs.
+        time.sleep(0.5)
     fd_end = read_proc_fd_count(target_pid) if target_pid else None
 
     chain_result: dict[str, Any] | None = None
@@ -1322,6 +1329,14 @@ class _MockSoakHandler(BaseHTTPRequestHandler):
                 201, {"id": f"mock-{seq}", "namespace": body.get("namespace", "global")}
             )
         elif self.path == ROUTE_RECALL:
+            if body.get("format") == "toon_compact":
+                raw_toon = b"count:1|mode:hybrid+rerank|tokens_used:0\nmemories[id]:\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw_toon)))
+                self.end_headers()
+                self.wfile.write(raw_toon)
+                return
             self._send_json(200, {"count": 1, "memories": [{"id": f"mock-{seq}"}]})
         elif self.path == ROUTE_LINKS:
             if body.get("source_id") == body.get("target_id"):

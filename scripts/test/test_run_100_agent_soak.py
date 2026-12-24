@@ -16,7 +16,7 @@ import subprocess
 import sys
 import threading
 import unittest
-from unittest import mock
+import unittest.mock
 from http.server import ThreadingHTTPServer
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -60,10 +60,10 @@ class TestSoakHarness(unittest.TestCase):
         self.assertFalse(soak.is_forbidden_tmp_path(ok_dir))
 
         # Verify mountinfo tmpfs/ramfs detection fires even outside the 5 prefixes.
-        with mock.patch.object(soak, "_mountinfo_fstype", return_value="tmpfs"):
+        with unittest.mock.patch.object(soak, "_mountinfo_fstype", return_value="tmpfs"):
             self.assertTrue(soak.is_forbidden_tmp_path(self.work_dir / "fake-tmpfs"))
-        with mock.patch.object(soak, "_mountinfo_fstype", return_value="ext4"):
-            with mock.patch.object(soak, "_statfs_magic", return_value=soak.RAMFS_MAGIC):
+        with unittest.mock.patch.object(soak, "_mountinfo_fstype", return_value="ext4"):
+            with unittest.mock.patch.object(soak, "_statfs_magic", return_value=soak.RAMFS_MAGIC):
                 self.assertTrue(soak.is_forbidden_tmp_path(self.work_dir / "fake-ramfs"))
 
     def test_validate_non_tmp_path_refuses_symlink_into_tmp(self) -> None:
@@ -102,8 +102,8 @@ class TestSoakHarness(unittest.TestCase):
         os.chmod(key_file, 0o600)
         self.assertEqual(soak.load_api_key(str(key_file)), "sample-key-alpha")
 
-        # World/group readable key file must be refused.
-        os.chmod(key_file, 0o644)
+        # Group-readable (non-owner-only) key file must be refused without making it world-readable.
+        os.chmod(key_file, 0o640)
         with self.assertRaises(ValueError):
             soak.load_api_key(str(key_file))
         os.chmod(key_file, 0o600)
@@ -225,17 +225,17 @@ class TestSoakHarness(unittest.TestCase):
         self.assertFalse(pg_res["ok"])
         self.assertIn("postgres URL", pg_res["reason"])
 
-        with mock.patch("subprocess.Popen", side_effect=OSError("missing bin")):
+        with unittest.mock.patch("subprocess.Popen", side_effect=OSError("missing bin")):
             os_res = soak.run_chain_verification("missing-bin", None, self.work_dir)
             self.assertFalse(os_res["ok"])
 
-        fake_proc = mock.MagicMock()
+        fake_proc = unittest.mock.MagicMock()
         fake_proc.pid = 999999
         fake_proc.communicate.side_effect = [
             subprocess.TimeoutExpired(cmd="ai-memory", timeout=1),
             ("", ""),
         ]
-        with mock.patch("subprocess.Popen", return_value=fake_proc):
+        with unittest.mock.patch("subprocess.Popen", return_value=fake_proc):
             to_res = soak.run_chain_verification(
                 "ai-memory", None, self.work_dir, timeout_secs=1
             )
