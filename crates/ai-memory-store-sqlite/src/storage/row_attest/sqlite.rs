@@ -11,9 +11,9 @@
 
 use super::seal::{self, SealState};
 use super::{
-    Attestation, CanonicalRow, Cell, FORMAT_VERSION, Op, Retention, STORE_ROW_TABLE, TABLES,
-    TableSpec, ZERO_DIGEST, acc_add, acc_sub, acc_term, attestation_digest, key_id_of, row_digest,
-    sign, spec_for,
+    Attestation, CanonicalRow, Cell, FORMAT_VERSION, FORMAT_VERSION_V1, Op, RFC3339_UTC_MICROS_FMT,
+    Retention, STORE_ROW_TABLE, TABLES, TableSpec, ZERO_DIGEST, acc_add, acc_sub, acc_term,
+    attestation_digest, key_id_of, row_digest, sign, spec_for, v1_row_digest_from_v2_cells,
 };
 use anyhow::{Context as _, Result};
 use rusqlite::types::ValueRef;
@@ -178,7 +178,7 @@ pub(super) fn cell_of(v: ValueRef<'_>) -> Cell {
 
 fn now_ts() -> String {
     chrono::Utc::now()
-        .format("%Y-%m-%dT%H:%M:%S%.6fZ")
+        .format(RFC3339_UTC_MICROS_FMT)
         .to_string()
 }
 
@@ -443,11 +443,12 @@ struct Latest {
     op: String,
     row_digest: Option<Vec<u8>>,
     digest: Vec<u8>,
+    format_version: i64,
 }
 
 fn latest_for(conn: &Connection, table: &str, key: &[u8]) -> rusqlite::Result<Option<Latest>> {
     conn.query_row(
-        "SELECT seq, op, row_digest, attestation_digest FROM row_attestations \
+        "SELECT seq, op, row_digest, attestation_digest, format_version FROM row_attestations \
          WHERE table_name = ?1 AND row_key = ?2 AND op NOT IN ('cutover', 'store') \
          ORDER BY seq DESC LIMIT 1",
         params![table, key],
@@ -457,6 +458,7 @@ fn latest_for(conn: &Connection, table: &str, key: &[u8]) -> rusqlite::Result<Op
                 op: r.get(1)?,
                 row_digest: r.get(2)?,
                 digest: r.get(3)?,
+                format_version: r.get(4)?,
             })
         },
     )
@@ -484,6 +486,9 @@ struct Change<'a> {
     key: Vec<u8>,
     op: Op,
     old: Option<[u8; 32]>,
+    /// Legacy `FORMAT_VERSION_V1 = 1` digest of the pre-image row (for clean
+    /// upgrade when mutating/deleting a row whose latest attestation was v1).
+    old_v1: Option<[u8; 32]>,
     new: Option<[u8; 32]>,
 }
 
@@ -517,7 +522,13 @@ fn append(
         .ok_or_else(|| refusal(REFUSE_NO_CUTOVER))?;
     let latest = latest_for(conn, ch.spec.table, &ch.key).map_err(db)?;
     let live_latest = latest.as_ref().filter(|l| l.op != Op::Delete.as_str());
-    let mut old = ch.old;
+    // S3-P0-4 (#10830): when updating or deleting a row whose latest live
+    // attestation was written under legacy FORMAT_VERSION = 1, compare and
+    // subtract its v1 pre-image digest before adding the new v2 digest.
+    let mut old = match live_latest {
+        Some(l) if l.format_version == FORMAT_VERSION_V1 => ch.old_v1.or(ch.old),
+        _ => ch.old,
+    };
     match (old, live_latest) {
         (Some(o), Some(l)) if l.row_digest.as_deref() != Some(&o[..]) => {
             return Err(seal_refusal_first(conn, ch)
@@ -588,16 +599,19 @@ fn changes<'a>(spec: &'a TableSpec, kind: &str, vals: &[Cell]) -> Result<Vec<Cha
                 key,
                 op: Op::Insert,
                 old: None,
+                old_v1: None,
                 new: Some(d),
             }])
         }
         ("D", len) if len == n => {
             let (key, d) = one(vals)?;
+            let old_v1 = v1_row_digest_from_v2_cells(spec, vals);
             Ok(vec![Change {
                 spec,
                 key,
                 op: Op::Delete,
                 old: Some(d),
+                old_v1,
                 new: None,
             }])
         }
@@ -605,6 +619,7 @@ fn changes<'a>(spec: &'a TableSpec, kind: &str, vals: &[Cell]) -> Result<Vec<Cha
             let (old_cells, new_cells) = vals.split_at(n);
             let (ok, od) = one(old_cells)?;
             let (nk, nd) = one(new_cells)?;
+            let old_v1 = v1_row_digest_from_v2_cells(spec, old_cells);
             if ok != nk {
                 return Ok(vec![
                     Change {
@@ -612,6 +627,7 @@ fn changes<'a>(spec: &'a TableSpec, kind: &str, vals: &[Cell]) -> Result<Vec<Cha
                         key: ok,
                         op: Op::Delete,
                         old: Some(od),
+                        old_v1,
                         new: None,
                     },
                     Change {
@@ -619,6 +635,7 @@ fn changes<'a>(spec: &'a TableSpec, kind: &str, vals: &[Cell]) -> Result<Vec<Cha
                         key: nk,
                         op: Op::Insert,
                         old: None,
+                        old_v1: None,
                         new: Some(nd),
                     },
                 ]);
@@ -640,6 +657,7 @@ fn changes<'a>(spec: &'a TableSpec, kind: &str, vals: &[Cell]) -> Result<Vec<Cha
                 key: ok,
                 op,
                 old: Some(od),
+                old_v1,
                 new: Some(nd),
             }])
         }

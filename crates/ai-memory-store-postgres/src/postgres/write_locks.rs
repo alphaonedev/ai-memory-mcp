@@ -36,7 +36,7 @@ pub(super) async fn pg_advisory_lock_title_namespace(
     title: &str,
     namespace: &str,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
+    sqlx::query(super::chain_append::SQL_ACQUIRE_CHAIN_ADVISORY_LOCK)
         .bind(title)
         .bind(namespace)
         .execute(&mut **tx)
@@ -145,7 +145,7 @@ pub(super) async fn pg_lock_memory_id_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: &str,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
+    sqlx::query(super::chain_append::SQL_ACQUIRE_CHAIN_ADVISORY_LOCK)
         .bind(PG_MEMORY_ID_LOCK_CLASS)
         .bind(id)
         .execute(&mut **tx)

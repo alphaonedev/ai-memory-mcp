@@ -103,15 +103,17 @@ pub(super) fn row_from_backend(
             remediation,
         ),
         None => {
-            if cfg!(feature = "sal-postgres") {
-                // Pre-runtime static boot evaluation (`evaluate` with no live
-                // DB connection, mirroring Check #25 `pg_data_tier.rs`).
+            if pg_feature_compiled() {
+                // Static pre-runtime boot evaluation (`evaluate` with no live
+                // DB connection, mirroring Check #25 `pg_data_tier.rs`). Live
+                // verification runs under `doctor --posture enterprise-federation`.
                 check(
                     CONTROL,
                     required,
                     format!(
-                        "{anchor_actual}; backend=postgres; live row_attestations probe not \
-                         observed (no database connection in this evaluation)"
+                        "{anchor_actual}; backend=postgres; static pre-runtime check only \
+                         (run `ai-memory doctor --posture enterprise-federation` for live \
+                         PostgreSQL row_attestations verification)"
                     ),
                     true,
                     remediation,
@@ -122,7 +124,7 @@ pub(super) fn row_from_backend(
                     required,
                     format!(
                         "{anchor_actual}; backend=postgres cannot be verified without \
-                         --features sal-postgres"
+                         PostgreSQL SAL support compiled into this binary"
                     ),
                     false,
                     remediation,
@@ -130,6 +132,16 @@ pub(super) fn row_from_backend(
             }
         }
     }
+}
+
+#[cfg(feature = "sal-postgres")]
+const fn pg_feature_compiled() -> bool {
+    true
+}
+
+#[cfg(not(feature = "sal-postgres"))]
+const fn pg_feature_compiled() -> bool {
+    false
 }
 
 #[cfg(test)]

@@ -1164,6 +1164,320 @@ fn memories_lifecycle_state_transition_emits_transition_op_10830() {
     );
 }
 
+/// S3-P0-4 (#10830) — a legacy v1-armed SQLite store (`__store__.format_version = 1`,
+/// 14 signed v1 cutovers, v1-attested memory row) upgrades cleanly on subsequent
+/// `UPDATE` and `DELETE` under v2 (no `REFUSE_ROW_DRIFT`) and verifies `Outcome::Clean`.
+#[test]
+fn v1_armed_sqlite_store_upgrades_cleanly_on_update_and_delete_10830() {
+    let sandbox = crate::test_support::TestSandbox::new();
+    let anchor_dir = sandbox.root().join("keys");
+    let db_path = sandbox.root().join("v1-upgrade.db");
+    let agent = "ai:v1-upgrade-10830";
+    let k0 = crate::identity::keypair::generate(agent).expect("k0");
+    let cold = crate::identity::keypair::generate("cold-v1-10830").expect("cold");
+    crate::identity::keypair::save(&k0, &anchor_dir).expect("save k0");
+    let signing = k0.private.as_ref().expect("priv");
+    let key_id = key_id_of(&signing.verifying_key());
+
+    let conn = crate::db::open(&db_path).expect("open db");
+    crate::db::register_agent(&conn, agent, "ai:test", &[]).expect("register");
+    crate::db::enroll_lineage(&conn, agent, &k0, Some(&cold.public_base64())).expect("enroll");
+
+    // Seed one memory row, then replace row_attestations with a pristine
+    // legacy FORMAT_VERSION = 1 armed state (14 v1 cutovers + 1 v1 baseline).
+    let now = "2026-12-24T00:00:05.000000Z".to_string();
+    let mem = crate::models::Memory {
+        id: "m-v1-live".to_string(),
+        namespace: "ns-v1".to_string(),
+        title: "v1-title".to_string(),
+        content: "v1-content".to_string(),
+        created_at: now.clone(),
+        updated_at: now,
+        ..crate::models::Memory::default()
+    };
+    crate::db::insert(&conn, &mem).expect("seed memory");
+
+    conn.execute("DELETE FROM row_attestations", [])
+        .expect("clear v2 cutovers");
+    let store_id = "store-legacy-v1-10830".to_string();
+    let insert_att = |a: &Attestation| {
+        conn.execute(
+            "INSERT INTO row_attestations (table_name, row_key, seq, op, row_digest, prior_digest, \
+             agent_id, key_id, attested_at, format_version, covered_columns, store_id, table_seq, \
+             table_acc, signature, attestation_digest) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            rusqlite::params![
+                a.table,
+                a.row_key,
+                a.seq,
+                a.op,
+                a.row_digest,
+                a.prior_digest,
+                a.agent_id,
+                a.key_id,
+                a.attested_at,
+                a.format_version,
+                a.covered_columns,
+                a.store_id,
+                a.table_seq,
+                a.table_acc,
+                a.signature,
+                a.attestation_digest,
+            ],
+        )
+        .expect("insert legacy att");
+    };
+
+    let mut store_row = Attestation {
+        id: 0,
+        table: STORE_ROW_TABLE.to_string(),
+        row_key: Vec::new(),
+        seq: 0,
+        op: Op::Store.as_str().to_string(),
+        row_digest: None,
+        prior_digest: ZERO_DIGEST.to_vec(),
+        agent_id: String::new(),
+        key_id: String::new(),
+        attested_at: "2026-12-24T00:00:00.000000Z".to_string(),
+        format_version: FORMAT_VERSION_V1,
+        covered_columns: String::new(),
+        store_id: store_id.clone(),
+        table_seq: 0,
+        table_acc: ZERO_DIGEST.to_vec(),
+        signature: None,
+        attestation_digest: Vec::new(),
+    };
+    store_row.attestation_digest = attestation_digest(&store_row);
+    insert_att(&store_row);
+
+    let v1_mem_spec = v1_spec_for("memories").expect("v1 memories spec");
+    let v1_cols = v1_mem_spec
+        .cols
+        .iter()
+        .map(|(c, _)| format!("\"{c}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut stmt = conn
+        .prepare(&format!("SELECT {v1_cols} FROM memories"))
+        .expect("prepare v1 mem query");
+    let mem_rows: Vec<Vec<Cell>> = stmt
+        .query_map([], |r| {
+            let mut cells = Vec::with_capacity(v1_mem_spec.cols.len());
+            for i in 0..v1_mem_spec.cols.len() {
+                let v = match r.get_ref(i)? {
+                    rusqlite::types::ValueRef::Null => Cell::Null,
+                    rusqlite::types::ValueRef::Integer(n) => Cell::Int(n),
+                    rusqlite::types::ValueRef::Real(f) => Cell::Real(f),
+                    rusqlite::types::ValueRef::Text(t) => {
+                        Cell::Text(String::from_utf8_lossy(t).into_owned())
+                    }
+                    rusqlite::types::ValueRef::Blob(b) => Cell::Blob(b.to_vec()),
+                };
+                cells.push(v);
+            }
+            Ok(cells)
+        })
+        .expect("query v1 mem rows")
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .expect("collect v1 mem rows");
+    drop(stmt);
+    let mut mem_acc = ZERO_DIGEST;
+    let mut mem_baselines: Vec<(Vec<u8>, [u8; 32])> = Vec::new();
+    for cells in &mem_rows {
+        let d = row_digest(v1_mem_spec, cells);
+        let k = encode_key(v1_mem_spec, cells);
+        mem_acc = acc_add(&mem_acc, &acc_term("memories", &k, &d));
+        mem_baselines.push((k, d));
+    }
+
+    for v1_spec in TABLES_V1 {
+        let mut cut = Attestation {
+            id: 0,
+            table: v1_spec.table.to_string(),
+            row_key: Vec::new(),
+            seq: 0,
+            op: Op::Cutover.as_str().to_string(),
+            row_digest: None,
+            prior_digest: ZERO_DIGEST.to_vec(),
+            agent_id: agent.to_string(),
+            key_id: key_id.clone(),
+            attested_at: "2026-12-24T00:00:01.000000Z".to_string(),
+            format_version: FORMAT_VERSION_V1,
+            covered_columns: v1_spec.covered(),
+            store_id: store_id.clone(),
+            table_seq: 0,
+            table_acc: if v1_spec.table == "memories" {
+                mem_acc.to_vec()
+            } else {
+                ZERO_DIGEST.to_vec()
+            },
+            signature: None,
+            attestation_digest: Vec::new(),
+        };
+        sign(&mut cut, signing);
+        insert_att(&cut);
+        if v1_spec.table == "memories" {
+            for (idx, (k, d)) in mem_baselines.iter().enumerate() {
+                let mut base = Attestation {
+                    id: 0,
+                    table: "memories".to_string(),
+                    row_key: k.clone(),
+                    seq: 1,
+                    op: Op::Baseline.as_str().to_string(),
+                    row_digest: Some(d.to_vec()),
+                    prior_digest: ZERO_DIGEST.to_vec(),
+                    agent_id: agent.to_string(),
+                    key_id: key_id.clone(),
+                    attested_at: "2026-12-24T00:00:01.000000Z".to_string(),
+                    format_version: FORMAT_VERSION_V1,
+                    covered_columns: v1_spec.covered(),
+                    store_id: store_id.clone(),
+                    table_seq: i64::try_from(idx + 1).expect("seq"),
+                    table_acc: mem_acc.to_vec(),
+                    signature: None,
+                    attestation_digest: Vec::new(),
+                };
+                sign(&mut base, signing);
+                insert_att(&base);
+            }
+        }
+    }
+
+    let anchor = anchor::TrustAnchor::load_dir(&anchor_dir);
+    let pre = super::sqlite::verify_sqlite_with(&conn, &anchor).expect("verify legacy v1");
+    assert_eq!(pre.outcome(), Outcome::Clean, "{:?}", pre.defects);
+
+    // Arm under v2 and run UPDATE + lifecycle_state transition + DELETE on the v1 row!
+    let txn = crate::storage::connection::WriteTxn::begin(&conn).expect("begin");
+    let armed = super::sqlite::TxnArmed::arm_for_recovery(
+        txn,
+        agent,
+        signing,
+        &anchor_dir,
+        "2026-12-24T00:00:10.000000Z",
+    )
+    .expect("arm legacy v1 store");
+    armed
+        .conn()
+        .execute(
+            "UPDATE memories SET content = 'v2-upgraded', lifecycle_state = 'archived' \
+             WHERE id = 'm-v1-live'",
+            [],
+        )
+        .expect("v1 -> v2 update must succeed without REFUSE_ROW_DRIFT");
+    armed
+        .commit()
+        .expect("commit upgrade")
+        .into_result()
+        .expect("clean commit");
+
+    let mid = super::sqlite::verify_sqlite_with(&conn, &anchor).expect("verify post-update");
+    assert_eq!(mid.outcome(), Outcome::Clean, "{:?}", mid.defects);
+
+    let txn2 = crate::storage::connection::WriteTxn::begin(&conn).expect("begin delete");
+    let armed2 = super::sqlite::TxnArmed::arm_for_recovery(
+        txn2,
+        agent,
+        signing,
+        &anchor_dir,
+        "2026-12-24T00:00:11.000000Z",
+    )
+    .expect("arm for delete");
+    armed2
+        .conn()
+        .execute("DELETE FROM memories WHERE id = 'm-v1-live'", [])
+        .expect("delete upgraded row");
+    armed2
+        .commit()
+        .expect("commit delete")
+        .into_result()
+        .expect("clean delete commit");
+
+    let post = super::sqlite::verify_sqlite_with(&conn, &anchor).expect("verify post-delete");
+    assert_eq!(post.outcome(), Outcome::Clean, "{:?}", post.defects);
+    assert_eq!(
+        post.tables["memories"].verified,
+        u64::try_from(mem_rows.len().saturating_sub(1)).expect("verified count")
+    );
+}
+
+/// S3-P0-4 (#10830) — a `FORMAT_VERSION = 2` store MUST reject any
+/// `FORMAT_VERSION_V1 = 1` attestation fail-closed (prevents v1 downgrade
+/// bypassing `memories.lifecycle_state` or the 12 new columns).
+#[test]
+fn v2_store_refuses_v1_downgraded_attestation_10830() {
+    let mut f = Fixture::new();
+    let v1_mem = v1_spec_for("memories").expect("v1 memories spec");
+    let v2_mem = spec_for("memories").expect("v2 memories spec");
+    let v2_cells = vec![
+        Cell::Text("m-down".to_string()),
+        Cell::Text("[]".to_string()),
+        Cell::Int(5),
+        Cell::Text("long".to_string()),
+        Cell::Text("body".to_string()),
+        Cell::Text("{}".to_string()),
+        Cell::Null,
+        Cell::Real(1.0),
+        Cell::Text("active".to_string()),
+        Cell::Text("default".to_string()),
+        Cell::Text("title".to_string()),
+        Cell::Text("test".to_string()),
+        Cell::Text("fact".to_string()),
+        Cell::Null,
+        Cell::Null,
+        Cell::Null,
+        Cell::Null,
+        Cell::Null,
+        Cell::Null,
+        Cell::Int(1),
+        Cell::Int(0),
+    ];
+    let v1_d = v1_row_digest_from_v2_cells(v2_mem, &v2_cells).expect("v1 digest");
+    let key = encode_key(v2_mem, &v2_cells);
+    let acc = acc_add(&ZERO_DIGEST, &acc_term("memories", &key, &v1_d));
+    let next_id = f.atts.last().map_or(1, |a| a.id + 1);
+    let mut downgraded = Attestation {
+        id: next_id,
+        table: "memories".to_string(),
+        row_key: key.clone(),
+        seq: 1,
+        op: Op::Insert.as_str().to_string(),
+        row_digest: Some(v1_d.to_vec()),
+        prior_digest: ZERO_DIGEST.to_vec(),
+        agent_id: AGENT.to_string(),
+        key_id: key_id_of(&f.signing.verifying_key()),
+        attested_at: "2026-12-24T00:00:05.000000Z".to_string(),
+        format_version: FORMAT_VERSION_V1,
+        covered_columns: v1_mem.covered(),
+        store_id: f.atts[0].store_id.clone(),
+        table_seq: 1,
+        table_acc: acc.to_vec(),
+        signature: None,
+        attestation_digest: Vec::new(),
+    };
+    sign(&mut downgraded, &f.signing);
+    f.atts.push(downgraded);
+    f.live.push(LiveRow {
+        table: "memories".to_string(),
+        key,
+        digest: row_digest(v2_mem, &v2_cells),
+        v1_digest: Some(v1_d),
+    });
+    let r = f.report();
+    assert!(
+        matches!(r.outcome(), Outcome::Defective { .. }),
+        "v2 store must reject v1-downgraded attestation, got {:?}",
+        r.outcome()
+    );
+    assert!(
+        r.defects
+            .iter()
+            .any(|d| d.contains("format or covered columns differ")),
+        "expected format mismatch defect, got {:?}",
+        r.defects
+    );
+}
+
 // ---------------------------------------------------------------------------
 // #10086: the out-of-database trust anchor (3-agent vote (71472661)
 // V2-ROW-ATTEST-ANCHOR, conditions A-3, A-6, A-7, A-9)

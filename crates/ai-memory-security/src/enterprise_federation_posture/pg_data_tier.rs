@@ -193,6 +193,7 @@ mod tests {
             vector_version: Some("1.0.0".to_string()),
             age_version: Some("1.7.0".to_string()),
             synchronous_commit: Some("on".to_string()),
+            row_attest_active: Some(true),
             probe_error: None,
         }
     }

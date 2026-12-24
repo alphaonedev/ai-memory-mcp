@@ -6,7 +6,8 @@
 //! `connect_unmigrated`, 75-edge AGE reprojection without PGPROC subxid overflow,
 //! and 768d round-trip + 384d mismatch refusal.
 
-use super::*;
+use super::native_backup::{columns_match, native_backup_pg, native_restore_pg, reproject_links};
+use ai_memory_sal::native_backup::ColumnSpec;
 
 /// DATA-P0-2 (#10830) — `native_backup_pg` must execute
 /// `SET LOCAL statement_timeout = 0; SET LOCAL lock_timeout = 0;` so a tight
@@ -17,7 +18,7 @@ async fn native_backup_clears_statement_timeout_locally_10830() {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
-    let opts = super::super::dsn::floored_connect_options(&url).expect("parse url");
+    let opts = super::dsn::floored_connect_options(&url).expect("parse url");
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)
         .after_connect(|conn, _meta| {
@@ -60,7 +61,7 @@ async fn native_backup_clears_statement_timeout_locally_10830() {
     );
     assert_eq!(
         body.resolved_embedding_dim(),
-        Some(super::super::DEFAULT_EMBEDDING_DIM),
+        Some(super::DEFAULT_EMBEDDING_DIM),
         "dump must record memories.embedding vector dimension via atttypmod"
     );
     pool.close().await;
@@ -97,14 +98,16 @@ fn columns_match_enforces_vector_typmod_and_preserves_v1_compat_10830() {
 }
 
 /// DATA-P0-2 (#10830) — `connect_unmigrated` connects read-only without
-/// running migrations or writing to `schema_version` (`#4207`).
+/// running migrations or writing to `schema_version` (`#4207`), clears
+/// `statement_timeout`/`lock_timeout` to `0`, and enforces
+/// `default_transaction_read_only = on` at the PostgreSQL session level.
 #[tokio::test]
 async fn connect_unmigrated_does_not_migrate_live_primary_10830() {
     let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
-    let store = super::super::PostgresStore::connect_unmigrated(&url)
+    let store = super::PostgresStore::connect_unmigrated(&url)
         .await
         .expect("connect_unmigrated");
     let ver: i64 = sqlx::query_scalar("SELECT MAX(version)::int8 FROM schema_version")
@@ -112,6 +115,29 @@ async fn connect_unmigrated_does_not_migrate_live_primary_10830() {
         .await
         .expect("read schema_version");
     assert!(ver > 0);
+    let st: String = sqlx::query_scalar("SHOW statement_timeout")
+        .fetch_one(store.pool())
+        .await
+        .expect("SHOW statement_timeout");
+    let lt: String = sqlx::query_scalar("SHOW lock_timeout")
+        .fetch_one(store.pool())
+        .await
+        .expect("SHOW lock_timeout");
+    let ro: String = sqlx::query_scalar("SHOW default_transaction_read_only")
+        .fetch_one(store.pool())
+        .await
+        .expect("SHOW default_transaction_read_only");
+    assert_eq!(st, "0");
+    assert_eq!(lt, "0");
+    assert_eq!(ro, "on");
+    let write_err = sqlx::query("CREATE TEMP TABLE _should_fail_ro_10830 (x int)")
+        .execute(store.pool())
+        .await
+        .expect_err("connect_unmigrated must refuse writes at the PG session level");
+    assert!(
+        write_err.to_string().contains("read-only"),
+        "expected read-only transaction error, got: {write_err}"
+    );
     store.pool().close().await;
 }
 
@@ -124,9 +150,7 @@ async fn reproject_links_75_edges_without_subxid_overflow_10830() {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
-    let store = super::super::PostgresStore::connect(&url)
-        .await
-        .expect("connect");
+    let store = super::PostgresStore::connect(&url).await.expect("connect");
     let tag = uuid::Uuid::new_v4().to_string();
     let hub = format!("m-10830-hub-{tag}");
     let ts = chrono::Utc::now();
@@ -193,22 +217,24 @@ async fn native_backup_restore_768d_roundtrip_and_384d_mismatch_refusal_10830() 
             format!("{prefix}/{db}?{q}")
         }
     };
-    let admin = super::super::PostgresStore::connect_unmigrated(&url)
+    let admin_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(super::dsn::floored_connect_options(&url).expect("parse admin url"))
         .await
-        .expect("admin connect");
+        .expect("admin rw pool");
     let id = uuid::Uuid::new_v4().simple().to_string();
     let src_db = format!("ai_mem_nb768_src_{}", &id[..12]);
     let dst_384_db = format!("ai_mem_nb384_dst_{}", &id[..12]);
     let dst_768_db = format!("ai_mem_nb768_dst_{}", &id[..12]);
     for db in [&src_db, &dst_384_db, &dst_768_db] {
         sqlx::query(&format!("CREATE DATABASE \"{db}\""))
-            .execute(admin.pool())
+            .execute(&admin_pool)
             .await
             .expect("create scratch db");
         let p0 = sqlx::postgres::PgPoolOptions::new()
             .max_connections(1)
             .connect_with(
-                super::super::dsn::floored_connect_options(&replace_db(&url, db))
+                super::dsn::floored_connect_options(&replace_db(&url, db))
                     .expect("parse scratch url"),
             )
             .await
@@ -229,15 +255,15 @@ async fn native_backup_restore_768d_roundtrip_and_384d_mismatch_refusal_10830() 
         let dst_384_url = replace_db(&url, &dst_384_db);
         let dst_768_url = replace_db(&url, &dst_768_db);
 
-        let src_store = super::super::PostgresStore::connect_with_dim_and_timeout(
+        let src_store = super::PostgresStore::connect_with_dim_and_timeout(
             &src_url,
             768,
             0,
-            super::super::PoolConfig::default(),
+            super::PoolConfig::default(),
         )
         .await
         .expect("connect 768d source");
-        let vec_768 = pgvector::Vector::from(vec![0.25_f32; 768]);
+        let sample_embedding = pgvector::Vector::from(vec![0.25_f32; 768]);
         let ts = chrono::Utc::now();
         sqlx::query(
             "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, \
@@ -246,7 +272,7 @@ async fn native_backup_restore_768d_roundtrip_and_384d_mismatch_refusal_10830() 
                      'test', $1, $1, '{\"agent_id\":\"ai:nb768\"}'::jsonb, $2)",
         )
         .bind(ts)
-        .bind(vec_768)
+        .bind(sample_embedding)
         .execute(src_store.pool())
         .await
         .expect("seed 768d memory");
@@ -268,7 +294,7 @@ async fn native_backup_restore_768d_roundtrip_and_384d_mismatch_refusal_10830() 
         let signing = ed25519_dalek::SigningKey::from_bytes(&[42_u8; 32]);
         let body = {
             let out = std::fs::File::create(&data_path).expect("create dump");
-            let unmigrated = super::super::PostgresStore::connect_unmigrated(&src_url)
+            let unmigrated = super::PostgresStore::connect_unmigrated(&src_url)
                 .await
                 .expect("connect_unmigrated src");
             let b = native_backup_pg(unmigrated.pool(), out)
@@ -286,11 +312,11 @@ async fn native_backup_restore_768d_roundtrip_and_384d_mismatch_refusal_10830() 
 
         // Mismatched 384-dim target MUST refuse restore fail-closed on
         // `memories.embedding` typmod mismatch!
-        let dst_384 = super::super::PostgresStore::connect_with_dim_and_timeout(
+        let dst_384 = super::PostgresStore::connect_with_dim_and_timeout(
             &dst_384_url,
             384,
             0,
-            super::super::PoolConfig::default(),
+            super::PoolConfig::default(),
         )
         .await
         .expect("connect 384d target");
@@ -312,11 +338,11 @@ async fn native_backup_restore_768d_roundtrip_and_384d_mismatch_refusal_10830() 
 
         // Matching 768-dim target (provisioned via `resolved_embedding_dim()`):
         // succeeds cleanly and preserves the 768d vector!
-        let dst_768 = super::super::PostgresStore::connect_with_dim_and_timeout(
+        let dst_768 = super::PostgresStore::connect_with_dim_and_timeout(
             &dst_768_url,
             body.resolved_embedding_dim().expect("dim 768"),
             0,
-            super::super::PoolConfig::default(),
+            super::PoolConfig::default(),
         )
         .await
         .expect("connect 768d target");
@@ -342,8 +368,8 @@ async fn native_backup_restore_768d_roundtrip_and_384d_mismatch_refusal_10830() 
 
     for db in [&src_db, &dst_384_db, &dst_768_db] {
         let _ = sqlx::query(&format!("DROP DATABASE IF EXISTS \"{db}\" WITH (FORCE)"))
-            .execute(admin.pool())
+            .execute(&admin_pool)
             .await;
     }
-    admin.pool().close().await;
+    admin_pool.close().await;
 }

@@ -721,6 +721,10 @@ impl PostgresStore {
             target_cid: target_cid.clone(),
             archived_at: None,
         };
+        let pg_ra_rt = self.row_attest_runtime();
+        if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(tx).await?;
+        }
         let insert_res = sqlx::query(
             "INSERT INTO memory_links
                  (source_id, target_id, relation, created_at, valid_from,
@@ -743,6 +747,24 @@ impl PostgresStore {
         .execute(&mut **tx)
         .await
         .map_err(|e| to_store_err("insert memory_link", e))?;
+        if insert_res.rows_affected() > 0
+            && let Some(ref rt) = pg_ra_rt
+            && let Some(new_link) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                tx,
+                ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+                &[&link.source_id, &link.target_id, link.relation.as_str()],
+            )
+            .await?
+        {
+            Self::attest_pg_row_upsert_in_tx(
+                rt,
+                tx,
+                ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+                None,
+                &new_link,
+            )
+            .await?;
+        }
         // #7095 — the `memory_link.created` audit row rides THIS tx, fail
         // closed, and runs BEFORE the AGE projection below (#7101: a
         // projection `SET LOCAL search_path` would move later statements out

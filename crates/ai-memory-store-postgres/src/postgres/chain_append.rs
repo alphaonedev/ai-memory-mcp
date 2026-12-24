@@ -153,7 +153,7 @@ pub(crate) const CHAIN_ADVISORY_LOCK_NS: &str = "ai-memory.chain";
 /// Acquire the per-chain transaction-scoped advisory lock using two 32-bit
 /// `hashtext` keys so each chain (`signed_events`, `memory_revisions`) has its
 /// own independent FIFO queue without colliding with the 64-bit migration lock.
-const SQL_ACQUIRE_CHAIN_ADVISORY_LOCK: &str =
+pub(super) const SQL_ACQUIRE_CHAIN_ADVISORY_LOCK: &str =
     "SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))";
 
 /// Count of sequence re-derivations this process has performed, across both

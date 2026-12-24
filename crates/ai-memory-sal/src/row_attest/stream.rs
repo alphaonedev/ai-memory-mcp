@@ -291,6 +291,7 @@ struct TableRun<'s> {
     store_id: &'s str,
     covered_v2: String,
     covered_v1: Option<String>,
+    is_legacy_v1_store: bool,
     anchor: &'s anchor::AnchorLoad,
     per_att: Vec<String>,
     windows: Vec<String>,
@@ -306,7 +307,12 @@ impl TableRun<'_> {
         if a.format_version == FORMAT_VERSION && a.covered_columns == self.covered_v2 {
             return true;
         }
-        if a.format_version == FORMAT_VERSION_V1
+        // S3-P0-4 (#10830): FORMAT_VERSION = 1 is ONLY accepted on legacy v1
+        // stores (`__store__.format_version == 1`). A v2 store refuses v1
+        // attestations fail-closed so an attacker cannot downgrade a v2 table
+        // to bypass `memories.lifecycle_state` or the 12 new columns.
+        if self.is_legacy_v1_store
+            && a.format_version == FORMAT_VERSION_V1
             && self.covered_v1.as_deref() == Some(a.covered_columns.as_str())
         {
             return true;
@@ -456,6 +462,7 @@ pub fn run<S: Source>(src: &mut S, ctx: &Ctx<'_>) -> Result<(Report, SealRecord)
             store_id: &store_id,
             covered_v2: spec.covered(),
             covered_v1: v1_spec.map(TableSpec::covered),
+            is_legacy_v1_store,
             anchor: ctx.anchor,
             per_att: Vec::new(),
             windows: Vec::new(),
@@ -524,10 +531,11 @@ pub fn run<S: Source>(src: &mut S, ctx: &Ctx<'_>) -> Result<(Report, SealRecord)
                 k.seen_live = true;
                 &k.latest
             });
-            // Select the v1 digest when the row's latest attestation was
-            // written under FORMAT_VERSION = 1 (backward-compat), else v2.
+            // Select the v1 digest ONLY on a legacy v1 store when the row's
+            // latest attestation was written under FORMAT_VERSION = 1; v2
+            // stores always verify the full v2 digest (prevents v1 downgrade).
             let effective_digest = match latest {
-                Some(l) if l.format_version == FORMAT_VERSION_V1 => {
+                Some(l) if is_legacy_v1_store && l.format_version == FORMAT_VERSION_V1 => {
                     row.v1_digest.unwrap_or(row.digest)
                 }
                 _ => row.digest,
@@ -587,10 +595,7 @@ pub fn run<S: Source>(src: &mut S, ctx: &Ctx<'_>) -> Result<(Report, SealRecord)
         ));
     }
     if let SealState::Unreadable { path, why } = ctx.seal {
-        defects.push(format!(
-            "the anchored seal {} cannot be read: {why}",
-            path.display()
-        ));
+        defects.push(super::seal_types::format_unreadable_seal(path, why));
     }
     if let Some(rec) = sealed
         && max_id.unwrap_or(0) < rec.high_water

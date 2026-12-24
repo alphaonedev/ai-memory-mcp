@@ -14,7 +14,9 @@ pub use crate::identity::row_attest_anchor::key_id_of;
 pub use seal_types::{SealRecord, SealState};
 pub use stream::Count;
 pub use tables::{
-    Retention, TABLES, TABLES_V1, TableSpec, Ty, spec_for, tables_for_postgres, v1_spec_for,
+    Retention, TABLE_AGENT_QUOTAS, TABLE_ARCHIVED_MEMORIES, TABLE_FORGET_TOMBSTONES,
+    TABLE_MEMORIES, TABLE_MEMORY_LINKS, TABLE_NAMESPACE_META, TABLES, TABLES_V1, TableSpec, Ty,
+    spec_for, tables_for_postgres, v1_spec_for,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -23,6 +25,10 @@ pub mod probe {
 }
 
 use sha2::{Digest, Sha256};
+
+/// Canonical UTC RFC3339 microsecond timestamp format shared across SQLite and
+/// PostgreSQL `row_attestations` (`S3-P0-4`).
+pub const RFC3339_UTC_MICROS_FMT: &str = "%Y-%m-%dT%H:%M:%S%.6fZ";
 
 /// Domain tag of every attestation preimage (C-1).
 pub const DOMAIN_TAG: &[u8] = b"ai-memory/row-attestation\0";

@@ -120,7 +120,11 @@ mod merge_barrier_9147;
 mod pending_decision_sig_8542;
 // #10040 / #10830 (S3-P0-4) — PostgreSQL row_attestations write-guard triggers,
 // transactional signing funnel, and read-only completeness verifier.
+#[cfg(test)]
+mod native_backup_10830_tests;
 pub mod row_attest_pg;
+#[cfg(test)]
+mod row_attest_pg_tests;
 // v1.0.0 #3124 R4 — audited `reown` sweep (own module: qual_10 budget).
 pub mod contradiction_10646;
 mod corroboration;
@@ -898,6 +902,10 @@ pub struct PostgresStore {
     /// posture (eliminates `SHOW`/`current_setting` round-trip per write).
     write_durability_cache:
         std::sync::Arc<tokio::sync::OnceCell<ai_memory_core::write_receipt::WriteDurability>>,
+    /// `S3-P0-4` / `#10830` — per-store in-memory signing runtime populated
+    /// once PostgreSQL `row_attestations` is armed, shared across `Clone`s.
+    row_attest_runtime:
+        std::sync::Arc<std::sync::RwLock<Option<row_attest_pg::PgRowAttestRuntime>>>,
 }
 
 /// F-A2A1.2 / #4477 — the governance-chain depth bound. It is no longer a

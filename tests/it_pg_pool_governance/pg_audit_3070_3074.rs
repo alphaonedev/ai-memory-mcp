@@ -202,7 +202,8 @@ async fn pool_connections_keep_bounded_statement_timeout_3074() {
     // Hold up to the pool ceiling concurrently so we inspect EVERY physical
     // connection (a poisoned idle connection is handed out before the pool
     // opens a fresh one, so draining is what makes the check deterministic).
-    let ceiling = 16usize; // >= PoolConfig::default().max_connections
+    let ceiling =
+        usize::try_from(ai_memory::store::PoolConfig::default().max_connections).unwrap_or(32);
     let mut held = Vec::new();
     for _ in 0..ceiling {
         match store.pool().acquire().await {

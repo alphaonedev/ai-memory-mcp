@@ -390,33 +390,43 @@ pub async fn run(
     }
 
     let cli_agent_id: Option<String> = cli.agent_id.clone();
+    // S3-P0-4 (#10830) — refuse explicit `--db` combined with `--store-url` on
+    // `audit verify-rows` so the operator never silently verifies the wrong store.
+    if db_was_explicit
+        && let Command::Audit(ref audit_args) = cli.command
+        && let crate::cli::audit::AuditAction::VerifyRows(ref vr) = audit_args.action
+        && vr.store_url.is_some()
+    {
+        anyhow::bail!(
+            "audit verify-rows: `--db` and `--store-url` are mutually exclusive; specify one target"
+        );
+    }
+
     // Track whether command writes to DB (for WAL checkpoint)
     let needs_checkpoint = is_write_command(&cli.command);
-    // S3-P0-4 (#10830) — arm SQLite row_attestations for CLI write verbs when
-    // AI_MEMORY_MCP_SIGNING_KEY_FILE is configured (Serve and Mcp arm inside
-    // their own boot paths; Identity/Restore manage their own transactional
-    // arming). No-op when the env var is unset or the resolved store is PG.
-    if needs_checkpoint
-        && !matches!(
-            cli.command,
-            Command::Serve(_) | Command::Mcp { .. } | Command::Identity(_) | Command::Restore(_)
-        )
+    // S3-P0-4 (#10830) — arm SQLite row_attestations for every SQLite-mutating
+    // CLI verb (exhaustive match, zero wildcard) when
+    // AI_MEMORY_MCP_SIGNING_KEY_FILE is configured and the resolved store is
+    // not PostgreSQL (fail-closed on resolve_store_url errors).
+    if needs_cli_sqlite_row_attest_arm(&cli.command)
+        && !command_explicit_pg_store_url(&cli.command)
         && std::env::var_os(crate::identity::session_signer::MCP_SIGNING_KEY_FILE_ENV).is_some()
-        && !matches!(
-            crate::store_url::resolve_store_url(None),
-            Ok(Some(ref u)) if crate::store_url::is_postgres_url(u)
-        )
     {
-        let cli_session_agent = match cli_agent_id.as_deref() {
-            Some(a) if !a.trim().is_empty() => Some(a.trim().to_string()),
-            _ => crate::identity::resolve_mcp_read_visibility_caller()?,
-        };
-        let arm_conn = db::open(&db_path)?;
-        crate::storage::session_signer::install_from_env(
-            &arm_conn,
-            cli_session_agent.as_deref(),
-            false,
-        )?;
+        let env_is_pg = crate::store_url::resolve_store_url(None)?
+            .as_deref()
+            .is_some_and(crate::store_url::is_postgres_url);
+        if !env_is_pg {
+            let cli_session_agent = match cli_agent_id.as_deref() {
+                Some(a) if !a.trim().is_empty() => Some(a.trim().to_string()),
+                _ => crate::identity::resolve_mcp_read_visibility_caller()?,
+            };
+            let arm_conn = db::open(&db_path)?;
+            crate::storage::session_signer::install_from_env(
+                &arm_conn,
+                cli_session_agent.as_deref(),
+                false,
+            )?;
+        }
     }
     let db_path_for_checkpoint = if needs_checkpoint {
         Some(db_path.clone())
@@ -500,6 +510,138 @@ const GC_INTERVAL_SECS: u64 = constants::GC_INTERVAL_SECS;
 
 /// Re-export the `Instant`/`Duration` types so test crate use sites stay
 /// terse.  Kept private — internal to this module.
+/// S3-P0-4 (#10830) — exhaustive classification of every `Command` variant
+/// that can mutate a local SQLite database through the CLI (no wildcard).
+/// `Serve` and `Mcp` arm inside their own boot paths; `Identity` and `Restore`
+/// manage their own transactional arming (`#10141`).
+const fn needs_cli_sqlite_row_attest_arm(cmd: &Command) -> bool {
+    match cmd {
+        // SQLite-mutating CLI verbs that should arm the session funnel when
+        // AI_MEMORY_MCP_SIGNING_KEY_FILE is configured:
+        Command::Store(_)
+        | Command::Update(_)
+        | Command::Delete(_)
+        | Command::Promote(_)
+        | Command::Forget(_)
+        | Command::Link(_)
+        | Command::Links(_)
+        | Command::Consolidate(_)
+        | Command::Gc
+        | Command::Namespace(_)
+        | Command::Import(_)
+        | Command::Resolve(_)
+        | Command::Shell
+        | Command::Sync(_)
+        | Command::SyncDaemon(_)
+        | Command::AutoConsolidate(_)
+        | Command::Mine(_)
+        | Command::Archive(_)
+        | Command::Agents(_)
+        | Command::Offload(_)
+        | Command::Rules(_)
+        | Command::ModelAttest(_)
+        | Command::Quarantine(_)
+        | Command::EpochApply(_)
+        | Command::Pending(_)
+        | Command::Curator(_)
+        | Command::RecoverPreviousSession(_)
+        | Command::Watch(_)
+        | Command::Atomise(_)
+        | Command::Persona(_)
+        | Command::Skill(_)
+        | Command::Share(_)
+        | Command::Reembed(_)
+        | Command::UndoEdit(_)
+        | Command::Reown(_)
+        | Command::Stop(_)
+        | Command::Reflect(_)
+        | Command::Subscribe(_)
+        | Command::Unsubscribe(_)
+        | Command::Notify(_)
+        | Command::CaptureTurn(_)
+        | Command::IngestMultistep(_)
+        | Command::KgInvalidate(_)
+        | Command::EntityRegister(_)
+        | Command::SwarmRewind(_) => true,
+
+        // Commands that arm in their own boot/txn path or do not mutate SQLite:
+        Command::Serve(_)
+        | Command::Mcp { .. }
+        | Command::Identity(_)
+        | Command::Restore(_)
+        | Command::Recall(_)
+        | Command::Search(_)
+        | Command::Get(_)
+        | Command::List(_)
+        | Command::Stats
+        | Command::Namespaces
+        | Command::Config(_)
+        | Command::Export(_)
+        | Command::Completions(_)
+        | Command::Man
+        | Command::Keys(_)
+        | Command::Tls(_)
+        | Command::Capability(_)
+        | Command::Deref(_)
+        | Command::Backup(_)
+        | Command::Bench(_)
+        | Command::Doctor(_)
+        | Command::Boot(_)
+        | Command::Install(_)
+        | Command::Wrap(_)
+        | Command::Logs(_)
+        | Command::Audit(_)
+        | Command::Governance(_)
+        | Command::VerifyReflectionChain(_)
+        | Command::VerifySignedEventsChain(_)
+        | Command::VerifyAuditTrail(_)
+        | Command::ExportForensicBundle(_)
+        | Command::VerifyForensicBundle(_)
+        | Command::ExportReflections(_)
+        | Command::WakeHub(_)
+        | Command::WakeListen(_)
+        | Command::Calibrate(_)
+        | Command::KgQuery(_)
+        | Command::FindPaths(_)
+        | Command::Lineage(_)
+        | Command::RecallObservations(_)
+        | Command::Expand(_)
+        | Command::CheckDuplicate(_)
+        | Command::Replay(_)
+        | Command::ListSubscriptions(_)
+        | Command::SubscriptionReplay(_)
+        | Command::SubscriptionDlqList(_)
+        | Command::Inbox(_)
+        | Command::KgTimeline(_)
+        | Command::EntityGetByAlias(_)
+        | Command::DependentsOfInvalidated(_)
+        | Command::ReflectionOrigin(_)
+        | Command::QuotaStatus(_)
+        | Command::Cost(_)
+        | Command::Features => false,
+        #[cfg(feature = "sal")]
+        Command::Migrate(_) | Command::SchemaInit(_) => false,
+    }
+}
+
+/// Returns `true` when `cmd` carries an explicit PostgreSQL `--store-url`
+/// argument so SQLite pre-arming is skipped for that invocation (`S3-P0-4`).
+fn command_explicit_pg_store_url(cmd: &Command) -> bool {
+    let url: Option<&str> = match cmd {
+        #[cfg(feature = "sal")]
+        Command::Serve(a) => a.store_url.as_deref(),
+        #[cfg(feature = "sal")]
+        Command::Curator(a) => a.store_url.as_deref(),
+        Command::Quarantine(a) => a.store_url.as_deref(),
+        Command::Reown(a) => a.store_url.as_deref(),
+        Command::Stop(a) => a.store_url.as_deref(),
+        Command::UndoEdit(a) => a.store_url.as_deref(),
+        Command::Import(a) => a.store_url.as_deref(),
+        _ => None,
+    };
+    url.is_some_and(crate::store_url::is_postgres_url)
+}
+
 #[allow(dead_code)]
 fn _imports_in_use(_: Instant, _: Duration) {}
 

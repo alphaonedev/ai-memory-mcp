@@ -152,6 +152,8 @@ crates/ai-memory-sal/src/sal_admission_hook.rs	HOOK	lock: shared state behind a 
 crates/ai-memory-sal/src/sal_embed.rs	LOGGED	atomic: atomic value; single atomic operations, not a lock over the environment (Log the remembered-skip count ONCE per process (INFO, not per-row WARN).)
 crates/ai-memory-sal/src/sal_hooks.rs	NOTIFY_WAKE_HOOK	once: value computed once; no lock is held after init (Callback signature for the low-latency agent_notified wake hook.)
 crates/ai-memory-sal/src/sal_hooks.rs	PRE_GOV_DECISION_HOOK	once: value computed once; no lock is held after init (Pre-governance decision gate hook installed by mcp::governance_gates::set_pre_event_enforce_gate.)
+crates/ai-memory-sal/src/row_attest/stream.rs	CEILINGS	thread-local: thread-local state; orders nothing across threads
+crates/ai-memory-sal/src/row_attest/stream.rs	COUNTS	thread-local: thread-local state; orders nothing across threads
 crates/ai-memory-sal/src/sal_schema.rs	LIVE_HATCH_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment
 crates/ai-memory-sal/src/sal_signals.rs	NAMESPACE_HALF_LIFE	once: value computed once; no lock is held after init (n15 — process-global per-namespace confidence-decay half-life overrides (days), seeded once at boot from ...)
 crates/ai-memory-sal/src/sal_types/governance_helpers.rs	GOVERNANCE_PRE_WRITE	once: value computed once; no lock is held after init (Optional governance pre-write hook.)
@@ -288,6 +290,7 @@ crates/ai-memory-store-postgres/src/postgres.rs	SQL_SELECT_MEMORY_ROW_BY_ID_FOR_
 crates/ai-memory-store-postgres/src/postgres.rs	SQL_SELECT_MEMORY_ROW_BY_ID_FOR_UPDATE	once: value computed once; no lock is held after init (f1 goal4 FA (#3266) — the same-id federation merge's locked read:)
 crates/ai-memory-store-postgres/src/postgres/batch.rs	PREFETCH_SQL	once: value computed once; no lock is held after init (Prepared SQL string for batched store_batch pre-upsert metadata prefetch (#10749).)
 crates/ai-memory-store-postgres/src/postgres/batch.rs	STORE_BATCH_INSERT_SQL	once: value computed once; no lock is held after init (Prepared UNNEST bulk upsert SQL string for PostgresStore::store_batch (#10749).)
+crates/ai-memory-store-postgres/src/postgres/chain_append.rs	CHAIN_APPEND_LOCK_ESCALATIONS_TOTAL	atomic: atomic value; single atomic operations, not a lock over the environment (Count of advisory-lock escalations under high chain_append contention, DATA-P0-1 / #10830.)
 crates/ai-memory-store-postgres/src/postgres/chain_append.rs	CHAIN_APPEND_RETRIES_TOTAL	atomic: atomic value; single atomic operations, not a lock over the environment (Count of sequence re-derivations this process has performed, across both chains.)
 crates/ai-memory-store-postgres/src/postgres/tx_retry.rs	TX_RETRIES_TOTAL	atomic: atomic value; single atomic operations, not a lock over the environment (Count of retries this process has actually performed, across every funnel.)
 crates/ai-memory-store-postgres/src/test_hooks.rs	EVAL_CLOCK_AT_HOOK	once: value computed once; no lock is held after init (Test-only eval_clock_at hook slot.)
@@ -332,8 +335,6 @@ crates/ai-memory-store-sqlite/src/storage/migrations_attested_fixture_tests.rs	D
 crates/ai-memory-store-sqlite/src/storage/row_attest/seal.rs	REFUSE_SEAL_LOCK_FOR_TEST	thread-local: thread-local state; orders nothing across threads
 crates/ai-memory-store-sqlite/src/storage/row_attest/sqlite.rs	TEST_INJECT_DISARM_FAILURE	thread-local: thread-local state; orders nothing across threads (Test hook: simulated disarm failure for #10375 poison path)
 crates/ai-memory-store-sqlite/src/storage/row_attest/sqlite.rs	TEST_INJECT_RECONCILE_FAILURE	thread-local: thread-local state; orders nothing across threads (Test hook: simulated reconcile failure for #10375 poison path)
-crates/ai-memory-store-sqlite/src/storage/row_attest/stream.rs	CEILINGS	thread-local: thread-local state; orders nothing across threads
-crates/ai-memory-store-sqlite/src/storage/row_attest/stream.rs	COUNTS	thread-local: thread-local state; orders nothing across threads
 crates/ai-memory-store-sqlite/src/storage/schema_guard.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Shared serialisation for tests that mutate [`ENV_ALLOW_SCHEMA_AHEAD`] — process-wide state, so every in-crate ...)
 crates/ai-memory-store-sqlite/src/storage/txn_immediate_5084_tests.rs	HOOK_5084	thread-local: thread-local state; orders nothing across threads
 crates/ai-memory-store-sqlite/src/storage/txn_immediate_5084_tests.rs	SKIP_INSERTS_5084	thread-local: thread-local state; orders nothing across threads (`None`:)

@@ -11,6 +11,14 @@ use super::Attestation;
 
 /// First line of every seal file.
 pub const SEAL_HEADER: &str = "ai-memory row-attest seal v1";
+/// Unreadable-seal reason when the seal path is not a regular file.
+pub const SEAL_NOT_REGULAR_FILE: &str = "not a regular file";
+
+/// Format the canonical unreadable-seal diagnostic shared by SQLite and PG.
+#[must_use]
+pub fn format_unreadable_seal(path: &std::path::Path, why: &str) -> String {
+    format!("the anchored seal {} cannot be read: {why}", path.display())
+}
 /// Key of the id high-water line.
 const HIGH_WATER_KEY: &str = "high_water";
 /// Key of a per-table head line.

@@ -598,7 +598,7 @@ pub(super) async fn native_backup_pg(
 /// `type_mod: Some(m)` (e.g. `vector(768)`), the target must match `type_mod`
 /// identically (`DATA-P0-2` / `#10830`). Older v1 manifests that omit
 /// `type_mod` (`None`) stay backward-compatible on `(name, type_name)`.
-fn columns_match(target: &[ColumnSpec], artifact: &[ColumnSpec]) -> bool {
+pub(super) fn columns_match(target: &[ColumnSpec], artifact: &[ColumnSpec]) -> bool {
     if target.len() != artifact.len() {
         return false;
     }
@@ -800,7 +800,7 @@ async fn check_no_active_triggers_or_rules(
 /// [`LINK_PAGE_ROWS`] (#10046), the stamps rendered by the live writers'
 /// SSOT (#10049). Fails closed: a link that cannot be projected refuses the
 /// restore rather than leaving the graph behind the relational rows.
-async fn reproject_links(
+pub(super) async fn reproject_links(
     tx: &mut Transaction<'_, Postgres>,
     store_schema: &str,
 ) -> StoreResult<u64> {
@@ -1171,7 +1171,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(test)]
-#[path = "native_backup_10830_tests.rs"]
-mod tests_10830;

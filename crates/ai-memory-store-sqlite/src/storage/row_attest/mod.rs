@@ -19,11 +19,11 @@ pub use ai_memory_sal::row_attest::{
     AnchorStatus, Attestation, CanonicalRow, Cell, Count, DEFECT_SEAL_HEAD_ROLLED_BACK,
     DEFECT_SEAL_ROLLED_BACK, DOMAIN_TAG, FORMAT_VERSION, FORMAT_VERSION_V1,
     LEASE_RENEW_ATTEST_P95_BUDGET_US, LiveRow, MAX_ATTESTATIONS_PER_10K_RECALLS, NonCanonical, Op,
-    Outcome, RECALL_ATTEST_P95_BUDGET_US, ROW_ATTEST_SCHEMA_VERSION, Report, Retention,
-    STORE_ROW_TABLE, TABLES, TABLES_V1, TableSpec, TableVerdict, Ty, VERIFY_EXIT_CLEAN,
-    VERIFY_EXIT_DEFECTIVE, VERIFY_EXIT_UNANCHORED, VerifyInput, ZERO_DIGEST, acc_add, acc_sub,
-    acc_term, attestation_digest, canonical_json, canonical_ts, encode_key, key_id_of,
-    memory_id_of_key, preimage, row_digest, sign, spec_for, tables_for_postgres,
+    Outcome, RECALL_ATTEST_P95_BUDGET_US, RFC3339_UTC_MICROS_FMT, ROW_ATTEST_SCHEMA_VERSION,
+    Report, Retention, STORE_ROW_TABLE, TABLES, TABLES_V1, TableSpec, TableVerdict, Ty,
+    VERIFY_EXIT_CLEAN, VERIFY_EXIT_DEFECTIVE, VERIFY_EXIT_UNANCHORED, VerifyInput, ZERO_DIGEST,
+    acc_add, acc_sub, acc_term, attestation_digest, canonical_json, canonical_ts, encode_key,
+    key_id_of, memory_id_of_key, preimage, row_digest, sign, spec_for, tables_for_postgres,
     v1_row_digest_from_v2_cells, v1_spec_for, verify,
 };
 

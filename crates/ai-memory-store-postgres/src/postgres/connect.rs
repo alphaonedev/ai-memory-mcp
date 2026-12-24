@@ -3,6 +3,8 @@
 
 use super::*;
 
+const CTX_PARSE_URL: &str = "parse url";
+
 impl PostgresStore {
     /// Connect to an already-migrated PostgreSQL store WITHOUT running any
     /// schema bootstrap, migration ladder, advisory lock, or write (`#4207` /
@@ -28,7 +30,7 @@ impl PostgresStore {
                 dsn::FlooredConnectError::Parse(detail) => StoreError::BackendUnavailable {
                     backend: "postgres".to_string(),
                     sqlstate: None,
-                    detail: format!("parse url: {detail}"),
+                    detail: format!("{CTX_PARSE_URL}: {detail}"),
                 },
                 other => StoreError::InvalidInput {
                     detail: other.to_string(),
@@ -46,7 +48,13 @@ impl PostgresStore {
             .acquire_timeout(Duration::from_secs(pool_config.acquire_timeout_secs))
             .after_connect(|conn, _meta| {
                 Box::pin(async move {
-                    perf_10730_10732::configure_connection_after_connect(conn, 0, 0).await
+                    use sqlx::Executor as _;
+                    conn.execute(
+                        "SET statement_timeout = 0; SET lock_timeout = 0; \
+                         SET default_transaction_read_only = on;",
+                    )
+                    .await?;
+                    Ok(())
                 })
             })
             .connect_with(options)
@@ -87,6 +95,7 @@ impl PostgresStore {
             age_session_ready: true,
             age_graph_ensured: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             write_durability_cache: std::sync::Arc::new(tokio::sync::OnceCell::new()),
+            row_attest_runtime: std::sync::Arc::new(std::sync::RwLock::new(None)),
         })
     }
 
@@ -193,7 +202,7 @@ impl PostgresStore {
                 dsn::FlooredConnectError::Parse(detail) => StoreError::BackendUnavailable {
                     backend: "postgres".to_string(),
                     sqlstate: None,
-                    detail: format!("parse url: {detail}"),
+                    detail: format!("{CTX_PARSE_URL}: {detail}"),
                 },
                 other => StoreError::InvalidInput {
                     detail: other.to_string(),
@@ -737,6 +746,7 @@ impl PostgresStore {
                     std::sync::atomic::AtomicBool::new(age_graph_ready),
                 ),
                 write_durability_cache: std::sync::Arc::new(tokio::sync::OnceCell::new()),
+                row_attest_runtime: std::sync::Arc::new(std::sync::RwLock::new(None)),
             };
             // v1.0.0 #2445 — the ladder is skipped under the operator hatch for
             // the same reason the bootstrap is: the database is AHEAD, so there

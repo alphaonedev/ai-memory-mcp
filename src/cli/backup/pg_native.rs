@@ -117,7 +117,11 @@ async fn connect_for_restore(
         url,
         embedding_dim,
         0,
-        crate::store::PoolConfig::default(),
+        crate::store::PoolConfig {
+            max_connections: 4,
+            min_connections: 1,
+            ..crate::store::PoolConfig::default()
+        },
     )
     .await
     .with_context(|| {

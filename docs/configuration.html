@@ -303,7 +303,7 @@ footer a{color:var(--ink-mid)}
           <tr><td><code>api_key</code></td><td><code>Option&lt;String&gt;</code></td><td><code>None</code></td><td><code>config.toml</code> only (Plan-C container <code>entrypoint.plan-c.sh</code> renders <code>AI_MEMORY_API_KEY</code>; <code>src/</code> does not read it directly)</td><td>Optional shared HTTP <code>X-API-Key</code> (redacted in <code>Debug</code>, zeroized on drop). Without it, <code>serve</code> refuses non-loopback binds (exit <code>75</code>); <code>AI_MEMORY_REQUIRE_API_KEY=1</code> refuses keyless bind everywhere.</td></tr>
           <tr><td><code>autonomous_hooks</code></td><td><code>Option&lt;bool&gt;</code></td><td><code>false</code></td><td><code>AI_MEMORY_AUTONOMOUS_HOOKS</code></td><td>Fires synchronous LLM <code>auto_tag</code> + <code>detect_contradiction</code> on every <code>memory_store</code>.</td></tr>
           <tr><td><code>postgres_statement_timeout_secs</code></td><td><code>Option&lt;u64&gt;</code></td><td><code>30</code></td><td>&mdash;</td><td>Applied via Postgres pool <code>after_connect</code> hook. <code>0</code> disables timeout. Ignored on SQLite.</td></tr>
-          <tr><td><code>postgres_pool_max_connections</code></td><td><code>Option&lt;u32&gt;</code></td><td><code>16</code></td><td><code>AI_MEMORY_PG_POOL_MAX</code></td><td>Must be <code>&gt; 0</code>; non-positive falls back to default. Postgres only.</td></tr>
+          <tr><td><code>postgres_pool_max_connections</code></td><td><code>Option&lt;u32&gt;</code></td><td><code>32</code> (<code>clamp(cores * 4, 32, 128)</code>)</td><td><code>AI_MEMORY_PG_POOL_MAX</code></td><td>Must be <code>&gt; 0</code>; non-positive falls back to default. Postgres only.</td></tr>
           <tr><td><code>postgres_pool_min_connections</code></td><td><code>Option&lt;u32&gt;</code></td><td><code>2</code></td><td><code>AI_MEMORY_PG_POOL_MIN</code></td><td>Must be <code>&gt; 0</code>; non-positive falls back to default. Postgres only.</td></tr>
           <tr><td><code>postgres_acquire_timeout_secs</code></td><td><code>Option&lt;u64&gt;</code></td><td><code>30</code></td><td><code>AI_MEMORY_PG_ACQUIRE_TIMEOUT_SECS</code></td><td>Must be <code>&gt; 0</code>; non-positive falls back to default. Postgres only.</td></tr>
           <tr><td><code>request_timeout_secs</code></td><td><code>Option&lt;u64&gt;</code></td><td><code>60</code></td><td>&mdash;</td><td>Per-HTTP-request wall-clock timeout middleware across all Axum routes.</td></tr>
@@ -819,7 +819,7 @@ retention_days = 90</code></pre>
 <pre><code>schema_version = 2
 tier = "autonomous"
 postgres_statement_timeout_secs = 30
-postgres_pool_max_connections = 16
+postgres_pool_max_connections = 32
 postgres_pool_min_connections = 2
 postgres_acquire_timeout_secs = 30
 request_timeout_secs = 60

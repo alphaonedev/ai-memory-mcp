@@ -23,14 +23,14 @@ use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub use ai_memory_sal::row_attest::seal_types::{SEAL_HEADER, SealRecord, SealState};
+pub use ai_memory_sal::row_attest::seal_types::{
+    SEAL_HEADER, SEAL_NOT_REGULAR_FILE, SealRecord, SealState,
+};
 
 /// Directory of the seals inside the anchor directory.
 pub const SEAL_DIR: &str = ".row-attest-seals";
 /// Upper bound on a seal file read (a seal is a few hundred bytes).
 const SEAL_MAX_BYTES: u64 = 64 * 1024;
-/// Unreadable-seal reason when the seal path is not a regular file.
-const SEAL_NOT_REGULAR_FILE: &str = "not a regular file";
 
 /// The canonical form of a database path: the file itself when it exists,
 /// else its canonical parent joined with its name, else the path as given.
