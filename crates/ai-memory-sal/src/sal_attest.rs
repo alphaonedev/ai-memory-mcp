@@ -384,6 +384,8 @@ pub fn evaluate_link_raise_candidate(
         },
         signature: Some(sig_bytes),
         attest_level: Some(AttestLevel::SelfSigned.as_str()),
+        source_cid: row.source_cid.as_deref(),
+        target_cid: row.target_cid.as_deref(),
     };
 
     let mut resolved_key: Option<DestinationKey> = None;

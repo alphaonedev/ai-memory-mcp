@@ -144,20 +144,21 @@ fn canonical_cbor_checkpoint_resolution_uses_rfc8949_key_order() {
     );
 }
 
-/// #1917 — canonical_cbor_epoch canonical key order.
+/// #1917 + #10830 (`S3-P2-1`) — canonical_cbor_epoch canonical key order with `_dst` v2.
 #[test]
 fn canonical_cbor_epoch_uses_rfc8949_key_order() {
     let content = [0x22u8; 32];
     let bytes = canonical_cbor_epoch(&epoch_fixture(&content)).expect("encode");
-    // 6 entries (0xA6), first key the 9-char `epoch_seq` (0x69 'e' …).
+    // 7 entries (0xA7), first key the 4-char `_dst` (0x64 '_' …).
     assert_eq!(
         &bytes[0..3],
-        &[0xA6, 0x69, b'e'],
-        "canonical map must open with 6 entries and the shortest key `epoch_seq`"
+        &[0xA7, 0x64, b'_'],
+        "canonical map must open with 7 entries and the shortest key `_dst`"
     );
     assert_canonical_order(
         &bytes,
         &[
+            "_dst",
             "epoch_seq",
             "created_at",
             "policy_seq",

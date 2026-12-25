@@ -172,11 +172,46 @@ impl PostgresStore {
             }
         }
 
+        // #10830 (`S3-P2-4`) — validate carried `source_cid`/`target_cid`
+        // against locked local endpoint `memories.cid` before persisting them.
+        for (carried, endpoint_id, mismatch_code) in [
+            (
+                link.source_cid.as_deref(),
+                link.source_id.as_str(),
+                ai_memory_sal::sal_portability::link_restore_pure::LINK_SOURCE_CID_MISMATCH,
+            ),
+            (
+                link.target_cid.as_deref(),
+                link.target_id.as_str(),
+                ai_memory_sal::sal_portability::link_restore_pure::LINK_TARGET_CID_MISMATCH,
+            ),
+        ] {
+            if let Some(cid) = carried {
+                let stored: Option<Option<String>> =
+                    sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
+                        .bind(endpoint_id)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(|e| to_store_err("apply_remote_link cid lookup", e))?;
+                if let Some(stored_cid) = stored
+                    && stored_cid.as_deref() != Some(cid)
+                {
+                    drop(tx);
+                    return Err(StoreError::IntegrityFailed {
+                        detail: format!(
+                            "{mismatch_code}: endpoint {endpoint_id} local cid does not match inbound link cid"
+                        ),
+                    });
+                }
+            }
+        }
+
         sqlx::query(
             "INSERT INTO memory_links (
                 source_id, target_id, relation, created_at,
-                valid_from, valid_until, observed_by, signature, attest_level
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                valid_from, valid_until, observed_by, signature, attest_level,
+                source_cid, target_cid
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             ON CONFLICT (source_id, target_id, relation) DO NOTHING",
         )
         .bind(&link.source_id)
@@ -188,6 +223,8 @@ impl PostgresStore {
         .bind(link.observed_by.as_ref())
         .bind(link.signature.as_ref())
         .bind(attest_level)
+        .bind(link.source_cid.as_deref())
+        .bind(link.target_cid.as_deref())
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("apply_remote_link", e))?;

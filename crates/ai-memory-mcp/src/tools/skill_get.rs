@@ -163,12 +163,10 @@ pub fn handle_skill_get(
     }
     response["metadata"] = skill.metadata.clone();
 
-    // v0.9.0 §11.5 B7-SKILL (#1865) — surface the version-chain position
-    // (pure read-side derivation over the existing `superseded_by` chain,
-    // see `skill_register::compute_skill_version`; no schema migration).
-    response["version"] = json!(super::skill_register::compute_skill_version(
-        conn, &skill.id
-    ));
+    // v0.9.0 §11.5 B7-SKILL (#1865) + #10830 (`STD2-P2-2`) — surface the
+    // version-chain position (fail closed on cyclic/overlong superseded_by chains).
+    let version = super::skill_register::compute_skill_version(conn, &skill.id)?;
+    response["version"] = json!(version);
 
     // v0.9.0 §11.5 B7-SKILL (#1865) / #10830 (`S3-P1-2`) — capture the
     // invocation record (fail-closed when not record-stopped).

@@ -286,14 +286,43 @@ pub fn edge_invalidation_decision(
     signature: Option<&[u8]>,
     strict: bool,
 ) -> std::result::Result<EdgeReseal, String> {
+    let prior_v2 = crate::identity::sign::SignableLinkV2 {
+        v1: crate::identity::sign::SignableLink {
+            src_id: prior.src_id,
+            dst_id: prior.dst_id,
+            relation: prior.relation,
+            observed_by: prior.observed_by,
+            created_at: prior.created_at,
+            valid_from: prior.valid_from,
+            valid_until: prior.valid_until,
+        },
+        source_cid: None,
+        target_cid: None,
+    };
+    edge_invalidation_decision_v2(session, &prior_v2, signature, strict)
+}
+
+/// `#10830` (`S3-P2-4`) — v2-aware twin of [`edge_invalidation_decision`]
+/// verifying either `SignableLinkV2` (with endpoint CID mirrors) or legacy v1.
+///
+/// # Errors
+/// Same refusal codes as [`edge_invalidation_decision`].
+pub fn edge_invalidation_decision_v2(
+    session: Option<&AgentKeypair>,
+    prior: &crate::identity::sign::SignableLinkV2<'_>,
+    signature: Option<&[u8]>,
+    strict: bool,
+) -> std::result::Result<EdgeReseal, String> {
     let Some(session) = session else {
         return Ok(EdgeReseal::NoSession);
     };
-    let owned = prior.observed_by == Some(session.agent_id.as_str());
-    match (signature, prior.observed_by) {
-        (Some(sig), _) if owned => crate::identity::verify::verify(&session.public, prior, sig)
-            .map(|()| EdgeReseal::Reseal)
-            .map_err(|_| EDGE_TAMPERED_REFUSAL.to_string()),
+    let owned = prior.v1.observed_by == Some(session.agent_id.as_str());
+    match (signature, prior.v1.observed_by) {
+        (Some(sig), _) if owned => {
+            crate::identity::verify::verify_link_v2_or_v1(&session.public, prior, sig)
+                .map(|()| EdgeReseal::Reseal)
+                .map_err(|_| EDGE_TAMPERED_REFUSAL.to_string())
+        }
         (Some(_), _) => Err(EDGE_FOREIGN_SEAL_REFUSAL.to_string()),
         (None, _) if !strict => Ok(EdgeReseal::LeaveUnsigned),
         (None, None) => Err(EDGE_NO_OBSERVER_STRICT_REFUSAL.to_string()),

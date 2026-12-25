@@ -361,6 +361,11 @@ pub fn mint_with_secret(
     root_id: &str,
     root_caveats: Vec<Caveat>,
 ) -> Result<CapabilityToken> {
+    // #10830 (`SEC-P2-3`) — refuse to mint an unbounded (immortal) macaroon
+    // lacking a `Caveat::ExpiresAt` bound.
+    if !caveats_have_expiry(&root_caveats) {
+        anyhow::bail!("capability token requires at least one Caveat::ExpiresAt");
+    }
     let root = RootBlock {
         v: CAPABILITY_VERSION,
         issuer: issuer.to_string(),
@@ -467,6 +472,7 @@ pub fn verify(
     // Start permissive; each OpCeiling / NamespacePrefix narrows.
     let mut op_ceiling = OpLevel::Admin;
     let mut ns_prefix: Option<String> = None;
+    let mut has_expiry = false;
 
     for c in token.root_caveats.iter().chain(token.ext_caveats.iter()) {
         match c {
@@ -496,6 +502,7 @@ pub fn verify(
                 }
             }
             Caveat::ExpiresAt(t) => {
+                has_expiry = true;
                 if req.now > *t {
                     return Err(CapReject::Expired);
                 }
@@ -506,6 +513,12 @@ pub fn verify(
                 }
             }
         }
+    }
+
+    // #10830 (`SEC-P2-3`) — every verified macaroon MUST carry at least one
+    // `Caveat::ExpiresAt` bound (fail closed on unbounded legacy/crafted tokens).
+    if !has_expiry {
+        return Err(CapReject::Caveat(crate::models::field_names::EXPIRES_AT));
     }
 
     // 7. issuer ceiling ∩ clamp. The request op must fit under BOTH the

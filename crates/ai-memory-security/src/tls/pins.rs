@@ -8,11 +8,67 @@ use anyhow::{Context, Result};
 
 use super::{FED_PEER_FINGERPRINTS_ENV, PEER_FP_LABEL, read_pin_file_capped};
 
+/// `#10830` (`SEC-P2-6`) — upper bound on TLS PEM cert/key file reads (1 MiB).
+pub(super) const MAX_TLS_PEM_BYTES: u64 = 1024 * 1024;
+
+/// Read a TLS PEM file capped at [`MAX_TLS_PEM_BYTES`] (`#10830` `SEC-P2-1`/`SEC-P2-6`).
+/// Opens with `O_NONBLOCK`, rejects non-regular files (FIFOs/dirs/devices), and
+/// zeroizes the buffer on every exit path including error/oversize returns.
+pub(super) fn read_tls_pem_capped(path: &Path, what: &str) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+    use std::io::Read as _;
+    let f = crate::open_regular_file_nonblock(path)
+        .with_context(|| format!("failed to read {what} from {}", path.display()))?;
+    let mut bytes = zeroize::Zeroizing::new(Vec::new());
+    f.take(MAX_TLS_PEM_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("failed to read {what} from {}", path.display()))?;
+    if (bytes.len() as u64) > MAX_TLS_PEM_BYTES {
+        anyhow::bail!(
+            "{what} {} exceeds the {MAX_TLS_PEM_BYTES}-byte cap",
+            path.display()
+        );
+    }
+    Ok(bytes)
+}
+
+/// `#10830` (`STD5-P2-11`) — enforce X.509 certificate `notBefore` / `notAfter`
+/// validity at `now` for fingerprint-pinned server and client certificates.
+pub(super) fn verify_cert_x509_validity(
+    end_entity: &rustls::pki_types::CertificateDer<'_>,
+    now: rustls::pki_types::UnixTime,
+) -> std::result::Result<(), rustls::Error> {
+    let (remaining, cert) = x509_parser::parse_x509_certificate(end_entity.as_ref())
+        .map_err(|_| rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding))?;
+    if !remaining.is_empty() {
+        return Err(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::BadEncoding,
+        ));
+    }
+    let now_secs = i64::try_from(now.as_secs())
+        .map_err(|_| rustls::Error::InvalidCertificate(rustls::CertificateError::Expired))?;
+    let asn1_now = x509_parser::time::ASN1Time::from_timestamp(now_secs)
+        .map_err(|_| rustls::Error::InvalidCertificate(rustls::CertificateError::Expired))?;
+    let validity = cert.validity();
+    if !validity.is_valid_at(asn1_now) {
+        if asn1_now < validity.not_before {
+            return Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::NotValidYet,
+            ));
+        }
+        return Err(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::Expired,
+        ));
+    }
+    Ok(())
+}
+
 /// Parse the allowlist file: one SHA-256 fingerprint per line, case-insensitive
 /// hex with optional `:` separators. Empty lines and `#` comments are skipped.
 pub async fn load_fingerprint_allowlist(path: &Path) -> Result<HashSet<[u8; 32]>> {
-    let text = tokio::fs::read_to_string(path)
+    let path_owned = path.to_path_buf();
+    let text = tokio::task::spawn_blocking(move || read_pin_file_capped(&path_owned))
         .await
+        .context("join mTLS allowlist read")?
         .with_context(|| format!("failed to read mTLS allowlist from {}", path.display()))?;
     let mut set = HashSet::new();
     for (lineno, raw) in text.lines().enumerate() {

@@ -713,6 +713,10 @@ pub struct ImportedLinkClaim<'a> {
     pub signature: Option<&'a [u8]>,
     /// The canonical pre-image the signature must cover.
     pub signable: crate::identity::sign::SignableLink<'a>,
+    /// `#10830` (`S3-P2-4`) — endpoint CID mirrors committed in `SignableLinkV2`.
+    pub source_cid: Option<&'a str>,
+    /// `#10830` (`S3-P2-4`) — endpoint CID mirrors committed in `SignableLinkV2`.
+    pub target_cid: Option<&'a str>,
 }
 
 impl<'a> ImportedLinkClaim<'a> {
@@ -732,6 +736,8 @@ impl<'a> ImportedLinkClaim<'a> {
                 valid_from: link.valid_from.as_deref(),
                 valid_until: link.valid_until.as_deref(),
             },
+            source_cid: link.source_cid.as_deref(),
+            target_cid: link.target_cid.as_deref(),
         }
     }
 }
@@ -841,7 +847,14 @@ pub fn reconcile_imported_link_claim_with(
     if let Some(signature) = signature
         && let Some(dest) = link.signable.observed_by.and_then(lookup)
     {
-        if crate::identity::verify::verify(&dest.key, &link.signable, signature).is_err() {
+        let signable_v2 = crate::identity::sign::SignableLinkV2 {
+            v1: link.signable.clone(),
+            source_cid: link.source_cid,
+            target_cid: link.target_cid,
+        };
+        if crate::identity::verify::verify_link_v2_or_v1(&dest.key, &signable_v2, signature)
+            .is_err()
+        {
             return LinkAttestDisposition::Forged;
         }
         verified = Some(dest.custody);

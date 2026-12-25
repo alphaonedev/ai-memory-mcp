@@ -11,6 +11,12 @@ use crate::models::field_names;
 use anyhow::{Context, Result};
 use ed25519_dalek::Signer;
 
+pub(super) const KEY_FROM_AGENT: &str = "from_agent";
+pub(super) const KEY_SIGNAL_TYPE: &str = "signal_type";
+pub(super) const KEY_IN_REPLY_TO: &str = "in_reply_to";
+pub(super) const KEY_RESOLVED_BY: &str = "resolved_by";
+pub(super) const KEY_RESOLUTION: &str = "resolution";
+
 // ---------------------------------------------------------------------------
 // v0.7.0 issue #812 / #813 — SignablePersona + sign_persona
 // ---------------------------------------------------------------------------
@@ -334,7 +340,7 @@ pub fn canonical_cbor_signal(s: &SignableSignal<'_>) -> Result<Vec<u8>> {
         ("id", ciborium::Value::Text(s.id.to_string())),
         ("namespace", ciborium::Value::Text(s.namespace.to_string())),
         (
-            "from_agent",
+            KEY_FROM_AGENT,
             ciborium::Value::Text(s.from_agent.to_string()),
         ),
         ("to_agent", text_or_null(s.to_agent)),
@@ -344,10 +350,10 @@ pub fn canonical_cbor_signal(s: &SignableSignal<'_>) -> Result<Vec<u8>> {
             ciborium::Value::Bytes(s.body_sha256.to_vec()),
         ),
         (
-            "signal_type",
+            KEY_SIGNAL_TYPE,
             ciborium::Value::Text(s.signal_type.to_string()),
         ),
-        ("in_reply_to", text_or_null(s.in_reply_to)),
+        (KEY_IN_REPLY_TO, text_or_null(s.in_reply_to)),
         (field_names::CORRELATION_ID, text_or_null(s.correlation_id)),
         (
             field_names::CREATED_AT,
@@ -552,12 +558,12 @@ pub fn canonical_cbor_checkpoint_resolution(
         ("namespace", ciborium::Value::Text(r.namespace.to_string())),
         ("state", ciborium::Value::Text(r.state.to_string())),
         (
-            "resolved_by",
+            KEY_RESOLVED_BY,
             ciborium::Value::Text(r.resolved_by.to_string()),
         ),
-        ("resolution", text_or_null(r.resolution)),
+        (KEY_RESOLUTION, text_or_null(r.resolution)),
         (
-            "resolved_at",
+            field_names::RESOLVED_AT,
             ciborium::Value::Integer(ciborium::value::Integer::from(r.resolved_at)),
         ),
     ]);
@@ -638,6 +644,8 @@ pub struct SignableEpochManifest<'a> {
 /// the fixed-shape input; surfaced as a `Result` for parity).
 pub fn canonical_cbor_epoch(m: &SignableEpochManifest<'_>) -> Result<Vec<u8>> {
     let value = canonical_cbor_map(vec![
+        // #10830 (`S3-P2-1`) — explicit `_dst` v2 domain-separation tag.
+        domain_separation_pair(domain_tags::EPOCH_MANIFEST_V2),
         (
             "epoch_seq",
             ciborium::Value::Integer(ciborium::value::Integer::from(m.epoch_seq)),
@@ -702,7 +710,6 @@ pub fn verify_epoch(
     manifest: &SignableEpochManifest<'_>,
     signature: &[u8],
 ) -> Result<()> {
-    use ed25519_dalek::Verifier;
     if signature.len() != ed25519_dalek::SIGNATURE_LENGTH {
         anyhow::bail!(
             "epoch manifest signature is not {} bytes",
@@ -713,8 +720,10 @@ pub fn verify_epoch(
     arr.copy_from_slice(signature);
     let sig = ed25519_dalek::Signature::from_bytes(&arr);
     let bytes = canonical_cbor_epoch(manifest)?;
+    // #10830 (`S3-P2-1`) — strict verification rejects malleable / non-canonical
+    // Ed25519 signatures and requires `_dst = "ai-memory/epoch-manifest/v2"`.
     operator_pubkey
-        .verify(&bytes, &sig)
+        .verify_strict(&bytes, &sig)
         .context("epoch manifest signature verification failed")?;
     Ok(())
 }

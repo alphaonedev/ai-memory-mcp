@@ -109,6 +109,11 @@ pub struct EdgeEnvelope {
     pub attest_level: String,
     /// Hex-encoded Ed25519 signature, or `None` for unsigned edges.
     pub signature_hex: Option<String>,
+    /// `#10830` (`S3-P2-4`) — endpoint CID mirrors committed in `SignableLinkV2`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_cid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_cid: Option<String>,
 }
 
 /// One `signed_events` audit row inside the bundle. Mirrors the column
@@ -233,7 +238,8 @@ pub(super) fn fetch_edges_for(
         .join(", ");
     let sql = format!(
         "SELECT source_id, target_id, relation, created_at, observed_by, \
-                valid_from, valid_until, signature, attest_level \
+                valid_from, valid_until, signature, attest_level, \
+                source_cid, target_cid \
          FROM memory_links \
          WHERE source_id IN ({placeholders}) \
            AND relation IN ('reflects_on', 'supersedes', 'derived_from', 'derives_from') \
@@ -257,6 +263,8 @@ pub(super) fn fetch_edges_for(
             attest_level: r
                 .get::<_, Option<String>>(8)?
                 .unwrap_or_else(|| crate::models::AttestLevel::Unsigned.as_str().to_string()),
+            source_cid: r.get::<_, Option<String>>(9)?,
+            target_cid: r.get::<_, Option<String>>(10)?,
         })
     })?;
     for r in rows {

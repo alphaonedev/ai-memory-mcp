@@ -5,8 +5,12 @@
 //! resolutions, reserved substrate namespaces, policy freshness, and
 //! secret-screen pre-attestation redaction.
 
-use crate::identity::sign::{SignableCheckpointResolution, SignableTransition};
-use crate::identity::verify::{verify_checkpoint_resolution, verify_transition};
+use crate::identity::sign::{
+    SignableCheckpointResolution, SignableCheckpointResolutionV2, SignableTransition,
+};
+use crate::identity::verify::{
+    verify_checkpoint_resolution, verify_checkpoint_resolution_v2_or_v1, verify_transition,
+};
 use ed25519_dalek::VerifyingKey;
 
 /// Verdict for an inbound federated action transition. Every `Reject*` variant
@@ -248,6 +252,40 @@ pub fn authorize_remote_checkpoint_resolution_any(
     if let Some(matched) = enrolled_keys
         .iter()
         .find(|key| verify_checkpoint_resolution(signable, signature, key.as_bytes()))
+    {
+        CheckpointResolutionAuthz::Accept(*matched)
+    } else {
+        CheckpointResolutionAuthz::RejectForged
+    }
+}
+
+/// `#10830` (`S3-P2-2`) — v2-aware twin of
+/// [`authorize_remote_checkpoint_resolution_any`] accepting v2 signatures
+/// (binding `condition_sha256` & `resolution_note`) with legacy v1 fallback.
+#[must_use]
+pub fn authorize_remote_checkpoint_resolution_v2_any(
+    signable: &SignableCheckpointResolutionV2<'_>,
+    signature: &[u8],
+    enrolled_keys: &[VerifyingKey],
+    require_sig: bool,
+) -> CheckpointResolutionAuthz {
+    if signature.is_empty() {
+        return if require_sig {
+            CheckpointResolutionAuthz::RejectUnsigned
+        } else {
+            CheckpointResolutionAuthz::AcceptUnverified
+        };
+    }
+    if enrolled_keys.is_empty() {
+        return if require_sig {
+            CheckpointResolutionAuthz::RejectNotEnrolled
+        } else {
+            CheckpointResolutionAuthz::AcceptUnverified
+        };
+    }
+    if let Some(matched) = enrolled_keys
+        .iter()
+        .find(|key| verify_checkpoint_resolution_v2_or_v1(signable, signature, key.as_bytes()))
     {
         CheckpointResolutionAuthz::Accept(*matched)
     } else {

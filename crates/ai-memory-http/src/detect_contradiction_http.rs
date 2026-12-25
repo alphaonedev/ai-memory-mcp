@@ -89,14 +89,18 @@ pub async fn detect_contradiction_http(
         return detect_contradiction_pg(&app, &headers, &body, provider, &cfg).await;
     }
 
-    let caller = match crate::handlers::caller_identity::header_agent_id(&headers) {
-        Ok(opt) => opt.map(str::to_string),
-        Err(refusal) => return refusal.into_response(),
+    // #10830 (`STD2-P2-1`) — resolve the effective HTTP principal
+    // unconditionally (matching PostgreSQL's `http_caller_ctx_checked`) so a
+    // request omitting `X-Agent-Id` receives a synthesized anonymous principal
+    // and can never bypass the mutation ownership check below.
+    let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(c) => c,
+        Err(refusal) => return refusal,
     };
     let (mem_a, mem_b) = {
         let lock = app.db.lock().await;
         let mem_a = match db::get(&lock.0, &body.id_a) {
-            Ok(m) => match mask_invisible_http(m, caller.as_deref()) {
+            Ok(m) => match mask_invisible_http(m, Some(caller.as_str())) {
                 Some(m) => m,
                 None => {
                     return (
@@ -109,7 +113,7 @@ pub async fn detect_contradiction_http(
             Err(e) => return crate::handlers::errors::handler_error_500(&e),
         };
         let mem_b = match db::get(&lock.0, &body.id_b) {
-            Ok(m) => match mask_invisible_http(m, caller.as_deref()) {
+            Ok(m) => match mask_invisible_http(m, Some(caller.as_str())) {
                 Some(m) => m,
                 None => {
                     return (
@@ -150,16 +154,14 @@ pub async fn detect_contradiction_http(
             return crate::handlers::errors::record_stopped_response(&e);
         }
         let (winner, loser) = crate::decision::pick_contradiction_winner_loser(&mem_a, &mem_b);
-        if let Some(ref c) = caller
-            && !crate::identity::owner_stamp::caller_owns_for_mutation(
-                loser,
-                c,
-                false,
-                crate::identity::owner_stamp::MutationSite::sqlite(
-                    crate::identity::owner_stamp::funnel::LINK,
-                ),
-            )
-        {
+        if !crate::identity::owner_stamp::caller_owns_for_mutation(
+            loser,
+            &caller,
+            false,
+            crate::identity::owner_stamp::MutationSite::sqlite(
+                crate::identity::owner_stamp::funnel::LINK,
+            ),
+        ) {
             return (
                 StatusCode::FORBIDDEN,
                 Json(json!({"error": crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY})),

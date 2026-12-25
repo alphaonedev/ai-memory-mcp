@@ -144,10 +144,12 @@ pub fn handle_checkpoint_resolve(
             state,
             resolved_by: Some(resolved_by.to_string()),
             resolution: resolution.map(str::to_string),
+            resolution_note: resolution_note.map(str::to_string),
             resolved_at: Some(signed_at),
             ..stored.clone()
         };
-        let signable = crate::checkpoints::resolution_signable(&synthetic);
+        let cond_hash = crate::identity::sign::checkpoint_condition_sha256(&synthetic.condition);
+        let signable_v2 = crate::checkpoints::resolution_signable_v2(&synthetic, &cond_hash);
         let enrolled =
             crate::db::lookup_verifying_keys_at_sqlite(conn, resolved_by, Some(signed_at))
                 .map_err(|e| {
@@ -155,8 +157,8 @@ pub fn handle_checkpoint_resolve(
                 })?;
         // Reuse the federation receive verdict fn VERBATIM. `require_sig = true`:
         // the gate is engaged, so an absent signature fails closed to Unsigned.
-        match crate::federation::receive_auth::authorize_remote_checkpoint_resolution_any(
-            &signable,
+        match crate::federation::receive_auth::authorize_remote_checkpoint_resolution_v2_any(
+            &signable_v2,
             &presented_sig,
             &enrolled,
             true,

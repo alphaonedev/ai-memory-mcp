@@ -588,7 +588,7 @@ pub use contradiction_candidates::{find_contradictions, find_synthesis_candidate
 pub use crud_read::{
     FOLD_CHUNK_MEMORIES, InvalidTransition, VersionConflict, consolidate_source_hidden, get,
     get_any, get_by_prefix, get_many, list_quarantined, list_quarantined_by_state,
-    operator_dequarantine, resolve_id, touch, touch_many,
+    operator_dequarantine, resolve_id, resolve_id_for_caller, touch, touch_many,
 };
 pub use embeddings_space::{
     REOWN_ALL_NAMESPACES_TOKEN, REOWN_REPORT_MAX_CHANGES, ReownChange, ReownReport, ReownSelect,

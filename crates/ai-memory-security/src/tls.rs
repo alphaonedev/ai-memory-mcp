@@ -286,7 +286,7 @@ impl CertPeerBindingMode {
 /// DIFFERENT peer-ids is a fail-closed parse error (an ambiguous binding
 /// would silently weaken the check).
 pub fn load_cert_peer_binding_map(path: &Path) -> Result<HashMap<[u8; 32], String>> {
-    let text = std::fs::read_to_string(path).with_context(|| {
+    let text = read_pin_file_capped(path).with_context(|| {
         format!(
             "failed to read {CERT_PEER_BINDING_LABEL} from {}",
             path.display()
@@ -484,13 +484,14 @@ impl rustls::client::danger::ServerCertVerifier for FingerprintPinServerVerifier
         _intermediates: &[rustls::pki_types::CertificateDer<'_>],
         server_name: &rustls::pki_types::ServerName<'_>,
         _ocsp_response: &[u8],
-        _now: rustls::pki_types::UnixTime,
+        now: rustls::pki_types::UnixTime,
     ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
         let host = server_name_host_key(server_name);
         if let Some(set) = host.as_deref().and_then(|h| self.pins.get(h)) {
             use sha2::{Digest, Sha256};
             let fp: [u8; 32] = Sha256::digest(end_entity.as_ref()).into();
             return if allowlist_contains_ct(set, &fp) {
+                pins::verify_cert_x509_validity(end_entity, now)?;
                 Ok(rustls::client::danger::ServerCertVerified::assertion())
             } else {
                 Err(rustls::Error::General(format!(
@@ -573,12 +574,8 @@ pub fn build_rustls_pinning_client_config(
     let config = match (client_cert_path, client_key_path) {
         (Some(cert_path), Some(key_path)) => {
             warn_if_key_perms_loose(key_path);
-            let cert_pem = std::fs::read(cert_path).with_context(|| {
-                format!("failed to read client cert from {}", cert_path.display())
-            })?;
-            let key_pem = std::fs::read(key_path).with_context(|| {
-                format!("failed to read client key from {}", key_path.display())
-            })?;
+            let cert_pem = pins::read_tls_pem_capped(cert_path, "client cert")?;
+            let key_pem = pins::read_tls_pem_capped(key_path, "client key")?;
             let certs = rustls_pki_pem_iter_certs(&cert_pem)?;
             let key = rustls_pki_pem_parse_private_key(&key_pem)?;
             builder
@@ -615,11 +612,12 @@ impl rustls::server::danger::ClientCertVerifier for FingerprintAllowlistVerifier
         &self,
         end_entity: &rustls::pki_types::CertificateDer<'_>,
         _intermediates: &[rustls::pki_types::CertificateDer<'_>],
-        _now: rustls::pki_types::UnixTime,
+        now: rustls::pki_types::UnixTime,
     ) -> std::result::Result<rustls::server::danger::ClientCertVerified, rustls::Error> {
         use sha2::{Digest, Sha256};
         let fp: [u8; 32] = Sha256::digest(end_entity.as_ref()).into();
         if allowlist_contains_ct(&self.allowlist, &fp) {
+            pins::verify_cert_x509_validity(end_entity, now)?;
             Ok(rustls::server::danger::ClientCertVerified::assertion())
         } else {
             Err(rustls::Error::General(format!(

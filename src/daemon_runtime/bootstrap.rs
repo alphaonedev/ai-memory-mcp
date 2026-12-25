@@ -32,6 +32,7 @@ use super::constants::{
     PENDING_TIMEOUT_SWEEP_INTERVAL_SECS, TRANSCRIPT_LIFECYCLE_SWEEP_INTERVAL_SECS,
     WAL_CHECKPOINT_INTERVAL_SECS,
 };
+use super::security_gates::resolve_verify_require_nonce;
 use super::supervisors::{
     run_sqlite_embedding_space_boot_maintenance, spawn_agent_quota_reset_loop,
     spawn_family_embedding_precompute_if_enabled, spawn_gc_loop_with_shadow_retention_tracked,
@@ -358,12 +359,15 @@ pub(super) fn preflight_and_open_sqlite(
     // loopback no longer counts on its own.
     crate::handlers::agent_api_key::mark_credential_transport_confidential(true);
 
+    // `#10830` (`STD5-P2-12`) — bridge `[verify].require_nonce = true` into
+    // `asi-hard`: default `true` when `[verify]` is absent under `asi-hard`,
+    // and refuse boot when `[verify].require_nonce = false` is explicitly set.
+    let verify_require_nonce =
+        resolve_verify_require_nonce(app_config, crate::security_profile::is_asi_hard())?;
     // #2032 LM3 (v1.0.0) — WARN-carrier for the `[verify] require_nonce`
     // secure-default flip. Fires only when the knob is still at the
     // permissive default; announces the v1.1.0 flip to fail-closed.
-    crate::handlers::warn_verify_require_nonce_default_once(
-        app_config.verify.as_ref().is_some_and(|v| v.require_nonce),
-    );
+    crate::handlers::warn_verify_require_nonce_default_once(verify_require_nonce);
 
     // v0.10.0 Gate-1' WARN carrier (#1972): the federation secure-default
     // -flip boot WARN. One-shot that self-suppresses unless its condition
@@ -1438,7 +1442,10 @@ pub(super) async fn wire_store_and_spawn_workers(
         // preserves verify-anytime semantics for unmigrated clients;
         // operators opt into strict mode via `config.toml`.
         replay_cache: Arc::new(crate::identity::replay::ReplayCache::new()),
-        verify_require_nonce: app_config.verify.as_ref().is_some_and(|v| v.require_nonce),
+        verify_require_nonce: resolve_verify_require_nonce(
+            app_config,
+            crate::security_profile::is_asi_hard(),
+        )?,
         // #9192 — a bounded hit cache only. The durable claim runs at each
         // call site against the store the request uses (`app.store` on
         // PostgreSQL, `app.db` on sqlite), so a nonce is admitted at most once

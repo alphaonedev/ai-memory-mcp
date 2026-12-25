@@ -654,21 +654,16 @@ fn reflect_with_source_read(
                 crate::models::MemoryLinkRelation::ReflectsOn.as_str(),
             )
             .map_err(|e| ReflectError::Validation(e.to_string()))?;
-            // Issue #815 — the pre-#815 path called `create_link` here,
-            // which always produced `attest_level='unsigned'` rows for
-            // every reflects_on edge regardless of whether the caller
-            // had loaded a daemon keypair. Route through the signed
-            // helper instead so the keypair threaded through the
-            // hook bundle (MCP-tier handler, curator daemon) reaches
-            // the link insert and the edges land as `self_signed`
-            // with a 64-byte Ed25519 signature. Callers that pass
-            // `active_keypair: None` (the `reflect()` shim, the
-            // auto-export hook constructor's no-keypair test paths)
-            // get the previous unsigned behaviour — `create_link_signed`
-            // matches `create_link`'s output when the keypair is
-            // absent (verified by the existing
-            // `create_link_signed_without_keypair_is_unsigned` test in
-            // `src/storage/mod.rs`).
+            // #10830 (`S3-P2-4`) — fail closed on unsigned `reflects_on` edges
+            // when strict attestation (`AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` /
+            // `asi-hard`) is enabled.
+            if crate::identity::attest::global_strict_attestation_enabled()
+                && hooks.active_keypair.is_none_or(|kp| !kp.can_sign())
+            {
+                return Err(ReflectError::Validation(
+                    crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE.to_string(),
+                ));
+            }
             create_link_signed(
                 conn,
                 &actual_id,

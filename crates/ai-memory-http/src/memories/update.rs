@@ -107,6 +107,30 @@ async fn update_memory_write(
         }
     };
 
+    // #930 + #10830 (`SEC-P2-4`) — resolve caller and enforce body.agent_id vs
+    // X-Agent-Id header match BEFORE backend dispatch so both PostgreSQL and
+    // SQLite refuse a mismatched body.agent_id with HTTP 403.
+    let caller = match crate::handlers::parity::resolve_caller_agent_id(
+        body.agent_id.as_deref(),
+        &headers,
+        None,
+    ) {
+        Ok(c) => c,
+        Err(err) if err.contains("agent_id_body_header_mismatch") => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": err,
+                    "message": "body.agent_id must match the X-Agent-Id header"
+                })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": err}))).into_response();
+        }
+    };
+
     // v0.7.0 Wave-3 — Postgres-backed daemons take the SAL trait
     // dispatch path. The trait's `update` accepts an `UpdatePatch`
     // shape; map the `UpdateMemory` body into the trait shape and
@@ -145,14 +169,9 @@ async fn update_memory_write(
                 .as_deref()
                 .and_then(crate::models::LifecycleState::from_str),
         };
-        // v0.7.0 ship-hardening (2026-05-19): resolve caller from
-        // X-Agent-Id header so update() can authorize against the
-        // memory's owner. Pre-fix this hardcoded "ai:http" which made
-        // every update appear as if from the legacy daemon principal.
-        let ctx = match crate::handlers::parity::http_caller_ctx_checked(&headers, None) {
-            Ok(ctx) => ctx,
-            Err(refusal) => return refusal,
-        };
+        // #930 + #10830 (`SEC-P2-4`): reuse the already-validated,
+        // body-matched caller resolved above.
+        let ctx = crate::store::CallerContext::for_agent(caller.clone());
         // FBL-12 residual (#2378) — charge the storage-byte GROWTH of this
         // in-place update against the row OWNER's per-namespace storage cap
         // BEFORE the trait write lands, mirroring the sqlite branch below.
@@ -443,39 +462,13 @@ async fn update_memory_write(
         };
     }
 
-    // #930 SECURITY-high (Track A P9, 2026-05-20) — Full-Measure-A on
-    // the sqlite UPDATE path. Resolve X-Agent-Id and refuse body /
-    // header mismatch with HTTP 403. Mirrors the CREATE handler's
-    // #874 / #901 / #907 gate. Pre-fix UPDATE silently accepted any
-    // body.agent_id (including a forged one matching the row owner)
-    // because the substrate `db::update_with_expected_version` takes
-    // no caller-principal parameter.
-    let caller = match crate::handlers::parity::resolve_caller_agent_id(
-        body.agent_id.as_deref(),
-        &headers,
-        None,
-    ) {
-        Ok(c) => c,
-        Err(err) if err.contains("agent_id_body_header_mismatch") => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({
-                    "error": err,
-                    "message": "body.agent_id must match the X-Agent-Id header"
-                })),
-            )
-                .into_response();
-        }
-        Err(err) => {
-            return (StatusCode::BAD_REQUEST, Json(json!({"error": err}))).into_response();
-        }
-    };
-
     // #4089 — an OWNED guard, so the post-write embedding regeneration below
     // can move it into its blocking-pool task (see `regenerate_embedding`).
     let lock = state.lock_owned().await;
-    // Resolve prefix if exact ID not found
-    let resolved_id = match db::resolve_id(&lock.0, &id) {
+    // Resolve prefix if exact ID not found — scoped to rows visible to `caller`
+    // (`#10830` `SEC-P2-4`) so probing another agent's private IDs never leaks
+    // `AmbiguousIdPrefix` or existence.
+    let resolved_id = match db::resolve_id_for_caller(&lock.0, &id, &caller) {
         Ok(Some(mem)) => mem.id,
         Ok(None) => {
             return (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response();

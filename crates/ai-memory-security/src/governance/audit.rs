@@ -63,8 +63,10 @@ mod integrity;
 mod keys;
 mod payload;
 mod reanchor;
+mod reanchor_suite;
 mod roles;
 mod rollback;
+mod rollback_sanctions;
 mod shared_key;
 mod sink_lifecycle;
 mod tail;
@@ -112,10 +114,7 @@ pub use self::payload::{
     FORENSIC_CONTENT_KEY, ForensicDecision, ForensicPayload, escape_claimed_ident,
     forensic_commitment,
 };
-pub use self::reanchor::{
-    REANCHOR_CHECKPOINT_NAMESPACE, REANCHOR_RESOLVED_BY, ReAnchorCheckpointError,
-    build_signed_reanchor_checkpoint, verify_reanchor_checkpoint,
-};
+pub use self::reanchor::*;
 pub(crate) use self::roles::recorder_signing_preimage;
 pub use self::roles::{
     AUDIT_PUBKEY_ENV, RollbackWire, UNSIGNED_PREFIX_LIMITATION, WitnessDualHead, action_hash_hex,
@@ -126,13 +125,7 @@ pub use self::roles::{
     require_role_separation_enabled, resolve_audit_pubkey, try_sign_recorder_payload,
     witness_claim_slot, witness_interval_reached,
 };
-pub use self::rollback::{
-    HEAD_ANCHOR_LOG_MAX_SCAN_BYTES, HEAD_ANCHOR_LOG_MAX_SCAN_LINES, append_head_anchor,
-    append_head_anchor_durable, append_restore_sanction, apply_rollback_disposition_at_open,
-    compute_rollback_verdict_for_report, enforce_rollback_check_at_open,
-    read_head_anchor_high_water, require_rollback_check_enabled, rollback_counter_for,
-    rollback_refuse_reason, sign_restore_sanction,
-};
+pub use self::rollback::*;
 pub use self::shared_key::{AUDIT_SIGNING_KEY_FILE_ENV, load_shared_audit_signing_key};
 pub use self::sink_lifecycle::{
     init, init_audit_signers, init_keyless, is_enabled, record_decision, shutdown,

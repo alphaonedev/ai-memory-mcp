@@ -298,21 +298,86 @@ fn test_hex_short_truncates_to_6_bytes() {
 // FingerprintAllowlistVerifier
 // -----------------------------------------------------------------------
 
+fn make_x509_der_with_validity(
+    subject: &str,
+    not_before: time::OffsetDateTime,
+    not_after: time::OffsetDateTime,
+) -> Vec<u8> {
+    let mut params = rcgen::CertificateParams::new(vec![subject.to_string()]).expect("params");
+    params.not_before = not_before;
+    params.not_after = not_after;
+    let key = rcgen::KeyPair::generate().expect("keypair");
+    params
+        .self_signed(&key)
+        .expect("self_signed")
+        .der()
+        .to_vec()
+}
+
 #[test]
 fn test_verifier_accepts_allowlisted_fp() {
     use sha2::{Digest, Sha256};
-    // Synthesize a "cert" — the verifier doesn't validate ASN.1 here,
-    // only hashes the DER bytes. Any byte slice works; we just need
-    // the fingerprint and the cert bytes to match.
-    let fake_cert = b"fake certificate DER bytes for fingerprint test";
-    let fp: [u8; 32] = Sha256::digest(fake_cert).into();
+    let now_dt = time::OffsetDateTime::now_utc();
+    let valid_cert = make_x509_der_with_validity(
+        "client.example",
+        now_dt - time::Duration::hours(1),
+        now_dt + time::Duration::hours(24),
+    );
+    let fp: [u8; 32] = Sha256::digest(&valid_cert).into();
     let mut allowlist = HashSet::new();
     allowlist.insert(fp);
     let verifier = FingerprintAllowlistVerifier { allowlist };
-    let cert = rustls::pki_types::CertificateDer::from(fake_cert.to_vec());
+    let cert = rustls::pki_types::CertificateDer::from(valid_cert);
     let now = rustls::pki_types::UnixTime::now();
     let result = verifier.verify_client_cert(&cert, &[], now);
     assert!(result.is_ok(), "expected accept, got: {result:?}");
+}
+
+#[test]
+fn test_verifier_rejects_expired_and_not_yet_valid_allowlisted_cert_std5_p2_11() {
+    use sha2::{Digest, Sha256};
+    let now_dt = time::OffsetDateTime::now_utc();
+    let expired_cert = make_x509_der_with_validity(
+        "expired.example",
+        now_dt - time::Duration::days(10),
+        now_dt - time::Duration::days(1),
+    );
+    let future_cert = make_x509_der_with_validity(
+        "future.example",
+        now_dt + time::Duration::days(1),
+        now_dt + time::Duration::days(10),
+    );
+    let mut allowlist = HashSet::new();
+    allowlist.insert(Sha256::digest(&expired_cert).into());
+    allowlist.insert(Sha256::digest(&future_cert).into());
+    let verifier = FingerprintAllowlistVerifier { allowlist };
+    let now = rustls::pki_types::UnixTime::now();
+    assert!(
+        matches!(
+            verifier.verify_client_cert(
+                &rustls::pki_types::CertificateDer::from(expired_cert),
+                &[],
+                now
+            ),
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::Expired
+            ))
+        ),
+        "expired allowlisted client cert must be rejected"
+    );
+    assert!(
+        matches!(
+            verifier.verify_client_cert(
+                &rustls::pki_types::CertificateDer::from(future_cert),
+                &[],
+                now
+            ),
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::NotValidYet
+            ))
+        ),
+        "not-yet-valid allowlisted client cert must be rejected"
+    );
 }
 
 #[test]
@@ -432,15 +497,70 @@ pub(super) fn pin_map(host: &str, cert_bytes: &[u8]) -> PinnedFingerprints {
 fn pin_verifier_accepts_matching_fingerprint() {
     use rustls::client::danger::ServerCertVerifier;
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let cert_bytes = b"pinned peer server cert DER";
+    let now_dt = time::OffsetDateTime::now_utc();
+    let cert_bytes = make_x509_der_with_validity(
+        "peer.example",
+        now_dt - time::Duration::hours(1),
+        now_dt + time::Duration::hours(24),
+    );
     let verifier = FingerprintPinServerVerifier::new(
-        pin_map("peer.example", cert_bytes),
+        pin_map("peer.example", &cert_bytes),
         UnpinnedHostPolicy::Reject,
     );
-    let cert = rustls::pki_types::CertificateDer::from(cert_bytes.to_vec());
+    let cert = rustls::pki_types::CertificateDer::from(cert_bytes);
     let now = rustls::pki_types::UnixTime::now();
     let res = verifier.verify_server_cert(&cert, &[], &server_name("peer.example"), &[], now);
     assert!(res.is_ok(), "matching pinned fp must be accepted: {res:?}");
+}
+
+#[test]
+fn pin_verifier_rejects_expired_and_not_yet_valid_cert_std5_p2_11() {
+    use rustls::client::danger::ServerCertVerifier;
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let now_dt = time::OffsetDateTime::now_utc();
+    let expired = make_x509_der_with_validity(
+        "peer.example",
+        now_dt - time::Duration::days(10),
+        now_dt - time::Duration::days(1),
+    );
+    let future = make_x509_der_with_validity(
+        "peer.example",
+        now_dt + time::Duration::days(1),
+        now_dt + time::Duration::days(10),
+    );
+    let now = rustls::pki_types::UnixTime::now();
+    let exp_verifier = FingerprintPinServerVerifier::new(
+        pin_map("peer.example", &expired),
+        UnpinnedHostPolicy::Reject,
+    );
+    assert!(matches!(
+        exp_verifier.verify_server_cert(
+            &rustls::pki_types::CertificateDer::from(expired),
+            &[],
+            &server_name("peer.example"),
+            &[],
+            now,
+        ),
+        Err(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::Expired
+        ))
+    ));
+    let fut_verifier = FingerprintPinServerVerifier::new(
+        pin_map("peer.example", &future),
+        UnpinnedHostPolicy::Reject,
+    );
+    assert!(matches!(
+        fut_verifier.verify_server_cert(
+            &rustls::pki_types::CertificateDer::from(future),
+            &[],
+            &server_name("peer.example"),
+            &[],
+            now,
+        ),
+        Err(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::NotValidYet
+        ))
+    ));
 }
 
 #[test]

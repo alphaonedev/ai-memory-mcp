@@ -24,6 +24,27 @@ pub const APPROVER_PUBKEYS_ENV: &str = "AI_MEMORY_APPROVER_PUBKEYS";
 /// operation proceeds. Defaults to 1; a value below 1 clamps to 1.
 pub const APPROVAL_THRESHOLD_ENV: &str = "AI_MEMORY_APPROVAL_THRESHOLD";
 
+/// `#10830` (`STD5-P2-10`) — strict parser for [`APPROVAL_THRESHOLD_ENV`]
+/// used by enterprise-federation posture check #20: unset or blank defaults
+/// to `1`, positive integers `>= 1` return `Ok(n)`, and `0` or unparseable
+/// tokens fail closed (`Err`) rather than clamping to `1`.
+///
+/// # Errors
+/// Returns a descriptive error string when `raw` is `"0"` or cannot be parsed
+/// as a positive `usize`.
+pub fn parse_approval_threshold(raw: Option<&str>) -> Result<usize, String> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(1);
+    };
+    match trimmed.parse::<usize>() {
+        Ok(n) if n >= 1 => Ok(n),
+        Ok(_) => Err(format!("{APPROVAL_THRESHOLD_ENV} must be >= 1 (got 0)")),
+        Err(_) => Err(format!(
+            "{APPROVAL_THRESHOLD_ENV} is not a valid positive integer: {trimmed:?}"
+        )),
+    }
+}
+
 /// Domain-separation tag folded into the approval signing pre-image so an
 /// approval signature can never be replayed as any other Ed25519 signature
 /// the substrate verifies (and vice-versa).

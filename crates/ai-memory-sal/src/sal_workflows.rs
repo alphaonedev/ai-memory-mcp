@@ -12,10 +12,11 @@ use sha2::{Digest, Sha256};
 
 use crate::identity::keypair::AgentKeypair;
 use crate::identity::sign::{
-    SignableCheckpointResolution, SignableRoutineFreeze, SignableSignal,
-    sign_checkpoint_resolution, sign_routine_freeze, sign_signal,
+    SignableCheckpointResolution, SignableCheckpointResolutionV2, SignableRoutineFreeze,
+    SignableSignal, SignableSignalV2, checkpoint_condition_sha256, sign_checkpoint_resolution_v2,
+    sign_routine_freeze, sign_signal_v2, signal_reference_ids_sha256,
 };
-use crate::identity::verify::verify_signal;
+use crate::identity::verify::verify_signal_v2_or_v1;
 use crate::models::{
     Action, ActionState, Checkpoint, ConditionType, ConfidenceSource, EdgeType, LifecycleState,
     Memory, PendingAction, Routine, Signal, Tier, field_names,
@@ -286,14 +287,21 @@ pub(crate) fn resolution_signable(cp: &Checkpoint) -> SignableCheckpointResoluti
     }
 }
 
-/// Sign `cp`'s resolution in place with `keypair`'s private key.
+/// Sign `cp`'s resolution in place with `keypair`'s private key using
+/// `SignableCheckpointResolutionV2` (`#10830` `S3-P2-2`).
 ///
 /// # Errors
 ///
-/// Returns the [`sign_checkpoint_resolution`] error when `keypair` cannot sign
+/// Returns the [`sign_checkpoint_resolution_v2`] error when `keypair` cannot sign
 /// or CBOR encoding fails.
 pub fn sign_resolution_into(cp: &mut Checkpoint, keypair: &AgentKeypair) -> anyhow::Result<()> {
-    let sig = sign_checkpoint_resolution(keypair, &resolution_signable(cp))?;
+    let cond_hash = checkpoint_condition_sha256(&cp.condition);
+    let signable = SignableCheckpointResolutionV2 {
+        v1: resolution_signable(cp),
+        condition_sha256: &cond_hash,
+        resolution_note: cp.resolution_note.as_deref(),
+    };
+    let sig = sign_checkpoint_resolution_v2(keypair, &signable)?;
     cp.signature = sig;
     cp.resolver_pubkey = keypair.public.to_bytes().to_vec();
     Ok(())
@@ -371,29 +379,45 @@ pub fn signal_signable<'a>(signal: &'a Signal, body_hash: &'a [u8; 32]) -> Signa
     }
 }
 
-/// Sign `signal` in place with `keypair`'s private key.
+pub fn signal_signable_v2<'a>(
+    signal: &'a Signal,
+    body_hash: &'a [u8; 32],
+    reference_ids_hash: &'a [u8; 32],
+) -> SignableSignalV2<'a> {
+    SignableSignalV2 {
+        v1: signal_signable(signal, body_hash),
+        reference_ids_sha256: reference_ids_hash,
+        expires_at: signal.expires_at,
+    }
+}
+
+/// Sign `signal` in place with `keypair`'s private key using `SignableSignalV2`
+/// (`#10830` `S3-P2-2`, committing `reference_ids` and `expires_at`).
 ///
 /// # Errors
 ///
-/// Returns the [`sign_signal`] error when `keypair` cannot sign or CBOR
+/// Returns the [`sign_signal_v2`] error when `keypair` cannot sign or CBOR
 /// encoding fails.
 pub fn sign_into(signal: &mut Signal, keypair: &AgentKeypair) -> anyhow::Result<()> {
     let body_hash = signal_body_sha256(signal);
-    let sig = sign_signal(keypair, &signal_signable(signal, &body_hash))?;
+    let refs_hash = signal_reference_ids_sha256(&signal.reference_ids);
+    let sig = sign_signal_v2(keypair, &signal_signable_v2(signal, &body_hash, &refs_hash))?;
     signal.signature = sig;
     signal.sender_pubkey = keypair.public.to_bytes().to_vec();
     Ok(())
 }
 
-/// Verify a signal's Ed25519 signature against its embedded `sender_pubkey`.
+/// Verify a signal's Ed25519 signature against its embedded `sender_pubkey`
+/// (accepts v2 first, with legacy v1 fallback).
 #[must_use]
 pub fn verify_signal_embedded(signal: &Signal) -> bool {
     if signal.signature.is_empty() || signal.sender_pubkey.is_empty() {
         return false;
     }
     let body_hash = signal_body_sha256(signal);
-    verify_signal(
-        &signal_signable(signal, &body_hash),
+    let refs_hash = signal_reference_ids_sha256(&signal.reference_ids);
+    verify_signal_v2_or_v1(
+        &signal_signable_v2(signal, &body_hash, &refs_hash),
         &signal.signature,
         &signal.sender_pubkey,
     )

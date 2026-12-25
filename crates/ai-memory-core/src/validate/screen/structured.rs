@@ -606,9 +606,10 @@ pub(super) fn fold_screened_signal(
     if subject.is_none() && body.is_none() && reference_ids.is_none() {
         return None;
     }
-    // Only `subject` + `body` are inside the signed canonical bytes; a
-    // `reference_ids`-only hit must NOT drop the still-valid attestation.
-    let signed_surface_mutated = subject.is_some() || body.is_some();
+    // `#10830` (`S3-P2-2`) — `SignableSignalV2` commits `subject`, `body`, AND
+    // `reference_ids` (`reference_ids_sha256`), so redacting any of them
+    // mutates the signed surface and must clear the presented attestation.
+    let signed_surface_mutated = subject.is_some() || body.is_some() || reference_ids.is_some();
     let mut out = sig.clone();
     if let Some(subject) = subject {
         out.subject = subject;
@@ -693,7 +694,11 @@ pub(super) fn fold_screened_checkpoint(
     {
         return None;
     }
-    let signed_surface_mutated = resolution.is_some();
+    // `#10830` (`S3-P2-2`) — `SignableCheckpointResolutionV2` commits
+    // `condition` (`condition_sha256`), `resolution`, AND `resolution_note`,
+    // so redacting any of those fields must clear the presented attestation.
+    let signed_surface_mutated =
+        condition.is_some() || resolution.is_some() || resolution_note.is_some();
     let mut out = cp.clone();
     if let Some(title) = title {
         out.title = title;

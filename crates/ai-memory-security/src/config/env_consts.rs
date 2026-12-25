@@ -110,6 +110,10 @@ pub const ENV_MAX_STORAGE_BYTES: &str = "AI_MEMORY_MAX_STORAGE_BYTES";
 pub const ENV_MAX_LINKS_PER_DAY: &str = "AI_MEMORY_MAX_LINKS_PER_DAY";
 /// Env override for `[limits].max_page_size`.
 pub const ENV_MAX_PAGE_SIZE: &str = "AI_MEMORY_MAX_PAGE_SIZE";
+/// `#10830` (`STD5-P2-12`) — SSOT env var requiring an HTTP API key on every
+/// bind address (including loopback); pinned to `1` under `asi-hard`.
+pub const ENV_REQUIRE_API_KEY: &str = "AI_MEMORY_REQUIRE_API_KEY";
+
 /// #1733 (Pillar-4 4.A) — env override for `[limits].max_inflight_requests`,
 /// the global HTTP admission-control concurrency cap.
 pub const ENV_MAX_INFLIGHT_REQUESTS: &str = "AI_MEMORY_MAX_INFLIGHT_REQUESTS";

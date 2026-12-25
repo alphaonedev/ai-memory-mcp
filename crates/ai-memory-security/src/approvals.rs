@@ -342,7 +342,7 @@ pub mod signed {
         APPROVAL_DOMAIN, APPROVAL_THRESHOLD_ENV, APPROVER_PUBKEYS_ENV, QuorumError, QuorumMet,
         SIGNED_QUORUM_FIELD, SIGNED_QUORUM_NOT_YET_MET, SIGNED_VOTES_FIELD, SignedApproval,
         approval_signing_bytes, approval_threshold, enrolled_approver_keys,
-        signed_approval_rejected, verify_quorum, verify_quorum_from_env,
+        parse_approval_threshold, signed_approval_rejected, verify_quorum, verify_quorum_from_env,
     };
 
     /// Process-wide single-use execution-exemption registry (R40 #2991).

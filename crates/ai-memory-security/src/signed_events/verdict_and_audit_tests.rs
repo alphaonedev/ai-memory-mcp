@@ -282,6 +282,7 @@ fn s3_p0_1_v1_backward_compat_and_v2_to_v1_downgrade_refused() {
         prev_hash: prev,
         sequence: seq,
         cause_hash: None,
+        key_id: None,
     };
 
     // 1. Pure v1 chain verifies cleanly (rolling upgrade).

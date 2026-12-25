@@ -320,6 +320,19 @@ pub fn create_link_signed_with_window(
     // record (see `verify::verify`); without populating the column,
     // verification would always fail with `Tampered` because the
     // sender signed `Some(agent_id)` but exported `None`.
+    // v0.9.0 G13-mem (#1859) + #10830 (`S3-P2-4`) — resolve the lineage-DAG
+    // cid mirror columns (`source_cid` / `target_cid`) BEFORE signing so
+    // `SignableLinkV2` cryptographically commits both endpoint CIDs.
+    let (source_cid, target_cid): (Option<String>, Option<String>) =
+        if crate::config::lineage_dag_enabled() {
+            (
+                read_memory_cid(conn, source_id)?,
+                read_memory_cid(conn, target_id)?,
+            )
+        } else {
+            (None, None)
+        };
+
     let (signature, attest_level, observed_by_col): (Option<Vec<u8>>, &'static str, Option<&str>) =
         match keypair {
             Some(kp) if kp.can_sign() => {
@@ -331,14 +344,15 @@ pub fn create_link_signed_with_window(
                     // #3291 — attest the recorded-at stamp the row carries.
                     created_at: Some(created_at_str.as_str()),
                     // #3178 — sign the window that is actually PERSISTED.
-                    // Pre-fix this signed `valid_from: Some(now),
-                    // valid_until: None` regardless of what the caller
-                    // supplied, so the signature committed to a claim the row
-                    // never carried (and postgres signed a different one).
                     valid_from: Some(valid_from_str.as_str()),
                     valid_until: valid_until_str.as_deref(),
                 };
-                let sig = crate::identity::sign::sign(kp, &link)?;
+                let link_v2 = crate::identity::sign::SignableLinkV2 {
+                    v1: link,
+                    source_cid: source_cid.as_deref(),
+                    target_cid: target_cid.as_deref(),
+                };
+                let sig = crate::identity::sign::sign_link_v2(kp, &link_v2)?;
                 (
                     Some(sig),
                     crate::models::AttestLevel::SelfSigned.as_str(),
@@ -346,27 +360,6 @@ pub fn create_link_signed_with_window(
                 )
             }
             _ => (None, crate::models::AttestLevel::Unsigned.as_str(), None),
-        };
-
-    // v0.9.0 G13-mem (#1859) — populate the lineage-DAG cid mirror columns
-    // (`source_cid` / `target_cid`) with each endpoint's schema-v74
-    // `memories.cid` AT LINK-CREATION TIME so a lineage traversal resolves
-    // stable node identity even after a source is tombstoned. Gated on
-    // `lineage_dag_enabled()`: when OFF the pair binds NULL, so the row is
-    // BYTE-IDENTICAL to the legacy shape. NULL is also bound when an
-    // endpoint carries no cid (legacy / pre-v74 rows) — the query layer
-    // LEFT JOINs `memories.cid` as the fallback there. The cids are NOT in
-    // the Ed25519 `SignableLink` preimage (byte-compat with every shipped
-    // signature + federated peer): they are advisory-resolution columns,
-    // not attested claims (COND 2).
-    let (source_cid, target_cid): (Option<String>, Option<String>) =
-        if crate::config::lineage_dag_enabled() {
-            (
-                read_memory_cid(conn, source_id)?,
-                read_memory_cid(conn, target_id)?,
-            )
-        } else {
-            (None, None)
         };
     // #3178 — `valid_until` is now IN the column list (pre-fix it was absent
     // entirely, so a caller-supplied expiry could never land), and
@@ -661,15 +654,38 @@ pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &
     // (H4) can re-derive the signed payload from the stored row.
     let valid_from = link.valid_from.clone().unwrap_or(now);
 
-    // #10830 (`S3-P1-2`) — wrap inbound link insert + `memory_link.created`
-    // audit row in ONE write transaction and fail closed on audit error
-    // instead of swallowing `append_signed_event` failures.
+    // #10830 (`S3-P1-2` + `S3-P2-4`) — wrap inbound link CID validation,
+    // insert (persisting `source_cid`/`target_cid`), and `memory_link.created`
+    // audit row in ONE write transaction and fail closed on CID mismatch or
+    // audit error.
     crate::storage::connection::in_write_txn(conn, || {
+        for (carried, endpoint_id, mismatch_code) in [
+            (
+                link.source_cid.as_deref(),
+                link.source_id.as_str(),
+                crate::store::sal_portability::link_restore_pure::LINK_SOURCE_CID_MISMATCH,
+            ),
+            (
+                link.target_cid.as_deref(),
+                link.target_id.as_str(),
+                crate::store::sal_portability::link_restore_pure::LINK_TARGET_CID_MISMATCH,
+            ),
+        ] {
+            if let Some(cid) = carried
+                && let StoredMemoryCid::Present(stored) =
+                    read_memory_cid_presence(conn, endpoint_id)?
+                && stored.as_deref() != Some(cid)
+            {
+                anyhow::bail!(
+                    "{mismatch_code}: endpoint {endpoint_id} local cid does not match inbound link cid"
+                );
+            }
+        }
         let inserted = conn.execute(
             "INSERT OR IGNORE INTO memory_links \
                 (source_id, target_id, relation, created_at, valid_from, valid_until, \
-                 signature, attest_level, observed_by) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 signature, attest_level, observed_by, source_cid, target_cid) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 link.source_id,
                 link.target_id,
@@ -680,6 +696,8 @@ pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &
                 link.signature,
                 attest_level,
                 link.observed_by,
+                link.source_cid,
+                link.target_cid,
             ],
         )?;
 
@@ -827,6 +845,9 @@ pub struct LinkVerifyRecord {
     /// pre-date the H2 `attest_level` column). H4's MCP handler
     /// normalises a `NULL` to the `Unsigned` enum variant.
     pub attest_level: Option<String>,
+    /// `#10830` (`S3-P2-4`) — endpoint CID mirrors committed in `SignableLinkV2`.
+    pub source_cid: Option<String>,
+    pub target_cid: Option<String>,
 }
 
 /// Fetch the single link identified by the `(source_id, target_id, relation)`
@@ -849,7 +870,8 @@ pub fn get_link_for_verify(
 ) -> Result<Option<LinkVerifyRecord>> {
     let mut stmt = conn.prepare(
         "SELECT source_id, target_id, relation, signature, observed_by, \
-                created_at, valid_from, valid_until, attest_level \
+                created_at, valid_from, valid_until, attest_level, \
+                source_cid, target_cid \
          FROM memory_links \
          WHERE source_id = ?1 AND target_id = ?2 AND relation = ?3",
     )?;
@@ -865,6 +887,8 @@ pub fn get_link_for_verify(
             valid_from: row.get::<_, Option<String>>(6)?,
             valid_until: row.get::<_, Option<String>>(7)?,
             attest_level: row.get::<_, Option<String>>(8)?,
+            source_cid: row.get::<_, Option<String>>(9)?,
+            target_cid: row.get::<_, Option<String>>(10)?,
         }))
     } else {
         Ok(None)

@@ -639,6 +639,17 @@ impl PostgresStore {
         let edge_created_at_dt = truncate_to_microseconds(created_at_dt);
         let edge_created_at_str =
             ai_memory_security::identity::attest::canonical_created_at_stamp(edge_created_at_dt);
+        let lineage_on = ai_memory_security::config::lineage_dag_enabled();
+        let source_cid: Option<String> = if lineage_on {
+            sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
+                .bind(&actual_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| ReflectError::Database(format!("read reflect source cid: {e}")))?
+                .flatten()
+        } else {
+            None
+        };
         for src_id in &input.source_ids {
             validate::validate_link(
                 &actual_id,
@@ -646,25 +657,40 @@ impl PostgresStore {
                 ai_memory_core::models::MemoryLinkRelation::ReflectsOn.as_str(),
             )
             .map_err(|e| ReflectError::Validation(e.to_string()))?;
+            let target_cid: Option<String> = if lineage_on {
+                sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
+                    .bind(src_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| ReflectError::Database(format!("read reflect target cid: {e}")))?
+                    .flatten()
+            } else {
+                None
+            };
             let (signature, attest_level, observed_by_col): (
                 Option<Vec<u8>>,
                 &'static str,
                 Option<String>,
             ) = match hooks.active_keypair {
                 Some(kp) if kp.can_sign() => {
-                    let signable = ai_memory_security::identity::sign::SignableLink {
-                        src_id: &actual_id,
-                        dst_id: src_id,
-                        relation: ai_memory_core::models::MemoryLinkRelation::ReflectsOn.as_str(),
-                        observed_by: Some(kp.agent_id.as_str()),
-                        created_at: Some(edge_created_at_str.as_str()),
-                        // The INSERT binds `created_at` to `valid_from` too, so
-                        // the pre-image commits to the window the row carries.
-                        valid_from: Some(edge_created_at_str.as_str()),
-                        valid_until: None,
+                    let signable_v2 = ai_memory_security::identity::sign::SignableLinkV2 {
+                        v1: ai_memory_security::identity::sign::SignableLink {
+                            src_id: &actual_id,
+                            dst_id: src_id,
+                            relation: ai_memory_core::models::MemoryLinkRelation::ReflectsOn
+                                .as_str(),
+                            observed_by: Some(kp.agent_id.as_str()),
+                            created_at: Some(edge_created_at_str.as_str()),
+                            // The INSERT binds `created_at` to `valid_from` too, so
+                            // the pre-image commits to the window the row carries.
+                            valid_from: Some(edge_created_at_str.as_str()),
+                            valid_until: None,
+                        },
+                        source_cid: source_cid.as_deref(),
+                        target_cid: target_cid.as_deref(),
                     };
-                    let sig =
-                        ai_memory_security::identity::sign::sign(kp, &signable).map_err(|e| {
+                    let sig = ai_memory_security::identity::sign::sign_link_v2(kp, &signable_v2)
+                        .map_err(|e| {
                             ReflectError::Database(format!("sign reflects_on link: {e}"))
                         })?;
                     (
@@ -673,11 +699,22 @@ impl PostgresStore {
                         Some(kp.agent_id.clone()),
                     )
                 }
-                _ => (
-                    None,
-                    ai_memory_core::models::AttestLevel::Unsigned.as_str(),
-                    None,
-                ),
+                _ => {
+                    // #10830 (`S3-P2-4`) — fail closed on unsigned `reflects_on`
+                    // edges when strict attestation (`AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`
+                    // / `asi-hard`) is enabled.
+                    if ai_memory_security::identity::attest::global_strict_attestation_enabled() {
+                        return Err(ReflectError::Validation(
+                            ai_memory_security::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE
+                                .to_string(),
+                        ));
+                    }
+                    (
+                        None,
+                        ai_memory_core::models::AttestLevel::Unsigned.as_str(),
+                        None,
+                    )
+                }
             };
             // Inline a minimal `memory_links` INSERT — full
             // `link_internal` runs its own queries on the pool and
@@ -688,8 +725,8 @@ impl PostgresStore {
             sqlx::query(
                 "INSERT INTO memory_links \
                     (source_id, target_id, relation, created_at, valid_from, signature, \
-                     attest_level, observed_by) \
-                 VALUES ($1, $2, $3, $4, $4, $5, $6, $7) \
+                     attest_level, observed_by, source_cid, target_cid) \
+                 VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, $9) \
                  ON CONFLICT (source_id, target_id, relation) DO NOTHING",
             )
             .bind(&actual_id)
@@ -699,6 +736,8 @@ impl PostgresStore {
             .bind(signature)
             .bind(attest_level)
             .bind(observed_by_col)
+            .bind(source_cid.as_deref())
+            .bind(target_cid.as_deref())
             .execute(&mut *tx)
             .await
             .map_err(|e| ReflectError::Database(format!("insert reflects_on link: {e}")))?;

@@ -565,7 +565,7 @@ fn compute_skill_version_increments_on_supersede_chain() {
     // in the chain at the time it was current, not the chain's
     // current length.
     let id1 = v1["id"].as_str().unwrap();
-    assert_eq!(compute_skill_version(&conn, id1), 1);
+    assert_eq!(compute_skill_version(&conn, id1).unwrap(), 1);
     let id2 = v2["id"].as_str().unwrap();
-    assert_eq!(compute_skill_version(&conn, id2), 2);
+    assert_eq!(compute_skill_version(&conn, id2).unwrap(), 2);
 }

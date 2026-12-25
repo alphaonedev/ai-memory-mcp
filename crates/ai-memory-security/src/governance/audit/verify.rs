@@ -115,90 +115,85 @@ pub fn verify_since(
             if line.trim().is_empty() {
                 continue;
             }
+            let fail = |kind: VerifyFailureKind, detail: String| VerifyReport {
+                total_lines: total,
+                unsigned_lines: unsigned,
+                first_failure: Some(VerifyFailure {
+                    line_number: line_no,
+                    file: file.clone(),
+                    kind,
+                    detail,
+                }),
+            };
             let row: ForensicDecision = match serde_json::from_str(&line) {
                 Ok(r) => r,
                 Err(e) => {
-                    return Ok(VerifyReport {
-                        total_lines: total,
-                        unsigned_lines: unsigned,
-                        first_failure: Some(VerifyFailure {
-                            line_number: line_no,
-                            file: file.clone(),
-                            kind: VerifyFailureKind::Parse,
-                            detail: format!("malformed JSON: {e}"),
-                        }),
-                    });
+                    return Ok(fail(
+                        VerifyFailureKind::Parse,
+                        format!("malformed JSON: {e}"),
+                    ));
                 }
             };
-
             total += 1;
+            let fail = |kind: VerifyFailureKind, detail: String, unsigned_now: u64| VerifyReport {
+                total_lines: total,
+                unsigned_lines: unsigned_now,
+                first_failure: Some(VerifyFailure {
+                    line_number: line_no,
+                    file: file.clone(),
+                    kind,
+                    detail,
+                }),
+            };
 
             if row.prev_hash != prev_hash {
-                return Ok(VerifyReport {
-                    total_lines: total,
-                    unsigned_lines: unsigned,
-                    first_failure: Some(VerifyFailure {
-                        line_number: line_no,
-                        file: file.clone(),
-                        kind: VerifyFailureKind::ChainBreak,
-                        detail: format!(
-                            "prev_hash mismatch: expected {prev_hash}, got {}",
-                            row.prev_hash
-                        ),
-                    }),
-                });
+                return Ok(fail(
+                    VerifyFailureKind::ChainBreak,
+                    format!(
+                        "prev_hash mismatch: expected {prev_hash}, got {}",
+                        row.prev_hash
+                    ),
+                    unsigned,
+                ));
             }
 
             if row.sig.is_empty() {
                 unsigned += 1;
+                if public_key.is_some() {
+                    return Ok(fail(
+                        VerifyFailureKind::Signature,
+                        "unsigned audit line rejected when verifying key is supplied".to_string(),
+                        unsigned,
+                    ));
+                }
             } else if let Some(pk) = public_key {
                 let canonical = row.canonical_bytes();
                 let sig_bytes = match B64.decode(row.sig.as_bytes()) {
                     Ok(b) => b,
                     Err(e) => {
-                        return Ok(VerifyReport {
-                            total_lines: total,
-                            unsigned_lines: unsigned,
-                            first_failure: Some(VerifyFailure {
-                                line_number: line_no,
-                                file: file.clone(),
-                                kind: VerifyFailureKind::Signature,
-                                detail: format!("base64 decode failed: {e}"),
-                            }),
-                        });
+                        return Ok(fail(
+                            VerifyFailureKind::Signature,
+                            format!("base64 decode failed: {e}"),
+                            unsigned,
+                        ));
                     }
                 };
                 if sig_bytes.len() != 64 {
-                    return Ok(VerifyReport {
-                        total_lines: total,
-                        unsigned_lines: unsigned,
-                        first_failure: Some(VerifyFailure {
-                            line_number: line_no,
-                            file: file.clone(),
-                            kind: VerifyFailureKind::Signature,
-                            detail: format!("signature has {} bytes, expected 64", sig_bytes.len()),
-                        }),
-                    });
+                    return Ok(fail(
+                        VerifyFailureKind::Signature,
+                        format!("signature has {} bytes, expected 64", sig_bytes.len()),
+                        unsigned,
+                    ));
                 }
                 let mut sig_arr = [0u8; 64];
                 sig_arr.copy_from_slice(&sig_bytes);
                 let sig = Signature::from_bytes(&sig_arr);
-                // #1899 — verify_strict so the forensic-chain walker rejects
-                // the same non-canonical / malleable Ed25519 signatures the
-                // forensic-bundle verifier (bundle.rs verify_strict) and
-                // identity::verify already reject. Keeps "one verifying key
-                // validates both chains uniformly" true.
                 if let Err(e) = pk.verify_strict(&canonical, &sig) {
-                    return Ok(VerifyReport {
-                        total_lines: total,
-                        unsigned_lines: unsigned,
-                        first_failure: Some(VerifyFailure {
-                            line_number: line_no,
-                            file: file.clone(),
-                            kind: VerifyFailureKind::Signature,
-                            detail: crate::errors::msg::signature_verify_failed(e),
-                        }),
-                    });
+                    return Ok(fail(
+                        VerifyFailureKind::Signature,
+                        crate::errors::msg::signature_verify_failed(e),
+                        unsigned,
+                    ));
                 }
             }
 

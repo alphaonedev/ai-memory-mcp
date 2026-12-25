@@ -62,6 +62,61 @@ pub use ai_memory_core::yaml_frontmatter;
 // buffers without adding duplicate Cargo dependencies (#10830 STD1-P1-5).
 pub use zeroize;
 
+/// `#10830` (`SEC-P2-2`) — constant-time byte-slice equality for secrets using
+/// a per-call random-keyed HMAC-SHA256 + `subtle::ConstantTimeEq`.
+///
+/// Keying both inputs through a fresh per-call CSPRNG HMAC-SHA256 key produces
+/// two fixed-32-byte digests (eliminating both length-dependent branch leaks and
+/// LLVM constant-time loop optimizations) and compares them via `subtle::ct_eq`.
+#[must_use]
+pub fn constant_time_secret_eq(a: &[u8], b: &[u8]) -> bool {
+    use hmac::{Hmac, Mac as _};
+    use rand_core::RngCore as _;
+    use sha2::Sha256;
+    use subtle::ConstantTimeEq as _;
+    use zeroize::Zeroizing;
+
+    let mut key = Zeroizing::new([0u8; 32]);
+    rand_core::OsRng.fill_bytes(&mut *key);
+
+    type HmacSha256 = Hmac<Sha256>;
+    let mut mac_a =
+        <HmacSha256 as hmac::Mac>::new_from_slice(&*key).expect("HMAC-SHA256 accepts 32-byte key");
+    mac_a.update(a);
+    let tag_a = mac_a.finalize().into_bytes();
+
+    let mut mac_b =
+        <HmacSha256 as hmac::Mac>::new_from_slice(&*key).expect("HMAC-SHA256 accepts 32-byte key");
+    mac_b.update(b);
+    let tag_b = mac_b.finalize().into_bytes();
+
+    bool::from(tag_a.as_slice().ct_eq(tag_b.as_slice()))
+}
+
+/// `#10830` (`SEC-P2-6`) — open `path` read-only with `O_NONBLOCK` on Unix and
+/// reject non-regular files (FIFOs, directories, devices, sockets) on the opened
+/// descriptor before any read.
+pub(crate) fn open_regular_file_nonblock(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // A FIFO with no writer would block `open` forever; O_NONBLOCK makes
+        // the open return so the regular-file check below refuses it.
+        opts.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = opts.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing non-regular file: {}", path.display()),
+        ));
+    }
+    Ok(file)
+}
+
 // Shared L1 leaf constants re-exported at the root of `ai_memory`.
 pub const HEADER_AGENT_ID: &str = "x-agent-id";
 pub const REDACTED_PLACEHOLDER: &str = "<redacted>";

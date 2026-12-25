@@ -138,6 +138,11 @@ const RETAINED_POLICY_ENV_KEYS: &[&str] = &[
     crate::swarm_guard::ENV_MAX_TOKENS,
     crate::swarm_guard::ENV_COOLDOWN_SECS,
     crate::swarm_guard::ENV_AUTO_RECORD_STOP,
+    // `#10830` (`STD5-P2-10`, `STD5-P2-12`)
+    crate::approvals::signed::APPROVAL_THRESHOLD_ENV,
+    crate::config::ENV_REQUIRE_API_KEY,
+    crate::egress::ENV_INFERENCE_EGRESS,
+    crate::config::ENV_MAX_INFLIGHT_REQUESTS,
 ];
 
 /// Three-way lookup outcome distinguishing an explicitly retained policy key

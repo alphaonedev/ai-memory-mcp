@@ -320,14 +320,31 @@ impl AuthFailurePolicy {
         AuthDecision::Admit
     }
 
+    /// `#10830` (`SEC-P2-6`) — acquire the policy lock, recovering from a
+    /// poisoned mutex by re-initializing a fresh bounded `LruAuthFailureStore`
+    /// and clearing poison so a single panic cannot permanently disable auth
+    /// backoff for the lifetime of the daemon.
+    fn lock_recover(&self) -> std::sync::MutexGuard<'_, PolicyInner> {
+        match self.shared.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                tracing::warn!(
+                    target: TRACE_TARGET,
+                    "auth-failure backoff mutex was poisoned — resetting to fresh LRU store and recovering"
+                );
+                let mut guard = poisoned.into_inner();
+                guard.store = Box::new(LruAuthFailureStore::new());
+                self.shared.clear_poison();
+                guard
+            }
+        }
+    }
+
     /// Pre-key verdict for `source`: refuse BEFORE the presented key is
     /// compared, so a correct key during backoff is still refused.
     #[must_use]
     pub fn pre_check(&self, source: IpAddr, now: Instant) -> AuthDecision {
-        let mut inner = match self.shared.lock() {
-            Ok(inner) => inner,
-            Err(_) => return Self::fail_open(source, OP_PRE_CHECK),
-        };
+        let mut inner = self.lock_recover();
         if inner.broken {
             return Self::fail_open(source, OP_PRE_CHECK);
         }
@@ -347,10 +364,7 @@ impl AuthFailurePolicy {
         // log/metrics sink can never stall the auth hot path; `backed_off_count`
         // (an O(entries) scan) is nowhere near it (F5 removed the sampling).
         let outcome: Option<(AuthDecision, bool)> = {
-            let mut inner = match self.shared.lock() {
-                Ok(inner) => inner,
-                Err(_) => return Self::fail_open(source, OP_RECORD_FAILURE),
-            };
+            let mut inner = self.lock_recover();
             if inner.broken {
                 return Self::fail_open(source, OP_RECORD_FAILURE);
             }
@@ -384,17 +398,7 @@ impl AuthFailurePolicy {
         // Amend F4: no metric sample under the guard — F5 moved the gauge to
         // an episodes counter incremented on the crossing edge only, so the
         // success path needs no scan at all.
-        let mut inner = match self.shared.lock() {
-            Ok(inner) => inner,
-            Err(_) => {
-                tracing::warn!(
-                    target: TRACE_TARGET,
-                    ip = %source,
-                    "auth-failure counter unavailable on success — continuing (fail-open)"
-                );
-                return;
-            }
-        };
+        let mut inner = self.lock_recover();
         if inner.broken {
             return;
         }
@@ -636,6 +640,31 @@ mod tests {
             store.recency.len() <= MAX_TRACKED_SOURCES,
             "recency bounded: {}",
             store.recency.len()
+        );
+    }
+
+    #[test]
+    fn poisoned_mutex_recovers_and_resumes_backoff_sec_p3_1() {
+        let policy = AuthFailurePolicy::new();
+        let shared = Arc::clone(&policy.shared);
+        let _ = std::thread::spawn(move || {
+            let _guard = shared.lock().expect("lock");
+            panic!("intentional poison for SEC-P3-1 recovery test");
+        })
+        .join();
+        assert!(policy.shared.is_poisoned(), "mutex should be poisoned");
+        let ip = IpAddr::from([10, 99, 1, 7]);
+        let now = Instant::now();
+        for _ in 0..=FREE_FAILURES {
+            let _ = policy.on_failure(ip, now);
+        }
+        assert!(
+            matches!(policy.pre_check(ip, now), AuthDecision::Refuse { .. }),
+            "recovered policy must enforce backoff rather than permanently failing open"
+        );
+        assert!(
+            !policy.shared.is_poisoned(),
+            "poison flag must be cleared on recovery"
         );
     }
 }

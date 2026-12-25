@@ -196,14 +196,18 @@ pub fn handle_verify(
         match (record.signature.as_deref(), record.observed_by.as_deref()) {
             (None, _) | (_, None) => (false, crate::models::AttestLevel::Unsigned),
             (Some(sig_bytes), Some(observed_by)) => {
-                let signable = crate::identity::sign::SignableLink {
-                    src_id: &record.source_id,
-                    dst_id: &record.target_id,
-                    relation: &record.relation,
-                    observed_by: Some(observed_by),
-                    created_at: record.created_at.as_deref(),
-                    valid_from: record.valid_from.as_deref(),
-                    valid_until: record.valid_until.as_deref(),
+                let signable_v2 = crate::identity::sign::SignableLinkV2 {
+                    v1: crate::identity::sign::SignableLink {
+                        src_id: &record.source_id,
+                        dst_id: &record.target_id,
+                        relation: &record.relation,
+                        observed_by: Some(observed_by),
+                        created_at: record.created_at.as_deref(),
+                        valid_from: record.valid_from.as_deref(),
+                        valid_until: record.valid_until.as_deref(),
+                    },
+                    source_cid: record.source_cid.as_deref(),
+                    target_cid: record.target_cid.as_deref(),
                 };
                 let at_ts = record
                     .created_at
@@ -220,8 +224,10 @@ pub fn handle_verify(
                     // what the inbound path originally decided.
                     (false, stored_attest)
                 } else {
-                    let ok = crate::identity::verify::verify_link_with_any_key(
-                        &pubkeys, &signable, sig_bytes,
+                    let ok = crate::identity::verify::verify_link_v2_with_any_key(
+                        &pubkeys,
+                        &signable_v2,
+                        sig_bytes,
                     )
                     .is_ok();
                     if ok {

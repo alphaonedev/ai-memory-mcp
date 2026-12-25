@@ -113,10 +113,17 @@ pub(crate) fn validate_parameters_schema(schema: &Value) -> anyhow::Result<()> {
 /// A lookup failure on any hop is treated identically to "no predecessor"
 /// (`.ok()`) — the worst case is undercounting a chain on a transient SQL
 /// hiccup, never a hard failure of the caller's read/write path.
-#[must_use]
-pub(crate) fn compute_skill_version(conn: &Connection, skill_id: &str) -> i64 {
+/// `#10830` (`STD2-P2-2`) — hard hop ceiling for [`compute_skill_version`] so
+/// corrupted or cyclic `superseded_by` rows can never loop unboundedly while
+/// holding SQLite's write transaction lock. Fails closed on cycle detection or
+/// hop-cap exhaustion instead of returning a partial count.
+pub(crate) const MAX_SKILL_VERSION_HOPS: usize = 10_000;
+
+pub(crate) fn compute_skill_version(conn: &Connection, skill_id: &str) -> Result<i64, String> {
     let mut version: i64 = 1;
     let mut current = skill_id.to_string();
+    let mut visited = std::collections::HashSet::new();
+    visited.insert(current.clone());
     loop {
         let prev: Option<String> = conn
             .query_row(
@@ -127,13 +134,22 @@ pub(crate) fn compute_skill_version(conn: &Connection, skill_id: &str) -> i64 {
             .ok();
         match prev {
             Some(p) => {
+                if !visited.insert(p.clone()) {
+                    return Err(format!(
+                        "skills superseded_by cycle detected at {p} while computing version for {skill_id}"
+                    ));
+                }
+                if visited.len() > MAX_SKILL_VERSION_HOPS {
+                    return Err(format!(
+                        "skills superseded_by chain for {skill_id} exceeded {MAX_SKILL_VERSION_HOPS} hops"
+                    ));
+                }
                 version += 1;
                 current = p;
             }
-            None => break,
+            None => return Ok(version),
         }
     }
-    version
 }
 
 // ---------------------------------------------------------------------------
@@ -468,8 +484,9 @@ where
     let anchor = append_signed_event_no_tx(conn, &event)
         .map_err(|e| crate::error_text::mcp_foreign_err("skill register audit append", e))?;
 
-    // v0.9.0 §11.5 B7-SKILL (#1865) — surface the version-chain position.
-    let version = compute_skill_version(conn, &new_id);
+    // v0.9.0 §11.5 B7-SKILL (#1865) + #10830 (`STD2-P2-2`) — fail closed if
+    // the superseded_by chain is cyclic or exceeds MAX_SKILL_VERSION_HOPS.
+    let version = compute_skill_version(conn, &new_id)?;
 
     // Commit the atomic register (skills + resources + supersede) as one unit.
     tx.commit()

@@ -10,7 +10,7 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
-use ed25519_dalek::{Signature, Signer, SigningKey};
+use ed25519_dalek::{Signer, SigningKey};
 use serde::{Deserialize, Serialize};
 
 use super::constants::{
@@ -112,27 +112,30 @@ fn sync_anchor_directory(_dir: &Path) -> Result<()> {
 /// mount — those must keep it fail-closed.
 ///
 /// Reads the RAW file only — no pin / signature authority (that is
-/// [`scan_head_anchor_log`]'s job). An unresolvable custody dir or a `NotFound`
-/// log is "no surviving anchor" (nothing to convict FROM: an empty-chain opener
-/// has no same-db truncation this could hide; the destroy-the-whole-mount case
-/// is the documented off-host-witness residual, not this lane). A log that
-/// EXISTS but is unreadable fails CLOSED (treated as a surviving anchor).
+/// [`scan_head_anchor_log`]'s job). A `NotFound` log is "no surviving anchor"
+/// (nothing to convict FROM: an empty-chain opener has no same-db truncation
+/// this could hide; the destroy-the-whole-mount case is the documented
+/// off-host-witness residual, not this lane). An unresolvable custody dir or a
+/// log that EXISTS but is unreadable fails CLOSED (treated as a surviving
+/// anchor, `#10830` `SEC-P2-5`).
 fn off_table_head_anchor_present() -> bool {
+    // #10830 (`SEC-P2-5`) — fail closed when the witness custody dir cannot be
+    // resolved: an unresolvable dir must not unlock the cold-boot carve-out.
     let Ok(dir) = witness_key_dir() else {
-        return false;
+        return true;
     };
     anchor_log_has_a_line(&dir.join(HEAD_ANCHOR_LOG_FILENAME))
 }
 
 /// [`off_table_head_anchor_present`] on one path. #4303 — opened never
 /// through a link and never blocking on a FIFO (a FIFO here hung every db
-/// open). A refused or unreadable file is an error other than `NotFound`, so
-/// it reads as a surviving anchor (fail closed).
+/// open). A refused or unreadable file (or an I/O / non-UTF-8 line error) is
+/// treated as a surviving anchor (fail closed, `#10830` `SEC-P2-5`).
 pub(super) fn anchor_log_has_a_line(path: &Path) -> bool {
     match open_forensic_file_for_read(path) {
         Ok(f) => BufReader::new(f)
             .lines()
-            .any(|l| l.is_ok_and(|s| !s.trim().is_empty())),
+            .any(|l| l.map_or(true, |s| !s.trim().is_empty())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(_) => true,
     }
@@ -334,25 +337,21 @@ pub(super) fn scan_head_anchor_log(db_id: Option<&str>) -> AnchorScan {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct SanctionedRestoreWire {
     /// Leading domain/version discriminator (committed inside the signed bytes).
-    dst: String,
+    pub(super) dst: String,
     /// Schema version (`RESTORE_SANCTION_VERSION`).
-    v: i64,
+    pub(super) v: i64,
     /// Off-table anchor high-water head BEFORE the restore (the rollback-from).
-    old_head: i64,
+    pub(super) old_head: i64,
     /// In-DB head AFTER the restore (the rollback-to).
-    new_head: i64,
+    pub(super) new_head: i64,
     /// `old_head - new_head` (the sanctioned gap; committed for the readout).
-    gap: i64,
+    pub(super) gap: i64,
     /// Wall-clock epoch seconds of the ceremony.
-    timestamp: i64,
+    pub(super) timestamp: i64,
     /// v1.0.0 #2370 — OPTIONAL per-database binding (the genesis-derived
-    /// db-id, committed INSIDE the signed bytes). Present-only + `default`
-    /// keeps legacy id-less sanction lines byte-identical, so their operator
-    /// signatures keep verifying; a db_id-bearing sanction clears ONLY the
-    /// database it names, closing the cross-DB integer-collision replay hole
-    /// (same `(old_head, new_head)` pair clearing a sibling DB's evidence).
+    /// db-id, committed INSIDE the signed bytes).
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    db_id: Option<String>,
+    pub(super) db_id: Option<String>,
 }
 
 /// v1.0.0 #1946 C — sign a sanctioned-restore record with the OPERATOR key.
@@ -407,6 +406,7 @@ pub fn append_restore_sanction(line: &str) -> Result<()> {
     Ok(())
 }
 
+use super::rollback_sanctions::restore_sanction_clears;
 /// v1.0.0 #1946 C — does an operator-signed sanction CLEAR the rollback
 /// evidence for `(anchored_head, db_head)`?
 ///
@@ -424,79 +424,9 @@ pub fn append_restore_sanction(line: &str) -> Result<()> {
 /// re-attest remediation; a mismatching db_id NEVER clears (the
 /// cross-database integer-collision replay hole is closed for every sanction
 /// signed at or after this release).
-#[must_use]
-fn restore_sanction_clears(anchored_head: i64, db_head: i64, db_id: Option<&str>) -> bool {
-    let Some(operator_pubkey) = crate::governance::rules_store::resolve_operator_pubkey() else {
-        return false; // no operator pin ⇒ cannot distinguish DR from attack.
-    };
-    let Ok(dir) = witness_key_dir() else {
-        return false;
-    };
-    let path = dir.join(RESTORE_SANCTION_LOG_FILENAME);
-    // #4303 — never through a link, never blocking on a FIFO. A refused file
-    // grants no sanction.
-    let Ok(f) = open_forensic_file_for_read(&path) else {
-        return false;
-    };
-    for line in BufReader::new(f).lines() {
-        let Ok(line) = line else { continue };
-        if line.trim().is_empty() {
-            continue;
-        }
-        let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) else {
-            continue;
-        };
-        let Some(record_val) = val.get("record") else {
-            continue;
-        };
-        let Ok(wire) = serde_json::from_value::<SanctionedRestoreWire>(record_val.clone()) else {
-            continue;
-        };
-        if wire.dst != RESTORE_SANCTION_DOMAIN || wire.v != RESTORE_SANCTION_VERSION {
-            continue;
-        }
-        let Some(sig_b64) = val.get("sig").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let Ok(sig_bytes) = B64.decode(sig_b64) else {
-            continue;
-        };
-        let sig_arr: [u8; 64] = match sig_bytes.as_slice().try_into() {
-            Ok(a) => a,
-            Err(_) => continue,
-        };
-        let sig = Signature::from_bytes(&sig_arr);
-        let Ok(canon) = serde_json::to_vec(&wire) else {
-            continue;
-        };
-        // #1808 strict verification — reject malleable signatures.
-        if operator_pubkey.verify_strict(&canon, &sig).is_err() {
-            continue;
-        }
-        if wire.old_head != anchored_head || wire.new_head > db_head {
-            continue;
-        }
-        match (wire.db_id.as_deref(), db_id) {
-            // #2370 — a db_id-bound sanction clears ONLY its own database.
-            (Some(sid), Some(mine)) if sid == mine => return true,
-            // Bound to a different DB (or the opener has no computable
-            // identity) — NEVER clears: suppression must not cross databases.
-            (Some(_), _) => continue,
-            // Legacy id-less sanction — clears for one release (upgrade
-            // continuity for pre-#2370 attested DR restores), loudly.
-            (None, _) => {
-                tracing::warn!(
-                    target: AUDIT_TRACE_TARGET,
-                    "LEGACY id-less restore sanction cleared rollback evidence (#2370 one-release \
-                     window) — re-run `ai-memory audit restore-attest --sign` so the sanction \
-                     binds this database's identity and cannot clear a sibling database."
-                );
-                return true;
-            }
-        }
-    }
-    false
-}
+pub use super::rollback_sanctions::{
+    RESTORE_SANCTION_LOG_MAX_BYTES, RESTORE_SANCTION_LOG_MAX_LINES,
+};
 
 /// v1.0.0 #1946 B/D — compute the [`crate::signed_events::RollbackCheck`]
 /// verdict for `db_head` from the off-table anchor + operator sanctions. SHARED

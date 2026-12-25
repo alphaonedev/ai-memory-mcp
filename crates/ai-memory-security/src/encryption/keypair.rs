@@ -206,7 +206,7 @@ fn load_keypair_from_disk(agent_id: &str, dir: &Path) -> Result<Option<Keypair>>
     // read (TOCTOU). Opening once closes that re-open window; behaviour is
     // otherwise unchanged (a missing `.priv` is still `Ok(None)`, an
     // insecure mode is still refused).
-    let mut f = match fs::File::open(&priv_path) {
+    let f = match crate::open_regular_file_nonblock(&priv_path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
@@ -232,25 +232,30 @@ fn load_keypair_from_disk(agent_id: &str, dir: &Path) -> Result<Option<Keypair>>
         }
     }
 
-    let mut priv_bytes = Vec::new();
+    let mut priv_bytes = zeroize::Zeroizing::new(Vec::new());
+    let cap = crate::identity::keypair::MAX_KEY_FILE_BYTES;
     {
         use std::io::Read;
-        f.read_to_end(&mut priv_bytes)
+        f.take(cap.saturating_add(1))
+            .read_to_end(&mut priv_bytes)
             .with_context(|| format!("reading x25519 private key {}", priv_path.display()))?;
+    }
+    if (priv_bytes.len() as u64) > cap {
+        return Err(anyhow!(
+            "x25519 private key {} exceeds maximum size ({cap} bytes)",
+            priv_path.display()
+        ));
     }
     if priv_bytes.len() != X25519_KEY_LEN {
         let actual = priv_bytes.len();
-        priv_bytes.zeroize();
         return Err(anyhow!(
             "x25519 private key {} has {actual} bytes, expected {X25519_KEY_LEN}",
             priv_path.display()
         ));
     }
-    let mut arr = [0u8; X25519_KEY_LEN];
+    let mut arr = zeroize::Zeroizing::new([0u8; X25519_KEY_LEN]);
     arr.copy_from_slice(&priv_bytes);
-    priv_bytes.zeroize();
-    let secret = StaticSecret::from(arr);
-    arr.zeroize();
+    let secret = StaticSecret::from(*arr);
     // Derive the public key from the secret so a tampered/stale `.pub`
     // file can never desynchronize the pair.
     let public = PublicKey::from(&secret);
