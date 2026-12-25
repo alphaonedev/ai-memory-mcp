@@ -1052,6 +1052,20 @@ def mint(base_url: str, tpl: str, run_id: str, now: Optional[int] = None) -> Tup
     raise WrapperError('could not mint %s from %s: %s' % (name, tpl, last))
 
 
+def set_clone_synchronous_commit_off(admin_url: str, name: str, run_id: str) -> None:
+    """Disable synchronous WAL flush on ONE ephemeral clone of `run_id` only.
+
+    Strictly refuses any database that is not a valid clone of `run_id`
+    (`ai_memory_t_<run_id>_<ts10>_<hex8>`), so protected live databases can
+    never be altered. Rejects `run_id=None` or malformed `run_id` fail-closed.
+    """
+    _checked_ident(name)
+    checked_run_id(run_id)
+    if parse_isolated_name(name, run_id) is None:
+        raise WrapperError('refusing synchronous_commit=off on %r: not a clone of run %r' % (name, run_id))
+    psql(admin_url, 'ALTER DATABASE %s SET synchronous_commit = off' % quote_ident(name))
+
+
 def drop(admin_url: str, name: str, run_id: Optional[str], attempts: int = DROP_ATTEMPTS) -> None:
     """Drop one clone WITHOUT force. ``run_id`` scopes it to that run's clones
     (``None`` only for the admin sweep). A clone that still has a session is
@@ -1686,6 +1700,7 @@ class Runner:
                 url, minted = mint(self.admin, self.tpl, self.run_id)
                 hold = open_hold(url)
                 wait_for_hold(self.admin, minted, hold)
+                set_clone_synchronous_commit_off(self.admin, minted, self.run_id)
                 child_env[URL_VAR] = url
                 if self.env.get(AGE_URL_VAR):
                     child_env[AGE_URL_VAR] = with_database(self.env[AGE_URL_VAR], minted)

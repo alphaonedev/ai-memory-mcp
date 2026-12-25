@@ -704,26 +704,65 @@ class ConcurrentPgPool(Base):
             ['timeout', '--signal=TERM', '--kill-after=60', '1800'],
         )
         self.assertEqual(rc, 0)
-        self.assertEqual(len(events), 4)  # prebuild (solo), concurrent pair, residual budget (solo), pool budget (solo)
+        self.assertEqual(len(events), 4)  # prebuild (solo), concurrent triple, residual budget (solo), pool budget (solo)
         self.assertEqual(events[0][0], 'solo')
         self.assertIn('--no-run', events[0][1])
         self.assertEqual(events[1][0], 'parallel')
         labels = [j[0] for j in events[1][1]]
-        self.assertEqual(labels, ['pg-pool', 'residual'])
+        self.assertEqual(labels, ['pg-pool', 'residual', 'residual-non-pg'])
         pool_argv, pool_env = events[1][1][0][1], events[1][1][0][2]
         res_argv, res_env = events[1][1][1][1], events[1][1][1][2]
+        non_pg_argv, non_pg_env = events[1][1][2][1], events[1][1][2][2]
         self.assertIn('ci-pg-pool', pool_argv)
         self.assertEqual(pool_env['AI_MEMORY_TEST_PG_ISOLATE'], '0')
         self.assertIn('-E', pool_argv)
         self.assertIn('not test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)', pool_argv)
         self.assertNotIn('AI_MEMORY_PG_POOL_PREFIX', res_env)
         self.assertIn('-E', res_argv)
-        self.assertIn('not test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040)', res_argv)
+        res_expr = res_argv[res_argv.index('-E') + 1]
+        self.assertIn('not test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040)', res_expr)
+        self.assertEqual(res_argv[res_argv.index('--test-threads') + 1], '1')
+        self.assertNotIn('AI_MEMORY_PG_POOL_PREFIX', non_pg_env)
+        self.assertEqual(non_pg_argv[non_pg_argv.index('--test-threads') + 1], str(e.NON_PG_RESIDUAL_THREADS))
+        non_pg_expr = non_pg_argv[non_pg_argv.index('-E') + 1]
+        self.assertIn('not (%s)' % non_pg_expr, res_expr)
+        for mod in e.NON_PG_PARALLEL_RESIDUAL_MODULES:
+            self.assertIn('test(/^%s::/)' % mod, non_pg_expr)
         self.assertEqual(events[2][0], 'solo')
         self.assertIn('test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040)', events[2][1])
         self.assertEqual(events[3][0], 'solo')
         self.assertIn('ci-pg-pool', events[3][1])
         self.assertIn('test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)', events[3][1])
+
+    def test_non_pg_parallel_residual_modules_are_valid_non_pg_and_zero_audit_hits(self):
+        import re
+        e = self.e
+        audit_spec = importlib.util.spec_from_file_location(
+            'pg_isolate_cluster_audit_check', REPO / 'scripts' / 'ci' / 'pg_isolate_cluster_audit.py'
+        )
+        audit = importlib.util.module_from_spec(audit_spec)
+        audit_spec.loader.exec_module(audit)
+
+        main_rs = (REPO / 'tests' / 'it_pg_residual' / 'main.rs').read_text(encoding='utf-8')
+        declared = set(re.findall(r'^\s*mod\s+([A-Za-z0-9_]+);', main_rs, re.M))
+        pg_pat = re.compile(
+            r'AI_MEMORY_TEST_POSTGRES_URL|PostgresStore|sal-postgres|pg_barrier|'
+            r'postgres_env|AI_MEMORY_TEST_AGE_URL|PgTestPool|5445|postgres://|postgresql://|live_pg|postgres_url'
+        )
+        self.assertEqual(len(e.NON_PG_PARALLEL_RESIDUAL_MODULES), len(set(e.NON_PG_PARALLEL_RESIDUAL_MODULES)))
+        for mod in e.NON_PG_PARALLEL_RESIDUAL_MODULES:
+            with self.subTest(module=mod):
+                self.assertIn(mod, declared)
+                for budget_test in e.BUDGET_ISOLATED_RESIDUAL_TESTS:
+                    self.assertFalse(budget_test.startswith(mod + '::'))
+                p_file = REPO / 'tests' / 'it_pg_residual' / f'{mod}.rs'
+                p_dir = REPO / 'tests' / 'it_pg_residual' / mod
+                files = ([p_file] if p_file.is_file() else []) + (sorted(p_dir.rglob('*.rs')) if p_dir.is_dir() else [])
+                self.assertTrue(files, f'no source files for {mod}')
+                for src_path in files:
+                    txt = src_path.read_text(encoding='utf-8', errors='replace')
+                    self.assertIsNone(pg_pat.search(txt), f'{src_path} references Postgres')
+                    self.assertEqual(list(audit.audit_text(txt)), [], f'{src_path} has cluster/load audit hits')
 
     def test_host_run_parallel_streams_both_children(self):
         import os

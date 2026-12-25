@@ -2040,7 +2040,30 @@ class RunOne(unittest.TestCase):
         self.assertNotIn('postgres://', ' '.join(holds[0].argv))
         sql = rec.sql()
         self.assertTrue(sql[0].startswith('CREATE DATABASE'))
+        self.assertIn('ALTER DATABASE "%s" SET synchronous_commit = off' % minted, sql)
         self.assertEqual(sql[-1], 'DROP DATABASE IF EXISTS "%s"' % minted)
+
+    def test_set_clone_synchronous_commit_off_refuses_protected_and_foreign_dbs(self):
+        rec = Recorder()
+        shared_live = 'ai_memory_' + 'test'
+        with unittest.mock.patch.object(pib.subprocess, 'run', rec):
+            for bad in (
+                'ai_memory',
+                'aimemory',
+                shared_live,
+                'postgres',
+                'template0',
+                'template1',
+                'ai_memory_t_zother_1700000000_0123abcd',
+                'ai_memory_test_ci_9_1_x',
+            ):
+                with self.assertRaises(pib.WrapperError, msg=bad):
+                    pib.set_clone_synchronous_commit_off(BASE, bad, RUN)
+            # H4: run_id=None or invalid run_id must be refused fail-closed even for a valid clone name.
+            for bad_run in (None, '', 'BAD_RUN'):
+                with self.assertRaises(pib.WrapperError, msg=repr(bad_run)):
+                    pib.set_clone_synchronous_commit_off(BASE, 'ai_memory_t_r6386_1700000000_0123abcd', bad_run)
+        self.assertEqual(rec.calls, [])
 
     def test_hold_that_never_appears_fails_closed_without_running_cargo(self):
         def answer(argv, kw):
@@ -2319,6 +2342,7 @@ class NextestRunner(unittest.TestCase):
         self.assertEqual(len([p for p in FakePopen.instances if p.is_hold]), 1)
         sql = rec.sql()
         self.assertTrue(sql[0].startswith('CREATE DATABASE'))
+        self.assertIn('ALTER DATABASE "%s" SET synchronous_commit = off' % minted, sql)
         self.assertEqual(sql[-1], 'DROP DATABASE IF EXISTS "%s"' % minted)
 
     def test_exit_code_of_nextest_is_propagated(self):

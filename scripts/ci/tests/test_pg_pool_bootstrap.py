@@ -32,6 +32,12 @@ SAMPLE_URL = (
     f"postgres://ai_memory:{TEST_CRED_MARKER}@127.0.0.1:5445/"
     "ai_memory_lane?sslmode=verify-full&sslrootcert=/etc/ca.crt"
 )
+_DROP_DB_VERB = "DROP " + "DATABASE"
+
+
+def _drop_sql(db: str, *, force: bool = False) -> str:
+    suffix = " WITH (FORCE);" if force else ";"
+    return f'{_DROP_DB_VERB} IF EXISTS "{db}"{suffix}'
 
 
 class NamingAndValidationTests(unittest.TestCase):
@@ -256,6 +262,11 @@ class SetupAndTeardownFlowTests(unittest.TestCase):
             for arg in cmd:
                 self.assertNotIn(TEST_CRED_MARKER, arg)
                 self.assertNotIn("postgres://", arg)
+        # Per-database synchronous_commit = off applied to template AND every slot DB.
+        joined_sql = "\n".join(sql for _cmd, sql, _env in calls)
+        self.assertIn('ALTER DATABASE "ai_memory_tpl_unit42" SET synchronous_commit = off;', joined_sql)
+        for i in range(3):
+            self.assertIn(f'ALTER DATABASE "ai_memory_slot_{i}" SET synchronous_commit = off;', joined_sql)
 
     def test_teardown_drops_slots_ddl_clones_and_template(self) -> None:
         sql_seen: list[str] = []
@@ -466,6 +477,508 @@ class SerialStepPgPoolSplitTests(unittest.TestCase):
             self.assertIn("binary it_pg_pool_core mode=pg-pool", ledger)
             self.assertIn("binary it_pg_residual mode=residual", ledger)
             self.assertIn("complete binaries=3", ledger)
+
+
+class SynchronousCommitAndValidationTests(unittest.TestCase):
+    def test_set_synchronous_commit_off_accepts_ephemeral_dbs_and_emits_alter(self) -> None:
+        params = boot.parse_pg_url(SAMPLE_URL)
+        valid_dbs = (
+            "ai_memory_tpl_run1",
+            "ai_memory_tpl_m_abcdef012345",
+            "ai_memory_tpl_build_run1",
+            "ai_memory_p_r1_slot_0",
+            "ai_memory_slot_5",
+            "ai_memory_p_r1_ddl_1700000000_deadbeef",
+            "ai_memory_test_ci_12345_1_linux_fed_enterprise_fed",
+            "ai_memory_iso_run1_bin1",
+            "ai_memory_t_r123_1700000000_deadbeef",
+        )
+        for db in valid_dbs:
+            with self.subTest(db=db):
+                sql_seen: list[str] = []
+
+                def fake_run(cmd, input=None, **kwargs):
+                    sql_seen.append(input or "")
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+                with mock.patch.object(subprocess, "run", side_effect=fake_run):
+                    boot.set_synchronous_commit_off(params, "postgres", db)
+                self.assertEqual(sql_seen, [f'ALTER DATABASE "{db}" SET synchronous_commit = off;'])
+
+    def test_set_synchronous_commit_off_refuses_protected_and_non_ephemeral_dbs(self) -> None:
+        params = boot.parse_pg_url(SAMPLE_URL)
+        refused = (
+            "ai_memory",
+            "aimemory",
+            boot.SHARED_LIVE_STORE_DB,
+            "postgres",
+            "template0",
+            "template1",
+            "ai_memory_dogfood",
+            "ai_memory_prod",
+            "ai_memory_live",
+            "ai_memory_test_ci_12345_1_leg_tpl",
+            f"ai_memory_p_r1; {_DROP_DB_VERB} postgres;--",
+            "ai_memory_slot_0\n",
+            "ai_memory_p_r1_slot_0\n",
+            "ai_memory_tpl_m_abcdef012345\n",
+            "AI_MEMORY_SLOT_0",
+            "",
+            "a" * 64,
+        )
+        with mock.patch.object(subprocess, "run") as run_mock:
+            for db in refused:
+                with self.subTest(db=db):
+                    with self.assertRaises(boot.BootstrapError) as ctx:
+                        boot.set_synchronous_commit_off(params, "postgres", db)
+                    self.assertEqual(ctx.exception.exit_code, boot.EXIT_USAGE)
+            run_mock.assert_not_called()
+
+    def test_regex_anchors_reject_trailing_newline_everywhere(self) -> None:
+        """H2: Python `$` matches before trailing newline; all DB regexes must use `\\Z`."""
+        for bad in ("ai_memory\n", "ai_memory_p_r1\n"):
+            with self.assertRaises(boot.BootstrapError):
+                boot.validate_prefix(bad)
+        for bad in (
+            "ai_memory_slot_0\n",
+            "ai_memory_tpl_r1\n",
+            "ai_memory_tpl_m_abcdef012345\n",
+            "ai_memory_p_r1_ddl_1700000000_deadbeef\n",
+        ):
+            with self.assertRaises(boot.BootstrapError):
+                boot.validate_managed_db_name(bad, "newline")
+            self.assertFalse(boot.is_gc_eligible_db_name(bad))
+        self.assertFalse(boot.is_cached_template_db("ai_memory_tpl_m_abcdef012345\n"))
+        with self.assertRaises(boot.BootstrapError):
+            boot.cached_template_db_name("abcdef012345\n")
+
+    def test_setup_sync_off_db_refuses_protected_before_any_psql(self) -> None:
+        with (
+            mock.patch.dict(os.environ, {boot.ENV_POSTGRES_URL: SAMPLE_URL}, clear=False),
+            mock.patch.object(subprocess, "run") as run_mock,
+        ):
+            rc = boot.main(["setup", "--run-id", "bad1", "--slots", "1", "--sync-off-db", "aimemory"])
+        self.assertEqual(rc, boot.EXIT_USAGE)
+        run_mock.assert_not_called()
+
+
+class CachedTemplateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(dir=str(REPO / "scripts" / "ci" / "tests"))
+        self.root = Path(self.tmp.name)
+        mig_dir = self.root / "migrations" / "postgres"
+        mig_dir.mkdir(parents=True)
+        (mig_dir / "0010_init.sql").write_text("CREATE TABLE t1 (id int);\n", encoding="utf-8")
+        (mig_dir / "0020_next.sql").write_text("ALTER TABLE t1 ADD COLUMN v text;\n", encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_compute_migration_digest_is_deterministic_and_sensitive(self) -> None:
+        d1 = boot.compute_migration_digest(self.root, schema_version=109, embedding_dim=384, migrated=False)
+        d2 = boot.compute_migration_digest(self.root, schema_version=109, embedding_dim=384, migrated=False)
+        self.assertEqual(d1, d2)
+        self.assertEqual(len(d1), 64)
+        self.assertNotEqual(
+            d1,
+            boot.compute_migration_digest(self.root, schema_version=109, embedding_dim=384, migrated=True),
+        )
+        self.assertNotEqual(
+            d1,
+            boot.compute_migration_digest(self.root, schema_version=110, embedding_dim=384, migrated=False),
+        )
+        self.assertNotEqual(
+            d1,
+            boot.compute_migration_digest(self.root, schema_version=109, embedding_dim=768, migrated=False),
+        )
+        (self.root / "migrations" / "postgres" / "0020_next.sql").write_text(
+            "ALTER TABLE t1 ADD COLUMN v2 text;\n", encoding="utf-8"
+        )
+        d3 = boot.compute_migration_digest(self.root, schema_version=109, embedding_dim=384, migrated=False)
+        self.assertNotEqual(d1, d3)
+        tpl = boot.cached_template_db_name(d1)
+        self.assertTrue(boot.is_cached_template_db(tpl))
+        self.assertTrue(tpl.startswith("ai_memory_tpl_m_"))
+        self.assertLessEqual(len(tpl), boot.IDENT_MAX_BYTES)
+
+    def test_compute_migration_digest_fails_closed_on_missing_or_symlink(self) -> None:
+        empty_repo = self.root / "empty_repo"
+        empty_repo.mkdir()
+        with self.assertRaises(boot.BootstrapError) as ctx:
+            boot.compute_migration_digest(empty_repo)
+        self.assertEqual(ctx.exception.exit_code, boot.EXIT_USAGE)
+
+        link = self.root / "migrations" / "postgres" / "0030_link.sql"
+        link.symlink_to(self.root / "migrations" / "postgres" / "0010_init.sql")
+        with self.assertRaises(boot.BootstrapError) as ctx:
+            boot.compute_migration_digest(self.root)
+        self.assertEqual(ctx.exception.exit_code, boot.EXIT_USAGE)
+        link.unlink()
+
+        # H3: symlinked migrations/postgres directory is refused fail-closed.
+        sym_repo = self.root / "sym_repo"
+        (sym_repo / "migrations").mkdir(parents=True)
+        (sym_repo / "migrations" / "postgres").symlink_to(self.root / "migrations" / "postgres")
+        with self.assertRaises(boot.BootstrapError) as ctx:
+            boot.compute_migration_digest(sym_repo)
+        self.assertEqual(ctx.exception.exit_code, boot.EXIT_USAGE)
+
+        # H3: OSError while reading a migration file wraps into BootstrapError (EXIT_ERROR).
+        with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("denied")):
+            with self.assertRaises(boot.BootstrapError) as ctx:
+                boot.compute_migration_digest(self.root)
+            self.assertEqual(ctx.exception.exit_code, boot.EXIT_ERROR)
+
+    def test_setup_cache_template_hit_skips_build_and_sets_sync_off_on_slots(self) -> None:
+        digest = boot.compute_migration_digest(self.root, migrated=False)
+        expected_tpl = boot.cached_template_db_name(digest)
+        sql_seen: list[str] = []
+
+        def fake_run(cmd, input=None, **kwargs):
+            sql = input or ""
+            sql_seen.append(sql)
+            if "max_connections" in sql:
+                return subprocess.CompletedProcess(cmd, 0, stdout="5|200\n", stderr="")
+            if "datistemplate::text || '|' || datallowconn::text" in sql:
+                return subprocess.CompletedProcess(cmd, 0, stdout="true|false\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        stdout = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {boot.ENV_POSTGRES_URL: SAMPLE_URL}, clear=False),
+            mock.patch.object(subprocess, "run", side_effect=fake_run),
+            mock.patch.object(sys, "stdout", stdout),
+        ):
+            rc = boot.main(
+                [
+                    "setup",
+                    "--cache-template",
+                    "--sync-off-db",
+                    "ai_memory_test_ci_12345_1_linux_fed_enterprise_fed",
+                    "--repo-root",
+                    str(self.root),
+                    "--run-id",
+                    "hit1",
+                    "--slots",
+                    "2",
+                    "--emit-env",
+                ]
+            )
+        self.assertEqual(rc, boot.EXIT_OK)
+        self.assertIn(f"AI_MEMORY_PG_POOL_TEMPLATE={expected_tpl}\n", stdout.getvalue())
+        joined = "\n".join(sql_seen)
+        self.assertNotIn("CREATE EXTENSION", joined)
+        self.assertNotIn("RENAME TO", joined)
+        self.assertIn(f'CREATE DATABASE "ai_memory_p_hit1_slot_0" TEMPLATE "{expected_tpl}";', joined)
+        self.assertIn(f'CREATE DATABASE "ai_memory_p_hit1_slot_1" TEMPLATE "{expected_tpl}";', joined)
+        self.assertIn('ALTER DATABASE "ai_memory_p_hit1_slot_0" SET synchronous_commit = off;', joined)
+        self.assertIn('ALTER DATABASE "ai_memory_p_hit1_slot_1" SET synchronous_commit = off;', joined)
+        self.assertIn(
+            'ALTER DATABASE "ai_memory_test_ci_12345_1_linux_fed_enterprise_fed" SET synchronous_commit = off;',
+            joined,
+        )
+
+    def test_setup_cache_template_miss_builds_locks_and_atomically_renames(self) -> None:
+        digest = boot.compute_migration_digest(self.root, migrated=False)
+        expected_tpl = boot.cached_template_db_name(digest)
+        build_tpl = boot.build_template_db_name("miss1")
+        sql_seen: list[str] = []
+
+        def fake_run(cmd, input=None, **kwargs):
+            sql = input or ""
+            sql_seen.append(sql)
+            if "max_connections" in sql:
+                return subprocess.CompletedProcess(cmd, 0, stdout="5|200\n", stderr="")
+            if "datistemplate::text || '|' || datallowconn::text" in sql:
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            if "SELECT 0;" in sql:
+                return subprocess.CompletedProcess(cmd, 0, stdout="0\n2\n1\n0\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.dict(os.environ, {boot.ENV_POSTGRES_URL: SAMPLE_URL}, clear=False),
+            mock.patch.object(subprocess, "run", side_effect=fake_run),
+        ):
+            rc = boot.main(
+                [
+                    "setup",
+                    "--cache-template",
+                    "--repo-root",
+                    str(self.root),
+                    "--run-id",
+                    "miss1",
+                    "--slots",
+                    "1",
+                ]
+            )
+        self.assertEqual(rc, boot.EXIT_OK)
+        joined = "\n".join(sql_seen)
+        self.assertIn(f'CREATE DATABASE "{build_tpl}";', joined)
+        self.assertIn(f'ALTER DATABASE "{build_tpl}" SET synchronous_commit = off;', joined)
+        self.assertIn(f'ALTER DATABASE "{build_tpl}" WITH IS_TEMPLATE = true ALLOW_CONNECTIONS = false;', joined)
+        self.assertIn(f'ALTER DATABASE "{build_tpl}" RENAME TO "{expected_tpl}";', joined)
+        self.assertIn(f'CREATE DATABASE "ai_memory_p_miss1_slot_0" TEMPLATE "{expected_tpl}";', joined)
+        self.assertIn('ALTER DATABASE "ai_memory_p_miss1_slot_0" SET synchronous_commit = off;', joined)
+
+    def test_setup_cache_template_concurrent_rename_race_reuses_winner(self) -> None:
+        """H1: handle both 42P04 ('already exists') and 23505 ('pg_database_datname_index') rename races."""
+        digest = boot.compute_migration_digest(self.root, migrated=False)
+        expected_tpl = boot.cached_template_db_name(digest)
+        race_errors = (
+            f'ERROR:  database "{expected_tpl}" already exists\n',
+            'ERROR:  duplicate key value violates unique constraint "pg_database_datname_index"\n',
+        )
+        for idx, err_msg in enumerate(race_errors):
+            with self.subTest(race_err=err_msg.strip()):
+                run_id = f"race{idx + 1}"
+                build_tpl = boot.build_template_db_name(run_id)
+                sql_seen: list[str] = []
+                inspect_calls = 0
+
+                def fake_run(cmd, input=None, **kwargs):
+                    nonlocal inspect_calls
+                    sql = input or ""
+                    sql_seen.append(sql)
+                    if "max_connections" in sql:
+                        return subprocess.CompletedProcess(cmd, 0, stdout="5|200\n", stderr="")
+                    if "datistemplate::text || '|' || datallowconn::text" in sql and expected_tpl in sql:
+                        inspect_calls += 1
+                        # First check: miss; second check after race: winner is locked!
+                        return subprocess.CompletedProcess(
+                            cmd, 0, stdout="" if inspect_calls == 1 else "true|false\n", stderr=""
+                        )
+                    if "SELECT 0;" in sql:
+                        return subprocess.CompletedProcess(cmd, 0, stdout="0\n2\n1\n0\n", stderr="")
+                    if "RENAME TO" in sql:
+                        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr=err_msg)
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+                with (
+                    mock.patch.dict(os.environ, {boot.ENV_POSTGRES_URL: SAMPLE_URL}, clear=False),
+                    mock.patch.object(subprocess, "run", side_effect=fake_run),
+                ):
+                    rc = boot.main(
+                        [
+                            "setup",
+                            "--cache-template",
+                            "--repo-root",
+                            str(self.root),
+                            "--run-id",
+                            run_id,
+                            "--slots",
+                            "1",
+                        ]
+                    )
+                self.assertEqual(rc, boot.EXIT_OK)
+                joined = "\n".join(sql_seen)
+                self.assertIn(_drop_sql(build_tpl, force=True), joined)
+                self.assertIn(f'CREATE DATABASE "ai_memory_p_{run_id}_slot_0" TEMPLATE "{expected_tpl}";', joined)
+
+    def test_teardown_keeps_cached_template_enforces_min_age_and_restores_busy_template(self) -> None:
+        """B1 + B2: teardown skips young/unknown-age stale templates (<6h) and restores lock on busy drop."""
+        current_tpl = "ai_memory_tpl_m_111122223333"
+        stale_young = "ai_memory_tpl_m_222200003333"
+        stale_unknown = "ai_memory_tpl_m_333300004444"
+        stale_old_idle = "ai_memory_tpl_m_aaaa0000bbbb"
+        stale_old_busy = "ai_memory_tpl_m_cccc0000dddd"
+        sql_seen: list[str] = []
+
+        def fake_run(cmd, input=None, **kwargs):
+            sql = input or ""
+            sql_seen.append(sql)
+            if f"starts_with(d.datname, '{boot.CACHED_TEMPLATE_PREFIX}')" in sql:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout="\n".join(
+                        [
+                            f"{current_tpl}|99999",
+                            f"{stale_young}|1800",     # 30m < 6h: must NOT touch (B1)
+                            f"{stale_unknown}|-1",     # unknown age: must NOT touch (B1)
+                            f"{stale_old_idle}|30000",  # > 6h & idle: drop
+                            f"{stale_old_busy}|30000",  # > 6h & busy: unlock fails drop -> MUST restore lock (B2)
+                        ]
+                    )
+                    + "\n",
+                    stderr="",
+                )
+            if "datistemplate::text || '|' || datallowconn::text" in sql and (
+                stale_old_idle in sql or stale_old_busy in sql
+            ):
+                return subprocess.CompletedProcess(cmd, 0, stdout="true|false\n", stderr="")
+            if _drop_sql(stale_old_busy) in sql:
+                return subprocess.CompletedProcess(
+                    cmd, 1, stdout="", stderr=f'ERROR:  database "{stale_old_busy}" is being accessed by other users\n'
+                )
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.dict(
+                os.environ,
+                {boot.ENV_POSTGRES_URL: SAMPLE_URL, boot.ENV_POOL_TEMPLATE: current_tpl},
+                clear=False,
+            ),
+            mock.patch.object(subprocess, "run", side_effect=fake_run),
+            mock.patch.object(boot.time, "sleep"),
+        ):
+            rc = boot.main(["teardown", "--run-id", "td1", "--slots", "1", "--force"])
+        self.assertEqual(rc, boot.EXIT_OK)
+        joined = "\n".join(sql_seen)
+        self.assertIn(_drop_sql("ai_memory_p_td1_slot_0", force=True), joined)
+        # Keep current template and never touch young or unknown-age cached templates (B1).
+        self.assertNotIn(_drop_sql(current_tpl).rstrip(";"), joined)
+        self.assertNotIn(f'ALTER DATABASE "{stale_young}"', joined)
+        self.assertNotIn(_drop_sql(stale_young).rstrip(";"), joined)
+        self.assertNotIn(f'ALTER DATABASE "{stale_unknown}"', joined)
+        self.assertNotIn(_drop_sql(stale_unknown).rstrip(";"), joined)
+        # Old idle template dropped without FORCE.
+        self.assertIn(_drop_sql(stale_old_idle), joined)
+        # Old busy template never FORCE-dropped AND restored to IS_TEMPLATE = true ALLOW_CONNECTIONS = false (B2).
+        self.assertNotIn(_drop_sql(stale_old_busy, force=True), joined)
+        self.assertIn(
+            f'ALTER DATABASE "{stale_old_busy}" WITH IS_TEMPLATE = true ALLOW_CONNECTIONS = false;',
+            joined,
+        )
+        # Verify restore happened AFTER the failed drop attempt.
+        last_drop_idx = max(i for i, s in enumerate(sql_seen) if _drop_sql(stale_old_busy) in s)
+        restore_idx = max(
+            i
+            for i, s in enumerate(sql_seen)
+            if f'ALTER DATABASE "{stale_old_busy}" WITH IS_TEMPLATE = true ALLOW_CONNECTIONS = false;' in s
+        )
+        self.assertGreater(restore_idx, last_drop_idx)
+
+    def test_gc_restores_template_lock_when_drop_fails_busy(self) -> None:
+        """B2 on GC path: drop_ephemeral_database restores lock if DROP fails on busy template."""
+        busy_tpl = "ai_memory_tpl_m_eeee0000ffff"
+        sql_seen: list[str] = []
+
+        def fake_run(cmd, input=None, **kwargs):
+            sql = input or ""
+            sql_seen.append(sql)
+            if "FROM pg_database d" in sql:
+                return subprocess.CompletedProcess(cmd, 0, stdout=f"{busy_tpl}|90000|0\n", stderr="")
+            if "datistemplate::text || '|' || datallowconn::text" in sql and busy_tpl in sql:
+                return subprocess.CompletedProcess(cmd, 0, stdout="true|false\n", stderr="")
+            if _drop_sql(busy_tpl) in sql:
+                return subprocess.CompletedProcess(
+                    cmd, 1, stdout="", stderr=f'ERROR:  database "{busy_tpl}" is being accessed by other users\n'
+                )
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.dict(os.environ, {boot.ENV_POSTGRES_URL: SAMPLE_URL}, clear=False),
+            mock.patch.object(subprocess, "run", side_effect=fake_run),
+            mock.patch.object(boot.time, "sleep"),
+        ):
+            rc = boot.main(["gc", "--older-than-hours", "12"])
+        self.assertEqual(rc, boot.EXIT_OK)
+        self.assertIn(
+            f'ALTER DATABASE "{busy_tpl}" WITH IS_TEMPLATE = true ALLOW_CONNECTIONS = false;',
+            "\n".join(sql_seen),
+        )
+
+
+class GcSubcommandTests(unittest.TestCase):
+    def test_gc_drops_only_old_idle_ephemeral_dbs_and_refuses_protected(self) -> None:
+        rows = "\n".join(
+            [
+                "ai_memory|999999|0",
+                "aimemory|999999|0",
+                f"{boot.SHARED_LIVE_STORE_DB}|999999|0",
+                "postgres|999999|0",
+                "template0|999999|0",
+                "template1|999999|0",
+                "ai_memory_dogfood|999999|0",
+                "ai_memory_p_oldrun_slot_0|90000|0",
+                "ai_memory_p_activerun_slot_0|90000|2",
+                "ai_memory_p_youngrun_slot_0|300|0",
+                "ai_memory_test_ci_123_1_linux_fed|90000|0",
+                "ai_memory_iso_leaked_bin|90000|0",
+                "ai_memory_t_r123_1700000000_deadbeef|90000|0",
+                "ai_memory_tpl_oldrun|90000|0",
+                "ai_memory_tpl_m_abcdef012345|90000|0",
+                "ai_memory_tpl_m_999988887777|90000|0",
+            ]
+        )
+        sql_seen: list[str] = []
+
+        def fake_run(cmd, input=None, **kwargs):
+            sql = input or ""
+            sql_seen.append(sql)
+            if "FROM pg_database d" in sql:
+                return subprocess.CompletedProcess(cmd, 0, stdout=rows + "\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.dict(os.environ, {boot.ENV_POSTGRES_URL: SAMPLE_URL}, clear=False),
+            mock.patch.object(subprocess, "run", side_effect=fake_run),
+        ):
+            rc = boot.main(
+                [
+                    "gc",
+                    "--older-than-hours",
+                    "12",
+                    "--keep-template",
+                    "ai_memory_tpl_m_abcdef012345",
+                ]
+            )
+        self.assertEqual(rc, boot.EXIT_OK)
+        drops = sorted(s for s in sql_seen if s.startswith(_DROP_DB_VERB))
+        self.assertEqual(
+            drops,
+            [
+                _drop_sql("ai_memory_iso_leaked_bin"),
+                _drop_sql("ai_memory_p_oldrun_slot_0"),
+                _drop_sql("ai_memory_t_r123_1700000000_deadbeef"),
+                _drop_sql("ai_memory_test_ci_123_1_linux_fed"),
+                _drop_sql("ai_memory_tpl_m_999988887777"),
+                _drop_sql("ai_memory_tpl_oldrun"),
+            ],
+        )
+        joined = "\n".join(drops)
+        for protected in (
+            "ai_memory\"",
+            "aimemory",
+            f'{boot.SHARED_LIVE_STORE_DB}"',
+            "postgres",
+            "template0",
+            "template1",
+            "ai_memory_dogfood",
+            "ai_memory_p_activerun_slot_0",
+            "ai_memory_p_youngrun_slot_0",
+            "ai_memory_tpl_m_abcdef012345",
+        ):
+            self.assertNotIn(protected, joined)
+
+    def test_gc_dry_run_issues_zero_drops_and_rejects_bad_hours(self) -> None:
+        sql_seen: list[str] = []
+
+        def fake_run(cmd, input=None, **kwargs):
+            sql = input or ""
+            sql_seen.append(sql)
+            if "FROM pg_database d" in sql:
+                return subprocess.CompletedProcess(cmd, 0, stdout="ai_memory_p_old_slot_0|90000|0\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.dict(os.environ, {boot.ENV_POSTGRES_URL: SAMPLE_URL}, clear=False),
+            mock.patch.object(subprocess, "run", side_effect=fake_run),
+        ):
+            rc = boot.main(["gc", "--older-than-hours", "1", "--dry-run"])
+        self.assertEqual(rc, boot.EXIT_OK)
+        self.assertFalse(any(s.startswith(_DROP_DB_VERB) for s in sql_seen))
+
+        for bad_hours in ("0", "-5", "nan", "inf"):
+            with mock.patch.dict(os.environ, {boot.ENV_POSTGRES_URL: SAMPLE_URL}, clear=False):
+                rc = boot.main(["gc", "--older-than-hours", bad_hours])
+            self.assertEqual(rc, boot.EXIT_USAGE)
+
+    def test_validate_gc_target_db_name_refuses_protected(self) -> None:
+        for bad in ("ai_memory", "aimemory", boot.SHARED_LIVE_STORE_DB, "postgres", "template0", "template1", "ai_memory_dogfood"):
+            with self.assertRaises(boot.BootstrapError) as ctx:
+                boot.validate_gc_target_db_name(bad)
+            self.assertEqual(ctx.exception.exit_code, boot.EXIT_USAGE)
 
 
 if __name__ == "__main__":

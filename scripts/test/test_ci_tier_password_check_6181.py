@@ -165,8 +165,8 @@ URL_LINES = frozenset((
     'python3 -I ' + HELPER + ' github-env --url-file "$url_file" --database "$CI_FED_DB"',
     'echo "::notice::[enterprise-fed] created ephemeral db $CI_FED_DB on the native tier ($RUNNER_NAME) and'
     ' pointed AI_MEMORY_TEST_POSTGRES_URL at it"',
-    'if ! python3 -I scripts/ci/pg_pool_bootstrap.py setup --run-id "$pg_pool_run_id" --slots "$pg_pool_slots"'
-    ' --url-file "$url_file" --env-file "$GITHUB_ENV"; then',
+    'if ! python3 -I scripts/ci/pg_pool_bootstrap.py setup --cache-template --sync-off-db "$CI_FED_DB"'
+    ' --run-id "$pg_pool_run_id" --slots "$pg_pool_slots" --url-file "$url_file" --env-file "$GITHUB_ENV"; then',
     'if [ -n "${AI_MEMORY_PG_POOL_RUN_ID:-}" ] && [ -f "$HOME/.ai-memory-ci-fed-url" ]; then',
     'python3 -I scripts/ci/pg_pool_bootstrap.py teardown --force --url-file "$HOME/.ai-memory-ci-fed-url" || iso_rc=$?',
     'echo "::warning::cannot drop $CI_FED_DB — $url_file missing on $RUNNER_NAME (leaked ephemeral db)"',

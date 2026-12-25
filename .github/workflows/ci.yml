@@ -2159,7 +2159,7 @@ jobs:
             pg_pool_slots=6
           fi
           pg_pool_run_id="$(python3 -I -c 'import sys; sys.stdout.buffer.write(sys.argv[1].encode("utf-8", "surrogateescape")[:24])' "${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_${leg_sanitized}")"
-          if ! python3 -I scripts/ci/pg_pool_bootstrap.py setup --run-id "$pg_pool_run_id" --slots "$pg_pool_slots" --url-file "$url_file" --env-file "$GITHUB_ENV"; then
+          if ! python3 -I scripts/ci/pg_pool_bootstrap.py setup --cache-template --sync-off-db "$CI_FED_DB" --run-id "$pg_pool_run_id" --slots "$pg_pool_slots" --url-file "$url_file" --env-file "$GITHUB_ENV"; then
             echo "enterprise-fed leg on $RUNNER_NAME failed to bootstrap PgTestPool ($pg_pool_slots slots)"
             echo "::error::enterprise-fed leg failed to bootstrap PgTestPool"
             exit 1

@@ -640,6 +640,40 @@ BUDGET_ISOLATED_POOL_TESTS = (
 BUDGET_ISOLATED_POOL_BINARY = 'it_pg_pool_federation'
 
 
+# Pure non-PG, zero-cluster-hit, zero-load-hit modules inside `it_pg_residual`
+# (160 CLI/MCP-stdio/SQLite tests that never touch AI_MEMORY_TEST_POSTGRES_URL,
+# pinned by the #9592 serial-step unit suite). Running them with
+# `--test-threads 4` concurrently alongside the `--test-threads 1` true-PG
+# residual phase removes them from the serial critical path with zero extra PG
+# connections and zero wall-clock contention.
+NON_PG_RESIDUAL_THREADS = 4
+NON_PG_PARALLEL_RESIDUAL_MODULES = (
+    'boot_exit_code_contract_9645',
+    'capture_turn_identity_3393',
+    'cli',
+    'issue_1317_cli_reflect_wire_layer_preserves_caller_metadata',
+    'issue_1590_default_namespace_write_paths',
+    'keyless_loopback_bootstrap_7251',
+    'mcp_action_transition_principal_8759',
+    'mcp_format_refusal_3803',
+    'mcp_governance_pre_action_1685',
+    'mcp_governance_pre_write_hook_1583',
+    'mcp_initialize_server_signing',
+    'mcp_integration',
+    'mcp_protocol_negotiation_6157',
+    'mcp_stdio_oversize_drain_4064',
+    'mcp_stdio_session_signer_9926',
+    'mcp_tier_precedence_9868',
+    'mcp_update_expected_version_type_4061',
+    'mcp_write_seals_10012',
+    'owner_gate_two_agent_8771',
+    'secret_screen_g29',
+    'skill_compositional_context_visibility_4059',
+    'skill_export_yaml_round_trip_4065',
+    'toon_meta_budget_3802',
+)
+
+
 def _load_static_residual(path: Path) -> set[str]:
     """Read the static serial-residual binary allowlist (fail closed on missing/unsafe entries)."""
     try:
@@ -706,6 +740,7 @@ def _run_pg_pool(host, env, temp, targets, residual, selection, watchdog):
             pool_argv = watchdog + ['cargo', 'nextest', 'run', '--locked', '--profile', 'ci-pg-pool',
                                     '--no-fail-fast'] + FEATURES + pool_sel
     res_argv: list[str] | None = None
+    res_non_pg_argv: list[str] | None = None
     res_solo_argv: list[str] | None = None
     res_env: dict | None = None
     if res_list:
@@ -718,38 +753,62 @@ def _run_pg_pool(host, env, temp, targets, residual, selection, watchdog):
             and bool(BUDGET_ISOLATED_RESIDUAL_TESTS)
             and pool_argv is not None
         )
+        split_non_pg = (
+            can_parallel
+            and res_list == [BUDGET_ISOLATED_RESIDUAL_BINARY]
+            and bool(NON_PG_PARALLEL_RESIDUAL_MODULES)
+        )
+        res_excl_parts: list[str] = []
         if split_budget:
-            excl = ' & '.join('not test(=%s)' % name for name in BUDGET_ISOLATED_RESIDUAL_TESTS)
+            res_excl_parts.extend('not test(=%s)' % name for name in BUDGET_ISOLATED_RESIDUAL_TESTS)
             incl = ' | '.join('test(=%s)' % name for name in BUDGET_ISOLATED_RESIDUAL_TESTS)
-            res_argv = watchdog + ['cargo', 'nextest', 'run', '--locked', '--profile', 'ci',
-                                   '--no-fail-fast', '--test-threads', '1',
-                                   '-E', excl] + FEATURES + res_sel
             res_solo_argv = watchdog + ['cargo', 'nextest', 'run', '--locked', '--profile', 'ci',
                                         '--no-fail-fast', '--test-threads', '1',
                                         '-E', incl] + FEATURES + ['--test', BUDGET_ISOLATED_RESIDUAL_BINARY]
+        if split_non_pg:
+            non_pg_union = ' | '.join('test(/^%s::/)' % mod for mod in NON_PG_PARALLEL_RESIDUAL_MODULES)
+            res_excl_parts.append('not (%s)' % non_pg_union)
+            res_non_pg_argv = watchdog + ['cargo', 'nextest', 'run', '--locked', '--profile', 'ci',
+                                          '--no-fail-fast', '--test-threads', str(NON_PG_RESIDUAL_THREADS),
+                                          '-E', non_pg_union] + FEATURES + ['--test', BUDGET_ISOLATED_RESIDUAL_BINARY]
+        if res_excl_parts:
+            res_argv = watchdog + ['cargo', 'nextest', 'run', '--locked', '--profile', 'ci',
+                                   '--no-fail-fast', '--test-threads', '1',
+                                   '-E', ' & '.join(res_excl_parts)] + FEATURES + res_sel
         else:
             res_argv = watchdog + ['cargo', 'nextest', 'run', '--locked', '--profile', 'ci',
                                    '--no-fail-fast', '--test-threads', '1'] + FEATURES + res_sel
-    if pool_argv is not None and res_argv is not None and can_parallel:
-        say('PgTestPool executing poolable (%d) and residual (%d) concurrently'
-            % (len(poolable), len(res_list)))
-        rc_pool, rc_res = run_parallel([
-            ('pg-pool', pool_argv, pool_env),
-            ('residual', res_argv, res_env),
-        ])
-        if rc_pool != 0:
-            failures.append('pg-pool nextest failed (exit %d)' % rc_pool)
-        if rc_res != 0:
-            failures.append('pg-pool residual nextest failed (exit %d)' % rc_res)
+    parallel_jobs: list[tuple[str, list[str], dict]] = []
+    if pool_argv is not None and pool_env is not None:
+        parallel_jobs.append(('pg-pool', pool_argv, pool_env))
+    if res_argv is not None and res_env is not None:
+        parallel_jobs.append(('residual', res_argv, res_env))
+    if res_non_pg_argv is not None and res_env is not None:
+        parallel_jobs.append(('residual-non-pg', res_non_pg_argv, res_env))
+    if len(parallel_jobs) > 1 and can_parallel:
+        say('PgTestPool executing %s concurrently (poolable=%d residual=%d non_pg_mods=%d)'
+            % (' + '.join(lbl for lbl, _, _ in parallel_jobs),
+               len(poolable), len(res_list),
+               len(NON_PG_PARALLEL_RESIDUAL_MODULES) if res_non_pg_argv is not None else 0))
+        rcs = run_parallel(parallel_jobs)
+        for (lbl, _, _), rc_item in zip(parallel_jobs, rcs):
+            if rc_item != 0:
+                if lbl == 'pg-pool':
+                    failures.append('pg-pool nextest failed (exit %d)' % rc_item)
+                elif lbl == 'residual':
+                    failures.append('pg-pool residual nextest failed (exit %d)' % rc_item)
+                else:
+                    failures.append('pg-pool residual non-pg nextest failed (exit %d)' % rc_item)
     else:
-        if pool_argv is not None:
-            rc_pool = host.run(pool_argv, pool_env)
-            if rc_pool != 0:
-                failures.append('pg-pool nextest failed (exit %d)' % rc_pool)
-        if res_argv is not None:
-            rc_res = host.run(res_argv, res_env)
-            if rc_res != 0:
-                failures.append('pg-pool residual nextest failed (exit %d)' % rc_res)
+        for lbl, argv_item, env_item in parallel_jobs:
+            rc_item = host.run(argv_item, env_item)
+            if rc_item != 0:
+                if lbl == 'pg-pool':
+                    failures.append('pg-pool nextest failed (exit %d)' % rc_item)
+                elif lbl == 'residual':
+                    failures.append('pg-pool residual nextest failed (exit %d)' % rc_item)
+                else:
+                    failures.append('pg-pool residual non-pg nextest failed (exit %d)' % rc_item)
     if res_solo_argv is not None:
         say('PgTestPool executing budget-isolated residual test(s) solo')
         rc_solo = host.run(res_solo_argv, res_env)
