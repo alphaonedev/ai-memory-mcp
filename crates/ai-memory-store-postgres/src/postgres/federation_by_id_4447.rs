@@ -884,7 +884,9 @@ impl PostgresStore {
                     )
                     SELECT id, COALESCE(original_tier, 'long'), namespace, title, content,
                            tags, priority, confidence, source, access_count, created_at,
-                           $1::timestamptz, last_accessed_at, original_expires_at, metadata,
+                           $1::timestamptz, last_accessed_at, original_expires_at,
+                           -- #10830 (`DIST-P1-3`) — stamp node-local restore epoch.
+                           COALESCE(metadata, '{}'::jsonb) || jsonb_build_object($9::text, to_jsonb($10::text)),
                            -- v1.0.0 #2167 (S8) restore/migrate HEAL (postgres twin):
                            -- keep the archived vector ONLY when its space matches the
                            -- live active space ($5); a foreign- or NULL-space vector
@@ -969,6 +971,9 @@ impl PostgresStore {
                 .bind(ctx.effective_principal())
                 // #3124 — $8: the probe's unstamped-row verdict.
                 .bind(admit_unstamped_row)
+                // #10830 (`DIST-P1-3`) — $9/$10: node-local restore epoch key + RFC3339 value.
+                .bind(ai_memory_core::models::field_names::LOCAL_RESTORED_AT)
+                .bind(now.to_rfc3339())
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| to_store_err("archive_restore insert", e))?;

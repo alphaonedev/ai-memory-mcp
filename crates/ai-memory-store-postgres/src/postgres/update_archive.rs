@@ -268,6 +268,7 @@ impl PostgresStore {
             );
         }
         ai_memory_security::identity::downgrade_loader_attest_on_caller_mutation(&mut new_metadata);
+        ai_memory_core::models::crdt_merge::strip_caller_local_restored_at(&mut new_metadata);
 
         // FX-C5 — substrate governance pre-write hook parity. The
         // supersede path mints a NEW live row via a raw INSERT inside

@@ -62,9 +62,23 @@ pub async fn pg_maintenance_tick(
         Err(e) => tracing::warn!("pg-maint: retention_purge failed: {e}"),
     }
     let now = chrono::Utc::now().timestamp();
-    match app.store.lease_sweep_expired(now).await {
-        Ok(n) if n > 0 => tracing::info!("pg-maint: reclaimed {n} expired leases"),
-        Ok(_) => {}
+    match app.store.lease_sweep_expired_requeued(now).await {
+        Ok((n, requeued)) => {
+            if n > 0 {
+                tracing::info!("pg-maint: reclaimed {n} expired leases");
+            }
+            if !requeued.is_empty()
+                && let Some(cfg) = app.federation.as_ref().as_ref()
+            {
+                crate::federation::sync::broadcast_lease_requeues(
+                    cfg,
+                    app.active_keypair.as_ref().as_ref(),
+                    &requeued,
+                    now,
+                )
+                .await;
+            }
+        }
         Err(e) => tracing::warn!("pg-maint: lease_sweep_expired failed: {e}"),
     }
     // FBL-22 residual — K2 pending-timeout sweep on the pg corpus. The

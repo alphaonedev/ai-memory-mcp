@@ -205,3 +205,48 @@ pub async fn catchup_once_for_tests(config: &FederationConfig) {
         log_catchup_pull_ok(&peer.id, memories.len());
     }
 }
+
+/// `#10830` (`STD2-NHI-P0-1` + `STD2-NHI-P1-7`) — shared pull-row post-attest
+/// enforcement: route-IN quarantine, non-operator corroboration caps, peer
+/// reputation violation + auto-quarantine, and SwarmGuard write probe.
+/// Returns `None` when SwarmGuard trips (row already deferred on `tracker`).
+pub(super) fn pull_enforce_caps_reputation_and_guard(
+    mem: &mut crate::models::Memory,
+    peer_id: &str,
+    tracker: &mut crate::pull_cursor::PullCursorTracker,
+    row_ts: &str,
+    lane: &str,
+) -> Option<(crate::swarm_guard::ProbeGuard<'static>, u64)> {
+    crate::inbound_attest::maybe_quarantine_unattributed(
+        mem,
+        crate::receive_auth::quarantine_unattributed_enabled(),
+    );
+    let pull_author = mem
+        .metadata
+        .get(crate::META_KEY_AGENT_ID)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    crate::inbound_attest::apply_inbound_corroboration_caps(
+        mem,
+        &pull_author,
+        crate::identity::is_admin_agent(&pull_author),
+        crate::config::ResolvedTtl::default().ttl_for_tier(&crate::models::Tier::Mid),
+    );
+    if mem.lifecycle_state == crate::models::LifecycleState::Quarantined {
+        crate::peer_reputation::global_peer_reputation().record_violation(
+            peer_id,
+            crate::peer_reputation::ViolationKind::UnattributedQuarantine,
+        );
+    }
+    crate::peer_reputation::apply_peer_reputation_quarantine(mem, Some(peer_id));
+    let tokens = crate::swarm_guard::estimate_tokens(mem.title.len() + mem.content.len());
+    match crate::swarm_guard::global_guard().acquire_write_probe(&mem.namespace) {
+        Ok(probe) => Some((probe, tokens)),
+        Err(snap) => {
+            tracing::warn!(peer_id, memory_id = %mem.id, namespace = %mem.namespace, reason = ?snap.reason, "catchup ({lane}): SwarmGuard tripped; deferring pull row");
+            tracker.deferred(row_ts, &mem.id);
+            None
+        }
+    }
+}

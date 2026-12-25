@@ -249,6 +249,10 @@ impl PostgresStore {
         }
         if let Some(target_meta) = patch.metadata.as_mut() {
             ai_memory_security::identity::downgrade_loader_attest_on_caller_mutation(target_meta);
+            ai_memory_core::models::crdt_merge::preserve_or_strip_local_restored_at(
+                &cur_meta,
+                target_meta,
+            );
         }
 
         // #3420 (security-high) — decide the attestation this row is ENTITLED

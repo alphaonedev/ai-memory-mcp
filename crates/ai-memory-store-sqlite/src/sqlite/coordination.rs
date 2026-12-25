@@ -297,6 +297,31 @@ impl SqliteStore {
         .await
     }
 
+    pub(super) async fn action_transition_leased_impl(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+        to: crate::models::ActionState,
+        claimed_by: Option<&str>,
+        now: i64,
+    ) -> StoreResult<crate::store::sal_workflows::LeasedTransitionOutcome> {
+        let id = id.to_string();
+        let claimed_by = claimed_by.map(str::to_string);
+        let principal = ctx.effective_principal().to_string();
+        self.with_write(move |conn| {
+            crate::actions::transition_leased(
+                conn,
+                &id,
+                crate::coordination_guard::ActingPrincipal::Authenticated(&principal),
+                to,
+                claimed_by.as_deref(),
+                now,
+            )
+            .map_err(box_err)
+        })
+        .await
+    }
+
     pub(super) async fn lease_sweep_expired_impl(&self, now: i64) -> StoreResult<usize> {
         // Wave-2 B9 — pg twin gates; the sqlite SAL path used to skip
         // `gate_record_stop` and land in the (previously ungated) audited
@@ -305,6 +330,16 @@ impl SqliteStore {
             // #2371 — emit one coordination-audit `signed_events` row per reclaimed
             // lease (the FORCED-revocation twin of the voluntary lease-op audit).
             crate::actions::sweep_expired_leases_audited(conn, now).map_err(box_err)
+        })
+        .await
+    }
+
+    pub(super) async fn lease_sweep_expired_requeued_impl(
+        &self,
+        now: i64,
+    ) -> StoreResult<(usize, Vec<crate::store::sal_workflows::RequeuedLeaseAction>)> {
+        self.with_write(move |conn| {
+            crate::actions::sweep_expired_leases_audited_requeued(conn, now).map_err(box_err)
         })
         .await
     }

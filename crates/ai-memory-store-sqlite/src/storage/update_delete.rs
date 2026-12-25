@@ -272,6 +272,9 @@ pub fn update_with_archive_on_supersede(
             );
         }
         crate::identity::downgrade_loader_attest_on_caller_mutation(&mut new_metadata);
+        // #10830 (`DIST-P1-3`) — a superseding row is a fresh creation, never
+        // a restored archive; strip any caller-supplied `_local_restored_at`.
+        crate::models::crdt_merge::strip_caller_local_restored_at(&mut new_metadata);
         // #3420 — the SUPERSEDING row is a FRESH row: new id and, below, a fresh
         // `created_at` (= `now`). `created_at` is inside the signed
         // `SignableWrite` envelope, so a carried `write_signature` can NEVER

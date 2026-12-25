@@ -370,6 +370,13 @@ pub(super) fn preflight_and_open_sqlite(
     let resolved_ttl = app_config.effective_ttl();
     let archive_on_gc = app_config.effective_archive_on_gc();
     let conn = db::open(db_path)?;
+    // #10830 (`STD2-NHI-P1-7`) — bind durable peer-reputation ledger next to
+    // the database so degraded/quarantined peer records survive daemon restarts.
+    if db_path.as_os_str() != ":memory:" && db_path.parent().is_some() {
+        let rep_path = db_path.with_file_name("peer_reputation.json");
+        crate::federation::peer_reputation::global_peer_reputation()
+            .bind_persistence_path(rep_path);
+    }
     // S3-P0-4 (#10830) — arm SQLite row_attestations and the session write-seal
     // funnel on `serve` when AI_MEMORY_MCP_SIGNING_KEY_FILE is configured
     // (clean no-op when unset; fails closed on key drift or unanchored key).
@@ -1485,10 +1492,29 @@ pub(super) async fn wire_store_and_spawn_workers(
         crate::background::offload_ttl_sweep::DEFAULT_INTERVAL,
     ));
 
-    // #1709 Pillar-1 — reclaim expired action leases.
-    task_handles.push(crate::background::lease_sweep::spawn(
+    // #1709 Pillar-1 + #10830 (`DIST-P1-4`) — reclaim expired action leases
+    // every 60s (`DEFAULT_INTERVAL = SECS_PER_MINUTE`) and broadcast signed
+    // `ActionTransitionOp` (`Claimed -> Pending`) for `#2419`-requeued actions.
+    let sweep_fed = Arc::clone(&app_state.federation);
+    let sweep_kp = Arc::clone(&app_state.active_keypair);
+    task_handles.push(crate::background::lease_sweep::spawn_with_on_requeue(
         db_state.clone(),
         crate::background::lease_sweep::DEFAULT_INTERVAL,
+        move |requeued, now| {
+            let fed = Arc::clone(&sweep_fed);
+            let kp = Arc::clone(&sweep_kp);
+            async move {
+                if let Some(cfg) = fed.as_ref().as_ref() {
+                    crate::federation::sync::broadcast_lease_requeues(
+                        cfg,
+                        kp.as_ref().as_ref(),
+                        &requeued,
+                        now,
+                    )
+                    .await;
+                }
+            }
+        },
     ));
 
     // v1.0.0 #2579 — the paced FTS5 integrity checker whose CACHED verdict

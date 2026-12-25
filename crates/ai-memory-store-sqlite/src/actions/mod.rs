@@ -16,6 +16,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 mod leases;
 mod remote_cas;
 
+pub use crate::store::sal_workflows::{LeasedTransitionOutcome, RequeuedLeaseAction};
 use leases::lease_audit_in_tx;
 pub use leases::{
     LEASE_SELECT_BY_ID_SQL, LeaseAcquire, authorize_claimed_by, lease_acquire, lease_get,
@@ -214,10 +215,17 @@ pub fn transition(
     // action, many winners". The `AND state = ?5` predicate binds the exact
     // state we read, so the compare and the swap are a single atomic statement
     // and exactly ONE racer's UPDATE affects a row (mirrors `transition_cas`).
+    // #10830 (`DIST-P1-4`) — transitioning to `Pending` releases ownership:
+    // never clobber or leave a stale `claimed_by` on a `Pending` action.
+    let effective_claimed_by = if to == crate::models::ActionState::Pending {
+        None
+    } else {
+        claimed_by
+    };
     let changed = conn.execute(
         "UPDATE actions SET state = ?1, claimed_by = ?2, updated_at = ?3 \
          WHERE id = ?4 AND state = ?5",
-        params![to.as_str(), claimed_by, now, id, from.as_str()],
+        params![to.as_str(), effective_claimed_by, now, id, from.as_str()],
     )?;
     if changed == 0 {
         // Lost the race: the row moved out of `from` between the SELECT and the
@@ -278,11 +286,18 @@ pub fn transition_cas(
     if !from.can_transition_to(to) {
         return Ok(CasOutcome::Illegal { from, to });
     }
+    // #10830 (`DIST-P1-4`) — transitioning to `Pending` releases ownership:
+    // never clobber or leave a stale `claimed_by` on a `Pending` action.
+    let effective_claimed_by = if to == crate::models::ActionState::Pending {
+        None
+    } else {
+        claimed_by
+    };
     // Atomic compare-and-swap: the `AND state = ?5` predicate is the guard.
     let changed = conn.execute(
         "UPDATE actions SET state = ?1, claimed_by = ?2, updated_at = ?3 \
          WHERE id = ?4 AND state = ?5",
-        params![to.as_str(), claimed_by, now, id, from.as_str()],
+        params![to.as_str(), effective_claimed_by, now, id, from.as_str()],
     )?;
     if changed == 0 {
         // Either the row does not exist, or it was no longer in `from`
@@ -299,6 +314,60 @@ pub fn transition_cas(
     }
     let action = conn.query_row(&action_select_by_id_sql(), params![id], row_to_action)?;
     Ok(CasOutcome::Applied(action))
+}
+
+/// `#10830` (`DIST-P1-4`) — atomic single-transaction leased transition on
+/// SQLite (mirrors the fused PostgreSQL `action_transition_leased_inner` tx):
+/// checks the live lease, verifies `claimed_by` against `principal` + lease
+/// holder, reads the current state & namespace, and applies the CAS in ONE
+/// `BEGIN IMMEDIATE` write transaction.
+///
+/// # Errors
+/// Propagates `rusqlite` errors.
+pub fn transition_leased(
+    conn: &Connection,
+    action_id: &str,
+    principal: crate::coordination_guard::ActingPrincipal<'_>,
+    to: crate::models::ActionState,
+    claimed_by: Option<&str>,
+    now: i64,
+) -> rusqlite::Result<crate::store::sal_workflows::LeasedTransitionOutcome> {
+    use crate::store::sal_workflows::LeasedTransitionOutcome;
+    gate_record_stop_actions(conn)?;
+    let run = || -> rusqlite::Result<LeasedTransitionOutcome> {
+        let lease = lease_get(conn, action_id)?;
+        if let Err(msg) =
+            authorize_claimed_by(claimed_by, principal, lease.as_ref(), now, action_id)
+        {
+            return Ok(LeasedTransitionOutcome::LeaseUnauthorized(msg));
+        }
+        let Some(current) = get(conn, action_id)? else {
+            return Ok(LeasedTransitionOutcome::NotFound);
+        };
+        let from_state = current.state;
+        let namespace = current.namespace;
+        match transition_cas(conn, action_id, from_state, to, claimed_by, now)? {
+            CasOutcome::Applied(action) => Ok(LeasedTransitionOutcome::Applied {
+                action,
+                from_state,
+                namespace,
+            }),
+            CasOutcome::NotFound => Ok(LeasedTransitionOutcome::NotFound),
+            CasOutcome::Illegal { from, to } => Ok(LeasedTransitionOutcome::Illegal { from, to }),
+            CasOutcome::StateMismatch { current } => {
+                Ok(LeasedTransitionOutcome::Illegal { from: current, to })
+            }
+        }
+    };
+    if !conn.is_autocommit() {
+        return run();
+    }
+    let tx = crate::storage::connection::WriteTxn::begin(conn)?;
+    let out = run()?;
+    if matches!(out, LeasedTransitionOutcome::Applied { .. }) {
+        tx.commit()?;
+    }
+    Ok(out)
 }
 
 /// List actions filtered by optional `namespace` / `state`, newest-first,
@@ -454,11 +523,16 @@ pub enum AddEdgeOutcome {
     WouldCycle,
 }
 
-/// Whether adding an ordering arc `from_action -> to_action` would close a
-/// cycle — i.e. whether `to_action` already reaches `from_action` via
-/// non-`sibling` arcs. The memory lineage DAG has the analogous acyclicity
-/// guard (#1859); an action cycle wedges the frontier the same way. Sibling
-/// arcs impose no ordering, so they are excluded from the reachability walk.
+/// Whether adding an ordering arc `(from_action, to_action, edge_type)` would
+/// close a cycle in the canonical dependency DAG (`#10830` `DIST-P1-1`).
+///
+/// Edge direction normalization (matching the frontier query):
+/// - `requires` / `gated_by`: `from_action` waits on `to_action` (`waiter = from`, `prereq = to`)
+/// - `blocks` / `unlocks`: `to_action` waits on `from_action` (`waiter = to`, `prereq = from`)
+///
+/// Adding `(new_waiter -> new_prereq)` closes a cycle iff `new_prereq` already
+/// transitively waits on `new_waiter`. Sibling arcs impose no ordering and are
+/// excluded.
 ///
 /// # Errors
 /// Propagates the `rusqlite` query error (the caller MUST fail closed — an
@@ -467,18 +541,35 @@ fn ordering_edge_would_cycle(
     conn: &Connection,
     from_action: &str,
     to_action: &str,
+    edge_type: crate::models::EdgeType,
 ) -> rusqlite::Result<bool> {
+    use crate::models::EdgeType;
+    let (new_waiter, new_prereq) = match edge_type {
+        EdgeType::Requires | EdgeType::GatedBy => (from_action, to_action),
+        EdgeType::Blocks | EdgeType::Unlocks => (to_action, from_action),
+        EdgeType::Sibling => return Ok(false),
+    };
     let sql = format!(
         "WITH RECURSIVE reach(node) AS ( \
              SELECT ?1 \
              UNION \
-             SELECT e.to_action FROM action_edges e JOIN reach r ON e.from_action = r.node \
+             SELECT CASE \
+                      WHEN e.edge_type IN ('{requires}', '{gated_by}') THEN e.to_action \
+                      ELSE e.from_action \
+                    END \
+             FROM action_edges e \
+             JOIN reach r ON r.node = CASE \
+                      WHEN e.edge_type IN ('{requires}', '{gated_by}') THEN e.from_action \
+                      ELSE e.to_action \
+                    END \
              WHERE e.edge_type <> '{sibling}') \
          SELECT 1 FROM reach WHERE node = ?2 LIMIT 1",
-        sibling = crate::models::EdgeType::Sibling.as_str(),
+        requires = EdgeType::Requires.as_str(),
+        gated_by = EdgeType::GatedBy.as_str(),
+        sibling = EdgeType::Sibling.as_str(),
     );
     let reachable: Option<i64> = conn
-        .query_row(&sql, params![to_action, from_action], |r| r.get(0))
+        .query_row(&sql, params![new_prereq, new_waiter], |r| r.get(0))
         .optional()?;
     Ok(reachable.is_some())
 }
@@ -486,10 +577,11 @@ fn ordering_edge_would_cycle(
 /// Insert a typed DAG edge between two actions. `INSERT OR IGNORE` so a
 /// duplicate `(from, to, type)` triple is a no-op.
 ///
-/// #3008 — a self-edge or an ordering cycle is REFUSED (returns
+/// #3008 / #10830 (`DIST-P1-1`) — a self-edge or an ordering cycle (normalized
+/// across `requires`/`gated_by` vs `blocks`/`unlocks`) is REFUSED (returns
 /// [`AddEdgeOutcome::SelfEdge`] / [`AddEdgeOutcome::WouldCycle`], no insert)
-/// rather than silently wedging the frontier. Sibling edges impose no ordering
-/// and skip the cycle check (a self-sibling is still refused as pointless).
+/// inside an atomic `BEGIN IMMEDIATE` transaction (`WriteTxn::begin`) so two
+/// concurrent `add_edge` calls cannot race past each other's cycle check.
 ///
 /// # Errors
 /// Propagates the `rusqlite` insert / reachability-query error.
@@ -504,17 +596,26 @@ pub fn add_edge(
     if from_action == to_action {
         return Ok(AddEdgeOutcome::SelfEdge);
     }
-    if edge_type != crate::models::EdgeType::Sibling
-        && ordering_edge_would_cycle(conn, from_action, to_action)?
-    {
-        return Ok(AddEdgeOutcome::WouldCycle);
+    let body = || -> rusqlite::Result<AddEdgeOutcome> {
+        if edge_type != crate::models::EdgeType::Sibling
+            && ordering_edge_would_cycle(conn, from_action, to_action, edge_type)?
+        {
+            return Ok(AddEdgeOutcome::WouldCycle);
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO action_edges (from_action, to_action, edge_type, created_at) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![from_action, to_action, edge_type.as_str(), now],
+        )?;
+        Ok(AddEdgeOutcome::Added)
+    };
+    if !conn.is_autocommit() {
+        return body();
     }
-    conn.execute(
-        "INSERT OR IGNORE INTO action_edges (from_action, to_action, edge_type, created_at) \
-         VALUES (?1, ?2, ?3, ?4)",
-        params![from_action, to_action, edge_type.as_str(), now],
-    )?;
-    Ok(AddEdgeOutcome::Added)
+    let tx = crate::storage::connection::WriteTxn::begin(conn)?;
+    let outcome = body()?;
+    tx.commit()?;
+    Ok(outcome)
 }
 
 /// List every edge touching `action_id` (as either endpoint), oldest-first.
@@ -588,41 +689,34 @@ fn requeue_claimed_after_lease_expiry(
     conn: &Connection,
     action_id: &str,
     now: i64,
-) -> rusqlite::Result<bool> {
+) -> rusqlite::Result<Option<String>> {
     use crate::models::ActionState;
-    Ok(matches!(
-        transition_cas(
+    Ok(
+        match transition_cas(
             conn,
             action_id,
             ActionState::Claimed,
             ActionState::Pending,
             None,
             now,
-        )?,
-        CasOutcome::Applied(_)
-    ))
+        )? {
+            CasOutcome::Applied(action) => Some(action.namespace),
+            _ => None,
+        },
+    )
 }
 
 /// Reclaim (delete) every lease whose `expires_at <= now`, releasing the
 /// action for a fresh holder, AND requeue any action left stranded in `claimed`
 /// back to `pending` (#2419) so it re-appears on `memory_action_frontier`.
-/// Returns the reclaimed `(action_id, holder, requeued)` triples: the pair the
-/// caller audits plus whether the state requeue applied.
-///
-/// The `DELETE ... RETURNING` is atomic, so the returned set is EXACTLY the rows
-/// removed (no SELECT-then-DELETE TOCTOU where a concurrently renewed lease
-/// could be audited as reclaimed without being deleted). #2419 wraps the delete
-/// AND the requeues in ONE `BEGIN IMMEDIATE` transaction (`WriteTxn` — both
-/// production callers hold a bare autocommit `&Connection`) so a crash can never
-/// leave the substrate with the lease gone but the state still `claimed`, which
-/// is precisely the stranded shape the fix exists to prevent.
+/// Returns the reclaimed `(action_id, holder, requeued_namespace)` triples.
 ///
 /// # Errors
 /// Propagates the `rusqlite` delete/update/query error.
 fn sweep_expired_leases_reclaim(
     conn: &Connection,
     now: i64,
-) -> rusqlite::Result<Vec<(String, String, bool)>> {
+) -> rusqlite::Result<Vec<(String, String, Option<String>)>> {
     // BEGIN IMMEDIATE (#5084): write-first, but one rule for every write path.
     let tx = crate::storage::connection::WriteTxn::begin(conn)?;
     let expired = {
@@ -635,7 +729,7 @@ fn sweep_expired_leases_reclaim(
     };
     let mut out = Vec::with_capacity(expired.len());
     for (action_id, holder) in expired {
-        let requeued = requeue_claimed_after_lease_expiry(conn, &action_id, now)?;
+        let requeued_ns = requeue_claimed_after_lease_expiry(conn, &action_id, now)?;
         // #7098 - the FORCED-revocation audit rows ride the same transaction
         // as the DELETE and the requeue, failing closed: an append error
         // returns `Err` here and the guard rolls the whole sweep back.
@@ -645,7 +739,7 @@ fn sweep_expired_leases_reclaim(
             &action_id,
             &holder,
         )?;
-        if requeued {
+        if requeued_ns.is_some() {
             lease_audit_in_tx(
                 conn,
                 crate::coordination_audit::ACTION_LEASE_EXPIRE_REQUEUE,
@@ -653,7 +747,7 @@ fn sweep_expired_leases_reclaim(
                 &holder,
             )?;
         }
-        out.push((action_id, holder, requeued));
+        out.push((action_id, holder, requeued_ns));
     }
     tx.commit()?;
     Ok(out)
@@ -706,29 +800,47 @@ pub fn sweep_expired_leases(
 /// # Errors
 /// Propagates the `rusqlite` delete/update/query error.
 pub fn sweep_expired_leases_audited(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
+    let (reclaimed, _requeued) = sweep_expired_leases_audited_requeued(conn, now)?;
+    Ok(reclaimed)
+}
+
+/// `#10830` (`DIST-P1-4`) — audited lease-expiry reclaim returning both the
+/// reclaimed count AND the `#2419`-requeued `(action_id, namespace)` list so
+/// callers can broadcast signed `ActionTransitionOp` (`Claimed -> Pending`)
+/// updates across federation peers.
+///
+/// # Errors
+/// Propagates the `rusqlite` delete/update/query error.
+pub fn sweep_expired_leases_audited_requeued(
+    conn: &Connection,
+    now: i64,
+) -> rusqlite::Result<(usize, Vec<crate::store::sal_workflows::RequeuedLeaseAction>)> {
     // Wave-2 B9 — pg `lease_sweep_expired` already gates; the sqlite
     // audited wrapper used to skip `gate_record_stop_actions` and go
     // straight to reclaim (coordination read surfaces piggybacked an
     // ungated lease-reclaim DELETE). ERRORS-09.
     gate_record_stop_actions(conn)?;
     let reclaimed = sweep_expired_leases_reclaim(conn, now)?;
-    // #7098 - the audit rows were appended inside the reclaim transaction.
-    let requeued_count = reclaimed
+    let requeued: Vec<crate::store::sal_workflows::RequeuedLeaseAction> = reclaimed
         .iter()
-        .filter(|(_, _, requeued)| *requeued)
-        .count();
-    if requeued_count > 0 {
-        // obs-structured-fields: the count is a discrete queryable field, not
-        // text baked into the message, so a fleet aggregator can alert on a
-        // rising requeue rate (the signal that workers are dying mid-claim).
+        .filter_map(|(action_id, _, ns)| {
+            ns.as_ref().map(
+                |namespace| crate::store::sal_workflows::RequeuedLeaseAction {
+                    action_id: action_id.clone(),
+                    namespace: namespace.clone(),
+                },
+            )
+        })
+        .collect();
+    if !requeued.is_empty() {
         tracing::info!(
             target: LEASE_SWEEP_TRACE_TARGET,
-            requeued = requeued_count,
+            requeued = requeued.len(),
             reclaimed = reclaimed.len(),
             "lease sweep requeued stranded claimed actions to pending"
         );
     }
-    Ok(reclaimed.len())
+    Ok((reclaimed.len(), requeued))
 }
 
 #[cfg(test)]

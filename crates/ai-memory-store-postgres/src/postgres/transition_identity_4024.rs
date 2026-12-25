@@ -85,11 +85,19 @@ impl PostgresStore {
                 current: cur,
             }));
         }
+        // #10830 (`DIST-P1-4`) — transitioning to `Pending` releases ownership:
+        // never clobber or leave a stale `claimed_by` on a `Pending` action
+        // (while keeping `identity_signer(t.claimed_by)` on the nonce row below).
+        let effective_claimed_by = if to == ai_memory_core::models::ActionState::Pending {
+            None
+        } else {
+            t.claimed_by
+        };
         sqlx::query(
             "UPDATE actions SET state = $1, claimed_by = $2, updated_at = $3 WHERE id = $4",
         )
         .bind(to.as_str())
-        .bind(t.claimed_by)
+        .bind(effective_claimed_by)
         .bind(t.now)
         .bind(t.action_id)
         .execute(&mut *tx)

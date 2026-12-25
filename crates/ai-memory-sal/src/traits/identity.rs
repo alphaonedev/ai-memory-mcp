@@ -481,6 +481,32 @@ pub trait MemoryStoreIdentity: Send + Sync {
         })
     }
 
+    /// `#10830` (`NHI-P1-6`) — list signed `agent_lineage` records created at
+    /// or after `since` (ordered `(agent_id ASC, epoch ASC)`) for federation
+    /// replication via `/sync/since` and `/sync/push`.
+    async fn list_lineage_records_since(
+        &self,
+        _since: Option<&str>,
+        _limit: usize,
+    ) -> StoreResult<Vec<crate::identity::lineage::WireLineageRecord>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "LIST_LINEAGE_RECORDS_SINCE".to_string(),
+        })
+    }
+
+    /// `#10830` (`NHI-P1-6`) — verify and apply one federated signed
+    /// `agent_lineage` record (replay-safe idempotent `Noop`, anti-equivocation
+    /// and genesis anti-takeover `Rejected`, unregistered `DeferredUnregistered`).
+    async fn apply_inbound_lineage_record(
+        &self,
+        _ctx: &CallerContext,
+        _record: &crate::identity::lineage::WireLineageRecord,
+    ) -> StoreResult<crate::identity::lineage::InboundLineageOutcome> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "APPLY_INBOUND_LINEAGE_RECORD".to_string(),
+        })
+    }
+
     /// #10112 (C-F3 / Option B, R-1..R-14) — execute an armed guardian-quorum
     /// key recovery rebind (`recovery_preconditions` + single-tx DB commit +
     /// atomic anchor swap + seal advance).

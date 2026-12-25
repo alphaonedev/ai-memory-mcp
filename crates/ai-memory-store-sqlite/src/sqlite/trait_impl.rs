@@ -616,6 +616,23 @@ impl crate::store::MemoryStoreIdentity for SqliteStore {
         self.current_authoritative_key_impl(agent_id).await
     }
 
+    async fn list_lineage_records_since(
+        &self,
+        since: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<Vec<crate::identity::lineage::WireLineageRecord>> {
+        self.list_lineage_records_since_impl(since, limit).await
+    }
+
+    async fn apply_inbound_lineage_record(
+        &self,
+        _ctx: &CallerContext,
+        record: &crate::identity::lineage::WireLineageRecord,
+    ) -> StoreResult<crate::identity::lineage::InboundLineageOutcome> {
+        self.gate_record_stop()?;
+        self.apply_inbound_lineage_record_impl(record).await
+    }
+
     async fn recover_rebind(
         &self,
         _ctx: &CallerContext,
@@ -671,6 +688,19 @@ impl crate::store::MemoryStoreCoordination for SqliteStore {
     ) -> StoreResult<crate::actions::CasOutcome> {
         self.gate_record_stop()?;
         self.action_transition_cas_impl(_ctx, id, from, to, claimed_by, now)
+            .await
+    }
+
+    async fn action_transition_leased(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+        to: crate::models::ActionState,
+        claimed_by: Option<&str>,
+        now: i64,
+    ) -> StoreResult<crate::store::sal_workflows::LeasedTransitionOutcome> {
+        self.gate_record_stop()?;
+        self.action_transition_leased_impl(ctx, id, to, claimed_by, now)
             .await
     }
 
@@ -779,6 +809,14 @@ impl crate::store::MemoryStoreCoordination for SqliteStore {
     async fn lease_sweep_expired(&self, now: i64) -> StoreResult<usize> {
         self.gate_record_stop()?;
         self.lease_sweep_expired_impl(now).await
+    }
+
+    async fn lease_sweep_expired_requeued(
+        &self,
+        now: i64,
+    ) -> StoreResult<(usize, Vec<crate::store::sal_workflows::RequeuedLeaseAction>)> {
+        self.gate_record_stop()?;
+        self.lease_sweep_expired_requeued_impl(now).await
     }
 
     async fn sweep_pending_action_timeouts(

@@ -84,6 +84,23 @@ pub trait MemoryStoreCoordination: Send + Sync {
         })
     }
 
+    /// `#10830` (`DIST-P1-4`) — atomic single-transaction leased transition:
+    /// checks the live lease, authorizes `claimed_by` against `ctx`'s
+    /// principal + lease holder, reads the action state & namespace, and
+    /// applies the CAS in ONE transaction (closing the multi-tx TOCTOU race).
+    async fn action_transition_leased(
+        &self,
+        _ctx: &CallerContext,
+        _id: &str,
+        _to: crate::models::ActionState,
+        _claimed_by: Option<&str>,
+        _now: i64,
+    ) -> StoreResult<crate::sal_workflows::LeasedTransitionOutcome> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "ACTIONS".to_string(),
+        })
+    }
+
     /// #4024 — the federation receive path's CAS: apply `t` and durably
     /// record its operation identity `(action_id, nonce)` in ONE transaction,
     /// so the identity is recorded **iff** the transition applied. An identity
@@ -287,6 +304,17 @@ pub trait MemoryStoreCoordination: Send + Sync {
         Err(StoreError::UnsupportedCapability {
             capability: "LEASES".to_string(),
         })
+    }
+
+    /// `#10830` (`DIST-P1-4`) — audited lease-expiry reclaim returning both
+    /// the reclaimed count and the `#2419`-requeued `(action_id, namespace)`
+    /// list so callers can broadcast signed `ActionTransitionOp` updates.
+    async fn lease_sweep_expired_requeued(
+        &self,
+        now: i64,
+    ) -> StoreResult<(usize, Vec<crate::sal_workflows::RequeuedLeaseAction>)> {
+        let n = self.lease_sweep_expired(now).await?;
+        Ok((n, Vec::new()))
     }
 
     /// FBL-22 (v1.0.0) — sweep timed-out governance `pending_actions`: flip

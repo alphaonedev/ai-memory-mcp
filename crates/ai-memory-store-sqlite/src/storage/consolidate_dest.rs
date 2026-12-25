@@ -30,17 +30,19 @@ pub(super) static CONSOLIDATE_UPSERT_SQL: std::sync::LazyLock<String> = std::syn
         // APPEND-ONLY-SANCTIONED (#1823 G6 / #2948 / #7111) — the destination
         // overwrite is recorded by the SUPERSEDE leaf the caller emits.
         format!(
-        "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, confidence, source, access_count, created_at, updated_at, expires_at, metadata, confidence_source, cid, cid_genesis, encrypted_envelope, memory_kind)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?17, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?18)
+        "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, confidence, source, access_count, created_at, updated_at, expires_at, metadata, confidence_source, cid, cid_genesis, encrypted_envelope, memory_kind, citations)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?17, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?18, ?19)
          {conflict_target} DO UPDATE SET
             cid = memories.cid,
             cid_genesis = memories.cid_genesis,
             content = excluded.content,
+            {embedding_clear},
             encrypted_envelope = excluded.encrypted_envelope,
             tags = excluded.tags,
             priority = excluded.priority,
             confidence = excluded.confidence,
             memory_kind = excluded.memory_kind,
+            citations = excluded.citations,
             source = excluded.source,
             access_count = excluded.access_count,
             tier = CASE WHEN excluded.tier = 'long' THEN 'long'
@@ -52,28 +54,37 @@ pub(super) static CONSOLIDATE_UPSERT_SQL: std::sync::LazyLock<String> = std::syn
                                        COALESCE(memories.expires_at, excluded.expires_at)) END,
             updated_at = excluded.updated_at,
             version = memories.version + 1,
-            metadata = CASE WHEN {unstamped_owner}
-                THEN json_remove(json_patch(
-                    excluded.metadata,
-                    COALESCE(
-                        (SELECT json_group_object(key, value)
-                         FROM json_each(memories.metadata)
-                         WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')),
-                        '{{}}'
-                    )
-                ), '$.agent_id')
-                ELSE json_patch(
-                    excluded.metadata,
-                    COALESCE(
-                        (SELECT json_group_object(key, value)
-                         FROM json_each(memories.metadata)
-                         WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')),
-                        '{{}}'
-                    )
-                ) END
+            metadata = json_patch(
+                CASE WHEN {unstamped_owner}
+                    THEN json_remove(json_patch(
+                        excluded.metadata,
+                        COALESCE(
+                            (SELECT json_group_object(key, CASE WHEN type IN ('array', 'object') THEN json(value) ELSE value END)
+                             FROM json_each(memories.metadata)
+                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')),
+                            '{{}}'
+                        )
+                    ), '$.agent_id')
+                    ELSE json_patch(
+                        excluded.metadata,
+                        COALESCE(
+                            (SELECT json_group_object(key, CASE WHEN type IN ('array', 'object') THEN json(value) ELSE value END)
+                             FROM json_each(memories.metadata)
+                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')),
+                            '{{}}'
+                        )
+                    ) END,
+                COALESCE(
+                    (SELECT json_group_object(key, CASE WHEN type IN ('array', 'object') THEN json(value) ELSE value END)
+                     FROM json_each(excluded.metadata)
+                     WHERE key IN ('derived_from', 'consolidated_from_agents')),
+                    '{{}}'
+                )
+            )
          {merge_backstop}
          RETURNING id",
         conflict_target = crate::models::TITLE_SLOT_CONFLICT_TARGET,
+        embedding_clear = super::insert_sql::UPSERT_EMBEDDING_CLEAR,
         merge_backstop = crate::models::title_slot_merge_backstop("memories"),
         unstamped_owner = crate::identity::owner_stamp::sqlite_unstamped_predicate(
             crate::identity::owner_stamp::UPSERT_SURVIVING_METADATA_COL,
@@ -82,13 +93,22 @@ pub(super) static CONSOLIDATE_UPSERT_SQL: std::sync::LazyLock<String> = std::syn
     },
 );
 
+/// #10830 (`STD1-P1-2`) — live destination holder discovered during
+/// [`admit_destination`], so the consolidate funnel can archive its pre-image
+/// before overwrite and union its `derived_from` / `consolidated_from_agents`
+/// and `citations` with the incoming consolidation sources.
+pub(super) struct DestSlotPreimage {
+    pub(super) id: String,
+    pub(super) append_only_version: Option<i64>,
+}
+
 /// Title-slot admission for the consolidation summary, the sqlite twin of
 /// postgres `pg_title_slot_admission(.., Merge, ..)` (#3690 / #3695): a hidden
 /// holder of the summary's title refuses the consolidation typed and UNNAMED
 /// (empty id) BEFORE any source is touched. A tenant consolidate admits against
 /// the consolidator's own scope; a substrate one has no viewer. Returns the
-/// destination's pre-image `version` when the append-only spine is armed and a
-/// live holder exists (the SUPERSEDE leaf records it, #2948), else `None`.
+/// colliding live destination pre-image (if any), carrying its `id` and
+/// append-only `version`, else `None`.
 ///
 /// # Errors
 ///
@@ -100,7 +120,7 @@ pub(super) fn admit_destination(
     namespace: &str,
     new_id: &str,
     viewer: Option<&str>,
-) -> Result<Option<i64>> {
+) -> Result<Option<DestSlotPreimage>> {
     let slot_holder = title_slot_holder(conn, title, namespace, viewer)?;
     let facts = crate::visibility::TitleSlotFacts {
         holder: slot_holder.as_ref().map(|h| (h.id.clone(), h.admission)),
@@ -116,9 +136,8 @@ pub(super) fn admit_destination(
         }
         .into());
     }
-    Ok(if crate::config::append_only_enabled() {
-        slot_holder.as_ref().map(|h| h.version)
-    } else {
-        None
-    })
+    Ok(slot_holder.map(|h| DestSlotPreimage {
+        id: h.id,
+        append_only_version: crate::config::append_only_enabled().then_some(h.version),
+    }))
 }

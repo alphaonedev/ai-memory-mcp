@@ -659,8 +659,9 @@ pub use governance_enforce::{
 };
 use governance_enforce::{evaluate_level, ungoverned_namespace_decision};
 pub use identity_lineage::{
-    append_lineage_record, append_lineage_record_in_tx, append_recovery, current_authoritative_key,
-    enroll_lineage, lineage_head, lineage_witness_hashes, prepare_recovery_challenge, read_lineage,
+    append_lineage_record, append_lineage_record_in_tx, append_recovery,
+    apply_inbound_lineage_record, current_authoritative_key, enroll_lineage, lineage_head,
+    lineage_witness_hashes, prepare_recovery_challenge, read_lineage, read_lineage_since,
     verify_agent_lineage, verify_agent_lineage_with_policy,
 };
 pub use insert_core::{ConflictError, ConflictMode};

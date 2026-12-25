@@ -674,6 +674,22 @@ impl ai_memory_sal::MemoryStoreIdentity for PostgresStore {
         self.current_authoritative_key_inner(agent_id).await
     }
 
+    async fn list_lineage_records_since(
+        &self,
+        since: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<Vec<ai_memory_security::identity::lineage::WireLineageRecord>> {
+        self.list_lineage_records_since_inner(since, limit).await
+    }
+
+    async fn apply_inbound_lineage_record(
+        &self,
+        ctx: &CallerContext,
+        record: &ai_memory_security::identity::lineage::WireLineageRecord,
+    ) -> StoreResult<ai_memory_security::identity::lineage::InboundLineageOutcome> {
+        self.apply_inbound_lineage_record_inner(ctx, record).await
+    }
+
     async fn recover_rebind(
         &self,
         _ctx: &CallerContext,
@@ -726,6 +742,18 @@ impl ai_memory_sal::MemoryStoreCoordination for PostgresStore {
         now: i64,
     ) -> StoreResult<ai_memory_sal::sal_workflows::CasOutcome> {
         self.action_transition_cas_inner(_ctx, id, from, to, claimed_by, now)
+            .await
+    }
+
+    async fn action_transition_leased(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+        to: ai_memory_core::models::ActionState,
+        claimed_by: Option<&str>,
+        now: i64,
+    ) -> StoreResult<ai_memory_sal::sal_workflows::LeasedTransitionOutcome> {
+        self.action_transition_leased_inner(ctx, id, to, claimed_by, now)
             .await
     }
 
@@ -828,6 +856,16 @@ impl ai_memory_sal::MemoryStoreCoordination for PostgresStore {
 
     async fn lease_sweep_expired(&self, now: i64) -> StoreResult<usize> {
         self.lease_sweep_expired_inner(now).await
+    }
+
+    async fn lease_sweep_expired_requeued(
+        &self,
+        now: i64,
+    ) -> StoreResult<(
+        usize,
+        Vec<ai_memory_sal::sal_workflows::RequeuedLeaseAction>,
+    )> {
+        self.lease_sweep_expired_requeued_inner(now).await
     }
 
     async fn sweep_pending_action_timeouts(

@@ -68,6 +68,7 @@ use crate::identity::verify::SIGNATURE_LEN;
 
 mod check;
 mod record;
+mod wire;
 
 pub use check::{LineageCheck, LineageWalkOutcome, compute_lineage_check, pubkey_b64};
 pub use record::{
@@ -77,6 +78,7 @@ pub use record::{
     LINEAGE_REASON_ROTATION, LineageError, LineageReason, LineageRecord, VerifiedLineage,
     ZERO_PREV_HASH, verify_succession,
 };
+pub use wire::{InboundLineageOutcome, WireLineageRecord, sort_wire_lineage_records};
 
 /// Env flag (`AI_MEMORY_REQUIRE_IDENTITY_LINEAGE`) that flips the
 /// [`LineageCheck`] verdict to FAIL-CLOSED require-mode: with no

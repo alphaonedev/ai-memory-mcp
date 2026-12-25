@@ -307,6 +307,29 @@ impl SqliteStore {
         .await
     }
 
+    pub(super) async fn list_lineage_records_since_impl(
+        &self,
+        since: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<Vec<crate::identity::lineage::WireLineageRecord>> {
+        let since = since.map(str::to_string);
+        self.with_read(move |conn| {
+            db::read_lineage_since(conn, since.as_deref(), limit).map_err(box_err)
+        })
+        .await
+    }
+
+    pub(super) async fn apply_inbound_lineage_record_impl(
+        &self,
+        record: &crate::identity::lineage::WireLineageRecord,
+    ) -> StoreResult<crate::identity::lineage::InboundLineageOutcome> {
+        let record = record.clone();
+        self.with_write(move |conn| {
+            db::apply_inbound_lineage_record(conn, &record).map_err(box_err)
+        })
+        .await
+    }
+
     pub(super) async fn recover_rebind_impl(
         &self,
         _ctx: &CallerContext,

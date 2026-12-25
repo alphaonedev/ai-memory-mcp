@@ -1195,3 +1195,69 @@ fn perf_p0_2_backoff_exponential_progression_and_drain_predicate() {
         .should_continue_draining()
     );
 }
+
+#[test]
+fn dist_p1_3_restore_supersedes_rejects_far_future_local_restored_at() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-06-02T12:00:00+00:00")
+        .expect("now")
+        .with_timezone(&chrono::Utc);
+    let erasure_failed_at = "2026-06-02T11:00:00+00:00";
+    let tombstoned_at = Some("2026-06-02T11:00:00+00:00");
+    // Sane local restore after erasure supersedes.
+    assert!(super::erased::restore_supersedes_with_epoch(
+        "2026-06-02T11:30:00+00:00",
+        erasure_failed_at,
+        Some("2026-06-02T11:30:00+00:00"),
+        tombstoned_at,
+        now,
+    ));
+    // Far-future local_restored_at (> now + PULL_CURSOR_FUTURE_SKEW_SECS) must NOT supersede.
+    assert!(!super::erased::restore_supersedes_with_epoch(
+        "2026-06-02T11:30:00+00:00",
+        erasure_failed_at,
+        Some("2099-01-01T00:00:00+00:00"),
+        tombstoned_at,
+        now,
+    ));
+}
+
+#[test]
+fn nhi_p1_6_pull_lineage_capped_and_rejection_records_reputation_violation() {
+    let conn = crate::db::open(std::path::Path::new(":memory:")).expect("open");
+    let agent = "agent-pull-lineage-nit";
+    crate::db::register_agent(&conn, agent, "worker", &[]).expect("reg");
+    let kp = crate::identity::keypair::generate(agent).expect("kp");
+    let rec0 = crate::identity::lineage::LineageRecord::genesis(
+        agent,
+        &kp.public_base64(),
+        None,
+        "2026-06-01T00:00:00+00:00",
+    );
+    let sig0 = crate::identity::sign::sign_succession(&kp, &rec0.to_signable()).expect("sig");
+    let wire0 = crate::identity::lineage::WireLineageRecord::from_record(&rec0, &sig0, None);
+    let body = serde_json::json!({
+        "limit": 1,
+        "lineage_records": [wire0.clone(), wire0.clone(), wire0.clone()]
+    });
+    let extracted = crate::receive::helpers::extract_pulled_lineage_records(&body);
+    assert_eq!(
+        extracted.len(),
+        1,
+        "must cap pulled lineage to catchup_page_limit"
+    );
+
+    // Unanchored genesis is rejected and must record a ForgedSignature violation against peer.
+    let rep_peer = "peer-pull-lineage-nit-test";
+    let before = crate::peer_reputation::global_peer_reputation().violation_count_at(
+        rep_peer,
+        std::time::Instant::now(),
+        Duration::from_secs(3600),
+    );
+    let _ = crate::receive::helpers::apply_pulled_lineage_sqlite(&conn, rep_peer, &[&wire0], false);
+    let after = crate::peer_reputation::global_peer_reputation().violation_count_at(
+        rep_peer,
+        std::time::Instant::now(),
+        Duration::from_secs(3600),
+    );
+    assert_eq!(after, before + 1);
+}

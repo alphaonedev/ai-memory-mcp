@@ -427,7 +427,9 @@ pub fn admit_counted(
                 }
             }
             kept
-        } else if k == crate::receive_auth::lanes::LANE_FLEET_RECORD_STOPS {
+        } else if k == crate::receive_auth::lanes::LANE_FLEET_RECORD_STOPS
+            || k == crate::receive_auth::lanes::LANE_LINEAGE_RECORDS
+        {
             if matches!(scope, PeerOutboundScope::Deny) {
                 Vec::new()
             } else {

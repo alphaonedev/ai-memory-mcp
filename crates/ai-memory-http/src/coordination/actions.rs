@@ -277,7 +277,10 @@ async fn local_transition_via_db(
 }
 
 /// Postgres local write via the SAL trait. Same contract as
-/// [`local_transition_via_db`].
+/// [`local_transition_via_db`], fused into ONE database transaction (`#10830`
+/// `DIST-P1-4`: `leases FOR UPDATE` + `authorize_claimed_by` +
+/// `actions FOR UPDATE` + `UPDATE actions`) so a lease cannot expire and be
+/// re-acquired between the authorization read and the state transition.
 #[cfg(feature = "sal")]
 async fn local_transition_via_store(
     app: &AppState,
@@ -288,55 +291,45 @@ async fn local_transition_via_store(
     now: i64,
 ) -> Result<(crate::models::Action, crate::models::ActionState, String), Response> {
     let ctx = crate::store::CallerContext::for_agent(node_agent_id.to_string());
-    // #3360 — unconditional lease read + shared bind, byte-parity with the
-    // sqlite lane above so the two backends cannot drift on ownership.
-    let lease = match app.store.lease_get(&ctx, action_id).await {
-        Ok(l) => l,
-        Err(e) => return Err(crate::handlers::store_err_to_response(e)),
-    };
-    // #8759 — bound to the header-resolved principal (anonymous included),
-    // never to the body field.
-    if let Err(msg) = crate::actions::authorize_claimed_by(
-        claimed_by,
-        crate::coordination_guard::ActingPrincipal::Authenticated(node_agent_id),
-        lease.as_ref(),
-        now,
-        action_id,
-    ) {
-        return Err((StatusCode::FORBIDDEN, Json(json!({"error": msg}))).into_response());
-    }
-    let current = match app.store.action_get(&ctx, action_id).await {
-        Ok(Some(a)) => a,
-        Ok(None) => {
-            return Err(action_not_found(action_id));
+    match app
+        .store
+        .action_transition_leased(&ctx, action_id, to, claimed_by, now)
+        .await
+    {
+        Ok(crate::store::sal_workflows::LeasedTransitionOutcome::Applied {
+            action,
+            from_state,
+            namespace,
+        }) => Ok((action, from_state, namespace)),
+        Ok(crate::store::sal_workflows::LeasedTransitionOutcome::LeaseUnauthorized(msg)) => {
+            Err((StatusCode::FORBIDDEN, Json(json!({"error": msg}))).into_response())
+        }
+        Ok(crate::store::sal_workflows::LeasedTransitionOutcome::NotFound) => {
+            Err(action_not_found(action_id))
+        }
+        Ok(crate::store::sal_workflows::LeasedTransitionOutcome::Illegal { from, to }) => Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": crate::actions::illegal_transition_detail(from, to),
+                "from": from.as_str(),
+                "to": to.as_str(),
+            })),
+        )
+            .into_response()),
+        Err(crate::store::StoreError::Stopped { issued_by, scope }) => {
+            Err(crate::handlers::store_err_to_response(
+                crate::store::StoreError::Stopped { issued_by, scope },
+            ))
         }
         Err(e) => {
-            // #3707 — the driver text stays with the OPERATOR. Dropping it from
-            // the body without logging it would trade a leak for an
-            // undiagnosable 500, which is the #3708 mistake one plane over.
-            tracing::error!(error = %e, action_id, "action_get failed");
-            return Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": crate::handlers::errors::ACTION_GET_FAILED})),
-            )
-                .into_response());
-        }
-    };
-    let from_state = current.state;
-    let outcome = app
-        .store
-        .action_transition_cas(&ctx, action_id, from_state, to, claimed_by, now)
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, action_id, "action_transition failed");
-            (
+            tracing::error!(error = %e, action_id, "action_transition_leased failed");
+            Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error": crate::handlers::errors::ACTION_TRANSITION_FAILED})),
             )
-                .into_response()
-        })?;
-    let updated = map_cas_outcome(outcome, action_id)?;
-    Ok((updated, from_state, current.namespace))
+                .into_response())
+        }
+    }
 }
 
 /// Build the broadcast [`ActionTransitionOp`], signing it with the daemon's

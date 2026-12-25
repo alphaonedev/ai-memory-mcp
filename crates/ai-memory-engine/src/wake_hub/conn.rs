@@ -354,6 +354,13 @@ impl Conn {
     }
 
     /// Install a verified session.
+    ///
+    /// `#10830` (`DIST-P1-2`) — `Kind::Welcome` and all drained pending wakes
+    /// are enqueued into `self.handle` BEFORE `router.register(...)` exposes
+    /// the handle to concurrent senders, so live wakes can never overtake
+    /// `Kind::Welcome` on the wire. Any displaced session with unread queued
+    /// frames sets `welcome.lagged = true` so the replacement session knows
+    /// frames may have been lost on the displaced socket and triggers catch-up.
     fn admit(&mut self, verified: VerifiedAgent, topics: &[String]) -> bool {
         let agent = verified.agent_id.clone();
         if !self.state.router.subscribe(&agent, topics) {
@@ -367,65 +374,77 @@ impl Conn {
             const M_WHC_04: &str = "wake-hub: offline-coalescing table is full; this session gets no pending set (wakes while offline degrade to the backstop poll)";
             tracing::warn!(agent = %agent, "{M_WHC_04}");
         }
-        if let Some(prior) = self
-            .state
-            .router
-            .register(&agent, self.session, self.handle.clone())
-        {
-            // #3640 — the topic index is keyed by agent id, not session, and
-            // the displaced session's own `unsubscribe_all` cleanup is skipped
-            // (its `unregister` no longer matches this route). Reset the index
-            // to exactly THIS session's revalidated `subscribed` so a topic the
-            // displaced session added at runtime cannot leak in and escape the
-            // #3505 revalidation.
-            self.state
-                .router
-                .reset_subscriptions(&agent, &self.subscribed);
-            // A second hello for the same agent id wins; the older session is
-            // told why and closed rather than left silently blackholed.
-            if let Ok(b) = Frame::new(
-                Kind::Error,
-                self.state.cfg.hub_id.clone(),
-                agent.clone(),
-                encode_error(ErrorCode::Replaced, "session replaced"),
-            )
-            .encode()
-            {
-                let _ = prior.handle.try_enqueue(b);
-            }
-            prior.handle.request_close();
-            const M_WHC_05: &str = "wake-hub: session replaced";
-            tracing::info!(agent = %agent, replaced = prior.session, by = self.session, "{M_WHC_05}");
-        }
 
-        let pending = self.state.router.take_pending(&agent);
-        let welcome = WelcomePayload {
-            session: self.session,
-            pending_count: pending.count(),
-            pending_ids: u32::try_from(pending.ids().len()).unwrap_or(u32::MAX),
-            lagged: pending.lagged(),
-            reconnect_base_ms: self.state.cfg.reconnect_base_ms,
-            reconnect_jitter_ms: self.state.cfg.reconnect_jitter_ms,
-        };
+        // #10830 (`DIST-P1-2`) — atomically detach any existing session, drain
+        // coalesced pending wakes, enqueue `Kind::Welcome` + replayed pending
+        // frames, and publish the new route under the single route shard lock
+        // so neither live wakes nor concurrent displacements can race between
+        // `Welcome` and route registration.
         self.agent = Some(verified);
-        if !self.send(Kind::Welcome, agent.clone(), welcome.encode()) {
-            return false;
+        let (admitted, prior) = self.state.router.admit_session(
+            &agent,
+            self.session,
+            self.handle.clone(),
+            |pending, displaced_had_queued| {
+                let welcome = WelcomePayload {
+                    session: self.session,
+                    pending_count: pending.count(),
+                    pending_ids: u32::try_from(pending.ids().len()).unwrap_or(u32::MAX),
+                    lagged: pending.lagged() || displaced_had_queued,
+                    reconnect_base_ms: self.state.cfg.reconnect_base_ms,
+                    reconnect_jitter_ms: self.state.cfg.reconnect_jitter_ms,
+                };
+                if !self.send(Kind::Welcome, agent.clone(), welcome.encode()) {
+                    return false;
+                }
+                for id in pending.ids() {
+                    let meta = WakeMeta {
+                        inbox_row_id: id.clone(),
+                        ..WakeMeta::default()
+                    };
+                    let Ok(payload) = meta.encode() else { continue };
+                    if !self.send(Kind::Wake, agent.clone(), payload) {
+                        break;
+                    }
+                }
+                true
+            },
+        );
+        if let Some(prior) = prior {
+            self.finish_displace(&agent, prior);
         }
-        // Replay the coalesced ids as wakes. Best-effort: the welcome already
-        // carried the authoritative count and the `lagged` marker, so a full
-        // queue costs a hint, never a fact.
-        for id in pending.ids() {
-            let meta = WakeMeta {
-                inbox_row_id: id.clone(),
-                ..WakeMeta::default()
-            };
-            let Ok(payload) = meta.encode() else { continue };
-            if !self.send(Kind::Wake, agent.clone(), payload) {
-                break;
-            }
+        if !admitted {
+            return false;
         }
         tracing::info!(session = self.session, agent = %agent, "wake-hub: session established");
         true
+    }
+
+    fn finish_displace(&self, agent: &str, prior: super::routing::Displaced) {
+        // #3640 — the topic index is keyed by agent id, not session, and the
+        // displaced session's own `unsubscribe_all` cleanup is skipped (its
+        // `unregister` no longer matches this route). Reset the index to
+        // exactly THIS session's revalidated `subscribed` so a topic the
+        // displaced session added at runtime cannot leak in and escape the
+        // #3505 revalidation.
+        self.state
+            .router
+            .reset_subscriptions(agent, &self.subscribed);
+        // A second hello for the same agent id wins; the older session is
+        // told why and closed rather than left silently blackholed.
+        if let Ok(b) = Frame::new(
+            Kind::Error,
+            self.state.cfg.hub_id.clone(),
+            agent.to_string(),
+            encode_error(ErrorCode::Replaced, "session replaced"),
+        )
+        .encode()
+        {
+            let _ = prior.handle.try_enqueue(b);
+        }
+        prior.handle.request_close();
+        const M_WHC_05: &str = "wake-hub: session replaced";
+        tracing::info!(agent = %agent, replaced = prior.session, by = self.session, "{M_WHC_05}");
     }
 
     /// Authenticated frame dispatch.

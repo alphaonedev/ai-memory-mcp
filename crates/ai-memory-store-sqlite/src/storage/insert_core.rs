@@ -60,8 +60,11 @@ pub(super) fn insert_inner(
     let mem = projected.as_ref().unwrap_or(mem);
 
     let tags_json = serde_json::to_string(&mem.tags)?;
-    let stamped_metadata =
+    let mut stamped_metadata =
         version_vector_10397::derive_insert_metadata(conn, mem, vv_mode, conflict_arm)?;
+    // #10830 (`DIST-P1-3`) — `_local_restored_at` is stamped exclusively by
+    // local `restore_archived*`; never accept a caller-supplied value on insert.
+    crate::models::crdt_merge::strip_caller_local_restored_at(&mut stamped_metadata);
     let metadata_json = serde_json::to_string(&stamped_metadata)?;
     // v0.7.0 Form 4 — encode citations/source_span to JSON for the
     // schema v38 TEXT columns. citations always lands as a JSON array

@@ -169,8 +169,64 @@ fn resolutions_match(local: &Checkpoint, incoming: &Checkpoint) -> bool {
         && local.resolution == incoming.resolution
 }
 
-/// First-resolution-wins disposition comparing an incoming resolution against
-/// the locally committed checkpoint (#3075).
+fn hash_len_bytes(hasher: &mut Sha256, bytes: &[u8]) {
+    hasher.update((bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+}
+
+fn hash_opt_str(hasher: &mut Sha256, value: Option<&str>) {
+    match value {
+        None => hasher.update([0u8]),
+        Some(s) => {
+            hasher.update([1u8]);
+            hash_len_bytes(hasher, s.as_bytes());
+        }
+    }
+}
+
+/// `#10830` (`DIST-P1-4`) — deterministic presence-tagged, length-prefixed
+/// digest for commutative checkpoint conflict resolution: earliest `resolved_at`
+/// wins (`None` sorts last as `i64::MAX`), tie-broken deterministically by
+/// `(resolved_by, resolution, state, sha256(canonical fields))` so every node
+/// in a federated mesh converges to the EXACT SAME checkpoint verdict regardless
+/// of delivery order (eliminating 3-replica divergence under concurrent resolution).
+fn checkpoint_resolution_digest(cp: &Checkpoint) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hash_len_bytes(&mut hasher, cp.state.as_str().as_bytes());
+    hash_opt_str(&mut hasher, cp.resolved_by.as_deref());
+    hash_opt_str(&mut hasher, cp.resolution.as_deref());
+    hash_opt_str(&mut hasher, cp.resolution_note.as_deref());
+    hash_len_bytes(&mut hasher, &cp.resolver_pubkey);
+    hash_len_bytes(&mut hasher, &cp.signature);
+    hasher.finalize().into()
+}
+
+/// Returns `true` when `incoming` strictly beats `local` in the commutative
+/// total order for already-resolved checkpoints (`#10830` `DIST-P1-4`).
+#[must_use]
+pub fn checkpoint_resolution_beats(incoming: &Checkpoint, local: &Checkpoint) -> bool {
+    if resolutions_match(local, incoming) && local.resolved_at == incoming.resolved_at {
+        return false;
+    }
+    let inc_key = (
+        incoming.resolved_at.unwrap_or(i64::MAX),
+        incoming.resolved_by.as_deref(),
+        incoming.resolution.as_deref(),
+        incoming.state.as_str(),
+        checkpoint_resolution_digest(incoming),
+    );
+    let loc_key = (
+        local.resolved_at.unwrap_or(i64::MAX),
+        local.resolved_by.as_deref(),
+        local.resolution.as_deref(),
+        local.state.as_str(),
+        checkpoint_resolution_digest(local),
+    );
+    inc_key < loc_key
+}
+
+/// Disposition comparing an incoming resolution against the locally committed
+/// checkpoint (#3075 / #10830 `DIST-P1-4`).
 #[must_use]
 pub fn classify_against_local(
     local: &Checkpoint,
@@ -181,6 +237,38 @@ pub fn classify_against_local(
     } else {
         InboundResolutionOutcome::Conflict
     }
+}
+
+/// `#10830` (`DIST-P1-4`) — outcome of an atomic single-transaction leased
+/// action transition (fuses `lease_get` + `authorize_claimed_by` + `action_get`
+/// + `action_transition_cas` so a lease cannot expire and be re-acquired
+/// between the lease check and the state mutation).
+#[derive(Debug, Clone)]
+pub enum LeasedTransitionOutcome {
+    /// Transition applied atomically; carries `(updated_action, from_state, namespace)`.
+    Applied {
+        action: crate::models::Action,
+        from_state: crate::models::ActionState,
+        namespace: String,
+    },
+    /// Caller is not authorized against the live lease holder (HTTP 403).
+    LeaseUnauthorized(String),
+    /// Action does not exist (HTTP 404).
+    NotFound,
+    /// Transition edge is illegal from the locked current state (HTTP 409).
+    Illegal {
+        from: crate::models::ActionState,
+        to: crate::models::ActionState,
+    },
+}
+
+/// `#10830` (`DIST-P1-4`) — one action requeued `claimed -> pending` by a
+/// lease-expiry sweep (`#2419`), carrying `(action_id, namespace)` so the
+/// caller can broadcast a signed `ActionTransitionOp` to federation peers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequeuedLeaseAction {
+    pub action_id: String,
+    pub namespace: String,
 }
 
 // ---- Checkpoint, routine, and signal Ed25519 signing/verify helpers --------
@@ -636,4 +724,47 @@ pub fn evaluate_link_permission(
             reason: format!("ask deferred to storage layer ({prompt})"),
         }),
     }
+}
+
+/// `#3009` / `#3360` / `#8759` / `#10830` (`DIST-P1-4`) — backend-shared
+/// authorization check binding `claimed_by` to the authenticated principal and
+/// any live lease holder inside a single DB transaction.
+///
+/// # Errors
+/// Returns a human-readable refusal message when `claimed_by` is malformed,
+/// disagrees with the acting principal, or violates a live lease.
+pub fn authorize_claimed_by(
+    claimed_by: Option<&str>,
+    principal: crate::coordination_guard::ActingPrincipal<'_>,
+    lease: Option<&crate::models::Lease>,
+    now: i64,
+    action_id: &str,
+) -> Result<(), String> {
+    let live_holder = lease
+        .filter(|l| l.expires_at > now)
+        .map(|l| l.holder.as_str());
+    let Some(claimed_by) = claimed_by else {
+        return match live_holder {
+            Some(holder) => Err(format!(
+                "action {action_id} is held by lease holder '{holder}': a transition on a leased \
+                 action must supply claimed_by matching the holder"
+            )),
+            None => Ok(()),
+        };
+    };
+    crate::validate::validate_agent_id(claimed_by).map_err(|e| e.to_string())?;
+    crate::coordination_guard::bind_claimed_identity(
+        crate::models::mcp_names::CLAIMED_BY,
+        claimed_by,
+        principal,
+        crate::coordination_guard::TRANSITION_ACTION_OP,
+    )?;
+    if let Some(holder) = live_holder
+        && holder != claimed_by
+    {
+        return Err(format!(
+            "claimed_by '{claimed_by}' is not the live lease holder '{holder}' on action {action_id}"
+        ));
+    }
+    Ok(())
 }

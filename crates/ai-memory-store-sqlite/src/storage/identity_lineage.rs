@@ -2,6 +2,26 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use rusqlite::OptionalExtension as _;
+
+/// Typed validation/chain/crypto refusal emitted by [`append_lineage_record_in_tx`]
+/// so [`apply_inbound_lineage_record`] classifies validation refusals as
+/// [`InboundLineageOutcome::Rejected`] while propagating storage and record-stop
+/// errors as `Err` (matching Postgres `StoreError::InvalidInput` parity).
+#[derive(Debug)]
+struct LineageValidationError(String);
+
+impl std::fmt::Display for LineageValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for LineageValidationError {}
+
+fn lineage_validation_err(msg: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(LineageValidationError(msg.into()))
+}
 
 /// Append one signed lineage record ATOMICALLY (#1828 G13, C4/C5).
 ///
@@ -52,63 +72,67 @@ pub fn append_lineage_record_in_tx(
     use crate::identity::lineage::{LineageReason, RecoveryPolicy, verify_succession};
 
     if record.agent_id != agent_id {
-        anyhow::bail!(
+        return Err(lineage_validation_err(format!(
             "lineage record agent_id '{}' does not match '{agent_id}'",
             record.agent_id
-        );
+        )));
     }
     record
         .custody_class
         .ensure_oss_mintable()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    // #10141: chain-consistency pre-flight runs INSIDE the open WriteTxn so
+        .map_err(|e| lineage_validation_err(format!("{e}")))?;
+    // #10141 + #10830 (`NHI-P1-6`): chain-consistency, genesis self-anchoring,
+    // and monotonic `not_before` pre-flight run INSIDE the open WriteTxn so
     // two racing writers serialize on the SQLite write lock before reading head.
     let head = lineage_head(conn, agent_id)?;
-    match (&head, record.reason) {
-        (None, LineageReason::Genesis) => {}
-        (None, _) => {
-            anyhow::bail!("no lineage enrolled for '{agent_id}' — enroll a genesis record first")
-        }
-        (Some(_), LineageReason::Genesis) => anyhow::bail!(
-            "lineage for '{agent_id}' already has a genesis record — append a rotation instead"
-        ),
-        (Some((head_rec, _)), _) => {
-            if record.epoch != head_rec.epoch + 1 {
-                anyhow::bail!(
-                    "lineage epoch {} does not succeed the head epoch {} for '{agent_id}' — {SUCCESSION_ERR_NOT_HEAD}",
-                    record.epoch,
-                    head_rec.epoch
-                );
-            }
-            if record.predecessor_pubkey_b64 != head_rec.successor_pubkey_b64 {
-                anyhow::bail!(
-                    "lineage record predecessor is not the current head key for '{agent_id}' — {SUCCESSION_ERR_NOT_HEAD}"
-                );
-            }
-            if record.prev_record_hash != head_rec.record_hash()? {
-                anyhow::bail!(
-                    "lineage record prev_record_hash does not link to the head record \
-                     for '{agent_id}'"
-                );
-            }
-        }
-    }
+    crate::store::sal_attest::validate_lineage_record_against_head(
+        agent_id,
+        record,
+        head.as_ref().map(|(h, _)| h),
+    )
+    .map_err(lineage_validation_err)?;
     if record.reason == LineageReason::Recovery {
         let policy = RecoveryPolicy::from_env().ok_or_else(|| {
-            anyhow::anyhow!(
+            lineage_validation_err(
                 "cannot mint a recovery record — no recovery guardians enrolled \
-                 (set AI_MEMORY_RECOVERY_GUARDIAN_PUBKEYS)"
+                 (set AI_MEMORY_RECOVERY_GUARDIAN_PUBKEYS)",
             )
         })?;
+        // #10112 R-2 + #10830 (`NHI-P1-6`): committed-quorum parity with PG —
+        // verify the prior lineage chain and refuse any recovery record whose
+        // `(guardian_set_id, recovery_threshold)` drifts from the committed quorum.
+        let verified = recovery_rebind::verify_agent_lineage_for_recovery(conn, agent_id, &policy)?
+            .map_err(|e| {
+                lineage_validation_err(format!("lineage recovery chain verification failed: {e}"))
+            })?;
+        let (committed_gid, committed_thr) =
+            recovery_rebind::resolve_committed_quorum(&verified, &policy)
+                .map_err(|e| lineage_validation_err(format!("{e:#}")))?;
+        if record.guardian_set_id.as_deref() != Some(committed_gid.as_slice())
+            || record.recovery_threshold != Some(committed_thr)
+        {
+            return Err(lineage_validation_err(
+                crate::store::sal_attest::REFUSE_RECOVERY_QUORUM_DRIFT,
+            ));
+        }
         crate::identity::lineage::verify_recovery_record(record, signature, &policy).map_err(
-            |e| anyhow::anyhow!("refusing to persist unverifiable recovery record: {e}"),
+            |e| {
+                lineage_validation_err(format!(
+                    "refusing to persist unverifiable recovery record: {e}"
+                ))
+            },
         )?;
     } else {
         let predecessor =
             crate::identity::keypair::decode_public_base64(&record.predecessor_pubkey_b64)
-                .context("decoding lineage predecessor pubkey")?;
-        verify_succession(record, signature, &predecessor)
-            .map_err(|e| anyhow::anyhow!("refusing to persist unverifiable lineage record: {e}"))?;
+                .map_err(|e| {
+                    lineage_validation_err(format!("decoding lineage predecessor pubkey: {e:#}"))
+                })?;
+        verify_succession(record, signature, &predecessor).map_err(|e| {
+            lineage_validation_err(format!(
+                "refusing to persist unverifiable lineage record: {e}"
+            ))
+        })?;
     }
 
     let record_bytes = record.canonical_bytes()?;
@@ -123,16 +147,18 @@ pub fn append_lineage_record_in_tx(
             agent_id,
             &record.predecessor_pubkey_b64,
             &record.successor_pubkey_b64,
-        )?
+        )
     } else {
         crate::identity::pubkey_bind::PossessionProof::from_verified_lineage_succession(
             agent_id,
             &record.predecessor_pubkey_b64,
             &record.successor_pubkey_b64,
-        )?
-    };
+        )
+    }
+    .map_err(|e| lineage_validation_err(format!("lineage binding proof error: {e}")))?;
     let successor_pubkey =
-        crate::identity::keypair::canonical_public_base64(&record.successor_pubkey_b64)?;
+        crate::identity::keypair::canonical_public_base64(&record.successor_pubkey_b64)
+            .map_err(|e| lineage_validation_err(format!("canonicalize successor pubkey: {e}")))?;
     let _sync = bind_agent_pubkey_no_tx(conn, agent_id, &successor_pubkey, &proof)?;
     // NHI-P0-2 (#10830) — stamp `revoked_at` + `compromised_from` on the
     // predecessor's `agent_pubkey_history` row in the same atomic transaction
@@ -454,4 +480,232 @@ pub fn append_recovery(
     let quorum_blob = crate::identity::lineage::encode_recovery_quorum(quorum)?;
     append_lineage_record(conn, agent_id, &record, &quorum_blob)?;
     Ok(record)
+}
+
+/// `#10830` (`NHI-P1-6`) — read signed `agent_lineage` records created at or
+/// after `since` (or all records when `since` is `None`), ordered by
+/// `(agent_id ASC, epoch ASC)` and capped at `limit`.
+///
+/// # Errors
+/// SQL query failure or an unknown stored `reason` / `custody_class` slug.
+pub fn read_lineage_since(
+    conn: &Connection,
+    since: Option<&str>,
+    limit: usize,
+) -> Result<Vec<crate::identity::lineage::WireLineageRecord>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let table_exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+             WHERE type = 'table' AND name = 'agent_lineage')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    if !table_exists {
+        return Ok(Vec::new());
+    }
+    let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT agent_id, epoch, reason, predecessor_pubkey, successor_pubkey, \
+                    recovery_pubkey, not_before, prev_record_hash, signature, \
+                    custody_class, suspected_compromise_from_seq, \
+                    guardian_set_id, recovery_threshold, created_at \
+             FROM agent_lineage \
+             WHERE (?1 IS NULL OR created_at >= ?1) \
+             ORDER BY agent_id ASC, epoch ASC \
+             LIMIT ?2",
+        )
+        .context("read_lineage_since: prepare")?;
+    let rows = stmt
+        .query_map(params![since, limit_i64], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, Vec<u8>>(7)?,
+                row.get::<_, Vec<u8>>(8)?,
+                row.get::<_, Option<String>>(9)?,
+                row.get::<_, Option<i64>>(10)?,
+                row.get::<_, Option<Vec<u8>>>(11)?,
+                row.get::<_, Option<i64>>(12)?,
+                row.get::<_, Option<String>>(13)?,
+            ))
+        })
+        .context("read_lineage_since: query")?;
+
+    let mut out = Vec::new();
+    for row in rows {
+        let (
+            aid,
+            epoch,
+            reason,
+            pred,
+            succ,
+            recovery,
+            not_before,
+            prev_hash,
+            sig,
+            custody,
+            from_seq,
+            guardian_set_id,
+            recovery_threshold,
+            created_at,
+        ) = row.context("read_lineage_since: row decode")?;
+        let reason =
+            crate::identity::lineage::LineageReason::from_str(&reason).with_context(|| {
+                format!("invalid stored lineage reason '{reason}' for agent '{aid}'")
+            })?;
+        let custody_class = crate::identity::lineage::CustodyClass::from_stored(custody.as_deref())
+            .with_context(|| {
+                format!(
+                    "invalid stored lineage custody_class '{}' for agent '{aid}'",
+                    custody.as_deref().unwrap_or("")
+                )
+            })?;
+        let record = crate::identity::lineage::LineageRecord {
+            agent_id: aid,
+            epoch: u64::try_from(epoch).context("negative lineage epoch")?,
+            reason,
+            predecessor_pubkey_b64: pred,
+            successor_pubkey_b64: succ,
+            recovery_pubkey_b64: recovery,
+            not_before,
+            prev_record_hash: prev_hash,
+            custody_class,
+            suspected_compromise_from_seq: from_seq.map(|s| u64::try_from(s).unwrap_or(0)),
+            guardian_set_id,
+            recovery_threshold: recovery_threshold.map(|m| u64::try_from(m).unwrap_or(0)),
+        };
+        out.push(crate::identity::lineage::WireLineageRecord::from_record(
+            &record, &sig, created_at,
+        ));
+    }
+    Ok(out)
+}
+
+/// `#10830` (`NHI-P1-6`) — verify and apply one federated signed
+/// `agent_lineage` record on SQLite.
+///
+/// Enforces:
+/// 1. Structural & cryptographic validation (`WireLineageRecord::to_record`,
+///    `validate_agent_id`, predecessor/guardian signature via `append_lineage_record`).
+/// 2. Replay safety: an identical `(record, signature)` already at
+///    `(agent_id, epoch)` returns [`InboundLineageOutcome::Noop`].
+/// 3. Anti-equivocation: a differing record or signature at an existing epoch
+///    returns [`InboundLineageOutcome::Rejected`].
+/// 4. Genesis anti-takeover: a federated genesis must agree with any locally
+///    bound `_agents` pubkey AND any on-disk enrolled peer key.
+/// 5. Unregistered deferral: if `_agents` has no registration row for
+///    `agent_id` yet, returns [`InboundLineageOutcome::DeferredUnregistered`]
+///    so the push/pull handler can retry after `memories[]` lands.
+///
+/// # Errors
+/// Propagates record-stop or underlying storage I/O failures.
+pub fn apply_inbound_lineage_record(
+    conn: &Connection,
+    wire: &crate::identity::lineage::WireLineageRecord,
+) -> Result<crate::identity::lineage::InboundLineageOutcome> {
+    use crate::identity::lineage::{InboundLineageOutcome, LineageReason};
+
+    crate::storage::record_stop::gate_storage_conn(conn)?;
+    let (record, signature) = match wire.to_record() {
+        Ok(v) => v,
+        Err(e) => return Ok(InboundLineageOutcome::Rejected(e.to_string())),
+    };
+    if let Err(e) = crate::validate::validate_agent_id(&record.agent_id) {
+        return Ok(InboundLineageOutcome::Rejected(format!(
+            "invalid lineage agent_id: {e}"
+        )));
+    }
+    let existing = read_lineage(conn, &record.agent_id)?;
+    if let Some((existing_rec, existing_sig)) =
+        existing.iter().find(|(rec, _)| rec.epoch == record.epoch)
+    {
+        if *existing_rec == record && *existing_sig == signature {
+            return Ok(InboundLineageOutcome::Noop);
+        }
+        return Ok(InboundLineageOutcome::Rejected(format!(
+            "equivocating lineage record for '{}' at epoch {}",
+            record.agent_id, record.epoch
+        )));
+    }
+    let title = crate::models::agent_registration_title(&record.agent_id);
+    let agent_row: Option<Option<String>> = conn
+        .query_row(
+            "SELECT json_extract(metadata, '$.agent_pubkey') FROM memories \
+             WHERE namespace = ?1 AND title = ?2",
+            params![crate::models::AGENTS_NAMESPACE, &title],
+            |row| row.get(0),
+        )
+        .optional()
+        .context("apply_inbound_lineage_record: probe _agents row")?;
+    let Some(bound_pubkey) = agent_row else {
+        return Ok(InboundLineageOutcome::DeferredUnregistered);
+    };
+    if record.reason == LineageReason::Genesis {
+        let succ_vk =
+            match crate::identity::keypair::decode_public_base64(&record.successor_pubkey_b64) {
+                Ok(vk) => vk,
+                Err(e) => {
+                    return Ok(InboundLineageOutcome::Rejected(format!(
+                        "invalid genesis successor pubkey: {e}"
+                    )));
+                }
+            };
+        let mut anchored = false;
+        if let Some(bound_b64) = bound_pubkey.as_deref() {
+            match crate::identity::keypair::decode_public_base64(bound_b64) {
+                Ok(bound_vk) if bound_vk.to_bytes() != succ_vk.to_bytes() => {
+                    return Ok(InboundLineageOutcome::Rejected(format!(
+                        "federated genesis for '{}' does not match locally bound agent_pubkey",
+                        record.agent_id
+                    )));
+                }
+                Err(e) => {
+                    return Ok(InboundLineageOutcome::Rejected(format!(
+                        "locally bound agent_pubkey for '{}' is undecodable: {e}",
+                        record.agent_id
+                    )));
+                }
+                Ok(_) => {
+                    anchored = true;
+                }
+            }
+        }
+        if let Some(enrolled_vk) = crate::identity::verify::lookup_peer_public_key(&record.agent_id)
+        {
+            if enrolled_vk.to_bytes() != succ_vk.to_bytes() {
+                return Ok(InboundLineageOutcome::Rejected(format!(
+                    "federated genesis for '{}' does not match enrolled peer public key",
+                    record.agent_id
+                )));
+            }
+            anchored = true;
+        }
+        // #10830 (`NHI-P1-6` / `#3464`) — never allow unanchored TOFU genesis
+        // over federation: either a locally bound `agent_pubkey` OR an on-disk
+        // enrolled peer public key MUST anchor the genesis key.
+        if !anchored {
+            return Ok(InboundLineageOutcome::Rejected(format!(
+                "federated genesis for '{}' refused: no local trust anchor \
+                 (neither bound agent_pubkey nor enrolled peer public key)",
+                record.agent_id
+            )));
+        }
+    }
+    match append_lineage_record(conn, &record.agent_id, &record, &signature) {
+        Ok(()) => Ok(InboundLineageOutcome::Applied),
+        Err(e) if e.downcast_ref::<LineageValidationError>().is_some() => {
+            Ok(InboundLineageOutcome::Rejected(format!("{e:#}")))
+        }
+        Err(e) => Err(e),
+    }
 }

@@ -69,17 +69,20 @@ use crate::handlers::AppState;
 use crate::handlers::StorageBackend;
 #[cfg(feature = "sal")]
 use crate::handlers::federation_signing_check::sync_push_via_store;
-use crate::handlers::federation_signing_check::verify_signature_or_reject;
+use crate::handlers::federation_signing_check::{
+    GetSignatureOutcome, verify_push_signature_or_reject,
+};
 
 use self::auth_gates::{
     attestation_refusal_response, refuse_if_record_stopped, refuse_if_stale_policy,
 };
 use self::pending_scope::spawn_deferred_embedding_refresh;
 use self::push_coordination::apply_inbound_coordination;
-use self::push_memories::apply_inbound_memories;
+use self::push_memories::{PushMemoryHalt, apply_inbound_memories};
 use self::push_mutations::apply_inbound_mutations;
 use self::push_types::{
     CoordinationLanes, MemoryLanes, MutationLanes, SyncPushApplyContext, SyncPushCounters,
+    apply_inbound_lineage_records_sqlite,
 };
 
 /// v0.7.0 Wave-3 Continuation 2 — postgres-backed federation push.
@@ -173,7 +176,7 @@ async fn sync_push_write(
         }
     }
     // v0.7.0 #922 — chained nonce-freshness check after signature verifies.
-    if let Some(rejection) = verify_signature_or_reject(
+    let sig_outcome = match verify_push_signature_or_reject(
         &headers,
         &body_bytes,
         peer_header_owned.as_deref(),
@@ -181,8 +184,20 @@ async fn sync_push_write(
     )
     .await
     {
-        return rejection;
-    }
+        Ok(outcome) => outcome,
+        Err(rejection) => return rejection,
+    };
+    // #10830 (`STD2-NHI-P1-7`) — anti-eclipse: only a cryptographically
+    // authenticated peer (verified Ed25519 push signature or operator-bound
+    // mTLS client certificate) may have reputation violations attributed to it.
+    let authenticated_peer: Option<String> = match sig_outcome {
+        GetSignatureOutcome::Verified => peer_header_owned.clone(),
+        _ => cert_peer
+            .as_ref()
+            .and_then(|e| e.0.0.as_deref())
+            .filter(|bound| peer_header_owned.as_deref().is_none_or(|hdr| hdr == *bound))
+            .map(str::to_string),
+    };
 
     // Deserialise the body now that the signature has been verified.
     let mut body: SyncPushBody = match serde_json::from_slice(&body_bytes) {
@@ -264,7 +279,7 @@ async fn sync_push_write(
     // note in the response envelope).
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
-        return sync_push_via_store(app, headers, body).await;
+        return sync_push_via_store(app, headers, body, authenticated_peer).await;
     }
 
     if let Err(e) = validate::validate_agent_id(&body.sender_agent_id) {
@@ -444,6 +459,18 @@ async fn sync_push_write(
             Json(json!({
                 "error": format!(
                     "sync_push limited to {} rewind_intents per request",
+                    app.max_page_size
+                )
+            })),
+        )
+            .into_response();
+    }
+    if body.lineage_records.len() > app.max_page_size {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": format!(
+                    "sync_push limited to {} lineage_records per request",
                     app.max_page_size
                 )
             })),
@@ -747,6 +774,7 @@ async fn sync_push_write(
         app: &app,
         body: &body,
         peer_header_owned: peer_header_owned.as_deref(),
+        authenticated_peer: authenticated_peer.as_deref(),
         attest_cfg: &attest_cfg,
         local_agent_id: &local_agent_id,
         require_push_ns_scope,
@@ -755,22 +783,29 @@ async fn sync_push_write(
         db_path: &lock.1,
     };
     let mut counters = SyncPushCounters::default();
+    // #10830 (`NHI-P1-6`) — apply signed `lineage_records[]` BEFORE `memories[]`
+    // so rotated agent keys are bound before verifying `memories[]` in the same
+    // push; retry any `DeferredUnregistered` records once after `memories[]`.
+    let sorted_lineage = crate::identity::lineage::sort_wire_lineage_records(&body.lineage_records);
+    let deferred_lineage = apply_inbound_lineage_records_sqlite(
+        &lock.0,
+        authenticated_peer.as_deref(),
+        &sorted_lineage,
+        body.dry_run,
+        &mut counters,
+        true,
+    );
     let memory_lanes = MemoryLanes {
         memories: &body.memories,
         embeddings: &body.embeddings,
     };
-    let mut first_quota_refusal =
+    let mut halt_refusal =
         apply_inbound_memories(&lock.0, &apply_ctx, &memory_lanes, &mut counters);
-    // v0.7.0 S6-M2 — quota refusal short-circuit. The first refusal in
-    // the loop produces a 429 with X-Quota-Reset-At so callers back off
-    // (matches the HTTP POST store refusal envelope from F7 / #639).
-    if let Some(q) = first_quota_refusal.take() {
+    // v0.7.0 S6-M2 / #10830 (`STD2-NHI-P1-7`) — quota or SwarmGuard refusal
+    // short-circuit. Rows applied BEFORE the refusal are committed; index
+    // their stored shipped vectors and defer the rest before emitting 429.
+    if let Some(halt) = halt_refusal.take() {
         drop(lock);
-        // #1566 / #1579 B1 — rows applied BEFORE the refusal are
-        // committed and stay committed (the 429 covers the remainder
-        // of the batch); index their stored shipped vectors and defer
-        // the rest exactly like the success path, instead of leaving
-        // them for the next boot backfill.
         if !counters.hnsw_updates.is_empty() {
             let mut idx_lock = app.vector_index.lock().await;
             if let Some(idx) = idx_lock.as_mut() {
@@ -790,27 +825,47 @@ async fn sync_push_write(
             }
         }
         spawn_deferred_embedding_refresh(&app, counters.deferred_embed);
-        let reset_at = next_utc_midnight();
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            [
-                ("x-quota-reset-at", reset_at.as_str()),
-                ("x-quota-limit", q.limit.as_str()),
-            ],
-            Json(json!({
-                "error": "QUOTA_EXCEEDED",
-                "limit": q.limit.as_str(),
-                "current": q.current,
-                "max": q.max,
-                "agent_id": q.agent_id,
-                "applied_before_refusal": counters.applied,
-                (crate::handlers::MERGE_BARRIER_DROPPED_FIELD): counters.merge_barrier_dropped,
-                (crate::handlers::QUOTA_REFUSED_FIELD): counters.quota_refused,
-                (crate::handlers::ATTESTATION_REJECTIONS_FIELD): rejections_in_wire_order(&counters.attestation_rejections),
-                "reset_at": reset_at,
-            })),
-        )
-            .into_response();
+        return match halt {
+            PushMemoryHalt::Quota(q) => {
+                let reset_at = next_utc_midnight();
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [
+                        ("x-quota-reset-at", reset_at.as_str()),
+                        ("x-quota-limit", q.limit.as_str()),
+                    ],
+                    Json(json!({
+                        "error": "QUOTA_EXCEEDED",
+                        "limit": q.limit.as_str(),
+                        "current": q.current,
+                        "max": q.max,
+                        "agent_id": q.agent_id,
+                        "applied_before_refusal": counters.applied,
+                        (crate::handlers::MERGE_BARRIER_DROPPED_FIELD): counters.merge_barrier_dropped,
+                        (crate::handlers::QUOTA_REFUSED_FIELD): counters.quota_refused,
+                        (crate::handlers::ATTESTATION_REJECTIONS_FIELD): rejections_in_wire_order(&counters.attestation_rejections),
+                        "reset_at": reset_at,
+                    })),
+                )
+                    .into_response()
+            }
+            PushMemoryHalt::SwarmGuard(snap) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(crate::swarm_guard::tripped_http_error_body(&snap)),
+            )
+                .into_response(),
+        };
+    }
+
+    if !deferred_lineage.is_empty() {
+        let _ = apply_inbound_lineage_records_sqlite(
+            &lock.0,
+            authenticated_peer.as_deref(),
+            &deferred_lineage,
+            body.dry_run,
+            &mut counters,
+            false,
+        );
     }
 
     let mutation_lanes = MutationLanes {
@@ -881,6 +936,9 @@ async fn sync_push_write(
             "action_transitions_applied": counters.action_transitions_applied,
             "checkpoints_applied": counters.checkpoints_applied,
             "checkpoints_conflicted": counters.checkpoints_conflicted,
+            "lineage_records_applied": counters.lineage_records_applied,
+            "lineage_records_noop": counters.lineage_records_noop,
+            "lineage_records_rejected": counters.lineage_records_rejected,
             "namespace_meta_applied": counters.namespace_meta_applied,
             "namespace_meta_cleared": counters.namespace_meta_cleared,
             // #2479 — additive; see the declaration for why this is not folded

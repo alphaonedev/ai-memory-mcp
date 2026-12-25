@@ -372,6 +372,16 @@ const APPLY_INBOUND_RESOLUTION_CAS_SQL: &str = "UPDATE checkpoints SET state = ?
         resolution_note = ?4, resolved_at = ?5, signature = ?6, resolver_pubkey = ?7 \
      WHERE id = ?8 AND state = ?9";
 
+/// `#10830` (`DIST-P1-4`) — guarded compare-and-swap for commutative conflict
+/// convergence when `incoming` strictly beats an already-resolved `local` row
+/// in the deterministic total order (`checkpoint_resolution_beats`). Guards on
+/// the exact observed `(state, resolved_at, resolved_by, resolution)` so a
+/// concurrent writer that already installed an even better winner is never
+/// clobbered.
+const APPLY_INBOUND_RESOLUTION_COMMUTATIVE_CAS_SQL: &str = "UPDATE checkpoints SET state = ?1, resolved_by = ?2, resolution = ?3, \
+        resolution_note = ?4, resolved_at = ?5, signature = ?6, resolver_pubkey = ?7 \
+     WHERE id = ?8 AND state = ?9 AND resolved_at IS ?10 AND resolved_by IS ?11 AND resolution IS ?12";
+
 /// PR-1 / L5 (#2708-sibling, CWE-284) — the by-id STORED kind/namespace probe
 /// feeding the reserved-anchor gate in [`apply_inbound_resolution`]. Resolves
 /// the local row's `(condition_type, namespace)` so the refusal covers the CAS
@@ -478,19 +488,51 @@ pub fn apply_inbound_resolution(
 
     // Step 2 — the CAS did not fire: either no local row exists yet, or the
     // checkpoint is already resolved (possibly by a writer that raced us).
-    let Some(local) = get(conn, &incoming.id)? else {
-        return match insert(conn, incoming) {
-            Ok(_) => Ok(InboundResolutionOutcome::Applied),
-            // Lost the INSERT race — the winner's row landed between our read
-            // and our write. Fall back to the first-resolution-wins
-            // disposition against whatever is now committed; never overwrite.
+    // `#10830` (`DIST-P1-4`) — resolve concurrent conflicts commutatively: if
+    // `incoming` strictly beats the currently-committed `local` resolution in
+    // `checkpoint_resolution_beats`, atomically CAS-replace it so every peer
+    // converges to the exact same verdict regardless of arrival order.
+    let mut local = match get(conn, &incoming.id)? {
+        Some(local) => local,
+        None => match insert(conn, incoming) {
+            Ok(_) => return Ok(InboundResolutionOutcome::Applied),
             Err(e) if is_constraint_violation(&e) => match get(conn, &incoming.id)? {
-                Some(local) => Ok(classify_against_local(&local, incoming)),
-                None => Err(e),
+                Some(existing) => existing,
+                None => return Err(e),
             },
-            Err(e) => Err(e),
-        };
+            Err(e) => return Err(e),
+        },
     };
+    const MAX_COMMUTATIVE_CAS_RETRIES: usize = 16;
+    for _ in 0..MAX_COMMUTATIVE_CAS_RETRIES {
+        if !crate::store::sal_workflows::checkpoint_resolution_beats(incoming, &local) {
+            return Ok(classify_against_local(&local, incoming));
+        }
+        let swapped = conn.execute(
+            APPLY_INBOUND_RESOLUTION_COMMUTATIVE_CAS_SQL,
+            params![
+                incoming.state.as_str(),
+                incoming.resolved_by,
+                incoming.resolution,
+                incoming.resolution_note,
+                incoming.resolved_at,
+                incoming.signature,
+                incoming.resolver_pubkey,
+                incoming.id,
+                local.state.as_str(),
+                local.resolved_at,
+                local.resolved_by,
+                local.resolution,
+            ],
+        )?;
+        if swapped > 0 {
+            return Ok(InboundResolutionOutcome::Applied);
+        }
+        match get(conn, &incoming.id)? {
+            Some(reloaded) => local = reloaded,
+            None => return Ok(InboundResolutionOutcome::Conflict),
+        }
+    }
     Ok(classify_against_local(&local, incoming))
 }
 

@@ -121,6 +121,8 @@ impl PostgresStore {
         // expected-version alignment; all rows are already locked in `COLLATE "C"` order.
         let mut max_priority: i32 = 5;
         let mut all_tags: Vec<String> = Vec::new();
+        let mut all_citations: Vec<ai_memory_core::models::Citation> = Vec::new();
+        let mut all_derived_from: Vec<String> = Vec::new();
         let mut total_access: i64 = 0;
         let mut merged_metadata = serde_json::Map::new();
         let mut source_agent_ids: Vec<String> = Vec::new();
@@ -131,6 +133,69 @@ impl PostgresStore {
         let mut min_confidence = ai_memory_core::models::DEFAULT_CONFIDENCE;
         let mut ordered_sources: Vec<&perf_10730_10732::ConsolidateSourceRow> =
             Vec::with_capacity(ids.len());
+
+        // #10830 (`STD1-P1-2`) — probe any colliding live destination row in
+        // `(title, namespace)` up front (same tx) so its `derived_from`,
+        // `consolidated_from_agents`, and `citations` are unioned into the
+        // summary and its pre-image is archived before overwrite.
+        let colliding_dest: Option<(String, serde_json::Value, Option<String>)> =
+            sqlx::query_as(&format!(
+                "SELECT id, metadata, citations FROM memories \
+                 WHERE title = $1 AND namespace = $2 AND {} \
+                 FOR UPDATE",
+                ai_memory_core::models::TITLE_SLOT_INDEX_PREDICATE
+            ))
+            .bind(title)
+            .bind(namespace)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("probe consolidate colliding dest", e))?;
+        if let Some((_, dest_meta, dest_cits_raw)) = colliding_dest.as_ref() {
+            if let Some(cits) = dest_cits_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Vec<ai_memory_core::models::Citation>>(s).ok())
+            {
+                for c in cits {
+                    if !all_citations.contains(&c) {
+                        all_citations.push(c);
+                    }
+                }
+            }
+            if let Some(obj) = dest_meta.as_object() {
+                if let Some(items) = obj
+                    .get(ai_memory_core::models::MemoryLinkRelation::DerivedFrom.as_str())
+                    .and_then(serde_json::Value::as_array)
+                {
+                    for v in items {
+                        if let Some(s) = v.as_str()
+                            && !all_derived_from.iter().any(|x| x == s)
+                        {
+                            all_derived_from.push(s.to_string());
+                        }
+                    }
+                }
+                if let Some(items) = obj
+                    .get(ai_memory_core::META_KEY_CONSOLIDATED_FROM_AGENTS)
+                    .and_then(serde_json::Value::as_array)
+                {
+                    for v in items {
+                        if let Some(s) = v.as_str()
+                            && !source_agent_ids.iter().any(|x| x == s)
+                        {
+                            source_agent_ids.push(s.to_string());
+                        }
+                    }
+                }
+                if let Some(a) = obj
+                    .get(ai_memory_core::META_KEY_AGENT_ID)
+                    .and_then(serde_json::Value::as_str)
+                    && !a.is_empty()
+                    && !source_agent_ids.iter().any(|x| x == a)
+                {
+                    source_agent_ids.push(a.to_string());
+                }
+            }
+        }
 
         for (index, id) in ids.iter().enumerate() {
             let Some(src) = locked_sources.get(id.as_str()) else {
@@ -151,6 +216,11 @@ impl PostgresStore {
             min_confidence = min_confidence.min(src.confidence);
             total_access = total_access.saturating_add(src.access_count);
             all_tags.extend(src.tags.iter().cloned());
+            for c in &src.citations {
+                if !all_citations.contains(c) {
+                    all_citations.push(c.clone());
+                }
+            }
             source_trust_tiers.push(ai_memory_security::trust::TrustTier::of_metadata(
                 &src.metadata,
             ));
@@ -169,6 +239,30 @@ impl PostgresStore {
                         }
                         continue;
                     }
+                    if k == ai_memory_core::models::MemoryLinkRelation::DerivedFrom.as_str() {
+                        if let Some(items) = v.as_array() {
+                            for item in items {
+                                if let Some(s) = item.as_str()
+                                    && !all_derived_from.iter().any(|x| x == s)
+                                {
+                                    all_derived_from.push(s.to_string());
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if k == ai_memory_core::META_KEY_CONSOLIDATED_FROM_AGENTS {
+                        if let Some(items) = v.as_array() {
+                            for item in items {
+                                if let Some(s) = item.as_str()
+                                    && !source_agent_ids.iter().any(|x| x == s)
+                                {
+                                    source_agent_ids.push(s.to_string());
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     if ai_memory_security::identity::attest::is_source_attestation_key(k)
                         || k == ai_memory_core::models::config_section_types::CORROBORATION_METADATA_KEY
                     {
@@ -181,14 +275,24 @@ impl PostgresStore {
 
         all_tags.sort();
         all_tags.dedup();
+        let citations_json =
+            serde_json::to_string(&all_citations).map_err(|e| StoreError::IntegrityFailed {
+                detail: format!("serialize consolidated citations: {e}"),
+            })?;
 
+        for id in ids {
+            if !all_derived_from.iter().any(|x| x == id) {
+                all_derived_from.push(id.clone());
+            }
+        }
         merged_metadata.insert(
             ai_memory_core::models::MemoryLinkRelation::DerivedFrom
                 .as_str()
                 .to_string(),
             serde_json::Value::Array(
-                ids.iter()
-                    .map(|id| serde_json::Value::String(id.clone()))
+                all_derived_from
+                    .into_iter()
+                    .map(serde_json::Value::String)
                     .collect(),
             ),
         );
@@ -316,7 +420,7 @@ impl PostgresStore {
             memory_kind: ai_memory_core::models::MemoryKind::Claim,
             entity_id: None,
             persona_version: None,
-            citations: Vec::new(),
+            citations: all_citations.clone(),
             source_uri: None,
             source_span: None,
             // #1633 / #2935 — engine-DERIVED confidence (now min over the
@@ -401,6 +505,22 @@ impl PostgresStore {
             pg_admission_viewer(ctx),
         )
         .await?;
+        // #10830 (`STD1-P1-2`) — archive any colliding live destination row
+        // BEFORE the upsert overwrites it in place so prior content remains
+        // recoverable in `archived_memories` (`archive_reason = 'consolidate'`).
+        if let Some((dest_id, _, _)) = colliding_dest.as_ref() {
+            sqlx::query(SQL_DELETE_ARCHIVED_MEMORY_BY_ID)
+                .bind(dest_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("consolidate clear prior dest snapshot", e))?;
+            sqlx::query(SQL_ARCHIVE_SNAPSHOT_LIVE_ROW)
+                .bind(dest_id)
+                .bind(ai_memory_core::models::field_names::ARCHIVE_REASON_CONSOLIDATE)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("consolidate pre-overwrite dest snapshot", e))?;
+        }
         let consolidate_seal = seal_content_for_upsert(&mut *tx, &candidate).await?;
         let (consolidate_content, consolidate_envelope) =
             (consolidate_seal.content(), consolidate_seal.envelope());
@@ -410,11 +530,11 @@ impl PostgresStore {
                 id, tier, namespace, title, content, tags, priority, confidence,
                 source, access_count, created_at, updated_at, expires_at, metadata,
                 confidence_source, cid, cid_genesis, encrypted_envelope,
-                memory_kind
+                memory_kind, citations
             -- v1.0.0 #2935 — `confidence` binds $17 (min over the source
             -- confidences, captured above), NOT the former hardcoded 1.0; the
             -- ON CONFLICT arm's `confidence = EXCLUDED.confidence` re-uses it.
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $17, $8, $9, $10, $10, $11, $12, $13, $14, $15, $16, $18)
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $17, $8, $9, $10, $10, $11, $12, $13, $14, $15, $16, $18, $19)
             {conflict_target} DO UPDATE SET
                 tier = CASE
                     WHEN tier_rank(EXCLUDED.tier) >= tier_rank(memories.tier)
@@ -439,10 +559,11 @@ impl PostgresStore {
                 confidence = EXCLUDED.confidence,
                 -- v1.0.0 #2935 — derived kind (Claim) moves on re-consolidation.
                 memory_kind = EXCLUDED.memory_kind,
+                citations = EXCLUDED.citations,
                 source = EXCLUDED.source,
                 access_count = EXCLUDED.access_count,
                 updated_at = EXCLUDED.updated_at,
-                metadata = (EXCLUDED.metadata || (
+                metadata = (((EXCLUDED.metadata || (
                     -- #1784 — preserve immutable provenance keys (agent_id +
                     -- consolidation derived_from / consolidated_from_agents)
                     -- from the existing row (existing-wins) so a re-consolidation
@@ -451,7 +572,10 @@ impl PostgresStore {
                     FROM jsonb_each(memories.metadata) AS prov(k, v)
                     -- #2941 — reserved set, lockstep-gated on crate::RESERVED_UPSERT_METADATA_KEYS.
                     WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')
-                )) {unstamped_owner_drop}
+                )) || jsonb_strip_nulls(jsonb_build_object(
+                    'derived_from', EXCLUDED.metadata->'derived_from',
+                    'consolidated_from_agents', EXCLUDED.metadata->'consolidated_from_agents'
+                ))) {unstamped_owner_drop})
                 -- reflection_depth intentionally not surfaced here: the
                 -- consolidate path mints a fresh memory and the DB column
                 -- DEFAULT 0 applies. The UPSERT branch preserves the
@@ -498,6 +622,8 @@ impl PostgresStore {
         // v1.0.0 #2935 — $18: derived kind (Claim, vote 4d3ea1c5); the pre-fix
         // INSERT omitted memory_kind so the row fell to the schema default.
         .bind(candidate.memory_kind.as_str())
+        // #10830 (`STD1-P1-2`) — $19: unioned source + colliding-dest citations.
+        .bind(&citations_json)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| to_store_err("consolidate upsert", e))?

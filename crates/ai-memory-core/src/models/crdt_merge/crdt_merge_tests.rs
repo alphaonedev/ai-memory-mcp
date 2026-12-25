@@ -58,3 +58,4 @@ fn with_attest(mut m: Memory, level: &str) -> Memory {
 
 mod part_01_tests;
 mod part_02_tests;
+mod w2c_p1_tests;

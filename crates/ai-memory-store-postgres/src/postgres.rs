@@ -525,6 +525,8 @@ static SQL_MERGE_INBOUND_FULL_ROW_UPDATE: std::sync::LazyLock<String> =
                 -- row); an encryption-off merge writes plaintext + NULL,
                 -- clearing any stale ciphertext.
                 encrypted_envelope = $31,
+                -- #10830 (`STD1-P1-4`) — persist denormalized `kind_provenance`.
+                kind_provenance = $32,
                 -- #8907 / #8948 — the merge changed the document: the old
                 -- vector and its stamp go (sqlite twin
                 -- `overwrite_full_row_by_id`).

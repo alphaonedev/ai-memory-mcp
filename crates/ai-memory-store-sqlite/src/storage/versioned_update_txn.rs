@@ -289,6 +289,20 @@ pub(super) fn update_with_expected_version_gated(
             let target = corrob_adjusted_meta.get_or_insert_with(|| (*scrubbed).clone());
             crate::identity::downgrade_loader_attest_on_caller_mutation(target);
         }
+        // #10830 (`DIST-P1-3`) — callers can neither forge nor advance
+        // `_local_restored_at` on local updates.
+        if corrob_adjusted_meta
+            .as_ref()
+            .unwrap_or(&scrubbed)
+            .get(field_names::LOCAL_RESTORED_AT)
+            != existing.metadata.get(field_names::LOCAL_RESTORED_AT)
+        {
+            let target = corrob_adjusted_meta.get_or_insert_with(|| (*scrubbed).clone());
+            crate::models::crdt_merge::preserve_or_strip_local_restored_at(
+                &existing.metadata,
+                target,
+            );
+        }
         let metadata = corrob_adjusted_meta.as_ref().unwrap_or(&scrubbed);
 
         // #1451 (SEC, HIGH) — substrate governance pre-write gate on the

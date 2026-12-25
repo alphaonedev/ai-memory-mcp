@@ -423,7 +423,11 @@ pub(super) fn restore_archived_impl(
               kind_provenance, cid, cid_genesis, valid_from, valid_until)
              SELECT id, COALESCE(original_tier, 'long'), namespace, title, {content},
                     tags, priority, confidence, source, access_count, created_at,
-                    ?1, last_accessed_at, ?6, {metadata},
+                    ?1, last_accessed_at, ?6,
+                    -- #10830 (`DIST-P1-3`) — stamp node-local restore epoch so
+                    -- `#2716` erasure-supersede checks can distinguish an
+                    -- authorized local restore from a pre-erasure/skewed row.
+                    json_set(COALESCE(NULLIF({metadata}, ''), '{{}}'), '$.{local_restored_at}', ?1),
                     -- v1.0.0 #2167 (S8) restore/migrate HEAL: keep the
                     -- archived vector ONLY when its space matches the live
                     -- active space (?5). A foreign- or NULL-space vector has
@@ -493,6 +497,7 @@ pub(super) fn restore_archived_impl(
              FROM archived_memories WHERE id = ?2",
                 content = &*agent_projection::RESTORE_CONTENT,
                 metadata = &*agent_projection::RESTORE_METADATA,
+                local_restored_at = field_names::LOCAL_RESTORED_AT,
             ),
             params![
                 now,
@@ -675,7 +680,11 @@ pub fn restore_archived_for_caller(conn: &Connection, id: &str, caller: &str) ->
               kind_provenance, cid, cid_genesis, valid_from, valid_until)
              SELECT id, COALESCE(original_tier, 'long'), namespace, title, {content},
                     tags, priority, confidence, source, access_count, created_at,
-                    ?1, last_accessed_at, ?6, {metadata},
+                    ?1, last_accessed_at, ?6,
+                    -- #10830 (`DIST-P1-3`) — stamp node-local restore epoch so
+                    -- `#2716` erasure-supersede checks can distinguish an
+                    -- authorized local restore from a pre-erasure/skewed row.
+                    json_set(COALESCE(NULLIF({metadata}, ''), '{{}}'), '$.{local_restored_at}', ?1),
                     -- v1.0.0 #2167 (S8) restore/migrate HEAL: keep the
                     -- archived vector ONLY when its space matches the live
                     -- active space (?5). A foreign- or NULL-space vector has
@@ -745,6 +754,7 @@ pub fn restore_archived_for_caller(conn: &Connection, id: &str, caller: &str) ->
              FROM archived_memories WHERE id = ?2",
                 content = &*agent_projection::RESTORE_CONTENT,
                 metadata = &*agent_projection::RESTORE_METADATA,
+                local_restored_at = field_names::LOCAL_RESTORED_AT,
             ),
             params![
                 now,

@@ -285,6 +285,44 @@ pub fn open_new_private_io(path: &Path) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
+/// `#10830` (`STD2-NHI-P1-7`) — open `path` read-only with `O_NOFOLLOW |
+/// O_CLOEXEC` (refusing symlinks on Unix), verify it is a regular file, and
+/// read up to `max_bytes` bytes (returning `ErrorKind::InvalidData` if the
+/// file exceeds `max_bytes` or is not a regular file).
+///
+/// # Errors
+/// Propagates `NotFound` / I/O errors from `open`/`read`, or returns
+/// `ErrorKind::InvalidData` on non-regular files or size-cap exceedance.
+pub fn read_regular_nofollow_capped(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("refusing non-regular file at {}", path.display()),
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{} exceeds maximum size {max_bytes} bytes", path.display()),
+        ));
+    }
+    Ok(buf)
+}
+
 /// Open a NEW owner-only file for read and write: `create_new` (`O_EXCL`,
 /// which also refuses a symlink, dangling or not) plus `O_NOFOLLOW`.
 fn open_new_private(path: &Path) -> Result<std::fs::File> {

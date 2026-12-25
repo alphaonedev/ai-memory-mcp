@@ -250,6 +250,7 @@ pub(super) struct ConsolidateSourceRow {
     pub confidence: f64,
     pub access_count: i64,
     pub tags: Vec<String>,
+    pub citations: Vec<ai_memory_core::models::Citation>,
     pub metadata: serde_json::Value,
 }
 
@@ -992,7 +993,7 @@ impl PostgresStore {
     ) -> StoreResult<HashMap<String, ConsolidateSourceRow>> {
         let rows = sqlx::query(
             "SELECT id, namespace, tags, priority, confidence, access_count, \
-                    metadata, cid, version \
+                    metadata, cid, version, citations \
              FROM memories \
              WHERE id = ANY($1) \
              ORDER BY id COLLATE \"C\" \
@@ -1045,6 +1046,13 @@ impl PostgresStore {
                 .try_get::<Option<serde_json::Value>, _>("metadata")
                 .map_err(|e| to_store_err("read source metadata", e))?
                 .unwrap_or_else(|| serde_json::json!({}));
+            let citations_raw: Option<String> = row
+                .try_get("citations")
+                .map_err(|e| to_store_err("read source citations", e))?;
+            let citations: Vec<ai_memory_core::models::Citation> = citations_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
             map.insert(
                 id.clone(),
                 ConsolidateSourceRow {
@@ -1056,6 +1064,7 @@ impl PostgresStore {
                     confidence,
                     access_count,
                     tags,
+                    citations,
                     metadata,
                 },
             );

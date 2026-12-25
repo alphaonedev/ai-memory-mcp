@@ -13,8 +13,8 @@ use super::classify::{
     classify_quarantine_cause,
 };
 use super::erased::{
-    ErasedStrip, payload_is_delete, payload_memory_ids, strip_erased_memories,
-    warn_enqueue_erased_skip,
+    ErasedStrip, payload_is_delete, payload_memory_ids, restore_supersedes_with_epoch,
+    strip_erased_memories, warn_enqueue_erased_skip,
 };
 use super::sink::{FederationDlqSink, FederationPushDlqRow, PeerDlqBacklog, SentinelExpansion};
 
@@ -461,41 +461,47 @@ impl FederationDlqSink for PostgresDlqSink {
         let Some((failed_at,)) = sentinel else {
             return Ok(SentinelExpansion::Contended);
         };
-        // #2446/#2716 restore-after-delete guard — see the trait doc.
-        // SUPERSEDE only when the id is LIVE **and** its `updated_at`
-        // POST-DATES the erasure (an authorized restore). An LWW
-        // resurrection carries an older `updated_at`, so the legitimate
-        // erasure PROCEEDS — closing the F10 silent-cancel. Both columns
-        // are `TIMESTAMPTZ`, so the comparison is a typed instant compare
-        // (no parse, no fail-safe branch needed here).
-        let live: Option<(chrono::DateTime<chrono::Utc>,)> =
-            sqlx::query_as("SELECT updated_at FROM memories WHERE id = $1")
-                .bind(memory_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| format!("postgres expand_erasure_sentinel liveness probe: {e}"))?;
-        let superseded = live.is_some_and(|(u,)| u >= failed_at);
+        let live: Option<(
+            chrono::DateTime<chrono::Utc>,
+            Option<String>,
+            Option<String>,
+        )> = sqlx::query_as(
+            "SELECT m.updated_at, m.metadata->>$2, \
+                 (SELECT forgotten_at FROM forget_tombstones WHERE memory_id = $1) \
+                 FROM memories m WHERE m.id = $1",
+        )
+        .bind(memory_id)
+        .bind(crate::models::field_names::LOCAL_RESTORED_AT)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| format!("postgres expand_erasure_sentinel liveness probe: {e}"))?;
+        let superseded = live.as_ref().is_some_and(|(u, restored_at, tomb)| {
+            restore_supersedes_with_epoch(
+                &u.to_rfc3339(),
+                &failed_at.to_rfc3339(),
+                restored_at.as_deref(),
+                tomb.as_deref(),
+                chrono::Utc::now(),
+            )
+        });
         let expansion = if superseded {
             SentinelExpansion::SupersededByLiveRow
         } else {
             let mut written = 0u64;
             for peer_id in peer_ids {
+                // #10830 (`DIST-P1-3`): preserve sentinel's explicit `failed_at` on conflict.
                 sqlx::query(
                     "INSERT INTO federation_push_dlq \
-                         (memory_id, peer_id, payload_json, attempt_count, last_error) \
-                     VALUES ($1, $2, $3::jsonb, 0, $4) \
-                     ON CONFLICT (memory_id, peer_id) WHERE replayed_at IS NULL \
-                     DO UPDATE SET \
-                       attempt_count = CASE WHEN federation_push_dlq.attempt_count = 0 THEN 1 ELSE 0 END, \
-                       last_error    = EXCLUDED.last_error, \
-                       payload_json  = EXCLUDED.payload_json",
+                     (memory_id, peer_id, payload_json, attempt_count, last_error, failed_at) \
+                     VALUES ($1, $2, $3::jsonb, 0, $4, $5) \
+                     ON CONFLICT (memory_id, peer_id) WHERE replayed_at IS NULL DO UPDATE SET \
+                     attempt_count = CASE WHEN federation_push_dlq.attempt_count = 0 THEN 1 ELSE 0 END, \
+                     last_error = EXCLUDED.last_error, payload_json = EXCLUDED.payload_json, \
+                     failed_at = EXCLUDED.failed_at",
                 )
-                .bind(memory_id)
-                .bind(peer_id)
-                .bind(per_peer_payload.to_string())
-                .bind(per_peer_last_error)
-                .execute(&mut *tx)
-                .await
+                .bind(memory_id).bind(peer_id).bind(per_peer_payload.to_string())
+                .bind(per_peer_last_error).bind(failed_at)
+                .execute(&mut *tx).await
                 .map_err(|e| format!("postgres expand_erasure_sentinel insert: {e}"))?;
                 written += 1;
             }

@@ -29,6 +29,7 @@ fn reflect_sync_push_fields(body: &SyncPushBody) -> (Vec<&'static str>, Vec<&'st
         checkpoints: _,
         rewind_intents: _,
         fleet_record_stops: _,
+        lineage_records: _,
         // ---- ConfinementKind::SyncMetadata: namespace-AGNOSTIC transport
         //      metadata, NOT namespace-confined write subcollections ----
         sender_agent_id: _,
@@ -54,6 +55,7 @@ fn reflect_sync_push_fields(body: &SyncPushBody) -> (Vec<&'static str>, Vec<&'st
         stringify!(checkpoints),
         stringify!(rewind_intents),
         stringify!(fleet_record_stops),
+        stringify!(lineage_records),
     ];
     let metadata = vec![
         stringify!(sender_agent_id),

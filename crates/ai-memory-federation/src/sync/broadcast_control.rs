@@ -16,6 +16,89 @@ use crate::models::{Memory, NamespaceMetaEntry, field_names};
 use crate::peer_tasks::PeerTasks;
 use crate::replication::{AckTracker, QuorumError};
 
+/// `#10830` (`DIST-P1-4`) — build a signed `ActionTransitionOp` for a `#2419`
+/// lease-expiry `Claimed -> Pending` requeue so federation peers converge when
+/// a lease expires on this node. `claimed_by` carries `node_agent_id` for
+/// cryptographic signature attribution; receivers clear `actions.claimed_by` to
+/// `NULL` when applying a transition to `ActionState::Pending`.
+#[must_use]
+pub fn build_signed_lease_requeue_op(
+    keypair: Option<&crate::identity::keypair::AgentKeypair>,
+    action_id: &str,
+    namespace: &str,
+    node_agent_id: &str,
+    now: i64,
+) -> ActionTransitionOp {
+    use rand_core::RngCore as _;
+    let mut nonce = [0u8; 16];
+    rand_core::OsRng.fill_bytes(&mut nonce);
+    let (signature, signer_pubkey) = match keypair {
+        Some(kp) if kp.can_sign() => {
+            let signable = crate::identity::sign::SignableTransition {
+                action_id,
+                namespace,
+                from_state: crate::models::ActionState::Claimed.as_str(),
+                to_state: crate::models::ActionState::Pending.as_str(),
+                claimed_by: Some(node_agent_id),
+                nonce: &nonce,
+                created_at: now,
+            };
+            match crate::identity::sign::sign_transition(kp, &signable) {
+                Ok(sig) => (sig, kp.public.to_bytes().to_vec()),
+                Err(e) => {
+                    tracing::warn!(
+                        action_id,
+                        error = %e,
+                        "lease_sweep: sign_transition failed for requeue op"
+                    );
+                    (Vec::new(), Vec::new())
+                }
+            }
+        }
+        _ => (Vec::new(), Vec::new()),
+    };
+    ActionTransitionOp {
+        action_id: action_id.to_string(),
+        from_state: crate::models::ActionState::Claimed,
+        to_state: crate::models::ActionState::Pending,
+        claimed_by: Some(node_agent_id.to_string()),
+        vector_clock: serde_json::Value::Null,
+        updated_at: now,
+        signature,
+        signer_pubkey,
+        nonce: nonce.to_vec(),
+    }
+}
+
+/// `#10830` (`DIST-P1-4`) — broadcast signed `Claimed -> Pending` transition
+/// ops for every `#2419` lease-expiry requeued action.
+pub async fn broadcast_lease_requeues(
+    config: &FederationConfig,
+    keypair: Option<&crate::identity::keypair::AgentKeypair>,
+    requeued: &[crate::store::sal_workflows::RequeuedLeaseAction],
+    now: i64,
+) {
+    for item in requeued {
+        let op = build_signed_lease_requeue_op(
+            keypair,
+            &item.action_id,
+            &item.namespace,
+            &config.sender_agent_id,
+            now,
+        );
+        let namespaces =
+            crate::outbound_scope::policy::ItemNamespaces::of(&item.action_id, &item.namespace);
+        if let Err(e) = broadcast_action_transition_quorum(config, &op, &namespaces).await {
+            tracing::warn!(
+                target: crate::models::vocab::LEASE_SWEEP_TRACE_TARGET,
+                action_id = %item.action_id,
+                error = %e,
+                "lease sweep: broadcast_action_transition_quorum failed for requeued action"
+            );
+        }
+    }
+}
+
 /// #1718 Commit B — fan out an action-state transition to peers via
 /// `action_transitions`.
 ///
@@ -283,4 +366,39 @@ pub async fn bulk_catchup_push(
         }
     }
     errors
+}
+
+/// `#10830` (`NHI-P1-6`) — fan out signed `agent_lineage` key-succession
+/// records to peers via `/sync/push` `lineage_records[]`.
+///
+/// # Errors
+///
+/// Returns `QuorumError::LocalWriteFailed` on pathological detach race.
+pub async fn broadcast_lineage_records_quorum(
+    config: &FederationConfig,
+    records: &[crate::identity::lineage::WireLineageRecord],
+) -> Result<AckTracker, QuorumError> {
+    const SURFACE: &str = "lineage_records";
+    let body = serde_json::json!({
+        (field_names::SENDER_AGENT_ID): config.sender_agent_id,
+        "memories": [],
+        (crate::receive_auth::LANE_LINEAGE_RECORDS): records,
+        "dry_run": false,
+    });
+    let plan = crate::outbound_scope::dispatch::DispatchPlan::new(config, &body, SURFACE);
+    let subject = records.first().map_or_else(
+        || "lineage:empty".to_string(),
+        |r| format!("lineage:{}:{}", r.agent_id, r.epoch),
+    );
+    let dlq_entries = single_key_dlq_entries(&plan, &subject);
+    execute_quorum_fanout(
+        config,
+        &plan,
+        &subject,
+        Some(&subject),
+        dlq_entries,
+        SURFACE,
+        false,
+    )
+    .await
 }

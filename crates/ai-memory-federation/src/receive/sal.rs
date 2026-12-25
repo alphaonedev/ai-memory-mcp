@@ -6,11 +6,12 @@
 use std::sync::Arc;
 
 use super::helpers::{
-    catchup_admit_row, catchup_memory_namespace_authorized, catchup_page_limit,
-    catchup_probe_existing_ns_sqlite, catchup_refuse, catchup_take_ns_probe,
-    fetch_catchup_envelope, log_catchup_contact_stamp_failed,
-    log_catchup_sync_state_observe_failed, log_catchup_unparseable_memory, log_catchup_window,
-    record_catchup_namespace_refusal, sign_catchup_get, sync_since_url,
+    apply_pulled_lineage_sqlite, apply_pulled_lineage_store, catchup_admit_row,
+    catchup_memory_namespace_authorized, catchup_page_limit, catchup_probe_existing_ns_sqlite,
+    catchup_refuse, catchup_take_ns_probe, extract_pulled_lineage_records, fetch_catchup_envelope,
+    log_catchup_contact_stamp_failed, log_catchup_sync_state_observe_failed,
+    log_catchup_unparseable_memory, log_catchup_window, record_catchup_namespace_refusal,
+    sign_catchup_get, sync_since_url,
 };
 use crate::config_fed::FederationConfig;
 use crate::pull_cursor::RefusalReason;
@@ -145,6 +146,8 @@ pub async fn catchup_once_with_store(
         //   4. `Engage` stops (lock the record plane last)
         let (pulled_stops, pulled_intents) =
             crate::rewind_intent::extract_pulled_fleet_control(&body);
+        let pulled_lineage = extract_pulled_lineage_records(&body);
+        let sorted_lineage = crate::identity::lineage::sort_wire_lineage_records(&pulled_lineage);
         let has_pulled_control = !pulled_stops.is_empty() || !pulled_intents.is_empty();
         if !pulled_stops.is_empty() {
             if let Some(store) = store {
@@ -189,6 +192,9 @@ pub async fn catchup_once_with_store(
             let ctx = crate::store::CallerContext::for_admin(
                 crate::identity::sentinels::FEDERATION_CATCHUP,
             );
+            let deferred_lineage =
+                apply_pulled_lineage_store(store.as_ref(), &ctx, &peer.id, &sorted_lineage, true)
+                    .await;
             for raw in &memories {
                 // #8743 — judge the row's timestamp against this node's clock
                 // before anything else; a deferred or rejected row is counted.
@@ -281,34 +287,27 @@ pub async fn catchup_once_with_store(
                     &attest_cfg,
                     author_bound_key.as_ref(),
                 ) {
-                    catchup_refuse(
+                    super::helpers::catchup_refuse_forged_attest(
                         &mut tracker,
                         raw,
                         &peer.id,
                         &row_ts,
-                        RefusalReason::Attestation,
                     );
                     continue;
                 }
-                // #10646 G-04 — route-IN quarantine parity on pull catch-up.
-                crate::inbound_attest::maybe_quarantine_unattributed(
-                    &mut mem,
-                    crate::receive_auth::quarantine_unattributed_enabled(),
-                );
-                // #10830 (`STD2-NHI-P0-1`) — enforce non-operator write caps on inbound pull.
-                let pull_author = mem
-                    .metadata
-                    .get(crate::META_KEY_AGENT_ID)
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let pull_is_admin = crate::identity::is_admin_agent(&pull_author);
-                crate::inbound_attest::apply_inbound_corroboration_caps(
-                    &mut mem,
-                    &pull_author,
-                    pull_is_admin,
-                    crate::config::ResolvedTtl::default().ttl_for_tier(&crate::models::Tier::Mid),
-                );
+                // #10646 G-04 + #10830 (`STD2-NHI-P0-1`, `STD2-NHI-P1-7`) —
+                // route-IN quarantine, corroboration caps, peer reputation, SwarmGuard.
+                let Some((mut guard_probe, guard_tokens)) =
+                    super::pull_enforce_caps_reputation_and_guard(
+                        &mut mem,
+                        peer.id.as_str(),
+                        &mut tracker,
+                        &row_ts,
+                        "SAL",
+                    )
+                else {
+                    continue;
+                };
                 // #10646 G-05 — pre-apply inbound ancestor taint guard (SAL/PG pull).
                 let inline_parents = crate::inbound_taint::collect_inline_parent_ids(&mem, &[]);
                 let inbound_taint_root = match store
@@ -351,6 +350,12 @@ pub async fn catchup_once_with_store(
                         tracker.barrier_dropped(&row_ts, &mem.id);
                     }
                     Ok(crate::storage::InboundMergeOutcome::Applied(applied_id)) => {
+                        guard_probe.disarm();
+                        if let Some(snap) = crate::swarm_guard::global_guard()
+                            .record_write(&mem.namespace, guard_tokens)
+                        {
+                            crate::swarm_guard::emit_trip_audit_pg(&snap);
+                        }
                         if let Some(root) = inbound_taint_root.as_deref()
                             && let Err(e) = store
                                 .inbound_taint_op(
@@ -391,6 +396,16 @@ pub async fn catchup_once_with_store(
                         &e,
                     ),
                 }
+            }
+            if !deferred_lineage.is_empty() {
+                let _ = apply_pulled_lineage_store(
+                    store.as_ref(),
+                    &ctx,
+                    &peer.id,
+                    &deferred_lineage,
+                    false,
+                )
+                .await;
             }
             // #10830 (SEC-P0-1) — phase 3 & 4: actuate pulled `rewind_intents`
             // (after memories landed, threading our existing allowlisted `ctx`)
@@ -433,6 +448,8 @@ pub async fn catchup_once_with_store(
             }
         } else {
             let lock = db.lock().await;
+            let deferred_lineage =
+                apply_pulled_lineage_sqlite(&lock.0, &peer.id, &sorted_lineage, true);
             for raw in &memories {
                 // #8743 — judge the row's timestamp against this node's clock
                 // before anything else; a deferred or rejected row is counted.
@@ -511,34 +528,27 @@ pub async fn catchup_once_with_store(
                     &attest_cfg,
                     author_bound_key.as_ref(),
                 ) {
-                    catchup_refuse(
+                    super::helpers::catchup_refuse_forged_attest(
                         &mut tracker,
                         raw,
                         &peer.id,
                         &row_ts,
-                        RefusalReason::Attestation,
                     );
                     continue;
                 }
-                // #10646 G-04 — route-IN quarantine parity on pull catch-up.
-                crate::inbound_attest::maybe_quarantine_unattributed(
-                    &mut mem,
-                    crate::receive_auth::quarantine_unattributed_enabled(),
-                );
-                // #10830 (`STD2-NHI-P0-1`) — enforce non-operator write caps on inbound pull.
-                let pull_author = mem
-                    .metadata
-                    .get(crate::META_KEY_AGENT_ID)
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let pull_is_admin = crate::identity::is_admin_agent(&pull_author);
-                crate::inbound_attest::apply_inbound_corroboration_caps(
-                    &mut mem,
-                    &pull_author,
-                    pull_is_admin,
-                    crate::config::ResolvedTtl::default().ttl_for_tier(&crate::models::Tier::Mid),
-                );
+                // #10646 G-04 + #10830 (`STD2-NHI-P0-1`, `STD2-NHI-P1-7`) —
+                // route-IN quarantine, corroboration caps, peer reputation, SwarmGuard.
+                let Some((guard_probe, guard_tokens)) =
+                    super::pull_enforce_caps_reputation_and_guard(
+                        &mut mem,
+                        peer.id.as_str(),
+                        &mut tracker,
+                        &row_ts,
+                        "SAL",
+                    )
+                else {
+                    continue;
+                };
                 // #10646 G-05 — pre-apply inbound ancestor taint guard (sqlite pull).
                 let inline_parents = crate::inbound_taint::collect_inline_parent_ids(&mem, &[]);
                 let inbound_taint_root =
@@ -575,6 +585,12 @@ pub async fn catchup_once_with_store(
                         tracker.barrier_dropped(&row_ts, &mem.id);
                     }
                     Ok(crate::storage::InboundMergeOutcome::Applied(applied_id)) => {
+                        super::helpers::pull_commit_swarm_guard_sqlite(
+                            &lock.0,
+                            guard_probe,
+                            &mem.namespace,
+                            guard_tokens,
+                        );
                         if let Some(root) = inbound_taint_root.as_deref()
                             && let Err(e) = crate::inbound_taint::stamp_inbound_contaminated_sqlite(
                                 &lock.0,
@@ -611,6 +627,7 @@ pub async fn catchup_once_with_store(
                     ),
                 }
             }
+            let _ = apply_pulled_lineage_sqlite(&lock.0, &peer.id, &deferred_lineage, false);
             // #10830 (SEC-P0-1) — phase 3 & 4: actuate pulled `rewind_intents`
             // after memories landed, then `Engage` stops.
             if has_pulled_control {

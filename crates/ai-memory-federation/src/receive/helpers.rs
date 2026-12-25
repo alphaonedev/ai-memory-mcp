@@ -477,3 +477,123 @@ pub fn urlencoding_encode(s: &str) -> String {
     }
     out
 }
+
+/// `#10830` (`NHI-P1-6`) — extract `lineage_records[]` from a `/sync/since`
+/// response body, capped at `catchup_page_limit(body)` to bound deserialization.
+#[must_use]
+pub fn extract_pulled_lineage_records(
+    body: &serde_json::Value,
+) -> Vec<crate::identity::lineage::WireLineageRecord> {
+    let cap = catchup_page_limit(body);
+    let Some(items) = body
+        .get(crate::receive_auth::LANE_LINEAGE_RECORDS)
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .take(cap)
+        .filter_map(|v| serde_json::from_value(v.clone()).ok())
+        .collect()
+}
+
+/// `#10830` (`NHI-P1-6`) — apply pulled `lineage_records[]` on SQLite,
+/// returning `DeferredUnregistered` records when `collect_deferred` is true.
+pub fn apply_pulled_lineage_sqlite<'a>(
+    conn: &rusqlite::Connection,
+    peer_id: &str,
+    records: &[&'a crate::identity::lineage::WireLineageRecord],
+    collect_deferred: bool,
+) -> Vec<&'a crate::identity::lineage::WireLineageRecord> {
+    let mut deferred = Vec::new();
+    for rec in records {
+        match crate::db::apply_inbound_lineage_record(conn, rec) {
+            Ok(crate::identity::lineage::InboundLineageOutcome::Applied) => {
+                tracing::info!(peer_id, agent_id = %rec.agent_id, epoch = rec.epoch, "catchup (sqlite): applied federated lineage record");
+            }
+            Ok(crate::identity::lineage::InboundLineageOutcome::Noop) => {}
+            Ok(crate::identity::lineage::InboundLineageOutcome::DeferredUnregistered) => {
+                if collect_deferred {
+                    deferred.push(*rec);
+                }
+            }
+            Ok(crate::identity::lineage::InboundLineageOutcome::Rejected(reason)) => {
+                crate::peer_reputation::global_peer_reputation().record_violation(
+                    peer_id,
+                    crate::peer_reputation::ViolationKind::ForgedSignature,
+                );
+                tracing::warn!(peer_id, agent_id = %rec.agent_id, epoch = rec.epoch, reason = %reason, "catchup (sqlite): rejected federated lineage record");
+            }
+            Err(e) => {
+                tracing::warn!(peer_id, agent_id = %rec.agent_id, epoch = rec.epoch, error = %e, "catchup (sqlite): lineage apply error");
+            }
+        }
+    }
+    deferred
+}
+
+/// `#10830` (`NHI-P1-6`) — apply pulled `lineage_records[]` via SAL store,
+/// returning `DeferredUnregistered` records when `collect_deferred` is true.
+#[cfg(feature = "sal")]
+pub async fn apply_pulled_lineage_store<'a>(
+    store: &dyn crate::store::MemoryStore,
+    ctx: &crate::store::CallerContext,
+    peer_id: &str,
+    records: &[&'a crate::identity::lineage::WireLineageRecord],
+    collect_deferred: bool,
+) -> Vec<&'a crate::identity::lineage::WireLineageRecord> {
+    let mut deferred = Vec::new();
+    for rec in records {
+        match store.apply_inbound_lineage_record(ctx, rec).await {
+            Ok(crate::identity::lineage::InboundLineageOutcome::Applied) => {
+                tracing::info!(peer_id, agent_id = %rec.agent_id, epoch = rec.epoch, "catchup (SAL): applied federated lineage record");
+            }
+            Ok(crate::identity::lineage::InboundLineageOutcome::Noop) => {}
+            Ok(crate::identity::lineage::InboundLineageOutcome::DeferredUnregistered) => {
+                if collect_deferred {
+                    deferred.push(*rec);
+                }
+            }
+            Ok(crate::identity::lineage::InboundLineageOutcome::Rejected(reason)) => {
+                crate::peer_reputation::global_peer_reputation().record_violation(
+                    peer_id,
+                    crate::peer_reputation::ViolationKind::ForgedSignature,
+                );
+                tracing::warn!(peer_id, agent_id = %rec.agent_id, epoch = rec.epoch, reason = %reason, "catchup (SAL): rejected federated lineage record");
+            }
+            Err(e) => {
+                tracing::warn!(peer_id, agent_id = %rec.agent_id, epoch = rec.epoch, error = %e, "catchup (SAL): lineage apply error");
+            }
+        }
+    }
+    deferred
+}
+
+/// `#10830` (`STD2-NHI-P1-7`) — record a pull-path forged-signature violation
+/// and settle the delivered row as `RefusalReason::Attestation`.
+pub(super) fn catchup_refuse_forged_attest(
+    tracker: &mut crate::pull_cursor::PullCursorTracker,
+    raw: &serde_json::Value,
+    peer_id: &str,
+    row_ts: &str,
+) {
+    crate::peer_reputation::global_peer_reputation().record_violation(
+        peer_id,
+        crate::peer_reputation::ViolationKind::ForgedSignature,
+    );
+    catchup_refuse(tracker, raw, peer_id, row_ts, RefusalReason::Attestation);
+}
+
+/// `#10830` (`STD2-NHI-P1-7`) — disarm SwarmGuard probe and emit SQLite trip audit if tripped.
+pub(super) fn pull_commit_swarm_guard_sqlite(
+    conn: &rusqlite::Connection,
+    mut probe: crate::swarm_guard::ProbeGuard<'_>,
+    namespace: &str,
+    tokens: u64,
+) {
+    probe.disarm();
+    if let Some(snap) = crate::swarm_guard::global_guard().record_write(namespace, tokens) {
+        crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(conn, &snap);
+    }
+}

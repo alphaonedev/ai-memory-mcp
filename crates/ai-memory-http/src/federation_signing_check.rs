@@ -169,6 +169,7 @@ pub(super) async fn sync_push_via_store(
     app: AppState,
     headers: HeaderMap,
     body: SyncPushBody,
+    authenticated_peer: Option<String>,
 ) -> Response {
     if let Err(e) = validate::validate_agent_id(&body.sender_agent_id) {
         return (
@@ -193,6 +194,7 @@ pub(super) async fn sync_push_via_store(
         || body.checkpoints.len() > cap
         || body.fleet_record_stops.len() > cap
         || body.rewind_intents.len() > cap
+        || body.lineage_records.len() > cap
     {
         return (
             StatusCode::BAD_REQUEST,
@@ -273,6 +275,7 @@ pub(super) async fn sync_push_via_store(
         apply_ctx: &apply_ctx,
         inbox_wake_ctx: &inbox_wake_ctx,
         peer_header: peer_header_owned.as_deref(),
+        authenticated_peer: authenticated_peer.as_deref(),
         attest_cfg: &attest_cfg,
         require_push_ns_scope,
         ns_scope_needs_existing,
@@ -281,8 +284,19 @@ pub(super) async fn sync_push_via_store(
     };
     let mut counters = push_types::PushCounters::default();
 
+    // #10830 (`NHI-P1-6`) — apply signed `lineage_records[]` BEFORE `memories[]`
+    // so rotated keys are bound before verifying `memories[]`; retry any
+    // `DeferredUnregistered` records once after `memories[]`.
+    let sorted_lineage = crate::identity::lineage::sort_wire_lineage_records(&body.lineage_records);
+    let deferred_lineage =
+        push_types::apply_lineage_records(&env, &sorted_lineage, &mut counters, true).await;
+
     if let Some(resp) = push_memories::apply_memories(&env, &mut counters).await {
         return resp;
+    }
+    if !deferred_lineage.is_empty() {
+        let _ =
+            push_types::apply_lineage_records(&env, &deferred_lineage, &mut counters, false).await;
     }
     push_graph::apply_deletions(&env, &mut counters).await;
     push_graph::apply_links(&env, &mut counters).await;
@@ -307,6 +321,9 @@ pub(super) async fn sync_push_via_store(
             "pending_decisions_applied": counters.pending_decisions_applied,
             "checkpoints_applied": counters.checkpoints_applied,
             "checkpoints_conflicted": counters.checkpoints_conflicted,
+            "lineage_records_applied": counters.lineage_records_applied,
+            "lineage_records_noop": counters.lineage_records_noop,
+            "lineage_records_rejected": counters.lineage_records_rejected,
             "restored": counters.restored,
             "links_applied": counters.links_applied,
             "signals_applied": counters.signals_applied,
@@ -509,17 +526,19 @@ fn verify_credential_pubkey(
     }
 }
 
-/// v0.7.0 #791 — verify `X-Memory-Sig` against raw `/sync/push` body bytes.
-/// See `verify::verify_push_signature_with_key` for the enforcement matrix.
-pub(super) async fn verify_signature_or_reject(
+/// v0.7.0 #791 + #10830 (`STD2-NHI-P1-7`) — verify `X-Memory-Sig` against raw
+/// `/sync/push` body bytes and return whether the peer was cryptographically
+/// authenticated (`GetSignatureOutcome::Verified` vs `Unverified`) so
+/// `peer_reputation` only credits violations to authenticated peers.
+pub(super) async fn verify_push_signature_or_reject(
     headers: &HeaderMap,
     body_bytes: &[u8],
     peer_id: Option<&str>,
     nonce_authority: &NonceAuthority<'_>,
-) -> Option<Response> {
+) -> Result<GetSignatureOutcome, Response> {
     const ROUTE: &str = "sync_push";
     if !fed_signing::require_sig() {
-        return None;
+        return Ok(GetSignatureOutcome::Unverified);
     }
     let sig_header = headers
         .get(fed_signing::SIGNATURE_HEADER)
@@ -528,7 +547,7 @@ pub(super) async fn verify_signature_or_reject(
         .get(fed_signing::NONCE_HEADER)
         .and_then(|v| v.to_str().ok());
     if let Some(refusal) = nonce::nonce_oversize_refusal(ROUTE, nonce_header, peer_id) {
-        return Some(refusal);
+        return Err(refusal);
     }
     let pubkey = resolve_peer_verifying_key(
         headers,
@@ -546,6 +565,20 @@ pub(super) async fn verify_signature_or_reject(
         nonce_authority,
     )
     .await
+}
+
+/// Legacy wrapper around [`verify_push_signature_or_reject`] returning
+/// `Some(Response)` on refusal (`None` on allow).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) async fn verify_signature_or_reject(
+    headers: &HeaderMap,
+    body_bytes: &[u8],
+    peer_id: Option<&str>,
+    nonce_authority: &NonceAuthority<'_>,
+) -> Option<Response> {
+    verify_push_signature_or_reject(headers, body_bytes, peer_id, nonce_authority)
+        .await
+        .err()
 }
 
 /// v0.7.0 #1031 / #9596 — verify `X-Memory-Sig` against canonical `GET /sync/since`
