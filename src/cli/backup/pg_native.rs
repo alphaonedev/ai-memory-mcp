@@ -408,3 +408,7 @@ pub(super) fn run_pg_restore(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "pg_native_tests.rs"]
+mod tests;

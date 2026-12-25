@@ -330,6 +330,9 @@ mod pending_replay_recheck_4419;
     clippy::cast_precision_loss
 )]
 mod pg_audit_3070_3074;
+#[cfg(feature = "sal-postgres")]
+#[allow(clippy::await_holding_lock, clippy::too_many_lines)]
+mod pg_audit_chain_verify_cov_10832;
 #[allow(clippy::doc_markdown)]
 #[cfg(feature = "sal-postgres")]
 #[allow(
@@ -339,6 +342,9 @@ mod pg_audit_3070_3074;
     clippy::uninlined_format_args
 )]
 mod pg_audit_ledger_parity_3180;
+#[cfg(feature = "sal-postgres")]
+#[allow(clippy::too_many_lines)]
+mod pg_corroboration_cov_10832;
 #[allow(clippy::doc_markdown)]
 #[cfg(feature = "sal-postgres")]
 #[allow(

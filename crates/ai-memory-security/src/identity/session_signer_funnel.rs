@@ -756,3 +756,7 @@ pub(super) fn verify_stored_seal_with(
         }),
     }
 }
+
+#[cfg(test)]
+#[path = "session_signer_funnel_tests.rs"]
+mod tests;
