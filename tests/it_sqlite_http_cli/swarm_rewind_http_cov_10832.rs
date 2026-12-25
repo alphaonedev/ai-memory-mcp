@@ -16,6 +16,7 @@ use ai_memory::handlers::identity_binding::EnrolledAgentKeys;
 use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
 use ai_memory::models::{Checkpoint, CheckpointState, ConditionType, Memory, MemoryKind, Tier};
 use ai_memory::replication::QuorumPolicy;
+#[cfg(feature = "sal")]
 use ai_memory::store::MemoryStore;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};

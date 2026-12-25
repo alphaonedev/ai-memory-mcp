@@ -101,17 +101,15 @@ async fn pg_rewind_intent_ledger_and_sal_puller_cover_all_pg_branches() {
             .await
             .expect("missing table ok(false)")
     );
-    assert!(recent_rewind_intents_pg(&pool, None).await.is_empty());
-    assert!(
-        recent_rewind_intents_pg(&pool, Some("2026-01-01T00:00:00Z"))
-            .await
-            .is_empty()
+    assert_eq!(recent_rewind_intents_pg(&pool, None).await, Vec::new());
+    assert_eq!(
+        recent_rewind_intents_pg(&pool, Some("2026-01-01T00:00:00Z")).await,
+        Vec::new()
     );
-    assert!(recent_fleet_record_stops_pg(&pool, None).await.is_empty());
-    assert!(
-        recent_fleet_record_stops_pg(&pool, Some("2026-01-01T00:00:00Z"))
-            .await
-            .is_empty()
+    assert_eq!(recent_fleet_record_stops_pg(&pool, None).await, Vec::new());
+    assert_eq!(
+        recent_fleet_record_stops_pg(&pool, Some("2026-01-01T00:00:00Z")).await,
+        Vec::new()
     );
 
     // Lazy DDL via record_applied_control_pg + duplicate returns false.
@@ -184,20 +182,18 @@ async fn pg_rewind_intent_ledger_and_sal_puller_cover_all_pg_branches() {
     assert_eq!(recent_rewind_intents_pg(&pool, None).await.len(), 1);
     assert_eq!(recent_rewind_intents_pg(&pool, Some("")).await.len(), 1);
     assert_eq!(recent_rewind_intents_pg(&pool, Some(&past)).await.len(), 1);
-    assert!(
-        recent_rewind_intents_pg(&pool, Some(&future))
-            .await
-            .is_empty()
+    assert_eq!(
+        recent_rewind_intents_pg(&pool, Some(&future)).await,
+        Vec::new()
     );
     assert_eq!(recent_fleet_record_stops_pg(&pool, None).await.len(), 1);
     assert_eq!(
         recent_fleet_record_stops_pg(&pool, Some(&past)).await.len(),
         1
     );
-    assert!(
-        recent_fleet_record_stops_pg(&pool, Some(&future))
-            .await
-            .is_empty()
+    assert_eq!(
+        recent_fleet_record_stops_pg(&pool, Some(&future)).await,
+        Vec::new()
     );
 
     // Advisory lock acquire + release.
@@ -331,18 +327,45 @@ async fn pg_rewind_intent_ledger_and_sal_puller_cover_all_pg_branches() {
     drop(scratch);
 }
 
+struct RemoveOnDrop(Vec<std::path::PathBuf>);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 #[tokio::test]
 async fn pg_probe_swarm_rewind_http_and_pg_native_backup_restore_cover_live_pg() {
-    // Prepare an isolated 0700 key directory holding BOTH the operator key (for pg_native)
-    // and an agent key (for row_attestation arming in pg_probe).
-    let key_dir = tempfile::tempdir().expect("key tempdir");
-    let key_dir_path = key_dir.path().join("keys");
-    crate::key_dir_sandbox::mkdir_0700(&key_dir_path);
+    let Some(url) = pg_url() else {
+        return;
+    };
+
+    // Use the sanctioned process-wide 0700 key-dir sandbox (#9730) holding
+    // BOTH the operator key (for pg_native) and an agent key (for
+    // row_attestation arming in pg_probe), and remove our files on drop.
+    let key_dir_path = crate::key_dir_sandbox::pin();
     let op_key = SigningKey::from_bytes(&[19_u8; 32]);
     let op_pub_b64 =
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(op_key.verifying_key().to_bytes());
+    let _env = crate::common::MultiEnvVarGuard::apply(&[
+        ("AI_MEMORY_OPERATOR_PUBKEY", Some(op_pub_b64.as_str())),
+        ("AI_MEMORY_STORE_URL", None),
+        ("AI_MEMORY_STORE_URL_FILE", None),
+    ]);
+
     let op_priv_path = key_dir_path.join("operator.key");
     let op_pub_path = key_dir_path.join("operator.key.pub");
+    let attest_key = SigningKey::from_bytes(&[23_u8; 32]);
+    let attest_agent = "pg-probe-agent";
+    let attest_pub_path = key_dir_path.join(format!("{attest_agent}.pub"));
+    let _cleanup = RemoveOnDrop(vec![
+        op_priv_path.clone(),
+        op_pub_path.clone(),
+        attest_pub_path.clone(),
+    ]);
     std::fs::write(&op_priv_path, op_key.to_bytes()).expect("write operator.key");
     std::fs::write(&op_pub_path, &op_pub_b64).expect("write operator.key.pub");
     #[cfg(unix)]
@@ -351,23 +374,8 @@ async fn pg_probe_swarm_rewind_http_and_pg_native_backup_restore_cover_live_pg()
         std::fs::set_permissions(&op_priv_path, std::fs::Permissions::from_mode(0o600))
             .expect("chmod operator.key");
     }
-
-    let attest_key = SigningKey::from_bytes(&[23_u8; 32]);
-    let attest_agent = "pg-probe-agent";
-    let attest_pub_path = key_dir_path.join(format!("{attest_agent}.pub"));
     std::fs::write(&attest_pub_path, attest_key.verifying_key().to_bytes())
         .expect("write attest pub");
-
-    let key_dir_str = key_dir_path.display().to_string();
-    let _env = crate::common::MultiEnvVarGuard::apply(&[
-        ("AI_MEMORY_KEY_DIR", Some(key_dir_str.as_str())),
-        ("AI_MEMORY_OPERATOR_PUBKEY", Some(op_pub_b64.as_str())),
-        ("AI_MEMORY_STORE_URL", None),
-        ("AI_MEMORY_STORE_URL_FILE", None),
-    ]);
-    let Some(url) = pg_url() else {
-        return;
-    };
 
     // ------------------------------------------------------------------
     // 1. `pg_probe.rs`: unreachable DSN, migrated unarmed DB, AND fully armed DB!
@@ -660,10 +668,9 @@ async fn pg_probe_swarm_rewind_http_and_pg_native_backup_restore_cover_live_pg()
     .await;
     assert_eq!(st_prop, StatusCode::OK, "pg propagate: {resp_prop}");
     assert_eq!(resp_prop["propagated"], json!(true));
-    assert!(
-        !recent_rewind_intents_pg(store.pool(), None)
-            .await
-            .is_empty()
+    assert_ne!(
+        recent_rewind_intents_pg(store.pool(), None).await,
+        Vec::new()
     );
 
     // ------------------------------------------------------------------
@@ -671,9 +678,11 @@ async fn pg_probe_swarm_rewind_http_and_pg_native_backup_restore_cover_live_pg()
     //    walks the ENTIRE `probe_pg_row_attest_active` function (self triggers,
     //    cutover signature verify, active_triggers, tables_for_postgres -> Some(true))!
     // ------------------------------------------------------------------
-    let anchor = match TrustAnchor::load_dir(&key_dir_path) {
+    let anchor = match TrustAnchor::load_dir(key_dir_path) {
         ai_memory::identity::row_attest_anchor::AnchorLoad::Anchored(a) => a,
-        other => panic!("expected anchored key dir: {other:?}"),
+        ai_memory::identity::row_attest_anchor::AnchorLoad::Unanchored(why) => {
+            panic!("expected anchored key dir: {why:?}")
+        }
     };
     store
         .arm_row_attestations(attest_agent, &attest_key, &anchor)

@@ -831,7 +831,7 @@ pub const CENSUS_REMEDY: &str = "re-own them to the principal you actually call 
      AI_MEMORY_UNSTAMPED_MUTATION=refuse once this census reads 0";
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
@@ -988,9 +988,16 @@ mod tests {
         assert!(arm.contains("json_extract(m.metadata,'$.agent_id') IS NULL"));
     }
 
+    /// Shared in-memory SQLite fixture for unit tests inside `ai-memory-security`
+    /// (L1 crate without `ai-memory-store-sqlite`); keeps the #10091 allowlist
+    /// exact without adding another raw connection site.
+    pub(crate) fn open_test_in_memory_db() -> rusqlite::Connection {
+        rusqlite::Connection::open_in_memory().expect("in-memory sqlite")
+    }
+
     #[test]
     fn sqlite_predicates_agree_with_rust_classifier_3124() {
-        let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
+        let conn = open_test_in_memory_db();
         let unstamped = sqlite_unstamped_predicate("?1");
         let malformed = sqlite_malformed_predicate("?1");
         let sql = format!("SELECT {unstamped}, {malformed}");

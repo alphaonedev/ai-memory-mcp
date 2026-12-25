@@ -235,7 +235,7 @@ async fn pg_audit_verify_covers_window_witness_revisions_lineage_and_corruption(
     let db_id = db_id_from_genesis_parts(&ev_rows[0].0, &ev_rows[0].1, &ev_rows[0].3);
 
     // Insert signed AuditHeadWitness checkpoint -> exercises pg_recompute_signed_row_hashes_at & pg_recompute_revision_row_hashes_at!
-    let witness_cp = build_signed_witness_checkpoint(
+    let witness_checkpoint = build_signed_witness_checkpoint(
         &WitnessDualHead {
             signed_head_sequence: head_ev.sequence,
             signed_head_hash: head_hash_hex,
@@ -250,8 +250,8 @@ async fn pg_audit_verify_covers_window_witness_revisions_lineage_and_corruption(
         &witness_kp,
     )
     .expect("build witness cp");
-    assert_eq!(witness_cp.namespace, WITNESS_CHECKPOINT_NAMESPACE);
-    insert_pg_checkpoint(&pool, &witness_cp).await;
+    assert_eq!(witness_checkpoint.namespace, WITNESS_CHECKPOINT_NAMESPACE);
+    insert_pg_checkpoint(&pool, &witness_checkpoint).await;
 
     // Insert GovernanceVerdict + GovernanceEnforcement checkpoints -> exercises pg_read_latest_role_checkpoint!
     for (id, ns, ctype) in [

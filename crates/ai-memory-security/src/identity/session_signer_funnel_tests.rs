@@ -55,7 +55,7 @@ fn make_signer(agent_id: &str, keypair: AgentKeypair) -> SessionSigner {
 }
 
 fn setup_mem_db() -> rusqlite::Connection {
-    let conn = rusqlite::Connection::open_in_memory().expect("open in-memory sqlite");
+    let conn = crate::identity::owner_stamp::tests::open_test_in_memory_db();
     conn.execute_batch(
         "CREATE TABLE memories (
             id TEXT PRIMARY KEY,

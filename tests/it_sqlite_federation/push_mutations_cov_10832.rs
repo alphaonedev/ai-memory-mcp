@@ -4,7 +4,7 @@
 //! Coverage tests for `ai_memory_http::federation_receive::push_mutations`
 //! exercising all SQLite `/api/v1/sync/push` by-id mutation and pending
 //! governance branches (deletions, archives, restores, links, pendings,
-//! pending_decisions).
+//! `pending_decisions`).
 
 use std::sync::Arc;
 
@@ -16,6 +16,7 @@ use ai_memory::identity::sign::{SignableLink, sign as sign_link};
 use ai_memory::models::{
     GovernedAction, Memory, MemoryKind, MemoryLink, MemoryLinkRelation, PendingAction, Tier,
 };
+#[cfg(feature = "sal")]
 use ai_memory::store::MemoryStore;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};

@@ -354,7 +354,11 @@ fn s1_transplant_below_minted_cutoff_is_dirty_10074() {
     assert_eq!(cutoff.row_sequence(), None);
     let failed = failures(&conn, None);
     for seq in [1, 2, cutoff_row] {
-        assert!(failed.contains(&seq), "row {seq} fails; got {failed:?}");
+        assert!(
+            failed.contains(&seq),
+            "row {seq} expected to fail (failed_count={})",
+            failed.len()
+        );
     }
     assert!(trail_dirty(&conn), "the full verify is dirty");
 }
@@ -557,7 +561,11 @@ fn s2_duplicated_cutoff_row_means_no_cutoff_10074() {
     assert_eq!(cutoff.sequence(), 0, "two cutoff rows mean none");
     let failed = failures(&conn, None);
     for seq in [1, 2, cutoff_row, head] {
-        assert!(failed.contains(&seq), "row {seq} fails; got {failed:?}");
+        assert!(
+            failed.contains(&seq),
+            "row {seq} expected to fail (failed_count={})",
+            failed.len()
+        );
     }
     assert!(!failed.contains(&3), "the tagged row still verifies");
 }
@@ -582,7 +590,11 @@ fn s2_tampered_cutoff_row_means_no_cutoff_10074() {
     );
     let failed = failures(&conn, None);
     for seq in [1, 2, cutoff_row] {
-        assert!(failed.contains(&seq), "row {seq} fails; got {failed:?}");
+        assert!(
+            failed.contains(&seq),
+            "row {seq} expected to fail (failed_count={})",
+            failed.len()
+        );
     }
 }
 
@@ -663,7 +675,11 @@ fn s3_cutoff_is_minted_once_10074() {
     );
     assert_eq!(cutoff_rows(&conn), 0, "no second cutoff is signed");
     let failed = failures(&conn, None);
-    assert!(failed.contains(&1) && failed.contains(&2), "{failed:?}");
+    assert!(
+        failed.contains(&1) && failed.contains(&2),
+        "rows 1 and 2 expected to fail (failed_count={})",
+        failed.len()
+    );
 }
 
 /// S-3 — the mint refuses an empty chain and a prefix holding a row that
@@ -718,7 +734,8 @@ fn s4_every_domain_pair_is_disjoint_10074() {
         assert_eq!(
             failed.contains(&seq),
             d != DaemonDomain::EventRow,
-            "a {d:?} signature in a signed_events row; failures {failed:?}"
+            "a {d:?} signature in a signed_events row (failed_count={})",
+            failed.len()
         );
     }
 }

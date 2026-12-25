@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Coverage tests for `ai_memory_federation::rewind_intent_ledger` (SQLite and
-//! SAL-SqliteStore paths): missing-table zero-DDL reads, lazy table creation,
+//! SAL-`SqliteStore` paths): missing-table zero-DDL reads, lazy table creation,
 //! duplicate/idempotent claims, 24h age pruning, `since` cursor filtering,
 //! corrupt JSON resilience, `extract_pulled_fleet_control`, and the SQLite /
 //! SAL puller actuation wrappers.
 
+#[cfg(feature = "sal")]
 use std::sync::Arc;
 
+#[cfg(feature = "sal")]
 use ai_memory::config::ResolvedTtl;
 use ai_memory::federation::peer_attestation::{PeerAttestationConfig, PeerScope};
 use ai_memory::federation::rewind_intent::{
@@ -51,15 +53,24 @@ fn sqlite_ledger_missing_table_lazy_ddl_since_filter_and_prune() {
         Some(op_pub_b64.as_str()),
     )]);
 
-    // Fresh bare SQLite connection with NO fleet_control_ledger table yet.
-    let conn = rusqlite::Connection::open_in_memory().expect("open bare sqlite");
+    // Armed SQLite connection with `fleet_control_ledger` dropped to exercise
+    // missing-table zero-DDL reads.
+    let conn = ai_memory::db::open(std::path::Path::new(":memory:")).expect("open memory sqlite");
+    conn.execute("DROP TABLE IF EXISTS fleet_control_ledger", [])
+        .expect("drop ledger for missing-table coverage");
 
     // Hot-path reads must succeed with zero DDL when the table does not exist.
     assert!(!is_control_applied_sqlite(&conn, CONTROL_KIND_REWIND_INTENT, "missing-1").unwrap());
-    assert!(recent_rewind_intents_sqlite(&conn, None).is_empty());
-    assert!(recent_rewind_intents_sqlite(&conn, Some("2026-01-01T00:00:00Z")).is_empty());
-    assert!(recent_fleet_record_stops_sqlite(&conn, None).is_empty());
-    assert!(recent_fleet_record_stops_sqlite(&conn, Some("2026-01-01T00:00:00Z")).is_empty());
+    assert_eq!(recent_rewind_intents_sqlite(&conn, None), Vec::new());
+    assert_eq!(
+        recent_rewind_intents_sqlite(&conn, Some("2026-01-01T00:00:00Z")),
+        Vec::new()
+    );
+    assert_eq!(recent_fleet_record_stops_sqlite(&conn, None), Vec::new());
+    assert_eq!(
+        recent_fleet_record_stops_sqlite(&conn, Some("2026-01-01T00:00:00Z")),
+        Vec::new()
+    );
 
     // First write lazily creates fleet_control_ledger.
     let now = chrono::Utc::now().to_rfc3339();
@@ -88,8 +99,12 @@ fn sqlite_ledger_missing_table_lazy_ddl_since_filter_and_prune() {
         .expect("dup applied")
     );
 
-    // Outbound lazy creation on a second bare connection.
-    let conn2 = rusqlite::Connection::open_in_memory().expect("open bare sqlite 2");
+    // Outbound lazy creation on a second armed connection with the table dropped.
+    let conn2 =
+        ai_memory::db::open(std::path::Path::new(":memory:")).expect("open memory sqlite 2");
+    conn2
+        .execute("DROP TABLE IF EXISTS fleet_control_ledger", [])
+        .expect("drop ledger 2 for missing-table coverage");
     let intent_a = SignedRewindIntent::sign(
         &op_key,
         "node-a".to_string(),
@@ -112,7 +127,7 @@ fn sqlite_ledger_missing_table_lazy_ddl_since_filter_and_prune() {
 
     record_outbound_rewind_intent_sqlite(&conn2, &intent_old, Some("team/old"))
         .expect("record old intent (gets pruned immediately)");
-    assert!(recent_rewind_intents_sqlite(&conn2, None).is_empty());
+    assert_eq!(recent_rewind_intents_sqlite(&conn2, None), Vec::new());
 
     record_outbound_rewind_intent_sqlite(&conn2, &intent_a, Some("team/a"))
         .expect("record recent intent");
@@ -136,7 +151,10 @@ fn sqlite_ledger_missing_table_lazy_ddl_since_filter_and_prune() {
     let past = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
     let future = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
     assert_eq!(recent_rewind_intents_sqlite(&conn2, Some(&past)).len(), 1);
-    assert!(recent_rewind_intents_sqlite(&conn2, Some(&future)).is_empty());
+    assert_eq!(
+        recent_rewind_intents_sqlite(&conn2, Some(&future)),
+        Vec::new()
+    );
 
     // Outbound fleet_record_stops + since filtering + corrupt JSON skip.
     let stop_a = SignedFleetRecordStop::sign(
@@ -162,7 +180,10 @@ fn sqlite_ledger_missing_table_lazy_ddl_since_filter_and_prune() {
         recent_fleet_record_stops_sqlite(&conn2, Some(&past)).len(),
         1
     );
-    assert!(recent_fleet_record_stops_sqlite(&conn2, Some(&future)).is_empty());
+    assert_eq!(
+        recent_fleet_record_stops_sqlite(&conn2, Some(&future)),
+        Vec::new()
+    );
 
     // Explicit idempotent DDL helper.
     ensure_fleet_control_ledger_sqlite(&conn2).expect("ensure ddl idempotent");
