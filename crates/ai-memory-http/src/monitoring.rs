@@ -274,9 +274,8 @@ pub async fn status(State(app): State<AppState>) -> Response {
         || fts_state == PROBE_ERROR
         || schema.is_none()
         || (fts_state != PROBE_NOT_APPLICABLE && verdict.is_unhealthy());
-    // Missing critical observations must not become a fleet-wide healthy claim.
-    let state = health_state(failing, true);
     let catchup = crate::federation::freshness::catchup_interval();
+    let mut fed_peer_degraded = false;
     let peers: Vec<_> = app
         .federation
         .as_ref()
@@ -286,12 +285,44 @@ pub async fn status(State(app): State<AppState>) -> Response {
                 .iter()
                 .map(|p| {
                     let fresh = crate::federation::freshness::snapshot_for(&p.id);
+                    if let Some(ref f_snap) = fresh
+                        && (f_snap.pull.consecutive_failures > 0
+                            || f_snap.push.consecutive_failures > 0)
+                    {
+                        fed_peer_degraded = true;
+                    }
                     peer_status(&p.id, fresh.as_ref(), catchup, now)
                 })
                 .collect()
         })
         .unwrap_or_default();
-    let mut reasons = vec!["required_observations_unavailable"];
+
+    // #10830 (SRE-P1-2) — derive `degraded` honestly from live runtime signals
+    // instead of hardcoding `degraded = true` and `required_observations_unavailable`.
+    let m = crate::metrics::registry();
+    let log_status = ai_memory_security::logging::log_pipeline_status();
+    let audit_status = crate::audit::audit_trail_status();
+    let log_degraded =
+        log_status.write_failures.unwrap_or(0) > 0 || log_status.queue_dropped.unwrap_or(0) > 0;
+    let audit_latched = audit_status.fail_closed && audit_status.latched;
+    let audit_write_failures = audit_status.write_failures.unwrap_or(0) > 0;
+    let drainer_stopped = m.deferred_audit_drainer_terminal_state.get() != 0;
+    let swarm_guard_active = m.swarm_guard_state.get() > 0;
+    let forensic_unavailable = m.forensic_sink_unavailable.get() > 0;
+    let fts_stale = fts_state != PROBE_NOT_APPLICABLE
+        && verdict == crate::models::fts_integrity_status::Verdict::Stale;
+
+    let degraded = log_degraded
+        || audit_latched
+        || audit_write_failures
+        || drainer_stopped
+        || swarm_guard_active
+        || forensic_unavailable
+        || fts_stale
+        || fed_peer_degraded;
+    let state = health_state(failing, degraded);
+
+    let mut reasons: Vec<&'static str> = Vec::new();
     if !connection_ok {
         reasons.push("store_connection_failed");
     }
@@ -301,9 +332,60 @@ pub async fn status(State(app): State<AppState>) -> Response {
     if fts_state == PROBE_ERROR || verdict.is_unhealthy() {
         reasons.push("index_failed");
     }
+    if fts_stale {
+        reasons.push("fts_integrity_stale");
+    }
+    if audit_latched {
+        reasons.push("audit_trail_latched");
+    }
+    if audit_write_failures {
+        reasons.push("audit_trail_write_failures");
+    }
+    if log_degraded {
+        reasons.push("log_pipeline_degraded");
+    }
+    if drainer_stopped {
+        reasons.push("deferred_audit_drainer_stopped");
+    }
+    if swarm_guard_active {
+        reasons.push("swarm_guard_active");
+    }
+    if forensic_unavailable {
+        reasons.push("forensic_sink_unavailable");
+    }
+    if fed_peer_degraded {
+        reasons.push("federation_peer_degraded");
+    }
     if app.embedder.as_ref().is_none() {
         reasons.push("keyword_only_by_design");
     }
+
+    const FIELD_WRITE_FAILURES: &str = "write_failures";
+    const FIELD_FAIL_CLOSED: &str = "fail_closed";
+    let logging_delivery = json!({
+        "state": if log_status.state == ai_memory_security::logging::LogPipelineState::Active {
+            "active"
+        } else {
+            "disabled"
+        },
+        "records_delivered": log_status.records_delivered,
+        (FIELD_WRITE_FAILURES): log_status.write_failures,
+        "queue_dropped": log_status.queue_dropped,
+        "last_delivery_unix_ms": log_status.last_delivery_unix_ms,
+    });
+    let audit_delivery = json!({
+        "state": if audit_status.state == crate::audit::AuditTrailState::Active {
+            "active"
+        } else {
+            "disabled"
+        },
+        (FIELD_FAIL_CLOSED): audit_status.fail_closed,
+        "latched": audit_status.latched,
+        "records_written": audit_status.records_written,
+        (FIELD_WRITE_FAILURES): audit_status.write_failures,
+        "last_write_unix_ms": audit_status.last_write_unix_ms,
+    });
+
     let body = json!({
         (crate::models::field_names::SCHEMA_VERSION): SCHEMA_VERSION,
         "software_version": crate::PKG_VERSION,
@@ -320,7 +402,7 @@ pub async fn status(State(app): State<AppState>) -> Response {
                 "checked_at_seconds": app.runtime.fts_integrity.checked_at_unix()},
             "embedder_loaded": app.embedder.as_ref().is_some(),
             "embedder_operation_health": unavailable(3653),
-            "vector_index_loaded": app.vector_index.lock().await.is_some(),
+            "vector_index_loaded": app.vector_index.read().await.is_some(),
             "operation_rates_and_latency": unavailable(3653),
             "disk_wal_backup": unavailable(3656)
         },
@@ -330,9 +412,9 @@ pub async fn status(State(app): State<AppState>) -> Response {
         "wake": {"connected_agents": unavailable(3657), "queue_pressure": unavailable(3657),
             "egress_pressure": unavailable(3657), "drops_by_cause": unavailable(3657),
             "backstop_reliance": unavailable(3657), "fallback_state": unavailable(3657), "agent_liveness": unavailable(3657)},
-        "logging_delivery": unavailable(3651),
+        "logging_delivery": logging_delivery,
         "webhook_audit_delivery": unavailable(3659),
-        "read_audit_delivery": unavailable(3660),
+        "read_audit_delivery": audit_delivery,
         "restore_evidence": unavailable(3661)
     });
     (
@@ -351,7 +433,11 @@ pub async fn metrics() -> Response {
     let m = crate::metrics::registry();
     // Explicit scalar collectors only. Never forward the global registry:
     // labels elsewhere may contain tenant-controlled strings or peer URLs.
-    let collectors: [&dyn Collector; 26] = [
+    // #10830 (SRE-P1-2): include safety, timeout, HNSW/corpus, AGE, and
+    // federation-DLQ scalar collectors alongside log/audit/pg-pool dynamic
+    // scalar collectors (all strictly label-free / zero tenant data).
+    let collectors: [&dyn Collector; 46] = [
+        &m.http_timeouts_total,
         &m.federation_partial_quorum_total,
         &m.admission_shed_total,
         &m.admission_inflight,
@@ -372,6 +458,25 @@ pub async fn metrics() -> Response {
         &m.governance_check_audit_suppressed_total,
         &m.capability_expansion_audit_suppressed_total,
         &m.federation_nonce_store_unavailable,
+        &m.deferred_audit_drainer_terminal_state,
+        &m.forensic_sink_unavailable,
+        &m.forensic_lock_unavailable,
+        &m.swarm_guard_trips_total,
+        &m.swarm_guard_state,
+        &m.audit_anchor_frameless_drop,
+        &m.audit_watermark_genesis_read_skips,
+        &m.age_projection_pending_depth,
+        &m.age_projection_failed_total,
+        &m.age_projection_quarantined_total,
+        &m.federation_push_dlq_depth,
+        &m.federation_push_dlq_quarantined,
+        &m.federation_quarantined_unattributed,
+        &m.operator_dequarantined,
+        &m.hnsw_evictions_total,
+        &m.hnsw_size_gauge,
+        &m.memories_gauge,
+        &m.memories_gauge_refreshed_at,
+        &m.subscriptions_active_gauge,
         &m.cost_tokens_total,
         &m.cost_rows_total,
         &m.cost_namespaces_total,
@@ -379,7 +484,8 @@ pub async fn metrics() -> Response {
         &m.cost_estimated_usd_micros_total,
         &m.cost_gauge_refreshed_at,
     ];
-    let families: Vec<_> = collectors.iter().flat_map(|c| c.collect()).collect();
+    let mut families: Vec<_> = collectors.iter().flat_map(|c| c.collect()).collect();
+    families.extend(crate::metrics::collect_monitoring_dynamic_families());
     let mut bytes = Vec::new();
     if TextEncoder::new().encode(&families, &mut bytes).is_err() {
         return refusal(

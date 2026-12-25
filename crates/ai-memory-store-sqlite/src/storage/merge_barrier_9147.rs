@@ -268,10 +268,16 @@ pub(super) fn federated_delete_authorized_in_tx(
 pub fn dequarantine(conn: &Connection, id: &str) -> Result<bool> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
     let now = Utc::now().to_rfc3339();
+    // `#10830` (`SEC-P1-7`) — if a quarantined row also carries a
+    // `metadata.contamination` marker (from inbound ancestor taint), releasing
+    // quarantine MUST transition `Quarantined -> Contaminated`, never `Open`.
     let sql = format!(
-        "UPDATE memories SET lifecycle_state = ?1, updated_at = ?2, version = version + 1 \
+        "UPDATE memories SET lifecycle_state = CASE \
+         WHEN json_valid(metadata) AND json_extract(metadata, '$.{}') IS NOT NULL THEN ?6 \
+         ELSE ?1 END, updated_at = ?2, version = version + 1 \
          WHERE id = ?3 AND lifecycle_state = ?4 \
          AND json_extract(metadata, '$.{}') = ?5",
+        crate::storage::CONTAMINATION_METADATA_KEY,
         crate::models::field_names::ATTEST_LEVEL
     );
     let n = conn.execute(
@@ -282,6 +288,7 @@ pub fn dequarantine(conn: &Connection, id: &str) -> Result<bool> {
             id,
             crate::models::LifecycleState::Quarantined.as_str(),
             crate::identity::verify::AttestLevel::AgentAttested.as_str(),
+            crate::models::LifecycleState::Contaminated.as_str(),
         ],
     )?;
     Ok(n > 0)

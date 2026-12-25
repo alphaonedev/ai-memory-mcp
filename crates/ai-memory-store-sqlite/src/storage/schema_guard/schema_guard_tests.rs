@@ -84,7 +84,8 @@ fn hatch_does_not_leak_across_versions_after_the_db_moves() {
 fn live_verdict_is_path_free_and_fails_closed_5035() {
     with_hatch(None, || {
         assert!(live_write_verdict(87, 87, BACKEND_SQLITE).is_ok());
-        assert!(live_write_verdict(-1, 87, BACKEND_POSTGRES).is_ok());
+        assert!(live_write_verdict(0, 87, BACKEND_POSTGRES).is_err());
+        assert!(live_write_verdict(-1, 87, BACKEND_POSTGRES).is_err());
         let err = live_write_verdict(92, 87, BACKEND_POSTGRES)
             .expect_err("a schema that moved ahead must be refused");
         assert_eq!((err.observed, err.supported), (92, 87));

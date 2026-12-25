@@ -32,7 +32,9 @@ use crate::url_display::db_path_display;
 
 use super::bootstrap::ServeBootstrap;
 use super::constants::{SERVER_AUX_TASK_REGISTRY_POISONED, fatal_shutdown};
-use super::tls_posture::{TlsMaterial, cert_peer_binding_boot_warnings};
+use super::tls_posture::{
+    TlsMaterial, cert_peer_binding_boot_refusal, cert_peer_binding_boot_warnings,
+};
 
 /// Emit startup banner + hooks enforcement line, install HTTP pre-event
 /// enforcement gate when enabled, initialize Agent Card base URL, and arm
@@ -259,10 +261,18 @@ pub(super) async fn prepare_tls_listener(
     } else {
         None
     };
+    let binding_map_present = cert_peer_bindings.as_ref().is_some_and(|m| !m.is_empty());
+    if let Some(refusal) = cert_peer_binding_boot_refusal(
+        tls::cert_peer_binding_mode(),
+        mtls_allowlist.is_some(),
+        binding_map_present,
+    ) {
+        anyhow::bail!("{refusal}");
+    }
     for warning in cert_peer_binding_boot_warnings(
         tls::cert_peer_binding_mode(),
         mtls_allowlist.is_some(),
-        cert_peer_bindings.as_ref().is_some_and(|m| !m.is_empty()),
+        binding_map_present,
         crate::federation::signing::require_sig(),
     ) {
         tracing::warn!(target: "federation::attestation", "{warning}");

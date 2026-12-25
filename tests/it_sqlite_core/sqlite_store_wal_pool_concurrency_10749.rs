@@ -394,7 +394,7 @@ async fn sqlite_store_recall_hybrid_uses_wired_vector_index_10749() {
     );
 
     // 2. SharedVectorIndex wired with `None` inside -> still falls back cleanly.
-    let empty_vi: SharedVectorIndex = Arc::new(tokio::sync::Mutex::new(None));
+    let empty_vi: SharedVectorIndex = Arc::new(tokio::sync::RwLock::new(None));
     let empty_vi_store = SqliteStore::open(f.path())
         .expect("open store")
         .with_vector_index(empty_vi);
@@ -417,7 +417,7 @@ async fn sqlite_store_recall_hybrid_uses_wired_vector_index_10749() {
         inner,
         search_calls: Arc::clone(&search_calls),
     };
-    let shared_vi: SharedVectorIndex = Arc::new(tokio::sync::Mutex::new(Some(Box::new(spy))));
+    let shared_vi: SharedVectorIndex = Arc::new(tokio::sync::RwLock::new(Some(Box::new(spy))));
     let wired_store = SqliteStore::open(f.path())
         .expect("open wired store")
         .with_vector_index(shared_vi);
@@ -500,7 +500,7 @@ async fn sqlite_store_recall_hybrid_wired_vector_index_withholds_private_and_qua
         inner,
         search_calls: Arc::clone(&search_calls),
     };
-    let shared_vi: SharedVectorIndex = Arc::new(tokio::sync::Mutex::new(Some(Box::new(spy))));
+    let shared_vi: SharedVectorIndex = Arc::new(tokio::sync::RwLock::new(Some(Box::new(spy))));
     let wired_store = SqliteStore::open(f.path())
         .expect("open wired sec store")
         .with_vector_index(shared_vi);
@@ -553,7 +553,7 @@ fn build_http_test_router() -> (axum::Router, SidecarTempFile, TempDir) {
         ResolvedTtl::default(),
         true,
     )));
-    let vector_index: SharedVectorIndex = Arc::new(tokio::sync::Mutex::new(None));
+    let vector_index: SharedVectorIndex = Arc::new(tokio::sync::RwLock::new(None));
     let store: Arc<dyn MemoryStore> = Arc::new(
         SqliteStore::open(&db_path)
             .expect("open SqliteStore")
@@ -568,6 +568,7 @@ fn build_http_test_router() -> (axum::Router, SidecarTempFile, TempDir) {
         Arc::new(ai_memory::handlers::identity_binding::EnrolledAgentKeys::from_map(enrolled_map));
     let app_state = AppState {
         db,
+        resolved_ttl: std::sync::Arc::new(ai_memory::config::ResolvedTtl::default()),
         embedder: Arc::new(None),
         vector_index,
         federation: Arc::new(None),
@@ -590,6 +591,7 @@ fn build_http_test_router() -> (axum::Router, SidecarTempFile, TempDir) {
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec![]),

@@ -347,6 +347,33 @@ async fn read_seq_page(
     })
 }
 
+/// `#10830` (`NHI-P1-6`) — load signed `agent_lineage` records created at or
+/// after `since` (capped by `limit`) for `/sync/since` pull replication.
+async fn load_lineage_records_since(
+    app: &AppState,
+    since: Option<&str>,
+    limit: usize,
+) -> Vec<crate::identity::lineage::WireLineageRecord> {
+    #[cfg(feature = "sal")]
+    if matches!(app.storage_backend, StorageBackend::Postgres) {
+        return match app.store.list_lineage_records_since(since, limit).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e, "sync_since (postgres): list_lineage_records_since failed");
+                Vec::new()
+            }
+        };
+    }
+    let lock = app.db.lock().await;
+    match db::read_lineage_since(&lock.0, since, limit) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, "sync_since (sqlite): read_lineage_since failed");
+            Vec::new()
+        }
+    }
+}
+
 /// `#10830` (`SEC-P0-1`) — load durable recent `rewind_intents` scoped to the
 /// authenticated peer's `ServeScope` + inbound `allowed` namespace predicate,
 /// plus durable recent `fleet_record_stops`.
@@ -697,6 +724,13 @@ pub async fn sync_since(
             &allowed,
         )
         .await;
+        let lineage_records = if serve_scope.scope().allows(crate::models::AGENTS_NAMESPACE)
+            && allowed(crate::models::AGENTS_NAMESPACE)
+        {
+            load_lineage_records_since(&app, q.since.as_deref(), limit).await
+        } else {
+            Vec::new()
+        };
         return (
             StatusCode::OK,
             Json(json!({
@@ -712,6 +746,7 @@ pub async fn sync_since(
                 "memories": filtered,
                 (crate::federation::receive_auth::LANE_REWIND_INTENTS): scoped_intents,
                 (crate::federation::receive_auth::LANE_FLEET_RECORD_STOPS): fleet_stops,
+                (crate::federation::receive_auth::LANE_LINEAGE_RECORDS): lineage_records,
                 (field_names::EXCLUDED_FOR_SCOPE): excluded,
                 (field_names::EXCLUDED_FOR_SCOPE_PRIVATE): excluded_for_scope_private,
                 (field_names::SCOPE_STATUS): scope_status(allow_all_legacy),
@@ -771,6 +806,13 @@ pub async fn sync_since(
             &allowed,
         )
         .await;
+        let lineage_records = if serve_scope.scope().allows(crate::models::AGENTS_NAMESPACE)
+            && allowed(crate::models::AGENTS_NAMESPACE)
+        {
+            load_lineage_records_since(&app, q.since.as_deref(), limit).await
+        } else {
+            Vec::new()
+        };
         return (
             StatusCode::OK,
             Json(json!({
@@ -783,6 +825,7 @@ pub async fn sync_since(
                 "memories": filtered,
                 (crate::federation::receive_auth::LANE_REWIND_INTENTS): scoped_intents,
                 (crate::federation::receive_auth::LANE_FLEET_RECORD_STOPS): fleet_stops,
+                (crate::federation::receive_auth::LANE_LINEAGE_RECORDS): lineage_records,
                 (field_names::STORAGE_BACKEND): "postgres",
                 (field_names::EXCLUDED_FOR_SCOPE): excluded,
                 (field_names::EXCLUDED_FOR_SCOPE_PRIVATE): excluded_for_scope_private,
@@ -892,6 +935,19 @@ pub async fn sync_since(
         &lock.0,
         q.since.as_deref(),
     );
+    let lineage_records = if serve_scope.scope().allows(crate::models::AGENTS_NAMESPACE)
+        && allowed(crate::models::AGENTS_NAMESPACE)
+    {
+        match db::read_lineage_since(&lock.0, q.since.as_deref(), limit) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e, "sync_since (sqlite): read_lineage_since failed");
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
 
     (
         StatusCode::OK,
@@ -905,6 +961,7 @@ pub async fn sync_since(
             "memories": mems,
             (crate::federation::receive_auth::LANE_REWIND_INTENTS): scoped_intents,
             (crate::federation::receive_auth::LANE_FLEET_RECORD_STOPS): fleet_stops,
+            (crate::federation::receive_auth::LANE_LINEAGE_RECORDS): lineage_records,
             (field_names::EXCLUDED_FOR_SCOPE): excluded,
             (field_names::EXCLUDED_FOR_SCOPE_PRIVATE): excluded_for_scope_private,
             (field_names::SCOPE_STATUS): scope_status(allow_all_legacy),

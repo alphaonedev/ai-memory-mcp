@@ -78,6 +78,12 @@ mod source_grouped_query;
 mod source_uri_column;
 #[allow(clippy::doc_markdown)]
 mod source_uri_update_roundtrip;
+#[allow(
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines
+)]
+mod std2_self_protection_10830;
 #[cfg(feature = "sal")]
 #[allow(
     clippy::missing_panics_doc,

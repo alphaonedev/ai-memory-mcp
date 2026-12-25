@@ -147,8 +147,8 @@ pub use sync_entry::{
     sync_cycle_once_reporting,
 };
 pub use tls_posture::{
-    ENV_ALLOW_PLAINTEXT_NONLOOPBACK, TlsMaterial, passphrase_from_file, resolve_admin_agent_ids,
-    resolve_tls_material,
+    ENV_ALLOW_PLAINTEXT_NONLOOPBACK, TlsMaterial, cert_peer_binding_boot_refusal,
+    passphrase_from_file, resolve_admin_agent_ids, resolve_tls_material,
 };
 #[allow(unused_imports)] // Preserve pre-split pub(crate) visibility on daemon_runtime root
 pub(crate) use tls_posture::{

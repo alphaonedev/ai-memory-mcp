@@ -164,6 +164,15 @@ const SQL_APPLY_INBOUND_RESOLUTION_CAS: &str = "UPDATE checkpoints SET state = $
         resolution_note = $4, resolved_at = $5, signature = $6, resolver_pubkey = $7 \
      WHERE id = $8 AND state = $9";
 
+/// `#10830` (`DIST-P1-4`) — guarded compare-and-swap for commutative conflict
+/// convergence when `incoming` strictly beats an already-resolved `local` row.
+const SQL_APPLY_INBOUND_RESOLUTION_COMMUTATIVE_CAS: &str = "UPDATE checkpoints SET state = $1, resolved_by = $2, resolution = $3, \
+        resolution_note = $4, resolved_at = $5, signature = $6, resolver_pubkey = $7 \
+     WHERE id = $8 AND state = $9 \
+       AND resolved_at IS NOT DISTINCT FROM $10 \
+       AND resolved_by IS NOT DISTINCT FROM $11 \
+       AND resolution IS NOT DISTINCT FROM $12";
+
 /// The by-id STORED `(condition_type, namespace)` probe feeding the L5
 /// reserved-anchor gate. Scalar-ish (two columns, no JSON/attestation mapping)
 /// and FAIL-CLOSED at the call site.
@@ -232,23 +241,54 @@ impl PostgresStore {
         }
 
         // Step 2 — no local row, or already resolved (possibly by a racer).
-        let Some(local) = self.checkpoint_row_by_id_pg(&incoming.id).await? else {
-            return match self.insert_checkpoint_verbatim_pg(ctx, incoming).await {
-                Ok(()) => Ok(InboundResolutionOutcome::Applied),
-                // Lost the INSERT race — the winner's row landed between our
-                // read and our write. Fall back to first-resolution-wins
-                // against whatever is now committed; never overwrite.
+        // `#10830` (`DIST-P1-4`) — commutative conflict resolution: if
+        // `incoming` strictly beats `local` in `checkpoint_resolution_beats`,
+        // guarded-CAS replace it so both backends converge regardless of order.
+        let mut local = match self.checkpoint_row_by_id_pg(&incoming.id).await? {
+            Some(local) => local,
+            None => match self.insert_checkpoint_verbatim_pg(ctx, incoming).await {
+                Ok(()) => return Ok(InboundResolutionOutcome::Applied),
                 Err(e) if is_unique_violation(&e) => {
                     match self.checkpoint_row_by_id_pg(&incoming.id).await? {
-                        Some(local) => Ok(ai_memory_sal::sal_workflows::classify_against_local(
-                            &local, incoming,
-                        )),
-                        None => Err(e),
+                        Some(existing) => existing,
+                        None => return Err(e),
                     }
                 }
-                Err(e) => Err(e),
-            };
+                Err(e) => return Err(e),
+            },
         };
+        const MAX_COMMUTATIVE_CAS_RETRIES: usize = 16;
+        for _ in 0..MAX_COMMUTATIVE_CAS_RETRIES {
+            if !ai_memory_sal::sal_workflows::checkpoint_resolution_beats(incoming, &local) {
+                return Ok(ai_memory_sal::sal_workflows::classify_against_local(
+                    &local, incoming,
+                ));
+            }
+            let swapped = sqlx::query(SQL_APPLY_INBOUND_RESOLUTION_COMMUTATIVE_CAS)
+                .bind(incoming.state.as_str())
+                .bind(&incoming.resolved_by)
+                .bind(&incoming.resolution)
+                .bind(&incoming.resolution_note)
+                .bind(incoming.resolved_at)
+                .bind(&incoming.signature)
+                .bind(&incoming.resolver_pubkey)
+                .bind(&incoming.id)
+                .bind(local.state.as_str())
+                .bind(local.resolved_at)
+                .bind(&local.resolved_by)
+                .bind(&local.resolution)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| to_store_err("apply_remote_checkpoint_resolution commutative cas", e))?
+                .rows_affected();
+            if swapped > 0 {
+                return Ok(InboundResolutionOutcome::Applied);
+            }
+            match self.checkpoint_row_by_id_pg(&incoming.id).await? {
+                Some(reloaded) => local = reloaded,
+                None => return Ok(InboundResolutionOutcome::Conflict),
+            }
+        }
         Ok(ai_memory_sal::sal_workflows::classify_against_local(
             &local, incoming,
         ))

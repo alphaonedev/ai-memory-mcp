@@ -408,13 +408,18 @@ pub fn kg_timeline(
     // accepts equivalent RFC3339 offset renderings without mutating their
     // authenticated bytes. Unparseable values yield NULL and fail closed.
     let valid_time_fn = connection::SQL_FN_RFC3339_EPOCH_MICROS;
+    let src_lifecycle_vis = crate::models::lifecycle_visible_clause("s");
+    let tgt_lifecycle_vis = crate::models::lifecycle_visible_clause("m");
     let mut sql = format!(
         "SELECT ml.target_id, ml.relation, ml.valid_from, ml.valid_until,
                 ml.observed_by, m.title, m.namespace, ml.created_at
          FROM memory_links ml
+         JOIN memories s ON s.id = ml.source_id
          JOIN memories m ON m.id = ml.target_id
          WHERE ml.source_id = ?1
-           AND {valid_time_fn}(ml.valid_from) IS NOT NULL",
+           AND {valid_time_fn}(ml.valid_from) IS NOT NULL
+           {src_lifecycle_vis}
+           {tgt_lifecycle_vis}",
     );
     let mut binds: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(source_id.to_string())];
     if let Some(s) = since {

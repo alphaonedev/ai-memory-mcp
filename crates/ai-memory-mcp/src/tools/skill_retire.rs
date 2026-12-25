@@ -308,12 +308,10 @@ pub fn handle_skill_retire(
         chrono::Utc::now().to_rfc3339(),
         None,
     );
-    // Best-effort audit row (unchanged); #7241 - its anchor is emitted only
-    // after the COMMIT.
-    let anchor = append_signed_event_no_tx(txn, &event).unwrap_or_else(|e| {
-        tracing::warn!("skill retire: audit append skipped (best-effort): {e:#}");
-        crate::governance::audit::PendingAuditAnchor::none()
-    });
+    // #10830 (`S3-P1-2`) — fail-closed in-tx audit append: failure rolls back
+    // the skill retire UPDATE rather than swallowing the audit gap.
+    let anchor = append_signed_event_no_tx(txn, &event)
+        .map_err(|e| crate::error_text::mcp_foreign_err("skill retire audit append", e))?;
 
     tx.commit()
         .map_err(|e| crate::error_text::mcp_foreign_err("skill retire COMMIT", e))?;
@@ -528,12 +526,10 @@ pub fn handle_skill_delete(
         chrono::Utc::now().to_rfc3339(),
         None,
     );
-    // Best-effort audit row (unchanged); #7241 - its anchor is emitted only
-    // after the COMMIT.
-    let anchor = append_signed_event_no_tx(txn, &event).unwrap_or_else(|e| {
-        tracing::warn!("skill purge: audit append skipped (best-effort): {e:#}");
-        crate::governance::audit::PendingAuditAnchor::none()
-    });
+    // #10830 (`S3-P1-2`) — fail-closed in-tx audit append: failure rolls back
+    // the skill purge rather than swallowing the audit gap.
+    let anchor = append_signed_event_no_tx(txn, &event)
+        .map_err(|e| crate::error_text::mcp_foreign_err("skill purge audit append", e))?;
 
     // Purge the whole lineage; skill_resources cascade via ON DELETE CASCADE.
     let affected = txn

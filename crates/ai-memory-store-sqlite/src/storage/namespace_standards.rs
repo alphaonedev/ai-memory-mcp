@@ -46,6 +46,17 @@ pub fn set_namespace_standard(
          ON CONFLICT(namespace) DO UPDATE SET standard_id = ?2, updated_at = ?3, parent_namespace = ?4",
             params![namespace, standard_id, now, resolved_parent],
         )?;
+        // #10830 (`S3-P1-2`) — atomic in-tx `namespace_meta.standard_set` audit row.
+        crate::storage::coordination_audit::emit_in_tx(
+            conn,
+            crate::signed_events::event_types::NAMESPACE_STANDARD_SET,
+            crate::identity::sentinels::DAEMON_PRINCIPAL,
+            &[
+                namespace,
+                standard_id,
+                resolved_parent.as_deref().unwrap_or(""),
+            ],
+        )?;
         Ok(())
     })
 }
@@ -184,11 +195,22 @@ pub fn namespace_standard_binding(
 
 pub fn clear_namespace_standard(conn: &Connection, namespace: &str) -> Result<bool> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
-    let changed = conn.execute(
-        "DELETE FROM namespace_meta WHERE namespace = ?1",
-        params![namespace],
-    )?;
-    Ok(changed > 0)
+    connection::in_write_txn(conn, || {
+        let changed = conn.execute(
+            "DELETE FROM namespace_meta WHERE namespace = ?1",
+            params![namespace],
+        )?;
+        if changed > 0 {
+            // #10830 (`S3-P1-2`) — atomic in-tx `namespace_meta.standard_cleared` audit row.
+            crate::storage::coordination_audit::emit_in_tx(
+                conn,
+                crate::signed_events::event_types::NAMESPACE_STANDARD_CLEARED,
+                crate::identity::sentinels::DAEMON_PRINCIPAL,
+                &[namespace],
+            )?;
+        }
+        Ok(changed > 0)
+    })
 }
 
 // ---------------------------------------------------------------------------

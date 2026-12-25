@@ -12,8 +12,8 @@ use super::classify::{
     classify_quarantine_cause,
 };
 use super::erased::{
-    ErasedStrip, payload_is_delete, payload_memory_ids, restore_supersedes, strip_erased_memories,
-    warn_enqueue_erased_skip,
+    ErasedStrip, payload_is_delete, payload_memory_ids, restore_supersedes_with_epoch,
+    strip_erased_memories, warn_enqueue_erased_skip,
 };
 use super::maintenance::sqlite_erased_ids;
 use super::sink::{FederationDlqSink, FederationPushDlqRow, PeerDlqBacklog, SentinelExpansion};
@@ -489,41 +489,46 @@ impl FederationDlqSink for SqliteDlqSink {
             let Some(failed_at) = failed_at else {
                 return Ok(SentinelExpansion::Contended);
             };
-            // #2446/#2716 restore-after-delete guard — see the trait doc.
-            // SUPERSEDE only when the id is LIVE **and** its `updated_at`
-            // POST-DATES the erasure (an authorized restore/re-store). An
-            // LWW resurrection carries the peer's older pre-delete
-            // `updated_at`, so the legitimate erasure PROCEEDS (fans out) —
-            // closing the F10 silent-cancel.
-            let live_updated_at: Option<String> = conn
+            // #2446/#2716 + #10830 (`DIST-P1-3`) restore-after-delete guard:
+            // check local restore epoch + forget tombstone so pre-erasure or
+            // clock-skewed rows never cancel GDPR erasure.
+            let live_row: Option<(String, Option<String>)> = conn
                 .query_row(
-                    "SELECT updated_at FROM memories WHERE id = ?1",
+                    &format!(
+                        "SELECT updated_at, json_extract(metadata, '$.{}') FROM memories WHERE id = ?1",
+                        crate::models::field_names::LOCAL_RESTORED_AT
+                    ),
+                    rusqlite::params![memory_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let tombstoned_at: Option<String> = conn
+                .query_row(
+                    "SELECT forgotten_at FROM forget_tombstones WHERE memory_id = ?1",
                     rusqlite::params![memory_id],
                     |r| r.get(0),
                 )
                 .optional()?;
-            let superseded = live_updated_at
-                .as_deref()
-                .is_some_and(|u| restore_supersedes(u, &failed_at));
+            let now_dt = chrono::Utc::now();
+            let superseded = live_row.as_ref().is_some_and(|(u, restored_at)| {
+                restore_supersedes_with_epoch(
+                    u,
+                    &failed_at,
+                    restored_at.as_deref(),
+                    tombstoned_at.as_deref(),
+                    now_dt,
+                )
+            });
             let expansion = if superseded {
                 SentinelExpansion::SupersededByLiveRow
             } else {
                 let mut written = 0u64;
                 for peer_id in peer_ids {
-                    // On conflict with an EXISTING pending per-peer row (a
-                    // #2498/#2662 delete-lane landing, or a #933 store-lane
-                    // failure for the same memory), the delete body
-                    // SUPERSEDES: the erasure is the newer intent and
-                    // replaying a superseded store would resurrect a row the
-                    // origin erased. #9623: reset quarantined rows (`>= 1`)
-                    // back to `0` so the erasure is eligible for take, while
-                    // toggling an already-`0` row (`0 -> 1`) so any in-flight
-                    // worker holding `expected_attempt_count = 0` fails its
-                    // `mark_dlq_row_replayed` CAS instead of retiring the
-                    // newer deletion. `failed_at` is NOT refreshed, so an older
-                    // pending row keeps its place in the `ORDER BY failed_at
-                    // ASC` drain queue instead of being starved by fresh
-                    // erasures.
+                    // #10830 (`DIST-P1-3`) — preserve the sentinel's EXPLICIT
+                    // erasure timestamp (`failed_at = excluded.failed_at`) on
+                    // conflict with a prior pending store/delete row so an older
+                    // pre-erasure `failed_at` never survives to cause `#2716`
+                    // false-supersede cancellation of GDPR erasure.
                     conn.execute(
                         "INSERT INTO federation_push_dlq \
                              (memory_id, peer_id, payload_json, attempt_count, last_error, \
@@ -533,13 +538,14 @@ impl FederationDlqSink for SqliteDlqSink {
                          DO UPDATE SET \
                            attempt_count = CASE WHEN federation_push_dlq.attempt_count = 0 THEN 1 ELSE 0 END, \
                            last_error    = excluded.last_error, \
-                           payload_json  = excluded.payload_json",
+                           payload_json  = excluded.payload_json, \
+                           failed_at     = excluded.failed_at",
                         rusqlite::params![
                             memory_id,
                             peer_id,
                             payload_str,
                             per_peer_last_error,
-                            now
+                            failed_at
                         ],
                     )?;
                     written += 1;

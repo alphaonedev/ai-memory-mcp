@@ -26,6 +26,20 @@ pub(super) static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::
                 cid_genesis = memories.cid_genesis,
                 content = CASE WHEN {newer}
                                THEN excluded.content ELSE memories.content END,
+                -- #10830 (`STD1-P1-3`) — clear stale vector when the winning
+                -- inbound row overwrote content or its at-rest envelope.
+                embedding = CASE WHEN ({newer})
+                                      AND (memories.content IS NOT excluded.content
+                                           OR memories.encrypted_envelope IS NOT excluded.encrypted_envelope)
+                                 THEN NULL ELSE memories.embedding END,
+                embedding_dim = CASE WHEN ({newer})
+                                          AND (memories.content IS NOT excluded.content
+                                               OR memories.encrypted_envelope IS NOT excluded.encrypted_envelope)
+                                     THEN NULL ELSE memories.embedding_dim END,
+                embedding_space = CASE WHEN ({newer})
+                                            AND (memories.content IS NOT excluded.content
+                                                 OR memories.encrypted_envelope IS NOT excluded.encrypted_envelope)
+                                       THEN NULL ELSE memories.embedding_space END,
                 -- #228 Commit B — the at-rest ciphertext envelope moves with
                 -- `content` under the IDENTICAL newer-wins tiebreak so the
                 -- placeholder and its ciphertext are never split across the
@@ -105,9 +119,12 @@ pub(super) static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::
                 -- reflection row must not be downgraded to observation by a
                 -- newer-wins merge from a peer that doesn't know about the kind.
                 -- v0.7.0 QW-2 — Persona is similarly sticky.
+                -- #10830 (`STD1-P1-3`) — gate non-sticky kind adoption on `{newer}`
+                -- so a stale losing push never overwrites a newer local row's kind.
                 memory_kind = CASE WHEN memories.memory_kind = 'reflection' THEN 'reflection'
                                    WHEN memories.memory_kind = 'persona' THEN 'persona'
-                                   ELSE excluded.memory_kind END,
+                                   WHEN {newer} THEN excluded.memory_kind
+                                   ELSE memories.memory_kind END,
                 -- v0.7.0 QW-2 — entity_id + persona_version are immutable
                 -- once set so a federation merge can't drop the persona
                 -- discriminator off a `memory_kind = 'persona'` row.
@@ -115,14 +132,18 @@ pub(super) static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::
                 persona_version = COALESCE(memories.persona_version, excluded.persona_version),
                 -- v0.7.0 Form 4 — fact-provenance: replace the stored
                 -- citations array only when the incoming row wins the
-                -- newer-wins tiebreak; source_uri / source_span follow
-                -- COALESCE semantics so a federation merge that lacks
-                -- provenance does not blank out a value the local row
-                -- already had.
+                -- newer-wins tiebreak; #10830 (`STD1-P1-3`) gate source_uri /
+                -- source_span on `{newer}` too so a stale losing push cannot
+                -- overwrite a newer local row's provenance (while still
+                -- preserving local provenance if the winning inbound lacks it).
                 citations = CASE WHEN {newer}
                                  THEN excluded.citations ELSE memories.citations END,
-                source_uri = COALESCE(excluded.source_uri, memories.source_uri),
-                source_span = COALESCE(excluded.source_span, memories.source_span),
+                source_uri = CASE WHEN {newer}
+                                  THEN COALESCE(excluded.source_uri, memories.source_uri)
+                                  ELSE memories.source_uri END,
+                source_span = CASE WHEN {newer}
+                                   THEN COALESCE(excluded.source_span, memories.source_span)
+                                   ELSE memories.source_span END,
                 -- v0.7.0 Form 5 / v1.0.0 #2395 — the confidence field-set is
                 -- ATOMIC on the federation lane too. `confidence` merges by
                 -- MAX (a commutative lattice join, above) while the three
@@ -189,7 +210,8 @@ pub(super) static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::
                 -- sticky kind survived -> keep the local provenance; incoming
                 -- kind adopted -> take its provenance verbatim), and is
                 -- NULL-safe by construction.
-                kind_provenance = CASE WHEN excluded.memory_kind = memories.memory_kind
+                kind_provenance = CASE WHEN NOT ({newer}) THEN memories.kind_provenance
+                                       WHEN excluded.memory_kind = memories.memory_kind
                                             THEN COALESCE(excluded.kind_provenance, memories.kind_provenance)
                                        WHEN memories.memory_kind IN ('reflection', 'persona')
                                             THEN memories.kind_provenance
@@ -618,19 +640,22 @@ pub fn merge_inbound(
 ///
 /// Bubbles up serde encode errors for the JSON-shaped columns and any
 /// rusqlite error from the UPDATE.
-pub(super) fn overwrite_full_row_by_id(conn: &Connection, mem: &Memory) -> Result<()> {
+pub(super) fn overwrite_full_row_by_id(
+    conn: &Connection,
+    mem: &Memory,
+    content_changed: bool,
+) -> Result<()> {
     // #10403 — store every write clock in the ONE canonical form the
     // postgres twin stores (`models::write_clock`); an unparseable clock is
     // refused here with its exact reason, before any SQL, never stored.
     let clocked = crate::models::write_clock::canonical_memory_clocks(mem)?;
     let mem = clocked.as_ref().unwrap_or(mem);
-    // #1773 (MEDIUM) — snapshot the pre-merge row before this peer-driven
-    // LWW content overwrite, mirroring the #1725 in_place_edit snapshot, so a
-    // federation merge where the remote wins the tiebreak leaves a recoverable
-    // copy instead of permanently discarding prior local content. INSERT OR
-    // REPLACE so a repeated merge of the same id is idempotent; archives the
-    // CURRENT row (incl its encrypted_envelope) before the UPDATE below.
-    archive_memory_insert_only(conn, &mem.id, field_names::ARCHIVE_REASON_FEDERATION_MERGE)?;
+    // #1773 (MEDIUM) + #10830 (`STD1-P1-1`) — snapshot the pre-merge row ONLY
+    // when the merge actually replaced `content`, so no-op replays and losing
+    // pushes never overwrite recoverable pre-merge history in `archived_memories`.
+    if content_changed {
+        archive_memory_insert_only(conn, &mem.id, field_names::ARCHIVE_REASON_FEDERATION_MERGE)?;
+    }
     // #8341 - federation carries no binding authority: strip, then project.
     let projected = agent_projection::sanitized_projected(conn, mem)?;
     let mem = projected.as_ref().unwrap_or(mem);
@@ -703,11 +728,12 @@ pub(super) fn overwrite_full_row_by_id(conn: &Connection, mem: &Memory) -> Resul
             encrypted_envelope = ?28,
             valid_from = ?29,
             valid_until = ?30,
+            kind_provenance = ?31,
             -- #8907 — the merge changed the document: the old vector goes.
             embedding = CASE WHEN title IS NOT ?3 OR content IS NOT ?4 OR encrypted_envelope IS NOT ?28 THEN NULL ELSE embedding END,
             embedding_dim = CASE WHEN title IS NOT ?3 OR content IS NOT ?4 OR encrypted_envelope IS NOT ?28 THEN NULL ELSE embedding_dim END,
             embedding_space = CASE WHEN title IS NOT ?3 OR content IS NOT ?4 OR encrypted_envelope IS NOT ?28 THEN NULL ELSE embedding_space END
-         WHERE id = ?31",
+         WHERE id = ?32",
         params![
             mem.tier.as_str(),
             mem.namespace,
@@ -750,23 +776,26 @@ pub(super) fn overwrite_full_row_by_id(conn: &Connection, mem: &Memory) -> Resul
             // predicates compare correctly.
             crate::validate::canonical_valid_time_opt(mem.valid_from.as_deref()),
             crate::validate::canonical_valid_time_opt(mem.valid_until.as_deref()),
+            // #10830 (`STD1-P1-4`) — persist denormalized `kind_provenance`
+            // on the same-id federation merge path (parity with `insert_if_newer`).
+            extract_kind_provenance(mem),
             mem.id,
         ],
     )?;
-    // APPEND-ONLY-SANCTIONED (#1823 G6) — COW SUPERSEDE: this peer-driven
-    // LWW full-row overwrite rewrites content in place (same id); the
-    // pre-merge content is preserved in the `federation_merge` archive
-    // snapshot above, never in the leaf. Append ONE identity-only
-    // SUPERSEDE leaf in the caller's tx.
-    crate::revisions::emit_revision_leaf_if_enabled(
-        conn,
-        &mem.id,
-        crate::revisions::RecordKind::Supersede,
-        None,
-        &mem.namespace,
-        Some(merge_agent_id).filter(|s| !s.is_empty()),
-        &mem.updated_at,
-    )?;
+    // APPEND-ONLY-SANCTIONED (#1823 G6) + #10830 (`STD1-P1-1`) — COW SUPERSEDE:
+    // emit ONLY when content actually changed so replays/losing pushes do not
+    // pollute the revision chain.
+    if content_changed {
+        crate::revisions::emit_revision_leaf_if_enabled(
+            conn,
+            &mem.id,
+            crate::revisions::RecordKind::Supersede,
+            None,
+            &mem.namespace,
+            Some(merge_agent_id).filter(|s| !s.is_empty()),
+            &mem.updated_at,
+        )?;
+    }
     Ok(())
 }
 

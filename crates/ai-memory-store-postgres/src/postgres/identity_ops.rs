@@ -541,6 +541,32 @@ impl PostgresStore {
         agent_id: &str,
         at_rfc3339: &str,
     ) -> StoreResult<ai_memory_sal::sal_types::AttestationPubkeyAt> {
+        let mut conn = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| to_store_err("agent_pubkey_for_attestation_at.acquire", e))?;
+        Self::agent_pubkey_for_attestation_at_on(&mut conn, agent_id, at_rfc3339).await
+    }
+
+    /// #10830 (`DATA-P1-3`) — transaction-bound twin of
+    /// [`Self::agent_pubkey_for_attestation_at_inner`] so callers already
+    /// holding a `sqlx::Transaction` (such as `import_rows_pg`) read key
+    /// history on the SAME connection/snapshot without checking out a second
+    /// pooled connection (preventing `max_connections = 1` self-deadlock).
+    pub(super) async fn agent_pubkey_for_attestation_at_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        agent_id: &str,
+        at_rfc3339: &str,
+    ) -> StoreResult<ai_memory_sal::sal_types::AttestationPubkeyAt> {
+        Self::agent_pubkey_for_attestation_at_on(&mut *tx, agent_id, at_rfc3339).await
+    }
+
+    async fn agent_pubkey_for_attestation_at_on(
+        conn: &mut sqlx::PgConnection,
+        agent_id: &str,
+        at_rfc3339: &str,
+    ) -> StoreResult<ai_memory_sal::sal_types::AttestationPubkeyAt> {
         use ai_memory_core::models::AGENTS_NAMESPACE;
 
         let has_rev_cols: bool = sqlx::query_scalar(
@@ -548,7 +574,7 @@ impl PostgresStore {
              WHERE table_schema = current_schema() AND table_name = 'agent_pubkey_history' \
                AND column_name IN ('revoked_at', 'compromised_from')",
         )
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *conn)
         .await
         .map_err(|e| to_store_err("agent_pubkey_for_attestation_at.check_rev_cols", e))?;
 
@@ -600,7 +626,7 @@ impl PostgresStore {
             .bind(agent_id)
             .bind(AGENTS_NAMESPACE)
             .bind(&title)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *conn)
             .await
             .map_err(|e| to_store_err("agent_pubkey_for_attestation_at", e))?;
 
@@ -640,7 +666,7 @@ impl PostgresStore {
         )
         .bind(agent_id)
         .bind(ai_memory_security::identity::lineage::LINEAGE_REASON_REVOCATION)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(|e| to_store_err("agent_pubkey_for_attestation_at.lineage_revocations", e))?;
         let mut revoked_pubkeys_b64: Vec<String> = Vec::new();

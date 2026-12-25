@@ -649,6 +649,7 @@ pub(super) async fn session_start_pg(
     limit: Option<u64>,
     body_agent_id: Option<&str>,
     caller: &str,
+    bind_ctx: &crate::store::CallerContext,
 ) -> axum::response::Response {
     if let Some(ns) = namespace
         && let Err(e) = validate::validate_namespace(ns)
@@ -684,18 +685,27 @@ pub(super) async fn session_start_pg(
         __f
     };
     let ctx = crate::store::CallerContext::for_agent(caller);
+    let mut long_filter = filter.clone();
+    long_filter.tier = Some(crate::models::Tier::Long);
+    let long_mems = match app.store.list(&ctx, &long_filter).await {
+        Ok(mems) => mems,
+        Err(e) => return store_err_to_response(e),
+    };
     match app.store.list(&ctx, &filter).await {
         Ok(mems) => {
-            // v1.0.0 #3348 — the visibility SSOT, so `boot` cannot serve
-            // substrate bookkeeping (`_messages/*` inbox mail, the
-            // `_agents` registry) as ordinary memories on an unscoped
-            // start. The per-row owner/inbox gate is unchanged.
+            // v1.0.0 #3348 + #10830 (`NHI-P1-1`) — visibility filter + stratified
+            // boot slots (`Tier::Long` attested anchors + recent working window),
+            // bringing PostgreSQL `session_start_pg` to full parity with SQLite.
+            let visible_long: Vec<Memory> = long_mems
+                .into_iter()
+                .filter(|m| crate::visibility::is_readable_on_query(m, Some(caller), namespace))
+                .collect();
             let visible: Vec<Memory> = mems
                 .into_iter()
                 .filter(|m| crate::visibility::is_readable_on_query(m, Some(caller), namespace))
                 .collect();
-            // #3352 — same display cluster as MCP session_start / CLI boot.
-            let clustered = crate::boot_cluster::cluster_payload(visible, limit, None);
+            let clustered =
+                crate::boot_cluster::stratify_boot_memories(visible_long, visible, limit, None);
             let memories: Vec<serde_json::Value> = clustered
                 .iter()
                 .map(|c| crate::boot_cluster::memory_json_with_similar(&c.memory, c.similar_count))
@@ -710,6 +720,99 @@ pub(super) async fn session_start_pg(
                 && let Some(obj) = v.as_object_mut()
             {
                 obj.insert("agent_id".into(), json!(a));
+            }
+            // #10830 (`NHI-P1-1`) — full parity with SQLite `handle_session_start`:
+            // `"*"` -> ancestor -> `ns` namespace-standard chain (filtering
+            // expired and non-recall-visible standards and surfacing count-only
+            // `standards_withheld` for unreadable bindings), active Persona,
+            // open `action_frontier`, and `open_checkpoints`.
+            let effective_ns = namespace.unwrap_or(crate::DEFAULT_NAMESPACE);
+            let now_iso = chrono::Utc::now().to_rfc3339();
+            let chain: Vec<String> = match namespace {
+                Some(ns) => app
+                    .store
+                    .build_namespace_chain(ns)
+                    .await
+                    .unwrap_or_else(|_| vec!["*".to_string(), ns.to_string()]),
+                None => vec!["*".to_string()],
+            };
+            let mut standards: Vec<serde_json::Value> = Vec::new();
+            let mut seen_std_ids: Vec<String> = Vec::new();
+            let mut withheld: usize = 0;
+            for link in &chain {
+                let Ok(Some((std_id, _))) = app.store.get_namespace_standard(bind_ctx, link).await
+                else {
+                    continue;
+                };
+                let Ok(std_mem) = app.store.get(bind_ctx, &std_id).await else {
+                    continue;
+                };
+                if !std_mem.lifecycle_state.is_recall_visible()
+                    || crate::storage::lifecycle::is_expired(
+                        std_mem.expires_at.as_deref(),
+                        &now_iso,
+                    )
+                {
+                    continue;
+                }
+                if !crate::visibility::is_readable_on_query(
+                    &std_mem,
+                    Some(caller),
+                    Some(std_mem.namespace.as_str()),
+                ) {
+                    withheld += 1;
+                    continue;
+                }
+                if !seen_std_ids.contains(&std_mem.id) {
+                    seen_std_ids.push(std_mem.id.clone());
+                    standards.push(json!({
+                        "id": std_mem.id,
+                        "title": std_mem.title,
+                        "content": std_mem.content,
+                        "namespace": std_mem.namespace,
+                    }));
+                }
+            }
+            if withheld > 0 {
+                v[field_names::STANDARDS_WITHHELD] = json!(withheld);
+            }
+            if standards.len() == 1 {
+                v["standard"] = standards
+                    .into_iter()
+                    .next()
+                    .unwrap_or(serde_json::Value::Null);
+            } else if standards.len() > 1 {
+                v["standards"] = json!(standards);
+            }
+            if let Ok(Some(persona_mem)) = app
+                .store
+                .get_latest_persona_memory(&ctx, caller, effective_ns)
+                .await
+            {
+                let persona = ai_memory_engine::persona::persona_from_memory(&persona_mem);
+                v["persona"] = json!(persona);
+            }
+            if let Ok(frontier) = app
+                .store
+                .action_frontier(&ctx, effective_ns, crate::boot_cluster::BOOT_COORD_SLOT_CAP)
+                .await
+                && !frontier.is_empty()
+            {
+                v[crate::boot_cluster::BOOT_SLOT_ACTION_FRONTIER] = json!(frontier);
+            }
+            if let Ok(checkpoints) = app
+                .store
+                .checkpoint_query(
+                    &ctx,
+                    effective_ns,
+                    None,
+                    Some(crate::models::CheckpointState::Pending),
+                    crate::boot_cluster::BOOT_COORD_SLOT_CAP,
+                )
+                .await
+                && !checkpoints.is_empty()
+            {
+                v["open_checkpoints"] = json!(checkpoints);
             }
             (StatusCode::OK, Json(v)).into_response()
         }

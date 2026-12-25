@@ -661,87 +661,58 @@ pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &
     // (H4) can re-derive the signed payload from the stored row.
     let valid_from = link.valid_from.clone().unwrap_or(now);
 
-    let inserted = conn.execute(
-        "INSERT OR IGNORE INTO memory_links \
-            (source_id, target_id, relation, created_at, valid_from, valid_until, \
-             signature, attest_level, observed_by) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![
-            link.source_id,
-            link.target_id,
-            link.relation.as_str(),
-            created_at,
-            valid_from,
-            link.valid_until,
-            link.signature,
-            attest_level,
-            link.observed_by,
-        ],
-    )?;
+    // #10830 (`S3-P1-2`) — wrap inbound link insert + `memory_link.created`
+    // audit row in ONE write transaction and fail closed on audit error
+    // instead of swallowing `append_signed_event` failures.
+    crate::storage::connection::in_write_txn(conn, || {
+        let inserted = conn.execute(
+            "INSERT OR IGNORE INTO memory_links \
+                (source_id, target_id, relation, created_at, valid_from, valid_until, \
+                 signature, attest_level, observed_by) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                link.source_id,
+                link.target_id,
+                link.relation.as_str(),
+                created_at,
+                valid_from,
+                link.valid_until,
+                link.signature,
+                attest_level,
+                link.observed_by,
+            ],
+        )?;
 
-    // v0.7.0 S4-INFO2 — append a `memory_link.created` row to
-    // `signed_events` for inbound replicated links too. The audit
-    // ledger should reflect every new link visible locally, not just
-    // outbound writes. `payload_hash` binds to the canonical CBOR
-    // re-derived from the wire-shape link the peer signed, so an
-    // auditor can replay the exact bytes that were verified at
-    // ingress.
-    //
-    // Best-effort: a failure logs a warn but does NOT roll back the
-    // link insert (same discipline as the outbound path above and as
-    // `invalidate_link`'s emit).
-    //
-    // Only emit when the INSERT actually wrote a row (idempotent
-    // sync replays must not generate duplicate-create events).
-    if inserted > 0 {
-        let agent_for_event = link
-            .observed_by
-            .clone()
-            .unwrap_or_else(|| "unknown".to_string());
-        let signable = crate::identity::sign::SignableLink {
-            src_id: link.source_id.as_str(),
-            dst_id: link.target_id.as_str(),
-            relation: link.relation.as_str(),
-            observed_by: link.observed_by.as_deref(),
-            created_at: Some(created_at.as_str()),
-            valid_from: Some(valid_from.as_str()),
-            valid_until: link.valid_until.as_deref(),
-        };
-        match crate::identity::sign::canonical_cbor(&signable) {
-            Ok(cbor) => {
-                let event = crate::signed_events::SignedEvent {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    agent_id: agent_for_event,
-                    event_type: crate::signed_events::event_types::MEMORY_LINK_CREATED.to_string(),
-                    payload_hash: crate::signed_events::payload_hash(&cbor),
-                    signature: link.signature.clone(),
-                    attest_level: attest_level.to_string(),
-                    timestamp: crate::models::write_clock::WriteClock::now()?.canonical(),
-                    ..crate::signed_events::SignedEvent::default()
-                };
-                if let Err(e) = crate::signed_events::append_signed_event(conn, &event) {
-                    tracing::warn!(
-                        target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
-                        source_id = %link.source_id,
-                        target_id = %link.target_id,
-                        relation = %link.relation,
-                        "failed to append memory_link.created audit row (inbound): {e}"
-                    );
-                }
-            }
-            Err(e) => {
-                tracing::warn!(
-                    target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
-                    source_id = %link.source_id,
-                    target_id = %link.target_id,
-                    relation = %link.relation,
-                    "failed to encode canonical CBOR for inbound memory_link.created audit: {e}"
-                );
-            }
+        if inserted > 0 {
+            let agent_for_event = link
+                .observed_by
+                .clone()
+                .unwrap_or_else(|| "unknown".to_string());
+            let signable = crate::identity::sign::SignableLink {
+                src_id: link.source_id.as_str(),
+                dst_id: link.target_id.as_str(),
+                relation: link.relation.as_str(),
+                observed_by: link.observed_by.as_deref(),
+                created_at: Some(created_at.as_str()),
+                valid_from: Some(valid_from.as_str()),
+                valid_until: link.valid_until.as_deref(),
+            };
+            let cbor = crate::identity::sign::canonical_cbor(&signable)?;
+            let event = crate::signed_events::SignedEvent {
+                id: uuid::Uuid::new_v4().to_string(),
+                agent_id: agent_for_event,
+                event_type: crate::signed_events::event_types::MEMORY_LINK_CREATED.to_string(),
+                payload_hash: crate::signed_events::payload_hash(&cbor),
+                signature: link.signature.clone(),
+                attest_level: attest_level.to_string(),
+                timestamp: crate::models::write_clock::WriteClock::now()?.canonical(),
+                ..crate::signed_events::SignedEvent::default()
+            };
+            let anchor = crate::signed_events::append_signed_event_no_tx(conn, &event)?;
+            crate::storage::escalation_deferral::defer_audit_anchor(conn, anchor);
         }
-    }
-
-    Ok(())
+        Ok(())
+    })
 }
 
 pub fn get_links(conn: &Connection, id: &str) -> Result<Vec<MemoryLink>> {
@@ -754,14 +725,17 @@ pub fn get_links(conn: &Connection, id: &str) -> Result<Vec<MemoryLink>> {
     // the docs commit to. `signature` is intentionally NOT surfaced —
     // it is the verification surface owned by the `memory_verify` tool
     // (`LinkVerifyRecord` below), not the read-only graph view.
+    let limit = i64::try_from(crate::models::vocab::GET_LINKS_MAX_LIMIT).unwrap_or(1_000);
     let mut stmt = conn.prepare(
         "SELECT source_id, target_id, relation, created_at, \
                 valid_from, valid_until, observed_by, \
                 COALESCE(attest_level, 'unsigned') \
          FROM memory_links \
-         WHERE source_id = ?1 OR target_id = ?1",
+         WHERE source_id = ?1 OR target_id = ?1 \
+         ORDER BY created_at DESC \
+         LIMIT ?2",
     )?;
-    let rows = stmt.query_map(params![id], |row| {
+    let rows = stmt.query_map(params![id, limit], |row| {
         let relation_str: String = row.get(2)?;
         Ok(MemoryLink {
             source_id: row.get(0)?,
@@ -808,11 +782,22 @@ pub fn get_links(conn: &Connection, id: &str) -> Result<Vec<MemoryLink>> {
 #[allow(dead_code)]
 pub fn delete_link(conn: &Connection, source_id: &str, target_id: &str) -> Result<bool> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
-    let changed = conn.execute(
-        "DELETE FROM memory_links WHERE source_id = ?1 AND target_id = ?2",
-        params![source_id, target_id],
-    )?;
-    Ok(changed > 0)
+    crate::storage::connection::in_write_txn(conn, || {
+        let changed = conn.execute(
+            "DELETE FROM memory_links WHERE source_id = ?1 AND target_id = ?2",
+            params![source_id, target_id],
+        )?;
+        if changed > 0 {
+            // #10830 (`S3-P1-2`) — atomic in-tx `memory_link.deleted` audit row.
+            crate::storage::coordination_audit::emit_in_tx(
+                conn,
+                crate::signed_events::event_types::MEMORY_LINK_DELETED,
+                crate::identity::sentinels::DAEMON_PRINCIPAL,
+                &[source_id, target_id],
+            )?;
+        }
+        Ok(changed > 0)
+    })
 }
 
 /// v0.7 H4 — full row-projection used by the `memory_verify` MCP tool.

@@ -2601,8 +2601,9 @@ fn build_verify_only_http_router_10109(db_path: &Path) -> axum::Router {
         Arc::new(ai_memory::store::sqlite::SqliteStore::open(db_path).expect("SqliteStore"));
     let app_state = AppState {
         db,
+        resolved_ttl: std::sync::Arc::new(ai_memory::config::ResolvedTtl::default()),
         embedder: Arc::new(None),
-        vector_index: Arc::new(tokio::sync::Mutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(None),
         tier_config: Arc::new(FeatureTier::Keyword.config()),
         scoring: Arc::new(ResolvedScoring::default()),
@@ -2624,6 +2625,7 @@ fn build_verify_only_http_router_10109(db_path: &Path) -> axum::Router {
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec![ADMIN_CALLER_10109.to_string()]),

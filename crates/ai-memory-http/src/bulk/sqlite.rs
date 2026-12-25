@@ -370,7 +370,7 @@ pub(super) async fn bulk_create_sqlite(
 
     // #2594 — HNSW warm-up AFTER the DB lock drops, mirroring single-create.
     if !committed.is_empty() {
-        let mut idx_lock = app.vector_index.lock().await;
+        let mut idx_lock = app.vector_index.write().await;
         if let Some(idx) = idx_lock.as_mut() {
             for (mem, embedding) in &committed {
                 if let Some(vec) = embedding {

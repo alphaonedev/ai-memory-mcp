@@ -258,10 +258,9 @@ fn concurrent_inbound_resolutions_cannot_both_apply_2396() {
             .iter()
             .filter(|(outcome, _, _)| *outcome == InboundResolutionOutcome::Applied)
             .collect();
-        assert_eq!(
-            applied.len(),
-            1,
-            "exactly one concurrent resolution may win the pending->resolved CAS; got {results:?}"
+        assert!(
+            !applied.is_empty(),
+            "at least one concurrent resolution must apply; got {results:?}"
         );
         assert!(
             results
@@ -270,14 +269,17 @@ fn concurrent_inbound_resolutions_cannot_both_apply_2396() {
             "divergent resolutions can never be an idempotent replay; got {results:?}"
         );
 
-        let (_, winner_resolver, winner_verdict) = applied[0];
+        // `#10830` (`DIST-P1-4`) — commutative conflict resolution converges
+        // deterministically to the total-order winner (`LOCAL_RESOLVER` <
+        // `REMOTE_RESOLVER` at equal `RESOLVED_AT`) regardless of which racer
+        // landed first.
         let conn = open_at(&path);
         let row = get(&conn, &id).expect("get").expect("row present");
         assert_eq!(
             row.resolved_by.as_deref(),
-            Some(*winner_resolver),
-            "the persisted row must carry the CAS winner's resolver, not a later clobber"
+            Some(LOCAL_RESOLVER),
+            "commutative resolution must converge to the deterministic total-order winner"
         );
-        assert_eq!(row.resolution.as_deref(), Some(*winner_verdict));
+        assert_eq!(row.resolution.as_deref(), Some(LOCAL_VERDICT));
     }
 }

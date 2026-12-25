@@ -160,6 +160,14 @@ fn handle_update_inner(
         "update",
     )
     .map_err(|e| e.to_string())?;
+    // #10830 (`S3-P1-1`) — enforce `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` /
+    // `asi-hard` on MCP `memory_update` unless the stdio session signer covers
+    // `agent_id` (and will reseal the updated row via the #10012 funnel).
+    if crate::identity::attest::global_strict_attestation_enabled()
+        && !crate::identity::session_signer::covers(&agent_id)
+    {
+        return Err(crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE.to_string());
+    }
     // #1786 — owner gate: refuse a cross-owner update. The MCP update path calls
     // raw `db::update_with_*` directly (bypassing the SAL trait + the HTTP
     // `require_caller_owns_memory`). Keyed on the ENFORCED-read caller

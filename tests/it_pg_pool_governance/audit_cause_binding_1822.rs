@@ -387,6 +387,7 @@ mod postgres_parity {
             prev_hash: Vec::new(),
             sequence: read_seq,
             cause_hash: read_cause,
+            key_id: None,
         };
         let mut expected = base_canonical_bytes_no_cause(&ev);
         expected.push(1);

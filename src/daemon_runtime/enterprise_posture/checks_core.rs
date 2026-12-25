@@ -93,6 +93,7 @@ pub(super) fn evaluate_core_checks<S: CheckEnv>(
     source: &S,
     msg_unset_defaults_strict: &str,
     env_pg_at_rest_attested: &str,
+    cli_store_url: Option<&str>,
 ) -> CoreEvaluation {
     let mut rows_1_to_9 = Vec::with_capacity(9);
 
@@ -126,58 +127,77 @@ pub(super) fn evaluate_core_checks<S: CheckEnv>(
     // previously implicit) engagement precondition.
     let below_floor = source.asi_hard_below_floor();
     let knob_count = crate::security_profile::pinned_knobs().len();
-    let pins_at_floor = asi_hard && below_floor.is_empty();
+    // `#10830` (`STD5-P1-8`) — gate SwarmGuard enabled in `enterprise-federation`
+    // posture (`env > TOML > posture` precedence; `asi-hard` defaults ON).
+    let swarm_guard_enabled = crate::swarm_guard::SwarmGuardConfig::resolve_with_env(
+        app_config.swarm_guard.as_ref(),
+        asi_hard,
+        |k| source.env_var(k),
+    )
+    .enabled;
+    let pins_at_floor = asi_hard && below_floor.is_empty() && swarm_guard_enabled;
     rows_1_to_9.push(row(
         "asi-hard pinned knobs",
-        &format!("asi-hard engaged AND all {knob_count} at hard floor (security_profile::KNOBS)"),
+        &format!(
+            "asi-hard engaged, all {knob_count} at hard floor (security_profile::KNOBS), \
+             and swarm_guard enabled"
+        ),
         if !asi_hard {
             format!(
                 "(profile={} — asi-hard pins not in force; the {knob_count}-knob hard floor was \
                  not evaluated)",
                 source.resolved_security_profile_label()
             )
-        } else if below_floor.is_empty() {
-            format!("{knob_count}/{knob_count} at floor")
-        } else {
+        } else if !below_floor.is_empty() {
             below_floor
                 .iter()
                 .map(|(env, current, hard)| format!("{env}={current:?} (required {hard:?})"))
                 .collect::<Vec<_>>()
                 .join("; ")
+        } else if !swarm_guard_enabled {
+            format!(
+                "{knob_count}/{knob_count} at floor; swarm_guard=disabled \
+                 (AI_MEMORY_SWARM_GUARD_ENABLED=0 or [swarm_guard].enabled = false)"
+            )
+        } else {
+            format!("{knob_count}/{knob_count} at floor")
         },
         pins_at_floor,
-        if asi_hard {
+        if !asi_hard {
+            "set AI_MEMORY_SECURITY_PROFILE=asi-hard so the hardened pins are in force, then \
+             re-run this check to evaluate the hard floor; see `src/security_profile.rs::KNOBS`"
+        } else if !below_floor.is_empty() {
             "remove the override(s) named in `actual` (asi-hard pins them) or raise each to its \
              hard floor; see `src/security_profile.rs::KNOBS`"
         } else {
-            "set AI_MEMORY_SECURITY_PROFILE=asi-hard so the hardened pins are in force, then \
-             re-run this check to evaluate the hard floor; see `src/security_profile.rs::KNOBS`"
+            "enable SwarmGuard (set AI_MEMORY_SWARM_GUARD_ENABLED=1 or remove `[swarm_guard] enabled = false`; \
+             asi-hard defaults SwarmGuard ON via enterprise_defaults())"
         },
     ));
 
     // ---- 3. AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT (COMBINED with the
-    // AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS escape hatch) -------------
-    // B1 fix (Fable review, 2026-08-11): the LIVE receive gate on both
-    // `/sync/push` and `/sync/since` is the combined predicate
-    // `require_peer_enrollment_enabled() && !allow_unenrolled_peers_enabled()`
-    // (`src/handlers/federation_signing_check.rs:1614,1935`), NOT
-    // `require_peer_enrollment_enabled()` alone. Checking only the first
-    // half was a false-green: a fully-hardened env with
-    // `AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS=1` set made the daemon accept
-    // unenrolled-peer attribution on BOTH receive lanes while this check
-    // reported PASS. Reuses both real gate functions verbatim.
-    // #3201 now ALSO pins the unenrolled hatch into `security_profile::KNOBS`
-    // (plain `asi-hard` refuses a truthy hatch at boot); this row remains
-    // so a certified doctor run still names the combined live predicate
-    // even when the operator is not on `asi-hard`.
+    // AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS escape hatch + #10830 STD5-P1-7
+    // non-empty mTLS cert↔peer binding map) --------------------------
     let peer_enrollment_required = source.require_peer_enrollment();
     let unenrolled_peers_allowed = source.allow_unenrolled_peers();
+    let (binding_map_ok, binding_map_actual) =
+        match source.env_var(crate::tls::FED_CERT_PEER_BINDING_MAP_ENV) {
+            Some(ref path) if !path.trim().is_empty() => {
+                match crate::tls::load_cert_peer_binding_map(std::path::Path::new(path.trim())) {
+                    Ok(map) if !map.is_empty() => (true, format!("{} binding(s)", map.len())),
+                    Ok(_) => (false, "empty binding map".to_string()),
+                    Err(e) => (false, format!("unreadable/invalid ({e:#})")),
+                }
+            }
+            _ => (false, "(unset)".to_string()),
+        };
     rows_1_to_9.push(row(
         crate::handlers::federation_signing_check::REQUIRE_PEER_ENROLLMENT_ENV,
-        "not explicitly disabled (peer enrollment required) AND \
-         AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS not truthy (no rollout hatch open)",
+        "not explicitly disabled (peer enrollment required), \
+         AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS not truthy, AND non-empty \
+         AI_MEMORY_FED_CERT_PEER_BINDING_MAP configured",
         format!(
-            "{}={:?}; {}={:?}",
+            "{}={:?}; {}={:?}; {}={}",
             crate::handlers::federation_signing_check::REQUIRE_PEER_ENROLLMENT_ENV,
             source
                 .env_var(crate::handlers::federation_signing_check::REQUIRE_PEER_ENROLLMENT_ENV)
@@ -186,10 +206,13 @@ pub(super) fn evaluate_core_checks<S: CheckEnv>(
             source
                 .env_var(crate::handlers::federation_signing_check::ALLOW_UNENROLLED_PEERS_ENV)
                 .unwrap_or_else(|| "(unset)".to_string()),
+            crate::tls::FED_CERT_PEER_BINDING_MAP_ENV,
+            binding_map_actual,
         ),
-        peer_enrollment_required && !unenrolled_peers_allowed,
-        "unset AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT (or set it to 1) AND unset \
-         AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS",
+        peer_enrollment_required && !unenrolled_peers_allowed && binding_map_ok,
+        "unset AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT (or set it to 1), unset \
+         AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS, AND set AI_MEMORY_FED_CERT_PEER_BINDING_MAP to a \
+         non-empty `<sha256-hex> <peer-id>` binding file (#10830 STD5-P1-7)",
     ));
 
     // ---- 4. AI_MEMORY_FED_REQUIRE_SIG ------------------------------
@@ -279,20 +302,43 @@ pub(super) fn evaluate_core_checks<S: CheckEnv>(
         "unset AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR or set it to 0",
     ));
 
-    // ---- 9. AI_MEMORY_FED_TRUST_DOMAIN=<set> -----------------------
+    // ---- 9. AI_MEMORY_FED_TRUST_DOMAIN + non-empty TrustBundle (#10830 STD5-P1-6)
     let trust_domain = source
         .env_var(crate::federation::identity::trust_bundle::TRUST_DOMAIN_ENV)
         .unwrap_or_default();
+    let bundle_dir = source
+        .env_var(crate::federation::identity::trust_bundle::TRUST_BUNDLE_DIR_ENV)
+        .unwrap_or_default();
+    let (bundle_ok, bundle_actual) = if bundle_dir.trim().is_empty() {
+        (false, "trust_bundle=(unset)".to_string())
+    } else {
+        match crate::federation::identity::trust_bundle::TrustBundle::from_dir(
+            std::path::Path::new(bundle_dir.trim()),
+        ) {
+            Ok(b) if !b.is_empty() => (true, format!("trust_bundle={} issuer(s)", b.len())),
+            Ok(_) => (
+                false,
+                "trust_bundle=empty (0 valid issuer keys)".to_string(),
+            ),
+            Err(e) => (false, format!("trust_bundle=error ({e})")),
+        }
+    };
+    let domain_ok = !trust_domain.trim().is_empty();
     rows_1_to_9.push(row(
         crate::federation::identity::trust_bundle::TRUST_DOMAIN_ENV,
-        "<set> (scopes the trust bundle to one fleet)",
-        if trust_domain.trim().is_empty() {
-            "(unset)".to_string()
-        } else {
-            trust_domain.clone()
-        },
-        !trust_domain.trim().is_empty(),
-        "set AI_MEMORY_FED_TRUST_DOMAIN to this deployment's fleet identifier",
+        "<set> AND AI_MEMORY_FED_TRUST_BUNDLE_DIR loads a non-empty TrustBundle",
+        format!(
+            "{}; {bundle_actual}",
+            if domain_ok {
+                trust_domain.clone()
+            } else {
+                "(unset)".to_string()
+            }
+        ),
+        domain_ok && bundle_ok,
+        "set AI_MEMORY_FED_TRUST_DOMAIN to this deployment's fleet identifier AND point \
+         AI_MEMORY_FED_TRUST_BUNDLE_DIR at a directory with at least one valid `<issuer>.pub` key \
+         (#10830 STD5-P1-6)",
     ));
 
     // Check #10 (`peer_pins::check_peer_fingerprints`) runs in the parent module.
@@ -415,7 +461,9 @@ pub(super) fn evaluate_core_checks<S: CheckEnv>(
     //     encryption) in the cert doc control #15. `PostureCheck.pass`
     //     stays a bool: the compensating control genuinely PASSES on pg
     //     (no tri-state).
-    let resolved_store_url = crate::store_url::resolve_store_url(None).ok().flatten();
+    let resolved_store_url = crate::store_url::resolve_store_url(cli_store_url)
+        .ok()
+        .flatten();
     let backend_is_postgres = resolved_store_url
         .as_deref()
         .is_some_and(crate::store_url::is_postgres_url);

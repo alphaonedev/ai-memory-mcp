@@ -178,6 +178,13 @@ pub fn handle_share(
             source_owner: Some(&from_agent_id),
         },
     );
+    // #10830 (`S3-P1-1`) — enforce `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` /
+    // `asi-hard` on `share` unless the stdio session signer covers the
+    // re-owned row's owner (`target_agent_id`).
+    if !crate::identity::session_signer::covers(target_agent_id) {
+        crate::identity::attest::gate_unsigned_surface_attestation(&mut metadata)
+            .map_err(|e| e.to_string())?;
+    }
 
     // #8443 (arXiv 2610.38209) - the copy is authored by the receiver for
     // write-auth, but whose-content it is stays the publisher's. Insert-if-

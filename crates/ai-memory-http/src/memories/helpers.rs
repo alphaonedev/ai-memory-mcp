@@ -208,7 +208,7 @@ pub(super) async fn regenerate_embedding(
     emb: crate::embeddings::Embedder,
     id: String,
     vector_index: std::sync::Arc<
-        tokio::sync::Mutex<Option<Box<dyn crate::hnsw::VectorSearchIndex>>>,
+        tokio::sync::RwLock<Option<Box<dyn crate::hnsw::VectorSearchIndex>>>,
     >,
 ) -> crate::embeddings::EmbedStatus {
     use crate::embeddings::{EMBED_FAILED_REASON, EMBED_TASK_INCOMPLETE_REASON, EmbedStatus};
@@ -256,7 +256,7 @@ pub(super) async fn regenerate_embedding(
             drop(guard);
             // A blocking-pool thread is not an async context, so the
             // synchronous acquire is the correct form here.
-            let mut idx_lock = vector_index.blocking_lock();
+            let mut idx_lock = vector_index.blocking_write();
             if let Some(idx) = idx_lock.as_mut() {
                 idx.remove(&id);
                 if let Some(v) = vector {
@@ -268,4 +268,80 @@ pub(super) async fn regenerate_embedding(
     )
     .await
     .unwrap_or_else(|| EmbedStatus::Failed(EMBED_TASK_INCOMPLETE_REASON.to_string()))
+}
+
+/// `#10830` (`SEC-P1-4`) — SwarmGuard probe set covering BOTH the existing
+/// row's namespace and any target namespace in a move patch so moving a row
+/// out of or into a tripped namespace cannot bypass the breaker, and acquiring
+/// before `charge_update_growth` prevents quota-charge leaks on 429 refusals.
+pub(super) struct UpdateSwarmGuardProbes {
+    namespaces: Vec<String>,
+    probes: Vec<crate::swarm_guard::ProbeGuard<'static>>,
+    tokens: u64,
+}
+
+impl UpdateSwarmGuardProbes {
+    /// Acquire half-open probe leases for every deduplicated namespace touched
+    /// by an update (existing + optional move target, falling back to
+    /// `"default"` when both are absent).
+    pub(super) fn acquire(
+        existing_ns: Option<&str>,
+        target_ns: Option<&str>,
+        title: Option<&str>,
+        content: Option<&str>,
+    ) -> Result<Self, axum::response::Response> {
+        use axum::response::IntoResponse as _;
+
+        let mut namespaces = Vec::with_capacity(2);
+        if let Some(ns) = existing_ns.filter(|s| !s.is_empty()) {
+            namespaces.push(ns.to_string());
+        }
+        if let Some(ns) = target_ns.filter(|s| !s.is_empty())
+            && !namespaces.iter().any(|existing| existing == ns)
+        {
+            namespaces.push(ns.to_string());
+        }
+        if namespaces.is_empty() {
+            const FALLBACK_GUARD_NAMESPACE: &str = "default";
+            namespaces.push(FALLBACK_GUARD_NAMESPACE.to_string());
+        }
+        let tokens = crate::swarm_guard::estimate_tokens(
+            title.map_or(0, str::len) + content.map_or(0, str::len),
+        );
+        let mut probes = Vec::with_capacity(namespaces.len());
+        for ns in &namespaces {
+            match crate::swarm_guard::global_guard().acquire_write_probe(ns) {
+                Ok(probe) => probes.push(probe),
+                Err(snap) => {
+                    return Err((
+                        axum::http::StatusCode::TOO_MANY_REQUESTS,
+                        axum::Json(crate::swarm_guard::tripped_http_error_body(&snap)),
+                    )
+                        .into_response());
+                }
+            }
+        }
+        Ok(Self {
+            namespaces,
+            probes,
+            tokens,
+        })
+    }
+
+    /// Disarm all acquired probes after a committed update and record writes
+    /// across every touched namespace (emitting deduplicated trip audits).
+    pub(super) async fn commit(mut self, app: &crate::handlers::AppState) {
+        for probe in &mut self.probes {
+            probe.disarm();
+        }
+        let mut audited_trips = std::collections::HashSet::new();
+        for ns in &self.namespaces {
+            if let Some(snap) = crate::swarm_guard::global_guard().record_write(ns, self.tokens)
+                && audited_trips.insert(snap.namespace.clone())
+            {
+                crate::handlers::create::sqlite_stages::emit_swarm_guard_trip_audit(app, snap)
+                    .await;
+            }
+        }
+    }
 }

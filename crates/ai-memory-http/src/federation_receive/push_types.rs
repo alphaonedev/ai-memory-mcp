@@ -12,6 +12,10 @@ pub(super) struct SyncPushApplyContext<'a> {
     pub(super) app: &'a AppState,
     pub(super) body: &'a SyncPushBody,
     pub(super) peer_header_owned: Option<&'a str>,
+    /// `#10830` (`STD2-NHI-P1-7`) — `Some(peer_id)` ONLY when the inbound
+    /// `/sync/push` was cryptographically authenticated via `X-Memory-Sig` or
+    /// mTLS cert-peer binding (anti-eclipse).
+    pub(super) authenticated_peer: Option<&'a str>,
     pub(super) attest_cfg: &'a PeerAttestationConfig,
     pub(super) local_agent_id: &'a str,
     pub(super) require_push_ns_scope: bool,
@@ -40,6 +44,9 @@ pub(super) struct SyncPushCounters {
     pub(super) action_transitions_applied: usize,
     pub(super) checkpoints_applied: usize,
     pub(super) checkpoints_conflicted: usize,
+    pub(super) lineage_records_applied: usize,
+    pub(super) lineage_records_noop: usize,
+    pub(super) lineage_records_rejected: usize,
     pub(super) namespace_meta_applied: usize,
     pub(super) namespace_meta_refused: usize,
     pub(super) namespace_meta_cleared: usize,
@@ -72,4 +79,56 @@ pub(super) struct CoordinationLanes<'a> {
     pub(super) checkpoints: &'a [crate::models::Checkpoint],
     pub(super) namespace_meta: &'a [crate::models::NamespaceMetaEntry],
     pub(super) namespace_meta_clears: &'a [String],
+}
+
+/// `#10830` (`NHI-P1-6`) — apply sorted `lineage_records[]` on SQLite,
+/// returning any `DeferredUnregistered` records so the caller can retry them
+/// once `memories[]` (which may carry a new `_agents` row) has landed.
+pub(super) fn apply_inbound_lineage_records_sqlite<'a>(
+    conn: &rusqlite::Connection,
+    authenticated_peer: Option<&str>,
+    records: &[&'a crate::identity::lineage::WireLineageRecord],
+    dry_run: bool,
+    counters: &mut SyncPushCounters,
+    collect_deferred: bool,
+) -> Vec<&'a crate::identity::lineage::WireLineageRecord> {
+    let mut deferred = Vec::new();
+    for rec in records {
+        if dry_run {
+            counters.lineage_records_noop += 1;
+            continue;
+        }
+        match crate::db::apply_inbound_lineage_record(conn, rec) {
+            Ok(crate::identity::lineage::InboundLineageOutcome::Applied) => {
+                counters.lineage_records_applied += 1;
+            }
+            Ok(crate::identity::lineage::InboundLineageOutcome::Noop) => {
+                counters.lineage_records_noop += 1;
+            }
+            Ok(crate::identity::lineage::InboundLineageOutcome::DeferredUnregistered) => {
+                if collect_deferred {
+                    deferred.push(*rec);
+                } else {
+                    counters.lineage_records_noop += 1;
+                }
+            }
+            Ok(crate::identity::lineage::InboundLineageOutcome::Rejected(reason)) => {
+                if let Some(peer) = authenticated_peer {
+                    crate::federation::peer_reputation::global_peer_reputation().record_violation(
+                        peer,
+                        crate::federation::peer_reputation::ViolationKind::ForgedSignature,
+                    );
+                }
+                tracing::warn!(agent_id = %rec.agent_id, epoch = rec.epoch, reason = %reason, "sync_push (sqlite): rejected inbound lineage record");
+                counters.lineage_records_rejected += 1;
+                counters.skipped += 1;
+            }
+            Err(e) => {
+                tracing::warn!(agent_id = %rec.agent_id, epoch = rec.epoch, error = %e, "sync_push (sqlite): lineage apply error");
+                counters.lineage_records_rejected += 1;
+                counters.skipped += 1;
+            }
+        }
+    }
+    deferred
 }

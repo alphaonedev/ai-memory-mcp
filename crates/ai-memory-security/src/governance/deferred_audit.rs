@@ -74,6 +74,7 @@
 mod journal;
 mod queue;
 mod sink;
+mod sink_retry;
 mod spool_fs;
 mod types;
 
@@ -95,11 +96,11 @@ pub use self::sink::{
     AppendOutcome, DbOpener, DeferredAuditSink, SqliteSignedEventsSink, dlq_size,
 };
 use self::spool_fs::journal_spool_dir;
+use self::types::shown;
 pub use self::types::{
     AUDIT_ADMISSION_FAILED, DeferredAuditEvent, DeferredAuditMetrics, DrainError, DrainFlushError,
-    DrainTerminalState, GOVERNANCE_REFUSAL_EVENT_TYPE,
+    DrainTerminalState, GOVERNANCE_REFUSAL_EVENT_TYPE, SUPERVISOR_MAX_RETRIES,
 };
-use self::types::{SUPERVISOR_MAX_RETRIES, shown};
 use crate::signed_events::payload_hash;
 use std::collections::HashMap;
 use tokio::sync::oneshot;
@@ -337,6 +338,14 @@ pub fn deferred_audit_journal_path(db_path: &Path) -> PathBuf {
     let mut s = db_path.as_os_str().to_os_string();
     s.push(DEFERRED_AUDIT_JOURNAL_SUFFIX);
     PathBuf::from(s)
+}
+
+/// Resolve the crash-spool directory path that sits beside the db file
+/// (`<db>.deferred-audit.journal.spool`). Shared by deferred-audit recovery
+/// and SQLite DR restore (`#10830` `DR-P1-2`).
+#[must_use]
+pub fn deferred_audit_spool_path(db_path: &Path) -> PathBuf {
+    spool_fs::journal_spool_dir(&deferred_audit_journal_path(db_path))
 }
 
 /// v0.8.0 PE-4 (#1732) — crash-durable variant of

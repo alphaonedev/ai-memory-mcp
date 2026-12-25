@@ -54,6 +54,7 @@ pub(crate) use ai_memory_security::runtime_context;
 pub(crate) use ai_memory_security::secret_screen;
 pub(crate) use ai_memory_security::security_profile;
 pub(crate) use ai_memory_security::signed_events;
+pub(crate) use ai_memory_security::swarm_guard;
 #[cfg(test)]
 pub(crate) use ai_memory_security::test_support;
 pub(crate) use ai_memory_security::tls;

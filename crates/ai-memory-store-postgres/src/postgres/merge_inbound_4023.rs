@@ -322,17 +322,23 @@ impl PostgresStore {
         // (`archive restore` / `undo-edit` have something to restore from).
         // DELETE + INSERT keeps the most-recent snapshot, the sqlite
         // `INSERT OR REPLACE` semantics, so a repeated merge is idempotent.
-        sqlx::query(SQL_DELETE_ARCHIVED_MEMORY_BY_ID)
-            .bind(&merged.id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| to_store_err("merge_inbound clear prior snapshot", e))?;
-        sqlx::query(SQL_ARCHIVE_SNAPSHOT_LIVE_ROW)
-            .bind(&merged.id)
-            .bind(ai_memory_core::models::field_names::ARCHIVE_REASON_FEDERATION_MERGE)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| to_store_err("merge_inbound pre-merge snapshot", e))?;
+        // #3961 + #10830 (`STD1-P1-1`) — snapshot the PRE-MERGE row ONLY when
+        // the merge actually replaced `existing.content`, so no-op replays and
+        // losing pushes never overwrite recoverable pre-merge history.
+        let content_changed = merged.content != existing.content;
+        if content_changed {
+            sqlx::query(SQL_DELETE_ARCHIVED_MEMORY_BY_ID)
+                .bind(&merged.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("merge_inbound clear prior snapshot", e))?;
+            sqlx::query(SQL_ARCHIVE_SNAPSHOT_LIVE_ROW)
+                .bind(&merged.id)
+                .bind(ai_memory_core::models::field_names::ARCHIVE_REASON_FEDERATION_MERGE)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("merge_inbound pre-merge snapshot", e))?;
+        }
         let (merge_content, merge_envelope) = seal_content_for_insert(&mut *tx, &merged).await?;
         sqlx::query(&SQL_MERGE_INBOUND_FULL_ROW_UPDATE)
             .bind(&merged.id)
@@ -380,25 +386,29 @@ impl PostgresStore {
             ))
             // #2292 — sealed ciphertext envelope ($31); NULL when encryption off.
             .bind(merge_envelope)
+            // #10830 (`STD1-P1-4`) — persist denormalized `kind_provenance` ($32).
+            .bind(ai_memory_core::models::sal_pure::extract_kind_provenance(
+                &merged,
+            ))
             .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err("merge_inbound full-row update", e))?;
-        // APPEND-ONLY-SANCTIONED (#1823 G6) — COW SUPERSEDE: the federation
-        // LWW full-row overwrite rewrites content in place (same id); the
-        // pre-merge content lives in the `federation_merge` archive snapshot
-        // taken above in this tx (#3961), never in the leaf.
-        // Append ONE identity-only SUPERSEDE leaf in this tx.
-        pg_emit_revision_leaf_if_enabled(
-            &mut tx,
-            &merged.id,
-            ai_memory_security::revisions::RecordKind::Supersede,
-            None,
-            &merged.namespace,
-            merged.metadata.get("agent_id").and_then(|v| v.as_str()),
-            &chrono::Utc::now().to_rfc3339(),
-        )
-        .await
-        .map_err(|e| to_store_err(CTX_APPEND_SUPERSEDE_LEAF, e))?;
+        // APPEND-ONLY-SANCTIONED (#1823 G6) + #10830 (`STD1-P1-1`) — COW
+        // SUPERSEDE: emit ONLY when content actually changed so no-op replays
+        // and losing pushes do not pollute the revision chain.
+        if content_changed {
+            pg_emit_revision_leaf_if_enabled(
+                &mut tx,
+                &merged.id,
+                ai_memory_security::revisions::RecordKind::Supersede,
+                None,
+                &merged.namespace,
+                merged.metadata.get("agent_id").and_then(|v| v.as_str()),
+                &chrono::Utc::now().to_rfc3339(),
+            )
+            .await
+            .map_err(|e| to_store_err(CTX_APPEND_SUPERSEDE_LEAF, e))?;
+        }
         tx.commit()
             .await
             .map_err(|e| to_store_err("merge_inbound commit tx", e))?;

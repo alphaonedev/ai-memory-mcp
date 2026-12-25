@@ -369,6 +369,21 @@ impl<'a> ConsolidationPass<'a> {
             .unwrap_or(Tier::Mid);
 
         let priority = cluster.iter().map(|m| m.priority).max().unwrap_or(5);
+        // #10830 (`NHI-P1-8`) — propagate `min(source.confidence)` (mapping any
+        // non-finite score to 0.0 fail-closed) instead of inflating compacted
+        // rows to 1.0.
+        let confidence = cluster
+            .iter()
+            .map(|m| {
+                if m.confidence.is_finite() {
+                    m.confidence
+                } else {
+                    0.0
+                }
+            })
+            .min_by(f64::total_cmp)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
 
         let now = chrono::Utc::now().to_rfc3339();
         Ok(Memory {
@@ -379,7 +394,7 @@ impl<'a> ConsolidationPass<'a> {
             content: summary_text,
             tags: vec![],
             priority,
-            confidence: 1.0,
+            confidence,
             // #1746: stamp the SAME source as the autonomy Pass-1 path so the
             // consolidated row's `source` column is byte-identical across the
             // cutover (the SAL pass replaces autonomy Pass-1, not a new author).
@@ -407,7 +422,7 @@ impl<'a> ConsolidationPass<'a> {
             citations: Vec::new(),
             source_uri: None,
             source_span: None,
-            confidence_source: ConfidenceSource::CallerProvided,
+            confidence_source: ConfidenceSource::CuratorDerived,
             confidence_signals: None,
             confidence_decayed_at: None,
             version: 1,

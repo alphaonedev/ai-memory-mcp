@@ -353,7 +353,15 @@ pub fn bind_agent_api_key(
          VALUES (?1, ?2, ?3)",
         params![token_sha256, agent_id, now],
     )?;
+    // #10830 (`S3-P1-2`) — atomic in-tx `agent.api_key_bound` audit row.
+    let anchor = crate::storage::coordination_audit::emit_in_tx_anchor(
+        &tx,
+        crate::signed_events::event_types::AGENT_API_KEY_BOUND,
+        agent_id,
+        &[agent_id, token_sha256],
+    )?;
     tx.commit()?;
+    anchor.emit_after_commit();
     Ok(BindApiKeyOutcome::Bound)
 }
 

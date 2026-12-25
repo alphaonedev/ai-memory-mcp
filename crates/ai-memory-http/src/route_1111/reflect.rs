@@ -554,7 +554,7 @@ pub async fn handle_reflect_http(
     };
     let lock = app.db.lock().await;
     let db_path = lock.1.clone();
-    let vec_lock = app.vector_index.lock().await;
+    let vec_lock = app.vector_index.write().await;
     // v0.9 #1005 — deref through the boxed seam to the trait object.
     let vector_index = vec_lock.as_deref();
     let active_keypair = app.active_keypair.as_ref().as_ref();

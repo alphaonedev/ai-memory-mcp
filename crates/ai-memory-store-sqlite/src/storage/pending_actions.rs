@@ -278,7 +278,12 @@ pub fn decide_pending_action(
     // `execute_pending_action`.
     if updated > 0 && !approve {
         if let Ok(Some(pa)) = get_pending_action(conn, id) {
-            emit_pending_action_event(conn, &pa, "pending_action.denied", Some(decided_by));
+            emit_pending_action_event_checked(
+                conn,
+                &pa,
+                "pending_action.denied",
+                Some(decided_by),
+            )?;
         }
     }
     Ok(updated > 0)
@@ -309,18 +314,14 @@ pub use crate::models::vocab::PENDING_ACTION_APPROVED_EVENT;
 /// caller's primary mutation MUST NOT roll back on audit failure.
 /// Mirrors the same posture as `memory_link.invalidated` emit (the
 /// audit chain is allowed to gap, the underlying write is not).
-pub(super) fn emit_pending_action_event(
+/// Fail-closed variant of [`emit_pending_action_event`] (`#10830`, `S3-P1-2`):
+/// propagates CBOR encode or `signed_events` append errors instead of swallowing.
+pub(super) fn emit_pending_action_event_checked(
     conn: &Connection,
     pa: &PendingAction,
     event_type: &str,
     decided_by_override: Option<&str>,
-) {
-    // Build the canonical CBOR payload. We sort keys via a BTreeMap so
-    // the encoding is stable across releases — the SHA-256 over these
-    // bytes is the audit chain's commitment to the decision shape.
-    // Mirrors the encoding pattern used by `identity::sign::canonical_cbor`
-    // (ciborium + BTreeMap-ordered keys) so the audit chain stays
-    // canonicalized across emit sites.
+) -> Result<()> {
     use std::collections::BTreeMap;
     let decided_by = decided_by_override
         .map(str::to_string)
@@ -353,43 +354,38 @@ pub(super) fn emit_pending_action_event(
         .collect();
     let value = ciborium::Value::Map(entries);
     let mut cbor: Vec<u8> = Vec::with_capacity(128);
-    if let Err(e) = ciborium::ser::into_writer(&value, &mut cbor) {
-        tracing::warn!(
-            target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
-            pending_id = %pa.id,
-            event_type,
-            "failed to encode canonical CBOR for pending_action event: {e}"
-        );
-        return;
-    }
+    ciborium::ser::into_writer(&value, &mut cbor)
+        .context("failed to encode canonical CBOR for pending_action event")?;
 
-    // Audit row's `agent_id` field: the decision actor (decider) for
-    // approve / deny, the requester for the requester-less timeout
-    // path (no human/agent decided — the sweeper transitioned the
-    // row, so the "actor" is the originating requester).
     let agent_id = if event_type == "pending_action.timed_out" {
         pa.requested_by.clone()
     } else {
         decided_by
     };
 
-    // v0.7.0 #1099 (SR-1 #4, HIGH) — sign pending_action audit rows
-    // with the daemon's installed signing key when one is available.
-    // Pre-#1099 every pending_action.{approved,rejected,timed_out}
-    // row landed with `signature: None, attest_level: "unsigned"`
-    // even when the daemon had loaded a signing key — breaking the
-    // procurement-grade tamper-evidence claim on the approval audit
-    // trail. Falls back to (None, "unsigned") cleanly when no key
-    // is installed (legacy posture).
     let event = crate::signed_events::with_daemon_signature(
         crate::signed_events::payload_hash(&cbor),
         agent_id,
         event_type.to_string(),
         timestamp,
-        // v73 (#1822, G5a): no triggering cause bound on this path yet.
         None,
     );
-    if let Err(e) = crate::signed_events::append_signed_event(conn, &event) {
+    if conn.is_autocommit() {
+        crate::signed_events::append_signed_event(conn, &event)?;
+    } else {
+        let anchor = crate::signed_events::append_signed_event_no_tx(conn, &event)?;
+        crate::storage::escalation_deferral::defer_audit_anchor(conn, anchor);
+    }
+    Ok(())
+}
+
+pub(super) fn emit_pending_action_event(
+    conn: &Connection,
+    pa: &PendingAction,
+    event_type: &str,
+    decided_by_override: Option<&str>,
+) {
+    if let Err(e) = emit_pending_action_event_checked(conn, pa, event_type, decided_by_override) {
         tracing::warn!(
             target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
             pending_id = %pa.id,

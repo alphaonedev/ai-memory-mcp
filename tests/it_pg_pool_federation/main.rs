@@ -254,3 +254,5 @@ mod swarm_rewind_pg_item3_3266;
 #[allow(clippy::missing_panics_doc, clippy::doc_markdown)]
 mod swarm_rewind_route_item3_3266;
 mod sync_seq_record_stop_9176;
+#[cfg(feature = "sal-postgres")]
+mod w2c_pg_federation_merge_dist_10830;

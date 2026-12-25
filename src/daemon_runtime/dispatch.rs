@@ -84,7 +84,11 @@ pub(super) fn seed_runtime_security_and_compliance(
     crate::secret_screen::set_screen_mode(app_config.resolve_secret_screen_mode());
     crate::config::set_active_capability_config(app_config.load_capability_config());
     #[cfg(not(test))]
-    if let Some(sg_cfg) = app_config.swarm_guard.clone() {
+    {
+        let sg_cfg = crate::swarm_guard::SwarmGuardConfig::resolve(
+            app_config.swarm_guard.as_ref(),
+            crate::security_profile::is_asi_hard(),
+        );
         crate::swarm_guard::global_guard().reconfigure(sg_cfg);
     }
     #[cfg(not(test))]

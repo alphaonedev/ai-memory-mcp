@@ -155,6 +155,120 @@ pub(super) fn move_orphan_sidecars_aside(
     Ok(())
 }
 
+/// #10830 (`DR-P1-2`) — RAII rollback guard for moved-aside deferred-audit
+/// artifacts (`.deferred-audit.journal` and `.deferred-audit.journal.spool`).
+///
+/// While armed, dropping the guard restores every moved artifact in reverse
+/// order (`dst -> src`) so partial-pair failures and any publish failure before
+/// `PublishStep::Published` leave the live database's deferred-audit artifacts
+/// intact beside `target_db`. Disarmed immediately after `PublishStep::Published`.
+pub(super) struct DeferredAuditAsideGuard {
+    moved: Vec<(PathBuf, PathBuf)>,
+    armed: bool,
+}
+
+impl DeferredAuditAsideGuard {
+    pub(super) fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for DeferredAuditAsideGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        for (src, dst) in self.moved.iter().rev() {
+            // Deliberate best-effort restore on error unwind: the caller is
+            // already returning the publish failure.
+            let _ = std::fs::rename(dst, src);
+        }
+    }
+}
+
+/// #10830 (`DR-P1-2`) — move `<db>.deferred-audit.journal` and its `.spool/`
+/// directory aside into the pre-restore rollback set (`<aside>.deferred-audit.journal`
+/// and `<aside>.deferred-audit.journal.spool`) BEFORE `PublishStep::PrePublishSynced`
+/// so dead-timeline governance refusals from the replaced database never replay
+/// into the restored database on next boot.
+///
+/// Returns an armed [`DeferredAuditAsideGuard`] that restores all moved
+/// artifacts if a subsequent step fails before `PublishStep::Published`.
+/// Fails closed if `!replacing && path_present(target_db)`, or if either
+/// artifact cannot be moved or remains present beside `target_db`.
+///
+/// # Errors
+/// Target appeared while not replacing, destination already exists, rename
+/// fails, or source remains present.
+pub(super) fn move_deferred_audit_artifacts_aside(
+    target_db: &Path,
+    aside: &Path,
+    replacing: bool,
+    out: &mut CliOutput<'_>,
+    json_out: bool,
+) -> Result<DeferredAuditAsideGuard> {
+    let mut guard = DeferredAuditAsideGuard {
+        moved: Vec::new(),
+        armed: true,
+    };
+    let pairs = [
+        (
+            "deferred-audit journal",
+            crate::governance::deferred_audit::deferred_audit_journal_path(target_db),
+            crate::governance::deferred_audit::deferred_audit_journal_path(aside),
+        ),
+        (
+            "deferred-audit spool directory",
+            crate::governance::deferred_audit::deferred_audit_spool_path(target_db),
+            crate::governance::deferred_audit::deferred_audit_spool_path(aside),
+        ),
+    ];
+    for (label, src, dst) in pairs {
+        if !path_present(&src) {
+            continue;
+        }
+        if !replacing && path_present(target_db) {
+            anyhow::bail!(
+                "{}: {TARGET_APPEARED} (#10830 DR-P1-2)",
+                target_db.display()
+            );
+        }
+        if path_present(&dst) {
+            anyhow::bail!(
+                "{} already exists — refusing to move {label} {} over it; \
+                 nothing was published (#10830 DR-P1-2)",
+                dst.display(),
+                src.display()
+            );
+        }
+        std::fs::rename(&src, &dst).with_context(|| {
+            format!(
+                "moving {label} {} aside to {} — refusing to publish a restore beside \
+                 a dead-timeline deferred-audit artifact; nothing was published (#10830 DR-P1-2)",
+                src.display(),
+                dst.display()
+            )
+        })?;
+        guard.moved.push((src.clone(), dst.clone()));
+        if path_present(&src) {
+            anyhow::bail!(
+                "the {label} {} is still present after it was moved — refusing to publish \
+                 the restore; nothing was published (#10830 DR-P1-2)",
+                src.display()
+            );
+        }
+        out.human_line(
+            json_out,
+            format_args!(
+                "Moved {label} {} aside to {} (DR-P1-2).",
+                src.display(),
+                dst.display()
+            ),
+        )?;
+    }
+    Ok(guard)
+}
+
 /// v1.0.0 #3550 — restore the database a symlinked `--db` points at, not
 /// the link. SQLite resolves the link itself (its sidecars sit beside the
 /// real file), so a rename over the LINK published the restore somewhere no

@@ -87,6 +87,20 @@ pub(crate) async fn resolve_pre_event_namespaces(
     if !crate::mcp::pre_event_gate_installed() || ids.is_empty() {
         return Vec::new();
     }
+    resolve_memory_namespaces_for_ids(app, headers, ids).await
+}
+
+/// Unconditionally resolve the distinct namespaces of `ids` on the active
+/// backend (Postgres SAL or SQLite WAL read pool), independent of whether
+/// pre-event hooks are installed (`#10830` `SEC-P1-4`).
+pub(crate) async fn resolve_memory_namespaces_for_ids(
+    app: &AppState,
+    headers: &axum::http::HeaderMap,
+    ids: &[String],
+) -> Vec<String> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
         let mut out: Vec<String> = Vec::new();

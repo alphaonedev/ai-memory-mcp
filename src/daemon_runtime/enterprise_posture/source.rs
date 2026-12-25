@@ -31,6 +31,7 @@ impl PostureSource<'_> {
     pub(super) fn resolved_security_profile_label(self) -> &'static str {
         match self {
             Self::Process => resolved_security_profile_label(),
+            Self::Policy(p) if p.profile_parse_invalid => "unrecognised",
             Self::Policy(p) => p.posture.as_str(),
         }
     }

@@ -118,6 +118,8 @@ mod federation_by_id_4447; // #9018 archive-first consolidate source (qual_10 bu
 mod merge_barrier_9147;
 // #8542 — v109 pending_actions at-rest decision signature (own module: qual_10 budget).
 mod pending_decision_sig_8542;
+// #10830 (NHI-P1-4) — PostgreSQL SAL persona lookup, reflection loader & atomic persist.
+mod persona_sal;
 // #10040 / #10830 (S3-P0-4) — PostgreSQL row_attestations write-guard triggers,
 // transactional signing funnel, and read-only completeness verifier.
 #[cfg(test)]
@@ -525,6 +527,8 @@ static SQL_MERGE_INBOUND_FULL_ROW_UPDATE: std::sync::LazyLock<String> =
                 -- row); an encryption-off merge writes plaintext + NULL,
                 -- clearing any stale ciphertext.
                 encrypted_envelope = $31,
+                -- #10830 (`STD1-P1-4`) — persist denormalized `kind_provenance`.
+                kind_provenance = $32,
                 -- #8907 / #8948 — the merge changed the document: the old
                 -- vector and its stamp go (sqlite twin
                 -- `overwrite_full_row_by_id`).
@@ -908,6 +912,11 @@ pub struct PostgresStore {
     /// posture (eliminates `SHOW`/`current_setting` round-trip per write).
     write_durability_cache:
         std::sync::Arc<tokio::sync::OnceCell<ai_memory_core::write_receipt::WriteDurability>>,
+    /// `#10830` (`SRE-P1-2`) — owns the strong handle for the weak `PgPoolCollector`
+    /// observer registered with `RuntimeContext::global()`. Dropped automatically
+    /// when the last clone of this `PostgresStore` drops (zero pool leak).
+    _pg_pool_observer:
+        Option<std::sync::Arc<ai_memory_security::runtime_context::PgPoolObserverFn>>,
     /// `S3-P0-4` / `#10830` — per-store in-memory signing runtime populated
     /// once PostgreSQL `row_attestations` is armed, shared across `Clone`s.
     row_attest_runtime:

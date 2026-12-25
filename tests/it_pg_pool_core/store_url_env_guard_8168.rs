@@ -1830,7 +1830,7 @@ const MIN_REASON_CHARS: usize = 10;
 
 /// #10251: the number of rows of [`STATICS_TABLE`], pinned exactly, so a
 /// row cannot be swapped or added without a change to this file.
-const STATICS_TABLE_ROWS: usize = 770;
+const STATICS_TABLE_ROWS: usize = 771;
 
 /// #10251: the closed vocabulary a row's reason starts with, as
 /// `<category>: <reason>`.
@@ -4954,7 +4954,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "crates/ai-memory-security/src/metrics.rs",
         "HANDLE",
-        "type=0b452c42 crates/ai-memory-security/src::metrics::Metrics=6701dc59",
+        "type=0b452c42 crates/ai-memory-security/src::metrics::Metrics=0a8d2a18",
         r#"Foreign { root: "prometheus", name: "HistogramVec" }"#,
         "the prometheus Metrics handle; its vectors are updated through their own API, never held",
     ),
@@ -4968,7 +4968,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "crates/ai-memory-security/src/effective_policy.rs",
         "THREAD_POLICY_OVERRIDE",
-        "type=4bc5e3df crates/ai-memory-security/src::config::runtime_modes::AgeProjectionMode=abc24044 crates/ai-memory-security/src::config::runtime_modes::HttpIdentityMode=caafa0f0 crates/ai-memory-security/src::config::runtime_modes::PermissionsMode=215b2807 crates/ai-memory-security/src::config::shape::DeploymentShape=7a3f506c crates/ai-memory-security/src::config::shape::ShapeBootReport=c7558e41 crates/ai-memory-security/src::effective_policy::policy::EffectivePolicy=ef5c9d5e crates/ai-memory-security/src::effective_policy::synchronous_level::ResolvedSynchronous=2b8df3c2 crates/ai-memory-security/src::effective_policy::synchronous_level::SynchronousSource=e1aa3b19 crates/ai-memory-security/src::governance::PermissionRule=034139c4 crates/ai-memory-security/src::governance::RuleDecision=bdf14d74 crates/ai-memory-security/src::identity::owner_stamp::UnstampedMutationMode=4f2cff78 crates/ai-memory-security/src::security_profile::posture::PinAction=a5de2f70 crates/ai-memory-security/src::security_profile::posture::PinReport=060a9864 crates/ai-memory-security/src::security_profile::posture::SecurityPosture=73195b6f crates/ai-memory-security/src::tls::CertPeerBindingMode=ee237853",
+        "type=4bc5e3df crates/ai-memory-security/src::config::runtime_modes::AgeProjectionMode=abc24044 crates/ai-memory-security/src::config::runtime_modes::HttpIdentityMode=caafa0f0 crates/ai-memory-security/src::config::runtime_modes::PermissionsMode=215b2807 crates/ai-memory-security/src::config::shape::DeploymentShape=7a3f506c crates/ai-memory-security/src::config::shape::ShapeBootReport=c7558e41 crates/ai-memory-security/src::effective_policy::policy::EffectivePolicy=09437e4d crates/ai-memory-security/src::effective_policy::synchronous_level::ResolvedSynchronous=2b8df3c2 crates/ai-memory-security/src::effective_policy::synchronous_level::SynchronousSource=e1aa3b19 crates/ai-memory-security/src::governance::PermissionRule=034139c4 crates/ai-memory-security/src::governance::RuleDecision=bdf14d74 crates/ai-memory-security/src::identity::owner_stamp::UnstampedMutationMode=4f2cff78 crates/ai-memory-security/src::security_profile::posture::PinAction=a5de2f70 crates/ai-memory-security/src::security_profile::posture::PinReport=060a9864 crates/ai-memory-security/src::security_profile::posture::SecurityPosture=73195b6f crates/ai-memory-security/src::tls::CertPeerBindingMode=ee237853",
         r#"Foreign { root: "ai_memory_core", name: "SecretScreenMode" }"#,
         "a thread-local RefCell of Arc<EffectivePolicy>; SecretScreenMode moved to ai_memory_core (pure L0 enum)",
     ),
@@ -8378,6 +8378,7 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ),
     ("tests/it_sqlite_mcp/wt1c_mcp_atomise.rs", "M"),
     ("tests/it_sqlite_mcp/wt1c_mcp_atomise.rs", "SLOT"),
+    ("tests/p5_w2a_pg_live_10830.rs", "ENV_LOCK"),
 ];
 
 #[test]
@@ -8389,7 +8390,7 @@ fn lock_rows_are_the_hand_written_set_10251() {
         .map(|r| (r.path.as_str(), r.name.as_str()))
         .collect();
     let want: BTreeSet<(&str, &str)> = LOCK_ROWS.iter().copied().collect();
-    assert_eq!(want.len(), 378, "LOCK_ROWS holds a duplicate");
+    assert_eq!(want.len(), 379, "LOCK_ROWS holds a duplicate");
     let extra: Vec<_> = got.difference(&want).collect();
     let lost: Vec<_> = want.difference(&got).collect();
     assert_eq!((extra, lost), (Vec::new(), Vec::new()));

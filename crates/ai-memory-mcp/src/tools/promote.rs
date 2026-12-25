@@ -138,6 +138,22 @@ pub(super) fn handle_promote(
     {
         return Err(crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into());
     }
+    // #10830 (`S3-P1-1`) — enforce `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` /
+    // `asi-hard` on MCP `memory_promote` unless the stdio session signer covers
+    // the caller principal.
+    {
+        let promote_actor = crate::identity::resolve_governance_subject(
+            params[param_names::AGENT_ID].as_str(),
+            mcp_client,
+            "promote",
+        )
+        .map_err(|e| e.to_string())?;
+        if crate::identity::attest::global_strict_attestation_enabled()
+            && !crate::identity::session_signer::covers(&promote_actor)
+        {
+            return Err(crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE.to_string());
+        }
+    }
 
     // #3202 Fable HIGH (2) — destination Store-class gate FIRST so a
     // SOURCE `promote: Approve` cannot queue (and later execute) a clone

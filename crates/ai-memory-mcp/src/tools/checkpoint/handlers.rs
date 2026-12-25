@@ -59,10 +59,29 @@ pub fn handle_checkpoint_resolve(
     // Fail closed: any refusal returns here.
     crate::validate::validate_agent_id(resolved_by)
         .map_err(|e| format!("invalid agent_id: {e}"))?;
-    let resolution = params.get(param_names::RESOLUTION).and_then(Value::as_str);
-    let resolution_note = params
+    let mut resolution = params
+        .get(param_names::RESOLUTION)
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let mut resolution_note = params
         .get(param_names::RESOLUTION_NOTE)
-        .and_then(Value::as_str);
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    // STD2-P1-6 (#10830) — enforce bounded length + control-char cleanliness +
+    // secret screening on `resolution` and `resolution_note` before signing or
+    // persisting.
+    crate::coordination_guard::validate_optional_text_and_screen(
+        param_names::RESOLUTION,
+        &mut resolution,
+        crate::coordination_guard::MAX_TEXT_FIELD_BYTES,
+    )?;
+    crate::coordination_guard::validate_optional_text_and_screen(
+        param_names::RESOLUTION_NOTE,
+        &mut resolution_note,
+        crate::coordination_guard::MAX_TEXT_FIELD_BYTES,
+    )?;
+    let resolution = resolution.as_deref();
+    let resolution_note = resolution_note.as_deref();
     let now = chrono::Utc::now().timestamp();
 
     // #3007 (authz half, Wave-2 Cluster B) — the local MCP resolve lane must NOT
@@ -219,15 +238,8 @@ pub fn handle_checkpoint_resolve(
                 cp.signature = sig;
                 cp.resolver_pubkey = pubkey;
             }
-            // #1722 — coordination observability: best-effort audit row for the
-            // resolution, attributed to the resolving agent (`resolved_by`).
-            // Identity = checkpoint id / resolver / target state.
-            crate::coordination_audit::emit(
-                conn,
-                crate::coordination_audit::CHECKPOINT_RESOLVE,
-                resolved_by,
-                &[id, resolved_by, state.as_str()],
-            );
+            // #10830 (`S3-P1-2`): `CHECKPOINT_RESOLVE` audit row is emitted
+            // atomically inside `checkpoints::resolve`'s transaction.
             let attest_level = if cp.signature.is_empty() {
                 crate::models::AttestLevel::Unsigned.as_str()
             } else if operator_attested {

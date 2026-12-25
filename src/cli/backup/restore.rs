@@ -10,9 +10,9 @@ use super::types::{
     BACKUP_TS_FMT, HeldLocks, LockError, MOVE_ASIDE_REMEDY, ManifestVerification,
     PRE_RESTORE_INFIX, PublishStep, RESTORE_TMP_INFIX, RestorePolicy, SQLITE_SHM_SUFFIX,
     SQLITE_SIDECAR_SUFFIXES, SelectedSnapshot, StagedFile, TARGET_APPEARED, VERB_RESTORE,
-    checkpoint_before_sidecar_removal, file_mode, move_orphan_sidecars_aside, path_present,
-    publish_dir, remove_staged_sidecars, resolve_restore_target, set_file_mode, sha256_hex,
-    sidecar_path, sync_dir,
+    checkpoint_before_sidecar_removal, file_mode, move_deferred_audit_artifacts_aside,
+    move_orphan_sidecars_aside, path_present, publish_dir, remove_staged_sidecars,
+    resolve_restore_target, set_file_mode, sha256_hex, sidecar_path, sync_dir,
 };
 use super::{
     RestoreArgs, StoreDisagreement, copy_into_new_file, lock_exclusive, note_unverified_restore,
@@ -462,6 +462,12 @@ pub(super) fn run_restore_with(
     } else {
         move_orphan_sidecars_aside(&target_db, &aside, out, json_out)?;
     }
+    // #10830 (DR-P1-2) — move `<db>.deferred-audit.journal` and its `.spool/`
+    // directory into the rollback set BEFORE `PrePublishSynced` under an armed
+    // RAII guard so dead-timeline refusals never replay into the restored DB
+    // while any pre-publish failure restores them beside `target_db`.
+    let mut deferred_aside_guard =
+        move_deferred_audit_artifacts_aside(&target_db, &aside, replacing, out, json_out)?;
     io.at(PublishStep::SidecarsCleared, &target_db);
 
     // v1.0.0 #9082 — the restored file keeps the snapshot's bytes (#3131), so
@@ -526,6 +532,7 @@ pub(super) fn run_restore_with(
         publish_without_replacing(&staged_path, &target_db, &snapshot_path, io, out)?;
     }
     staged.armed = false;
+    deferred_aside_guard.disarm();
     io.at(PublishStep::Published, &target_db);
 
     // #10087: the anchor's seal of the target becomes the verified

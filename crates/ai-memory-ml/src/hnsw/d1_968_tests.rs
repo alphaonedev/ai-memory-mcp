@@ -204,7 +204,7 @@ fn concurrent_writes_during_rebuild_consistent_968() {
     // hook the operator + future agent needs to identify which
     // buffer the concurrent inserts landed in at panic time.
     let (overflow_len_dbg, hnsw_size_dbg) = {
-        let state = idx.inner.lock().expect("inner mutex poisoned");
+        let state = idx.inner.read().expect("inner mutex poisoned");
         let hnsw_size = state.hnsw.as_ref().map_or(0, |h| h.iter().count());
         (state.overflow.len(), hnsw_size)
     };
@@ -242,7 +242,7 @@ fn concurrent_writes_during_rebuild_consistent_968() {
     // retained in the panic message so any genuine drop (a swap that
     // loses a write) still names the failure mode in one read.
     let present: std::collections::HashSet<String> = {
-        let state = idx.inner.lock().expect("inner mutex poisoned");
+        let state = idx.inner.read().expect("inner mutex poisoned");
         state.all_entries.iter().map(|e| e.id.clone()).collect()
     };
     let missing: Vec<String> = (0..30)
@@ -303,15 +303,14 @@ fn stale_warming_swap_is_dropped_1074() {
         "alpha".to_string(),
         make_embedding(&[1.0_f32, 0.0, 0.0, 0.0]),
     );
-    let before_overflow = idx.inner.lock().unwrap().overflow.len();
+    let before_overflow = idx.inner.read().unwrap().overflow.len();
     assert_eq!(before_overflow, 1);
 
     // Park a STALE-epoch warming result with a snapshot_max_seq_id that
     // would otherwise drain everything.
     {
-        let current_epoch = idx.inner.lock().unwrap().seq_epoch;
-        let mut w = idx.warming.lock().unwrap();
-        *w = Some(RebuildResult {
+        let current_epoch = idx.inner.read().unwrap().seq_epoch;
+        idx.park_warming_for_test(RebuildResult {
             hnsw: None,
             snapshot_max_seq_id: u64::MAX,
             seq_epoch: current_epoch.wrapping_add(1), // mismatched
@@ -325,7 +324,7 @@ fn stale_warming_swap_is_dropped_1074() {
         !swapped,
         "stale-by-epoch warming must NOT swap in (#1074 / PERF-P0-1)"
     );
-    let after_overflow = idx.inner.lock().unwrap().overflow.len();
+    let after_overflow = idx.inner.read().unwrap().overflow.len();
     assert_eq!(
         after_overflow, before_overflow,
         "stale swap must NOT drain overflow (#1074 / PERF-P0-1 regression)"
@@ -346,13 +345,13 @@ fn eviction_preserves_surviving_overflow_and_does_not_bump_epoch_1074() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let idx = VectorIndex::with_max_entries_for_test(2);
-    let epoch_initial = idx.inner.lock().unwrap().seq_epoch;
+    let epoch_initial = idx.inner.read().unwrap().seq_epoch;
     for i in 0..3 {
         let mut v = vec![0.0_f32; 4];
         v[i % 4] = 1.0;
         idx.insert(format!("e{i}"), make_embedding(&v));
     }
-    let state = idx.inner.lock().unwrap();
+    let state = idx.inner.read().unwrap();
     assert_eq!(
         state.seq_epoch, epoch_initial,
         "normal eviction must not bump seq_epoch (avoiding rebuild livelock)"
@@ -378,7 +377,7 @@ fn remove_during_rebuild_does_not_drop_post_snapshot_insert_fbl_05() {
     idx.insert("alpha".to_string(), make_embedding(&[1.0, 0.0, 0.0, 0.0]));
     idx.insert("beta".to_string(), make_embedding(&[0.0, 1.0, 0.0, 0.0]));
     let (snapshot_max_seq_id, snapshot_epoch) = {
-        let st = idx.inner.lock().unwrap();
+        let st = idx.inner.read().unwrap();
         (st.all_entries.back().unwrap().seq_id, st.seq_epoch)
     };
     idx.insert("gamma".to_string(), make_embedding(&[0.0, 0.0, 1.0, 0.0]));
@@ -391,15 +390,12 @@ fn remove_during_rebuild_does_not_drop_post_snapshot_insert_fbl_05() {
         ("alpha".to_string(), make_embedding(&[1.0, 0.0, 0.0, 0.0])),
         ("beta".to_string(), make_embedding(&[0.0, 1.0, 0.0, 0.0])),
     ]);
-    {
-        let mut w = idx.warming.lock().unwrap();
-        *w = Some(RebuildResult {
-            hnsw: pre_remove_hnsw,
-            snapshot_max_seq_id,
-            seq_epoch: snapshot_epoch,
-            rebuild_seq: 1,
-        });
-    }
+    idx.park_warming_for_test(RebuildResult {
+        hnsw: pre_remove_hnsw,
+        snapshot_max_seq_id,
+        seq_epoch: snapshot_epoch,
+        rebuild_seq: 1,
+    });
 
     // Swap succeeds AND trims ONLY entries with `seq_id <= snapshot_max_seq_id`
     // (`beta`), leaving post-snapshot `gamma` in overflow intact!
@@ -412,7 +408,7 @@ fn remove_during_rebuild_does_not_drop_post_snapshot_insert_fbl_05() {
     // `gamma` — the post-snapshot insert — MUST still be in overflow and searchable.
     assert!(
         idx.inner
-            .lock()
+            .read()
             .unwrap()
             .overflow
             .iter()
@@ -451,7 +447,7 @@ fn perf_p0_1_seq_id_compaction_handles_u64_max_safely() {
 
     // Simulate approaching u64::MAX right before the next insert.
     let pre_epoch = {
-        let mut st = idx.inner.lock().unwrap();
+        let mut st = idx.inner.write().unwrap();
         let last_seq = st.all_entries.back().unwrap().seq_id;
         assert!(last_seq >= 3);
         st.next_seq_id = u64::MAX;
@@ -463,7 +459,7 @@ fn perf_p0_1_seq_id_compaction_handles_u64_max_safely() {
     idx.insert("o1".into(), make_embedding(&[0.0, 0.0, 0.0, 1.0]));
 
     {
-        let st = idx.inner.lock().unwrap();
+        let st = idx.inner.read().unwrap();
         assert_eq!(st.seq_epoch, pre_epoch.wrapping_add(1));
         assert_eq!(st.all_entries.len(), 4);
         let all_seqs: Vec<u64> = st.all_entries.iter().map(|e| e.seq_id).collect();
@@ -652,7 +648,7 @@ fn perf_p0_1_eviction_preserves_non_evicted_overflow_and_valid_ids_cache() {
     // Populate valid_ids_cache via one search.
     let _ = idx.search(&make_embedding(&[1.0; 8]), 5);
     assert!(
-        idx.inner.lock().unwrap().valid_ids_cache.is_some(),
+        idx.inner.read().unwrap().valid_ids_cache.is_some(),
         "search must populate valid_ids_cache"
     );
 
@@ -665,7 +661,7 @@ fn perf_p0_1_eviction_preserves_non_evicted_overflow_and_valid_ids_cache() {
         idx.insert(format!("new-{i}"), make_embedding(&v));
     }
 
-    let state = idx.inner.lock().unwrap();
+    let state = idx.inner.read().unwrap();
     let cache = state
         .valid_ids_cache
         .as_ref()
@@ -700,28 +696,25 @@ fn perf_p0_1_stale_rebuild_seq_is_rejected_and_does_not_regress_graph() {
     idx.insert("d".into(), make_embedding(&[0.0, 0.0, 0.0, 1.0]));
 
     let (active_seq, active_graph_max, epoch) = {
-        let st = idx.inner.lock().unwrap();
+        let st = idx.inner.read().unwrap();
         assert!(st.active_rebuild_seq >= 1);
         (st.active_rebuild_seq, st.graph_max_seq_id, st.seq_epoch)
     };
 
     // Park a stale RebuildResult with rebuild_seq <= active_rebuild_seq and an
     // older snapshot_max_seq_id (1 < active_graph_max).
-    {
-        let mut w = idx.warming.lock().unwrap();
-        *w = Some(RebuildResult {
-            hnsw: None,
-            snapshot_max_seq_id: 1,
-            seq_epoch: epoch,
-            rebuild_seq: active_seq,
-        });
-    }
+    idx.park_warming_for_test(RebuildResult {
+        hnsw: None,
+        snapshot_max_seq_id: 1,
+        seq_epoch: epoch,
+        rebuild_seq: active_seq,
+    });
 
     assert!(
         !idx.try_swap_warming(),
         "stale rebuild_seq must be rejected without swapping"
     );
-    let st = idx.inner.lock().unwrap();
+    let st = idx.inner.read().unwrap();
     assert_eq!(
         st.graph_max_seq_id, active_graph_max,
         "rejected stale rebuild must not regress graph_max_seq_id"

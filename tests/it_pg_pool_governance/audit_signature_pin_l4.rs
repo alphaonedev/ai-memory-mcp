@@ -81,6 +81,7 @@ fn insert_daemon_row(
         prev_hash: prev_hash.to_vec(),
         sequence: seq,
         cause_hash: None,
+        key_id: None,
     };
     // #10074: the daemon signs the EventRow tag, then daemon_row_signing_input.
     let sig = key
@@ -276,6 +277,7 @@ fn recorder_unenrolled_child_l4() {
         prev_hash: prev2,
         sequence: 2,
         cause_hash: None,
+        key_id: None,
     };
     insert_raw(&conn, &row2);
 
@@ -364,6 +366,7 @@ async fn pg_daemon_row_signed_over_truncated_timestamp_verifies_l4() {
         prev_hash: Vec::new(),
         sequence: seq,
         cause_hash: cause,
+        key_id: None,
     };
     assert_eq!(
         ev.attest_level, "daemon_signed",

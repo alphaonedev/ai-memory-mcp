@@ -89,6 +89,16 @@ pub(super) fn persist_notify(
             metadata[k.as_str()] = v.clone();
         }
     }
+    // #10830 (`S3-P1-1`) — enforce `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` /
+    // `asi-hard` on `notify`/`a2a` (unless covered by the stdio session signer)
+    // and ALWAYS stamp `metadata.attest_level` so attestation censuses stay
+    // truthful on every inbox / A2A row.
+    if crate::identity::session_signer::covers(sender) {
+        crate::identity::attest::stamp_claimed_if_absent(&mut metadata);
+    } else {
+        crate::identity::attest::gate_unsigned_surface_attestation(&mut metadata)
+            .map_err(|e| MemoryError::Refused(e.to_string()))?;
+    }
 
     let mem = Memory {
         cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory

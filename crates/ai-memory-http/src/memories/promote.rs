@@ -48,6 +48,19 @@ pub async fn promote_memory(
     ) {
         return resp;
     }
+    // #10830 (`S3-P1-1`) — HTTP `POST /api/v1/memories/{id}/promote` presents
+    // no caller Ed25519 signature; refuse under `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`
+    // / `asi-hard`.
+    if crate::identity::attest::global_strict_attestation_enabled() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "code": crate::errors::error_codes::ATTESTATION_FAILED,
+                "error": crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE,
+            })),
+        )
+            .into_response();
+    }
     // #1924 (CWE-288) — consult the PRE-PROMOTE enforcement gate before the
     // tier-promotion write (HTTP parity with the MCP gate).
     // #2390 (N9) — the promoted row's namespace (see the `pre_delete` note).

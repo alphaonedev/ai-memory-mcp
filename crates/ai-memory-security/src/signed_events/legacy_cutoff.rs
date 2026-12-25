@@ -553,6 +553,7 @@ mod tests {
             prev_hash: Vec::new(),
             sequence,
             cause_hash: None,
+            key_id: None,
         }
     }
 

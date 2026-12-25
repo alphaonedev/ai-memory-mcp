@@ -472,6 +472,16 @@ impl FieldClockMerge {
     /// Merge one metadata node. `inherited` is the greatest floor of any
     /// ancestor: a node older than it was overwritten by an ancestor scalar
     /// and is pruned.
+    pub(super) fn merge_selected_key(
+        &mut self,
+        key: &str,
+        l: Option<&Value>,
+        r: Option<&Value>,
+    ) -> Option<Value> {
+        self.merge_node(&child_path("", key), l, r, None)
+            .map(|m| m.value)
+    }
+
     fn merge_node(
         &mut self,
         path: &str,

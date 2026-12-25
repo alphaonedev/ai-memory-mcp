@@ -604,7 +604,7 @@ async fn test_bootstrap_serve_keyword_tier_no_embedder() {
     let bs = bootstrap_serve(&env.db_path, &args, &cfg).await.unwrap();
     // Keyword tier => no embedder, no vector index.
     assert!(bs.app_state.embedder.is_none());
-    let vi = bs.app_state.vector_index.lock().await;
+    let vi = bs.app_state.vector_index.read().await;
     assert!(vi.is_none());
     // #3418 adds one live enrolled-agent-key refresh handle unless the
     // operator explicitly selects the restart-required posture with

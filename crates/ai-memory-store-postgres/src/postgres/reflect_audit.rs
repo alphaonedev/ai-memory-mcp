@@ -14,6 +14,7 @@ impl PostgresStore {
     /// across both substrates so the `payload_hash` round-trips).
     /// Best-effort: audit-write failure is logged but does NOT crater
     /// the refusal path.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn emit_reflection_depth_exceeded_audit(
         &self,
         agent_id: &str,
@@ -23,10 +24,10 @@ impl PostgresStore {
         source_ids: &[String],
         proposed_title: &str,
         peer_origin: Option<&str>,
-    ) {
+    ) -> Result<(), ai_memory_sal::sal_reflect::ReflectError> {
         let created_at_dt = Utc::now();
         let created_at = created_at_dt.to_rfc3339();
-        let cbor = match ai_memory_sal::sal_reflect::canonical_cbor_reflection_depth_exceeded(
+        let cbor = ai_memory_sal::sal_reflect::canonical_cbor_reflection_depth_exceeded(
             agent_id,
             attempted,
             cap,
@@ -35,17 +36,12 @@ impl PostgresStore {
             proposed_title,
             &created_at,
             peer_origin,
-        ) {
-            Ok(b) => b,
-            Err(e) => {
-                tracing::warn!(
-                    target: ai_memory_security::signed_events::SIGNED_EVENTS_TRACE_TARGET,
-                    agent_id, attempted, cap, namespace,
-                    "failed to encode canonical CBOR for reflection_depth_exceeded audit: {e}"
-                );
-                return;
-            }
-        };
+        )
+        .map_err(|e| {
+            ai_memory_sal::sal_reflect::ReflectError::Database(format!(
+                "failed to encode canonical CBOR for reflection_depth_exceeded audit: {e}"
+            ))
+        })?;
         let id = uuid::Uuid::new_v4().to_string();
         let payload_hash = ai_memory_security::signed_events::payload_hash(&cbor);
         // v0.7.0 L2-2 — distinguish the audit row's `event_type` so
@@ -75,13 +71,15 @@ impl PostgresStore {
             // v73: no triggering cause bound on this path yet (additive).
             cause_hash: None,
         };
-        if let Err(e) = pg_append_signed_event_with_chain(&self.pool, insert_row).await {
-            tracing::warn!(
-                target: ai_memory_security::signed_events::SIGNED_EVENTS_TRACE_TARGET,
-                agent_id, attempted, cap, namespace,
-                "failed to append reflection_depth_exceeded audit row: {e}"
-            );
-        }
+        // #10830 (`S3-P1-2`) — fail-closed audit append (never swallow).
+        pg_append_signed_event_with_chain(&self.pool, insert_row)
+            .await
+            .map_err(|e| {
+                ai_memory_sal::sal_reflect::ReflectError::Database(format!(
+                    "failed to append reflection_depth_exceeded audit row: {e}"
+                ))
+            })?;
+        Ok(())
     }
 
     /// v0.9.0 §25.3 S2 (D3-021, #1767) — postgres twin of
@@ -196,7 +194,7 @@ impl PostgresStore {
                     proposed_title,
                     source_ids,
                 )
-                .await;
+                .await?;
                 Err(
                     ai_memory_sal::sal_reflect::ReflectError::DecorrelationRefused {
                         distinct_attested_families,
@@ -242,10 +240,10 @@ impl PostgresStore {
         quorum_n: usize,
         proposed_title: &str,
         source_ids: &[String],
-    ) {
+    ) -> Result<(), ai_memory_sal::sal_reflect::ReflectError> {
         let created_at_dt = Utc::now();
         let created_at = created_at_dt.to_rfc3339();
-        let cbor = match ai_memory_sal::sal_reflect::canonical_cbor_reflection_decorrelation_refused(
+        let cbor = ai_memory_sal::sal_reflect::canonical_cbor_reflection_decorrelation_refused(
             agent_id,
             namespace,
             distinct_attested_families as u64,
@@ -254,17 +252,12 @@ impl PostgresStore {
             source_ids,
             proposed_title,
             &created_at,
-        ) {
-            Ok(b) => b,
-            Err(e) => {
-                tracing::warn!(
-                    target: ai_memory_security::signed_events::SIGNED_EVENTS_TRACE_TARGET,
-                    agent_id, namespace,
-                    "failed to encode canonical CBOR for reflection_decorrelation_refused audit: {e}"
-                );
-                return;
-            }
-        };
+        )
+        .map_err(|e| {
+            ai_memory_sal::sal_reflect::ReflectError::Database(format!(
+                "failed to encode canonical CBOR for reflection_decorrelation_refused audit: {e}"
+            ))
+        })?;
         let id = uuid::Uuid::new_v4().to_string();
         let payload_hash = ai_memory_security::signed_events::payload_hash(&cbor);
         let insert_row = PgSignedEventInsert {
@@ -278,13 +271,15 @@ impl PostgresStore {
             timestamp: created_at_dt,
             cause_hash: None,
         };
-        if let Err(e) = pg_append_signed_event_with_chain(&self.pool, insert_row).await {
-            tracing::warn!(
-                target: ai_memory_security::signed_events::SIGNED_EVENTS_TRACE_TARGET,
-                agent_id, namespace,
-                "failed to append reflection_decorrelation_refused audit row: {e}"
-            );
-        }
+        // #10830 (`S3-P1-2`) — fail-closed audit append (never swallow).
+        pg_append_signed_event_with_chain(&self.pool, insert_row)
+            .await
+            .map_err(|e| {
+                ai_memory_sal::sal_reflect::ReflectError::Database(format!(
+                    "failed to append reflection_decorrelation_refused audit row: {e}"
+                ))
+            })?;
+        Ok(())
     }
 
     /// v1.0.0 V08-PE-3 (#1937) — append a signed `process.spawn_audited` row

@@ -772,13 +772,44 @@ pub enum Causality {
 }
 
 impl VectorClock {
+    /// Compare two peer timestamps by parsed UTC instant (`#10830` `DIST-P1-5`),
+    /// avoiding RFC3339 lexical hazards (`'Z' > '.' > '+'`). Absent (`""`) is
+    /// strictly less than any non-empty timestamp.
+    fn cmp_ts(a: &str, b: &str) -> std::cmp::Ordering {
+        match (a.is_empty(), b.is_empty()) {
+            (true, true) => std::cmp::Ordering::Equal,
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            (false, false) => super::crdt_field_clock::temporal_cmp(a, b),
+        }
+    }
+
+    /// Compare two peer timestamps by instant only when both parse, falling
+    /// back to `temporal_cmp` otherwise — used by [`Self::causality`] so two
+    /// RFC3339 renderings of the same instant (`Z` vs `+00:00`) compare Equal.
+    fn cmp_instant(a: &str, b: &str) -> std::cmp::Ordering {
+        match (a.is_empty(), b.is_empty()) {
+            (true, true) => std::cmp::Ordering::Equal,
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            (false, false) => match (
+                super::crdt_field_clock::instant_of(a),
+                super::crdt_field_clock::instant_of(b),
+            ) {
+                (Some(ia), Some(ib)) => ia.cmp(&ib),
+                _ => super::crdt_field_clock::temporal_cmp(a, b),
+            },
+        }
+    }
+
     /// Advance this clock to include `peer_id`'s latest seen timestamp.
-    /// Monotonic — an older timestamp never overwrites a newer one.
+    /// Monotonic by parsed instant (`#10830` `DIST-P1-5`) — an older timestamp
+    /// never overwrites a newer one, even across `'Z'` vs `'.'` / `'+'` forms.
     pub fn observe(&mut self, peer_id: &str, at: &str) {
         self.entries
             .entry(peer_id.to_string())
             .and_modify(|existing| {
-                if at > existing.as_str() {
+                if Self::cmp_ts(at, existing.as_str()).is_gt() {
                     *existing = at.to_string();
                 }
             })
@@ -840,22 +871,20 @@ impl VectorClock {
             return Causality::Equal;
         }
         // `self` is dominated by `other` iff no peer (in either clock)
-        // has a strictly-greater timestamp in `self` than in `other`.
+        // has a strictly-greater timestamp in `self` than in `other`
+        // (`#10830` `DIST-P1-5`: ordered by parsed UTC instant, not ASCII).
         let mut self_le_other = true; // self <= other pointwise
         let mut other_le_self = true; // other <= self pointwise
         for peer in self.entries.keys().chain(other.entries.keys()) {
             let s = self.at(peer);
             let o = other.at(peer);
-            if s > o {
-                self_le_other = false;
-            }
-            if o > s {
-                other_le_self = false;
+            match Self::cmp_instant(s, o) {
+                std::cmp::Ordering::Greater => self_le_other = false,
+                std::cmp::Ordering::Less => other_le_self = false,
+                std::cmp::Ordering::Equal => {}
             }
         }
         match (self_le_other, other_le_self) {
-            // Equality is handled above, so both-true is unreachable
-            // here; fold it into Equal defensively rather than panic.
             (true, true) => Causality::Equal,
             (true, false) => Causality::HappensBefore,
             (false, true) => Causality::HappensAfter,
@@ -1284,5 +1313,33 @@ mod tests {
         assert!(err.contains("nope"));
         assert!(err.contains("related_to"));
         assert!(err.contains("reflects_on"));
+    }
+
+    #[test]
+    fn dist_p1_5_vector_clock_uses_temporal_cmp_not_lexical() {
+        let mut vc = VectorClock::default();
+        vc.observe("peer-a", "2026-06-01T00:00:00Z");
+        // Lexically `'Z' > '.'`, so lexical compare would drop `.500Z` even
+        // though `.500Z` is 500ms LATER!
+        vc.observe("peer-a", "2026-06-01T00:00:00.500Z");
+        assert_eq!(
+            vc.entries.get("peer-a").map(String::as_str),
+            Some("2026-06-01T00:00:00.500Z")
+        );
+
+        // Equivalent instant in `+02:00` vs `Z` must compare Equal.
+        let mut vc_utc = VectorClock::default();
+        vc_utc.observe("p", "2026-06-01T10:00:00Z");
+        let mut vc_off = VectorClock::default();
+        vc_off.observe("p", "2026-06-01T12:00:00+02:00");
+        assert_eq!(vc_utc.causality(&vc_off), Causality::Equal);
+
+        // Earlier fractional timestamp vs whole-second timestamp.
+        let mut vc_earlier = VectorClock::default();
+        vc_earlier.observe("p", "2026-06-01T00:00:00Z");
+        let mut vc_later = VectorClock::default();
+        vc_later.observe("p", "2026-06-01T00:00:00.250Z");
+        assert_eq!(vc_earlier.causality(&vc_later), Causality::HappensBefore);
+        assert_eq!(vc_later.causality(&vc_earlier), Causality::HappensAfter);
     }
 }

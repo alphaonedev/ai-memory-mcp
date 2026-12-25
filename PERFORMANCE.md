@@ -464,7 +464,7 @@ contract). Under the default `standard` posture every knob keeps its
 own default (byte-identical legacy). SSOT: `src/security_profile.rs`.
 
 Pinned knobs (unset → pinned to the hard value; already-compliant →
-accepted; set-below-floor → boot REFUSED). All **32** of them, in `KNOBS`
+accepted; set-below-floor → boot REFUSED). All **39** of them, in `KNOBS`
 order — this table is mechanically pinned to the SSOT by SET equality in
 `src/security_profile.rs::tests::performance_md_pinned_knobs_table_matches_the_knobs_ssot_exactly`,
 so a knob can no longer be added to `KNOBS` without a row here, and a row
@@ -505,6 +505,13 @@ here cannot claim a hardening guarantee the binary does not enforce
 | `AI_MEMORY_AGENT_API_KEY_FILE_ALLOW_LAX_PERMS` | *(unset)* — PERMISSIVE-shaped: the per-agent api-key file lax-perms hatch must be non-truthy; a truthy value (which would accept a group/world-readable `AI_MEMORY_AGENT_API_KEY_FILE`) REFUSES boot (#3781/#3813); the MCP forwarder's read of the same file (#9367) never honours the hatch |
 | `AI_MEMORY_REQUIRE_FORENSIC_SINK` | `1` — a forensic log whose chain tail cannot be established (an I/O error, or no parseable row in any non-empty file) REFUSES boot (exit 78, `doctor` exempt) instead of running without the forensic sink; the `standard` posture degrades with an ERROR, a metric, a doctor Critical and a signed outage row (#4199) |
 | `AI_MEMORY_MTLS_AGENT_BINDING` | `enforce` — mTLS client-certificate↔agent binding mode is `enforce`; `off`/`warn` refuse boot. Fails closed on mTLS listeners (`--mtls-allowlist`) without `AI_MEMORY_MTLS_AGENT_BINDING_MAP`; inert on non-mTLS listeners so standalone `asi-hard` daemons do not brick (#8357 / #10719) |
+| `AI_MEMORY_FED_TRUST_BODY_AGENT_ID` | *(unset)* — PERMISSIVE-shaped: the legacy body `agent_id` trust hatch must be non-truthy; a truthy value REFUSES boot (#10830 `STD5-P1-5`) |
+| `AI_MEMORY_FED_SYNC_TRUST_PEER` | *(unset)* — PERMISSIVE-shaped: the sync peer-trust bypass hatch must be non-truthy; a truthy value REFUSES boot (#10830 `STD5-P1-5`) |
+| `AI_MEMORY_PASSPHRASE_FILE_ALLOW_LAX_PERMS` | *(unset)* — PERMISSIVE-shaped: the passphrase-file lax-perms hatch must be non-truthy; a truthy value REFUSES boot (#1055 / #10830 `STD5-P1-5`) |
+| `AI_MEMORY_CAPABILITY_FILE_ALLOW_LAX_PERMS` | *(unset)* — PERMISSIVE-shaped: the capability-file lax-perms hatch must be non-truthy; a truthy value REFUSES boot (#10830 `STD5-P1-5`) |
+| `AI_MEMORY_ALLOW_LINEAGE_REGRESSION` | *(unset)* — PERMISSIVE-shaped: the lineage high-water regression bypass hatch must be non-truthy; a truthy value REFUSES boot (#3172 / #10830 `STD5-P1-5`) |
+| `AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL` | *(unset)* — PERMISSIVE-shaped: the SSRF DNS fail-open hatch must be non-truthy; a truthy value REFUSES boot (#1053 / #10830 `STD5-P1-5`) |
+| `AI_MEMORY_ALLOW_LOOPBACK_WEBHOOKS` | *(unset)* — PERMISSIVE-shaped: the loopback-webhook SSRF bypass hatch must be non-truthy; a truthy value REFUSES boot (#10830 `STD5-P1-5`) |
 
 In addition, `asi-hard` forces the config-backed governance knob
 `[governance].require_operator_pubkey` to `true` at the governance boot

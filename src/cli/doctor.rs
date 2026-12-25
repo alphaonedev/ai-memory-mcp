@@ -153,6 +153,21 @@ pub fn run_posture(
     db_path: Option<&Path>,
     out: &mut CliOutput<'_>,
 ) -> Result<i32> {
+    run_posture_with_store_url(name, json, db_path, None, out)
+}
+
+/// `#10830` (`STD5-P1-2`) — [`run_posture`] with an explicit CLI `--store-url`
+/// override threaded into store URL resolution and enterprise posture checks.
+///
+/// # Errors
+/// Returns `Err` only when the report cannot be written to `out`.
+pub fn run_posture_with_store_url(
+    name: &str,
+    json: bool,
+    db_path: Option<&Path>,
+    cli_store_url: Option<&str>,
+    out: &mut CliOutput<'_>,
+) -> Result<i32> {
     if name != crate::enterprise_federation_posture::POSTURE_ENTERPRISE_FEDERATION {
         writeln!(
             out.stderr,
@@ -161,7 +176,9 @@ pub fn run_posture(
         )?;
         return Ok(2);
     }
-    let resolved_store_url = crate::store_url::resolve_store_url(None).ok().flatten();
+    let resolved_store_url = crate::store_url::resolve_store_url(cli_store_url)
+        .ok()
+        .flatten();
     let backend_is_postgres = resolved_store_url
         .as_deref()
         .is_some_and(crate::store_url::is_postgres_url);
@@ -196,11 +213,13 @@ pub fn run_posture(
     #[cfg(not(feature = "sal-postgres"))]
     let live_pg: Option<crate::enterprise_federation_posture::LivePgDataTierObservation> = None;
     let app_config = crate::config::AppConfig::load();
-    let checks = crate::daemon_runtime::enterprise_posture::evaluate_with_live_observations(
-        &app_config,
-        live_synchronous,
-        live_pg.as_ref(),
-    );
+    let checks =
+        crate::daemon_runtime::enterprise_posture::evaluate_with_live_observations_and_store_url(
+            &app_config,
+            live_synchronous,
+            live_pg.as_ref(),
+            cli_store_url,
+        );
     let overall_pass = crate::enterprise_federation_posture::all_pass(&checks);
     local::render_posture_output(name, json, &checks, overall_pass, out)
 }

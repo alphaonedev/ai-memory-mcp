@@ -601,7 +601,7 @@ fn pull_sanitize_normalises_a_wire_overlay_3266() {
             crate::storage::CONTAMINATION_METADATA_KEY.to_string(),
             serde_json::json!({"prior_lifecycle_state": "done"}),
         );
-        sanitize_inbound_pull_memory(&mut m);
+        sanitize_inbound_pull_memory(&mut m).expect("clean row");
         assert_eq!(m.lifecycle_state, LifecycleState::Open, "{st:?}");
         assert!(
             m.metadata
@@ -611,7 +611,7 @@ fn pull_sanitize_normalises_a_wire_overlay_3266() {
     }
     let mut t = wsig_mem("ai:curator");
     t.lifecycle_state = LifecycleState::Tombstoned;
-    sanitize_inbound_pull_memory(&mut t);
+    sanitize_inbound_pull_memory(&mut t).expect("clean tombstone");
     assert_eq!(t.lifecycle_state, LifecycleState::Tombstoned, "variant B");
 }
 

@@ -63,7 +63,7 @@ use crate::autonomy::AutonomyLlm;
 use crate::identity::keypair::AgentKeypair;
 use crate::identity::sign::{SignablePersona, sign_persona};
 use crate::models::{Memory, MemoryKind, Tier};
-use crate::signed_events::{SignedEvent, append_signed_event};
+use crate::signed_events::{SignedEvent, append_signed_event_no_tx};
 use crate::storage as db;
 use crate::validate;
 
@@ -425,6 +425,22 @@ impl<'a> PersonaGenerator<'a> {
             Some(&agent_id),
         );
 
+        // #10830 (`NHI-P1-8`) — propagate `min(source.confidence)` (mapping any
+        // non-finite score to 0.0 fail-closed) instead of hardcoding 1.0 on
+        // synthesized personas.
+        let min_confidence = sources
+            .iter()
+            .map(|m| {
+                if m.confidence.is_finite() {
+                    m.confidence
+                } else {
+                    0.0
+                }
+            })
+            .min_by(f64::total_cmp)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+
         let mut persona_mem = Memory {
             cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
             valid_from: None,
@@ -436,7 +452,7 @@ impl<'a> PersonaGenerator<'a> {
             content: body_md.clone(),
             tags: vec!["persona".to_string()],
             priority: 7,
-            confidence: 1.0,
+            confidence: min_confidence,
             source: "curator".to_string(),
             access_count: 0,
             created_at: now.clone(),
@@ -590,16 +606,9 @@ impl<'a> PersonaGenerator<'a> {
             )
             .context("patch persona metadata with signature/attest_level")?;
 
-        // #1688 — commit the insert + links + attest_level/signature patch as
-        // ONE unit before emitting the audit event. A failure anywhere above
-        // rolls all of them back (no orphaned / mis-attested row). The
-        // signed_events emit below self-transacts, so it runs AFTER commit: a
-        // failed emit leaves the persona durably correct but un-audited — the
-        // lesser of the two failure modes.
-        persona_tx
-            .commit()
-            .context("commit persona write transaction")?;
-
+        // #1688 + #10830 (`S3-P1-2`) — emit the `persona_generated` audit row
+        // INSIDE the same write transaction before COMMIT so a failed audit
+        // append rolls back the persona + links atomically.
         emit_persona_generated_event(
             self.conn,
             &persona_id,
@@ -609,6 +618,10 @@ impl<'a> PersonaGenerator<'a> {
             signature_bytes.as_deref(),
             &attest_level,
         )?;
+
+        persona_tx
+            .commit()
+            .context("commit persona write transaction")?;
 
         Ok(Persona {
             id: persona_id,
@@ -622,6 +635,11 @@ impl<'a> PersonaGenerator<'a> {
         })
     }
 }
+
+#[cfg(feature = "sal")]
+mod sal;
+#[cfg(feature = "sal")]
+pub use sal::{SalPersonaGenerator, get_latest_persona_via_store, persona_from_memory};
 
 #[cfg(test)]
 mod persona_tests;

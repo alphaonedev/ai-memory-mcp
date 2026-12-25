@@ -69,6 +69,21 @@ impl PostgresStore {
                 metadata[k.as_str()] = v.clone();
             }
         }
+        // #10830 (`S3-P1-1`) — enforce `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`
+        // / `asi-hard` on PG `notify`/`a2a` and ALWAYS stamp
+        // `metadata.attest_level` on inbox / A2A rows.
+        if !ctx.bypass_visibility
+            && !ai_memory_security::identity::session_signer::covers(&ctx.agent_id)
+        {
+            ai_memory_security::identity::attest::gate_unsigned_surface_attestation(&mut metadata)
+                .map_err(|e| StoreError::PermissionDenied {
+                    action: "notify".to_string(),
+                    target: target_agent.to_string(),
+                    reason: e.to_string(),
+                })?;
+        } else {
+            ai_memory_security::identity::attest::stamp_claimed_if_absent(&mut metadata);
+        }
         let mem = Memory {
             id: row_id,
             tier: resolved_tier,

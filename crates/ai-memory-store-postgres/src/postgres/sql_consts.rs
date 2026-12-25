@@ -132,10 +132,34 @@ pub(super) const SQL_SELECT_MEMORY_ID_BY_ID: &str = "SELECT id FROM memories WHE
 /// change, no new drainer.
 pub(super) const KG_UNPROJECT_MARKER_RELATION: &str = "__ai_memory_unproject__";
 
+/// #10830 (`DATA-P1-4`) — single-source query for re-reading a live memory's
+/// `version` after a 0-row CAS conflict.
+pub(super) const SQL_SELECT_MEMORY_VERSION_BY_ID: &str =
+    "SELECT version FROM memories WHERE id = $1";
+
 /// v1.0.0 batch-2 — durable record of an AGE unprojection that could not be
 /// applied at hard-delete time. Idempotent: a second failure for the same id
 /// while one is still pending is a no-op rather than a duplicate row.
 pub(super) const SQL_ENQUEUE_KG_UNPROJECTION: &str = "INSERT INTO kg_projection_outbox      (source_id, target_id, relation)      SELECT $1, $1, $2      WHERE NOT EXISTS (SELECT 1 FROM kg_projection_outbox                         WHERE source_id = $1 AND relation = $2 AND projected_at IS NULL)";
+
+/// #10830 (`DATA-P1-2`) — idempotent orphan-quarantined variant of
+/// [`SQL_ENQUEUE_KG_UNPROJECTION`]: parks the unprojection marker at
+/// `attempt_count = MAX` with the orphan prefix so A3 self-heal recovers it
+/// when the AGE graph registry row returns without a transient retry storm.
+pub(super) const SQL_ENQUEUE_KG_UNPROJECTION_QUARANTINED: &str = "INSERT INTO kg_projection_outbox      (source_id, target_id, relation, attempt_count, last_error)      SELECT $1, $1, $2, $3, $4      WHERE NOT EXISTS (SELECT 1 FROM kg_projection_outbox                         WHERE source_id = $1 AND relation = $2 AND projected_at IS NULL)";
+
+/// #10830 (`PERF-P1-5`) — bounded per-pass row limit when pruning completed or
+/// stale quarantined rows from `kg_projection_outbox`.
+pub(super) const KG_OUTBOX_PRUNE_BATCH: i64 = 1_000;
+
+/// #10830 (`PERF-P1-5`) — retention window (days) for completed (`projected_at
+/// IS NOT NULL`) `kg_projection_outbox` rows before bounded pruning reaps them.
+pub(super) const KG_OUTBOX_PROJECTED_RETENTION_DAYS: i32 = 7;
+
+/// #10830 (`PERF-P1-5`) — retention window (days) for stale quarantined
+/// (`projected_at IS NULL AND attempt_count >= MAX`) rows in
+/// `kg_projection_outbox` so multi-week runs stay bounded.
+pub(super) const KG_OUTBOX_QUARANTINED_RETENTION_DAYS: i32 = 30;
 
 /// v1.0.0 batch-2 (pm-v3.1 literal de-dup) — stamp an outbox row reconciled.
 pub(super) const SQL_MARK_KG_OUTBOX_PROJECTED: &str =

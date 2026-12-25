@@ -93,7 +93,7 @@ pub(super) fn derive_insert_metadata(
     vv_mode: VersionVectorStampMode<'_>,
     conflict_arm: InsertConflictArm,
 ) -> Result<serde_json::Value> {
-    match vv_mode {
+    let mut out = match vv_mode {
         VersionVectorStampMode::LocalDerived => {
             let prior_meta: Option<serde_json::Value> = if conflict_arm == InsertConflictArm::Merge
             {
@@ -116,7 +116,7 @@ pub(super) fn derive_insert_metadata(
                 &mem.updated_at,
                 write_now,
             );
-            Ok(m)
+            m
         }
         VersionVectorStampMode::LocalDerivedWithPrior(prior) => {
             let write_now = crate::models::write_clock::WriteClock::now()?.instant();
@@ -128,7 +128,7 @@ pub(super) fn derive_insert_metadata(
                 &mem.updated_at,
                 write_now,
             );
-            Ok(m)
+            m
         }
         VersionVectorStampMode::PreserveSourceAndStamp => {
             let mut m = mem.metadata.clone();
@@ -137,7 +137,7 @@ pub(super) fn derive_insert_metadata(
                 crate::identity::node_id::local_node_identity(),
                 &mem.updated_at,
             );
-            Ok(m)
+            m
         }
         VersionVectorStampMode::ImportPreserveSource => {
             let has_valid_vv = mem
@@ -146,19 +146,25 @@ pub(super) fn derive_insert_metadata(
                 .and_then(|v| serde_json::from_value::<crate::models::VectorClock>(v.clone()).ok())
                 .is_some_and(|vc| !vc.entries.is_empty());
             if has_valid_vv {
-                return Ok(mem.metadata.clone());
+                mem.metadata.clone()
+            } else {
+                let write_now = crate::models::write_clock::WriteClock::now()?.instant();
+                let mut m = mem.metadata.clone();
+                crate::models::stamp_local_version_vector(
+                    &mut m,
+                    None,
+                    crate::identity::node_id::local_node_identity(),
+                    &mem.updated_at,
+                    write_now,
+                );
+                m
             }
-            let write_now = crate::models::write_clock::WriteClock::now()?.instant();
-            let mut m = mem.metadata.clone();
-            crate::models::stamp_local_version_vector(
-                &mut m,
-                None,
-                crate::identity::node_id::local_node_identity(),
-                &mem.updated_at,
-                write_now,
-            );
-            Ok(m)
         }
-        VersionVectorStampMode::RemoteKeepVerbatim => Ok(mem.metadata.clone()),
-    }
+        VersionVectorStampMode::RemoteKeepVerbatim => mem.metadata.clone(),
+    };
+    // #10830 (`DIST-P1-3`) — `_local_restored_at` is stamped exclusively by
+    // local `restore_archived*`; strip it across EVERY insert/import funnel
+    // (including `turn_capture.rs` `ConflictMode::Error` and `insert_core.rs`).
+    crate::models::crdt_merge::strip_caller_local_restored_at(&mut out);
+    Ok(out)
 }

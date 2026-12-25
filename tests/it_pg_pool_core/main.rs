@@ -168,8 +168,24 @@ mod ordering_determinism_2602_2615;
 #[cfg(feature = "sal-postgres")]
 mod ordering_determinism_2602_2615_pg;
 #[cfg(feature = "sal-postgres")]
+#[allow(
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines
+)]
+mod patch5_w2b_pg_10830;
+#[cfg(feature = "sal-postgres")]
+#[allow(
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines
+)]
+mod patch5_w2e_signed_writes_nhi_pg_10830;
+#[cfg(feature = "sal-postgres")]
 #[allow(clippy::needless_update)]
 mod perf_1579_postgres_backfill_tsv;
+#[cfg(feature = "sal")]
+mod perf_hotpath_w2f_10830;
 #[allow(clippy::missing_panics_doc, clippy::doc_markdown)]
 mod perf_v101_sqlite_obs_store_10731_10733;
 #[allow(clippy::doc_markdown, clippy::missing_panics_doc)]
@@ -294,6 +310,13 @@ mod sqlite_list_limit_clamp_1877;
 #[cfg(feature = "sal")]
 #[allow(clippy::missing_panics_doc)]
 mod sqlite_write_clock_10403;
+#[cfg(feature = "sal-postgres")]
+#[allow(
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines
+)]
+mod std2_self_protection_pg_10830;
 #[cfg(feature = "sal")]
 mod store_url_ambiguous_userinfo_6096;
 #[cfg(feature = "sal")]

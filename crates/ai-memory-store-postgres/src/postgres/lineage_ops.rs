@@ -72,42 +72,13 @@ impl PostgresStore {
         .await
         .map_err(|e| to_store_err("read agent metadata for lineage append", e))?;
 
-        // Chain-consistency pre-flight against the current head INSIDE `tx`
-        // (under the FOR UPDATE row lock when registered).
+        // Chain-consistency, genesis self-anchoring, and monotonic `not_before`
+        // pre-flight against the current head INSIDE `tx` (under the FOR UPDATE
+        // row lock when registered).
         let prior_lineage = Self::read_lineage_on(&mut *tx, agent_id).await?;
-        let head = prior_lineage.last();
-        match (head, record.reason) {
-            (None, LineageReason::Genesis) => {}
-            (None, _) => {
-                return Err(invalid(format!(
-                    "no lineage enrolled for '{agent_id}' — enroll a genesis record first"
-                )));
-            }
-            (Some(_), LineageReason::Genesis) => {
-                return Err(invalid(format!(
-                    "lineage for '{agent_id}' already has a genesis record — append a \
-                     rotation instead"
-                )));
-            }
-            (Some((head_rec, _)), _) => {
-                let head_hash =
-                    head_rec
-                        .record_hash()
-                        .map_err(|e| StoreError::IntegrityFailed {
-                            detail: format!("hash lineage head: {e:#}"),
-                        })?;
-                if record.epoch != head_rec.epoch + 1
-                    || record.predecessor_pubkey_b64 != head_rec.successor_pubkey_b64
-                    || record.prev_record_hash != head_hash
-                {
-                    return Err(invalid(format!(
-                        "lineage record does not chain onto the current head for '{agent_id}' \
-                         (epoch/predecessor/prev_record_hash mismatch) — {}",
-                        ai_memory_core::models::vocab::SUCCESSION_ERR_NOT_HEAD
-                    )));
-                }
-            }
-        }
+        let head = prior_lineage.last().map(|(r, _)| r);
+        ai_memory_sal::sal_attest::validate_lineage_record_against_head(agent_id, record, head)
+            .map_err(invalid)?;
         let Some((mut meta, created_at)) = existing else {
             return Err(agent_not_registered_for_bind(agent_id));
         };
@@ -404,5 +375,213 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("append_lineage_record commit tx", e))?;
         Ok(())
+    }
+
+    /// `#10830` (`NHI-P1-6`) — list signed `agent_lineage` records created at
+    /// or after `since` (ordered `(agent_id ASC, epoch ASC)`).
+    pub(super) async fn list_lineage_records_since_inner(
+        &self,
+        since: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<Vec<ai_memory_security::identity::lineage::WireLineageRecord>> {
+        use ai_memory_security::identity::lineage::{
+            CustodyClass, LineageReason, LineageRecord, WireLineageRecord,
+        };
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows: Vec<(
+            String,
+            i64,
+            String,
+            String,
+            String,
+            Option<String>,
+            String,
+            Vec<u8>,
+            Vec<u8>,
+            Option<String>,
+            Option<i64>,
+            Option<Vec<u8>>,
+            Option<i64>,
+            Option<String>,
+        )> = sqlx::query_as(
+            "SELECT agent_id, epoch, reason, predecessor_pubkey, successor_pubkey, \
+                    recovery_pubkey, not_before, prev_record_hash, signature, \
+                    custody_class, suspected_compromise_from_seq, \
+                    guardian_set_id, recovery_threshold, created_at \
+             FROM agent_lineage \
+             WHERE ($1::text IS NULL OR created_at >= $1) \
+             ORDER BY agent_id ASC, epoch ASC \
+             LIMIT $2",
+        )
+        .bind(since)
+        .bind(limit_i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| to_store_err("list_lineage_records_since", e))?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for (
+            aid,
+            epoch,
+            reason,
+            pred,
+            succ,
+            recovery,
+            not_before,
+            prev_hash,
+            sig,
+            custody,
+            from_seq,
+            guardian_set_id,
+            recovery_threshold,
+            created_at,
+        ) in rows
+        {
+            let reason =
+                LineageReason::from_str(&reason).ok_or_else(|| StoreError::IntegrityFailed {
+                    detail: format!("invalid stored lineage reason '{reason}' for agent '{aid}'"),
+                })?;
+            let epoch = u64::try_from(epoch).map_err(|_| StoreError::IntegrityFailed {
+                detail: format!("negative lineage epoch for '{aid}'"),
+            })?;
+            let custody_class = CustodyClass::from_stored(custody.as_deref()).ok_or_else(|| {
+                StoreError::IntegrityFailed {
+                    detail: format!(
+                        "invalid stored lineage custody_class '{}' for agent '{aid}'",
+                        custody.as_deref().unwrap_or("")
+                    ),
+                }
+            })?;
+            let record = LineageRecord {
+                agent_id: aid,
+                epoch,
+                reason,
+                predecessor_pubkey_b64: pred,
+                successor_pubkey_b64: succ,
+                recovery_pubkey_b64: recovery,
+                not_before,
+                prev_record_hash: prev_hash,
+                custody_class,
+                suspected_compromise_from_seq: from_seq.map(|s| u64::try_from(s).unwrap_or(0)),
+                guardian_set_id,
+                recovery_threshold: recovery_threshold.map(|m| u64::try_from(m).unwrap_or(0)),
+            };
+            out.push(WireLineageRecord::from_record(&record, &sig, created_at));
+        }
+        Ok(out)
+    }
+
+    /// `#10830` (`NHI-P1-6`) — verify and apply one federated signed
+    /// `agent_lineage` record on Postgres (full parity with SQLite
+    /// `apply_inbound_lineage_record`).
+    pub(super) async fn apply_inbound_lineage_record_inner(
+        &self,
+        ctx: &CallerContext,
+        wire: &ai_memory_security::identity::lineage::WireLineageRecord,
+    ) -> StoreResult<ai_memory_security::identity::lineage::InboundLineageOutcome> {
+        use ai_memory_core::models::AGENTS_NAMESPACE;
+        use ai_memory_security::identity::lineage::{InboundLineageOutcome, LineageReason};
+
+        self.gate_record_stop().await?;
+        let (record, signature) = match wire.to_record() {
+            Ok(v) => v,
+            Err(e) => return Ok(InboundLineageOutcome::Rejected(e.to_string())),
+        };
+        if let Err(e) = ai_memory_core::validate::validate_agent_id(&record.agent_id) {
+            return Ok(InboundLineageOutcome::Rejected(format!(
+                "invalid lineage agent_id: {e}"
+            )));
+        }
+        let existing = Self::read_lineage_on(&self.pool, &record.agent_id).await?;
+        if let Some((existing_rec, existing_sig)) =
+            existing.iter().find(|(rec, _)| rec.epoch == record.epoch)
+        {
+            if *existing_rec == record && *existing_sig == signature {
+                return Ok(InboundLineageOutcome::Noop);
+            }
+            return Ok(InboundLineageOutcome::Rejected(format!(
+                "equivocating lineage record for '{}' at epoch {}",
+                record.agent_id, record.epoch
+            )));
+        }
+        let title = ai_memory_core::models::agent_registration_title(&record.agent_id);
+        let agent_row: Option<(Option<String>,)> = sqlx::query_as(
+            "SELECT metadata->>'agent_pubkey' FROM memories \
+             WHERE namespace = $1 AND title = $2",
+        )
+        .bind(AGENTS_NAMESPACE)
+        .bind(&title)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| to_store_err("apply_inbound_lineage_record probe _agents", e))?;
+        let Some((bound_pubkey,)) = agent_row else {
+            return Ok(InboundLineageOutcome::DeferredUnregistered);
+        };
+        if record.reason == LineageReason::Genesis {
+            let succ_vk = match ai_memory_security::identity::keypair::decode_public_base64(
+                &record.successor_pubkey_b64,
+            ) {
+                Ok(vk) => vk,
+                Err(e) => {
+                    return Ok(InboundLineageOutcome::Rejected(format!(
+                        "invalid genesis successor pubkey: {e}"
+                    )));
+                }
+            };
+            let mut anchored = false;
+            if let Some(bound_b64) = bound_pubkey.as_deref() {
+                match ai_memory_security::identity::keypair::decode_public_base64(bound_b64) {
+                    Ok(bound_vk) if bound_vk.to_bytes() != succ_vk.to_bytes() => {
+                        return Ok(InboundLineageOutcome::Rejected(format!(
+                            "federated genesis for '{}' does not match locally bound agent_pubkey",
+                            record.agent_id
+                        )));
+                    }
+                    Err(e) => {
+                        return Ok(InboundLineageOutcome::Rejected(format!(
+                            "locally bound agent_pubkey for '{}' is undecodable: {e}",
+                            record.agent_id
+                        )));
+                    }
+                    Ok(_) => {
+                        anchored = true;
+                    }
+                }
+            }
+            if let Some(enrolled_vk) =
+                ai_memory_security::identity::verify::lookup_peer_public_key(&record.agent_id)
+            {
+                if enrolled_vk.to_bytes() != succ_vk.to_bytes() {
+                    return Ok(InboundLineageOutcome::Rejected(format!(
+                        "federated genesis for '{}' does not match enrolled peer public key",
+                        record.agent_id
+                    )));
+                }
+                anchored = true;
+            }
+            // #10830 (`NHI-P1-6` / `#3464`) — fail closed on unanchored TOFU
+            // genesis over federation.
+            if !anchored {
+                return Ok(InboundLineageOutcome::Rejected(format!(
+                    "federated genesis for '{}' refused: no local trust anchor \
+                     (neither bound agent_pubkey nor enrolled peer public key)",
+                    record.agent_id
+                )));
+            }
+        }
+        match self
+            .append_lineage_record_inner(ctx, &record.agent_id, &record, &signature)
+            .await
+        {
+            Ok(()) => Ok(InboundLineageOutcome::Applied),
+            Err(StoreError::InvalidInput { detail }) => Ok(InboundLineageOutcome::Rejected(detail)),
+            Err(StoreError::UnsupportedCapability { capability }) => {
+                Ok(InboundLineageOutcome::Rejected(capability))
+            }
+            Err(e) => Err(e),
+        }
     }
 }

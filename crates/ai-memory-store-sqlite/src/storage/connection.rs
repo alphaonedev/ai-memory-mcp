@@ -604,6 +604,26 @@ fn test_trace_on_open(conn: Connection) -> Connection {
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
+    open_with_rollback_policy(path, true)
+}
+
+/// `#10830` (`STD5-P1-1`) — open the local SQLite sidecar on a PostgreSQL-backed
+/// daemon WITHOUT running SQLite's open-time rollback-evidence check against
+/// `head-anchor.log`. On a PG daemon, `PostgresStore::connect*` enforces
+/// `AI_MEMORY_REQUIRE_ROLLBACK_CHECK=1` against PostgreSQL `signed_events`;
+/// checking the empty local SQLite sidecar against the PG witness anchor log
+/// would produce a false rollback refusal and brick every `asi-hard` PG daemon
+/// restart.
+///
+/// # Errors
+///
+/// Propagates SQLite open, SQLCipher unlock, schema guard, migration, or
+/// session-seal errors.
+pub fn open_sidecar_skip_rollback_check(path: &Path) -> Result<Connection> {
+    open_with_rollback_policy(path, false)
+}
+
+fn open_with_rollback_policy(path: &Path, run_rollback_check: bool) -> Result<Connection> {
     let conn = Connection::open(path)
         .map_err(|e| scrub_open_error(e, path))
         .context(MSG_FAILED_OPEN_DB)?;
@@ -668,6 +688,8 @@ pub fn open(path: &Path) -> Result<Connection> {
         .context("agent_lineage schema-masked data-loss gate (#3172)")?;
     apply_check_constraint_triggers(&conn)
         .context("failed to apply R1-M2 CHECK-constraint triggers")?;
+    crate::storage::migrations::ensure_w2e_schema_upgrades(&conn)
+        .context("failed to apply Patch 5 W2E schema upgrades")?;
     // v1.0.0 #1946 (A1) — OPEN-TIME rollback-evidence head check. `db::open`
     // is the funnel every interface BOOT (CLI per-command, HTTP daemon, MCP
     // stdio) crosses — but NOT every write: #2445 catalogued the production
@@ -680,8 +702,10 @@ pub fn open(path: &Path) -> Result<Connection> {
     // REQUIRE-MODE (`AI_MEMORY_REQUIRE_ROLLBACK_CHECK`): refuse the open. A
     // deployment with no enrolled witness key has no off-table anchor → the
     // check withholds (Unknown) and this is a silent no-op.
-    crate::governance::audit::enforce_rollback_check_at_open(&conn)
-        .context("open-time rollback-evidence check")?;
+    if run_rollback_check {
+        crate::governance::audit::enforce_rollback_check_at_open(&conn)
+            .context("open-time rollback-evidence check")?;
+    }
     // #10012 — a process with an installed stdio session signer arms EVERY
     // connection it opens with the write-seal funnel, so no memory-row write
     // reaches storage unsealed whichever connection a tool writes through.
@@ -893,6 +917,29 @@ fn open_existing_guarded(path: &Path, access: ExistingAccess) -> Result<Connecti
     if observed < supported {
         return Err(SchemaBehindReadOnly::new(observed, BACKEND_SQLITE, &target).into());
     }
+    Ok(conn)
+}
+
+/// #10830 (`DR-P1-4`) — open a private staged SQLite snapshot for
+/// [`crate::storage::fts_integrity_check`] (`INSERT INTO memories_fts(memories_fts)
+/// VALUES('integrity-check')`) WITHOUT `SQLITE_OPEN_CREATE`, WITHOUT writer
+/// pragmas (`journal_mode = WAL`), and WITHOUT schema-behind refusal so older
+/// valid backups can still be restored byte-identically while corrupted FTS5
+/// shadow tables are refused before publishing.
+///
+/// # Errors
+/// Propagates open, SQLCipher key, or valid-time registration failures.
+pub fn open_staged_for_fts_integrity_check(path: &Path) -> Result<Connection> {
+    use rusqlite::OpenFlags;
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = open_keyed(
+        path,
+        flags,
+        "failed to open staged SQLite snapshot for FTS5 integrity check",
+    )?;
+    conn.busy_timeout(EXISTING_APPEND_BUSY_TIMEOUT)?;
     Ok(conn)
 }
 

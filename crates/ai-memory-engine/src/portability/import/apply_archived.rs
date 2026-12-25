@@ -101,7 +101,19 @@ pub(super) fn apply_archived_memories(
                 "archived _agents public-key binding stripped: archive restore is not key possession (#3464)"
             );
         }
-        crate::secret_screen::redact_inbound_before_attestation(&mut row.memory);
+        if let Err(refusal) =
+            crate::secret_screen::redact_inbound_before_attestation(&mut row.memory)
+        {
+            report.invalid_skipped += 1;
+            report.warnings.push(format!(
+                "archived memory {} skipped: secret screen residual refusal: {refusal}",
+                row.memory.id
+            ));
+            const M_ARC_SCREEN: &str =
+                "bundle archived memory skipped: secret screen residual refusal (#10830 SEC-P1-1)";
+            tracing::warn!(target: IMPORT_TRACE_TARGET, memory_id = %row.memory.id, refusal = %refusal, "{M_ARC_SCREEN}");
+            continue;
+        }
         if !apply_import_attestation(
             conn,
             &mut row.memory,

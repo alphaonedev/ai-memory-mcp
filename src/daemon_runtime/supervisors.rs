@@ -263,65 +263,52 @@ pub(super) fn spawn_gc_loop_with_shadow_retention_tracked(
             !crate::erasure::archive_sync::is_in_memory_db_path(&erasure_db_path);
         loop {
             tokio::time::sleep(interval).await;
-            let lock = state.lock().await;
-            // #10009 — fold, gc and the archive retention purge are one
-            // tick function the cells drive directly; same order as before.
-            sqlite_gc_tick(&lock.0, &lock.2, lock.3, archive_max_days);
-            // #2064 — erasure cold-tier sweep: bundle committed archived
-            // rows into (k, m) Reed-Solomon shard bundles, paced at
-            // SWEEP_LIMIT_PER_TICK oldest-first per tick. No-op unless
-            // AI_MEMORY_ERASURE_COLD_TIER is enabled.
-            //
-            // Pre-ship 3x7 concurrency fix: on a FILE-BACKED database the
-            // sweep runs AFTER this lock is dropped, on a DEDICATED
-            // connection inside `spawn_blocking` (see below), so its
-            // Reed-Solomon encodes + per-shard fsyncs (up to
-            // SWEEP_LIMIT_PER_TICK rows when a backlog drains) never stall
-            // the HTTP handlers that serialize on this mutex. This
-            // under-lock arm survives ONLY for non-file-backed databases,
-            // where a fresh connection would open a DIFFERENT (empty)
-            // database and the detached reconciler would mis-classify every
-            // live bundle as rowless (quarantining them) — fail-closed:
-            // fall back to the legacy serialized tick rather than degrade
-            // into wrong reconciliation.
-            if !erasure_detached {
-                log_erasure_gc_report(crate::erasure::archive_sync::gc_tick(&lock.0));
-            }
-            // Cluster G (#767, PERF-4) — shadow-mode observation
-            // retention sweep. `<= 0` is a no-op (operator opt-out).
-            match crate::confidence::shadow::gc_observations(&lock.0, shadow_retention_days) {
-                Ok(n) if n > 0 => {
-                    const M_SUP_GC_SH: &str = "gc: purged";
-                    let d = shadow_retention_days;
-                    tracing::info!("{M_SUP_GC_SH} {n} shadow observations older than {d}d");
+            let run_erasure_under_lock = !erasure_detached;
+            match crate::handlers::db_op(state.clone(), move |lock| {
+                // #10009 — fold, gc and the archive retention purge are one
+                // tick function the cells drive directly; same order as before.
+                sqlite_gc_tick(&lock.0, &lock.2, lock.3, archive_max_days);
+                // #2064 — under-lock erasure arm survives ONLY for non-file-backed
+                // databases; file-backed DBs run detached below.
+                let erasure_res = if run_erasure_under_lock {
+                    Some(crate::erasure::archive_sync::gc_tick(&lock.0))
+                } else {
+                    None
+                };
+                // Cluster G (#767, PERF-4) — shadow-mode observation retention sweep.
+                let shadow_res =
+                    crate::confidence::shadow::gc_observations(&lock.0, shadow_retention_days);
+                // #1690 — recall_observations retention sweep.
+                let obs_res = crate::observations::gc::prune(&lock.0);
+                (erasure_res, shadow_res, obs_res)
+            })
+            .await
+            {
+                Ok((erasure_res, shadow_res, obs_res)) => {
+                    if let Some(res) = erasure_res {
+                        log_erasure_gc_report(res);
+                    }
+                    match shadow_res {
+                        Ok(n) if n > 0 => {
+                            const M_SUP_GC_SH: &str = "gc: purged";
+                            let d = shadow_retention_days;
+                            tracing::info!("{M_SUP_GC_SH} {n} shadow observations older than {d}d");
+                        }
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!("shadow observation gc failed: {e}"),
+                    }
+                    match obs_res {
+                        Ok(n) if n > 0 => {
+                            tracing::info!("gc: pruned {n} expired recall_observations");
+                        }
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!("recall_observations gc failed: {e}"),
+                    }
                 }
-                Ok(_) => {}
-                Err(e) => tracing::warn!("shadow observation gc failed: {e}"),
-            }
-            // #1690 — recall_observations retention sweep. The pruner
-            // (observations::gc::prune, honouring AI_MEMORY_OBSERVATIONS_TTL_DAYS
-            // — ARCHITECTURE_REFERENCE.md env #42) previously had NO production caller, so the
-            // recall-observation ledger grew unbounded with recall traffic.
-            match crate::observations::gc::prune(&lock.0) {
-                Ok(n) if n > 0 => {
-                    tracing::info!("gc: pruned {n} expired recall_observations");
+                Err(e) => {
+                    tracing::warn!("gc tick db_op dispatch failed: {e}");
                 }
-                Ok(_) => {}
-                Err(e) => tracing::warn!("recall_observations gc failed: {e}"),
             }
-            // Pre-ship 3x7 concurrency fix (#2064) — release the handler
-            // mutex BEFORE the erasure cold-tier sweep. The sweep is
-            // DB-READ-ONLY (bundle files are its only writes) and
-            // cross-connection concurrency with the purge/restore funnels
-            // is the already-supported regime (a CLI purge runs on its own
-            // connection against a live daemon; the reconciler's
-            // grace-window + stale-intent age gates reason about exactly
-            // that), so a dedicated connection is sound. `spawn_blocking`
-            // keeps the encode/fsync work off the async workers, and the
-            // join is AWAITED (never detached-and-forgotten) so two sweeps
-            // of one store can never overlap — the keyset frontier and the
-            // rotating reconcile cursor are single-sweeper state.
-            drop(lock);
             if erasure_detached && crate::erasure::erasure_cold_tier_enabled() {
                 let path = erasure_db_path.clone();
                 match spawn_tracked_blocking(&blocking_tasks, move || {
@@ -379,18 +366,19 @@ pub fn spawn_pending_timeout_sweep_loop(
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(interval).await;
-            // Hold the lock just long enough for the sweep call. The
-            // expired ids returned by the sweeper are dispatched to
-            // subscribers AFTER the lock drops so a slow webhook can
-            // never starve write traffic.
-            let expired = {
-                let lock = state.lock().await;
-                match db::sweep_pending_action_timeouts(&lock.0, default_secs) {
-                    Ok(rows) => rows,
-                    Err(e) => {
-                        tracing::warn!("pending_actions sweep failed: {e}");
-                        Vec::new()
-                    }
+            let expired = match crate::handlers::db_op(state.clone(), move |lock| {
+                db::sweep_pending_action_timeouts(&lock.0, default_secs)
+            })
+            .await
+            {
+                Ok(Ok(rows)) => rows,
+                Ok(Err(e)) => {
+                    tracing::warn!("pending_actions sweep failed: {e}");
+                    Vec::new()
+                }
+                Err(e) => {
+                    tracing::warn!("pending_actions sweep db_op failed: {e}");
+                    Vec::new()
                 }
             };
             if expired.is_empty() {
@@ -399,22 +387,22 @@ pub fn spawn_pending_timeout_sweep_loop(
             const M_SUP_PA: &str = "pending_actions sweep: marked";
             let n = expired.len();
             tracing::info!("{M_SUP_PA} {n} row(s) expired");
-            // Best-effort fan-out via the existing subscription
-            // dispatcher. K2 piggybacks on the lifecycle event
-            // shape — the namespace + id are enough for downstream
-            // webhook consumers to look the row up. The full
-            // approval-event surface (typed payloads, retry, DLQ)
-            // arrives in K4 / K7.
             for (id, namespace) in expired {
-                let lock = state.lock().await;
-                crate::subscriptions::dispatch_event(
-                    &lock.0,
-                    "pending_action_expired",
-                    &id,
-                    &namespace,
-                    None,
-                    &db_path,
-                );
+                let path = db_path.clone();
+                if let Err(e) = crate::handlers::db_op(state.clone(), move |lock| {
+                    crate::subscriptions::dispatch_event(
+                        &lock.0,
+                        "pending_action_expired",
+                        &id,
+                        &namespace,
+                        None,
+                        &path,
+                    );
+                })
+                .await
+                {
+                    tracing::warn!("pending_actions dispatch_event db_op failed: {e}");
+                }
             }
         }
     })
@@ -447,14 +435,20 @@ pub fn spawn_transcript_lifecycle_sweep_loop(
             // execution against the same view of the table. A 10-
             // minute cadence means the lock window is at most a few
             // ms even on busy databases.
-            let report = {
-                let lock = state.lock().await;
-                match crate::transcripts::sweep_transcript_lifecycle(&lock.0, &cfg) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        tracing::warn!("transcript lifecycle sweep failed: {e}");
-                        continue;
-                    }
+            let cfg_for_tick = cfg.clone();
+            let report = match crate::handlers::db_op(state.clone(), move |lock| {
+                crate::transcripts::sweep_transcript_lifecycle(&lock.0, &cfg_for_tick)
+            })
+            .await
+            {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => {
+                    tracing::warn!("transcript lifecycle sweep failed: {e}");
+                    continue;
+                }
+                Err(e) => {
+                    tracing::warn!("transcript lifecycle sweep db_op failed: {e}");
+                    continue;
                 }
             };
             if report.archived > 0 || report.pruned > 0 || report.errors > 0 {
@@ -484,14 +478,19 @@ pub fn spawn_agent_quota_reset_loop(state: Db, interval: Duration) -> JoinHandle
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(interval).await;
-            let reset_count = {
-                let lock = state.lock().await;
-                match crate::quotas::reset_daily(&lock.0) {
-                    Ok(n) => n,
-                    Err(e) => {
-                        tracing::warn!("agent_quotas daily reset failed: {e}");
-                        continue;
-                    }
+            let reset_count = match crate::handlers::db_op(state.clone(), |lock| {
+                crate::quotas::reset_daily(&lock.0)
+            })
+            .await
+            {
+                Ok(Ok(n)) => n,
+                Ok(Err(e)) => {
+                    tracing::warn!("agent_quotas daily reset failed: {e}");
+                    continue;
+                }
+                Err(e) => {
+                    tracing::warn!("agent_quotas daily reset db_op failed: {e}");
+                    continue;
                 }
             };
             if reset_count > 0 {
@@ -512,12 +511,10 @@ pub fn spawn_wal_checkpoint_loop(state: Db, interval: Duration) -> JoinHandle<()
         // long-running maintenance tasks never overlap on cold start.
         tokio::time::sleep(half).await;
         loop {
-            {
-                let lock = state.lock().await;
-                match db::checkpoint(&lock.0) {
-                    Ok(()) => tracing::debug!("wal checkpoint: ok"),
-                    Err(e) => tracing::warn!("wal checkpoint failed: {e}"),
-                }
+            match crate::handlers::db_op(state.clone(), |lock| db::checkpoint(&lock.0)).await {
+                Ok(Ok(())) => tracing::debug!("wal checkpoint: ok"),
+                Ok(Err(e)) => tracing::warn!("wal checkpoint failed: {e}"),
+                Err(e) => tracing::warn!("wal checkpoint db_op failed: {e}"),
             }
             tokio::time::sleep(interval).await;
         }

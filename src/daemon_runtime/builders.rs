@@ -504,9 +504,9 @@ pub fn spawn_vector_index_boot_load(
     // v1.0.0 #2606 — the active embedder's vector width; narrows the seed set
     // to ONE dim population (the fingerprint omits the dim).
     active_dim: usize,
-    // v0.9 #1005 — the shared seam type: boxed [`crate::hnsw::VectorSearchIndex`]
-    // (today always the default HNSW backend) behind the AppState mutex.
-    vector_index: Arc<tokio::sync::Mutex<Option<Box<dyn crate::hnsw::VectorSearchIndex>>>>,
+    // v0.9 #1005 / `#10830` (`PERF-P1-4`) — boxed [`crate::hnsw::VectorSearchIndex`]
+    // behind the AppState parallel-read `RwLock`.
+    vector_index: Arc<tokio::sync::RwLock<Option<Box<dyn crate::hnsw::VectorSearchIndex>>>>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
@@ -523,7 +523,7 @@ pub fn spawn_vector_index_boot_load(
         // (the rebuild thread captures Arc'd internals, not `&self`),
         // so we can join it after dropping the guard.
         let build_handle = {
-            let guard = vector_index.blocking_lock();
+            let guard = vector_index.blocking_read();
             let Some(idx) = guard.as_ref() else {
                 return;
             };
@@ -536,7 +536,7 @@ pub fn spawn_vector_index_boot_load(
         // `VectorIndex::warm_boot` for the same contract).
         loop {
             let pending = {
-                let guard = vector_index.blocking_lock();
+                let guard = vector_index.blocking_read();
                 let Some(idx) = guard.as_ref() else {
                     return;
                 };

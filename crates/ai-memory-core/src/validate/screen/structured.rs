@@ -199,7 +199,38 @@ pub(super) fn redact_value_leaves_inner(
             let mut changed = false;
             let mut out = serde_json::Map::with_capacity(map.len());
             for (k, v) in map {
-                let carved = metadata_key_is_carved_out(k);
+                // STD2-P1-5 (#10830) — redact JSON object keys `k` as well as
+                // values so credentials cannot survive inside key names.
+                let red_key = if ignore_off_mode {
+                    redact_string_always(k, residual)
+                } else {
+                    redact_string_noting(k, residual)
+                };
+                let (out_key, key_redacted) = match red_key {
+                    Some(rk) => {
+                        changed = true;
+                        let mut candidate = rk;
+                        if out.contains_key(&candidate)
+                            || (candidate != *k && map.contains_key(&candidate))
+                        {
+                            let base = candidate;
+                            let mut suffix: usize = 1;
+                            loop {
+                                let disambiguated = format!("{base}#{suffix}");
+                                if !out.contains_key(&disambiguated)
+                                    && !map.contains_key(&disambiguated)
+                                {
+                                    candidate = disambiguated;
+                                    break;
+                                }
+                                suffix += 1;
+                            }
+                        }
+                        (candidate, true)
+                    }
+                    None => (k.clone(), false),
+                };
+                let carved = !key_redacted && metadata_key_is_carved_out(k);
                 let preserve = match mode {
                     CarveOutMode::AttestationLeaves
                         if carved
@@ -211,16 +242,16 @@ pub(super) fn redact_value_leaves_inner(
                     CarveOutMode::AttestationLeaves | CarveOutMode::ScreenAll => false,
                 };
                 if preserve {
-                    out.insert(k.clone(), v.clone());
+                    out.insert(out_key, v.clone());
                     continue;
                 }
                 if let Some(red) =
                     redact_value_leaves_inner(v, CarveOutMode::ScreenAll, residual, ignore_off_mode)
                 {
                     changed = true;
-                    out.insert(k.clone(), red);
+                    out.insert(out_key, red);
                 } else {
-                    out.insert(k.clone(), v.clone());
+                    out.insert(out_key, v.clone());
                 }
             }
             changed.then(|| serde_json::Value::Object(out))
@@ -396,8 +427,40 @@ pub(super) fn redact_memory_noting_inner(
     } else {
         redact_value_leaves_inner(&mem.metadata, meta_mode, residual, ignore_off_mode)
     };
+    // STD2-P1-5 (#10830) — screen `source_uri` and `citations[].uri` through
+    // the storage redaction funnel alongside content/title/tags/metadata.
+    let source_uri: Option<Option<String>> = mem
+        .source_uri
+        .as_deref()
+        .and_then(|uri| redact_str(uri, residual))
+        .map(Some);
+    let citations: Option<Vec<crate::models::Citation>> = {
+        let mut changed = false;
+        let rebuilt: Vec<crate::models::Citation> = mem
+            .citations
+            .iter()
+            .map(|c| {
+                if let Some(red_uri) = redact_str(&c.uri, residual) {
+                    changed = true;
+                    crate::models::Citation {
+                        uri: red_uri,
+                        ..c.clone()
+                    }
+                } else {
+                    c.clone()
+                }
+            })
+            .collect();
+        changed.then_some(rebuilt)
+    };
 
-    if content.is_none() && title.is_none() && tags.is_none() && metadata.is_none() {
+    if content.is_none()
+        && title.is_none()
+        && tags.is_none()
+        && metadata.is_none()
+        && source_uri.is_none()
+        && citations.is_none()
+    {
         return None;
     }
     Some(crate::models::Memory {
@@ -405,6 +468,8 @@ pub(super) fn redact_memory_noting_inner(
         title: title.unwrap_or_else(|| mem.title.clone()),
         tags: tags.unwrap_or_else(|| mem.tags.clone()),
         metadata: metadata.unwrap_or_else(|| mem.metadata.clone()),
+        source_uri: source_uri.unwrap_or_else(|| mem.source_uri.clone()),
+        citations: citations.unwrap_or_else(|| mem.citations.clone()),
         ..mem.clone()
     })
 }

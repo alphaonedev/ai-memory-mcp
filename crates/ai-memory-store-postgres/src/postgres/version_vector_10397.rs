@@ -31,6 +31,11 @@ pub(super) fn local_derived_stamped_metadata(
         &updated_at.instant().to_rfc3339(),
         write_now.instant(),
     );
+    // #10830 (`DIST-P1-3`) — `_local_restored_at` is stamped exclusively by
+    // local `restore_archived*`; strip it at the shared PG stamping choke point
+    // (covers `batch.rs`, `turns_recovery.rs`, `reflect.rs`, `store_write*.rs`,
+    // `update_archive.rs`, and imports).
+    ai_memory_core::models::crdt_merge::strip_caller_local_restored_at(&mut stamped);
     stamped
 }
 
@@ -47,7 +52,9 @@ pub(super) fn preserve_source_stamped_metadata(
         .and_then(|v| serde_json::from_value::<ai_memory_core::models::VectorClock>(v.clone()).ok())
         .is_some_and(|vc| !vc.entries.is_empty());
     if has_valid_vv {
-        return metadata.clone();
+        let mut preserved = metadata.clone();
+        ai_memory_core::models::crdt_merge::strip_caller_local_restored_at(&mut preserved);
+        return preserved;
     }
     local_derived_stamped_metadata(metadata, None, updated_at, write_now)
 }

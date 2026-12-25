@@ -188,26 +188,12 @@ pub fn gc(conn: &Connection, archive: bool) -> Result<usize> {
 /// Propagates record-stop, SQLite, revision and erasure failures.
 pub fn gc_for_caller(conn: &Connection, archive: bool, caller: Option<&str>) -> Result<usize> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
-    // #2308 (FBL-04) — fold-before-gc at the eviction chokepoint. With
-    // recall pure (#1869), a recalled row's TTL floor-extension lives
-    // in unfolded `recall_observations` rows until a fold applies it,
-    // and MCP stdio spawns no fold loop — so an MCP-driven eviction
-    // (`memory_gc`, or any of the `gc_if_needed` hot-path sites) could
-    // reap a hot short/mid row whose REAL expiry was already extended
-    // (silent crypto-erasure when `archive` is false). Every eviction
-    // path funnels through THIS function, so fold FIRST, before any
-    // expiry evaluation. Best-effort (WARN, never abort the sweep):
-    // a failed fold degrades to the pre-fold posture — fewer
-    // extensions applied — and never corrupts. Callers that already
-    // folded (daemon gc tick, CLI `gc`, HTTP admin) hit the
-    // has-unfolded fast path, so this costs one indexed probe and
-    // never double-applies ladders (consumed rows are marked
-    // `folded = 1`). The compiled default extend windows (1h short /
-    // 1d mid) mirror the SAL `SqliteStore::fold_recall_accesses`
-    // delegate.
-    if let Err(e) = fold_recall_accesses(conn, crate::SECS_PER_HOUR, crate::SECS_PER_DAY) {
-        tracing::warn!("recall-access fold failed (pre-gc): {e}");
-    }
+    // #2308 (FBL-04) / #10830 (STD1-P1-6) — fold-before-gc at the eviction
+    // chokepoint, failing closed (skipping eviction) when the fold fails so
+    // hot recently-recalled rows whose TTL extension has not yet been folded
+    // are never evicted or crypto-erased on an unreadable observations ledger.
+    fold_recall_accesses(conn, crate::SECS_PER_HOUR, crate::SECS_PER_DAY)
+        .context("recall-access fold failed (pre-gc); skipping eviction to protect recently recalled memories")?;
     if caller.is_none() {
         // #2358 — prune the `recall_observations` ledger from THIS chokepoint
         // too, not only the serve daemon's dedicated gc loop
@@ -481,6 +467,13 @@ pub fn size_gc(
     if max_corpus_bytes <= 0 {
         return Ok(0);
     }
+
+    // #10830 (STD1-P1-6) — fold pending recall accesses BEFORE ranking
+    // victims by tier / priority / access_count / last_accessed_at, failing
+    // closed (skipping eviction) if the fold fails so recently recalled rows
+    // are never wrongly selected as lowest-value victims.
+    fold_recall_accesses(conn, crate::SECS_PER_HOUR, crate::SECS_PER_DAY)
+        .context("recall-access fold failed (pre-size-gc); skipping eviction to protect recently recalled memories")?;
 
     use rusqlite::OptionalExtension;
 

@@ -168,6 +168,11 @@ pub struct SyncPushBody {
     /// #10646 (`G-02` Wave 2A) — Ed25519-signed fleet record-stop actuations.
     #[serde(default)]
     pub fleet_record_stops: Vec<crate::federation::rewind_intent::SignedFleetRecordStop>,
+    /// #10830 (`NHI-P1-6`) — predecessor/guardian-signed `agent_lineage` key
+    /// succession records replicated across continents so key rotations
+    /// propagate without manual out-of-band `.pub` copying.
+    #[serde(default)]
+    pub lineage_records: Vec<crate::identity::lineage::WireLineageRecord>,
     /// Preview mode — classify and count, do not write.
     #[serde(default)]
     pub dry_run: bool,
@@ -191,6 +196,7 @@ pub(crate) fn body_has_only_fleet_control(body: &SyncPushBody) -> bool {
         && body.signals.is_empty()
         && body.action_transitions.is_empty()
         && body.checkpoints.is_empty()
+        && body.lineage_records.is_empty()
 }
 
 /// #10646 (`G-02` Wave 2A) — render the HTTP response for a control-only push

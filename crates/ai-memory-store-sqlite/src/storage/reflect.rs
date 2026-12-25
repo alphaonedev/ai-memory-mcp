@@ -441,7 +441,7 @@ fn reflect_with_source_read(
         } else {
             None
         };
-        emit_reflection_depth_exceeded_audit(
+        audit_and_decorrelation::emit_reflection_depth_exceeded_audit_checked(
             conn,
             &input.agent_id,
             new_depth_u32,
@@ -450,7 +450,7 @@ fn reflect_with_source_read(
             &input.source_ids,
             &input.title,
             peer_origin.as_deref(),
-        );
+        )?;
         return Err(ReflectError::DepthExceeded {
             attempted: new_depth_u32,
             cap,

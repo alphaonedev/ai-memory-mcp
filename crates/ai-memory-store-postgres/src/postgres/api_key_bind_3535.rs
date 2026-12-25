@@ -113,7 +113,18 @@ impl PostgresStore {
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err(CTX, e))?;
-        tx.commit().await.map_err(|e| to_store_err(CTX, e))?;
+        // #10830 (`S3-P1-2`) — atomic in-tx `agent.api_key_bound` audit row.
+        let anchor = super::lease_audit_7098::append_op_audit_in_tx(
+            &mut tx,
+            ai_memory_security::signed_events::event_types::AGENT_API_KEY_BOUND,
+            agent_id,
+            &[agent_id, token_sha256],
+        )
+        .await
+        .map_err(|e| to_store_err(CTX, e))?;
+        super::pg_commit_and_emit(tx, anchor)
+            .await
+            .map_err(|e| to_store_err(CTX, e))?;
         Ok(BindApiKeyOutcome::Bound)
     }
 }

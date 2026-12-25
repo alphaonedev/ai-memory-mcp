@@ -351,13 +351,15 @@ pub use doctor::{
 // Re-exports — every `pub` item that previously lived in `src/db.rs`
 // is re-published at `crate::storage::*` (and therefore `crate::db::*`
 // via the lib.rs shim) so callsites keep resolving without churn.
-pub use connection::open;
+pub use connection::{open, open_sidecar_skip_rollback_check};
 // #10091 — the arming constructor for an existing store (no ladder).
 pub use connection::open_armed;
 // #1580 — read-only connection opener for the HTTP WAL read-pool.
 pub use connection::open_read_only;
 // #3411 / #3434 — missing-path refusal for advertised-read-only verbs.
-pub use connection::{MISSING_DATABASE_REFUSAL, open_existing_read_only};
+pub use connection::{
+    MISSING_DATABASE_REFUSAL, open_existing_read_only, open_staged_for_fts_integrity_check,
+};
 // v1.0.0 #2445 — the EGRESS + guard surface (see `schema_guard` module docs).
 pub use connection::{assert_schema_not_ahead, open_unmigrated, probe_schema_stamp};
 // v1.0.0 #3152 / #10141 — one write transaction for a multi-statement logical write.
@@ -659,8 +661,9 @@ pub use governance_enforce::{
 };
 use governance_enforce::{evaluate_level, ungoverned_namespace_decision};
 pub use identity_lineage::{
-    append_lineage_record, append_lineage_record_in_tx, append_recovery, current_authoritative_key,
-    enroll_lineage, lineage_head, lineage_witness_hashes, prepare_recovery_challenge, read_lineage,
+    append_lineage_record, append_lineage_record_in_tx, append_recovery,
+    apply_inbound_lineage_record, current_authoritative_key, enroll_lineage, lineage_head,
+    lineage_witness_hashes, prepare_recovery_challenge, read_lineage, read_lineage_since,
     verify_agent_lineage, verify_agent_lineage_with_policy,
 };
 pub use insert_core::{ConflictError, ConflictMode};
@@ -722,7 +725,9 @@ pub use pending_actions::{
     upsert_pending_action,
 };
 pub use pending_actions::{PENDING_ACTION_APPROVED_EVENT, verify_payload_agent_id};
-use pending_actions::{emit_pending_action_event, evaluate_approver_eligibility};
+use pending_actions::{
+    emit_pending_action_event, emit_pending_action_event_checked, evaluate_approver_eligibility,
+};
 use pending_execute::execute_pending_effect;
 // Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::store::sal_workflows`.
 #[cfg(any(test, feature = "test-support", feature = "sal-postgres"))]

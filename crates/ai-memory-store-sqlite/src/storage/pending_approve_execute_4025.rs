@@ -52,7 +52,7 @@ use anyhow::Result;
 use rusqlite::{Connection, params};
 
 use super::{
-    ApproveSurface, ApproverEligibility, PENDING_ACTION_APPROVED_EVENT, emit_pending_action_event,
+    ApproveSurface, ApproverEligibility, PENDING_ACTION_APPROVED_EVENT,
     evaluate_approver_eligibility, execute_pending_effect, get_pending_action,
     resolve_governance_policy,
 };
@@ -311,13 +311,12 @@ pub fn approve_execute_pending_action(
              concurrent decision race (#4025); operator review required"
         );
     }
-    // S5-M1 parity: the approve audit row captures the post-execute state.
-    // Best-effort (warn-only) exactly like `execute_pending_action`.
-    emit_pending_action_event(
+    // S5-M1 / #10830 (`S3-P1-2`): fail-closed audit append.
+    super::emit_pending_action_event_checked(
         conn,
         &as_approved,
         PENDING_ACTION_APPROVED_EVENT,
         Some(&decider),
-    );
+    )?;
     Ok(FederatedApproveOutcome::Executed(memory_id))
 }

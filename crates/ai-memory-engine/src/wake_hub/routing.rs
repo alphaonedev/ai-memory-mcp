@@ -421,6 +421,45 @@ impl Router {
         lock(&self.sessions).release(id);
     }
 
+    /// Atomically admit a session for `agent_id` under the single route shard
+    /// lock (`#10830` `DIST-P1-2`):
+    /// 1. Detach any existing `prior` route for `agent_id`,
+    /// 2. Drain offline coalesced `PendingSet` (lock order `routes[shard] -> pending`),
+    /// 3. Invoke `enqueue_welcome_and_pending(&pending, displaced_had_queued)`
+    ///    while `handle` is NOT yet visible to live senders so `Kind::Welcome`
+    ///    and replayed pending wakes can NEVER be overtaken by live wakes,
+    /// 4. Insert the new `Route` if the closure returned `true`.
+    ///
+    /// Releases the shard lock before returning `prior` so the caller can run
+    /// `finish_displace(prior)` without holding any routing lock.
+    pub fn admit_session<F>(
+        &self,
+        agent_id: &str,
+        session: SessionId,
+        handle: EgressHandle,
+        enqueue_welcome_and_pending: F,
+    ) -> (bool, Option<Displaced>)
+    where
+        F: FnOnce(&PendingSet, bool) -> bool,
+    {
+        let mut shard = lock(&self.routes[shard_of(agent_id)]);
+        let prior = shard.remove(agent_id).map(|p| {
+            self.metrics.sessions_replaced();
+            Displaced {
+                session: p.session,
+                handle: p.handle,
+            }
+        });
+        let displaced_had_queued = prior.as_ref().is_some_and(|p| p.handle.queued_frames() > 0);
+        let pending = lock(&self.pending).take(agent_id);
+        let admitted = enqueue_welcome_and_pending(&pending, displaced_had_queued);
+        if admitted {
+            shard.insert(agent_id.to_owned(), Route { session, handle });
+        }
+        drop(shard);
+        (admitted, prior)
+    }
+
     /// Bind `agent_id` to a live session, returning any session it displaced.
     pub fn register(
         &self,
@@ -999,5 +1038,78 @@ mod tests {
             assert!(shard_of(&k) < ROUTING_SHARDS);
             assert_eq!(shard_of(&k), shard_of(&k));
         }
+    }
+
+    #[test]
+    fn admit_session_atomically_displaces_drains_pending_and_hides_route_until_welcome_queued() {
+        let r = router(8, 4_096, 1 << 20);
+        let (prior_session, _prior_rx) = connect(&r, "agent-race");
+        // Enqueue an unread frame on the prior session so `displaced_had_queued` is true.
+        let frame = Bytes::from_static(b"queued-unread");
+        assert_eq!(
+            r.deliver("agent-race", &frame, "row-live"),
+            Delivery::Delivered
+        );
+
+        let new_session = r.alloc_session().expect("alloc new");
+        let (tx, mut rx) = mpsc::channel(8);
+        let account = Arc::new(EgressAccount::new());
+        let handle = EgressHandle::new(
+            tx,
+            account,
+            Arc::clone(r.egress()),
+            Arc::new(Notify::new()),
+            4_096,
+        );
+
+        let (admitted, displaced) = r.admit_session(
+            "agent-race",
+            new_session,
+            handle.clone(),
+            |_pending, displaced_had_queued| {
+                assert!(
+                    displaced_had_queued,
+                    "displaced prior with unread frames must set displaced_had_queued"
+                );
+                assert!(handle.try_enqueue(Bytes::from_static(b"WELCOME")));
+                true
+            },
+        );
+        assert!(admitted);
+        let displaced = displaced.expect("prior session displaced");
+        assert_eq!(displaced.session, prior_session);
+        assert!(r.is_online("agent-race"));
+
+        // Live wake delivered after admit_session arrives strictly AFTER WELCOME.
+        assert_eq!(
+            r.deliver("agent-race", &Bytes::from_static(b"LIVE_WAKE"), "row-2"),
+            Delivery::Delivered
+        );
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Egress::Frame(Bytes::from_static(b"WELCOME"))
+        );
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Egress::Frame(Bytes::from_static(b"LIVE_WAKE"))
+        );
+
+        // If the enqueue closure returns false, the new session is NOT published.
+        let fail_session = r.alloc_session().expect("alloc fail");
+        let (tx2, _rx2) = mpsc::channel(4);
+        let h2 = EgressHandle::new(
+            tx2,
+            Arc::new(EgressAccount::new()),
+            Arc::clone(r.egress()),
+            Arc::new(Notify::new()),
+            4_096,
+        );
+        let (ok2, displaced2) = r.admit_session("agent-race", fail_session, h2, |_, _| false);
+        assert!(!ok2);
+        assert_eq!(
+            displaced2.expect("displaced new_session").session,
+            new_session
+        );
+        assert!(!r.is_online("agent-race"));
     }
 }

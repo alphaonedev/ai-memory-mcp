@@ -20,6 +20,7 @@ use instant_distance::{Builder, HnswMap, Search};
 use instant_distance::Point;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
@@ -128,6 +129,14 @@ fn record_eviction_and_count_recent(now_nanos: u64) -> usize {
     ring.len()
 }
 
+/// #10830 (`SRE-P1-2`) — keep the Prometheus `ai_memory_hnsw_size` gauge
+/// synchronized on construction, boot seeding, rebuild swap, insert, and remove.
+pub(super) fn set_hnsw_size_gauge(len: usize) {
+    crate::metrics::registry()
+        .hnsw_size_gauge
+        .set(i64::try_from(len).unwrap_or(i64::MAX));
+}
+
 /// A point in the HNSW index — wraps a dense embedding vector.
 #[derive(Clone, Debug)]
 pub struct EmbeddingPoint(pub Vec<f32>);
@@ -184,15 +193,23 @@ impl instant_distance::Point for EmbeddingPoint {
 }
 
 /// Thread-safe HNSW index over memory embeddings.
+///
+/// `#10830` (`PERF-P1-4`): `inner` is a [`RwLock`] and `warming_ready` is an
+/// `Acquire`/`Release` atomic fast-path so `try_swap_warming()` is lock-free
+/// when no rebuild is pending and concurrent `search()` calls acquire shared
+/// read locks in parallel.
 pub struct VectorIndex {
     /// The built HNSW index — maps embedding points to memory IDs.
-    inner: Mutex<IndexState>,
+    inner: RwLock<IndexState>,
     /// #968 — warming slot for the double-buffer pattern. The background
     /// rebuild thread parks the freshly-built graph here; readers/writers
     /// observe it via [`Self::try_swap_warming`] on their next inner-lock
     /// acquisition. `Some` means a rebuild has finished and is awaiting
     /// swap-in; `None` means no warmed graph is ready.
     warming: Arc<Mutex<Option<RebuildResult>>>,
+    /// `#10830` (`PERF-P1-4`) — lock-free atomic fast-path indicating whether
+    /// `warming` holds a freshly-built graph awaiting swap-in.
+    warming_ready: Arc<AtomicBool>,
     /// #968 — coordinator flag. `true` while a background rebuild is in
     /// flight; prevents the auto-rebuild path in `insert()` from
     /// spawning a second concurrent build (one CPU-bound build at a
@@ -369,12 +386,13 @@ impl VectorIndex {
         // sink emission, and rate metrics run AFTER releasing `self.inner` so
         // concurrent searches/writes never block behind 5,000+ tracing/sink
         // calls.
-        let (snapshot_for_rebuild, evicted_ids, evicted_max_entries): (
+        let (snapshot_for_rebuild, evicted_ids, evicted_max_entries, current_len): (
             Option<RebuildSnapshot>,
             Vec<String>,
             usize,
+            usize,
         ) = {
-            let mut state = match self.inner.lock() {
+            let mut state = match self.inner.write() {
                 Ok(s) => s,
                 Err(poisoned) => poisoned.into_inner(),
             };
@@ -508,8 +526,11 @@ impl VectorIndex {
             } else {
                 None
             };
-            (snap, evicted_ids, max_entries)
+            let current_len = state.all_entries.len();
+            (snap, evicted_ids, max_entries, current_len)
         };
+        // #10830 (SRE-P1-2) — wire `ai_memory_hnsw_size` gauge on insert/evict.
+        set_hnsw_size_gauge(current_len);
         if let Some(snap) = snapshot_for_rebuild {
             // Spawn-and-forget. The handle is consumed inside the thread
             // via `RebuildGuard` so it doesn't dangle. Callers that want
@@ -527,7 +548,7 @@ impl VectorIndex {
 
     /// Remove an entry by ID (marks for exclusion; cleaned up on rebuild).
     pub fn remove(&self, id: &str) {
-        let mut state = match self.inner.lock() {
+        let mut state = match self.inner.write() {
             Ok(s) => s,
             Err(poisoned) => poisoned.into_inner(),
         };
@@ -542,6 +563,10 @@ impl VectorIndex {
         if let Some(ref mut cache) = state.valid_ids_cache {
             cache.remove(id);
         }
+        let current_len = state.all_entries.len();
+        drop(state);
+        // #10830 (SRE-P1-2) — keep `ai_memory_hnsw_size` synchronized on remove.
+        set_hnsw_size_gauge(current_len);
         // Note: the HNSW index itself is immutable — removed IDs are filtered
         // from search results. A rebuild will fully remove them.
     }
@@ -579,39 +604,49 @@ impl VectorIndex {
         k: usize,
         allowlist: Option<&[String]>,
     ) -> Vec<VectorHit> {
-        // #968 — opportunistic swap-on-read. If a background rebuild has
-        // parked a warmed graph in the `warming` slot, swap it into
-        // `active` BEFORE we serve this search. The swap is a single
-        // `std::mem::swap` under the inner mutex held for microseconds;
-        // search itself never blocks on graph construction.
+        // #968 / PERF-P1-4 (#10830) — opportunistic swap-on-read (lock-free
+        // atomic fast-path when no rebuild is pending), then shared RwLock
+        // read guard so concurrent recalls search in parallel.
         self.try_swap_warming();
 
-        let mut state = match self.inner.lock() {
-            Ok(s) => s,
-            Err(poisoned) => poisoned.into_inner(),
+        // Populate `valid_ids_cache` under a brief write lock if missing, and
+        // loop until `valid_ids_cache.is_some()` holds under the acquired read
+        // guard so a concurrent duplicate-id eviction (`valid_ids_cache = None`)
+        // between dropping `write_guard` and re-acquiring `read()` can never
+        // cause a TOCTOU panic.
+        let state = loop {
+            let read_guard = match self.inner.read() {
+                Ok(s) => s,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if read_guard.valid_ids_cache.is_some() {
+                break read_guard;
+            }
+            drop(read_guard);
+            let mut write_guard = match self.inner.write() {
+                Ok(s) => s,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if write_guard.valid_ids_cache.is_none() {
+                // PERF-7 — collect to HashSet<Arc<str>> instead of
+                // HashSet<String>. Arc<str> is a 16-byte fat pointer
+                // vs String's 24-byte (ptr/len/cap) struct; the
+                // backing bytes are shared with no spare capacity
+                // overhead. HashSet::contains accepts `&str` via the
+                // `Borrow<str>` impl on `Arc<str>`.
+                let set: std::collections::HashSet<std::sync::Arc<str>> = write_guard
+                    .all_entries
+                    .iter()
+                    .map(|entry| std::sync::Arc::<str>::from(entry.id.as_str()))
+                    .collect();
+                write_guard.valid_ids_cache = Some(set);
+            }
+            drop(write_guard);
         };
         let query_point = EmbeddingPoint(query.to_vec());
 
         let mut results: Vec<VectorHit> = Vec::with_capacity(k * 2);
 
-        // v0.7.0 #1087 — populate the cached valid_ids set on the
-        // first search after any mutation; reuse it across recalls.
-        // Pre-#1087 this set was rebuilt on EVERY recall (iterating
-        // up to 100k strings + a fresh HashSet allocation per call).
-        if state.valid_ids_cache.is_none() {
-            // PERF-7 — collect to HashSet<Arc<str>> instead of
-            // HashSet<String>. Arc<str> is a 16-byte fat pointer
-            // vs String's 24-byte (ptr/len/cap) struct; the
-            // backing bytes are shared with no spare capacity
-            // overhead. HashSet::contains accepts `&str` via the
-            // `Borrow<str>` impl on `Arc<str>`.
-            let set: std::collections::HashSet<std::sync::Arc<str>> = state
-                .all_entries
-                .iter()
-                .map(|entry| std::sync::Arc::<str>::from(entry.id.as_str()))
-                .collect();
-            state.valid_ids_cache = Some(set);
-        }
         let valid_ids = state
             .valid_ids_cache
             .as_ref()

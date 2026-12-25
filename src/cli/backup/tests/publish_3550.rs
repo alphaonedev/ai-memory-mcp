@@ -554,3 +554,75 @@ fn move_database_set_aside(db: &Path, dest: &Path) {
         }
     }
 }
+
+/// `#10830` (`DR-P1-2`) — if a restore fails AFTER `PublishStep::SidecarsCleared`
+/// (e.g. `asi_hard` refuses an un-fsyncable pre-publish directory), the RAII
+/// `DeferredAuditAsideGuard` MUST restore BOTH `<db>.deferred-audit.journal`
+/// and `<db>.deferred-audit.journal.spool/` beside `target_db` with their
+/// original contents intact.
+#[test]
+fn dr_p1_2_pre_publish_failure_restores_deferred_audit_journal_and_spool() {
+    let store_url_outer_env =
+        crate::enterprise_federation_posture::hardened_env_fixture_tests::EnvLockGuard::acquire();
+    let _g = crate::store_url::StoreUrlEnvGuard::acquire(&store_url_outer_env);
+
+    let sandbox = crate::test_support::TestSandbox::new();
+    let mut env = sandboxed_env(&sandbox, "dr-p1-2-rollback");
+    let (db, snap) = two_row_live_one_row_snapshot(&mut env, "dr-p1-2-rollback");
+
+    let journal = crate::governance::deferred_audit::deferred_audit_journal_path(&db);
+    let spool = crate::governance::deferred_audit::deferred_audit_spool_path(&db);
+    let spool_event = spool.join("00000000000000000001-live.event");
+    std::fs::write(&journal, b"live-journal-bytes").expect("seed journal");
+    std::fs::create_dir_all(&spool).expect("seed spool dir");
+    std::fs::write(&spool_event, b"live-spool-event").expect("seed spool event");
+
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+    let mut io = FaultIo {
+        fail_sync_before_publish: true,
+        ..FaultIo::default()
+    };
+    let err = run_restore_with(
+        &db,
+        &restore_args_3550(snap),
+        false,
+        &mut out,
+        asi_hard(),
+        &mut io,
+    )
+    .expect_err("asi_hard must refuse restore when pre-publish sync_dir fails");
+    assert!(
+        format!("{err:#}").contains("could not fsync"),
+        "expected pre-publish fsync refusal, got: {err:#}"
+    );
+    assert!(
+        io.steps.contains(&PublishStep::SidecarsCleared),
+        "must have reached SidecarsCleared before failing pre-publish sync"
+    );
+    assert!(
+        !io.steps.contains(&PublishStep::Published),
+        "must not have published"
+    );
+
+    // Live DB is untouched AND both deferred-audit artifacts are restored in place.
+    assert_eq!(memory_rows(&db), 2, "live DB must remain intact");
+    assert_eq!(
+        std::fs::read(&journal).expect("journal restored"),
+        b"live-journal-bytes",
+        "deferred-audit journal must be restored beside target_db"
+    );
+    assert_eq!(
+        std::fs::read(&spool_event).expect("spool event restored"),
+        b"live-spool-event",
+        "deferred-audit spool dir and entries must be restored beside target_db"
+    );
+    let dir = db.parent().expect("parent");
+    assert!(
+        names_containing(dir, ".deferred-audit.journal")
+            .into_iter()
+            .all(|n| !n.contains(".pre-restore-")),
+        "no stale moved-aside deferred-audit artifact may remain in rollback set"
+    );
+}

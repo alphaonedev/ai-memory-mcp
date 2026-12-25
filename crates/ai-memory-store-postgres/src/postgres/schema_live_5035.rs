@@ -49,18 +49,59 @@ pub(super) fn seed(observed: i64) -> SchemaObserved {
     std::sync::Arc::new(AtomicI64::new(observed))
 }
 
+/// STD2-P1-1 (#10830) — ahead-latching monotonic update for `schema_observed`.
+///
+/// Both `observed < 1` (zeroed/dropped stamp) and `observed > MAX_SCHEMA_VERSION`
+/// (poisoned stamp) are unconditionally unhatchable absorbing states that a
+/// hatchable ahead version can never override:
+/// - `prev > MAX_SCHEMA_VERSION`: only advance on `observed > prev`.
+/// - `prev < 1`: only advance on `observed > MAX_SCHEMA_VERSION`.
+/// - `prev > supported`: accept `observed > prev || observed < 1`.
+/// - `1..=supported`: accept `observed < 1 || observed > prev`.
+pub(super) fn update_schema_observed_monotonic(cell: &AtomicI64, observed: i64, supported: i64) {
+    let max_schema = ai_memory_core::models::vocab::MAX_SCHEMA_VERSION;
+    let _ = cell.try_update(Ordering::AcqRel, Ordering::Acquire, |prev| {
+        if prev > max_schema {
+            (observed > prev).then_some(observed)
+        } else if prev < 1 {
+            (observed > max_schema).then_some(observed)
+        } else if prev > supported {
+            (observed > prev || observed < 1).then_some(observed)
+        } else if observed < 1 || observed > prev {
+            Some(observed)
+        } else {
+            None
+        }
+    });
+}
+
 impl PostgresStore {
     /// #5035 — re-read the recorded schema version and publish it to the
     /// shared cache. Called only by the elected refresher of a TTL window.
-    /// A read error keeps the last value (fail-closed, see module docs).
+    /// A read error keeps the last value (fail-closed, see module docs),
+    /// except `42P01` (`undefined_table`) when `memories` still exists, which
+    /// latches `0` fail-closed (`STD2-P1-1`).
     pub(super) async fn refresh_schema_observed(&self) {
+        let supported = i64::from(CURRENT_SCHEMA_VERSION);
         match sqlx::query_scalar::<_, i64>(SELECT_SCHEMA_VERSION_BIGINT_SQL)
             .fetch_one(&self.pool)
             .await
         {
-            // Release publishes the version to every writer that Acquire-loads
-            // it in `gate_schema_live` (CONCURRENCY-08).
-            Ok(v) => self.schema_observed.store(v, Ordering::Release),
+            Ok(v) => update_schema_observed_monotonic(&self.schema_observed, v, supported),
+            Err(sqlx::Error::Database(db_err)) if db_err.code().as_deref() == Some("42P01") => {
+                let memories_exists =
+                    sqlx::query_scalar::<_, bool>("SELECT to_regclass('memories') IS NOT NULL")
+                        .fetch_one(&self.pool)
+                        .await
+                        .unwrap_or(true);
+                if memories_exists {
+                    tracing::warn!(
+                        target: ai_memory_core::models::vocab::SCHEMA_GUARD_TRACE_TARGET,
+                        "schema lifetime re-probe: schema_version table dropped while memories exists; latching 0 fail-closed (#10830)"
+                    );
+                    update_schema_observed_monotonic(&self.schema_observed, 0, supported);
+                }
+            }
             Err(e) => tracing::debug!(
                 target: ai_memory_core::models::vocab::SCHEMA_GUARD_TRACE_TARGET,
                 error = %e,
@@ -93,5 +134,73 @@ impl PostgresStore {
                 detail: refusal.detail,
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schema_observed_ahead_latching_monotonic_truth_table_10830() {
+        let supported = 109_i64;
+        // 1. Normal progression: advances monotonically, never regresses.
+        let cell = AtomicI64::new(100);
+        update_schema_observed_monotonic(&cell, 105, supported);
+        assert_eq!(cell.load(Ordering::Acquire), 105);
+        update_schema_observed_monotonic(&cell, 102, supported);
+        assert_eq!(cell.load(Ordering::Acquire), 105);
+
+        // 2. Moving ahead latches and refuses any regression to 1..=prev.
+        update_schema_observed_monotonic(&cell, 112, supported);
+        assert_eq!(cell.load(Ordering::Acquire), 112);
+        for regressed in [111_i64, 109, 100, 1] {
+            update_schema_observed_monotonic(&cell, regressed, supported);
+            assert_eq!(
+                cell.load(Ordering::Acquire),
+                112,
+                "ahead-latched cell must never regress to {regressed}"
+            );
+        }
+        // Moving from hatchable ahead (112) to zeroed/dropped (0) MUST latch 0
+        // so AI_MEMORY_ALLOW_SCHEMA_AHEAD=112 cannot bypass a live table drop.
+        let cell_ahead_to_zero = AtomicI64::new(112);
+        update_schema_observed_monotonic(&cell_ahead_to_zero, 0, supported);
+        assert_eq!(
+            cell_ahead_to_zero.load(Ordering::Acquire),
+            0,
+            "112 -> 0 must latch unhatchable 0"
+        );
+        // Advancing even higher while ahead is allowed (e.g. poisoned stamp).
+        update_schema_observed_monotonic(&cell, 200_000, supported);
+        assert_eq!(cell.load(Ordering::Acquire), 200_000);
+        // Poisoned (> MAX_SCHEMA_VERSION) is absorbing except strictly higher poisoned.
+        for ignored in [0_i64, -5, 109, 112, 199_999] {
+            update_schema_observed_monotonic(&cell, ignored, supported);
+            assert_eq!(
+                cell.load(Ordering::Acquire),
+                200_000,
+                "poisoned cell must ignore {ignored}"
+            );
+        }
+        update_schema_observed_monotonic(&cell, 200_001, supported);
+        assert_eq!(cell.load(Ordering::Acquire), 200_001);
+
+        // 3. Live zeroed/negative stamp from normal state latches fail-closed
+        //    and CANNOT be overridden by a hatchable ahead version (0 -> 112 stays 0).
+        let cell_zero = AtomicI64::new(109);
+        update_schema_observed_monotonic(&cell_zero, 0, supported);
+        assert_eq!(cell_zero.load(Ordering::Acquire), 0);
+        for blocked in [1_i64, 109, 110, 112, 100_000] {
+            update_schema_observed_monotonic(&cell_zero, blocked, supported);
+            assert_eq!(
+                cell_zero.load(Ordering::Acquire),
+                0,
+                "zeroed latch must not be overridden by {blocked}"
+            );
+        }
+        // Only poisoned (> MAX_SCHEMA_VERSION) can advance past zeroed latch.
+        update_schema_observed_monotonic(&cell_zero, 200_000, supported);
+        assert_eq!(cell_zero.load(Ordering::Acquire), 200_000);
     }
 }

@@ -155,9 +155,11 @@ pub fn lease_renew(
 ) -> rusqlite::Result<Option<crate::models::Lease>> {
     crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
     in_lease_txn(conn, || {
+        // #10830 (`DIST-P1-4`) — guard `AND expires_at > ?2` so an already-expired
+        // lease awaiting sweep cannot be zombie-renewed by its dead/stale holder.
         let n = conn.execute(
             "UPDATE leases SET expires_at = ?1, heartbeat_at = ?2 \
-              WHERE action_id = ?3 AND holder = ?4",
+              WHERE action_id = ?3 AND holder = ?4 AND expires_at > ?2",
             params![expires_at, now, action_id, holder],
         )?;
         if n == 0 {

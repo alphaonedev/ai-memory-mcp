@@ -111,15 +111,14 @@ pub fn handle_routine_create(conn: &rusqlite::Connection, params: &Value) -> Res
     crate::routines::routine_insert(conn, &r)
         .map_err(|e| crate::error_text::mcp_foreign_err("routine_insert", e))?;
 
-    // #1722 — coordination observability: best-effort audit row for the
-    // create, attributed to the creating agent (`created_by`, "" when
-    // unspecified). Identity = routine id / name / "create".
-    crate::coordination_audit::emit(
+    // #10830 (`S3-P1-2`) — fail-closed audit append (never swallow).
+    crate::coordination_audit::emit_checked(
         conn,
         crate::coordination_audit::ROUTINE_CREATE,
         &r.created_by,
         &[&r.id, &r.name, "create"],
-    );
+    )
+    .map_err(|e| crate::error_text::mcp_foreign_err("routine_create audit", e))?;
 
     Ok(json!({
         (param_names::ID): r.id,
@@ -170,15 +169,14 @@ pub fn handle_routine_freeze(
     match frozen {
         None => Err(format!("routine not found: {id}")),
         Some(r) => {
-            // #1722 — coordination observability: best-effort audit row for the
-            // freeze, attributed to the routine's creating agent
-            // (`created_by`). Identity = routine id / creator / "freeze".
-            crate::coordination_audit::emit(
+            // #10830 (`S3-P1-2`) — fail-closed audit append (never swallow).
+            crate::coordination_audit::emit_checked(
                 conn,
                 crate::coordination_audit::ROUTINE_FREEZE,
                 &r.created_by,
                 &[&r.id, &r.created_by, "freeze"],
-            );
+            )
+            .map_err(|e| crate::error_text::mcp_foreign_err("routine_freeze audit", e))?;
             let attest_level = if r.signature.is_empty() {
                 AttestLevel::Unsigned.as_str()
             } else {
@@ -247,16 +245,14 @@ pub fn handle_routine_run(conn: &rusqlite::Connection, params: &Value) -> Result
     let run_id = crate::routines::run_insert(conn, &run)
         .map_err(|e| crate::error_text::mcp_foreign_err("run_insert", e))?;
 
-    // #1722 — coordination observability: best-effort audit row for the run,
-    // attributed to the admitted caller, also used for actions and quota.
-    // Identity = routine id / run id / "run". Emitted once the run row is
-    // recorded (it persists in both the failed and completed paths below).
-    crate::coordination_audit::emit(
+    // #10830 (`S3-P1-2`) — fail-closed audit append (never swallow).
+    crate::coordination_audit::emit_checked(
         conn,
         crate::coordination_audit::ROUTINE_RUN,
         &actor,
         &[routine_id, &run_id, "run"],
-    );
+    )
+    .map_err(|e| crate::error_text::mcp_foreign_err("routine_run audit", e))?;
 
     // (3) Materialise the template — a SINGLE match folds the success /
     // failure paths so the failed run is always recorded, never lost.

@@ -94,11 +94,26 @@ pub use crate::signed_events::checkpoint_sql::row_to_checkpoint;
 /// Propagates the `rusqlite` insert error.
 pub fn insert(conn: &Connection, cp: &Checkpoint) -> rusqlite::Result<String> {
     crate::storage::record_stop::ensure_live_schema_gate_registered();
-    crate::signed_events::checkpoint_sql::insert_gated(
+    let tx = conn
+        .is_autocommit()
+        .then(|| crate::storage::connection::WriteTxn::begin(conn))
+        .transpose()?;
+    let id = crate::signed_events::checkpoint_sql::insert_gated(
         conn,
         cp,
         crate::storage::record_stop::write_gate_err_to_rusqlite,
-    )
+    )?;
+    // #10830 (`S3-P1-2`) — atomic in-tx `coordination.checkpoint_create` audit row.
+    crate::storage::coordination_audit::emit_in_tx_rusqlite(
+        conn,
+        crate::coordination_audit::CHECKPOINT_CREATE,
+        &cp.created_by,
+        &[&cp.id, &cp.created_by, "create"],
+    )?;
+    if let Some(t) = tx {
+        t.commit()?;
+    }
+    Ok(id)
 }
 
 /// Fetch a checkpoint by id. `None` when absent.
@@ -337,6 +352,13 @@ pub fn resolve(
             )?;
         }
     }
+    // #10830 (`S3-P1-2`) — atomic in-tx `coordination.checkpoint_resolve` audit row.
+    crate::storage::coordination_audit::emit_in_tx_rusqlite(
+        conn,
+        crate::coordination_audit::CHECKPOINT_RESOLVE,
+        resolved_by,
+        &[id, resolved_by, state.as_str()],
+    )?;
     tx.commit()?;
     Ok(ResolveOutcome::Resolved(Box::new(row)))
 }
@@ -371,6 +393,16 @@ fn is_constraint_violation(err: &rusqlite::Error) -> bool {
 const APPLY_INBOUND_RESOLUTION_CAS_SQL: &str = "UPDATE checkpoints SET state = ?1, resolved_by = ?2, resolution = ?3, \
         resolution_note = ?4, resolved_at = ?5, signature = ?6, resolver_pubkey = ?7 \
      WHERE id = ?8 AND state = ?9";
+
+/// `#10830` (`DIST-P1-4`) — guarded compare-and-swap for commutative conflict
+/// convergence when `incoming` strictly beats an already-resolved `local` row
+/// in the deterministic total order (`checkpoint_resolution_beats`). Guards on
+/// the exact observed `(state, resolved_at, resolved_by, resolution)` so a
+/// concurrent writer that already installed an even better winner is never
+/// clobbered.
+const APPLY_INBOUND_RESOLUTION_COMMUTATIVE_CAS_SQL: &str = "UPDATE checkpoints SET state = ?1, resolved_by = ?2, resolution = ?3, \
+        resolution_note = ?4, resolved_at = ?5, signature = ?6, resolver_pubkey = ?7 \
+     WHERE id = ?8 AND state = ?9 AND resolved_at IS ?10 AND resolved_by IS ?11 AND resolution IS ?12";
 
 /// PR-1 / L5 (#2708-sibling, CWE-284) — the by-id STORED kind/namespace probe
 /// feeding the reserved-anchor gate in [`apply_inbound_resolution`]. Resolves
@@ -478,19 +510,51 @@ pub fn apply_inbound_resolution(
 
     // Step 2 — the CAS did not fire: either no local row exists yet, or the
     // checkpoint is already resolved (possibly by a writer that raced us).
-    let Some(local) = get(conn, &incoming.id)? else {
-        return match insert(conn, incoming) {
-            Ok(_) => Ok(InboundResolutionOutcome::Applied),
-            // Lost the INSERT race — the winner's row landed between our read
-            // and our write. Fall back to the first-resolution-wins
-            // disposition against whatever is now committed; never overwrite.
+    // `#10830` (`DIST-P1-4`) — resolve concurrent conflicts commutatively: if
+    // `incoming` strictly beats the currently-committed `local` resolution in
+    // `checkpoint_resolution_beats`, atomically CAS-replace it so every peer
+    // converges to the exact same verdict regardless of arrival order.
+    let mut local = match get(conn, &incoming.id)? {
+        Some(local) => local,
+        None => match insert(conn, incoming) {
+            Ok(_) => return Ok(InboundResolutionOutcome::Applied),
             Err(e) if is_constraint_violation(&e) => match get(conn, &incoming.id)? {
-                Some(local) => Ok(classify_against_local(&local, incoming)),
-                None => Err(e),
+                Some(existing) => existing,
+                None => return Err(e),
             },
-            Err(e) => Err(e),
-        };
+            Err(e) => return Err(e),
+        },
     };
+    const MAX_COMMUTATIVE_CAS_RETRIES: usize = 16;
+    for _ in 0..MAX_COMMUTATIVE_CAS_RETRIES {
+        if !crate::store::sal_workflows::checkpoint_resolution_beats(incoming, &local) {
+            return Ok(classify_against_local(&local, incoming));
+        }
+        let swapped = conn.execute(
+            APPLY_INBOUND_RESOLUTION_COMMUTATIVE_CAS_SQL,
+            params![
+                incoming.state.as_str(),
+                incoming.resolved_by,
+                incoming.resolution,
+                incoming.resolution_note,
+                incoming.resolved_at,
+                incoming.signature,
+                incoming.resolver_pubkey,
+                incoming.id,
+                local.state.as_str(),
+                local.resolved_at,
+                local.resolved_by,
+                local.resolution,
+            ],
+        )?;
+        if swapped > 0 {
+            return Ok(InboundResolutionOutcome::Applied);
+        }
+        match get(conn, &incoming.id)? {
+            Some(reloaded) => local = reloaded,
+            None => return Ok(InboundResolutionOutcome::Conflict),
+        }
+    }
     Ok(classify_against_local(&local, incoming))
 }
 

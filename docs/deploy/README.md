@@ -106,10 +106,16 @@ floor (the "no-disable" contract). SSOT: `src/security_profile.rs::KNOBS`.
   client-certificate↔agent binding ENFORCES; `off`/`warn` refuse boot. Fails
   closed on mTLS listeners (`--mtls-allowlist`) without
   `AI_MEMORY_MTLS_AGENT_BINDING_MAP`; inert on non-mTLS listeners)
+- `AI_MEMORY_FED_TRUST_BODY_AGENT_ID`, `AI_MEMORY_FED_SYNC_TRUST_PEER`,
+  `AI_MEMORY_PASSPHRASE_FILE_ALLOW_LAX_PERMS`,
+  `AI_MEMORY_CAPABILITY_FILE_ALLOW_LAX_PERMS`,
+  `AI_MEMORY_ALLOW_LINEAGE_REGRESSION`, `AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL`,
+  and `AI_MEMORY_ALLOW_LOOPBACK_WEBHOOKS` **must be non-truthy** (#10830
+  `STD5-P1-5` — permissive escape hatches refused under `asi-hard`)
 - plus `[governance].require_operator_pubkey=true` (bridged at the
   governance boot check).
 
-(That list is all **32** `KNOBS` entries. It has drifted from its own
+(That list is all **39** `KNOBS` entries. It has drifted from its own
 declared SSOT twice: it enumerated only 15 of the then-17 through v1.0.0,
 silently omitting the two permissive-shaped pins above — the ones whose
 violation REFUSES BOOT — and it then sat at 17 after #3033 raised the table

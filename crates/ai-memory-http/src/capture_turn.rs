@@ -28,7 +28,7 @@ use serde_json::json;
 #[cfg(feature = "sal")]
 use super::store_err_to_response;
 use super::{AppState, JsonOrBadRequest};
-use crate::mcp::{MemoryCaptureTurnRequest, prepare_capture_turn};
+use crate::mcp::{MemoryCaptureTurnRequest, prepare_capture_turn_for_role};
 
 mod attestation;
 
@@ -110,7 +110,7 @@ async fn capture_turn_delivered(
 #[allow(clippy::too_many_lines)]
 pub async fn capture_turn(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: crate::handlers::identity_binding::IdentityHeaders,
     JsonOrBadRequest(req): JsonOrBadRequest<MemoryCaptureTurnRequest>,
 ) -> impl IntoResponse {
     let response = capture_turn_write(State(app.clone()), headers, JsonOrBadRequest(req))
@@ -127,7 +127,7 @@ pub async fn capture_turn(
 #[allow(clippy::too_many_lines)]
 async fn capture_turn_write(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: crate::handlers::identity_binding::IdentityHeaders,
     JsonOrBadRequest(req): JsonOrBadRequest<MemoryCaptureTurnRequest>,
 ) -> impl IntoResponse {
     let agent_id = match crate::handlers::caller_identity::http_caller(&headers) {
@@ -139,13 +139,38 @@ async fn capture_turn_write(
     // verification #1414) + Memory/SignedEvent construction happens here,
     // shared verbatim with the MCP tool. String errors are caller-facing
     // input problems → 400.
-    let mut write = match prepare_capture_turn(&req, &agent_id) {
+    let is_operator =
+        crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &agent_id);
+    let mut write = match prepare_capture_turn_for_role(&req, &agent_id, is_operator) {
         Ok(w) => w,
         Err(msg) => {
             if req.host_signature_b64.is_some() || req.host_pubkey_b64.is_some() {
                 return attestation::refusal(StatusCode::FORBIDDEN, &msg);
             }
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response();
+        }
+    };
+    // #10830 (`NHI-P1-2`) — wire SwarmGuard circuit breaker on HTTP turn
+    // capture (parity with `POST /api/v1/memories` and MCP `capture_turn`).
+    let guard_ns = write.memory.namespace.clone();
+    let guard_tokens =
+        crate::swarm_guard::estimate_tokens(write.memory.title.len() + write.memory.content.len());
+    let mut guard_probe = match crate::swarm_guard::global_guard().acquire_write_probe(&guard_ns) {
+        Ok(probe) => probe,
+        Err(snap) => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({
+                    "code": crate::swarm_guard::CODE_SWARM_GUARD_TRIPPED,
+                    "error": format!(
+                        "swarm circuit breaker tripped for namespace '{}' (reason={}, cooldown_until={})",
+                        snap.namespace,
+                        snap.reason.tag(),
+                        snap.cooldown_until_secs
+                    ),
+                })),
+            )
+                .into_response();
         }
     };
     // #3406 — the host envelope has already verified. HTTP additionally
@@ -192,6 +217,24 @@ async fn capture_turn_write(
         let ctx = crate::store::CallerContext::for_agent(agent_id).with_capability(capability);
         match app.store.capture_turn_idempotent(&ctx, &write).await {
             Ok(result) => {
+                if !result.dedup_hit {
+                    guard_probe.disarm();
+                    if let Some(snap) =
+                        crate::swarm_guard::global_guard().record_write(&guard_ns, guard_tokens)
+                    {
+                        if matches!(
+                            app.storage_backend,
+                            crate::handlers::StorageBackend::Postgres
+                        ) {
+                            crate::swarm_guard::emit_trip_audit_pg(&snap);
+                        } else {
+                            let lock = app.db.lock().await;
+                            crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(
+                                &lock.0, &snap,
+                            );
+                        }
+                    }
+                }
                 // #8741 (#9153) — a fresh capture wrote a memory row: read
                 // it back as committed and deliver it to the peers.
                 let written = if result.dedup_hit {
@@ -219,6 +262,14 @@ async fn capture_turn_write(
         // `bypass_visibility = false`).
         match crate::storage::capture_turn_idempotent(&lock.0, &write, false) {
             Ok(result) => {
+                if !result.dedup_hit {
+                    guard_probe.disarm();
+                    if let Some(snap) =
+                        crate::swarm_guard::global_guard().record_write(&guard_ns, guard_tokens)
+                    {
+                        crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(&lock.0, &snap);
+                    }
+                }
                 let written = if result.dedup_hit {
                     None
                 } else {

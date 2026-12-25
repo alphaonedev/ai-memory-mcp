@@ -276,7 +276,7 @@ pub async fn forget_memories(
     match forget_result {
         Ok(n) => {
             if !victim_ids.is_empty() {
-                let mut idx_lock = app.vector_index.lock().await;
+                let mut idx_lock = app.vector_index.write().await;
                 if let Some(idx) = idx_lock.as_mut() {
                     for id in &victim_ids {
                         idx.remove(id);

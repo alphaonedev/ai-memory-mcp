@@ -76,17 +76,8 @@ pub(super) fn action_create(
         .map_err(|e| crate::error_text::mcp_foreign_err("action_create", e))?;
     let id = &action.id;
 
-    // #1722 — coordination observability: best-effort audit row for the
-    // create, attributed to the action's owning agent (`agent_id`, "" when
-    // unowned). Identity = action id / kind / "create".
-    let actor = action.agent_id.as_deref().unwrap_or_default();
-    crate::coordination_audit::emit(
-        conn,
-        crate::coordination_audit::ACTION_CREATE,
-        actor,
-        &[id, &action.kind, "create"],
-    );
-
+    // #10830 (`S3-P1-2`): `ACTION_CREATE` audit row is emitted atomically
+    // inside `actions::create`'s transaction.
     Ok(json!({
         (param_names::ID): id,
         "action": serde_json::to_value(&action).map_err(|e| crate::error_text::mcp_foreign_err("to_value", e))?,
@@ -213,16 +204,9 @@ pub(super) fn action_add_edge(
         crate::actions::AddEdgeOutcome::Added => {}
     }
 
-    // #1722 — coordination observability: best-effort audit row for the edge
-    // insert. The add-edge handler carries NO actor/principal field, so the
-    // row records the event + payload hash with an empty actor; identity =
-    // from_action / to_action / edge_type so the specific edge is committed.
-    crate::coordination_audit::emit(
-        conn,
-        crate::coordination_audit::ACTION_ADD_EDGE,
-        "",
-        &[from_action, to_action, edge_type_name],
-    );
+    // #10830 (`S3-P1-2`): `ACTION_ADD_EDGE` audit row is emitted atomically
+    // inside `actions::add_edge`'s transaction.
+    let _ = edge_type_name;
 
     Ok(json!({ "ok": true }))
 }

@@ -6,7 +6,7 @@ use prometheus::{
 };
 
 use super::Metrics;
-use super::collectors::{AuditTrailCollector, LogPipelineCollector};
+use super::collectors::{AuditTrailCollector, LogPipelineCollector, PgPoolCollector};
 use super::registration_ext::register_extended;
 
 pub(super) fn int_counter(
@@ -615,9 +615,17 @@ impl Metrics {
         registry.register(Box::new(LogPipelineCollector::new()?))?;
         // #3975 — the flat audit trail's delivery, read at scrape time.
         registry.register(Box::new(AuditTrailCollector::new()?))?;
+        // #10830 (SRE-P1-2) — live PostgreSQL pool metrics, read at scrape time.
+        registry.register(Box::new(PgPoolCollector::new()?))?;
 
         Ok(Self {
             registry,
+            http_requests_total: ext.http_requests_total,
+            http_request_duration_seconds: ext.http_request_duration_seconds,
+            http_timeouts_total: ext.http_timeouts_total,
+            chain_append_retries_total: ext.chain_append_retries_total,
+            chain_append_exhausted_total: ext.chain_append_exhausted_total,
+            chain_append_lock_escalations_total: ext.chain_append_lock_escalations_total,
             store_total,
             recall_total,
             recall_latency_seconds,

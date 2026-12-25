@@ -481,6 +481,32 @@ pub trait MemoryStoreIdentity: Send + Sync {
         })
     }
 
+    /// `#10830` (`NHI-P1-6`) — list signed `agent_lineage` records created at
+    /// or after `since` (ordered `(agent_id ASC, epoch ASC)`) for federation
+    /// replication via `/sync/since` and `/sync/push`.
+    async fn list_lineage_records_since(
+        &self,
+        _since: Option<&str>,
+        _limit: usize,
+    ) -> StoreResult<Vec<crate::identity::lineage::WireLineageRecord>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "LIST_LINEAGE_RECORDS_SINCE".to_string(),
+        })
+    }
+
+    /// `#10830` (`NHI-P1-6`) — verify and apply one federated signed
+    /// `agent_lineage` record (replay-safe idempotent `Noop`, anti-equivocation
+    /// and genesis anti-takeover `Rejected`, unregistered `DeferredUnregistered`).
+    async fn apply_inbound_lineage_record(
+        &self,
+        _ctx: &CallerContext,
+        _record: &crate::identity::lineage::WireLineageRecord,
+    ) -> StoreResult<crate::identity::lineage::InboundLineageOutcome> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "APPLY_INBOUND_LINEAGE_RECORD".to_string(),
+        })
+    }
+
     /// #10112 (C-F3 / Option B, R-1..R-14) — execute an armed guardian-quorum
     /// key recovery rebind (`recovery_preconditions` + single-tx DB commit +
     /// atomic anchor swap + seal advance).
@@ -552,4 +578,45 @@ pub trait MemoryStoreIdentity: Send + Sync {
     ) -> StoreResult<record_stop::RecordStopStatus> {
         self.record_stop_status(ctx).await
     }
+
+    /// `#10830` (`SEC-P1-5` + `PERF-P1-1`) — lock-free shared handle to this
+    /// store's [`record_stop::RecordStopFlag`] so HTTP read-freeze middleware
+    /// can check `freeze_reads` without acquiring a SQLite writer mutex or
+    /// querying storage on every read.
+    fn record_stop_flag(&self) -> Option<record_stop::RecordStopFlag> {
+        None
+    }
+
+    /// `#10830` (`SEC-P1-4`) — persist a `swarm.circuit_breaker.tripped` row in
+    /// `signed_events` and, when `snap.auto_record_stop` is armed, engage
+    /// `record_stop` on this store.
+    ///
+    /// # Errors
+    ///
+    /// Propagates storage/audit errors; callers on the hot path treat this as
+    /// best-effort and log warnings without dropping the trip refusal.
+    async fn emit_swarm_guard_trip(
+        &self,
+        _snap: &ai_memory_security::swarm_guard::TripSnapshot,
+    ) -> StoreResult<()> {
+        Ok(())
+    }
+
+    /// `#10830` (`STD5-P1-1`) — force-emit a dual-chain audit-head witness
+    /// anchor for the current chain head (bypassing interval throttling) on
+    /// graceful daemon shutdown. Default no-op for non-PG adapters (SQLite
+    /// uses `shutdown_witness_flush_and_checkpoint`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if witness signing, checkpoint insert, or off-table
+    /// head-anchor persistence fails.
+    async fn force_emit_audit_head_witness(&self) -> StoreResult<()> {
+        Ok(())
+    }
+
+    /// `#10830` (`SRE-P1-4`) — gracefully close pooled backend connections
+    /// (`PgPool::close`) on daemon shutdown. Default no-op for non-pooled
+    /// adapters.
+    async fn close(&self) {}
 }
