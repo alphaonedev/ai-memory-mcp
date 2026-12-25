@@ -737,7 +737,18 @@ impl PostgresStore {
                 record_stop_refreshed_ms: std::sync::Arc::new(
                     std::sync::atomic::AtomicU64::new(record_stop_refresh_now_ms()),
                 ),
-                schema_observed: schema_live_5035::seed(observed),
+                // STD2-P1-1 (#10830) — `observed == 0` reaching here is a
+                // genuinely fresh DB (zeroed populated DBs were already refused
+                // above) whose bootstrap DDL just ran and is about to enter
+                // `migrate_locked`. Seed at `observed.max(1)` during the
+                // migration ladder so internal migration writes pass
+                // `gate_schema_live()`, then refresh from live `schema_version`
+                // immediately after `migrate_locked` finishes.
+                schema_observed: schema_live_5035::seed(if schema_ahead {
+                    observed
+                } else {
+                    observed.max(1)
+                }),
                 embed_skip_amort: std::sync::Arc::new(
                     ai_memory_sal::sal_embed::EmbedSkipAmortisation::new(),
                 ),
@@ -760,6 +771,9 @@ impl PostgresStore {
                 // `Self::migrate` would cover the `ai-memory migrate` CLI and
                 // miss the daemon boot this issue is about.
                 store.migrate_locked_with_contention_retry().await?;
+                // STD2-P1-1 (#10830) — refresh `schema_observed` from the live
+                // post-migration `schema_version` table under the bootstrap lock.
+                store.refresh_schema_observed().await;
                 // NHI-P0-2 (#10830) — idempotently ensure `revoked_at` and
                 // `compromised_from` columns exist on `agent_pubkey_history` at
                 // connect time under the bootstrap advisory lock so runtime

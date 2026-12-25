@@ -418,10 +418,22 @@ pub fn live_write_verdict(
     backend: &'static str,
 ) -> Result<(), SchemaAheadOfBinary> {
     use std::sync::atomic::Ordering;
+    let target = crate::models::vocab::LIVE_TARGET_LABEL;
+    // STD2-P1-1 (#10830) — a live open connection can never legitimately
+    // observe schema_version < 1 (deleted, zeroed, or negative stamp).
+    // Refuse unconditionally regardless of any schema-ahead hatch.
+    if observed < 1 {
+        return Err(SchemaAheadOfBinary {
+            observed,
+            supported,
+            backend,
+            target: target.to_string(),
+            detail: render_zeroed(observed, supported, backend, target),
+        });
+    }
     if observed <= supported {
         return Ok(());
     }
-    let target = crate::models::vocab::LIVE_TARGET_LABEL;
     if observed > crate::models::vocab::MAX_SCHEMA_VERSION {
         return Err(SchemaAheadOfBinary {
             observed,

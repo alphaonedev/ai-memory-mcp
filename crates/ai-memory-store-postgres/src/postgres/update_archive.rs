@@ -399,6 +399,14 @@ impl PostgresStore {
             valid_from: None,
             valid_until: None,
         };
+        // STD2-P1-6 (#10830) — run origin-blind storage redaction on the
+        // superseding candidate row (refusing residual hits) before archiving
+        // or inserting.
+        let candidate = screen_storage_memory(&candidate)?.unwrap_or(candidate);
+        let new_title = candidate.title.clone();
+        let new_tags = candidate.tags.clone();
+        let new_metadata = candidate.metadata.clone();
+        let new_source_uri = candidate.source_uri.clone();
         consult_governance_pre_write_pg(&candidate)?;
         // #2110/#2113 audit — TRACT covenant clause 1 on the pg append-and-
         // archive supersede funnel. The superseding row is minted via this

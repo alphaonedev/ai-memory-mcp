@@ -156,18 +156,56 @@ pub use crate::store::sal_schema::live_write_verdict;
 pub fn gate_live_sqlite_write(
     conn: &rusqlite::Connection,
 ) -> Result<(), crate::storage::StorageError> {
+    let supported = crate::storage::migrations::current_schema_version();
     let observed: i64 = match conn
         .prepare_cached(crate::storage::migrations::SELECT_SCHEMA_VERSION_SQL)
         .and_then(|mut stmt| stmt.query_row([], |r| r.get(0)))
     {
         Ok(v) => v,
         Err(rusqlite::Error::SqliteFailure(_, Some(ref msg))) if msg.contains("no such table") => {
-            tracing::debug!(
-                target: TRACE_TARGET,
-                error = %msg,
-                "schema lifetime gate: schema_version table absent on partial fixture; deferring"
-            );
-            return Ok(());
+            // STD2-P1-1 (#10830) — fail closed if `schema_version` was dropped
+            // while `memories` exists; only defer on a partial-schema fixture
+            // that has no `memories` table.
+            let memories_exists = conn
+                .prepare_cached(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memories' LIMIT 1",
+                )
+                .and_then(|mut stmt| {
+                    use rusqlite::OptionalExtension as _;
+                    stmt.query_row([], |_| Ok(())).optional().map(|o| o.is_some())
+                });
+            match memories_exists {
+                Ok(false) => {
+                    tracing::debug!(
+                        target: TRACE_TARGET,
+                        error = %msg,
+                        "schema lifetime gate: schema_version table absent on partial fixture without memories; deferring"
+                    );
+                    return Ok(());
+                }
+                Ok(true) => {
+                    tracing::warn!(
+                        target: TRACE_TARGET,
+                        error = %msg,
+                        db = conn.path().unwrap_or(":memory:"),
+                        "schema lifetime gate: schema_version table dropped while memories table exists; refusing write fail-closed (#10830)"
+                    );
+                    0
+                }
+                Err(probe_err) => {
+                    tracing::warn!(
+                        target: TRACE_TARGET,
+                        error = %probe_err,
+                        db = conn.path().unwrap_or(":memory:"),
+                        "schema lifetime gate failed to probe sqlite_master after missing schema_version; refusing write fail-closed (#10830)"
+                    );
+                    return Err(crate::storage::StorageError::RecordStopIndeterminate {
+                        reason: format!(
+                            "schema lifetime gate failed to probe memories table after missing schema_version: {probe_err}"
+                        ),
+                    });
+                }
+            }
         }
         Err(e) => {
             tracing::warn!(
@@ -181,7 +219,6 @@ pub fn gate_live_sqlite_write(
             });
         }
     };
-    let supported = crate::storage::migrations::current_schema_version();
     live_write_verdict(observed, supported, BACKEND_SQLITE).map_err(|refusal| {
         tracing::warn!(
             target: TRACE_TARGET,

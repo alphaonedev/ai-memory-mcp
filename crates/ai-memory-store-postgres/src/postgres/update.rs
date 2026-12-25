@@ -270,10 +270,64 @@ impl PostgresStore {
             });
         }
 
-        // #1725 — compute the content-change flag BEFORE the governance
-        // `governed` builder below moves `cur_title`. Mirrors the sqlite
-        // `content_changed` (title OR content differs); a metadata / tag /
-        // priority patch leaves both untouched and so archives nothing.
+        let mut patch = patch;
+        // #2060 — TRACT covenant clause 2: authorship-immutability gate,
+        // postgres twin of the sqlite `update_with_expected_version` check.
+        // `leaf_agent_id` reflects the row's PRE-update authorship;
+        // `patch.metadata` is the caller's raw, unmerged patch. Runs FIRST
+        // (matching sqlite and `update_ops`) before screening, corroboration,
+        // attestation reconciliation, and governance.
+        consult_authorship_immutable_gate_pg(
+            leaf_agent_id.as_deref(),
+            patch.metadata.as_ref(),
+            &leaf_ns,
+        )?;
+
+        let existing_tier = Tier::from_str(&cur_tier).unwrap_or(Tier::Long);
+        let effective_tier = match (patch.tier.as_ref(), existing_tier) {
+            (Some(_), Tier::Long) => Tier::Long,
+            (Some(Tier::Short), Tier::Mid) => Tier::Mid,
+            (Some(req), _) => req.clone(),
+            (None, existing) => existing,
+        };
+
+        // STD2-P1-6 (#10830) — run origin-blind storage redaction on the
+        // post-merge candidate BEFORE computing `content_changed`,
+        // `STD2-NHI-P0-1` corroboration hashes, or `#3420` signed-attestation
+        // reconciliation so redacted writes never keep a stale signature or
+        // hash unredacted bytes into `corroboration`.
+        let pre_screen_candidate = Memory {
+            namespace: patch.namespace.clone().unwrap_or_else(|| cur_ns.clone()),
+            tier: effective_tier.clone(),
+            title: patch.title.clone().unwrap_or_else(|| cur_title.clone()),
+            content: patch.content.clone().unwrap_or_else(|| cur_content.clone()),
+            tags: patch.tags.clone().unwrap_or_else(|| cur_tags.clone()),
+            source_uri: patch.source_uri.clone().or_else(|| cur_source_uri.clone()),
+            memory_kind: ai_memory_core::models::MemoryKind::from_str(&cur_kind)
+                .unwrap_or_default(),
+            metadata: patch.metadata.clone().unwrap_or_else(|| cur_meta.clone()),
+            ..Memory::default()
+        };
+        if let Some(redacted) = screen_storage_memory(&pre_screen_candidate)? {
+            if patch.title.is_some() || redacted.title != cur_title {
+                patch.title = Some(redacted.title);
+            }
+            if patch.content.is_some() || redacted.content != cur_content {
+                patch.content = Some(redacted.content);
+            }
+            if patch.tags.is_some() || redacted.tags != cur_tags {
+                patch.tags = Some(redacted.tags);
+            }
+            if patch.metadata.is_some() || redacted.metadata != cur_meta {
+                patch.metadata = Some(redacted.metadata);
+            }
+            if patch.source_uri.is_some() || redacted.source_uri != cur_source_uri {
+                patch.source_uri = redacted.source_uri;
+            }
+        }
+
+        // #1725 — compute the content-change flag over the post-redaction
+        // patch BEFORE the governance `governed` builder moves `cur_title`.
         let content_changed = patch
             .title
             .as_deref()
@@ -287,12 +341,11 @@ impl PostgresStore {
         let patch_vu_canon =
             ai_memory_core::validate::canonical_valid_time_opt(patch.valid_until.as_deref());
         let valid_until_changed = patch_vu_canon.is_some() && patch_vu_canon != cur_vu_canon;
-        let mut patch = patch;
         // #10830 (`STD2-NHI-P0-1`) — bait-and-switch & metadata-TOCTOU
         // defense-in-depth inside the PG `FOR UPDATE` transaction:
         // * Any mutation to `title`, `content`, or canonicalized `valid_until`
         //   resets `metadata.corroboration` to `Asserted` bound to the new
-        //   content SHA-256 and version using `active_corroboration_config()`.
+        //   post-redaction content SHA-256 and version.
         // * On a non-substantive metadata update, unconditionally preserve
         //   `cur_meta.corroboration` while holding the row lock so concurrent
         //   corroborations cannot be clobbered by a stale pre-read.
@@ -340,15 +393,9 @@ impl PostgresStore {
         }
 
         // #3420 / S3-P0-3 (#10830) — decide the attestation this row is ENTITLED
-        // to across ALL covered security-critical attributes BEFORE the
-        // governance builder consumes `cur_meta` / `cur_ns` / `cur_title`.
-        let existing_tier = Tier::from_str(&cur_tier).unwrap_or(Tier::Long);
-        let effective_tier = match (patch.tier.as_ref(), existing_tier) {
-            (Some(_), Tier::Long) => Tier::Long,
-            (Some(Tier::Short), Tier::Mid) => Tier::Mid,
-            (Some(req), _) => req.clone(),
-            (None, existing) => existing,
-        };
+        // to across ALL covered security-critical attributes (post-redaction
+        // and post-corroboration) BEFORE the governance builder consumes
+        // `cur_meta` / `cur_ns` / `cur_title`.
         let attest_post_merge = patch.metadata.clone().unwrap_or_else(|| cur_meta.clone());
         let after_tags = patch.tags.as_deref().unwrap_or(cur_tags.as_slice());
         let after_priority = patch.priority.unwrap_or(cur_priority);
@@ -423,36 +470,25 @@ impl PostgresStore {
                 lifecycle_state: after_lifecycle,
             },
         );
-        let attest_needs_reconcile =
-            ai_memory_security::identity::attest::apply_entitled_attestation(
-                &attest_post_merge,
-                &attest_entitled,
-            )
-            .is_some();
+        let attest_reconciled = ai_memory_security::identity::attest::apply_entitled_attestation(
+            &attest_post_merge,
+            &attest_entitled,
+        );
+        let attest_needs_reconcile = attest_reconciled.is_some();
         let attest_downgrade = attest_entitled.is_downgrade_from(&cur_meta);
 
         let governed = Memory {
             namespace: patch.namespace.clone().unwrap_or(cur_ns),
             tier: effective_tier,
-            title: patch.title.clone().unwrap_or(cur_title),
+            title: patch.title.clone().unwrap_or_else(|| cur_title.clone()),
+            content: patch.content.clone().unwrap_or_else(|| cur_content.clone()),
+            tags: patch.tags.clone().unwrap_or_else(|| cur_tags.clone()),
+            source_uri: patch.source_uri.clone().or_else(|| cur_source_uri.clone()),
             memory_kind: ai_memory_core::models::MemoryKind::from_str(&cur_kind)
                 .unwrap_or_default(),
-            metadata: patch.metadata.clone().unwrap_or(cur_meta),
+            metadata: attest_reconciled.unwrap_or(attest_post_merge),
             ..Memory::default()
         };
-        // #2060 — TRACT covenant clause 2: authorship-immutability gate,
-        // postgres twin of the sqlite `update_with_expected_version` check.
-        // `leaf_agent_id` was captured above BEFORE `cur_meta` was moved
-        // into `governed`, so it still reflects the row's PRE-update
-        // authorship; `patch.metadata` is the caller's raw, unmerged patch.
-        // #2106 review item 3 — runs BEFORE the governance hook to match the
-        // sqlite ordering (authorship-then-governance) so a write that trips
-        // BOTH surfaces the SAME refusal reason on either backend.
-        consult_authorship_immutable_gate_pg(
-            leaf_agent_id.as_deref(),
-            patch.metadata.as_ref(),
-            &leaf_ns,
-        )?;
         consult_governance_pre_write_pg(&governed)?;
 
         // #228 Commit B — at-rest content encryption (postgres in-place

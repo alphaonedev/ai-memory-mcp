@@ -241,7 +241,6 @@ pub fn consolidate_with_expected_versions(
         }
         all_tags.sort();
         all_tags.dedup();
-        let tags_json = serde_json::to_string(&all_tags)?;
         // Record source IDs in metadata for provenance (links would be CASCADE-deleted)
         merged_metadata.insert(
             crate::models::MemoryLinkRelation::DerivedFrom
@@ -338,7 +337,6 @@ pub fn consolidate_with_expected_versions(
         }
         crate::validate::validate_metadata(&merged_metadata_value)
             .context("merged metadata exceeds size limit")?;
-        let metadata_json = serde_json::to_string(&merged_metadata_value)?;
 
         // FX-C5 — substrate governance pre-write hook parity. Consolidate
         // mints a fresh memory via a raw INSERT that bypasses the
@@ -393,6 +391,13 @@ pub fn consolidate_with_expected_versions(
             valid_from: None,
             valid_until: None,
         };
+        // STD2-P1-6 (#10830) — run origin-blind storage redaction on the
+        // consolidated candidate row (refusing residual hits) so Redact mode
+        // never persists raw credentials through `consolidate`.
+        let candidate = crate::secret_screen::redact_memory_for_storage_checked(&candidate)?
+            .unwrap_or(candidate);
+        let tags_json = serde_json::to_string(&candidate.tags)?;
+        let metadata_json = serde_json::to_string(&candidate.metadata)?;
         consult_governance_pre_write(&candidate)?;
         // #2121 — TRACT covenant clause 1 gate on the consolidate funnel
         // (the raw INSERT below bypasses `insert`'s gate). Unconditional
@@ -429,11 +434,13 @@ pub fn consolidate_with_expected_versions(
         } else {
             None
         };
-        let title = session_row.as_ref().map_or(title, |row| row.title.as_str());
+        let title = session_row
+            .as_ref()
+            .map_or(candidate.title.as_str(), |row| row.title.as_str());
         let (summary, metadata_json) = match (&session_row, &projected) {
             (Some(row), _) => (row.content.as_str(), serde_json::to_string(&row.metadata)?),
             (None, Some(p)) => (p.content.as_str(), serde_json::to_string(&p.metadata)?),
-            (None, None) => (summary, metadata_json),
+            (None, None) => (candidate.content.as_str(), metadata_json),
         };
         // v0.9.0 G8 (#1825) — a consolidated memory is a fresh genesis, so
         // it mints its own content-id from the (plaintext) summary + the

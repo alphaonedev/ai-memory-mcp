@@ -849,12 +849,14 @@ impl PostgresStore {
         if unique_ids.is_empty() {
             return Ok(paths);
         }
-        let rows =
-            sqlx::query("SELECT id, namespace, metadata FROM memories WHERE id = ANY($1::text[])")
-                .bind(&unique_ids)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|e| to_store_err("find_paths visibility fetch", e))?;
+        let rows = sqlx::query(
+            "SELECT id, namespace, metadata, lifecycle_state \
+             FROM memories WHERE id = ANY($1::text[])",
+        )
+        .bind(&unique_ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| to_store_err("find_paths visibility fetch", e))?;
 
         let mut visible_nodes: std::collections::HashSet<String> =
             std::collections::HashSet::with_capacity(rows.len());
@@ -866,6 +868,19 @@ impl PostgresStore {
             let meta: serde_json::Value = r
                 .try_get("metadata")
                 .map_err(|e| to_store_err("read metadata", e))?;
+            let lifecycle_raw: Option<String> = r
+                .try_get(field_names::LIFECYCLE_STATE)
+                .map_err(|e| to_store_err("read lifecycle_state", e))?;
+            let lifecycle_state = match lifecycle_raw {
+                None => ai_memory_core::models::LifecycleState::Open,
+                Some(raw) => ai_memory_core::models::LifecycleState::from_str(&raw)
+                    .unwrap_or(ai_memory_core::models::LifecycleState::Quarantined),
+            };
+            // STD2-P1-4 (#10830) — quarantined / contaminated / tombstoned nodes
+            // must never be surfaced or traversed in KG path queries.
+            if !lifecycle_state.is_recall_visible() {
+                continue;
+            }
             // #3498/#2633: reuse the canonical query predicate with the fields
             // it reads; even privileged traversals withhold reached substrate
             // rows while explicit endpoints remain anchors.
@@ -874,6 +889,7 @@ impl PostgresStore {
                 id: node_id,
                 namespace: node_ns,
                 metadata: meta,
+                lifecycle_state,
                 ..Memory::default()
             };
             if ai_memory_core::visibility::is_readable_on_query(

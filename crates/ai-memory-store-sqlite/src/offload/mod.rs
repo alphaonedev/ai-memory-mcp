@@ -179,6 +179,14 @@ impl<'a> ContextOffloader<'a> {
                 limit,
             }));
         }
+        // STD2-P1-6 (#10830) — screen offloaded content for credentials
+        // (refuse under Refuse mode, mask in place before hashing/compressing
+        // under Redact mode, no-op under Off mode). Runs after size cap so
+        // oversized payloads cannot trigger unbounded scanning.
+        let mut screened_content = content.to_string();
+        ai_memory_core::validate::screen::screen_text_field_for_caller(&mut screened_content)
+            .map_err(|r| anyhow!("{r}"))?;
+        let content = screened_content.as_str();
         // SHA-256 of the original bytes — the integrity commitment.
         let sha = sha256_hex(content.as_bytes());
         let ref_id = ref_id_from_sha(&sha);

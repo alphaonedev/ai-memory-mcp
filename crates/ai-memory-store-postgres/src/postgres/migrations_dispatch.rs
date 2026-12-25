@@ -263,6 +263,15 @@ impl PostgresStore {
             }
         }
 
+        // STD2-P1-1 (#10830) — refuse a poisoned ledger inside `migrate_locked`
+        // unconditionally (ignoring any schema-ahead override hatch),
+        // defense-in-depth behind the pre-bootstrap connect gate.
+        ai_memory_sal::sal_schema::assert_schema_not_poisoned(
+            i64::from(current_version),
+            ai_memory_sal::sal_schema::BACKEND_POSTGRES,
+            POSTGRES_STORE_LABEL,
+        )?;
+
         // v1.0.0 #2445 — DOWNGRADE guard, defense-in-depth behind the
         // pre-bootstrap gate in `connect_*`. `>` refuses (an older binary
         // writing a newer schema drops columns it does not know); `==` keeps

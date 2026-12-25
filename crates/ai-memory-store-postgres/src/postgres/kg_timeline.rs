@@ -232,16 +232,23 @@ impl PostgresStore {
         }
         let params = age_params_jsonb(&pairs);
         let cap_i64 = i64::try_from(cap).unwrap_or(i64::MAX);
+        let src_lifecycle_vis = ai_memory_core::models::lifecycle_visible_clause("s");
+        let tgt_lifecycle_vis = ai_memory_core::models::lifecycle_visible_clause("t");
         let sql = format!(
             "SELECT c.target_id, c.relation, c.valid_from, c.valid_until, c.observed_by, \
                     ml.created_at AS link_created_at \
              FROM cypher('memory_graph', $$ {cypher} $$, $1) AS \
              c(source_id agtype, target_id agtype, relation agtype, valid_from agtype, \
                valid_until agtype, observed_by agtype) \
+             JOIN memories s \
+               ON s.id = btrim(c.source_id::text, '\"') \
+             JOIN memories t \
+               ON t.id = btrim(c.target_id::text, '\"') \
              LEFT JOIN memory_links ml \
                ON ml.source_id = btrim(c.source_id::text, '\"') \
               AND ml.target_id = btrim(c.target_id::text, '\"') \
               AND ml.relation = btrim(c.relation::text, '\"') \
+             WHERE 1 = 1 {src_lifecycle_vis} {tgt_lifecycle_vis} \
              ORDER BY btrim(c.valid_from::text, '\"')::timestamptz ASC, \
                       ml.created_at ASC, \
                       btrim(c.target_id::text, '\"') COLLATE \"C\" ASC, \
@@ -363,12 +370,16 @@ impl PostgresStore {
                 seen.into_iter().collect()
             };
 
-            let display_rows =
-                sqlx::query("SELECT id, title, namespace FROM memories WHERE id = ANY($1)")
-                    .bind(&ids)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .map_err(|e| to_store_err("fetch timeline display fields", e))?;
+            let display_sql = format!(
+                "SELECT m.id, m.title, m.namespace FROM memories m \
+                 WHERE m.id = ANY($1) {lifecycle_vis}",
+                lifecycle_vis = ai_memory_core::models::lifecycle_visible_clause("m"),
+            );
+            let display_rows = sqlx::query(&display_sql)
+                .bind(&ids)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("fetch timeline display fields", e))?;
 
             let mut display: std::collections::HashMap<String, (String, String)> =
                 std::collections::HashMap::with_capacity(display_rows.len());
@@ -385,12 +396,17 @@ impl PostgresStore {
                 display.insert(id, (title, namespace));
             }
 
-            for row in &mut decoded {
+            // STD2-P1-4 (#10830) — fail closed: drop any row whose target is
+            // absent or no longer recall-visible.
+            decoded.retain_mut(|row| {
                 if let Some((title, ns)) = display.get(&row.target_id) {
                     row.title.clone_from(title);
                     row.target_namespace.clone_from(ns);
+                    true
+                } else {
+                    false
                 }
-            }
+            });
         }
 
         tx.commit()
@@ -427,13 +443,18 @@ impl PostgresStore {
         // parse the RFC3339 inputs; malformed values surface as a
         // `BackendUnavailable` from sqlx (the upper-layer handler
         // pre-validates so this is a defense-in-depth path).
-        let mut sql = String::from(
+        let src_lifecycle_vis = ai_memory_core::models::lifecycle_visible_clause("s");
+        let tgt_lifecycle_vis = ai_memory_core::models::lifecycle_visible_clause("m");
+        let mut sql = format!(
             "SELECT ml.target_id, ml.relation, ml.valid_from, ml.valid_until,
                     ml.observed_by, m.title, m.namespace, ml.created_at
              FROM memory_links ml
+             JOIN memories s ON s.id = ml.source_id
              JOIN memories m ON m.id = ml.target_id
              WHERE ml.source_id = $1
-               AND ml.valid_from IS NOT NULL",
+               AND ml.valid_from IS NOT NULL
+               {src_lifecycle_vis}
+               {tgt_lifecycle_vis}"
         );
         let mut next_placeholder = 2usize;
         if since.is_some() {

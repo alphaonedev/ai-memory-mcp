@@ -30,6 +30,18 @@ pub(super) fn validate_manifest_metadata(
     }
     if let Some(snap_version) = manifest.schema_version {
         let ours = crate::storage::migrations::current_schema_version();
+        let target_label = snapshot_path.display().to_string();
+        if snap_version < 1 {
+            anyhow::bail!(
+                "snapshot {} declares invalid schema v{snap_version} (< 1). Refusing to restore an uninitialized or zeroed snapshot (#10830).",
+                snapshot_path.display()
+            );
+        }
+        crate::storage::schema_guard::assert_schema_not_poisoned(
+            snap_version,
+            crate::storage::schema_guard::BACKEND_SQLITE,
+            &target_label,
+        )?;
         if snap_version > ours {
             anyhow::bail!(
                 "snapshot {} is on schema v{snap_version} but this binary understands v{ours}. Refusing — restoring it would open cleanly and then silently drop the newer columns on the next write. Restore with ai-memory >= the version that took the snapshot (#2444).",
@@ -70,16 +82,41 @@ pub(super) fn probe_staged_snapshot(
             snapshot_path.display()
         )
     })?;
-    let observed = stamp.operable_version(
-        crate::storage::schema_guard::BACKEND_SQLITE,
-        &snapshot_path.display().to_string(),
-    )?;
-    crate::storage::schema_guard::evaluate(
+    let target_label = snapshot_path.display().to_string();
+    let observed =
+        stamp.operable_version(crate::storage::schema_guard::BACKEND_SQLITE, &target_label)?;
+    if observed < 1 {
+        anyhow::bail!(
+            "snapshot {target_label} has missing or zeroed schema_version ({observed}) — \
+             refusing to restore it over the live corpus (#10830)"
+        );
+    }
+    // STD2-P1-2 (#10830) — refuse poisoned and schema-ahead snapshots
+    // UNCONDITIONALLY in `restore`, ignoring any `AI_MEMORY_ALLOW_SCHEMA_AHEAD`
+    // escape hatch. Restoring an ahead/poisoned snapshot overwrites the live
+    // corpus with bytes this binary cannot safely operate.
+    crate::storage::schema_guard::assert_schema_not_poisoned(
         observed,
-        crate::storage::migrations::current_schema_version(),
         crate::storage::schema_guard::BACKEND_SQLITE,
-        &snapshot_path.display().to_string(),
+        &target_label,
     )?;
+    let supported = crate::storage::migrations::current_schema_version();
+    if observed > supported {
+        return Err(anyhow::Error::new(
+            crate::storage::schema_guard::SchemaAheadOfBinary {
+                observed,
+                supported,
+                backend: crate::storage::schema_guard::BACKEND_SQLITE,
+                target: target_label.clone(),
+                detail: crate::storage::schema_guard::render(
+                    observed,
+                    supported,
+                    crate::storage::schema_guard::BACKEND_SQLITE,
+                    &target_label,
+                ),
+            },
+        ));
+    }
     if observed >= crate::storage::row_attest::ROW_ATTEST_SCHEMA_VERSION {
         Ok(Some(crate::storage::row_attest::sqlite::check_snapshot(
             &probe, target_db,

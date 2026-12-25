@@ -136,6 +136,15 @@ impl PostgresStore {
             let Some(src) = locked_sources.get(id.as_str()) else {
                 return Err(StoreError::NotFound { id: id.clone() });
             };
+            // STD2-P1-4 (#10830) — enforce `lifecycle_state.is_recall_visible()`
+            // before reading or merging any source row so quarantined,
+            // contaminated, or tombstoned rows cannot be consolidated into a
+            // fresh `Open` memory (parity with SQLite #7091).
+            if !src.lifecycle_state.is_recall_visible() {
+                return Err(StoreError::InvalidTransition {
+                    detail: ai_memory_sal::sal_types::consolidate_source_hidden(id).to_string(),
+                });
+            }
             if let Some(versions) = expected_versions
                 && versions[index] != src.version
             {
@@ -277,10 +286,6 @@ impl PostgresStore {
 
         let new_id = uuid::Uuid::new_v4().to_string();
         let now = chrono::Utc::now();
-        let tags_value =
-            serde_json::to_value(&all_tags).map_err(|e| StoreError::IntegrityFailed {
-                detail: format!("serialize consolidated tags: {e}"),
-            })?;
 
         // FX-C5 — substrate governance pre-write hook parity. Consolidate
         // mints a fresh memory via a raw INSERT inside this transaction
@@ -332,6 +337,16 @@ impl PostgresStore {
             valid_from: None,
             valid_until: None,
         };
+        // STD2-P1-6 (#10830) — run origin-blind storage redaction on the
+        // consolidated candidate row (refusing residual hits) so Redact mode
+        // never persists raw credentials through PG `consolidate`.
+        let candidate = screen_storage_memory(&candidate)?.unwrap_or(candidate);
+        let title = candidate.title.as_str();
+        let tags_value =
+            serde_json::to_value(&candidate.tags).map_err(|e| StoreError::IntegrityFailed {
+                detail: format!("serialize consolidated tags: {e}"),
+            })?;
+        let merged_metadata_value = candidate.metadata.clone();
         consult_governance_pre_write_pg(&candidate)?;
         // #2121 — TRACT covenant clause 1 gate on the pg consolidate funnel
         // (raw INSERT below bypasses the `PostgresStore::store` gate).

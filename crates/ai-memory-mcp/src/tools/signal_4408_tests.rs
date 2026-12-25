@@ -143,3 +143,52 @@ fn sqlite_mcp_recipient_is_counted_in_quota_bytes_4408() {
     let delta = i64::try_from(to.len()).expect("len");
     assert_eq!(with_to - without, delta, "recipient bytes not counted");
 }
+
+/// STD2-P1-6 (#10830) — `SignalHookDecision::Modify` re-enforces namespace,
+/// subject text bounds, and body/reference_ids payload size bounds BEFORE
+/// re-screening and insert.
+#[test]
+fn sqlite_mcp_hook_modified_fields_reenforce_bounds_10830() {
+    let _agent_id_env_lock = crate::identity::agent_id_env_test_lock();
+    let (conn, kp) = mcp_fixture();
+
+    // Oversized subject injected by Modify hook -> refused.
+    let hooks_subj = SignalHooks {
+        pre_signal_send: Some(Box::new(|d| {
+            let mut d = d.clone();
+            d.subject = "x".repeat(crate::coordination_guard::MAX_TEXT_FIELD_BYTES + 1);
+            SignalHookDecision::Modify(Box::new(d))
+        })),
+        post_signal_ack: None,
+    };
+    let err_subj = crate::handle_signal_send_with_hooks(
+        &conn,
+        &mcp_params(&json!(GOOD_TARGET)),
+        Some(&kp),
+        &hooks_subj,
+    )
+    .expect_err("oversized hook-modified subject must be refused");
+    assert!(err_subj.contains("exceeds"), "got: {err_subj}");
+
+    // Empty/invalid namespace injected by Modify hook -> refused.
+    let hooks_ns = SignalHooks {
+        pre_signal_send: Some(Box::new(|d| {
+            let mut d = d.clone();
+            d.namespace = String::new();
+            SignalHookDecision::Modify(Box::new(d))
+        })),
+        post_signal_ack: None,
+    };
+    let err_ns = crate::handle_signal_send_with_hooks(
+        &conn,
+        &mcp_params(&json!(GOOD_TARGET)),
+        Some(&kp),
+        &hooks_ns,
+    )
+    .expect_err("empty hook-modified namespace must be refused");
+    assert!(
+        err_ns.contains("namespace"),
+        "expected namespace refusal, got: {err_ns}"
+    );
+    assert_no_charge_no_audit(&conn, &kp.agent_id, "hook_modify_bounds_10830");
+}

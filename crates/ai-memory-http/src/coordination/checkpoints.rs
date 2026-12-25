@@ -123,6 +123,25 @@ pub async fn resolve_checkpoint(
         )
             .into_response();
     };
+    // STD2-P1-6 (#10830) — enforce length caps, control-char cleanliness, and
+    // secret screening on `resolution` and `resolution_note` (parity with MCP
+    // `handle_checkpoint_resolve`) before signing, storing, or federating.
+    let mut body = body;
+    for (field, opt) in [
+        (crate::mcp::param_names::RESOLUTION, &mut body.resolution),
+        (
+            crate::mcp::param_names::RESOLUTION_NOTE,
+            &mut body.resolution_note,
+        ),
+    ] {
+        if let Err(err) = crate::coordination_guard::validate_optional_text_and_screen(
+            field,
+            opt,
+            crate::coordination_guard::MAX_TEXT_FIELD_BYTES,
+        ) {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": err}))).into_response();
+        }
+    }
     let now = chrono::Utc::now().timestamp();
 
     // Local write (dual-path): sqlite via app.db + crate::checkpoints (default),

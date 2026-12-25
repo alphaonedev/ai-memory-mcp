@@ -107,14 +107,15 @@ pub fn handle_signal_send_with_hooks(
             .ok_or_else(|| format!("invalid signal_type: {s}"))?,
         None => crate::models::SignalType::default(),
     };
-    let reference_ids = params
+    let mut reference_ids = params
         .get(param_names::REFERENCE_IDS)
         .cloned()
         .unwrap_or_else(|| json!([]));
 
-    // #2998 — validate namespace + bound the subject / body sizes. #2994 —
-    // screen the caller-origin credential vectors (subject / body) before the
-    // direct insert + federation EGRESS.
+    // #2998 — validate namespace + bound the subject / body / reference_ids
+    // sizes. #2994 / STD2-P1-6 (#10830) — screen caller-origin credential
+    // vectors (`subject`, `body`, `reference_ids`) before direct insert +
+    // federation EGRESS.
     crate::coordination_guard::require_namespace(&namespace)?;
     crate::coordination_guard::require_text(
         param_names::SUBJECT,
@@ -122,8 +123,11 @@ pub fn handle_signal_send_with_hooks(
         crate::coordination_guard::MAX_TEXT_FIELD_BYTES,
     )?;
     crate::coordination_guard::require_payload_size(param_names::BODY, &body)?;
+    crate::coordination_guard::require_payload_size(param_names::REFERENCE_IDS, &reference_ids)?;
     crate::secret_screen::screen_text_field_for_caller(&mut subject).map_err(|r| r.to_string())?;
     crate::secret_screen::screen_json_field_for_caller(&mut body).map_err(|r| r.to_string())?;
+    crate::secret_screen::screen_json_field_for_caller(&mut reference_ids)
+        .map_err(|r| r.to_string())?;
 
     let now = chrono::Utc::now().timestamp();
     // #3011 — wire `signals.expires_at`: an optional `ttl_secs` marks the signal
@@ -192,6 +196,23 @@ pub fn handle_signal_send_with_hooks(
                 signal.in_reply_to = d.in_reply_to;
                 signal.correlation_id = d.correlation_id;
                 signal.reference_ids = d.reference_ids;
+                crate::coordination_guard::require_namespace(&signal.namespace)?;
+                crate::coordination_guard::require_text(
+                    param_names::SUBJECT,
+                    &signal.subject,
+                    crate::coordination_guard::MAX_TEXT_FIELD_BYTES,
+                )?;
+                crate::coordination_guard::require_payload_size(param_names::BODY, &signal.body)?;
+                crate::coordination_guard::require_payload_size(
+                    param_names::REFERENCE_IDS,
+                    &signal.reference_ids,
+                )?;
+                crate::secret_screen::screen_text_field_for_caller(&mut signal.subject)
+                    .map_err(|r| r.to_string())?;
+                crate::secret_screen::screen_json_field_for_caller(&mut signal.body)
+                    .map_err(|r| r.to_string())?;
+                crate::secret_screen::screen_json_field_for_caller(&mut signal.reference_ids)
+                    .map_err(|r| r.to_string())?;
             }
             SignalHookDecision::Deny { reason, code } => {
                 return Err(format!(
