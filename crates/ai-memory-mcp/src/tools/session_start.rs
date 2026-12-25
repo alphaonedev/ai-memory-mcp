@@ -3,7 +3,9 @@
 
 //! MCP `memory_session_start` handler.
 
-use crate::boot_cluster::{BOOT_PAYLOAD_LIST_CAP, cluster_payload, overfetch_limit};
+use crate::boot_cluster::{
+    BOOT_COORD_SLOT_CAP, BOOT_PAYLOAD_LIST_CAP, overfetch_limit, stratify_boot_memories,
+};
 use crate::db;
 use crate::llm::OllamaClient;
 use crate::validate;
@@ -77,6 +79,21 @@ pub fn handle_session_start(
         .unwrap_or(usize::MAX)
         .min(BOOT_PAYLOAD_LIST_CAP);
 
+    let long_raw = db::list(
+        conn,
+        namespace,
+        Some(&crate::models::Tier::Long),
+        overfetch_limit(limit),
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .map_err(|e| crate::error_text::mcp_foreign_err("session_start_long", e))?;
+
     let raw_results = db::list(
         conn,
         namespace,
@@ -92,30 +109,22 @@ pub fn handle_session_start(
     )
     .map_err(|e| crate::error_text::mcp_foreign_err("valid_at", e))?;
 
-    // v0.7.0 #1420 — apply scope=private visibility filter. Pre-fix,
-    // `handle_session_start` forwarded `db::list`'s un-filtered result
-    // to the caller, leaking cross-agent `scope=private` rows. Mirrors
-    // the post-filter shape at `src/handlers/memories_query.rs:181-185`
-    // (HTTP `list_memories`). When caller is None (single-tenant MCP
-    // stdio with no handshake identity), the filter is skipped —
-    // legacy behavior preserved for that narrow case.
-    //
-    // v1.0.0 #3348 — the skipped-when-`None` arm was the reported disclosure:
-    // an MCP `session_start` with no handshake identity returned other agents'
-    // `_messages/*` inbox mail and `_agents` registry rows as boot memories on a
-    // shared store. Routed through the visibility SSOT, which withholds
-    // substrate namespaces from an unscoped start regardless of caller, and
-    // leaves every ordinary namespace on the historical posture.
+    // v1.0.0 #3348 + #10830 (`NHI-P1-1`) — apply visibility filter to BOTH
+    // strata before clustering/stratification so a private-other-agent row can
+    // never become an anchor or cluster representative.
+    let visible_long = long_raw
+        .into_iter()
+        .filter(|m| crate::visibility::is_readable_on_query(m, caller, namespace))
+        .collect::<Vec<_>>();
     let visible = raw_results
         .into_iter()
         .filter(|m| crate::visibility::is_readable_on_query(m, caller, namespace))
         .collect::<Vec<_>>();
 
-    // #3352 — cluster near-duplicates AFTER the visibility filter so a
-    // private-other-agent row can never become the representative the
-    // caller sees. Over-fetch above fills the `limit` budget with
-    // distinct facts once the cluster collapses.
-    let clustered = cluster_payload(visible, limit, None);
+    // #3352 + #10830 (`NHI-P1-1`) — stratify boot memory slots so permanent
+    // `Tier::Long` attested anchors keep dedicated slots alongside the recent
+    // working window.
+    let clustered = stratify_boot_memories(visible_long, visible, limit, None);
     let results: Vec<crate::models::Memory> = clustered.iter().map(|c| c.memory.clone()).collect();
 
     // v0.8.0 #1709 §2.5 T2 — route session_start rows through the shared
@@ -175,6 +184,35 @@ pub fn handle_session_start(
 
     // Auto-prepend namespace standard (after LLM summary, separate field)
     super::namespace_standard::inject_namespace_standard(conn, namespace, caller, &mut response);
+
+    // #10830 (`NHI-P1-1`) — stratified boot slots: active Persona (lifecycle-
+    // and visibility-checked) plus open `action_frontier` and `open_checkpoints`
+    // in the scoped namespace.
+    let effective_ns = namespace.unwrap_or(crate::DEFAULT_NAMESPACE);
+    if let Some(c) = caller
+        && let Ok(Some(persona)) =
+            ai_memory_engine::persona::get_latest_persona(conn, c, effective_ns)
+        && let Ok(Some(pmem)) = db::get_any(conn, &persona.id)
+        && pmem.lifecycle_state.is_recall_visible()
+        && crate::visibility::is_readable_on_query(&pmem, caller, Some(pmem.namespace.as_str()))
+    {
+        response["persona"] = json!(persona);
+    }
+    if let Ok(frontier) = crate::actions::frontier(conn, effective_ns, BOOT_COORD_SLOT_CAP)
+        && !frontier.is_empty()
+    {
+        response[crate::boot_cluster::BOOT_SLOT_ACTION_FRONTIER] = json!(frontier);
+    }
+    if let Ok(checkpoints) = crate::checkpoints::query(
+        conn,
+        effective_ns,
+        None,
+        Some(crate::models::CheckpointState::Pending),
+        BOOT_COORD_SLOT_CAP,
+    ) && !checkpoints.is_empty()
+    {
+        response["open_checkpoints"] = json!(checkpoints);
+    }
 
     Ok(response)
 }

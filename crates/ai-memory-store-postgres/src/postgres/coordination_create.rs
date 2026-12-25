@@ -146,19 +146,35 @@ impl PostgresStore {
             });
         }
         if edge_type != ai_memory_core::models::EdgeType::Sibling {
-            // Does `to_action` already reach `from_action` via non-sibling arcs?
-            // If so, `from_action -> to_action` would close a cycle.
+            // #10830 (`DIST-P1-1`) — normalize dependency direction across
+            // `requires`/`gated_by` (from waits on to) vs `blocks`/`unlocks`
+            // (to waits on from), matching the frontier query and sqlite twin.
+            let (new_waiter, new_prereq) = match edge_type {
+                EdgeType::Requires | EdgeType::GatedBy => (from_action, to_action),
+                EdgeType::Blocks | EdgeType::Unlocks => (to_action, from_action),
+                EdgeType::Sibling => unreachable!("checked above"),
+            };
             let cycle: Option<i32> = sqlx::query_scalar(
                 "WITH RECURSIVE reach(node) AS ( \
                      SELECT $1::text \
                      UNION \
-                     SELECT e.to_action FROM action_edges e JOIN reach r ON e.from_action = r.node \
+                     SELECT CASE \
+                              WHEN e.edge_type IN ($4, $5) THEN e.to_action \
+                              ELSE e.from_action \
+                            END \
+                     FROM action_edges e \
+                     JOIN reach r ON r.node = CASE \
+                              WHEN e.edge_type IN ($4, $5) THEN e.from_action \
+                              ELSE e.to_action \
+                            END \
                      WHERE e.edge_type <> $3) \
                  SELECT 1 FROM reach WHERE node = $2 LIMIT 1",
             )
-            .bind(to_action)
-            .bind(from_action)
+            .bind(new_prereq)
+            .bind(new_waiter)
             .bind(ai_memory_core::models::EdgeType::Sibling.as_str())
+            .bind(ai_memory_core::models::EdgeType::Requires.as_str())
+            .bind(ai_memory_core::models::EdgeType::GatedBy.as_str())
             .fetch_optional(&mut **tx)
             .await
             .map_err(|e| to_store_err("action_add_edge cycle-check", e))?;

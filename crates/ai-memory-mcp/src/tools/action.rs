@@ -193,17 +193,9 @@ pub fn handle_action_transition(
             Err(crate::actions::illegal_transition_detail(from, to))
         }
         crate::actions::TransitionOutcome::Updated(a) => {
-            // #1722 — coordination observability: best-effort audit row for
-            // the transition, attributed to the claiming agent (`claimed_by`,
-            // "" when none was supplied). Identity = action id / target state
-            // / claimer.
-            let actor = claimed_by.as_deref().unwrap_or_default();
-            crate::coordination_audit::emit(
-                conn,
-                crate::coordination_audit::ACTION_TRANSITION,
-                actor,
-                &[id, to_name, actor],
-            );
+            // #10830 (`S3-P1-2`): `ACTION_TRANSITION` audit row is emitted
+            // atomically inside `actions::transition`'s transaction.
+            let _ = to_name;
             Ok(json!({
                 "action": serde_json::to_value(&a).map_err(|e| e.to_string())?,
             }))

@@ -27,16 +27,12 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
-/// Cadence between lease sweeps. Hourly — leases are short-lived
-/// (seconds-to-minutes TTLs), so a daily cadence would leave reclaimable
-/// rows lying around far longer than their lifetime. Operators that want a
-/// shorter cadence (testing, disaster-recovery exercises) call [`spawn`]
-/// with an override. Sourced from the substrate-wide `SECS_PER_HOUR` SSOT
-/// (`src/lib.rs`) so the canonical time-window magnitudes are pinned in one
-/// place and the vendor-literals gate's SECS_PER_* drift-block recipe applies
-/// here automatically.
+/// Cadence between lease sweeps (`#10830` `DIST-P1-4`). Shortened from
+/// 1 hour (`SECS_PER_HOUR`) to 1 minute (`SECS_PER_MINUTE`) so expired leases
+/// and stranded `claimed` actions are reclaimed and broadcast within ~60s
+/// rather than sitting stranded for up to an hour.
 #[allow(clippy::cast_sign_loss)]
-pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(crate::SECS_PER_HOUR as u64);
+pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(crate::SECS_PER_MINUTE as u64);
 
 /// Trait wrapping the daemon's `(Connection, ...)` tuple so the sweep is
 /// testable without depending on the full daemon state shape. The concrete
@@ -44,6 +40,16 @@ pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(crate::SECS_PER_HOUR 
 /// bool)` tuple) implements this via the blanket impl below.
 pub trait LeaseSweepAdapter {
     fn run_lease_sweep(&self, now_unix: i64) -> anyhow::Result<usize>;
+
+    /// `#10830` (`DIST-P1-4`) — sweep expired leases and also return the
+    /// `#2419`-requeued `(action_id, namespace)` entries so the caller can
+    /// broadcast signed `ActionTransitionOp` (`Claimed -> Pending`) ops.
+    fn run_lease_sweep_requeued(
+        &self,
+        now_unix: i64,
+    ) -> anyhow::Result<(usize, Vec<crate::store::sal_workflows::RequeuedLeaseAction>)> {
+        Ok((self.run_lease_sweep(now_unix)?, Vec::new()))
+    }
 }
 
 impl LeaseSweepAdapter
@@ -57,28 +63,63 @@ impl LeaseSweepAdapter
     fn run_lease_sweep(&self, now_unix: i64) -> anyhow::Result<usize> {
         crate::actions::sweep_expired_leases_audited(&self.0, now_unix).map_err(anyhow::Error::from)
     }
+
+    fn run_lease_sweep_requeued(
+        &self,
+        now_unix: i64,
+    ) -> anyhow::Result<(usize, Vec<crate::store::sal_workflows::RequeuedLeaseAction>)> {
+        crate::actions::sweep_expired_leases_audited_requeued(&self.0, now_unix)
+            .map_err(anyhow::Error::from)
+    }
 }
 
-/// Spawn the hourly lease-reclaim loop. Returns a [`JoinHandle`] the caller
-/// aborts on shutdown.
-///
-/// The state lock is held only for the duration of each pass.
+/// Spawn the lease-reclaim loop without a requeue callback. Returns a
+/// [`JoinHandle`] the caller aborts on shutdown.
 #[must_use]
 pub fn spawn<T>(state: Arc<Mutex<T>>, interval: Duration) -> JoinHandle<()>
 where
     T: LeaseSweepAdapter + Send + 'static,
 {
+    spawn_with_on_requeue(state, interval, |_requeued, _now| async {})
+}
+
+/// `#10830` (`DIST-P1-4`) — spawn the lease-reclaim loop with an async
+/// callback invoked after releasing the DB lock whenever `#2419` requeued
+/// stranded `claimed` actions back to `pending` (used by `bootstrap_serve` to
+/// broadcast signed `ActionTransitionOp` updates to federation peers).
+#[must_use]
+pub fn spawn_with_on_requeue<T, F, Fut>(
+    state: Arc<Mutex<T>>,
+    interval: Duration,
+    on_requeue: F,
+) -> JoinHandle<()>
+where
+    T: LeaseSweepAdapter + Send + 'static,
+    F: Fn(Vec<crate::store::sal_workflows::RequeuedLeaseAction>, i64) -> Fut
+        + Send
+        + Sync
+        + 'static,
+    Fut: std::future::Future<Output = ()> + Send,
+{
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(interval).await;
             let now_unix = chrono::Utc::now().timestamp();
-            let lock = state.lock().await;
-            match lock.run_lease_sweep(now_unix) {
-                Ok(0) => {}
-                Ok(n) => tracing::info!(
-                    target: crate::actions::LEASE_SWEEP_TRACE_TARGET,
-                    "lease sweep reclaimed {n} expired lease(s)"
-                ),
+            let sweep_res = {
+                let lock = state.lock().await;
+                lock.run_lease_sweep_requeued(now_unix)
+            };
+            match sweep_res {
+                Ok((0, _)) => {}
+                Ok((n, requeued)) => {
+                    tracing::info!(
+                        target: crate::actions::LEASE_SWEEP_TRACE_TARGET,
+                        "lease sweep reclaimed {n} expired lease(s)"
+                    );
+                    if !requeued.is_empty() {
+                        on_requeue(requeued, now_unix).await;
+                    }
+                }
                 Err(e) => tracing::warn!(
                     target: crate::actions::LEASE_SWEEP_TRACE_TARGET,
                     "lease sweep failed: {e}"
@@ -181,12 +222,12 @@ mod tests {
     }
 
     /// Default-const sanity: the cadence resolves to the documented value so a
-    /// drift in the `SECS_PER_HOUR` SSOT trips here.
+    /// drift in the `SECS_PER_MINUTE` SSOT trips here (`#10830` `DIST-P1-4`).
     #[test]
     fn tunable_defaults_are_documented_values() {
         assert_eq!(
             DEFAULT_INTERVAL,
-            Duration::from_secs(crate::SECS_PER_HOUR as u64)
+            Duration::from_secs(crate::SECS_PER_MINUTE as u64)
         );
     }
 

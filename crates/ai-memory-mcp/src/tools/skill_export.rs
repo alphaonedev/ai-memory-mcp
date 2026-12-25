@@ -558,7 +558,13 @@ fn export_in_root(
         timestamp: chrono::Utc::now().to_rfc3339(),
         ..SignedEvent::default()
     };
-    let _ = append_signed_event(conn, &event);
+    // #10830 (`S3-P1-2`) — fail-closed audit append (never swallow).
+    append_signed_event(conn, &event).map_err(|e| {
+        SkillExportFailure::Refused(crate::error_text::mcp_foreign_err(
+            "skill_export audit append",
+            e,
+        ))
+    })?;
 
     let digest_hex: String = skill.digest.iter().map(|b| format!("{b:02x}")).collect();
 

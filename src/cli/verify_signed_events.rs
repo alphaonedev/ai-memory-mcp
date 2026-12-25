@@ -62,18 +62,36 @@ use crate::signed_events::{LegacyCutoffMint, LegacyCutoffMinted, SignatureFailur
 /// Shared `.context` label for the chain-report write paths (#1558 batch 6).
 const CTX_WRITE_CHAIN_REPORT: &str = "write chain report";
 
+/// Output format for `ai-memory verify-signed-events-chain` (`#10830` `SRE-P1-1`).
+///
+/// Enforced at CLI parse time via `clap::ValueEnum` so typo'd formats fail
+/// loudly instead of silently falling back to `text` (CBC-02 / CBC-06).
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VerifyOutputFormat {
+    /// One-line human-readable report on stdout.
+    #[default]
+    Text,
+    /// Structured JSON report on stdout.
+    Json,
+}
+
 /// Arguments for `ai-memory verify-signed-events-chain`.
 #[derive(clap::Args, Debug, Default)]
 pub struct VerifySignedEventsChainArgs {
     /// Lower-bound sequence (exclusive). Rows with
     /// `sequence > since` are walked; rows at or below `since` are
     /// trusted as previously-verified. Default 0 (walk every row).
-    #[arg(long, value_name = "SEQUENCE", default_value_t = 0)]
+    #[arg(
+        long,
+        value_name = "SEQUENCE",
+        default_value_t = 0,
+        value_parser = clap::value_parser!(i64).range(0..)
+    )]
     pub since: i64,
 
     /// Output format: `text` (default) or `json`.
-    #[arg(long, value_name = "FORMAT", default_value = "text")]
-    pub format: String,
+    #[arg(long, value_enum, value_name = "FORMAT", default_value_t = VerifyOutputFormat::Text)]
+    pub format: VerifyOutputFormat,
 
     /// #10074 — the daemon verifying key (base64 Ed25519) to verify daemon
     /// signatures against; falls back to `AI_MEMORY_AUDIT_PUBKEY`, then the
@@ -297,16 +315,21 @@ pub fn run(
     audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
     out: &mut CliOutput<'_>,
 ) -> Result<i32> {
-    let conn =
-        crate::db::open(db_path).with_context(|| format!("open db at {}", db_path.display()))?;
+    if args.since < 0 {
+        anyhow::bail!("--since must be non-negative, got {}", args.since);
+    }
     if args.mint_legacy_cutoff {
+        let conn = crate::db::open(db_path)
+            .with_context(|| format!("open db at {}", db_path.display()))?;
         let minted = crate::signed_events::mint_legacy_cutoff(&conn)
             .context("mint legacy cutoff over signed_events")?;
         return render_mint(minted, out);
     }
-    if args.since < 0 {
-        anyhow::bail!("--since must be non-negative, got {}", args.since);
-    }
+    // #10830 (SRE-P1-1) — open read-only via `open_existing_read_only` so a
+    // typo'd or missing `--db` path fails closed instead of creating an empty
+    // SQLite database and exiting 0 OK.
+    let conn = crate::db::open_existing_read_only(db_path)
+        .with_context(|| format!("open existing db read-only at {}", db_path.display()))?;
     let since = if args.since > 0 {
         Some(args.since)
     } else {
@@ -347,8 +370,8 @@ pub fn run(
     let clean = holds && report.signature_failures.is_empty() && off_table_clean;
     let fully_verified = clean && report.rows_positively_verified == report.rows_checked;
 
-    match args.format.as_str() {
-        "json" => {
+    match args.format {
+        VerifyOutputFormat::Json => {
             let wire = ChainVerifyReportJson {
                 rows_checked: report.rows_checked,
                 chain_break: report.chain_break,
@@ -386,7 +409,7 @@ pub fn run(
             let json = serde_json::to_string_pretty(&wire).context("serialize chain report")?;
             writeln!(out.stdout, "{json}").context(CTX_WRITE_CHAIN_REPORT)?;
         }
-        _ => {
+        VerifyOutputFormat::Text => {
             // text — one-line summary on stdout.
             if clean {
                 writeln!(
@@ -499,7 +522,7 @@ mod tests {
         let (_dir, path) = temp_db();
         let args = VerifySignedEventsChainArgs {
             since: 0,
-            format: "json".to_string(),
+            format: VerifyOutputFormat::Json,
             ..VerifySignedEventsChainArgs::default()
         };
         let mut buf_out = Vec::<u8>::new();
@@ -524,7 +547,7 @@ mod tests {
         }
         let args = VerifySignedEventsChainArgs {
             since: 0,
-            format: "text".to_string(),
+            format: VerifyOutputFormat::Text,
             ..VerifySignedEventsChainArgs::default()
         };
         let mut buf_out = Vec::<u8>::new();
@@ -566,7 +589,7 @@ mod tests {
         }
         let args = VerifySignedEventsChainArgs {
             since: 1,
-            format: "json".to_string(),
+            format: VerifyOutputFormat::Json,
             ..VerifySignedEventsChainArgs::default()
         };
         let mut buf_out = Vec::<u8>::new();
@@ -609,7 +632,7 @@ mod tests {
         }
         let args = VerifySignedEventsChainArgs {
             since: 0,
-            format: "text".to_string(),
+            format: VerifyOutputFormat::Text,
             ..VerifySignedEventsChainArgs::default()
         };
         let mut buf_out = Vec::<u8>::new();
@@ -650,7 +673,7 @@ mod tests {
         }
         let args = VerifySignedEventsChainArgs {
             since: 0,
-            format: "json".to_string(),
+            format: VerifyOutputFormat::Json,
             ..VerifySignedEventsChainArgs::default()
         };
         let mut buf_out = Vec::<u8>::new();
@@ -665,23 +688,55 @@ mod tests {
     }
 
     #[test]
-    fn default_format_falls_back_to_text() {
-        // The `_ =>` arm at line 99 fires for any non-`json` value —
-        // including an empty string, "yaml", or the actual default
-        // "text". Confirms the default-arm dispatch.
-        let (_dir, path) = temp_db();
-        let args = VerifySignedEventsChainArgs {
-            since: 0,
-            format: "yaml-unrecognised".to_string(),
-            ..VerifySignedEventsChainArgs::default()
-        };
+    fn sre_p1_1_refuses_missing_db_invalid_format_and_negative_since() {
+        use clap::Parser as _;
+
+        #[derive(clap::Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            args: VerifySignedEventsChainArgs,
+        }
+
+        // 1. Typo'd / missing DB path MUST fail closed without creating a file.
+        let dir = tempfile::Builder::new()
+            .prefix("vse-missing-")
+            .tempdir()
+            .expect("tempdir");
+        let missing = dir.path().join("does-not-exist.db");
         let mut buf_out = Vec::<u8>::new();
         let mut buf_err = Vec::<u8>::new();
         let mut out = CliOutput::from_std(&mut buf_out, &mut buf_err);
-        let code = run(&path, &args, None, &mut out).expect("run");
-        assert_eq!(code, 0);
-        let s = String::from_utf8(buf_out).expect("utf-8");
-        assert!(s.contains("OK"), "must hit text branch; got: {s}");
+        let err = run(
+            &missing,
+            &VerifySignedEventsChainArgs::default(),
+            None,
+            &mut out,
+        )
+        .expect_err("missing db must refuse");
+        assert!(
+            !missing.exists(),
+            "missing db must never be created by verify-signed-events-chain"
+        );
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(crate::storage::MISSING_DATABASE_REFUSAL),
+            "expected missing-database refusal, got: {msg}"
+        );
+
+        // 2. Unrecognized `--format` is rejected at clap parse time.
+        assert!(
+            Wrapper::try_parse_from(["verify", "--format", "yaml-unrecognised"]).is_err(),
+            "clap ValueEnum must reject invalid --format"
+        );
+        let parsed_json =
+            Wrapper::try_parse_from(["verify", "--format", "json"]).expect("parse json");
+        assert_eq!(parsed_json.args.format, VerifyOutputFormat::Json);
+
+        // 3. Negative `--since` is rejected at clap parse time.
+        assert!(
+            Wrapper::try_parse_from(["verify", "--since=-1"]).is_err(),
+            "clap value_parser must reject negative --since"
+        );
     }
 
     #[test]
@@ -714,7 +769,7 @@ mod tests {
         // JSON format carries structured signature_failure_details alongside signature_failures.
         let json_args = VerifySignedEventsChainArgs {
             since: 0,
-            format: "json".to_string(),
+            format: VerifyOutputFormat::Json,
             ..VerifySignedEventsChainArgs::default()
         };
         let mut buf_out = Vec::<u8>::new();
@@ -740,7 +795,7 @@ mod tests {
         // Text format prints DETAIL line and neutralizes embedded newlines (CWE-117).
         let text_args = VerifySignedEventsChainArgs {
             since: 0,
-            format: "text".to_string(),
+            format: VerifyOutputFormat::Text,
             ..VerifySignedEventsChainArgs::default()
         };
         let mut text_out = Vec::<u8>::new();

@@ -50,6 +50,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
+use ai_memory_core::models::crdt_field_clock::temporal_cmp;
 use chrono::{DateTime, Utc};
 
 /// v1.0.0 #2718 / CB-14 (B-5) — the maximum a peer timestamp may LEAD the
@@ -157,7 +158,7 @@ pub(crate) fn validate_pull_cursor_at(
         return Err("exceeds now + skew (far-future cursor poison)");
     }
     if let Some(cur) = current_since
-        && candidate <= cur
+        && temporal_cmp(candidate, cur).is_le()
     {
         return Err("not strictly greater than current cursor");
     }
@@ -295,10 +296,14 @@ impl PullCursorTracker {
         let Some(ts) = ts else {
             return RowAdmission::Rejected;
         };
-        if self.max_delivered.as_deref().is_none_or(|m| ts > m) {
+        if self
+            .max_delivered
+            .as_deref()
+            .is_none_or(|m| temporal_cmp(ts, m).is_gt())
+        {
             self.max_delivered = Some(ts.to_string());
         }
-        if dt > self.admit_ceiling || ts > self.admit_ceiling_str.as_str() {
+        if dt > self.admit_ceiling || temporal_cmp(ts, self.admit_ceiling_str.as_str()).is_gt() {
             if self.seq_mode {
                 // decision: apply over defer because the sequence cursor never
                 // reads a row timestamp, so the row cannot poison it, and a
@@ -353,7 +358,11 @@ impl PullCursorTracker {
     }
 
     fn block(&mut self, ts: &str) {
-        if self.min_blocker.as_deref().is_none_or(|b| ts < b) {
+        if self
+            .min_blocker
+            .as_deref()
+            .is_none_or(|b| temporal_cmp(ts, b).is_lt())
+        {
             self.min_blocker = Some(ts.to_string());
         }
     }
@@ -426,13 +435,17 @@ impl PullCursorTracker {
 
     fn accept(&self, candidate: &str) -> Result<(), &'static str> {
         validate_pull_cursor_at(candidate, self.current.as_deref(), self.now)?;
+        // #8743: enforce BOTH the chronological ceiling (`dt > self.now`) AND
+        // the lexical ceiling (`candidate > self.cursor_ceiling`) so a `+05:00`
+        // offset string whose text sorts past `now` cannot poison a SQLite
+        // lexical `WHERE updated_at > ?` query.
         if parse_ts(candidate).is_none_or(|dt| dt > self.now)
             || candidate > self.cursor_ceiling.as_str()
         {
             return Err("ahead of this node's clock (#8743 cursor ceiling)");
         }
         if let Some(blocker) = self.min_blocker.as_deref()
-            && candidate >= blocker
+            && temporal_cmp(candidate, blocker).is_ge()
         {
             return Err("at or past a delivered row that was not applied (#8743)");
         }
@@ -461,7 +474,7 @@ impl PullCursorTracker {
                 && self
                     .max_delivered
                     .as_deref()
-                    .is_some_and(|m| candidate >= m);
+                    .is_some_and(|m| temporal_cmp(candidate, m).is_ge());
             const M_PULL_05: &str =
                 "pull: refusing peer-advertised next_since cursor (#2718/#8743)";
             match self.accept(candidate).and_then(|()| {
@@ -486,10 +499,10 @@ impl PullCursorTracker {
                         || self
                             .max_delivered
                             .as_deref()
-                            .is_some_and(|m| ts.as_str() < m)
+                            .is_some_and(|m| temporal_cmp(ts.as_str(), m).is_lt())
                 })
                 .filter(|ts| self.accept(ts).is_ok())
-                .max()
+                .max_by(|a, b| temporal_cmp(a.as_str(), b.as_str()))
                 .cloned();
         }
         self.outcome.held = advance.is_none() && page_full;
@@ -578,7 +591,17 @@ pub fn apply_sync_cycle_window(
         // #2715 (CB-11 / B-4) / #10830 (SEC-P0-3) — per-write content
         // attestation + attribution enforcement against `peer_key`.
         let mut to_insert = mem.clone();
-        crate::inbound_attest::sanitize_inbound_pull_memory(&mut to_insert);
+        if let Err(refusal) = crate::inbound_attest::sanitize_inbound_pull_memory(&mut to_insert) {
+            const M_CUR_SCREEN: &str = "federation pull cursor: inbound memory refused by secret screen residual check (#10830 SEC-P1-1)";
+            tracing::warn!(target: crate::wire_consts::ATTESTATION_TRACE_TARGET, memory_id = %mem.id, refusal = %refusal, "{M_CUR_SCREEN}");
+            tracker.refused(
+                peer_key,
+                &mem.id,
+                Some(&mem.updated_at),
+                RefusalReason::InvalidMemory,
+            );
+            continue;
+        }
         let author_bound_key =
             crate::identity::attest::presented_attestation_author_needing_bound_key(
                 &to_insert, None,
@@ -595,6 +618,11 @@ pub fn apply_sync_cycle_window(
             &attest_cfg,
             author_bound_key.as_ref(),
         ) {
+            // #10830 (`STD2-NHI-P1-7`) — pull-path reputation enforcement.
+            crate::peer_reputation::global_peer_reputation().record_violation(
+                peer_key,
+                crate::peer_reputation::ViolationKind::ForgedSignature,
+            );
             tracker.refused(
                 peer_key,
                 &mem.id,
@@ -622,6 +650,26 @@ pub fn apply_sync_cycle_window(
             pull_is_admin,
             crate::config::ResolvedTtl::default().ttl_for_tier(&crate::models::Tier::Mid),
         );
+        // #10830 (`STD2-NHI-P1-7`) — pull-path peer reputation + SwarmGuard.
+        if to_insert.lifecycle_state == crate::models::LifecycleState::Quarantined {
+            crate::peer_reputation::global_peer_reputation().record_violation(
+                peer_key,
+                crate::peer_reputation::ViolationKind::UnattributedQuarantine,
+            );
+        }
+        crate::peer_reputation::apply_peer_reputation_quarantine(&mut to_insert, Some(peer_key));
+        let guard_tokens =
+            crate::swarm_guard::estimate_tokens(to_insert.title.len() + to_insert.content.len());
+        let mut guard_probe = match crate::swarm_guard::global_guard()
+            .acquire_write_probe(&to_insert.namespace)
+        {
+            Ok(probe) => probe,
+            Err(snap) => {
+                tracing::warn!(peer_id = %peer_key, memory_id = %to_insert.id, namespace = %to_insert.namespace, reason = ?snap.reason, "sync-daemon pull: SwarmGuard tripped; deferring pull row");
+                tracker.deferred(&mem.updated_at, &mem.id);
+                continue;
+            }
+        };
         // #10646 G-05 — pre-apply inbound ancestor taint guard (sync-daemon pull).
         let inline_parents = crate::inbound_taint::collect_inline_parent_ids(&to_insert, &[]);
         let inbound_taint_root = match crate::inbound_taint::find_contaminated_ancestor_sqlite(
@@ -643,6 +691,12 @@ pub fn apply_sync_cycle_window(
         // the cursor; transient apply errors hold the cursor below the row.
         match crate::db::insert_if_newer(conn, &to_insert) {
             Ok(actual_id) => {
+                guard_probe.disarm();
+                if let Some(snap) = crate::swarm_guard::global_guard()
+                    .record_write(&to_insert.namespace, guard_tokens)
+                {
+                    crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(conn, &snap);
+                }
                 if let Some(root) = inbound_taint_root.as_deref()
                     && let Err(e) = crate::inbound_taint::stamp_inbound_contaminated_sqlite(
                         conn, &actual_id, root,
@@ -1191,5 +1245,32 @@ mod tests {
         let o2 = t2.outcome();
         assert_eq!(o2.deferred, 1);
         assert!(o2.refused.is_empty());
+    }
+
+    #[test]
+    fn dist_p1_5_pull_cursor_uses_temporal_cmp_across_fractional_and_offsets() {
+        let peer = "peer-dist-p1-5";
+        let base_now = chrono::DateTime::parse_from_rfc3339("2026-06-01T13:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let prev = "2026-06-01T10:00:00Z";
+        let later_frac = "2026-06-01T10:00:00.500Z";
+        let later_offset = "2026-06-01T12:00:01+02:00"; // == 10:00:01Z
+        let mut tracker =
+            PullCursorTracker::new_at(Some(prev.to_string()), SYNC_SINCE_DEFAULT_LIMIT, base_now);
+        assert_eq!(
+            tracker.admit(Some(later_frac), peer, "m-frac"),
+            RowAdmission::Admit
+        );
+        tracker.applied(later_frac, "m-frac");
+        assert_eq!(
+            tracker.admit(Some(later_offset), peer, "m-off"),
+            RowAdmission::Admit
+        );
+        tracker.applied(later_offset, "m-off");
+        // Even though `'Z' > '.'` and `'Z' > '+'` lexically, temporal_cmp must
+        // advance the cursor from `10:00:00Z` to `12:00:01+02:00` (10:00:01Z).
+        let adv = tracker.resolve(Some(later_offset), 2, peer);
+        assert_eq!(adv.as_deref(), Some(later_offset));
     }
 }

@@ -673,7 +673,7 @@ async fn phase2_with_vector_index_recall_hybrid_covers_allowlist_unfiltered_and_
         .expect("update_embedding");
 
     // SharedVectorIndex(None) falls back to linear scan cleanly.
-    let none_vi: SharedVectorIndex = Arc::new(Mutex::new(None));
+    let none_vi: SharedVectorIndex = Arc::new(tokio::sync::RwLock::new(None));
     let none_store = SqliteStore::open(tmp.path())
         .expect("reopen")
         .with_vector_index(none_vi);
@@ -691,7 +691,7 @@ async fn phase2_with_vector_index_recall_hybrid_covers_allowlist_unfiltered_and_
 
     // SharedVectorIndex(Some(idx)) with namespace allowlist + unfiltered + bypass.
     let idx = crate::hnsw::VectorIndex::build(vec![(id.clone(), emb.clone())]);
-    let some_vi: SharedVectorIndex = Arc::new(Mutex::new(Some(Box::new(idx))));
+    let some_vi: SharedVectorIndex = Arc::new(tokio::sync::RwLock::new(Some(Box::new(idx))));
     let wired = SqliteStore::open(tmp.path())
         .expect("reopen wired")
         .with_vector_index(some_vi);

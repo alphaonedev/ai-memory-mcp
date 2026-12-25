@@ -52,11 +52,23 @@ impl PostgresStore {
             let _ = tx.rollback().await;
             return Ok(false);
         }
+        // `#10830` (`SEC-P1-7`) — preserve inbound contamination on release:
+        // `Quarantined` with `metadata.contamination` transitions to
+        // `Contaminated`, never `Open`.
+        let target_state = if persisted
+            .metadata
+            .get(ai_memory_core::models::vocab::CONTAMINATION_METADATA_KEY)
+            .is_some_and(|v| !v.is_null())
+        {
+            LifecycleState::Contaminated
+        } else {
+            LifecycleState::Open
+        };
         let released = sqlx::query(
             "UPDATE memories SET lifecycle_state = $1, updated_at = NOW(), version = version + 1 \
              WHERE id = $2 AND lifecycle_state = $3",
         )
-        .bind(LifecycleState::Open.as_str())
+        .bind(target_state.as_str())
         .bind(id)
         .bind(LifecycleState::Quarantined.as_str())
         .execute(&mut *tx)

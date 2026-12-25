@@ -63,12 +63,11 @@ impl PostgresStore {
                 Some(new_version) => return Ok(new_version),
                 None => {
                     // 0 rows: row vanished or version drifted.
-                    let observed: Option<(i64,)> =
-                        sqlx::query_as("SELECT version FROM memories WHERE id = $1")
-                            .bind(id)
-                            .fetch_optional(&self.pool)
-                            .await
-                            .map_err(|e| to_store_err("re-read version on conflict", e))?;
+                    let observed: Option<(i64,)> = sqlx::query_as(SQL_SELECT_MEMORY_VERSION_BY_ID)
+                        .bind(id)
+                        .fetch_optional(&self.pool)
+                        .await
+                        .map_err(|e| to_store_err("re-read version on conflict", e))?;
                     let Some((cur,)) = observed else {
                         return Err(StoreError::NotFound { id: id.to_string() });
                     };
@@ -107,10 +106,15 @@ impl PostgresStore {
         // Wave-2 B8 — sqlite `dequarantine` gates; this inner is reached
         // from the trait method AND from other pg callers (ERRORS-09).
         self.gate_record_stop().await?;
-        // #9150 — lift only a row whose stored attest level is
-        // `agent_attested` (sqlite twin: `crate::storage::dequarantine`).
+        // #9150 / #10830 (`SEC-P1-7`) — lift only a row whose stored attest
+        // level is `agent_attested` (sqlite twin: `crate::storage::dequarantine`),
+        // and transition `Quarantined -> Contaminated` whenever
+        // `metadata.contamination` is stamped.
         let res = sqlx::query(
-            "UPDATE memories SET lifecycle_state = $1, updated_at = NOW(), version = version + 1 \
+            "UPDATE memories SET lifecycle_state = CASE \
+             WHEN jsonb_typeof(metadata) = 'object' AND metadata ? $6 \
+                  AND metadata->$6 IS DISTINCT FROM 'null'::jsonb THEN $7 \
+             ELSE $1 END, updated_at = NOW(), version = version + 1 \
              WHERE id = $2 AND lifecycle_state = $3 AND metadata->>$4 = $5",
         )
         .bind(ai_memory_core::models::LifecycleState::Open.as_str())
@@ -118,6 +122,8 @@ impl PostgresStore {
         .bind(ai_memory_core::models::LifecycleState::Quarantined.as_str())
         .bind(ai_memory_core::models::field_names::ATTEST_LEVEL)
         .bind(ai_memory_security::identity::verify::AttestLevel::AgentAttested.as_str())
+        .bind(ai_memory_core::models::vocab::CONTAMINATION_METADATA_KEY)
+        .bind(ai_memory_core::models::LifecycleState::Contaminated.as_str())
         .execute(&self.pool)
         .await
         .map_err(|e| to_store_err("dequarantine", e))?;
@@ -137,33 +143,60 @@ impl PostgresStore {
     ) -> StoreResult<Option<i64>> {
         // Wave-2 B8 — inner CAS attempt of If-Match update (ERRORS-09).
         self.gate_record_stop().await?;
-        // #3152 — captured before the binds below move `patch` (Copy).
-        let lifecycle_target = patch.lifecycle_state;
-        // Pre-read the current version so a CONFLICT carries the
-        // observed-current value in the typed error; the UPDATE re-asserts
-        // that VERSION (the $11 bind) — it carries no ownership predicate.
-        // Ownership is held instead by the in-tx gate's row lock (#3953).
-        // #1451 (SEC, HIGH) — fetch the governance-relevant columns
-        // alongside `version` so the pre-write hook can evaluate the
-        // POST-MERGE row before the UPDATE (parity with the SQLite
-        // backend and the insert/supersede PG paths).
-        // #1725 — the prior-content archive + the in-place UPDATE run in
-        // ONE transaction so a version-conflict UPDATE (0 rows) rolls the
-        // archive snapshot back, leaving no orphan archived_memories row.
-        // `content` is fetched so the content-change detection matches the
-        // sqlite path byte-for-byte (a metadata-only patch must not
-        // archive).
         let mut tx = self
             .pool
             .begin()
             .await
             .map_err(|e| to_store_err("begin update tx", e))?;
+        let outcome = self
+            .update_with_expected_version_in_tx(&mut tx, ctx, id, patch, expected_version)
+            .await?;
+        match outcome {
+            Some((ver, anchor)) => {
+                pg_commit_and_emit(tx, anchor)
+                    .await
+                    .map_err(|e| to_store_err("commit update tx", e))?;
+                Ok(Some(ver))
+            }
+            None => {
+                tx.rollback()
+                    .await
+                    .map_err(|e| to_store_err("rollback update tx", e))?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// #10830 (`DATA-P1-4`) — transaction-bound twin of
+    /// [`Self::update_with_expected_version_once`]. Allows callers such as
+    /// `undo_in_place_edit_inner` to fuse the in-place update and its
+    /// `signed_events` audit append into ONE atomic PostgreSQL transaction.
+    /// Returns `Ok(Some((after_version, pending_anchor)))` when updated (caller
+    /// commits `tx` via `pg_commit_and_emit`), or `Ok(None)` when the
+    /// version-guarded UPDATE matched 0 rows (caller rolls back `tx`).
+    #[allow(clippy::too_many_lines)]
+    pub(super) async fn update_with_expected_version_in_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        ctx: &CallerContext,
+        id: &str,
+        patch: UpdatePatch,
+        expected_version: Option<i64>,
+    ) -> StoreResult<
+        Option<(
+            i64,
+            ai_memory_security::governance::audit::PendingAuditAnchor,
+        )>,
+    > {
+        self.gate_record_stop_on(&mut *tx).await?;
+        // #3152 — captured before the binds below move `patch` (Copy).
+        let lifecycle_target = patch.lifecycle_state;
         // #1628 — caller-owns write gate, mirroring the trait `update`
         // (#1412); admin paths skip via `ctx.bypass_visibility`. #3953 — on
         // the write tx, BEFORE the version pre-read: its `FOR UPDATE` holds
         // the row to commit, so no re-own can land between gate and UPDATE.
         Self::assert_caller_owns_for_mutation_on(
-            &mut *tx,
+            &mut **tx,
             ctx,
             id,
             "update",
@@ -180,7 +213,7 @@ impl PostgresStore {
              FROM memories WHERE id = $1 FOR UPDATE",
         )
         .bind(id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(|e| to_store_err("read memories row for update gate", e))?;
         let Some(row) = current_row else {
@@ -270,10 +303,64 @@ impl PostgresStore {
             });
         }
 
-        // #1725 — compute the content-change flag BEFORE the governance
-        // `governed` builder below moves `cur_title`. Mirrors the sqlite
-        // `content_changed` (title OR content differs); a metadata / tag /
-        // priority patch leaves both untouched and so archives nothing.
+        let mut patch = patch;
+        // #2060 — TRACT covenant clause 2: authorship-immutability gate,
+        // postgres twin of the sqlite `update_with_expected_version` check.
+        // `leaf_agent_id` reflects the row's PRE-update authorship;
+        // `patch.metadata` is the caller's raw, unmerged patch. Runs FIRST
+        // (matching sqlite and `update_ops`) before screening, corroboration,
+        // attestation reconciliation, and governance.
+        consult_authorship_immutable_gate_pg(
+            leaf_agent_id.as_deref(),
+            patch.metadata.as_ref(),
+            &leaf_ns,
+        )?;
+
+        let existing_tier = Tier::from_str(&cur_tier).unwrap_or(Tier::Long);
+        let effective_tier = match (patch.tier.as_ref(), existing_tier) {
+            (Some(_), Tier::Long) => Tier::Long,
+            (Some(Tier::Short), Tier::Mid) => Tier::Mid,
+            (Some(req), _) => req.clone(),
+            (None, existing) => existing,
+        };
+
+        // STD2-P1-6 (#10830) — run origin-blind storage redaction on the
+        // post-merge candidate BEFORE computing `content_changed`,
+        // `STD2-NHI-P0-1` corroboration hashes, or `#3420` signed-attestation
+        // reconciliation so redacted writes never keep a stale signature or
+        // hash unredacted bytes into `corroboration`.
+        let pre_screen_candidate = Memory {
+            namespace: patch.namespace.clone().unwrap_or_else(|| cur_ns.clone()),
+            tier: effective_tier.clone(),
+            title: patch.title.clone().unwrap_or_else(|| cur_title.clone()),
+            content: patch.content.clone().unwrap_or_else(|| cur_content.clone()),
+            tags: patch.tags.clone().unwrap_or_else(|| cur_tags.clone()),
+            source_uri: patch.source_uri.clone().or_else(|| cur_source_uri.clone()),
+            memory_kind: ai_memory_core::models::MemoryKind::from_str(&cur_kind)
+                .unwrap_or_default(),
+            metadata: patch.metadata.clone().unwrap_or_else(|| cur_meta.clone()),
+            ..Memory::default()
+        };
+        if let Some(redacted) = screen_storage_memory(&pre_screen_candidate)? {
+            if patch.title.is_some() || redacted.title != cur_title {
+                patch.title = Some(redacted.title);
+            }
+            if patch.content.is_some() || redacted.content != cur_content {
+                patch.content = Some(redacted.content);
+            }
+            if patch.tags.is_some() || redacted.tags != cur_tags {
+                patch.tags = Some(redacted.tags);
+            }
+            if patch.metadata.is_some() || redacted.metadata != cur_meta {
+                patch.metadata = Some(redacted.metadata);
+            }
+            if patch.source_uri.is_some() || redacted.source_uri != cur_source_uri {
+                patch.source_uri = redacted.source_uri;
+            }
+        }
+
+        // #1725 — compute the content-change flag over the post-redaction
+        // patch BEFORE the governance `governed` builder moves `cur_title`.
         let content_changed = patch
             .title
             .as_deref()
@@ -287,12 +374,11 @@ impl PostgresStore {
         let patch_vu_canon =
             ai_memory_core::validate::canonical_valid_time_opt(patch.valid_until.as_deref());
         let valid_until_changed = patch_vu_canon.is_some() && patch_vu_canon != cur_vu_canon;
-        let mut patch = patch;
         // #10830 (`STD2-NHI-P0-1`) — bait-and-switch & metadata-TOCTOU
         // defense-in-depth inside the PG `FOR UPDATE` transaction:
         // * Any mutation to `title`, `content`, or canonicalized `valid_until`
         //   resets `metadata.corroboration` to `Asserted` bound to the new
-        //   content SHA-256 and version using `active_corroboration_config()`.
+        //   post-redaction content SHA-256 and version.
         // * On a non-substantive metadata update, unconditionally preserve
         //   `cur_meta.corroboration` while holding the row lock so concurrent
         //   corroborations cannot be clobbered by a stale pre-read.
@@ -337,18 +423,16 @@ impl PostgresStore {
         }
         if let Some(target_meta) = patch.metadata.as_mut() {
             ai_memory_security::identity::downgrade_loader_attest_on_caller_mutation(target_meta);
+            ai_memory_core::models::crdt_merge::preserve_or_strip_local_restored_at(
+                &cur_meta,
+                target_meta,
+            );
         }
 
         // #3420 / S3-P0-3 (#10830) — decide the attestation this row is ENTITLED
-        // to across ALL covered security-critical attributes BEFORE the
-        // governance builder consumes `cur_meta` / `cur_ns` / `cur_title`.
-        let existing_tier = Tier::from_str(&cur_tier).unwrap_or(Tier::Long);
-        let effective_tier = match (patch.tier.as_ref(), existing_tier) {
-            (Some(_), Tier::Long) => Tier::Long,
-            (Some(Tier::Short), Tier::Mid) => Tier::Mid,
-            (Some(req), _) => req.clone(),
-            (None, existing) => existing,
-        };
+        // to across ALL covered security-critical attributes (post-redaction
+        // and post-corroboration) BEFORE the governance builder consumes
+        // `cur_meta` / `cur_ns` / `cur_title`.
         let attest_post_merge = patch.metadata.clone().unwrap_or_else(|| cur_meta.clone());
         let after_tags = patch.tags.as_deref().unwrap_or(cur_tags.as_slice());
         let after_priority = patch.priority.unwrap_or(cur_priority);
@@ -423,36 +507,25 @@ impl PostgresStore {
                 lifecycle_state: after_lifecycle,
             },
         );
-        let attest_needs_reconcile =
-            ai_memory_security::identity::attest::apply_entitled_attestation(
-                &attest_post_merge,
-                &attest_entitled,
-            )
-            .is_some();
+        let attest_reconciled = ai_memory_security::identity::attest::apply_entitled_attestation(
+            &attest_post_merge,
+            &attest_entitled,
+        );
+        let attest_needs_reconcile = attest_reconciled.is_some();
         let attest_downgrade = attest_entitled.is_downgrade_from(&cur_meta);
 
         let governed = Memory {
             namespace: patch.namespace.clone().unwrap_or(cur_ns),
             tier: effective_tier,
-            title: patch.title.clone().unwrap_or(cur_title),
+            title: patch.title.clone().unwrap_or_else(|| cur_title.clone()),
+            content: patch.content.clone().unwrap_or_else(|| cur_content.clone()),
+            tags: patch.tags.clone().unwrap_or_else(|| cur_tags.clone()),
+            source_uri: patch.source_uri.clone().or_else(|| cur_source_uri.clone()),
             memory_kind: ai_memory_core::models::MemoryKind::from_str(&cur_kind)
                 .unwrap_or_default(),
-            metadata: patch.metadata.clone().unwrap_or(cur_meta),
+            metadata: attest_reconciled.unwrap_or(attest_post_merge),
             ..Memory::default()
         };
-        // #2060 — TRACT covenant clause 2: authorship-immutability gate,
-        // postgres twin of the sqlite `update_with_expected_version` check.
-        // `leaf_agent_id` was captured above BEFORE `cur_meta` was moved
-        // into `governed`, so it still reflects the row's PRE-update
-        // authorship; `patch.metadata` is the caller's raw, unmerged patch.
-        // #2106 review item 3 — runs BEFORE the governance hook to match the
-        // sqlite ordering (authorship-then-governance) so a write that trips
-        // BOTH surfaces the SAME refusal reason on either backend.
-        consult_authorship_immutable_gate_pg(
-            leaf_agent_id.as_deref(),
-            patch.metadata.as_ref(),
-            &leaf_ns,
-        )?;
         consult_governance_pre_write_pg(&governed)?;
 
         // #228 Commit B — at-rest content encryption (postgres in-place
@@ -474,7 +547,7 @@ impl PostgresStore {
             .as_deref()
             .unwrap_or_else(|| metadata_agent_id_slot(&governed.metadata).unwrap_or_default());
         let upd_sealed =
-            seal_content_guarded(&mut *tx, upd_effective_content, upd_agent_id).await?;
+            seal_content_guarded(&mut **tx, upd_effective_content, upd_agent_id).await?;
         // When sealing, write the placeholder verbatim into `content`
         // (Some); when not sealing, bind None so the SQL COALESCE keeps the
         // patch-or-stored plaintext exactly as before.
@@ -487,16 +560,16 @@ impl PostgresStore {
 
         let pg_ra_rt = self.row_attest_runtime();
         let (ra_old_mem, ra_old_arch) = if pg_ra_rt.is_some() {
-            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            Self::mark_tx_row_attest_armed(tx).await?;
             let old_mem = row_attest_pg::read_pg_row_by_text_pk_in_tx(
-                &mut tx,
+                tx,
                 ai_memory_sal::row_attest::TABLE_MEMORIES,
                 &[id],
             )
             .await?;
             let old_arch = if content_changed {
                 row_attest_pg::read_pg_row_by_text_pk_in_tx(
-                    &mut tx,
+                    tx,
                     ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
                     &[id],
                 )
@@ -524,13 +597,13 @@ impl PostgresStore {
         if content_changed {
             sqlx::query(SQL_DELETE_ARCHIVED_MEMORY_BY_ID)
                 .bind(id)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await
                 .map_err(|e| to_store_err("clear prior archive record for this id", e))?;
             sqlx::query(SQL_ARCHIVE_SNAPSHOT_LIVE_ROW)
                 .bind(id)
                 .bind(ai_memory_core::models::field_names::ARCHIVE_REASON_IN_PLACE_EDIT)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await
                 .map_err(|e| to_store_err("archive prior content in_place_edit", e))?;
         }
@@ -658,19 +731,12 @@ impl PostgresStore {
         ))
         .bind(content_changed)
         .bind(clear_expires_at)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|e| to_store_err("update_with_expected_version", e))?
         .rows_affected();
 
         if rows_affected == 0 {
-            // #1641 — the caller (the retry wrapper) owns the
-            // drift-vs-vanished disposition. #1725 — rolling the tx back
-            // reverts the prior-content archive so a version-conflict (or
-            // a vanished row) leaves no orphan archived_memories snapshot.
-            tx.rollback()
-                .await
-                .map_err(|e| to_store_err("rollback update tx", e))?;
             return Ok(None);
         }
         // #3420 — land the substrate-ENTITLED attestation in the SAME
@@ -687,14 +753,14 @@ impl PostgresStore {
                  attest_level/write_signature are the substrate-entitled pair for the \
                  post-update signed envelope, not the caller-supplied or stale ones (#3420)"
             );
-            pg_apply_entitled_attestation_in_tx(&mut tx, id, &attest_entitled).await?;
+            pg_apply_entitled_attestation_in_tx(tx, id, &attest_entitled).await?;
         }
         // APPEND-ONLY-SANCTIONED (#1823 G6) — COW SUPERSEDE: the in-place
         // content UPDATE (same id) is the path-a supersede; prior content
         // lives in the in_place_edit archive snapshot above, never in the
         // leaf. Append ONE identity-only SUPERSEDE leaf in this tx.
         pg_emit_revision_leaf_if_enabled(
-            &mut tx,
+            tx,
             id,
             ai_memory_security::revisions::RecordKind::Supersede,
             Some(current),
@@ -710,11 +776,11 @@ impl PostgresStore {
         #[cfg(any(test, feature = "test-support"))]
         crate::durability::test_in_tx_fault::patched_before_lifecycle(id);
         let transitioned =
-            lifecycle_tx_3152::apply_lifecycle_patch_in_tx(&mut tx, id, lifecycle_target).await?;
+            lifecycle_tx_3152::apply_lifecycle_patch_in_tx(tx, id, lifecycle_target).await?;
         if let Some(ref rt) = pg_ra_rt {
             if content_changed
                 && let Some(new_arch) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
-                    &mut tx,
+                    tx,
                     ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
                     &[id],
                 )
@@ -722,7 +788,7 @@ impl PostgresStore {
             {
                 Self::attest_pg_row_upsert_in_tx(
                     rt,
-                    &mut tx,
+                    tx,
                     ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
                     ra_old_arch.as_deref(),
                     &new_arch,
@@ -730,7 +796,7 @@ impl PostgresStore {
                 .await?;
             }
             if let Some(new_mem) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
-                &mut tx,
+                tx,
                 ai_memory_sal::row_attest::TABLE_MEMORIES,
                 &[id],
             )
@@ -738,7 +804,7 @@ impl PostgresStore {
             {
                 Self::attest_pg_row_upsert_in_tx(
                     rt,
-                    &mut tx,
+                    tx,
                     ai_memory_sal::row_attest::TABLE_MEMORIES,
                     ra_old_mem.as_deref(),
                     &new_mem,
@@ -746,9 +812,20 @@ impl PostgresStore {
                 .await?;
             }
         }
-        tx.commit()
-            .await
-            .map_err(|e| to_store_err("commit update tx", e))?;
-        Ok(Some(new_version + i64::from(transitioned)))
+        // #10830 (`S3-P1-2`) — atomic in-tx `memory.updated` audit row.
+        let audit_actor = retained_seal_agent_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(ctx.effective_principal());
+        let audit_title = governed.title.as_str();
+        let anchor = lease_audit_7098::append_op_audit_in_tx(
+            tx,
+            ai_memory_security::signed_events::event_types::MEMORY_UPDATED,
+            audit_actor,
+            &[id, &governed.namespace, audit_title],
+        )
+        .await
+        .map_err(|e| to_store_err("update_with_expected_version audit", e))?;
+        Ok(Some((new_version + i64::from(transitioned), anchor)))
     }
 }

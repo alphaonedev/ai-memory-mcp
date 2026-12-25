@@ -90,6 +90,7 @@ impl ai_memory_sal::MemoryStoreCore for PostgresStore {
     }
 
     async fn get(&self, ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
+        self.gate_read_freeze().await?;
         self.get_inner(ctx, id).await
     }
 
@@ -98,6 +99,7 @@ impl ai_memory_sal::MemoryStoreCore for PostgresStore {
         ctx: &CallerContext,
         ids: &[String],
     ) -> StoreResult<std::collections::HashMap<String, Memory>> {
+        self.gate_read_freeze().await?;
         self.get_many_pg(ctx, ids).await
     }
 
@@ -110,6 +112,7 @@ impl ai_memory_sal::MemoryStoreCore for PostgresStore {
     }
 
     async fn list(&self, ctx: &CallerContext, filter: &Filter) -> StoreResult<Vec<Memory>> {
+        self.gate_read_freeze().await?;
         self.list_inner(ctx, filter).await
     }
 
@@ -119,6 +122,7 @@ impl ai_memory_sal::MemoryStoreCore for PostgresStore {
         prefix: &str,
         limit: usize,
     ) -> StoreResult<Vec<Memory>> {
+        self.gate_read_freeze().await?;
         self.list_by_namespace_prefix_inner(ctx, prefix, limit)
             .await
     }
@@ -129,10 +133,12 @@ impl ai_memory_sal::MemoryStoreCore for PostgresStore {
         query: &str,
         filter: &Filter,
     ) -> StoreResult<Vec<Memory>> {
+        self.gate_read_freeze().await?;
         self.search_inner(ctx, query, filter).await
     }
 
     async fn verify(&self, ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
+        self.gate_read_freeze().await?;
         self.verify_inner(ctx, id).await
     }
 
@@ -168,6 +174,7 @@ impl ai_memory_sal::MemoryStoreCore for PostgresStore {
     }
 
     async fn list_links(&self, namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
+        self.gate_read_freeze().await?;
         self.list_links_inner(namespace).await
     }
 
@@ -179,6 +186,7 @@ impl ai_memory_sal::MemoryStoreCore for PostgresStore {
     }
 
     async fn get_links_for_anchor(&self, anchor_id: &str) -> StoreResult<Vec<MemoryLink>> {
+        self.gate_read_freeze().await?;
         self.get_links_for_anchor_inner(anchor_id).await
     }
 
@@ -513,6 +521,25 @@ impl ai_memory_sal::MemoryStoreIdentity for PostgresStore {
         Ok(self.record_stop.status())
     }
 
+    fn record_stop_flag(&self) -> Option<ai_memory_sal::record_stop::RecordStopFlag> {
+        Some(self.record_stop.clone())
+    }
+
+    async fn emit_swarm_guard_trip(
+        &self,
+        snap: &ai_memory_security::swarm_guard::TripSnapshot,
+    ) -> StoreResult<()> {
+        self.emit_swarm_guard_trip_pg(snap).await
+    }
+
+    async fn force_emit_audit_head_witness(&self) -> StoreResult<()> {
+        self.try_force_emit_audit_head_witness().await
+    }
+
+    async fn close(&self) {
+        self.pool.close().await;
+    }
+
     async fn register_agent(
         &self,
         ctx: &CallerContext,
@@ -674,6 +701,22 @@ impl ai_memory_sal::MemoryStoreIdentity for PostgresStore {
         self.current_authoritative_key_inner(agent_id).await
     }
 
+    async fn list_lineage_records_since(
+        &self,
+        since: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<Vec<ai_memory_security::identity::lineage::WireLineageRecord>> {
+        self.list_lineage_records_since_inner(since, limit).await
+    }
+
+    async fn apply_inbound_lineage_record(
+        &self,
+        ctx: &CallerContext,
+        record: &ai_memory_security::identity::lineage::WireLineageRecord,
+    ) -> StoreResult<ai_memory_security::identity::lineage::InboundLineageOutcome> {
+        self.apply_inbound_lineage_record_inner(ctx, record).await
+    }
+
     async fn recover_rebind(
         &self,
         _ctx: &CallerContext,
@@ -726,6 +769,18 @@ impl ai_memory_sal::MemoryStoreCoordination for PostgresStore {
         now: i64,
     ) -> StoreResult<ai_memory_sal::sal_workflows::CasOutcome> {
         self.action_transition_cas_inner(_ctx, id, from, to, claimed_by, now)
+            .await
+    }
+
+    async fn action_transition_leased(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+        to: ai_memory_core::models::ActionState,
+        claimed_by: Option<&str>,
+        now: i64,
+    ) -> StoreResult<ai_memory_sal::sal_workflows::LeasedTransitionOutcome> {
+        self.action_transition_leased_inner(ctx, id, to, claimed_by, now)
             .await
     }
 
@@ -828,6 +883,16 @@ impl ai_memory_sal::MemoryStoreCoordination for PostgresStore {
 
     async fn lease_sweep_expired(&self, now: i64) -> StoreResult<usize> {
         self.lease_sweep_expired_inner(now).await
+    }
+
+    async fn lease_sweep_expired_requeued(
+        &self,
+        now: i64,
+    ) -> StoreResult<(
+        usize,
+        Vec<ai_memory_sal::sal_workflows::RequeuedLeaseAction>,
+    )> {
+        self.lease_sweep_expired_requeued_inner(now).await
     }
 
     async fn sweep_pending_action_timeouts(
@@ -1154,7 +1219,7 @@ impl ai_memory_sal::MemoryStoreGovernance for PostgresStore {
         payload: &serde_json::Value,
         capability: Option<&ai_memory_security::governance::capability::CapabilityToken>,
     ) -> StoreResult<ai_memory_core::models::GovernanceDecision> {
-        self.enforce_governance_action_inner(
+        self.enforce_governance_action_pool(
             action,
             namespace,
             agent_id,
@@ -1614,6 +1679,7 @@ impl ai_memory_sal::MemoryStoreCognition for PostgresStore {
         query_embedding: Option<&[f32]>,
         filter: &Filter,
     ) -> StoreResult<Vec<(Memory, f64)>> {
+        self.gate_read_freeze().await?;
         self.recall_hybrid_inner(ctx, query, query_embedding, filter)
             .await
     }
@@ -1823,7 +1889,8 @@ impl ai_memory_sal::MemoryStoreCognition for PostgresStore {
         // route through the folded-guarded prune + unfolded-row safety
         // valve.
         let cutoff = chrono::Utc::now() - chrono::Duration::days(ttl_days.max(1));
-        self.recall_observation_prune_guarded(cutoff).await
+        self.recall_observation_prune_guarded(cutoff, Self::RECALL_OBSERVATION_PRUNE_CHUNK_LIMIT)
+            .await
     }
 
     async fn fold_recall_accesses(&self) -> StoreResult<usize> {
@@ -1853,6 +1920,58 @@ impl ai_memory_sal::MemoryStoreCognition for PostgresStore {
     ) -> StoreResult<Vec<Vec<String>>> {
         self.find_paths_inner(ctx, source_id, target_id, max_depth, max_results)
             .await
+    }
+
+    async fn get_latest_persona_memory(
+        &self,
+        ctx: &CallerContext,
+        entity_id: &str,
+        namespace: &str,
+    ) -> StoreResult<Option<Memory>> {
+        self.get_latest_persona_memory_inner(ctx, entity_id, namespace)
+            .await
+    }
+
+    async fn next_persona_version(
+        &self,
+        _ctx: &CallerContext,
+        entity_id: &str,
+        namespace: &str,
+    ) -> StoreResult<i32> {
+        self.next_persona_version_inner(entity_id, namespace).await
+    }
+
+    async fn load_reflections_for_entity(
+        &self,
+        _ctx: &CallerContext,
+        entity_id: &str,
+        namespace: Option<&str>,
+        limit: usize,
+        reader: Option<&str>,
+    ) -> StoreResult<Vec<Memory>> {
+        self.load_reflections_for_entity_inner(entity_id, namespace, limit, reader)
+            .await
+    }
+
+    async fn persist_persona_atomic(
+        &self,
+        _ctx: &CallerContext,
+        persona_mem: &Memory,
+        source_ids: &[String],
+        agent_id: &str,
+        signature: Option<&[u8]>,
+        attest_level: &str,
+        signer: Option<&ai_memory_security::identity::keypair::AgentKeypair>,
+    ) -> StoreResult<String> {
+        self.persist_persona_atomic_inner(
+            persona_mem,
+            source_ids,
+            agent_id,
+            signature,
+            attest_level,
+            signer,
+        )
+        .await
     }
 }
 

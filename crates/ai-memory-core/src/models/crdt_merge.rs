@@ -191,7 +191,8 @@ pub use node_local_overlay::{
     NODE_LOCAL_LIFECYCLE_STATES, NODE_LOCAL_METADATA_KEYS, corroboration_content_sha256,
     is_node_local_lifecycle, lifecycle_local_taint_wins_case, merge_lifecycle_local_taint_wins,
     normalise_inbound_node_local_overlay, pg_merge_inbound_node_local_overlay,
-    pg_node_local_overlay, pg_title_slot_newer_metadata, sqlite_title_slot_newer_metadata,
+    pg_node_local_overlay, pg_title_slot_newer_metadata, preserve_or_strip_local_restored_at,
+    sqlite_title_slot_newer_metadata, strip_caller_local_restored_at,
 };
 
 /// Delegate a #224 max-merged counter field to the [`PnCounter`] lattice
@@ -227,16 +228,171 @@ fn lww_updated_at_key(m: &Memory) -> Option<chrono::DateTime<chrono::Utc>> {
     super::crdt_field_clock::instant_of(&m.updated_at)
 }
 
+/// #10830 (`DIST-P1-5`) — deterministic BLAKE3 fingerprint over ONLY the
+/// LWW-governed scalar fields (`namespace`, `title`, `content`, `source`) so
+/// equal-`(updated_at, attest_rank, id)` concurrent edits converge identically
+/// on every replica while preserving 3-way associativity and replay absorption
+/// (`merge(merge(A, B), A) == merge(A, B)`). Fields governed by non-LWW merge
+/// rules (`memory_kind`, `confidence_source`, `updated_at`) are excluded so
+/// their independent winners can never mutate the LWW tiebreak hash.
+fn lww_content_tiebreak(m: &Memory) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    for field in [
+        m.namespace.as_str(),
+        m.title.as_str(),
+        m.content.as_str(),
+        m.source.as_str(),
+    ] {
+        hasher.update(&(field.len() as u64).to_le_bytes());
+        hasher.update(field.as_bytes());
+    }
+    *hasher.finalize().as_bytes()
+}
+
 fn remote_wins_lww(local: &Memory, remote: &Memory) -> bool {
-    (
-        lww_updated_at_key(remote),
-        attest_rank(remote),
-        remote.id.as_str(),
-    ) > (
+    let l_key = (
         lww_updated_at_key(local),
         attest_rank(local),
         local.id.as_str(),
+    );
+    let r_key = (
+        lww_updated_at_key(remote),
+        attest_rank(remote),
+        remote.id.as_str(),
+    );
+    match r_key.cmp(&l_key) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => lww_content_tiebreak(remote) > lww_content_tiebreak(local),
+    }
+}
+
+/// #10830 (`STD1-P1-4` / `#2395`) — atomic confidence-tuple selector defined
+/// by a strict total order SOLELY over the confidence tuple's own fields:
+/// 1. `confidence.is_finite()` (finite always beats NaN / Inf — anti-NaN-poison),
+/// 2. `confidence.total_cmp(...)` (`PERF-25`),
+/// 3. `confidence_richness(m)` (signals/decayed_at presence),
+/// 4. length-prefixed BLAKE3 over `(confidence_source, confidence_decayed_at,
+///    canonical confidence_signals)`.
+///
+/// Depending strictly on the 4 fields copied atomically keeps the join
+/// commutative, 3-way associative, and idempotent independent of LWW content.
+fn confidence_richness(m: &Memory) -> (bool, bool) {
+    (
+        m.confidence_signals.is_some(),
+        m.confidence_decayed_at.is_some(),
     )
+}
+
+fn hash_canonical_json_value(hasher: &mut blake3::Hasher, value: &Value) {
+    match value {
+        Value::Null => {
+            hasher.update(b"N");
+        }
+        Value::Bool(b) => {
+            hasher.update(if *b { b"B1" } else { b"B0" });
+        }
+        Value::Number(n) => {
+            let s = n.to_string();
+            hasher.update(b"D");
+            hasher.update(&(s.len() as u64).to_le_bytes());
+            hasher.update(s.as_bytes());
+        }
+        Value::String(s) => {
+            hasher.update(b"S");
+            hasher.update(&(s.len() as u64).to_le_bytes());
+            hasher.update(s.as_bytes());
+        }
+        Value::Array(items) => {
+            hasher.update(b"A");
+            hasher.update(&(items.len() as u64).to_le_bytes());
+            for item in items {
+                hash_canonical_json_value(hasher, item);
+            }
+        }
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            hasher.update(b"O");
+            hasher.update(&(keys.len() as u64).to_le_bytes());
+            for k in keys {
+                hasher.update(&(k.len() as u64).to_le_bytes());
+                hasher.update(k.as_bytes());
+                if let Some(v) = map.get(k) {
+                    hash_canonical_json_value(hasher, v);
+                }
+            }
+        }
+    }
+}
+
+fn confidence_tuple_tiebreak(m: &Memory) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    let src = m.confidence_source.as_str();
+    hasher.update(&(src.len() as u64).to_le_bytes());
+    hasher.update(src.as_bytes());
+    match m.confidence_decayed_at.as_deref() {
+        None => {
+            hasher.update(&[0u8]);
+        }
+        Some(ts) => {
+            hasher.update(&[1u8]);
+            hasher.update(&(ts.len() as u64).to_le_bytes());
+            hasher.update(ts.as_bytes());
+        }
+    }
+    match m.confidence_signals.as_ref() {
+        None => {
+            hasher.update(&[0u8]);
+        }
+        Some(sig) => {
+            hasher.update(&[1u8]);
+            if let Ok(val) = serde_json::to_value(sig) {
+                hash_canonical_json_value(&mut hasher, &val);
+            }
+        }
+    }
+    *hasher.finalize().as_bytes()
+}
+
+fn remote_wins_confidence_tuple(local: &Memory, remote: &Memory) -> bool {
+    match remote
+        .confidence
+        .is_finite()
+        .cmp(&local.confidence.is_finite())
+    {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => match remote.confidence.total_cmp(&local.confidence) {
+            std::cmp::Ordering::Greater => true,
+            std::cmp::Ordering::Less => false,
+            std::cmp::Ordering::Equal => {
+                match confidence_richness(remote).cmp(&confidence_richness(local)) {
+                    std::cmp::Ordering::Greater => true,
+                    std::cmp::Ordering::Less => false,
+                    std::cmp::Ordering::Equal => {
+                        confidence_tuple_tiebreak(remote) > confidence_tuple_tiebreak(local)
+                    }
+                }
+            }
+        },
+    }
+}
+
+/// #10830 (`STD1-P1-4`) — sticky `memory_kind` merge matching the title-slot
+/// federation SQL arms: `Reflection` and `Persona` are never downgraded to an
+/// ordinary kind by a newer peer write; non-sticky kinds resolve via LWW.
+/// Ordering `Reflection` ahead of `Persona` keeps the join commutative.
+fn merge_memory_kind(local: &Memory, remote: &Memory) -> super::memory::MemoryKind {
+    use super::memory::MemoryKind;
+    if local.memory_kind == MemoryKind::Reflection || remote.memory_kind == MemoryKind::Reflection {
+        MemoryKind::Reflection
+    } else if local.memory_kind == MemoryKind::Persona || remote.memory_kind == MemoryKind::Persona
+    {
+        MemoryKind::Persona
+    } else {
+        lww(local, remote, &local.memory_kind, &remote.memory_kind)
+    }
 }
 
 /// LWW pick of a cloneable field: returns `remote`'s value when it wins
@@ -333,11 +489,33 @@ fn lww_whole_value(local: &Value, remote: &Value, remote_wins: bool) -> Value {
 /// Top-level metadata keys NOT resolved by the generic per-key LWW-element
 /// map: each has its own rule, applied below (the node-local keys are added
 /// from [`NODE_LOCAL_METADATA_KEYS`]).
-const SPECIAL_METADATA_KEYS: [&str; 4] = [
+///
+/// `#10830` (`STD1-P1-4`) — includes all `RESERVED_UPSERT_METADATA_KEYS`
+/// (`agent_id`, `derived_from`, `consolidated_from_agents`, `content_principal`,
+/// `agent_pubkey`, `pubkey_bound_at`) so a same-id federation merge preserves
+/// every immutable provenance & identity-binding key identically to the SQL
+/// upsert preserve-lists (`#2941`).
+const SPECIAL_METADATA_KEYS: [&str; 10] = [
     param_names::AGENT_ID,
+    crate::META_KEY_DERIVED_FROM,
+    crate::META_KEY_CONSOLIDATED_FROM_AGENTS,
+    super::sentinels::META_CONTENT_PRINCIPAL,
+    field_names::AGENT_PUBKEY,
+    field_names::PUBKEY_BOUND_AT,
+    super::memory::METADATA_KIND_PROVENANCE_KEY,
     field_names::GOVERNANCE,
     field_names::VERSION_VECTOR,
     field_names::CRDT_FIELD_CLOCKS,
+];
+
+/// Reserved upsert metadata keys preserved local-wins alongside `agent_id`
+/// (`#10830` `STD1-P1-4` / `#2941`).
+const RESERVED_LOCAL_WINS_KEYS: [&str; 5] = [
+    crate::META_KEY_DERIVED_FROM,
+    crate::META_KEY_CONSOLIDATED_FROM_AGENTS,
+    super::sentinels::META_CONTENT_PRINCIPAL,
+    field_names::AGENT_PUBKEY,
+    field_names::PUBKEY_BOUND_AT,
 ];
 
 /// The metadata keys the visibility gate reads (`crate::visibility`): the
@@ -412,6 +590,41 @@ fn merge_metadata(
         map.insert(param_names::AGENT_ID.to_string(), local_agent.clone());
     }
 
+    // #10830 (`STD1-P1-4` / `#2941`) — preserve all remaining
+    // `RESERVED_UPSERT_METADATA_KEYS` local-wins (`derived_from`,
+    // `consolidated_from_agents`, `content_principal`, `agent_pubkey`,
+    // `pubkey_bound_at`). A peer cannot overwrite or unbind locally bound
+    // keys or provenance; when local lacks a provenance key (other than
+    // binding keys `agent_pubkey` / `pubkey_bound_at`, which never arrive
+    // over federation per #3464), retain remote's provenance if present.
+    for key in RESERVED_LOCAL_WINS_KEYS {
+        if let Some(local_val) = lmap.get(key) {
+            map.insert(key.to_string(), local_val.clone());
+        } else if key != field_names::AGENT_PUBKEY
+            && key != field_names::PUBKEY_BOUND_AT
+            && let Some(remote_val) = rmap.get(key)
+        {
+            map.insert(key.to_string(), remote_val.clone());
+        }
+    }
+
+    // #10830 (`STD1-P1-4` / `#2394`) — resolve `metadata.kind_provenance`
+    // through `FieldClockMerge` bound strictly to the surviving `memory_kind`
+    // so sticky `Reflection`/`Persona` (or LWW) never leaves a mismatched
+    // `kind_provenance` or stale `/kind_provenance` field clock.
+    let kp_key = super::memory::METADATA_KIND_PROVENANCE_KEY;
+    let merged_kind = merge_memory_kind(local, remote);
+    let merged_kp = if local.memory_kind == remote.memory_kind {
+        clocks.merge_selected_key(kp_key, lmap.get(kp_key), rmap.get(kp_key))
+    } else if merged_kind == local.memory_kind {
+        clocks.merge_selected_key(kp_key, lmap.get(kp_key), None)
+    } else {
+        clocks.merge_selected_key(kp_key, None, rmap.get(kp_key))
+    };
+    if let Some(val) = merged_kp {
+        map.insert(kp_key.to_string(), val);
+    }
+
     // governance — keep local's (owner-only override; a merge must not let
     // a peer rewrite governance).
     if let Some(local_gov) = lmap.get(field_names::GOVERNANCE) {
@@ -461,8 +674,6 @@ struct ClockedFields {
     citations: Vec<super::memory::Citation>,
     source_uri: Option<String>,
     source_span: Option<super::memory::SourceSpan>,
-    confidence_signals: Option<super::memory::ConfidenceSignals>,
-    confidence_decayed_at: Option<String>,
 }
 
 /// #4032 — does a joined `metadata` exceed the replicated-state size cap
@@ -519,16 +730,6 @@ fn resolve_clocked_fields(local: &Memory, remote: &Memory, bounded: bool) -> Clo
         &local.source_span,
         &remote.source_span,
     );
-    let confidence_signals = clocks.merge_opt(
-        field_names::CONFIDENCE_SIGNALS,
-        &local.confidence_signals,
-        &remote.confidence_signals,
-    );
-    let confidence_decayed_at = clocks.merge_opt(
-        field_names::CONFIDENCE_DECAYED_AT,
-        &local.confidence_decayed_at,
-        &remote.confidence_decayed_at,
-    );
     if let (Some(clock_map), Value::Object(map)) = (clocks.finish(), &mut metadata) {
         map.insert(field_names::CRDT_FIELD_CLOCKS.to_string(), clock_map);
     }
@@ -540,8 +741,6 @@ fn resolve_clocked_fields(local: &Memory, remote: &Memory, bounded: bool) -> Clo
         citations,
         source_uri,
         source_span,
-        confidence_signals,
-        confidence_decayed_at,
     }
 }
 
@@ -592,14 +791,35 @@ pub fn merge_memory(local: &Memory, remote: &Memory) -> Memory {
         citations,
         source_uri,
         source_span,
-        confidence_signals,
-        confidence_decayed_at,
     } = clocked;
 
     let merged_valid_from = local.valid_from.clone();
     let merged_title = lww(local, remote, &local.title, &remote.title);
     let merged_content = lww(local, remote, &local.content, &remote.content);
     let merged_version = merge_counter(local.version, remote.version);
+    let merged_kind = merge_memory_kind(local, remote);
+
+    // #10830 (`STD1-P1-4` / `#2395`) — atomic confidence tuple selection.
+    let (
+        merged_confidence,
+        merged_confidence_source,
+        merged_confidence_signals,
+        merged_confidence_decayed_at,
+    ) = if remote_wins_confidence_tuple(local, remote) {
+        (
+            remote.confidence,
+            remote.confidence_source,
+            remote.confidence_signals.clone(),
+            remote.confidence_decayed_at.clone(),
+        )
+    } else {
+        (
+            local.confidence,
+            local.confidence_source,
+            local.confidence_signals.clone(),
+            local.confidence_decayed_at.clone(),
+        )
+    };
 
     // #10830 (`STD2-NHI-P0-1`) — `NODE_LOCAL_METADATA_KEYS` prevents adopting
     // wire `corroboration`, but if a newer remote changed `(title, content,
@@ -697,8 +917,8 @@ pub fn merge_memory(local: &Memory, remote: &Memory) -> Memory {
         tags: merge_tags(&local.tags, &remote.tags),
         // `priority` — max (PN-Counter).
         priority: merge_counter(local.priority, remote.priority),
-        // `confidence` — max (PN-Counter).
-        confidence: merge_counter(local.confidence, remote.confidence),
+        // `confidence` — atomic #2395 tuple (lexicographic max over confidence, LWW).
+        confidence: merged_confidence,
         // `source` — LWW by updated_at.
         source: lww(local, remote, &local.source, &remote.source),
         // `access_count` — max (PN-Counter).
@@ -724,9 +944,8 @@ pub fn merge_memory(local: &Memory, remote: &Memory) -> Memory {
         // `reflection_depth` — max (PN-Counter; monotonic — the
         // reflection signal must not be lost on merge).
         reflection_depth: merge_counter(local.reflection_depth, remote.reflection_depth),
-        // #224: memory_kind not in design table — LWW per table
-        // philosophy (a conscious typing choice, like title).
-        memory_kind: lww(local, remote, &local.memory_kind, &remote.memory_kind),
+        // #10830 (`STD1-P1-4`) — sticky `Reflection` / `Persona`, else LWW.
+        memory_kind: merged_kind,
         // #224 structural / provenance fields (entity_id, persona_version,
         // citations, source_uri, source_span): prefer non-null, else the
         // newer value — #4031 each by its OWN clock (resolved above).
@@ -735,18 +954,11 @@ pub fn merge_memory(local: &Memory, remote: &Memory) -> Memory {
         citations,
         source_uri,
         source_span,
-        // #224: confidence_source not in design table — LWW per table
-        // philosophy (follows the confidence write).
-        confidence_source: lww(
-            local,
-            remote,
-            &local.confidence_source,
-            &remote.confidence_source,
-        ),
-        // #224: confidence_signals / confidence_decayed_at — prefer
-        // non-null, else the newer value by its own clock (#4031).
-        confidence_signals,
-        confidence_decayed_at,
+        // #10830 (`STD1-P1-4` / `#2395`) — atomic confidence tuple from the
+        // same winner as `confidence`.
+        confidence_source: merged_confidence_source,
+        confidence_signals: merged_confidence_signals,
+        confidence_decayed_at: merged_confidence_decayed_at,
         // #224: version not in design table — max (PN-Counter; monotonic
         // optimistic-concurrency counter; never roll backwards).
         version: merged_version,

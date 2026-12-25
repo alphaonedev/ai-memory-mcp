@@ -100,9 +100,9 @@ const SQL_MEMORIES_COUNT: &str = "SELECT COUNT(*) FROM memories";
 /// unrelated subsystem's naming.
 pub const TABLE_ARCHIVED_MEMORIES: &str = "archived_memories";
 /// See [`TABLE_ARCHIVED_MEMORIES`].
-pub const TABLE_NAMESPACE_META: &str = "namespace_meta";
+pub use ai_memory_sal::sal_schema::TABLE_NAMESPACE_META;
 /// See [`TABLE_ARCHIVED_MEMORIES`].
-pub const TABLE_SIGNED_EVENTS: &str = "signed_events";
+pub use ai_memory_sal::sal_schema::TABLE_SIGNED_EVENTS;
 /// See [`TABLE_ARCHIVED_MEMORIES`].
 pub const TABLE_AGENT_QUOTAS: &str = "agent_quotas";
 /// See [`TABLE_ARCHIVED_MEMORIES`].

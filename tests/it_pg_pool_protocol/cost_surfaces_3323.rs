@@ -100,8 +100,9 @@ fn build_sqlite_app_state(db_path: &Path) -> (AppState, Db) {
 
     let app_state = AppState {
         db: Arc::clone(&db_arc),
+        resolved_ttl: std::sync::Arc::new(ai_memory::config::ResolvedTtl::default()),
         embedder: Arc::new(None),
-        vector_index: Arc::new(tokio::sync::Mutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(None),
         tier_config: Arc::new(FeatureTier::Keyword.config()),
         scoring: Arc::new(ResolvedScoring::default()),
@@ -123,6 +124,7 @@ fn build_sqlite_app_state(db_path: &Path) -> (AppState, Db) {
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec![ADMIN.to_string()]),
@@ -872,8 +874,9 @@ async fn live_postgres_19_cost_surfaces_full_parity() {
     let store_dyn: Arc<dyn ai_memory::store::MemoryStore> = Arc::clone(&pg) as _;
     let pg_app = AppState {
         db: scratch_db,
+        resolved_ttl: std::sync::Arc::new(ai_memory::config::ResolvedTtl::default()),
         embedder: Arc::new(None),
-        vector_index: Arc::new(tokio::sync::Mutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(None),
         tier_config: Arc::new(FeatureTier::Keyword.config()),
         scoring: Arc::new(ResolvedScoring::default()),
@@ -894,6 +897,7 @@ async fn live_postgres_19_cost_surfaces_full_parity() {
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec![ADMIN.to_string()]),

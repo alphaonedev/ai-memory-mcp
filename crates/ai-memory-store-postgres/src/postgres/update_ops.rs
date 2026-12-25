@@ -48,11 +48,6 @@ impl PostgresStore {
         // snapshot + UPDATE now run atomically in one tx: any early
         // return / drop rolls back BOTH so a row is never half-archived.
         //
-        // Clone the change-check fields BEFORE the binds below move
-        // `patch.{title,content}` into the UPDATE.
-        let snap_title = patch.title.clone();
-        let snap_content = patch.content.clone();
-
         let mut tx = self
             .pool
             .begin()
@@ -186,8 +181,51 @@ impl PostgresStore {
             ai_memory_security::role_grounding::strip_content_principal(m);
         }
 
-        // `content_changed` is true when the patch supplies a title OR
-        // content that differs from the stored row. A metadata / tag /
+        let existing_tier = Tier::from_str(&cur_tier).unwrap_or(Tier::Long);
+        let effective_tier = match (patch.tier.as_ref(), existing_tier) {
+            (Some(_), Tier::Long) => Tier::Long,
+            (Some(Tier::Short), Tier::Mid) => Tier::Mid,
+            (Some(req), _) => req.clone(),
+            (None, existing) => existing,
+        };
+
+        // STD2-P1-6 (#10830) — run origin-blind storage redaction on the
+        // post-merge candidate BEFORE computing `content_changed`,
+        // `STD2-NHI-P0-1` corroboration hashes, or `#3420` signed-attestation
+        // reconciliation so redacted writes never keep a stale signature or
+        // hash unredacted bytes into `corroboration`.
+        let pre_screen_candidate = Memory {
+            namespace: patch.namespace.clone().unwrap_or_else(|| cur_ns.clone()),
+            tier: effective_tier.clone(),
+            title: patch.title.clone().unwrap_or_else(|| cur_title.clone()),
+            content: patch.content.clone().unwrap_or_else(|| cur_content.clone()),
+            tags: patch.tags.clone().unwrap_or_else(|| cur_tags.clone()),
+            source_uri: patch.source_uri.clone().or_else(|| cur_source_uri.clone()),
+            memory_kind: ai_memory_core::models::MemoryKind::from_str(&cur_kind)
+                .unwrap_or_default(),
+            metadata: patch.metadata.clone().unwrap_or_else(|| cur_meta.clone()),
+            ..Memory::default()
+        };
+        if let Some(redacted) = screen_storage_memory(&pre_screen_candidate)? {
+            if patch.title.is_some() || redacted.title != cur_title {
+                patch.title = Some(redacted.title);
+            }
+            if patch.content.is_some() || redacted.content != cur_content {
+                patch.content = Some(redacted.content);
+            }
+            if patch.tags.is_some() || redacted.tags != cur_tags {
+                patch.tags = Some(redacted.tags);
+            }
+            if patch.metadata.is_some() || redacted.metadata != cur_meta {
+                patch.metadata = Some(redacted.metadata);
+            }
+            if patch.source_uri.is_some() || redacted.source_uri != cur_source_uri {
+                patch.source_uri = redacted.source_uri;
+            }
+        }
+
+        // `content_changed` is true when the post-redaction patch supplies a
+        // title OR content that differs from the stored row. A metadata / tag /
         // priority-only patch leaves both untouched and archives nothing.
         //
         // At-rest-encryption nuance: when encryption is ON the stored
@@ -197,8 +235,8 @@ impl PostgresStore {
         // placeholder + its `encrypted_envelope`, so undo still round-
         // trips). The default build is plaintext, so the common case is
         // an exact title/content comparison.
-        let content_changed = snap_title.as_deref().is_some_and(|t| t != cur_title)
-            || snap_content.as_deref().is_some_and(|c| c != cur_content);
+        let content_changed = patch.title.as_deref().is_some_and(|t| t != cur_title)
+            || patch.content.as_deref().is_some_and(|c| c != cur_content);
         let cur_vu_canon =
             ai_memory_core::validate::canonical_valid_time_opt(cur_valid_until.as_deref());
         let patch_vu_canon =
@@ -249,21 +287,17 @@ impl PostgresStore {
         }
         if let Some(target_meta) = patch.metadata.as_mut() {
             ai_memory_security::identity::downgrade_loader_attest_on_caller_mutation(target_meta);
+            ai_memory_core::models::crdt_merge::preserve_or_strip_local_restored_at(
+                &cur_meta,
+                target_meta,
+            );
         }
 
         // #3420 (security-high) — decide the attestation this row is ENTITLED
-        // to BEFORE the governance builder consumes `cur_meta` / `cur_ns` /
-        // `cur_title`. Twin of the If-Match funnel
-        // (`update_with_expected_version_once`) and of the sqlite
-        // `storage::update_with_expected_version`, through the ONE shared
-        // decision so the three cannot drift.
-        let existing_tier = Tier::from_str(&cur_tier).unwrap_or(Tier::Long);
-        let effective_tier = match (patch.tier.as_ref(), existing_tier) {
-            (Some(_), Tier::Long) => Tier::Long,
-            (Some(Tier::Short), Tier::Mid) => Tier::Mid,
-            (Some(req), _) => req.clone(),
-            (None, existing) => existing,
-        };
+        // to (post-redaction and post-corroboration) BEFORE the governance
+        // builder consumes `cur_meta` / `cur_ns` / `cur_title`. Twin of the
+        // If-Match funnel (`update_with_expected_version_once`) and of the
+        // sqlite `storage::update_with_expected_version`.
         let attest_pre_agent_id = metadata_agent_id_slot(&cur_meta)
             .unwrap_or_default()
             .to_string();
@@ -341,21 +375,23 @@ impl PostgresStore {
                 lifecycle_state: after_lifecycle,
             },
         );
-        let attest_needs_reconcile =
-            ai_memory_security::identity::attest::apply_entitled_attestation(
-                &attest_post_merge,
-                &attest_entitled,
-            )
-            .is_some();
+        let attest_reconciled = ai_memory_security::identity::attest::apply_entitled_attestation(
+            &attest_post_merge,
+            &attest_entitled,
+        );
+        let attest_needs_reconcile = attest_reconciled.is_some();
         let attest_downgrade = attest_entitled.is_downgrade_from(&cur_meta);
 
         let governed = Memory {
             namespace: patch.namespace.clone().unwrap_or(cur_ns),
             tier: effective_tier,
-            title: patch.title.clone().unwrap_or(cur_title),
+            title: patch.title.clone().unwrap_or_else(|| cur_title.clone()),
+            content: patch.content.clone().unwrap_or_else(|| cur_content.clone()),
+            tags: patch.tags.clone().unwrap_or_else(|| cur_tags.clone()),
+            source_uri: patch.source_uri.clone().or_else(|| cur_source_uri.clone()),
             memory_kind: ai_memory_core::models::MemoryKind::from_str(&cur_kind)
                 .unwrap_or_default(),
-            metadata: patch.metadata.clone().unwrap_or(cur_meta),
+            metadata: attest_reconciled.unwrap_or(attest_post_merge),
             ..Memory::default()
         };
         consult_governance_pre_write_pg(&governed)?;
@@ -666,7 +702,21 @@ impl PostgresStore {
                 .await?;
             }
         }
-        tx.commit()
+        // #10830 (`S3-P1-2`) — atomic in-tx `memory.updated` audit row.
+        let audit_actor = retained_seal_agent_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(ctx.effective_principal());
+        let audit_title = governed.title.as_str();
+        let anchor = lease_audit_7098::append_op_audit_in_tx(
+            &mut tx,
+            ai_memory_security::signed_events::event_types::MEMORY_UPDATED,
+            audit_actor,
+            &[id, &governed.namespace, audit_title],
+        )
+        .await
+        .map_err(|e| to_store_err("update audit", e))?;
+        pg_commit_and_emit(tx, anchor)
             .await
             .map_err(|e| to_store_err("update commit tx", e))?;
         Ok(())

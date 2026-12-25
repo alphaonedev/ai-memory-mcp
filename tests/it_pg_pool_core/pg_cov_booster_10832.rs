@@ -588,8 +588,9 @@ async fn pg_probe_swarm_rewind_http_and_pg_native_backup_restore_cover_live_pg()
     let store_arc: Arc<dyn MemoryStore> = store.clone();
     let app_state = AppState {
         db,
+        resolved_ttl: Arc::new(ResolvedTtl::default()),
         embedder: Arc::new(None),
-        vector_index: Arc::new(tokio::sync::Mutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(Some(fed_cfg)),
         tier_config: Arc::new(FeatureTier::Keyword.config()),
         scoring: Arc::new(ResolvedScoring::default()),
@@ -610,6 +611,7 @@ async fn pg_probe_swarm_rewind_http_and_pg_native_backup_restore_cover_live_pg()
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec![ADMIN.to_string()]),

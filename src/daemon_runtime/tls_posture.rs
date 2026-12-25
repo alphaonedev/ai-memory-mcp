@@ -148,7 +148,7 @@ pub fn passphrase_from_file(path: &Path) -> Result<String> {
         let mode = meta.permissions().mode();
         let lax_bits = mode & 0o077;
         if lax_bits != 0 {
-            let fail_open = std::env::var("AI_MEMORY_PASSPHRASE_FILE_ALLOW_LAX_PERMS")
+            let fail_open = std::env::var(crate::config::ENV_PASSPHRASE_FILE_ALLOW_LAX_PERMS)
                 .map(|v| crate::security_profile::is_truthy(&v))
                 .unwrap_or(false);
             if fail_open {
@@ -332,6 +332,27 @@ pub(super) fn boot_security_posture_warnings(
         ));
     }
     warnings
+}
+
+/// `#10830` (`STD5-P1-7`) — fail-closed boot refusal when
+/// `AI_MEMORY_FED_CERT_PEER_BINDING=enforce` is armed on an mTLS listener
+/// (`--mtls-allowlist`) without a non-empty `AI_MEMORY_FED_CERT_PEER_BINDING_MAP`.
+/// Pure helper so unit tests verify the refusal without binding sockets.
+#[must_use]
+pub fn cert_peer_binding_boot_refusal(
+    mode: tls::CertPeerBindingMode,
+    mtls_configured: bool,
+    binding_map_present: bool,
+) -> Option<String> {
+    if mode == tls::CertPeerBindingMode::Enforce && mtls_configured && !binding_map_present {
+        return Some(
+            "AI_MEMORY_FED_CERT_PEER_BINDING=enforce with --mtls-allowlist requires a non-empty \
+             AI_MEMORY_FED_CERT_PEER_BINDING_MAP (<sha256-hex> <peer-id> file); refusing to start \
+             with an INERT cert↔x-peer-id cross-check (#10830 STD5-P1-7)"
+                .to_string(),
+        );
+    }
+    None
 }
 
 /// #2045 L6 — boot-time posture warnings for the mTLS cert↔X-Peer-Id

@@ -121,6 +121,10 @@ pub const LANE_REWIND_INTENTS: &str = "rewind_intents";
 /// #10646 (`G-02` Wave 2A) — `/sync/push` `fleet_record_stops[]` (Ed25519-signed fleet control).
 pub const LANE_FLEET_RECORD_STOPS: &str = "fleet_record_stops";
 
+/// #10830 (`NHI-P1-6`) — `/sync/push` & `/sync/since` `lineage_records[]`
+/// (predecessor/guardian-signed `agent_lineage` key-succession records).
+pub const LANE_LINEAGE_RECORDS: &str = "lineage_records";
+
 /// Gate 1 — `/sync/push` `archives[]`.
 pub use crate::models::layer_consts::LANE_ARCHIVES;
 

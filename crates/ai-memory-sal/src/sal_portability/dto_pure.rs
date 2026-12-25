@@ -56,6 +56,8 @@ pub struct SignedEventDto {
     pub sequence: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause_hash: Option<HexBytes>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
 }
 
 impl From<&SignedEvent> for SignedEventDto {
@@ -71,6 +73,7 @@ impl From<&SignedEvent> for SignedEventDto {
             prev_hash: HexBytes(e.prev_hash.clone()),
             sequence: e.sequence,
             cause_hash: e.cause_hash.clone().map(HexBytes),
+            key_id: e.key_id.clone(),
         }
     }
 }
@@ -88,6 +91,7 @@ impl From<SignedEventDto> for SignedEvent {
             prev_hash: d.prev_hash.0,
             sequence: d.sequence,
             cause_hash: d.cause_hash.map(|h| h.0),
+            key_id: d.key_id,
         }
     }
 }

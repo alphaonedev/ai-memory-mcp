@@ -1,11 +1,17 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-use prometheus::{IntCounter, IntCounterVec, IntGauge, Registry};
+use prometheus::{HistogramVec, IntCounter, IntCounterVec, IntGauge, Registry};
 
-use super::registration::{int_counter, int_counter_vec, int_gauge};
+use super::registration::{histogram_vec, int_counter, int_counter_vec, int_gauge};
 
 pub(super) struct ExtendedMetrics {
+    pub(super) http_requests_total: IntCounterVec,
+    pub(super) http_request_duration_seconds: HistogramVec,
+    pub(super) http_timeouts_total: IntCounter,
+    pub(super) chain_append_retries_total: IntCounterVec,
+    pub(super) chain_append_exhausted_total: IntCounterVec,
+    pub(super) chain_append_lock_escalations_total: IntCounterVec,
     pub(super) forensic_sink_unavailable: IntCounter,
     pub(super) federation_quarantined_unattributed: IntCounter,
     pub(super) swarm_guard_trips_total: IntCounter,
@@ -57,6 +63,56 @@ pub(super) fn register_extended(
     registry: &Registry,
     err: &mut Option<prometheus::Error>,
 ) -> ExtendedMetrics {
+    // #10830 (SRE-P1-2) — per-route HTTP RED metrics (bounded by Axum
+    // MatchedPath route templates; never raw URI paths) + request timeouts.
+    let http_requests_total = int_counter_vec(
+        registry,
+        "ai_memory_http_requests_total",
+        "Total HTTP requests handled, labeled by normalized method, matched route template, and status code (#10830 SRE-P1-2).",
+        &["method", "route", "status"],
+        err,
+    );
+    let http_request_duration_seconds = histogram_vec(
+        registry,
+        "ai_memory_http_request_duration_seconds",
+        "HTTP request latency in seconds, labeled by normalized method and matched route template (#10830 SRE-P1-2).",
+        vec![
+            0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0,
+        ],
+        &["method", "route"],
+        err,
+    );
+    let http_timeouts_total = int_counter(
+        registry,
+        "ai_memory_http_timeouts_total",
+        "Total HTTP requests aborted by the per-request wall-clock timeout middleware (504 Gateway Timeout; #10830 SRE-P1-2).",
+        err,
+    );
+
+    // #10830 (SRE-P1-2) — PostgreSQL hash-chain sequence allocation contention
+    // counters, labeled by closed chain name (`signed_events` | `memory_revisions`).
+    let chain_append_retries_total = int_counter_vec(
+        registry,
+        "ai_memory_chain_append_retries_total",
+        "PostgreSQL hash-chain sequence allocation retries after losing a concurrent sequence race, labeled by chain (#10830 SRE-P1-2).",
+        &["chain"],
+        err,
+    );
+    let chain_append_exhausted_total = int_counter_vec(
+        registry,
+        "ai_memory_chain_append_exhausted_total",
+        "PostgreSQL hash-chain appends that exhausted the sequence retry budget and failed closed, labeled by chain (#10830 SRE-P1-2).",
+        &["chain"],
+        err,
+    );
+    let chain_append_lock_escalations_total = int_counter_vec(
+        registry,
+        "ai_memory_chain_append_lock_escalations_total",
+        "PostgreSQL hash-chain appends that escalated to pg_advisory_xact_lock under contention, labeled by chain (#10830 SRE-P1-2).",
+        &["chain"],
+        err,
+    );
+
     // v1.0.0 #4199 — the forensic sink was unavailable at boot (no fork).
     let forensic_sink_unavailable = int_counter(
         &registry,
@@ -542,6 +598,12 @@ pub(super) fn register_extended(
     );
 
     ExtendedMetrics {
+        http_requests_total,
+        http_request_duration_seconds,
+        http_timeouts_total,
+        chain_append_retries_total,
+        chain_append_exhausted_total,
+        chain_append_lock_escalations_total,
         forensic_sink_unavailable,
         federation_quarantined_unattributed,
         swarm_guard_trips_total,

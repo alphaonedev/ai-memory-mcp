@@ -399,13 +399,21 @@ pub(super) fn handle_request(
                 ingest_multistep_handler,
                 authority: &authority,
             };
-            // Wave-2 B6 — MCP dispatch-layer record-stop fence
-            // (defense-in-depth). Read-only tools stay live; everything
-            // else (including a future write tool not yet listed) refuses
-            // so a new tool cannot bypass the SSOT gates (ERRORS-09).
-            if !mcp_tool_is_read_only(tool_name)
-                && let Err(e) = crate::storage::record_stop::gate_storage_conn(conn)
-            {
+            // Wave-2 B6 + #10830 (`SEC-P1-5`) — MCP dispatch-layer record-stop
+            // fence (defense-in-depth). Mutating tools are fenced whenever
+            // record-stop is engaged; read-only tools stay live under normal
+            // record-stop (`freeze_reads == false`) and fail closed when
+            // `freeze_reads == true`.
+            if mcp_tool_is_read_only(tool_name) {
+                if let Err(e) = crate::storage::record_stop::gate_read_conn(conn) {
+                    tracing::warn!(code = e.code(), detail = %e, "record-stop read-freeze gate refused an MCP read tool call");
+                    return err_response(
+                        id,
+                        jsonrpc::INTERNAL_ERROR,
+                        crate::storage::record_stop::caller_message(&e),
+                    );
+                }
+            } else if let Err(e) = crate::storage::record_stop::gate_storage_conn(conn) {
                 // #4400: the caller gets our own text only; the error's
                 // foreign detail goes to the log.
                 tracing::warn!(code = e.code(), detail = %e, "record-stop gate refused an MCP tool call");

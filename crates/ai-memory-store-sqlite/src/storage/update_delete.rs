@@ -272,6 +272,9 @@ pub fn update_with_archive_on_supersede(
             );
         }
         crate::identity::downgrade_loader_attest_on_caller_mutation(&mut new_metadata);
+        // #10830 (`DIST-P1-3`) — a superseding row is a fresh creation, never
+        // a restored archive; strip any caller-supplied `_local_restored_at`.
+        crate::models::crdt_merge::strip_caller_local_restored_at(&mut new_metadata);
         // #3420 — the SUPERSEDING row is a FRESH row: new id and, below, a fresh
         // `created_at` (= `now`). `created_at` is inside the signed
         // `SignableWrite` envelope, so a carried `write_signature` can NEVER
@@ -390,12 +393,14 @@ pub fn update_with_archive_on_supersede(
                 archived_id: archived_id.clone(),
             }));
         }
-        // Step 2: insert the NEW row (#10397: drop caller version_vector, keep archived prior).
+        // Step 2: insert the NEW row (#10397: drop caller version_vector, keep archived prior;
+        // #10830 DATA-P1-1: refuse `(title, namespace)` collision with another live memory so
+        // renaming on supersede rolls back the archive instead of silently clobbering a sibling).
         insert_inner(
             conn,
             &new_mem,
             VvMode::LocalDerivedWithPrior(&existing.metadata),
-            InsertConflictArm::Merge,
+            InsertConflictArm::Refuse,
             None,
         )?;
 
@@ -601,6 +606,8 @@ pub(super) fn delete_inner(conn: &Connection, id: &str) -> Result<bool> {
     // #3253/#3245 regressed this behind the probe; the #3272 audit reinstates
     // the pre-#3253 unconditional sever (postgres twin: `pg_hard_delete_in_tx`).
     sever_namespace_standards(conn, id)?;
+    let mut deleted_actor: Option<String> = None;
+    let mut deleted_ns: Option<String> = None;
     if let Some((ns, ver, agent_id)) = conn
         .query_row(SQL_SELECT_NS_VERSION_AGENT_BY_ID, params![id], |r| {
             Ok((
@@ -611,6 +618,8 @@ pub(super) fn delete_inner(conn: &Connection, id: &str) -> Result<bool> {
         })
         .optional()?
     {
+        deleted_actor = agent_id.clone();
+        deleted_ns = Some(ns.clone());
         // #3192 — tombstone + crypto-erase + DLQ/dedup remanence purge, all now
         // inside the shared `tombstone_and_erase` primitive (#3286) so every
         // hard-delete funnel — this `delete`, and `gc`/`size_gc` eviction via
@@ -640,6 +649,19 @@ pub(super) fn delete_inner(conn: &Connection, id: &str) -> Result<bool> {
         }
     }
     let changed = conn.execute(SQL_DELETE_MEMORY_BY_ID, params![id])?;
+    if changed > 0 {
+        // #10830 (`S3-P1-2`) — atomic in-tx `memory.deleted` audit row.
+        let actor = deleted_actor
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::identity::sentinels::DAEMON_PRINCIPAL);
+        crate::storage::coordination_audit::emit_in_tx(
+            conn,
+            crate::signed_events::event_types::MEMORY_DELETED,
+            actor,
+            &[id, deleted_ns.as_deref().unwrap_or("")],
+        )?;
+    }
     Ok(changed > 0)
 }
 

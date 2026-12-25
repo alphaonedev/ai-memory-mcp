@@ -596,3 +596,43 @@ async fn render_human_no_age_line_for_sqlite_kind() {
         );
     }
 }
+
+#[test]
+fn enumerate_sqlite_uses_open_existing_read_only_and_refuses_missing_or_ahead_10830() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
+    std::fs::create_dir_all(&root).expect("create .local-runs");
+    let dir = tempfile::tempdir_in(&root).expect("tempdir in .local-runs");
+
+    // 1. Missing path must be refused and NOT auto-created on disk.
+    let missing = dir.path().join("does-not-exist.db");
+    let missing_url = format!("sqlite://{}", missing.display());
+    let err =
+        enumerate_sqlite(&missing_url).expect_err("enumerate_sqlite must refuse missing database");
+    assert!(
+        format!("{err:#}").contains(crate::storage::MISSING_DATABASE_REFUSAL),
+        "expected MISSING_DATABASE_REFUSAL, got: {err:#}"
+    );
+    assert!(
+        !missing.exists(),
+        "enumerate_sqlite must never create an unknown database file"
+    );
+
+    // 2. Schema-ahead DB must be refused by open_existing_read_only's stamp guard.
+    let ahead_path = dir.path().join("ahead.db");
+    {
+        let conn = crate::db::open(&ahead_path).expect("open fresh db");
+        let ahead = crate::storage::migrations::current_schema_version() + 1;
+        conn.execute(
+            "INSERT INTO schema_version (version) VALUES (?1)",
+            rusqlite::params![ahead],
+        )
+        .expect("stamp ahead");
+    }
+    let ahead_url = format!("sqlite://{}", ahead_path.display());
+    let ahead_err = enumerate_sqlite(&ahead_url)
+        .expect_err("enumerate_sqlite must refuse schema-ahead DB via open_existing_read_only");
+    assert!(
+        format!("{ahead_err:#}").contains("AHEAD"),
+        "expected schema-ahead refusal, got: {ahead_err:#}"
+    );
+}

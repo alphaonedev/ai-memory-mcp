@@ -32,11 +32,15 @@ pub use crate::models::runtime_types::StorageBackend;
 #[derive(Clone)]
 pub struct AppState {
     pub db: Arc<Mutex<(rusqlite::Connection, std::path::PathBuf, ResolvedTtl, bool)>>,
+    /// `#10830` (`PERF-P1-2`) — resolved per-tier TTL defaults stored directly
+    /// on `AppState` so PostgreSQL write paths never acquire the dummy SQLite
+    /// `db` mutex just to read immutable TTL configuration.
+    pub resolved_ttl: Arc<ResolvedTtl>,
     pub embedder: Arc<Option<Embedder>>,
-    /// v0.9 #1005 — the swappable vector-search seam: holds the boxed
-    /// [`VectorSearchIndex`] backend (today always the default HNSW
-    /// `hnsw::VectorIndex`) instead of the concrete struct.
-    pub vector_index: Arc<Mutex<Option<Box<dyn VectorSearchIndex>>>>,
+    /// v0.9 #1005 + `#10830` (`PERF-P1-4`) — the swappable vector-search seam
+    /// behind an async [`RwLock`] so concurrent recalls acquire shared read
+    /// locks in parallel instead of serializing on an exclusive `Mutex`.
+    pub vector_index: Arc<RwLock<Option<Box<dyn VectorSearchIndex>>>>,
     /// v0.7 federation config — `Some` when `--quorum-writes N` +
     /// `--quorum-peers` are configured at serve time. Writes fan out
     /// to peers via `FederationConfig::broadcast_store_quorum` when
@@ -219,6 +223,13 @@ pub struct AppState {
     /// `AtomiseQueue` wraps a `SyncSender` (cheap to clone), so this field
     /// keeps `AppState::clone()` cheap like every other field.
     pub atomise_queue: Option<crate::background::atomise_worker::AtomiseQueue>,
+
+    /// `#10830` (`PERF-P1-4`) — bounded asynchronous batcher for
+    /// `recall_observations` ledger appends, drained cooperatively via
+    /// `self.runtime.background_tasks` + `self.runtime.shutdown_token`.
+    /// `Some` on `bootstrap_serve` daemons; `None` in minimal test scaffolds
+    /// (which fall back to synchronous `db_op` / SAL recording).
+    pub recall_obs_queue: Option<crate::recall_obs_batcher::RecallObsQueue>,
 
     /// v0.7.0 (issue #518) — resolved
     /// `[agents.defaults.recall_scope]` block. `Some` carries the
@@ -412,6 +423,24 @@ pub fn family_descriptors() -> &'static [(Family, &'static str)] {
 }
 
 impl AppState {
+    /// `#10830` (`SEC-P1-5` + `PERF-P1-1`) — cached lock-free `Arc<RecordStopFlag>`
+    /// for this daemon instance (zero SQLite writer mutex on HTTP reads).
+    #[must_use]
+    pub fn record_stop_flag(
+        &self,
+    ) -> Option<&Arc<crate::signed_events::record_stop_gate::RecordStopFlag>> {
+        self.rule_cache.record_stop_flag()
+    }
+
+    /// `#10830` (`SEC-P1-5` + `PERF-P1-1`) — seed the per-instance lock-free
+    /// `Arc<RecordStopFlag>` once at startup or first check.
+    pub fn set_record_stop_flag(
+        &self,
+        flag: Arc<crate::signed_events::record_stop_gate::RecordStopFlag>,
+    ) {
+        self.rule_cache.set_record_stop_flag(flag);
+    }
+
     /// v0.7.0 B3 — pre-compute the family-descriptor embedding cache.
     /// Iterates the eight descriptors from [`family_descriptors`] and
     /// runs each through the embedder once. Returns an empty vector

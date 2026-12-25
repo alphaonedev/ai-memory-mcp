@@ -139,8 +139,23 @@ pub async fn skill_register_route(
         Ok(caller) => caller,
         Err(resp) => return resp,
     };
-    let lock = app.db.lock().await;
     let kp = (*app.active_keypair).as_ref();
+    // #10830 (`S3-P1-1`) — enforce `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` /
+    // `asi-hard` on HTTP `POST /api/v1/skill`: refuse when no signing keypair
+    // matching `caller` can sign the registration.
+    if crate::identity::attest::global_strict_attestation_enabled()
+        && kp.is_none_or(|k| !k.can_sign() || k.agent_id != caller)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "code": crate::errors::error_codes::ATTESTATION_FAILED,
+                "error": crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE,
+            })),
+        )
+            .into_response();
+    }
+    let lock = app.db.lock().await;
     match crate::mcp::handle_skill_register_as(
         &lock.0,
         &body,

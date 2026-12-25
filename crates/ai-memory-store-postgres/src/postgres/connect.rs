@@ -106,6 +106,7 @@ impl PostgresStore {
             age_session_ready: true,
             age_graph_ensured: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             write_durability_cache: std::sync::Arc::new(tokio::sync::OnceCell::new()),
+            _pg_pool_observer: None,
             row_attest_runtime: std::sync::Arc::new(std::sync::RwLock::new(None)),
         })
     }
@@ -718,6 +719,18 @@ impl PostgresStore {
             // We hold the bootstrap advisory lock at the outer scope, so
             // call the lock-free body `migrate_locked()` here to avoid a
             // second acquire-from-different-session that would deadlock.
+            let pg_pool_observer: std::sync::Arc<
+                ai_memory_security::runtime_context::PgPoolObserverFn,
+            > = {
+                let pool_obs = pool.clone();
+                std::sync::Arc::new(move || ai_memory_security::runtime_context::PgPoolSnapshot {
+                    total: pool_obs.size(),
+                    idle: pool_obs.num_idle(),
+                    max_connections: pool_obs.options().get_max_connections(),
+                })
+            };
+            ai_memory_security::runtime_context::RuntimeContext::global()
+                .register_pg_pool_observer(&pg_pool_observer);
             let store = Self {
                 pool,
                 kg_backend,
@@ -729,7 +742,18 @@ impl PostgresStore {
                 record_stop_refreshed_ms: std::sync::Arc::new(
                     std::sync::atomic::AtomicU64::new(record_stop_refresh_now_ms()),
                 ),
-                schema_observed: schema_live_5035::seed(observed),
+                // STD2-P1-1 (#10830) — `observed == 0` reaching here is a
+                // genuinely fresh DB (zeroed populated DBs were already refused
+                // above) whose bootstrap DDL just ran and is about to enter
+                // `migrate_locked`. Seed at `observed.max(1)` during the
+                // migration ladder so internal migration writes pass
+                // `gate_schema_live()`, then refresh from live `schema_version`
+                // immediately after `migrate_locked` finishes.
+                schema_observed: schema_live_5035::seed(if schema_ahead {
+                    observed
+                } else {
+                    observed.max(1)
+                }),
                 embed_skip_amort: std::sync::Arc::new(
                     ai_memory_sal::sal_embed::EmbedSkipAmortisation::new(),
                 ),
@@ -738,6 +762,7 @@ impl PostgresStore {
                     std::sync::atomic::AtomicBool::new(age_graph_ready),
                 ),
                 write_durability_cache: std::sync::Arc::new(tokio::sync::OnceCell::new()),
+                _pg_pool_observer: Some(pg_pool_observer),
                 row_attest_runtime: std::sync::Arc::new(std::sync::RwLock::new(None)),
             };
             // v1.0.0 #2445 — the ladder is skipped under the operator hatch for
@@ -752,6 +777,12 @@ impl PostgresStore {
                 // `Self::migrate` would cover the `ai-memory migrate` CLI and
                 // miss the daemon boot this issue is about.
                 store.migrate_locked_with_contention_retry().await?;
+                // STD2-P1-1 (#10830) — refresh `schema_observed` from the live
+                // post-migration `schema_version` table under the bootstrap lock.
+                store.refresh_schema_observed().await;
+                // #10830 (`STD5-P1-1`) — enforce core relation presence on PG
+                // when `AI_MEMORY_MIGRATION_REQUIRE_CORE_TABLES=1` (`asi-hard`).
+                store.enforce_core_tables_if_required().await?;
                 // NHI-P0-2 (#10830) — idempotently ensure `revoked_at` and
                 // `compromised_from` columns exist on `agent_pubkey_history` at
                 // connect time under the bootstrap advisory lock so runtime
@@ -785,6 +816,11 @@ impl PostgresStore {
                 // so concurrent daemons cannot race the same build.
                 let _ = store.ensure_list_order_indexes().await;
             }
+            // #10830 (`STD5-P1-1`) — open-time rollback-evidence check on PG
+            // (`AI_MEMORY_REQUIRE_ROLLBACK_CHECK=1`, parity with SQLite). Runs
+            // unconditionally outside `if !schema_ahead` so schema-ahead opens
+            // cannot bypass rollback-evidence checks.
+            store.enforce_rollback_check_at_open().await?;
             // #1955 R45 — derive the persisted record-stop state from the
             // audit chain so a stop set before this connect is honored.
             store.seed_record_stop().await;

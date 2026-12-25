@@ -89,37 +89,60 @@ pub fn collect_inline_parent_ids(mem: &Memory, batch_links: &[(&str, &str, &str)
     parents
 }
 
-/// Mark an in-memory inbound `Memory` as `LifecycleState::Contaminated` before
-/// merge/insert, recording the reversible `metadata.contamination` marker.
+/// Mark an in-memory inbound `Memory` as contaminated before merge/insert,
+/// recording the reversible `metadata.contamination` marker (`#10646` G-05 /
+/// `#10830` `SEC-P1-7`).
 ///
-/// Non-destructive: never downgrades a stronger system-only state
-/// (`Quarantined` / `Tombstoned`) or overwrites an existing `Contaminated`
-/// state.
+/// Non-destructive:
+/// - Never alters `Tombstoned`.
+/// - When `Quarantined`, preserves `LifecycleState::Quarantined` AND still
+///   stamps `metadata.contamination` (with `prior_state = Open`) so a later
+///   dequarantine transitions `Quarantined -> Contaminated` instead of `Open`.
+/// - For all other non-contaminated states, stamps `metadata.contamination`
+///   and sets `LifecycleState::Contaminated`.
 pub fn mark_memory_contaminated(mem: &mut Memory, contaminated_from: &str) {
     let cur = mem.lifecycle_state;
-    if cur == LifecycleState::Contaminated || cur.is_system_only() {
+    if cur == LifecycleState::Tombstoned {
         return;
     }
+    let already_has_marker = mem
+        .metadata
+        .get(CONTAMINATION_METADATA_KEY)
+        .is_some_and(|v| !v.is_null());
+    if cur == LifecycleState::Contaminated && already_has_marker {
+        return;
+    }
+    if cur == LifecycleState::Quarantined && already_has_marker {
+        return;
+    }
+    let prior_state = if cur == LifecycleState::Quarantined {
+        LifecycleState::Open
+    } else {
+        cur
+    };
     let now = chrono::Utc::now().to_rfc3339();
     let extra = [(
         REASON_KEY,
         serde_json::Value::String(REASON_INBOUND_ANCESTOR.to_string()),
     )];
-    let marker = contamination_marker::build(cur, contaminated_from, &now, &extra);
+    let marker = contamination_marker::build(prior_state, contaminated_from, &now, &extra);
     if !mem.metadata.is_object() {
         mem.metadata = serde_json::json!({});
     }
     if let Some(map) = mem.metadata.as_object_mut() {
         map.insert(CONTAMINATION_METADATA_KEY.to_string(), marker);
     }
-    mem.lifecycle_state = LifecycleState::Contaminated;
+    if cur != LifecycleState::Quarantined {
+        mem.lifecycle_state = LifecycleState::Contaminated;
+    }
     tracing::warn!(
         target: TRACE_TARGET,
         memory_id = %mem.id,
         namespace = %mem.namespace,
         contaminated_from = %contaminated_from,
+        preserved_quarantine = (cur == LifecycleState::Quarantined),
         "federation receive: auto-stamped inbound descendant contaminated because \
-         a local provenance ancestor is contaminated (#10646 G-05)"
+         a local provenance ancestor is contaminated (#10646 G-05 / #10830 SEC-P1-7)"
     );
 }
 

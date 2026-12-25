@@ -47,8 +47,9 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
     };
     let app_state = ai_memory::handlers::AppState {
         db: db.clone(),
+        resolved_ttl: std::sync::Arc::new(ai_memory::config::ResolvedTtl::default()),
         embedder: std::sync::Arc::new(None),
-        vector_index: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+        vector_index: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         federation: std::sync::Arc::new(None),
         tier_config: std::sync::Arc::new(ai_memory::config::FeatureTier::Keyword.config()),
         scoring: std::sync::Arc::new(ai_memory::config::ResolvedScoring::default()),
@@ -70,6 +71,7 @@ fn build_router_with_db() -> (axum::Router, ai_memory::handlers::Db) {
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: std::sync::Arc::new(None),
         deferred_audit_queue: std::sync::Arc::new(None),
         admin_agent_ids: std::sync::Arc::new(Vec::new()),

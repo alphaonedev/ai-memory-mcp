@@ -413,3 +413,57 @@ async fn allowed_the_replacement_session_keeps_receiving_after_the_old_one_tears
     );
     hub.stop().await;
 }
+
+#[tokio::test]
+async fn dist_p1_2_welcome_is_first_frame_before_pending_and_live_wakes() {
+    let key_a = key(11);
+    let key_b = key(12);
+    let hub = Harness::with_verifier(verifier_allowing(&[
+        ("agent-a", &key_a),
+        ("agent-b", &key_b),
+    ]));
+
+    // agent-b connects once so the hub knows it, then disconnects.
+    {
+        let mut initial = hub.connect().await;
+        initial.hello("agent-b", &key_b, &[]).await;
+        assert_eq!(initial.expect_frame().await.kind, Kind::Welcome);
+    }
+
+    // Send wakes while agent-b is offline so they coalesce in pending.
+    let mut sender = hub.connect().await;
+    sender.hello("agent-a", &key_a, &[]).await;
+    assert_eq!(sender.expect_frame().await.kind, Kind::Welcome);
+    for _ in 0..100 {
+        sender.wake("agent-b", "pending-row-1").await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        if hub.metrics.snapshot(0).pending_coalesced > 0 {
+            break;
+        }
+    }
+    sender.wake("agent-b", "pending-row-2").await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // Connect agent-b: first frame MUST be Kind::Welcome, followed by pending wakes.
+    let mut recipient = hub.connect().await;
+    recipient.hello("agent-b", &key_b, &[]).await;
+    let first = recipient.expect_frame().await;
+    assert_eq!(
+        first.kind,
+        Kind::Welcome,
+        "Kind::Welcome must always be the very first frame before any replayed or live wake"
+    );
+    let welcome = WelcomePayload::decode(&first.payload).expect("welcome payload");
+    assert!(welcome.pending_count >= 2);
+    assert_eq!(welcome.pending_ids, 2);
+
+    let mut replayed = Vec::new();
+    for _ in 0..2 {
+        let f = recipient.expect_frame().await;
+        assert_eq!(f.kind, Kind::Wake);
+        replayed.push(WakeMeta::decode(&f.payload).expect("meta").inbox_row_id);
+    }
+    assert!(replayed.contains(&"pending-row-1".to_string()));
+    assert!(replayed.contains(&"pending-row-2".to_string()));
+    hub.stop().await;
+}

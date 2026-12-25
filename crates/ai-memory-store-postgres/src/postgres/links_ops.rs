@@ -172,15 +172,19 @@ impl PostgresStore {
         &self,
         anchor_id: &str,
     ) -> StoreResult<Vec<MemoryLink>> {
+        let limit =
+            i64::try_from(ai_memory_core::models::vocab::GET_LINKS_MAX_LIMIT).unwrap_or(1_000);
         let rows = sqlx::query(
             "SELECT source_id, target_id, relation, created_at,
                     valid_from, valid_until, observed_by,
                     COALESCE(attest_level, 'unsigned') AS attest_level
              FROM memory_links
              WHERE source_id = $1 OR target_id = $1
-             ORDER BY created_at DESC",
+             ORDER BY created_at DESC
+             LIMIT $2",
         )
         .bind(anchor_id)
+        .bind(limit)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| to_store_err("get_links_for_anchor", e))?;
@@ -349,7 +353,21 @@ impl PostgresStore {
             }
         }
 
-        tx.commit()
+        let anchor = if removed {
+            // #10830 (`S3-P1-2`) — atomic in-tx `memory_link.deleted` audit row.
+            lease_audit_7098::append_op_audit_in_tx(
+                &mut tx,
+                ai_memory_security::signed_events::event_types::MEMORY_LINK_DELETED,
+                ctx.effective_principal(),
+                &[source_id, target_id],
+            )
+            .await
+            .map_err(|e| to_store_err("delete_link audit", e))?
+        } else {
+            ai_memory_security::governance::audit::PendingAuditAnchor::none()
+        };
+
+        pg_commit_and_emit(tx, anchor)
             .await
             .map_err(|e| to_store_err("commit delete_link tx", e))?;
         Ok(removed)

@@ -131,6 +131,12 @@ pub struct DoctorCliArgs {
     /// on a served postgres store (#2572).
     #[arg(long, value_name = "N")]
     pub repair_schema_version: Option<i64>,
+    /// `#10830` (`STD5-P1-2`) — explicit storage URL (`postgres://...` or
+    /// `sqlite://...`) evaluated by `doctor --posture` (precedence:
+    /// `AI_MEMORY_STORE_URL_FILE > AI_MEMORY_STORE_URL > --store-url`).
+    #[cfg(feature = "sal")]
+    #[arg(long, value_name = "URL")]
+    pub store_url: Option<String>,
 }
 
 #[derive(Args)]

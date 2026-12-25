@@ -33,15 +33,19 @@ pub fn get_latest_persona(
     entity_id: &str,
     namespace: &str,
 ) -> Result<Option<Persona>> {
-    let mut stmt = conn.prepare(
+    // #10830 (`NHI-P1-4`) — never serve quarantined, contaminated, tombstoned,
+    // retracted, or archived personas (`lifecycle_visible_clause("")`).
+    let mut stmt = conn.prepare(&format!(
         "SELECT id, entity_id, namespace, content, created_at, COALESCE(persona_version, 1), metadata
          FROM memories
          WHERE memory_kind = 'persona'
            AND entity_id = ?1
            AND namespace = ?2
+           {lifecycle_vis}
          ORDER BY COALESCE(persona_version, 0) DESC, created_at DESC
          LIMIT 1",
-    )?;
+        lifecycle_vis = crate::models::lifecycle_visible_clause(""),
+    ))?;
     let row: Option<(String, String, String, String, String, i32, String)> = stmt
         .query_row(rusqlite::params![entity_id, namespace], |r| {
             Ok((
@@ -148,24 +152,39 @@ pub(super) fn load_reflections_for_entity(
     limit: usize,
     reader: Option<&str>,
 ) -> Result<Vec<Memory>> {
-    // #3693 — a quarantined / contaminated / tombstoned reflection is never
-    // source material for a generated persona (fail-closed allow-list).
+    // #3693 + #10830 (`NHI-P1-8`) — never include hidden or live-contradicted
+    // reflections (checking BOTH sides of `contradicts` joined to a live
+    // opposing memory, matching `corroboration/mod.rs`), and prioritize
+    // `agent_attested` and `$.corroboration.status = 'established'`.
+    let valid_time_fn = crate::storage::connection::SQL_FN_RFC3339_EPOCH_MICROS;
+    let now_micros = chrono::Utc::now().timestamp_micros();
     let mut stmt = conn.prepare(&format!(
-        "SELECT id, tier, namespace, title, content, tags, priority, confidence, source,
-                access_count, created_at, updated_at, last_accessed_at, expires_at,
-                metadata, COALESCE(reflection_depth, 0), COALESCE(memory_kind, 'observation'),
-                entity_id, persona_version
+        "SELECT *
          FROM memories
          WHERE namespace = ?1
            AND memory_kind = 'reflection'
            AND mentioned_entity_id = ?2
            {lifecycle_vis}
-         ORDER BY priority DESC, created_at DESC
-         LIMIT ?3",
+           AND NOT EXISTS (
+               SELECT 1
+               FROM memory_links ml
+               JOIN memories other
+                 ON other.id = CASE WHEN ml.source_id = memories.id THEN ml.target_id ELSE ml.source_id END
+               WHERE (ml.source_id = memories.id OR ml.target_id = memories.id)
+                 AND ml.relation = 'contradicts'
+                 AND (ml.valid_until IS NULL OR {valid_time_fn}(ml.valid_until) > ?3)
+                 AND other.lifecycle_state NOT IN ('tombstoned', 'quarantined', 'contaminated')
+           )
+         ORDER BY
+           CASE WHEN json_extract(metadata, '$.attest_level') = 'agent_attested' THEN 1 ELSE 0 END DESC,
+           CASE WHEN json_extract(metadata, '$.corroboration.status') = 'established' THEN 1 ELSE 0 END DESC,
+           priority DESC,
+           created_at DESC
+         LIMIT ?4",
         lifecycle_vis = crate::models::lifecycle_visible_clause(""),
     ))?;
     let rows = stmt.query_map(
-        rusqlite::params![namespace, entity_id, sql_row_cap(limit, reader)],
+        rusqlite::params![namespace, entity_id, now_micros, sql_row_cap(limit, reader)],
         crate::storage::row_to_memory,
     )?;
     collect_admitted(rows, limit, reader)
@@ -183,22 +202,37 @@ pub(super) fn load_reflections_for_entity_any_namespace(
     limit: usize,
     reader: Option<&str>,
 ) -> Result<Vec<Memory>> {
-    // #3693 — same fail-closed allow-list as the namespaced loader above.
+    // #3693 + #10830 (`NHI-P1-8`) — same fail-closed visibility, two-sided
+    // live contradiction exclusion, and `agent_attested` /
+    // `$.corroboration.status = 'established'` prioritization.
+    let valid_time_fn = crate::storage::connection::SQL_FN_RFC3339_EPOCH_MICROS;
+    let now_micros = chrono::Utc::now().timestamp_micros();
     let mut stmt = conn.prepare(&format!(
-        "SELECT id, tier, namespace, title, content, tags, priority, confidence, source,
-                access_count, created_at, updated_at, last_accessed_at, expires_at,
-                metadata, COALESCE(reflection_depth, 0), COALESCE(memory_kind, 'observation'),
-                entity_id, persona_version
+        "SELECT *
          FROM memories
          WHERE memory_kind = 'reflection'
            AND mentioned_entity_id = ?1
            {lifecycle_vis}
-         ORDER BY priority DESC, created_at DESC
-         LIMIT ?2",
+           AND NOT EXISTS (
+               SELECT 1
+               FROM memory_links ml
+               JOIN memories other
+                 ON other.id = CASE WHEN ml.source_id = memories.id THEN ml.target_id ELSE ml.source_id END
+               WHERE (ml.source_id = memories.id OR ml.target_id = memories.id)
+                 AND ml.relation = 'contradicts'
+                 AND (ml.valid_until IS NULL OR {valid_time_fn}(ml.valid_until) > ?2)
+                 AND other.lifecycle_state NOT IN ('tombstoned', 'quarantined', 'contaminated')
+           )
+         ORDER BY
+           CASE WHEN json_extract(metadata, '$.attest_level') = 'agent_attested' THEN 1 ELSE 0 END DESC,
+           CASE WHEN json_extract(metadata, '$.corroboration.status') = 'established' THEN 1 ELSE 0 END DESC,
+           priority DESC,
+           created_at DESC
+         LIMIT ?3",
         lifecycle_vis = crate::models::lifecycle_visible_clause(""),
     ))?;
     let rows = stmt.query_map(
-        rusqlite::params![entity_id, sql_row_cap(limit, reader)],
+        rusqlite::params![entity_id, now_micros, sql_row_cap(limit, reader)],
         crate::storage::row_to_memory,
     )?;
     collect_admitted(rows, limit, reader)
@@ -301,7 +335,9 @@ pub(super) fn emit_persona_generated_event(
         timestamp: now.to_string(),
         ..SignedEvent::default()
     };
-    append_signed_event(conn, &event)
+    let anchor = append_signed_event_no_tx(conn, &event)?;
+    crate::storage::escalation_deferral::defer_audit_anchor(conn, anchor);
+    Ok(())
 }
 
 /// Render a YAML-frontmatter Markdown export of a persona — mirrors

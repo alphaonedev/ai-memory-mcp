@@ -12,6 +12,8 @@ use anyhow::{Context, Result};
 use crate::signed_events::{SignedEvent, append_signed_event_no_tx, payload_hash};
 
 use super::journal::DeferredAuditJournal;
+pub(super) use super::sink_retry::is_unique_constraint_race;
+use super::sink_retry::{BusyDecision, handle_busy_retry};
 use super::types::{
     APPEND_UNIQUE_RACE_MAX_RETRIES, DeferredAuditEvent, DeferredAuditMetrics,
     GOVERNANCE_REFUSAL_EVENT_TYPE, shown,
@@ -236,6 +238,14 @@ impl SqliteSignedEventsSink {
         Self::with_metrics_journal_and_opener(db_path, metrics, None, opener)
     }
 
+    /// Attach a crash-durable journal so the sink acknowledges spool entries
+    /// only after durable chain or DLQ residence (`#10830` `DATA-P1-5`).
+    #[must_use]
+    pub fn with_journal(mut self, journal: Arc<DeferredAuditJournal>) -> Self {
+        self.journal = Some(journal);
+        self
+    }
+
     pub(crate) fn with_metrics_journal_and_opener(
         db_path: impl Into<PathBuf>,
         metrics: DeferredAuditMetrics,
@@ -387,11 +397,12 @@ impl SqliteSignedEventsSink {
         };
 
         // The IMMEDIATE transaction serializes the stable-occurrence residence
-        // check with the chain insertion. The bounded UNIQUE retry remains a
-        // defensive guard for chain-head constraint failures.
+        // check with the chain insertion; #10830 (DATA-P1-5) retries transient
+        // SQLITE_BUSY/LOCKED and retains the spool rather than DLQ-shunting.
         let conn_path = self.db_path.clone();
-        let mut last_err: Option<anyhow::Error> = None;
-        for attempt in 0..=APPEND_UNIQUE_RACE_MAX_RETRIES {
+        let mut unique_retries = 0_usize;
+        let mut busy_retries = 0_usize;
+        let err = loop {
             let conn = self.ensure_conn()?;
             match append_occurrence_serialized(conn, &signed) {
                 Ok(outcome) => {
@@ -399,22 +410,33 @@ impl SqliteSignedEventsSink {
                     return Ok(outcome);
                 }
                 Err(e) => {
-                    if is_unique_constraint_race(&e) && attempt < APPEND_UNIQUE_RACE_MAX_RETRIES {
+                    if is_unique_constraint_race(&e)
+                        && unique_retries < APPEND_UNIQUE_RACE_MAX_RETRIES
+                    {
+                        unique_retries += 1;
                         self.bump_race_retry();
                         tracing::warn!(
-                            attempt = attempt + 1,
+                            attempt = unique_retries,
                             db = %shown(&conn_path),
                             "deferred_audit sink: SQLITE_CONSTRAINT_UNIQUE on signed_events.sequence — \
                              chain-head race; retrying (budget {APPEND_UNIQUE_RACE_MAX_RETRIES})"
                         );
-                        last_err = Some(e);
                         continue;
                     }
-                    last_err = Some(e);
-                    break;
+                    match handle_busy_retry(
+                        &e,
+                        &mut busy_retries,
+                        &conn_path,
+                        &signed.agent_id,
+                        &signed.id,
+                    ) {
+                        BusyDecision::Retry => continue,
+                        BusyDecision::RetainSpool => return Err(e),
+                        BusyDecision::NotBusy => break e,
+                    }
                 }
             }
-        }
+        };
 
         // Either the retry budget was exhausted on UNIQUE races OR
         // the first attempt produced a non-race error. Attempt DLQ landing.
@@ -443,7 +465,6 @@ impl SqliteSignedEventsSink {
         // cryptographic chain never carries a "phantom" refusal
         // (every chain row is a real append), and DLQ rows are
         // preserved for explicit operator disposition.
-        let err = last_err.unwrap_or_else(|| anyhow::anyhow!("unknown drainer sink error"));
         let failure_reason = format!("{err:#}");
         let conn = self.ensure_conn()?;
         let (outcome, freshly_landed) =
@@ -462,34 +483,6 @@ impl SqliteSignedEventsSink {
         self.acknowledge(event)?;
         Ok(outcome)
     }
-}
-
-/// Cluster-C SEC-3 (issue #767) — classify an `anyhow::Error` produced
-/// by `append_signed_event` as a recoverable `SQLITE_CONSTRAINT_UNIQUE`
-/// chain-head race vs everything else.
-///
-/// The classification walks the chain of causes and matches on
-/// `rusqlite::Error::SqliteFailure` with extended code
-/// `SQLITE_CONSTRAINT_UNIQUE` (2067). We deliberately use the typed
-/// matcher rather than string-matching the rendered error so a future
-/// rusqlite version that tweaks the `Display` impl doesn't silently
-/// flip every race into a DLQ-land.
-pub(super) fn is_unique_constraint_race(err: &anyhow::Error) -> bool {
-    for cause in err.chain() {
-        if let Some(rusqlite::Error::SqliteFailure(code, message)) =
-            cause.downcast_ref::<rusqlite::Error>()
-        {
-            if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
-                && message.as_deref().is_some_and(|message| {
-                    message.contains("signed_events.sequence")
-                        || message.contains("idx_signed_events_sequence")
-                })
-            {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 /// Cluster-C SEC-3 (issue #767) — live count of rows in

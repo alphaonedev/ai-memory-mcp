@@ -5,7 +5,7 @@
 //! and PostgreSQL push-DLQ sinks.
 
 use super::classify::{MAX_REPLAY_ATTEMPTS, REPLAYED_DLQ_PRUNE_BATCH_LIMIT};
-use super::erased::restore_supersedes;
+use super::erased::restore_supersedes_with_epoch;
 use super::sink::PeerDlqBacklog;
 
 pub(super) fn sqlite_quarantine_dlq_row(
@@ -69,25 +69,44 @@ pub(super) fn sqlite_note_dlq_throttled(
     Ok(())
 }
 
-/// SQLite `#2716` guard: returns `true` when a live row's `updated_at`
-/// supersedes the queued erasure's `failed_at`.
+/// SQLite `#2716` + `#10830` (`DIST-P1-3`) guard: returns `true` only when a
+/// live row's local restore epoch (or non-tombstoned, non-skewed `updated_at`)
+/// genuinely supersedes the queued erasure's `failed_at`.
 pub(super) fn sqlite_erasure_delete_superseded_by_restore(
     conn: &rusqlite::Connection,
     memory_id: &str,
     erasure_failed_at: &str,
 ) -> Result<bool, String> {
     use rusqlite::OptionalExtension as _;
-    let live_updated_at: Option<String> = conn
+    let live: Option<(String, Option<String>)> = conn
         .query_row(
-            "SELECT updated_at FROM memories WHERE id = ?1",
+            &format!(
+                "SELECT updated_at, json_extract(metadata, '$.{}') FROM memories WHERE id = ?1",
+                crate::models::field_names::LOCAL_RESTORED_AT
+            ),
+            rusqlite::params![memory_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| format!("sqlite erasure_delete_superseded_by_restore: {e}"))?;
+    let Some((live_updated_at, local_restored_at)) = live else {
+        return Ok(false);
+    };
+    let tombstoned_at: Option<String> = conn
+        .query_row(
+            "SELECT forgotten_at FROM forget_tombstones WHERE memory_id = ?1",
             rusqlite::params![memory_id],
             |r| r.get(0),
         )
         .optional()
-        .map_err(|e| format!("sqlite erasure_delete_superseded_by_restore: {e}"))?;
-    Ok(live_updated_at
-        .as_deref()
-        .is_some_and(|u| restore_supersedes(u, erasure_failed_at)))
+        .map_err(|e| format!("sqlite erasure_delete_superseded_by_restore tombstone: {e}"))?;
+    Ok(restore_supersedes_with_epoch(
+        &live_updated_at,
+        erasure_failed_at,
+        local_restored_at.as_deref(),
+        tombstoned_at.as_deref(),
+        chrono::Utc::now(),
+    ))
 }
 
 /// `#8744` — the tombstoned subset of `memory_ids` on one sqlite connection
@@ -130,21 +149,39 @@ pub(super) fn sqlite_prune_replayed_dlq_rows(
     Ok(n as u64)
 }
 
-/// PostgreSQL `#2716` guard: returns `true` when a live row's `updated_at`
-/// supersedes the queued erasure's `failed_at`.
+/// PostgreSQL `#2716` + `#10830` (`DIST-P1-3`) guard: returns `true` only when
+/// a live row's local restore epoch (or non-tombstoned, non-skewed `updated_at`)
+/// genuinely supersedes the queued erasure's `failed_at`.
 #[cfg(feature = "sal-postgres")]
 pub(super) async fn pg_erasure_delete_superseded_by_restore(
     pool: &sqlx::PgPool,
     memory_id: &str,
     erasure_failed_at: &str,
 ) -> Result<bool, String> {
-    let live: Option<(chrono::DateTime<chrono::Utc>,)> =
-        sqlx::query_as("SELECT updated_at FROM memories WHERE id = $1")
+    let live: Option<(chrono::DateTime<chrono::Utc>, Option<String>)> = sqlx::query_as(&format!(
+        "SELECT updated_at, metadata->>'{}' FROM memories WHERE id = $1",
+        crate::models::field_names::LOCAL_RESTORED_AT
+    ))
+    .bind(memory_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| format!("postgres erasure_delete_superseded_by_restore: {e}"))?;
+    let Some((updated_at, local_restored_at)) = live else {
+        return Ok(false);
+    };
+    let tombstoned_at: Option<(String,)> =
+        sqlx::query_as("SELECT forgotten_at FROM forget_tombstones WHERE memory_id = $1")
             .bind(memory_id)
             .fetch_optional(pool)
             .await
-            .map_err(|e| format!("postgres erasure_delete_superseded_by_restore: {e}"))?;
-    Ok(live.is_some_and(|(u,)| restore_supersedes(&u.to_rfc3339(), erasure_failed_at)))
+            .map_err(|e| format!("postgres erasure_delete_superseded_by_restore tombstone: {e}"))?;
+    Ok(restore_supersedes_with_epoch(
+        &updated_at.to_rfc3339(),
+        erasure_failed_at,
+        local_restored_at.as_deref(),
+        tombstoned_at.as_ref().map(|(t,)| t.as_str()),
+        chrono::Utc::now(),
+    ))
 }
 
 /// `#8744` — the tombstoned subset of `memory_ids` on PostgreSQL.

@@ -18,6 +18,11 @@ use crate::identity::sentinels;
 use crate::validate;
 
 #[cfg(feature = "sal")]
+fn http_internal_standard_lookup_ctx() -> crate::store::CallerContext {
+    crate::store::CallerContext::for_admin(sentinels::AI_HTTP_INTERNAL)
+}
+
+#[cfg(feature = "sal")]
 mod postgres_paths;
 mod standard_payload;
 
@@ -615,9 +620,9 @@ pub async fn get_namespace_standard_qs(
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
         // Binding lookup is namespace_meta (not a visibility-scoped memory
-        // row). Admin context keeps the binding probe stable; body bytes
-        // still go through `is_visible_to_caller` after a separate get.
-        let bind_ctx = crate::store::CallerContext::for_admin(sentinels::AI_HTTP_INTERNAL);
+        // row). Shared internal helper keeps the binding probe stable; body
+        // bytes still go through `is_readable_on_query` before surfacing.
+        let bind_ctx = http_internal_standard_lookup_ctx();
         return postgres_paths::get_namespace_standard_pg(
             &app,
             &ns,
@@ -900,12 +905,14 @@ pub async fn session_start(
     // parity item, not a wrong-backend data defect.)
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
+        let bind_ctx = http_internal_standard_lookup_ctx();
         return postgres_paths::session_start_pg(
             &app,
             body.namespace.as_deref(),
             body.limit,
             body.agent_id.as_deref(),
             &caller,
+            &bind_ctx,
         )
         .await;
     }

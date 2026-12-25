@@ -425,12 +425,25 @@ pub(super) fn record_dispatch(
 ) {
     match crate::storage::open_armed(db_path) {
         Ok(conn) => record_dispatch_with_conn(&conn, sub_id, correlation_id, ok),
-        Err(e) => audit_status::note_failure(
-            audit_status::AuditStage::Open,
-            sub_id,
-            correlation_id,
-            &e.to_string(),
-        ),
+        Err(e) => {
+            record_webhook_delivery_metrics(ok);
+            audit_status::note_failure(
+                audit_status::AuditStage::Open,
+                sub_id,
+                correlation_id,
+                &e.to_string(),
+            );
+        }
+    }
+}
+
+/// #10830 (`SRE-P1-2`) — wire `ai_memory_webhook_dispatched_total` and
+/// `ai_memory_webhook_failed_total` at the single webhook dispatch outcome sink.
+fn record_webhook_delivery_metrics(ok: bool) {
+    let m = crate::metrics::registry();
+    m.webhook_dispatched_total.inc();
+    if !ok {
+        m.webhook_failed_total.inc();
     }
 }
 
@@ -443,5 +456,6 @@ pub(super) fn record_dispatch_with_conn(
     correlation_id: &str,
     ok: bool,
 ) {
+    record_webhook_delivery_metrics(ok);
     audit_status::persist_dispatch_counter(conn, sub_id, correlation_id, ok);
 }

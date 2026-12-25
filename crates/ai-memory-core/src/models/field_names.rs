@@ -315,6 +315,11 @@ pub const EXPIRED_AT: &str = "expired_at";
 pub const EXPIRED_DELETED: &str = "expired_deleted";
 /// `expires_at` — wire/row field name.
 pub const EXPIRES_AT: &str = "expires_at";
+/// `#10830` (`DIST-P1-3`) — node-local RFC3339 timestamp stamped ONLY by local
+/// `restore_archived` / `archive_restore` (`NODE_LOCAL_METADATA_KEYS`: never
+/// adopted from a federation peer), used by `#2716` erasure-supersede checks so
+/// pre-erasure or clock-skewed rows never cancel GDPR erasure.
+pub const LOCAL_RESTORED_AT: &str = "_local_restored_at";
 /// `failure_count` - row field name (#10040 row attestation column).
 pub const FAILURE_COUNT: &str = "failure_count";
 /// `exported_at` — wire/row field name.

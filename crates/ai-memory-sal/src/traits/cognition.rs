@@ -557,4 +557,64 @@ pub trait MemoryStoreCognition: MemoryStoreCore {
             capability: "FIND_PATHS".to_string(),
         })
     }
+
+    /// #10830 (`NHI-P1-4`) — read the latest lifecycle-visible, caller-visible
+    /// `MemoryKind::Persona` row for `(entity_id, namespace)`.
+    async fn get_latest_persona_memory(
+        &self,
+        _ctx: &CallerContext,
+        _entity_id: &str,
+        _namespace: &str,
+    ) -> StoreResult<Option<Memory>> {
+        Err(unsupported_persona_sal())
+    }
+
+    /// #10830 (`NHI-P1-4`) — resolve the next monotonic `persona_version` for
+    /// `(entity_id, namespace)`.
+    async fn next_persona_version(
+        &self,
+        _ctx: &CallerContext,
+        _entity_id: &str,
+        _namespace: &str,
+    ) -> StoreResult<i32> {
+        Err(unsupported_persona_sal())
+    }
+
+    /// #10830 (`NHI-P1-4` + `NHI-P1-8`) — load up to `limit` visible,
+    /// non-contradicted reflections referencing `entity_id` (optionally scoped
+    /// to `namespace`), prioritized by `agent_attested`, `established`,
+    /// `priority DESC`, `created_at DESC`, and filtered by caller visibility.
+    async fn load_reflections_for_entity(
+        &self,
+        _ctx: &CallerContext,
+        _entity_id: &str,
+        _namespace: Option<&str>,
+        _limit: usize,
+        _reader: Option<&str>,
+    ) -> StoreResult<Vec<Memory>> {
+        Err(unsupported_persona_sal())
+    }
+
+    /// #10830 (`NHI-P1-4`) — persist a synthesized `MemoryKind::Persona` row,
+    /// its `derived_from` links, and its `persona_generated` `signed_events`
+    /// row atomically inside ONE database transaction.
+    #[allow(clippy::too_many_arguments)]
+    async fn persist_persona_atomic(
+        &self,
+        _ctx: &CallerContext,
+        _persona_mem: &Memory,
+        _source_ids: &[String],
+        _agent_id: &str,
+        _signature: Option<&[u8]>,
+        _attest_level: &str,
+        _signer: Option<&crate::identity::keypair::AgentKeypair>,
+    ) -> StoreResult<String> {
+        Err(unsupported_persona_sal())
+    }
+}
+
+fn unsupported_persona_sal() -> StoreError {
+    StoreError::UnsupportedCapability {
+        capability: "PERSONA_SAL".to_string(),
+    }
 }

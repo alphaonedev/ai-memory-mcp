@@ -55,18 +55,25 @@ impl PostgresStore {
             ArchivePurgeBound::AllRows => None,
         };
         let caller = ctx.effective_principal();
+        // #10830 (`S3-P1-2`) — wrap archive purge + `archive.purged` audit row
+        // in ONE transaction.
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("archive_purge begin", e))?;
         let res = match (cutoff, ctx.bypass_visibility) {
             // Admin path — owner-blind. The route's role gate ensures only
             // admin callers reach these arms.
             (Some(cutoff), true) => {
                 sqlx::query("DELETE FROM archived_memories WHERE archived_at < $1")
                     .bind(cutoff)
-                    .execute(&self.pool)
+                    .execute(&mut *tx)
                     .await
                     .map_err(|e| to_store_err("archive_purge admin", e))?
             }
             (None, true) => sqlx::query("DELETE FROM archived_memories")
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(|e| to_store_err("archive_purge admin all", e))?,
             // Owner-scoped path — narrow to rows the caller owns
@@ -82,7 +89,7 @@ impl PostgresStore {
             )
             .bind(cutoff)
             .bind(caller)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err("archive_purge owner", e))?,
             (None, false) => sqlx::query(
@@ -92,12 +99,34 @@ impl PostgresStore {
                    (metadata->>'target_agent_id') = $1",
             )
             .bind(caller)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err("archive_purge owner all", e))?,
         };
         // PERF-07: a DELETE count past usize is unreachable on a 64-bit host;
         // saturate rather than report zero.
-        Ok(usize::try_from(res.rows_affected()).unwrap_or(usize::MAX))
+        let deleted = usize::try_from(res.rows_affected()).unwrap_or(usize::MAX);
+        let anchor = if deleted > 0 {
+            let count_s = deleted.to_string();
+            let scope = if ctx.bypass_visibility {
+                "admin"
+            } else {
+                "owner"
+            };
+            super::lease_audit_7098::append_op_audit_in_tx(
+                &mut tx,
+                ai_memory_security::signed_events::event_types::ARCHIVE_PURGED,
+                caller,
+                &[scope, &count_s],
+            )
+            .await
+            .map_err(|e| to_store_err("archive_purge audit", e))?
+        } else {
+            ai_memory_security::governance::audit::PendingAuditAnchor::none()
+        };
+        super::pg_commit_and_emit(tx, anchor)
+            .await
+            .map_err(|e| to_store_err("archive_purge commit", e))?;
+        Ok(deleted)
     }
 }

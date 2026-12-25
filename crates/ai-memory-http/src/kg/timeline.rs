@@ -53,6 +53,11 @@ fn kg_timeline_source(
     mem: &Memory,
     caller: &str,
 ) -> Option<(String, String, crate::handlers::RowVisibility)> {
+    // STD2-P1-4 (#10830) — quarantined / contaminated / tombstoned sources are
+    // never recall-visible and fold into absent on the timeline surface.
+    if !mem.lifecycle_state.is_recall_visible() {
+        return None;
+    }
     let visibility = crate::handlers::RowVisibility::of(mem, caller);
     if crate::visibility::is_substrate_namespace(&mem.namespace)
         && visibility == crate::handlers::RowVisibility::NotVisible
@@ -281,11 +286,15 @@ pub async fn kg_timeline(
                     let mut kept = Vec::with_capacity(events.len());
                     for e in events {
                         let visible = match app.store.get(&raw_ctx, &e.target_id).await {
-                            Ok(m) => crate::visibility::is_readable_on_query(
-                                &m,
-                                (caller != sentinels::DAEMON_PRINCIPAL).then_some(caller.as_str()),
-                                None,
-                            ),
+                            Ok(m) => {
+                                m.lifecycle_state.is_recall_visible()
+                                    && crate::visibility::is_readable_on_query(
+                                        &m,
+                                        (caller != sentinels::DAEMON_PRINCIPAL)
+                                            .then_some(caller.as_str()),
+                                        None,
+                                    )
+                            }
                             Err(_) => false,
                         };
                         if visible {
@@ -328,11 +337,14 @@ pub async fn kg_timeline(
             // has no metadata to leak and is retained.
             {
                 events.retain(|e| match db::get_any(&lock.0, &e.target_id) {
-                    Ok(Some(mem)) => crate::visibility::is_readable_on_query(
-                        &mem,
-                        (caller != sentinels::DAEMON_PRINCIPAL).then_some(caller.as_str()),
-                        None,
-                    ),
+                    Ok(Some(mem)) => {
+                        mem.lifecycle_state.is_recall_visible()
+                            && crate::visibility::is_readable_on_query(
+                                &mem,
+                                (caller != sentinels::DAEMON_PRINCIPAL).then_some(caller.as_str()),
+                                None,
+                            )
+                    }
                     Ok(None) => true,
                     Err(_) => false,
                 });

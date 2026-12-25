@@ -160,6 +160,7 @@ pub fn evaluate_with_policy_live_observations(
         PostureSource::Policy(policy),
         live_synchronous,
         live_pg,
+        None,
     )
 }
 
@@ -172,12 +173,25 @@ pub fn evaluate_with_live_observations(
     live_synchronous: Option<SynchronousLevel>,
     live_pg: Option<&LivePgDataTierObservation>,
 ) -> Vec<PostureCheck> {
+    evaluate_with_live_observations_and_store_url(app_config, live_synchronous, live_pg, None)
+}
+
+/// `#10830` (`STD5-P1-2`) — [`evaluate_with_live_observations`] with an
+/// explicit CLI `--store-url` threaded into store URL resolution.
+#[must_use]
+pub fn evaluate_with_live_observations_and_store_url(
+    app_config: &AppConfig,
+    live_synchronous: Option<SynchronousLevel>,
+    live_pg: Option<&LivePgDataTierObservation>,
+    cli_store_url: Option<&str>,
+) -> Vec<PostureCheck> {
     if let Some(policy) = crate::effective_policy::EffectivePolicy::current() {
-        return evaluate_with_policy_live_observations(
+        return evaluate_with_source(
             app_config,
-            &policy,
+            PostureSource::Policy(&policy),
             live_synchronous,
             live_pg,
+            cli_store_url,
         );
     }
     evaluate_with_source(
@@ -185,6 +199,7 @@ pub fn evaluate_with_live_observations(
         PostureSource::Process,
         live_synchronous,
         live_pg,
+        cli_store_url,
     )
 }
 
@@ -193,6 +208,7 @@ fn evaluate_with_source(
     source: PostureSource<'_>,
     live_synchronous: Option<SynchronousLevel>,
     live_pg: Option<&LivePgDataTierObservation>,
+    cli_store_url: Option<&str>,
 ) -> Vec<PostureCheck> {
     let mut out = Vec::with_capacity(ENTERPRISE_FEDERATION_CHECK_COUNT);
     let core = checks_core::evaluate_core_checks(
@@ -200,6 +216,7 @@ fn evaluate_with_source(
         &source,
         MSG_UNSET_DEFAULTS_STRICT,
         ENV_PG_AT_REST_ATTESTED,
+        cli_store_url,
     );
     out.extend(core.rows_1_to_9.into_iter().map(into_posture_check));
     // ---- 10. AI_MEMORY_FED_PEER_FINGERPRINTS=<set> -----------------
@@ -332,11 +349,59 @@ fn evaluate_with_source(
 /// unrecognised value (#8752), or an aggregated error naming EVERY failing
 /// [`PostureCheck`].
 pub fn enforce_at_boot_pre_runtime(app_config: &AppConfig) -> anyhow::Result<()> {
+    enforce_at_boot_pre_runtime_with_cli(app_config, None, None)
+}
+
+/// `#10830` (`STD5-P1-2` + `STD5-P1-7` + `SRE-P1-3`) — pre-runtime boot gate
+/// with CLI `--store-url` and `--mtls-allowlist` presence threaded from `main`,
+/// running the live PostgreSQL posture probe when the resolved store targets
+/// PostgreSQL.
+///
+/// # Errors
+/// Returns an error on invalid posture toggle, missing `--mtls-allowlist` on
+/// `serve`, or any failing [`PostureCheck`].
+pub fn enforce_at_boot_pre_runtime_with_cli(
+    app_config: &AppConfig,
+    cli_store_url: Option<&str>,
+    mtls_configured: Option<bool>,
+) -> anyhow::Result<()> {
     if !resolve_enterprise_federation_posture_required()? {
         return Ok(());
     }
-    let checks = evaluate(app_config);
-    let failing: Vec<&PostureCheck> = checks.iter().filter(|c| !c.pass).collect();
+    let resolved_store_url = crate::store_url::resolve_store_url(cli_store_url)
+        .ok()
+        .flatten();
+    #[cfg(feature = "sal-postgres")]
+    let live_pg = resolved_store_url
+        .as_deref()
+        .filter(|u| crate::store_url::is_postgres_url(u))
+        .map(probe_live_pg_data_tier);
+    #[cfg(not(feature = "sal-postgres"))]
+    let live_pg: Option<LivePgDataTierObservation> = {
+        let _ = &resolved_store_url;
+        None
+    };
+
+    let checks = evaluate_with_live_observations_and_store_url(
+        app_config,
+        None,
+        live_pg.as_ref(),
+        cli_store_url,
+    );
+    let mut failing: Vec<&PostureCheck> = checks.iter().filter(|c| !c.pass).collect();
+    let mtls_missing_check = (mtls_configured == Some(false)).then(|| {
+        check(
+            "mTLS listener (--mtls-allowlist)",
+            "configured on `serve` (mTLS peer authentication required in enterprise-federation)",
+            "absent (--mtls-allowlist not passed)".to_string(),
+            false,
+            "pass `--mtls-allowlist <path>` to `ai-memory serve` alongside \
+             AI_MEMORY_FED_CERT_PEER_BINDING_MAP (#10830 STD5-P1-7)",
+        )
+    });
+    if let Some(ref c) = mtls_missing_check {
+        failing.push(c);
+    }
     if failing.is_empty() {
         return Ok(());
     }

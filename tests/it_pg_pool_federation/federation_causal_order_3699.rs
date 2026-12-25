@@ -139,8 +139,9 @@ async fn router(backend: &Backend) -> (axum::Router, Arc<dyn MemoryStore>, Db) {
     };
     let app_state = AppState {
         db: db.clone(),
+        resolved_ttl: std::sync::Arc::new(ai_memory::config::ResolvedTtl::default()),
         embedder: Arc::new(None),
-        vector_index: Arc::new(Mutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(None),
         tier_config: Arc::new(FeatureTier::Keyword.config()),
         scoring: Arc::new(ResolvedScoring::default()),
@@ -161,6 +162,7 @@ async fn router(backend: &Backend) -> (axum::Router, Arc<dyn MemoryStore>, Db) {
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),

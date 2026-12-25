@@ -376,7 +376,9 @@ TRUST_PEER_MENTIONS = [
     ('docs/enterprise-deployment.md', 'd54f2b0e1a3a798b'),  # - [ ] `AI_MEMORY_FED_TRUST_BODY_AGENT_ID` and `A
     ('docs/federation-identity.md', 'd38d59bf99575bfb'),  # | `AI_MEMORY_FED_SYNC_TRUST_PEER` / `AI_MEMORY_F
     ('docs/reference/ARCHITECTURE_REFERENCE.md', '29a27e586033795a'),  # | 25 | `AI_MEMORY_FED_SYNC_TRUST_PEER` | bool (`
+    ('docs/reference/ARCHITECTURE_REFERENCE.md', '51f61bb93c5a3f64'),  # | 130 | `AI_MEMORY_SECURITY_PROFILE` ... asi-hard pins AI_MEMORY_FED_SYNC_TRUST_PEER OFF (#10830 STD5-P1-5)
     ('docs/reference/ARCHITECTURE_REFERENCE.md', 'dfa4f8e77ec0be5e'),  # | 147 | `AI_MEMORY_FED_REQUIRE_PUSH_NAMESPACE_SC
+    ('SECURITY.md', 'adaa2099136e48b6'),  # - **Hardened `asi-hard` posture ... pins AI_MEMORY_FED_SYNC_TRUST_PEER OFF (#10830 STD5-P1-5)
 ]
 
 # ---- normalisation and character refusal ----

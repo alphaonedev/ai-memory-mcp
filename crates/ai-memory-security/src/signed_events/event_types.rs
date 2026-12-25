@@ -373,3 +373,22 @@ pub const PROCESS_SPAWN_AUDITED: &str = "process.spawn_audited";
 /// is never emitted into the export artifact — this row is the audit
 /// witness of that fail-closed redaction.
 pub const EXPORT_FORBIDDEN_CLASS_REFUSED: &str = "export.forbidden_class_refused";
+
+/// Patch 5 (`#10830`, `S3-P1-2`) — atomic in-tx `signed_events` audit slugs
+/// covering memory CRUD, archive lifecycle, link delete, agent/API-key
+/// management, webhook subscriptions, namespace metadata bindings, and
+/// context offload operations.
+pub const MEMORY_UPDATED: &str = "memory.updated";
+pub const MEMORY_DELETED: &str = "memory.deleted";
+pub const MEMORY_ARCHIVED: &str = "memory.archived";
+pub const MEMORY_RESTORED: &str = "memory.restored";
+pub const ARCHIVE_PURGED: &str = "archive.purged";
+pub const MEMORY_LINK_DELETED: &str = "memory_link.deleted";
+pub const AGENT_REGISTERED: &str = "agent.registered";
+pub const AGENT_API_KEY_BOUND: &str = "agent.api_key_bound";
+pub const SUBSCRIPTION_CREATED: &str = "subscription.created";
+pub const SUBSCRIPTION_DELETED: &str = "subscription.deleted";
+pub const NAMESPACE_STANDARD_SET: &str = "namespace_meta.standard_set";
+pub const NAMESPACE_STANDARD_CLEARED: &str = "namespace_meta.standard_cleared";
+pub const CONTEXT_OFFLOADED: &str = "context_offloaded";
+pub const CONTEXT_DEREFERENCED: &str = "context_dereferenced";

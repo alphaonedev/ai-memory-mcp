@@ -3,6 +3,11 @@
 
 use super::*;
 
+/// #10830 (`NHI-P1-5`) — bounded chunk size for PostgreSQL `verify_audit_trail`
+/// keyset pagination so verifying large ledgers stays O(1) in memory instead
+/// of loading the entire `signed_events` table into RAM.
+pub const PG_AUDIT_VERIFY_CHUNK_SIZE: i64 = 10_000;
+
 impl PostgresStore {
     /// v0.9.0 G5b (#1822, item 10 / GATE K3) — POSTGRES `verify_audit_trail`
     /// TWIN. Surfaces IDENTICAL [`crate::signed_events::WitnessCheck`],
@@ -19,17 +24,75 @@ impl PostgresStore {
     /// # Errors
     /// Propagates any pg query error (wrapped in [`StoreError`]) or a
     /// malformed `since` timestamp.
-    #[allow(clippy::too_many_lines)]
     pub async fn verify_audit_trail(
         &self,
         since: Option<&str>,
         audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
     ) -> StoreResult<ai_memory_security::signed_events::AuditTrailReport> {
+        let in_process = ai_memory_security::governance::audit::resolve_daemon_verifying_key();
+        let daemon_verifier: Option<&ed25519_dalek::VerifyingKey> =
+            audit_pubkey.or(in_process.as_ref());
+        let recorder_verifier =
+            ai_memory_security::governance::audit::load_enrolled_recorder_pubkey().map_err(
+                |e| StoreError::IntegrityFailed {
+                    detail: format!("verify_audit_trail: load enrolled recorder pubkey: {e}"),
+                },
+            )?;
+        let operator_verifier =
+            ai_memory_security::governance::rules_store::resolve_operator_pubkey();
+        let keyring = ai_memory_security::signed_events::AuditKeyRing::from_env(
+            daemon_verifier,
+            recorder_verifier.as_ref(),
+            operator_verifier.as_ref(),
+        )
+        .map_err(|e| StoreError::IntegrityFailed {
+            detail: format!("verify_audit_trail: load audit key ring: {e}"),
+        })?;
+        self.verify_audit_trail_with_keyring(
+            since,
+            audit_pubkey,
+            &keyring,
+            PG_AUDIT_VERIFY_CHUNK_SIZE,
+        )
+        .await
+    }
+
+    /// #10830 (`NHI-P1-5`) — key-rotation-aware and bounded-chunk-paginated
+    /// core of [`Self::verify_audit_trail`].
+    ///
+    /// # Errors
+    /// Propagates any pg query error (wrapped in [`StoreError`]) or a
+    /// malformed `since` timestamp.
+    #[allow(clippy::too_many_lines)]
+    pub async fn verify_audit_trail_with_keyring(
+        &self,
+        since: Option<&str>,
+        audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
+        keyring: &ai_memory_security::signed_events::AuditKeyRing,
+        chunk_size: i64,
+    ) -> StoreResult<ai_memory_security::signed_events::AuditTrailReport> {
         use ai_memory_security::signed_events::{
-            SignedEvent, TruncationCheck, ZERO_HASH, canonical_chain_bytes,
+            KeyLookup, SignedEvent, TruncationCheck, ZERO_HASH, canonical_chain_bytes,
             canonical_chain_bytes_v2,
         };
         use sha2::{Digest, Sha256};
+
+        let page_limit = chunk_size.max(1);
+
+        // #10830 (`NHI-P1-5`) — execute the entire paginated `signed_events`
+        // walk, head read, floor probe, cutoff resolution, and cause scan
+        // inside ONE `REPEATABLE READ READ ONLY` snapshot transaction so
+        // concurrent appends can never split pages or produce inconsistent
+        // head/count/walk verdicts.
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("verify_audit_trail.begin", e))?;
+        sqlx::query(super::SQL_SET_TX_REPEATABLE_READ_ONLY)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("verify_audit_trail.snapshot", e))?;
 
         // S3-P0-2 (#10830) — reject any NULL or <= 0 sequence rows (parity with
         // SQLite verify_chain).
@@ -38,14 +101,14 @@ impl PostgresStore {
              FROM signed_events \
              WHERE sequence IS NULL OR sequence <= 0",
         )
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| to_store_err("verify_audit_trail.invalid_seq", e))?;
 
         // Chain head (whole table, independent of the window).
         let head_sequence: i64 =
             sqlx::query_scalar(ai_memory_security::signed_events::CHAIN_HEAD_SQL)
-                .fetch_one(&self.pool)
+                .fetch_one(&mut *tx)
                 .await
                 .map_err(|e| to_store_err("verify_audit_trail.head", e))?;
 
@@ -62,7 +125,7 @@ impl PostgresStore {
         let watermark_db_id: Option<String> = {
             let genesis: Option<(String, String, Vec<u8>)> =
                 sqlx::query_as(ai_memory_security::signed_events::GENESIS_ROW_SQL)
-                    .fetch_optional(&self.pool)
+                    .fetch_optional(&mut *tx)
                     .await
                     .map_err(|e| to_store_err("verify_audit_trail.genesis", e))?;
             genesis.map(|(gid, gagent, gpayload)| {
@@ -120,16 +183,21 @@ impl PostgresStore {
                      WHERE sequence IS NOT NULL AND timestamp < $1",
                 )
                 .bind(dt)
-                .fetch_one(&self.pool)
+                .fetch_one(&mut *tx)
                 .await
                 .map_err(|e| to_store_err("verify_audit_trail.floor", e))?
             }
             None => 0,
         };
 
-        let in_process = ai_memory_security::governance::audit::resolve_daemon_verifying_key();
-        let daemon_verifier: Option<&ed25519_dalek::VerifyingKey> =
-            audit_pubkey.or(in_process.as_ref());
+        let is_v2_daemon_sig = |ev: &SignedEvent| -> bool {
+            match keyring.resolve_daemon(ev.key_id.as_deref()) {
+                KeyLookup::Candidates(keys) => keys.iter().any(|vk| {
+                    ai_memory_security::signed_events::is_v2_daemon_row_signature(vk, ev)
+                }),
+                KeyLookup::Unenrolled | KeyLookup::UnknownKeyId => false,
+            }
+        };
 
         // Expected prev_hash for the first in-window row: ZERO_HASH at floor 0,
         // else BOTH v2 and v1 canonical hashes of the row AT the floor.
@@ -142,14 +210,15 @@ impl PostgresStore {
         } else {
             let floor_row: Option<PgSignedEventWalkRow> = sqlx::query_as(
                 "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                        timestamp, prev_hash, sequence, cause_hash \
+                        timestamp, prev_hash, sequence, cause_hash, key_id \
                  FROM signed_events WHERE sequence = $1",
             )
             .bind(floor)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await
             .map_err(|e| to_store_err("verify_audit_trail.floor_row", e))?;
-            let Some((id, agent, etype, ph, sig, attest, ts, prev_hash, seq, cause)) = floor_row
+            let Some((id, agent, etype, ph, sig, attest, ts, prev_hash, seq, cause, key_id)) =
+                floor_row
             else {
                 return Err(StoreError::IntegrityFailed {
                     detail: format!(
@@ -168,23 +237,24 @@ impl PostgresStore {
                 prev_hash,
                 sequence: seq,
                 cause_hash: cause,
+                key_id,
             };
-            if let Some(vk) = daemon_verifier
-                && ai_memory_security::signed_events::is_v2_daemon_row_signature(vk, &ev)
-            {
+            if is_v2_daemon_sig(&ev) {
                 seen_v2_link = true;
             }
             if !seen_v2_link && floor > 1 {
                 let pre_row: Option<PgSignedEventWalkRow> = sqlx::query_as(
                     "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                            timestamp, prev_hash, sequence, cause_hash \
+                            timestamp, prev_hash, sequence, cause_hash, key_id \
                      FROM signed_events WHERE sequence = $1",
                 )
                 .bind(floor - 1)
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *tx)
                 .await
                 .map_err(|e| to_store_err("verify_audit_trail.pre_floor_row", e))?;
-                if let Some((pid, pag, pet, pph, psig, pat, pts, pprev, pseq, pcause)) = pre_row {
+                if let Some((pid, pag, pet, pph, psig, pat, pts, pprev, pseq, pcause, pkid)) =
+                    pre_row
+                {
                     let prev_ev = SignedEvent {
                         id: pid,
                         agent_id: pag,
@@ -196,6 +266,7 @@ impl PostgresStore {
                         prev_hash: pprev,
                         sequence: pseq,
                         cause_hash: pcause,
+                        key_id: pkid,
                     };
                     let mut ph2 = Sha256::new();
                     ph2.update(canonical_chain_bytes_v2(&prev_ev));
@@ -211,125 +282,138 @@ impl PostgresStore {
             (h2.finalize().to_vec(), h1.finalize().to_vec())
         };
 
-        // Walk `sequence > floor` for the chain link + contiguity + gaps.
-        let rows: Vec<PgSignedEventWalkRow> = sqlx::query_as(
-            "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                    timestamp, prev_hash, sequence, cause_hash \
-             FROM signed_events WHERE sequence IS NOT NULL AND sequence > $1 \
-             ORDER BY sequence ASC",
-        )
-        .bind(floor)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| to_store_err("verify_audit_trail.walk", e))?;
-
-        // #10074 (S-2, S-7) — the whole-table cutoff, as on sqlite.
-        let cutoff = legacy_cutoff_10074::resolve_pg_legacy_cutoff(
-            &self.pool,
-            daemon_verifier,
+        // #10074 (S-2, S-7) + #10830 (`NHI-P1-5`) — resolve the whole-table
+        // cutoff inside the SAME `REPEATABLE READ READ ONLY` snapshot using
+        // `keyring` so daemon key rotations preserve pre-cutoff verification.
+        let cutoff = legacy_cutoff_10074::resolve_pg_legacy_cutoff_in_tx(
+            &mut tx,
+            keyring,
             watermark_db_id.as_deref(),
         )
         .await?;
-        // S3-P0-2 (#10830) — fail closed on malformed enrolled role/recorder pubkey.
-        let recorder_verifier =
-            ai_memory_security::governance::audit::load_enrolled_recorder_pubkey().map_err(
-                |e| StoreError::IntegrityFailed {
-                    detail: format!("verify_audit_trail: load enrolled recorder pubkey: {e}"),
-                },
-            )?;
-        // #10684 — operator pubkey authority, matching SQLite verify_chain.
-        let operator_verifier =
-            ai_memory_security::governance::rules_store::resolve_operator_pubkey();
         let mut signature_failures: Vec<i64> = Vec::new();
         let mut role_separation_failures: Vec<i64> = Vec::new();
         let mut rows_positively_verified: u64 = 0;
         let mut agent_signed_rows_not_verified: u64 = 0;
 
-        let total_events = rows.len();
+        // #10830 (`NHI-P1-5`) — walk `floor < sequence <= head_sequence` in
+        // bounded keyset chunks inside the single REPEATABLE READ snapshot.
+        let mut total_events: usize = 0;
         let mut chain_intact = bad_seq_count == 0;
         let mut first_break_sequence: Option<i64> = (bad_seq_count > 0).then_some(bad_seq_sample);
         let mut sequence_gaps: Vec<(i64, i64)> = Vec::new();
         let mut expected_seq = floor + 1;
-        for (id, agent, etype, ph, sig, attest, ts, prev_hash, seq, cause) in rows {
-            if seq != expected_seq {
-                if seq > expected_seq {
-                    sequence_gaps.push((expected_seq, seq - 1));
+        let mut cursor_seq = floor;
+        while cursor_seq < head_sequence {
+            let chunk: Vec<PgSignedEventWalkRow> = sqlx::query_as(
+                "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
+                        timestamp, prev_hash, sequence, cause_hash, key_id \
+                 FROM signed_events \
+                 WHERE sequence IS NOT NULL AND sequence > $1 AND sequence <= $2 \
+                 ORDER BY sequence ASC \
+                 LIMIT $3",
+            )
+            .bind(cursor_seq)
+            .bind(head_sequence)
+            .bind(page_limit)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("verify_audit_trail.walk", e))?;
+            let chunk_len = chunk.len();
+            if chunk_len == 0 {
+                break;
+            }
+            for (id, agent, etype, ph, sig, attest, ts, prev_hash, seq, cause, key_id) in chunk {
+                cursor_seq = seq;
+                total_events += 1;
+                if seq != expected_seq {
+                    if seq > expected_seq {
+                        sequence_gaps.push((expected_seq, seq - 1));
+                    }
+                    chain_intact = false;
+                    if first_break_sequence.is_none() {
+                        first_break_sequence = Some(seq);
+                    }
                 }
-                chain_intact = false;
-                if first_break_sequence.is_none() {
+                let link_ok = if prev_hash.len() != 32 {
+                    false
+                } else if seq == 1 && floor == 0 {
+                    prev_hash.as_slice() == ZERO_HASH.as_slice()
+                } else if prev_hash == expected_prev_v2 {
+                    seen_v2_link = true;
+                    true
+                } else {
+                    !seen_v2_link && prev_hash == expected_prev_v1
+                };
+                if !link_ok && first_break_sequence.is_none() {
+                    chain_intact = false;
                     first_break_sequence = Some(seq);
+                } else if !link_ok {
+                    chain_intact = false;
                 }
+                let ev = SignedEvent {
+                    id,
+                    agent_id: agent,
+                    event_type: etype,
+                    payload_hash: ph,
+                    signature: sig,
+                    attest_level: attest,
+                    timestamp: ts.to_rfc3339(),
+                    prev_hash,
+                    sequence: seq,
+                    cause_hash: cause,
+                    key_id,
+                };
+                let rv =
+                    ai_memory_security::signed_events::classify_row_signature_with_keyring_tracking(
+                        &ev,
+                        keyring,
+                        &cutoff,
+                        &mut seen_v2_link,
+                    );
+                if rv.is_verified() {
+                    rows_positively_verified += 1;
+                }
+                if rv.signature_failure() {
+                    signature_failures.push(seq);
+                }
+                if rv.role_separation_failure() {
+                    role_separation_failures.push(seq);
+                }
+                // #10105 — K3 parity with the sqlite walk's agent-signed counter.
+                if rv.is_agent_signed_skip() {
+                    agent_signed_rows_not_verified += 1;
+                }
+                let mut h2 = Sha256::new();
+                h2.update(canonical_chain_bytes_v2(&ev));
+                expected_prev_v2 = h2.finalize().to_vec();
+                let mut h1 = Sha256::new();
+                h1.update(canonical_chain_bytes(&ev));
+                expected_prev_v1 = h1.finalize().to_vec();
+                expected_seq = seq + 1;
             }
-            let link_ok = if prev_hash.len() != 32 {
-                false
-            } else if seq == 1 && floor == 0 {
-                prev_hash.as_slice() == ZERO_HASH.as_slice()
-            } else if prev_hash == expected_prev_v2 {
-                seen_v2_link = true;
-                true
-            } else {
-                !seen_v2_link && prev_hash == expected_prev_v1
-            };
-            if !link_ok && first_break_sequence.is_none() {
-                chain_intact = false;
-                first_break_sequence = Some(seq);
-            } else if !link_ok {
-                chain_intact = false;
+            if i64::try_from(chunk_len).unwrap_or(i64::MAX) < page_limit {
+                break;
             }
-            let ev = SignedEvent {
-                id,
-                agent_id: agent,
-                event_type: etype,
-                payload_hash: ph,
-                signature: sig,
-                attest_level: attest,
-                timestamp: ts.to_rfc3339(),
-                prev_hash,
-                sequence: seq,
-                cause_hash: cause,
-            };
-            let rv = ai_memory_security::signed_events::classify_row_signature_v2_tracking(
-                &ev,
-                daemon_verifier,
-                recorder_verifier.as_ref(),
-                operator_verifier.as_ref(),
-                &cutoff,
-                &mut seen_v2_link,
-            );
-            if rv.is_verified() {
-                rows_positively_verified += 1;
-            }
-            if rv.signature_failure() {
-                signature_failures.push(seq);
-            }
-            if rv.role_separation_failure() {
-                role_separation_failures.push(seq);
-            }
-            // #10105 — K3 parity with the sqlite walk's agent-signed counter.
-            if rv.is_agent_signed_skip() {
-                agent_signed_rows_not_verified += 1;
-            }
-            let mut h2 = Sha256::new();
-            h2.update(canonical_chain_bytes_v2(&ev));
-            expected_prev_v2 = h2.finalize().to_vec();
-            let mut h1 = Sha256::new();
-            h1.update(canonical_chain_bytes(&ev));
-            expected_prev_v1 = h1.finalize().to_vec();
-            expected_seq = seq + 1;
         }
+
+        // Cause-binding coverage scan inside the same REPEATABLE READ snapshot.
+        let rows_without_cause: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM signed_events WHERE cause_hash IS NULL AND sequence IS NOT NULL",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("verify_audit_trail.cause_scan", e))?;
+
+        // Read-only snapshot transaction complete; release cleanly.
+        tx.rollback()
+            .await
+            .map_err(|e| to_store_err("verify_audit_trail.end", e))?;
 
         // S3-P0-2 (#10830) — full `memory_revisions` hash-chain + signature walk
         // (parity with SQLite `verify_revisions_chain`).
         let revisions_chain = self.verify_revisions_chain(audit_pubkey).await?;
         let revisions_head = revisions_chain.head_sequence;
-
-        // Cause-binding coverage scan.
-        let rows_without_cause: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM signed_events WHERE cause_hash IS NULL AND sequence IS NOT NULL",
-        )
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|e| to_store_err("verify_audit_trail.cause_scan", e))?;
 
         // Latest audit-head witness checkpoint (newest by resolved_at).
         let witness_cp: Option<ai_memory_core::models::Checkpoint> = {

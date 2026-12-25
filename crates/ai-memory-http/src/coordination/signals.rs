@@ -61,6 +61,21 @@ pub async fn send_signal(
         Ok(caller) => caller,
         Err(refusal) => return refusal,
     };
+    // #10830 (`S3-P1-1`) — HTTP `POST /api/v1/signals` presents no caller
+    // Ed25519 signature; refuse unconditionally under
+    // `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` / `asi-hard` (never allow raw
+    // `X-Agent-Id` matching `app.active_keypair` to bypass strict mode or act
+    // as a daemon signing oracle).
+    if crate::identity::attest::global_strict_attestation_enabled() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "code": crate::errors::error_codes::ATTESTATION_FAILED,
+                "error": crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE,
+            })),
+        )
+            .into_response();
+    }
     // #3226 — reject an unknown `signal_type` like MCP `handle_signal_send`
     // (A6-13 / #3007 sibling). An ABSENT value still defaults; a PRESENT
     // but unknown token is 400, never silently coerced to `notify`.
@@ -141,13 +156,28 @@ pub async fn send_signal(
         signature: Vec::new(),
         sender_pubkey: Vec::new(),
     };
-    // #2994 — the coordination write plane bypasses the memory-lane storage
-    // funnel, so screen the caller-origin credential vectors (subject / body)
+    // #2994 / STD2-P1-6 (#10830) — the coordination write plane bypasses the
+    // memory-lane storage funnel, so enforce payload caps and screen all
+    // caller-origin credential vectors (`subject`, `body`, `reference_ids`)
     // BEFORE signing + insert + the `/sync/push` EGRESS: refuse under
     // `SECRET_SCREEN_MODE=refuse`, mask under `redact`, byte-identical under
-    // `off`. A refusal is a `400` (a caller pasted a credential into a signal).
+    // `off`. A refusal is a `400`.
+    if let Err(e) =
+        crate::coordination_guard::require_payload_size(crate::mcp::param_names::BODY, &signal.body)
+            .and_then(|()| {
+                crate::coordination_guard::require_payload_size(
+                    crate::mcp::param_names::REFERENCE_IDS,
+                    &signal.reference_ids,
+                )
+            })
+    {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response();
+    }
     if let Err(refusal) = crate::secret_screen::screen_text_field_for_caller(&mut signal.subject)
         .and_then(|()| crate::secret_screen::screen_json_field_for_caller(&mut signal.body))
+        .and_then(|()| {
+            crate::secret_screen::screen_json_field_for_caller(&mut signal.reference_ids)
+        })
     {
         return (
             StatusCode::BAD_REQUEST,

@@ -580,10 +580,12 @@ pub(super) fn h8d_app_state_with_fed(
     for peer in &mut fed.peers {
         peer.outbound_scope = crate::federation::outbound_scope::PeerOutboundScope::all_explicit();
     }
+    let resolved_ttl = std::sync::Arc::new(db.try_lock().map(|g| g.2.clone()).unwrap_or_default());
     AppState {
         db,
+        resolved_ttl,
         embedder: Arc::new(None),
-        vector_index: Arc::new(Mutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(Some(fed)),
         tier_config: Arc::new(crate::config::FeatureTier::Keyword.config()),
         scoring: Arc::new(crate::config::ResolvedScoring::default()),
@@ -605,6 +607,7 @@ pub(super) fn h8d_app_state_with_fed(
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
@@ -856,10 +859,12 @@ pub fn test_app_state(db: Db) -> AppState {
     // tests in this module exercise the legacy direct-rusqlite
     // path and never read `app.store`, so the disjoint backing
     // file is harmless.
+    let resolved_ttl = std::sync::Arc::new(db.try_lock().map(|g| g.2.clone()).unwrap_or_default());
     AppState {
         db,
+        resolved_ttl,
         embedder: Arc::new(None),
-        vector_index: Arc::new(Mutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(None),
         tier_config: Arc::new(crate::config::FeatureTier::Keyword.config()),
         scoring: Arc::new(crate::config::ResolvedScoring::default()),
@@ -881,6 +886,7 @@ pub fn test_app_state(db: Db) -> AppState {
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         // v0.7.0 Policy-Engine Item 3 — tests don't spawn the
         // drainer; the queue is None and the storage hook is

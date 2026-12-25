@@ -459,6 +459,22 @@ impl PostgresStore {
                         THEN EXCLUDED.content
                     ELSE memories.content
                 END,
+                -- #10830 (`STD1-P1-3`) — clear stale vector when the winning
+                -- inbound row overwrote content or its at-rest envelope.
+                embedding = CASE
+                    WHEN ({newer})
+                         AND (memories.content IS DISTINCT FROM EXCLUDED.content
+                              OR memories.encrypted_envelope IS DISTINCT FROM EXCLUDED.encrypted_envelope)
+                        THEN NULL
+                    ELSE memories.embedding
+                END,
+                embedding_space = CASE
+                    WHEN ({newer})
+                         AND (memories.content IS DISTINCT FROM EXCLUDED.content
+                              OR memories.encrypted_envelope IS DISTINCT FROM EXCLUDED.encrypted_envelope)
+                        THEN NULL
+                    ELSE memories.embedding_space
+                END,
                 -- #2292 — the sealed envelope moves in LOCKSTEP with `content`:
                 -- the SAME newer-wins predicate, so a merge that keeps the
                 -- local content keeps the local envelope, and a merge that
@@ -535,23 +551,32 @@ impl PostgresStore {
                 reflection_depth = GREATEST(memories.reflection_depth, EXCLUDED.reflection_depth),
                 -- L1-1 — kind is sticky across federation merges.
                 -- #1631 / QW-2 — Persona is also sticky (sqlite parity).
+                -- #10830 (`STD1-P1-3`) — gate non-sticky kind adoption on `{newer}`
+                -- so a stale losing push never overwrites a newer local row's kind.
                 memory_kind = CASE WHEN memories.memory_kind = 'reflection' THEN 'reflection'
                                    WHEN memories.memory_kind = 'persona' THEN 'persona'
-                                   ELSE EXCLUDED.memory_kind END,
-                -- #1029 / #1631 — Form-4 provenance + Form-5 calibration:
-                -- newer-wins WITH the id tiebreak; source_uri / source_span
-                -- follow COALESCE so a merge lacking provenance does not
-                -- blank out a value the local row already had (sqlite
-                -- parity, src/storage/mod.rs:7376-7395).
+                                   WHEN {newer} THEN EXCLUDED.memory_kind
+                                   ELSE memories.memory_kind END,
+                -- #1029 / #1631 + #10830 (`STD1-P1-3`) — Form-4 provenance:
+                -- gate citations, source_uri, and source_span on `{newer}` so a
+                -- stale losing push cannot overwrite a newer local row's
+                -- provenance (while preserving local provenance if the winning
+                -- inbound row carries NULL).
                 citations = CASE
-                    WHEN EXCLUDED.updated_at > memories.updated_at
-                         OR (EXCLUDED.updated_at = memories.updated_at
-                             AND EXCLUDED.id > memories.id)
+                    WHEN {newer}
                         THEN EXCLUDED.citations
                     ELSE memories.citations
                 END,
-                source_uri = COALESCE(EXCLUDED.source_uri, memories.source_uri),
-                source_span = COALESCE(EXCLUDED.source_span, memories.source_span),
+                source_uri = CASE
+                    WHEN {newer}
+                        THEN COALESCE(EXCLUDED.source_uri, memories.source_uri)
+                    ELSE memories.source_uri
+                END,
+                source_span = CASE
+                    WHEN {newer}
+                        THEN COALESCE(EXCLUDED.source_span, memories.source_span)
+                    ELSE memories.source_span
+                END,
                 -- v1.0.0 #2395 (pg mirror of the sqlite `insert_if_newer`
                 -- twin) — the confidence field-set is ATOMIC. `confidence`
                 -- merges by GREATEST (a commutative lattice join) while these
@@ -651,7 +676,8 @@ impl PostgresStore {
                 -- COALESCE; stored sticky kind survived -> keep the stored
                 -- provenance; incoming kind adopted -> its provenance verbatim,
                 -- NULL included) and is NULL-safe by construction.
-                kind_provenance = CASE WHEN EXCLUDED.memory_kind = memories.memory_kind
+                kind_provenance = CASE WHEN NOT ({newer}) THEN memories.kind_provenance
+                                       WHEN EXCLUDED.memory_kind = memories.memory_kind
                                             THEN COALESCE(EXCLUDED.kind_provenance, memories.kind_provenance)
                                        WHEN memories.memory_kind IN ('reflection', 'persona')
                                             THEN memories.kind_provenance
@@ -660,6 +686,7 @@ impl PostgresStore {
                 -- SET: the surviving local row keeps its genesis cid on a
                 -- federation-merge (preserves the local genesis pre-image).
             RETURNING id",
+            newer = ai_memory_core::models::write_clock::timestamptz_updated_at_newer("EXCLUDED", "memories"),
             lifecycle_case =
                 ai_memory_core::models::crdt_merge::lifecycle_local_taint_wins_case(
                     "EXCLUDED",

@@ -520,6 +520,8 @@ pub(crate) fn sanitize_and_attest_inbound_pull_memory(
     attest_cfg: &PeerAttestationConfig,
     resolved_pubkeys: Option<&crate::storage::AttestationPubkeyAt>,
 ) -> bool {
-    sanitize_inbound_pull_memory(mem);
+    if sanitize_inbound_pull_memory(mem).is_err() {
+        return false;
+    }
     attest_inbound_pull_memory(mem, peer_id, attest_cfg, resolved_pubkeys)
 }

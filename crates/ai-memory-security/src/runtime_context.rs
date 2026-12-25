@@ -43,12 +43,28 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 pub mod recall_tracker;
 pub mod task_tracker;
 
 pub use task_tracker::{CancellationToken, TaskGuard, TaskTracker};
+
+/// `#10830` (`SRE-P1-2`) — live snapshot of the SQLx PostgreSQL connection pool
+/// exposed by `PgPoolCollector` at Prometheus scrape time without coupling
+/// L1 `ai-memory-security` to `sqlx`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PgPoolSnapshot {
+    /// Total connections currently managed by the pool (`pool.size()`).
+    pub total: u32,
+    /// Idle connections currently parked in the pool (`pool.num_idle()`).
+    pub idle: usize,
+    /// Configured `max_connections` ceiling on the pool.
+    pub max_connections: u32,
+}
+
+/// Type-erased weak observer closure returning live [`PgPoolSnapshot`] metrics.
+pub type PgPoolObserverFn = dyn Fn() -> PgPoolSnapshot + Send + Sync;
 
 /// Cross-surface substrate state.
 ///
@@ -143,6 +159,31 @@ pub struct RuntimeContext {
     /// on `SIGTERM`/`SIGINT` so background fanout drainers enqueue unfinished
     /// pushes to the push DLQ and deferred embedders exit cleanly.
     pub shutdown_token: CancellationToken,
+
+    /// `#10830` (`SRE-P1-2`) — weak observer handle for the live PostgreSQL
+    /// connection pool, read by `PgPoolCollector` at scrape time. Stored as a
+    /// [`Weak`] reference so dropping a `PostgresStore` automatically detaches
+    /// the observer without leaking pool connections.
+    pub pg_pool_observer: RwLock<Option<Weak<PgPoolObserverFn>>>,
+}
+
+impl RuntimeContext {
+    /// Register a weak PostgreSQL pool observer for scrape-time `PgPoolCollector`
+    /// metrics (`#10830` `SRE-P1-2`). The caller retains the strong [`Arc`] for
+    /// the lifetime of its `PostgresStore`.
+    pub fn register_pg_pool_observer(&self, observer: &Arc<PgPoolObserverFn>) {
+        if let Ok(mut guard) = self.pg_pool_observer.write() {
+            *guard = Some(Arc::downgrade(observer));
+        }
+    }
+
+    /// Snapshot the live PostgreSQL pool if a `PostgresStore` is currently
+    /// alive in this process, else `None`.
+    #[must_use]
+    pub fn pg_pool_snapshot(&self) -> Option<PgPoolSnapshot> {
+        let weak = self.pg_pool_observer.read().ok()?.clone()?;
+        weak.upgrade().map(|f| f())
+    }
 }
 
 impl std::fmt::Debug for RuntimeContext {

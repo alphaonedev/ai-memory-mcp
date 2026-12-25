@@ -843,7 +843,11 @@ CREATE TABLE IF NOT EXISTS signed_events (
     -- no bound cause; a NULL cause contributes zero canonical bytes so
     -- legacy rows hash unchanged. Pre-v73 deployments pick it up via
     -- `PostgresStore::migrate_v73`.
-    cause_hash   BYTEA
+    cause_hash   BYTEA,
+    -- #10830 (NHI-P1-5) — optional Ed25519 verifying-key identifier
+    -- (`key_id_of(&vk)`) for multi-year daemon / recorder / operator key
+    -- rotation continuity. NULL for pre-v1.0.5 or unsigned rows.
+    key_id       TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_signed_events_agent     ON signed_events (agent_id);

@@ -461,6 +461,9 @@ fn screen_value_leaves_with_mode(
         serde_json::Value::String(s) => screen_for_caller(s),
         serde_json::Value::Object(map) => {
             for (k, v) in map {
+                // STD2-P1-5 (#10830) — screen JSON object keys `k` themselves
+                // so credentials cannot be smuggled into key names.
+                screen_for_caller(k)?;
                 let carved = metadata_key_is_carved_out(k);
                 let exempt = match mode {
                     CarveOutMode::AttestationLeaves

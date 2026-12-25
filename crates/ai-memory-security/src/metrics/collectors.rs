@@ -223,3 +223,84 @@ impl Collector for AuditTrailCollector {
         self.families_for(&crate::audit::audit_trail_status())
     }
 }
+
+/// `#10830` (`SRE-P1-2`) — live PostgreSQL connection pool metrics read at
+/// scrape time from [`crate::runtime_context::RuntimeContext::pg_pool_snapshot`].
+/// Emits ZERO series when no `PostgresStore` is live (SQLite deployments or
+/// after pool drop), matching `LogPipelineCollector`'s honesty contract.
+pub(super) struct PgPoolCollector {
+    total: IntGauge,
+    idle: IntGauge,
+    active: IntGauge,
+    max_connections: IntGauge,
+    scrape: std::sync::Mutex<()>,
+}
+
+impl PgPoolCollector {
+    pub(super) fn new() -> prometheus::Result<Self> {
+        Ok(Self {
+            total: IntGauge::new(
+                "ai_memory_pg_pool_connections_total",
+                "Current total SQLx PostgreSQL pool connections (active + idle; #10830 SRE-P1-2).",
+            )?,
+            idle: IntGauge::new(
+                "ai_memory_pg_pool_connections_idle",
+                "Current idle SQLx PostgreSQL pool connections (#10830 SRE-P1-2).",
+            )?,
+            active: IntGauge::new(
+                "ai_memory_pg_pool_connections_active",
+                "Current active (checked-out) SQLx PostgreSQL pool connections (#10830 SRE-P1-2).",
+            )?,
+            max_connections: IntGauge::new(
+                "ai_memory_pg_pool_max_connections",
+                "Configured maximum SQLx PostgreSQL pool connections (#10830 SRE-P1-2).",
+            )?,
+            scrape: std::sync::Mutex::new(()),
+        })
+    }
+
+    pub(super) fn families_for(
+        &self,
+        snapshot: Option<crate::runtime_context::PgPoolSnapshot>,
+    ) -> Vec<MetricFamily> {
+        let Some(snap) = snapshot else {
+            return Vec::new();
+        };
+        let _serialised = self
+            .scrape
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let total = i64::from(snap.total);
+        let idle = i64::try_from(snap.idle).unwrap_or(i64::MAX);
+        let active = total.saturating_sub(idle).max(0);
+        let max_conns = i64::from(snap.max_connections);
+        self.total.set(total);
+        self.idle.set(idle);
+        self.active.set(active);
+        self.max_connections.set(max_conns);
+        let mut families = Vec::with_capacity(4);
+        families.extend(self.total.collect());
+        families.extend(self.idle.collect());
+        families.extend(self.active.collect());
+        families.extend(self.max_connections.collect());
+        families
+    }
+}
+
+impl Collector for PgPoolCollector {
+    fn desc(&self) -> Vec<&Desc> {
+        [
+            self.total.desc(),
+            self.idle.desc(),
+            self.active.desc(),
+            self.max_connections.desc(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    fn collect(&self) -> Vec<MetricFamily> {
+        self.families_for(crate::runtime_context::RuntimeContext::global().pg_pool_snapshot())
+    }
+}

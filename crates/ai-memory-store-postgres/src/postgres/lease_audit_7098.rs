@@ -37,10 +37,32 @@ pub(super) async fn append_lease_audit_in_tx(
     action_id: &str,
     holder: &str,
 ) -> Result<PendingAuditAnchor, sqlx::Error> {
+    append_op_audit_in_tx(tx, event_type, holder, &[action_id, holder]).await
+}
+
+/// Patch 5 (`#10830`, `S3-P1-2`) — shared atomic in-tx audit emitter on
+/// Postgres for CRUD, archive, link, identity, namespace-meta, and
+/// coordination mutations. Mirrors `storage::coordination_audit::emit_in_tx`
+/// on SQLite byte-for-byte (`coordination_payload_hash` + daemon signature).
+///
+/// # Errors
+/// Propagates the `sqlx` error of the chain-head read or INSERT so the
+/// caller's transaction rolls back fail-closed.
+pub(super) async fn append_op_audit_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    event_type: &str,
+    actor: &str,
+    identity_parts: &[&str],
+) -> Result<PendingAuditAnchor, sqlx::Error> {
     let ts = Utc::now();
+    let effective_actor = if actor.is_empty() {
+        ai_memory_security::identity::sentinels::DAEMON_PRINCIPAL
+    } else {
+        actor
+    };
     let event = ai_memory_security::signed_events::with_daemon_signature(
-        ai_memory_security::coordination_audit::coordination_payload_hash(&[action_id, holder]),
-        holder.to_string(),
+        ai_memory_security::coordination_audit::coordination_payload_hash(identity_parts),
+        effective_actor.to_string(),
         event_type.to_string(),
         ts.to_rfc3339(),
         None,

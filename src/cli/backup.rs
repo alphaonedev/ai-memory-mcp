@@ -282,6 +282,28 @@ fn verify_staged_integrity(staged: &Path, out: &mut CliOutput<'_>, json_out: boo
             staged.display()
         ),
         crate::storage::sqlite_integrity::Soundness::Sound(coverage) => {
+            drop(probe);
+            // #10830 (DR-P1-4) — `PRAGMA integrity_check` does not validate FTS5
+            // shadow tables (`memories_fts`), so run `fts_integrity_check` on the
+            // staged copy before publishing (via a non-mutating, non-WAL open so
+            // staged snapshot bytes stay untouched).
+            let fts_probe = crate::storage::open_staged_for_fts_integrity_check(staged)
+                .with_context(|| {
+                    format!(
+                        "opening the staged restore {} for FTS5 integrity check — refusing \
+                         to publish it; the live database is untouched (#10830 DR-P1-4)",
+                        staged.display()
+                    )
+                })?;
+            crate::storage::fts_integrity_check(&fts_probe).with_context(|| {
+                format!(
+                    "FTS5 integrity check (memories_fts) failed on the staged restore {} — \
+                     refusing to publish a snapshot with a corrupted FTS index; the live \
+                     database is untouched (#10830 DR-P1-4)",
+                    staged.display()
+                )
+            })?;
+            drop(fts_probe);
             report_integrity_coverage(staged, coverage, out, json_out)
         }
     }

@@ -36,12 +36,19 @@ mod linear_9599_tests;
 
 /// Screen an inbound memory before attestation and drop any presented
 /// `write_signature` if the signed surface (`content` / `title`) was redacted
-/// (#2340 / #2353 / #10749 Wave 5b).
-pub fn redact_inbound_before_attestation(mem: &mut crate::models::Memory) -> bool {
-    let Ok(screened) = redact_memory_for_receive_checked(mem) else {
-        return false;
-    };
-    apply_screened_inbound(mem, screened)
+/// (#2340 / #2353 / #10749 Wave 5b / #10830 `SEC-P1-1`).
+///
+/// # Errors
+///
+/// Propagates [`ResidualRefusal`] fail-closed whenever any field (including
+/// depth/size bounds or residual credential hits after redaction) cannot be
+/// safely redacted, so callers reject the row rather than persisting raw or
+/// unscreened bytes.
+pub fn redact_inbound_before_attestation(
+    mem: &mut crate::models::Memory,
+) -> Result<bool, ResidualRefusal> {
+    let screened = redact_memory_for_receive_checked(mem)?;
+    Ok(apply_screened_inbound(mem, screened))
 }
 
 /// Pure core of [`redact_inbound_before_attestation`].

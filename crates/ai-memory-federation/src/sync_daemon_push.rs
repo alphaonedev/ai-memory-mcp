@@ -219,11 +219,18 @@ pub async fn push_window(
         Some(tc) => (Some(tc.updated_at.as_str()), Some(tc.after_id.as_str())),
         None => (since.as_deref(), None),
     };
-    let (outgoing, raw_count) = {
+    let (outgoing, raw_count, lineage_records) = {
         let conn = db::open(db_path)?;
-        db::memories_updated_since_cursor_counted(&conn, query_since, query_after_id, batch_size)?
+        let (mems, raw) = db::memories_updated_since_cursor_counted(
+            &conn,
+            query_since,
+            query_after_id,
+            batch_size,
+        )?;
+        let lineage = db::read_lineage_since(&conn, query_since, batch_size).unwrap_or_default();
+        (mems, raw, lineage)
     };
-    if outgoing.is_empty() {
+    if outgoing.is_empty() && lineage_records.is_empty() {
         if raw_count == 0 {
             if let Some(tc) = active_tie.as_ref() {
                 // Active tie group is now proven completely drained (0 further
@@ -252,6 +259,7 @@ pub async fn push_window(
         (field_names::SENDER_AGENT_ID): local_agent_id,
         "sender_clock": { "entries": {} },
         "memories": outgoing,
+        (crate::receive_auth::LANE_LINEAGE_RECORDS): lineage_records,
         "dry_run": false,
     });
     let peer_id = super::peer::stable_peer_id(peer_url);

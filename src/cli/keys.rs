@@ -534,6 +534,47 @@ fn sqlite(
     // IMMEDIATE excludes concurrent registration until the filesystem operation
     // finishes. The read-only preview needs no writer reservation.
     conn.execute_batch(if delete { "BEGIN IMMEDIATE" } else { "BEGIN" })?;
+    // STD2-P1-2 (#10830) — guard destructive `keys prune --yes` against
+    // schema-ahead, poisoned, or zeroed/missing stamps before touching any key
+    // file on disk: a newer schema may store agent registrations elsewhere.
+    if delete {
+        let target = db.display().to_string();
+        let stamp = crate::storage::probe_schema_stamp(&conn)
+            .context("cannot read schema version of key registry database; refusing key pruning")?;
+        let observed =
+            stamp.operable_version(crate::storage::schema_guard::BACKEND_SQLITE, &target)?;
+        crate::storage::schema_guard::assert_schema_not_poisoned(
+            observed,
+            crate::storage::schema_guard::BACKEND_SQLITE,
+            &target,
+        )?;
+        let supported = crate::storage::migrations::current_schema_version();
+        if observed > supported {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(anyhow::Error::new(
+                crate::storage::schema_guard::SchemaAheadOfBinary {
+                    observed,
+                    supported,
+                    backend: crate::storage::schema_guard::BACKEND_SQLITE,
+                    target: target.clone(),
+                    detail: crate::storage::schema_guard::render(
+                        observed,
+                        supported,
+                        crate::storage::schema_guard::BACKEND_SQLITE,
+                        &target,
+                    ),
+                },
+            ));
+        }
+        if observed < 1 {
+            let _ = conn.execute_batch("ROLLBACK");
+            bail!(
+                "key registry database {} has no initialized schema_version stamp \
+                 (observed={observed}); refusing key pruning (#10830)",
+                db.display()
+            );
+        }
+    }
     let metadata = {
         let mut statement = conn.prepare("SELECT metadata FROM memories WHERE namespace = ?1")?;
         statement
@@ -570,6 +611,54 @@ fn postgres(
                 sqlx::query("LOCK TABLE memories IN SHARE MODE")
                     .execute(&mut *tx)
                     .await?;
+                // STD2-P1-2 (#10830) — enforce schema-stamp guard on PG before
+                // deleting any key files on disk.
+                let has_sv: bool = sqlx::query_scalar::<_, bool>(
+                    "SELECT to_regclass('schema_version') IS NOT NULL",
+                )
+                .fetch_one(&mut *tx)
+                .await
+                .context("probe schema_version relation on key registry")?;
+                if !has_sv {
+                    bail!(
+                        "key registry database has no schema_version relation; refusing key pruning (#10830)"
+                    );
+                }
+                let observed: i64 = sqlx::query_scalar(
+                    "SELECT COALESCE(MAX(version), 0)::BIGINT FROM schema_version",
+                )
+                .fetch_one(&mut *tx)
+                .await
+                .context("read schema_version on key registry")?;
+                let target_label = crate::url_display::store_url_display(url);
+                if observed < 1 {
+                    crate::storage::schema_guard::SchemaStamp::Zeroed(observed).operable_version(
+                        crate::storage::schema_guard::BACKEND_POSTGRES,
+                        &target_label,
+                    )?;
+                }
+                crate::storage::schema_guard::assert_schema_not_poisoned(
+                    observed,
+                    crate::storage::schema_guard::BACKEND_POSTGRES,
+                    &target_label,
+                )?;
+                let supported = crate::storage::migrations::current_schema_version();
+                if observed > supported {
+                    return Err(anyhow::Error::new(
+                        crate::storage::schema_guard::SchemaAheadOfBinary {
+                            observed,
+                            supported,
+                            backend: crate::storage::schema_guard::BACKEND_POSTGRES,
+                            target: target_label.clone(),
+                            detail: crate::storage::schema_guard::render(
+                                observed,
+                                supported,
+                                crate::storage::schema_guard::BACKEND_POSTGRES,
+                                &target_label,
+                            ),
+                        },
+                    ));
+                }
             }
             let metadata: Vec<String> =
                 sqlx::query_scalar("SELECT metadata::text FROM memories WHERE namespace = $1")

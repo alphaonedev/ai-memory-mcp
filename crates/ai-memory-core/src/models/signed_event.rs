@@ -55,4 +55,10 @@ pub struct SignedEvent {
     /// `..SignedEvent::default()`); unlike `prev_hash`/`sequence` this
     /// IS a caller-supplied field carried verbatim into the row.
     pub cause_hash: Option<Vec<u8>>,
+    /// #10830 (`NHI-P1-5`) — optional verifying-key identifier
+    /// (`key_id_of(&vk)`, 64 lowercase hex SHA-256 of the 32-byte Ed25519
+    /// public key) that signed this row. Enables multi-year daemon, recorder,
+    /// and operator key rotation without breaking verification of historical
+    /// rows. `None` for legacy pre-v1.0.5 rows or unsigned rows.
+    pub key_id: Option<String>,
 }

@@ -108,20 +108,28 @@ impl PostgresStore {
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(|e| to_store_err("operator_dequarantine read", e))?;
-        match observed {
-            Some((st, _)) if st == LifecycleState::Quarantined.as_str() => {}
+        let has_contamination = match observed {
+            Some((st, meta)) if st == LifecycleState::Quarantined.as_str() => meta
+                .as_ref()
+                .and_then(|m| m.get(CONTAMINATION_METADATA_KEY))
+                .is_some_and(|v| !v.is_null()),
             Some((st, meta)) if st == LifecycleState::Contaminated.as_str() => {
                 return self
                     .release_contaminated_pg(tx, ctx, id, meta, operator_key)
                     .await;
             }
             _ => return Ok(false),
-        }
+        };
+        let target_state = if has_contamination {
+            LifecycleState::Contaminated
+        } else {
+            LifecycleState::Open
+        };
         let changed = sqlx::query(
             "UPDATE memories SET lifecycle_state = $1, updated_at = NOW(), \
              version = version + 1 WHERE id = $2 AND lifecycle_state = $3",
         )
-        .bind(LifecycleState::Open.as_str())
+        .bind(target_state.as_str())
         .bind(id)
         .bind(LifecycleState::Quarantined.as_str())
         .execute(&mut *tx)
@@ -171,9 +179,11 @@ impl PostgresStore {
             target: ai_memory_core::models::vocab::QUARANTINE_TRACE_TARGET,
             memory_id = %id,
             operator = %ctx.agent_id,
-            "quarantine.operator_release: an operator RELEASED a quarantined memory back to \
-             lifecycle_state=open, overriding the #1948 federation containment decision; a \
-             memory.dequarantined signed-chain row was appended in the same transaction (#2402)"
+            target_state = target_state.as_str(),
+            "quarantine.operator_release: an operator RELEASED a quarantined memory to \
+             lifecycle_state={}, overriding the #1948 federation containment decision; a \
+             memory.dequarantined signed-chain row was appended in the same transaction (#2402)",
+            target_state.as_str()
         );
         ai_memory_security::metrics::inc_operator_dequarantined();
         Ok(true)
@@ -1342,10 +1352,40 @@ impl PostgresStore {
                 StampAuthority::Admin,
             )
             .await?;
+        let stamped = if matches!(outcome, Stamp::Stamped) {
+            true
+        } else if matches!(outcome, Stamp::SkippedSystemOnly) {
+            // `#10830` (`SEC-P1-7`) — preserve `Quarantined` while stamping
+            // `metadata.contamination` so dequarantine lands in `Contaminated`.
+            let marker = ai_memory_sal::sal_quarantine::build_contamination_marker(
+                LifecycleState::Open,
+                contaminated_from,
+                &now,
+                &extra,
+            );
+            let n = sqlx::query(
+                "UPDATE memories SET metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' \
+                 THEN metadata ELSE '{}'::jsonb END) || jsonb_build_object($1::text, $2::jsonb), \
+                 updated_at = NOW(), version = version + 1 \
+                 WHERE id = $3 AND lifecycle_state = $4 \
+                   AND NOT (jsonb_typeof(metadata) = 'object' AND metadata ? $1 \
+                            AND metadata->$1 IS DISTINCT FROM 'null'::jsonb)",
+            )
+            .bind(CONTAMINATION_METADATA_KEY)
+            .bind(&marker)
+            .bind(memory_id)
+            .bind(LifecycleState::Quarantined.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("inbound_taint stamp quarantined row", e))?
+            .rows_affected();
+            n == 1
+        } else {
+            false
+        };
         tx.commit()
             .await
             .map_err(|e| to_store_err("inbound_taint stamp commit", e))?;
-        let stamped = matches!(outcome, Stamp::Stamped);
         if stamped {
             tracing::warn!(
                 target: ai_memory_core::models::federation_store_dto::TRACE_TARGET,

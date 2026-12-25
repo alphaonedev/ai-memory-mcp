@@ -394,18 +394,14 @@ pub(super) fn handle_gc(
     if !dry_run {
         gate_gc_sweep(conn, archive, &caller, owner)?;
     }
-    // #2308 (FBL-04) — fold-before-gc on the MCP `memory_gc` surface.
-    // MCP stdio spawns no fold loop, so pending recall-driven TTL
-    // floor-extensions (#1869 pure recall) are applied here BEFORE
-    // both branches: the dry-run count then matches post-fold reality
-    // (a recalled-but-extended row is not counted as reapable), and
-    // the real sweep never reaps a row whose folded expiry is in the
-    // future (silent crypto-erasure when `archive` is false).
-    // Best-effort: WARN on error, degrade to the pre-fold posture.
-    // `db::gc` folds again as the structural backstop (cheap
-    // has-unfolded fast-path no-op).
+    // #2308 (FBL-04) / #10830 (STD1-P1-6) — fold-before-gc fails closed on
+    // the MCP `memory_gc` surface (both dry-run count and live sweep).
     if let Err(e) = db::fold_recall_accesses(conn, crate::SECS_PER_HOUR, crate::SECS_PER_DAY) {
-        tracing::warn!("recall-access fold failed (pre-gc, memory_gc): {e}");
+        tracing::warn!("recall-access fold failed (pre-gc, memory_gc); skipping eviction: {e}");
+        return Err(crate::error_text::mcp_foreign_err(
+            "fold_recall_accesses",
+            e,
+        ));
     }
     if dry_run {
         // Just count expired without deleting

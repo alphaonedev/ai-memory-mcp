@@ -17,7 +17,6 @@
 //! before the first write. `--skip-verify` and `--allow-unsigned-manifest`
 //! are refused on this path under every posture.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::store::MemoryStoreCore as _;
@@ -26,8 +25,8 @@ use anyhow::{Context, Result};
 use super::selection::backup_signing_key;
 use super::types::{
     BACKUP_TS_FMT, BackupArgs, BackupPolicy, RESTORE_JSON_REQUIRES_YES,
-    RESTORE_NON_INTERACTIVE_REQUIRES_YES, RestoreArgs, RestorePolicy, confirm_restore,
-    restore_requires_confirmation, unambiguous_store_url,
+    RESTORE_NON_INTERACTIVE_REQUIRES_YES, RestoreArgs, RestorePolicy, RotationReport,
+    confirm_restore, restore_requires_confirmation, unambiguous_store_url,
 };
 use crate::cli::CliOutput;
 use crate::store::native_backup as nb;
@@ -109,30 +108,6 @@ async fn connect_unmigrated(url: &str) -> Result<crate::store::postgres::Postgre
         })
 }
 
-async fn connect_for_restore(
-    url: &str,
-    embedding_dim: u32,
-) -> Result<crate::store::postgres::PostgresStore> {
-    crate::store::postgres::PostgresStore::connect_with_dim_and_timeout(
-        url,
-        embedding_dim,
-        0,
-        crate::store::PoolConfig {
-            max_connections: 4,
-            min_connections: 1,
-            ..crate::store::PoolConfig::default()
-        },
-    )
-    .await
-    .with_context(|| {
-        format!(
-            "{} {}",
-            crate::store::postgres::CTX_CONNECT_POSTGRES_ADAPTER,
-            crate::url_display::store_url_display(url)
-        )
-    })
-}
-
 /// The two file names of one PostgreSQL backup id.
 fn pair_names(id: &str) -> (String, String) {
     (
@@ -149,11 +124,12 @@ fn note_created(created: &std::sync::Mutex<Vec<PathBuf>>, path: &Path) {
         .push(path.to_path_buf());
 }
 
-/// Create one artifact file: `create_new`, mode 0600 (an existing entry,
-/// a symlink included, is refused).
-fn create_private(path: &Path) -> Result<std::fs::File> {
-    nb::create_private_file(path)
-        .with_context(|| format!("creating PostgreSQL backup file {}", path.display()))
+/// Stage one artifact file in a private sibling directory (`DR-P1-1`): the
+/// destination name remains absent until `sync_and_publish`, and any existing
+/// entry or planted symlink is refused up front.
+fn stage_private(path: &Path) -> Result<nb::StagedPrivateFile> {
+    nb::stage_private_file(path)
+        .with_context(|| format!("staging PostgreSQL backup file {}", path.display()))
 }
 
 /// Print one `--json` envelope line.
@@ -168,6 +144,158 @@ fn remove_created(paths: &[&Path]) {
         // Deliberate discard: the original error is what the caller reports.
         let _ = std::fs::remove_file(p);
     }
+}
+
+/// #10830 (`SRE-P1-5`) — rotate old PostgreSQL native backups under `--keep`,
+/// matching the SQLite `#3604` signed-timestamp rotation contract:
+/// only backups whose regular `.pgdata` and regular `.pgmanifest.json` verify
+/// under `anchor`, match `body.data_len`, and carry a distinct `body.data_sha256`
+/// are ordered or removed; symlinks, length mismatches, duplicate-digest replays,
+/// and unverified files are reported in `kept_unverified` and never deleted.
+pub(super) fn prune_old_pg_backups(
+    dir: &Path,
+    keep: usize,
+    anchor: Option<&ed25519_dalek::VerifyingKey>,
+    remove_file: fn(&Path) -> std::io::Result<()>,
+    out: &mut CliOutput<'_>,
+) -> Result<RotationReport> {
+    if keep == 0 {
+        return Ok(RotationReport::default());
+    }
+    let data_suffix = format!(".{}", nb::PG_BACKUP_DATA_SUFFIX);
+    let mut data_files: Vec<PathBuf> = Vec::new();
+    for entry in std::fs::read_dir(dir)
+        .with_context(|| format!("listing PostgreSQL backup dir {}", dir.display()))?
+    {
+        let path = entry?.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with(super::selection::SNAPSHOT_FILE_PREFIX) && name.ends_with(&data_suffix)
+        {
+            data_files.push(path);
+        }
+    }
+    data_files.sort();
+
+    let mut report = RotationReport::default();
+    type PgCandidate = (
+        chrono::DateTime<chrono::FixedOffset>,
+        String,
+        PathBuf,
+        PathBuf,
+    );
+    let mut by_sha256: std::collections::BTreeMap<String, Vec<PgCandidate>> =
+        std::collections::BTreeMap::new();
+    for data_path in data_files {
+        let name = data_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let id = name.strip_suffix(&data_suffix).unwrap_or(&name);
+        let (_, manifest_name) = pair_names(id);
+        let manifest_path = dir.join(&manifest_name);
+        // Never follow symlinks or treat non-regular files as rotatable pairs.
+        let data_meta = std::fs::symlink_metadata(&data_path)
+            .ok()
+            .filter(|m| m.file_type().is_file());
+        let manifest_is_regular = std::fs::symlink_metadata(&manifest_path)
+            .ok()
+            .is_some_and(|m| m.file_type().is_file());
+        let verified_meta = match (anchor, data_meta, manifest_is_regular) {
+            (Some(key), Some(dmeta), true) => nb::read_manifest_capped(&manifest_path)
+                .ok()
+                .and_then(|bytes| nb::verify_pg_manifest(&bytes, key).ok())
+                .and_then(|body| {
+                    if dmeta.len() != body.data_len {
+                        return None;
+                    }
+                    let at = chrono::DateTime::parse_from_rfc3339(&body.created_at).ok()?;
+                    Some((at, body.data_sha256))
+                }),
+            _ => None,
+        };
+        if let Some((at, sha256)) = verified_meta {
+            by_sha256
+                .entry(sha256)
+                .or_default()
+                .push((at, name, data_path, manifest_path));
+        } else {
+            report.kept_unverified.push(name);
+        }
+    }
+    let mut verified: Vec<PgCandidate> = Vec::new();
+    for (expected_sha256, mut group) in by_sha256 {
+        if group.len() == 1 {
+            if let Some(only) = group.pop() {
+                verified.push(only);
+            }
+            continue;
+        }
+        // Collision on `data_sha256`: stream-hash each candidate so a
+        // lexicographically-earlier same-length fake cannot hijack `verified`
+        // and misclassify the genuine backup as `kept_unverified`.
+        let mut matched: Vec<PgCandidate> = Vec::new();
+        for cand in group {
+            let digest_ok = std::fs::File::open(&cand.2)
+                .ok()
+                .and_then(|f| super::types::sha256_hex(&f).ok())
+                .is_some_and(|actual| actual == expected_sha256);
+            if digest_ok {
+                matched.push(cand);
+            } else {
+                report.kept_unverified.push(cand.1);
+            }
+        }
+        if matched.len() == 1 {
+            if let Some(genuine) = matched.pop() {
+                verified.push(genuine);
+            }
+        } else {
+            // Multiple exact copies (manifest + data) share the same digest:
+            // preserve all colliding copies in `kept_unverified` so none are
+            // deleted and none consume extra `keep` slots.
+            for dup in matched {
+                report.kept_unverified.push(dup.1);
+            }
+        }
+    }
+    report.kept_unverified.sort();
+    verified.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
+    for (_, name, data_path, manifest_path) in verified.into_iter().skip(keep) {
+        if let Err(e) = remove_file(&data_path) {
+            report.remove_failures.push(format!("{name}: {e}"));
+            continue;
+        }
+        let manifest_name = manifest_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        if let Err(e) = remove_file(&manifest_path) {
+            report.remove_failures.push(format!("{manifest_name}: {e}"));
+        }
+        report.removed.push(name);
+    }
+    if !report.kept_unverified.is_empty() {
+        writeln!(
+            out.stderr,
+            "WARNING: rotation kept {} PostgreSQL backup(s) whose manifest does not verify \
+             under the operator key and never deletes such a file: {}. Remove them by hand \
+             once you no longer need them (#3604 / #10830)",
+            report.kept_unverified.len(),
+            report.kept_unverified.join(", ")
+        )?;
+    }
+    if !report.remove_failures.is_empty() {
+        writeln!(
+            out.stderr,
+            "WARNING: rotation could not remove: {} (#3604 / #10830)",
+            report.remove_failures.join("; ")
+        )?;
+    }
+    Ok(report)
 }
 
 /// `backup` against a Postgres store.
@@ -190,8 +318,8 @@ pub(super) fn run_pg_backup(
     let (data_name, manifest_name) = pair_names(&format!("ai-memory-{ts}"));
     let data_path = args.to.join(&data_name);
     let manifest_path = args.to.join(&manifest_name);
-    // Paths this run created, so a failure removes exactly those (never a
-    // pre-existing entry that create_new refused).
+    // Paths this run published, so a later failure removes exactly those
+    // (never a pre-existing entry that create_new refused).
     let created = std::sync::Mutex::new(Vec::<PathBuf>::new());
     let written = block_on(|| async {
         // Connect read-only without running migrations (#4207 / DATA-P0-2): an
@@ -200,23 +328,43 @@ pub(super) fn run_pg_backup(
         let store = connect_unmigrated(url).await?;
         std::fs::create_dir_all(&args.to)
             .with_context(|| format!("creating backup dir {}", args.to.display()))?;
-        // create_new + 0600: an existing entry (file, symlink) is refused.
-        let manifest_file = create_private(&manifest_path)?;
-        note_created(&created, &manifest_path);
-        let data_file = create_private(&data_path)?;
-        note_created(&created, &data_path);
+        // #10830 (DR-P1-1) — refuse an occupied destination up front, and keep
+        // `NoFollowStage` UNPUBLISHED in its private staging dir for the entire
+        // dump so an interrupted/failed dump never exposes a partial `.pgdata`
+        // or empty `.pgmanifest.json` at the destination path.
+        nb::refuse_occupied_artifact(&manifest_path)
+            .with_context(|| format!("checking PostgreSQL manifest {}", manifest_path.display()))?;
+        let data_stage = stage_private(&data_path)?;
+        let dump_handle = data_stage
+            .clone_file()
+            .with_context(|| format!("preparing staged dump handle for {}", data_path.display()))?;
         let body = store
-            .native_backup(data_file)
+            .native_backup(dump_handle)
             .await
             .map_err(anyhow::Error::new)?;
-        Ok::<_, anyhow::Error>((body, manifest_file))
+        Ok::<_, anyhow::Error>((body, data_stage))
     })
     .and_then(|r| r)
-    .and_then(|(body, mut manifest_file)| {
+    .and_then(|(body, data_stage)| {
+        // #10830 (DR-P1-1) — fsync + publish `.pgdata` first, then sign, stage,
+        // fsync, and publish `.pgmanifest.json` atomically + `sync_dir`.
+        let _published_data = data_stage.sync_and_publish().with_context(|| {
+            format!("publishing PostgreSQL backup data {}", data_path.display())
+        })?;
+        note_created(&created, &data_path);
         let signed = nb::sign_pg_manifest(&body, key)?;
         let bytes = signed.to_json_bytes()?;
-        manifest_file.write_all(&bytes)?;
-        manifest_file.sync_all()?;
+        let mut manifest_stage = stage_private(&manifest_path)?;
+        manifest_stage
+            .write_all(&bytes)
+            .with_context(|| format!("writing PostgreSQL manifest {}", manifest_path.display()))?;
+        let _published_manifest = manifest_stage.sync_and_publish().with_context(|| {
+            format!(
+                "publishing PostgreSQL backup manifest {}",
+                manifest_path.display()
+            )
+        })?;
+        note_created(&created, &manifest_path);
         (policy.sync_dir)(&args.to)?;
         Ok(body)
     });
@@ -230,6 +378,19 @@ pub(super) fn run_pg_backup(
             remove_created(&refs);
             return Err(e.context("PostgreSQL backup failed; no partial file was kept (#10021)"));
         }
+    };
+    // #10830 (SRE-P1-5) — honor `--keep <N>` rotation on PostgreSQL native
+    // backups once the new pair is durable, mirroring SQLite `#3604`.
+    let rotation = if args.keep > 0 {
+        Some(prune_old_pg_backups(
+            &args.to,
+            args.keep,
+            policy.anchor.as_ref(),
+            policy.remove_file,
+            out,
+        )?)
+    } else {
+        None
     };
     let rows: u64 = body
         .tables
@@ -252,7 +413,7 @@ pub(super) fn run_pg_backup(
             "signed": true,
             "signer": signer,
             "durable": true,
-            "rotation": serde_json::Value::Null,
+            "rotation": rotation,
             "contains": ["api_key_hashes", "key_history", "transcripts"],
         });
         emit_json(out, &envelope)?;
@@ -265,10 +426,17 @@ pub(super) fn run_pg_backup(
         writeln!(out.stdout, "Rows    : {rows}")?;
         writeln!(out.stdout, "Signed  : operator key {signer}")?;
         writeln!(out.stdout, "Durable : yes")?;
-        writeln!(
-            out.stdout,
-            "Rotation: not applied to PostgreSQL backups (--keep counts SQLite snapshots)"
-        )?;
+        if let Some(rot) = rotation.as_ref() {
+            writeln!(
+                out.stdout,
+                "Rotation: removed {} old backup(s) (kept {} unverified, {} failure(s))",
+                rot.removed.len(),
+                rot.kept_unverified.len(),
+                rot.remove_failures.len()
+            )?;
+        } else {
+            writeln!(out.stdout, "Rotation: disabled (--keep 0)")?;
+        }
     }
     Ok(())
 }
@@ -370,12 +538,11 @@ pub(super) fn run_pg_restore(
             anyhow::bail!("restore: not confirmed; nothing was written (#10021)");
         }
     }
-    let restore_dim = verified
-        .body()
-        .resolved_embedding_dim()
-        .unwrap_or(crate::store::postgres::DEFAULT_EMBEDDING_DIM);
+    // #10830 (DR-P1-3) — connect WITHOUT running migrations so a refused
+    // `TargetNotEmpty` or `SchemaMismatch` target is NEVER mutated or migrated
+    // before `native_restore` validates it.
     let report = block_on(|| async move {
-        let store = connect_for_restore(url, restore_dim).await?;
+        let store = connect_unmigrated(url).await?;
         store
             .native_restore(verified)
             .await

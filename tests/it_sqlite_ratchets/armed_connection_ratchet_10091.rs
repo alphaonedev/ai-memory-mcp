@@ -64,7 +64,6 @@ const WHY_LOCK: &str = "backup lock probe: an exclusive lock with NO_CKPT_ON_CLO
      it writes nothing";
 const WHY_VECTORLITE: &str = "vectorlite side index file, a separate database that holds \
      no attested table";
-const WHY_READ_ONLY: &str = "opened with SQLITE_OPEN_READ_ONLY, it can never write";
 const WHY_TEST_FILE: &str = "a test-only module file under src, compiled into the test \
      binary only; seeds or tampers sandbox stores";
 const WHY_TEST_FIXTURE: &str = "integration test fixture: seeds or tampers a sandbox store \
@@ -108,7 +107,7 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         7,
         WHY_TEST_FILE,
     ),
-    ("src/cli/schema_init.rs", 1, 2, WHY_READ_ONLY),
+    ("src/cli/schema_init.rs", 0, 1, WHY_TEST_FIXTURE),
     (
         "crates/ai-memory-store-sqlite/src/confidence/calibrate_tests.rs",
         1,
@@ -1040,6 +1039,12 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         "tests/it_pg_pool_core/sqlite_write_clock_10403.rs",
         2,
         2,
+        WHY_TEST_FIXTURE,
+    ),
+    (
+        "tests/it_sqlite_ratchets/std2_self_protection_10830.rs",
+        7,
+        7,
         WHY_TEST_FIXTURE,
     ),
     (

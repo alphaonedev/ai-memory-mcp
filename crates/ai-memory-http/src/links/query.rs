@@ -80,106 +80,95 @@ pub async fn get_links(
     if matches!(app.storage_backend, StorageBackend::Postgres) {
         return match app.store.get_links_for_anchor(&id).await {
             Ok(edges) => {
-                let visible: Vec<_> = {
-                    let ctx = crate::store::CallerContext::for_admin_checked(
-                        caller.clone(),
-                        caller_is_admin,
-                    );
-                    let mut keep: Vec<_> = Vec::with_capacity(edges.len());
-                    for link in edges {
-                        // The SAL `get` already applies its own #910
-                        // visibility filter, so a private-blocked
-                        // endpoint surfaces as Err(StoreError::NotFound)
-                        // or Err(StoreError::Forbidden). Either way the
-                        // edge gets dropped from the visible set.
-                        let src_ok = app
-                            .store
-                            .get(&ctx, &link.source_id)
-                            .await
-                            .map(|m| {
-                                crate::visibility::is_readable_on_query(
-                                    &m,
-                                    (!caller_is_admin).then_some(caller.as_str()),
-                                    (m.id == id).then_some(m.namespace.as_str()),
-                                )
-                            })
-                            .unwrap_or(false);
-                        let tgt_ok = app
-                            .store
-                            .get(&ctx, &link.target_id)
-                            .await
-                            .map(|m| {
-                                crate::visibility::is_readable_on_query(
-                                    &m,
-                                    (!caller_is_admin).then_some(caller.as_str()),
-                                    (m.id == id).then_some(m.namespace.as_str()),
-                                )
-                            })
-                            .unwrap_or(false);
-                        if src_ok && tgt_ok {
-                            keep.push(link);
-                        }
+                if edges.is_empty() {
+                    return Json(json!({"links": edges})).into_response();
+                }
+                let ctx =
+                    crate::store::CallerContext::for_admin_checked(caller.clone(), caller_is_admin);
+                // `#10830` (`PERF-P1-3`) — batch all unique endpoint fetches
+                // into one `get_many` (`WHERE id = ANY($1)`) instead of 2N
+                // per-endpoint round trips.
+                let mut unique_ids: Vec<String> = Vec::with_capacity(edges.len() * 2);
+                let mut seen: std::collections::HashSet<&str> =
+                    std::collections::HashSet::with_capacity(edges.len() * 2);
+                for link in &edges {
+                    if seen.insert(link.source_id.as_str()) {
+                        unique_ids.push(link.source_id.clone());
                     }
-                    keep
+                    if seen.insert(link.target_id.as_str()) {
+                        unique_ids.push(link.target_id.clone());
+                    }
+                }
+                let endpoints = match app.store.get_many(&ctx, &unique_ids).await {
+                    Ok(map) => map,
+                    Err(e) => return store_err_to_response(e),
                 };
+                let visible: Vec<_> = edges
+                    .into_iter()
+                    .filter(|link| {
+                        let endpoint_readable = |eid: &str| {
+                            endpoints.get(eid).is_some_and(|m| {
+                                crate::visibility::is_readable_on_query(
+                                    m,
+                                    (!caller_is_admin).then_some(caller.as_str()),
+                                    (m.id == id).then_some(m.namespace.as_str()),
+                                )
+                            })
+                        };
+                        endpoint_readable(&link.source_id) && endpoint_readable(&link.target_id)
+                    })
+                    .collect();
                 Json(json!({"links": visible})).into_response()
             }
             Err(e) => store_err_to_response(e),
         };
     }
 
-    let lock = app.db.lock().await;
-    // ARCH-2 FX-C2 status: the SAL `get_links_for_anchor` trait method
-    // now exists (closes the missing-trait gap the audit cited at
-    // docs/v0.7.0/arch-2-sal-boundary-audit.md:48); the Postgres branch
-    // above already rides through it. The SQLite branch stays on
-    // `db::get_links` because the unit-test harness at
-    // `src/handlers/tests.rs::test_app_state` pins `app.store` to a
-    // disjoint tempfile from `app.db` (`:memory:` SQLite cannot share
-    // a backing connection across the trait + free-function paths).
-    // Routing here would break the ~30+ unit tests that seed via
-    // `db::create_link(&lock.0, …)`; classified as test-blocked drift,
-    // tracked for the FX-C2-a follow-up (test-fixture convergence).
-    let links_for_anchor = db::get_links(&lock.0, &id);
-    drop(lock);
-    match links_for_anchor {
-        Ok(links) => {
-            let visible: Vec<_> = {
-                // Read endpoints from the same SQLite connection as the edges.
-                {
-                    let lock = app.db.lock().await;
-                    links
-                        .into_iter()
-                        .filter(|link| {
-                            let src_ok = db::get(&lock.0, &link.source_id)
-                                .ok()
-                                .flatten()
-                                .as_ref()
-                                .is_some_and(|m| {
-                                    crate::visibility::is_readable_on_query(
-                                        m,
-                                        (!caller_is_admin).then_some(caller.as_str()),
-                                        (m.id == id).then_some(m.namespace.as_str()),
-                                    )
-                                });
-                            let tgt_ok = db::get(&lock.0, &link.target_id)
-                                .ok()
-                                .flatten()
-                                .as_ref()
-                                .is_some_and(|m| {
-                                    crate::visibility::is_readable_on_query(
-                                        m,
-                                        (!caller_is_admin).then_some(caller.as_str()),
-                                        (m.id == id).then_some(m.namespace.as_str()),
-                                    )
-                                });
-                            src_ok && tgt_ok
-                        })
-                        .collect()
+    // `#10830` (`PERF-P1-3` + `PERF-P1-4`) — offload the SQLite link +
+    // batched endpoint visibility lookup onto the WAL read pool (falling back
+    // to the writer connection on `:memory:` test fixtures) in ONE `db::get_many`
+    // batch instead of 2N per-endpoint `db::get` queries on a Tokio worker.
+    let id_for_db = id.clone();
+    let caller_for_db = caller.clone();
+    match crate::handlers::transport::flatten_db_op(
+        crate::handlers::read_pool::db_read_op(app.db.clone(), move |conn| -> anyhow::Result<_> {
+            let links = db::get_links(conn, &id_for_db)?;
+            if links.is_empty() {
+                return Ok(links);
+            }
+            let mut unique_ids: Vec<String> = Vec::with_capacity(links.len() * 2);
+            let mut seen: std::collections::HashSet<&str> =
+                std::collections::HashSet::with_capacity(links.len() * 2);
+            for link in &links {
+                if seen.insert(link.source_id.as_str()) {
+                    unique_ids.push(link.source_id.clone());
                 }
-            };
-            Json(json!({"links": visible})).into_response()
-        }
+                if seen.insert(link.target_id.as_str()) {
+                    unique_ids.push(link.target_id.clone());
+                }
+            }
+            let endpoints = db::get_many(conn, &unique_ids)?;
+            let visible = links
+                .into_iter()
+                .filter(|link| {
+                    let endpoint_readable = |eid: &str| {
+                        endpoints.get(eid).is_some_and(|m| {
+                            m.lifecycle_state.is_recall_visible()
+                                && crate::visibility::is_readable_on_query(
+                                    m,
+                                    (!caller_is_admin).then_some(caller_for_db.as_str()),
+                                    (m.id == id_for_db).then_some(m.namespace.as_str()),
+                                )
+                        })
+                    };
+                    endpoint_readable(&link.source_id) && endpoint_readable(&link.target_id)
+                })
+                .collect();
+            Ok(visible)
+        })
+        .await,
+    ) {
+        Ok(visible) => Json(json!({"links": visible})).into_response(),
         Err(e) => crate::handlers::errors::handler_error_500(&e),
     }
 }
@@ -308,21 +297,34 @@ pub async fn get_lineage(
         };
         return match walk {
             Ok(nodes) => {
-                let ctx =
-                    crate::store::CallerContext::for_admin_checked(caller.clone(), caller_is_admin);
-                let mut kept = Vec::with_capacity(nodes.len());
-                for node in nodes {
-                    if let Ok(mem) = app.store.get(&ctx, &node.id).await {
-                        if crate::visibility::is_readable_on_query(
-                            &mem,
-                            (!caller_is_admin).then_some(caller.as_str()),
-                            None,
-                        ) {
-                            kept.push(node);
-                        }
-                    }
-                }
-                let nodes = kept;
+                // `#10830` (`PERF-P1-3`) — batch all lineage node fetches into
+                // one `get_many` (`WHERE id = ANY($1)`) instead of N sequential
+                // `get()` calls.
+                let nodes = if nodes.is_empty() {
+                    nodes
+                } else {
+                    let ctx = crate::store::CallerContext::for_admin_checked(
+                        caller.clone(),
+                        caller_is_admin,
+                    );
+                    let node_ids: Vec<String> = nodes.iter().map(|n| n.id.clone()).collect();
+                    let fetched = match app.store.get_many(&ctx, &node_ids).await {
+                        Ok(map) => map,
+                        Err(e) => return store_err_to_response(e),
+                    };
+                    nodes
+                        .into_iter()
+                        .filter(|node| {
+                            fetched.get(&node.id).is_some_and(|mem| {
+                                crate::visibility::is_readable_on_query(
+                                    mem,
+                                    (!caller_is_admin).then_some(caller.as_str()),
+                                    None,
+                                )
+                            })
+                        })
+                        .collect()
+                };
                 Json(json!({
                     "id": id,
                     "direction": direction,
@@ -335,67 +337,89 @@ pub async fn get_lineage(
         };
     }
 
-    let lock = app.db.lock().await;
-    // v1.0.0 #3270 — TOTAL over the UNFILTERED `db::get_any`. #3235 made
-    // `db::get` return `Ok(None)` for hidden (tombstoned / quarantined) rows,
-    // so the old `if let Ok(Some(mem))` chain skipped the gate for a hidden
-    // root and a non-owner walked it. Reading unfiltered keeps a hidden row
-    // owner-checked (the owner keeps access to their own tombstoned root's
-    // conserved lineage); a lookup error fails closed.
-    // #8994 — a root the caller cannot read AND an absent root both answer
-    // the postgres branch's ONE not-found shape (pre-fix: 403 for the
-    // former and an empty 200 walk for the latter, an existence oracle).
-    {
-        let root_visible = match db::get_any(&lock.0, &id) {
+    // `#10830` (`PERF-P1-3` + `PERF-P1-4`) — offload the SQLite lineage walk
+    // and batched node visibility lookup (`db::get_many`) onto the WAL read
+    // pool in one blocking hop.
+    enum SqliteLineageOutcome {
+        RootNotVisible,
+        RootLookupFailed(String),
+        WalkOk(Vec<crate::models::LineageNode>),
+        WalkErr(anyhow::Error),
+    }
+    let id_for_db = id.clone();
+    let dir_descendants = direction == crate::mcp::LINEAGE_DIRECTION_DESCENDANTS;
+    let caller_for_db = caller.clone();
+    let outcome = match crate::handlers::read_pool::db_read_op(app.db.clone(), move |conn| {
+        // v1.0.0 #3270 — TOTAL over UNFILTERED `db::get_any`.
+        let root_visible = match db::get_any(conn, &id_for_db) {
             Ok(Some(mem)) => crate::visibility::is_readable_on_query(
                 &mem,
-                (!caller_is_admin).then_some(caller.as_str()),
+                (!caller_is_admin).then_some(caller_for_db.as_str()),
                 Some(&mem.namespace),
             ),
             Ok(None) => false,
-            Err(e) => {
-                drop(lock);
-                tracing::error!("get_lineage: root ownership lookup failed: {e}");
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": crate::errors::msg::INTERNAL_SERVER_ERROR})),
-                )
-                    .into_response();
-            }
+            Err(e) => return SqliteLineageOutcome::RootLookupFailed(e.to_string()),
         };
         if !root_visible {
-            drop(lock);
-            return crate::handlers::parity::not_visible_refusal(
-                crate::handlers::parity::RefusedResource::LineageRoot(&id),
-            );
+            return SqliteLineageOutcome::RootNotVisible;
         }
-    }
-    let walk = if direction == crate::mcp::LINEAGE_DIRECTION_DESCENDANTS {
-        db::lineage_descendants(&lock.0, &id, max_depth)
-    } else {
-        db::lineage_ancestors(&lock.0, &id, max_depth)
+        let walk = if dir_descendants {
+            db::lineage_descendants(conn, &id_for_db, max_depth)
+        } else {
+            db::lineage_ancestors(conn, &id_for_db, max_depth)
+        };
+        match walk {
+            Ok(nodes) => {
+                if nodes.is_empty() {
+                    return SqliteLineageOutcome::WalkOk(nodes);
+                }
+                let node_ids: Vec<String> = nodes.iter().map(|n| n.id.clone()).collect();
+                let fetched = match db::get_many(conn, &node_ids) {
+                    Ok(map) => map,
+                    Err(e) => return SqliteLineageOutcome::WalkErr(e),
+                };
+                let kept = nodes
+                    .into_iter()
+                    .filter(|node| {
+                        fetched.get(&node.id).is_some_and(|mem| {
+                            crate::visibility::is_readable_on_query(
+                                mem,
+                                (!caller_is_admin).then_some(caller_for_db.as_str()),
+                                None,
+                            )
+                        })
+                    })
+                    .collect();
+                SqliteLineageOutcome::WalkOk(kept)
+            }
+            Err(e) => SqliteLineageOutcome::WalkErr(e),
+        }
+    })
+    .await
+    {
+        Ok(o) => o,
+        Err(e) => return crate::handlers::errors::handler_error_500(&e),
     };
-    let walk = walk.map(|nodes| {
-        nodes
-            .into_iter()
-            .filter(|node| {
-                matches!(db::get_any(&lock.0, &node.id), Ok(Some(mem))
-            if crate::visibility::is_readable_on_query(&mem, (!caller_is_admin).then_some(caller.as_str()), None))
-            })
-            .collect::<Vec<_>>()
-    });
-    drop(lock);
-    match walk {
-        Ok(nodes) => Json(json!({
+    match outcome {
+        SqliteLineageOutcome::RootNotVisible => crate::handlers::parity::not_visible_refusal(
+            crate::handlers::parity::RefusedResource::LineageRoot(&id),
+        ),
+        SqliteLineageOutcome::RootLookupFailed(msg) => {
+            tracing::error!("get_lineage: root ownership lookup failed: {msg}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": crate::errors::msg::INTERNAL_SERVER_ERROR})),
+            )
+                .into_response()
+        }
+        SqliteLineageOutcome::WalkOk(nodes) => Json(json!({
             "id": id,
             "direction": direction,
             "nodes": nodes,
             "count": nodes.len(),
         }))
         .into_response(),
-        Err(e) => {
-            // Depth-budget violations are caller errors (400), mirroring
-            // the kg_query HTTP convention; everything else is a 500.
+        SqliteLineageOutcome::WalkErr(e) => {
             let msg = e.to_string();
             if msg.contains("max_depth") {
                 (StatusCode::BAD_REQUEST, Json(json!({"error": msg}))).into_response()

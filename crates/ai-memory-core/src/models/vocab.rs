@@ -122,6 +122,11 @@ pub const LIST_DEFAULT_CAP: usize = 200;
 /// Hard maximum limit for list queries.
 pub const LIST_MAX_LIMIT: usize = 1000;
 
+/// Hard maximum number of edges returned by per-anchor `get_links` /
+/// `get_links_for_anchor` queries (`#10830` `PERF-P1-3`), bounding query
+/// materialization identically across SQLite and PostgreSQL.
+pub const GET_LINKS_MAX_LIMIT: usize = LIST_MAX_LIMIT;
+
 /// Hard maximum limit for taxonomy queries.
 pub const TAXONOMY_MAX_LIMIT: usize = 10_000;
 

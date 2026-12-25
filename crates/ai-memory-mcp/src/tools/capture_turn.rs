@@ -67,7 +67,11 @@ use crate::tool_schema::McpTool;
 #[path = "capture_turn/prepare.rs"]
 mod prepare;
 
-pub use prepare::MemoryCaptureTurnRequest;
+pub use prepare::{
+    CAPTURE_TURN_TTL_SECS_ENV, CAPTURE_TURN_V2_DST, DEFAULT_CAPTURE_TURN_TTL_SECS,
+    MemoryCaptureTurnRequest, SignableCaptureTurnV2, ToolCallSummary,
+    resolve_capture_turn_ttl_secs,
+};
 
 /// Env var carrying the operator's per-host Ed25519 pubkey allowlist
 /// for L4 `memory_capture_turn` signature verification (#1414).
@@ -272,6 +276,59 @@ fn capture_turn_write(
     let write = prepare_capture_turn(&req, caller).map_err(crate::errors::invalid_input)?;
     let attest_level = write.signed_event.attest_level.clone();
 
+    // #10830 (`S3-P1-1` + `S3-P1-3`) — MCP host-signature admission &
+    // caller-key binding (parity with HTTP `capture_turn/attestation.rs`):
+    // - When `host_pubkey_b64` is PRESENT, verify it matches the caller's bound
+    //   key in `_agents`/`agent_pubkey_history` (fail closed if unbound or
+    //   mismatched).
+    // - When `host_pubkey_b64` is ABSENT, enforce `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`
+    //   / `asi-hard` (`WriteSurface::Mcp`) unless the stdio session signer
+    //   covers `caller`.
+    if let Some(presented) = req.host_pubkey_b64.as_deref() {
+        let bound = crate::db::agent_pubkey(conn, caller).map_err(|_| {
+            crate::errors::refusal(
+                "ATTESTATION_FAILED: cannot resolve caller bound host key; capture refused.",
+            )
+        })?;
+        let matches = bound.as_deref().is_some_and(|bound| {
+            let decode = crate::identity::keypair::decode_public_base64;
+            match (decode(presented), decode(bound)) {
+                (Ok(p), Ok(b)) => p == b,
+                _ => false,
+            }
+        });
+        if !matches {
+            return Err(crate::errors::refusal(
+                "ATTESTATION_FAILED: MCP capture host key is not bound to the resolved caller; capture refused.",
+            ));
+        }
+    } else if crate::identity::attest::require_agent_attestation_for(
+        crate::identity::attest::WriteSurface::Mcp,
+    ) && !crate::identity::session_signer::covers(caller)
+    {
+        return Err(crate::errors::refusal(
+            crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE,
+        ));
+    }
+
+    // #10830 (`NHI-P1-2`) — wire SwarmGuard circuit breaker on MCP turn capture
+    // (parity with `memory_store`).
+    let guard_ns = write.memory.namespace.clone();
+    let guard_tokens =
+        crate::swarm_guard::estimate_tokens(write.memory.title.len() + write.memory.content.len());
+    let mut guard_probe = match crate::swarm_guard::global_guard().acquire_write_probe(&guard_ns) {
+        Ok(probe) => probe,
+        Err(snap) => {
+            return Err(crate::errors::refusal(format!(
+                "{}: swarm circuit breaker tripped for namespace '{}' (reason={}, cooldown_until={})",
+                crate::swarm_guard::CODE_SWARM_GUARD_TRIPPED,
+                snap.namespace,
+                snap.reason.tag(),
+                snap.cooldown_until_secs
+            )));
+        }
+    };
+
     // v0.7.0 H1 (HIGH) — write-gate parity for the mutating
     // `capture_turn` verb. Pre-fix, L4 turn capture persisted a Memory
     // row WITHOUT passing through the K9 permission gate or the
@@ -397,6 +454,13 @@ fn capture_turn_write(
     } else {
         crate::storage::capture_turn_idempotent(conn, &write, false).map_err(anyhow::Error::msg)?
     };
+    if !result.dedup_hit {
+        guard_probe.disarm();
+        if let Some(snap) = crate::swarm_guard::global_guard().record_write(&guard_ns, guard_tokens)
+        {
+            crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(conn, &snap);
+        }
+    }
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
 
     // #3393 — the envelope names the identity the row was attributed to,
@@ -450,6 +514,16 @@ pub fn prepare_capture_turn(
     caller: &str,
 ) -> Result<crate::models::CaptureTurnWrite, String> {
     prepare::prepare_capture_turn_with_enrolled(req, caller, is_host_pubkey_enrolled)
+}
+
+/// Variant of [`prepare_capture_turn`] accepting an explicit `is_operator` flag
+/// for HTTP/CLI callers that have verified admin/operator trust (`NHI-P1-2`).
+pub fn prepare_capture_turn_for_role(
+    req: &MemoryCaptureTurnRequest,
+    caller: &str,
+    is_operator: bool,
+) -> Result<crate::models::CaptureTurnWrite, String> {
+    prepare::prepare_capture_turn_with_options(req, caller, is_operator, is_host_pubkey_enrolled)
 }
 
 /// Check the env-var allowlist for a host pubkey. Re-reads the env

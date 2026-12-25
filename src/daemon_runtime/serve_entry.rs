@@ -16,7 +16,6 @@ use crate::config::AppConfig;
 use crate::db;
 use crate::handlers::Db;
 use crate::tls;
-use crate::url_display::db_path_display;
 
 use super::boot_env::init_tracing;
 use super::bootstrap::{self, ServeBootstrap};
@@ -24,9 +23,6 @@ use super::cli_subargs::ServeArgs;
 use super::constants::{
     FINAL_CERTIFICATION_TIMEOUT, FatalShutdownError, GC_INTERVAL_SECS,
     SERVER_AUX_TASK_REGISTRY_POISONED, classify_server_failure, fatal_shutdown,
-};
-use super::governance_hooks::{
-    install_governance_pre_action_hook, install_governance_pre_write_hook,
 };
 use super::security_gates::{
     log_api_key_posture_and_admin_header, require_api_key_strict, tls_bind_guard,
@@ -88,38 +84,6 @@ pub async fn bootstrap_serve(
     )?);
     tls_bind_guard(true, args.host.as_str(), args.port)?;
     crate::write_events::ensure_store_notify_hooks_installed();
-
-    // v0.7.0 #1017 — long-lived consultation connection shared between both
-    // governance hooks (pinned by `tests/rules_store_isolation_pin.rs`).
-    let hook_consultation_conn: Option<Arc<std::sync::Mutex<rusqlite::Connection>>> =
-        match db::open(db_path) {
-            Ok(c) => Some(Arc::new(std::sync::Mutex::new(c))),
-            Err(e) => {
-                tracing::warn!(
-                    target: "ai_memory::daemon_runtime",
-                    "v0.7.0 #1017: failed to open hook consultation connection at {}: {}; \
-                     governance hooks will fail closed unless the explicit consultation-only \
-                     fail-open override is enabled and durable audit admission succeeds",
-                    db_path_display(db_path),
-                    e,
-                );
-                None
-            }
-        };
-    if let Some(sq) = sqlite_ctx.as_ref() {
-        install_governance_pre_write_hook(
-            db_path,
-            &sq.deferred_audit_queue,
-            &sq.rule_cache,
-            hook_consultation_conn.clone(),
-        );
-        install_governance_pre_action_hook(
-            db_path,
-            &sq.deferred_audit_queue,
-            &sq.rule_cache,
-            hook_consultation_conn,
-        );
-    }
 
     let compute_ctx =
         bootstrap::init_embedder_llm_and_federation(db_path, &params, app_config, &mut sqlite_ctx)
@@ -227,6 +191,9 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
     let checkpoint_state = bootstrap.db_state.clone();
     let drain_metrics = bootstrap.deferred_audit_metrics.clone();
     let runtime_for_shutdown = Arc::clone(&bootstrap.app_state.runtime);
+    let storage_backend = bootstrap.app_state.storage_backend;
+    #[cfg(feature = "sal")]
+    let store_for_shutdown = Arc::clone(&bootstrap.app_state.store);
     let mut stop = crate::stop_signal::StopListener::install();
     let signalled_at = Arc::new(std::sync::OnceLock::<std::time::Instant>::new());
     let signalled_at_for_shutdown = Arc::clone(&signalled_at);
@@ -313,40 +280,70 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
     )
     .await;
 
-    // `#10830` (`PERF-P0-4`) — ALWAYS run final witness flush & WAL checkpoint
-    // even when a background/atomise drain timed out, then propagate the drain
-    // error afterward.
-    let certification_state = checkpoint_state.clone();
-    let mut certification_task =
-        tokio::spawn(
-            async move { shutdown_witness_flush_and_checkpoint(&certification_state).await },
-        );
-    match tokio::time::timeout(FINAL_CERTIFICATION_TIMEOUT, &mut certification_task).await {
-        Ok(Ok(Ok(()))) => {}
-        Ok(Ok(Err(error))) => {
-            tracing::error!(%error, "final witness/WAL certification failed");
-            return Err(fatal_shutdown("final witness/WAL certification failed"));
+    // `#10830` (`PERF-P0-4`, `STD5-P1-1`, `SRE-P1-4`) — ALWAYS run final
+    // witness flush & WAL checkpoint (against PostgreSQL when PG-backed, or
+    // SQLite otherwise) even when a background/atomise drain timed out, AND
+    // always close the SAL store pool before exiting on every path.
+    let final_result: Result<()> = async {
+        let certification_state = checkpoint_state.clone();
+        #[cfg(feature = "sal")]
+        let pg_cert_store = matches!(storage_backend, crate::handlers::StorageBackend::Postgres)
+            .then(|| Arc::clone(&store_for_shutdown));
+        let mut certification_task = tokio::spawn(async move {
+            #[cfg(feature = "sal")]
+            if let Some(pg_store) = pg_cert_store {
+                pg_store
+                    .force_emit_audit_head_witness()
+                    .await
+                    .map_err(|e| anyhow::anyhow!("postgres final witness flush failed: {e}"))?;
+                tracing::info!(
+                    "final postgres witness flushed (a no-op when no witness key is enrolled)"
+                );
+                return Ok(());
+            }
+            shutdown_witness_flush_and_checkpoint(&certification_state).await
+        });
+        match tokio::time::timeout(FINAL_CERTIFICATION_TIMEOUT, &mut certification_task).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(error))) => {
+                tracing::error!(%error, "final witness/WAL certification failed");
+                return Err(fatal_shutdown("final witness/WAL certification failed"));
+            }
+            Ok(Err(error)) => {
+                tracing::error!(%error, "final witness/WAL certification task failed");
+                return Err(fatal_shutdown(
+                    "final witness/WAL certification task failed",
+                ));
+            }
+            Err(_) => {
+                certification_task.abort();
+                return Err(fatal_shutdown(
+                    "final witness/WAL certification deadline exceeded",
+                ));
+            }
         }
-        Ok(Err(error)) => {
-            tracing::error!(%error, "final witness/WAL certification task failed");
-            return Err(fatal_shutdown(
-                "final witness/WAL certification task failed",
-            ));
+
+        quiesce_result?;
+
+        if let Err(error) = server_result {
+            return Err(classify_server_failure(error));
         }
-        Err(_) => {
-            certification_task.abort();
-            return Err(fatal_shutdown(
-                "final witness/WAL certification deadline exceeded",
-            ));
+        Ok(())
+    }
+    .await;
+
+    #[cfg(feature = "sal")]
+    {
+        if tokio::time::timeout(Duration::from_secs(5), store_for_shutdown.close())
+            .await
+            .is_err()
+        {
+            tracing::warn!("store pool close timed out during daemon shutdown (#10830 SRE-P1-4)");
         }
     }
+    let _ = storage_backend;
 
-    quiesce_result?;
-
-    if let Err(error) = server_result {
-        return Err(classify_server_failure(error));
-    }
-    Ok(())
+    final_result
 }
 
 /// v0.9.0 G5b (#1822 follow-up) — graceful-shutdown audit flush: emit a

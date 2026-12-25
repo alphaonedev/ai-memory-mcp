@@ -29,8 +29,7 @@ use ai_memory_sal::sal_portability::link_restore_pure::{
 };
 use ai_memory_sal::sal_portability_dto::AtomColumnsDto;
 use ai_memory_sal::{
-    AdminImportOutcome, AdminImportRequest, CallerContext, GovernedAction,
-    MemoryStoreGovernance as _, MemoryStoreIdentity as _, StoreError, StoreResult,
+    AdminImportOutcome, AdminImportRequest, CallerContext, GovernedAction, StoreError, StoreResult,
     restamp_imported_agent_id,
 };
 
@@ -155,17 +154,29 @@ impl PostgresStore {
                 );
             }
 
+            // #10400 / #10830 (`DATA-P1-3`) — open the per-row SAVEPOINT BEFORE
+            // any per-row DB query (attestation key-history lookup, governance
+            // check, and row insert) so a SQL error rolls back ONLY this row's
+            // savepoint instead of leaving the outer `tx` aborted (`25P02`) for
+            // subsequent rows in the batch.
+            let mut sp = tx
+                .begin()
+                .await
+                .map_err(|e| to_store_err("import_rows row savepoint", e))?;
+
             let resolved_pubkeys = if let Some(author) =
                 ai_memory_security::identity::attest::presented_attestation_author_needing_bound_key(
                     &mem,
                     original_claim.as_deref(),
                 ) {
-                match self
-                    .agent_pubkey_for_attestation_at(author, &mem.created_at)
+                match Self::agent_pubkey_for_attestation_at_in_tx(&mut sp, author, &mem.created_at)
                     .await
                 {
                     Ok(bound) => Some(bound),
                     Err(e) => {
+                        sp.rollback().await.map_err(|re| {
+                            to_store_err("import_rows rollback row savepoint (key history)", re)
+                        })?;
                         tracing::error!(
                             memory_id = %mem.id,
                             "import_memories(postgres): signed row refused because destination key-history resolution failed: {e}"
@@ -187,6 +198,9 @@ impl PostgresStore {
                 resolved_pubkeys.as_ref(),
             );
             if let Some(cause) = attest.skipped() {
+                sp.rollback().await.map_err(|re| {
+                    to_store_err("import_rows rollback row savepoint (attest skipped)", re)
+                })?;
                 tracing::warn!(
                     memory_id = %mem.id,
                     "import_memories(postgres): row skipped — {cause} (#3421)"
@@ -206,6 +220,9 @@ impl PostgresStore {
             ai_memory_sal::sal_portability::dto_pure::normalise_import_overlay(&mut mem, false);
 
             if let Err(e) = ai_memory_core::validate::RequestValidator::validate_memory(&mem) {
+                sp.rollback().await.map_err(|re| {
+                    to_store_err("import_rows rollback row savepoint (validate)", re)
+                })?;
                 tracing::warn!(
                     "import_memories(postgres): validate_memory failed for {}: {e}",
                     mem.id
@@ -235,6 +252,9 @@ impl PostgresStore {
                 agent_id,
                 None,
             ) {
+                sp.rollback().await.map_err(|re| {
+                    to_store_err("import_rows rollback row savepoint (pre-gov)", re)
+                })?;
                 errors.push(
                     ai_memory_core::errors::import_messages::import_pre_governance_refusal_msg(
                         &mem.id, &reason,
@@ -243,7 +263,8 @@ impl PostgresStore {
                 continue;
             }
             match self
-                .enforce_governance_action(
+                .enforce_governance_action_inner(
+                    &mut sp,
                     GovernedAction::Store,
                     &mem.namespace,
                     agent_id,
@@ -256,6 +277,9 @@ impl PostgresStore {
             {
                 Ok(GovernanceDecision::Allow) => {}
                 Ok(GovernanceDecision::Deny(refusal)) => {
+                    sp.rollback().await.map_err(|re| {
+                        to_store_err("import_rows rollback row savepoint (gov deny)", re)
+                    })?;
                     let mut msg =
                         String::with_capacity(mem.id.len() + 2 + 50 + refusal.reason.len());
                     msg.push_str(&mem.id);
@@ -269,6 +293,11 @@ impl PostgresStore {
                     continue;
                 }
                 Ok(GovernanceDecision::Pending(pending_id)) => {
+                    // Release savepoint into the outer `tx` so the queued
+                    // `pending_actions` row stays bound to outer commit/rollback.
+                    sp.commit().await.map_err(|e| {
+                        to_store_err("import_rows release row savepoint (pending)", e)
+                    })?;
                     pending.push(json!({
                         "id": mem.id,
                         "namespace": mem.namespace,
@@ -277,6 +306,9 @@ impl PostgresStore {
                     continue;
                 }
                 Err(e) => {
+                    sp.rollback().await.map_err(|re| {
+                        to_store_err("import_rows rollback row savepoint (gov err)", re)
+                    })?;
                     errors.push(
                         ai_memory_core::errors::import_messages::import_governance_error_msg(
                             &mem.id, &e,
@@ -286,11 +318,6 @@ impl PostgresStore {
                 }
             }
 
-            // #10400 — per-row SAVEPOINT inside the single outer transaction.
-            let mut sp = tx
-                .begin()
-                .await
-                .map_err(|e| to_store_err("import_rows row savepoint", e))?;
             let row_res: StoreResult<(bool, String, Memory)> = async {
                 let before = if atom_entry_ids.contains(mem.id.as_str()) {
                     match pg_get_visible_in_tx(&mut *sp, &mem.id).await? {
@@ -354,7 +381,9 @@ impl PostgresStore {
                     metered_writes.push((stored_id, prepared));
                 }
                 Err(e) => {
-                    drop(sp);
+                    sp.rollback()
+                        .await
+                        .map_err(|re| to_store_err("import_rows rollback row savepoint", re))?;
                     tracing::warn!(
                         "import_memories(postgres): store in tx failed for {}: {e}",
                         mem.id
@@ -415,7 +444,9 @@ impl PostgresStore {
                     link_audit_anchors.push(anchor);
                 }
                 Err(e) => {
-                    drop(sp);
+                    sp.rollback()
+                        .await
+                        .map_err(|re| to_store_err("import_rows rollback link savepoint", re))?;
                     tracing::warn!(
                         target: "ai_memory::import",
                         "link restore refused in tx: {e}"

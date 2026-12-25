@@ -230,6 +230,7 @@ async fn pg_audit_verify_covers_window_witness_revisions_lineage_and_corruption(
         prev_hash: head_row.7.clone(),
         sequence: head_row.8,
         cause_hash: head_row.9.clone(),
+        key_id: None,
     };
     let head_hash_hex = hex::encode(Sha256::digest(canonical_chain_bytes_v2(&head_ev)));
     let db_id = db_id_from_genesis_parts(&ev_rows[0].0, &ev_rows[0].1, &ev_rows[0].3);

@@ -154,6 +154,16 @@ pub(super) async fn store_message(
     text: &str,
     stamp: &serde_json::Map<String, Value>,
 ) -> A2aResult<(String, bool)> {
+    // #10830 (`S3-P1-1`) — A2A message delivery presents no caller Ed25519
+    // write signature; refuse under `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` /
+    // `asi-hard`.
+    if crate::identity::attest::global_strict_attestation_enabled() {
+        return Err(A2aError {
+            code: crate::a2a::wire::error_code::UNSUPPORTED_OPERATION,
+            http_status: axum::http::StatusCode::FORBIDDEN.as_u16(),
+            message: crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE.to_string(),
+        });
+    }
     crate::write_events::ensure_store_notify_hooks_installed();
     #[cfg(feature = "sal")]
     if is_postgres(app) {

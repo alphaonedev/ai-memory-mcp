@@ -120,6 +120,25 @@ pub use recorders::*;
 
 pub struct Metrics {
     pub registry: Registry,
+    /// `#10830` (`SRE-P1-2`) — per-route HTTP request counter (Rate & Errors),
+    /// labeled by normalized HTTP `method`, Axum `MatchedPath` `route`
+    /// template (or `<unmatched>`), and numeric `status` code.
+    pub http_requests_total: IntCounterVec,
+    /// `#10830` (`SRE-P1-2`) — per-route HTTP request duration histogram
+    /// (Duration), labeled by normalized `method` and `MatchedPath` `route`.
+    pub http_request_duration_seconds: HistogramVec,
+    /// `#10830` (`SRE-P1-2`) — scalar counter of HTTP requests terminated by
+    /// the per-request wall-clock timeout middleware (504 Gateway Timeout).
+    pub http_timeouts_total: IntCounter,
+    /// `#10830` (`SRE-P1-2`) — PostgreSQL hash-chain sequence allocation
+    /// retries, labeled by closed `chain` (`signed_events` | `memory_revisions`).
+    pub chain_append_retries_total: IntCounterVec,
+    /// `#10830` (`SRE-P1-2`) — PostgreSQL hash-chain appends that exhausted
+    /// their retry budget and failed closed, labeled by `chain`.
+    pub chain_append_exhausted_total: IntCounterVec,
+    /// `#10830` (`SRE-P1-2`) — PostgreSQL hash-chain appends that escalated
+    /// to `pg_advisory_xact_lock`, labeled by `chain`.
+    pub chain_append_lock_escalations_total: IntCounterVec,
     pub store_total: IntCounterVec,
     pub recall_total: IntCounterVec,
     pub recall_latency_seconds: HistogramVec,
@@ -710,6 +729,50 @@ pub fn render() -> String {
     let mut buf = Vec::new();
     let _ = encoder.encode(&registry().registry.gather(), &mut buf);
     String::from_utf8(buf).unwrap_or_default()
+}
+
+/// `#10830` (`SRE-P1-2`) — record one completed HTTP request's RED metrics
+/// (Rate, Errors, Duration). `method` is normalized to a closed set so hostile
+/// custom HTTP verbs cannot explode series cardinality; `route` MUST be a
+/// `MatchedPath` template or `<unmatched>`.
+pub fn record_http_request(method: &str, route: &str, status: &str, duration_seconds: f64) {
+    let norm_method = match method {
+        "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS" => method,
+        _ => "OTHER",
+    };
+    let r = registry();
+    r.http_requests_total
+        .with_label_values(&[norm_method, route, status])
+        .inc();
+    r.http_request_duration_seconds
+        .with_label_values(&[norm_method, route])
+        .observe(duration_seconds);
+}
+
+/// `#10830` (`SRE-P1-2`) — record one HTTP request terminated by the timeout
+/// middleware (504 Gateway Timeout).
+pub fn record_http_timeout() {
+    registry().http_timeouts_total.inc();
+}
+
+/// `#10830` (`SRE-P1-2`) — collect scrape-time scalar metric families
+/// (`LogPipelineCollector`, `AuditTrailCollector`, `PgPoolCollector`) for the
+/// metadata-only `/api/v1/monitoring/metrics` surface. Zero tenant labels and
+/// zero URLs by construction.
+#[must_use]
+pub fn collect_monitoring_dynamic_families() -> Vec<prometheus::proto::MetricFamily> {
+    use prometheus::core::Collector as _;
+    let mut families = Vec::new();
+    if let Ok(log_c) = collectors::LogPipelineCollector::new() {
+        families.extend(log_c.collect());
+    }
+    if let Ok(audit_c) = collectors::AuditTrailCollector::new() {
+        families.extend(audit_c.collect());
+    }
+    if let Ok(pg_c) = collectors::PgPoolCollector::new() {
+        families.extend(pg_c.collect());
+    }
+    families
 }
 
 /// Convenience: record a store, labeled by tier.

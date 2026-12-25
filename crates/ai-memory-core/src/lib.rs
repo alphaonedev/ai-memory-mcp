@@ -18,6 +18,7 @@ pub const MILLIS_PER_SEC: u64 = 1_000;
 pub const DEFAULT_REFLECTION_MAX_DEPTH_CAP: u32 = 3;
 pub use crate::models::vocab::META_KEY_AGENT_ID;
 pub const META_KEY_CONSOLIDATED_FROM_AGENTS: &str = "consolidated_from_agents";
+pub const META_KEY_DERIVED_FROM: &str = "derived_from";
 pub const META_KEY_SCOPE: &str = "scope";
 pub const META_KEY_GOVERNANCE: &str = "governance";
 pub const META_KEY_TARGET_AGENT_ID: &str = "target_agent_id";

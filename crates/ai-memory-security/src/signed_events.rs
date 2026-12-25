@@ -196,6 +196,7 @@ pub mod record_stop_gate_test_support {
         super::record_stop_gate::gate_l1_write_conn_with_schema_gate(conn, None)
     }
 }
+mod key_ring;
 mod row_signature;
 mod verdicts;
 mod witness_emit;
@@ -210,13 +211,19 @@ pub use canonical::{
     payload_hash, with_daemon_signature,
 };
 pub use canonical::{SIGNED_EVENTS_TRACE_TARGET, hex_lower, signing_input_bytes};
-pub use chain_verify::{ChainVerificationReport, SignatureFailureDetail, verify_chain};
+pub use chain_verify::{
+    ChainVerificationReport, SignatureFailureDetail, verify_chain, verify_chain_with_keyring,
+};
 #[cfg(feature = "sal-postgres")]
 pub use cutoff_mint::{
     AnchorDue, ExistingCutoff, MintStep, commit_pg_mint, finish_mint, mint_step,
 };
 pub use cutoff_mint::{
     LegacyCutoffMint, LegacyCutoffMintRefusal, LegacyCutoffMinted, mint_legacy_cutoff,
+};
+pub use key_ring::{
+    AUDIT_HISTORICAL_PUBKEYS_ENV, AuditKeyRing, KeyLookup, MAX_HISTORICAL_KEYS,
+    derive_event_key_id, signed_events_has_key_id,
 };
 pub use legacy_cutoff::{
     LEGACY_CUTOFF_EVENT_TYPE, LegacyCutoff, LegacyCutoffResolver, daemon_row_signing_preimage,
@@ -225,7 +232,8 @@ pub use legacy_cutoff::{
 pub use row_signature::{
     AgentAttestation, RowSignatureVerdict, SignatureFailure, SignerIdentity, SkipReason,
     classify_row_signature, classify_row_signature_v2, classify_row_signature_v2_tracking,
-    resolve_sqlite_legacy_cutoff,
+    classify_row_signature_with_keyring, classify_row_signature_with_keyring_tracking,
+    resolve_sqlite_legacy_cutoff, resolve_sqlite_legacy_cutoff_with_keyring,
 };
 pub use verdicts::{
     CHAIN_MEMORY_REVISIONS, CHAIN_SIGNED_EVENTS, CauseBinding, HeadHashCheck, RoleSeparationCheck,
@@ -390,25 +398,49 @@ pub fn append_signed_event_no_tx(
         event.signature.clone()
     };
 
-    conn.execute(
-        "INSERT INTO signed_events \
-            (id, agent_id, event_type, payload_hash, signature, attest_level, timestamp, \
-             prev_hash, sequence, cause_hash) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![
-            event.id,
-            event.agent_id,
-            event.event_type,
-            event.payload_hash,
-            signature,
-            event.attest_level,
-            event.timestamp,
-            prev_hash.to_vec(),
-            next_seq,
-            event.cause_hash,
-        ],
-    )
-    .context("append signed_event")?;
+    let effective_key_id = derive_event_key_id(&event.attest_level, event.key_id.as_deref());
+    if signed_events_has_key_id(conn) {
+        conn.execute(
+            "INSERT INTO signed_events \
+                (id, agent_id, event_type, payload_hash, signature, attest_level, timestamp, \
+                 prev_hash, sequence, cause_hash, key_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                event.id,
+                event.agent_id,
+                event.event_type,
+                event.payload_hash,
+                signature,
+                event.attest_level,
+                event.timestamp,
+                prev_hash.to_vec(),
+                next_seq,
+                event.cause_hash,
+                effective_key_id,
+            ],
+        )
+        .context("append signed_event")?;
+    } else {
+        conn.execute(
+            "INSERT INTO signed_events \
+                (id, agent_id, event_type, payload_hash, signature, attest_level, timestamp, \
+                 prev_hash, sequence, cause_hash) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                event.id,
+                event.agent_id,
+                event.event_type,
+                event.payload_hash,
+                signature,
+                event.attest_level,
+                event.timestamp,
+                prev_hash.to_vec(),
+                next_seq,
+                event.cause_hash,
+            ],
+        )
+        .context("append signed_event")?;
+    }
 
     // v0.8.1 #1850 (CWE-354) — stamp the just-written chain head into the
     // #697 append-only forensic JSONL chain as an OFF-TABLE truncation

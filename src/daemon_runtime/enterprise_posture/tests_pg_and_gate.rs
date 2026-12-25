@@ -216,7 +216,10 @@ fn postgres_backend_compensating_control_passes_and_lets_gate_arm_3061() {
         return;
     }
     let _g = env_lock();
-    let env = set_postgres_backend(&_g, "postgres://u@db.internal:5432/mem?sslmode=verify-full");
+    let env = set_postgres_backend(
+        &_g,
+        "postgres://u@db.internal:5432/mem?sslmode=verify-full&sslrootcert=/etc/ai-memory/ca.crt",
+    );
     env.set(ENV_PG_AT_REST_ATTESTED, "1");
 
     let checks = evaluate(&AppConfig::default());
