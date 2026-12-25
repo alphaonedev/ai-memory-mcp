@@ -170,6 +170,7 @@ fn decontaminate_events_sqlite(
                 sequence: r.get(8)?,
                 cause_hash: r.get(9)?,
                 key_id: None,
+                suite_id: 0,
             })
         },
     )

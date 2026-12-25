@@ -72,6 +72,7 @@ fn fixture(agent: &str, event_type: &str) -> SignedEvent {
         sequence: 0,
         cause_hash: None,
         key_id: None,
+        suite_id: 0,
     }
 }
 
@@ -134,6 +135,7 @@ fn issue_1930_length_prefix_defeats_separator_collision() {
         sequence: 1,
         cause_hash: None,
         key_id: None,
+        suite_id: 0,
     };
     // Old encoding: `..payload.. 0x1F(sep) ..sig..`.
     //   A: payload=[0xAA,0x1F], sig=[0xBB] -> AA 1F 1F BB
@@ -171,6 +173,7 @@ fn issue_1925_identity_tamper_fails_per_row_signature() {
         sequence: 1,
         cause_hash: None,
         key_id: None,
+        suite_id: 0,
     };
     // Sign the EventRow-tagged identity-bound input, as
     // `append_signed_event` does since #10074.
@@ -215,6 +218,7 @@ fn issue_1925_payload_only_signature_refused_without_cutoff_10074() {
         sequence: 1,
         cause_hash: None,
         key_id: None,
+        suite_id: 0,
     };
     let pay = signing_input_bytes(&ev.payload_hash, None);
     ev.signature = Some(sk.sign(&pay).to_bytes().to_vec());

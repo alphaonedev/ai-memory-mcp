@@ -344,6 +344,7 @@ pub fn migrate_v34_backfill_chain(conn: &Connection) -> Result<()> {
                     // cause_hash column — no cause to fold.
                     cause_hash: None,
                     key_id: None,
+                    suite_id: 0,
                 },
             ))
         })?
@@ -391,6 +392,7 @@ pub fn migrate_v34_backfill_chain(conn: &Connection) -> Result<()> {
                         // v73: v34 backfill predates cause_hash.
                         cause_hash: None,
                         key_id: None,
+                        suite_id: 0,
                     })
                 },
             )

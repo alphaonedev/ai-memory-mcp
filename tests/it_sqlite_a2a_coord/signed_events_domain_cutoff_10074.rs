@@ -112,6 +112,7 @@ fn load_rows(conn: &rusqlite::Connection) -> Vec<SignedEvent> {
             sequence: r.get(8)?,
             cause_hash: r.get(9)?,
             key_id: None,
+            suite_id: 0,
         })
     })
     .expect("query")

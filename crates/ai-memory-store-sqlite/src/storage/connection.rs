@@ -690,6 +690,8 @@ fn open_with_rollback_policy(path: &Path, run_rollback_check: bool) -> Result<Co
         .context("failed to apply R1-M2 CHECK-constraint triggers")?;
     crate::storage::migrations::ensure_w2e_schema_upgrades(&conn)
         .context("failed to apply Patch 5 W2E schema upgrades")?;
+    crate::storage::migrations::ensure_pqc_prep_schema_upgrades(&conn)
+        .context("failed to apply #10521 PQC prep schema upgrades")?;
     // v1.0.0 #1946 (A1) — OPEN-TIME rollback-evidence head check. `db::open`
     // is the funnel every interface BOOT (CLI per-command, HTTP daemon, MCP
     // stdio) crosses — but NOT every write: #2445 catalogued the production

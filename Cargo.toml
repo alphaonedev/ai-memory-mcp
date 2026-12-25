@@ -337,6 +337,9 @@ ai-memory-test-support = { path = "crates/ai-memory-test-support", version = "1.
 # Operators who want encryption at rest also supply
 # `--db-passphrase-file <path>` at daemon startup to unlock the DB.
 [features]
+# #10521 (PQC-P1-3) — opt-in hybrid post-quantum TLS 1.3 key exchange
+# (aws-lc-rs CryptoProvider with X25519MLKEM768 preferred).
+pqc-tls = ["ai-memory-security/pqc-tls", "rustls/aws_lc_rs", "rustls/prefer-post-quantum"]
 test-support = ["dep:ai-memory-test-support", "ai-memory-core/test-support", "ai-memory-ml/test-support", "ai-memory-sal/test-support", "ai-memory-security/test-support", "ai-memory-store-postgres?/test-support", "ai-memory-store-sqlite/test-support", "rusqlite/trace", "ai-memory-federation/test-support", "ai-memory-engine/test-support", "ai-memory-mcp/test-support", "ai-memory-http/test-support"]
 # ARCH-11 (FX-C4-batch2, 2026-05-26) — every flag listed below MUST
 # have at least one `cfg(feature = "<name>")` consumer in `src/` or

@@ -340,10 +340,10 @@ pub(super) fn parse_cli_approvals(
                     "invalid --approval {spec:?}: expected <pubkey_b64>:<signature_b64>"
                 )
             })?;
-            Ok(crate::approvals::signed::SignedApproval {
-                signer_pubkey_b64: pubkey.to_string(),
-                signature_b64: signature.to_string(),
-            })
+            Ok(crate::approvals::signed::SignedApproval::ed25519(
+                pubkey.to_string(),
+                signature.to_string(),
+            ))
         })
         .collect()
 }

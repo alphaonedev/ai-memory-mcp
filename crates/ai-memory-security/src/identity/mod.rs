@@ -202,6 +202,9 @@ pub mod object_owner;
 pub mod pubkey_version;
 pub mod row_attest_anchor;
 
+#[cfg(test)]
+mod pqc_prep_tests;
+
 /// Environment variable override for `agent_id` (used by CLI via clap's
 /// `env = "AI_MEMORY_AGENT_ID"`; read directly for MCP fallback).
 pub const ENV_AGENT_ID: &str = "AI_MEMORY_AGENT_ID";

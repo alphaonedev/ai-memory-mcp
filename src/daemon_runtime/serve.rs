@@ -216,7 +216,7 @@ pub(super) async fn prepare_tls_listener(
 ) -> Result<PreparedTlsListener> {
     let cert = &material.cert_path;
     let key = &material.key_path;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    tls::install_default_tls_crypto_provider();
     let tls_config = if let Some(allowlist_path) = mtls_allowlist {
         const M_SRV_MTLS: &str = "mTLS enabled — client certs required. Allowlist:";
         let p = allowlist_path.display();

@@ -94,9 +94,9 @@ pub use self::constants::{
 pub(crate) use self::forensic_io::align_to_line_end;
 pub use self::forensic_io::env_flag_enabled;
 use self::forensic_io::{list_forensic_files, open_forensic_file_for_read};
-pub use self::integrity::IntegrityRow;
 pub use self::integrity::{
-    LEGACY_CUTOFF_ANCHOR_KIND, LegacyCutoffAnchor, LegacyCutoffAnchorDefect, legacy_cutoff_anchor,
+    IntegrityRow, LEGACY_CUTOFF_ANCHOR_KIND, LegacyCutoffAnchor, LegacyCutoffAnchorDefect,
+    legacy_cutoff_anchor,
 };
 pub use self::keys::{
     BootSigningKey, LedgerSigningStatus, UNSIGNED_LEDGER_ISSUE, WitnessCustody,
@@ -114,7 +114,8 @@ pub use self::payload::{
 };
 pub use self::reanchor::{
     REANCHOR_CHECKPOINT_NAMESPACE, REANCHOR_RESOLVED_BY, ReAnchorCheckpointError,
-    build_signed_reanchor_checkpoint, verify_reanchor_checkpoint,
+    build_signed_reanchor_checkpoint, build_signed_reanchor_checkpoint_for_suite,
+    verify_reanchor_checkpoint, verify_reanchor_checkpoint_with_verifier,
 };
 pub(crate) use self::roles::recorder_signing_preimage;
 pub use self::roles::{
@@ -135,10 +136,9 @@ pub use self::rollback::{
 };
 pub use self::shared_key::{AUDIT_SIGNING_KEY_FILE_ENV, load_shared_audit_signing_key};
 pub use self::sink_lifecycle::{
-    init, init_audit_signers, init_keyless, is_enabled, record_decision, shutdown,
-    try_record_decision,
+    init, init_audit_signers, init_keyless, is_enabled, record_decision, record_integrity,
+    shutdown, try_record_decision, try_record_integrity,
 };
-pub use self::sink_lifecycle::{record_integrity, try_record_integrity};
 pub use self::tail::{
     ForensicTailReport, ForensicTailUnreadable, OutageRecord, REQUIRE_FORENSIC_SINK_ENV,
     boot_refusal_message, defer_forensic_outage, degraded_boot_message,

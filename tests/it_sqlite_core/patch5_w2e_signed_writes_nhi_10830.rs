@@ -1250,6 +1250,7 @@ fn nhi_p1_5_signed_events_key_id_and_multi_epoch_key_rotation() {
             sequence: seq,
             cause_hash: None,
             key_id: Some(kid.clone()),
+            suite_id: 0,
         };
         let input = daemon_row_signing_input_v2(&ev);
         let sig = sk
@@ -1720,6 +1721,7 @@ fn r2_audit_keyring_max_historical_cap_and_rotated_cutoff() {
         sequence: 1,
         cause_hash: None,
         key_id: None,
+        suite_id: 0,
     };
     conn.execute(
         "INSERT INTO signed_events
@@ -1753,6 +1755,7 @@ fn r2_audit_keyring_max_historical_cap_and_rotated_cutoff() {
         sequence: 2,
         cause_hash: None,
         key_id: Some(kid_old.clone()),
+        suite_id: 0,
     };
     let mut mint_res = ai_memory::signed_events::LegacyCutoffResolver::new(
         &cutoff_ev,

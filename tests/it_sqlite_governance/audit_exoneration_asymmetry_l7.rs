@@ -121,6 +121,7 @@ fn anchor_real_head(conn: &Connection) -> i64 {
                     cause_hash: row.get::<_, Option<Vec<u8>>>(8)?,
                     prev_hash: Vec::new(),
                     key_id: None,
+                    suite_id: 0,
                 };
                 let mut h = Sha256::new();
                 h.update(canonical_chain_bytes(&ev));

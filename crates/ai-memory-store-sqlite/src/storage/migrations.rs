@@ -27,7 +27,9 @@ use super::embed_skip::{self, TRIGGER_CLEAR_ON_CONTENT, TRIGGER_CLEAR_ON_EMBED};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 
+mod pqc_prep_upgrades;
 mod w2e_upgrades;
+pub(crate) use pqc_prep_upgrades::ensure_pqc_prep_schema_upgrades;
 pub(crate) use w2e_upgrades::ensure_w2e_schema_upgrades;
 
 /// Canonical schema-version probe — shared by both SAL adapters,

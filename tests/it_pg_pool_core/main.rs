@@ -296,6 +296,8 @@ mod postgres_touch_batch;
 #[cfg(feature = "sal-postgres")]
 mod postgres_update_expires_at_1423;
 #[cfg(feature = "sal-postgres")]
+mod pqc_prep_pg_10521;
+#[cfg(feature = "sal-postgres")]
 #[allow(clippy::missing_panics_doc)]
 mod restore_fidelity_9944_pg;
 #[allow(clippy::missing_panics_doc, clippy::uninlined_format_args)]

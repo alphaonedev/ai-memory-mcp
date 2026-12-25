@@ -343,6 +343,7 @@ pub mod signed {
         SIGNED_QUORUM_FIELD, SIGNED_QUORUM_NOT_YET_MET, SIGNED_VOTES_FIELD, SignedApproval,
         approval_signing_bytes, approval_threshold, enrolled_approver_keys,
         signed_approval_rejected, verify_quorum, verify_quorum_from_env,
+        verify_quorum_with_verifier,
     };
 
     /// Process-wide single-use execution-exemption registry (R40 #2991).
@@ -479,11 +480,10 @@ pub mod signed {
         }
         fn sign(sk: &SigningKey, pending_id: &str) -> SignedApproval {
             let msg = approval_signing_bytes(pending_id, super::super::Decision::Approve);
-            SignedApproval {
-                signer_pubkey_b64: pk_str(sk),
-                signature_b64: base64::engine::general_purpose::STANDARD
-                    .encode(sk.sign(&msg).to_bytes()),
-            }
+            SignedApproval::ed25519(
+                pk_str(sk),
+                base64::engine::general_purpose::STANDARD.encode(sk.sign(&msg).to_bytes()),
+            )
         }
 
         // --- R40 (#2991/#2355) chokepoint helper ---

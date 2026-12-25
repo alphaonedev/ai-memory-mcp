@@ -37,6 +37,9 @@ pub struct WireLineageRecord {
     pub recovery_threshold: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    /// #10521 (`PQC-P1-3`) — advisory algorithm-suite tag (`0` = Ed25519-SHA256).
+    #[serde(default)]
+    pub suite_id: u64,
 }
 
 impl WireLineageRecord {
@@ -67,6 +70,7 @@ impl WireLineageRecord {
             guardian_set_id_hex: record.guardian_set_id.as_deref().map(hex::encode),
             recovery_threshold: record.recovery_threshold,
             created_at,
+            suite_id: record.suite_id,
         }
     }
 
@@ -130,6 +134,7 @@ impl WireLineageRecord {
                 suspected_compromise_from_seq: self.suspected_compromise_from_seq,
                 guardian_set_id,
                 recovery_threshold: self.recovery_threshold,
+                suite_id: self.suite_id,
             },
             signature,
         ))

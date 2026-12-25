@@ -13,6 +13,9 @@ description = "L1 identity, crypto, encryption, governance, config, posture, sec
 default = ["sqlite-bundled"]
 e2e = ["ai-memory-core/e2e"]
 fs-notify = ["ai-memory-core/fs-notify"]
+# #10521 (PQC-P1-3) — switch rustls CryptoProvider to aws-lc-rs with
+# prefer-post-quantum (hybrid X25519MLKEM768 key exchange preferred for TLS 1.3).
+pqc-tls = ["rustls/aws_lc_rs", "rustls/prefer-post-quantum"]
 sal = ["ai-memory-core/sal"]
 sal-postgres = ["sal", "dep:sqlx", "ai-memory-core/sal-postgres", "ai-memory-test-support?/sal-postgres"]
 sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl", "ai-memory-core/sqlcipher"]

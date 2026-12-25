@@ -10,9 +10,12 @@
 use std::collections::{BTreeSet, HashSet};
 
 use base64::Engine;
-use ed25519_dalek::{Signature, VerifyingKey};
+use ed25519_dalek::VerifyingKey;
 
 use super::eligibility::Decision;
+use crate::identity::suite::{
+    ED25519_SUITE_VERIFIER, SUITE_TAG_ED25519_SHA256, SuiteVerifier, SuiteVerifyError,
+};
 
 /// Comma-separated base64 (standard OR url-safe-no-pad) Ed25519 public
 /// keys enrolled as approvers, in ADDITION to `AI_MEMORY_OPERATOR_PUBKEY`
@@ -53,12 +56,27 @@ pub fn signed_approval_rejected(e: &QuorumError) -> String {
 /// One detached approval signature presented by an approver.
 #[derive(Debug, Clone)]
 pub struct SignedApproval {
-    /// Base64 (standard or url-safe-no-pad) Ed25519 public key of the
-    /// signer.
+    /// Base64 (standard or url-safe-no-pad) public key of the signer.
     pub signer_pubkey_b64: String,
-    /// Base64 (standard or url-safe-no-pad) 64-byte Ed25519 signature over
+    /// Base64 (standard or url-safe-no-pad) signature over
     /// [`approval_signing_bytes`].
     pub signature_b64: String,
+    /// #10521 (`PQC-P1-3`) — advisory algorithm-suite tag (`0` = Ed25519-SHA256).
+    /// Cross-checked against the enrolled [`SuiteVerifier`] before signature
+    /// verification; never used to select a verification algorithm.
+    pub suite_id: u64,
+}
+
+impl SignedApproval {
+    /// Construct an Ed25519 (`suite_id = 0`) signed approval.
+    #[must_use]
+    pub fn ed25519(signer_pubkey_b64: String, signature_b64: String) -> Self {
+        Self {
+            signer_pubkey_b64,
+            signature_b64,
+            suite_id: SUITE_TAG_ED25519_SHA256,
+        }
+    }
 }
 
 /// Why a signed-approval quorum verification failed.
@@ -71,6 +89,8 @@ pub enum QuorumError {
     /// A presented public key or signature was not valid base64 / had the
     /// wrong byte length.
     BadEncoding(String),
+    /// A presented approval declared an unsupported or mismatched algorithm suite (#10521).
+    UnsupportedSuite { suite_id: u64 },
     /// A signature did not verify against its presented public key.
     Forged(String),
     /// A signer's key is not in the enrolled approver set.
@@ -85,6 +105,9 @@ impl std::fmt::Display for QuorumError {
             Self::NoEnrolledApprovers => write!(f, "no approver keys are enrolled"),
             Self::NoSignatures => write!(f, "no approver signatures presented"),
             Self::BadEncoding(s) => write!(f, "un-decodable approval material: {s}"),
+            Self::UnsupportedSuite { suite_id } => {
+                write!(f, "unsupported approval algorithm suite {suite_id}")
+            }
             Self::Forged(pk) => write!(f, "forged approval signature for key {pk}"),
             Self::Unenrolled(pk) => write!(f, "approver key {pk} is not enrolled"),
             Self::ThresholdNotMet {
@@ -144,14 +167,8 @@ fn verifying_key_from_b64(s: &str) -> Option<VerifyingKey> {
     VerifyingKey::from_bytes(&arr).ok()
 }
 
-fn signature_from_b64(s: &str) -> Option<Signature> {
-    let bytes = decode_b64(s)?;
-    let arr: [u8; ed25519_dalek::SIGNATURE_LENGTH] = bytes.as_slice().try_into().ok()?;
-    Some(Signature::from_bytes(&arr))
-}
-
-fn pk_b64(pk: &VerifyingKey) -> String {
-    base64::engine::general_purpose::STANDARD.encode(pk.to_bytes())
+fn pk_bytes_b64(pk: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(pk)
 }
 
 /// Resolve the enrolled approver key set: the governance operator key
@@ -216,36 +233,71 @@ pub fn approval_threshold() -> usize {
 /// ([`QuorumError::Unenrolled`]), a forged signature
 /// ([`QuorumError::Forged`]), or an unmet threshold
 /// ([`QuorumError::ThresholdNotMet`]).
-pub fn verify_quorum(
+/// Algorithm-agile m-of-n signed-approval quorum verification through an
+/// enrolled [`SuiteVerifier`] (#10521, `PQC-P1-3`).
+///
+/// # Errors
+/// Propagates [`QuorumError`], failing closed on unsupported/mismatched
+/// `suite_id`, bad base64/key/signature encoding, unenrolled signers, forged
+/// signatures, or unmet threshold.
+pub fn verify_quorum_with_verifier(
     pending_id: &str,
     decision: Decision,
     presented: &[SignedApproval],
-    enrolled: &[VerifyingKey],
+    enrolled_pubkeys: &[Vec<u8>],
+    verifier: &dyn SuiteVerifier,
     threshold: usize,
 ) -> Result<QuorumMet, QuorumError> {
-    if enrolled.is_empty() {
+    if enrolled_pubkeys.is_empty() {
         return Err(QuorumError::NoEnrolledApprovers);
     }
     if presented.is_empty() {
         return Err(QuorumError::NoSignatures);
     }
     let msg = approval_signing_bytes(pending_id, decision);
-    let enrolled_set: HashSet<[u8; ed25519_dalek::PUBLIC_KEY_LENGTH]> =
-        enrolled.iter().map(VerifyingKey::to_bytes).collect();
-    let mut distinct: BTreeSet<[u8; ed25519_dalek::PUBLIC_KEY_LENGTH]> = BTreeSet::new();
+    let enrolled_set: HashSet<&[u8]> = enrolled_pubkeys.iter().map(Vec::as_slice).collect();
+    let mut distinct: BTreeSet<Vec<u8>> = BTreeSet::new();
     for sa in presented {
-        let pk = verifying_key_from_b64(&sa.signer_pubkey_b64)
-            .ok_or_else(|| QuorumError::BadEncoding(sa.signer_pubkey_b64.clone()))?;
-        let sig = signature_from_b64(&sa.signature_b64)
-            .ok_or_else(|| QuorumError::BadEncoding(sa.signature_b64.clone()))?;
-        // Enrollment gate BEFORE signature verify so an unenrolled key is
-        // reported as unenrolled (not conflated with a forgery).
-        if !enrolled_set.contains(&pk.to_bytes()) {
-            return Err(QuorumError::Unenrolled(pk_b64(&pk)));
+        if sa.suite_id != verifier.suite_id().tag() {
+            return Err(QuorumError::UnsupportedSuite {
+                suite_id: sa.suite_id,
+            });
         }
-        pk.verify_strict(&msg, &sig)
-            .map_err(|_| QuorumError::Forged(pk_b64(&pk)))?;
-        distinct.insert(pk.to_bytes());
+        let pk_bytes = decode_b64(&sa.signer_pubkey_b64)
+            .ok_or_else(|| QuorumError::BadEncoding(sa.signer_pubkey_b64.clone()))?;
+        let sig_bytes = decode_b64(&sa.signature_b64)
+            .ok_or_else(|| QuorumError::BadEncoding(sa.signature_b64.clone()))?;
+        if !enrolled_set.contains(pk_bytes.as_slice()) {
+            // Preserve exact BadEncoding vs Unenrolled distinction for Ed25519 keys.
+            if verifier.suite_id().tag() == SUITE_TAG_ED25519_SHA256
+                && (pk_bytes.len() != ed25519_dalek::PUBLIC_KEY_LENGTH
+                    || sig_bytes.len() != ed25519_dalek::SIGNATURE_LENGTH)
+            {
+                return Err(QuorumError::BadEncoding(
+                    if pk_bytes.len() != ed25519_dalek::PUBLIC_KEY_LENGTH {
+                        sa.signer_pubkey_b64.clone()
+                    } else {
+                        sa.signature_b64.clone()
+                    },
+                ));
+            }
+            return Err(QuorumError::Unenrolled(pk_bytes_b64(&pk_bytes)));
+        }
+        verifier
+            .verify(sa.suite_id, &pk_bytes, &msg, &sig_bytes)
+            .map_err(|err| match err {
+                SuiteVerifyError::Suite(_) => QuorumError::UnsupportedSuite {
+                    suite_id: sa.suite_id,
+                },
+                SuiteVerifyError::MalformedPublicKey => {
+                    QuorumError::BadEncoding(sa.signer_pubkey_b64.clone())
+                }
+                SuiteVerifyError::MalformedSignature => {
+                    QuorumError::BadEncoding(sa.signature_b64.clone())
+                }
+                SuiteVerifyError::SignatureInvalid => QuorumError::Forged(pk_bytes_b64(&pk_bytes)),
+            })?;
+        distinct.insert(pk_bytes);
     }
     if distinct.len() < threshold {
         return Err(QuorumError::ThresholdNotMet {
@@ -253,15 +305,30 @@ pub fn verify_quorum(
             threshold,
         });
     }
-    let signer_pubkeys_b64 = distinct
-        .iter()
-        .map(|b| base64::engine::general_purpose::STANDARD.encode(b))
-        .collect();
+    let signer_pubkeys_b64 = distinct.iter().map(|b| pk_bytes_b64(b)).collect();
     Ok(QuorumMet {
         threshold,
         distinct_signers: distinct.len(),
         signer_pubkeys_b64,
     })
+}
+
+pub fn verify_quorum(
+    pending_id: &str,
+    decision: Decision,
+    presented: &[SignedApproval],
+    enrolled: &[VerifyingKey],
+    threshold: usize,
+) -> Result<QuorumMet, QuorumError> {
+    let enrolled_bytes: Vec<Vec<u8>> = enrolled.iter().map(|k| k.to_bytes().to_vec()).collect();
+    verify_quorum_with_verifier(
+        pending_id,
+        decision,
+        presented,
+        &enrolled_bytes,
+        &ED25519_SUITE_VERIFIER,
+        threshold,
+    )
 }
 
 /// [`verify_quorum`] with the enrolled set + threshold resolved from the
@@ -303,6 +370,7 @@ mod tests {
             signer_pubkey_b64: pk_str(sk),
             signature_b64: base64::engine::general_purpose::STANDARD
                 .encode(sk.sign(&msg).to_bytes()),
+            suite_id: SUITE_TAG_ED25519_SHA256,
         }
     }
 

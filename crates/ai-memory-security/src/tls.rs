@@ -522,7 +522,7 @@ impl rustls::client::danger::ServerCertVerifier for FingerprintPinServerVerifier
             message,
             cert,
             dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &tls_signature_verification_algorithms(),
         )
     }
 
@@ -536,15 +536,75 @@ impl rustls::client::danger::ServerCertVerifier for FingerprintPinServerVerifier
             message,
             cert,
             dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &tls_signature_verification_algorithms(),
         )
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::ring::default_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
+        tls_signature_verification_algorithms().supported_schemes()
     }
+}
+
+/// #10521 (`PQC-P1-3`) — which rustls `CryptoProvider` backend is compiled in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsCryptoBackend {
+    /// Classical `ring` provider (default).
+    Ring,
+    /// Hybrid post-quantum `aws-lc-rs` provider with `prefer-post-quantum`
+    /// (`X25519MLKEM768` preferred for TLS 1.3 key exchange, `--features pqc-tls`).
+    AwsLcRsHybridPq,
+}
+
+/// Active compile-time TLS cryptographic backend (#10521, `PQC-P1-3`).
+#[must_use]
+pub const fn active_tls_crypto_backend() -> TlsCryptoBackend {
+    #[cfg(feature = "pqc-tls")]
+    {
+        TlsCryptoBackend::AwsLcRsHybridPq
+    }
+    #[cfg(not(feature = "pqc-tls"))]
+    {
+        TlsCryptoBackend::Ring
+    }
+}
+
+/// Build the configured rustls [`rustls::crypto::CryptoProvider`] (#10521, `PQC-P1-3`).
+///
+/// Under default features returns `ring::default_provider()`. Under
+/// `--features pqc-tls` returns `aws_lc_rs::default_provider()` with
+/// `prefer-post-quantum` enabled (`X25519MLKEM768` first in `kx_groups`).
+#[must_use]
+pub fn tls_crypto_provider() -> rustls::crypto::CryptoProvider {
+    #[cfg(feature = "pqc-tls")]
+    {
+        rustls::crypto::aws_lc_rs::default_provider()
+    }
+    #[cfg(not(feature = "pqc-tls"))]
+    {
+        rustls::crypto::ring::default_provider()
+    }
+}
+
+/// Install the configured [`tls_crypto_provider`] as the process-wide rustls
+/// default provider (idempotent: ignores already-installed error).
+pub fn install_default_tls_crypto_provider() {
+    let _ = tls_crypto_provider().install_default();
+}
+
+/// Signature verification algorithms for the active [`tls_crypto_provider`].
+#[must_use]
+pub fn tls_signature_verification_algorithms() -> rustls::crypto::WebPkiSupportedAlgorithms {
+    tls_crypto_provider().signature_verification_algorithms
+}
+
+/// True iff the active [`tls_crypto_provider`] advertises hybrid post-quantum
+/// `X25519MLKEM768` key exchange.
+#[must_use]
+pub fn tls_hybrid_pq_kx_enabled() -> bool {
+    tls_crypto_provider()
+        .kx_groups
+        .iter()
+        .any(|g| g.name() == rustls::NamedGroup::X25519MLKEM768)
 }
 
 /// Build a rustls `ClientConfig` that PINS peer server certs (#1678) for
@@ -559,10 +619,7 @@ pub fn build_rustls_pinning_client_config(
     client_cert_path: Option<&Path>,
     client_key_path: Option<&Path>,
 ) -> Result<rustls::ClientConfig> {
-    // Defensive: the daemon serve path may not have installed a process
-    // default provider before this build site. Idempotent — ignore the Err
-    // when one is already installed.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    install_default_tls_crypto_provider();
     let verifier = Arc::new(FingerprintPinServerVerifier::new(
         pins,
         UnpinnedHostPolicy::Reject,
@@ -639,7 +696,7 @@ impl rustls::server::danger::ClientCertVerifier for FingerprintAllowlistVerifier
             message,
             cert,
             dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &tls_signature_verification_algorithms(),
         )
     }
 
@@ -653,14 +710,12 @@ impl rustls::server::danger::ClientCertVerifier for FingerprintAllowlistVerifier
             message,
             cert,
             dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &tls_signature_verification_algorithms(),
         )
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::ring::default_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
+        tls_signature_verification_algorithms().supported_schemes()
     }
 }
 
@@ -723,7 +778,7 @@ impl rustls::client::danger::ServerCertVerifier for DangerousAnyServerVerifier {
             message,
             cert,
             dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &tls_signature_verification_algorithms(),
         )
     }
 
@@ -737,14 +792,12 @@ impl rustls::client::danger::ServerCertVerifier for DangerousAnyServerVerifier {
             message,
             cert,
             dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &tls_signature_verification_algorithms(),
         )
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::ring::default_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
+        tls_signature_verification_algorithms().supported_schemes()
     }
 }
 
@@ -778,7 +831,7 @@ mod pinned_tests {
     #[test]
     fn test_dangerous_any_server_verifier_accepts_any_cert() {
         use rustls::client::danger::ServerCertVerifier;
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        install_default_tls_crypto_provider();
         let verifier = DangerousAnyServerVerifier;
         let cert = rustls::pki_types::CertificateDer::from(b"any bytes here".to_vec());
         let server_name = rustls::pki_types::ServerName::try_from("example.com").unwrap();
@@ -793,7 +846,7 @@ mod pinned_tests {
     #[test]
     fn test_dangerous_any_server_verifier_signature_methods_run() {
         use rustls::client::danger::ServerCertVerifier;
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        install_default_tls_crypto_provider();
         let verifier = DangerousAnyServerVerifier;
         let schemes = verifier.supported_verify_schemes();
         assert!(!schemes.is_empty());

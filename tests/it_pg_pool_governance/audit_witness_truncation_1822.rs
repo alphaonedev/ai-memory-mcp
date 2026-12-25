@@ -1037,6 +1037,7 @@ fn relink_prev_hash(conn: &Connection, seq: i64) {
                     cause_hash: row.get::<_, Option<Vec<u8>>>(8)?,
                     prev_hash: row.get::<_, Vec<u8>>(9)?,
                     key_id: None,
+                    suite_id: 0,
                 };
                 let mut h = Sha256::new();
                 h.update(ai_memory::signed_events::canonical_chain_bytes_v2(&ev));

@@ -68,6 +68,7 @@ use crate::identity::verify::SIGNATURE_LEN;
 
 mod check;
 mod record;
+mod verify_suite;
 mod wire;
 
 pub use check::{LineageCheck, LineageWalkOutcome, compute_lineage_check, pubkey_b64};
@@ -401,6 +402,7 @@ pub fn verify_recovery_record(
     quorum_blob: &[u8],
     policy: &RecoveryPolicy,
 ) -> Result<RecoveryVerification, LineageError> {
+    verify_suite::ensure_record_suite(record, crate::identity::cbor_array::SUITE_ED25519_SHA256)?;
     let epoch = record.epoch;
     let invalid = || LineageError::RecoveryQuorumInvalid { epoch };
 
@@ -510,6 +512,27 @@ pub fn verify_lineage_with_recovery(
     witness_hashes: &[Vec<u8>],
     bound_pubkey_b64: Option<&str>,
     recovery_policy: Option<&RecoveryPolicy>,
+) -> Result<VerifiedLineage, LineageError> {
+    verify_lineage_with_recovery_and_verifier(
+        records,
+        witness_hashes,
+        bound_pubkey_b64,
+        recovery_policy,
+        &crate::identity::suite::ED25519_SUITE_VERIFIER,
+    )
+}
+
+/// #10521 (`PQC-P1-3`) — algorithm-agile twin of [`verify_lineage_with_recovery`]
+/// verifying every non-recovery lineage record through an enrolled [`crate::identity::suite::SuiteVerifier`].
+///
+/// # Errors
+/// Returns [`LineageError`] fail-closed, including [`LineageError::UnsupportedSuite`] on suite mismatch.
+pub fn verify_lineage_with_recovery_and_verifier(
+    records: &[(LineageRecord, Vec<u8>)],
+    witness_hashes: &[Vec<u8>],
+    bound_pubkey_b64: Option<&str>,
+    recovery_policy: Option<&RecoveryPolicy>,
+    verifier: &dyn crate::identity::suite::SuiteVerifier,
 ) -> Result<VerifiedLineage, LineageError> {
     // Genesis shape — epoch 0, self-anchored, zero prev-hash.
     let Some((genesis, _)) = records.first() else {
@@ -636,7 +659,7 @@ pub fn verify_lineage_with_recovery(
         // append-only witness before its signature buys any trust.
         consume_witness(record)?;
 
-        // Cryptographic authorization — branch on reason.
+        verify_suite::ensure_record_suite(record, verifier.suite_id().tag())?;
         match record.reason {
             LineageReason::Recovery => {
                 // The M-of-N guardian quorum (against the COMMITTED threshold
@@ -664,14 +687,7 @@ pub fn verify_lineage_with_recovery(
                 recovery_guardian_set_drift |= verified.guardian_set_drift;
             }
             _ => {
-                // Strict Ed25519 under the (chain-authorized) predecessor
-                // key — genesis self-signs, rotation/revocation are signed
-                // by the prior head.
-                let predecessor = keypair::decode_public_base64(&record.predecessor_pubkey_b64)
-                    .map_err(|_| LineageError::SignatureInvalid {
-                        epoch: record.epoch,
-                    })?;
-                verify_succession(record, signature, &predecessor)?;
+                verify_suite::verify_record_with_suite_verifier(record, signature, verifier)?;
             }
         }
 

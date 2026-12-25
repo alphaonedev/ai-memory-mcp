@@ -740,11 +740,12 @@ impl PostgresStore {
             Option<i64>,
             Option<Vec<u8>>,
             Option<i64>,
+            i32,
         )> = sqlx::query_as(
             "SELECT agent_id, epoch, reason, predecessor_pubkey, successor_pubkey, \
                     recovery_pubkey, not_before, prev_record_hash, signature, \
                     custody_class, suspected_compromise_from_seq, \
-                    guardian_set_id, recovery_threshold \
+                    guardian_set_id, recovery_threshold, suite_id \
              FROM agent_lineage WHERE agent_id = $1 ORDER BY epoch ASC",
         )
         .bind(agent_id)
@@ -767,6 +768,7 @@ impl PostgresStore {
             from_seq,
             guardian_set_id,
             recovery_threshold,
+            suite_id,
         ) in rows
         {
             let reason =
@@ -775,6 +777,9 @@ impl PostgresStore {
                 })?;
             let epoch = u64::try_from(epoch).map_err(|_| StoreError::IntegrityFailed {
                 detail: format!("negative lineage epoch for '{aid}'"),
+            })?;
+            let suite_id = u64::try_from(suite_id).map_err(|_| StoreError::IntegrityFailed {
+                detail: format!("negative lineage suite_id for '{aid}'"),
             })?;
             let custody_class = ai_memory_security::identity::lineage::CustodyClass::from_stored(
                 custody.as_deref(),
@@ -799,6 +804,7 @@ impl PostgresStore {
                     suspected_compromise_from_seq: from_seq.map(|s| u64::try_from(s).unwrap_or(0)),
                     guardian_set_id,
                     recovery_threshold: recovery_threshold.map(|m| u64::try_from(m).unwrap_or(0)),
+                    suite_id,
                 },
                 sig,
             ));

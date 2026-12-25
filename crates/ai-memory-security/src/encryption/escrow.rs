@@ -37,6 +37,9 @@ use std::path::{Path, PathBuf};
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroize as _;
 
+mod rotate;
+pub use rotate::{RotateRecoveryReport, RotateRecoveryTarget, rotate_recovery_key};
+
 /// The reserved label of the deployment recovery key (the stem of
 /// [`RECOVERY_PUB_FILE`]); `keys prune` protects it like the `daemon` /
 /// `owner` / witness labels.
@@ -74,13 +77,83 @@ pub fn escrow_present(agent_id: &str, dir: &Path) -> bool {
     escrow_path(agent_id, dir).is_file()
 }
 
-fn read_32(path: &Path, what: &str) -> Result<Option<[u8; X25519_KEY_LEN]>> {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
+/// Open a regular file without following symlinks or blocking on FIFOs
+/// (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` on Unix), `fstat` the open handle
+/// (`is_file()`, plus owner-only mode & `uid == geteuid()` when
+/// `require_private_owner`), and read at most `max_len` bytes into a
+/// [`zeroize::Zeroizing`] buffer.
+pub(super) fn read_regular_file_bounded(
+    path: &Path,
+    what: &str,
+    max_len: usize,
+    require_private_owner: bool,
+) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
+    use std::io::Read as _;
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    let f = match opts.open(path) {
+        Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
-            return Err(anyhow!(e)).with_context(|| format!("reading {what} {}", path.display()));
+            return Err(anyhow!(e)).with_context(|| format!("opening {what} {}", path.display()));
         }
+    };
+    let meta = f
+        .metadata()
+        .with_context(|| format!("stat {what} {}", path.display()))?;
+    if !meta.is_file() {
+        bail!("{what} {} is not a regular file", path.display());
+    }
+    #[cfg(unix)]
+    if require_private_owner {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            bail!(
+                "{what} {} has insecure mode {mode:o}; refusing to read it. Fix: chmod 0600 {}",
+                path.display(),
+                path.display()
+            );
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: geteuid is always defined on unix and has no preconditions (UNSAFE-01).
+        let euid = unsafe { libc::geteuid() };
+        if meta.uid() != euid {
+            bail!(
+                "{what} {} is owned by uid {}, expected current uid {euid}; refusing to read it",
+                path.display(),
+                meta.uid()
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = require_private_owner;
+
+    let cap = u64::try_from(max_len)
+        .unwrap_or(u64::MAX - 1)
+        .saturating_add(1);
+    let mut buf = zeroize::Zeroizing::new(Vec::new());
+    f.take(cap)
+        .read_to_end(&mut buf)
+        .with_context(|| format!("reading {what} {}", path.display()))?;
+    if buf.len() > max_len {
+        bail!(
+            "{what} {} exceeds maximum allowed size ({max_len} bytes)",
+            path.display()
+        );
+    }
+    Ok(Some(buf))
+}
+
+fn read_32(path: &Path, what: &str) -> Result<Option<[u8; X25519_KEY_LEN]>> {
+    let Some(bytes) = read_regular_file_bounded(path, what, X25519_KEY_LEN, false)? else {
+        return Ok(None);
     };
     if bytes.len() != X25519_KEY_LEN {
         bail!(
@@ -199,44 +272,24 @@ pub fn mint_recovery_keypair(dir: &Path, private_out: &Path) -> Result<PublicKey
 /// # Errors
 /// The file is missing, the wrong length, or readable by group/others.
 pub fn load_recovery_secret(path: &Path) -> Result<StaticSecret> {
-    use std::io::Read as _;
-    let mut f = std::fs::File::open(path)
-        .with_context(|| format!("opening the recovery private file {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = f
-            .metadata()
-            .with_context(|| format!("stat {}", path.display()))?
-            .permissions()
-            .mode()
-            & 0o777;
-        if mode & 0o077 != 0 {
-            bail!(
-                "recovery private file {} has insecure mode {mode:o}; refusing to read it. \
-                 Fix: chmod 0600 {}",
-                path.display(),
-                path.display()
-            );
-        }
-    }
-    let mut bytes = Vec::new();
-    f.read_to_end(&mut bytes)
-        .with_context(|| format!("reading the recovery private file {}", path.display()))?;
-    if bytes.len() != X25519_KEY_LEN {
-        let n = bytes.len();
-        bytes.zeroize();
+    let Some(bytes) =
+        read_regular_file_bounded(path, "the recovery private file", X25519_KEY_LEN, true)?
+    else {
         bail!(
-            "recovery private file {} has {n} bytes, expected {X25519_KEY_LEN}",
+            "opening the recovery private file {}: not found",
             path.display()
         );
+    };
+    if bytes.len() != X25519_KEY_LEN {
+        bail!(
+            "recovery private file {} has {} bytes, expected {X25519_KEY_LEN}",
+            path.display(),
+            bytes.len()
+        );
     }
-    let mut arr = [0u8; X25519_KEY_LEN];
+    let mut arr = zeroize::Zeroizing::new([0u8; X25519_KEY_LEN]);
     arr.copy_from_slice(&bytes);
-    bytes.zeroize();
-    let secret = StaticSecret::from(arr);
-    arr.zeroize();
-    Ok(secret)
+    Ok(StaticSecret::from(*arr))
 }
 
 /// Wrap `kp`'s private half under `recovery_pub` into

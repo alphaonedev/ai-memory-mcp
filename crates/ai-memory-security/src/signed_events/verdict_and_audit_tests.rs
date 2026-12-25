@@ -282,6 +282,7 @@ fn s3_p0_1_v1_backward_compat_and_v2_to_v1_downgrade_refused() {
         prev_hash: prev,
         sequence: seq,
         cause_hash: None,
+        ..SignedEvent::default()
     };
 
     // 1. Pure v1 chain verifies cleanly (rolling upgrade).
@@ -330,6 +331,7 @@ fn s3_p0_1_daemon_row_signing_input_v2_commits_to_prev_hash() {
         sequence: 2,
         cause_hash: None,
         key_id: None,
+        suite_id: 0,
     };
     let in_a = daemon_row_signing_input_v2(&ev);
     ev.prev_hash = vec![0xBB; 32];

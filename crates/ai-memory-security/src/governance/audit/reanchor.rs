@@ -8,27 +8,10 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use ed25519_dalek::VerifyingKey;
 
-// ---------------------------------------------------------------------------
-// v1.0.0 #2004 (R75 · spec §5.3 · vote `4d3ea1c5`) — RE-ANCHOR CEREMONY ANCHOR
-// ---------------------------------------------------------------------------
-//
-// Crypto-agility bridge: per-record PQ signatures are forbidden (spec §2.4),
-// so post-quantum strength binds at CHECKPOINT granularity via a re-anchor
-// ceremony — the new-suite key countersigns "seen prior chain head H @ seq N"
-// under a new suite ([`crate::identity::re_anchor`], FROZEN §5.3 format). This
-// block WIRES that frozen primitive into the same off-daemon-custody,
-// K1-pinnable `checkpoints`-row persistence the #1822 audit-head witness uses:
-// the ceremony record's canonical CBOR + its detached countersignature ride in
-// a signed [`crate::models::ConditionType::ReAnchor`] checkpoint resolution,
-// so the anchor is loadable + verifiable exactly like a witness anchor. The
-// re-anchor signer is the SAME distinct off-daemon audit-witness custody key
-// (a separate PQ-capable key becomes its own enrolment lever at the v1.x
-// suite flip; the universal per-class `suite_tag` stays v1.x-deferred).
+// v1.0.0 #2004 (R75 · spec §5.3) + #10521 (PQC-P1-3) — re-anchor ceremony
+// checkpoint builder & verifier, parameterized over `SuiteId`/`SuiteVerifier`.
 
-/// Reserved `checkpoints.namespace` the re-anchor ceremony anchors live in.
-/// Distinct so an operator can grep the crypto-agility bridge records apart
-/// from coordination checkpoints and the witness anchors (the
-/// [`WITNESS_CHECKPOINT_NAMESPACE`] precedent).
+/// Reserved `checkpoints.namespace` for re-anchor ceremony anchors.
 pub const REANCHOR_CHECKPOINT_NAMESPACE: &str = "_reanchor_ceremony";
 
 /// `checkpoints.title` stamped on every re-anchor ceremony anchor.
@@ -51,28 +34,19 @@ const REANCHOR_RESOLUTION_VERSION: i64 = 1;
 struct ReAnchorResolutionWire {
     /// Resolution schema version (`REANCHOR_RESOLUTION_VERSION`).
     v: i64,
-    /// Base64 (STANDARD) of [`crate::identity::re_anchor::canonical_cbor_re_anchor_v1`]
-    /// — the exact pre-image the detached signature is computed over.
+    /// Base64 (STANDARD) of canonical `re-anchor/v1` CBOR pre-image.
     re_anchor_cbor: String,
-    /// Base64 (STANDARD) of the 64-byte detached `re-anchor/v1` countersignature.
+    /// Base64 (STANDARD) of detached `re-anchor/v1` countersignature.
     re_anchor_sig: String,
+    /// Advisory suite tag (#10521, PQC-P1-3); defaults to 0 (Ed25519) for v1.0.0 rows.
+    #[serde(default)]
+    suite_id: u64,
 }
 
-/// Build + SIGN a resolved [`crate::models::ConditionType::ReAnchor`] checkpoint
-/// countersigning the prior-suite chain head (`prior_head_hash` @
-/// `prior_head_sequence`) at wall-clock `now` (epoch seconds) / `anchored_at`
-/// (RFC3339), signed by `keypair` (the audit-witness custody signer — its
-/// private key produces BOTH the detached `re-anchor/v1` countersignature and
-/// the enclosing checkpoint envelope signature). The returned checkpoint is
-/// ready to `checkpoints::insert` into either backend.
-///
-/// The committed `new_suite_tag` is [`SuiteId::Ed25519Sha256`] — the only
-/// suite that exists at v1.0.0 (a future PQ suite supplies its own signer over
-/// the SAME pinned pre-image; verification cross-checks the enrolled suite).
+/// Build + sign a `ConditionType::ReAnchor` checkpoint for `SuiteId::Ed25519Sha256`.
 ///
 /// # Errors
-/// - `keypair` is public-only (cannot produce the detached countersignature).
-/// - Propagates the [`crate::checkpoints::sign_resolution_into`] envelope error.
+/// Propagates [`build_signed_reanchor_checkpoint_for_suite`].
 pub fn build_signed_reanchor_checkpoint(
     prior_head_hash: &[u8],
     prior_head_sequence: u64,
@@ -80,21 +54,41 @@ pub fn build_signed_reanchor_checkpoint(
     now: i64,
     keypair: &crate::identity::keypair::AgentKeypair,
 ) -> Result<crate::models::Checkpoint> {
+    build_signed_reanchor_checkpoint_for_suite(
+        prior_head_hash,
+        prior_head_sequence,
+        crate::identity::suite::SuiteId::Ed25519Sha256,
+        anchored_at,
+        now,
+        keypair,
+    )
+}
+
+/// Parameterized re-anchor checkpoint builder for an explicit enrolled [`SuiteId`] (#10521).
+///
+/// # Errors
+/// Fails if `keypair` is public-only or checkpoint resolution signing fails.
+pub fn build_signed_reanchor_checkpoint_for_suite(
+    prior_head_hash: &[u8],
+    prior_head_sequence: u64,
+    new_suite: crate::identity::suite::SuiteId,
+    anchored_at: &str,
+    now: i64,
+    keypair: &crate::identity::keypair::AgentKeypair,
+) -> Result<crate::models::Checkpoint> {
     use crate::identity::re_anchor::{
         SignableReAnchorV1, canonical_cbor_re_anchor_v1, sign_re_anchor,
     };
-    use crate::identity::suite::SuiteId;
     use crate::models::{CheckpointState, ConditionType};
 
     let signing_key = keypair.private.as_ref().ok_or_else(|| {
         anyhow!("re-anchor ceremony requires a private witness key (public-only)")
     })?;
 
-    // FROZEN §5.3 pre-image: the new-suite key countersigns the prior head.
     let signable = SignableReAnchorV1 {
         prior_chain_head_hash: prior_head_hash,
         prior_head_sequence,
-        new_suite_tag: SuiteId::Ed25519Sha256.tag(),
+        new_suite_tag: new_suite.tag(),
         anchored_at,
     };
     let cbor = canonical_cbor_re_anchor_v1(&signable);
@@ -104,6 +98,7 @@ pub fn build_signed_reanchor_checkpoint(
         v: REANCHOR_RESOLUTION_VERSION,
         re_anchor_cbor: B64.encode(&cbor),
         re_anchor_sig: B64.encode(sig),
+        suite_id: new_suite.tag(),
     };
     // to_string on this fixed-shape struct is infallible in practice; still
     // propagate rather than persist a signed-but-empty resolution (which a
@@ -179,20 +174,7 @@ impl std::fmt::Display for ReAnchorCheckpointError {
 
 impl std::error::Error for ReAnchorCheckpointError {}
 
-/// Verify a re-anchor ceremony checkpoint read back from either backend
-/// (spec §5.3 / §2.4), K1-pinned to the OUT-OF-BAND `enrolled_witness_vk`.
-///
-/// The check order is deliberate and fail-closed:
-/// 1. the anchor is a [`crate::models::ConditionType::ReAnchor`];
-/// 2. K1 pin — `resolver_pubkey` equals the enrolled witness key (the anchor
-///    never self-describes its trust root);
-/// 3. the checkpoint ENVELOPE signature validates over the resolution
-///    ([`crate::checkpoints::verify`]);
-/// 4. the embedded CBOR passes the FROZEN `re-anchor/v1` structural decode
-///    ([`crate::identity::re_anchor::decode_re_anchor_v1`]) — the persisted
-///    bytes are decoded, never a re-derived projection;
-/// 5. the detached countersignature validates under the enrolled key + the
-///    §2.4 suite cross-check ([`crate::identity::re_anchor::verify_re_anchor`]).
+/// Verify a re-anchor ceremony checkpoint K1-pinned to `enrolled_witness_vk`.
 ///
 /// # Errors
 /// A [`ReAnchorCheckpointError`] describing the first failing step.
@@ -200,14 +182,29 @@ pub fn verify_reanchor_checkpoint(
     cp: &crate::models::Checkpoint,
     enrolled_witness_vk: &VerifyingKey,
 ) -> Result<crate::identity::re_anchor::ReAnchorRecord, ReAnchorCheckpointError> {
-    use crate::identity::re_anchor::{decode_re_anchor_v1, verify_re_anchor};
-    use crate::identity::suite::SuiteId;
+    verify_reanchor_checkpoint_with_verifier(
+        cp,
+        enrolled_witness_vk,
+        crate::identity::suite::verifier_for_suite(crate::identity::suite::SuiteId::Ed25519Sha256),
+    )
+}
+
+/// Verify a re-anchor ceremony checkpoint through an explicit [`SuiteVerifier`] (#10521).
+///
+/// # Errors
+/// A [`ReAnchorCheckpointError`] describing the first failing step.
+pub fn verify_reanchor_checkpoint_with_verifier(
+    cp: &crate::models::Checkpoint,
+    enrolled_witness_vk: &VerifyingKey,
+    verifier: &dyn crate::identity::suite::SuiteVerifier,
+) -> Result<crate::identity::re_anchor::ReAnchorRecord, ReAnchorCheckpointError> {
+    use crate::identity::re_anchor::{decode_re_anchor_v1, verify_re_anchor_with_verifier};
+    use crate::identity::suite::verify_suite_binding;
     use crate::models::ConditionType;
 
     if cp.condition_type != ConditionType::ReAnchor {
         return Err(ReAnchorCheckpointError::NotReAnchor);
     }
-    // K1 — pin against the enrolled witness key BEFORE trusting any signature.
     if cp.resolver_pubkey.as_slice() != enrolled_witness_vk.to_bytes().as_slice() {
         return Err(ReAnchorCheckpointError::PubkeyNotEnrolled);
     }
@@ -223,6 +220,8 @@ pub fn verify_reanchor_checkpoint(
     if wire.v != REANCHOR_RESOLUTION_VERSION {
         return Err(ReAnchorCheckpointError::MalformedResolution);
     }
+    verify_suite_binding(verifier.suite_id(), wire.suite_id)
+        .map_err(|e| ReAnchorCheckpointError::CountersignatureInvalid(e.into()))?;
     let cbor = B64
         .decode(wire.re_anchor_cbor.as_bytes())
         .map_err(|_| ReAnchorCheckpointError::MalformedResolution)?;
@@ -231,9 +230,9 @@ pub fn verify_reanchor_checkpoint(
         .map_err(|_| ReAnchorCheckpointError::MalformedResolution)?;
 
     let record = decode_re_anchor_v1(&cbor).map_err(ReAnchorCheckpointError::DecodeFailed)?;
-    verify_re_anchor(
-        enrolled_witness_vk,
-        SuiteId::Ed25519Sha256,
+    verify_re_anchor_with_verifier(
+        &enrolled_witness_vk.to_bytes(),
+        verifier,
         &record.as_signable(),
         &sig,
     )

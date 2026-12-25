@@ -418,7 +418,7 @@ fn generate_tls_test_pki() -> TlsTestPki {
 /// detached and ends with the runtime, like the plaintext `axum::serve`
 /// mocks it replaces.
 pub async fn spawn_tls_mock(app: axum::Router) -> String {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls::install_default_tls_crypto_provider();
     let pki = tls_test_pki();
     let config = crate::tls::load_rustls_config(&pki.leaf_pem, &pki.leaf_key_pem)
         .await

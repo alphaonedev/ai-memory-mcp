@@ -114,6 +114,21 @@ pub struct RecoveryChecked<'a> {
     pub(super) mode: RecoveryMode,
 }
 
+/// Return `true` when `agent_lineage` carries the `#10521` `suite_id` column.
+pub(crate) fn agent_lineage_has_suite_id(conn: &Connection) -> bool {
+    conn.prepare("SELECT name FROM pragma_table_info('agent_lineage')")
+        .ok()
+        .and_then(|mut stmt| {
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .ok()
+                .map(|rows| {
+                    rows.filter_map(std::result::Result::ok)
+                        .any(|c| c == "suite_id")
+                })
+        })
+        .unwrap_or(false)
+}
+
 /// Single shared `INSERT INTO agent_lineage` helper (C-F7 / C-F4 / C-F8) with
 /// checked integer conversions — called by both `storage::append_lineage_record`
 /// and `execute_recovery_rebind`.
@@ -133,32 +148,64 @@ pub fn insert_agent_lineage_row(
         .recovery_threshold
         .map(|m| i64::try_from(m).context("recovery_threshold exceeds i64"))
         .transpose()?;
-    conn.execute(
-        "INSERT INTO agent_lineage \
-            (agent_id, epoch, reason, predecessor_pubkey, successor_pubkey, \
-             recovery_pubkey, not_before, prev_record_hash, signature, \
-             record_bytes, created_at, custody_class, suspected_compromise_from_seq, \
-             guardian_set_id, recovery_threshold) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-        params![
-            record.agent_id,
-            epoch_i64,
-            record.reason.as_str(),
-            record.predecessor_pubkey_b64,
-            record.successor_pubkey_b64,
-            record.recovery_pubkey_b64,
-            record.not_before,
-            record.prev_record_hash,
-            signature,
-            record_bytes,
-            created_at,
-            record.custody_class.as_str(),
-            compromise_i64,
-            record.guardian_set_id.as_deref(),
-            threshold_i64,
-        ],
-    )
-    .context("insert agent_lineage row (duplicate epoch is refused by the C5 PK)")?;
+    let suite_i64 = i64::try_from(record.suite_id).context("lineage suite_id exceeds i64")?;
+    let has_suite_id = agent_lineage_has_suite_id(conn);
+    if has_suite_id {
+        conn.execute(
+            "INSERT INTO agent_lineage \
+                (agent_id, epoch, reason, predecessor_pubkey, successor_pubkey, \
+                 recovery_pubkey, not_before, prev_record_hash, signature, \
+                 record_bytes, created_at, custody_class, suspected_compromise_from_seq, \
+                 guardian_set_id, recovery_threshold, suite_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            params![
+                record.agent_id,
+                epoch_i64,
+                record.reason.as_str(),
+                record.predecessor_pubkey_b64,
+                record.successor_pubkey_b64,
+                record.recovery_pubkey_b64,
+                record.not_before,
+                record.prev_record_hash,
+                signature,
+                record_bytes,
+                created_at,
+                record.custody_class.as_str(),
+                compromise_i64,
+                record.guardian_set_id.as_deref(),
+                threshold_i64,
+                suite_i64,
+            ],
+        )
+        .context("insert agent_lineage row (duplicate epoch is refused by the C5 PK)")?;
+    } else {
+        conn.execute(
+            "INSERT INTO agent_lineage \
+                (agent_id, epoch, reason, predecessor_pubkey, successor_pubkey, \
+                 recovery_pubkey, not_before, prev_record_hash, signature, \
+                 record_bytes, created_at, custody_class, suspected_compromise_from_seq, \
+                 guardian_set_id, recovery_threshold) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                record.agent_id,
+                epoch_i64,
+                record.reason.as_str(),
+                record.predecessor_pubkey_b64,
+                record.successor_pubkey_b64,
+                record.recovery_pubkey_b64,
+                record.not_before,
+                record.prev_record_hash,
+                signature,
+                record_bytes,
+                created_at,
+                record.custody_class.as_str(),
+                compromise_i64,
+                record.guardian_set_id.as_deref(),
+                threshold_i64,
+            ],
+        )
+        .context("insert agent_lineage row (duplicate epoch is refused by the C5 PK)")?;
+    }
     Ok(())
 }
 

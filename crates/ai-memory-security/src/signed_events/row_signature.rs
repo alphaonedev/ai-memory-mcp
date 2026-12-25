@@ -361,9 +361,11 @@ pub fn classify_row_signature_with_keyring(
     }
 }
 
-/// v0.9.0 G9 (#1826) + `NHI-P1-5` — a `recorder_signed` row (C6: withheld when
-/// no recorder pubkey is enrolled; rotated keys resolved by `event.key_id`).
+/// v0.9.0 G9 (#1826) + `NHI-P1-5` + `PQC-P1-3` — a `recorder_signed` row
+/// (C6: withheld when no recorder pubkey is enrolled; rotated keys resolved by
+/// `event.key_id`; `event.suite_id` enforced via [`crate::identity::suite::SuiteVerifier`]).
 fn classify_recorder_row(event: &SignedEvent, keyring: &AuditKeyRing) -> RowSignatureVerdict {
+    use crate::identity::suite::{ED25519_SUITE_VERIFIER, SuiteVerifier as _};
     let candidates = match keyring.resolve_recorder(event.key_id.as_deref()) {
         KeyLookup::Unenrolled => {
             return RowSignatureVerdict::Skipped(SkipReason::RecorderUnenrolled);
@@ -373,20 +375,21 @@ fn classify_recorder_row(event: &SignedEvent, keyring: &AuditKeyRing) -> RowSign
         }
         KeyLookup::Candidates(keys) => keys,
     };
+    let Ok(wire_suite_tag) = u64::try_from(event.suite_id) else {
+        return RowSignatureVerdict::Failed(SignatureFailure::RecorderVerification);
+    };
     let ok = match event.signature.as_deref() {
-        Some(sig_bytes) if !sig_bytes.is_empty() => match <[u8; 64]>::try_from(sig_bytes) {
-            Ok(arr) => {
-                let sig = ed25519_dalek::Signature::from_bytes(&arr);
-                let preimage = crate::governance::audit::recorder_signing_preimage(
-                    &event.payload_hash,
-                    event.cause_hash.as_deref(),
-                );
-                candidates
-                    .iter()
-                    .any(|rk| rk.verify_strict(&preimage, &sig).is_ok())
-            }
-            Err(_) => false,
-        },
+        Some(sig_bytes) if !sig_bytes.is_empty() => {
+            let preimage = crate::governance::audit::recorder_signing_preimage(
+                &event.payload_hash,
+                event.cause_hash.as_deref(),
+            );
+            candidates.iter().any(|rk| {
+                ED25519_SUITE_VERIFIER
+                    .verify(wire_suite_tag, &rk.to_bytes(), &preimage, sig_bytes)
+                    .is_ok()
+            })
+        }
         _ => false,
     };
     if ok {
@@ -396,19 +399,21 @@ fn classify_recorder_row(event: &SignedEvent, keyring: &AuditKeyRing) -> RowSign
     }
 }
 
-/// #10684 + `NHI-P1-5` — an `operator_signed` row (`rules_store`,
+/// #10684 + `NHI-P1-5` + `PQC-P1-3` — an `operator_signed` row (`rules_store`,
 /// `policy_version`, `epoch_apply`). Resolves active + historical operator
-/// keys via `event.key_id`.
+/// keys via `event.key_id` and enforces `event.suite_id` through
+/// [`crate::identity::suite::SuiteVerifier`].
 fn classify_operator_row(event: &SignedEvent, keyring: &AuditKeyRing) -> RowSignatureVerdict {
-    let sig_arr: [u8; 64] = match event.signature.as_deref() {
-        Some(sig_bytes) => match <[u8; 64]>::try_from(sig_bytes) {
-            Ok(sig_fixed) => sig_fixed,
-            Err(_) => {
-                return RowSignatureVerdict::Failed(SignatureFailure::OperatorVerification);
-            }
-        },
-        None => return RowSignatureVerdict::Failed(SignatureFailure::OperatorVerification),
+    use crate::identity::suite::{ED25519_SUITE_VERIFIER, SuiteVerifier as _};
+    let Some(sig_bytes) = event.signature.as_deref().filter(|s| !s.is_empty()) else {
+        return RowSignatureVerdict::Failed(SignatureFailure::OperatorVerification);
     };
+    let Ok(wire_suite_tag) = u64::try_from(event.suite_id) else {
+        return RowSignatureVerdict::Failed(SignatureFailure::OperatorVerification);
+    };
+    if sig_bytes.len() != ed25519_dalek::SIGNATURE_LENGTH {
+        return RowSignatureVerdict::Failed(SignatureFailure::OperatorVerification);
+    }
     let candidates = match keyring.resolve_operator(event.key_id.as_deref()) {
         KeyLookup::Unenrolled => {
             return RowSignatureVerdict::Skipped(SkipReason::OperatorUnenrolled);
@@ -418,11 +423,16 @@ fn classify_operator_row(event: &SignedEvent, keyring: &AuditKeyRing) -> RowSign
         }
         KeyLookup::Candidates(keys) => keys,
     };
-    let sig = ed25519_dalek::Signature::from_bytes(&sig_arr);
-    if candidates
-        .iter()
-        .any(|ok| ok.verify_strict(&event.payload_hash, &sig).is_ok())
-    {
+    if candidates.iter().any(|ok| {
+        ED25519_SUITE_VERIFIER
+            .verify(
+                wire_suite_tag,
+                &ok.to_bytes(),
+                &event.payload_hash,
+                sig_bytes,
+            )
+            .is_ok()
+    }) {
         RowSignatureVerdict::Verified
     } else {
         RowSignatureVerdict::Failed(SignatureFailure::OperatorVerification)
@@ -451,6 +461,19 @@ fn classify_daemon_row(
     };
     match event.signature.as_ref() {
         Some(sig_bytes) if !sig_bytes.is_empty() => {
+            // #10521 (`PQC-P1-3`) — cross-check `event.suite_id` against the
+            // enrolled Ed25519 suite BEFORE checking signature forms.
+            let Ok(wire_suite_tag) = u64::try_from(event.suite_id) else {
+                return RowSignatureVerdict::Failed(SignatureFailure::DaemonSignature);
+            };
+            if crate::identity::suite::verify_suite_binding(
+                crate::identity::suite::SuiteId::Ed25519Sha256,
+                wire_suite_tag,
+            )
+            .is_err()
+            {
+                return RowSignatureVerdict::Failed(SignatureFailure::DaemonSignature);
+            }
             let in_prefix = event.sequence >= 1 && event.sequence <= cutoff.sequence();
             let mut saw_legacy_after_cutoff = false;
             for vk in candidates {

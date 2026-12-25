@@ -388,6 +388,7 @@ mod postgres_parity {
             sequence: read_seq,
             cause_hash: read_cause,
             key_id: None,
+            suite_id: 0,
         };
         let mut expected = base_canonical_bytes_no_cause(&ev);
         expected.push(1);

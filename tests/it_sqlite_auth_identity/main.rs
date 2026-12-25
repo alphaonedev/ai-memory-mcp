@@ -188,6 +188,7 @@ mod portability_import_redact_attest_2353;
 mod portability_trust_anchor_export_2245;
 #[allow(clippy::needless_update)]
 mod power_visibility_post_filter_947;
+mod pqc_prep_10521;
 mod principal_binding_3363;
 #[allow(clippy::too_many_lines)]
 #[allow(clippy::missing_panics_doc)]

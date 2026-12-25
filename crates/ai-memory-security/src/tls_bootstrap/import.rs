@@ -60,7 +60,7 @@ pub fn import_operator_material(
     // The explicit ring provider: this verb runs before any process-default
     // provider is installed (the listener installs one at bind time).
     rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
-        rustls::crypto::ring::default_provider(),
+        crate::tls::tls_crypto_provider(),
     ))
     .with_protocol_versions(crate::tls::SUPPORTED_PROTOCOL_VERSIONS)
     .map_err(|e| anyhow::anyhow!("{tag}: building the listener configuration: {e}"))?
