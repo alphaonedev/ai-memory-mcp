@@ -288,18 +288,13 @@ impl PostgresStore {
                 sequence: seq,
                 cause_hash: cause,
             };
-            if let Some(vk) = daemon_verifier
-                && ai_memory_security::signed_events::is_v2_daemon_row_signature(vk, &ev)
-            {
-                seen_v2_link = true;
-            }
-            let rv = ai_memory_security::signed_events::classify_row_signature_v2(
+            let rv = ai_memory_security::signed_events::classify_row_signature_v2_tracking(
                 &ev,
                 daemon_verifier,
                 recorder_verifier.as_ref(),
                 operator_verifier.as_ref(),
                 &cutoff,
-                seen_v2_link,
+                &mut seen_v2_link,
             );
             if rv.is_verified() {
                 rows_positively_verified += 1;

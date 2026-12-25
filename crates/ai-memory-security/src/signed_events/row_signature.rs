@@ -303,7 +303,30 @@ pub fn classify_row_signature_v2(
     recorder_verifier: Option<&ed25519_dalek::VerifyingKey>,
     operator_verifier: Option<&ed25519_dalek::VerifyingKey>,
     cutoff: &LegacyCutoff,
-    require_v2_sig: bool,
+    mut require_v2_sig: bool,
+) -> RowSignatureVerdict {
+    classify_row_signature_v2_tracking(
+        event,
+        daemon_verifier,
+        recorder_verifier,
+        operator_verifier,
+        cutoff,
+        &mut require_v2_sig,
+    )
+}
+
+/// S3-P0-1 (`#10830`) — single-pass twin of [`classify_row_signature_v2`] that
+/// also latches `*seen_v2 = true` when a row positively verifies under a v2
+/// daemon form (`EventRowV2Tagged` / `CutoffV2Tagged`), avoiding a second
+/// Ed25519 verification pass per row during multi-page chain walks.
+#[must_use]
+pub fn classify_row_signature_v2_tracking(
+    event: &SignedEvent,
+    daemon_verifier: Option<&ed25519_dalek::VerifyingKey>,
+    recorder_verifier: Option<&ed25519_dalek::VerifyingKey>,
+    operator_verifier: Option<&ed25519_dalek::VerifyingKey>,
+    cutoff: &LegacyCutoff,
+    seen_v2: &mut bool,
 ) -> RowSignatureVerdict {
     match SignerIdentity::of(&event.attest_level) {
         // v0.9.0 G13 (#1828) — identity-lineage WITNESS row. Its
@@ -379,7 +402,7 @@ pub fn classify_row_signature_v2(
             RowSignatureVerdict::Failed(SignatureFailure::DaemonRoleDemotion)
         }
         SignerIdentity::Daemon | SignerIdentity::Unsigned | SignerIdentity::Unrecognised => {
-            classify_daemon_row(event, daemon_verifier, cutoff, require_v2_sig)
+            classify_daemon_row(event, daemon_verifier, cutoff, seen_v2)
         }
     }
 }
@@ -456,8 +479,9 @@ fn classify_daemon_row(
     event: &SignedEvent,
     daemon_verifier: Option<&ed25519_dalek::VerifyingKey>,
     cutoff: &LegacyCutoff,
-    require_v2_sig: bool,
+    seen_v2: &mut bool,
 ) -> RowSignatureVerdict {
+    let require_v2_sig = *seen_v2;
     // Legacy daemon verifier (#1071 / #1452), unchanged — the caller resolves
     // the EFFECTIVE verifier (the out-of-band `AI_MEMORY_AUDIT_PUBKEY` pin when
     // enrolled, else the in-process daemon key), so this arm is pin-agnostic.
@@ -481,6 +505,7 @@ fn classify_daemon_row(
             let in_prefix = event.sequence >= 1 && event.sequence <= cutoff.sequence();
             match form {
                 DaemonForm::EventRowV2Tagged if event.event_type != LEGACY_CUTOFF_EVENT_TYPE => {
+                    *seen_v2 = true;
                     RowSignatureVerdict::Verified
                 }
                 DaemonForm::EventRowTagged
@@ -489,6 +514,7 @@ fn classify_daemon_row(
                     RowSignatureVerdict::Verified
                 }
                 DaemonForm::CutoffV2Tagged if cutoff.row_sequence() == Some(event.sequence) => {
+                    *seen_v2 = true;
                     RowSignatureVerdict::Verified
                 }
                 DaemonForm::CutoffTagged

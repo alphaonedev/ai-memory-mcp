@@ -286,24 +286,18 @@ pub fn verify_chain(
             chain_break = Some(event.sequence);
         }
 
-        if let Some(vk) = verifier
-            && super::legacy_cutoff::is_v2_daemon_row_signature(vk, &event)
-        {
-            seen_v2_link = true;
-        }
-
         // (3) v0.7.0 #1071 / v0.9.0 G9 (#1826) / S3-P0-1 (#10830) — per-row
-        // Ed25519 verification via the SHARED [`classify_row_signature_v2`] so
-        // the sqlite walk and the postgres verify twin surface IDENTICAL
+        // Ed25519 verification via the SHARED [`classify_row_signature_v2_tracking`]
+        // so the sqlite walk and the postgres verify twin surface IDENTICAL
         // signature_failures + role_separation_failures and reject v1 daemon
-        // signature downgrades once v2 is active.
-        let rv = super::row_signature::classify_row_signature_v2(
+        // signature downgrades once v2 is active (single pass per row).
+        let rv = super::row_signature::classify_row_signature_v2_tracking(
             &event,
             verifier,
             recorder_verifier.as_ref(),
             operator_verifier.as_ref(),
             &cutoff,
-            seen_v2_link,
+            &mut seen_v2_link,
         );
         if rv.is_verified() {
             rows_positively_verified += 1;

@@ -224,7 +224,8 @@ pub use legacy_cutoff::{
 };
 pub use row_signature::{
     AgentAttestation, RowSignatureVerdict, SignatureFailure, SignerIdentity, SkipReason,
-    classify_row_signature, classify_row_signature_v2, resolve_sqlite_legacy_cutoff,
+    classify_row_signature, classify_row_signature_v2, classify_row_signature_v2_tracking,
+    resolve_sqlite_legacy_cutoff,
 };
 pub use verdicts::{
     CHAIN_MEMORY_REVISIONS, CHAIN_SIGNED_EVENTS, CauseBinding, HeadHashCheck, RoleSeparationCheck,

@@ -98,10 +98,19 @@ impl LegacyCutoff {
 /// `DaemonForm::CutoffV2Tagged`) under `vk`.
 #[must_use]
 pub fn is_v2_daemon_row_signature(vk: &ed25519_dalek::VerifyingKey, event: &SignedEvent) -> bool {
-    matches!(
-        daemon_signature_form(vk, event),
-        DaemonForm::EventRowV2Tagged | DaemonForm::CutoffV2Tagged
-    )
+    let Some(sig_bytes) = event.signature.as_deref() else {
+        return false;
+    };
+    let Ok(arr) = <[u8; 64]>::try_from(sig_bytes) else {
+        return false;
+    };
+    let domain = if event.event_type == LEGACY_CUTOFF_EVENT_TYPE {
+        DaemonDomain::LegacyCutoff
+    } else {
+        DaemonDomain::EventRow
+    };
+    let id_input_v2 = daemon_row_signing_input_v2(event);
+    daemon_signer::verify(vk, domain, &id_input_v2, &arr)
 }
 
 /// #10074 — the cutoff row's `payload_hash`:
