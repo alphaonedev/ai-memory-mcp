@@ -356,7 +356,7 @@ fn s1_transplant_below_minted_cutoff_is_dirty_10074() {
     for seq in [1, 2, cutoff_row] {
         assert!(
             failed.contains(&seq),
-            "row {seq} expected to fail (failed_count={})",
+            "expected failure missing (failed_count={})",
             failed.len()
         );
     }
@@ -563,7 +563,7 @@ fn s2_duplicated_cutoff_row_means_no_cutoff_10074() {
     for seq in [1, 2, cutoff_row, head] {
         assert!(
             failed.contains(&seq),
-            "row {seq} expected to fail (failed_count={})",
+            "expected failure missing (failed_count={})",
             failed.len()
         );
     }
@@ -592,7 +592,7 @@ fn s2_tampered_cutoff_row_means_no_cutoff_10074() {
     for seq in [1, 2, cutoff_row] {
         assert!(
             failed.contains(&seq),
-            "row {seq} expected to fail (failed_count={})",
+            "expected failure missing (failed_count={})",
             failed.len()
         );
     }
