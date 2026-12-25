@@ -754,14 +754,17 @@ pub fn get_links(conn: &Connection, id: &str) -> Result<Vec<MemoryLink>> {
     // the docs commit to. `signature` is intentionally NOT surfaced —
     // it is the verification surface owned by the `memory_verify` tool
     // (`LinkVerifyRecord` below), not the read-only graph view.
+    let limit = i64::try_from(crate::models::vocab::GET_LINKS_MAX_LIMIT).unwrap_or(1_000);
     let mut stmt = conn.prepare(
         "SELECT source_id, target_id, relation, created_at, \
                 valid_from, valid_until, observed_by, \
                 COALESCE(attest_level, 'unsigned') \
          FROM memory_links \
-         WHERE source_id = ?1 OR target_id = ?1",
+         WHERE source_id = ?1 OR target_id = ?1 \
+         ORDER BY created_at DESC \
+         LIMIT ?2",
     )?;
-    let rows = stmt.query_map(params![id], |row| {
+    let rows = stmt.query_map(params![id, limit], |row| {
         let relation_str: String = row.get(2)?;
         Ok(MemoryLink {
             source_id: row.get(0)?,

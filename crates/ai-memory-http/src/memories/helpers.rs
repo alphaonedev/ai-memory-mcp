@@ -208,7 +208,7 @@ pub(super) async fn regenerate_embedding(
     emb: crate::embeddings::Embedder,
     id: String,
     vector_index: std::sync::Arc<
-        tokio::sync::Mutex<Option<Box<dyn crate::hnsw::VectorSearchIndex>>>,
+        tokio::sync::RwLock<Option<Box<dyn crate::hnsw::VectorSearchIndex>>>,
     >,
 ) -> crate::embeddings::EmbedStatus {
     use crate::embeddings::{EMBED_FAILED_REASON, EMBED_TASK_INCOMPLETE_REASON, EmbedStatus};
@@ -256,7 +256,7 @@ pub(super) async fn regenerate_embedding(
             drop(guard);
             // A blocking-pool thread is not an async context, so the
             // synchronous acquire is the correct form here.
-            let mut idx_lock = vector_index.blocking_lock();
+            let mut idx_lock = vector_index.blocking_write();
             if let Some(idx) = idx_lock.as_mut() {
                 idx.remove(&id);
                 if let Some(v) = vector {

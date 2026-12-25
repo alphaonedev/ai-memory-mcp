@@ -33,9 +33,11 @@ use errors::box_err;
 
 use crate::store::{BoxBackendError, StoreError, StoreResult};
 
-/// #10749 — shared vector search index handle matching
-/// [`crate::handlers::AppState::vector_index`].
-pub type SharedVectorIndex = Arc<Mutex<Option<Box<dyn crate::hnsw::VectorSearchIndex>>>>;
+/// #10749 / `#10830` (`PERF-P1-4`) — shared vector search index handle
+/// matching [`crate::handlers::AppState::vector_index`] (`RwLock` for parallel
+/// reads across concurrent recalls).
+pub type SharedVectorIndex =
+    Arc<tokio::sync::RwLock<Option<Box<dyn crate::hnsw::VectorSearchIndex>>>>;
 
 // pm-v3.1 hardcoded-literal ratchet: a string spelled 2+ times in this file is named once.
 

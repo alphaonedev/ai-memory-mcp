@@ -283,7 +283,7 @@ impl VectorIndex {
             0
         };
         VectorIndex {
-            inner: Mutex::new(IndexState {
+            inner: RwLock::new(IndexState {
                 hnsw,
                 overflow: std::collections::VecDeque::new(),
                 all_entries,
@@ -298,6 +298,7 @@ impl VectorIndex {
             }),
             eviction_sink: Mutex::new(None),
             warming: Arc::new(Mutex::new(None)),
+            warming_ready: Arc::new(AtomicBool::new(false)),
             rebuild_in_flight: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -388,7 +389,7 @@ impl VectorIndex {
 
     /// Return the total number of indexed entries (HNSW + overflow).
     pub fn len(&self) -> usize {
-        let state = match self.inner.lock() {
+        let state = match self.inner.read() {
             Ok(s) => s,
             Err(poisoned) => poisoned.into_inner(),
         };
@@ -446,7 +447,7 @@ impl VectorIndex {
         // here. If a rebuild is already in flight, return a no-op
         // handle (a thread that joins instantly).
         let snapshot = {
-            let mut state = match self.inner.lock() {
+            let mut state = match self.inner.write() {
                 Ok(s) => s,
                 Err(poisoned) => poisoned.into_inner(),
             };
@@ -484,11 +485,12 @@ impl VectorIndex {
     /// or panics.
     pub(super) fn spawn_rebuild(&self, snapshot: RebuildSnapshot) -> JoinHandle<()> {
         let warming = Arc::clone(&self.warming);
+        let warming_ready = Arc::clone(&self.warming_ready);
         let in_flight = Arc::clone(&self.rebuild_in_flight);
         std::thread::spawn(move || {
             // RAII clears `rebuild_in_flight` even on panic.
             let _guard = RebuildGuard { flag: in_flight };
-            // CPU-bound graph build runs OUTSIDE the inner mutex.
+            // CPU-bound graph build runs OUTSIDE the inner lock.
             // This is the load-bearing change for #968: readers and
             // writers continue to make progress while this runs.
             let hnsw = VectorIndex::build_hnsw(&snapshot.entries);
@@ -508,27 +510,42 @@ impl VectorIndex {
                 // superset of the older one's entries, so dropping
                 // the older result is correct.
                 *slot = Some(result);
+                warming_ready.store(true, Ordering::Release);
             }
         })
     }
 
-    /// #968 / PERF-P0-1 (#10830) — Swap the warming slot into active if a
-    /// warmed graph is ready. Called opportunistically from `search`,
-    /// `insert`, and the post-join path of the sync `rebuild` shim. The swap
-    /// holds the inner mutex for microseconds — just long enough to swap the
-    /// graph and pop overflow entries with `seq_id <= snapshot_max_seq_id`.
+    #[cfg(test)]
+    pub(super) fn park_warming_for_test(&self, result: RebuildResult) {
+        let mut slot = self.warming.lock().unwrap();
+        *slot = Some(result);
+        self.warming_ready.store(true, Ordering::Release);
+    }
+
+    /// #968 / PERF-P0-1 / PERF-P1-4 (#10830) — Swap the warming slot into
+    /// active if a warmed graph is ready. Uses a lock-free `Acquire`/`Release`
+    /// atomic fast-path (`warming_ready`) so normal searches never acquire any
+    /// lock when no rebuild is pending, preserving global lock order
+    /// `inner -> warming`.
     ///
     /// Returns `true` if a swap occurred, `false` otherwise.
     pub fn try_swap_warming(&self) -> bool {
+        if !self.warming_ready.load(Ordering::Acquire) {
+            return false;
+        }
         // Acquire `inner` BEFORE popping `warming` (global lock order:
         // `inner -> warming`; `spawn_rebuild` takes only `warming`) so a
         // preempted thread holding an older `RebuildResult` can NEVER swap it
         // after a newer rebuild already installed into `state`.
-        let mut state = match self.inner.lock() {
+        let mut state = match self.inner.write() {
             Ok(s) => s,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let Some(result) = self.warming.lock().ok().and_then(|mut g| g.take()) else {
+        let Some(result) = self.warming.lock().ok().and_then(|mut g| {
+            let taken = g.take();
+            self.warming_ready.store(false, Ordering::Release);
+            taken
+        }) else {
             return false;
         };
         // PERF-P0-1 (#10830) — epoch check protects against the theoretical
@@ -586,7 +603,7 @@ impl VectorIndex {
         // probing right after a rebuild finished sees the swapped
         // state (mirrors `search`/`insert`).
         self.try_swap_warming();
-        let state = match self.inner.lock() {
+        let state = match self.inner.read() {
             Ok(s) => s,
             Err(poisoned) => poisoned.into_inner(),
         };
@@ -614,7 +631,7 @@ impl VectorIndex {
     /// `get_all_embeddings`) never evicted at boot either, and the
     /// first post-boot `insert()` applies the cap exactly as before.
     pub fn seed_entries(&self, entries: Vec<(String, Vec<f32>)>) -> usize {
-        let mut state = match self.inner.lock() {
+        let mut state = match self.inner.write() {
             Ok(s) => s,
             Err(poisoned) => poisoned.into_inner(),
         };

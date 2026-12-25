@@ -33,62 +33,45 @@ use crate::handlers::store_err_to_response;
 
 use super::helpers::{ALLOWED_LINK_RELATIONS, parse_link_body, unknown_link_body_fields};
 
-/// #8994 — `Some(404)` when the caller cannot READ the `create_link`
-/// source (absent or not visible), answered in the ONE source not-found
-/// shape on both backends; `None` lets the handler continue. The daemon
-/// principal reads every row. A lookup fault is a 500/sanitised store
-/// error, never an admission.
-async fn create_link_source_not_visible(
+/// #8994 / `#10830` (`PERF-P1-3`) — check that the caller can READ the
+/// PostgreSQL `create_link` source, returning `Ok(Some(source_mem))` so
+/// downstream webhook, federation-scope, and swarm-guard stages reuse the
+/// already-fetched row instead of re-fetching it across extra RTTs.
+/// Returns `Ok(None)` for the daemon principal (which skips the up-front read
+/// and falls back to a single post-commit lookup only when needed).
+#[cfg(feature = "sal")]
+async fn fetch_pg_create_link_source(
     app: &AppState,
     headers: &axum::http::HeaderMap,
+    caller: &str,
     source_id: &str,
-) -> Option<axum::response::Response> {
-    use crate::handlers::parity::{RefusedResource, RowVisibility, not_visible_refusal};
-    let caller = match crate::handlers::parity::resolve_caller_agent_id(None, headers, None) {
-        Ok(caller) => caller,
-        Err(error) => {
-            return Some((StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response());
-        }
-    };
+) -> Result<Option<crate::models::Memory>, axum::response::Response> {
+    use crate::handlers::parity::{RefusedResource, not_visible_refusal};
     if caller == sentinels::DAEMON_PRINCIPAL {
-        return None;
+        return Ok(None);
     }
-    #[cfg(feature = "sal")]
-    if matches!(app.storage_backend, StorageBackend::Postgres) {
-        let ctx = match crate::handlers::parity::http_caller_ctx_checked(headers, None) {
-            Ok(ctx) => ctx,
-            Err(refusal) => return Some(refusal),
-        };
-        return match app.store.get(&ctx, source_id).await {
-            Ok(_) => None,
-            Err(crate::store::StoreError::NotFound { .. }) => Some(not_visible_refusal(
-                RefusedResource::SourceMemory(source_id),
-            )),
-            Err(e) => Some(store_err_to_response(e)),
-        };
+    let ctx = crate::handlers::parity::http_caller_ctx_checked(headers, None)?;
+    match app.store.get(&ctx, source_id).await {
+        Ok(mem) => Ok(Some(mem)),
+        Err(crate::store::StoreError::NotFound { .. }) => Err(not_visible_refusal(
+            RefusedResource::SourceMemory(source_id),
+        )),
+        Err(e) => Err(store_err_to_response(e)),
     }
-    let lock = app.db.lock().await;
-    let visibility = match db::get(&lock.0, source_id) {
-        // PR 9390 M1 — an UNSTAMPED row is decided by visibility first like
-        // any other row: a hidden unstamped source answers like an absent
-        // one. A VISIBLE unstamped source then meets the #3124 owner gate
-        // below (`AI_MEMORY_UNSTAMPED_MUTATION`) exactly as before #8994.
-        Ok(Some(mem)) => RowVisibility::of(&mem, &caller),
-        Ok(None) => RowVisibility::NotVisible,
-        Err(e) => {
-            tracing::error!("create_link: source visibility lookup failed: {e}");
-            return Some(
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": crate::errors::msg::INTERNAL_SERVER_ERROR})),
-                )
-                    .into_response(),
-            );
-        }
-    };
-    drop(lock);
-    (visibility == RowVisibility::NotVisible)
-        .then(|| not_visible_refusal(RefusedResource::SourceMemory(source_id)))
+}
+
+/// `#10830` (`PERF-P1-3`) — test whether an already-fetched endpoint row is
+/// readable under `ctx` (matching `app.store.get(&ctx, id)` visibility without
+/// an extra round trip).
+#[cfg(feature = "sal")]
+fn pg_endpoint_readable_for_ctx(
+    mem: &crate::models::Memory,
+    ctx: &crate::store::CallerContext,
+) -> bool {
+    let principal = ctx.effective_principal();
+    ctx.bypass_visibility
+        || principal == sentinels::DAEMON_PRINCIPAL
+        || crate::visibility::is_readable_on_query(mem, Some(principal), Some(&mem.namespace))
 }
 
 pub async fn create_link(
@@ -194,88 +177,48 @@ pub async fn create_link(
         return resp;
     }
 
-    // #8994 — source VISIBILITY before anything that could answer
-    // differently for a private source and an absent one (the target
-    // probe below, the owner gate, the adapter's link gate). A source the
-    // caller cannot read gets the SAME not-found answer as an id that
-    // names no row, on both backends; nothing is written.
-    if let Some(refusal) = create_link_source_not_visible(&app, &headers, &source_id).await {
-        return refusal;
-    }
-
-    // #3498 amendment: HTTP checks target visibility only for substrate rows.
-    // Ordinary targets retain the #939/#941 source-ownership write authority.
-    if relation != crate::models::MemoryLinkRelation::Supersedes.as_str() {
-        let caller = match crate::handlers::parity::resolve_caller_agent_id(None, &headers, None) {
-            Ok(caller) => caller,
-            Err(error) => {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
-            }
-        };
-        #[cfg(feature = "sal")]
-        let target = if matches!(app.storage_backend, StorageBackend::Postgres) {
-            // #939/#941: inspect all targets before substrate admission below.
-            // Confine the visibility bypass to this read, never the link write.
-            let ctx = crate::store::CallerContext::for_admin(&caller);
-            match app.store.get(&ctx, &target_id).await {
-                Ok(mem) => Some(mem),
-                Err(error) => return store_err_to_response(error),
-            }
-        } else {
-            let lock = app.db.lock().await;
-            match db::get_any(&lock.0, &target_id) {
-                Ok(mem) => mem,
-                Err(error) => return crate::handlers::errors::handler_error_500(&error),
-            }
-        };
-        #[cfg(not(feature = "sal"))]
-        let target = {
-            let lock = app.db.lock().await;
-            match db::get_any(&lock.0, &target_id) {
-                Ok(mem) => mem,
-                Err(error) => return crate::handlers::errors::handler_error_500(&error),
-            }
-        };
-        // #8994 — a substrate target the caller cannot read answers EXACTLY
-        // like a target id that names no row: the one not-found refusal, on
-        // both backends, before the quota charge and the link write. The
-        // postgres read above already answers an absent id with that 404;
-        // the sqlite arm now does too (it used to fall through to the
-        // writer and surface the foreign-key failure as a 500).
-        let hidden_or_absent = target.as_ref().is_none_or(|mem| {
-            crate::visibility::is_substrate_namespace(&mem.namespace)
-                && !crate::visibility::is_readable_on_query(
-                    mem,
-                    Some(&caller),
-                    Some(&mem.namespace),
-                )
-        });
-        if hidden_or_absent {
-            return crate::handlers::parity::not_visible_refusal(
-                crate::handlers::parity::RefusedResource::Memory(&target_id),
-            );
+    let caller = match crate::handlers::parity::resolve_caller_agent_id(None, &headers, None) {
+        Ok(c) => c,
+        Err(err) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": err}))).into_response();
         }
-    }
+    };
 
-    // v0.7.0 Wave-3 — Postgres-backed daemons take the SAL trait
-    // dispatch path. The trait's `link_signed` returns the resolved
-    // `attest_level` so the wire response carries the same byte shape
-    // as the legacy `db::create_link_signed` path. Federation fanout
-    // runs through the shared funnel on this branch too (#9087).
+    // v0.7.0 Wave-3 + `#10830` (`PERF-P1-3`) — Postgres-backed daemons take
+    // the SAL trait dispatch path, fetching `source_mem` / `target_mem` at
+    // most once each and reusing them for webhook anchor, `Supersedes`
+    // warning, federation `ItemNamespaces`, and `Contradicts` swarm-guard.
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
+        let mut source_mem =
+            match fetch_pg_create_link_source(&app, &headers, &caller, &source_id).await {
+                Ok(m) => m,
+                Err(refusal) => return refusal,
+            };
+        let mut target_mem: Option<crate::models::Memory> = None;
+        if relation != crate::models::MemoryLinkRelation::Supersedes.as_str() {
+            // #939/#941: inspect all targets before substrate admission below.
+            // Confine the visibility bypass to this read, never the link write.
+            let admin_ctx = crate::store::CallerContext::for_admin(&caller);
+            let target = match app.store.get(&admin_ctx, &target_id).await {
+                Ok(mem) => mem,
+                Err(error) => return store_err_to_response(error),
+            };
+            let hidden = crate::visibility::is_substrate_namespace(&target.namespace)
+                && !crate::visibility::is_readable_on_query(
+                    &target,
+                    Some(&caller),
+                    Some(&target.namespace),
+                );
+            if hidden {
+                return crate::handlers::parity::not_visible_refusal(
+                    crate::handlers::parity::RefusedResource::Memory(&target_id),
+                );
+            }
+            target_mem = Some(target);
+        }
+
         let now = Utc::now().to_rfc3339();
-        // v0.7.0 fix campaign R1-M4 — wrap the wire String relation
-        // into the typed `MemoryLinkRelation`. `validate_link` (above)
-        // already vetted the relation against the closed set, so a
-        // parse failure here would be a bug; fall back to the default
-        // rather than 500 the request.
-        // #869 audit (Category B — safe default): `validate_link` (line
-        // 317 above) already returned 400 if the relation wasn't in the
-        // closed `MemoryLinkRelation::from_str` set; reaching this site
-        // with a parse failure would be a typed-set drift bug. The
-        // `related_to` default preserves the link instead of dropping
-        // the write.
         let relation_typed =
             crate::models::MemoryLinkRelation::from_str(&relation).unwrap_or_default();
         let link = MemoryLink {
@@ -288,17 +231,9 @@ pub async fn create_link(
             observed_by: None,
             signature: None,
             attest_level: None,
-            // #2215 — the DB write (`link_signed` → `create_link_signed`)
-            // stamps the lineage-DAG cid mirror from the endpoints; the
-            // request-side struct carries no cids of its own.
             source_cid: None,
             target_cid: None,
         };
-        // v0.7.0 ship-hardening (2026-05-19): resolve caller from
-        // X-Agent-Id header so the link write's audit + ownership
-        // attribution matches the request principal. Pre-fix this
-        // hardcoded "ai:http" — every link appeared to come from the
-        // legacy daemon principal regardless of caller.
         let ctx = match crate::handlers::parity::http_caller_ctx_checked(&headers, None) {
             Ok(ctx) => ctx,
             Err(refusal) => return refusal,
@@ -322,42 +257,31 @@ pub async fn create_link(
                         ),
                     ));
                 }
-                // #950 SECURITY-medium (Track A QC sweep, 2026-05-20) —
-                // fire `memory_link_created` on the postgres path.
-                // Look up the source memory to anchor the event on the
-                // source's namespace (matches the sqlite path's
-                // dispatch_event_with_details posture at line ~508).
-                let (link_namespace, link_owner) = match app.store.get(&ctx, &source_id).await {
-                    Ok(m) => {
-                        let owner = m
-                            .metadata
-                            .get("agent_id")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string);
-                        (Some(m.namespace), owner)
+                // #950 / `#10830` (`PERF-P1-3`): reuse the already-fetched
+                // `source_mem` for webhook anchor, federation scope, and
+                // swarm-guard; only fall back to `app.store.get` when the
+                // daemon principal skipped the up-front visibility fetch.
+                if source_mem.is_none() {
+                    match app.store.get(&ctx, &source_id).await {
+                        Ok(m) => source_mem = Some(m),
+                        Err(e) => {
+                            tracing::warn!(
+                                source_id = %source_id,
+                                target_id = %target_id,
+                                relation = %relation,
+                                error = %e,
+                                "link committed but the source-memory anchor lookup failed — \
+                                 memory_link_created will NOT be dispatched for this link (#2596)"
+                            );
+                        }
                     }
-                    // v1.0.0 #2596 — the link COMMITTED; only the anchor
-                    // lookup failed, so the `memory_link_created` webhook is
-                    // silently skipped below (`link_namespace` is None).
-                    // Under `AI_MEMORY_ENCRYPT_AT_REST` a source row whose
-                    // envelope will not open fails this FailClosed full-row
-                    // read on every attempt, so a subscriber can lose the
-                    // event permanently with no signal anywhere. Name the
-                    // error so the drop is observable rather than inferred
-                    // from a missing webhook.
-                    Err(e) => {
-                        tracing::warn!(
-                            source_id = %source_id,
-                            target_id = %target_id,
-                            relation = %relation,
-                            error = %e,
-                            "link committed but the source-memory anchor lookup failed — \
-                             memory_link_created will NOT be dispatched for this link (#2596)"
-                        );
-                        (None, None)
-                    }
-                };
-                if let Some(ns) = link_namespace {
+                }
+                if let Some(ref src) = source_mem {
+                    let link_owner = src
+                        .metadata
+                        .get("agent_id")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
                     let details =
                         serde_json::to_value(crate::subscriptions::LinkCreatedEventDetails {
                             target_id: target_id.clone(),
@@ -368,15 +292,12 @@ pub async fn create_link(
                         &app,
                         crate::subscriptions::webhook_events::MEMORY_LINK_CREATED,
                         &source_id,
-                        &ns,
+                        &src.namespace,
                         link_owner.as_deref(),
                         details,
                     )
                     .await;
                 }
-                // #9087 — the PG link create fans out through the funnel
-                // before it returns (pre-fix it returned here with no
-                // fan-out at all).
                 let mut receipt = json!({
                     "linked": true,
                     "source_id": source_id,
@@ -384,14 +305,18 @@ pub async fn create_link(
                     "relation": relation,
                     (field_names::ATTEST_LEVEL): attest_level,
                 });
-                if link.relation == crate::models::MemoryLinkRelation::Supersedes
-                    && let Ok(target) = app.store.get(&ctx, &target_id).await
-                    && (ctx.agent_id == crate::models::sentinels::DAEMON_PRINCIPAL
-                        || crate::visibility::is_readable_on_query(
-                            &target,
-                            Some(&ctx.agent_id),
-                            Some(&target.namespace),
-                        ))
+                let need_target_for_supersedes =
+                    link.relation == crate::models::MemoryLinkRelation::Supersedes;
+                let need_federation = app.federation.as_ref().is_some();
+                if target_mem.is_none()
+                    && (need_target_for_supersedes || need_federation)
+                    && let Ok(t) = app.store.get(&ctx, &target_id).await
+                {
+                    target_mem = Some(t);
+                }
+                if need_target_for_supersedes
+                    && let Some(ref target) = target_mem
+                    && pg_endpoint_readable_for_ctx(target, &ctx)
                 {
                     crate::models::MemoryLinkRelation::insert_target_active_warning(
                         &mut receipt,
@@ -401,17 +326,24 @@ pub async fn create_link(
                         Utc::now(),
                     );
                 }
-                // #9996 — both endpoint namespaces admit the link.
-                let link_ns = crate::handlers::fed_fanout::link_namespaces_store(
-                    &app, &ctx, &source_id, &target_id,
-                )
-                .await;
-                if let Err(resp) = crate::handlers::fed_fanout::fanout_into(
-                    &app,
-                    crate::handlers::fed_fanout::FanoutEffect::Link(&link, &link_ns),
-                    &mut receipt,
-                )
-                .await
+                // #9996 — assemble both endpoint namespaces from the
+                // already-fetched rows (zero redundant `app.store.get` RTTs).
+                let mut link_ns = crate::federation::outbound_scope::ItemNamespaces::new();
+                if let Some(ref src) = source_mem {
+                    link_ns.insert(&source_id, &src.namespace);
+                }
+                if let Some(ref tgt) = target_mem
+                    && pg_endpoint_readable_for_ctx(tgt, &ctx)
+                {
+                    link_ns.insert(&target_id, &tgt.namespace);
+                }
+                if need_federation
+                    && let Err(resp) = crate::handlers::fed_fanout::fanout_into(
+                        &app,
+                        crate::handlers::fed_fanout::FanoutEffect::Link(&link, &link_ns),
+                        &mut receipt,
+                    )
+                    .await
                 {
                     return resp;
                 }
@@ -429,96 +361,148 @@ pub async fn create_link(
         };
     }
 
-    // #941 SECURITY-high (Track A QC sweep, 2026-05-20) — caller-vs-
-    // source-memory-owner gate on the sqlite create_link path. Pre-fix
-    // any caller could create a link rooted at any source_id
-    // regardless of ownership — a forge primitive against the v0.7
-    // typed link graph (`:supersedes` / `:contradicts` / `:reflects_on`
-    // pollution). The postgres SAL branch above used to CLAIM it was
-    // already gated because `app.store.link_signed` took a ctx — that
-    // was FALSE: `PostgresStore::link_signed` discarded `_ctx` until
-    // #3194, which now runs this same four-way predicate (owner /
-    // inbox-target / empty-legacy / daemon sentinel) inside
-    // `validate_link_pre_create_pg`. The sqlite path still needs the
-    // explicit handler gate because `db::create_link_signed` has no
-    // caller ctx.
-    let caller = match crate::handlers::parity::resolve_caller_agent_id(None, &headers, None) {
-        Ok(c) => c,
-        Err(err) => {
-            return (StatusCode::BAD_REQUEST, Json(json!({"error": err}))).into_response();
-        }
-    };
-
-    let lock = app.db.lock().await;
-
-    // Fetch the source memory + compare ownership. Permits source-
-    // owner, inbox-target (`metadata.target_agent_id == caller`), the
-    // legacy "daemon" sentinel, and legacy unowned (empty
-    // `metadata.agent_id`) rows. Mirrors the gate shape in #938
-    // kg_invalidate (commit 54706eeed) and #930 update_memory.
-    let source_mem = match db::get(&lock.0, &source_id) {
-        Ok(Some(m)) => m,
-        Ok(None) => {
-            return crate::handlers::parity::not_visible_refusal(
-                crate::handlers::parity::RefusedResource::SourceMemory(&source_id),
-            );
-        }
-        Err(e) => {
-            tracing::error!("create_link: source lookup failed: {e}");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": crate::errors::msg::INTERNAL_SERVER_ERROR})),
-            )
-                .into_response();
-        }
-    };
-    // #3124 — the ONE cross-backend mutation predicate (inbox recipient of a
-    // stamped row admitted; an unstamped row decided by
-    // `AI_MEMORY_UNSTAMPED_MUTATION`; a malformed owner never matched).
-    let source_owner =
-        crate::identity::owner_stamp::OwnerStamp::of(&source_mem.metadata).owner_for_display();
-    if caller != sentinels::DAEMON_PRINCIPAL
-        && !crate::identity::owner_stamp::metadata_admits_mutation(
-            &source_mem.metadata,
-            &source_id,
-            &caller,
-            true,
-            crate::identity::owner_stamp::MutationSite::sqlite(
-                crate::identity::owner_stamp::funnel::LINK,
-            ),
-        )
-    {
-        tracing::warn!(
-            target: crate::handlers::AUTHZ_TRACE_TARGET,
-            "POST /api/v1/links 403: caller {caller} != source owner {source_owner} (source_id={source_id})"
-        );
-        // #3426 — leak-resistant refusal: the source row's owning agent id
-        // stays in the AUTHZ trace line above and never reaches the refused
-        // caller. Converges the sqlite branch onto the postgres SAL link
-        // gate, which already refused with the bare SSOT message.
-        return crate::handlers::parity::owner_gate_refusal(
-            crate::errors::msg::CALLER_NOT_SOURCE_MEMORY_OWNER,
-            Some(caller.as_str()),
-            crate::handlers::parity::RefusedResource::SourceMemory(&source_id),
-        );
+    // `#10830` (`PERF-P1-3` + `PERF-P1-4`) — execute the entire SQLite
+    // `create_link` validation, quota, write, webhook, contamination stamp,
+    // and endpoint metadata capture in ONE `db_op` call on the blocking pool,
+    // reusing `source_mem` and `target_mem` without redundant `db::get` reads.
+    enum SqliteLinkDbOutcome {
+        Created {
+            attest_level: &'static str,
+            link_ns: crate::federation::outbound_scope::ItemNamespaces,
+            source_namespace: String,
+            supersedes_target: Option<(i32, f64, Option<String>)>,
+        },
+        CreateError(anyhow::Error),
+        ShortCircuit(axum::response::Response),
     }
 
-    // #1621 — K8 link-quota parity with the MCP path
-    // (src/mcp/tools/link.rs): charge `QuotaOp::Link` atomically
-    // (check + record in one tx) BEFORE the write. Anonymous callers
-    // (empty id) are uncharged, mirroring the memory-quota posture in
-    // handlers/create.rs; the 429 envelope is byte-equal to that
-    // path's QUOTA_EXCEEDED shape. Charged against the source
-    // memory's namespace (the per-namespace v50 accounting row), same
-    // anchor the MCP path uses.
-    if !caller.is_empty() {
-        if let Err(e) = crate::storage::quotas_sqlite::check_and_record(
-            &lock.0,
-            &caller,
-            &source_mem.namespace,
-            crate::quotas::QuotaOp::Link,
-        ) {
-            return match e {
+    let source_id_db = source_id.clone();
+    let target_id_db = target_id.clone();
+    let relation_db = relation.clone();
+    let caller_db = caller.clone();
+    let keypair_db = std::sync::Arc::clone(&app.active_keypair);
+    let fed_enabled = app.federation.as_ref().is_some();
+
+    let db_outcome = match crate::handlers::transport::db_op(app.db.clone(), move |lock| {
+        use crate::handlers::parity::{RefusedResource, RowVisibility, not_visible_refusal};
+
+        // #8994 — source visibility check FIRST for non-daemon callers.
+        let mut source_mem: Option<crate::models::Memory> = None;
+        if caller_db != sentinels::DAEMON_PRINCIPAL {
+            match db::get(&lock.0, &source_id_db) {
+                Ok(Some(mem)) => {
+                    if RowVisibility::of(&mem, &caller_db) == RowVisibility::NotVisible {
+                        return SqliteLinkDbOutcome::ShortCircuit(not_visible_refusal(
+                            RefusedResource::SourceMemory(&source_id_db),
+                        ));
+                    }
+                    source_mem = Some(mem);
+                }
+                Ok(None) => {
+                    return SqliteLinkDbOutcome::ShortCircuit(not_visible_refusal(
+                        RefusedResource::SourceMemory(&source_id_db),
+                    ));
+                }
+                Err(e) => {
+                    tracing::error!("create_link: source visibility lookup failed: {e}");
+                    return SqliteLinkDbOutcome::ShortCircuit(
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({"error": crate::errors::msg::INTERNAL_SERVER_ERROR})),
+                        )
+                            .into_response(),
+                    );
+                }
+            }
+        }
+
+        // #3498 amendment + #8994 — target substrate visibility check for
+        // non-`supersedes` links.
+        let mut target_mem: Option<crate::models::Memory> = None;
+        let is_supersedes = relation_db == crate::models::MemoryLinkRelation::Supersedes.as_str();
+        if !is_supersedes {
+            let target = match db::get_any(&lock.0, &target_id_db) {
+                Ok(mem) => mem,
+                Err(error) => {
+                    return SqliteLinkDbOutcome::ShortCircuit(
+                        crate::handlers::errors::handler_error_500(&error),
+                    );
+                }
+            };
+            let hidden_or_absent = target.as_ref().is_none_or(|mem| {
+                crate::visibility::is_substrate_namespace(&mem.namespace)
+                    && !crate::visibility::is_readable_on_query(
+                        mem,
+                        Some(&caller_db),
+                        Some(&mem.namespace),
+                    )
+            });
+            if hidden_or_absent {
+                return SqliteLinkDbOutcome::ShortCircuit(not_visible_refusal(
+                    RefusedResource::Memory(&target_id_db),
+                ));
+            }
+            target_mem = target;
+        }
+
+        // Fetch source if daemon principal skipped the up-front check.
+        let source_mem = match source_mem {
+            Some(m) => m,
+            None => match db::get(&lock.0, &source_id_db) {
+                Ok(Some(m)) => m,
+                Ok(None) => {
+                    return SqliteLinkDbOutcome::ShortCircuit(not_visible_refusal(
+                        RefusedResource::SourceMemory(&source_id_db),
+                    ));
+                }
+                Err(e) => {
+                    tracing::error!("create_link: source lookup failed: {e}");
+                    return SqliteLinkDbOutcome::ShortCircuit(
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({"error": crate::errors::msg::INTERNAL_SERVER_ERROR})),
+                        )
+                            .into_response(),
+                    );
+                }
+            },
+        };
+
+        // #941 / #3124 — owner gate.
+        let source_owner =
+            crate::identity::owner_stamp::OwnerStamp::of(&source_mem.metadata).owner_for_display();
+        if caller_db != sentinels::DAEMON_PRINCIPAL
+            && !crate::identity::owner_stamp::metadata_admits_mutation(
+                &source_mem.metadata,
+                &source_id_db,
+                &caller_db,
+                true,
+                crate::identity::owner_stamp::MutationSite::sqlite(
+                    crate::identity::owner_stamp::funnel::LINK,
+                ),
+            )
+        {
+            tracing::warn!(
+                target: crate::handlers::AUTHZ_TRACE_TARGET,
+                "POST /api/v1/links 403: caller {caller_db} != source owner {source_owner} (source_id={source_id_db})"
+            );
+            return SqliteLinkDbOutcome::ShortCircuit(crate::handlers::parity::owner_gate_refusal(
+                crate::errors::msg::CALLER_NOT_SOURCE_MEMORY_OWNER,
+                Some(caller_db.as_str()),
+                RefusedResource::SourceMemory(&source_id_db),
+            ));
+        }
+
+        // #1621 — K8 link quota.
+        if !caller_db.is_empty()
+            && let Err(e) = crate::storage::quotas_sqlite::check_and_record(
+                &lock.0,
+                &caller_db,
+                &source_mem.namespace,
+                crate::quotas::QuotaOp::Link,
+            )
+        {
+            return SqliteLinkDbOutcome::ShortCircuit(match e {
                 crate::quotas::QuotaCheckError::Quota(qe) => {
                     crate::handlers::errors::quota_exceeded_response(&qe)
                 }
@@ -530,121 +514,110 @@ pub async fn create_link(
                     )
                         .into_response()
                 }
-            };
+            });
         }
-    }
 
-    // v0.7 H2 — sign with the active keypair when one was loaded at
-    // startup. Falls back to unsigned (signature NULL, attest_level
-    // "unsigned") when no keypair is configured. Either way the chosen
-    // attest level is surfaced on the wire response so callers can
-    // observe whether their link was signed without re-querying.
-    let create_result = db::create_link_signed(
-        &lock.0,
-        &source_id,
-        &target_id,
-        &relation,
-        app.active_keypair.as_ref().as_ref(),
-    );
-    // v0.6.4-017 — G9 HTTP webhook parity. Fire `memory_link_created`
-    // after db::create_link commits (mirrors mcp.rs:2569). The link
-    // itself does not carry a namespace; we look up the source memory
-    // for the namespace + owner agent_id so the event payload matches
-    // the MCP contract.
-    if create_result.is_ok() {
-        // #2596 sqlite twin of the postgres WARN-on-anchor-failure arm:
-        // do NOT invent `DEFAULT_NAMESPACE` when the source row cannot
-        // be read — that dispatched a webhook into the wrong (or
-        // empty) tenant. Skip dispatch and name the cause, matching
-        // `dispatch_event_postgres`'s `(None, None)` skip.
-        let (link_namespace, link_owner) = match db::get(&lock.0, &source_id) {
-            Ok(Some(m)) => {
-                let owner = m
-                    .metadata
-                    .get("agent_id")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string);
-                (Some(m.namespace), owner)
-            }
-            Ok(None) => {
-                tracing::warn!(
-                    source_id = %source_id,
-                    target_id = %target_id,
-                    relation = %relation,
-                    "link committed but the source-memory anchor lookup returned None — \
-                     memory_link_created will NOT be dispatched for this link (#2596)"
-                );
-                (None, None)
-            }
-            Err(e) => {
-                tracing::warn!(
-                    source_id = %source_id,
-                    target_id = %target_id,
-                    relation = %relation,
-                    error = %e,
-                    "link committed but the source-memory anchor lookup failed — \
-                     memory_link_created will NOT be dispatched for this link (#2596)"
-                );
-                (None, None)
-            }
+        // v0.7 H2 — create & sign link.
+        let attest_level = match db::create_link_signed(
+            &lock.0,
+            &source_id_db,
+            &target_id_db,
+            &relation_db,
+            keypair_db.as_ref().as_ref(),
+        ) {
+            Ok(level) => level,
+            Err(e) => return SqliteLinkDbOutcome::CreateError(e),
         };
-        if let Some(link_namespace) = link_namespace {
-            let details = serde_json::to_value(crate::subscriptions::LinkCreatedEventDetails {
-                target_id: target_id.clone(),
-                relation: relation.clone(),
-            })
-            .ok();
-            crate::subscriptions::dispatch_event_with_details(
-                &lock.0,
-                crate::subscriptions::webhook_events::MEMORY_LINK_CREATED,
-                &source_id,
-                &link_namespace,
-                link_owner.as_deref(),
-                &lock.1,
-                details,
-            );
-        }
-        // #10646 (G-09a) / #3324 — parity with MCP `memory_link` and PG HTTP
-        // `link_signed`: auto-stamp descendants `contaminated` when a
-        // reflection supersedes another reflection, bounded by caller
-        // authority (f1-review F1). Best-effort after the link has committed.
+
+        // v0.6.4-017 / `#10830` (`PERF-P1-3`) — reuse `source_mem` directly
+        // for `memory_link_created` webhook dispatch instead of re-reading.
+        let link_owner = source_mem
+            .metadata
+            .get("agent_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let details = serde_json::to_value(crate::subscriptions::LinkCreatedEventDetails {
+            target_id: target_id_db.clone(),
+            relation: relation_db.clone(),
+        })
+        .ok();
+        crate::subscriptions::dispatch_event_with_details(
+            &lock.0,
+            crate::subscriptions::webhook_events::MEMORY_LINK_CREATED,
+            &source_id_db,
+            &source_mem.namespace,
+            link_owner.as_deref(),
+            &lock.1,
+            details,
+        );
+
+        // #10646 (G-09a) / #3324 — best-effort contamination marker.
         let _ = crate::storage::contamination_marker::stamp_on_reflection_supersedes_sqlite(
             &lock.0,
-            &source_id,
-            &target_id,
-            &relation,
-            crate::storage::StampAuthority::Caller(&caller),
+            &source_id_db,
+            &target_id_db,
+            &relation_db,
+            crate::storage::StampAuthority::Caller(&caller_db),
         );
-    }
-    // #9996 — both endpoint namespaces, read under the lock, admit the
-    // link against each peer's outbound scope.
-    let link_ns = if create_result.is_ok() && app.federation.as_ref().is_some() {
-        crate::handlers::fed_fanout::link_namespaces_sqlite(&lock.0, &source_id, &target_id)
-    } else {
-        crate::federation::outbound_scope::ItemNamespaces::new()
-    };
-    // #10816 — capture target (priority, confidence, expires_at) under the held
-    // lock for the non-breaking bare-`supersedes` advisory warning, gated by
-    // caller visibility so private cross-owner targets never leak metadata.
-    let supersedes_target = if create_result.is_ok()
-        && relation == crate::models::MemoryLinkRelation::Supersedes.as_str()
+
+        // Fetch target once if `supersedes` skipped the up-front check and we
+        // need it for either the advisory warning or federation outbound scope.
+        if target_mem.is_none() && (is_supersedes || fed_enabled) {
+            target_mem = db::get(&lock.0, &target_id_db).ok().flatten();
+        }
+        let mut link_ns = crate::federation::outbound_scope::ItemNamespaces::new();
+        if fed_enabled {
+            link_ns.insert(&source_id_db, &source_mem.namespace);
+            if let Some(ref tgt) = target_mem
+                && tgt.lifecycle_state.is_recall_visible()
+            {
+                link_ns.insert(&target_id_db, &tgt.namespace);
+            }
+        }
+        let supersedes_target = if is_supersedes {
+            target_mem
+                .as_ref()
+                .filter(|m| {
+                    m.lifecycle_state.is_recall_visible()
+                        && (caller_db == sentinels::DAEMON_PRINCIPAL
+                            || crate::visibility::is_readable_on_query(
+                                m,
+                                Some(&caller_db),
+                                Some(&m.namespace),
+                            ))
+                })
+                .map(|m| (m.priority, m.confidence, m.expires_at.clone()))
+        } else {
+            None
+        };
+        SqliteLinkDbOutcome::Created {
+            attest_level,
+            link_ns,
+            source_namespace: source_mem.namespace,
+            supersedes_target,
+        }
+    })
+    .await
     {
-        db::get(&lock.0, &target_id)
-            .ok()
-            .flatten()
-            .filter(|m| {
-                caller == crate::models::sentinels::DAEMON_PRINCIPAL
-                    || crate::visibility::is_readable_on_query(m, Some(&caller), Some(&m.namespace))
-            })
-            .map(|m| (m.priority, m.confidence, m.expires_at))
-    } else {
-        None
+        Ok(o) => o,
+        Err(e) => {
+            tracing::error!(
+                target: crate::handlers::transport::DB_OP_TRACE_TARGET,
+                error = %e,
+                "create_link (sqlite): db_op dispatch failed"
+            );
+            return crate::handlers::errors::handler_error_500(&e);
+        }
     };
-    // Drop DB lock before fanning out — peers POST back to our sync_push
-    // and we'd deadlock on the shared Mutex if we held it.
-    drop(lock);
-    match create_result {
-        Ok(attest_level) => {
+
+    match db_outcome {
+        SqliteLinkDbOutcome::ShortCircuit(resp) => resp,
+        SqliteLinkDbOutcome::Created {
+            attest_level,
+            link_ns,
+            source_namespace,
+            supersedes_target,
+        } => {
             let mut receipt = json!({"linked": true, (field_names::ATTEST_LEVEL): attest_level});
             if let Some((priority, confidence, expires_at)) = supersedes_target {
                 crate::models::MemoryLinkRelation::insert_target_active_warning(
@@ -655,14 +628,7 @@ pub async fn create_link(
                     Utc::now(),
                 );
             }
-            // v0.6.2 (#325): propagate link to peers.
             if app.federation.as_ref().is_some() {
-                // v0.7.0 fix campaign R1-M4 — `validate_link` already
-                // gated `relation` against the closed set; the parse
-                // here cannot fail in practice.
-                // #869 audit (Category B — safe default): same posture
-                // as the postgres branch above; `validate_link` returned
-                // 400 on an unknown relation upstream of this branch.
                 let relation_typed =
                     crate::models::MemoryLinkRelation::from_str(&relation).unwrap_or_default();
                 let link = crate::models::MemoryLink {
@@ -670,25 +636,14 @@ pub async fn create_link(
                     target_id: target_id.clone(),
                     relation: relation_typed,
                     created_at: chrono::Utc::now().to_rfc3339(),
-                    // H3 wire fields are populated by `export_links`
-                    // on the next bulk re-sync; the immediate fanout
-                    // path stays unsigned to avoid a redundant DB
-                    // round-trip just to fish out the freshly-written
-                    // signature row. Receivers will land this as
-                    // `unsigned` until a periodic reconciliation pulls
-                    // the signed row via `export_links`.
                     signature: None,
                     observed_by: None,
                     valid_from: None,
                     valid_until: None,
                     attest_level: None,
-                    // #2215 — the receiver re-stamps the cid mirror from its
-                    // own endpoints; the fanout struct carries none.
                     source_cid: None,
                     target_cid: None,
                 };
-                // #8741 — the one funnel (pre-fix a broadcast `Err` was
-                // warned and answered 201).
                 if let Err(resp) = crate::handlers::fed_fanout::fanout_into(
                     &app,
                     crate::handlers::fed_fanout::FanoutEffect::Link(&link, &link_ns),
@@ -700,39 +655,30 @@ pub async fn create_link(
                 }
             }
             if relation == crate::models::MemoryLinkRelation::Contradicts.as_str() {
-                let guard = app.db.lock().await;
                 let ns = link_ns
                     .get(&source_id)
                     .map(str::to_string)
-                    .or_else(|| {
-                        db::get(&guard.0, &source_id)
-                            .ok()
-                            .flatten()
-                            .map(|m| m.namespace)
-                    })
-                    .unwrap_or_else(|| "default".to_string());
+                    .unwrap_or(source_namespace);
                 if let Some(snap) =
                     crate::swarm_guard::global_guard().record_contradiction(&ns, Some(&source_id))
+                    && let Err(e) =
+                        crate::handlers::transport::db_op(app.db.clone(), move |guard| {
+                            crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(
+                                &guard.0, &snap,
+                            );
+                        })
+                        .await
                 {
-                    crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(&guard.0, &snap);
+                    tracing::warn!(
+                        target: crate::handlers::transport::DB_OP_TRACE_TARGET,
+                        error = %e,
+                        "create_link: swarm_guard trip audit could not be dispatched"
+                    );
                 }
             }
-            // v0.7 H2 — surface attest_level on the wire so callers
-            // can tell signed vs unsigned without re-querying.
             (StatusCode::CREATED, Json(receipt)).into_response()
         }
-        Err(e) => {
-            // v0.7.0 fix-campaign A3 (LINK-PARITY, #690) — map the
-            // two storage-layer refusals to their canonical HTTP
-            // status codes. Cycle refusals are 409 CONFLICT (the
-            // graph state conflicts with the new edge); K9 deny is
-            // 403 FORBIDDEN. Anything else stays 500 — those are
-            // server faults the caller cannot fix by retrying with
-            // different inputs.
-            //
-            // #962 — typed downcast (was: msg.starts_with(PREFIX)).
-            // Display still starts with the canonical prefixes so the
-            // response body shape is byte-identical to v0.7.0 GA.
+        SqliteLinkDbOutcome::CreateError(e) => {
             if let Some(se) = e.downcast_ref::<db::StorageError>() {
                 match se {
                     db::StorageError::LinkReflectionCycle { .. } => {

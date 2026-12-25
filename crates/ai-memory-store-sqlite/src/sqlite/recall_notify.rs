@@ -280,7 +280,7 @@ impl SqliteStore {
                     }
                     _ => None,
                 };
-                let guard = Arc::clone(vi_arc).lock_owned().await;
+                let guard = Arc::clone(vi_arc).read_owned().await;
                 let qe_owned = qe.to_vec();
                 tokio::task::spawn_blocking(move || {
                     guard

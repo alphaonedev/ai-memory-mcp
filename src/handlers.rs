@@ -22,8 +22,8 @@ pub use ai_memory_http::{
     embed_offload, fed_fanout, federation_receive, federation_signing_check, federation_sync_since,
     federation_wire_notes, hook_subscribers, http, identity_binding, inbox_stream, inventory,
     links, memories, memories_query, monitoring, parity, postgres_gate, power, power_consolidation,
-    quarantine, read_pool, recall, record_stop_http, route_1111, routes, share, skills,
-    swarm_rewind_http, system, transport, wire_format,
+    quarantine, read_pool, recall, recall_obs_batcher, record_stop_http, route_1111, routes, share,
+    skills, swarm_rewind_http, system, transport, wire_format,
 };
 pub use ai_memory_http::{
     a2a_http::*, admin::*, admin_role::*, approvals_http::*, archive::*, bulk::*, coordination::*,

@@ -1823,7 +1823,8 @@ impl ai_memory_sal::MemoryStoreCognition for PostgresStore {
         // route through the folded-guarded prune + unfolded-row safety
         // valve.
         let cutoff = chrono::Utc::now() - chrono::Duration::days(ttl_days.max(1));
-        self.recall_observation_prune_guarded(cutoff).await
+        self.recall_observation_prune_guarded(cutoff, Self::RECALL_OBSERVATION_PRUNE_CHUNK_LIMIT)
+            .await
     }
 
     async fn fold_recall_accesses(&self) -> StoreResult<usize> {

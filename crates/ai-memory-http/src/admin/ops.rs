@@ -275,6 +275,13 @@ pub async fn run_gc(State(app): State<AppState>, headers: IdentityHeaders) -> im
         crate::governance::audit::ForensicPayload::new(),
     );
 
+    // `#10830` (`PERF-P1-4`) — flush any buffered async `recall_observations`
+    // before fold-before-gc so recent recalls within the coalesce window never
+    // miss their `#1869` TTL extension on either backend.
+    if let Some(ref queue) = app.recall_obs_queue {
+        queue.flush().await;
+    }
+
     // v0.7.0 Wave-3 Continuation 3 (Phase 17) — postgres-backed daemons
     // route through the SAL trait. Returns the same `{expired_deleted}`
     // envelope so wire shape is backend-blind.

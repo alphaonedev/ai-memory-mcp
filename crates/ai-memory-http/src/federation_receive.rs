@@ -772,7 +772,7 @@ async fn sync_push_write(
         // the rest exactly like the success path, instead of leaving
         // them for the next boot backfill.
         if !counters.hnsw_updates.is_empty() {
-            let mut idx_lock = app.vector_index.lock().await;
+            let mut idx_lock = app.vector_index.write().await;
             if let Some(idx) = idx_lock.as_mut() {
                 // #2167 §3.3 layer 2 — explicit insert-time space gate (see the
                 // success-path loop below): index only claimed == active.
@@ -840,7 +840,7 @@ async fn sync_push_write(
     // has its own mutex and holding both serializes unrelated writers.
     drop(lock);
     if !counters.hnsw_updates.is_empty() {
-        let mut idx_lock = app.vector_index.lock().await;
+        let mut idx_lock = app.vector_index.write().await;
         if let Some(idx) = idx_lock.as_mut() {
             // #2167 §3.3 layer 2 — explicit insert-time space gate: index a
             // federated vector ONLY when its claimed space equals the active

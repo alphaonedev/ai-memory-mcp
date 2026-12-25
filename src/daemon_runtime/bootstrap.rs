@@ -164,7 +164,8 @@ pub(super) struct SqliteBootContext {
 pub(super) struct ComputeBootContext {
     pub(super) tier_config: crate::config::TierConfig,
     pub(super) embedder_arc: Arc<Option<Embedder>>,
-    pub(super) vector_index_state: Arc<Mutex<Option<Box<dyn hnsw::VectorSearchIndex>>>>,
+    pub(super) vector_index_state:
+        Arc<tokio::sync::RwLock<Option<Box<dyn hnsw::VectorSearchIndex>>>>,
     pub(super) llm: Option<crate::llm::OllamaClient>,
     pub(super) db_state: Db,
     pub(super) federation: Option<federation::FederationConfig>,
@@ -583,8 +584,8 @@ pub(super) async fn init_embedder_llm_and_federation(
     // v1.0.0 #1860 — resolved through the backend-selecting funnel
     // (default backend unless the opt-in `vectorlite` feature + env
     // knob select the extension backend; fails closed to default).
-    let vector_index_state: Arc<Mutex<Option<Box<dyn hnsw::VectorSearchIndex>>>> =
-        Arc::new(Mutex::new(embedder.is_some().then(|| {
+    let vector_index_state: Arc<tokio::sync::RwLock<Option<Box<dyn hnsw::VectorSearchIndex>>>> =
+        Arc::new(tokio::sync::RwLock::new(embedder.is_some().then(|| {
             hnsw::boxed_configured_index(
                 index_limits.vector_index_capacity,
                 index_limits.vector_index_hard_fail_at_cap,
@@ -796,6 +797,7 @@ pub(super) async fn wire_store_and_spawn_workers(
     let SqliteBootContext {
         normalized_api_key,
         tls_material,
+        resolved_ttl,
         sqlite_registered_agents,
         deferred_audit_queue,
         deferred_audit_shutdown,
@@ -1305,6 +1307,7 @@ pub(super) async fn wire_store_and_spawn_workers(
 
     let mut app_state = AppState {
         db: db_state.clone(),
+        resolved_ttl: Arc::new(resolved_ttl),
         embedder: embedder_arc,
         vector_index: vector_index_state,
         federation: Arc::new(federation),
@@ -1351,6 +1354,9 @@ pub(super) async fn wire_store_and_spawn_workers(
         // #2984/#2986 — placeholder; the real handle is wired below (and
         // only on a SQLITE-backed daemon — see the spawn site).
         atomise_queue: None,
+        // `#10830` (`PERF-P1-4`) — placeholder; wired below onto
+        // `app_state.runtime.background_tasks` + `shutdown_token`.
+        recall_obs_queue: None,
         // v0.7.0 (issue #518) — resolved recall_scope defaults from
         // `[agents.defaults.recall_scope]`. None preserves v0.6.x
         // recall semantics (no splice on session_default=true).
@@ -1422,6 +1428,31 @@ pub(super) async fn wire_store_and_spawn_workers(
         crate::background::auto_tag_worker::spawn(app_state.clone());
     app_state.auto_tag_queue = Some(auto_tag_tx);
     task_handles.push(auto_tag_handle);
+
+    // `#10830` (`PERF-P1-4`) — spawn the bounded async `recall_observations`
+    // batcher tracked on `app_state.runtime.background_tasks` and cooperatively
+    // flushed on `app_state.runtime.shutdown_token` cancellation.
+    #[cfg(feature = "sal")]
+    let recall_obs_queue = if matches!(storage_backend, crate::handlers::StorageBackend::Postgres) {
+        crate::handlers::recall_obs_batcher::spawn_store(
+            store_handle.clone(),
+            &app_state.runtime.background_tasks,
+            &app_state.runtime.shutdown_token,
+        )
+    } else {
+        crate::handlers::recall_obs_batcher::spawn_sqlite(
+            db_state.clone(),
+            &app_state.runtime.background_tasks,
+            &app_state.runtime.shutdown_token,
+        )
+    };
+    #[cfg(not(feature = "sal"))]
+    let recall_obs_queue = crate::handlers::recall_obs_batcher::spawn_sqlite(
+        db_state.clone(),
+        &app_state.runtime.background_tasks,
+        &app_state.runtime.shutdown_token,
+    );
+    app_state.recall_obs_queue = Some(recall_obs_queue);
 
     // #2984/#2986 — spawn the bounded, SINGLE-CONSUMER auto-atomise
     // worker. SQLITE ONLY: the atomiser is `rusqlite::Connection`-bound,

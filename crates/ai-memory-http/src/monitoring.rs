@@ -320,7 +320,7 @@ pub async fn status(State(app): State<AppState>) -> Response {
                 "checked_at_seconds": app.runtime.fts_integrity.checked_at_unix()},
             "embedder_loaded": app.embedder.as_ref().is_some(),
             "embedder_operation_health": unavailable(3653),
-            "vector_index_loaded": app.vector_index.lock().await.is_some(),
+            "vector_index_loaded": app.vector_index.read().await.is_some(),
             "operation_rates_and_latency": unavailable(3653),
             "disk_wal_backup": unavailable(3656)
         },

@@ -338,6 +338,8 @@ pub mod quarantine;
 /// #1580 — WAL read-pool for the HTTP SQLite read path.
 pub mod read_pool;
 pub mod recall;
+/// `#10830` (`PERF-P1-4`) — bounded async `recall_observations` batcher.
+pub mod recall_obs_batcher;
 pub mod record_stop_http;
 /// v0.7.0 #1111 — 14 missing HTTP routes for the MCP-only tools the
 /// SR-4 three-surface-parity audit flagged. Each handler is a thin

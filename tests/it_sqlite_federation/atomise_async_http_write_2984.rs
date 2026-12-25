@@ -157,8 +157,9 @@ fn build_atomise_router_gated(
     }));
     let mut app_state = AppState {
         db: db.clone(),
+        resolved_ttl: std::sync::Arc::new(ai_memory::config::ResolvedTtl::default()),
         embedder: Arc::new(None),
-        vector_index: Arc::new(AsyncMutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(None),
         // Smart tier so `tier_config.llm_model.is_some()` — the other
         // half of the #2985 curator-presence gate.
@@ -181,6 +182,7 @@ fn build_atomise_router_gated(
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec!["*".to_string()]),

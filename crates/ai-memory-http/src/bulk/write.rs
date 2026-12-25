@@ -289,9 +289,10 @@ async fn bulk_create_write_admitted(
     // #2550 — the projection routes through the SHARED create funnel, so
     // `scope`, `kind_provenance` and every other field resolve exactly as they
     // do on `POST /memories`.
-    // #1911 — `ResolvedTtl` lives in the `app.db` mutex tuple (populated on
-    // BOTH backends); snapshot it ONCE rather than re-locking per row.
-    let resolved_ttl = app.db.lock().await.2.clone();
+    // #1911 / `#10830` (`PERF-P1-2`) — read `ResolvedTtl` directly from
+    // `AppState::resolved_ttl` with zero SQLite mutex acquisition on either
+    // backend.
+    let resolved_ttl = std::sync::Arc::clone(&app.resolved_ttl);
     let mut prepared: Vec<PreparedRow> = Vec::with_capacity(bodies.len());
     for (index, body) in bodies.iter().enumerate() {
         // #3071 — a row already refused by the pre-attestation secret screen

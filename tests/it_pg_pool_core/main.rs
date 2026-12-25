@@ -170,6 +170,8 @@ mod ordering_determinism_2602_2615_pg;
 #[cfg(feature = "sal-postgres")]
 #[allow(clippy::needless_update)]
 mod perf_1579_postgres_backfill_tsv;
+#[cfg(feature = "sal")]
+mod perf_hotpath_w2f_10830;
 #[allow(clippy::missing_panics_doc, clippy::doc_markdown)]
 mod perf_v101_sqlite_obs_store_10731_10733;
 #[allow(clippy::doc_markdown, clippy::missing_panics_doc)]
