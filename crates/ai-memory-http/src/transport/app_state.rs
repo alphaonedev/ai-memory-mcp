@@ -412,6 +412,24 @@ pub fn family_descriptors() -> &'static [(Family, &'static str)] {
 }
 
 impl AppState {
+    /// `#10830` (`SEC-P1-5` + `PERF-P1-1`) — cached lock-free `Arc<RecordStopFlag>`
+    /// for this daemon instance (zero SQLite writer mutex on HTTP reads).
+    #[must_use]
+    pub fn record_stop_flag(
+        &self,
+    ) -> Option<&Arc<crate::signed_events::record_stop_gate::RecordStopFlag>> {
+        self.rule_cache.record_stop_flag()
+    }
+
+    /// `#10830` (`SEC-P1-5` + `PERF-P1-1`) — seed the per-instance lock-free
+    /// `Arc<RecordStopFlag>` once at startup or first check.
+    pub fn set_record_stop_flag(
+        &self,
+        flag: Arc<crate::signed_events::record_stop_gate::RecordStopFlag>,
+    ) {
+        self.rule_cache.set_record_stop_flag(flag);
+    }
+
     /// v0.7.0 B3 — pre-compute the family-descriptor embedding cache.
     /// Iterates the eight descriptors from [`family_descriptors`] and
     /// runs each through the embedder once. Returns an empty vector

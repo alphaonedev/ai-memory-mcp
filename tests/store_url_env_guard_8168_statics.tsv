@@ -777,3 +777,4 @@ tests/it_sqlite_ratchets/bias_displacement_invariants_2_6.rs	M	lock: test-binary
 tests/it_sqlite_ratchets/valid_from_write_surface_2258.rs	ONCE	once: value computed once; no lock is held after init (The HTTP-direct write surface is fail-CLOSED for unsigned writes under the v1.0.0 default (#1985).)
 tests/it_timing_exclusive/g_issue_238_sender_attestation.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-global async mutex so the env-var manipulations in the bypass case don't race the no-bypass cases on ...)
 tests/mobile/harness.rs	ROOT	once: value computed once; no lock is held after init (Resolves the root sandbox directory for the active platform.)
+tests/p5_w2a_pg_live_10830.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serializes env-var mutation for the rollback-check sidecar regression test in this integration binary.)

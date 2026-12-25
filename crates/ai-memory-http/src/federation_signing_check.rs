@@ -393,14 +393,55 @@ fn resolve_peer_verifying_key(
     bundle: &TrustBundle,
     now_unix: i64,
 ) -> Option<VerifyingKey> {
+    resolve_peer_verifying_key_with_posture(
+        headers,
+        peer_id,
+        bundle,
+        now_unix,
+        crate::security_profile::is_asi_hard(),
+    )
+}
+
+/// Posture-parameterized core of [`resolve_peer_verifying_key`] (`#10830`
+/// `STD5-P1-6`): under `asi-hard`, a presented `X-Memory-Cred` that fails
+/// verification (`WrongTrustDomain` / `Expired` / `BadSignature` / malformed /
+/// subject mismatch) fails closed (`None`) instead of falling back to the
+/// legacy `.pub` key.
+pub fn resolve_peer_verifying_key_with_posture(
+    headers: &HeaderMap,
+    peer_id: Option<&str>,
+    bundle: &TrustBundle,
+    now_unix: i64,
+    asi_hard: bool,
+) -> Option<VerifyingKey> {
     // FED-P4-e (§8) — signed-vs-unsigned-ratio SLO: bucket every inbound
     // identity resolution by whether the peer presented a credential at
     // all, independent of trust-bundle state or verify outcome.
-    crate::metrics::record_federation_inbound_cred(headers.contains_key(CREDENTIAL_HEADER));
+    let cred_presented = headers.contains_key(CREDENTIAL_HEADER);
+    crate::metrics::record_federation_inbound_cred(cred_presented);
 
-    if !bundle.is_empty()
-        && let Some(cred_value) = headers.get(CREDENTIAL_HEADER).and_then(|v| v.to_str().ok())
-    {
+    if !bundle.is_empty() && cred_presented {
+        let mut cred_iter = headers.get_all(CREDENTIAL_HEADER).iter();
+        let first_cred = cred_iter.next();
+        if cred_iter.next().is_some() && asi_hard {
+            crate::metrics::record_federation_cred_verify(false);
+            const M_CRED_DUP: &str = "sync: duplicate X-Memory-Cred headers refused fail-closed under asi-hard (#10830 STD5-P1-6)";
+            tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), "{M_CRED_DUP}");
+            return None;
+        }
+        let Some(cred_value) = first_cred.and_then(|v| v.to_str().ok()) else {
+            crate::metrics::record_federation_cred_verify(false);
+            if asi_hard {
+                const M_CRED_NONUTF8: &str = "sync: non-UTF-8 X-Memory-Cred refused fail-closed under asi-hard (no legacy .pub fallback; #10830 STD5-P1-6)";
+                tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), "{M_CRED_NONUTF8}");
+                return None;
+            }
+            return peer_id.and_then(|pid| {
+                crate::governance::audit::load_daemon_verifying_key(pid)
+                    .ok()
+                    .flatten()
+            });
+        };
         // FED-P4 — a hierarchical peer additionally carries its
         // intermediate CA cert(s) in CHAIN_HEADER; absent ⇒ single-level
         // (P2/P3) verify, byte-identical to pre-P4.
@@ -411,7 +452,14 @@ fn resolve_peer_verifying_key(
                 crate::metrics::record_federation_cred_verify(true);
                 return Some(vk);
             }
-            None => crate::metrics::record_federation_cred_verify(false),
+            None => {
+                crate::metrics::record_federation_cred_verify(false);
+                if asi_hard {
+                    const M_CRED_FAIL_CLOSED: &str = "sync: presented X-Memory-Cred failed verification under asi-hard; refusing legacy .pub fallback (#10830 STD5-P1-6)";
+                    tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), "{M_CRED_FAIL_CLOSED}");
+                    return None;
+                }
+            }
         }
     }
     peer_id.and_then(|pid| {

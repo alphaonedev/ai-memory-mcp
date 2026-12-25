@@ -121,6 +121,7 @@ pub async fn create_link(
     let link_namespaces =
         crate::handlers::create::resolve_pre_event_namespaces(&app, &headers, &link_endpoint_ids)
             .await;
+    let guard_namespaces = link_namespaces.clone();
     if let Some(resp) = crate::handlers::create::http_pre_event_gate(
         crate::hooks::HookEvent::PreLink,
         link_namespaces,
@@ -254,6 +255,44 @@ pub async fn create_link(
             return crate::handlers::parity::not_visible_refusal(
                 crate::handlers::parity::RefusedResource::Memory(&target_id),
             );
+        }
+    }
+
+    // `#10830` (`SEC-P1-4`) — SwarmGuard write admission gate on `create_link`
+    // (both Postgres and SQLite) across all endpoint namespaces. Resolve
+    // endpoint namespaces unconditionally whenever SwarmGuard is enabled even
+    // if no PreLink hook was installed (`resolve_pre_event_namespaces` returns
+    // empty when pre-event hooks are off).
+    let link_guard_ns_list: Vec<String> = if crate::swarm_guard::global_guard().config().enabled {
+        let resolved = if guard_namespaces.is_empty() {
+            crate::handlers::create::resolve_memory_namespaces_for_ids(
+                &app,
+                &headers,
+                &[source_id.clone(), target_id.clone()],
+            )
+            .await
+        } else {
+            guard_namespaces
+        };
+        if resolved.is_empty() {
+            vec!["default".to_string()]
+        } else {
+            resolved
+        }
+    } else {
+        Vec::new()
+    };
+    let mut link_probe_guards = Vec::with_capacity(link_guard_ns_list.len());
+    for ns in &link_guard_ns_list {
+        match crate::swarm_guard::global_guard().acquire_write_probe(ns) {
+            Ok(probe) => link_probe_guards.push(probe),
+            Err(snap) => {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(crate::swarm_guard::tripped_http_error_body(&snap)),
+                )
+                    .into_response();
+            }
         }
     }
 
@@ -415,12 +454,29 @@ pub async fn create_link(
                 {
                     return resp;
                 }
+                for probe in &mut link_probe_guards {
+                    probe.disarm();
+                }
+                let mut audited_trips = std::collections::HashSet::new();
+                for ns in &link_guard_ns_list {
+                    if let Some(snap) = crate::swarm_guard::global_guard().record_write(ns, 1)
+                        && audited_trips.insert(snap.namespace.clone())
+                    {
+                        crate::handlers::create::sqlite_stages::emit_swarm_guard_trip_audit(
+                            &app, snap,
+                        )
+                        .await;
+                    }
+                }
                 if link.relation == crate::models::MemoryLinkRelation::Contradicts {
                     let ns = link_ns.get(&link.source_id).unwrap_or("default");
                     if let Some(snap) = crate::swarm_guard::global_guard()
                         .record_contradiction(ns, Some(&link.source_id))
                     {
-                        crate::swarm_guard::emit_trip_audit_pg(&snap);
+                        crate::handlers::create::sqlite_stages::emit_swarm_guard_trip_audit(
+                            &app, snap,
+                        )
+                        .await;
                     }
                 }
                 (StatusCode::CREATED, Json(receipt)).into_response()
@@ -697,6 +753,18 @@ pub async fn create_link(
                 .await
                 {
                     return resp;
+                }
+            }
+            for probe in &mut link_probe_guards {
+                probe.disarm();
+            }
+            let mut audited_trips = std::collections::HashSet::new();
+            for ns in &link_guard_ns_list {
+                if let Some(snap) = crate::swarm_guard::global_guard().record_write(ns, 1)
+                    && audited_trips.insert(snap.namespace.clone())
+                {
+                    crate::handlers::create::sqlite_stages::emit_swarm_guard_trip_audit(&app, snap)
+                        .await;
                 }
             }
             if relation == crate::models::MemoryLinkRelation::Contradicts.as_str() {

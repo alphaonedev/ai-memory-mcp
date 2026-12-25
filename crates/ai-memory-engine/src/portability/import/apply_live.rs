@@ -208,7 +208,17 @@ pub(super) fn apply_memories(
         // rather than refusing is deliberate here (capture-first: an import
         // must not destroy the operator's own archive because a historical
         // row happens to carry a credential).
-        crate::secret_screen::redact_inbound_before_attestation(&mut staged);
+        if let Err(refusal) = crate::secret_screen::redact_inbound_before_attestation(&mut staged) {
+            report.invalid_skipped += 1;
+            report.warnings.push(format!(
+                "memory {} skipped: secret screen residual refusal: {refusal}",
+                staged.id
+            ));
+            const M_IMP_SCREEN: &str =
+                "bundle memory skipped: secret screen residual refusal (#10830 SEC-P1-1)";
+            tracing::warn!(target: IMPORT_TRACE_TARGET, memory_id = %staged.id, refusal = %refusal, "{M_IMP_SCREEN}");
+            continue;
+        }
         // ── Pre-ship 3x7 HIGH-1 — NEVER trust wire attestation. ──
         // Bundles are UNAUTHENTICATED input (this module's own threat
         // model), yet pre-fix the wire-supplied `metadata.attest_level` /

@@ -277,7 +277,11 @@ pub fn attest_inbound_pull_memory_with_policy(
         .get(crate::META_KEY_AGENT_ID)
         .and_then(serde_json::Value::as_str)
         .map(str::to_string);
-    crate::receive_auth::redact_inbound_before_attestation(mem);
+    if let Err(refusal) = crate::receive_auth::redact_inbound_before_attestation(mem) {
+        const M_PULL_SCREEN: &str = "federation pull: inbound memory refused by secret screen residual check (#10830 SEC-P1-1); skipping row";
+        tracing::warn!(target: ATTESTATION_TRACE_TARGET, memory_id = %mem.id, refusal = %refusal, "{M_PULL_SCREEN}");
+        return false;
+    }
     let Some(claimed_author) = original_claim else {
         if require_write_sig {
             const M_NO_AUTHOR: &str = "federation pull: author-less inbound memory refused under AI_MEMORY_FED_REQUIRE_WRITE_SIG=1 (#10646 G-04); skipping row";
@@ -335,10 +339,18 @@ pub fn attest_inbound_pull_memory_with_policy(
 
 /// Apply every signed-field mutation required at the federation pull boundary
 /// before a caller resolves timestamped key history.
-pub fn sanitize_inbound_pull_memory(mem: &mut Memory) {
+///
+/// # Errors
+///
+/// Propagates [`crate::secret_screen::ResidualRefusal`] fail-closed if the
+/// inbound memory cannot be safely screened (`#10830` `SEC-P1-1`).
+pub fn sanitize_inbound_pull_memory(
+    mem: &mut Memory,
+) -> Result<(), crate::secret_screen::ResidualRefusal> {
     strip_federated_pubkey_binding_or_warn(mem);
     normalise_inbound_node_local_overlay_or_warn(mem);
-    crate::receive_auth::redact_inbound_before_attestation(mem);
+    crate::receive_auth::redact_inbound_before_attestation(mem)?;
+    Ok(())
 }
 
 /// Boids item 3 R2.3 (#3266, ruling tmux-22) — receive-gate normalisation of a

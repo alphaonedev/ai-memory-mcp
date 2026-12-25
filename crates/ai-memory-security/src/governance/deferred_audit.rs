@@ -95,11 +95,11 @@ pub use self::sink::{
     AppendOutcome, DbOpener, DeferredAuditSink, SqliteSignedEventsSink, dlq_size,
 };
 use self::spool_fs::journal_spool_dir;
+use self::types::shown;
 pub use self::types::{
     AUDIT_ADMISSION_FAILED, DeferredAuditEvent, DeferredAuditMetrics, DrainError, DrainFlushError,
-    DrainTerminalState, GOVERNANCE_REFUSAL_EVENT_TYPE,
+    DrainTerminalState, GOVERNANCE_REFUSAL_EVENT_TYPE, SUPERVISOR_MAX_RETRIES,
 };
-use self::types::{SUPERVISOR_MAX_RETRIES, shown};
 use crate::signed_events::payload_hash;
 use std::collections::HashMap;
 use tokio::sync::oneshot;

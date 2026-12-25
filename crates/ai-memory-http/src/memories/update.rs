@@ -21,7 +21,7 @@ use crate::handlers::AppState;
 #[cfg(feature = "sal")]
 use crate::handlers::StorageBackend;
 
-use super::helpers::{parse_if_match_version, regenerate_embedding};
+use super::helpers::{UpdateSwarmGuardProbes, parse_if_match_version, regenerate_embedding};
 #[cfg(feature = "sal")]
 use super::helpers::{parse_pg_conflict_stored_version, pg_reembed_after_update};
 
@@ -207,6 +207,17 @@ async fn update_memory_write(
             eff_sha,
             next_ver,
         );
+        // `#10830` (`SEC-P1-4`) — SwarmGuard gate before `charge_update_growth`
+        // covering both existing and target namespaces.
+        let pg_guard = match UpdateSwarmGuardProbes::acquire(
+            existing_for_quota.as_ref().map(|m| m.namespace.as_str()),
+            patch.namespace.as_deref(),
+            patch.title.as_deref(),
+            patch.content.as_deref(),
+        ) {
+            Ok(guard) => guard,
+            Err(resp) => return resp,
+        };
         let quota_charge: Option<(String, String, i64)> = match existing_for_quota.as_ref() {
             Some(existing) => {
                 let owner = existing
@@ -294,6 +305,7 @@ async fn update_memory_write(
         };
         return match update_result {
             Ok(()) => {
+                pg_guard.commit(&app).await;
                 // Re-fetch through the trait so the response payload
                 // mirrors the legacy SQLite path's "return the updated
                 // row" wire shape.
@@ -567,6 +579,17 @@ async fn update_memory_write(
         eff_sha,
         next_ver,
     );
+    // `#10830` (`SEC-P1-4`) — SwarmGuard gate before `charge_update_growth`
+    // covering both existing and target namespaces.
+    let sq_guard = match UpdateSwarmGuardProbes::acquire(
+        existing_for_authz.as_ref().map(|m| m.namespace.as_str()),
+        body.namespace.as_deref(),
+        body.title.as_deref(),
+        body.content.as_deref(),
+    ) {
+        Ok(guard) => guard,
+        Err(resp) => return resp,
+    };
     // FBL-12 (v1.0.0 pre-ship 3x7) — charge the storage-byte GROWTH of
     // this in-place update against the row OWNER's per-namespace storage
     // cap BEFORE the write lands. Pre-fix the update funnels (this HTTP
@@ -695,6 +718,7 @@ async fn update_memory_write(
             // Drop the DB lock before fanning out — peers POST back to
             // our sync_push so we'd deadlock if we held it.
             drop(lock_opt);
+            sq_guard.commit(&app).await;
             // v0.6.0.1: fan out the mutation to peers so remote readers
             // see the update, not the pre-update row. insert_if_newer on
             // peers sees a newer updated_at and applies.

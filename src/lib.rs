@@ -1235,6 +1235,7 @@ pub fn build_router_with_timeout(
     request_timeout: std::time::Duration,
 ) -> axum::Router {
     crate::write_events::ensure_store_notify_hooks_installed();
+    handlers::record_stop_http::init_app_record_stop_flag(&app_state);
     let monitoring_state = handlers::monitoring::AccessState::new(api_key_state.clone());
     use axum::{
         extract::DefaultBodyLimit,
@@ -1683,6 +1684,13 @@ pub fn build_router_with_timeout(
             handlers::routes::MEMORY_CHECK_AGENT_ACTION,
             post(handlers::route_1111::handle_check_agent_action_http),
         )
+        // #10830 (`SEC-P1-5` + `PERF-P1-1`) — central read-freeze middleware
+        // enforcing `freeze_reads = true` across ALL non-exempt HTTP routes
+        // using the lock-free `Arc<RecordStopFlag>` on `AppState`.
+        .layer(axum::middleware::from_fn_with_state(
+            app_state.clone(),
+            handlers::record_stop_http::record_stop_read_freeze_layer,
+        ))
         // v1.0.0 #3549 — THE HTTP caller-authority chokepoint. Composed
         // textually BEFORE (= tower-INSIDE) `api_key_auth`, so it runs
         // AFTER transport auth has bound `X-Agent-Id` to an enrolled

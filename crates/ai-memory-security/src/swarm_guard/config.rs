@@ -89,35 +89,70 @@ impl SwarmGuardConfig {
     /// Build configuration from environment variables layered over [`Self::default`].
     #[must_use]
     pub fn from_env() -> Self {
-        let mut cfg = Self::default();
-        if let Ok(v) = std::env::var(ENV_ENABLED) {
+        Self::resolve(None, crate::security_profile::is_asi_hard())
+    }
+
+    /// Resolve configuration with strict `env > TOML > posture` precedence
+    /// (`#10830` `STD5-P1-8`):
+    /// 1. Base posture default: [`Self::enterprise_defaults`] when `asi_hard`
+    ///    is `true`, else [`Self::default`].
+    /// 2. Optional `[swarm_guard]` TOML block overlays the base.
+    /// 3. Any set `AI_MEMORY_SWARM_GUARD_*` environment variable overrides
+    ///    TOML (so `[swarm_guard]` can never clobber
+    ///    `AI_MEMORY_SWARM_GUARD_ENABLED=1`).
+    #[must_use]
+    pub fn resolve(toml_cfg: Option<&Self>, asi_hard: bool) -> Self {
+        Self::resolve_with_env(toml_cfg, asi_hard, |k| {
+            crate::effective_policy::EffectivePolicy::with_current(|p| {
+                p.effective_env(k).map(str::to_owned)
+            })
+            .unwrap_or_else(|| std::env::var(k).ok())
+        })
+    }
+
+    /// Pure env-injected twin of [`Self::resolve`] (zero `std::env` mutation
+    /// in unit tests).
+    #[must_use]
+    pub fn resolve_with_env(
+        toml_cfg: Option<&Self>,
+        asi_hard: bool,
+        get_env: impl Fn(&str) -> Option<String>,
+    ) -> Self {
+        let mut cfg = toml_cfg.cloned().unwrap_or_else(|| {
+            if asi_hard {
+                Self::enterprise_defaults()
+            } else {
+                Self::default()
+            }
+        });
+        if let Some(v) = get_env(ENV_ENABLED) {
             cfg.enabled = matches!(
                 v.trim().to_ascii_lowercase().as_str(),
                 "1" | "true" | "yes" | "on"
             );
         }
-        if let Some(v) = parse_u64_env(std::env::var(ENV_WINDOW_SECS)) {
+        if let Some(v) = parse_u64_opt(get_env(ENV_WINDOW_SECS)) {
             cfg.window_secs = v.max(1);
         }
-        if let Some(v) = parse_usize_env(std::env::var(ENV_MAX_WRITES)) {
+        if let Some(v) = parse_usize_opt(get_env(ENV_MAX_WRITES)) {
             cfg.max_writes_per_window = v.max(1);
         }
-        if let Some(v) = parse_usize_env(std::env::var(ENV_MAX_RECALLS_PER_MEMORY)) {
+        if let Some(v) = parse_usize_opt(get_env(ENV_MAX_RECALLS_PER_MEMORY)) {
             cfg.max_recalls_per_memory_window = v.max(1);
         }
-        if let Some(v) = parse_usize_env(std::env::var(ENV_MAX_DISTINCT_READERS)) {
+        if let Some(v) = parse_usize_opt(get_env(ENV_MAX_DISTINCT_READERS)) {
             cfg.max_distinct_readers_burst = v.max(1);
         }
-        if let Some(v) = parse_usize_env(std::env::var(ENV_MAX_CONTRADICTIONS)) {
+        if let Some(v) = parse_usize_opt(get_env(ENV_MAX_CONTRADICTIONS)) {
             cfg.max_contradictions_per_window = v.max(1);
         }
-        if let Some(v) = parse_u64_env(std::env::var(ENV_MAX_TOKENS)) {
+        if let Some(v) = parse_u64_opt(get_env(ENV_MAX_TOKENS)) {
             cfg.max_tokens_per_window = v.max(1);
         }
-        if let Some(v) = parse_u64_env(std::env::var(ENV_COOLDOWN_SECS)) {
+        if let Some(v) = parse_u64_opt(get_env(ENV_COOLDOWN_SECS)) {
             cfg.cooldown_secs = v;
         }
-        if let Ok(v) = std::env::var(ENV_AUTO_RECORD_STOP) {
+        if let Some(v) = get_env(ENV_AUTO_RECORD_STOP) {
             cfg.auto_record_stop = matches!(
                 v.trim().to_ascii_lowercase().as_str(),
                 "1" | "true" | "yes" | "on"
@@ -127,12 +162,12 @@ impl SwarmGuardConfig {
     }
 }
 
-fn parse_u64_env(raw: Result<String, std::env::VarError>) -> Option<u64> {
-    raw.ok()?.trim().parse::<u64>().ok()
+fn parse_u64_opt(raw: Option<String>) -> Option<u64> {
+    raw?.trim().parse::<u64>().ok()
 }
 
-fn parse_usize_env(raw: Result<String, std::env::VarError>) -> Option<usize> {
-    raw.ok()?.trim().parse::<usize>().ok()
+fn parse_usize_opt(raw: Option<String>) -> Option<usize> {
+    raw?.trim().parse::<usize>().ok()
 }
 
 /// Specific anomaly sensor that tripped the circuit breaker.
@@ -157,6 +192,9 @@ pub enum TripReason {
     },
     /// Contradiction storm exceeded `max_contradictions_per_window`.
     ContradictionStorm { count: usize, limit: usize },
+    /// Tracked namespace table is saturated with active (`Tripped`/`HalfOpen`)
+    /// entries and cannot safely track a new namespace (`#10830` `SEC-P1-4`).
+    NamespaceCapacityExhausted { tracked: usize, limit: usize },
 }
 
 impl TripReason {
@@ -169,6 +207,7 @@ impl TripReason {
             Self::RecallFanout { .. } => "recall_fanout",
             Self::MonocultureConvergence { .. } => "monoculture_convergence",
             Self::ContradictionStorm { .. } => "contradiction_storm",
+            Self::NamespaceCapacityExhausted { .. } => "namespace_capacity_exhausted",
         }
     }
 }

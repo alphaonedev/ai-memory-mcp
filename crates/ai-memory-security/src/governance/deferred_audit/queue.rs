@@ -354,6 +354,17 @@ pub struct DeferredAuditShutdown {
 }
 
 impl DeferredAuditShutdown {
+    /// Construct a shutdown handle from an external receiver-owned async
+    /// drainer task (used by the PostgreSQL deferred-audit drainer, `#10830`
+    /// `STD5-P1-1`).
+    #[must_use]
+    pub fn from_parts(
+        close: Option<oneshot::Sender<()>>,
+        supervisor: JoinHandle<std::result::Result<(), DrainError>>,
+    ) -> Self {
+        Self { close, supervisor }
+    }
+
     /// Close receiver admission, drain the accepted prefix, and await the
     /// supervisor. Late journal-backed submissions fail closed and remain in
     /// the spool for boot recovery.

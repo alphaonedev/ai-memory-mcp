@@ -192,9 +192,9 @@ impl RecordStopFlag {
     }
 
     /// The refusal descriptor `(issued_by, scope)` when caller reads are
-    /// frozen (#10646 `G-02`), else `None`.
+    /// frozen (#10646 `G-02` / `#10830` `SEC-P1-5` + `PERF-P1-1`), else `None`.
     #[must_use]
-    pub(crate) fn read_freeze_refusal(&self) -> Option<(String, String)> {
+    pub fn read_freeze_refusal(&self) -> Option<(String, String)> {
         if self.is_stopped() && self.is_reads_frozen() {
             let meta = self.lock_meta();
             let scope = if meta.scope.is_empty() {

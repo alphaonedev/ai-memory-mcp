@@ -45,10 +45,11 @@ mod embed;
 mod postgres_stages;
 mod pre_event;
 mod projection;
-mod sqlite_stages;
+pub(crate) mod sqlite_stages;
 
 pub(crate) use pre_event::{
-    http_pre_event_gate, http_pre_governance_decision_gate, resolve_pre_event_namespaces,
+    http_pre_event_gate, http_pre_governance_decision_gate, resolve_memory_namespaces_for_ids,
+    resolve_pre_event_namespaces,
 };
 pub(crate) use projection::{
     CreateFieldError, METADATA_AGENT_ID_MISMATCH, build_create_memory, resolve_create_caller,

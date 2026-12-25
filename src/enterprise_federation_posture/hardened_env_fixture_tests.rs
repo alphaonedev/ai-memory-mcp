@@ -52,6 +52,9 @@ pub(super) const FED_ENV_VARS: &[&str] = &[
     AppConfig::ENV_PERMISSIONS_MODE,
     crate::models::security_floor_flags::ENV_GOVERNANCE_FAIL_OPEN,
     crate::federation::identity::trust_bundle::TRUST_DOMAIN_ENV,
+    crate::federation::identity::trust_bundle::TRUST_BUNDLE_DIR_ENV,
+    crate::tls::FED_CERT_PEER_BINDING_MAP_ENV,
+    crate::swarm_guard::ENV_ENABLED,
     crate::federation::shared_source::PEERS_ENV,
     crate::federation::outbound_scope::OUTBOUND_SCOPE_ENV,
     crate::tls::FED_PEER_FINGERPRINTS_ENV,
@@ -152,6 +155,10 @@ pub(crate) use lock::EnvLockGuard;
 struct HardenedParts {
     /// Held only so the fingerprints file outlives the fixture's assertions.
     _fp_file: tempfile::NamedTempFile,
+    /// Held only so the cert-peer binding map file outlives the fixture (#10830 STD5-P1-7).
+    _binding_map_file: tempfile::NamedTempFile,
+    /// Held only so the trust-bundle dir outlives the fixture (#10830 STD5-P1-6).
+    _trust_bundle_dir: tempfile::TempDir,
     key_dir: tempfile::TempDir,
 }
 
@@ -213,6 +220,19 @@ impl<'lock> PostureEnv<'lock> {
         let fp_file = tempfile::NamedTempFile::new().expect("fingerprints file");
         std::fs::write(fp_file.path(), crate::tls::pin_file_cases::valid_pin_line())
             .expect("write fingerprints");
+        let binding_map_file = tempfile::NamedTempFile::new().expect("binding map file");
+        std::fs::write(
+            binding_map_file.path(),
+            format!("{} peer-1\n", "aa".repeat(32)),
+        )
+        .expect("write binding map");
+        let trust_bundle_dir = crate::identity::test_key_dir::private_tempdir();
+        let issuer_sk = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+        std::fs::write(
+            trust_bundle_dir.path().join("root-ca.pub"),
+            issuer_sk.verifying_key().to_bytes(),
+        )
+        .expect("write trust bundle issuer pubkey");
         // Owner-only from creation (`tempfile::Builder` mode 0700), so the
         // #3198 key-directory check passes under umask 022 and 0002 alike.
         let key_dir = crate::identity::test_key_dir::private_tempdir();
@@ -222,10 +242,28 @@ impl<'lock> PostureEnv<'lock> {
             key_dir.path(),
         ); // #10086 check #23
         let fp_path = fp_file.path().to_str().expect("utf-8 temp path").to_owned();
-        let settings: [(&str, &std::ffi::OsStr); 10] = [
+        let binding_map_path = binding_map_file
+            .path()
+            .to_str()
+            .expect("utf-8 temp path")
+            .to_owned();
+        let trust_bundle_path = trust_bundle_dir
+            .path()
+            .to_str()
+            .expect("utf-8 temp path")
+            .to_owned();
+        let settings: [(&str, &std::ffi::OsStr); 12] = [
             (
                 crate::federation::identity::trust_bundle::TRUST_DOMAIN_ENV,
                 "test-fleet".as_ref(),
+            ),
+            (
+                crate::federation::identity::trust_bundle::TRUST_BUNDLE_DIR_ENV,
+                trust_bundle_path.as_ref(),
+            ),
+            (
+                crate::tls::FED_CERT_PEER_BINDING_MAP_ENV,
+                binding_map_path.as_ref(),
             ),
             (
                 crate::federation::shared_source::PEERS_ENV,
@@ -262,6 +300,8 @@ impl<'lock> PostureEnv<'lock> {
         }
         env.hardened = Some(HardenedParts {
             _fp_file: fp_file,
+            _binding_map_file: binding_map_file,
+            _trust_bundle_dir: trust_bundle_dir,
             key_dir,
         });
         // #2954 check #19 — a process-wide daemon audit signing key, so the
@@ -553,6 +593,64 @@ mod tests {
         ),
         ("AI_MEMORY_REQUIRE_FORENSIC_SINK", Expect::Redundant(10131)),
         ("AI_MEMORY_MTLS_AGENT_BINDING", Expect::Redundant(10131)),
+        // #10830 (STD5-P1-5/6/7) — newly pinned escape hatches + trust bundle + cert-peer map.
+        (
+            "AI_MEMORY_FED_TRUST_BODY_AGENT_ID",
+            Expect::DefaultStrict {
+                weak: "1",
+                rows: &[PINS_ROW, "AI_MEMORY_FED_TRUST_BODY_AGENT_ID"],
+            },
+        ),
+        (
+            "AI_MEMORY_FED_SYNC_TRUST_PEER",
+            Expect::DefaultStrict {
+                weak: "1",
+                rows: &[PINS_ROW, "AI_MEMORY_FED_SYNC_TRUST_PEER"],
+            },
+        ),
+        (
+            "AI_MEMORY_PASSPHRASE_FILE_ALLOW_LAX_PERMS",
+            Expect::DefaultStrict {
+                weak: "1",
+                rows: &[PINS_ROW],
+            },
+        ),
+        (
+            "AI_MEMORY_CAPABILITY_FILE_ALLOW_LAX_PERMS",
+            Expect::DefaultStrict {
+                weak: "1",
+                rows: &[PINS_ROW],
+            },
+        ),
+        (
+            "AI_MEMORY_ALLOW_LINEAGE_REGRESSION",
+            Expect::DefaultStrict {
+                weak: "1",
+                rows: &[PINS_ROW],
+            },
+        ),
+        (
+            "AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL",
+            Expect::DefaultStrict {
+                weak: "1",
+                rows: &[PINS_ROW],
+            },
+        ),
+        (
+            "AI_MEMORY_ALLOW_LOOPBACK_WEBHOOKS",
+            Expect::DefaultStrict {
+                weak: "1",
+                rows: &[PINS_ROW],
+            },
+        ),
+        (
+            "AI_MEMORY_FED_TRUST_BUNDLE_DIR",
+            Expect::Rows(&["AI_MEMORY_FED_TRUST_DOMAIN"]),
+        ),
+        (
+            "AI_MEMORY_FED_CERT_PEER_BINDING_MAP",
+            Expect::Rows(&["AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT"]),
+        ),
         // Row 20 also counts the on-disk operator key (`enrolled_approver_keys`).
         (
             "AI_MEMORY_APPROVER_PUBKEYS",
@@ -584,10 +682,10 @@ mod tests {
             .collect()
     }
 
-    /// Rows of [`KNOB_TABLE`], written out (9 load-bearing by removal, 5
+    /// Rows of [`KNOB_TABLE`], written out (11 load-bearing by removal, 12
     /// default-strict, 1 shadowed, 26 redundant, 1 sqlcipher): never computed
     /// from the fixture.
-    const KNOB_TABLE_ROWS: usize = 43;
+    const KNOB_TABLE_ROWS: usize = 52;
 
     fn table_names(table: &[(&'static str, Expect)]) -> Vec<&'static str> {
         table.iter().map(|(n, _)| *n).collect()
@@ -769,12 +867,14 @@ mod tests {
             }
         }
         // Profile, key dir, synchronous, trust domain, quorum peers, outbound
-        // scope (#9996), peer fingerprints, peer attestation, boot-refusal env
-        // and append-only (10 by removal), the 5 default-strict knobs proven by
-        // a weak value and the approver keys proven with the operator key
-        // removed (6, N4 of #10124), plus encrypt-at-rest on a sqlcipher build:
-        // a knob that stops mattering must be noticed.
-        let expected_load_bearing = 10 + 6 + usize::from(sqlcipher);
+        // scope (#9996), peer fingerprints, peer attestation, boot-refusal env,
+        // append-only, trust bundle dir (#10830 STD5-P1-6), and cert-peer
+        // binding map (#10830 STD5-P1-7) (12 by removal), the 12 default-strict
+        // knobs proven by a weak value (5 prior + 7 #10830 STD5-P1-5 escape
+        // hatches) and the approver keys proven with the operator key removed
+        // (13, N4 of #10124), plus encrypt-at-rest on a sqlcipher build: a knob
+        // that stops mattering must be noticed.
+        let expected_load_bearing = 12 + 13 + usize::from(sqlcipher);
         assert_eq!(load_bearing, expected_load_bearing);
     }
 

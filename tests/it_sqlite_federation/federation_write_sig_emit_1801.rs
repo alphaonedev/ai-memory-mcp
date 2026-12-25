@@ -129,7 +129,8 @@ fn receive_redacts_before_attestation_so_raw_signed_secret_lands_claimed_2340() 
     attest::persist_write_signature(&mut mem, &sig);
 
     // Receiver (#2340): redact to the persisted form BEFORE attestation.
-    let mutated = ai_memory::federation::receive_auth::redact_inbound_before_attestation(&mut mem);
+    let mutated = ai_memory::federation::receive_auth::redact_inbound_before_attestation(&mut mem)
+        .expect("secret must redact cleanly without residual");
     assert!(mutated, "the raw secret must mutate the signed surface");
     assert!(
         !mem.content.contains(SECRET_TOKEN),
@@ -173,7 +174,8 @@ fn receive_helper_is_noop_for_redact_before_sign_traffic_2340() {
     let sig = attest::sign_memory_write(&kp, &mem, author).unwrap();
     attest::persist_write_signature(&mut mem, &sig);
 
-    let mutated = ai_memory::federation::receive_auth::redact_inbound_before_attestation(&mut mem);
+    let mutated = ai_memory::federation::receive_auth::redact_inbound_before_attestation(&mut mem)
+        .expect("secret must redact cleanly without residual");
     assert!(
         !mutated,
         "pre-redacted signed bytes must pass the receive screen unchanged"

@@ -2057,7 +2057,7 @@ shortcuts so a fleet operator does not audit each knob by hand:
 
 **`AI_MEMORY_SECURITY_PROFILE=asi-hard` — the NO-DISABLE hardened
 posture.** One named knob pins the fail-closed security floor: at boot
-the profile PINS **32** security env knobs to their hard value (SSOT)
+the profile PINS **39** security env knobs to their hard value (SSOT)
 `src/security_profile.rs::KNOBS`; the copy-deployable template is
 [`deploy/asi-hard.env`](deploy/asi-hard.env), pinned by
 `tests/deploy_templates.rs`) and **refuses to boot** if an operator set
@@ -2072,11 +2072,12 @@ attestation / audit-chain / durability / network-access-control floor —
 `AI_MEMORY_FED_REQUIRE_SERVER_VERIFY` (the first network access-control
 pin, #2448 — `--insecure-skip-server-verify` is refused), and
 `AI_MEMORY_DB_SYNCHRONOUS=FULL` (power-loss durability), plus the
-remaining `asi-hard` pins in `src/security_profile.rs::KNOBS` (**32**
+remaining `asi-hard` pins in `src/security_profile.rs::KNOBS` (**39**
 knobs total, including `#3033` outer transport gates, `#3113`
 schema-integrity pin, `#3124`/`#3168`/`#3201`/`#3813` enforcement/lax-perms
-pins, `AI_MEMORY_REQUIRE_FORENSIC_SINK=1`, and
-`AI_MEMORY_MTLS_AGENT_BINDING=enforce`). **Permissive-shaped pins
+pins, `AI_MEMORY_REQUIRE_FORENSIC_SINK=1`,
+`AI_MEMORY_MTLS_AGENT_BINDING=enforce`, and the seven `#10830` `STD5-P1-5`
+escape-hatch pins). **Permissive-shaped pins
 whose hard floor is the INVERSE (must be unset / non-truthy)** include
 `AI_MEMORY_ALLOW_SCHEMA_AHEAD` (the #2445 schema-downgrade hatch — an older
 binary may not open/write a newer DB) and
@@ -2093,7 +2094,7 @@ template).
 certified gate.** The certified enterprise-federation configuration is
 verified by **25** posture checks (SSOT
 `src/enterprise_federation_posture.rs`, `ENTERPRISE_FEDERATION_CHECK_COUNT`):
-asi-hard engaged + all 32 pins at floor, peer enrollment required, `X-Memory-Sig`
+asi-hard engaged + all 39 pins at floor, peer enrollment required, `X-Memory-Sig`
 + nonce enforced, inbound-write namespace confinement, governance
 `permissions=enforce` + fail-closed, a scoped trust domain, peer
 cert-fingerprint pinning, per-peer attestation with **no `**` allow-all

@@ -307,7 +307,10 @@ pub(super) async fn execute_postgres_recall(
                     let tok = crate::swarm_guard::estimate_tokens(m.title.len() + m.content.len());
                     if let Some(snap) = sg.record_recall(&m.namespace, &m.id, caller_principal, tok)
                     {
-                        crate::swarm_guard::emit_trip_audit_pg(&snap);
+                        crate::handlers::create::sqlite_stages::emit_swarm_guard_trip_audit(
+                            app, snap,
+                        )
+                        .await;
                     }
                 }
             }

@@ -560,13 +560,58 @@ pub fn resolve_trusted_verifying_key(signer_key_id: &str) -> Option<VerifyingKey
         .next()
 }
 
-/// Load the local node's already-enrolled Ed25519 signing key from the default
-/// key directory. Never auto-generates an unenrolled keypair on the fly so
-/// callers fail closed when no signing key is provisioned (`#10830` `SEC-P0-1`).
+/// Load the local node's already-provisioned Ed25519 signing key from the
+/// default key directory via [`crate::identity::keypair::ensure_and_load_label_keypair_in`].
+///
+/// Fail-closed (`#10830` `SEC-P0-1` + `SEC-P1-6`):
+/// - Never auto-generates an unenrolled keypair when neither `.pub` nor `.priv`
+///   is provisioned.
+/// - Never overwrites an existing `<node_id>.priv` on any load/permission/parse
+///   error (delegates to `ensure_and_load_label_keypair_in` when key material
+///   is present, repairing a missing `.pub` from an intact `.priv` and refusing
+///   corrupt/public-only/revoked keys).
 #[must_use]
 pub fn load_local_signing_key(node_id: &str) -> Option<SigningKey> {
-    let dir = crate::identity::keypair::default_key_dir().ok()?;
-    crate::identity::keypair::load(node_id, &dir).ok()?.private
+    load_local_signing_key_in(
+        crate::identity::keypair::default_key_dir(),
+        node_id,
+        crate::security_profile::is_asi_hard(),
+    )
+}
+
+/// Directory-parameterized twin of [`load_local_signing_key`] (`#10830` `SEC-P1-6`).
+#[must_use]
+pub fn load_local_signing_key_in(
+    dir: anyhow::Result<std::path::PathBuf>,
+    node_id: &str,
+    asi_hard: bool,
+) -> Option<SigningKey> {
+    let dir = match dir {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = crate::identity::keypair::ensure_and_load_label_keypair_in(
+                Err(e),
+                node_id,
+                asi_hard,
+            );
+            return None;
+        }
+    };
+    if !crate::identity::keypair::key_material_present(node_id, &dir) {
+        const M_NO_KEY: &str = "fleet control signing key is not provisioned; refusing to auto-generate an unenrolled keypair (#10830 SEC-P0-1/SEC-P1-6)";
+        tracing::warn!(node_id = %node_id, "{M_NO_KEY}");
+        return None;
+    }
+    if crate::identity::keypair::is_active_pubkey_revoked_in(node_id, &dir) {
+        const M_REVOKED_KEY: &str =
+            "fleet control signing key is revoked; refusing to sign (#10830 SEC-P1-6)";
+        tracing::warn!(node_id = %node_id, "{M_REVOKED_KEY}");
+        return None;
+    }
+    let (kp, _outcome) =
+        crate::identity::keypair::ensure_and_load_label_keypair_in(Ok(dir), node_id, asi_hard)
+            .ok()?;
+    kp?.private
 }
 
 fn check_peer_binding(

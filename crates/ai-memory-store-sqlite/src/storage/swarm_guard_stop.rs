@@ -5,7 +5,7 @@
 //! signed `swarm.circuit_breaker.tripped` audit row and optionally actuates
 //! `storage::record_stop::actuate_sqlite` without an L1 -> L3 upward edge.
 
-use crate::swarm_guard::{TripSnapshot, emit_trip_audit_sqlite_with};
+use crate::swarm_guard::{SWARM_GUARD_ACTOR_ID, TripSnapshot, emit_trip_audit_sqlite_with};
 
 /// Append a signed `swarm.circuit_breaker.tripped` audit event to SQLite
 /// `signed_events` and engage `record_stop` when `snap.auto_record_stop` is set
@@ -15,7 +15,7 @@ pub fn emit_trip_audit_sqlite(conn: &rusqlite::Connection, snap: &TripSnapshot) 
         crate::storage::record_stop::actuate_sqlite(
             c,
             true,
-            "system:swarm-guard",
+            SWARM_GUARD_ACTOR_ID,
             crate::models::record_stop_consts::SCOPE_RECORD_PLANE,
         )
         .map(|_| ())

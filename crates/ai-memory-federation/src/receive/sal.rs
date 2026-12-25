@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use super::helpers::{
     catchup_admit_row, catchup_memory_namespace_authorized, catchup_page_limit,
-    catchup_probe_existing_ns_sqlite, catchup_refuse, catchup_take_ns_probe,
-    fetch_catchup_envelope, log_catchup_contact_stamp_failed,
+    catchup_probe_existing_ns_sqlite, catchup_refuse, catchup_sanitize_or_refuse_memory,
+    catchup_take_ns_probe, fetch_catchup_envelope, log_catchup_contact_stamp_failed,
     log_catchup_sync_state_observe_failed, log_catchup_unparseable_memory, log_catchup_window,
     record_catchup_namespace_refusal, sign_catchup_get, sync_since_url,
 };
@@ -261,7 +261,16 @@ pub async fn catchup_once_with_store(
                 // #8788 — a *delivered* attest refusal is recorded and settled
                 // (WARN + counter + outcome), never a silent skip and never a
                 // halt of every later row.
-                crate::inbound_attest::sanitize_inbound_pull_memory(&mut mem);
+                if !catchup_sanitize_or_refuse_memory(
+                    &mut mem,
+                    &mut tracker,
+                    raw,
+                    &peer.id,
+                    &row_ts,
+                    "sal",
+                ) {
+                    continue;
+                }
                 let author_bound_key = if let Some(author) =
                     crate::identity::attest::presented_attestation_author_needing_bound_key(
                         &mem, None,
@@ -490,7 +499,16 @@ pub async fn catchup_once_with_store(
                 }
                 // #2715 (CB-11 / B-4) — per-write content attestation (see the
                 // SAL branch). #8788 — a delivered attest refusal is recorded.
-                crate::inbound_attest::sanitize_inbound_pull_memory(&mut mem);
+                if !catchup_sanitize_or_refuse_memory(
+                    &mut mem,
+                    &mut tracker,
+                    raw,
+                    &peer.id,
+                    &row_ts,
+                    "sqlite-sal",
+                ) {
+                    continue;
+                }
                 let author_bound_key =
                     crate::identity::attest::presented_attestation_author_needing_bound_key(
                         &mem, None,

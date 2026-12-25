@@ -552,4 +552,45 @@ pub trait MemoryStoreIdentity: Send + Sync {
     ) -> StoreResult<record_stop::RecordStopStatus> {
         self.record_stop_status(ctx).await
     }
+
+    /// `#10830` (`SEC-P1-5` + `PERF-P1-1`) — lock-free shared handle to this
+    /// store's [`record_stop::RecordStopFlag`] so HTTP read-freeze middleware
+    /// can check `freeze_reads` without acquiring a SQLite writer mutex or
+    /// querying storage on every read.
+    fn record_stop_flag(&self) -> Option<record_stop::RecordStopFlag> {
+        None
+    }
+
+    /// `#10830` (`SEC-P1-4`) — persist a `swarm.circuit_breaker.tripped` row in
+    /// `signed_events` and, when `snap.auto_record_stop` is armed, engage
+    /// `record_stop` on this store.
+    ///
+    /// # Errors
+    ///
+    /// Propagates storage/audit errors; callers on the hot path treat this as
+    /// best-effort and log warnings without dropping the trip refusal.
+    async fn emit_swarm_guard_trip(
+        &self,
+        _snap: &ai_memory_security::swarm_guard::TripSnapshot,
+    ) -> StoreResult<()> {
+        Ok(())
+    }
+
+    /// `#10830` (`STD5-P1-1`) — force-emit a dual-chain audit-head witness
+    /// anchor for the current chain head (bypassing interval throttling) on
+    /// graceful daemon shutdown. Default no-op for non-PG adapters (SQLite
+    /// uses `shutdown_witness_flush_and_checkpoint`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if witness signing, checkpoint insert, or off-table
+    /// head-anchor persistence fails.
+    async fn force_emit_audit_head_witness(&self) -> StoreResult<()> {
+        Ok(())
+    }
+
+    /// `#10830` (`SRE-P1-4`) — gracefully close pooled backend connections
+    /// (`PgPool::close`) on daemon shutdown. Default no-op for non-pooled
+    /// adapters.
+    async fn close(&self) {}
 }

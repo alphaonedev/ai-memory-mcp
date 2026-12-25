@@ -16,8 +16,8 @@ use crate::config::shape::{
 use crate::config::{
     AgeProjectionMode, AppConfig, ENV_AGE_PROJECTION_MODE, ENV_APPEND_ONLY, ENV_CID_ENFORCE,
     ENV_COMPACTION_ENABLED, ENV_CONSOLIDATE_TOMBSTONE_SOURCES, ENV_HTTP_ATTESTED_IDENTITY,
-    ENV_LINEAGE_DAG, ENV_MIGRATION_REQUIRE_CORE_TABLES, ENV_SECRET_SCREEN_MODE, HttpIdentityMode,
-    PermissionsMode,
+    ENV_LINEAGE_DAG, ENV_MIGRATION_REQUIRE_CORE_TABLES, ENV_PASSPHRASE_FILE_ALLOW_LAX_PERMS,
+    ENV_SECRET_SCREEN_MODE, ENV_SSRF_GUARD_ALLOW_DNS_FAIL, HttpIdentityMode, PermissionsMode,
 };
 use crate::effective_policy::env_knobs::{
     ALLOW_UNENROLLED_PEERS_ENV, ENV_GOVERNANCE_FAIL_OPEN, FED_QUARANTINE_UNATTRIBUTED_ENV,
@@ -123,6 +123,21 @@ const RETAINED_POLICY_ENV_KEYS: &[&str] = &[
     MTLS_AGENT_BINDING_ENV,
     crate::identity::verify::REQUIRE_WRITE_V2_ENV,
     crate::signed_events::CHAIN_HASH_V1_COMPAT_ENV,
+    ENV_PASSPHRASE_FILE_ALLOW_LAX_PERMS,
+    crate::governance::capability::CAPABILITY_FILE_ALLOW_LAX_PERMS_ENV,
+    crate::config::ENV_ALLOW_LINEAGE_REGRESSION,
+    ENV_SSRF_GUARD_ALLOW_DNS_FAIL,
+    "AI_MEMORY_FED_TRUST_BUNDLE_DIR",
+    crate::tls::FED_CERT_PEER_BINDING_MAP_ENV,
+    crate::swarm_guard::ENV_ENABLED,
+    crate::swarm_guard::ENV_WINDOW_SECS,
+    crate::swarm_guard::ENV_MAX_WRITES,
+    crate::swarm_guard::ENV_MAX_RECALLS_PER_MEMORY,
+    crate::swarm_guard::ENV_MAX_DISTINCT_READERS,
+    crate::swarm_guard::ENV_MAX_CONTRADICTIONS,
+    crate::swarm_guard::ENV_MAX_TOKENS,
+    crate::swarm_guard::ENV_COOLDOWN_SECS,
+    crate::swarm_guard::ENV_AUTO_RECORD_STOP,
 ];
 
 /// Three-way lookup outcome distinguishing an explicitly retained policy key
@@ -261,6 +276,10 @@ pub struct EffectivePolicy {
     pub permission_rules: Arc<[PermissionRule]>,
     /// Resolved admin agent-id allowlist.
     pub admin_agent_ids: Arc<[String]>,
+    /// `#10830` (`STD5-P1-4`) — `true` only when `resolve_for_doctor` observed
+    /// an unrecognised or non-UTF-8 `AI_MEMORY_SECURITY_PROFILE` token so
+    /// `doctor --posture` renders `"unrecognised"` and exits `2`.
+    pub profile_parse_invalid: bool,
 }
 
 impl std::fmt::Debug for EffectivePolicy {
@@ -299,14 +318,13 @@ impl EffectivePolicy {
         Self::resolve_inner(app_config, env, true)
     }
 
-    /// Doctor-mode policy resolution: if deployment-shape enforcement refuses
-    /// (e.g. `shape = "production"` with `AI_MEMORY_SECURITY_PROFILE=standard`),
-    /// skips the shape pins instead of failing so `ai-memory doctor` remains
-    /// runnable and can render the diagnostic refusal.
+    /// Doctor-mode policy resolution (`#10830` `STD5-P1-4`): non-failing on
+    /// deployment-shape refusals, invalid/non-UTF-8 `AI_MEMORY_SECURITY_PROFILE`,
+    /// and below-floor `asi-hard` knobs so `ai-memory doctor --posture` always
+    /// renders all 25 rows and exits with its contracted code (`2`).
     ///
     /// # Errors
-    /// - Unrecognised `AI_MEMORY_SECURITY_PROFILE` token.
-    /// - Under `asi-hard`, any pinned knob set below its hard floor.
+    /// Infallible in practice (signature kept `Result` for caller parity).
     pub fn resolve_for_doctor(app_config: &AppConfig, env: &EnvSnapshot) -> Result<Arc<Self>> {
         Self::resolve_inner(app_config, env, false)
     }
@@ -317,11 +335,15 @@ impl EffectivePolicy {
         env: &EnvSnapshot,
         enforce_shape: bool,
     ) -> Result<Arc<Self>> {
+        let mut profile_parse_invalid = false;
         if env.is_non_utf8(ENV_SECURITY_PROFILE) {
-            anyhow::bail!(
-                "{ENV_SECURITY_PROFILE} is not valid UTF-8 \
-                 (expected \"standard\" or \"asi-hard\")"
-            );
+            if enforce_shape {
+                anyhow::bail!(
+                    "{ENV_SECURITY_PROFILE} is not valid UTF-8 \
+                     (expected \"standard\" or \"asi-hard\")"
+                );
+            }
+            profile_parse_invalid = true;
         }
 
         let mut overlay: BTreeMap<&'static str, &'static str> = BTreeMap::new();
@@ -359,12 +381,19 @@ impl EffectivePolicy {
             },
         };
 
-        // Stage 2 — SecurityPosture (all 32 KNOBS) -> fail-closed refusal or virtual overlay.
+        // Stage 2 — SecurityPosture (all KNOBS) -> fail-closed refusal or virtual overlay.
         let effective_profile_raw = env
             .get(ENV_SECURITY_PROFILE)
             .or_else(|| overlay.get(ENV_SECURITY_PROFILE).copied());
         let posture = match effective_profile_raw {
-            Some(raw) => SecurityPosture::parse(raw)?,
+            Some(raw) => match SecurityPosture::parse(raw) {
+                Ok(p) => p,
+                Err(e) if enforce_shape => return Err(e),
+                Err(_) => {
+                    profile_parse_invalid = true;
+                    SecurityPosture::Standard
+                }
+            },
             None => SecurityPosture::Standard,
         };
         let mut pin_reports = Vec::new();
@@ -380,8 +409,12 @@ impl EffectivePolicy {
                             action: PinAction::AlreadyCompliant,
                         });
                     }
-                    Some(val) => {
+                    Some(val) if enforce_shape => {
                         return Err(loosening_refusal(knob, val));
+                    }
+                    Some(_) => {
+                        // Doctor mode (`STD5-P1-4`): keep raw below-floor value
+                        // so `doctor --posture` renders Check #2 as FAIL.
                     }
                     None => {
                         overlay.insert(knob.env, knob.hard_value);
@@ -533,13 +566,19 @@ impl EffectivePolicy {
             .subscriptions
             .as_ref()
             .is_some_and(|s| s.allow_loopback_webhooks);
-        let allow_loopback_webhooks = match eff(ENV_ALLOW_LOOPBACK_WEBHOOKS) {
-            Some(raw) => match raw.to_ascii_lowercase().as_str() {
-                "1" | "true" | "yes" | "on" => true,
-                "0" | "false" | "no" | "off" | "" => false,
-                _ => cfg_loopback,
-            },
-            None => cfg_loopback,
+        // `#10830` (`STD5-P1-5`) — under `asi-hard`, loopback webhooks are
+        // unconditionally refused regardless of TOML or malformed env values.
+        let allow_loopback_webhooks = if posture == SecurityPosture::AsiHard {
+            false
+        } else {
+            match eff(ENV_ALLOW_LOOPBACK_WEBHOOKS) {
+                Some(raw) => match raw.to_ascii_lowercase().as_str() {
+                    "1" | "true" | "yes" | "on" => true,
+                    "0" | "false" | "no" | "off" | "" => false,
+                    _ => cfg_loopback,
+                },
+                None => cfg_loopback,
+            }
         };
 
         let storage_cfg = app_config.storage.as_ref();
@@ -648,6 +687,7 @@ impl EffectivePolicy {
             compaction_enabled,
             permission_rules,
             admin_agent_ids,
+            profile_parse_invalid,
         }))
     }
 

@@ -60,6 +60,7 @@ impl crate::store::MemoryStoreCore for SqliteStore {
     }
 
     async fn get(&self, ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
+        self.gate_read_freeze()?;
         self.get_impl(ctx, id).await
     }
 
@@ -74,6 +75,7 @@ impl crate::store::MemoryStoreCore for SqliteStore {
     }
 
     async fn list(&self, ctx: &CallerContext, filter: &Filter) -> StoreResult<Vec<Memory>> {
+        self.gate_read_freeze()?;
         self.list_impl(ctx, filter).await
     }
 
@@ -83,6 +85,7 @@ impl crate::store::MemoryStoreCore for SqliteStore {
         prefix: &str,
         limit: usize,
     ) -> StoreResult<Vec<Memory>> {
+        self.gate_read_freeze()?;
         self.list_by_namespace_prefix_impl(ctx, prefix, limit).await
     }
 
@@ -92,10 +95,12 @@ impl crate::store::MemoryStoreCore for SqliteStore {
         query: &str,
         filter: &Filter,
     ) -> StoreResult<Vec<Memory>> {
+        self.gate_read_freeze()?;
         self.search_impl(ctx, query, filter).await
     }
 
     async fn verify(&self, ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
+        self.gate_read_freeze()?;
         self.verify_impl(ctx, id).await
     }
 
@@ -127,6 +132,7 @@ impl crate::store::MemoryStoreCore for SqliteStore {
     }
 
     async fn get_links_for_anchor(&self, anchor_id: &str) -> StoreResult<Vec<MemoryLink>> {
+        self.gate_read_freeze()?;
         self.get_links_for_anchor_impl(anchor_id).await
     }
 
@@ -141,6 +147,7 @@ impl crate::store::MemoryStoreCore for SqliteStore {
     }
 
     async fn list_links(&self, namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
+        self.gate_read_freeze()?;
         self.list_links_impl(namespace).await
     }
 
@@ -466,6 +473,27 @@ impl crate::store::MemoryStoreIdentity for SqliteStore {
         _ctx: &CallerContext,
     ) -> StoreResult<crate::store::record_stop::RecordStopStatus> {
         self.record_stop_status_impl(_ctx).await
+    }
+
+    fn record_stop_flag(&self) -> Option<crate::store::record_stop::RecordStopFlag> {
+        if !crate::signed_events::record_stop_gate::is_key_seeded(&self.record_stop_key) {
+            return None;
+        }
+        Some(crate::signed_events::record_stop_gate::flag_for_key(
+            &self.record_stop_key,
+        ))
+    }
+
+    async fn emit_swarm_guard_trip(
+        &self,
+        snap: &crate::swarm_guard::TripSnapshot,
+    ) -> StoreResult<()> {
+        let snap = snap.clone();
+        self.with_write(move |conn| {
+            crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(conn, &snap);
+            Ok(())
+        })
+        .await
     }
 
     async fn register_agent(
@@ -1624,6 +1652,7 @@ impl crate::store::MemoryStoreCognition for SqliteStore {
         query_embedding: Option<&[f32]>,
         filter: &Filter,
     ) -> StoreResult<Vec<(Memory, f64)>> {
+        self.gate_read_freeze()?;
         self.recall_hybrid_impl(ctx, query, query_embedding, filter)
             .await
     }

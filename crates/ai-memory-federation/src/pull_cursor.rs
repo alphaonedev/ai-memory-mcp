@@ -578,7 +578,17 @@ pub fn apply_sync_cycle_window(
         // #2715 (CB-11 / B-4) / #10830 (SEC-P0-3) — per-write content
         // attestation + attribution enforcement against `peer_key`.
         let mut to_insert = mem.clone();
-        crate::inbound_attest::sanitize_inbound_pull_memory(&mut to_insert);
+        if let Err(refusal) = crate::inbound_attest::sanitize_inbound_pull_memory(&mut to_insert) {
+            const M_CUR_SCREEN: &str = "federation pull cursor: inbound memory refused by secret screen residual check (#10830 SEC-P1-1)";
+            tracing::warn!(target: crate::wire_consts::ATTESTATION_TRACE_TARGET, memory_id = %mem.id, refusal = %refusal, "{M_CUR_SCREEN}");
+            tracker.refused(
+                peer_key,
+                &mem.id,
+                Some(&mem.updated_at),
+                RefusalReason::InvalidMemory,
+            );
+            continue;
+        }
         let author_bound_key =
             crate::identity::attest::presented_attestation_author_needing_bound_key(
                 &to_insert, None,

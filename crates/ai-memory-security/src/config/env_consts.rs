@@ -315,6 +315,14 @@ pub const ENV_MIGRATION_REQUIRE_CORE_TABLES: &str = "AI_MEMORY_MIGRATION_REQUIRE
 /// [`crate::storage::schema_integrity::enforce_lineage_watermarks`].
 pub const ENV_ALLOW_LINEAGE_REGRESSION: &str = "AI_MEMORY_ALLOW_LINEAGE_REGRESSION";
 
+/// `#1055` / `#10830` (`STD5-P1-5`) — escape hatch allowing group/world-readable
+/// TLS key passphrase files; refused under `asi-hard`.
+pub const ENV_PASSPHRASE_FILE_ALLOW_LAX_PERMS: &str = "AI_MEMORY_PASSPHRASE_FILE_ALLOW_LAX_PERMS";
+
+/// `#1053` / `#10830` (`STD5-P1-5`) — escape hatch allowing SSRF URL guard
+/// DNS-resolution fail-open; refused under `asi-hard`.
+pub const ENV_SSRF_GUARD_ALLOW_DNS_FAIL: &str = "AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL";
+
 /// v0.8.0 #1734 (PE-1) — env override for `[hooks].enforce_mode`. A valid
 /// `off` / `advisory` / `enforce` token (case-insensitive) wins over config;
 /// anything else falls through to the config field then the compiled default

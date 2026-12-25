@@ -211,9 +211,15 @@ async fn bulk_create_write(
         Err(resp) => return resp,
     };
 
-    // #10646 G-01 — automated swarm circuit breaker gate AFTER authn/authz &
-    // validation, deduplicated per namespace (`bulk_namespaces`) so >= 2 items
-    // in the same `HalfOpen` namespace never self-deadlock on the probe slot.
+    // #10646 G-01 / #10830 (`SEC-P1-4`) — automated swarm circuit breaker gate
+    // AFTER authn/authz & validation, deduplicated per namespace with exact
+    // per-namespace batch counts so a `HalfOpen` namespace refuses multi-item
+    // bulk bypasses (> 1 item) without consuming its single-probe slot.
+    let mut ns_counts: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::with_capacity(bulk_namespaces.len());
+    for b in &bodies {
+        *ns_counts.entry(b.namespace.as_str()).or_insert(0) += 1;
+    }
     let guard_samples: Vec<(String, u64)> = bodies
         .iter()
         .map(|b| {
@@ -225,7 +231,8 @@ async fn bulk_create_write(
         .collect();
     let mut probe_guards = Vec::with_capacity(bulk_namespaces.len());
     for ns in &bulk_namespaces {
-        match crate::swarm_guard::global_guard().acquire_write_probe(ns) {
+        let count = ns_counts.get(ns.as_str()).copied().unwrap_or(1);
+        match crate::swarm_guard::global_guard().acquire_write_probe_for_batch(ns, count) {
             Ok(probe) => probe_guards.push(probe),
             Err(snap) => {
                 return (
@@ -252,21 +259,16 @@ async fn bulk_create_write(
         for probe in &mut probe_guards {
             probe.disarm();
         }
+        // `#10830` (`SEC-P1-4`) — never `break` early on the first tripped
+        // namespace; record every item in the batch so sibling namespaces are
+        // still accounted for and `HalfOpen` probes transition cleanly.
+        let mut audited_trips = std::collections::HashSet::new();
         for (ns, tok) in &guard_samples {
-            if let Some(snap) = crate::swarm_guard::global_guard().record_write(ns, *tok) {
-                #[cfg(feature = "sal")]
-                if matches!(app.storage_backend, StorageBackend::Postgres) {
-                    crate::swarm_guard::emit_trip_audit_pg(&snap);
-                } else {
-                    let lock = app.db.lock().await;
-                    crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(&lock.0, &snap);
-                }
-                #[cfg(not(feature = "sal"))]
-                {
-                    let lock = app.db.lock().await;
-                    crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(&lock.0, &snap);
-                }
-                break;
+            if let Some(snap) = crate::swarm_guard::global_guard().record_write(ns, *tok)
+                && audited_trips.insert(snap.namespace.clone())
+            {
+                crate::handlers::create::sqlite_stages::emit_swarm_guard_trip_audit(&app, snap)
+                    .await;
             }
         }
     }

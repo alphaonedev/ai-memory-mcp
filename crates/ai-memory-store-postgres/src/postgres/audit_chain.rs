@@ -226,7 +226,7 @@ pub(crate) async fn pg_append_signed_event_with_chain_in_tx(
     // pair — the correct fail-closed posture. #7241 - the checkpoint row is
     // inserted here (atomic with the head); its OFF-TABLE head-anchor mirror
     // rides the pending anchor and is written after commit.
-    if let Some(cp) = pg_emit_audit_head_witness_in_tx(tx, next_seq, &head_hash_hex).await? {
+    if let Some(cp) = pg_emit_audit_head_witness_in_tx(tx, next_seq, &head_hash_hex, false).await? {
         anchor = anchor.with_head_anchor(cp);
     }
 
@@ -244,9 +244,10 @@ pub(super) async fn pg_emit_audit_head_witness_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     signed_head_seq: i64,
     signed_head_hash: &str,
+    force: bool,
 ) -> Result<Option<ai_memory_core::models::Checkpoint>, sqlx::Error> {
     use ai_memory_security::governance::audit as witness;
-    if !witness::witness_interval_reached(signed_head_seq) {
+    if !force && !witness::witness_interval_reached(signed_head_seq) {
         return Ok(None);
     }
     let keypair = match witness::load_witness_signing_key() {
@@ -260,7 +261,7 @@ pub(super) async fn pg_emit_audit_head_witness_in_tx(
             return Ok(None);
         }
     };
-    if !witness::witness_claim_slot(signed_head_seq, false) {
+    if !witness::witness_claim_slot(signed_head_seq, force) {
         return Ok(None);
     }
     let (mem_seq, mem_hash_hex) = pg_read_revision_head_in_tx(tx).await?;
@@ -317,6 +318,249 @@ pub(super) async fn pg_emit_audit_head_witness_in_tx(
     // so the pg-backed daemon also seeds the open-time rollback high-water mark.
     // #7241 - the caller writes that mirror after COMMIT, never in this tx.
     Ok(Some(cp))
+}
+
+impl PostgresStore {
+    /// `#10830` (`STD5-P1-1`) — PostgreSQL graceful-shutdown dual-chain
+    /// audit-head witness flush (twin of
+    /// `ai_memory_security::signed_events::try_force_emit_audit_head_witness`).
+    ///
+    /// Reads the current PostgreSQL `signed_events` and `memory_revisions`
+    /// heads, signs a forced `AuditHeadWitness` checkpoint when a witness key
+    /// is enrolled, inserts it into PostgreSQL `checkpoints`, commits, and
+    /// durably mirrors the off-table anchor. No-op when `signed_events` is
+    /// empty or no witness key is enrolled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::IntegrityFailed`] if enrolled witness custody is
+    /// unloadable or off-table anchor durability fails, or
+    /// [`StoreError::BackendUnavailable`] on PostgreSQL query/commit error.
+    pub async fn try_force_emit_audit_head_witness(&self) -> StoreResult<()> {
+        use ai_memory_security::governance::audit as witness;
+        use ai_memory_security::signed_events::{
+            SignedEvent, canonical_chain_bytes, canonical_chain_bytes_v2, chain_hash_v2_enabled,
+            hex_lower,
+        };
+        use sha2::{Digest, Sha256};
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("force witness begin", e))?;
+        let head: Option<PgSignedEventWalkRow> = sqlx::query_as(
+            "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
+                    timestamp, prev_hash, sequence, cause_hash \
+             FROM signed_events WHERE sequence IS NOT NULL \
+             ORDER BY sequence DESC LIMIT 1",
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("force witness read signed_events head", e))?;
+
+        let Some((id, agent, etype, ph, sig, attest, ts, prev_hash, head_seq, cause)) = head else {
+            tx.rollback().await.ok();
+            return Ok(());
+        };
+        if head_seq <= 0 {
+            tx.rollback().await.ok();
+            return Ok(());
+        }
+
+        match witness::inspect_witness_custody() {
+            Ok(witness::WitnessCustody::Absent) => {
+                tx.rollback().await.ok();
+                return Ok(());
+            }
+            Ok(witness::WitnessCustody::Unloadable(detail)) => {
+                tx.rollback().await.ok();
+                return Err(StoreError::IntegrityFailed {
+                    detail: format!("witness custody is enrolled but unloadable: {detail}"),
+                });
+            }
+            Ok(witness::WitnessCustody::Signer(_)) => {}
+            Err(e) => {
+                tx.rollback().await.ok();
+                return Err(StoreError::IntegrityFailed {
+                    detail: format!("witness custody inspection failed: {e:#}"),
+                });
+            }
+        }
+
+        let event = SignedEvent {
+            id,
+            agent_id: agent,
+            event_type: etype,
+            payload_hash: ph,
+            signature: sig,
+            attest_level: attest,
+            timestamp: ts.to_rfc3339(),
+            prev_hash,
+            sequence: head_seq,
+            cause_hash: cause,
+        };
+        let mut h = Sha256::new();
+        if chain_hash_v2_enabled() {
+            h.update(canonical_chain_bytes_v2(&event));
+        } else {
+            h.update(canonical_chain_bytes(&event));
+        }
+        let head_hash_hex = hex_lower(h.finalize().as_slice());
+
+        let emitted = pg_emit_audit_head_witness_in_tx(&mut tx, head_seq, &head_hash_hex, true)
+            .await
+            .map_err(|e| to_store_err("force witness insert checkpoint", e))?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("force witness commit", e))?;
+        if let Some(cp) = emitted {
+            witness::append_head_anchor_durable(&cp).map_err(|e| StoreError::IntegrityFailed {
+                detail: format!("audit-witness durable anchor (pg): {e:#}"),
+            })?;
+        }
+        Ok(())
+    }
+
+    /// `#10830` (`STD5-P1-1`) — install a native async PostgreSQL
+    /// deferred-audit drainer that writes `governance.refusal` rows into
+    /// PostgreSQL `signed_events` instead of the local SQLite sidecar.
+    #[must_use]
+    pub fn install_deferred_audit_drainer(
+        &self,
+    ) -> (
+        ai_memory_security::governance::deferred_audit::DeferredAuditQueue,
+        ai_memory_security::governance::deferred_audit::DeferredAuditShutdown,
+    ) {
+        use ai_memory_security::governance::deferred_audit::{
+            DeferredAuditQueue, DeferredAuditShutdown, DrainError, GOVERNANCE_REFUSAL_EVENT_TYPE,
+            SUPERVISOR_MAX_RETRIES,
+        };
+        use std::sync::atomic::Ordering;
+
+        let (queue, mut receiver) = DeferredAuditQueue::new();
+        let metrics = queue.metrics();
+        let pool = self.pool.clone();
+        let (close_tx, close_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let supervisor = tokio::spawn(async move {
+            let mut shutdown = Some(close_rx);
+            loop {
+                let event = if let Some(shutdown_rx) = shutdown.as_mut() {
+                    tokio::select! {
+                        biased;
+                        _ = shutdown_rx => {
+                            receiver.close();
+                            shutdown = None;
+                            receiver.recv().await
+                        }
+                        event = receiver.recv() => event,
+                    }
+                } else {
+                    receiver.recv().await
+                };
+                let Some(event) = event else { break };
+
+                let bytes = match event.canonical_bytes() {
+                    Ok(b) => b,
+                    Err(e) => {
+                        metrics.append_failures.fetch_add(1, Ordering::Relaxed);
+                        let err = DrainError::SinkUnresolved {
+                            max_restarts: SUPERVISOR_MAX_RETRIES,
+                            detail: format!("pg deferred-audit canonical_bytes: {e:#}"),
+                        };
+                        metrics.record_terminal_state(err.terminal_state());
+                        return Err(err);
+                    }
+                };
+                let hash = ai_memory_security::signed_events::payload_hash(&bytes);
+                let (signature, attest_level) =
+                    match ai_memory_security::governance::daemon_signer::sign(
+                        ai_memory_security::governance::daemon_signer::DaemonDomain::Governance,
+                        &hash,
+                    ) {
+                        Some((sig, level)) => (Some(sig), level.to_string()),
+                        None => (
+                            None,
+                            ai_memory_core::models::AttestLevel::Unsigned
+                                .as_str()
+                                .to_string(),
+                        ),
+                    };
+                let event_id = event
+                    .occurrence_id
+                    .clone()
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+
+                let mut attempts = 0_u32;
+                loop {
+                    let existing: Result<Option<Vec<u8>>, sqlx::Error> = sqlx::query_scalar(
+                        "SELECT payload_hash FROM signed_events \
+                         WHERE event_type = $1 AND id = $2 LIMIT 1",
+                    )
+                    .bind(GOVERNANCE_REFUSAL_EVENT_TYPE)
+                    .bind(&event_id)
+                    .fetch_optional(&pool)
+                    .await;
+                    if let Ok(Some(prev_hash)) = existing {
+                        if prev_hash == hash {
+                            metrics.appended.fetch_add(1, Ordering::Relaxed);
+                            metrics.completed.fetch_add(1, Ordering::Relaxed);
+                            break;
+                        }
+                    }
+                    let res = pg_append_signed_event_with_chain(
+                        &pool,
+                        PgSignedEventInsert {
+                            id: &event_id,
+                            agent_id: &event.agent_id,
+                            event_type: GOVERNANCE_REFUSAL_EVENT_TYPE,
+                            payload_hash: &hash,
+                            signature: signature.as_deref(),
+                            attest_level: &attest_level,
+                            timestamp: event.timestamp,
+                            cause_hash: None,
+                        },
+                    )
+                    .await;
+                    match res {
+                        Ok(()) => {
+                            metrics.appended.fetch_add(1, Ordering::Relaxed);
+                            metrics.completed.fetch_add(1, Ordering::Relaxed);
+                            break;
+                        }
+                        Err(e) => {
+                            metrics.append_failures.fetch_add(1, Ordering::Relaxed);
+                            if attempts == SUPERVISOR_MAX_RETRIES {
+                                let err = DrainError::SinkUnresolved {
+                                    max_restarts: SUPERVISOR_MAX_RETRIES,
+                                    detail: format!("pg deferred-audit append failed: {e}"),
+                                };
+                                metrics.record_terminal_state(err.terminal_state());
+                                tracing::error!(
+                                    target: TRACE_TARGET,
+                                    error = %err,
+                                    "postgres deferred-audit drainer exhausted retries"
+                                );
+                                return Err(err);
+                            }
+                            attempts += 1;
+                            tokio::time::sleep(std::time::Duration::from_millis(
+                                50_u64.saturating_mul(u64::from(attempts)),
+                            ))
+                            .await;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        });
+
+        (
+            queue,
+            DeferredAuditShutdown::from_parts(Some(close_tx), supervisor),
+        )
+    }
 }
 
 /// v0.9.0 G5b (#1822) — read the pg `memory_revisions` chain head as

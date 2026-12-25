@@ -197,7 +197,14 @@ pub(super) fn apply_inbound_memories(
         // only content/title/write_signature while attribution reads/writes only
         // agent_id/attest_level. A cross-mode raw-signed row has its stale
         // write_signature dropped inside the helper and lands honestly `claimed`.
-        crate::federation::receive_auth::redact_inbound_before_attestation(&mut to_insert);
+        if let Err(refusal) =
+            crate::federation::receive_auth::redact_inbound_before_attestation(&mut to_insert)
+        {
+            const M_PMM_SCREEN: &str = "sync_push (sqlite): inbound memory refused by secret screen residual check (#10830 SEC-P1-1)";
+            tracing::warn!(target: ATTESTATION_TRACE_TARGET, memory_id = %to_insert.id, refusal = %refusal, "{M_PMM_SCREEN}");
+            skipped += 1;
+            continue;
+        }
         // #2863 — resolve the CLAIMED author's enrolled key up front so a
         // cryptographically-attested third-party claim (a valid propagated
         // write_signature) is HONORED rather than re-attributed to the daemon

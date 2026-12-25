@@ -506,6 +506,12 @@ impl SqliteStore {
         // that split silently degraded SAL-layer stop enforcement on macOS.
         crate::store::record_stop::gate_sqlite_path(&self.record_stop_key)
     }
+
+    /// `#10830` (`SEC-P1-5` + `PERF-P1-1`) — lock-free SAL read-freeze gate.
+    /// Refuses with [`StoreError::Stopped`] ONLY when `freeze_reads == true`.
+    fn gate_read_freeze(&self) -> StoreResult<()> {
+        crate::store::record_stop::gate_read_sqlite_path(&self.record_stop_key)
+    }
 }
 
 #[cfg(not(test))]

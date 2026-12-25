@@ -351,7 +351,7 @@ pub use doctor::{
 // Re-exports — every `pub` item that previously lived in `src/db.rs`
 // is re-published at `crate::storage::*` (and therefore `crate::db::*`
 // via the lib.rs shim) so callsites keep resolving without churn.
-pub use connection::open;
+pub use connection::{open, open_sidecar_skip_rollback_check};
 // #10091 — the arming constructor for an existing store (no ladder).
 pub use connection::open_armed;
 // #1580 — read-only connection opener for the HTTP WAL read-pool.

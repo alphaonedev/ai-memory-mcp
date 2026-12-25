@@ -192,7 +192,19 @@ pub(super) async fn catchup_once_legacy(
                 }
                 // #2715 (CB-11 / B-4) — per-write content attestation (see the
                 // SAL branch). #8788 — a delivered attest refusal is recorded.
-                crate::inbound_attest::sanitize_inbound_pull_memory(&mut mem);
+                if let Err(refusal) = crate::inbound_attest::sanitize_inbound_pull_memory(&mut mem)
+                {
+                    const M_LEG_SCREEN: &str = "federation pull (legacy): inbound memory refused by secret screen residual check (#10830 SEC-P1-1)";
+                    tracing::warn!(target: crate::wire_consts::ATTESTATION_TRACE_TARGET, memory_id = %mem.id, refusal = %refusal, "{M_LEG_SCREEN}");
+                    catchup_refuse(
+                        &mut tracker,
+                        raw,
+                        &peer.id,
+                        &row_ts,
+                        RefusalReason::InvalidMemory,
+                    );
+                    continue;
+                }
                 let author_bound_key =
                     crate::identity::attest::presented_attestation_author_needing_bound_key(
                         &mem, None,

@@ -107,10 +107,15 @@ impl PostgresStore {
         // Wave-2 B8 — sqlite `dequarantine` gates; this inner is reached
         // from the trait method AND from other pg callers (ERRORS-09).
         self.gate_record_stop().await?;
-        // #9150 — lift only a row whose stored attest level is
-        // `agent_attested` (sqlite twin: `crate::storage::dequarantine`).
+        // #9150 / #10830 (`SEC-P1-7`) — lift only a row whose stored attest
+        // level is `agent_attested` (sqlite twin: `crate::storage::dequarantine`),
+        // and transition `Quarantined -> Contaminated` whenever
+        // `metadata.contamination` is stamped.
         let res = sqlx::query(
-            "UPDATE memories SET lifecycle_state = $1, updated_at = NOW(), version = version + 1 \
+            "UPDATE memories SET lifecycle_state = CASE \
+             WHEN jsonb_typeof(metadata) = 'object' AND metadata ? $6 \
+                  AND metadata->$6 IS DISTINCT FROM 'null'::jsonb THEN $7 \
+             ELSE $1 END, updated_at = NOW(), version = version + 1 \
              WHERE id = $2 AND lifecycle_state = $3 AND metadata->>$4 = $5",
         )
         .bind(ai_memory_core::models::LifecycleState::Open.as_str())
@@ -118,6 +123,8 @@ impl PostgresStore {
         .bind(ai_memory_core::models::LifecycleState::Quarantined.as_str())
         .bind(ai_memory_core::models::field_names::ATTEST_LEVEL)
         .bind(ai_memory_security::identity::verify::AttestLevel::AgentAttested.as_str())
+        .bind(ai_memory_core::models::vocab::CONTAMINATION_METADATA_KEY)
+        .bind(ai_memory_core::models::LifecycleState::Contaminated.as_str())
         .execute(&self.pool)
         .await
         .map_err(|e| to_store_err("dequarantine", e))?;

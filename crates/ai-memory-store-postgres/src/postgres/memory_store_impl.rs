@@ -90,6 +90,7 @@ impl ai_memory_sal::MemoryStoreCore for PostgresStore {
     }
 
     async fn get(&self, ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
+        self.gate_read_freeze().await?;
         self.get_inner(ctx, id).await
     }
 
@@ -98,6 +99,7 @@ impl ai_memory_sal::MemoryStoreCore for PostgresStore {
         ctx: &CallerContext,
         ids: &[String],
     ) -> StoreResult<std::collections::HashMap<String, Memory>> {
+        self.gate_read_freeze().await?;
         self.get_many_pg(ctx, ids).await
     }
 
@@ -110,6 +112,7 @@ impl ai_memory_sal::MemoryStoreCore for PostgresStore {
     }
 
     async fn list(&self, ctx: &CallerContext, filter: &Filter) -> StoreResult<Vec<Memory>> {
+        self.gate_read_freeze().await?;
         self.list_inner(ctx, filter).await
     }
 
@@ -119,6 +122,7 @@ impl ai_memory_sal::MemoryStoreCore for PostgresStore {
         prefix: &str,
         limit: usize,
     ) -> StoreResult<Vec<Memory>> {
+        self.gate_read_freeze().await?;
         self.list_by_namespace_prefix_inner(ctx, prefix, limit)
             .await
     }
@@ -129,10 +133,12 @@ impl ai_memory_sal::MemoryStoreCore for PostgresStore {
         query: &str,
         filter: &Filter,
     ) -> StoreResult<Vec<Memory>> {
+        self.gate_read_freeze().await?;
         self.search_inner(ctx, query, filter).await
     }
 
     async fn verify(&self, ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
+        self.gate_read_freeze().await?;
         self.verify_inner(ctx, id).await
     }
 
@@ -168,6 +174,7 @@ impl ai_memory_sal::MemoryStoreCore for PostgresStore {
     }
 
     async fn list_links(&self, namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
+        self.gate_read_freeze().await?;
         self.list_links_inner(namespace).await
     }
 
@@ -179,6 +186,7 @@ impl ai_memory_sal::MemoryStoreCore for PostgresStore {
     }
 
     async fn get_links_for_anchor(&self, anchor_id: &str) -> StoreResult<Vec<MemoryLink>> {
+        self.gate_read_freeze().await?;
         self.get_links_for_anchor_inner(anchor_id).await
     }
 
@@ -511,6 +519,25 @@ impl ai_memory_sal::MemoryStoreIdentity for PostgresStore {
     ) -> StoreResult<ai_memory_sal::record_stop::RecordStopStatus> {
         self.refresh_record_stop_if_stale().await;
         Ok(self.record_stop.status())
+    }
+
+    fn record_stop_flag(&self) -> Option<ai_memory_sal::record_stop::RecordStopFlag> {
+        Some(self.record_stop.clone())
+    }
+
+    async fn emit_swarm_guard_trip(
+        &self,
+        snap: &ai_memory_security::swarm_guard::TripSnapshot,
+    ) -> StoreResult<()> {
+        self.emit_swarm_guard_trip_pg(snap).await
+    }
+
+    async fn force_emit_audit_head_witness(&self) -> StoreResult<()> {
+        self.try_force_emit_audit_head_witness().await
+    }
+
+    async fn close(&self) {
+        self.pool.close().await;
     }
 
     async fn register_agent(
@@ -1614,6 +1641,7 @@ impl ai_memory_sal::MemoryStoreCognition for PostgresStore {
         query_embedding: Option<&[f32]>,
         filter: &Filter,
     ) -> StoreResult<Vec<(Memory, f64)>> {
+        self.gate_read_freeze().await?;
         self.recall_hybrid_inner(ctx, query, query_embedding, filter)
             .await
     }

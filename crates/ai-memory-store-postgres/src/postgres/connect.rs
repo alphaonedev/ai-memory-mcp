@@ -760,6 +760,9 @@ impl PostgresStore {
                 // `Self::migrate` would cover the `ai-memory migrate` CLI and
                 // miss the daemon boot this issue is about.
                 store.migrate_locked_with_contention_retry().await?;
+                // #10830 (`STD5-P1-1`) — enforce core relation presence on PG
+                // when `AI_MEMORY_MIGRATION_REQUIRE_CORE_TABLES=1` (`asi-hard`).
+                store.enforce_core_tables_if_required().await?;
                 // NHI-P0-2 (#10830) — idempotently ensure `revoked_at` and
                 // `compromised_from` columns exist on `agent_pubkey_history` at
                 // connect time under the bootstrap advisory lock so runtime
@@ -793,6 +796,11 @@ impl PostgresStore {
                 // so concurrent daemons cannot race the same build.
                 let _ = store.ensure_list_order_indexes().await;
             }
+            // #10830 (`STD5-P1-1`) — open-time rollback-evidence check on PG
+            // (`AI_MEMORY_REQUIRE_ROLLBACK_CHECK=1`, parity with SQLite). Runs
+            // unconditionally outside `if !schema_ahead` so schema-ahead opens
+            // cannot bypass rollback-evidence checks.
+            store.enforce_rollback_check_at_open().await?;
             // #1955 R45 — derive the persisted record-stop state from the
             // audit chain so a stop set before this connect is honored.
             store.seed_record_stop().await;

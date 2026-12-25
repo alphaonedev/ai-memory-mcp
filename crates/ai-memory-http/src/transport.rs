@@ -189,10 +189,13 @@ pub async fn api_key_auth(
     if let Err(resp) = crate::mtls_agent_binding::bind_request(&mut req) {
         return resp;
     }
-    // No API key configured — allow all requests. #9354 — a key that is
-    // present but blank is NOT "no key": it falls through and is refused
-    // closed below (it never matches; only an enrolled per-agent key admits).
-    if auth.key.is_none() {
+    // No API key configured AND no per-agent keys enrolled (known empty) —
+    // allow all requests. #9354 — a key that is present but blank is NOT
+    // "no key": it falls through and is refused closed below. #10830 SEC-P1-2 —
+    // when per-agent keys ARE enrolled (or the registry failed to load at boot,
+    // `!is_known_empty()`), never bypass `api_key_auth`, `auth_backoff`, or
+    // `#8555` per-agent-key / mTLS certificate reconciliation.
+    if auth.key.is_none() && auth.enrolled_agent_keys.is_known_empty() {
         return next.run(req).await.into_response();
     }
 

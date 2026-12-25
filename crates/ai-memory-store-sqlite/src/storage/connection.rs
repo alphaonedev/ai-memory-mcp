@@ -604,6 +604,26 @@ fn test_trace_on_open(conn: Connection) -> Connection {
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
+    open_with_rollback_policy(path, true)
+}
+
+/// `#10830` (`STD5-P1-1`) — open the local SQLite sidecar on a PostgreSQL-backed
+/// daemon WITHOUT running SQLite's open-time rollback-evidence check against
+/// `head-anchor.log`. On a PG daemon, `PostgresStore::connect*` enforces
+/// `AI_MEMORY_REQUIRE_ROLLBACK_CHECK=1` against PostgreSQL `signed_events`;
+/// checking the empty local SQLite sidecar against the PG witness anchor log
+/// would produce a false rollback refusal and brick every `asi-hard` PG daemon
+/// restart.
+///
+/// # Errors
+///
+/// Propagates SQLite open, SQLCipher unlock, schema guard, migration, or
+/// session-seal errors.
+pub fn open_sidecar_skip_rollback_check(path: &Path) -> Result<Connection> {
+    open_with_rollback_policy(path, false)
+}
+
+fn open_with_rollback_policy(path: &Path, run_rollback_check: bool) -> Result<Connection> {
     let conn = Connection::open(path)
         .map_err(|e| scrub_open_error(e, path))
         .context(MSG_FAILED_OPEN_DB)?;
@@ -680,8 +700,10 @@ pub fn open(path: &Path) -> Result<Connection> {
     // REQUIRE-MODE (`AI_MEMORY_REQUIRE_ROLLBACK_CHECK`): refuse the open. A
     // deployment with no enrolled witness key has no off-table anchor → the
     // check withholds (Unknown) and this is a silent no-op.
-    crate::governance::audit::enforce_rollback_check_at_open(&conn)
-        .context("open-time rollback-evidence check")?;
+    if run_rollback_check {
+        crate::governance::audit::enforce_rollback_check_at_open(&conn)
+            .context("open-time rollback-evidence check")?;
+    }
     // #10012 — a process with an installed stdio session signer arms EVERY
     // connection it opens with the write-seal funnel, so no memory-row write
     // reaches storage unsealed whichever connection a tool writes through.

@@ -111,12 +111,31 @@ pub fn stamp_inbound_contaminated_sqlite(
     let cur = existing.lifecycle_state;
     let cur_str = cur.as_str();
     let mut stamped_self = false;
-    if cur != LifecycleState::Contaminated && !cur.is_system_only() {
+    let already_has_marker = existing
+        .metadata
+        .get(CONTAMINATION_METADATA_KEY)
+        .is_some_and(|v| !v.is_null());
+    let should_stamp = match cur {
+        LifecycleState::Tombstoned => false,
+        LifecycleState::Contaminated | LifecycleState::Quarantined => !already_has_marker,
+        _ => true,
+    };
+    if should_stamp {
         let now = chrono::Utc::now().to_rfc3339();
         let extra = [(
             REASON_KEY,
             serde_json::Value::String(REASON_INBOUND_ANCESTOR.to_string()),
         )];
+        let prior_state = if cur == LifecycleState::Quarantined {
+            LifecycleState::Open
+        } else {
+            cur
+        };
+        let target_state = if cur == LifecycleState::Quarantined {
+            LifecycleState::Quarantined
+        } else {
+            LifecycleState::Contaminated
+        };
         let mut meta = if existing.metadata.is_object() {
             existing.metadata
         } else {
@@ -125,20 +144,14 @@ pub fn stamp_inbound_contaminated_sqlite(
         if let Some(map) = meta.as_object_mut() {
             map.insert(
                 CONTAMINATION_METADATA_KEY.to_string(),
-                contamination_marker::build(cur, contaminated_from, &now, &extra),
+                contamination_marker::build(prior_state, contaminated_from, &now, &extra),
             );
         }
         let meta_ser = serde_json::to_string(&meta)?;
         let n = conn.execute(
             "UPDATE memories SET lifecycle_state = ?1, metadata = ?2, updated_at = ?3, \
              version = version + 1 WHERE id = ?4 AND lifecycle_state = ?5",
-            params![
-                LifecycleState::Contaminated.as_str(),
-                meta_ser,
-                now,
-                memory_id,
-                cur_str
-            ],
+            params![target_state.as_str(), meta_ser, now, memory_id, cur_str],
         )?;
         stamped_self = n == 1;
         if stamped_self {
@@ -146,8 +159,9 @@ pub fn stamp_inbound_contaminated_sqlite(
                 target: TRACE_TARGET,
                 memory_id = %memory_id,
                 contaminated_from = %contaminated_from,
+                preserved_quarantine = (cur == LifecycleState::Quarantined),
                 "federation receive: stamped local row contaminated from inbound \
-                 contaminated ancestor (#10646 G-05)"
+                 contaminated ancestor (#10646 G-05 / #10830 SEC-P1-7)"
             );
         }
     }

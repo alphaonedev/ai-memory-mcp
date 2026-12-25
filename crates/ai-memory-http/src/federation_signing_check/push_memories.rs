@@ -163,7 +163,14 @@ pub(super) async fn apply_memories(
         // over exactly the bytes `PostgresStore::merge_inbound` persists. Redact
         // touches only content/title/write_signature; attribution reads/writes
         // only agent_id/attest_level, so the reorder is behavior-preserving.
-        crate::federation::receive_auth::redact_inbound_before_attestation(&mut to_insert);
+        if let Err(refusal) =
+            crate::federation::receive_auth::redact_inbound_before_attestation(&mut to_insert)
+        {
+            const M_PG_SCREEN: &str = "sync_push (postgres): inbound memory refused by secret screen residual check (#10830 SEC-P1-1)";
+            tracing::warn!(target: ATTESTATION_TRACE_TARGET, memory_id = %to_insert.id, refusal = %refusal, "{M_PG_SCREEN}");
+            counters.skipped += 1;
+            continue;
+        }
         // #2863 — resolve the CLAIMED author's enrolled key up front so a
         // cryptographically-attested third-party claim (a valid propagated
         // write_signature) is HONORED rather than re-attributed to the daemon

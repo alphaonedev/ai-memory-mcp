@@ -146,3 +146,17 @@ pub(super) fn mtls_agent_binding_meets_floor(v: &str) -> bool {
         Ok(crate::mtls_agent_binding::AgentBindingMode::Enforce)
     )
 }
+
+/// `#10830` (`STD5-P1-5`) — floor for the exact-`"1"` federation attribution /
+/// peer-scope bypass hatches (`AI_MEMORY_FED_TRUST_BODY_AGENT_ID`,
+/// `AI_MEMORY_FED_SYNC_TRUST_PEER`): the hatch is NOT in force (`v != "1"`).
+pub(super) fn exact_one_hatch_meets_floor(v: &str) -> bool {
+    v != "1"
+}
+
+/// `#10830` (`STD5-P1-5`) — floor for truthy-armed escape hatches
+/// (`AI_MEMORY_ALLOW_LINEAGE_REGRESSION`, `AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL`,
+/// `AI_MEMORY_ALLOW_LOOPBACK_WEBHOOKS`): the hatch is NOT in force (`!is_truthy`).
+pub(super) fn truthy_hatch_meets_floor(v: &str) -> bool {
+    !is_truthy(v)
+}

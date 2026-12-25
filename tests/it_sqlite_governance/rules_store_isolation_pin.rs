@@ -296,11 +296,11 @@ fn governance_hooks_capture_consultation_connection_at_install_time_1017() {
     //
     // A future change that re-introduces per-invocation `db::open`
     // calls inside the hook closures will fail this pin.
-    let serve_body = std::fs::read_to_string(concat!(
+    let bootstrap_body = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/daemon_runtime/serve_entry.rs"
+        "/src/daemon_runtime/bootstrap.rs"
     ))
-    .expect("read daemon_runtime/serve_entry.rs");
+    .expect("read daemon_runtime/bootstrap.rs");
     let body = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/crates/ai-memory-engine/src/hooks/governance_install.rs"
@@ -308,8 +308,8 @@ fn governance_hooks_capture_consultation_connection_at_install_time_1017() {
     .expect("read hooks/governance_install.rs");
 
     assert!(
-        serve_body.contains("let hook_consultation_conn"),
-        "post-#1017: daemon_runtime/serve_entry.rs must declare a long-lived \
+        bootstrap_body.contains("let hook_consultation_conn"),
+        "post-#1017: daemon_runtime/bootstrap.rs must declare a long-lived \
          `hook_consultation_conn` Arc<Mutex<Connection>> shared by \
          both governance hooks"
     );

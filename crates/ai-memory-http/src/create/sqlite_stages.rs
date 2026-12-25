@@ -453,8 +453,9 @@ pub(super) fn upsert_embed_status(
     }
 }
 
-/// #10646 G-01 — emit the swarm-guard trip audit event for the active backend.
-pub(super) async fn emit_swarm_guard_trip_audit(
+/// #10646 G-01 / #10830 (`SEC-P1-4`) — emit the swarm-guard trip audit event
+/// (and optional `auto_record_stop`) for the active backend (SQLite or PG).
+pub(crate) async fn emit_swarm_guard_trip_audit(
     app: &AppState,
     snap: crate::swarm_guard::TripSnapshot,
 ) {
@@ -464,6 +465,11 @@ pub(super) async fn emit_swarm_guard_trip_audit(
         crate::handlers::StorageBackend::Postgres
     ) {
         crate::swarm_guard::emit_trip_audit_pg(&snap);
+        if let Err(e) = app.store.emit_swarm_guard_trip(&snap).await {
+            const M_PG_TRIP_ERR: &str =
+                "swarm_guard: failed to persist trip audit / auto_record_stop on postgres";
+            tracing::warn!(target: crate::swarm_guard::TRACE_TARGET, namespace = %snap.namespace, error = %e, "{M_PG_TRIP_ERR}");
+        }
         return;
     }
     if let Err(e) = crate::handlers::transport::db_op(app.db.clone(), move |lock| {
@@ -474,7 +480,7 @@ pub(super) async fn emit_swarm_guard_trip_audit(
         tracing::warn!(
             target: crate::handlers::transport::DB_OP_TRACE_TARGET,
             error = %e,
-            "create_memory: swarm_guard trip audit could not be dispatched"
+            "swarm_guard trip audit could not be dispatched"
         );
     }
 }

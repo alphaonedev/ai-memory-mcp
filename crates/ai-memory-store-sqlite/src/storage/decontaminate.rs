@@ -77,7 +77,10 @@ pub fn parse_metadata(metadata: Option<&str>) -> Option<serde_json::Value> {
 /// write lock (the event kind is decided from THIS, never from the caller).
 pub enum Observed {
     /// The row is quarantined: the caller runs the unchanged #2402 release.
-    Quarantined,
+    /// The row is quarantined (not contaminated). `has_contamination` is true
+    /// when `metadata.contamination` is also stamped (`#10830` `SEC-P1-7`), so
+    /// releasing quarantine MUST land in `Contaminated` rather than `Open`.
+    Quarantined { has_contamination: bool },
     /// The row was contaminated and is now released to this state (written +
     /// `swarm.decontaminate` appended; the caller commits, THEN warns). The
     /// pending audit anchor of that append is emitted after the commit (#7241).
@@ -106,7 +109,12 @@ pub fn observe_and_release_sqlite(
         return Ok(Observed::NotContained);
     };
     match LifecycleState::from_str(&state) {
-        Some(LifecycleState::Quarantined) => return Ok(Observed::Quarantined),
+        Some(LifecycleState::Quarantined) => {
+            let has_contamination = parse_metadata(meta.as_deref())
+                .and_then(|m| m.get(super::CONTAMINATION_METADATA_KEY).cloned())
+                .is_some_and(|v| !v.is_null());
+            return Ok(Observed::Quarantined { has_contamination });
+        }
         Some(LifecycleState::Contaminated) => {}
         _ => return Ok(Observed::NotContained),
     }
@@ -156,21 +164,26 @@ pub fn operator_dequarantine_with_key_sqlite(
 ) -> Result<bool> {
     super::record_stop::gate_storage_conn(conn)?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    match observe_and_release_sqlite(&tx, id, agent_id, operator_key)? {
-        Observed::Quarantined => {}
+    let has_contamination = match observe_and_release_sqlite(&tx, id, agent_id, operator_key)? {
+        Observed::Quarantined { has_contamination } => has_contamination,
         Observed::Decontaminated(target, anchor) => {
             crate::signed_events::commit_and_emit(tx, anchor)?;
             warn_released(id, agent_id, target);
             return Ok(true);
         }
         Observed::NotContained => return Ok(false),
-    }
+    };
+    let target_state = if has_contamination {
+        LifecycleState::Contaminated
+    } else {
+        LifecycleState::Open
+    };
     let now = crate::models::write_clock::WriteClock::now()?.canonical();
     let changed = tx.execute(
         "UPDATE memories SET lifecycle_state = ?1, updated_at = ?2, version = MIN(version, 9223372036854775806) + 1 \
          WHERE id = ?3 AND lifecycle_state = ?4",
         rusqlite::params![
-            LifecycleState::Open.as_str(),
+            target_state.as_str(),
             &now,
             id,
             LifecycleState::Quarantined.as_str(),
@@ -196,9 +209,11 @@ pub fn operator_dequarantine_with_key_sqlite(
         target: QUARANTINE_TRACE_TARGET,
         memory_id = %id,
         operator = %agent_id,
-        "quarantine.operator_release: an operator RELEASED a quarantined memory back to \
-         lifecycle_state=open, overriding the #1948 federation containment decision; a \
-         memory.dequarantined signed-chain row was appended in the same transaction (#2402)"
+        target_state = target_state.as_str(),
+        "quarantine.operator_release: an operator RELEASED a quarantined memory to \
+         lifecycle_state={}, overriding the #1948 federation containment decision; a \
+         memory.dequarantined signed-chain row was appended in the same transaction (#2402)",
+        target_state.as_str()
     );
     crate::metrics::inc_operator_dequarantined();
     Ok(true)
