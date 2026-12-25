@@ -508,17 +508,28 @@ pub fn read_lineage_since(
         return Ok(Vec::new());
     }
     let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+    let has_suite_id = recovery_rebind::agent_lineage_has_suite_id(conn);
+    let select_sql = if has_suite_id {
+        "SELECT agent_id, epoch, reason, predecessor_pubkey, successor_pubkey, \
+                recovery_pubkey, not_before, prev_record_hash, signature, \
+                custody_class, suspected_compromise_from_seq, \
+                guardian_set_id, recovery_threshold, created_at, suite_id \
+         FROM agent_lineage \
+         WHERE (?1 IS NULL OR created_at >= ?1) \
+         ORDER BY agent_id ASC, epoch ASC \
+         LIMIT ?2"
+    } else {
+        "SELECT agent_id, epoch, reason, predecessor_pubkey, successor_pubkey, \
+                recovery_pubkey, not_before, prev_record_hash, signature, \
+                custody_class, suspected_compromise_from_seq, \
+                guardian_set_id, recovery_threshold, created_at, 0 \
+         FROM agent_lineage \
+         WHERE (?1 IS NULL OR created_at >= ?1) \
+         ORDER BY agent_id ASC, epoch ASC \
+         LIMIT ?2"
+    };
     let mut stmt = conn
-        .prepare_cached(
-            "SELECT agent_id, epoch, reason, predecessor_pubkey, successor_pubkey, \
-                    recovery_pubkey, not_before, prev_record_hash, signature, \
-                    custody_class, suspected_compromise_from_seq, \
-                    guardian_set_id, recovery_threshold, created_at \
-             FROM agent_lineage \
-             WHERE (?1 IS NULL OR created_at >= ?1) \
-             ORDER BY agent_id ASC, epoch ASC \
-             LIMIT ?2",
-        )
+        .prepare_cached(select_sql)
         .context("read_lineage_since: prepare")?;
     let rows = stmt
         .query_map(params![since, limit_i64], |row| {
@@ -537,6 +548,7 @@ pub fn read_lineage_since(
                 row.get::<_, Option<Vec<u8>>>(11)?,
                 row.get::<_, Option<i64>>(12)?,
                 row.get::<_, Option<String>>(13)?,
+                row.get::<_, i64>(14)?,
             ))
         })
         .context("read_lineage_since: query")?;
@@ -558,6 +570,7 @@ pub fn read_lineage_since(
             guardian_set_id,
             recovery_threshold,
             created_at,
+            suite_id,
         ) = row.context("read_lineage_since: row decode")?;
         let reason =
             crate::identity::lineage::LineageReason::from_str(&reason).with_context(|| {
@@ -570,6 +583,7 @@ pub fn read_lineage_since(
                     custody.as_deref().unwrap_or("")
                 )
             })?;
+        let suite_id = u64::try_from(suite_id).context("negative lineage suite_id")?;
         let record = crate::identity::lineage::LineageRecord {
             agent_id: aid,
             epoch: u64::try_from(epoch).context("negative lineage epoch")?,
@@ -583,6 +597,7 @@ pub fn read_lineage_since(
             suspected_compromise_from_seq: from_seq.map(|s| u64::try_from(s).unwrap_or(0)),
             guardian_set_id,
             recovery_threshold: recovery_threshold.map(|m| u64::try_from(m).unwrap_or(0)),
+            suite_id,
         };
         out.push(crate::identity::lineage::WireLineageRecord::from_record(
             &record, &sig, created_at,

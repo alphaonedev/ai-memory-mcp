@@ -119,7 +119,7 @@ vectorlite = [
 ]
 
 [dependencies]
-ai-memory-a2a = { path = "../ai-memory-a2a", version = "1.0.3" }
+ai-memory-a2a = { path = "../ai-memory-a2a", version = "1.0.4" }
 ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", version = "1.0.4", default-features = false }
 ai-memory-engine = { path = "../ai-memory-engine", version = "1.0.4", default-features = false }
 ai-memory-federation = { path = "../ai-memory-federation", version = "1.0.4", default-features = false }

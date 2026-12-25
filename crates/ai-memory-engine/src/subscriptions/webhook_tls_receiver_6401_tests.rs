@@ -171,7 +171,7 @@ enum ReceiverTrust {
 
 impl Receiver {
     async fn start(trust: ReceiverTrust) -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::tls::install_default_tls_crypto_provider();
         let pki = crate::test_support::tls_test_pki();
         if matches!(trust, ReceiverTrust::Trusted) {
             install_dispatch_root_certificate(&std::fs::read(&pki.ca_pem).expect("test CA"))

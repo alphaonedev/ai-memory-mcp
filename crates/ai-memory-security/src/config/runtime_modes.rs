@@ -185,6 +185,7 @@ pub enum PermissionsMode {
     Off,
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for PermissionsMode {
     fn default() -> Self {
         Self::Advisory
@@ -448,7 +449,7 @@ pub fn reflect_decorrelation_quorum_n() -> usize {
 /// v0.8.0 #1764 — resolve the producer-dominance threshold for the probe.
 /// Env-only direct-read (`AI_MEMORY_REFLECT_DECORRELATION_DOMINANCE_THRESHOLD`
 /// > compiled default `0.8`). A parseable `f64` in `(0.0, 1.0]` wins; an
-/// unparseable / out-of-range value falls through to the default.
+/// > unparseable / out-of-range value falls through to the default.
 #[must_use]
 pub fn reflect_decorrelation_dominance_threshold() -> f64 {
     const DEFAULT: f64 = 0.8;

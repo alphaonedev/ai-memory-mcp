@@ -76,7 +76,8 @@ impl PostgresStore {
         // #1783 — remove the merged-away source's AGE projection in this tx
         // so kg_query/find_paths don't keep a ghost edge to it.
         if matches!(self.kg_backend, KgBackend::Age) {
-            unproject_memory_from_age(tx, id).await?;
+            unproject_memory_from_age_for(tx, id, &self.age_graph_name, self.age_session_ready)
+                .await?;
         }
         Ok(anchor)
     }

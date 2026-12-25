@@ -20,6 +20,10 @@ pub struct AgentPubkeyVersion {
     /// NHI-P0-2 (#10830) — optional RFC3339 instant from which compromise is
     /// suspected (`LineageReason::Revocation` provenance).
     pub compromised_from: Option<String>,
+    /// #10521 (`PQC-P1-1`) — algorithm-suite tag for `pubkey_b64` (`0` =
+    /// Ed25519, `1` = reserved ML-DSA-65, `2` = reserved Hybrid
+    /// Ed25519+ML-DSA-65). Defaults to `0` for classical Ed25519 keys.
+    pub suite_id: i32,
 }
 
 /// Timestamp-eligible historical public-key candidates for attestation verify.

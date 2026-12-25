@@ -110,15 +110,11 @@ pub enum HookMode {
 /// G5 lands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum FailMode {
+    #[default]
     Open,
     Closed,
-}
-
-impl Default for FailMode {
-    fn default() -> Self {
-        FailMode::Open
-    }
 }
 
 /// Serde default helper — `serde(default)` only reaches for `Default::default`

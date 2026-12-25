@@ -20,7 +20,6 @@ e2e = [
     "ai-memory-store-postgres?/e2e",
     "ai-memory-engine/e2e",
     "ai-memory-federation/e2e",
-    "ai-memory-mcp/e2e",
 ]
 fs-notify = [
     "ai-memory-core/fs-notify",
@@ -31,7 +30,6 @@ fs-notify = [
     "ai-memory-store-postgres?/fs-notify",
     "ai-memory-engine/fs-notify",
     "ai-memory-federation/fs-notify",
-    "ai-memory-mcp/fs-notify",
 ]
 sal = [
     "ai-memory-core/sal",
@@ -42,12 +40,10 @@ sal = [
     "ai-memory-store-postgres?/sal",
     "ai-memory-engine/sal",
     "ai-memory-federation/sal",
-    "ai-memory-mcp/sal",
 ]
 sal-postgres = [
     "sal",
     "dep:ai-memory-store-postgres",
-    "dep:sqlx",
     "ai-memory-core/sal-postgres",
     "ai-memory-security/sal-postgres",
     "ai-memory-ml/sal-postgres",
@@ -56,7 +52,6 @@ sal-postgres = [
     "ai-memory-store-postgres/sal-postgres",
     "ai-memory-engine/sal-postgres",
     "ai-memory-federation/sal-postgres",
-    "ai-memory-mcp/sal-postgres",
     "ai-memory-test-support?/sal-postgres",
 ]
 sqlcipher = [
@@ -69,7 +64,6 @@ sqlcipher = [
     "ai-memory-store-postgres?/sqlcipher",
     "ai-memory-engine/sqlcipher",
     "ai-memory-federation/sqlcipher",
-    "ai-memory-mcp/sqlcipher",
 ]
 sqlite-bundled = [
     "rusqlite/bundled",
@@ -81,7 +75,6 @@ sqlite-bundled = [
     "ai-memory-store-postgres?/sqlite-bundled",
     "ai-memory-engine/sqlite-bundled",
     "ai-memory-federation/sqlite-bundled",
-    "ai-memory-mcp/sqlite-bundled",
 ]
 syslog = [
     "ai-memory-core/syslog",
@@ -92,7 +85,6 @@ syslog = [
     "ai-memory-store-postgres?/syslog",
     "ai-memory-engine/syslog",
     "ai-memory-federation/syslog",
-    "ai-memory-mcp/syslog",
 ]
 test-support = [
     "dep:ai-memory-test-support",
@@ -105,7 +97,6 @@ test-support = [
     "ai-memory-store-postgres?/test-support",
     "ai-memory-engine/test-support",
     "ai-memory-federation/test-support",
-    "ai-memory-mcp/test-support",
 ]
 test-with-models = [
     "ai-memory-core/test-with-models",
@@ -116,7 +107,6 @@ test-with-models = [
     "ai-memory-store-postgres?/test-with-models",
     "ai-memory-engine/test-with-models",
     "ai-memory-federation/test-with-models",
-    "ai-memory-mcp/test-with-models",
 ]
 vectorlite = [
     "ai-memory-core/vectorlite",
@@ -127,15 +117,13 @@ vectorlite = [
     "ai-memory-store-postgres?/vectorlite",
     "ai-memory-engine/vectorlite",
     "ai-memory-federation/vectorlite",
-    "ai-memory-mcp/vectorlite",
 ]
 
 [dependencies]
-ai-memory-a2a = { path = "../ai-memory-a2a", version = "1.0.3" }
+ai-memory-a2a = { path = "../ai-memory-a2a", version = "1.0.4" }
 ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", version = "1.0.4", default-features = false }
 ai-memory-engine = { path = "../ai-memory-engine", version = "1.0.4", default-features = false }
 ai-memory-federation = { path = "../ai-memory-federation", version = "1.0.4", default-features = false }
-ai-memory-mcp = { path = "../ai-memory-mcp", version = "1.0.4", default-features = false }
 ai-memory-ml = { path = "../ai-memory-ml", version = "1.0.4", default-features = false }
 ai-memory-sal = { path = "../ai-memory-sal", version = "1.0.4", default-features = false }
 ai-memory-security = { path = "../ai-memory-security", version = "1.0.4", default-features = false }
@@ -156,11 +144,11 @@ rusqlite = { version = "0.32", features = ["functions"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-sqlx = { version = "0.8", optional = true, default-features = false, features = ["runtime-tokio-rustls", "postgres", "chrono", "uuid", "json", "macros"] }
 time = "0.3"
 tokio = { version = "1.52.1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tower = { version = "0.5", features = ["util"], optional = true }
+tower-http = { version = "0.6", features = ["cors", "trace", "compression-gzip"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 uuid = { version = "1", features = ["v4", "v7"] }
@@ -169,7 +157,6 @@ uuid = { version = "1", features = ["v4", "v7"] }
 ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", default-features = false, features = ["test-support"] }
 ai-memory-engine = { path = "../ai-memory-engine", default-features = false, features = ["test-support"] }
 ai-memory-federation = { path = "../ai-memory-federation", default-features = false, features = ["test-support"] }
-ai-memory-mcp = { path = "../ai-memory-mcp", default-features = false, features = ["test-support"] }
 ai-memory-ml = { path = "../ai-memory-ml", default-features = false, features = ["test-support"] }
 ai-memory-sal = { path = "../ai-memory-sal", default-features = false, features = ["test-support"] }
 ai-memory-security = { path = "../ai-memory-security", default-features = false, features = ["test-support"] }

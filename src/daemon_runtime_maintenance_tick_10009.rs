@@ -44,6 +44,27 @@ pub async fn pg_maintenance_tick(
     archive_on_gc: bool,
     archive_max_days: Option<crate::validate::RetentionDays>,
 ) {
+    pg_maintenance_tick_with_shadow_retention(
+        app,
+        admin,
+        archive_on_gc,
+        archive_max_days,
+        crate::confidence::shadow::DEFAULT_SHADOW_RETENTION_DAYS,
+    )
+    .await;
+}
+
+/// Full PostgreSQL maintenance tick including `shadow_gc` retention pruning
+/// (`#10830` `ARCH-02`).
+#[cfg(feature = "sal")]
+#[doc(hidden)]
+pub async fn pg_maintenance_tick_with_shadow_retention(
+    app: &crate::handlers::AppState,
+    admin: &crate::store::CallerContext,
+    archive_on_gc: bool,
+    archive_max_days: Option<crate::validate::RetentionDays>,
+    shadow_retention_days: i64,
+) {
     // #10830 (STD1-P1-6) — fold-before-gc fails closed: if folding pending
     // recall-access TTL extensions fails, skip `run_gc` on this tick rather
     // than evicting hot memories whose extensions have not been applied.
@@ -63,6 +84,19 @@ pub async fn pg_maintenance_tick(
         }
         Ok(_) => {}
         Err(e) => tracing::warn!("pg-maint: retention_purge failed: {e}"),
+    }
+    match app
+        .store
+        .prune_confidence_shadow(shadow_retention_days)
+        .await
+    {
+        Ok(n) if n > 0 => {
+            tracing::info!(
+                "pg-maint: purged {n} shadow observations older than {shadow_retention_days}d"
+            );
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!("pg-maint: prune_confidence_shadow failed: {e}"),
     }
     let now = chrono::Utc::now().timestamp();
     match app.store.lease_sweep_expired_requeued(now).await {
@@ -84,13 +118,13 @@ pub async fn pg_maintenance_tick(
         }
         Err(e) => tracing::warn!("pg-maint: lease_sweep_expired failed: {e}"),
     }
-    // FBL-22 residual — K2 pending-timeout sweep on the pg corpus. The
-    // sqlite `spawn_pending_timeout_sweep_loop` binds the LOCAL sqlite
-    // `Db` mutex + the rusqlite free fn, so a postgres daemon never
-    // expired its governance `pending_actions` (approvable forever +
-    // unbounded queue growth). Drive the SAL trait method here and fan
-    // out the SAME `pending_action_expired` lifecycle event the sqlite
-    // loop dispatches — both backends fire the identical event shape.
+    pg_pending_timeout_tick(app).await;
+}
+
+/// One 60-second PostgreSQL `pending_actions` timeout tick (`#10830` `ARCH-02`).
+#[cfg(feature = "sal")]
+#[doc(hidden)]
+pub async fn pg_pending_timeout_tick(app: &crate::handlers::AppState) {
     match app
         .store
         .sweep_pending_action_timeouts(super::constants::PENDING_TIMEOUT_DEFAULT_SECS)
@@ -117,6 +151,53 @@ pub async fn pg_maintenance_tick(
         Err(e) => {
             tracing::warn!("pg-maint: sweep_pending_action_timeouts failed: {e}");
         }
+    }
+}
+
+/// One PostgreSQL `offloaded_blobs` TTL + orphan sweep tick (`#10830` `ARCH-02`).
+#[cfg(feature = "sal")]
+#[doc(hidden)]
+pub async fn pg_offload_ttl_tick(store: &dyn crate::store::MemoryStore) {
+    let now = chrono::Utc::now().timestamp();
+    match store
+        .offload_sweep_expired(now, crate::offload::DEFAULT_ORPHAN_MAX_AGE_SECONDS)
+        .await
+    {
+        Ok(n) if n > 0 => tracing::info!("pg-maint: swept {n} expired/orphan offloaded blobs"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!("pg-maint: offload_sweep_expired failed: {e}"),
+    }
+}
+
+/// One PostgreSQL `memory_transcripts` archive/prune sweep tick (`#10830` `ARCH-02`).
+#[cfg(feature = "sal")]
+#[doc(hidden)]
+pub async fn pg_transcript_lifecycle_tick(
+    store: &dyn crate::store::MemoryStore,
+    cfg: &crate::config::TranscriptsConfig,
+) {
+    match store.sweep_transcript_lifecycle(cfg).await {
+        Ok(r) if r.archived > 0 || r.pruned > 0 || r.errors > 0 => {
+            tracing::info!(
+                "pg-maint: transcript lifecycle sweep: archived={} pruned={} errors={}",
+                r.archived,
+                r.pruned,
+                r.errors
+            );
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!("pg-maint: sweep_transcript_lifecycle failed: {e}"),
+    }
+}
+
+/// One PostgreSQL `agent_quotas` daily counter reset tick (`#10830` `ARCH-02`).
+#[cfg(feature = "sal")]
+#[doc(hidden)]
+pub async fn pg_agent_quota_reset_tick(store: &dyn crate::store::MemoryStore) {
+    match store.reset_daily_agent_quotas().await {
+        Ok(n) if n > 0 => tracing::info!("pg-maint: agent_quotas daily reset: {n} row(s) zeroed"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!("pg-maint: reset_daily_agent_quotas failed: {e}"),
     }
 }
 

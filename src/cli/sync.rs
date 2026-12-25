@@ -111,7 +111,7 @@ pub async fn run_daemon(
     // STDERR so `sync-daemon`'s stdout stays a data channel.
     crate::logging::init_console_tracing(&["tower_http=info"]);
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls::install_default_tls_crypto_provider();
     let client = build_sync_client(&args).await?;
 
     // #3667/#3711 — the boot line is a sink: each peer renders as its origin

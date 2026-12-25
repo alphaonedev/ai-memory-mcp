@@ -14,6 +14,28 @@ use crate::{CallerContext, StoreError, StoreResult};
 /// threshold; `"CHECKPOINTS"` is 11 chars and must be a named const).
 const CAP_CHECKPOINTS: &str = "CHECKPOINTS";
 
+/// `#10830` (`PERF/DIST-P2-4`) — hard upper bound on rows returned by a single
+/// [`MemoryStoreCoordination::list_subscription_dlq`] query so unfiltered
+/// listings across many subscriptions cannot exhaust memory.
+pub const SUBSCRIPTION_DLQ_LIST_LIMIT: i64 = 1_000;
+
+/// `#10830` (`PERF/DIST-P2-4`) — typed wire row serialized by
+/// [`MemoryStoreCoordination::list_subscription_dlq`] across SQLite and
+/// PostgreSQL backends so both emit identical JSON keys without duplicating
+/// field-name literals.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SubscriptionDlqJsonRow {
+    pub id: i64,
+    pub subscription_id: String,
+    pub correlation_id: String,
+    pub event_type: String,
+    pub payload: String,
+    pub retry_count: i32,
+    pub last_error: String,
+    pub first_failed_at: String,
+    pub last_failed_at: String,
+}
+
 #[async_trait::async_trait]
 pub trait MemoryStoreCoordination: Send + Sync {
     /// #1709 Pillar 1 — create a coordination action (the v59 `actions`
@@ -649,6 +671,41 @@ pub trait MemoryStoreCoordination: Send + Sync {
     ) -> StoreResult<Option<crate::models::RoutineRun>> {
         Err(StoreError::UnsupportedCapability {
             capability: "ROUTINES".to_string(),
+        })
+    }
+
+    /// `#10830` (`PERF/DIST-P2-4`) — SAL webhook dead-letter queue record
+    /// persistence (SQLite + PostgreSQL parity). Persists a failed webhook
+    /// delivery into the backend's `subscription_dlq` table subject to the
+    /// per-subscription depth cap (`1_000` rows). Returns `Ok(true)` when
+    /// inserted and `Ok(false)` when refused by the per-subscription cap.
+    #[allow(clippy::too_many_arguments)]
+    async fn record_subscription_dlq(
+        &self,
+        _ctx: &CallerContext,
+        _subscription_id: &str,
+        _correlation_id: &str,
+        _event_type: &str,
+        _payload_json: &str,
+        _retry_count: i32,
+        _last_error: &str,
+        _first_failed_at: &str,
+        _last_failed_at: &str,
+    ) -> StoreResult<bool> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "SUBSCRIPTION_DLQ".to_string(),
+        })
+    }
+
+    /// `#10830` (`PERF/DIST-P2-4`) — SAL webhook DLQ listing (optionally
+    /// filtered by `subscription_id`), returning JSON entries ordered by `id`.
+    async fn list_subscription_dlq_json(
+        &self,
+        _ctx: &CallerContext,
+        _subscription_id: Option<&str>,
+    ) -> StoreResult<Vec<serde_json::Value>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "SUBSCRIPTION_DLQ".to_string(),
         })
     }
 }

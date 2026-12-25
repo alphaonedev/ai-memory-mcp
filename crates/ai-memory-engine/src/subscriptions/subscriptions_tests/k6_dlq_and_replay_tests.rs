@@ -339,7 +339,7 @@ fn issue_1253_dlq_overflow_cap_refuses_past_max() {
     // contributed by this call.
     let after = crate::metrics::subscription_dlq_overflow_count();
     assert!(
-        after >= before + 1,
+        after > before,
         "subscription_dlq_overflow_total did not advance (before={before}, after={after})"
     );
 }

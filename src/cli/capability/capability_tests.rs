@@ -443,14 +443,31 @@ fn token_summary_detects_expiry_in_ext_caveats_only() {
     let kp = keypair::load("ai:ext", &dir).expect("load kp");
     let private = kp.private.expect("private key");
     let secret = read_root_secret(&dir, "ai:ext").expect("read secret");
-    let root = mint_with_secret(
+    assert!(
+        mint_with_secret(
+            &private,
+            &secret,
+            "ai:ext",
+            "root-no-exp",
+            vec![Caveat::OpCeiling(OpLevel::Read)],
+        )
+        .is_err(),
+        "SEC-P2-3: mint_with_secret without Caveat::ExpiresAt must fail closed"
+    );
+    let mut root = mint_with_secret(
         &private,
         &secret,
         "ai:ext",
-        "root-no-exp",
-        vec![Caveat::OpCeiling(OpLevel::Read)],
+        "root-with-exp",
+        vec![
+            Caveat::OpCeiling(OpLevel::Read),
+            Caveat::ExpiresAt(9_999_999_999),
+        ],
     )
-    .expect("mint root without expiry");
+    .expect("mint root with expiry");
+    // Simulate a legacy root without ExpiresAt in root_caveats for summary inspection.
+    root.root_caveats
+        .retain(|c| !matches!(c, Caveat::ExpiresAt(_)));
     assert!(!caveats_have_expiry(&root.root_caveats));
     let narrowed = attenuate(&root, Caveat::ExpiresAt(9_999_999_999)).expect("attenuate expiry");
     let summary = token_summary(&narrowed).expect("summary");

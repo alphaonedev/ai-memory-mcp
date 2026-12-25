@@ -20,7 +20,6 @@ use crate::models::field_names;
 pub(super) const CATCHUP_HEADER: &str = "X-Catchup";
 /// [`CATCHUP_HEADER`] value for the `bulk_catchup_push` batch lane.
 pub(super) const CATCHUP_HEADER_VALUE_BULK: &str = "bulk";
-/// Reason string stamped when a peer fanout task fails to join (`#10830`).
 
 /// #3148 — the SINGLE governed outbound-POST builder shared by EVERY
 /// federation egress lane in this module (`post_once`'s per-row fanout AND
@@ -144,7 +143,10 @@ pub(super) fn build_governed_peer_post(
     // Held-credential absence is the normal pre-enrollment state; a
     // malformed-encode is logged and skipped, never fatal — the wire
     // still carries the legacy signature, so this degrades to per-peer.
-    if let Some(cred) = outbound::current() {
+    // #10830 (`DIST/SRE-P2-3`) — snapshot leaf + intermediate chain atomically
+    // from the single `RwLock` so CA rotation never tears the pair.
+    let (cred_opt, intermediates) = outbound::current_pair();
+    if let Some(cred) = cred_opt {
         match cred.to_header_value() {
             Ok(value) => req = req.header(CREDENTIAL_HEADER, value),
             Err(e) => {
@@ -152,12 +154,6 @@ pub(super) fn build_governed_peer_post(
                     "failed to encode outbound federation credential header; omitting");
             }
         }
-        // FED-P4d — when the leaf is signed by an intermediate rather than a
-        // root, also attach the anchor-first intermediate chain so a peer
-        // holding only the root in its trust bundle can verify the full
-        // chain. A node holding no intermediates (the P2/P3 one-level case)
-        // emits no chain header, so the wire stays byte-identical to pre-P4.
-        let intermediates = outbound::current_intermediates();
         match crate::identity_fed::chain::intermediates_to_header_value(&intermediates) {
             Ok(Some(value)) => req = req.header(CHAIN_HEADER, value),
             Ok(None) => {}

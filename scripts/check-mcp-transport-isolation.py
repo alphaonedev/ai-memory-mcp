@@ -56,7 +56,7 @@ MCP_DIR = "crates/ai-memory-mcp/src"
 # federation-forward bridge (#881/#318). A client to the HTTP daemon, never a
 # server. Repo-root-relative.
 CLIENT_ALLOWLIST = {
-    "crates/ai-memory-mcp/src/tools/store/transport.rs",
+    "crates/ai-memory-engine/src/tools/store/transport.rs",
 }
 
 # Server-socket construction. Type-qualified only — NEVER bare `.bind(`, which

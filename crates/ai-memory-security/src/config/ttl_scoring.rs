@@ -242,10 +242,10 @@ impl TranscriptsConfig {
         let pick_ns = |field: fn(&TranscriptNamespaceConfig) -> Option<i64>| -> Option<i64> {
             let table = ns_table?;
             // 1. Exact literal match.
-            if let Some(ns) = table.get(namespace) {
-                if let Some(v) = field(ns) {
-                    return Some(v);
-                }
+            if let Some(ns) = table.get(namespace)
+                && let Some(v) = field(ns)
+            {
+                return Some(v);
             }
             // 2. Longest-prefix `prefix/*` match.
             let mut prefix_hits: Vec<(&str, &TranscriptNamespaceConfig)> = table
@@ -266,10 +266,10 @@ impl TranscriptsConfig {
                 }
             }
             // 3. Bare wildcard.
-            if let Some(ns) = table.get("*") {
-                if let Some(v) = field(ns) {
-                    return Some(v);
-                }
+            if let Some(ns) = table.get("*")
+                && let Some(v) = field(ns)
+            {
+                return Some(v);
             }
             None
         };
@@ -323,10 +323,10 @@ impl TranscriptsConfig {
             return false;
         };
         // 1. Exact literal match.
-        if let Some(ns) = table.get(namespace) {
-            if let Some(v) = ns.auto_extract {
-                return v;
-            }
+        if let Some(ns) = table.get(namespace)
+            && let Some(v) = ns.auto_extract
+        {
+            return v;
         }
         // 2. Longest-prefix `prefix/*` match.
         let mut prefix_hits: Vec<(&str, &TranscriptNamespaceConfig)> = table
@@ -347,10 +347,10 @@ impl TranscriptsConfig {
             }
         }
         // 3. Bare wildcard.
-        if let Some(ns) = table.get("*") {
-            if let Some(v) = ns.auto_extract {
-                return v;
-            }
+        if let Some(ns) = table.get("*")
+            && let Some(v) = ns.auto_extract
+        {
+            return v;
         }
         // 4. Default off.
         false

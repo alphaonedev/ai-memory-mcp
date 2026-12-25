@@ -583,10 +583,10 @@ pub(super) fn remove_openclaw(obj: &mut Map<String, Value>) {
     if let Some(mcp) = obj.get_mut("mcp").and_then(|v| v.as_object_mut())
         && let Some(servers) = mcp.get_mut("servers").and_then(|v| v.as_object_mut())
     {
-        if let Some(v) = servers.get("ai-memory") {
-            if is_managed_value(v) {
-                servers.remove("ai-memory");
-            }
+        if let Some(v) = servers.get("ai-memory")
+            && is_managed_value(v)
+        {
+            servers.remove("ai-memory");
         }
         if servers.is_empty() {
             mcp.remove("servers");
@@ -612,10 +612,10 @@ pub(super) fn apply_cursor(obj: &mut Map<String, Value>, binary: &str) {
 
 pub(super) fn remove_cursor(obj: &mut Map<String, Value>) {
     if let Some(servers) = obj.get_mut(KEY_MCP_SERVERS).and_then(|v| v.as_object_mut()) {
-        if let Some(v) = servers.get("ai-memory") {
-            if is_managed_value(v) {
-                servers.remove("ai-memory");
-            }
+        if let Some(v) = servers.get("ai-memory")
+            && is_managed_value(v)
+        {
+            servers.remove("ai-memory");
         }
         if servers.is_empty() {
             obj.remove(KEY_MCP_SERVERS);

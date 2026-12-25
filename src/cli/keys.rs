@@ -58,6 +58,26 @@ pub enum KeysAction {
         #[arg(long, value_name = "AGENT_ID")]
         agent: Option<String>,
     },
+    /// #10521 (`PQC-P1-4`) — rotate the deployment recovery key and re-wrap
+    /// every per-agent at-rest escrow and scope-key escrow stanza under the
+    /// new recovery public key.
+    RotateRecovery {
+        /// Existing recovery PRIVATE file (mode 0600) that unwraps current escrows.
+        #[arg(long, value_name = "FILE")]
+        old_recovery_key: PathBuf,
+        /// Output path for the newly minted recovery PRIVATE key (mode 0600;
+        /// created exclusively — move OFF-NODE). Mutually exclusive with
+        /// `--new-recovery-pub`.
+        #[arg(long, value_name = "FILE", conflicts_with = "new_recovery_pub")]
+        new_recovery_key_out: Option<PathBuf>,
+        /// Pre-minted new recovery PUBLIC key file (32 raw bytes) to re-wrap to
+        /// without minting a private key on this host.
+        #[arg(long, value_name = "FILE", conflicts_with = "new_recovery_key_out")]
+        new_recovery_pub: Option<PathBuf>,
+        /// Verify and preview escrows to re-wrap without writing any files.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Preview orphan key files; deletion requires --yes.
     Prune {
         /// List candidates without removing files.
@@ -111,6 +131,23 @@ pub fn run(
                 &dir,
                 &recovery_key,
                 agent.as_deref(),
+                json,
+                caller_agent_id,
+                out,
+            );
+        }
+        KeysAction::RotateRecovery {
+            old_recovery_key,
+            new_recovery_key_out,
+            new_recovery_pub,
+            dry_run,
+        } => {
+            return run_rotate_recovery(
+                &dir,
+                &old_recovery_key,
+                new_recovery_key_out,
+                new_recovery_pub,
+                dry_run,
                 json,
                 caller_agent_id,
                 out,
@@ -309,10 +346,10 @@ fn run_init(
             "  {:<17} {word:<18} {reason}",
             step.role.label()
         )?;
-        if matches!(step.action, Action::CannotMint) {
-            if let Some(cmd) = &after.role(step.role).mint_command {
-                writeln!(out.stdout, "  {:<17} fix: {cmd}", "")?;
-            }
+        if matches!(step.action, Action::CannotMint)
+            && let Some(cmd) = &after.role(step.role).mint_command
+        {
+            writeln!(out.stdout, "  {:<17} fix: {cmd}", "")?;
         }
     }
     print_lists(&after, out)
@@ -479,6 +516,51 @@ fn run_recover(
     Ok(())
 }
 
+/// #10521 (`PQC-P1-4`) — `ai-memory keys rotate-recovery`.
+#[allow(clippy::too_many_arguments)]
+fn run_rotate_recovery(
+    dir: &Path,
+    old_recovery_key: &Path,
+    new_recovery_key_out: Option<PathBuf>,
+    new_recovery_pub: Option<PathBuf>,
+    dry_run: bool,
+    json: bool,
+    caller_agent_id: Option<&str>,
+    out: &mut super::CliOutput<'_>,
+) -> Result<()> {
+    use crate::encryption::escrow::{self, RotateRecoveryTarget};
+    let target = match (new_recovery_key_out, new_recovery_pub) {
+        (Some(out_path), None) => RotateRecoveryTarget::MintTo(out_path),
+        (None, Some(pub_path)) => RotateRecoveryTarget::ExistingPubFile(pub_path),
+        (None, None) => bail!(
+            "keys rotate-recovery requires either --new-recovery-key-out <FILE> or \
+             --new-recovery-pub <FILE>"
+        ),
+        (Some(_), Some(_)) => {
+            bail!("--new-recovery-key-out and --new-recovery-pub are mutually exclusive")
+        }
+    };
+    let actor = crate::identity::resolve_agent_id(caller_agent_id, None)?;
+    let report = escrow::rotate_recovery_key(dir, old_recovery_key, &target, &actor, dry_run)?;
+    if json {
+        writeln!(out.stdout, "{}", serde_json::to_string(&report)?)?;
+    } else {
+        writeln!(
+            out.stdout,
+            "keys rotate-recovery{}: old={} new={} rewrapped {} agent escrow(s), {} scope-key record(s)",
+            if report.dry_run { " (dry run)" } else { "" },
+            report.old_recovery_fingerprint,
+            report
+                .new_recovery_fingerprint
+                .as_deref()
+                .unwrap_or("<would mint>"),
+            report.rewrapped_agents.len(),
+            report.rewrapped_scope_records.len(),
+        )?;
+    }
+    Ok(())
+}
+
 /// Both doctor and prune resolve and read the same registry. Unknown backends,
 /// unavailable registries and malformed rows fail closed, never as an empty set.
 pub(crate) fn inventory(
@@ -498,13 +580,13 @@ pub(crate) fn inventory(
     // registered ids — never re-derive the identity here.
     let signer = crate::identity::resolve_agent_id(caller_agent_id, None)?;
     let url = crate::store_url::resolve_store_url(url)?;
-    if let Some(url) = &url {
-        if crate::store_url::is_postgres_url(url) {
-            #[cfg(feature = "sal-postgres")]
-            return postgres(url, dir, delete, include_public_only, &signer);
-            #[cfg(not(feature = "sal-postgres"))]
-            bail!("PostgreSQL key registry requires the sal-postgres feature");
-        }
+    if let Some(url) = &url
+        && crate::store_url::is_postgres_url(url)
+    {
+        #[cfg(feature = "sal-postgres")]
+        return postgres(url, dir, delete, include_public_only, &signer);
+        #[cfg(not(feature = "sal-postgres"))]
+        bail!("PostgreSQL key registry requires the sal-postgres feature");
     }
     let db = match url.as_deref() {
         None => db,
@@ -575,14 +657,7 @@ fn sqlite(
             );
         }
     }
-    let metadata = {
-        let mut statement = conn.prepare("SELECT metadata FROM memories WHERE namespace = ?1")?;
-        statement
-            .query_map([crate::models::AGENTS_NAMESPACE], |row| {
-                row.get::<_, String>(0)
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-    };
+    let metadata = crate::storage::cli_queries::list_registered_agent_metadata(&conn)?;
     let mut ids = key_inventory::registered_ids(metadata)?;
     ids.insert(signer.to_owned());
     let result = key_inventory::inspect(dir, &ids, delete, include_public_only);

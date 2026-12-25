@@ -90,10 +90,10 @@ pub fn producer_signal(m: &Memory) -> Option<String> {
     if let Some(f) = metadata_str(&m.metadata, REFLECTION_MODEL_FAMILY_KEY) {
         return Some(f);
     }
-    if let Some(rm) = m.metadata.get(field_names::REFLECTION_METADATA) {
-        if let Some(f) = metadata_str(rm, REFLECTION_MODEL_FAMILY_KEY) {
-            return Some(f);
-        }
+    if let Some(rm) = m.metadata.get(field_names::REFLECTION_METADATA)
+        && let Some(f) = metadata_str(rm, REFLECTION_MODEL_FAMILY_KEY)
+    {
+        return Some(f);
     }
     if let Some(a) = metadata_str(&m.metadata, "agent_id") {
         return Some(a);

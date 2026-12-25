@@ -128,13 +128,13 @@ pub(super) fn attest_rank(m: &Memory) -> u8 {
 #[must_use]
 pub fn sanitize_inbound_attestation(inbound: &Memory) -> Memory {
     let mut sanitized = inbound.clone();
-    if let Some(obj) = sanitized.metadata.as_object_mut() {
-        if obj.contains_key(field_names::ATTEST_LEVEL) {
-            obj.insert(
-                field_names::ATTEST_LEVEL.to_string(),
-                Value::String(AttestLevel::Claimed.as_str().to_string()),
-            );
-        }
+    if let Some(obj) = sanitized.metadata.as_object_mut()
+        && obj.contains_key(field_names::ATTEST_LEVEL)
+    {
+        obj.insert(
+            field_names::ATTEST_LEVEL.to_string(),
+            Value::String(AttestLevel::Claimed.as_str().to_string()),
+        );
     }
     sanitized
 }
@@ -161,13 +161,13 @@ pub fn reassert_verified_attestation(
     verified_inbound: &Memory,
     receiver_verified: bool,
 ) -> Memory {
-    if is_verified_signed_unit(&merged, verified_inbound, receiver_verified) {
-        if let Some(obj) = merged.metadata.as_object_mut() {
-            obj.insert(
-                field_names::ATTEST_LEVEL.to_string(),
-                Value::String(AttestLevel::AgentAttested.as_str().to_string()),
-            );
-        }
+    if is_verified_signed_unit(&merged, verified_inbound, receiver_verified)
+        && let Some(obj) = merged.metadata.as_object_mut()
+    {
+        obj.insert(
+            field_names::ATTEST_LEVEL.to_string(),
+            Value::String(AttestLevel::AgentAttested.as_str().to_string()),
+        );
     }
     merged
 }

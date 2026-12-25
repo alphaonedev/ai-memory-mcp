@@ -10,22 +10,21 @@ homepage = "https://alphaonedev.github.io/ai-memory-mcp/"
 description = "L2 embeddings, reranker, HNSW/ANN vector index, LLM, CLI-wrap, and inference backends for ai-memory"
 
 [features]
-default = ["sqlite-bundled"]
+default = []
 e2e = ["ai-memory-core/e2e", "ai-memory-security/e2e"]
 fs-notify = ["ai-memory-core/fs-notify", "ai-memory-security/fs-notify"]
 sal = ["ai-memory-core/sal", "ai-memory-security/sal"]
 sal-postgres = ["sal", "ai-memory-core/sal-postgres", "ai-memory-security/sal-postgres"]
-sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl", "ai-memory-core/sqlcipher", "ai-memory-security/sqlcipher"]
-sqlite-bundled = ["rusqlite/bundled", "ai-memory-core/sqlite-bundled", "ai-memory-security/sqlite-bundled"]
+sqlcipher = ["rusqlite?/bundled-sqlcipher-vendored-openssl", "ai-memory-core/sqlcipher", "ai-memory-security/sqlcipher"]
+sqlite-bundled = ["rusqlite?/bundled", "ai-memory-core/sqlite-bundled", "ai-memory-security/sqlite-bundled"]
 syslog = ["ai-memory-core/syslog", "ai-memory-security/syslog"]
-test-support = ["dep:ai-memory-test-support", "ai-memory-core/test-support", "ai-memory-security/test-support"]
+test-support = ["ai-memory-core/test-support", "ai-memory-security/test-support"]
 test-with-models = ["ai-memory-core/test-with-models", "ai-memory-security/test-with-models"]
-vectorlite = ["rusqlite/load_extension", "ai-memory-core/vectorlite", "ai-memory-security/vectorlite"]
+vectorlite = ["dep:rusqlite", "rusqlite/bundled", "rusqlite/load_extension", "ai-memory-core/vectorlite", "ai-memory-security/vectorlite"]
 
 [dependencies]
 ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", version = "1.0.4", default-features = false }
 ai-memory-security = { path = "../ai-memory-security", version = "1.0.4", default-features = false }
-ai-memory-test-support = { path = "../ai-memory-test-support", version = "1.0.4", optional = true }
 anyhow = "1"
 base64 = "0.22"
 candle-core = "0.11.1"
@@ -37,7 +36,7 @@ hf-hub = { version = "0.5", default-features = false, features = ["tokio", "ureq
 instant-distance = "0.6"
 rand_core = { version = "0.6", features = ["std"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-rusqlite = { version = "0.32", features = ["functions"] }
+rusqlite = { version = "0.32", features = ["functions"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

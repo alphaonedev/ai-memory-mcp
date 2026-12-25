@@ -20,24 +20,21 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use super::credential::SignedCredential;
 
+/// `#10830` (`DIST/SRE-P2-3`) — leaf credential and anchor-first intermediate
+/// chain held together under ONE `RwLock` so callers never observe a torn
+/// `(new_leaf, old_chain)` or `(old_leaf, new_chain)` pair during CA rotation.
+#[derive(Debug, Clone)]
+struct OutboundMaterial {
+    leaf: Option<Arc<SignedCredential>>,
+    intermediates: Arc<Vec<SignedCredential>>,
+}
+
 /// A reloadable slot holding zero-or-one outbound credential plus the
 /// node's anchor-first intermediate CA certs (empty ⇒ a direct, root-signed
-/// leaf — the P2/P3 one-level posture).
-///
-/// Separated from the process-global singleton ([`global`]) so the
-/// swap/snapshot semantics are unit-testable without touching global
-/// state. The lock is never held across a network send — callers take an
-/// `Arc` snapshot and drop the guard immediately.
-///
-/// The leaf and intermediates live in independent slots because they rotate
-/// on different cadences: the leaf is short-lived (≈1h) and renewed by the
-/// file-refresh worker, while an intermediate CA cert is long-lived (≈1d)
-/// and stable across many leaf renewals. Swapping the leaf must not clobber
-/// the intermediates, so [`store`](Self::store) touches only the leaf slot.
+/// leaf — the P2/P3 one-level posture) behind ONE atomic `RwLock`.
 #[derive(Debug)]
 pub struct OutboundCredentialHolder {
-    inner: RwLock<Option<Arc<SignedCredential>>>,
-    intermediates: RwLock<Arc<Vec<SignedCredential>>>,
+    material: RwLock<OutboundMaterial>,
 }
 
 impl OutboundCredentialHolder {
@@ -45,10 +42,7 @@ impl OutboundCredentialHolder {
     /// intermediates (a direct leaf).
     #[must_use]
     pub fn new(initial: Option<SignedCredential>) -> Self {
-        Self {
-            inner: RwLock::new(initial.map(Arc::new)),
-            intermediates: RwLock::new(Arc::new(Vec::new())),
-        }
+        Self::with_chain(initial, Vec::new())
     }
 
     /// Construct a holder seeded with both a leaf and anchor-first
@@ -59,9 +53,19 @@ impl OutboundCredentialHolder {
         intermediates: Vec<SignedCredential>,
     ) -> Self {
         Self {
-            inner: RwLock::new(initial.map(Arc::new)),
-            intermediates: RwLock::new(Arc::new(intermediates)),
+            material: RwLock::new(OutboundMaterial {
+                leaf: initial.map(Arc::new),
+                intermediates: Arc::new(intermediates),
+            }),
         }
+    }
+
+    /// Atomically snapshot BOTH the leaf credential and its anchor-first
+    /// intermediate CA chain under a single read lock (`#10830 DIST/SRE-P2-3`).
+    #[must_use]
+    pub fn current_pair(&self) -> (Option<Arc<SignedCredential>>, Arc<Vec<SignedCredential>>) {
+        let guard = self.read_guard();
+        (guard.leaf.clone(), Arc::clone(&guard.intermediates))
     }
 
     /// Take a cheap `Arc` snapshot of the currently-held credential.
@@ -69,7 +73,7 @@ impl OutboundCredentialHolder {
     /// per-message signature (receiver falls back to per-peer `.pub`).
     #[must_use]
     pub fn current(&self) -> Option<Arc<SignedCredential>> {
-        self.read_guard().clone()
+        self.read_guard().leaf.clone()
     }
 
     /// Take a cheap `Arc` snapshot of the held anchor-first intermediates.
@@ -78,51 +82,41 @@ impl OutboundCredentialHolder {
     /// [`CHAIN_HEADER`]: super::chain::CHAIN_HEADER
     #[must_use]
     pub fn current_intermediates(&self) -> Arc<Vec<SignedCredential>> {
-        self.intermediates_read_guard().clone()
+        Arc::clone(&self.read_guard().intermediates)
+    }
+
+    /// Atomically replace BOTH the leaf credential and the intermediate CA
+    /// chain in a single write lock (`#10830 DIST/SRE-P2-3`).
+    pub fn store_pair(&self, cred: Option<SignedCredential>, intermediates: Vec<SignedCredential>) {
+        let mut guard = self.write_guard();
+        guard.leaf = cred.map(Arc::new);
+        guard.intermediates = Arc::new(intermediates);
     }
 
     /// Atomically replace the held credential — the renewal worker calls
-    /// this after minting / loading a fresh one. A subsequent [`current`]
-    /// observes the new value; in-flight snapshots keep their old `Arc`.
-    /// Leaves the intermediates slot untouched.
-    ///
-    /// [`current`]: Self::current
+    /// this after minting / loading a fresh one. Leaves the intermediates
+    /// field untouched under the single lock.
     pub fn store(&self, cred: Option<SignedCredential>) {
-        *self.write_guard() = cred.map(Arc::new);
+        self.write_guard().leaf = cred.map(Arc::new);
     }
 
     /// Atomically replace the held intermediates (the slower-rotating
-    /// intermediate-CA refresh path). Leaves the leaf slot untouched.
+    /// intermediate-CA refresh path). Leaves the leaf field untouched under
+    /// the single lock.
     pub fn store_intermediates(&self, intermediates: Vec<SignedCredential>) {
-        *self.intermediates_write_guard() = Arc::new(intermediates);
+        self.write_guard().intermediates = Arc::new(intermediates);
     }
 
-    fn read_guard(&self) -> std::sync::RwLockReadGuard<'_, Option<Arc<SignedCredential>>> {
+    fn read_guard(&self) -> std::sync::RwLockReadGuard<'_, OutboundMaterial> {
         // Poison from a panic elsewhere must not wedge the federation
         // send path — recover the inner value rather than propagate.
-        self.inner
+        self.material
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn write_guard(&self) -> std::sync::RwLockWriteGuard<'_, Option<Arc<SignedCredential>>> {
-        self.inner
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    fn intermediates_read_guard(
-        &self,
-    ) -> std::sync::RwLockReadGuard<'_, Arc<Vec<SignedCredential>>> {
-        self.intermediates
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    fn intermediates_write_guard(
-        &self,
-    ) -> std::sync::RwLockWriteGuard<'_, Arc<Vec<SignedCredential>>> {
-        self.intermediates
+    fn write_guard(&self) -> std::sync::RwLockWriteGuard<'_, OutboundMaterial> {
+        self.material
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -169,6 +163,13 @@ fn global() -> &'static OutboundCredentialHolder {
 #[must_use]
 pub fn shared() -> &'static OutboundCredentialHolder {
     global()
+}
+
+/// Atomically snapshot BOTH the held outbound leaf credential and its
+/// anchor-first intermediate CA chain under ONE lock (`#10830 DIST/SRE-P2-3`).
+#[must_use]
+pub fn current_pair() -> (Option<Arc<SignedCredential>>, Arc<Vec<SignedCredential>>) {
+    global().current_pair()
 }
 
 /// Snapshot of the node's currently-held outbound credential (hot path,

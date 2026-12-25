@@ -269,12 +269,12 @@ fn classify_key(key: &str, child: &Value) -> Option<ForbiddenExportClass> {
     let lower = key.to_ascii_lowercase();
 
     // Producer-side biometric / behavioral embedding tag (value-sensitive).
-    if EMBEDDING_CLASS_KEYS.iter().any(|k| lower == *k) {
-        if let Value::String(v) = child {
-            let vv = v.trim().to_ascii_lowercase();
-            if vv == EMBEDDING_CLASS_BIOMETRIC || vv == EMBEDDING_CLASS_BEHAVIORAL {
-                return Some(ForbiddenExportClass::BiometricBehavioralEmbedding);
-            }
+    if EMBEDDING_CLASS_KEYS.iter().any(|k| lower == *k)
+        && let Value::String(v) = child
+    {
+        let vv = v.trim().to_ascii_lowercase();
+        if vv == EMBEDDING_CLASS_BIOMETRIC || vv == EMBEDDING_CLASS_BEHAVIORAL {
+            return Some(ForbiddenExportClass::BiometricBehavioralEmbedding);
         }
     }
 
@@ -458,18 +458,18 @@ pub fn screen_memories_for_export_audited(
                     class.as_str(),
                     class.description()
                 );
-                if let Some(conn) = audit_conn {
-                    if let Err(e) = emit_export_refusal(
+                if let Some(conn) = audit_conn
+                    && let Err(e) = emit_export_refusal(
                         conn,
                         class,
                         &path,
                         crate::identity::sentinels::DAEMON_PRINCIPAL,
                         &reason,
-                    ) {
-                        tracing::warn!(
-                            "forbidden-export-class signed refusal NOT recorded for {path}: {e}"
-                        );
-                    }
+                    )
+                {
+                    tracing::warn!(
+                        "forbidden-export-class signed refusal NOT recorded for {path}: {e}"
+                    );
                 }
                 tracing::warn!(
                     "export boundary dropped a {} memory — {path} withheld fail-closed",

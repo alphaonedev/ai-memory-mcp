@@ -175,7 +175,7 @@ where
                 ),
             }
             ticks += 1;
-            if ticks % prune_every == 0 {
+            if ticks.is_multiple_of(prune_every) {
                 match store.prune_ledger(prune_ttl_days).await {
                     Ok(n) if n > 0 => {
                         tracing::info!("recall_observations gc (postgres): pruned {n} row(s)");

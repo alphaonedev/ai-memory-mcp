@@ -154,9 +154,11 @@ pub fn create_guarded(
     // quota-row read precede the INSERT, so a DEFERRED upgrade could fail with
     // SQLITE_BUSY_SNAPSHOT (not retried by busy_timeout) when another
     // connection committed in between.
-    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let map_sql = |e: rusqlite::Error| crate::errors::MemoryError::from(anyhow::Error::from(e));
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(map_sql)?;
     let action = create_guarded_in_transaction(&tx, action)?;
-    tx.commit()?;
+    tx.commit().map_err(map_sql)?;
     Ok(action)
 }
 
@@ -166,7 +168,8 @@ pub fn create_guarded_in_transaction(
     action: Action,
 ) -> Result<Action, crate::errors::MemoryError> {
     use crate::errors::MemoryError;
-    gate_record_stop_actions(tx)?;
+    let map_sql = |e: rusqlite::Error| MemoryError::from(anyhow::Error::from(e));
+    gate_record_stop_actions(tx).map_err(map_sql)?;
     let (action, bytes) =
         crate::coordination_guard::prepare_action(action).map_err(MemoryError::ValidationFailed)?;
     crate::storage::quotas_sqlite::check_and_record_storage_only_in_transaction(
@@ -181,7 +184,7 @@ pub fn create_guarded_in_transaction(
             MemoryError::DatabaseError(format!("quota check substrate error: {sql}"))
         }
     })?;
-    create(tx, &action)?;
+    create(tx, &action).map_err(map_sql)?;
     Ok(action)
 }
 

@@ -94,9 +94,166 @@ fn hex_value(c: char) -> Option<u32> {
     c.to_digit(16)
 }
 
-/// The canonical view: invisible format characters dropped, fullwidth forms
-/// and homoglyphs folded to ASCII, and `%XX` escapes of ASCII bytes decoded.
-/// One forward walk.
+/// `#10830` (`STD2-P2-2`) — bounded scan length for an HTML entity body
+/// between `&` and `;` (allows HTML5 leading-zero padded numeric entities such
+/// as `&#00000000065;` while bounding worst-case lookahead).
+const MAX_HTML_ENTITY_BODY: usize = 32;
+
+/// `#10830` (`STD2-P2-2`) — fold Mathematical Alphanumeric Symbols
+/// (`U+1D400..=U+1D7FF`), BMP letterlike math exceptions, superscript/subscript
+/// digits, and circled/compatibility Latin/digit forms (NFKC compatibility
+/// decomposition to ASCII) so styled credential tokens cannot bypass screening.
+fn fold_nfkc_math_alphanumeric(c: char) -> Option<char> {
+    let cp = u32::from(c);
+    // Mathematical Alphanumeric Latin blocks (13 styles of 26 upper + 26 lower).
+    if (0x1D400..=0x1D6A3).contains(&cp) {
+        let offset = (cp - 0x1D400) % 52;
+        return if offset < 26 {
+            char::from_u32(u32::from(b'A') + offset)
+        } else {
+            char::from_u32(u32::from(b'a') + (offset - 26))
+        };
+    }
+    // Mathematical Alphanumeric Digits (5 styles of 10 digits: U+1D7CE..=U+1D7FF).
+    if (0x1D7CE..=0x1D7FF).contains(&cp) {
+        let digit = (cp - 0x1D7CE) % 10;
+        return char::from_u32(u32::from(b'0') + digit);
+    }
+    // Circled ASCII letters (U+24B6..=U+24CF uppercase, U+24D0..=U+24E9 lowercase).
+    if (0x24B6..=0x24CF).contains(&cp) {
+        return char::from_u32(u32::from(b'A') + (cp - 0x24B6));
+    }
+    if (0x24D0..=0x24E9).contains(&cp) {
+        return char::from_u32(u32::from(b'a') + (cp - 0x24D0));
+    }
+    // Subscript digits ₀..₉ (U+2080..=U+2089) and superscript ⁰, ⁴..⁹.
+    if (0x2080..=0x2089).contains(&cp) {
+        return char::from_u32(u32::from(b'0') + (cp - 0x2080));
+    }
+    if (0x2074..=0x2079).contains(&cp) {
+        return char::from_u32(u32::from(b'0') + (cp - 0x2070));
+    }
+    // BMP Letterlike math exceptions & Latin-1 superscripts / math dotless.
+    Some(match c {
+        '\u{210E}' => 'h',
+        '\u{212C}' => 'B',
+        '\u{2130}' => 'E',
+        '\u{2131}' => 'F',
+        '\u{210B}' | '\u{210C}' | '\u{210D}' => 'H',
+        '\u{2110}' | '\u{2111}' => 'I',
+        '\u{2112}' => 'L',
+        '\u{2133}' => 'M',
+        '\u{211B}' | '\u{211C}' | '\u{211D}' => 'R',
+        '\u{212F}' => 'e',
+        '\u{210A}' => 'g',
+        '\u{2134}' => 'o',
+        '\u{2102}' | '\u{212D}' => 'C',
+        '\u{2115}' => 'N',
+        '\u{2119}' => 'P',
+        '\u{211A}' => 'Q',
+        '\u{2124}' | '\u{2128}' => 'Z',
+        '\u{1D6A4}' => 'i',
+        '\u{1D6A5}' => 'j',
+        '\u{2070}' => '0',
+        '\u{00B9}' => '1',
+        '\u{00B2}' => '2',
+        '\u{00B3}' => '3',
+        '\u{207A}' | '\u{208A}' => '+',
+        '\u{207B}' | '\u{208B}' | '\u{2212}' | '\u{2010}' | '\u{2011}' | '\u{2013}'
+        | '\u{2014}' => '-',
+        '\u{207C}' | '\u{208C}' => '=',
+        '\u{207D}' | '\u{208D}' => '(',
+        '\u{207E}' | '\u{208E}' => ')',
+        '\u{207F}' => 'n',
+        '\u{2071}' => 'i',
+        _ => return None,
+    })
+}
+
+/// `#10830` (`STD2-P2-2`) — expand ASCII Latin typographic ligatures (NFKC).
+fn fold_nfkc_ligature(c: char) -> Option<&'static str> {
+    Some(match c {
+        '\u{FB00}' => "ff",
+        '\u{FB01}' => "fi",
+        '\u{FB02}' => "fl",
+        '\u{FB03}' => "ffi",
+        '\u{FB04}' => "ffl",
+        '\u{FB05}' | '\u{FB06}' => "st",
+        _ => return None,
+    })
+}
+
+/// `#10830` (`STD2-P2-2`) — decode a single HTML entity starting immediately
+/// after `&` (named `&amp;`/`&lt;`/`&gt;`/`&quot;`/`&apos;`/`&colon;`/`&sol;`/`&num;`
+/// or numeric `&#NN;` / `&#xHH;`). Advances `chars` past `;` only on match.
+fn decode_html_entity(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<char> {
+    let mut probe = chars.clone();
+    let mut body = String::with_capacity(MAX_HTML_ENTITY_BODY);
+    let mut closed = false;
+    for ch in probe.by_ref() {
+        if ch == ';' {
+            closed = true;
+            break;
+        }
+        if body.len() >= MAX_HTML_ENTITY_BODY || !ch.is_ascii() {
+            return None;
+        }
+        body.push(ch);
+    }
+    if !closed || body.is_empty() {
+        return None;
+    }
+    let decoded = if let Some(num) = body.strip_prefix('#') {
+        let code = if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
+            if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            let trimmed = hex.trim_start_matches('0');
+            if trimmed.is_empty() {
+                0
+            } else if trimmed.len() > 6 {
+                return None;
+            } else {
+                u32::from_str_radix(trimmed, 16).ok()?
+            }
+        } else {
+            if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let trimmed = num.trim_start_matches('0');
+            if trimmed.is_empty() {
+                0
+            } else if trimmed.len() > 7 {
+                return None;
+            } else {
+                trimmed.parse::<u32>().ok()?
+            }
+        };
+        char::from_u32(code)?
+    } else {
+        match body.to_ascii_lowercase().as_str() {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
+            "colon" => ':',
+            "sol" => '/',
+            "num" => '#',
+            "equals" => '=',
+            "plus" => '+',
+            "lowbar" => '_',
+            "hyphen" | "dash" => '-',
+            _ => return None,
+        }
+    };
+    *chars = probe;
+    Some(decoded)
+}
+
+/// The canonical view: invisible format characters dropped, fullwidth forms,
+/// NFKC/math-alphanumeric symbols, ligatures, and homoglyphs folded to ASCII,
+/// and `%XX` / HTML entity escapes decoded. One forward walk.
 fn canonical(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -110,8 +267,30 @@ fn canonical(text: &str) -> String {
             out.push(ascii);
             continue;
         }
+        if let Some(folded) = fold_nfkc_math_alphanumeric(c) {
+            out.push(folded);
+            continue;
+        }
+        if let Some(lig) = fold_nfkc_ligature(c) {
+            out.push_str(lig);
+            continue;
+        }
         if let Some(latin) = homoglyph(c) {
             out.push(latin);
+            continue;
+        }
+        if c == '&'
+            && let Some(decoded) = decode_html_entity(&mut chars)
+        {
+            if !is_invisible_format(decoded) {
+                if let Some(folded) = fold_nfkc_math_alphanumeric(decoded) {
+                    out.push(folded);
+                } else if let Some(latin) = homoglyph(decoded) {
+                    out.push(latin);
+                } else {
+                    out.push(decoded);
+                }
+            }
             continue;
         }
         if c == PERCENT {

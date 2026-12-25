@@ -308,17 +308,20 @@ pub(super) async fn execute_postgres_recall(
                         "recall (postgres): record_recall_observation failed (non-fatal): {e}"
                     );
                 }
-                // #10646 G-01 — feed recall-fanout / monoculture / token-burn sensors.
+                // #10646 G-01 + #10830 (`PERF-P2-1`) — batched recall-fanout /
+                // monoculture / token-burn sensor update under a single lock.
                 let sg = crate::swarm_guard::global_guard();
-                for (m, _) in &scored_pairs {
-                    let tok = crate::swarm_guard::estimate_tokens(m.title.len() + m.content.len());
-                    if let Some(snap) = sg.record_recall(&m.namespace, &m.id, caller_principal, tok)
-                    {
-                        crate::handlers::create::sqlite_stages::emit_swarm_guard_trip_audit(
-                            app, snap,
-                        )
+                let batch_items: Vec<(&str, &str, Option<&str>, u64)> = scored_pairs
+                    .iter()
+                    .map(|(m, _)| {
+                        let tok =
+                            crate::swarm_guard::estimate_tokens(m.title.len() + m.content.len());
+                        (m.namespace.as_str(), m.id.as_str(), caller_principal, tok)
+                    })
+                    .collect();
+                for snap in sg.record_recall_batch(&batch_items) {
+                    crate::handlers::create::sqlite_stages::emit_swarm_guard_trip_audit(app, snap)
                         .await;
-                    }
                 }
             }
             let mut resp = json!({

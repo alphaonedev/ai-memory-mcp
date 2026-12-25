@@ -364,8 +364,8 @@ fn fd_budget_facts(_cfg: &HubConfig) -> FdLimitFacts {
     let rc = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut rl) };
     if rc == 0 {
         FdLimitFacts {
-            soft: u64::from(rl.rlim_cur),
-            hard: u64::from(rl.rlim_max),
+            soft: rl.rlim_cur,
+            hard: rl.rlim_max,
         }
     } else {
         FdLimitFacts { soft: 0, hard: 0 }

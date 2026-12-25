@@ -368,6 +368,21 @@ pub fn refresh_llm_model_surface(current: &ResolvedModels, cfg: &AppConfig) -> R
     next
 }
 
+/// `#10830` (`SRE-P2-5`) — typed outcome of building an `[llm]` client during
+/// boot or `SIGHUP` hot-reload so reload can distinguish an intentional
+/// operator/policy disable from a transient init/network error.
+pub enum LlmBuildOutcome {
+    /// A working client was built and is ready to swap in.
+    Ready(OllamaClient),
+    /// The client is intentionally disabled by tier/config/egress policy;
+    /// swapping to `None` is expected.
+    IntentionallyDisabled,
+    /// A transient client-construction or reachability failure occurred; on
+    /// `SIGHUP` reload the currently-live working client is KEPT instead of
+    /// being wiped to `None`.
+    TransientFailure(String),
+}
+
 /// Seam for rebuilding the `[llm]` client during a SIGHUP reload without
 /// coupling `reload` (L4) upward to `daemon_runtime` (L5).
 pub trait LlmClientBuilder: Send + Sync {
@@ -379,19 +394,36 @@ pub trait LlmClientBuilder: Send + Sync {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Option<crate::llm::OllamaClient>> + Send + 'a>,
     >;
+
+    /// `#10830` (`SRE-P2-5`) — outcome-preserving builder hook. Defaults to
+    /// delegating to [`Self::build`] (`Some` -> `Ready`, `None` ->
+    /// `IntentionallyDisabled`) so existing callers stay source-compatible.
+    fn build_with_outcome<'a>(
+        &'a self,
+        feature_tier: crate::config::FeatureTier,
+        cfg: &'a AppConfig,
+        db_path: &'a Path,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = LlmBuildOutcome> + Send + 'a>> {
+        Box::pin(async move {
+            match self.build(feature_tier, cfg, db_path).await {
+                Some(c) => LlmBuildOutcome::Ready(c),
+                None => LlmBuildOutcome::IntentionallyDisabled,
+            }
+        })
+    }
 }
 
-/// HTTP-daemon SIGHUP reload routine (#2166).
+/// HTTP-daemon SIGHUP reload routine (#2166 + #10830 `SRE-P2-5`).
 ///
 /// Re-resolves the `[llm]` client through the validate-before-swap
 /// [`AppConfig::try_load`] path, rebuilds via the injected
-/// [`LlmClientBuilder`] (in production, `daemon_runtime::build_llm_client`,
-/// which re-runs the #1963 egress gate AND emits the provenance line for
-/// free), then atomically swaps both the client and the `memory_capabilities`
-/// model surface.
+/// [`LlmClientBuilder`], then atomically swaps both the client and the
+/// `memory_capabilities` model surface.
 ///
-/// On a parse/validate failure the CURRENT client is KEPT and a loud WARN
-/// is logged — a broken config never swaps in the compiled-default model.
+/// On a parse/validate failure OR a transient init failure while a live client
+/// is already active, the CURRENT live client is KEPT and a loud WARN is
+/// logged — neither a typo'd config nor a transient LLM endpoint blip can wipe
+/// a working client.
 pub async fn reload_http_llm(
     llm: &SwappableLlm,
     models: &Swappable<ResolvedModels>,
@@ -409,16 +441,43 @@ pub async fn reload_http_llm(
             return;
         }
     };
-    // Reuse the boot builder so the egress gate re-evaluation + provenance
-    // logging come for free. A reload may legitimately resolve to `None`
-    // (egress deny, tier change) — `None` swaps in and disables the client.
-    let rebuilt = builder.build(feature_tier, &cfg, db_path).await;
-    let disabled = rebuilt.is_none();
-    llm.store(rebuilt);
-    models.store(refresh_llm_model_surface(&models.current(), &cfg));
-    if disabled {
-        tracing::info!("SIGHUP [llm] reload: client hot-swapped to DISABLED (#2166)");
-    } else {
-        tracing::info!("SIGHUP [llm] reload: client hot-swapped (#2166)");
+    reload_http_llm_with_config(&cfg, llm, models, feature_tier, db_path, builder).await;
+}
+
+/// Config-injected core of [`reload_http_llm`] (`#10830 SRE-P2-5`).
+pub async fn reload_http_llm_with_config(
+    cfg: &AppConfig,
+    llm: &SwappableLlm,
+    models: &Swappable<ResolvedModels>,
+    feature_tier: crate::config::FeatureTier,
+    db_path: &Path,
+    builder: &dyn LlmClientBuilder,
+) {
+    match builder.build_with_outcome(feature_tier, cfg, db_path).await {
+        LlmBuildOutcome::Ready(client) => {
+            llm.store(Some(client));
+            models.store(refresh_llm_model_surface(&models.current(), cfg));
+            tracing::info!("SIGHUP [llm] reload: client hot-swapped (#2166)");
+        }
+        LlmBuildOutcome::IntentionallyDisabled => {
+            llm.store(None);
+            models.store(refresh_llm_model_surface(&models.current(), cfg));
+            tracing::info!("SIGHUP [llm] reload: client hot-swapped to DISABLED (#2166)");
+        }
+        LlmBuildOutcome::TransientFailure(detail) => {
+            if !llm.is_none() {
+                tracing::warn!(
+                    error = %detail,
+                    "SIGHUP [llm] reload: transient LLM init failure — keeping current live \
+                     LLM client (#10830 SRE-P2-5)"
+                );
+            } else {
+                tracing::warn!(
+                    error = %detail,
+                    "SIGHUP [llm] reload: transient LLM init failure — client remains disabled \
+                     (#10830 SRE-P2-5)"
+                );
+            }
+        }
     }
 }

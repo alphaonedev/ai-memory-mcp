@@ -160,7 +160,6 @@ pub fn apply_token_budget(
 /// tokens_remaining, memories_dropped, budget_overflow) instead of just
 /// the prior bare `tokens_used`. Callers that only need `tokens_used`
 /// read `outcome.tokens_used`.
-#[allow(clippy::too_many_arguments)]
 /// v0.6.3.1 (P3): keyword-only recall with retrieval-stage telemetry.
 ///
 /// Identical to [`recall`] but additionally returns a [`crate::models::RecallTelemetry`]

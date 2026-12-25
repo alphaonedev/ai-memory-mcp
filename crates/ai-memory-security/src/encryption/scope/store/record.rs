@@ -26,6 +26,10 @@ use crate::encryption::{
 
 /// On-disk record format version.
 pub const SCOPE_KEY_RECORD_FORMAT: u32 = 1;
+/// #10521 (`PQC-P1-4`) — reserved format version for `v1.1.0` hybrid PQC
+/// scope-key records (`format: 2`). Readers in `v1.0.5` inspect `"format"`
+/// BEFORE deserializing and fail closed with explicit upgrade guidance.
+pub const SCOPE_KEY_RECORD_FORMAT_HYBRID_PQC_RESERVED: u32 = 2;
 /// Bytes of SHA-256(namespace) rendered into the file slug.
 const SLUG_BYTES: usize = 16;
 /// Length of the key-check commitment.
@@ -60,8 +64,12 @@ impl ReaderKek {
 }
 
 /// One reader's copy of the scope key.
+///
+/// `#10521` (`PQC-P1-4`): intentionally omits `#[serde(deny_unknown_fields)]`
+/// so forward-compatible additive PQC metadata fields on format-1 records
+/// written during `v1.0.5 -> v1.1.0` rolling upgrades do not trip decode;
+/// version gating happens explicitly in [`decode_record`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RecipientStanza {
     /// Agent id of the reader node.
     pub agent_id: String,
@@ -74,7 +82,6 @@ pub struct RecipientStanza {
 
 /// The recovery copy of the scope key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct EscrowStanza {
     /// Fingerprint of the deployment recovery public key.
     pub recovery_fingerprint: String,
@@ -83,8 +90,12 @@ pub struct EscrowStanza {
 }
 
 /// One scope-key generation of one namespace.
+///
+/// `#10521` (`PQC-P1-4`): version-gated in [`decode_record`] without
+/// `#[serde(deny_unknown_fields)]` so rolling-upgrade additive fields on
+/// format-1 records remain readable while unsupported `format != 1` records
+/// still fail closed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ScopeKeyRecord {
     /// Record format ([`SCOPE_KEY_RECORD_FORMAT`]).
     pub format: u32,
@@ -256,17 +267,64 @@ pub(super) fn build_record(
     })
 }
 
-/// Decode and structurally validate a serialized record from `path`.
+/// Version-gated decode and structural validation of a serialized record from
+/// `path` (#10521, `PQC-P1-4`).
+///
+/// Inspects `"format"` FIRST on the parsed JSON object so an unsupported or
+/// future hybrid-PQC record (`format: 2`) fails closed with an exact version
+/// refusal before struct deserialization, while a `format: 1` record carrying
+/// additive rolling-upgrade fields deserializes cleanly without tripping
+/// unknown-field errors.
 pub(super) fn decode_record(
     path: &Path,
     slug: &str,
     epoch: u32,
     bytes: &[u8],
 ) -> std::result::Result<ScopeKeyRecord, ScopeKeyStoreError> {
-    let record: ScopeKeyRecord =
+    let raw: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|e| corrupt(path, format!("malformed: {e}")))?;
+    let Some(obj) = raw.as_object() else {
+        return Err(corrupt(path, "malformed: expected JSON object"));
+    };
+    let Some(format_u64) = obj.get("format").and_then(serde_json::Value::as_u64) else {
+        return Err(corrupt(path, "malformed: missing or invalid record format"));
+    };
+    let Ok(format) = u32::try_from(format_u64) else {
+        return Err(corrupt(
+            path,
+            format!("unsupported record format {format_u64}"),
+        ));
+    };
+    if format != SCOPE_KEY_RECORD_FORMAT {
+        let detail = if format == SCOPE_KEY_RECORD_FORMAT_HYBRID_PQC_RESERVED {
+            format!(
+                "unsupported record format {format} (reserved for hybrid PQC v1.1.0; upgrade ai-memory)"
+            )
+        } else {
+            format!("unsupported record format {format}")
+        };
+        return Err(corrupt(path, detail));
+    }
+    let record: ScopeKeyRecord =
+        serde_json::from_value(raw).map_err(|e| corrupt(path, format!("malformed: {e}")))?;
     record.validate(path, slug, epoch)?;
     Ok(record)
+}
+
+/// #10521 (`PQC-P1-4`) — re-wrap `record`'s escrow stanza from
+/// `old_recovery_secret` to `new_recovery_pub` after verifying the unwrapped
+/// scope key against `record.key_check`.
+pub(super) fn rewrap_record_escrow(
+    record: &mut ScopeKeyRecord,
+    old_recovery_secret: &StaticSecret,
+    new_recovery_pub: &PublicKey,
+) -> Result<()> {
+    let scope_key = record.recover_with(old_recovery_secret)?;
+    record.escrow = EscrowStanza {
+        recovery_fingerprint: fingerprint_public_bytes(new_recovery_pub.as_bytes()),
+        wrapped: wrap_scope_key(&scope_key, new_recovery_pub)?,
+    };
+    Ok(())
 }
 
 /// Generate and build a fresh epoch-1 scope-key record.

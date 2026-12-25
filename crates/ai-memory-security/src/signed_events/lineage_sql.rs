@@ -66,15 +66,34 @@ pub fn read_lineage(conn: &Connection, agent_id: &str) -> Result<Vec<(LineageRec
         return Ok(Vec::new());
     }
 
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT agent_id, epoch, reason, predecessor_pubkey, successor_pubkey, \
-                    recovery_pubkey, not_before, prev_record_hash, signature, \
-                    custody_class, suspected_compromise_from_seq, \
-                    guardian_set_id, recovery_threshold \
-             FROM agent_lineage WHERE agent_id = ?1 ORDER BY epoch ASC",
-        )
-        .context("read_lineage: prepare")?;
+    let has_suite_id = {
+        let mut p = conn
+            .prepare("SELECT name FROM pragma_table_info('agent_lineage')")
+            .context("read_lineage: pragma table_info")?;
+        let mut r = p.query([]).context("read_lineage: pragma query")?;
+        let mut found = false;
+        while let Some(row) = r.next()? {
+            if row.get::<_, String>(0)? == "suite_id" {
+                found = true;
+                break;
+            }
+        }
+        found
+    };
+    let select_sql = if has_suite_id {
+        "SELECT agent_id, epoch, reason, predecessor_pubkey, successor_pubkey, \
+                recovery_pubkey, not_before, prev_record_hash, signature, \
+                custody_class, suspected_compromise_from_seq, \
+                guardian_set_id, recovery_threshold, suite_id \
+         FROM agent_lineage WHERE agent_id = ?1 ORDER BY epoch ASC"
+    } else {
+        "SELECT agent_id, epoch, reason, predecessor_pubkey, successor_pubkey, \
+                recovery_pubkey, not_before, prev_record_hash, signature, \
+                custody_class, suspected_compromise_from_seq, \
+                guardian_set_id, recovery_threshold, 0 \
+         FROM agent_lineage WHERE agent_id = ?1 ORDER BY epoch ASC"
+    };
+    let mut stmt = conn.prepare(select_sql).context("read_lineage: prepare")?;
     let rows = stmt
         .query_map(params![agent_id], |row| {
             Ok((
@@ -91,6 +110,7 @@ pub fn read_lineage(conn: &Connection, agent_id: &str) -> Result<Vec<(LineageRec
                 row.get::<_, Option<i64>>(10)?,
                 row.get::<_, Option<Vec<u8>>>(11)?,
                 row.get::<_, Option<i64>>(12)?,
+                row.get::<_, i64>(13)?,
             ))
         })
         .context("read_lineage: query")?;
@@ -111,6 +131,7 @@ pub fn read_lineage(conn: &Connection, agent_id: &str) -> Result<Vec<(LineageRec
             from_seq,
             guardian_set_id,
             recovery_threshold,
+            suite_id,
         ) = row.context("read_lineage: row decode")?;
         let reason = LineageReason::from_str(&reason)
             .with_context(|| format!("unknown lineage reason '{reason}' for '{aid}'"))?;
@@ -120,6 +141,7 @@ pub fn read_lineage(conn: &Connection, agent_id: &str) -> Result<Vec<(LineageRec
                 custody.as_deref().unwrap_or("")
             )
         })?;
+        let suite_id = u64::try_from(suite_id).context("negative lineage suite_id")?;
         out.push((
             LineageRecord {
                 agent_id: aid,
@@ -134,6 +156,7 @@ pub fn read_lineage(conn: &Connection, agent_id: &str) -> Result<Vec<(LineageRec
                 suspected_compromise_from_seq: from_seq.map(|s| u64::try_from(s).unwrap_or(0)),
                 guardian_set_id,
                 recovery_threshold: recovery_threshold.map(|m| u64::try_from(m).unwrap_or(0)),
+                suite_id,
             },
             sig,
         ));

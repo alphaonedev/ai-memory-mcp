@@ -234,7 +234,7 @@ fn read_nofile() -> (u64, u64) {
     // takes no pointer of ours. Same call shape as `wake_hub::startup`.
     let rc = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut rl) };
     if rc == 0 {
-        (u64::from(rl.rlim_cur), u64::from(rl.rlim_max))
+        (rl.rlim_cur, rl.rlim_max)
     } else {
         (0, 0)
     }

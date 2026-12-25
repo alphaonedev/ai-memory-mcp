@@ -795,7 +795,7 @@ pub(super) fn process_batch(
     }
 
     let outputs = encoder.rerank_batch_with_reflection_boost(queries, boost_config);
-    for (out, reply) in outputs.into_iter().zip(replies.into_iter()) {
+    for (out, reply) in outputs.into_iter().zip(replies) {
         let _ = reply.send(out);
     }
 }

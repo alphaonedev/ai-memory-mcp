@@ -261,9 +261,7 @@ pub(super) fn section_index(conn: &rusqlite::Connection) -> ReportSection {
 
     // HNSW size proxy: count of memories with an embedding (the in-memory
     // index is rebuilt from this on startup).
-    let hnsw_size: i64 = conn
-        .query_row(crate::SQL_COUNT_EMBEDDED_MEMORIES, [], |r| r.get(0))
-        .unwrap_or(0);
+    let hnsw_size: i64 = crate::storage::cli_queries::count_embedded_memories(conn).unwrap_or(0);
     facts.push(("hnsw_size_estimate".into(), hnsw_size.to_string()));
 
     // Cold-start cost: rough estimate of the time to rebuild HNSW on
@@ -535,13 +533,8 @@ pub(super) fn section_corpus_lifecycle_1965(conn: &rusqlite::Connection) -> Repo
 
     // EXPIRE pressure — rows whose TTL has elapsed but gc has not yet reaped
     // (mirrors the `gc` predicate `expires_at IS NOT NULL AND expires_at < now`).
-    let expire_backlog: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM memories WHERE expires_at IS NOT NULL AND expires_at < ?1",
-            [now.as_str()],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
+    let expire_backlog: i64 =
+        crate::storage::cli_queries::count_expired_memories(conn, &now).unwrap_or(0);
     facts.push((
         format!("{}_backlog", LifecycleTransition::Expire.as_str()),
         expire_backlog.to_string(),
@@ -550,15 +543,9 @@ pub(super) fn section_corpus_lifecycle_1965(conn: &rusqlite::Connection) -> Repo
     // EVICT pressure indicator — the largest namespace's live corpus bytes
     // (the `size_gc` byte metric). The byte cap is not operator-exposed by
     // default, so this is a growth signal, not an eviction-eligibility count.
-    let largest: Option<(String, i64)> = conn
-        .query_row(
-            "SELECT namespace, \
-             SUM(length(title) + length(content) + length(metadata)) AS bytes \
-             FROM memories GROUP BY namespace ORDER BY bytes DESC LIMIT 1",
-            [],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
-        )
-        .ok();
+    let largest: Option<(String, i64)> = crate::storage::cli_queries::largest_namespace_bytes(conn)
+        .ok()
+        .flatten();
     if let Some((ns, bytes)) = largest {
         facts.push((
             format!("{}_largest_namespace", LifecycleTransition::Evict.as_str()),

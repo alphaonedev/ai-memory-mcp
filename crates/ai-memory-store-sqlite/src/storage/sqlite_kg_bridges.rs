@@ -134,8 +134,7 @@ pub fn latest_link_attest_level_many(
     let mut best_by_id: std::collections::HashMap<String, AttestLevel> =
         std::collections::HashMap::new();
     for chunk in ids.chunks(CHUNK) {
-        let placeholders = std::iter::repeat("?")
-            .take(chunk.len())
+        let placeholders = std::iter::repeat_n("?", chunk.len())
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(

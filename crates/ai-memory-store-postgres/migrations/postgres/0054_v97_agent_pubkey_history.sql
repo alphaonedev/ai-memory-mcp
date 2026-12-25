@@ -44,17 +44,27 @@
 -- binding remains the live-key compatibility mirror), no data loss and no
 -- table rewrite.
 CREATE TABLE IF NOT EXISTS agent_pubkey_history (
-    agent_id       TEXT   NOT NULL,
-    version        BIGINT NOT NULL,
-    pubkey_b64     TEXT   NOT NULL CONSTRAINT agent_pubkey_history_pubkey_canonical
-        CHECK (length(pubkey_b64) = 43 AND pubkey_b64 ~ '^[A-Za-z0-9_-]{43}$'
-               AND right(pubkey_b64, 1) IN
-                   ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8')),
-    bind_authority TEXT   NOT NULL,
+    agent_id       TEXT    NOT NULL,
+    version        BIGINT  NOT NULL,
+    suite_id       INTEGER NOT NULL DEFAULT 0 CHECK (suite_id >= 0),
+    pubkey_b64     TEXT    NOT NULL,
+    bind_authority TEXT    NOT NULL,
     proof_nonce    TEXT,
-    bound_at       TEXT   NOT NULL,
+    bound_at       TEXT    NOT NULL,
     superseded_at  TEXT,
-    PRIMARY KEY (agent_id, version)
+    PRIMARY KEY (agent_id, version),
+    CONSTRAINT agent_pubkey_history_pubkey_canonical CHECK (
+        pubkey_b64 ~ '^[A-Za-z0-9_-]+$'
+        AND (
+            (suite_id = 0 AND length(pubkey_b64) = 43 AND right(pubkey_b64, 1) IN
+                ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8'))
+            OR (suite_id = 1 AND length(pubkey_b64) = 2603 AND right(pubkey_b64, 1) IN
+                ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8'))
+            OR (suite_id = 2 AND length(pubkey_b64) = 2646 AND right(pubkey_b64, 1) IN
+                ('A', 'Q', 'g', 'w'))
+            OR (suite_id > 2 AND length(pubkey_b64) BETWEEN 43 AND 8192)
+        )
+    )
 );
 
 DO $$
@@ -113,25 +123,57 @@ ON CONFLICT (agent_id, version) DO NOTHING;
 -- Reconcile a pre-v97 padded/standard flat spelling to canonical history.
 -- The spelling change mutates signed bytes, so both mirrors are rebuilt from
 -- one projection and truthfully downgraded before the trigger is installed.
-WITH canonicalized AS (
-    SELECT m.id,
-           (m.metadata - 'write_signature') ||
-             jsonb_build_object('agent_pubkey', h.pubkey_b64,
-                                'attest_level', 'claimed') AS projection
-      FROM memories AS m
-      JOIN agent_pubkey_history AS h
-        ON h.agent_id = m.metadata->>'agent_id' AND h.superseded_at IS NULL
-     WHERE m.namespace = '_agents'
-       AND m.title = 'agent:' || (m.metadata->>'agent_id')
-       AND (m.metadata->>'agent_pubkey' IS DISTINCT FROM h.pubkey_b64
-            OR (m.content::jsonb)->>'agent_pubkey' IS DISTINCT FROM h.pubkey_b64)
-)
-UPDATE memories AS m
-   SET metadata = canonicalized.projection,
-       content = canonicalized.projection::text,
-       updated_at = CURRENT_TIMESTAMP
-  FROM canonicalized
- WHERE m.id = canonicalized.id;
+-- #10830 (`STD1-P3`) — guard `m.content::jsonb` inside an exception block so
+-- a pre-v97 `_agents` row with non-JSON / opaque content never aborts the v97
+-- migration (`invalid_text_representation`), mirroring the trigger below.
+DO $$
+DECLARE
+    rec RECORD;
+    content_json JSONB;
+    content_needs_reconcile BOOLEAN;
+    projection JSONB;
+BEGIN
+    FOR rec IN
+        SELECT m.id, m.metadata, m.content, h.pubkey_b64
+          FROM memories AS m
+          JOIN agent_pubkey_history AS h
+            ON h.agent_id = m.metadata->>'agent_id' AND h.superseded_at IS NULL
+         WHERE m.namespace = '_agents'
+           AND m.title = 'agent:' || (m.metadata->>'agent_id')
+    LOOP
+        content_needs_reconcile := FALSE;
+        BEGIN
+            content_json := rec.content::jsonb;
+            IF jsonb_typeof(content_json) = 'object'
+               AND content_json->>'agent_pubkey' IS DISTINCT FROM rec.pubkey_b64
+            THEN
+                content_needs_reconcile := TRUE;
+            END IF;
+        EXCEPTION WHEN data_exception THEN
+            content_json := NULL;
+        END;
+
+        IF rec.metadata->>'agent_pubkey' IS DISTINCT FROM rec.pubkey_b64
+           OR content_needs_reconcile
+        THEN
+            projection := (rec.metadata - 'write_signature')
+                || jsonb_build_object(
+                    'agent_pubkey', rec.pubkey_b64,
+                    'attest_level', 'claimed'
+                );
+            UPDATE memories
+               SET metadata = projection,
+                   content = CASE
+                       WHEN content_json IS NOT NULL AND jsonb_typeof(content_json) = 'object'
+                       THEN projection::text
+                       ELSE rec.content
+                   END,
+                   updated_at = CURRENT_TIMESTAMP
+             WHERE id = rec.id;
+        END IF;
+    END LOOP;
+END
+$$;
 
 -- The history ledger, not caller-provided registration JSON, is the trust
 -- authority. This ladder-owned function/trigger MUST remain out of the
@@ -246,18 +288,27 @@ FOR EACH ROW EXECUTE FUNCTION reconcile_agent_pubkey_from_history_v97();
 --
 -- Additive, `IF NOT EXISTS`-idempotent, reversible (DROP TABLE), NoLoss.
 CREATE TABLE IF NOT EXISTS agent_pubkey_challenges (
-    challenge_id     TEXT NOT NULL PRIMARY KEY,
-    agent_id         TEXT NOT NULL,
-    pubkey_b64       TEXT NOT NULL CHECK (
-        length(pubkey_b64) = 43 AND pubkey_b64 ~ '^[A-Za-z0-9_-]{43}$'
-        AND right(pubkey_b64, 1) IN
-            ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8')
-    ),
-    nonce            TEXT NOT NULL UNIQUE,
-    issued_at        TEXT NOT NULL,
-    expires_at       TEXT NOT NULL,
+    challenge_id     TEXT    NOT NULL PRIMARY KEY,
+    agent_id         TEXT    NOT NULL,
+    suite_id         INTEGER NOT NULL DEFAULT 0 CHECK (suite_id >= 0),
+    pubkey_b64       TEXT    NOT NULL,
+    nonce            TEXT    NOT NULL UNIQUE,
+    issued_at        TEXT    NOT NULL,
+    expires_at       TEXT    NOT NULL,
     consumed_at      TEXT,
-    issuer_daemon_id TEXT NOT NULL
+    issuer_daemon_id TEXT    NOT NULL,
+    CONSTRAINT agent_pubkey_challenges_pubkey_canonical CHECK (
+        pubkey_b64 ~ '^[A-Za-z0-9_-]+$'
+        AND (
+            (suite_id = 0 AND length(pubkey_b64) = 43 AND right(pubkey_b64, 1) IN
+                ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8'))
+            OR (suite_id = 1 AND length(pubkey_b64) = 2603 AND right(pubkey_b64, 1) IN
+                ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8'))
+            OR (suite_id = 2 AND length(pubkey_b64) = 2646 AND right(pubkey_b64, 1) IN
+                ('A', 'Q', 'g', 'w'))
+            OR (suite_id > 2 AND length(pubkey_b64) BETWEEN 43 AND 8192)
+        )
+    )
 );
 
 CREATE INDEX IF NOT EXISTS idx_agent_pubkey_challenges_expires

@@ -766,6 +766,7 @@ impl ai_memory::store::MemoryStoreFederation for AlreadyPresentStore {
     }
 }
 
+impl ai_memory::store::MemoryStoreOffload for AlreadyPresentStore {}
 impl ai_memory::store::MemoryStore for AlreadyPresentStore {}
 
 #[tokio::test]

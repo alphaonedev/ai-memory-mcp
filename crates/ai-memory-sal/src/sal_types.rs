@@ -113,7 +113,6 @@ impl InboundMergeOutcome {
 
     /// A drop: trace it, increment the merge-barrier drop counter, and build
     /// the outcome (#9147 C5).
-    #[must_use]
     pub fn dropped(id: String, barrier: ReceiverMergeBarrier) -> Self {
         trace_merge_barrier_drop(&id, barrier);
         crate::metrics::inc_fed_merge_barrier_dropped(barrier.as_str());

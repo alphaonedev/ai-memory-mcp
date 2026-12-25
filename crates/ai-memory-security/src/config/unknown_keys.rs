@@ -89,16 +89,16 @@ fn resolve<'a>(root: &'a RootSchema, schema: &'a Schema) -> Node<'a> {
         if !object.properties.is_empty() {
             return Node::Struct(&object.properties);
         }
-        if let Some(additional) = &object.additional_properties {
-            if let Schema::Object(_) = additional.as_ref() {
-                return Node::Map(additional);
-            }
+        if let Some(additional) = &object.additional_properties
+            && let Schema::Object(_) = additional.as_ref()
+        {
+            return Node::Map(additional);
         }
     }
-    if let Some(array) = &obj.array {
-        if let Some(schemars::schema::SingleOrVec::Single(items)) = &array.items {
-            return Node::Array(items);
-        }
+    if let Some(array) = &obj.array
+        && let Some(schemars::schema::SingleOrVec::Single(items)) = &array.items
+    {
+        return Node::Array(items);
     }
     // `Option<T>` renders as `anyOf: [T, null]`; pick the first variant
     // that resolves to something structured.
@@ -440,6 +440,8 @@ mod tests {
         assert!(leaves.contains(&"corroboration.same_model_family_discount".to_string()));
         assert!(leaves.contains(&"corroboration.non_operator_max_confidence".to_string()));
         assert!(leaves.contains(&"corroboration.non_operator_max_priority".to_string()));
+        // #10836 — `[security].require_agent_attestation` leaf.
+        assert!(leaves.contains(&"security.require_agent_attestation".to_string()));
     }
 
     #[test]
@@ -453,8 +455,9 @@ mod tests {
         // G-01 added `[swarm_guard]` (9 leaves -> 184); #10646 G-07 / #3806
         // added `[decision]` (5 leaves: provider, abstain_threshold,
         // timeout_ms, endpoint, model -> 189); #10646 G-03b added
-        // `[corroboration]` (5 leaves -> 194).
-        assert_eq!(accepted_leaf_count(), 194, "{:#?}", accepted_leaf_keys());
+        // `[corroboration]` (5 leaves -> 194); #10836 added
+        // `[security].require_agent_attestation` (195).
+        assert_eq!(accepted_leaf_count(), 195, "{:#?}", accepted_leaf_keys());
     }
 
     #[test]

@@ -320,6 +320,19 @@ pub fn create_link_signed_with_window(
     // record (see `verify::verify`); without populating the column,
     // verification would always fail with `Tampered` because the
     // sender signed `Some(agent_id)` but exported `None`.
+    // v0.9.0 G13-mem (#1859) + #10830 (`S3-P2-4`) — resolve the lineage-DAG
+    // cid mirror columns (`source_cid` / `target_cid`) BEFORE signing so
+    // `SignableLinkV2` cryptographically commits both endpoint CIDs.
+    let (source_cid, target_cid): (Option<String>, Option<String>) =
+        if crate::config::lineage_dag_enabled() {
+            (
+                read_memory_cid(conn, source_id)?,
+                read_memory_cid(conn, target_id)?,
+            )
+        } else {
+            (None, None)
+        };
+
     let (signature, attest_level, observed_by_col): (Option<Vec<u8>>, &'static str, Option<&str>) =
         match keypair {
             Some(kp) if kp.can_sign() => {
@@ -331,14 +344,15 @@ pub fn create_link_signed_with_window(
                     // #3291 — attest the recorded-at stamp the row carries.
                     created_at: Some(created_at_str.as_str()),
                     // #3178 — sign the window that is actually PERSISTED.
-                    // Pre-fix this signed `valid_from: Some(now),
-                    // valid_until: None` regardless of what the caller
-                    // supplied, so the signature committed to a claim the row
-                    // never carried (and postgres signed a different one).
                     valid_from: Some(valid_from_str.as_str()),
                     valid_until: valid_until_str.as_deref(),
                 };
-                let sig = crate::identity::sign::sign(kp, &link)?;
+                let link_v2 = crate::identity::sign::SignableLinkV2 {
+                    v1: link,
+                    source_cid: source_cid.as_deref(),
+                    target_cid: target_cid.as_deref(),
+                };
+                let sig = crate::identity::sign::sign_link_v2(kp, &link_v2)?;
                 (
                     Some(sig),
                     crate::models::AttestLevel::SelfSigned.as_str(),
@@ -346,27 +360,6 @@ pub fn create_link_signed_with_window(
                 )
             }
             _ => (None, crate::models::AttestLevel::Unsigned.as_str(), None),
-        };
-
-    // v0.9.0 G13-mem (#1859) — populate the lineage-DAG cid mirror columns
-    // (`source_cid` / `target_cid`) with each endpoint's schema-v74
-    // `memories.cid` AT LINK-CREATION TIME so a lineage traversal resolves
-    // stable node identity even after a source is tombstoned. Gated on
-    // `lineage_dag_enabled()`: when OFF the pair binds NULL, so the row is
-    // BYTE-IDENTICAL to the legacy shape. NULL is also bound when an
-    // endpoint carries no cid (legacy / pre-v74 rows) — the query layer
-    // LEFT JOINs `memories.cid` as the fallback there. The cids are NOT in
-    // the Ed25519 `SignableLink` preimage (byte-compat with every shipped
-    // signature + federated peer): they are advisory-resolution columns,
-    // not attested claims (COND 2).
-    let (source_cid, target_cid): (Option<String>, Option<String>) =
-        if crate::config::lineage_dag_enabled() {
-            (
-                read_memory_cid(conn, source_id)?,
-                read_memory_cid(conn, target_id)?,
-            )
-        } else {
-            (None, None)
         };
     // #3178 — `valid_until` is now IN the column list (pre-fix it was absent
     // entirely, so a caller-supplied expiry could never land), and
@@ -567,75 +560,20 @@ pub fn strongest_attest_level_for_source(conn: &Connection, source_id: &str) -> 
 /// existence checks mirror the outbound path so the receiver fails loud
 /// on missing memories rather than silently dropping the link.
 pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &str) -> Result<()> {
-    // v0.7.0 fix-campaign A3 (LINK-PARITY, #690) — defense-in-depth at
-    // the receiver. The cycle check ALWAYS runs even on inbound peer
-    // writes: a peer should not be able to extend a `reflects_on`
-    // cycle on the receiver any more than a local caller can. The K9
-    // permission gate is BYPASSED only when the inbound link is
-    // `peer_attested` (the peer's signature was cryptographically
-    // verified against an enrolled public key in
-    // `handlers::federation_receive::sync_push` before this call). For
-    // every other attest_level — including `"unsigned"`, which covers
-    // legacy peers AND peers whose public key we have not enrolled —
-    // the local K9 rules enforce. This is the design choice documented
-    // in #690: mTLS + Ed25519 sig verification is the federation's
-    // attestation layer; once that passes, namespace governance is the
-    // peer's local responsibility, not the receiver's. The
-    // `observed_by` claim becomes the `agent_id` for the K9 evaluation
-    // when not bypassed — that's the peer's claimed writer and matches
-    // what the rule matcher already uses for outbound links.
+    // #10830 (`DATA-P2-9`) — gate inbound link writes on record-stop before
+    // opening the write transaction, and run ALL pre-flight validation, FK
+    // existence probes, INSERT OR IGNORE, and `memory_link.created` audit
+    // append atomically inside ONE `BEGIN IMMEDIATE` write transaction so
+    // concurrent deletes/cycles cannot race between validation and insert.
+    crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
+
     let skip_governance = attest_level == crate::models::AttestLevel::PeerAttested.as_str();
     let peer_agent_id = link.observed_by.as_deref().unwrap_or("system");
-    validate_link_pre_create(
-        conn,
-        &link.source_id,
-        &link.target_id,
-        link.relation.as_str(),
-        peer_agent_id,
-        skip_governance,
-        // Federation-imported edge — BYPASS the wall-clock acyclicity guard
-        // (cross-node clock skew); traversal cycle-detection is the backstop.
-        true,
-    )?;
-    // Same FK guard as create_link_signed — a missing memory means the
-    // peer raced ahead of us; we surface that to the caller's warn log
-    // rather than papering over with INSERT OR IGNORE silently.
-    let source_exists: bool = conn
-        .query_row(SQL_MEMORY_EXISTS, params![link.source_id], |r| r.get(0))
-        .unwrap_or(false);
-    if !source_exists {
-        // #962 typed envelope — MemoryNotFound{role=Source}.
-        return Err(anyhow::Error::new(StorageError::MemoryNotFound {
-            id: link.source_id.clone(),
-            role: Some(LinkEnd::Source),
-        }));
-    }
-    let target_exists: bool = conn
-        .query_row(SQL_MEMORY_EXISTS, params![link.target_id], |r| r.get(0))
-        .unwrap_or(false);
-    if !target_exists {
-        // #962 typed envelope — MemoryNotFound{role=Target}.
-        return Err(anyhow::Error::new(StorageError::MemoryNotFound {
-            id: link.target_id.clone(),
-            role: Some(LinkEnd::Target),
-        }));
-    }
 
-    // #3204 item 3 — TRUNCATE the receiver-side substitute to microseconds.
-    // `Utc::now().to_rfc3339()` renders NANOSECONDS, but every outbound
-    // signer truncates first (`create_link_signed_with_window`, v0.7.0 H6/G3)
-    // because postgres `TIMESTAMPTZ` quantises at microseconds. Persisting an
-    // untruncated substitute meant a genuinely `peer_attested` edge whose peer
-    // sent `valid_from: None` could NEVER re-verify locally — `memory_verify`
-    // re-derives the pre-image from the stored row and reported `Tampered`
-    // (fail-closed, but FALSE). A peer-SUPPLIED value is still preserved
-    // byte-identical below: the receiver must never rewrite an attested claim.
+    // #3204 item 3 + #10430 / W1-M1 — validate peer timestamps upfront (pure
+    // validation; fails closed on unparseable/overlong/out-of-range stamps)
+    // and substitute microsecond-truncated `now` when omitted.
     let now = crate::models::write_clock::WriteClock::now()?.canonical();
-    // #10430 / W1-M1 + #3204 — fail closed on unparseable, overlong, or
-    // out-of-range non-empty peer timestamps while preserving valid
-    // peer-supplied bytes verbatim (for H4 `memory_verify`) and substituting
-    // microsecond-truncated `now` when an inbound peer omitted `created_at`
-    // or `valid_from` (#3204).
     let created_at = if link.created_at.is_empty() {
         now.clone()
     } else {
@@ -661,15 +599,69 @@ pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &
     // (H4) can re-derive the signed payload from the stored row.
     let valid_from = link.valid_from.clone().unwrap_or(now);
 
-    // #10830 (`S3-P1-2`) — wrap inbound link insert + `memory_link.created`
-    // audit row in ONE write transaction and fail closed on audit error
-    // instead of swallowing `append_signed_event` failures.
+    // #10830 (`S3-P1-2` + `S3-P2-4` + `DATA-P2-9`) — wrap record-stop re-check,
+    // pre-create validation, FK checks, inbound link CID validation, insert
+    // (persisting `source_cid`/`target_cid`), and `memory_link.created` audit
+    // row in ONE `BEGIN IMMEDIATE` write transaction and fail closed on CID
+    // mismatch or audit error (eliminating pre-lock TOCTOU).
     crate::storage::connection::in_write_txn(conn, || {
+        crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
+        validate_link_pre_create(
+            conn,
+            &link.source_id,
+            &link.target_id,
+            link.relation.as_str(),
+            peer_agent_id,
+            skip_governance,
+            // Federation-imported edge — BYPASS the wall-clock acyclicity guard
+            // (cross-node clock skew); traversal cycle-detection is the backstop.
+            true,
+        )?;
+        let source_exists: bool = conn
+            .query_row(SQL_MEMORY_EXISTS, params![link.source_id], |r| r.get(0))
+            .unwrap_or(false);
+        if !source_exists {
+            return Err(anyhow::Error::new(StorageError::MemoryNotFound {
+                id: link.source_id.clone(),
+                role: Some(LinkEnd::Source),
+            }));
+        }
+        let target_exists: bool = conn
+            .query_row(SQL_MEMORY_EXISTS, params![link.target_id], |r| r.get(0))
+            .unwrap_or(false);
+        if !target_exists {
+            return Err(anyhow::Error::new(StorageError::MemoryNotFound {
+                id: link.target_id.clone(),
+                role: Some(LinkEnd::Target),
+            }));
+        }
+        for (carried, endpoint_id, mismatch_code) in [
+            (
+                link.source_cid.as_deref(),
+                link.source_id.as_str(),
+                crate::store::sal_portability::link_restore_pure::LINK_SOURCE_CID_MISMATCH,
+            ),
+            (
+                link.target_cid.as_deref(),
+                link.target_id.as_str(),
+                crate::store::sal_portability::link_restore_pure::LINK_TARGET_CID_MISMATCH,
+            ),
+        ] {
+            if let Some(cid) = carried
+                && let StoredMemoryCid::Present(stored) =
+                    read_memory_cid_presence(conn, endpoint_id)?
+                && stored.as_deref() != Some(cid)
+            {
+                anyhow::bail!(
+                    "{mismatch_code}: endpoint {endpoint_id} local cid does not match inbound link cid"
+                );
+            }
+        }
         let inserted = conn.execute(
             "INSERT OR IGNORE INTO memory_links \
                 (source_id, target_id, relation, created_at, valid_from, valid_until, \
-                 signature, attest_level, observed_by) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 signature, attest_level, observed_by, source_cid, target_cid) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 link.source_id,
                 link.target_id,
@@ -680,6 +672,8 @@ pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &
                 link.signature,
                 attest_level,
                 link.observed_by,
+                link.source_cid,
+                link.target_cid,
             ],
         )?;
 
@@ -828,6 +822,9 @@ pub struct LinkVerifyRecord {
     /// pre-date the H2 `attest_level` column). H4's MCP handler
     /// normalises a `NULL` to the `Unsigned` enum variant.
     pub attest_level: Option<String>,
+    /// `#10830` (`S3-P2-4`) — endpoint CID mirrors committed in `SignableLinkV2`.
+    pub source_cid: Option<String>,
+    pub target_cid: Option<String>,
 }
 
 /// Fetch the single link identified by the `(source_id, target_id, relation)`
@@ -850,7 +847,8 @@ pub fn get_link_for_verify(
 ) -> Result<Option<LinkVerifyRecord>> {
     let mut stmt = conn.prepare(
         "SELECT source_id, target_id, relation, signature, observed_by, \
-                created_at, valid_from, valid_until, attest_level \
+                created_at, valid_from, valid_until, attest_level, \
+                source_cid, target_cid \
          FROM memory_links \
          WHERE source_id = ?1 AND target_id = ?2 AND relation = ?3",
     )?;
@@ -866,6 +864,8 @@ pub fn get_link_for_verify(
             valid_from: row.get::<_, Option<String>>(6)?,
             valid_until: row.get::<_, Option<String>>(7)?,
             attest_level: row.get::<_, Option<String>>(8)?,
+            source_cid: row.get::<_, Option<String>>(9)?,
+            target_cid: row.get::<_, Option<String>>(10)?,
         }))
     } else {
         Ok(None)

@@ -92,6 +92,7 @@ impl From<SignedEventDto> for SignedEvent {
             sequence: d.sequence,
             cause_hash: d.cause_hash.map(|h| h.0),
             key_id: d.key_id,
+            suite_id: 0,
         }
     }
 }
@@ -186,6 +187,7 @@ impl LineageDto {
                 suspected_compromise_from_seq: self.suspected_compromise_from_seq,
                 guardian_set_id: self.guardian_set_id.map(|h| h.0),
                 recovery_threshold: self.recovery_threshold,
+                suite_id: 0,
             },
             signature: self.signature.0,
         })

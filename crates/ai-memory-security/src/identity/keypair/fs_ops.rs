@@ -200,6 +200,19 @@ pub fn key_dir_owner_ok(dir_uid: u32, euid: u32) -> bool {
     dir_uid == euid || dir_uid == 0
 }
 
+/// Effective UID of the current process (`#10830` `SEC-P2-1`), isolated in
+/// this `#![allow(unsafe_code)]` module so callers like `.caproot` checks do
+/// not require additional `unsafe` blocks.
+#[cfg(unix)]
+#[must_use]
+pub(crate) fn current_euid() -> u32 {
+    // SAFETY: `geteuid` has no preconditions and only reads process credentials (UNSAFE-01).
+    unsafe { libc::geteuid() }
+}
+
+/// `#10830` (`SEC-P2-6`) — upper bound on raw key-file reads (8 KiB).
+pub(crate) const MAX_KEY_FILE_BYTES: u64 = 8 * 1024;
+
 /// #3198 — apply [`enforce_key_dir_secure`] to the directory `file` lives in
 /// AND to every ancestor up to and including `base`, the caller-supplied key
 /// directory.

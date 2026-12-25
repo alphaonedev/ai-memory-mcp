@@ -25,8 +25,9 @@ pub mod reserved_kind;
 
 /// Canonical checkpoint-resolution attestation helpers (re-exported from L1
 /// `crate::identity::checkpoint_attest` so callers stay compatible).
-pub use crate::identity::checkpoint_attest::resolution_signable;
-pub use crate::identity::checkpoint_attest::{sign_resolution_into, verify};
+pub use crate::identity::checkpoint_attest::{
+    resolution_signable, resolution_signable_v2, sign_resolution_into, verify,
+};
 
 /// #3007 (Wave-2 Cluster B) — persist an EXTERNALLY-produced resolution
 /// attestation (a detached operator Ed25519 signature + the resolver's ENROLLED
@@ -336,21 +337,22 @@ pub fn resolve(
     // caller-mintable authority, so it degrades to Unsigned here (verify:false)
     // on every funnel that reaches this free-fn (MCP, HTTP sqlite lane, SAL
     // sqlite twin) rather than being auto-signed and fanned to the mesh.
-    if let Some(kp) = keypair {
-        if kp.can_sign() && !withhold_daemon_signature(&row) {
-            sign_resolution_into(&mut row, kp).map_err(|e| {
-                // `?` below drops `tx` -> the CAS state-flip ROLLS BACK, so the
-                // checkpoint stays PENDING and a retry can succeed (never a
-                // permanently-stranded resolved-but-unsigned row).
-                rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(format!(
-                    "checkpoint resolution sign failed: {e:#}"
-                ))))
-            })?;
-            conn.execute(
-                "UPDATE checkpoints SET signature = ?1, resolver_pubkey = ?2 WHERE id = ?3",
-                params![row.signature, row.resolver_pubkey, id],
-            )?;
-        }
+    if let Some(kp) = keypair
+        && kp.can_sign()
+        && !withhold_daemon_signature(&row)
+    {
+        sign_resolution_into(&mut row, kp).map_err(|e| {
+            // `?` below drops `tx` -> the CAS state-flip ROLLS BACK, so the
+            // checkpoint stays PENDING and a retry can succeed (never a
+            // permanently-stranded resolved-but-unsigned row).
+            rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(format!(
+                "checkpoint resolution sign failed: {e:#}"
+            ))))
+        })?;
+        conn.execute(
+            "UPDATE checkpoints SET signature = ?1, resolver_pubkey = ?2 WHERE id = ?3",
+            params![row.signature, row.resolver_pubkey, id],
+        )?;
     }
     // #10830 (`S3-P1-2`) — atomic in-tx `coordination.checkpoint_resolve` audit row.
     crate::storage::coordination_audit::emit_in_tx_rusqlite(
@@ -392,17 +394,29 @@ fn is_constraint_violation(err: &rusqlite::Error) -> bool {
 /// silently overwritten (#2396).
 const APPLY_INBOUND_RESOLUTION_CAS_SQL: &str = "UPDATE checkpoints SET state = ?1, resolved_by = ?2, resolution = ?3, \
         resolution_note = ?4, resolved_at = ?5, signature = ?6, resolver_pubkey = ?7 \
-     WHERE id = ?8 AND state = ?9";
+     WHERE id = ?8 AND state = ?9 AND condition = ?10";
 
-/// `#10830` (`DIST-P1-4`) — guarded compare-and-swap for commutative conflict
-/// convergence when `incoming` strictly beats an already-resolved `local` row
-/// in the deterministic total order (`checkpoint_resolution_beats`). Guards on
-/// the exact observed `(state, resolved_at, resolved_by, resolution)` so a
-/// concurrent writer that already installed an even better winner is never
-/// clobbered.
+/// `#10830` (`DIST-P1-4` + `S3-P2-2`) — guarded compare-and-swap for commutative
+/// conflict convergence when `incoming` strictly beats an already-resolved
+/// `local` row in the deterministic total order (`checkpoint_resolution_beats`).
+/// Guards on the exact observed `(state, resolved_at, resolved_by, resolution,
+/// condition)` so neither a concurrently-committed better winner nor a row with
+/// a different `condition` is ever overwritten.
 const APPLY_INBOUND_RESOLUTION_COMMUTATIVE_CAS_SQL: &str = "UPDATE checkpoints SET state = ?1, resolved_by = ?2, resolution = ?3, \
         resolution_note = ?4, resolved_at = ?5, signature = ?6, resolver_pubkey = ?7 \
-     WHERE id = ?8 AND state = ?9 AND resolved_at IS ?10 AND resolved_by IS ?11 AND resolution IS ?12";
+     WHERE id = ?8 AND state = ?9 AND resolved_at IS ?10 AND resolved_by IS ?11 AND resolution IS ?12 AND condition = ?13";
+
+/// `#10830` (`S3-P2-2`) — fetch the raw stored `condition` JSON string for a
+/// checkpoint id so inbound resolution verifies canonical condition equality
+/// and guards the CAS `WHERE` clause against concurrent modification.
+const SQL_CHECKPOINT_RAW_CONDITION_BY_ID: &str = "SELECT condition FROM checkpoints WHERE id = ?1";
+
+fn checkpoint_raw_condition_matches(raw_cond: &str, incoming: &serde_json::Value) -> bool {
+    serde_json::from_str::<serde_json::Value>(raw_cond).is_ok_and(|stored| {
+        crate::identity::sign::checkpoint_condition_sha256(&stored)
+            == crate::identity::sign::checkpoint_condition_sha256(incoming)
+    })
+}
 
 /// PR-1 / L5 (#2708-sibling, CWE-284) — the by-id STORED kind/namespace probe
 /// feeding the reserved-anchor gate in [`apply_inbound_resolution`]. Resolves
@@ -487,25 +501,44 @@ pub fn apply_inbound_resolution(
         return Ok(InboundResolutionOutcome::RefusedReservedKind);
     }
 
-    // Step 1 — CAS the locally-PENDING row. `n == 1` means THIS call won the
-    // pending→resolved transition; the guard makes a concurrent second writer
-    // see `n == 0` instead of clobbering the winner's resolution.
-    let updated = conn.execute(
-        APPLY_INBOUND_RESOLUTION_CAS_SQL,
-        params![
-            incoming.state.as_str(),
-            incoming.resolved_by,
-            incoming.resolution,
-            incoming.resolution_note,
-            incoming.resolved_at,
-            incoming.signature,
-            incoming.resolver_pubkey,
-            incoming.id,
-            CheckpointState::Pending.as_str(),
-        ],
-    )?;
-    if updated > 0 {
-        return Ok(InboundResolutionOutcome::Applied);
+    // Step 0.5 — `#10830` (`S3-P2-2`): if a local checkpoint already exists
+    // (pending or resolved), verify its canonical `condition` matches
+    // `incoming.condition` BEFORE attempting the CAS, and bind the exact raw
+    // stored `condition` into the CAS `WHERE` clause so a valid v2 signature
+    // minted over a swapped `condition` can never resolve a local checkpoint.
+    let stored_raw_cond: Option<String> = conn
+        .query_row(
+            SQL_CHECKPOINT_RAW_CONDITION_BY_ID,
+            params![incoming.id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(ref raw_cond) = stored_raw_cond {
+        if !checkpoint_raw_condition_matches(raw_cond, &incoming.condition) {
+            return Ok(InboundResolutionOutcome::Conflict);
+        }
+
+        // Step 1 — CAS the locally-PENDING row. `n == 1` means THIS call won
+        // the pending→resolved transition; the `state` + `condition` guards
+        // make a concurrent second writer or condition swap fail closed.
+        let updated = conn.execute(
+            APPLY_INBOUND_RESOLUTION_CAS_SQL,
+            params![
+                incoming.state.as_str(),
+                incoming.resolved_by,
+                incoming.resolution,
+                incoming.resolution_note,
+                incoming.resolved_at,
+                incoming.signature,
+                incoming.resolver_pubkey,
+                incoming.id,
+                CheckpointState::Pending.as_str(),
+                raw_cond,
+            ],
+        )?;
+        if updated > 0 {
+            return Ok(InboundResolutionOutcome::Applied);
+        }
     }
 
     // Step 2 — the CAS did not fire: either no local row exists yet, or the
@@ -527,28 +560,66 @@ pub fn apply_inbound_resolution(
     };
     const MAX_COMMUTATIVE_CAS_RETRIES: usize = 16;
     for _ in 0..MAX_COMMUTATIVE_CAS_RETRIES {
-        if !crate::store::sal_workflows::checkpoint_resolution_beats(incoming, &local) {
-            return Ok(classify_against_local(&local, incoming));
+        let Some(raw_cond) = conn
+            .query_row(
+                SQL_CHECKPOINT_RAW_CONDITION_BY_ID,
+                params![incoming.id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        else {
+            return Ok(InboundResolutionOutcome::Conflict);
+        };
+        if !checkpoint_raw_condition_matches(&raw_cond, &incoming.condition)
+            || crate::identity::sign::checkpoint_condition_sha256(&local.condition)
+                != crate::identity::sign::checkpoint_condition_sha256(&incoming.condition)
+        {
+            return Ok(InboundResolutionOutcome::Conflict);
         }
-        let swapped = conn.execute(
-            APPLY_INBOUND_RESOLUTION_COMMUTATIVE_CAS_SQL,
-            params![
-                incoming.state.as_str(),
-                incoming.resolved_by,
-                incoming.resolution,
-                incoming.resolution_note,
-                incoming.resolved_at,
-                incoming.signature,
-                incoming.resolver_pubkey,
-                incoming.id,
-                local.state.as_str(),
-                local.resolved_at,
-                local.resolved_by,
-                local.resolution,
-            ],
-        )?;
-        if swapped > 0 {
-            return Ok(InboundResolutionOutcome::Applied);
+        if local.state == CheckpointState::Pending {
+            let updated = conn.execute(
+                APPLY_INBOUND_RESOLUTION_CAS_SQL,
+                params![
+                    incoming.state.as_str(),
+                    incoming.resolved_by,
+                    incoming.resolution,
+                    incoming.resolution_note,
+                    incoming.resolved_at,
+                    incoming.signature,
+                    incoming.resolver_pubkey,
+                    incoming.id,
+                    CheckpointState::Pending.as_str(),
+                    raw_cond,
+                ],
+            )?;
+            if updated > 0 {
+                return Ok(InboundResolutionOutcome::Applied);
+            }
+        } else {
+            if !crate::store::sal_workflows::checkpoint_resolution_beats(incoming, &local) {
+                return Ok(classify_against_local(&local, incoming));
+            }
+            let swapped = conn.execute(
+                APPLY_INBOUND_RESOLUTION_COMMUTATIVE_CAS_SQL,
+                params![
+                    incoming.state.as_str(),
+                    incoming.resolved_by,
+                    incoming.resolution,
+                    incoming.resolution_note,
+                    incoming.resolved_at,
+                    incoming.signature,
+                    incoming.resolver_pubkey,
+                    incoming.id,
+                    local.state.as_str(),
+                    local.resolved_at,
+                    local.resolved_by,
+                    local.resolution,
+                    raw_cond,
+                ],
+            )?;
+            if swapped > 0 {
+                return Ok(InboundResolutionOutcome::Applied);
+            }
         }
         match get(conn, &incoming.id)? {
             Some(reloaded) => local = reloaded,

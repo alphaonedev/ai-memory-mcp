@@ -504,20 +504,54 @@ pub trait MemoryStoreCore: Send + Sync {
     /// any out-of-tree consumers that depended on the original name
     /// don't break at v0.7.0 — the alias is `#[deprecated]` and slated
     /// for removal in v0.8.0.
-    fn as_any(&self) -> &dyn std::any::Any {
-        &()
+    /// Unfiltered by-id memory lookup (includes tombstoned/quarantined rows;
+    /// replaces `as_any().downcast_ref` bypasses in consolidation, rewind, and
+    /// route_1111 helpers — `#10830` `ARCH-05`).
+    async fn get_any(&self, _id: &str) -> StoreResult<Option<Memory>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "GET_ANY".to_string(),
+        })
     }
 
-    /// Compat alias for the pre-ARCH-15 method name.
-    ///
-    /// This shim simply delegates to [`Self::as_any`]. Out-of-tree
-    /// callers that pin the old name should migrate to `as_any` before
-    /// v0.8.0 when this alias is removed.
-    #[deprecated(
-        since = "0.7.0",
-        note = "use `MemoryStore::as_any` directly; will be removed in v0.8.0"
-    )]
-    fn as_any_for_postgres(&self) -> &dyn std::any::Any {
-        self.as_any()
+    /// Optimistic-concurrency `update` guarded by `expected_version` (`If-Match` /
+    /// background auto-tag worker CAS — `#10830` `ARCH-05`). Returns the new
+    /// persisted `version`.
+    async fn update_with_expected_version(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+        patch: UpdatePatch,
+        expected_version: Option<i64>,
+    ) -> StoreResult<i64> {
+        if expected_version.is_some() {
+            return Err(StoreError::UnsupportedCapability {
+                capability: "UPDATE_WITH_EXPECTED_VERSION".to_string(),
+            });
+        }
+        self.update(ctx, id, patch).await?;
+        Ok(self.get(ctx, id).await?.version)
+    }
+
+    /// Refund storage-byte growth pre-charged before a failed update (`#10830` `ARCH-05`).
+    async fn refund_update_growth(&self, _owner: &str, _namespace: &str, _delta_bytes: i64) {}
+
+    /// Like [`Self::forget`], returning the `(id, namespace)` pairs of every
+    /// forgotten row so callers can fan out exact per-row deletions without
+    /// downcasting (`#10830` `ARCH-05`).
+    async fn forget_returning_ids(
+        &self,
+        _ctx: &CallerContext,
+        _namespace: Option<&str>,
+        _pattern: Option<&str>,
+        _tier: Option<&crate::models::Tier>,
+        _archive: bool,
+    ) -> StoreResult<Vec<(String, String)>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "FORGET_RETURNING_IDS".to_string(),
+        })
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        &()
     }
 }

@@ -435,7 +435,7 @@ impl PostgresStore {
         // v1.0.0 #2383 (N1) — resolve every row's RETAINED seal identity from
         // the prefetched live holders (zero extra SQL round trips).
         let batch_seals =
-            seal_content_for_upsert_batch(&mut *tx, &prepared, &prefetch.live_holders).await?;
+            seal_content_for_upsert_batch(&mut tx, &prepared, &prefetch.live_holders).await?;
 
         // #3690 / #3695 — TITLE-SLOT ADMISSION per distinct key, in the same
         // sorted key order. A hidden-for-security holder refuses the WHOLE
@@ -703,7 +703,7 @@ impl PostgresStore {
                 continue;
             };
             reconcile_envelope_owner_known(
-                &mut *tx,
+                &mut tx,
                 id,
                 &memory.content,
                 &batch_seals[idx],

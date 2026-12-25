@@ -222,18 +222,18 @@ pub fn routine_freeze(
     // keypair is supplied — done after the freeze UPDATE so the signable view
     // reads the final frozen routine_id/namespace/name/template/parameters/
     // frozen_at.
-    if let Some(kp) = keypair {
-        if kp.can_sign() {
-            sign_freeze_into(&mut routine, kp).map_err(|e| {
-                rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(format!(
-                    "routine freeze sign failed: {e:#}"
-                ))))
-            })?;
-            conn.execute(
-                "UPDATE routines SET signature = ?1, signer_pubkey = ?2 WHERE id = ?3",
-                params![routine.signature, routine.signer_pubkey, id],
-            )?;
-        }
+    if let Some(kp) = keypair
+        && kp.can_sign()
+    {
+        sign_freeze_into(&mut routine, kp).map_err(|e| {
+            rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(format!(
+                "routine freeze sign failed: {e:#}"
+            ))))
+        })?;
+        conn.execute(
+            "UPDATE routines SET signature = ?1, signer_pubkey = ?2 WHERE id = ?3",
+            params![routine.signature, routine.signer_pubkey, id],
+        )?;
     }
     Ok(Some(routine))
 }

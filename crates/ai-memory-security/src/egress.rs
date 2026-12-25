@@ -65,8 +65,8 @@ pub use admission::{
 pub use audit::emit_inference_egress_refusal;
 pub use audit::{audit_refusal_on, emit_unrecorded};
 pub use policy::{
-    ENV_INFERENCE_EGRESS, EgressClass, EgressDecision, InferenceEgressMode, NO_DECISION_REASON,
-    refusal_of, resolve_inference_egress_mode,
+    ENV_INFERENCE_EGRESS, EgressClass, EgressDecision, InferenceEgressMode, MODE_LOOPBACK_ONLY,
+    NO_DECISION_REASON, refusal_of, resolve_inference_egress_mode,
 };
 
 /// #4121 — why [`admitted_blocking_client`] produced no client.

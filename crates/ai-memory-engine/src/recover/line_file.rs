@@ -597,13 +597,13 @@ fn prepare_line_write(
         "line_sha256": line_sha_hex,
         "capture_layer": "L3",
     });
-    if let Some(actor) = actor {
-        if let Some(obj) = metadata.as_object_mut() {
-            obj.insert(
-                field_names::OBSERVED_ACTOR.to_string(),
-                serde_json::Value::String(actor),
-            );
-        }
+    if let Some(actor) = actor
+        && let Some(obj) = metadata.as_object_mut()
+    {
+        obj.insert(
+            field_names::OBSERVED_ACTOR.to_string(),
+            serde_json::Value::String(actor),
+        );
     }
     let now_iso = chrono::Utc::now().to_rfc3339();
     let mem = Memory {

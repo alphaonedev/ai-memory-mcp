@@ -293,7 +293,7 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
     ),
     (
         "crates/ai-memory-security/src/identity/attest.rs",
-        "if crate::identity::verify::verify(&dest.key, &link.signable, signature).is_err() {",
+        "if crate::identity::verify::verify_link_v2_or_v1(&dest.key, &signable_v2, signature)",
         "unrelated: Ed25519 verifying key",
     ),
     (

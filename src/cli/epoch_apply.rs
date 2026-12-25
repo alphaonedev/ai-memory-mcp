@@ -106,14 +106,8 @@ fn canonical_body_hash(body: &EpochManifestBody) -> Result<[u8; 32]> {
 /// epoch sequence is this minus one, so the next valid `epoch_seq` equals
 /// the count (genesis = 0 at count 0).
 fn applied_epoch_count(conn: &rusqlite::Connection) -> Result<i64> {
-    let count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM signed_events WHERE event_type = ?1",
-            [crate::signed_events::event_types::EPOCH_APPLIED],
-            |row| row.get(0),
-        )
-        .context("epoch-apply: count applied epochs")?;
-    Ok(count)
+    crate::storage::cli_queries::count_applied_epochs(conn)
+        .context("epoch-apply: count applied epochs")
 }
 
 /// Entry point for `ai-memory epoch-apply`.
@@ -264,7 +258,7 @@ pub fn run(
 /// Decode a lowercase-hex string to bytes. Small local helper so the
 /// consumer has no hex-crate dependency in this path.
 fn hex_decode(s: &str) -> Result<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         bail!("odd-length hex string");
     }
     (0..s.len())

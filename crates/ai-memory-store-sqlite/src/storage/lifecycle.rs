@@ -177,12 +177,12 @@ pub fn tier_durability_rank(tier: Tier) -> u8 {
 /// `Option::None < Option::Some`, matching SQL `NULL`-sorts-first). So a
 /// high-value long-tier frequently-accessed row is evicted last.
 #[must_use]
-pub fn eviction_victim_key<'a>(
+pub fn eviction_victim_key(
     tier: Tier,
     priority: i32,
     access_count: i64,
-    last_accessed_at: Option<&'a str>,
-) -> (u8, i32, i64, Option<&'a str>) {
+    last_accessed_at: Option<&str>,
+) -> (u8, i32, i64, Option<&str>) {
     (
         tier_durability_rank(tier),
         priority,

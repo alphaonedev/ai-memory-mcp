@@ -795,6 +795,7 @@ fn chain_row(seq: i64, prev_bytes: Option<&[u8]>) -> (SignedEvent, Vec<u8>) {
         sequence: seq,
         cause_hash: None,
         key_id: None,
+        suite_id: 0,
     };
     let bytes = canonical_chain_bytes(&row);
     (row, bytes)

@@ -339,7 +339,7 @@ pub fn validate_manifest(manifest: &BundleManifest) -> Result<(), ErasureError> 
             reason: e.to_string(),
         }
     })?;
-    if manifest.shard_size < 2 || manifest.shard_size % 2 != 0 {
+    if manifest.shard_size < 2 || !manifest.shard_size.is_multiple_of(2) {
         return Err(ErasureError::ManifestMalformed {
             reason: format!("shard_size {} must be even and >= 2", manifest.shard_size),
         });
@@ -482,8 +482,8 @@ pub fn reconstruct_bundle(
                 reason: "payload allocation size overflow".to_string(),
             })?;
     let mut payload = Vec::with_capacity(payload_capacity);
-    for i in 0..k {
-        if let Some(bytes) = valid[i] {
+    for (i, slot) in valid.iter().enumerate().take(k) {
+        if let Some(bytes) = slot {
             payload.extend_from_slice(bytes);
         } else {
             let bytes = restored.get(&i).ok_or(ErasureError::Codec {

@@ -16,17 +16,24 @@ mod federation;
 mod governance;
 mod identity;
 mod introspection_kg;
+mod offload;
 mod safety;
 
 pub use archive_portability::MemoryStoreArchivePortability;
 pub use batch_embed::MemoryStoreBatchEmbed;
 pub use cognition::MemoryStoreCognition;
-pub use coordination::MemoryStoreCoordination;
+pub use coordination::{
+    MemoryStoreCoordination, SUBSCRIPTION_DLQ_LIST_LIMIT, SubscriptionDlqJsonRow,
+};
 pub use core::MemoryStoreCore;
-pub use federation::MemoryStoreFederation;
-pub use governance::MemoryStoreGovernance;
+pub use federation::{FleetControlLock, MemoryStoreFederation};
+pub use governance::{
+    MemoryStoreGovernance, SalSubscriptionDlqEntry, SalSubscriptionEventEntry,
+    SalSubscriptionReplayResult, SalTranscriptSweepReport,
+};
 pub use identity::MemoryStoreIdentity;
 pub use introspection_kg::MemoryStoreIntrospectionKg;
+pub use offload::{MemoryStoreOffload, OffloadDerefResult, OffloadPutRequest, OffloadPutResult};
 pub use safety::MemoryStoreSafety;
 
 use crate::{CallerContext, StoreResult};
@@ -46,6 +53,7 @@ pub trait MemoryStore:
     + MemoryStoreCoordination
     + MemoryStoreArchivePortability
     + MemoryStoreIntrospectionKg
+    + MemoryStoreOffload
 {
 }
 

@@ -68,8 +68,13 @@ fn try_emit_audit_head_witness(
         };
         Box::new(keypair)
     };
-    // Claim the slot only once we know we can actually sign.
-    if !witness::witness_claim_slot(signed_head_seq, force) {
+    // #10830 (`DATA-P2-15`) — do NOT advance `LAST_WITNESSED_SEQ` before the
+    // caller's transaction commits: a rolled-back tx would permanently burn the
+    // witness emission slot. In the non-strict in-tx path, `PendingAuditAnchor::emit_after_commit`
+    // advances the slot via `witness_record_committed_slot`; in the `strict`
+    // shutdown path (already outside a caller tx), we record the slot only
+    // after both the checkpoint INSERT and durable off-table mirror succeed.
+    if signed_head_seq <= 0 {
         return Ok(None);
     }
     let (mem_seq, mem_hash) = crate::revisions::read_revision_chain_head(conn)
@@ -95,6 +100,7 @@ fn try_emit_audit_head_witness(
     // hands the checkpoint back for a post-commit, fire-and-forget mirror.
     if strict {
         witness::append_head_anchor_durable(&cp)?;
+        witness::witness_record_committed_slot(signed_head_seq, true);
         return Ok(None);
     }
     Ok(Some(cp))

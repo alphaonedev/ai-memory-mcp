@@ -306,9 +306,14 @@ pub async fn promote_memory(
         };
     }
 
+    let agent_id = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
+    };
     let lock = state.lock().await;
-    // Resolve prefix if exact ID not found — capture full memory for governance.
-    let target = match db::resolve_id(&lock.0, &id) {
+    // Resolve prefix if exact ID not found — scoped to rows visible to `agent_id`
+    // (`#10830` `SEC-P2-4`) so probing private IDs/prefixes never leaks existence.
+    let target = match db::resolve_id_for_caller(&lock.0, &id, &agent_id) {
         Ok(Some(mem)) => mem,
         Ok(None) => {
             return (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response();
@@ -337,10 +342,6 @@ pub async fn promote_memory(
     // Task 1.9: governance enforcement (promote-side).
     {
         use crate::models::{GovernanceDecision, GovernedAction};
-        let agent_id = match crate::handlers::caller_identity::http_caller(&headers) {
-            Ok(caller) => caller,
-            Err(refusal) => return refusal,
-        };
         let mem_owner = target
             .metadata
             .get("agent_id")

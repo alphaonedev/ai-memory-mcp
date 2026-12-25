@@ -30,7 +30,34 @@ fn finish_store_options(
     ))
 }
 
+/// #10830 (`SRE-P2-6`) — allowlist-classify a `sqlx::Error` surfaced during
+/// PostgreSQL connection setup so raw driver error text (which may echo DSN
+/// credentials, `sslpassword`, or private key paths) never reaches callers or
+/// logs verbatim.
+pub(super) fn sanitize_pg_connect_error(err: &sqlx::Error) -> String {
+    match err {
+        sqlx::Error::Database(db_err) => {
+            let code = db_err.code().as_deref().unwrap_or("unknown").to_string();
+            format!("database error (sqlstate={code})")
+        }
+        sqlx::Error::Io(io_err) => format!("io error (kind={:?})", io_err.kind()),
+        sqlx::Error::Tls(_) => "tls handshake or certificate verification error".to_string(),
+        sqlx::Error::PoolTimedOut => "connection pool acquire timed out".to_string(),
+        sqlx::Error::PoolClosed => "connection pool closed".to_string(),
+        sqlx::Error::Configuration(_) => "invalid postgres connection configuration".to_string(),
+        sqlx::Error::Protocol(_) => "postgres wire protocol error".to_string(),
+        _ => "postgres connection failed".to_string(),
+    }
+}
+
 impl PostgresStore {
+    /// `#10830` (`DR-P2-2`) — the schema-scoped Apache AGE graph name for this
+    /// store (`"memory_graph"` for `public`, `"memory_graph_<schema>"` for
+    /// non-`public` schemas).
+    #[must_use]
+    pub fn age_graph_name(&self) -> &str {
+        &self.age_graph_name
+    }
     /// Connect to an already-migrated PostgreSQL store WITHOUT running any
     /// schema bootstrap, migration ladder, advisory lock, or write (`#4207` /
     /// `DATA-P0-2`). Used by read-only operational commands such as
@@ -72,8 +99,14 @@ impl PostgresStore {
             .await
             .map_err(|e| StoreError::BackendUnavailable {
                 backend: "postgres".to_string(),
-                sqlstate: None,
-                detail: format!("connect (unmigrated): {e}"),
+                sqlstate: e
+                    .as_database_error()
+                    .and_then(|d| d.code().map(std::borrow::Cow::into_owned)),
+                detail: format!(
+                    "connect (unmigrated) {}: {}",
+                    ai_memory_core::url_display::store_url_display(url),
+                    sanitize_pg_connect_error(&e)
+                ),
             })?;
 
         let has_schema_version: bool =
@@ -92,6 +125,7 @@ impl PostgresStore {
             0
         };
         let kg_backend = detect_kg_backend(&pool).await;
+        let age_graph_name = perf_10730_10732::detect_age_graph_name_pool(&pool).await;
         Ok(Self {
             pool,
             kg_backend,
@@ -103,8 +137,12 @@ impl PostgresStore {
             embed_skip_amort: std::sync::Arc::new(
                 ai_memory_sal::sal_embed::EmbedSkipAmortisation::new(),
             ),
-            age_session_ready: true,
+            // #10830 (`DATA-P2-11`) — `connect_unmigrated`'s `after_connect`
+            // does NOT run `configure_connection_after_connect`, so AGE
+            // session setup is NOT pre-initialized on this pool.
+            age_session_ready: false,
             age_graph_ensured: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            age_graph_name,
             write_durability_cache: std::sync::Arc::new(tokio::sync::OnceCell::new()),
             _pg_pool_observer: None,
             row_attest_runtime: std::sync::Arc::new(std::sync::RwLock::new(None)),
@@ -269,8 +307,14 @@ impl PostgresStore {
             .await
             .map_err(|e| StoreError::BackendUnavailable {
                 backend: "postgres".to_string(),
-                sqlstate: None,
-                detail: format!("connect: {e}"),
+                sqlstate: e
+                    .as_database_error()
+                    .and_then(|d| d.code().map(std::borrow::Cow::into_owned)),
+                detail: format!(
+                    "connect {}: {}",
+                    ai_memory_core::url_display::store_url_display(url),
+                    sanitize_pg_connect_error(&e)
+                ),
             })?;
 
         // v0.7.0 ship-hardening / DATA-P0-3 (#10830): acquire
@@ -289,8 +333,14 @@ impl PostgresStore {
                 .await
                 .map_err(|e| StoreError::BackendUnavailable {
                     backend: "postgres".to_string(),
-                    sqlstate: None,
-                    detail: format!("acquire bootstrap lock connection: {e}"),
+                    sqlstate: e
+                        .as_database_error()
+                        .and_then(|d| d.code().map(std::borrow::Cow::into_owned)),
+                    detail: format!(
+                        "acquire bootstrap lock connection {}: {}",
+                        ai_memory_core::url_display::store_url_display(url),
+                        sanitize_pg_connect_error(&e)
+                    ),
                 })?
         };
         if let Err(e) = prepare_migration_lock_connection(
@@ -720,14 +770,16 @@ impl PostgresStore {
         // checkout but the reset only fires on the NEXT use; until
         // then the pool may hand the connection back without
         // clearing GUC state.)
+        let age_graph_name = perf_10730_10732::detect_age_graph_name_pool(&pool).await;
         let age_graph_ready = if matches!(kg_backend, KgBackend::Age) {
-            match ensure_memory_graph(&pool).await {
+            match ensure_memory_graph_for(&pool, &age_graph_name, true).await {
                 Ok(present) => present,
                 Err(e) => {
                     tracing::warn!(
                         target: TRACE_TARGET,
+                        graph = %age_graph_name,
                         error = %e,
-                        "ensure memory_graph projection failed at connect; KG link projection will degrade silently"
+                        "ensure AGE graph projection failed at connect; KG link projection will degrade silently"
                     );
                     false
                 }
@@ -782,6 +834,7 @@ impl PostgresStore {
                 age_graph_ensured: std::sync::Arc::new(
                     std::sync::atomic::AtomicBool::new(age_graph_ready),
                 ),
+                age_graph_name,
                 write_durability_cache: std::sync::Arc::new(tokio::sync::OnceCell::new()),
                 _pg_pool_observer: Some(pg_pool_observer),
                 row_attest_runtime: std::sync::Arc::new(std::sync::RwLock::new(None)),

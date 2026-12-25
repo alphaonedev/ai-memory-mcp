@@ -464,7 +464,7 @@ contract). Under the default `standard` posture every knob keeps its
 own default (byte-identical legacy). SSOT: `src/security_profile.rs`.
 
 Pinned knobs (unset → pinned to the hard value; already-compliant →
-accepted; set-below-floor → boot REFUSED). All **39** of them, in `KNOBS`
+accepted; set-below-floor → boot REFUSED). All **41** of them, in `KNOBS`
 order — this table is mechanically pinned to the SSOT by SET equality in
 `src/security_profile.rs::tests::performance_md_pinned_knobs_table_matches_the_knobs_ssot_exactly`,
 so a knob can no longer be added to `KNOBS` without a row here, and a row
@@ -512,6 +512,8 @@ here cannot claim a hardening guarantee the binary does not enforce
 | `AI_MEMORY_ALLOW_LINEAGE_REGRESSION` | *(unset)* — PERMISSIVE-shaped: the lineage high-water regression bypass hatch must be non-truthy; a truthy value REFUSES boot (#3172 / #10830 `STD5-P1-5`) |
 | `AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL` | *(unset)* — PERMISSIVE-shaped: the SSRF DNS fail-open hatch must be non-truthy; a truthy value REFUSES boot (#1053 / #10830 `STD5-P1-5`) |
 | `AI_MEMORY_ALLOW_LOOPBACK_WEBHOOKS` | *(unset)* — PERMISSIVE-shaped: the loopback-webhook SSRF bypass hatch must be non-truthy; a truthy value REFUSES boot (#10830 `STD5-P1-5`) |
+| `AI_MEMORY_REQUIRE_API_KEY` | `1` — HTTP daemon refuses keyless bind on every address including loopback (#10830 `STD5-P2-12`) |
+| `AI_MEMORY_INFERENCE_EGRESS` | `loopback-only` — outbound inference egress cannot widen to `allow`; must be `loopback-only`, `internal-only`, or `deny` (#10830 `STD5-P2-12`) |
 
 In addition, `asi-hard` forces the config-backed governance knob
 `[governance].require_operator_pubkey` to `true` at the governance boot

@@ -13,13 +13,14 @@ description = "L0 pure domain models, DTOs, errors, validation, visibility, prof
 name = "ai_memory_core"
 
 [features]
-default = ["sqlite-bundled"]
+default = []
+axum = ["dep:axum"]
 e2e = []
 fs-notify = []
 sal = []
 sal-postgres = ["sal"]
 sqlcipher = []
-sqlite-bundled = ["rusqlite/bundled"]
+sqlite-bundled = []
 syslog = []
 test-support = []
 test-with-models = []
@@ -27,14 +28,13 @@ vectorlite = []
 
 [dependencies]
 anyhow = "1"
-axum = { version = "0.8", features = ["json"] }
+axum = { version = "0.8", features = ["json"], optional = true }
 base64 = "0.22"
 blake3 = "1.5"
 chrono = { version = "0.4", features = ["clock", "serde"] }
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 hex = "0.4"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-rusqlite = { version = "0.32", features = ["functions"] }
+http = "1"
 schemars = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -43,6 +43,7 @@ sha2 = "0.10"
 tiktoken-rs = "0.7"
 tokio = { version = "1.52.1", features = ["full"] }
 tracing = "0.1"
+url = "2"
 uuid = { version = "1", features = ["v4", "v7"] }
 
 [target.'cfg(unix)'.dependencies]

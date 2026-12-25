@@ -393,14 +393,7 @@ pub(super) fn collect_all_targets_3650() -> BTreeSet<String> {
     let mut targets: BTreeSet<String> = BTreeSet::new();
     let mut unresolved = Vec::new();
     for (path, text) in files.iter().zip(texts.iter()) {
-        collect_file_targets_3650(
-            path,
-            text,
-            &lits,
-            &mut aliases,
-            &mut targets,
-            &mut unresolved,
-        );
+        collect_file_targets_3650(path, text, &lits, &aliases, &mut targets, &mut unresolved);
     }
     assert!(
         unresolved.is_empty(),

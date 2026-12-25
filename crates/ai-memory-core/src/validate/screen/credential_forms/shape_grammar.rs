@@ -26,7 +26,7 @@ const PATH_SEPARATOR: &[u8] = b"::";
 const TRY_OPERATOR: u8 = b'?';
 /// Closers of an enclosing construct that may follow an annotation
 /// (`fn f(pwd: &str)`, `Vec<&str>`, `{ pwd: String }`).
-const ENCLOSING_CLOSERS: [u8; 4] = [b')', b'>', b']', b'}'];
+const ENCLOSING_CLOSERS: [u8; 4] = *b")>]}";
 
 /// How an unquoted judged value matches the env-lookup grammar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

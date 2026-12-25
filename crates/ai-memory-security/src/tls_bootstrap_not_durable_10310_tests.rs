@@ -83,8 +83,7 @@ fn first_boot_blocked_10310(
         seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, 1);
     }
     let err = ensure_local_tls_reported(tmp.path(), HOST_10310)
-        .err()
-        .expect("a TLS file name that is a directory fails the boot");
+        .expect_err("a TLS file name that is a directory fails the boot");
     seam::reset();
     (tmp, dir, err)
 }

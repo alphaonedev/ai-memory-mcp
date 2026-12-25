@@ -325,7 +325,7 @@ fn write_ustar(path: &Path, files: &BundleFiles) -> Result<()> {
         ustar::write_ustar_entry(&mut out, name, body)?;
     }
     // Two zero blocks = end-of-archive marker (POSIX requirement).
-    out.extend(std::iter::repeat(0u8).take(ustar::USTAR_BLOCK_SIZE * 2));
+    out.extend(std::iter::repeat_n(0u8, ustar::USTAR_BLOCK_SIZE * 2));
     fs::write(path, &out).with_context(|| format!("write tarball to {}", path.display()))?;
     Ok(())
 }

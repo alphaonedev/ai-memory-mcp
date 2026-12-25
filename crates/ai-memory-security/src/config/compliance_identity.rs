@@ -317,10 +317,10 @@ impl McpConfig {
             .filter(|k| k.as_str() != "*" && aid.starts_with(k.as_str()))
             .collect();
         keys.sort_by_key(|k| std::cmp::Reverse(k.len()));
-        if let Some(k) = keys.first() {
-            if let Some(families) = table.get(*k) {
-                return decide(families, family);
-            }
+        if let Some(k) = keys.first()
+            && let Some(families) = table.get(*k)
+        {
+            return decide(families, family);
         }
         // Wildcard fallback.
         if let Some(families) = table.get("*") {

@@ -139,11 +139,7 @@ pub(super) fn classify_open_error(err: &anyhow::Error) -> (BootStatus, Option<St
 /// is best-effort: a query error degrades to the sentinel rather than
 /// failing boot.
 pub(super) fn read_schema_version(conn: &rusqlite::Connection) -> (String, Option<u32>) {
-    match conn.query_row(
-        crate::storage::migrations::SELECT_SCHEMA_VERSION_SQL,
-        [],
-        |r| r.get::<_, i64>(0),
-    ) {
+    match crate::storage::cli_queries::read_schema_version(conn) {
         Ok(v) => {
             let display = format!("v{v}");
             // Negative or absurdly-large values fall back to the
@@ -161,12 +157,8 @@ pub(super) fn read_schema_version(conn: &rusqlite::Connection) -> (String, Optio
 /// in the future. Errors degrade to the sentinel rather than fail boot.
 pub(super) fn count_live_memories(conn: &rusqlite::Connection) -> String {
     let now = chrono::Utc::now().to_rfc3339();
-    conn.query_row(
-        "SELECT COUNT(*) FROM memories WHERE expires_at IS NULL OR expires_at > ?1",
-        rusqlite::params![now],
-        |r| r.get::<_, i64>(0),
-    )
-    .map_or_else(|_| UNAVAILABLE.to_string(), |v| v.to_string())
+    crate::storage::cli_queries::count_live_memories(conn, &now)
+        .map_or_else(|_| UNAVAILABLE.to_string(), |v| v.to_string())
 }
 
 /// Diagnostic manifest assembled before each header emit. Every field is

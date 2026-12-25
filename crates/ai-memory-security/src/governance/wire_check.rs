@@ -106,10 +106,10 @@ pub static GOVERNANCE_PRE_ACTION: std::sync::OnceLock<WireCheckHook> = std::sync
 /// explanation from the matched rule.
 #[inline]
 pub fn check(action: &AgentAction) -> std::result::Result<(), GovernanceRefusal> {
-    if let Some(hook) = GOVERNANCE_PRE_ACTION.get() {
-        if let Err(reason) = hook(action) {
-            return Err(GovernanceRefusal { reason });
-        }
+    if let Some(hook) = GOVERNANCE_PRE_ACTION.get()
+        && let Err(reason) = hook(action)
+    {
+        return Err(GovernanceRefusal { reason });
     }
     Ok(())
 }
@@ -191,6 +191,7 @@ pub fn check_anyhow(action: &AgentAction) -> anyhow::Result<()> {
 /// for the cargo test process; siblings re-use the same hook).
 #[doc(hidden)]
 #[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::result_unit_err)]
 pub fn install_for_test(hook: WireCheckHook) -> std::result::Result<(), ()> {
     GOVERNANCE_PRE_ACTION.set(hook).map_err(|_| ())
 }

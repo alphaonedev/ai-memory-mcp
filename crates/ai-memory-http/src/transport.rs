@@ -595,12 +595,33 @@ pub(super) async fn sqlite_liveness(app: &AppState) -> (bool, &'static str) {
 /// counts its served pg corpus through the SAL trait, NOT the local sqlite
 /// sidecar that `State<Db>` always resolves to regardless of backend (which
 /// published `0` for a populated postgres corpus).
+/// `#10830` (`SRE-P2-6`) — singleflight locks for `/metrics` cold-prime so a
+/// thundering herd of concurrent cold Prometheus scrapes executes at most ONE
+/// `COUNT(*)` / cost refresh query per gauge instead of N parallel scans.
+fn memories_cold_prime_lock() -> &'static tokio::sync::Mutex<()> {
+    static MEMORIES_COLD_PRIME_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> =
+        std::sync::OnceLock::new();
+    MEMORIES_COLD_PRIME_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn cost_cold_prime_lock() -> &'static tokio::sync::Mutex<()> {
+    static COST_COLD_PRIME_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> =
+        std::sync::OnceLock::new();
+    COST_COLD_PRIME_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 pub async fn prometheus_metrics(State(app): State<AppState>) -> impl IntoResponse {
     if crate::metrics::registry().memories_gauge_refreshed_at.get() == 0 {
-        cold_prime_memories_gauge(&app).await;
+        let _guard = memories_cold_prime_lock().lock().await;
+        if crate::metrics::registry().memories_gauge_refreshed_at.get() == 0 {
+            cold_prime_memories_gauge(&app).await;
+        }
     }
     if crate::metrics::registry().cost_gauge_refreshed_at.get() == 0 {
-        cold_prime_cost_gauges(&app).await;
+        let _guard = cost_cold_prime_lock().lock().await;
+        if crate::metrics::registry().cost_gauge_refreshed_at.get() == 0 {
+            cold_prime_cost_gauges(&app).await;
+        }
     }
     let body = crate::metrics::render();
     (
@@ -618,15 +639,12 @@ pub async fn prometheus_metrics(State(app): State<AppState>) -> impl IntoRespons
 /// once per process (subsequent scrapes stay O(1) and constant-cost).
 async fn cold_prime_cost_gauges(app: &AppState) {
     let now = chrono::Utc::now().timestamp();
-    #[cfg(feature = "sal-postgres")]
+    #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
-        if let Some(pg) = app
+        let _ = app
             .store
-            .as_any()
-            .downcast_ref::<crate::store::postgres::PostgresStore>()
-        {
-            let _ = crate::cost::postgres::refresh_metrics_pg(pg.pool(), now).await;
-        }
+            .refresh_cost_metrics(crate::metrics::registry(), now)
+            .await;
         return;
     }
     let db = app.db.clone();

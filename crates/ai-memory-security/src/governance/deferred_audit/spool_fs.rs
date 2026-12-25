@@ -46,7 +46,7 @@ pub(super) fn create_or_validate_spool_dir(spool_dir: &Path) -> Result<(bool, Fi
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
                 Err(error) => {
                     return Err(error).with_context(|| {
-                        format!("create deferred-audit spool {}", shown(&spool_dir))
+                        format!("create deferred-audit spool {}", shown(spool_dir))
                     });
                 }
             }
@@ -134,23 +134,23 @@ fn validate_spool_ancestors_at(path: &Path) -> Result<()> {
         let link_metadata = std::fs::symlink_metadata(ancestor).with_context(|| {
             format!(
                 "inspect deferred-audit spool ancestor link {}",
-                shown(&ancestor)
+                shown(ancestor)
             )
         })?;
         if link_metadata.file_type().is_symlink() {
             anyhow::bail!(
                 "deferred-audit spool ancestor is a symlink: {}",
-                shown(&ancestor)
+                shown(ancestor)
             );
         }
         let directory = open_directory_handle(ancestor).with_context(|| {
             format!(
                 "open deferred-audit spool ancestor safely {}",
-                shown(&ancestor)
+                shown(ancestor)
             )
         })?;
         let metadata = directory.metadata().with_context(|| {
-            format!("inspect deferred-audit spool ancestor {}", shown(&ancestor))
+            format!("inspect deferred-audit spool ancestor {}", shown(ancestor))
         })?;
         let mode = metadata.permissions().mode();
         // SAFETY: geteuid has no preconditions and only reads credentials.
@@ -158,13 +158,13 @@ fn validate_spool_ancestors_at(path: &Path) -> Result<()> {
         if !spool_ancestor_permissions_trusted(metadata.uid(), mode, effective_uid) {
             anyhow::bail!(
                 "deferred-audit spool ancestor permits untrusted rename: {}",
-                shown(&ancestor)
+                shown(ancestor)
             );
         }
         if !metadata.is_dir() {
             anyhow::bail!(
                 "deferred-audit spool ancestor is not a directory: {}",
-                shown(&ancestor)
+                shown(ancestor)
             );
         }
         #[cfg(target_os = "macos")]
@@ -187,8 +187,7 @@ pub(super) fn spool_ancestor_permissions_trusted(
     if mode & 0o022 != 0 {
         // Sticky containment prevents unrelated users from renaming an entry
         // they do not own when the directory owner is root or the daemon.
-        return mode & u32::from(libc::S_ISVTX) != 0
-            && (owner_uid == 0 || owner_uid == effective_uid);
+        return mode & libc::S_ISVTX != 0 && (owner_uid == 0 || owner_uid == effective_uid);
     }
     true
 }
@@ -222,7 +221,7 @@ pub(super) fn sync_directory(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         File::open(path)?.sync_all()?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(unix))]
     anyhow::bail!("directory durability is unsupported on this platform");
@@ -487,10 +486,10 @@ pub(super) fn open_or_create_private_file(path: &Path, label: &str) -> Result<Fi
     let file = match open(true) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            open(false).with_context(|| format!("open existing {label} {}", shown(&path)))?
+            open(false).with_context(|| format!("open existing {label} {}", shown(path)))?
         }
         Err(error) => {
-            return Err(error).with_context(|| format!("create {label} {}", shown(&path)));
+            return Err(error).with_context(|| format!("create {label} {}", shown(path)));
         }
     };
     ensure_regular_file(&file, label)?;
@@ -510,7 +509,7 @@ pub(super) fn create_new_private_file(path: &Path, label: &str) -> Result<File> 
     apply_no_follow(&mut options);
     let file = options
         .open(path)
-        .with_context(|| format!("create private {label} {}", shown(&path)))?;
+        .with_context(|| format!("create private {label} {}", shown(path)))?;
     ensure_regular_file(&file, label)?;
     #[cfg(unix)]
     validate_unix_private_file(&file, label)?;

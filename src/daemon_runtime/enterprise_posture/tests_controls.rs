@@ -528,15 +528,14 @@ fn plaintext_peers_hatch_open_fails() {
     // row goes red on a truthy value.
     let knobs_row = find(&checks, "asi-hard pinned knobs");
     assert!(!knobs_row.pass);
-    // #3705 — the hatch is a REMOVED downgrade path: it can no longer
-    // open plaintext peers (the https-only row stays green because
-    // `plaintext_peers_allowed()` is pinned to `false`), and a truthy
-    // value refuses boot outright, naming the variable.
+    // #10830 (`STD5-P2-9`) — Check #16 must NOT stay always-true when
+    // `AI_MEMORY_FED_ALLOW_PLAINTEXT_PEERS` is explicitly set truthy; both
+    // the posture row and the `#3705` boot guard must fail closed.
     let https_row = find(&checks, crate::tls::FED_ALLOW_PLAINTEXT_PEERS_ENV);
     assert!(https_row.control.contains("https-only peers"));
     assert!(
-        https_row.pass,
-        "the removed hatch cannot open plaintext peers"
+        !https_row.pass,
+        "truthy AI_MEMORY_FED_ALLOW_PLAINTEXT_PEERS must fail check #16 (#10830 STD5-P2-9)"
     );
     let refusal = crate::transit_encryption::enforce_no_downgrade_paths()
         .expect_err("a truthy AI_MEMORY_FED_ALLOW_PLAINTEXT_PEERS must refuse boot (#3705)")

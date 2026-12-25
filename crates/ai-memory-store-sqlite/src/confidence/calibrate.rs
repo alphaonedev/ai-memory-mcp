@@ -391,7 +391,7 @@ pub fn calibrate_from_shadow(
         // exact unbounded-Vec allocation the streaming redesign was
         // written to eliminate.
         let mid = (count as usize) / 2;
-        let even_count = count % 2 == 0;
+        let even_count = count.is_multiple_of(2);
         let mut lower_mid_value: Option<f64> = None;
         let mut mid_value: Option<f64> = None;
         let mut row_idx: usize = 0;

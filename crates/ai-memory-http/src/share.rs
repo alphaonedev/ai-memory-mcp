@@ -94,8 +94,14 @@ pub async fn share_memory(
     });
     // #2122 — thread the caller's covenant clause-1 rationale override
     // (parity with the MCP `why_trace` param + CLI `--why-trace` flag).
-    if let Some(wt) = body.why_trace {
+    if let Some(ref wt) = body.why_trace {
         params[crate::storage::META_KEY_WHY_TRACE] = json!(wt);
+    }
+
+    // `#10830` (`ARCH-03`) — PostgreSQL SAL dispatch for `POST /api/v1/share`.
+    #[cfg(feature = "sal")]
+    if matches!(app.storage_backend, super::StorageBackend::Postgres) {
+        return share_memory_via_store(&app, &body, &share_caller).await;
     }
 
     // Route through the existing substrate primitive. Lock the DB,
@@ -124,5 +130,192 @@ pub async fn share_memory(
             )
                 .into_response()
         }
+    }
+}
+
+/// PostgreSQL SAL path for `POST /api/v1/share` (`#10830` `ARCH-03`).
+/// Enforces the same visibility, lifecycle, ownership, re-ownership, and
+/// audit invariants as `mcp::share::handle_share`.
+#[cfg(feature = "sal")]
+async fn share_memory_via_store(
+    app: &AppState,
+    body: &ShareBody,
+    caller: &str,
+) -> axum::response::Response {
+    if let Err(e) = crate::validate::validate_id(&body.source_memory_id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response();
+    }
+    if let Err(e) = crate::validate::validate_agent_id(&body.target_agent_id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response();
+    }
+
+    let resolved = match app.store.get_any(&body.source_memory_id).await {
+        Ok(m) => m,
+        Err(e) => return super::store_err_to_response(e),
+    };
+    let existed = resolved.is_some();
+    let Some(source) = resolved.filter(|source| {
+        !matches!(
+            source.lifecycle_state,
+            crate::models::LifecycleState::Quarantined
+                | crate::models::LifecycleState::Contaminated
+                | crate::models::LifecycleState::Tombstoned
+        ) && crate::visibility::is_readable_on_query(source, Some(caller), None)
+    }) else {
+        if existed {
+            crate::governance::audit::record_decision(
+                caller,
+                "refuse",
+                crate::mcp::registry::tool_names::MEMORY_SHARE,
+                "",
+                crate::governance::audit::ForensicPayload::new()
+                    .ident(field_names::SOURCE_MEMORY_ID, &body.source_memory_id)
+                    .ident(field_names::TARGET_AGENT_ID, &body.target_agent_id)
+                    .label("reason", "source memory is not readable on this query"),
+            );
+        }
+        return (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response();
+    };
+
+    if !crate::identity::owner_stamp::caller_owns_for_mutation(
+        &source,
+        caller,
+        true,
+        crate::identity::owner_stamp::MutationSite::postgres(
+            crate::identity::owner_stamp::funnel::SHARE,
+        ),
+    ) {
+        crate::governance::audit::record_decision(
+            caller,
+            "refuse",
+            crate::mcp::registry::tool_names::MEMORY_SHARE,
+            "",
+            crate::governance::audit::ForensicPayload::new()
+                .ident(field_names::SOURCE_MEMORY_ID, &body.source_memory_id)
+                .ident(field_names::TARGET_AGENT_ID, &body.target_agent_id)
+                .label("reason", crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY),
+        );
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY})),
+        )
+            .into_response();
+    }
+
+    let from_agent_id = source
+        .metadata
+        .get("agent_id")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+    let target_namespace = format!("_shared/{from_agent_id}\u{2192}{}/", body.target_agent_id);
+    let now = chrono::Utc::now().to_rfc3339();
+
+    let mut metadata = source.metadata.clone();
+    if let Some(obj) = metadata.as_object_mut() {
+        obj.insert("shared_from_memory_id".into(), json!(source.id.clone()));
+        obj.insert("shared_to_agent_id".into(), json!(&body.target_agent_id));
+        obj.insert("shared_at".into(), json!(now.clone()));
+        if let Some(ref wt) = body.why_trace
+            && !wt.trim().is_empty()
+        {
+            obj.insert(crate::storage::META_KEY_WHY_TRACE.into(), json!(wt));
+        }
+    }
+
+    crate::identity::attest::reset_for_reowned_row(
+        &mut metadata,
+        Some(&body.target_agent_id),
+        &crate::identity::attest::ReownProvenance {
+            kind: crate::identity::attest::ReownKind::Share,
+            source_id: &source.id,
+            source_owner: Some(&from_agent_id),
+        },
+    );
+    if !crate::identity::session_signer::covers(&body.target_agent_id)
+        && let Err(e) = crate::identity::attest::gate_unsigned_surface_attestation(&mut metadata)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response();
+    }
+    crate::role_grounding::stamp_content_principal_for_receiver(
+        &mut metadata,
+        &crate::role_grounding::ContentPrincipal::from_agent_id_or_unknown(&from_agent_id),
+        &body.target_agent_id,
+    );
+
+    let shared_id = uuid::Uuid::new_v4().to_string();
+    let shared = crate::models::Memory {
+        cid: None,
+        valid_from: source.valid_from.clone(),
+        valid_until: source.valid_until.clone(),
+        id: shared_id.clone(),
+        tier: source.tier,
+        namespace: target_namespace.clone(),
+        title: source.title.clone(),
+        content: source.content.clone(),
+        tags: source.tags.clone(),
+        priority: source.priority,
+        confidence: source.confidence,
+        source: "shared".to_string(),
+        access_count: 0,
+        created_at: now.clone(),
+        updated_at: now,
+        last_accessed_at: None,
+        expires_at: None,
+        metadata,
+        reflection_depth: source.reflection_depth,
+        memory_kind: source.memory_kind,
+        entity_id: source.entity_id.clone(),
+        persona_version: source.persona_version,
+        citations: source.citations.clone(),
+        source_uri: source.source_uri.clone(),
+        source_span: source.source_span,
+        confidence_source: source.confidence_source,
+        confidence_signals: source.confidence_signals.clone(),
+        confidence_decayed_at: source.confidence_decayed_at.clone(),
+        version: 1,
+        lifecycle_state: crate::models::LifecycleState::Open,
+    };
+
+    const FIELD_SHARED_MEMORY_ID: &str = "shared_memory_id";
+    crate::governance::audit::record_decision(
+        caller,
+        "allow",
+        crate::mcp::registry::tool_names::MEMORY_SHARE,
+        "",
+        crate::governance::audit::ForensicPayload::new()
+            .ident(field_names::SOURCE_MEMORY_ID, &body.source_memory_id)
+            .ident(field_names::TARGET_AGENT_ID, &body.target_agent_id)
+            .ident(field_names::FROM_AGENT_ID, &from_agent_id)
+            .ident(FIELD_SHARED_MEMORY_ID, &shared_id),
+    );
+
+    let mut ctx = crate::store::CallerContext::for_agent(body.target_agent_id.clone());
+    ctx.keep_server_principal = true;
+    match app.store.store(&ctx, &shared).await {
+        Ok(stored_id) => (
+            StatusCode::OK,
+            Json(json!({
+                (FIELD_SHARED_MEMORY_ID): stored_id,
+                (field_names::SOURCE_MEMORY_ID): body.source_memory_id,
+                "target_namespace": target_namespace,
+                (field_names::TARGET_AGENT_ID): body.target_agent_id,
+                (field_names::FROM_AGENT_ID): from_agent_id,
+            })),
+        )
+            .into_response(),
+        Err(e) => super::store_err_to_response(e),
     }
 }

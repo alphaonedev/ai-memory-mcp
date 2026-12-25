@@ -356,10 +356,7 @@ mod tests {
         let warn = export_scope_warn();
         assert!(warn.contains("ai-memory backup"));
         assert!(warn.contains("ai-memory export-forensic-bundle"));
-        assert!(
-            !PORTABILITY_COMPLETE,
-            "JSON export is never portability-complete"
-        );
+        const { assert!(!PORTABILITY_COMPLETE) };
         assert_eq!(SCOPE_MEMORIES_LINKS, "memories+links");
     }
 

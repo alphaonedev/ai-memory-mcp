@@ -228,6 +228,13 @@ pub fn open_content(envelope_bytes: &[u8], agent_id: &str) -> Result<String> {
             "record has been crypto-erased (envelope key destroyed); content is unrecoverable"
         )),
         Some(&super::RECORD_ENVELOPE_VERSION) => open_content_per_record(envelope_bytes, agent_id),
+        // #10521 (PQC-P1-4) — fail closed with typed upgrade guidance on
+        // reserved v1.1.0 hybrid PQC envelopes (0x06 / 0x07).
+        Some(&version) if super::is_reserved_pqc_envelope_version(version) => {
+            Err(anyhow::Error::new(super::ReservedEnvelopeVersionError {
+                version,
+            }))
+        }
         // #8278 — a 0x05 row is bound to its memory id + namespace, which this
         // signature does not carry: refuse typed (the row stays sealed) and
         // let the caller use `open_content_bound`.

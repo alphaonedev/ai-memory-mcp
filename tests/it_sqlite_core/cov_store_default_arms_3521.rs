@@ -187,6 +187,7 @@ impl ai_memory::store::MemoryStoreCognition for DefaultsOnlyStore {}
 
 impl ai_memory::store::MemoryStoreFederation for DefaultsOnlyStore {}
 
+impl ai_memory::store::MemoryStoreOffload for DefaultsOnlyStore {}
 impl MemoryStore for DefaultsOnlyStore {}
 
 /// Assert a default arm refused with `UnsupportedCapability` naming

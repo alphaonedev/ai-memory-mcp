@@ -130,6 +130,61 @@ pub fn envelope_is_crypto_erasable(envelope_bytes: &[u8]) -> bool {
 pub const CRYPTO_ERASABLE_ENVELOPE_VERSIONS: [u8; 2] =
     [RECORD_ENVELOPE_VERSION, SCOPE_ENVELOPE_VERSION];
 
+/// #10521 (`PQC-P1-4`) — reserved envelope version for `v1.1.0` hybrid
+/// post-quantum (`X25519 + ML-KEM-768`) per-record DEK wrap envelopes.
+/// Readers in `v1.0.5` fail closed with [`ReservedEnvelopeVersionError`].
+pub const HYBRID_RECORD_ENVELOPE_VERSION: u8 = 0x06;
+
+/// #10521 (`PQC-P1-4`) — reserved envelope version for `v1.1.0` hybrid
+/// post-quantum (`X25519 + ML-KEM-768`) end-to-end scope envelopes.
+/// Readers in `v1.0.5` fail closed with [`ReservedEnvelopeVersionError`].
+pub const HYBRID_SCOPE_ENVELOPE_VERSION: u8 = 0x07;
+
+/// #10521 (`PQC-P1-4`) — envelope version bytes reserved for `v1.1.0` hybrid
+/// post-quantum encryption (`0x06` per-record, `0x07` scope).
+pub const RESERVED_PQC_ENVELOPE_VERSIONS: [u8; 2] = [
+    HYBRID_RECORD_ENVELOPE_VERSION,
+    HYBRID_SCOPE_ENVELOPE_VERSION,
+];
+
+/// True iff `version` is a reserved hybrid PQC envelope byte (`0x06` or `0x07`).
+#[must_use]
+pub const fn is_reserved_pqc_envelope_version(version: u8) -> bool {
+    matches!(
+        version,
+        HYBRID_RECORD_ENVELOPE_VERSION | HYBRID_SCOPE_ENVELOPE_VERSION
+    )
+}
+
+/// Typed fail-closed error returned when a `v1.0.5` reader encounters a
+/// reserved `0x06` or `0x07` hybrid post-quantum envelope (#10521, `PQC-P1-4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReservedEnvelopeVersionError {
+    /// The reserved leading version byte (`0x06` or `0x07`).
+    pub version: u8,
+}
+
+impl std::fmt::Display for ReservedEnvelopeVersionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "unknown envelope version 0x{:02x}: reserved for hybrid PQC encryption (#10521, \
+             v1.1.0); upgrade ai-memory to open this record",
+            self.version
+        )
+    }
+}
+
+impl std::error::Error for ReservedEnvelopeVersionError {}
+
+/// Downcast an error chain to [`ReservedEnvelopeVersionError`].
+#[must_use]
+pub fn reserved_envelope_version_error(
+    err: &anyhow::Error,
+) -> Option<&ReservedEnvelopeVersionError> {
+    err.downcast_ref::<ReservedEnvelopeVersionError>()
+}
+
 /// #1956 \[R56\] — the CRYPTO-ERASED envelope marker (`[0x04]`). Destroying the
 /// wrapped DEK makes the prior ciphertext permanently unrecoverable.
 #[must_use]
@@ -138,21 +193,31 @@ pub fn crypto_erase_marker() -> Vec<u8> {
 }
 
 /// #8278 — `open_content` for callers that know the row identity (`0x05`
-/// opens via [`scope::open_content_scoped`]; all others dispatch as `open_content`).
+/// opens via [`scope::open_content_scoped`]; reserved `0x06`/`0x07` fail
+/// closed with [`ReservedEnvelopeVersionError`]; all others dispatch as `open_content`).
 ///
 /// # Errors
-/// As `open_content`, plus [`scope::ScopeEnvelopeError`] and [`scope::store::ScopeKeyStoreError`].
+/// As `open_content`, plus [`scope::ScopeEnvelopeError`],
+/// [`scope::store::ScopeKeyStoreError`], and [`ReservedEnvelopeVersionError`].
 pub fn open_content_bound(
     envelope_bytes: &[u8],
     agent_id: &str,
     binding: RecordBinding<'_>,
 ) -> anyhow::Result<String> {
+    if let Some(&version) = envelope_bytes.first()
+        && is_reserved_pqc_envelope_version(version)
+    {
+        return Err(anyhow::Error::new(ReservedEnvelopeVersionError { version }));
+    }
     if envelope_bytes.first() == Some(&SCOPE_ENVELOPE_VERSION) {
         scope::open_content_scoped(envelope_bytes, agent_id, binding)
     } else {
         open_content(envelope_bytes, agent_id)
     }
 }
+
+#[cfg(test)]
+mod pqc_prep_tests;
 
 #[cfg(test)]
 mod tests {

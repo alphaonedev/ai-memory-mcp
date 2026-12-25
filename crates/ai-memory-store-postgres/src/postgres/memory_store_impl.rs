@@ -199,6 +199,38 @@ impl ai_memory_sal::MemoryStoreCore for PostgresStore {
         self.delete_link_inner(ctx, source_id, target_id).await
     }
 
+    async fn get_any(&self, id: &str) -> StoreResult<Option<Memory>> {
+        self.get_any(id).await
+    }
+
+    async fn update_with_expected_version(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+        patch: UpdatePatch,
+        expected_version: Option<i64>,
+    ) -> StoreResult<i64> {
+        self.update_with_expected_version(ctx, id, patch, expected_version)
+            .await
+    }
+
+    async fn refund_update_growth(&self, owner: &str, namespace: &str, delta_bytes: i64) {
+        self.refund_update_growth(owner, namespace, delta_bytes)
+            .await;
+    }
+
+    async fn forget_returning_ids(
+        &self,
+        ctx: &CallerContext,
+        namespace: Option<&str>,
+        pattern: Option<&str>,
+        tier: Option<&Tier>,
+        archive: bool,
+    ) -> StoreResult<Vec<(String, String)>> {
+        self.forget_returning_ids(ctx, namespace, pattern, tier, archive)
+            .await
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -322,6 +354,24 @@ impl ai_memory_sal::MemoryStoreBatchEmbed for PostgresStore {
         id: &str,
     ) -> StoreResult<Option<(Vec<f32>, Option<String>)>> {
         self.get_embedding_with_space_inner(_ctx, id).await
+    }
+
+    async fn read_document_snapshot(
+        &self,
+        id: &str,
+    ) -> StoreResult<Option<ai_memory_sal::sal_embed::DocumentSnapshot>> {
+        self.read_document_snapshot(id).await
+    }
+
+    async fn update_embedding_if_document(
+        &self,
+        id: &str,
+        embedding: &[f32],
+        space: &str,
+        expected: &ai_memory_sal::sal_embed::DocumentSnapshot,
+    ) -> StoreResult<u64> {
+        self.update_embedding_if_document(id, embedding, space, expected)
+            .await
     }
 }
 
@@ -1096,6 +1146,114 @@ impl ai_memory_sal::MemoryStoreCoordination for PostgresStore {
         )
         .await
     }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_subscription_dlq(
+        &self,
+        _ctx: &CallerContext,
+        subscription_id: &str,
+        correlation_id: &str,
+        event_type: &str,
+        payload_json: &str,
+        retry_count: i32,
+        last_error: &str,
+        first_failed_at: &str,
+        last_failed_at: &str,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop().await?;
+        const DLQ_CAP: i64 = 1_000;
+        let payload_val: serde_json::Value = serde_json::from_str(payload_json)
+            .unwrap_or_else(|_| serde_json::Value::String(payload_json.to_string()));
+        let first_dt = chrono::DateTime::parse_from_rfc3339(first_failed_at)
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .unwrap_or_else(|_| chrono::Utc::now());
+        let last_dt = chrono::DateTime::parse_from_rfc3339(last_failed_at)
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .unwrap_or_else(|_| chrono::Utc::now());
+        let inserted = sqlx::query(
+            "INSERT INTO subscription_dlq \
+                (subscription_id, correlation_id, event_type, payload, \
+                 retry_count, last_error, first_failed_at, last_failed_at) \
+             SELECT $1, $2, $3, $4, $5, $6, $7, $8 \
+              WHERE (SELECT COUNT(*) FROM subscription_dlq WHERE subscription_id = $1) < $9",
+        )
+        .bind(subscription_id)
+        .bind(correlation_id)
+        .bind(event_type)
+        .bind(&payload_val)
+        .bind(retry_count)
+        .bind(last_error)
+        .bind(first_dt)
+        .bind(last_dt)
+        .bind(DLQ_CAP)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| to_store_err("record_subscription_dlq", e))?
+        .rows_affected();
+        Ok(inserted > 0)
+    }
+
+    async fn list_subscription_dlq_json(
+        &self,
+        _ctx: &CallerContext,
+        subscription_id: Option<&str>,
+    ) -> StoreResult<Vec<serde_json::Value>> {
+        type DlqPgRow = (
+            i64,
+            String,
+            String,
+            String,
+            serde_json::Value,
+            i32,
+            String,
+            chrono::DateTime<chrono::Utc>,
+            chrono::DateTime<chrono::Utc>,
+        );
+        let limit = ai_memory_sal::traits::SUBSCRIPTION_DLQ_LIST_LIMIT;
+        let rows: Vec<DlqPgRow> = if let Some(sid) = subscription_id {
+            sqlx::query_as(
+                "SELECT id, subscription_id, correlation_id, event_type, payload, \
+                        retry_count, last_error, first_failed_at, last_failed_at \
+                 FROM subscription_dlq WHERE subscription_id = $1 \
+                 ORDER BY id ASC LIMIT $2",
+            )
+            .bind(sid)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| to_store_err("list_subscription_dlq (filtered)", e))?
+        } else {
+            sqlx::query_as(
+                "SELECT id, subscription_id, correlation_id, event_type, payload, \
+                        retry_count, last_error, first_failed_at, last_failed_at \
+                 FROM subscription_dlq ORDER BY id ASC LIMIT $1",
+            )
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| to_store_err("list_subscription_dlq", e))?
+        };
+        rows.into_iter()
+            .map(|(id, sid, cid, ev, payload, retry, err, first, last)| {
+                let entry = ai_memory_sal::traits::SubscriptionDlqJsonRow {
+                    id,
+                    subscription_id: sid,
+                    correlation_id: cid,
+                    event_type: ev,
+                    payload: payload.to_string(),
+                    retry_count: retry,
+                    last_error: err,
+                    first_failed_at: first.to_rfc3339(),
+                    last_failed_at: last.to_rfc3339(),
+                };
+                serde_json::to_value(entry).map_err(|e| StoreError::BackendUnavailable {
+                    backend: "postgres".to_string(),
+                    detail: format!("list_subscription_dlq serialize: {e}"),
+                    sqlstate: None,
+                })
+            })
+            .collect()
+    }
 }
 
 #[async_trait]
@@ -1268,6 +1426,86 @@ impl ai_memory_sal::MemoryStoreGovernance for PostgresStore {
 
     async fn quota_status_list_ns(&self, namespace: &str) -> StoreResult<Vec<QuotaStatus>> {
         self.quota_status_list_ns_inner(namespace).await
+    }
+
+    async fn list_pending_actions_filtered(
+        &self,
+        status: Option<&str>,
+        namespace: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<Vec<serde_json::Value>> {
+        self.list_pending_actions(status, namespace, limit).await
+    }
+
+    async fn get_namespace_meta_entry(
+        &self,
+        namespace: &str,
+    ) -> StoreResult<Option<ai_memory_core::models::NamespaceMetaEntry>> {
+        self.get_namespace_meta_entry(namespace).await
+    }
+
+    async fn set_namespace_standard_federated(
+        &self,
+        actor_for: &(dyn for<'a> Fn(Option<&'a str>) -> Option<String> + Send + Sync),
+        namespace: &str,
+        standard_id: &str,
+        parent: Option<&str>,
+    ) -> StoreResult<()> {
+        self.set_namespace_standard_federated(actor_for, namespace, standard_id, parent)
+            .await
+    }
+
+    async fn list_governance_rules(
+        &self,
+        kind: Option<&str>,
+        enabled_only: bool,
+    ) -> StoreResult<Vec<ai_memory_security::governance::rules_store::Rule>> {
+        self.list_governance_rules_inner(kind, enabled_only).await
+    }
+
+    async fn check_agent_action(
+        &self,
+        agent_id: &str,
+        action: &ai_memory_security::governance::agent_action::AgentAction,
+    ) -> StoreResult<ai_memory_security::governance::agent_action::Decision> {
+        self.check_agent_action_inner(agent_id, action).await
+    }
+
+    async fn list_subscription_dlq(
+        &self,
+        sub_id: Option<&str>,
+        limit: usize,
+        caller: &str,
+        is_admin: bool,
+    ) -> StoreResult<Vec<ai_memory_sal::SalSubscriptionDlqEntry>> {
+        self.list_subscription_dlq_inner(sub_id, limit, caller, is_admin)
+            .await
+    }
+
+    async fn list_subscription_events_for_replay(
+        &self,
+        sub_id: &str,
+        since_rfc3339: &str,
+        limit: usize,
+        caller: &str,
+    ) -> StoreResult<ai_memory_sal::SalSubscriptionReplayResult> {
+        self.list_subscription_events_for_replay_inner(sub_id, since_rfc3339, limit, caller)
+            .await
+    }
+
+    async fn prune_confidence_shadow(&self, retention_days: i64) -> StoreResult<usize> {
+        self.prune_confidence_shadow_inner(retention_days).await
+    }
+
+    async fn reset_daily_agent_quotas(&self) -> StoreResult<usize> {
+        self.reset_daily_agent_quotas_inner().await
+    }
+
+    async fn sweep_transcript_lifecycle(
+        &self,
+        cfg: &ai_memory_security::config::TranscriptsConfig,
+    ) -> StoreResult<ai_memory_sal::SalTranscriptSweepReport> {
+        self.sweep_transcript_lifecycle_inner(cfg).await
     }
 }
 
@@ -1667,6 +1905,73 @@ impl ai_memory_sal::MemoryStoreIntrospectionKg for PostgresStore {
             agent_id,
         )
         .await
+    }
+
+    async fn taxonomy_namespaces(&self, prefix: Option<&str>) -> StoreResult<Vec<(String, i64)>> {
+        self.taxonomy_namespaces(prefix).await
+    }
+
+    async fn conserve_contradiction(
+        &self,
+        loser_id: &str,
+        winner_id: &str,
+        confidence: Option<f64>,
+    ) -> StoreResult<bool> {
+        self.conserve_contradiction_pg(loser_id, winner_id, confidence)
+            .await
+    }
+
+    async fn cost_execute_query(
+        &self,
+        query: &ai_memory_security::cost::CostQuery,
+    ) -> StoreResult<ai_memory_security::cost::CostReport> {
+        ai_memory_security::cost::postgres::execute_query_pg(&self.pool, query)
+            .await
+            .map_err(|e| to_store_err("cost_execute_query", e))
+    }
+
+    async fn cost_lineage_rollup(
+        &self,
+        root_id: &str,
+        max_depth: usize,
+    ) -> StoreResult<ai_memory_security::cost::CostRollup> {
+        ai_memory_security::cost::postgres::lineage_rollup_pg(&self.pool, root_id, max_depth)
+            .await
+            .map_err(|e| to_store_err("cost_lineage_rollup", e))
+    }
+
+    async fn cost_lineage_descendant_ids(
+        &self,
+        root_id: &str,
+        max_depth: usize,
+    ) -> StoreResult<Vec<String>> {
+        ai_memory_security::cost::postgres::lineage_descendant_ids_pg(
+            &self.pool, root_id, max_depth,
+        )
+        .await
+        .map_err(|e| to_store_err("cost_lineage_descendant_ids", e))
+    }
+
+    async fn cost_lineage_nodes_rollup(
+        &self,
+        root_id: &str,
+        node_ids: &[&str],
+    ) -> StoreResult<ai_memory_security::cost::CostRollup> {
+        ai_memory_security::cost::postgres::lineage_nodes_rollup_pg(&self.pool, root_id, node_ids)
+            .await
+            .map_err(|e| to_store_err("cost_lineage_nodes_rollup", e))
+    }
+
+    async fn refresh_cost_metrics(
+        &self,
+        metrics: &ai_memory_security::metrics::Metrics,
+        now_unix: i64,
+    ) -> StoreResult<()> {
+        let _ = ai_memory_security::cost::postgres::refresh_metrics_pg_into(
+            metrics, &self.pool, now_unix,
+        )
+        .await;
+        Ok(())
     }
 }
 
@@ -2153,6 +2458,105 @@ impl ai_memory_sal::MemoryStoreFederation for PostgresStore {
         signal: &ai_memory_core::models::Signal,
     ) -> StoreResult<ai_memory_sal::RemoteSignalApply> {
         self.apply_remote_signal_pg(ctx, signal).await
+    }
+
+    async fn fleet_control_acquire_lock(
+        &self,
+        entry_kind: &str,
+        entry_id: &str,
+    ) -> StoreResult<Option<Box<dyn ai_memory_sal::FleetControlLock>>> {
+        self.fleet_control_acquire_lock_inner(entry_kind, entry_id)
+            .await
+    }
+
+    async fn fleet_control_is_applied(
+        &self,
+        entry_kind: &str,
+        entry_id: &str,
+    ) -> StoreResult<bool> {
+        self.fleet_control_is_applied_inner(entry_kind, entry_id)
+            .await
+    }
+
+    async fn fleet_control_record_applied(
+        &self,
+        entry_kind: &str,
+        entry_id: &str,
+        issued_at: &str,
+        root_namespace: Option<&str>,
+        envelope_json: &str,
+    ) -> StoreResult<bool> {
+        self.fleet_control_record_applied_inner(
+            entry_kind,
+            entry_id,
+            issued_at,
+            root_namespace,
+            envelope_json,
+        )
+        .await
+    }
+
+    async fn fleet_control_record_outbound(
+        &self,
+        entry_kind: &str,
+        entry_id: &str,
+        issued_at: &str,
+        root_namespace: Option<&str>,
+        envelope_json: &str,
+        cutoff_rfc3339: &str,
+        max_entries: usize,
+    ) -> StoreResult<()> {
+        self.fleet_control_record_outbound_inner(
+            entry_kind,
+            entry_id,
+            issued_at,
+            root_namespace,
+            envelope_json,
+            cutoff_rfc3339,
+            max_entries,
+        )
+        .await
+    }
+
+    async fn fleet_control_recent_outbound(
+        &self,
+        entry_kind: &str,
+        since: Option<&str>,
+        cutoff_rfc3339: &str,
+        max_entries: usize,
+    ) -> StoreResult<Vec<(String, Option<String>)>> {
+        self.fleet_control_recent_outbound_inner(entry_kind, since, cutoff_rfc3339, max_entries)
+            .await
+    }
+}
+
+#[async_trait]
+impl ai_memory_sal::MemoryStoreOffload for PostgresStore {
+    async fn offload_put(
+        &self,
+        req: &ai_memory_sal::OffloadPutRequest,
+    ) -> StoreResult<ai_memory_sal::OffloadPutResult> {
+        self.offload_put_inner(req).await
+    }
+
+    async fn offload_deref(
+        &self,
+        ref_id: &str,
+        namespace: &str,
+        agent_id: &str,
+        verify_keys: &[ed25519_dalek::VerifyingKey],
+    ) -> StoreResult<ai_memory_sal::OffloadDerefResult> {
+        self.offload_deref_inner(ref_id, namespace, agent_id, verify_keys)
+            .await
+    }
+
+    async fn offload_sweep_expired(
+        &self,
+        now: i64,
+        orphan_max_age_secs: i64,
+    ) -> StoreResult<usize> {
+        self.offload_sweep_expired_inner(now, orphan_max_age_secs)
+            .await
     }
 }
 
