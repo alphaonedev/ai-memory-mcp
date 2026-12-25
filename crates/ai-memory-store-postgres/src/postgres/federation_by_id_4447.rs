@@ -210,13 +210,16 @@ impl PostgresStore {
             // edge carries `valid_until`; project it onto the AGE edge so the
             // receiver's current-view Cypher reads exclude it exactly as the
             // relational reads do (else the relayed retraction is lost graph-side).
-            match project_link_into_age(
+            match perf_10730_10732::project_link_into_age_cached_for(
                 &mut tx,
+                &self.age_graph_name,
                 &link.source_id,
                 &link.target_id,
                 link.relation.as_str(),
                 valid_from,
                 valid_until,
+                self.age_session_ready,
+                Some(&self.age_graph_ensured),
             )
             .await
             {
@@ -607,7 +610,13 @@ impl PostgresStore {
                     // kg_query kept returning — a live-looking edge to a non-live
                     // memory. Same-tx DETACH DELETE, mirroring the forget() shape.
                     if matches!(self.kg_backend, KgBackend::Age) {
-                        unproject_memory_from_age(&mut tx, id).await?;
+                        unproject_memory_from_age_for(
+                &mut tx,
+                id,
+                &self.age_graph_name,
+                self.age_session_ready,
+            )
+            .await?;
                     }
                     // #10830 (`S3-P1-2`) — atomic in-tx `memory.archived` audit row.
                     let arch_anchor = lease_audit_7098::append_op_audit_in_tx(
@@ -1082,13 +1091,16 @@ impl PostgresStore {
                                 .await
                                 .map_err(|e| to_store_err("savepoint age_restore_projection", e))?;
                             // #2377 (FIX #9) — carry the restored edge's validity.
-                            match project_link_into_age(
+                            match perf_10730_10732::project_link_into_age_cached_for(
                                 &mut tx,
+                                &self.age_graph_name,
                                 src,
                                 dst,
                                 rel,
                                 *valid_from,
                                 *valid_until,
+                                self.age_session_ready,
+                                Some(&self.age_graph_ensured),
                             )
                             .await
                             {

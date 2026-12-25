@@ -28,14 +28,13 @@ use chrono::{DateTime, Utc};
 use sqlx::Row;
 
 use super::{
-    AGE_GRAPH_ORPHAN_LAST_ERROR_PREFIX, AGE_ORPHAN_SCHEMA_ERR_SIGNATURE, Agtype, CallerContext,
-    EFFECTIVE_CONFIDENCE_PG_SQL, Filter, KgBackend, MEMORY_READ_COLUMNS, Memory,
-    PG_ERR_ALREADY_EXISTS, PgSignedEventInsert, PostgresStore, SQL_CREATE_AGE_GRAPH, SQL_LOAD_AGE,
-    SQL_SELECT_ID_BY_NS_TITLE, SQL_SET_AGE_SEARCH_PATH, StoreError, StoreResult,
-    age_graph_registry_present_tx, age_params_jsonb, age_stamp, governance_corrupt_4285,
-    is_age_runtime_failure, load_age_tolerated, normalize_app_search_path,
-    pg_append_signed_event_with_chain_in_tx, pg_emit_consolidate_leaf_if_enabled,
-    record_failed_age_projection, to_store_err, truncate_to_microseconds,
+    AGE_GRAPH_ORPHAN_LAST_ERROR_PREFIX, Agtype, CallerContext, EFFECTIVE_CONFIDENCE_PG_SQL, Filter,
+    KgBackend, MEMORY_READ_COLUMNS, Memory, PG_ERR_ALREADY_EXISTS, PgSignedEventInsert,
+    PostgresStore, SQL_LOAD_AGE, SQL_SELECT_ID_BY_NS_TITLE, SQL_SET_AGE_SEARCH_PATH, StoreError,
+    StoreResult, age_params_jsonb, age_stamp, governance_corrupt_4285, is_age_runtime_failure,
+    load_age_tolerated, normalize_app_search_path, pg_append_signed_event_with_chain_in_tx,
+    pg_emit_consolidate_leaf_if_enabled, record_failed_age_projection, to_store_err,
+    truncate_to_microseconds,
 };
 
 /// PostgreSQL `ts_rank_cd` normalization flag `33` (`1 | 32`): divide rank by
@@ -150,13 +149,92 @@ pub(super) fn append_ag_catalog_if_missing(path: &str) -> Option<String> {
     Some(out)
 }
 
+/// `#10830` (`DR-P2-2`) — default Apache AGE graph name used for the `public`
+/// schema (and legacy callers).
+pub(super) const DEFAULT_AGE_GRAPH_NAME: &str = "memory_graph";
+
+/// Prefix for non-`public` schema-scoped Apache AGE graph names (`DR-P2-2`).
+const AGE_GRAPH_SCHEMA_PREFIX: &str = "memory_graph_";
+
+/// PostgreSQL maximum identifier length (`NAMEDATALEN - 1`).
+const PG_MAX_IDENT_LEN: usize = 63;
+
+/// `#10830` (`DATA-P2-11`) — true when `shared_preload_libraries` already
+/// lists `age`, allowing `after_connect` to skip `LOAD 'age'` completely and
+/// eliminate non-superuser `42501 permission denied for function load` server
+/// log noise.
+#[must_use]
+pub fn shared_preload_includes_age(setting: &str) -> bool {
+    setting.split(',').any(|raw| {
+        let trimmed = raw.trim().trim_matches('"').trim_matches('\'').trim();
+        trimmed.eq_ignore_ascii_case("age")
+    })
+}
+
+/// `#10830` (`DR-P2-2`) — derive the Apache AGE graph name for PostgreSQL
+/// `schema`. `public`, `ag_catalog` (AGE's own catalog schema when prepended
+/// to `search_path`), and empty inputs map to the canonical `"memory_graph"`.
+/// Any lowercase ASCII `[a-z0-9_]` non-`public` schema whose prefixed name
+/// fits within PostgreSQL's 63-byte identifier limit maps to
+/// `"memory_graph_<schema>"`; mixed-case, hyphenated, non-ASCII, or long
+/// schema names map to a deterministic sanitized prefix + 12-hex SHA-256
+/// digest (strictly lowercase `[a-z0-9_]` and <= 63 bytes) so multi-schema
+/// deployments never collide with `public` or with each other.
+#[must_use]
+pub fn age_graph_name_for_schema(schema: &str) -> String {
+    let trimmed = schema.trim().trim_matches('"');
+    if trimmed.is_empty() || trimmed == "public" || trimmed == AG_CATALOG_SCHEMA {
+        return DEFAULT_AGE_GRAPH_NAME.to_string();
+    }
+    let is_simple_lower = trimmed
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if is_simple_lower && AGE_GRAPH_SCHEMA_PREFIX.len() + trimmed.len() <= PG_MAX_IDENT_LEN {
+        return format!("{AGE_GRAPH_SCHEMA_PREFIX}{trimmed}");
+    }
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(trimmed.as_bytes());
+    let mut hash_hex = String::with_capacity(12);
+    for byte in &digest[..6] {
+        use std::fmt::Write as _;
+        let _ = write!(hash_hex, "{byte:02x}");
+    }
+    let sanitized: String = trimmed
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let candidate = format!("{AGE_GRAPH_SCHEMA_PREFIX}{sanitized}");
+    let keep = (PG_MAX_IDENT_LEN - 1 - hash_hex.len()).min(candidate.len());
+    format!("{}_{hash_hex}", &candidate[..keep])
+}
+
+/// `#10830` (`DR-P2-2`) — detect the active schema on `pool` and map it to its
+/// scoped AGE graph name. Falls back to [`DEFAULT_AGE_GRAPH_NAME`] on probe
+/// error so connection bootstrap never fails closed on an observability query.
+pub(super) async fn detect_age_graph_name_pool(pool: &sqlx::PgPool) -> String {
+    match sqlx::query_scalar::<_, Option<String>>("SELECT current_schema()")
+        .fetch_one(pool)
+        .await
+    {
+        Ok(Some(schema)) => age_graph_name_for_schema(&schema),
+        _ => DEFAULT_AGE_GRAPH_NAME.to_string(),
+    }
+}
+
 /// One-time per-physical-connection setup run inside `PgPoolOptions::after_connect`.
 ///
 /// 1. Normalizes `search_path` (`#3055`) so the app/test schema wins creates.
-/// 2. When `ag_catalog` exists, runs tolerated `LOAD 'age'` once per connection
-///    and appends `ag_catalog` at the END of `search_path` (preserving `#7101`
-///    per-test-schema isolation while eliminating per-query `SAVEPOINT + LOAD +
-///    SET LOCAL search_path`).
+/// 2. When `ag_catalog` exists and `shared_preload_libraries` does NOT already
+///    preload `age` (`DATA-P2-11`), runs tolerated `LOAD 'age'` once per
+///    connection; always appends `ag_catalog` at the END of `search_path`
+///    (preserving `#7101` per-test-schema isolation while eliminating per-query
+///    `SAVEPOINT + LOAD + SET LOCAL search_path`).
 /// 3. Applies `statement_timeout` and `lock_timeout` when `stmt_secs != 0`.
 pub(super) async fn configure_connection_after_connect(
     conn: &mut sqlx::PgConnection,
@@ -165,23 +243,27 @@ pub(super) async fn configure_connection_after_connect(
 ) -> Result<(), sqlx::Error> {
     use sqlx::Executor;
 
-    let (current, has_ag_catalog): (String, bool) = sqlx::query_as(
+    let (current, has_ag_catalog, preload_libs): (String, bool, String) = sqlx::query_as(
         "SELECT current_setting('search_path'), \
-         EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'ag_catalog')",
+         EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'ag_catalog'), \
+         COALESCE(current_setting('shared_preload_libraries', true), '')",
     )
     .fetch_one(&mut *conn)
     .await?;
 
     let mut effective_path = normalize_app_search_path(&current).unwrap_or_else(|| current.clone());
     if has_ag_catalog {
-        // Tolerated LOAD 'age' outside a transaction (no SAVEPOINT required).
-        // Non-superuser roles rely on `shared_preload_libraries = 'age'`.
-        if let Err(err) = conn.execute(SQL_LOAD_AGE).await {
-            tracing::debug!(
-                target: super::TRACE_TARGET_KG,
-                err = %err,
-                "after_connect: LOAD 'age' skipped (shared_preload_libraries or role restriction)"
-            );
+        // #10830 (`DATA-P2-11`) — skip redundant `LOAD 'age'` when
+        // `shared_preload_libraries` already preloads `age`, eliminating
+        // `42501` log noise on non-superuser roles.
+        if !shared_preload_includes_age(&preload_libs) {
+            if let Err(err) = conn.execute(SQL_LOAD_AGE).await {
+                tracing::debug!(
+                    target: super::TRACE_TARGET_KG,
+                    err = %err,
+                    "after_connect: LOAD 'age' skipped (shared_preload_libraries or role restriction)"
+                );
+            }
         }
         if let Some(with_ag) = append_ag_catalog_if_missing(&effective_path) {
             effective_path = with_ag;
@@ -264,10 +346,12 @@ pub(super) struct ConsolidateTombstoneBatch<'a> {
     pub sources: &'a [&'a ConsolidateSourceRow],
 }
 
-/// Ensure `memory_graph` exists once per store (skipping `SAVEPOINT + create_graph`
-/// on steady-state calls when `age_graph_ensured` is already `true`).
-pub(super) async fn ensure_age_graph_in_tx_cached(
+/// Ensure the schema-scoped AGE graph (`graph_name`) exists once per store
+/// (skipping `SAVEPOINT + create_graph` on steady-state calls when
+/// `age_graph_ensured` is already `true`).
+pub(super) async fn ensure_age_graph_in_tx_cached_for(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    graph_name: &str,
     age_graph_ensured: Option<&AtomicBool>,
 ) -> StoreResult<()> {
     if age_graph_ensured.is_some_and(|flag| flag.load(Ordering::Acquire)) {
@@ -277,17 +361,16 @@ pub(super) async fn ensure_age_graph_in_tx_cached(
         .execute(&mut **tx)
         .await
         .map_err(|e| to_store_err("savepoint bootstrap_memory_graph", e))?;
-    match sqlx::query(SQL_CREATE_AGE_GRAPH).execute(&mut **tx).await {
+    match sqlx::query("SELECT create_graph($1)")
+        .bind(graph_name)
+        .execute(&mut **tx)
+        .await
+    {
         Ok(_) => {
             sqlx::query("RELEASE SAVEPOINT bootstrap_memory_graph")
                 .execute(&mut **tx)
                 .await
                 .map_err(|e| to_store_err("release savepoint bootstrap_memory_graph", e))?;
-            // Do NOT cache `age_graph_ensured = true` while this `create_graph`
-            // is still uncommitted: a subsequent rollback of the outer tx or
-            // savepoint would revert the graph while leaving the flag stale.
-            // Once committed, the next call hits `42P07 already exists` below
-            // and caches `true` safely.
             Ok(())
         }
         Err(e) => {
@@ -303,17 +386,15 @@ pub(super) async fn ensure_age_graph_in_tx_cached(
             if !msg.contains(PG_ERR_ALREADY_EXISTS) {
                 return Err(to_store_err("create_graph memory_graph (project_link)", e));
             }
-            if msg
-                .to_ascii_lowercase()
-                .contains(AGE_ORPHAN_SCHEMA_ERR_SIGNATURE)
-            {
-                match age_graph_registry_present_tx(tx).await {
+            let orphan_sig = format!("schema \"{graph_name}\" already exists").to_ascii_lowercase();
+            if msg.to_ascii_lowercase().contains(&orphan_sig) {
+                match super::age_graph::age_graph_registry_present_tx_for(tx, graph_name).await {
                     Ok(false) => {
                         return Err(StoreError::BackendUnavailable {
                             backend: "postgres".to_string(),
                             sqlstate: None,
                             detail: format!(
-                                "{AGE_GRAPH_ORPHAN_LAST_ERROR_PREFIX} the memory_graph schema exists but its ag_catalog.ag_graph registry row is absent — create_graph cannot succeed against an orphan schema; an operator must repair the AGE registry (docs/kg-backend-fallback.md)"
+                                "{AGE_GRAPH_ORPHAN_LAST_ERROR_PREFIX} the {graph_name} schema exists but its ag_catalog.ag_graph registry row is absent — create_graph cannot succeed against an orphan schema; an operator must repair the AGE registry (docs/kg-backend-fallback.md)"
                             ),
                         });
                     }
@@ -322,10 +403,7 @@ pub(super) async fn ensure_age_graph_in_tx_cached(
                             flag.store(true, Ordering::Release);
                         }
                     }
-                    Err(_) => {
-                        // Transient probe error: never cache `true` without proof
-                        // that the registry row exists.
-                    }
+                    Err(_) => {}
                 }
             } else if let Some(flag) = age_graph_ensured {
                 flag.store(true, Ordering::Release);
@@ -348,12 +426,13 @@ fn maybe_clear_age_graph_cache(err: &sqlx::Error, age_graph_ensured: Option<&Ato
     }
 }
 
-/// Fast AGE link projection: skips per-call `LOAD 'age'`, `SET LOCAL search_path`,
-/// and `SAVEPOINT + create_graph` when `age_session_ready` and `age_graph_ensured`
-/// are active. Preserves the exact `#3883` orphan probe and `#2377` temporal
-/// properties when bootstrapping or on cold/external pools.
-pub(super) async fn project_link_into_age_cached(
+/// Fast AGE link projection targeting `graph_name` (`DR-P2-2`): skips per-call
+/// `LOAD 'age'`, `SET LOCAL search_path`, and `SAVEPOINT + create_graph` when
+/// `age_session_ready` and `age_graph_ensured` are active.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn project_link_into_age_cached_for(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    graph_name: &str,
     source_id: &str,
     target_id: &str,
     relation: &str,
@@ -384,13 +463,15 @@ pub(super) async fn project_link_into_age_cached(
             .map_err(|e| to_store_err("set search_path (project_link)", e))?;
     }
 
-    ensure_age_graph_in_tx_cached(tx, age_graph_ensured).await?;
+    ensure_age_graph_in_tx_cached_for(tx, graph_name, age_graph_ensured).await?;
 
-    let node_sql = "SELECT n FROM cypher('memory_graph', $$ MERGE (n:Memory {id: $id}) RETURN n $$, $1) \
-         AS (n agtype)";
+    let node_sql = format!(
+        "SELECT n FROM cypher('{graph_name}', $$ MERGE (n:Memory {{id: $id}}) RETURN n $$, $1) \
+         AS (n agtype)"
+    );
     for id in [source_id, target_id] {
         let params = age_params_jsonb(&[("id", id)]);
-        if let Err(e) = sqlx::query(node_sql)
+        if let Err(e) = sqlx::query(&node_sql)
             .bind(Agtype(params))
             .fetch_all(&mut **tx)
             .await
@@ -421,7 +502,7 @@ pub(super) async fn project_link_into_age_cached(
          MERGE (a)-[r:{relation} {{relation: $rel}}]->(b){set_fragment} RETURN r"
     );
     let edge_sql =
-        format!("SELECT r FROM cypher('memory_graph', $$ {edge_cypher} $$, $1) AS (r agtype)");
+        format!("SELECT r FROM cypher('{graph_name}', $$ {edge_cypher} $$, $1) AS (r agtype)");
     let edge_params = age_params_jsonb(&edge_pairs);
     if let Err(e) = sqlx::query(&edge_sql)
         .bind(Agtype(edge_params))
@@ -435,12 +516,39 @@ pub(super) async fn project_link_into_age_cached(
     Ok(())
 }
 
+/// Default-graph wrapper around [`project_link_into_age_cached_for`].
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn project_link_into_age_cached(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    source_id: &str,
+    target_id: &str,
+    relation: &str,
+    valid_from: Option<DateTime<Utc>>,
+    valid_until: Option<DateTime<Utc>>,
+    age_session_ready: bool,
+    age_graph_ensured: Option<&AtomicBool>,
+) -> StoreResult<()> {
+    project_link_into_age_cached_for(
+        tx,
+        DEFAULT_AGE_GRAPH_NAME,
+        source_id,
+        target_id,
+        relation,
+        valid_from,
+        valid_until,
+        age_session_ready,
+        age_graph_ensured,
+    )
+    .await
+}
+
 /// Batch AGE projection for `consolidate`: merges the consolidated destination
 /// node ONCE, then merges each target node + `derived_from` edge in a single
 /// prepared Cypher statement, skipping per-edge `LOAD 'age'`, `SET LOCAL`, and
 /// `create_graph` savepoints.
 async fn project_consolidate_edges_into_age_inner(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    graph_name: &str,
     source_id: &str,
     target_ids: &[&str],
     now: DateTime<Utc>,
@@ -457,12 +565,14 @@ async fn project_consolidate_edges_into_age_inner(
             .await
             .map_err(|e| to_store_err("set search_path (project_consolidate)", e))?;
     }
-    ensure_age_graph_in_tx_cached(tx, Some(age_graph_ensured)).await?;
+    ensure_age_graph_in_tx_cached_for(tx, graph_name, Some(age_graph_ensured)).await?;
 
-    let src_sql = "SELECT n FROM cypher('memory_graph', $$ MERGE (n:Memory {id: $id}) RETURN n $$, $1) \
-         AS (n agtype)";
+    let src_sql = format!(
+        "SELECT n FROM cypher('{graph_name}', $$ MERGE (n:Memory {{id: $id}}) RETURN n $$, $1) \
+         AS (n agtype)"
+    );
     let src_params = age_params_jsonb(&[("id", source_id)]);
-    if let Err(e) = sqlx::query(src_sql)
+    if let Err(e) = sqlx::query(&src_sql)
         .bind(Agtype(src_params))
         .fetch_all(&mut **tx)
         .await
@@ -473,11 +583,13 @@ async fn project_consolidate_edges_into_age_inner(
 
     let rel = ai_memory_core::models::MemoryLinkRelation::DerivedFrom.as_str();
     let valid_from_stamp = age_stamp(now);
-    let edge_sql = "SELECT r FROM cypher('memory_graph', \
-         $$ MATCH (a:Memory {id: $src}) \
-            MERGE (b:Memory {id: $dst}) \
-            MERGE (a)-[r:derived_from {relation: $rel}]->(b) \
-            SET r.valid_from = $valid_from RETURN r $$, $1) AS (r agtype)";
+    let edge_sql = format!(
+        "SELECT r FROM cypher('{graph_name}', \
+         $$ MATCH (a:Memory {{id: $src}}) \
+            MERGE (b:Memory {{id: $dst}}) \
+            MERGE (a)-[r:derived_from {{relation: $rel}}]->(b) \
+            SET r.valid_from = $valid_from RETURN r $$, $1) AS (r agtype)"
+    );
     for target_id in target_ids {
         let edge_params = age_params_jsonb(&[
             ("src", source_id),
@@ -488,7 +600,7 @@ async fn project_consolidate_edges_into_age_inner(
                 &valid_from_stamp,
             ),
         ]);
-        if let Err(e) = sqlx::query(edge_sql)
+        if let Err(e) = sqlx::query(&edge_sql)
             .bind(Agtype(edge_params))
             .fetch_all(&mut **tx)
             .await
@@ -1244,6 +1356,7 @@ impl PostgresStore {
                     .map_err(|e| to_store_err("savepoint age_consolidate_projection", e))?;
                 match project_consolidate_edges_into_age_inner(
                     tx,
+                    &self.age_graph_name,
                     batch.new_id,
                     &target_ids,
                     batch.now,

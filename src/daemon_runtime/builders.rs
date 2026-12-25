@@ -343,25 +343,23 @@ pub async fn build_llm_client(
     app_config: &AppConfig,
     db_path: &std::path::Path,
 ) -> Option<llm::OllamaClient> {
-    // v0.7.x (#1146) — single canonical entry through the resolver.
-    // The resolver folds CLI flags (none here — `ai-memory serve`
-    // exposes no CLI LLM override), AI_MEMORY_LLM_* env vars, the
-    // [llm] config section, the legacy llm_model/ollama_url flat
-    // fields, and the compiled tier preset. The provenance fields
-    // surface via the tracing log line so RUST_LOG=ai_memory=debug
-    // shows which precedence layer won.
+    match build_llm_client_outcome(feature_tier, app_config, db_path).await {
+        crate::reload::LlmBuildOutcome::Ready(client) => Some(client),
+        crate::reload::LlmBuildOutcome::IntentionallyDisabled
+        | crate::reload::LlmBuildOutcome::TransientFailure(_) => None,
+    }
+}
+
+/// `#10830` (`SRE-P2-5`) — outcome-preserving twin of [`build_llm_client`]
+/// used by `SIGHUP` hot-reload so a transient init failure preserves the live
+/// LLM client while intentional tier/egress disables still swap to `None`.
+pub async fn build_llm_client_outcome(
+    feature_tier: FeatureTier,
+    app_config: &AppConfig,
+    db_path: &std::path::Path,
+) -> crate::reload::LlmBuildOutcome {
     let resolved = app_config.resolve_llm(None, None, None);
 
-    // No-preset-tier short-circuit: when the tier has no compiled
-    // `llm_model` preset (Keyword + Semantic at v0.7.0) AND there is
-    // no explicit operator intent (resolver `source == CompiledDefault`),
-    // the resolver's Ollama-default-fallback should NOT pull a client
-    // into existence. This matches pre-#1146 v0.6.x behaviour and
-    // avoids paying a blocking reqwest call to a (likely-absent)
-    // Ollama under tokio test contexts. Operators who explicitly
-    // want an LLM on Keyword/Semantic set AI_MEMORY_LLM_BACKEND or
-    // write a [llm] section, which moves `source` off the
-    // CompiledDefault arm.
     if feature_tier.config().llm_model.is_none()
         && matches!(
             resolved.source,
@@ -369,7 +367,7 @@ pub async fn build_llm_client(
         )
     {
         tracing::debug!("{M_LLM_OFF_A}{}{M_LLM_OFF_B}", feature_tier.as_str());
-        return None;
+        return crate::reload::LlmBuildOutcome::IntentionallyDisabled;
     }
 
     let backend = resolved.backend.clone();
@@ -378,17 +376,6 @@ pub async fn build_llm_client(
     let key_source = resolved.api_key_source.as_str().to_string();
     let tier_str = feature_tier.as_str().to_string();
 
-    // v1.0.0 #1963 (R68/D14) — inference-plane egress gate. When the
-    // operator has selected AI_MEMORY_INFERENCE_EGRESS=deny (or
-    // loopback-only against an external vendor), refuse to construct the
-    // outbound LLM client so no memory content can be POSTed to the vendor,
-    // and emit a best-effort signed refusal. Default `allow` → no-op
-    // (byte-identical legacy). ENFORCED here (no client → no egress);
-    // the signed-refusal audit is best-effort (opens a fresh conn).
-    // #3822 (5-agent vote 4d3ea1c5) — resolve-then-pin. Under `internal-only`
-    // the target is resolved and its addresses pinned into the client
-    // (`Some(pin)`); other postures return `None` (no pin). A refusal DISABLES
-    // the client (the enforcement is the absence of the egress path).
     let egress_pin = {
         use crate::egress::{
             EgressClass, EgressDecision, InferenceEgressMode, admit_inference_target,
@@ -404,24 +391,15 @@ pub async fn build_llm_client(
                 let (ti, bk) = (&tier_str, &backend);
                 let (tg, md) = (crate::url_display::url_origin(&target), mode.as_str());
                 tracing::warn!("{M_G1}{ti}{M_B}{bk}{M_T}{tg}{M_M}{md}{M_R}{reason}{M_G2}");
-                // #1991 — audit against the operator-resolved `db_path` threaded
-                // from boot (honours `--db` / `AI_MEMORY_DB`).
                 crate::storage::egress_audit::refuse_inference_egress_audited(
                     db_path, class, &target, &reason,
                 );
-                return None;
+                return crate::reload::LlmBuildOutcome::IntentionallyDisabled;
             }
             Err(EgressDecision::Allow) => None,
         }
     };
 
-    // FX-D1 (2026-05-27): call the async constructor directly. The
-    // pre-FX-D1 `spawn_blocking` wrapper drove the sync constructor
-    // through the sync↔async bridge, which panicked on the current-thread
-    // tokio arm (the default `#[tokio::test]` flavor). The async
-    // path skips the sync→async bridge entirely so the construction
-    // runs on whichever tokio runtime the caller brought, with no
-    // re-entry hazard.
     let build =
         llm::OllamaClient::build_from_resolved_async_pinned(&resolved, egress_pin.as_ref()).await;
 
@@ -429,17 +407,17 @@ pub async fn build_llm_client(
         Ok(Some(client)) => {
             let (ti, bk, md, sr, ks) = (&tier_str, &backend, &model, &source, &key_source);
             tracing::info!("{M_L1}{ti}{M_B}{bk}{M_MD}{md}{M_SR}{sr}{M_KS}{ks}{M_L2}");
-            Some(client)
+            crate::reload::LlmBuildOutcome::Ready(client)
         }
         Ok(None) => {
             let (ti, bk, sr) = (&tier_str, &backend, &source);
             tracing::warn!("{M_N1}{ti}{M_B}{bk}{M_SR}{sr}{M_N2}");
-            None
+            crate::reload::LlmBuildOutcome::IntentionallyDisabled
         }
         Err(e) => {
             let (ti, bk, sr) = (&tier_str, &backend, &source);
             tracing::warn!("{M_I1}{ti}{M_B}{bk}{M_SR}{sr}{M_I2}{e}");
-            None
+            crate::reload::LlmBuildOutcome::TransientFailure(e.to_string())
         }
     }
 }

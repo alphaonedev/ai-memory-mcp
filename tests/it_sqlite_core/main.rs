@@ -328,6 +328,8 @@ mod update_atomicity_3152;
 #[cfg(feature = "vectorlite")]
 mod vectorlite_1860;
 mod visibility_cross_crate_tests;
+#[cfg(feature = "sal")]
+mod w3d_ops_perf_sqlite_10830;
 mod write_receipt_models_3555;
 mod write_receipts_3555;
 #[cfg(feature = "sal")]

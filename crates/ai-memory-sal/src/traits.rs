@@ -21,7 +21,9 @@ mod safety;
 pub use archive_portability::MemoryStoreArchivePortability;
 pub use batch_embed::MemoryStoreBatchEmbed;
 pub use cognition::MemoryStoreCognition;
-pub use coordination::MemoryStoreCoordination;
+pub use coordination::{
+    MemoryStoreCoordination, SUBSCRIPTION_DLQ_LIST_LIMIT, SubscriptionDlqJsonRow,
+};
 pub use core::MemoryStoreCore;
 pub use federation::MemoryStoreFederation;
 pub use governance::MemoryStoreGovernance;

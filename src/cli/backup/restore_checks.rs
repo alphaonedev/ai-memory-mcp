@@ -223,7 +223,11 @@ pub(super) fn read_and_verify_manifest(
             manifest_path.display()
         );
     }
-    let manifest_text = std::fs::read_to_string(manifest_path)?;
+    let manifest_text =
+        ai_memory_security::models::fs_durability::read_regular_nofollow_string_capped(
+            manifest_path,
+            ai_memory_security::models::fs_durability::BACKUP_METADATA_MAX_BYTES,
+        )?;
     let verdict = manifest::verify(&manifest_text, anchor)
         .with_context(|| format!("manifest {}", manifest_path.display()))?;
     match verdict {

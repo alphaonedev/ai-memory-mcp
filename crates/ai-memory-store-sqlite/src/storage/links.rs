@@ -567,75 +567,20 @@ pub fn strongest_attest_level_for_source(conn: &Connection, source_id: &str) -> 
 /// existence checks mirror the outbound path so the receiver fails loud
 /// on missing memories rather than silently dropping the link.
 pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &str) -> Result<()> {
-    // v0.7.0 fix-campaign A3 (LINK-PARITY, #690) — defense-in-depth at
-    // the receiver. The cycle check ALWAYS runs even on inbound peer
-    // writes: a peer should not be able to extend a `reflects_on`
-    // cycle on the receiver any more than a local caller can. The K9
-    // permission gate is BYPASSED only when the inbound link is
-    // `peer_attested` (the peer's signature was cryptographically
-    // verified against an enrolled public key in
-    // `handlers::federation_receive::sync_push` before this call). For
-    // every other attest_level — including `"unsigned"`, which covers
-    // legacy peers AND peers whose public key we have not enrolled —
-    // the local K9 rules enforce. This is the design choice documented
-    // in #690: mTLS + Ed25519 sig verification is the federation's
-    // attestation layer; once that passes, namespace governance is the
-    // peer's local responsibility, not the receiver's. The
-    // `observed_by` claim becomes the `agent_id` for the K9 evaluation
-    // when not bypassed — that's the peer's claimed writer and matches
-    // what the rule matcher already uses for outbound links.
+    // #10830 (`DATA-P2-9`) — gate inbound link writes on record-stop before
+    // opening the write transaction, and run ALL pre-flight validation, FK
+    // existence probes, INSERT OR IGNORE, and `memory_link.created` audit
+    // append atomically inside ONE `BEGIN IMMEDIATE` write transaction so
+    // concurrent deletes/cycles cannot race between validation and insert.
+    crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
+
     let skip_governance = attest_level == crate::models::AttestLevel::PeerAttested.as_str();
     let peer_agent_id = link.observed_by.as_deref().unwrap_or("system");
-    validate_link_pre_create(
-        conn,
-        &link.source_id,
-        &link.target_id,
-        link.relation.as_str(),
-        peer_agent_id,
-        skip_governance,
-        // Federation-imported edge — BYPASS the wall-clock acyclicity guard
-        // (cross-node clock skew); traversal cycle-detection is the backstop.
-        true,
-    )?;
-    // Same FK guard as create_link_signed — a missing memory means the
-    // peer raced ahead of us; we surface that to the caller's warn log
-    // rather than papering over with INSERT OR IGNORE silently.
-    let source_exists: bool = conn
-        .query_row(SQL_MEMORY_EXISTS, params![link.source_id], |r| r.get(0))
-        .unwrap_or(false);
-    if !source_exists {
-        // #962 typed envelope — MemoryNotFound{role=Source}.
-        return Err(anyhow::Error::new(StorageError::MemoryNotFound {
-            id: link.source_id.clone(),
-            role: Some(LinkEnd::Source),
-        }));
-    }
-    let target_exists: bool = conn
-        .query_row(SQL_MEMORY_EXISTS, params![link.target_id], |r| r.get(0))
-        .unwrap_or(false);
-    if !target_exists {
-        // #962 typed envelope — MemoryNotFound{role=Target}.
-        return Err(anyhow::Error::new(StorageError::MemoryNotFound {
-            id: link.target_id.clone(),
-            role: Some(LinkEnd::Target),
-        }));
-    }
 
-    // #3204 item 3 — TRUNCATE the receiver-side substitute to microseconds.
-    // `Utc::now().to_rfc3339()` renders NANOSECONDS, but every outbound
-    // signer truncates first (`create_link_signed_with_window`, v0.7.0 H6/G3)
-    // because postgres `TIMESTAMPTZ` quantises at microseconds. Persisting an
-    // untruncated substitute meant a genuinely `peer_attested` edge whose peer
-    // sent `valid_from: None` could NEVER re-verify locally — `memory_verify`
-    // re-derives the pre-image from the stored row and reported `Tampered`
-    // (fail-closed, but FALSE). A peer-SUPPLIED value is still preserved
-    // byte-identical below: the receiver must never rewrite an attested claim.
+    // #3204 item 3 + #10430 / W1-M1 — validate peer timestamps upfront (pure
+    // validation; fails closed on unparseable/overlong/out-of-range stamps)
+    // and substitute microsecond-truncated `now` when omitted.
     let now = crate::models::write_clock::WriteClock::now()?.canonical();
-    // #10430 / W1-M1 + #3204 — fail closed on unparseable, overlong, or
-    // out-of-range non-empty peer timestamps while preserving valid
-    // peer-supplied bytes verbatim (for H4 `memory_verify`) and substituting
-    // microsecond-truncated `now` when an inbound peer omitted `created_at`
-    // or `valid_from` (#3204).
     let created_at = if link.created_at.is_empty() {
         now.clone()
     } else {
@@ -661,10 +606,42 @@ pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &
     // (H4) can re-derive the signed payload from the stored row.
     let valid_from = link.valid_from.clone().unwrap_or(now);
 
-    // #10830 (`S3-P1-2`) — wrap inbound link insert + `memory_link.created`
-    // audit row in ONE write transaction and fail closed on audit error
-    // instead of swallowing `append_signed_event` failures.
+    // #10830 (`S3-P1-2` + `DATA-P2-9`) — wrap record-stop re-check, pre-create
+    // validation, FK checks, inbound link insert, and `memory_link.created`
+    // audit row in ONE `BEGIN IMMEDIATE` write transaction and fail closed on
+    // audit error (eliminating pre-lock TOCTOU).
     crate::storage::connection::in_write_txn(conn, || {
+        crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
+        validate_link_pre_create(
+            conn,
+            &link.source_id,
+            &link.target_id,
+            link.relation.as_str(),
+            peer_agent_id,
+            skip_governance,
+            // Federation-imported edge — BYPASS the wall-clock acyclicity guard
+            // (cross-node clock skew); traversal cycle-detection is the backstop.
+            true,
+        )?;
+        let source_exists: bool = conn
+            .query_row(SQL_MEMORY_EXISTS, params![link.source_id], |r| r.get(0))
+            .unwrap_or(false);
+        if !source_exists {
+            return Err(anyhow::Error::new(StorageError::MemoryNotFound {
+                id: link.source_id.clone(),
+                role: Some(LinkEnd::Source),
+            }));
+        }
+        let target_exists: bool = conn
+            .query_row(SQL_MEMORY_EXISTS, params![link.target_id], |r| r.get(0))
+            .unwrap_or(false);
+        if !target_exists {
+            return Err(anyhow::Error::new(StorageError::MemoryNotFound {
+                id: link.target_id.clone(),
+                role: Some(LinkEnd::Target),
+            }));
+        }
+
         let inserted = conn.execute(
             "INSERT OR IGNORE INTO memory_links \
                 (source_id, target_id, relation, created_at, valid_from, valid_until, \

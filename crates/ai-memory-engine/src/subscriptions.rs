@@ -69,6 +69,7 @@ pub use types::{
     LinkInvalidatedEventDetails, NewSubscription, PromoteEventDetails, RETRY_BACKOFFS,
     Subscription, SubscriptionEvent, WEBHOOK_ACK_MAX_BYTES, dlq_reason,
 };
+pub use unstarted::MAX_UNSTARTED_DELIVERIES;
 pub use unstarted::{DispatchDrainReport, UnstartedSweep, drain_dispatches_with_report};
 #[allow(unused_imports)]
 pub(crate) use url_guard::{

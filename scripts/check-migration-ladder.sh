@@ -201,7 +201,9 @@ LADDER_EXEMPT_FILES=(
 # tests/migration_ladder_integrity.rs::EXPECTED_CONST_ARMS_SQLITE.
 # 2026-08-29 (#3250): counts UNCHANGED — settled v90 is LITERALIZED and v91
 # (archived_memory_links cid pins) takes the const tip slot on both backends.
-EXPECTED_CONST_ARMS_SQLITE=8
+# 2026-12-25 (#10830 STD1-P3): literalized legacy SQLite rungs v74-v80 from
+# `CURRENT_SCHEMA_VERSION` to explicit `74..80`; only the tip arm remains const.
+EXPECTED_CONST_ARMS_SQLITE=1
 EXPECTED_CONST_ARMS_POSTGRES=1
 
 # --- Helpers ----------------------------------------------------------------

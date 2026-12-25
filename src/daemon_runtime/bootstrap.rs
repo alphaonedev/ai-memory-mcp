@@ -33,10 +33,10 @@ use super::constants::{
     WAL_CHECKPOINT_INTERVAL_SECS,
 };
 use super::supervisors::{
-    run_sqlite_embedding_space_boot_maintenance, spawn_agent_quota_reset_loop,
+    run_sqlite_embedding_space_boot_maintenance, spawn_agent_quota_reset_loop_with_cancel,
     spawn_family_embedding_precompute_if_enabled, spawn_gc_loop_with_shadow_retention_tracked,
-    spawn_pending_timeout_sweep_loop, spawn_sqlite_fold_loop_if_enabled,
-    spawn_transcript_lifecycle_sweep_loop, spawn_wal_checkpoint_loop,
+    spawn_pending_timeout_sweep_loop_with_cancel, spawn_sqlite_fold_loop_if_enabled,
+    spawn_transcript_lifecycle_sweep_loop_with_cancel, spawn_wal_checkpoint_loop_with_cancel,
 };
 #[cfg(feature = "sal")]
 use super::supervisors::{
@@ -1615,6 +1615,7 @@ pub(super) async fn wire_store_and_spawn_workers(
         shadow_retention_days,
         Duration::from_secs(params.gc_interval_secs),
         Arc::clone(&blocking_tasks),
+        app_state.runtime.shutdown_token.clone(),
     ));
 
     // #1690 — offloaded_blobs TTL sweep. `offload_ttl_sweep::spawn` existed but
@@ -1740,9 +1741,10 @@ pub(super) async fn wire_store_and_spawn_workers(
     // behaviour predictable. We stagger from GC to avoid lock-contention
     // bursts. See docs/ARCHITECTURAL_LIMITS.md for why this workaround is
     // necessary in a single-connection daemon.
-    task_handles.push(spawn_wal_checkpoint_loop(
+    task_handles.push(spawn_wal_checkpoint_loop_with_cancel(
         db_state.clone(),
         Duration::from_secs(WAL_CHECKPOINT_INTERVAL_SECS),
+        app_state.runtime.shutdown_token.clone(),
     ));
 
     // v0.7.0 K2: pending_actions timeout sweeper. Closes the v0.6.3.1
@@ -1752,11 +1754,12 @@ pub(super) async fn wire_store_and_spawn_workers(
     // default below is the fall-through when the per-row column is
     // NULL — matches the `doctor_oldest_pending_age_secs` 24h CRIT
     // window so a row that would already be flagged red also expires.
-    task_handles.push(spawn_pending_timeout_sweep_loop(
+    task_handles.push(spawn_pending_timeout_sweep_loop_with_cancel(
         db_state.clone(),
         db_path.to_path_buf(),
         PENDING_TIMEOUT_DEFAULT_SECS,
         Duration::from_secs(PENDING_TIMEOUT_SWEEP_INTERVAL_SECS),
+        app_state.runtime.shutdown_token.clone(),
     ));
 
     // v0.7.0 I3: transcript archive→prune lifecycle sweeper. Resolves
@@ -1766,10 +1769,11 @@ pub(super) async fn wire_store_and_spawn_workers(
     // I2 join table per candidate. Companion to the K2 sweeper above:
     // both follow the same spawn-per-interval shape so shutdown +
     // observability behave identically.
-    task_handles.push(spawn_transcript_lifecycle_sweep_loop(
+    task_handles.push(spawn_transcript_lifecycle_sweep_loop_with_cancel(
         db_state.clone(),
         app_config.effective_transcripts(),
         Duration::from_secs(TRANSCRIPT_LIFECYCLE_SWEEP_INTERVAL_SECS),
+        app_state.runtime.shutdown_token.clone(),
     ));
 
     // v0.7.0 K8: agent-quota daily-counter reset sweeper. Resets
@@ -1779,9 +1783,10 @@ pub(super) async fn wire_store_and_spawn_workers(
     // inline-roll branch in `crate::quotas::check_quota` /
     // `crate::quotas::record_op` is the per-write fallback so the
     // substrate stays honest even if this sweep is delayed.
-    task_handles.push(spawn_agent_quota_reset_loop(
+    task_handles.push(spawn_agent_quota_reset_loop_with_cancel(
         db_state.clone(),
         Duration::from_secs(AGENT_QUOTA_RESET_INTERVAL_SECS),
+        app_state.runtime.shutdown_token.clone(),
     ));
 
     // v0.7.0 fold-A2A1.4 (#702) — mtls_enforced is true when the

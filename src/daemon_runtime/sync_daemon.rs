@@ -123,7 +123,8 @@ pub(super) async fn execute_sync_pull_and_push(
     let peer_key = peer_key.as_str();
     let peer_url = peer_url.as_str();
 
-    if let Some(cred) = crate::federation::identity::outbound::current() {
+    let (cred_opt, intermediates) = crate::federation::identity::outbound::current_pair();
+    if let Some(cred) = cred_opt {
         match cred.to_header_value() {
             Ok(value) => {
                 req = req.header(
@@ -139,7 +140,6 @@ pub(super) async fn execute_sync_pull_and_push(
                 );
             }
         }
-        let intermediates = crate::federation::identity::outbound::current_intermediates();
         match crate::federation::identity::chain::intermediates_to_header_value(&intermediates) {
             Ok(Some(value)) => {
                 req = req.header(crate::federation::identity::chain::CHAIN_HEADER, value);

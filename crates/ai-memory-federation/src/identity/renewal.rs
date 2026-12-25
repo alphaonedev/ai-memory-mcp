@@ -105,13 +105,17 @@ pub fn refresh_once(holder: &OutboundCredentialHolder, now_unix: i64) -> Renewal
         // A fresh credential landed — reset the renewal-lag clock.
         LAST_RENEW_UNIX.store(now_unix, Ordering::Relaxed);
     }
+    record_credential_slo_and_expiry_warnings(holder, now_unix);
+    outcome
+}
+
+/// FED-P4-e (§8) — refresh the federation-identity SLO gauges and emit
+/// near-expiry / expired operator warnings on every tick observing a held
+/// outbound credential.
+fn record_credential_slo_and_expiry_warnings(holder: &OutboundCredentialHolder, now_unix: i64) {
     if let Some(current) = holder.current() {
-        // FED-P4-e (§8) — refresh the federation-identity SLO gauges on
-        // every tick that observes a held credential.
         let claims = current.credential();
         crate::metrics::set_federation_cred_max_age_seconds((now_unix - claims.not_before).max(0));
-        // Seed the lag clock on first observation so a freshly-booted
-        // daemon reports lag 0 rather than `now - 0`.
         let last = match LAST_RENEW_UNIX.compare_exchange(
             0,
             now_unix,
@@ -133,6 +137,67 @@ pub fn refresh_once(holder: &OutboundCredentialHolder, now_unix: i64) -> Renewal
                 "held outbound credential nearing expiry; awaiting a fresh credential file");
         }
     }
+}
+
+/// `#10830` (`DIST/SRE-P2-3`) — atomic leaf + intermediate-chain refresh core.
+///
+/// Commits a new leaf and chain TOGETHER under the holder's single `RwLock`.
+/// When EITHER the leaf OR the intermediate chain fails to load, the prior
+/// atomic `(leaf, chain)` pair is RETAINED intact (never producing a torn
+/// `(new_leaf, old_chain)` pair), and FED-P4-e SLO gauges + expiry warnings
+/// are still refreshed.
+pub fn apply_refresh_pair(
+    holder: &OutboundCredentialHolder,
+    loaded_leaf: std::io::Result<Option<SignedCredential>>,
+    loaded_chain: std::io::Result<Vec<SignedCredential>>,
+    now_unix: i64,
+) -> RenewalOutcome {
+    let outcome = match (loaded_leaf, loaded_chain) {
+        (Ok(leaf), Ok(chain)) => {
+            let (cur_leaf, cur_chain) = holder.current_pair();
+            let leaf_changed = match (&cur_leaf, &leaf) {
+                (_, None) => false,
+                (Some(c), Some(n)) => c.credential() != n.credential(),
+                (None, Some(_)) => true,
+            };
+            let chain_changed = cur_chain.len() != chain.len()
+                || cur_chain
+                    .iter()
+                    .zip(chain.iter())
+                    .any(|(a, b)| a.credential() != b.credential());
+            if leaf_changed {
+                holder.store_pair(leaf, chain);
+                LAST_RENEW_UNIX.store(now_unix, Ordering::Relaxed);
+                tracing::info!(
+                    target: crate::constants::SIGNING_TRACE_TARGET,
+                    "outbound federation credential + chain atomically reloaded"
+                );
+                RenewalOutcome::Reloaded
+            } else if chain_changed {
+                holder.store_intermediates(chain);
+                RenewalOutcome::Unchanged
+            } else {
+                RenewalOutcome::Unchanged
+            }
+        }
+        (Ok(_), Err(e)) => {
+            tracing::warn!(
+                target: crate::constants::SIGNING_TRACE_TARGET,
+                error = %e,
+                "failed to reload outbound federation intermediate chain; retaining prior atomic (leaf, chain) pair (#10830)"
+            );
+            RenewalOutcome::Failed(e.to_string())
+        }
+        (Err(e), _) => {
+            tracing::warn!(
+                target: crate::constants::SIGNING_TRACE_TARGET,
+                error = %e,
+                "outbound credential refresh: load failed; keeping current credential"
+            );
+            RenewalOutcome::Failed(e.to_string())
+        }
+    };
+    record_credential_slo_and_expiry_warnings(holder, now_unix);
     outcome
 }
 
@@ -221,20 +286,25 @@ pub fn spawn_refresh_outbound_credential(
     tokio::spawn(async move {
         loop {
             let now_unix = chrono::Utc::now().timestamp();
-            let outcome = refresh_once(outbound::shared(), now_unix);
+            let loaded_leaf = SignedCredential::load_from_env();
+            let loaded_chain = super::chain::load_intermediates_from_env();
+            let outcome =
+                apply_refresh_pair(outbound::shared(), loaded_leaf, loaded_chain, now_unix);
             if outcome == RenewalOutcome::Reloaded {
                 if let Some(cred) = outbound::shared().current() {
                     let lock = db.lock().await;
                     emit_renewal_audit(&lock.0, cred.credential(), now_unix);
                 }
             }
-            // FED-P4d — refresh the slower-rotating intermediate chain on the
-            // same tick. A load/parse fault is logged and the prior chain is
-            // retained (no reset), so a transiently-bad file never strips a
-            // node of its hierarchical proof.
-            if let Err(e) = outbound::reload_intermediates_from_env() {
-                tracing::warn!(target: crate::constants::SIGNING_TRACE_TARGET, error = %e,
-                    "failed to reload outbound federation intermediate chain; retaining prior");
+            // #10830 (`DIST/SRE-P2-3`) — refresh the process-wide reloadable
+            // TrustBundle on the same cadence so CA rotations / revocations
+            // take effect without restarting the daemon.
+            if let Err(e) = super::trust_bundle::reload_trust_bundle_from_env() {
+                tracing::warn!(
+                    target: crate::constants::SIGNING_TRACE_TARGET,
+                    error = %e,
+                    "failed to reload federation trust bundle; retaining prior"
+                );
             }
             tokio::time::sleep(interval).await;
         }

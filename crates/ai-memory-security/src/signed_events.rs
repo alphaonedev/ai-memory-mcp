@@ -540,7 +540,7 @@ pub fn append_signed_event_no_tx(
     // and is written after commit, so a rollback cannot leave a mirror of a
     // checkpoint the rollback discarded.
     if let Some(cp) = maybe_emit_audit_head_witness(conn, next_seq, &head_hash_hex) {
-        anchor = anchor.with_head_anchor(cp);
+        anchor = anchor.with_head_anchor_for_seq(cp, next_seq, false);
     }
 
     Ok(anchor)

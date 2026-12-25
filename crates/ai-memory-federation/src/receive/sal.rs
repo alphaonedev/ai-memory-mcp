@@ -16,86 +16,47 @@ use super::helpers::{
 use crate::config_fed::FederationConfig;
 use crate::pull_cursor::RefusalReason;
 
-pub async fn catchup_once_with_store(
+pub use super::sal_fanout::{
+    MAX_CATCHUP_PAGES_PER_TICK, MAX_CONCURRENT_CATCHUP_PEERS, catchup_once_with_store,
+};
+
+#[allow(clippy::too_many_lines)]
+pub(super) async fn catchup_peer_one_page(
     config: &FederationConfig,
+    peer: &crate::PeerEndpoint,
     db: &crate::db_handle::Db,
     store: Option<&Arc<dyn crate::store::MemoryStore>>,
-) -> Vec<(String, crate::pull_cursor::PullOutcome)> {
-    let local_id = config.sender_agent_id.clone();
-    let mut outcomes = Vec::with_capacity(config.peers.len());
-    for peer in &config.peers {
-        // Rebuild the peer's base URL from sync_push_url to get the
-        // /api/v1/sync/since endpoint without recomputing peer config.
+    local_id: &str,
+    since_opt: Option<String>,
+    seq_cursor: crate::storage::sync_seq::PullSeqCursor,
+) -> Option<(crate::pull_cursor::PullOutcome, usize, usize)> {
+    {
         let base = peer
             .sync_push_url
             .trim_end_matches(crate::wire_consts::SYNC_PUSH)
             .to_string();
 
-        // Load our local vector-clock entry for this peer so we only pull
-        // the delta. First-time-ever runs with no prior clock pull a full
-        // snapshot (capped below by ?limit=500 on the peer side).
-        // #9082 — the sequence cursor rides beside the timestamp cursor:
-        // `after_seq` is sent on every pull (0 when none is stored) and is
-        // never seeded from the timestamp cursor.
-        let (since_opt, seq_cursor) = {
-            let lock = db.lock().await;
-            let since: Option<String> = match crate::db::sync_state_load(&lock.0, &local_id) {
-                Ok(clock) => clock.entries.get(&peer.id).cloned(),
-                Err(_) => None,
-            };
-            (
-                since,
-                crate::pull_seq::load_cursor(&lock.0, &local_id, &peer.id),
-            )
-        };
-
         let url = sync_since_url(
             &base,
-            &local_id,
+            local_id,
             since_opt.as_deref(),
             Some(seq_cursor.after_seq()),
         );
 
-        // v0.7.0 #239 — attach `x-peer-id` to the outbound /sync/since
-        // GET so the peer's per-peer namespace allowlist can scope
-        // the returned rows. Without this, a v0.7.0 peer that's
-        // configured an allowlist will default-deny our catchup and
-        // hand back an empty page.
-        //
-        // #935 (v0.7.0 Track D, 2026-05-20): attach `x-api-key` when
-        // the daemon was configured with `[api] api_key` so peers
-        // running with api-key auth accept the catchup GET. The
-        // pre-#935 catchup loop omitted this header even though
-        // `sync_cycle_once` and `broadcast_store_quorum` both forward
-        // it, so alice's catchup-pull from bob 401'd on every tick
-        // while the broadcast path worked. The header is attached
-        // ONLY when `config.api_key` is `Some` so mTLS-only
-        // deployments keep the v0.6.x backwards-compatible header
-        // set (the inbound `/sync/since` auth bypass for mTLS
-        // listeners absorbs the missing header). Also attach
-        // `x-agent-id` for parity with `sync_cycle_once` so the
-        // receive-side identity gate (#238/#239) sees a consistent
-        // wire identity on every sync path.
         let mut req = config
             .client
             .get(&url)
-            .header(crate::HEADER_AGENT_ID, local_id.as_str())
-            .header(crate::peer_attestation::PEER_ID_HEADER, local_id.as_str());
+            .header(crate::HEADER_AGENT_ID, local_id)
+            .header(crate::peer_attestation::PEER_ID_HEADER, local_id);
         if let Some(ref key) = config.api_key {
             req = req.header(crate::HEADER_API_KEY, key);
         }
-        // #2290 — sign the catch-up GET so enrolled peers accept it under
-        // the default AI_MEMORY_FED_REQUIRE_SIG=1 posture (see fn docs).
         req = sign_catchup_get(req, config.signing_key.as_deref(), &url);
-        // #3654 — one classifier for all three pullers; every malformed answer
-        // records exactly one pull failure before this `continue`.
         let Some((body, memories)) = fetch_catchup_envelope(&peer.id, req).await else {
-            continue;
+            return None;
         };
-        // #9082 — a peer that walked its sequence answers `next_seq`; a
-        // malformed sequence answer applies nothing and moves no cursor.
         let Some(seq) = crate::pull_seq::classify(&body, seq_cursor, &peer.id) else {
-            continue;
+            return None;
         };
         // #2441 (CB-11) — the peer applies its per-peer namespace allowlist +
         // `scope=private` visibility filter IN MEMORY, AFTER the SQL `LIMIT`, so a
@@ -131,8 +92,8 @@ pub async fn catchup_once_with_store(
         // the tracker, which resolves the cursor from this node's clock and the
         // rows durably applied, held strictly below any delivered row that was
         // not applied (see `pull_cursor`).
-        let mut tracker =
-            crate::pull_seq::tracker_for(&seq, since_opt.clone(), catchup_page_limit(&body));
+        let page_limit = catchup_page_limit(&body);
+        let mut tracker = crate::pull_seq::tracker_for(&seq, since_opt.clone(), page_limit);
         // #9147 C5 — receiver merge-barrier drops; never part of `applied`.
         let mut merge_barrier_dropped = 0usize;
         // #2480 — load peer-attestation once per peer tick (not per row).
@@ -651,6 +612,7 @@ pub async fn catchup_once_with_store(
         // #935 / #8743 — the canonical "pull: <peer-id> ok" line (pinned by
         // `tests/federation_catchup_api_key.rs`) is logged only for a window
         // that left no delivered row behind; any other window WARNs its counts.
+        let fetched_count = memories.len();
         let outcome = tracker.outcome();
         log_catchup_window(&peer.id, &outcome);
         if outcome.applied > 0 || merge_barrier_dropped > 0 {
@@ -662,7 +624,6 @@ pub async fn catchup_once_with_store(
                 since_opt.as_deref().unwrap_or("<full-snapshot>"),
             );
         }
-        outcomes.push((peer.id.clone(), outcome));
+        Some((outcome, fetched_count, page_limit))
     }
-    outcomes
 }

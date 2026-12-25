@@ -281,11 +281,13 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err(CTX_BEGIN_AGE_TX, e))?;
-        load_age_tolerated(&mut tx).await?;
-        sqlx::query(SQL_SET_AGE_SEARCH_PATH)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| to_store_err(CTX_SET_SEARCH_PATH, e))?;
+        if !self.age_session_ready {
+            load_age_tolerated(&mut tx).await?;
+            sqlx::query(SQL_SET_AGE_SEARCH_PATH)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err(CTX_SET_SEARCH_PATH, e))?;
+        }
 
         // #2511 — the pattern is UNTYPED (`-[r*1..N]->`) and the
         // provenance-subset P filter is applied Rust-side per edge.
@@ -323,8 +325,9 @@ impl PostgresStore {
         // [`Agtype`].
         let params = age_params_jsonb(&[("start_id", root_id)]);
         let sql = format!(
-            "SELECT node_id, path_edges FROM cypher('memory_graph', $$ {cypher} $$, \
-             $1) AS (node_id agtype, path_edges agtype)"
+            "SELECT node_id, path_edges FROM cypher('{}', $$ {cypher} $$, \
+             $1) AS (node_id agtype, path_edges agtype)",
+            self.age_graph_name
         );
 
         // #1482 — per-call-unique cypher text (label alternation +

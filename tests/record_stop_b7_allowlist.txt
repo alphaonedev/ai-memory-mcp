@@ -21,13 +21,11 @@ crates/ai-memory-store-sqlite/src/storage/forget_query.rs	purge_and_tombstone_fo
 crates/ai-memory-store-sqlite/src/storage/forget_erase.rs	forget_scrub_cid_genesis
 crates/ai-memory-store-sqlite/src/storage/forget_erase.rs	crypto_erase_record_envelope
 crates/ai-memory-store-sqlite/src/storage/forget_erase.rs	tombstone_and_erase
-crates/ai-memory-store-sqlite/src/storage/links.rs	create_link_inbound
 crates/ai-memory-store-sqlite/src/storage/taxonomy_fts.rs	set_row_metadata
 crates/ai-memory-store-sqlite/src/storage/federation_merge.rs	overwrite_full_row_by_id
 crates/ai-memory-store-sqlite/src/storage/archive_purge_export.rs	purge_archive_matching
 crates/ai-memory-store-sqlite/src/storage/archive_restore.rs	load_archived_as_memory
 crates/ai-memory-store-sqlite/src/storage/lifecycle_write.rs	set_lifecycle_state
-crates/ai-memory-store-sqlite/src/storage/update_delete.rs	reverse_conserve_contradiction
 crates/ai-memory-store-sqlite/src/storage/row_decode.rs	reconcile_envelope_owner
 crates/ai-memory-store-sqlite/src/storage/turn_capture.rs	capture_turn_idempotent
 # #3587 U4 — auto-index twin of capture_turn_idempotent: the same three-row

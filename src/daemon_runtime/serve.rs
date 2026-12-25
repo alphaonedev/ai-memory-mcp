@@ -36,9 +36,114 @@ use super::tls_posture::{
     TlsMaterial, cert_peer_binding_boot_refusal, cert_peer_binding_boot_warnings,
 };
 
+/// `#10830` (`SRE-P2-5`) — live TLS listener metadata required to rebuild and
+/// atomically swap a `RustlsConfig` on `SIGHUP` WITHOUT stripping mTLS client
+/// verification (`FingerprintAllowlistVerifier`) or TLS protocol pinning.
+#[derive(Clone)]
+pub struct TlsReloadTarget {
+    pub tls_config: axum_server::tls_rustls::RustlsConfig,
+    pub cert_path: std::path::PathBuf,
+    pub key_path: std::path::PathBuf,
+    pub mtls_allowlist: Option<std::path::PathBuf>,
+}
+
+/// `#10830` (`SRE-P2-5`) — shared late-bound TLS reload slot populated once
+/// [`prepare_tls_listener`] builds the live `RustlsConfig`, read by the Unix
+/// `SIGHUP` handler to hot-reload operator TLS certificates without restart.
+pub(super) type TlsReloadSlot = Arc<std::sync::OnceLock<TlsReloadTarget>>;
+
+/// `#10830` (`SRE-P2-5`) — rebuild the server `rustls::ServerConfig` through
+/// the exact boot-time TLS/mTLS loader (`tls::load_mtls_rustls_config` when an
+/// allowlist is active, else `tls::load_rustls_config`) and swap it atomically
+/// into `target.tls_config` via `reload_from_config`. Preserves mTLS
+/// `FingerprintAllowlistVerifier` and TLS 1.2+/1.3 posture across reloads.
+///
+/// # Errors
+///
+/// Propagates cert/key/allowlist read, parse, or validation failures while
+/// leaving the live `RustlsConfig` untouched.
+pub async fn reload_tls_config_target(target: &TlsReloadTarget) -> Result<()> {
+    let rebuilt = if let Some(ref allowlist_path) = target.mtls_allowlist {
+        tls::load_mtls_rustls_config(&target.cert_path, &target.key_path, allowlist_path).await?
+    } else {
+        tls::load_rustls_config(&target.cert_path, &target.key_path).await?
+    };
+    target.tls_config.reload_from_config(rebuilt.get_inner());
+    Ok(())
+}
+
+/// `#10830` (`SRE-P2-5`) — reload operator TLS certificates, `hooks.toml`, and
+/// federation `TrustBundle` on `SIGHUP`. Every surface is validate-before-swap:
+/// a parse or I/O error logs a WARN and preserves the live working state.
+#[cfg(unix)]
+pub(super) async fn reload_tls_hooks_and_trust_on_sighup(tls_slot: &TlsReloadSlot) {
+    if let Some(target) = tls_slot.get() {
+        match reload_tls_config_target(target).await {
+            Ok(()) => {
+                tracing::info!(
+                    cert = %target.cert_path.display(),
+                    mtls = target.mtls_allowlist.is_some(),
+                    "SIGHUP TLS reload: operator certificate + key hot-swapped (#10830 SRE-P2-5)"
+                );
+            }
+            Err(e) => {
+                tracing::warn!(
+                    cert = %target.cert_path.display(),
+                    mtls = target.mtls_allowlist.is_some(),
+                    error = %e,
+                    "SIGHUP TLS reload FAILED — keeping current live certificate (#10830 SRE-P2-5)"
+                );
+            }
+        }
+    }
+    match (
+        crate::hooks::config::HookConfig::load_for_boot(),
+        AppConfig::try_load(),
+    ) {
+        (Ok(hooks), Ok(cfg)) => {
+            let mode = cfg.resolve_hooks_enforce_mode();
+            let required = cfg.resolve_required_events();
+            let hook_count = hooks.len();
+            crate::mcp::reload_pre_event_enforce_gate(hooks, mode, required);
+            tracing::info!(
+                hooks = hook_count,
+                mode = mode.as_str(),
+                "SIGHUP hooks.toml reload: pre-event enforcement gate hot-swapped (#10830 SRE-P2-5)"
+            );
+        }
+        (Err(e), _) => {
+            tracing::warn!(
+                error = %e,
+                "SIGHUP hooks.toml reload FAILED — keeping current live hooks (#10830 SRE-P2-5)"
+            );
+        }
+        (_, Err(e)) => {
+            tracing::warn!(
+                error = %e,
+                "SIGHUP hooks.toml reload skipped (config.toml invalid) — keeping current live hooks (#10830 SRE-P2-5)"
+            );
+        }
+    }
+    match crate::federation::identity::trust_bundle::reload_trust_bundle_from_env() {
+        Ok(issuers) => {
+            tracing::info!(
+                issuers,
+                "SIGHUP TrustBundle reload: federation issuer bundle hot-swapped (#10830 DIST/SRE-P2-3)"
+            );
+        }
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "SIGHUP TrustBundle reload FAILED — keeping current live bundle (#10830 DIST/SRE-P2-3)"
+            );
+        }
+    }
+}
+
 /// Emit startup banner + hooks enforcement line, install HTTP pre-event
 /// enforcement gate when enabled, initialize Agent Card base URL, and arm
-/// Unix SIGHUP live `[llm]` reload.
+/// Unix SIGHUP live reload (`[llm]`, operator TLS certs, `hooks.toml`, and
+/// federation `TrustBundle`).
 pub(super) fn init_banner_hooks_and_reload(
     db_path: &Path,
     app_config: &AppConfig,
@@ -46,6 +151,7 @@ pub(super) fn init_banner_hooks_and_reload(
     tls_explicit: bool,
     addr: &str,
     bootstrap: &mut ServeBootstrap,
+    tls_reload_slot: TlsReloadSlot,
 ) {
     // Round-2 F8 + Round-3 F12 — startup banner. Surfaces the effective
     // permissions mode (and the v0.7.0 enforce-default migration warning
@@ -143,23 +249,26 @@ pub(super) fn init_banner_hooks_and_reload(
     // rebuild re-runs the #1963 inference-egress gate, so a reload can
     // legitimately DISABLE the client. The `Arc` handles are cloned BEFORE
     // `bootstrap.app_state` is moved into the router below.
+    #[cfg(not(unix))]
+    let _ = tls_reload_slot;
+
     #[cfg(unix)]
     {
         let reload_llm = Arc::clone(&bootstrap.app_state.llm);
         let reload_models = Arc::clone(&bootstrap.app_state.resolved_models);
         let reload_tier = app_config.effective_tier(None);
         let reload_db = db_path.to_path_buf();
+        let reload_shutdown = bootstrap.app_state.runtime.shutdown_token.clone();
         bootstrap.task_handles.push(tokio::spawn(async move {
             let mut hup =
                 match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
                     Ok(sig) => sig,
                     Err(e) => {
-                        tracing::warn!("SIGHUP [llm] reload listener unavailable: {e} (#2166)");
+                        tracing::warn!("SIGHUP reload listener unavailable: {e} (#2166)");
                         return;
                     }
                 };
-            const M_SRV_03: &str =
-                "SIGHUP [llm] hot-reload armed — send SIGHUP to reload config.toml [llm] (#2166)";
+            const M_SRV_03: &str = "SIGHUP hot-reload armed — send SIGHUP to reload [llm], operator TLS certs, hooks.toml, and TrustBundle (#2166 / #10830)";
             tracing::info!("{M_SRV_03}");
             struct DaemonLlmClientBuilder;
             impl crate::reload::LlmClientBuilder for DaemonLlmClientBuilder {
@@ -181,16 +290,44 @@ pub(super) fn init_banner_hooks_and_reload(
                         db_path,
                     ))
                 }
+
+                fn build_with_outcome<'a>(
+                    &'a self,
+                    feature_tier: crate::config::FeatureTier,
+                    cfg: &'a crate::config::AppConfig,
+                    db_path: &'a std::path::Path,
+                ) -> std::pin::Pin<
+                    Box<
+                        dyn std::future::Future<Output = crate::reload::LlmBuildOutcome>
+                            + Send
+                            + 'a,
+                    >,
+                > {
+                    Box::pin(crate::daemon_runtime::builders::build_llm_client_outcome(
+                        feature_tier,
+                        cfg,
+                        db_path,
+                    ))
+                }
             }
-            while hup.recv().await.is_some() {
-                crate::reload::reload_http_llm(
-                    &reload_llm,
-                    &reload_models,
-                    reload_tier,
-                    &reload_db,
-                    &DaemonLlmClientBuilder,
-                )
-                .await;
+            loop {
+                tokio::select! {
+                    () = reload_shutdown.cancelled() => break,
+                    sig = hup.recv() => {
+                        if sig.is_none() {
+                            break;
+                        }
+                        crate::reload::reload_http_llm(
+                            &reload_llm,
+                            &reload_models,
+                            reload_tier,
+                            &reload_db,
+                            &DaemonLlmClientBuilder,
+                        )
+                        .await;
+                        reload_tls_hooks_and_trust_on_sighup(&tls_reload_slot).await;
+                    }
+                }
             }
         }));
     }

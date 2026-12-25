@@ -561,8 +561,10 @@ impl PostgresStore {
         let mentioned_entity_id =
             ai_memory_core::models::sal_pure::extract_mentioned_entity_id(&candidate);
         // Tier-default expiry backfill (#1466 parity with the sqlite
-        // `storage::insert` chokepoint the twin routes through).
-        let new_expires_dt = parse_rfc3339_opt(candidate.effective_expires_at().as_deref());
+        // `storage::insert` chokepoint; `#10830 DATA-P2-14` routes through
+        // `pg_expires_at` so invalid/out-of-range expiry fails closed instead
+        // of silently degrading to NULL).
+        let new_expires_dt = pg_expires_at(&candidate)?;
         // v0.9.0 G8 (#1825) — the supersede mints a NEW genesis row, so it
         // stamps its own content-id from the (plaintext) candidate identity.
         let supersede_cid = ai_memory_security::identity::cid::stamp_memory_cid(&candidate);
@@ -662,7 +664,13 @@ impl PostgresStore {
         // of the tx is free and keeps every relational write on the operator's
         // search_path.
         if matches!(self.kg_backend, KgBackend::Age) {
-            unproject_memory_from_age(&mut tx, id).await?;
+            unproject_memory_from_age_for(
+                &mut tx,
+                id,
+                &self.age_graph_name,
+                self.age_session_ready,
+            )
+            .await?;
         }
 
         tx.commit()

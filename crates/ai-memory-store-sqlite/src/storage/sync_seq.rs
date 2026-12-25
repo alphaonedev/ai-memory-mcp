@@ -366,78 +366,111 @@ fn bind_node_identity(
     identity: Option<&str>,
     bind: Rebind,
 ) -> Result<Option<String>> {
-    let has_counter: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' \
-           AND name = 'sync_seq_counter')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !has_counter {
-        return Ok(None);
-    }
-    if bind == Rebind::Restored {
-        let epoch: Option<String> = conn
-            .query_row(
-                "UPDATE sync_seq_counter SET epoch = lower(hex(randomblob(16))), \
-                   node_identity = COALESCE(?1, node_identity) \
-                 WHERE id = 1 RETURNING epoch",
-                [identity],
+    // #10830 (`DR-P2-3`) — run the `sync_seq_counter` epoch re-mint AND the
+    // pre-crash `leases` clamp in ONE atomic `BEGIN IMMEDIATE` write
+    // transaction so a crash between them can never leave a re-minted epoch
+    // with stale unexpired leases still blocking restarted workers.
+    let outcome: Option<(String, bool, usize)> =
+        crate::storage::connection::in_write_txn(conn, || {
+            let has_counter: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' \
+                   AND name = 'sync_seq_counter')",
+                [],
                 |row| row.get(0),
-            )
-            .optional()?;
-        let epoch = epoch.ok_or_else(|| anyhow!(SYNC_SEQ_COUNTER_MISSING))?;
+            )?;
+            if !has_counter {
+                return Ok(None);
+            }
+            let rebound: Option<(String, bool)> = if bind == Rebind::Restored {
+                let epoch: Option<String> = conn
+                    .query_row(
+                        "UPDATE sync_seq_counter SET epoch = lower(hex(randomblob(16))), \
+                           node_identity = COALESCE(?1, node_identity) \
+                         WHERE id = 1 RETURNING epoch",
+                        [identity],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let epoch = epoch.ok_or_else(|| anyhow!(SYNC_SEQ_COUNTER_MISSING))?;
+                Some((epoch, true))
+            } else if let Some(identity) = identity {
+                let stored: Option<Option<String>> = conn
+                    .query_row(
+                        "SELECT node_identity FROM sync_seq_counter WHERE id = 1",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                match stored {
+                    None => None,
+                    Some(Some(prev)) if prev == identity => None,
+                    Some(None) => {
+                        conn.execute(
+                            "UPDATE sync_seq_counter SET node_identity = ?1 \
+                             WHERE id = 1 AND node_identity IS NULL",
+                            [identity],
+                        )?;
+                        None
+                    }
+                    Some(Some(_)) => conn
+                        .query_row(
+                            "UPDATE sync_seq_counter SET node_identity = ?1, \
+                               epoch = lower(hex(randomblob(16))) \
+                             WHERE id = 1 AND node_identity IS NOT ?1 RETURNING epoch",
+                            [identity],
+                            |row| row.get(0),
+                        )
+                        .optional()?
+                        .map(|epoch| (epoch, false)),
+                }
+            } else {
+                None
+            };
+
+            let Some((epoch, was_restored)) = rebound else {
+                return Ok(None);
+            };
+
+            let has_leases: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' \
+                   AND name = 'leases')",
+                [],
+                |row| row.get(0),
+            )?;
+            let clamped = if has_leases {
+                let now = chrono::Utc::now().timestamp();
+                conn.execute(
+                    "UPDATE leases SET expires_at = ?1 WHERE expires_at > ?1",
+                    [now],
+                )?
+            } else {
+                0
+            };
+            Ok(Some((epoch, was_restored, clamped)))
+        })?;
+
+    let Some((epoch, was_restored, clamped)) = outcome else {
+        return Ok(None);
+    };
+    if was_restored {
         tracing::warn!(
             target: crate::models::layer_consts::FED_LOG_TARGET,
             epoch = %epoch,
-            "restored database: sync_seq epoch regenerated, pullers re-walk from 0 (#9082)"
+            clamped_leases = clamped,
+            "restored database: sync_seq epoch regenerated and unexpired leases clamped, \
+             pullers re-walk from 0 (#9082 / #10830 DR-P2-3)"
         );
-        return Ok(Some(epoch));
+    } else {
+        tracing::warn!(
+            target: crate::models::layer_consts::FED_LOG_TARGET,
+            epoch = %epoch,
+            clamped_leases = clamped,
+            "database file changed identity since the last open (a copy): \
+             sync_seq epoch regenerated and unexpired leases clamped, pullers \
+             re-walk from 0 (#9176 / #10830 DR-P2-3)"
+        );
     }
-    let Some(identity) = identity else {
-        return Ok(None);
-    };
-    let stored: Option<Option<String>> = conn
-        .query_row(
-            "SELECT node_identity FROM sync_seq_counter WHERE id = 1",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?;
-    match stored {
-        None => Ok(None),
-        Some(Some(prev)) if prev == identity => Ok(None),
-        Some(None) => {
-            conn.execute(
-                "UPDATE sync_seq_counter SET node_identity = ?1 \
-                 WHERE id = 1 AND node_identity IS NULL",
-                [identity],
-            )?;
-            Ok(None)
-        }
-        Some(Some(_)) => {
-            // The guard on the old value makes a concurrent second opener of
-            // the same copy a no-op instead of a second re-mint.
-            let epoch: Option<String> = conn
-                .query_row(
-                    "UPDATE sync_seq_counter SET node_identity = ?1, \
-                       epoch = lower(hex(randomblob(16))) \
-                     WHERE id = 1 AND node_identity IS NOT ?1 RETURNING epoch",
-                    [identity],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let Some(epoch) = epoch else {
-                return Ok(None);
-            };
-            tracing::warn!(
-                target: crate::models::layer_consts::FED_LOG_TARGET,
-                epoch = %epoch,
-                "database file changed identity since the last open (a copy): \
-                 sync_seq epoch regenerated, pullers re-walk from 0 (#9176)"
-            );
-            Ok(Some(epoch))
-        }
-    }
+    Ok(Some(epoch))
 }
 
 /// The puller's stored sequence cursor against one peer.

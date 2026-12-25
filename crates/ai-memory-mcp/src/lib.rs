@@ -205,7 +205,7 @@ use dispatch::handle_request;
 pub use governance_gates::consult_pre_event_gate;
 pub use governance_gates::{
     consult_pre_governance_decision_gate, install_pre_event_enforce_gate_for_tests,
-    pre_event_gate_installed,
+    pre_event_gate_installed, reload_pre_event_enforce_gate,
 };
 #[cfg(test)]
 use protocol::RpcRequest;

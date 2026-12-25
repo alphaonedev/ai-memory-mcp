@@ -350,7 +350,13 @@ impl PostgresStore {
 
                 if matches!(self.kg_backend, KgBackend::Age) {
                     for (id, _) in &evicted {
-                        unproject_memory_from_age(&mut tx, id).await?;
+                        unproject_memory_from_age_for(
+                &mut tx,
+                id,
+                &self.age_graph_name,
+                self.age_session_ready,
+            )
+            .await?;
                     }
                 }
 
@@ -613,7 +619,13 @@ impl PostgresStore {
 
                     // #1783 — remove the evicted victim's AGE projection in this tx.
                     if matches!(self.kg_backend, KgBackend::Age) {
-                        unproject_memory_from_age(&mut tx, &id).await?;
+                        unproject_memory_from_age_for(
+                &mut tx,
+                &id,
+                &self.age_graph_name,
+                self.age_session_ready,
+            )
+            .await?;
                     }
 
                     pg_commit_and_emit(tx, anchor)

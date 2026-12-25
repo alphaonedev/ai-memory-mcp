@@ -785,31 +785,31 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         if version < 73 {
             rungs_v64_v89::apply_v73(conn)?;
         }
-        if version < CURRENT_SCHEMA_VERSION {
+        if version < 74 {
             // v74 = #1825 (additive BLAKE3 content-id)
             rungs_v64_v89::apply_const_arm_1(conn)?;
         }
-        if version < CURRENT_SCHEMA_VERSION {
+        if version < 75 {
             // v75 = #1859 (lineage-DAG memory_links CIDs)
             rungs_v64_v89::apply_const_arm_2(conn)?;
         }
-        if version < CURRENT_SCHEMA_VERSION {
+        if version < 76 {
             // v76 = #1828 (agent_lineage succession table)
             rungs_v64_v89::apply_const_arm_3(conn)?;
         }
-        if version < CURRENT_SCHEMA_VERSION {
+        if version < 77 {
             // v77 = #1869 (recall_observations folded column)
             rungs_v64_v89::apply_const_arm_4(conn)?;
         }
-        if version < CURRENT_SCHEMA_VERSION {
+        if version < 78 {
             // v78 = #1870 (model attestation substrate)
             rungs_v64_v89::apply_const_arm_5(conn)?;
         }
-        if version < CURRENT_SCHEMA_VERSION {
+        if version < 79 {
             // v79 = #1942/#1941/#1945/#1834 (crypto-core stage 2)
             rungs_v64_v89::apply_const_arm_6(conn)?;
         }
-        if version < CURRENT_SCHEMA_VERSION {
+        if version < 80 {
             // v80 = #1949 (custody-class + signed revocation)
             rungs_v64_v89::apply_const_arm_7(conn)?;
         }

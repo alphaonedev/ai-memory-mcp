@@ -337,4 +337,11 @@ mod url_allowlist_render_3667;
 mod v49_archive_roundtrip_1025;
 #[cfg(feature = "sal")]
 mod version_poison_repair_4371;
+#[cfg(feature = "sal-postgres")]
+#[allow(
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines
+)]
+mod w3d_ops_perf_pg_10830;
 mod watch_line_file_3587;

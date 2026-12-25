@@ -362,28 +362,12 @@ pub(super) async fn sync_push_via_store(
 /// (never partitions a federation pair on a misconfigured bundle dir).
 ///
 /// FED-P3 replaces this boot-once cache with an `AppState`-threaded,
-/// reloadable bundle so an operator can rotate the trust root without
-/// a daemon restart; the receiver-verify call sites are unchanged by
-/// that swap because both take `&TrustBundle`.
-///
-/// #3204 (documented design) — until FED-P3 lands this is a PROCESS-LIFETIME
-/// `OnceLock`: the bundle directory is read ONCE on the first federation
-/// request and never again. Adding an issuer, rotating one, or REVOKING one by
-/// removing its `.pub` takes effect only after a daemon restart; a revoked
-/// issuer keeps verifying credentials on a long-running receiver until then
-/// (`docs/federation-identity.md`, trust-bundle row).
-fn cached_trust_bundle() -> &'static TrustBundle {
-    static BUNDLE: OnceLock<TrustBundle> = OnceLock::new();
-    BUNDLE.get_or_init(|| {
-        TrustBundle::load_from_env().unwrap_or_else(|e| {
-            tracing::warn!(
-                target: crate::federation::SIGNING_TRACE_TARGET,
-                error = %e,
-                "failed to load federation trust bundle; continuing with legacy per-peer verify"
-            );
-            TrustBundle::new()
-        })
-    })
+/// `#10830` (`DIST/SRE-P2-3`) — snapshot the process-wide reloadable
+/// [`TrustBundle`] (`RwLock<Arc<TrustBundle>>`). Issuer CA additions,
+/// rotations, and revocations now take effect live on `SIGHUP` or periodic
+/// renewal without restarting the daemon.
+fn cached_trust_bundle() -> std::sync::Arc<TrustBundle> {
+    ai_memory_federation::identity_fed::trust_bundle::current_trust_bundle()
 }
 
 /// v0.7.0 FED-P2d — resolve the Ed25519 verifying key the receiver
@@ -600,7 +584,7 @@ pub(super) async fn verify_push_signature_or_reject(
     let pubkey = resolve_peer_verifying_key(
         headers,
         peer_id,
-        cached_trust_bundle(),
+        cached_trust_bundle().as_ref(),
         chrono::Utc::now().timestamp(),
     );
     verify::verify_push_signature_with_key(
@@ -656,7 +640,7 @@ pub(super) async fn verify_get_signature_or_reject(
     let pubkey = resolve_peer_verifying_key(
         headers,
         peer_id,
-        cached_trust_bundle(),
+        cached_trust_bundle().as_ref(),
         chrono::Utc::now().timestamp(),
     );
     verify::verify_get_signature_with_key(

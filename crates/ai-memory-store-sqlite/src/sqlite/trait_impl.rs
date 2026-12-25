@@ -1050,6 +1050,105 @@ impl crate::store::MemoryStoreCoordination for SqliteStore {
         self.routine_run_set_state_impl(_ctx, run_id, state, finished_at, created_action_ids, error)
             .await
     }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_subscription_dlq(
+        &self,
+        _ctx: &CallerContext,
+        subscription_id: &str,
+        correlation_id: &str,
+        event_type: &str,
+        payload_json: &str,
+        retry_count: i32,
+        last_error: &str,
+        first_failed_at: &str,
+        last_failed_at: &str,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        let sub_id = subscription_id.to_string();
+        let corr_id = correlation_id.to_string();
+        let ev = event_type.to_string();
+        let payload = payload_json.to_string();
+        let err_str = last_error.to_string();
+        let first_ts = first_failed_at.to_string();
+        let last_ts = last_failed_at.to_string();
+        self.with_write(move |conn| {
+            const DLQ_CAP: i64 = 1_000;
+            let inserted = conn
+                .execute(
+                    "INSERT INTO subscription_dlq \
+                        (subscription_id, correlation_id, event_type, payload, \
+                         retry_count, last_error, first_failed_at, last_failed_at) \
+                     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 \
+                      WHERE (SELECT COUNT(*) FROM subscription_dlq WHERE subscription_id = ?1) < ?9",
+                    rusqlite::params![
+                        sub_id, corr_id, ev, payload, retry_count, err_str, first_ts, last_ts,
+                        DLQ_CAP
+                    ],
+                )
+                .map_err(|e| box_err(anyhow::Error::new(e)))?;
+            Ok(inserted > 0)
+        })
+        .await
+    }
+
+    async fn list_subscription_dlq(
+        &self,
+        _ctx: &CallerContext,
+        subscription_id: Option<&str>,
+    ) -> StoreResult<Vec<serde_json::Value>> {
+        let sub_filter = subscription_id.map(str::to_string);
+        self.with_read(move |conn| {
+            let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<serde_json::Value> {
+                let entry = ai_memory_sal::traits::SubscriptionDlqJsonRow {
+                    id: r.get(0)?,
+                    subscription_id: r.get(1)?,
+                    correlation_id: r.get(2)?,
+                    event_type: r.get(3)?,
+                    payload: r.get(4)?,
+                    retry_count: r.get(5)?,
+                    last_error: r.get(6)?,
+                    first_failed_at: r.get(7)?,
+                    last_failed_at: r.get(8)?,
+                };
+                serde_json::to_value(entry)
+                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+            };
+            let limit = ai_memory_sal::traits::SUBSCRIPTION_DLQ_LIST_LIMIT;
+            let rows = if let Some(ref sid) = sub_filter {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT id, subscription_id, correlation_id, event_type, payload, \
+                                retry_count, last_error, first_failed_at, last_failed_at \
+                         FROM subscription_dlq WHERE subscription_id = ?1 \
+                         ORDER BY id ASC LIMIT ?2",
+                    )
+                    .map_err(|e| box_err(anyhow::Error::new(e)))?;
+                let collected = stmt
+                    .query_map(rusqlite::params![sid, limit], map_row)
+                    .map_err(|e| box_err(anyhow::Error::new(e)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(|e| box_err(anyhow::Error::new(e)))?;
+                collected
+            } else {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT id, subscription_id, correlation_id, event_type, payload, \
+                                retry_count, last_error, first_failed_at, last_failed_at \
+                         FROM subscription_dlq ORDER BY id ASC LIMIT ?1",
+                    )
+                    .map_err(|e| box_err(anyhow::Error::new(e)))?;
+                let collected = stmt
+                    .query_map(rusqlite::params![limit], map_row)
+                    .map_err(|e| box_err(anyhow::Error::new(e)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(|e| box_err(anyhow::Error::new(e)))?;
+                collected
+            };
+            Ok(rows)
+        })
+        .await
+    }
 }
 
 #[async_trait::async_trait]

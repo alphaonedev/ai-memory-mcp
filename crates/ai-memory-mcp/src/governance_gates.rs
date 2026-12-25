@@ -7,52 +7,14 @@ use serde_json::Value;
 
 use super::param_names;
 
-/// v1.0.0 #3140 — wall-clock budget for driving an async hook chain from the
-/// synchronous MCP stdio dispatch.
-///
-/// The chain enforces its own per-event class deadline (max 5 s, see
-/// `crate::hooks::timeouts`), so this is a bridge-level backstop with >10x
-/// headroom: it can only fire when the bridge itself failed to advance the
-/// future, never when a chain is merely slow.
+/// #3140 — wall-clock backstop for driving an async hook chain from sync MCP stdio.
 pub(super) const HOOK_BRIDGE_BUDGET: std::time::Duration = std::time::Duration::from_mins(1);
 
-/// v1.0.0 #3140 — HTTP-style code reported when a deny-capable gate could not
-/// be EVALUATED (bridge budget exceeded, ephemeral runtime unbuildable under
-/// fd/memory exhaustion, hook task panicked).
-///
-/// 503 matches what `hooks::chain` already reports for an executor-level
-/// failure under `fail_mode=closed`. An enforcement gate that cannot run must
-/// refuse, never wave the operation through: an unevaluated gate is not an
-/// allow.
+/// #3140 — fail-closed 503 code when a deny-capable gate cannot be evaluated.
 pub(super) const HOOK_BRIDGE_UNAVAILABLE_CODE: i32 = 503;
 
-// ---------------------------------------------------------------------------
-// #1885 (critical) — MCP PRE-event mandatory-hook-presence ENFORCEMENT gate.
-//
-// `hooks/enforce.rs` shipped the pure helpers and cluster A added
-// `chain::dispatch_pre_event_enforced` (presence-gate → short-circuit Deny →
-// fire with `effective_fail_mode` threaded), but NO production call site
-// consulted it: `[hooks].enforce_mode = enforce` + `required_events =
-// ["pre_store"]` gave a boot-banner / `doctor --hooks` "WILL DENY" warning while
-// every `memory_store` still resolved an EMPTY chain whose `fire` returned Allow
-// — a silent bypass of the very control the module exists to provide.
-//
-// This gate is that missing dispatch layer for the MCP write surface. It mirrors
-// the #1752 PreSignalSend install/consult pattern: `run_mcp_server` resolves the
-// enforce mode + required events from config and installs the gate (ONLY when
-// enforce is active AND a required event is declared — default off = never
-// installed = inert), and every eligible pre-event handler consults it BEFORE
-// the op commits, returning the 503 Deny on short-circuit. The async chain fires
-// synchronously via `block_on_local_bounded` (the sync stdio dispatch cannot `.await`).
-// ---------------------------------------------------------------------------
-
-/// #1885 — the process-global pre-event enforcement gate: the full loaded hook
-/// set + resolved `[hooks].enforce_mode` / `required_events`, plus an
-/// `ExecutorRegistry` behind a `tokio::sync::Mutex` (#3256 / CONCURRENCY-20:
-/// `consult_pre_event_gate` is reached from HTTP handlers on the multi-thread
-/// runtime, so a `std::sync` guard held across `chain.fire(..).await` would
-/// block other workers for the whole evaluation). `None` until
-/// [`run_mcp_server`] installs it.
+/// #1885 — process-global pre-event enforcement gate (`#3256` / CONCURRENCY-20:
+/// `ExecutorRegistry` lives behind a `tokio::sync::Mutex`; hot-reloaded on SIGHUP).
 struct PreEventEnforceGate {
     all_hooks: Vec<crate::hooks::config::HookConfig>,
     mode: crate::hooks::HookEnforceMode,
@@ -60,12 +22,20 @@ struct PreEventEnforceGate {
     registry: tokio::sync::Mutex<crate::hooks::ExecutorRegistry>,
 }
 
-static PRE_EVENT_ENFORCE_GATE: std::sync::OnceLock<PreEventEnforceGate> =
-    std::sync::OnceLock::new();
+static PRE_EVENT_ENFORCE_GATE: std::sync::OnceLock<
+    std::sync::RwLock<Option<std::sync::Arc<PreEventEnforceGate>>>,
+> = std::sync::OnceLock::new();
 
-/// #1885 — install the process pre-event enforcement gate (first-writer-wins).
-/// Called once by [`run_mcp_server`] when enforce is active with declared
-/// required events.
+fn current_pre_event_gate() -> Option<std::sync::Arc<PreEventEnforceGate>> {
+    PRE_EVENT_ENFORCE_GATE
+        .get()?
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// #1885 — install the process pre-event enforcement gate (boot-once; see
+/// [`reload_pre_event_enforce_gate`] for `SIGHUP` hot-reload).
 pub(super) fn set_pre_event_enforce_gate(
     all_hooks: Vec<crate::hooks::config::HookConfig>,
     mode: crate::hooks::HookEnforceMode,
@@ -75,12 +45,43 @@ pub(super) fn set_pre_event_enforce_gate(
     ai_memory_sal::sal_hooks::set_pre_gov_decision_hook(|ns, act, aid, mid| {
         consult_pre_governance_decision_gate(ns, act, aid, mid).map_err(String::into_boxed_str)
     });
-    let _ = PRE_EVENT_ENFORCE_GATE.set(PreEventEnforceGate {
-        all_hooks,
-        mode,
-        required,
-        registry: tokio::sync::Mutex::new(registry),
+    let slot = PRE_EVENT_ENFORCE_GATE.get_or_init(|| std::sync::RwLock::new(None));
+    let mut guard = slot
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.is_none() {
+        *guard = Some(std::sync::Arc::new(PreEventEnforceGate {
+            all_hooks,
+            mode,
+            required,
+            registry: tokio::sync::Mutex::new(registry),
+        }));
+    }
+}
+
+/// `#10830` (`SRE-P2-5`) — hot-swap the `hooks.toml` pre-event gate on `SIGHUP`.
+pub fn reload_pre_event_enforce_gate(
+    all_hooks: Vec<crate::hooks::config::HookConfig>,
+    mode: crate::hooks::HookEnforceMode,
+    required: Vec<crate::hooks::HookEvent>,
+) {
+    ai_memory_sal::sal_hooks::set_pre_gov_decision_hook(|ns, act, aid, mid| {
+        consult_pre_governance_decision_gate(ns, act, aid, mid).map_err(String::into_boxed_str)
     });
+    let next = (mode != crate::hooks::HookEnforceMode::Off && !required.is_empty()).then(|| {
+        let registry =
+            tokio::sync::Mutex::new(crate::hooks::ExecutorRegistry::from_hooks(&all_hooks));
+        std::sync::Arc::new(PreEventEnforceGate {
+            all_hooks,
+            mode,
+            required,
+            registry,
+        })
+    });
+    let slot = PRE_EVENT_ENFORCE_GATE.get_or_init(|| std::sync::RwLock::new(None));
+    *slot
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
 }
 
 /// #1885 — consult the installed pre-event enforcement gate for `event` BEFORE
@@ -98,7 +99,7 @@ pub fn consult_pre_event_gate(
     namespaces: Vec<String>,
     payload: Value,
 ) -> Result<(), String> {
-    let Some(gate) = PRE_EVENT_ENFORCE_GATE.get() else {
+    let Some(gate) = current_pre_event_gate() else {
         return Ok(());
     };
     let fired = crate::llm::block_on_local_bounded(HOOK_BRIDGE_BUDGET, move || async move {
@@ -180,7 +181,7 @@ pub fn consult_pre_event_gate(
 /// ZERO added cost — one `OnceLock` load.
 #[must_use]
 pub fn pre_event_gate_installed() -> bool {
-    PRE_EVENT_ENFORCE_GATE.get().is_some()
+    current_pre_event_gate().is_some()
 }
 
 /// #2390 (N9) — resolve the namespace(s) of `ids` for pre-event hook scoping on
@@ -329,7 +330,7 @@ pub fn consult_pre_governance_decision_gate(
     memory_id: Option<&str>,
 ) -> Result<(), String> {
     // Fast path: skip the payload build entirely when no gate is installed.
-    if PRE_EVENT_ENFORCE_GATE.get().is_none() {
+    if current_pre_event_gate().is_none() {
         return Ok(());
     }
     let mut payload = serde_json::json!({

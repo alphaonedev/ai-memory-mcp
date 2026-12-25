@@ -228,7 +228,7 @@ pub(crate) async fn pg_append_signed_event_with_chain_in_tx(
     // inserted here (atomic with the head); its OFF-TABLE head-anchor mirror
     // rides the pending anchor and is written after commit.
     if let Some(cp) = pg_emit_audit_head_witness_in_tx(tx, next_seq, &head_hash_hex, false).await? {
-        anchor = anchor.with_head_anchor(cp);
+        anchor = anchor.with_head_anchor_for_seq(cp, next_seq, false);
     }
 
     Ok(anchor)
@@ -262,7 +262,10 @@ pub(super) async fn pg_emit_audit_head_witness_in_tx(
             return Ok(None);
         }
     };
-    if !witness::witness_claim_slot(signed_head_seq, force) {
+    // #10830 (`DATA-P2-15`) — defer `LAST_WITNESSED_SEQ` advancement to
+    // post-commit (`PendingAuditAnchor::emit_after_commit`) so a PG rollback
+    // or `23505` retry never burns the witness emission slot.
+    if signed_head_seq <= 0 {
         return Ok(None);
     }
     let (mem_seq, mem_hash_hex) = pg_read_revision_head_in_tx(tx).await?;
@@ -422,6 +425,7 @@ impl PostgresStore {
             witness::append_head_anchor_durable(&cp).map_err(|e| StoreError::IntegrityFailed {
                 detail: format!("audit-witness durable anchor (pg): {e:#}"),
             })?;
+            witness::witness_record_committed_slot(head_seq, true);
         }
         Ok(())
     }

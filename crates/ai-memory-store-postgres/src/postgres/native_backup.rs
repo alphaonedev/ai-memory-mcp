@@ -152,9 +152,6 @@ const SQL_AGE_PRESENT: &str = "SELECT to_regclass('ag_catalog.ag_graph') IS NOT 
 /// Active store schema resolved from the connection's `search_path` (#10692).
 const SQL_ACTIVE_SCHEMA: &str = "SELECT current_schema()::text";
 
-/// The name of the AGE graph a restore re-projects into.
-const AGE_GRAPH_NAME: &str = "memory_graph";
-
 /// Every label table of the AGE graph `$1` (#10045: the graph schema is
 /// excluded from the dump, so its emptiness is checked on its own).
 const SQL_AGE_LABEL_TABLES: &str = "SELECT n.nspname::text, c.relname::text \
@@ -741,9 +738,12 @@ fn replica_role_err(e: sqlx::Error, context: &str) -> StoreError {
 /// Refuse unless every label table of the AGE graph is empty (#10045).
 /// `ONLY` so a row is attributed to the label table that holds it, not to
 /// the parent label it inherits from.
-async fn check_age_graph_empty(tx: &mut Transaction<'_, Postgres>) -> StoreResult<()> {
+async fn check_age_graph_empty(
+    tx: &mut Transaction<'_, Postgres>,
+    graph_name: &str,
+) -> StoreResult<()> {
     let labels: Vec<(String, String)> = sqlx::query_as(SQL_AGE_LABEL_TABLES)
-        .bind(AGE_GRAPH_NAME)
+        .bind(graph_name)
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| to_store_err("native restore: list AGE labels", e))?;
@@ -827,6 +827,11 @@ pub(super) async fn reproject_links(
     let mut after: Option<(String, String, String)> = None;
     let mut age_prepared = false;
     let tx_graph_ready = AtomicBool::new(true);
+    // `#10830` (`DR-P2-2`) — derive the schema-scoped AGE graph name ONCE from
+    // `store_schema` BEFORE the pagination loop mutates `search_path` to
+    // prepend `ag_catalog` (calling `current_schema()` on page 2 would return
+    // `"ag_catalog"` and crash every >1,000-link restore!).
+    let graph_name = perf_10730_10732::age_graph_name_for_schema(store_schema);
     loop {
         let page: Vec<LinkRow> = match &after {
             None => {
@@ -848,21 +853,23 @@ pub(super) async fn reproject_links(
         .map_err(|e| to_store_err("native restore: read links", e))?;
         let full = i64::try_from(page.len()).is_ok_and(|n| n == LINK_PAGE_ROWS);
         if !page.is_empty() && !age_prepared {
-            // DATA-P0-2 (#10830): load AGE, set search_path, and ensure
-            // `memory_graph` ONCE per restore transaction before projecting
-            // rows so restoring >32 links never overflows PostgreSQL's
-            // 64-subxid `PGPROC` cache with per-link SAVEPOINTs.
+            // DATA-P0-2 + DR-P2-2 (#10830): load AGE, set search_path, and ensure
+            // the schema-scoped AGE graph ONCE per restore transaction before
+            // projecting rows so restoring >32 links never overflows PostgreSQL's
+            // 64-subxid `PGPROC` cache and multi-schema restores never collide on
+            // the global `memory_graph`.
             load_age_tolerated(tx).await?;
             sqlx::query(SQL_SET_AGE_SEARCH_PATH)
                 .execute(&mut **tx)
                 .await
                 .map_err(|e| to_store_err("native restore: set AGE search_path", e))?;
-            perf_10730_10732::ensure_age_graph_in_tx_cached(tx, None).await?;
+            perf_10730_10732::ensure_age_graph_in_tx_cached_for(tx, &graph_name, None).await?;
             age_prepared = true;
         }
         for (src, tgt, rel, vf, vu) in page {
-            perf_10730_10732::project_link_into_age_cached(
+            perf_10730_10732::project_link_into_age_cached_for(
                 tx,
+                &graph_name,
                 &src,
                 &tgt,
                 &rel,
@@ -956,7 +963,8 @@ pub(super) async fn native_restore_pg(
             .await
             .map_err(|e| to_store_err("native restore: probe AGE catalog", e))?;
         if age_present {
-            check_age_graph_empty(&mut tx).await?;
+            let age_graph_name = perf_10730_10732::age_graph_name_for_schema(&store_schema);
+            check_age_graph_empty(&mut tx, &age_graph_name).await?;
         }
         check_no_active_triggers_or_rules(&mut tx, &body).await?;
 

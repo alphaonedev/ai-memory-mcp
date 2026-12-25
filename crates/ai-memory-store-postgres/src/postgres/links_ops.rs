@@ -323,7 +323,15 @@ impl PostgresStore {
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| to_store_err("savepoint age_link_unprojection", e))?;
-            match unproject_link_from_age(&mut tx, source_id, target_id).await {
+            match unproject_link_from_age_for(
+                &mut tx,
+                source_id,
+                target_id,
+                &self.age_graph_name,
+                self.age_session_ready,
+            )
+            .await
+            {
                 Ok(()) => {
                     sqlx::query("RELEASE SAVEPOINT age_link_unprojection")
                         .execute(&mut *tx)

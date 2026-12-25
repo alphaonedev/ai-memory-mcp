@@ -210,7 +210,7 @@ fn copy_into_new_file(
 /// `-wal` or `-journal` there would be read into the verification (or rolled
 /// into the file by the lock) without being part of what is published.
 fn stage_snapshot(snapshot: &Path, staged: &Path) -> Result<std::fs::File> {
-    let mut src = std::fs::File::open(snapshot)
+    let mut src = ai_memory_security::models::fs_durability::open_regular_nofollow(snapshot)
         .with_context(|| format!("opening snapshot {}", snapshot.display()))?;
     let file = copy_into_new_file(&mut src, staged, None).with_context(|| {
         format!(
@@ -485,27 +485,6 @@ fn run_backup_with(
     // this path — `PRAGMA query_only = ON` refuses `VACUUM INTO` (verified).
     let conn =
         db::open_unmigrated(&source_db).context("opening source DB for backup (unmigrated)")?;
-    // #2444 — provenance recorded INTO the manifest so the artifact is
-    // self-describing: which backend produced it, which migration ladder it is
-    // on, and how many memories it actually contains.
-    let memory_count: i64 = conn
-        .query_row(
-            crate::storage::index_coverage::SQL_TOTAL_MEMORIES,
-            [],
-            |r| r.get(0),
-        )
-        .context("counting memories in the source DB")?;
-    // v1.0.0 #4323 — read the stamp through the tri-state probe, never a bare
-    // `SELECT … FROM schema_version`. A populated store whose relation was
-    // DROPPED (not merely emptied) is exactly the #2564 incident whose refusal
-    // tells the operator to back up first; the bare query failed with
-    // `no such table` there and produced no snapshot. The manifest records the
-    // DIAGNOSTIC reading (`version()`): an absent or destroyed stamp lands as
-    // an explicit 0 (or its raw negative value), the same value the
-    // `DELETE FROM schema_version` shape always recorded.
-    let schema_version: i64 = crate::storage::probe_schema_stamp(&conn)
-        .context("reading the source DB schema version")?
-        .version();
     let ts = chrono::Utc::now().format(BACKUP_TS_FMT).to_string();
     let snapshot_name = format!("ai-memory-{ts}.db");
     let snapshot_path = args.to.join(&snapshot_name);
@@ -524,6 +503,29 @@ fn run_backup_with(
     )
     .context("VACUUM INTO failed")?;
     drop(conn);
+    stage.verify_identity()?;
+
+    // #10830 (`DATA-P2-12`) + #2444 + #4323 — read `memory_count` and
+    // `schema_version` from the STAGED SNAPSHOT (under `SQLITE_OPEN_READ_ONLY`
+    // + `PRAGMA query_only = ON`, which never mutates the staged bytes or
+    // flips `journal_mode`) rather than the live source DB, so the signed
+    // manifest provenance always reflects the exact bytes committed to the
+    // snapshot even under concurrent writes.
+    let (memory_count, schema_version) = {
+        let snap_conn = db::open_read_only(stage.path())
+            .context("opening staged snapshot read-only for manifest counts")?;
+        let count: i64 = snap_conn
+            .query_row(
+                crate::storage::index_coverage::SQL_TOTAL_MEMORIES,
+                [],
+                |r| r.get(0),
+            )
+            .context("counting memories in the staged snapshot")?;
+        let version: i64 = crate::storage::probe_schema_stamp(&snap_conn)
+            .context("reading the staged snapshot schema version")?
+            .version();
+        (count, version)
+    };
     stage.verify_identity()?;
 
     let bytes = stage.file().metadata()?.len();

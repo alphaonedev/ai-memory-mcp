@@ -230,14 +230,16 @@ pub(super) fn is_age_graph_orphan(err: &StoreError) -> bool {
 /// in a SAVEPOINT so a probe error (permission blip / conn drop) leaves the
 /// caller's tx healthy for the transient fall-through — the probe NEVER
 /// quarantines on its own failure. Ok(true) when registered.
-pub(super) async fn age_graph_registry_present_tx(
+pub(super) async fn age_graph_registry_present_tx_for(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    graph_name: &str,
 ) -> StoreResult<bool> {
     sqlx::query("SAVEPOINT age_orphan_probe")
         .execute(&mut **tx)
         .await
         .map_err(|e| to_store_err("savepoint age_orphan_probe", e))?;
-    match sqlx::query_as::<_, (i64,)>(SQL_COUNT_AGE_GRAPH_REGISTRY)
+    match sqlx::query_as::<_, (i64,)>("SELECT count(*) FROM ag_catalog.ag_graph WHERE name = $1")
+        .bind(graph_name)
         .fetch_one(&mut **tx)
         .await
     {
@@ -262,15 +264,31 @@ pub(super) async fn age_graph_registry_present_tx(
     }
 }
 
-/// #3883 — pool-level probe of the `memory_graph` registry row. Used by the
-/// drainer's orphan self-heal (A3) and the `doctor` `ag_graph_registered` fact
-/// (A5). Same SSOT SQL as [`age_graph_registry_present_tx`].
-pub async fn age_graph_registry_present_pool(pool: &PgPool) -> StoreResult<bool> {
-    let (n,): (i64,) = sqlx::query_as(SQL_COUNT_AGE_GRAPH_REGISTRY)
+#[allow(dead_code)]
+pub(super) async fn age_graph_registry_present_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> StoreResult<bool> {
+    age_graph_registry_present_tx_for(tx, perf_10730_10732::DEFAULT_AGE_GRAPH_NAME).await
+}
+
+/// #3883 / #10830 (`DR-P2-2`) — pool-level probe of `graph_name` in `ag_catalog.ag_graph`.
+pub async fn age_graph_registry_present_pool_for(
+    pool: &PgPool,
+    graph_name: &str,
+) -> StoreResult<bool> {
+    let (n,): (i64,) = sqlx::query_as("SELECT count(*) FROM ag_catalog.ag_graph WHERE name = $1")
+        .bind(graph_name)
         .fetch_one(pool)
         .await
         .map_err(|e| to_store_err("probe ag_catalog.ag_graph (registered?)", e))?;
     Ok(n > 0)
+}
+
+/// #3883 — pool-level probe of the `memory_graph` registry row. Used by the
+/// drainer's orphan self-heal (A3) and the `doctor` `ag_graph_registered` fact
+/// (A5). Same SSOT SQL as [`age_graph_registry_present_tx`].
+pub async fn age_graph_registry_present_pool(pool: &PgPool) -> StoreResult<bool> {
+    age_graph_registry_present_pool_for(pool, perf_10730_10732::DEFAULT_AGE_GRAPH_NAME).await
 }
 
 /// #3883 (A1/A3) — record an unreconciled inline (sync-mode) AGE projection in
@@ -509,21 +527,31 @@ pub(super) async fn relocate_app_tables_to_public(pool: &PgPool) -> StoreResult<
     Ok(())
 }
 
-pub(super) async fn ensure_memory_graph(pool: &PgPool) -> StoreResult<bool> {
+pub(super) async fn ensure_memory_graph_for(
+    pool: &PgPool,
+    graph_name: &str,
+    age_session_ready: bool,
+) -> StoreResult<bool> {
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| to_store_err("begin ensure_memory_graph tx", e))?;
-    load_age_tolerated(&mut tx).await?;
-    sqlx::query(SQL_SET_AGE_SEARCH_PATH)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| to_store_err("set search_path (ensure_memory_graph)", e))?;
+    if !age_session_ready {
+        load_age_tolerated(&mut tx).await?;
+        sqlx::query(SQL_SET_AGE_SEARCH_PATH)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("set search_path (ensure_memory_graph)", e))?;
+    }
     sqlx::query("SAVEPOINT create_age_graph")
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("savepoint create_age_graph", e))?;
-    match sqlx::query(SQL_CREATE_AGE_GRAPH).execute(&mut *tx).await {
+    match sqlx::query("SELECT create_graph($1)")
+        .bind(graph_name)
+        .execute(&mut *tx)
+        .await
+    {
         Ok(_) => {
             sqlx::query("RELEASE SAVEPOINT create_age_graph")
                 .execute(&mut *tx)
@@ -541,13 +569,14 @@ pub(super) async fn ensure_memory_graph(pool: &PgPool) -> StoreResult<bool> {
                 .map_err(|e| to_store_err("rollback create_age_graph savepoint", e))?;
         }
     }
-    let registry_present = match age_graph_registry_present_tx(&mut tx).await {
+    let registry_present = match age_graph_registry_present_tx_for(&mut tx, graph_name).await {
         Ok(true) => true,
         Ok(false) => {
             tracing::warn!(
                 target: TRACE_TARGET_KG_ADAPTER_DEFECT,
+                graph = %graph_name,
                 reason = AGE_FALLBACK_REASON_GRAPH_ORPHAN,
-                "AGE graph ORPHANED at boot: the `memory_graph` SCHEMA exists but its \
+                "AGE graph ORPHANED at boot: the graph SCHEMA exists but its \
                  ag_catalog.ag_graph registry row is ABSENT — create_graph cannot \
                  succeed against an orphan schema, so every KG projection falls back \
                  to the relational CTE and link writes quarantine their projections. \
@@ -573,6 +602,11 @@ pub(super) async fn ensure_memory_graph(pool: &PgPool) -> StoreResult<bool> {
         .await
         .map_err(|e| to_store_err("commit ensure_memory_graph tx", e))?;
     Ok(registry_present)
+}
+
+#[allow(dead_code)]
+pub(super) async fn ensure_memory_graph(pool: &PgPool) -> StoreResult<bool> {
+    ensure_memory_graph_for(pool, perf_10730_10732::DEFAULT_AGE_GRAPH_NAME, false).await
 }
 
 /// v0.7.0.1 G4 — project a `memory_links` row into the AGE
@@ -687,15 +721,17 @@ pub(super) async fn project_link_into_age(
 ///
 /// Callers gate on `KgBackend::Age`; on the CTE backend there is no
 /// projection to clean (the recursive-CTE path reads `memory_links`).
-pub(super) async fn unproject_memory_from_age(
+pub(super) async fn unproject_memory_from_age_for(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: &str,
+    graph_name: &str,
+    age_session_ready: bool,
 ) -> StoreResult<()> {
     sqlx::query("SAVEPOINT unproject_memory_age")
         .execute(&mut **tx)
         .await
         .map_err(|e| to_store_err("savepoint unproject_memory_age", e))?;
-    match unproject_memory_from_age_inner(tx, id).await {
+    match unproject_memory_from_age_inner_for(tx, id, graph_name, age_session_ready).await {
         Ok(()) => {
             sqlx::query("RELEASE SAVEPOINT unproject_memory_age")
                 .execute(&mut **tx)
@@ -712,11 +748,6 @@ pub(super) async fn unproject_memory_from_age(
                 .execute(&mut **tx)
                 .await
                 .map_err(|e2| to_store_err("release savepoint unproject_memory_age", e2))?;
-            // #10830 (DATA-P1-2) — durably enqueue `KG_UNPROJECT_MARKER_RELATION`
-            // inside the caller's SAME transaction so the relational delete and
-            // its reconciliation marker commit atomically (eliminating permanent
-            // ghost `:Memory` nodes when AGE fails on tx-scoped deletes such as
-            // `run_gc`, `size_gc`, `forget`, and `consolidate`).
             let metrics = ai_memory_security::metrics::registry();
             if is_age_graph_orphan(&e) {
                 sqlx::query(SQL_ENQUEUE_KG_UNPROJECTION_QUARANTINED)
@@ -733,6 +764,7 @@ pub(super) async fn unproject_memory_from_age(
                 tracing::warn!(
                     target: TRACE_TARGET_KG,
                     memory_id = %id,
+                    graph = %graph_name,
                     reason = AGE_FALLBACK_REASON_GRAPH_ORPHAN,
                     err = %e,
                     "AGE unprojection deferred (graph ORPHANED) on memory hard-delete — \
@@ -750,6 +782,7 @@ pub(super) async fn unproject_memory_from_age(
                 tracing::warn!(
                     target: TRACE_TARGET_KG,
                     memory_id = %id,
+                    graph = %graph_name,
                     reason = AGE_FALLBACK_REASON_UNREACHABLE,
                     err = %e,
                     "AGE unprojection deferred on memory hard-delete — enqueued \
@@ -760,8 +793,6 @@ pub(super) async fn unproject_memory_from_age(
             Ok(())
         }
         Err(e) => {
-            // Non-AGE error: restore tx health before propagating so the
-            // caller's surrounding delete tx isn't left aborted.
             sqlx::query("ROLLBACK TO SAVEPOINT unproject_memory_age")
                 .execute(&mut **tx)
                 .await
@@ -773,29 +804,33 @@ pub(super) async fn unproject_memory_from_age(
     }
 }
 
-/// #1783 — inner `DETACH DELETE` for [`unproject_memory_from_age`]. Kept
-/// separate so the SAVEPOINT discipline in the caller wraps the whole
-/// `LOAD` + search_path + cypher sequence as one tolerated unit.
-pub(super) async fn unproject_memory_from_age_inner(
+#[allow(dead_code)]
+pub(super) async fn unproject_memory_from_age(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: &str,
 ) -> StoreResult<()> {
-    // #1542/#1640 — shared tolerated-LOAD helper.
-    load_age_tolerated(tx).await?;
-    // SET LOCAL confines the ag_catalog search path to this tx (same as
-    // project_link_into_age) so pooled-connection reuse doesn't inherit it.
-    sqlx::query(SQL_SET_AGE_SEARCH_PATH)
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| to_store_err("set search_path (unproject_memory)", e))?;
-    // DETACH DELETE removes the node + all incident edges. AGE 1.5.0
-    // requires both the `AS (col agtype)` column list and a trailing
-    // RETURN even for writes; the id is bound through the params surface
-    // (never interpolated) exactly like the node MERGE above.
-    let sql = "SELECT n FROM cypher('memory_graph', \
-         $$ MATCH (n:Memory {id: $id}) DETACH DELETE n RETURN n $$, $1) AS (n agtype)";
+    unproject_memory_from_age_for(tx, id, perf_10730_10732::DEFAULT_AGE_GRAPH_NAME, false).await
+}
+
+pub(super) async fn unproject_memory_from_age_inner_for(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: &str,
+    graph_name: &str,
+    age_session_ready: bool,
+) -> StoreResult<()> {
+    if !age_session_ready {
+        load_age_tolerated(tx).await?;
+        sqlx::query(SQL_SET_AGE_SEARCH_PATH)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| to_store_err("set search_path (unproject_memory)", e))?;
+    }
+    let sql = format!(
+        "SELECT n FROM cypher('{graph_name}', \
+         $$ MATCH (n:Memory {{id: $id}}) DETACH DELETE n RETURN n $$, $1) AS (n agtype)"
+    );
     let params = age_params_jsonb(&[("id", id)]);
-    sqlx::query(sql)
+    sqlx::query(&sql)
         .bind(Agtype(params))
         .fetch_all(&mut **tx)
         .await
@@ -803,40 +838,57 @@ pub(super) async fn unproject_memory_from_age_inner(
     Ok(())
 }
 
-/// FBL-08 (v1.0.0) — best-effort AGE EDGE unprojection for
-/// [`PostgresStore::delete_link`]. Deletes every relationship between the
-/// two `Memory` nodes (all relations, matching the relational
-/// `DELETE ... WHERE source_id = $1 AND target_id = $2`) WITHOUT touching
-/// the nodes themselves (contrast [`unproject_memory_from_age_inner`],
-/// which `DETACH DELETE`s a node on a memory hard-delete). Mirrors the
-/// [`project_link_into_age`] discipline (tolerated LOAD + `SET LOCAL`
-/// search_path; the id is bound through the params surface, never
-/// interpolated). Called under a SAVEPOINT so an AGE runtime failure
-/// degrades to a warn rather than aborting the relational delete.
-pub(super) async fn unproject_link_from_age(
+#[allow(dead_code)]
+pub(super) async fn unproject_memory_from_age_inner(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: &str,
+) -> StoreResult<()> {
+    unproject_memory_from_age_inner_for(tx, id, perf_10730_10732::DEFAULT_AGE_GRAPH_NAME, false)
+        .await
+}
+
+pub(super) async fn unproject_link_from_age_for(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     source_id: &str,
     target_id: &str,
+    graph_name: &str,
+    age_session_ready: bool,
 ) -> StoreResult<()> {
-    // #1542/#1640 — shared tolerated-LOAD helper.
-    load_age_tolerated(tx).await?;
-    sqlx::query(SQL_SET_AGE_SEARCH_PATH)
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| to_store_err("set search_path (unproject_link)", e))?;
-    // AGE 1.5.0 requires both the `AS (col agtype)` column list and a
-    // trailing RETURN even for a write; the endpoint ids are bound
-    // through the params surface exactly like the link MERGE.
-    let sql = "SELECT r FROM cypher('memory_graph', \
-         $$ MATCH (s:Memory {id: $src})-[r]->(t:Memory {id: $dst}) DELETE r RETURN r $$, \
-         $1) AS (r agtype)";
+    if !age_session_ready {
+        load_age_tolerated(tx).await?;
+        sqlx::query(SQL_SET_AGE_SEARCH_PATH)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| to_store_err("set search_path (unproject_link)", e))?;
+    }
+    let sql = format!(
+        "SELECT r FROM cypher('{graph_name}', \
+         $$ MATCH (s:Memory {{id: $src}})-[r]->(t:Memory {{id: $dst}}) DELETE r RETURN r $$, \
+         $1) AS (r agtype)"
+    );
     let params = age_params_jsonb(&[("src", source_id), ("dst", target_id)]);
-    sqlx::query(sql)
+    sqlx::query(&sql)
         .bind(Agtype(params))
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| to_store_err("unproject link edge from AGE", e))?;
     Ok(())
+}
+
+#[allow(dead_code)]
+pub(super) async fn unproject_link_from_age(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    source_id: &str,
+    target_id: &str,
+) -> StoreResult<()> {
+    unproject_link_from_age_for(
+        tx,
+        source_id,
+        target_id,
+        perf_10730_10732::DEFAULT_AGE_GRAPH_NAME,
+        false,
+    )
+    .await
 }
 
 /// v0.7 J1 — probe Apache AGE.

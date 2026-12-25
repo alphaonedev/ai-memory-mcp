@@ -382,13 +382,15 @@ pub(super) fn run_restore_with(
             if !path_present(&live_sidecar) {
                 continue;
             }
-            let mut src = std::fs::File::open(&live_sidecar).with_context(|| {
-                format!(
-                    "copying SQLite sidecar {} aside — the rollback copy has to be a \
+            let mut src =
+                ai_memory_security::models::fs_durability::open_regular_nofollow(&live_sidecar)
+                    .with_context(|| {
+                        format!(
+                            "copying SQLite sidecar {} aside — the rollback copy has to be a \
                      self-consistent database (#2444)",
-                    live_sidecar.display()
-                )
-            })?;
+                            live_sidecar.display()
+                        )
+                    })?;
             copy_into_new_file(&mut src, &sidecar_path(&aside, suffix), None).with_context(
                 || {
                     format!(

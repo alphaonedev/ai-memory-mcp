@@ -385,18 +385,12 @@ impl PostgresStore {
         }
 
         let new_id = uuid::Uuid::new_v4().to_string();
-        let now = chrono::Utc::now();
-
-        // FX-C5 — substrate governance pre-write hook parity. Consolidate
-        // mints a fresh memory via a raw INSERT inside this transaction
-        // that bypasses `PostgresStore::store(..)` (which is where
-        // ARCH-1 wired in the `consult_governance_pre_write_pg` adapter
-        // at line 7001). Compose the candidate memory shape the way the
-        // INSERT below will persist it and fire the hook BEFORE the
-        // INSERT. A refusal short-circuits the transaction (the tx is
-        // implicitly dropped on the early-return without commit, leaving
-        // the substrate clean — source rows untouched).
-        let now_rfc = now.to_rfc3339();
+        // #10830 (`DATA-P2-14`) — route consolidation write clock through
+        // `PgWriteClock::now()?` for microsecond-truncated parity with every
+        // other PG write funnel.
+        let now_clock = PgWriteClock::now()?;
+        let now = now_clock.instant();
+        let now_rfc = now_clock.0.canonical();
         let candidate = Memory {
             id: new_id.clone(),
             tier: tier.clone(),
@@ -700,13 +694,14 @@ impl PostgresStore {
             } else {
                 for src in &non_self_sources {
                     if ai_memory_security::revisions::consolidate_leaf_enabled() {
+                        let leaf_ts = PgWriteClock::now()?.0.canonical();
                         pg_emit_consolidate_leaf_if_enabled(
                             &mut tx,
                             &src.id,
                             Some(src.version),
                             &src.namespace,
                             Some(consolidator_agent_id),
-                            &chrono::Utc::now().to_rfc3339(),
+                            &leaf_ts,
                         )
                         .await
                         .map_err(|e| to_store_err("append consolidate revision leaf", e))?;

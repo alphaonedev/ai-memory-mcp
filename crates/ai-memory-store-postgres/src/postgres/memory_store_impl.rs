@@ -1096,6 +1096,114 @@ impl ai_memory_sal::MemoryStoreCoordination for PostgresStore {
         )
         .await
     }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_subscription_dlq(
+        &self,
+        _ctx: &CallerContext,
+        subscription_id: &str,
+        correlation_id: &str,
+        event_type: &str,
+        payload_json: &str,
+        retry_count: i32,
+        last_error: &str,
+        first_failed_at: &str,
+        last_failed_at: &str,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop().await?;
+        const DLQ_CAP: i64 = 1_000;
+        let payload_val: serde_json::Value = serde_json::from_str(payload_json)
+            .unwrap_or_else(|_| serde_json::Value::String(payload_json.to_string()));
+        let first_dt = chrono::DateTime::parse_from_rfc3339(first_failed_at)
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .unwrap_or_else(|_| chrono::Utc::now());
+        let last_dt = chrono::DateTime::parse_from_rfc3339(last_failed_at)
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .unwrap_or_else(|_| chrono::Utc::now());
+        let inserted = sqlx::query(
+            "INSERT INTO subscription_dlq \
+                (subscription_id, correlation_id, event_type, payload, \
+                 retry_count, last_error, first_failed_at, last_failed_at) \
+             SELECT $1, $2, $3, $4, $5, $6, $7, $8 \
+              WHERE (SELECT COUNT(*) FROM subscription_dlq WHERE subscription_id = $1) < $9",
+        )
+        .bind(subscription_id)
+        .bind(correlation_id)
+        .bind(event_type)
+        .bind(&payload_val)
+        .bind(retry_count)
+        .bind(last_error)
+        .bind(first_dt)
+        .bind(last_dt)
+        .bind(DLQ_CAP)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| to_store_err("record_subscription_dlq", e))?
+        .rows_affected();
+        Ok(inserted > 0)
+    }
+
+    async fn list_subscription_dlq(
+        &self,
+        _ctx: &CallerContext,
+        subscription_id: Option<&str>,
+    ) -> StoreResult<Vec<serde_json::Value>> {
+        type DlqPgRow = (
+            i64,
+            String,
+            String,
+            String,
+            serde_json::Value,
+            i32,
+            String,
+            chrono::DateTime<chrono::Utc>,
+            chrono::DateTime<chrono::Utc>,
+        );
+        let limit = ai_memory_sal::traits::SUBSCRIPTION_DLQ_LIST_LIMIT;
+        let rows: Vec<DlqPgRow> = if let Some(sid) = subscription_id {
+            sqlx::query_as(
+                "SELECT id, subscription_id, correlation_id, event_type, payload, \
+                        retry_count, last_error, first_failed_at, last_failed_at \
+                 FROM subscription_dlq WHERE subscription_id = $1 \
+                 ORDER BY id ASC LIMIT $2",
+            )
+            .bind(sid)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| to_store_err("list_subscription_dlq (filtered)", e))?
+        } else {
+            sqlx::query_as(
+                "SELECT id, subscription_id, correlation_id, event_type, payload, \
+                        retry_count, last_error, first_failed_at, last_failed_at \
+                 FROM subscription_dlq ORDER BY id ASC LIMIT $1",
+            )
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| to_store_err("list_subscription_dlq", e))?
+        };
+        rows.into_iter()
+            .map(|(id, sid, cid, ev, payload, retry, err, first, last)| {
+                let entry = ai_memory_sal::traits::SubscriptionDlqJsonRow {
+                    id,
+                    subscription_id: sid,
+                    correlation_id: cid,
+                    event_type: ev,
+                    payload: payload.to_string(),
+                    retry_count: retry,
+                    last_error: err,
+                    first_failed_at: first.to_rfc3339(),
+                    last_failed_at: last.to_rfc3339(),
+                };
+                serde_json::to_value(entry).map_err(|e| StoreError::BackendUnavailable {
+                    backend: "postgres".to_string(),
+                    detail: format!("list_subscription_dlq serialize: {e}"),
+                    sqlstate: None,
+                })
+            })
+            .collect()
+    }
 }
 
 #[async_trait]

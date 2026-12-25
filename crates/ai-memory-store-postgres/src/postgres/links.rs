@@ -892,8 +892,9 @@ impl PostgresStore {
                     .execute(&mut **tx)
                     .await
                     .map_err(|e| to_store_err("savepoint age_link_projection", e))?;
-                match perf_10730_10732::project_link_into_age_cached(
+                match perf_10730_10732::project_link_into_age_cached_for(
                     tx,
+                    &self.age_graph_name,
                     &link.source_id,
                     &link.target_id,
                     link.relation.as_str(),

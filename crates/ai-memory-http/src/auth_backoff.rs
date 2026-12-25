@@ -242,13 +242,14 @@ impl AuthFailureStore for LruAuthFailureStore {
     }
 
     fn record_success(&mut self, source: IpAddr) -> Result<bool, StoreError> {
-        let was_backed_off = self
-            .entries
-            .remove(&source)
-            .is_some_and(|entry| entry.failures > FREE_FAILURES);
-        // Amend F3: recency shrinks with entries on EVERY success, not only
-        // for backed-off sources — otherwise each fail-a-few-times-then-succeed
-        // client leaks one recency element forever while entries stays capped.
+        // #10830 (`PERF-P2-1`) — short-circuit when `source` has no tracked
+        // failure entry so healthy authenticated requests avoid an O(N)
+        // `VecDeque::retain` scan on every call.
+        let Some(entry) = self.entries.remove(&source) else {
+            return Ok(false);
+        };
+        let was_backed_off = entry.failures > FREE_FAILURES;
+        // Amend F3: recency shrinks with entries whenever an entry is removed.
         self.recency.retain(|s| *s != source);
         Ok(was_backed_off)
     }
@@ -273,6 +274,14 @@ struct PolicyInner {
 #[derive(Clone)]
 pub struct AuthFailurePolicy {
     shared: Arc<Mutex<PolicyInner>>,
+    /// `#10830` (`PERF-P2-1`) — monotonic lock-free latch (`false -> true`):
+    /// starts `false` while the default LRU table has never observed an auth
+    /// failure, letting `on_success` short-circuit with zero mutex contention
+    /// on healthy deployments. Once a failure is recorded it latches `true`
+    /// (the inner `record_success` still skips `VecDeque::retain` when the
+    /// source is absent). Always `true` for injected test stores
+    /// (`with_store_for_test`) so mock stores always observe every call.
+    may_have_entries: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl AuthFailurePolicy {
@@ -284,6 +293,7 @@ impl AuthFailurePolicy {
                 store: Box::new(LruAuthFailureStore::new()),
                 broken: false,
             })),
+            may_have_entries: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -297,6 +307,7 @@ impl AuthFailurePolicy {
                 store: Box::new(store),
                 broken: false,
             })),
+            may_have_entries: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }
     }
 
@@ -354,6 +365,8 @@ impl AuthFailurePolicy {
             if inner.broken {
                 return Self::fail_open(source, OP_RECORD_FAILURE);
             }
+            self.may_have_entries
+                .store(true, std::sync::atomic::Ordering::Release);
             match inner.store.record_failure(source, now) {
                 Ok((decision, crossed)) => Some((decision, crossed)),
                 Err(_) => None,
@@ -381,6 +394,15 @@ impl AuthFailurePolicy {
 
     /// A successful authentication resets the source.
     pub fn on_success(&self, source: IpAddr) {
+        // #10830 (`PERF-P2-1`) — lock-free fast path: when no failures have
+        // been recorded (the overwhelming majority of authenticated traffic),
+        // avoid acquiring the global mutex altogether.
+        if !self
+            .may_have_entries
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return;
+        }
         // Amend F4: no metric sample under the guard — F5 moved the gauge to
         // an episodes counter incremented on the crossing edge only, so the
         // success path needs no scan at all.

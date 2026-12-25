@@ -135,10 +135,14 @@ pub(super) fn spawn_postgres_maintenance_loop_with_ctx(
         return;
     }
     let app = app.clone();
+    let shutdown = app.runtime.shutdown_token.clone();
     task_handles.push(tokio::spawn(async move {
         let interval = Duration::from_secs(GC_INTERVAL_SECS);
         loop {
-            tokio::time::sleep(interval).await;
+            tokio::select! {
+                () = shutdown.cancelled() => break,
+                () = tokio::time::sleep(interval) => {}
+            }
             pg_maintenance_tick(&app, &admin, archive_on_gc, archive_max_days).await;
         }
     }));
@@ -241,6 +245,7 @@ pub fn spawn_gc_loop_with_shadow_retention(
         shadow_retention_days,
         interval,
         Arc::new(AtomicUsize::new(0)),
+        crate::runtime_context::CancellationToken::new(),
     )
 }
 
@@ -250,19 +255,17 @@ pub(super) fn spawn_gc_loop_with_shadow_retention_tracked(
     shadow_retention_days: i64,
     interval: Duration,
     blocking_tasks: Arc<AtomicUsize>,
+    shutdown: crate::runtime_context::CancellationToken,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        // #2064 pre-ship concurrency fix — snapshot the immutable DB path
-        // ONCE so the erasure cold-tier sweep can run on a DEDICATED
-        // connection OFF the shared handler mutex (see the erasure arms
-        // below). The tuple's `PathBuf` never changes for the daemon
-        // lifetime; non-file-backed databases stay on the legacy
-        // under-lock tick (`is_in_memory_db_path`).
         let erasure_db_path = { state.lock().await.1.clone() };
         let erasure_detached =
             !crate::erasure::archive_sync::is_in_memory_db_path(&erasure_db_path);
         loop {
-            tokio::time::sleep(interval).await;
+            tokio::select! {
+                () = shutdown.cancelled() => break,
+                () = tokio::time::sleep(interval) => {}
+            }
             let run_erasure_under_lock = !erasure_detached;
             match crate::handlers::db_op(state.clone(), move |lock| {
                 // #10009 — fold, gc and the archive retention purge are one
@@ -363,9 +366,28 @@ pub fn spawn_pending_timeout_sweep_loop(
     default_secs: i64,
     interval: Duration,
 ) -> JoinHandle<()> {
+    spawn_pending_timeout_sweep_loop_with_cancel(
+        state,
+        db_path,
+        default_secs,
+        interval,
+        crate::runtime_context::CancellationToken::new(),
+    )
+}
+
+pub(super) fn spawn_pending_timeout_sweep_loop_with_cancel(
+    state: Db,
+    db_path: PathBuf,
+    default_secs: i64,
+    interval: Duration,
+    shutdown: crate::runtime_context::CancellationToken,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            tokio::time::sleep(interval).await;
+            tokio::select! {
+                () = shutdown.cancelled() => break,
+                () = tokio::time::sleep(interval) => {}
+            }
             let expired = match crate::handlers::db_op(state.clone(), move |lock| {
                 db::sweep_pending_action_timeouts(&lock.0, default_secs)
             })
@@ -426,9 +448,26 @@ pub fn spawn_transcript_lifecycle_sweep_loop(
     cfg: crate::config::TranscriptsConfig,
     interval: Duration,
 ) -> JoinHandle<()> {
+    spawn_transcript_lifecycle_sweep_loop_with_cancel(
+        state,
+        cfg,
+        interval,
+        crate::runtime_context::CancellationToken::new(),
+    )
+}
+
+pub(super) fn spawn_transcript_lifecycle_sweep_loop_with_cancel(
+    state: Db,
+    cfg: crate::config::TranscriptsConfig,
+    interval: Duration,
+    shutdown: crate::runtime_context::CancellationToken,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            tokio::time::sleep(interval).await;
+            tokio::select! {
+                () = shutdown.cancelled() => break,
+                () = tokio::time::sleep(interval) => {}
+            }
             // Hold the connection lock for the whole sweep: the
             // archive + prune phases share one `now` and the
             // archive-then-prune semantics require sequential
@@ -475,9 +514,24 @@ pub fn spawn_transcript_lifecycle_sweep_loop(
 /// [`spawn_pending_timeout_sweep_loop`].
 #[must_use]
 pub fn spawn_agent_quota_reset_loop(state: Db, interval: Duration) -> JoinHandle<()> {
+    spawn_agent_quota_reset_loop_with_cancel(
+        state,
+        interval,
+        crate::runtime_context::CancellationToken::new(),
+    )
+}
+
+pub(super) fn spawn_agent_quota_reset_loop_with_cancel(
+    state: Db,
+    interval: Duration,
+    shutdown: crate::runtime_context::CancellationToken,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            tokio::time::sleep(interval).await;
+            tokio::select! {
+                () = shutdown.cancelled() => break,
+                () = tokio::time::sleep(interval) => {}
+            }
             let reset_count = match crate::handlers::db_op(state.clone(), |lock| {
                 crate::quotas::reset_daily(&lock.0)
             })
@@ -505,18 +559,34 @@ pub fn spawn_agent_quota_reset_loop(state: Db, interval: Duration) -> JoinHandle
 /// lock-contention bursts on cold start), then on a fixed cadence.
 #[must_use]
 pub fn spawn_wal_checkpoint_loop(state: Db, interval: Duration) -> JoinHandle<()> {
+    spawn_wal_checkpoint_loop_with_cancel(
+        state,
+        interval,
+        crate::runtime_context::CancellationToken::new(),
+    )
+}
+
+pub(super) fn spawn_wal_checkpoint_loop_with_cancel(
+    state: Db,
+    interval: Duration,
+    shutdown: crate::runtime_context::CancellationToken,
+) -> JoinHandle<()> {
     let half = interval / 2;
     tokio::spawn(async move {
-        // First checkpoint runs halfway through the interval so the two
-        // long-running maintenance tasks never overlap on cold start.
-        tokio::time::sleep(half).await;
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            () = tokio::time::sleep(half) => {}
+        }
         loop {
             match crate::handlers::db_op(state.clone(), |lock| db::checkpoint(&lock.0)).await {
                 Ok(Ok(())) => tracing::debug!("wal checkpoint: ok"),
                 Ok(Err(e)) => tracing::warn!("wal checkpoint failed: {e}"),
                 Err(e) => tracing::warn!("wal checkpoint db_op failed: {e}"),
             }
-            tokio::time::sleep(interval).await;
+            tokio::select! {
+                () = shutdown.cancelled() => break,
+                () = tokio::time::sleep(interval) => {}
+            }
         }
     })
 }

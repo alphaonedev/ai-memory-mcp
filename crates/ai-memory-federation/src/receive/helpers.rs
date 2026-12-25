@@ -368,7 +368,10 @@ pub fn sign_catchup_get(
     // `serve --catchup-interval-secs` /sync/since GET signature against their
     // trust bundle without static per-peer `.pub` files (mirroring outbound
     // /sync/push in `federation::sync` and standalone sync-daemon in #10687).
-    if let Some(cred) = crate::identity_fed::outbound::current() {
+    // #10830 (`DIST/SRE-P2-3`) — snapshot leaf + intermediate chain atomically
+    // from the single `RwLock` so rotation never tears the pair.
+    let (cred_opt, intermediates) = crate::identity_fed::outbound::current_pair();
+    if let Some(cred) = cred_opt {
         match cred.to_header_value() {
             Ok(value) => {
                 req = req.header(crate::identity_fed::credential::CREDENTIAL_HEADER, value);
@@ -381,7 +384,6 @@ pub fn sign_catchup_get(
                 );
             }
         }
-        let intermediates = crate::identity_fed::outbound::current_intermediates();
         match crate::identity_fed::chain::intermediates_to_header_value(&intermediates) {
             Ok(Some(value)) => {
                 req = req.header(crate::identity_fed::chain::CHAIN_HEADER, value);

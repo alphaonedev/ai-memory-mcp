@@ -66,6 +66,7 @@ mod governance_hooks;
 mod maintenance_tick_10009;
 mod security_gates;
 mod serve;
+pub use serve::{TlsReloadTarget, reload_tls_config_target};
 mod serve_entry;
 mod store_binding;
 mod store_factory;
