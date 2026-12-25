@@ -128,6 +128,14 @@ fn record_eviction_and_count_recent(now_nanos: u64) -> usize {
     ring.len()
 }
 
+/// #10830 (`SRE-P1-2`) — keep the Prometheus `ai_memory_hnsw_size` gauge
+/// synchronized on construction, boot seeding, rebuild swap, insert, and remove.
+pub(super) fn set_hnsw_size_gauge(len: usize) {
+    crate::metrics::registry()
+        .hnsw_size_gauge
+        .set(i64::try_from(len).unwrap_or(i64::MAX));
+}
+
 /// A point in the HNSW index — wraps a dense embedding vector.
 #[derive(Clone, Debug)]
 pub struct EmbeddingPoint(pub Vec<f32>);
@@ -369,9 +377,10 @@ impl VectorIndex {
         // sink emission, and rate metrics run AFTER releasing `self.inner` so
         // concurrent searches/writes never block behind 5,000+ tracing/sink
         // calls.
-        let (snapshot_for_rebuild, evicted_ids, evicted_max_entries): (
+        let (snapshot_for_rebuild, evicted_ids, evicted_max_entries, current_len): (
             Option<RebuildSnapshot>,
             Vec<String>,
+            usize,
             usize,
         ) = {
             let mut state = match self.inner.lock() {
@@ -508,8 +517,11 @@ impl VectorIndex {
             } else {
                 None
             };
-            (snap, evicted_ids, max_entries)
+            let current_len = state.all_entries.len();
+            (snap, evicted_ids, max_entries, current_len)
         };
+        // #10830 (SRE-P1-2) — wire `ai_memory_hnsw_size` gauge on insert/evict.
+        set_hnsw_size_gauge(current_len);
         if let Some(snap) = snapshot_for_rebuild {
             // Spawn-and-forget. The handle is consumed inside the thread
             // via `RebuildGuard` so it doesn't dangle. Callers that want
@@ -542,6 +554,10 @@ impl VectorIndex {
         if let Some(ref mut cache) = state.valid_ids_cache {
             cache.remove(id);
         }
+        let current_len = state.all_entries.len();
+        drop(state);
+        // #10830 (SRE-P1-2) — keep `ai_memory_hnsw_size` synchronized on remove.
+        set_hnsw_size_gauge(current_len);
         // Note: the HNSW index itself is immutable — removed IDs are filtered
         // from search results. A rebuild will fully remove them.
     }

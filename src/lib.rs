@@ -1252,6 +1252,7 @@ pub fn build_router_with_timeout(
             match tokio::time::timeout(timeout, next.run(req)).await {
                 Ok(resp) => resp,
                 Err(_) => {
+                    crate::metrics::record_http_timeout();
                     tracing::warn!(
                         timeout_secs = timeout.as_secs(),
                         "H7: request exceeded per-request wall-clock timeout — returning 504"
@@ -1263,6 +1264,33 @@ pub fn build_router_with_timeout(
                         .into_response()
                 }
             }
+        },
+    );
+
+    // #10830 (SRE-P1-2) — per-route HTTP RED metrics middleware. Reads the
+    // bounded `MatchedPath` route template (never raw URI path/query) and
+    // records Rate, Errors, and Duration for every request including 504
+    // timeouts and auth/gate refusals.
+    let http_red_layer = axum::middleware::from_fn(
+        |req: axum::extract::Request, next: axum::middleware::Next| async move {
+            let started = std::time::Instant::now();
+            let method = req.method().as_str().to_owned();
+            let route = req
+                .extensions()
+                .get::<axum::extract::MatchedPath>()
+                .map_or(
+                    HTTP_SPAN_UNMATCHED_ROUTE,
+                    axum::extract::MatchedPath::as_str,
+                )
+                .to_owned();
+            let resp = next.run(req).await;
+            crate::metrics::record_http_request(
+                &method,
+                &route,
+                resp.status().as_str(),
+                started.elapsed().as_secs_f64(),
+            );
+            resp
         },
     );
 
@@ -1743,6 +1771,10 @@ pub fn build_router_with_timeout(
         // window. Default 60 s; configurable via
         // `AppConfig::request_timeout_secs`.
         .layer(timeout_layer)
+        // #10830 (SRE-P1-2) — observe RED metrics around the timeout layer so
+        // 504 timeouts, auth failures, and normal responses all record under
+        // their bounded `MatchedPath` route template.
+        .layer(http_red_layer)
         .with_state(app_state);
 
     // #1733 (Pillar-4 4.A) — HTTP admission control, applied OUTERMOST

@@ -277,11 +277,13 @@ impl VectorIndex {
                 embedding,
             });
         }
+        let initial_len = all_entries.len();
         let graph_max_seq_id = if hnsw.is_some() {
             all_entries.back().map_or(0, |e| e.seq_id)
         } else {
             0
         };
+        set_hnsw_size_gauge(initial_len);
         VectorIndex {
             inner: Mutex::new(IndexState {
                 hnsw,
@@ -572,6 +574,9 @@ impl VectorIndex {
         {
             state.overflow.pop_front();
         }
+        let current_len = state.all_entries.len();
+        drop(state);
+        set_hnsw_size_gauge(current_len);
         true
     }
 
@@ -639,6 +644,9 @@ impl VectorIndex {
             });
             seeded += 1;
         }
+        let current_len = state.all_entries.len();
+        drop(state);
+        set_hnsw_size_gauge(current_len);
         seeded
     }
 

@@ -254,7 +254,7 @@ where
     S: DeferredAuditSink + 'static,
 {
     tokio::spawn(async move {
-        let mut sink = make_sink();
+        let mut sink = Some(make_sink());
         let mut consecutive_restarts = 0_u32;
 
         loop {
@@ -274,22 +274,33 @@ where
             let Some(event) = event else { break };
             let mut is_retry = false;
             loop {
-                let append_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if is_retry {
-                        sink.append_retry(&event)
+                // #10830 (DATA-P1-5) — run blocking SQLite / fsync / flock sink
+                // calls on Tokio's blocking pool (CONCURRENCY-22) rather than
+                // stalling async worker threads. `spawn_blocking` also catches
+                // panics into `JoinError::is_panic()`, preserving the exact
+                // supervisor restart/terminal-state semantics.
+                let mut active_sink = sink.take().unwrap_or_else(&make_sink);
+                let event_for_task = event.clone();
+                let join_res = tokio::task::spawn_blocking(move || {
+                    let outcome = if is_retry {
+                        active_sink.append_retry(&event_for_task)
                     } else {
-                        sink.append(&event)
-                    }
-                }));
+                        active_sink.append(&event_for_task)
+                    };
+                    (active_sink, outcome)
+                })
+                .await;
 
-                match append_result {
-                    Ok(Ok(AppendOutcome::Appended)) => {
+                match join_res {
+                    Ok((returned_sink, Ok(AppendOutcome::Appended))) => {
+                        sink = Some(returned_sink);
                         metrics.appended.fetch_add(1, Ordering::Relaxed);
                         metrics.completed.fetch_add(1, Ordering::Relaxed);
                         consecutive_restarts = 0;
                         break;
                     }
-                    Ok(Ok(AppendOutcome::DlqLanded)) => {
+                    Ok((returned_sink, Ok(AppendOutcome::DlqLanded))) => {
+                        sink = Some(returned_sink);
                         metrics.append_failures.fetch_add(1, Ordering::Relaxed);
                         metrics.completed.fetch_add(1, Ordering::Relaxed);
                         const M_DAQ_05: &str = "deferred_audit drainer: event landed in DLQ (audit chain row NOT advanced; chain-aware operator disposition needed; no automatic replay)";
@@ -297,7 +308,7 @@ where
                         consecutive_restarts = 0;
                         break;
                     }
-                    Ok(Err(e)) => {
+                    Ok((_returned_sink, Err(e))) => {
                         metrics.append_failures.fetch_add(1, Ordering::Relaxed);
                         if consecutive_restarts == max_restarts {
                             // #3164 — fail-loud, but as a TYPED terminal state
@@ -316,10 +327,10 @@ where
                         const M_DAQ_SINK: &str = "deferred_audit supervisor: sink append unresolved; rebuilding sink and retrying the same in-flight occurrence:";
                         let r = consecutive_restarts;
                         tracing::error!(retry = r, max_restarts, "{M_DAQ_SINK} {e:#}");
-                        sink = make_sink();
+                        sink = Some(make_sink());
                         tokio::time::sleep(panic_retry_backoff(consecutive_restarts)).await;
                     }
-                    Err(_) => {
+                    Err(join_err) if join_err.is_panic() => {
                         metrics.drainer_panics.fetch_add(1, Ordering::Relaxed);
                         if consecutive_restarts == max_restarts {
                             metrics.append_failures.fetch_add(1, Ordering::Relaxed);
@@ -334,8 +345,14 @@ where
                         is_retry = true;
                         const M_DAQ_09: &str = "deferred_audit supervisor: sink panicked; rebuilding sink and retrying the in-flight event";
                         tracing::error!(restart = consecutive_restarts, max_restarts, "{M_DAQ_09}");
-                        sink = make_sink();
+                        sink = Some(make_sink());
                         tokio::time::sleep(panic_retry_backoff(consecutive_restarts)).await;
+                    }
+                    Err(join_err) => {
+                        // Blocking task cancelled (runtime shutting down);
+                        // leave any crash-spool evidence intact and exit cleanly.
+                        tracing::warn!(err = %join_err, "deferred_audit supervisor: blocking sink task cancelled");
+                        return Ok(());
                     }
                 }
             }

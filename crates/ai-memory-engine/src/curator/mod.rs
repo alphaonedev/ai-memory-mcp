@@ -412,6 +412,28 @@ fn run_once_inner(
         report.contradictions_found,
         report.errors.len(),
     );
+    // #10830 (SRE-P1-2) — wire curator duration histogram, confirmed
+    // contradiction counter, and autonomy hook counters.
+    let m = crate::metrics::registry();
+    m.curator_cycle_duration_seconds
+        .with_label_values(&[if cfg.dry_run { "true" } else { "false" }])
+        .observe(started.elapsed().as_secs_f64());
+    if report.contradictions_found > 0 {
+        m.contradiction_detected_total
+            .inc_by(u64::try_from(report.contradictions_found).unwrap_or(u64::MAX));
+    }
+    if report.auto_tagged > 0 {
+        const HOOK_KIND_AUTO_TAG: &str = "auto_tag";
+        crate::metrics::record_autonomy_hook(HOOK_KIND_AUTO_TAG, true);
+    }
+    if report.contradictions_found > 0 {
+        const HOOK_KIND_CONTRADICTION: &str = "contradiction";
+        crate::metrics::record_autonomy_hook(HOOK_KIND_CONTRADICTION, true);
+    }
+    if !report.errors.is_empty() {
+        const HOOK_KIND_CURATOR: &str = "curator";
+        crate::metrics::record_autonomy_hook(HOOK_KIND_CURATOR, false);
+    }
 
     Ok(report)
 }

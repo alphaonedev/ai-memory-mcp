@@ -506,9 +506,13 @@ async fn create_memory_write(
                     .into_response();
             }
         };
+    let tier_label = body.tier.as_str();
     let response =
         create_memory_write_admitted(app.clone(), headers, body, agent_id, metadata, capability)
             .await;
+    // #10830 (SRE-P1-2) — wire `ai_memory_store_total{tier,result}` across
+    // both SQLite and PostgreSQL HTTP create paths.
+    crate::metrics::record_store(tier_label, response.status().is_success());
     if response.status().is_success() {
         guard_probe.disarm();
         if let Some(snap) =

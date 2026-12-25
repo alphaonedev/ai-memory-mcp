@@ -357,7 +357,9 @@ pub use connection::open_armed;
 // #1580 — read-only connection opener for the HTTP WAL read-pool.
 pub use connection::open_read_only;
 // #3411 / #3434 — missing-path refusal for advertised-read-only verbs.
-pub use connection::{MISSING_DATABASE_REFUSAL, open_existing_read_only};
+pub use connection::{
+    MISSING_DATABASE_REFUSAL, open_existing_read_only, open_staged_for_fts_integrity_check,
+};
 // v1.0.0 #2445 — the EGRESS + guard surface (see `schema_guard` module docs).
 pub use connection::{assert_schema_not_ahead, open_unmigrated, probe_schema_stamp};
 // v1.0.0 #3152 / #10141 — one write transaction for a multi-statement logical write.

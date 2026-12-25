@@ -390,12 +390,14 @@ pub fn update_with_archive_on_supersede(
                 archived_id: archived_id.clone(),
             }));
         }
-        // Step 2: insert the NEW row (#10397: drop caller version_vector, keep archived prior).
+        // Step 2: insert the NEW row (#10397: drop caller version_vector, keep archived prior;
+        // #10830 DATA-P1-1: refuse `(title, namespace)` collision with another live memory so
+        // renaming on supersede rolls back the archive instead of silently clobbering a sibling).
         insert_inner(
             conn,
             &new_mem,
             VvMode::LocalDerivedWithPrior(&existing.metadata),
-            InsertConflictArm::Merge,
+            InsertConflictArm::Refuse,
             None,
         )?;
 

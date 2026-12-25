@@ -1154,7 +1154,7 @@ impl ai_memory_sal::MemoryStoreGovernance for PostgresStore {
         payload: &serde_json::Value,
         capability: Option<&ai_memory_security::governance::capability::CapabilityToken>,
     ) -> StoreResult<ai_memory_core::models::GovernanceDecision> {
-        self.enforce_governance_action_inner(
+        self.enforce_governance_action_pool(
             action,
             namespace,
             agent_id,

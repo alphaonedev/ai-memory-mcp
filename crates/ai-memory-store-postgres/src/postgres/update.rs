@@ -63,12 +63,11 @@ impl PostgresStore {
                 Some(new_version) => return Ok(new_version),
                 None => {
                     // 0 rows: row vanished or version drifted.
-                    let observed: Option<(i64,)> =
-                        sqlx::query_as("SELECT version FROM memories WHERE id = $1")
-                            .bind(id)
-                            .fetch_optional(&self.pool)
-                            .await
-                            .map_err(|e| to_store_err("re-read version on conflict", e))?;
+                    let observed: Option<(i64,)> = sqlx::query_as(SQL_SELECT_MEMORY_VERSION_BY_ID)
+                        .bind(id)
+                        .fetch_optional(&self.pool)
+                        .await
+                        .map_err(|e| to_store_err("re-read version on conflict", e))?;
                     let Some((cur,)) = observed else {
                         return Err(StoreError::NotFound { id: id.to_string() });
                     };
@@ -137,33 +136,55 @@ impl PostgresStore {
     ) -> StoreResult<Option<i64>> {
         // Wave-2 B8 — inner CAS attempt of If-Match update (ERRORS-09).
         self.gate_record_stop().await?;
-        // #3152 — captured before the binds below move `patch` (Copy).
-        let lifecycle_target = patch.lifecycle_state;
-        // Pre-read the current version so a CONFLICT carries the
-        // observed-current value in the typed error; the UPDATE re-asserts
-        // that VERSION (the $11 bind) — it carries no ownership predicate.
-        // Ownership is held instead by the in-tx gate's row lock (#3953).
-        // #1451 (SEC, HIGH) — fetch the governance-relevant columns
-        // alongside `version` so the pre-write hook can evaluate the
-        // POST-MERGE row before the UPDATE (parity with the SQLite
-        // backend and the insert/supersede PG paths).
-        // #1725 — the prior-content archive + the in-place UPDATE run in
-        // ONE transaction so a version-conflict UPDATE (0 rows) rolls the
-        // archive snapshot back, leaving no orphan archived_memories row.
-        // `content` is fetched so the content-change detection matches the
-        // sqlite path byte-for-byte (a metadata-only patch must not
-        // archive).
         let mut tx = self
             .pool
             .begin()
             .await
             .map_err(|e| to_store_err("begin update tx", e))?;
+        let outcome = self
+            .update_with_expected_version_in_tx(&mut tx, ctx, id, patch, expected_version)
+            .await?;
+        match outcome {
+            Some(ver) => {
+                tx.commit()
+                    .await
+                    .map_err(|e| to_store_err("commit update tx", e))?;
+                Ok(Some(ver))
+            }
+            None => {
+                tx.rollback()
+                    .await
+                    .map_err(|e| to_store_err("rollback update tx", e))?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// #10830 (`DATA-P1-4`) — transaction-bound twin of
+    /// [`Self::update_with_expected_version_once`]. Allows callers such as
+    /// `undo_in_place_edit_inner` to fuse the in-place update and its
+    /// `signed_events` audit append into ONE atomic PostgreSQL transaction.
+    /// Returns `Ok(Some(after_version))` when updated (caller commits `tx`),
+    /// or `Ok(None)` when the version-guarded UPDATE matched 0 rows (caller
+    /// rolls back `tx`).
+    #[allow(clippy::too_many_lines)]
+    pub(super) async fn update_with_expected_version_in_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        ctx: &CallerContext,
+        id: &str,
+        patch: UpdatePatch,
+        expected_version: Option<i64>,
+    ) -> StoreResult<Option<i64>> {
+        self.gate_record_stop_on(&mut *tx).await?;
+        // #3152 — captured before the binds below move `patch` (Copy).
+        let lifecycle_target = patch.lifecycle_state;
         // #1628 — caller-owns write gate, mirroring the trait `update`
         // (#1412); admin paths skip via `ctx.bypass_visibility`. #3953 — on
         // the write tx, BEFORE the version pre-read: its `FOR UPDATE` holds
         // the row to commit, so no re-own can land between gate and UPDATE.
         Self::assert_caller_owns_for_mutation_on(
-            &mut *tx,
+            &mut **tx,
             ctx,
             id,
             "update",
@@ -180,7 +201,7 @@ impl PostgresStore {
              FROM memories WHERE id = $1 FOR UPDATE",
         )
         .bind(id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(|e| to_store_err("read memories row for update gate", e))?;
         let Some(row) = current_row else {
@@ -474,7 +495,7 @@ impl PostgresStore {
             .as_deref()
             .unwrap_or_else(|| metadata_agent_id_slot(&governed.metadata).unwrap_or_default());
         let upd_sealed =
-            seal_content_guarded(&mut *tx, upd_effective_content, upd_agent_id).await?;
+            seal_content_guarded(&mut **tx, upd_effective_content, upd_agent_id).await?;
         // When sealing, write the placeholder verbatim into `content`
         // (Some); when not sealing, bind None so the SQL COALESCE keeps the
         // patch-or-stored plaintext exactly as before.
@@ -487,16 +508,16 @@ impl PostgresStore {
 
         let pg_ra_rt = self.row_attest_runtime();
         let (ra_old_mem, ra_old_arch) = if pg_ra_rt.is_some() {
-            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            Self::mark_tx_row_attest_armed(tx).await?;
             let old_mem = row_attest_pg::read_pg_row_by_text_pk_in_tx(
-                &mut tx,
+                tx,
                 ai_memory_sal::row_attest::TABLE_MEMORIES,
                 &[id],
             )
             .await?;
             let old_arch = if content_changed {
                 row_attest_pg::read_pg_row_by_text_pk_in_tx(
-                    &mut tx,
+                    tx,
                     ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
                     &[id],
                 )
@@ -524,13 +545,13 @@ impl PostgresStore {
         if content_changed {
             sqlx::query(SQL_DELETE_ARCHIVED_MEMORY_BY_ID)
                 .bind(id)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await
                 .map_err(|e| to_store_err("clear prior archive record for this id", e))?;
             sqlx::query(SQL_ARCHIVE_SNAPSHOT_LIVE_ROW)
                 .bind(id)
                 .bind(ai_memory_core::models::field_names::ARCHIVE_REASON_IN_PLACE_EDIT)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await
                 .map_err(|e| to_store_err("archive prior content in_place_edit", e))?;
         }
@@ -658,19 +679,12 @@ impl PostgresStore {
         ))
         .bind(content_changed)
         .bind(clear_expires_at)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|e| to_store_err("update_with_expected_version", e))?
         .rows_affected();
 
         if rows_affected == 0 {
-            // #1641 — the caller (the retry wrapper) owns the
-            // drift-vs-vanished disposition. #1725 — rolling the tx back
-            // reverts the prior-content archive so a version-conflict (or
-            // a vanished row) leaves no orphan archived_memories snapshot.
-            tx.rollback()
-                .await
-                .map_err(|e| to_store_err("rollback update tx", e))?;
             return Ok(None);
         }
         // #3420 — land the substrate-ENTITLED attestation in the SAME
@@ -687,14 +701,14 @@ impl PostgresStore {
                  attest_level/write_signature are the substrate-entitled pair for the \
                  post-update signed envelope, not the caller-supplied or stale ones (#3420)"
             );
-            pg_apply_entitled_attestation_in_tx(&mut tx, id, &attest_entitled).await?;
+            pg_apply_entitled_attestation_in_tx(tx, id, &attest_entitled).await?;
         }
         // APPEND-ONLY-SANCTIONED (#1823 G6) — COW SUPERSEDE: the in-place
         // content UPDATE (same id) is the path-a supersede; prior content
         // lives in the in_place_edit archive snapshot above, never in the
         // leaf. Append ONE identity-only SUPERSEDE leaf in this tx.
         pg_emit_revision_leaf_if_enabled(
-            &mut tx,
+            tx,
             id,
             ai_memory_security::revisions::RecordKind::Supersede,
             Some(current),
@@ -710,11 +724,11 @@ impl PostgresStore {
         #[cfg(any(test, feature = "test-support"))]
         crate::durability::test_in_tx_fault::patched_before_lifecycle(id);
         let transitioned =
-            lifecycle_tx_3152::apply_lifecycle_patch_in_tx(&mut tx, id, lifecycle_target).await?;
+            lifecycle_tx_3152::apply_lifecycle_patch_in_tx(tx, id, lifecycle_target).await?;
         if let Some(ref rt) = pg_ra_rt {
             if content_changed
                 && let Some(new_arch) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
-                    &mut tx,
+                    tx,
                     ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
                     &[id],
                 )
@@ -722,7 +736,7 @@ impl PostgresStore {
             {
                 Self::attest_pg_row_upsert_in_tx(
                     rt,
-                    &mut tx,
+                    tx,
                     ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
                     ra_old_arch.as_deref(),
                     &new_arch,
@@ -730,7 +744,7 @@ impl PostgresStore {
                 .await?;
             }
             if let Some(new_mem) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
-                &mut tx,
+                tx,
                 ai_memory_sal::row_attest::TABLE_MEMORIES,
                 &[id],
             )
@@ -738,7 +752,7 @@ impl PostgresStore {
             {
                 Self::attest_pg_row_upsert_in_tx(
                     rt,
-                    &mut tx,
+                    tx,
                     ai_memory_sal::row_attest::TABLE_MEMORIES,
                     ra_old_mem.as_deref(),
                     &new_mem,
@@ -746,9 +760,6 @@ impl PostgresStore {
                 .await?;
             }
         }
-        tx.commit()
-            .await
-            .map_err(|e| to_store_err("commit update tx", e))?;
         Ok(Some(new_version + i64::from(transitioned)))
     }
 }

@@ -4954,7 +4954,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "crates/ai-memory-security/src/metrics.rs",
         "HANDLE",
-        "type=0b452c42 crates/ai-memory-security/src::metrics::Metrics=6701dc59",
+        "type=0b452c42 crates/ai-memory-security/src::metrics::Metrics=0a8d2a18",
         r#"Foreign { root: "prometheus", name: "HistogramVec" }"#,
         "the prometheus Metrics handle; its vectors are updated through their own API, never held",
     ),

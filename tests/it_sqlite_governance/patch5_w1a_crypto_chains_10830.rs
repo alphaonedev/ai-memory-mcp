@@ -213,7 +213,7 @@ fn s3_p0_2_signature_failure_and_bad_since_fail_closed() {
     let mut cli2 = CliOutput::from_std(&mut o2, &mut e2);
     let neg_args = VerifySignedEventsChainArgs {
         since: -5,
-        format: "json".to_string(),
+        format: ai_memory::cli::verify_signed_events::VerifyOutputFormat::Json,
         ..Default::default()
     };
     let neg_err = ai_memory::cli::verify_signed_events::run(&path, &neg_args, None, &mut cli2)
@@ -225,7 +225,7 @@ fn s3_p0_2_signature_failure_and_bad_since_fail_closed() {
 
     let missing_args = VerifySignedEventsChainArgs {
         since: 99,
-        format: "json".to_string(),
+        format: ai_memory::cli::verify_signed_events::VerifyOutputFormat::Json,
         ..Default::default()
     };
     let missing_err =

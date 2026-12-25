@@ -20,22 +20,21 @@ pub fn run_gc(
     let db_path = crate::cli::backup::refuse_pg_store(db_path, "gc", out)?;
     let db_path = db_path.as_path();
     let conn = db::open(db_path)?;
-    // v0.9.0 P0-1 (#1869) — fold-before-gc: apply pending recall-access
-    // TTL extensions from the `recall_observations` ledger BEFORE
-    // eviction is evaluated. This is also the ONLY fold trigger in
-    // CLI-only (no-daemon) topologies, where counts otherwise stay
-    // frozen between manual `gc` runs (documented deferral).
+    // #10830 (STD1-P1-6) — fold-before-gc fails closed: refuse to run eviction
+    // if folding pending recall-access TTL extensions fails.
     let resolved_ttl = app_config.effective_ttl();
-    if let Err(e) = db::fold_recall_accesses(
+    db::fold_recall_accesses(
         &conn,
         resolved_ttl.short_extend_secs,
         resolved_ttl.mid_extend_secs,
-    ) {
-        writeln!(
+    )
+    .map_err(|e| {
+        let _ = writeln!(
             out.stderr,
-            "ai-memory: recall-access fold failed (pre-gc): {e}"
-        )?;
-    }
+            "ai-memory: recall-access fold failed (pre-gc); skipping eviction: {e}"
+        );
+        e
+    })?;
     let count = db::gc(&conn, app_config.effective_archive_on_gc())?;
     // #2064 — erasure cold-tier sweep (no-op when disabled). This is the
     // bundling trigger for CLI-only (no-daemon) topologies, mirroring the

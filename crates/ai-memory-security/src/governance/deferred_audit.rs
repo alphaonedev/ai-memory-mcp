@@ -74,6 +74,7 @@
 mod journal;
 mod queue;
 mod sink;
+mod sink_retry;
 mod spool_fs;
 mod types;
 
@@ -337,6 +338,14 @@ pub fn deferred_audit_journal_path(db_path: &Path) -> PathBuf {
     let mut s = db_path.as_os_str().to_os_string();
     s.push(DEFERRED_AUDIT_JOURNAL_SUFFIX);
     PathBuf::from(s)
+}
+
+/// Resolve the crash-spool directory path that sits beside the db file
+/// (`<db>.deferred-audit.journal.spool`). Shared by deferred-audit recovery
+/// and SQLite DR restore (`#10830` `DR-P1-2`).
+#[must_use]
+pub fn deferred_audit_spool_path(db_path: &Path) -> PathBuf {
+    spool_fs::journal_spool_dir(&deferred_audit_journal_path(db_path))
 }
 
 /// v0.8.0 PE-4 (#1732) — crash-durable variant of

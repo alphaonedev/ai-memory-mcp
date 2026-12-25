@@ -355,12 +355,40 @@ impl PostgresStore {
             expires_at: format_optional_expires_at(snap_expires_at),
             lifecycle_state: None,
         };
-        let after_version = self
-            .update_with_expected_version(ctx, id, patch, Some(live_version))
-            .await?;
+        // #10830 (DATA-P1-4) — fuse the in-place update AND the
+        // `memory.undo_in_place_edit` signed_events append into ONE atomic
+        // transaction so a crash or audit-chain append failure rolls back
+        // the revert rather than leaving an unaudited destructive content
+        // restore.
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("undo: begin atomic tx", e))?;
+        let Some(after_version) = self
+            .update_with_expected_version_in_tx(&mut tx, ctx, id, patch, Some(live_version))
+            .await?
+        else {
+            tx.rollback()
+                .await
+                .map_err(|e| to_store_err("undo: rollback on conflict", e))?;
+            let observed: Option<(i64,)> = sqlx::query_as(SQL_SELECT_MEMORY_VERSION_BY_ID)
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| to_store_err("undo: re-read version on conflict", e))?;
+            let Some((cur,)) = observed else {
+                return Err(StoreError::NotFound { id: id.to_string() });
+            };
+            return Err(StoreError::IntegrityFailed {
+                detail: format!(
+                    "VersionConflict: memory {id} expected_version={live_version} but stored version={cur}"
+                ),
+            });
+        };
 
-        // Append the destructive-update audit row, mirroring the postgres
-        // reclassify signed-event idiom.
+        // Append the destructive-update audit row in the SAME transaction,
+        // mirroring the postgres reclassify signed-event idiom.
         let now = chrono::Utc::now();
         let ph = ai_memory_security::signed_events::payload_hash(
             format!("memory.undo_in_place_edit|{id}|{live_version}|{after_version}").as_bytes(),
@@ -375,11 +403,6 @@ impl PostgresStore {
             // v73 (#1822, G5a): no triggering cause bound on this path yet.
             None,
         );
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| to_store_err("undo: begin audit tx", e))?;
         let anchor = pg_append_signed_event_with_chain_in_tx(
             &mut tx,
             PgSignedEventInsert {
@@ -400,7 +423,7 @@ impl PostgresStore {
         .map_err(|e| to_store_err("undo: append signed_event", e))?;
         crate::postgres::pg_commit_and_emit(tx, anchor)
             .await
-            .map_err(|e| to_store_err("undo: commit audit tx", e))?;
+            .map_err(|e| to_store_err("undo: commit atomic tx", e))?;
 
         Ok(ai_memory_sal::UndoOutcome {
             applied: true,

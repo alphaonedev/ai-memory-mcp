@@ -56,26 +56,39 @@ impl PostgresStore {
             .execute(&self.pool)
             .await;
         }
-        let rows: Vec<(i64, i32, String, String, String)> = sqlx::query_as(
-            "SELECT id, attempt_count, source_id, target_id, relation \
-             FROM kg_projection_outbox \
-             WHERE projected_at IS NULL AND attempt_count < $1 \
-             ORDER BY created_at \
-             LIMIT $2",
-        )
-        .bind(Self::MAX_AGE_PROJECTION_ATTEMPTS)
-        .bind(batch)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| to_store_err("select kg_projection_outbox pending", e))?;
-
+        // #10830 (DATA-P1-2) — claim each pending row inside its own
+        // transaction using `FOR UPDATE SKIP LOCKED` so concurrent multi-replica
+        // drainers never race on or double-project the same outbox row. Track
+        // `attempted_ids` across iterations so a failing row is retried once per
+        // pass rather than burning all `MAX_AGE_PROJECTION_ATTEMPTS` in one call.
+        let max_rows = usize::try_from(batch.max(0)).unwrap_or(0);
+        let mut attempted_ids: Vec<i64> = Vec::with_capacity(max_rows.min(256));
         let mut projected = 0usize;
-        for (id, attempt_count, source_id, target_id, relation) in rows {
+        for _ in 0..max_rows {
             let mut tx = self
                 .pool
                 .begin()
                 .await
                 .map_err(|e| to_store_err("begin kg_projection drain tx", e))?;
+            let claimed: Option<(i64, i32, String, String, String)> = sqlx::query_as(
+                "SELECT id, attempt_count, source_id, target_id, relation \
+                 FROM kg_projection_outbox \
+                 WHERE projected_at IS NULL AND attempt_count < $1 \
+                   AND NOT (id = ANY($2::bigint[])) \
+                 ORDER BY created_at, id \
+                 LIMIT 1 \
+                 FOR UPDATE SKIP LOCKED",
+            )
+            .bind(Self::MAX_AGE_PROJECTION_ATTEMPTS)
+            .bind(&attempted_ids)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("select kg_projection_outbox pending", e))?;
+            let Some((id, attempt_count, source_id, target_id, relation)) = claimed else {
+                let _ = tx.rollback().await;
+                break;
+            };
+            attempted_ids.push(id);
             // #1783 (5-agent vote 4d3ea1c5) — existence guard. The
             // relational `memory_links` row is the source of truth. If the
             // link was hard-deleted (its memory cascade-reaped it) between
@@ -218,6 +231,21 @@ impl PostgresStore {
             }
         }
 
+        // #10830 (PERF-P1-5) — bounded pruning of old completed and stale
+        // quarantined rows so `kg_projection_outbox` cannot grow unboundedly
+        // over multi-week runs. Best-effort: never aborts the drain pass.
+        if let Err(e) = self
+            .prune_kg_projection_outbox(
+                KG_OUTBOX_PROJECTED_RETENTION_DAYS,
+                KG_OUTBOX_QUARANTINED_RETENTION_DAYS,
+                KG_OUTBOX_PRUNE_BATCH,
+            )
+            .await
+        {
+            const M_KG_PRUNE: &str = "kg_projection_outbox: bounded prune failed (non-fatal)";
+            tracing::warn!(target: TRACE_TARGET_KG, err = %e, "{M_KG_PRUNE}");
+        }
+
         // Refresh the pending-depth gauge so operators see relational↔graph
         // drift even between failures. Best-effort: a count failure must not
         // abort the drain pass.
@@ -233,6 +261,52 @@ impl PostgresStore {
         }
 
         Ok(projected)
+    }
+
+    /// #10830 (`PERF-P1-5`) — bounded prune of `kg_projection_outbox`.
+    ///
+    /// Deletes at most `limit` rows per call that are either:
+    /// - completed (`projected_at IS NOT NULL`) older than `projected_retention_days`, or
+    /// - quarantined (`projected_at IS NULL AND attempt_count >= MAX_AGE_PROJECTION_ATTEMPTS`)
+    ///   older than `quarantined_retention_days`.
+    ///
+    /// Non-positive `limit` is a clean no-op (`Ok(0)`). Gated on `gate_record_stop`.
+    pub async fn prune_kg_projection_outbox(
+        &self,
+        projected_retention_days: i32,
+        quarantined_retention_days: i32,
+        limit: i64,
+    ) -> StoreResult<u64> {
+        const KG_OUTBOX_MAX_RETENTION_DAYS: i32 = 36_500;
+        self.gate_record_stop().await?;
+        if limit <= 0 {
+            return Ok(0);
+        }
+        let proj_days = projected_retention_days.clamp(0, KG_OUTBOX_MAX_RETENTION_DAYS);
+        let quar_days = quarantined_retention_days.clamp(0, KG_OUTBOX_MAX_RETENTION_DAYS);
+        let deleted = sqlx::query(
+            "DELETE FROM kg_projection_outbox \
+             WHERE id IN ( \
+                 SELECT id FROM kg_projection_outbox \
+                 WHERE (projected_at IS NOT NULL \
+                        AND projected_at < now() - make_interval(days => $1)) \
+                    OR (projected_at IS NULL \
+                        AND attempt_count >= $2 \
+                        AND created_at < now() - make_interval(days => $3)) \
+                 ORDER BY id \
+                 LIMIT $4 \
+                 FOR UPDATE SKIP LOCKED \
+             )",
+        )
+        .bind(proj_days)
+        .bind(Self::MAX_AGE_PROJECTION_ATTEMPTS)
+        .bind(quar_days)
+        .bind(limit)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| to_store_err("prune kg_projection_outbox", e))?
+        .rows_affected();
+        Ok(deleted)
     }
 
     /// #1783 (5-agent vote 4d3ea1c5) — best-effort AGE unprojection for

@@ -320,13 +320,21 @@ impl SequenceRetry {
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     ) -> Result<(), sqlx::Error> {
         self.losses = self.losses.saturating_add(1);
+        let chain_label = self.chain.table();
+        let prom = ai_memory_security::metrics::registry();
         if self.losses >= CHAIN_APPEND_MAX_ATTEMPTS {
+            prom.chain_append_exhausted_total
+                .with_label_values(&[chain_label])
+                .inc();
             return Err(sqlx::Error::Protocol(exhausted_detail(
                 self.chain,
                 self.losses,
             )));
         }
         CHAIN_APPEND_RETRIES_TOTAL.fetch_add(1, Ordering::Relaxed);
+        prom.chain_append_retries_total
+            .with_label_values(&[chain_label])
+            .inc();
         let backoff_ms = if self.losses <= CHAIN_APPEND_ESCALATE_AFTER_LOSSES {
             retry_backoff_ms(super::tx_retry::jitter_seed())
         } else {
@@ -335,7 +343,7 @@ impl SequenceRetry {
         let escalating = self.losses >= CHAIN_APPEND_ESCALATE_AFTER_LOSSES && !self.advisory_locked;
         tracing::warn!(
             target: TRACE_TARGET,
-            table = self.chain.table(),
+            table = chain_label,
             index = self.chain.sequence_index(),
             sqlstate = SQLSTATE_UNIQUE_VIOLATION,
             attempt = self.losses,
@@ -350,11 +358,14 @@ impl SequenceRetry {
         if escalating {
             sqlx::query(SQL_ACQUIRE_CHAIN_ADVISORY_LOCK)
                 .bind(CHAIN_ADVISORY_LOCK_NS)
-                .bind(self.chain.table())
+                .bind(chain_label)
                 .execute(&mut **tx)
                 .await?;
             self.advisory_locked = true;
             CHAIN_APPEND_LOCK_ESCALATIONS_TOTAL.fetch_add(1, Ordering::Relaxed);
+            prom.chain_append_lock_escalations_total
+                .with_label_values(&[chain_label])
+                .inc();
         }
         Ok(())
     }

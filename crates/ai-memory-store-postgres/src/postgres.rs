@@ -908,6 +908,11 @@ pub struct PostgresStore {
     /// posture (eliminates `SHOW`/`current_setting` round-trip per write).
     write_durability_cache:
         std::sync::Arc<tokio::sync::OnceCell<ai_memory_core::write_receipt::WriteDurability>>,
+    /// `#10830` (`SRE-P1-2`) — owns the strong handle for the weak `PgPoolCollector`
+    /// observer registered with `RuntimeContext::global()`. Dropped automatically
+    /// when the last clone of this `PostgresStore` drops (zero pool leak).
+    _pg_pool_observer:
+        Option<std::sync::Arc<ai_memory_security::runtime_context::PgPoolObserverFn>>,
     /// `S3-P0-4` / `#10830` — per-store in-memory signing runtime populated
     /// once PostgreSQL `row_attestations` is armed, shared across `Clone`s.
     row_attest_runtime:

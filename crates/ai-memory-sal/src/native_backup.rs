@@ -422,18 +422,17 @@ fn hex_digest(h: Sha256) -> String {
     hex::encode(h.finalize())
 }
 
-/// Verify a PostgreSQL backup: manifest size, shape, domain, the signature
-/// against `anchor`, backend, layout, data-file length, segment tiling,
-/// every per-table digest and the whole-file digest, in that order. Nothing
-/// is written anywhere. Blocking: reads the whole data file.
+/// Verify a PostgreSQL backup manifest's size, shape, domain, Ed25519
+/// signature against `anchor`, backend, and layout version WITHOUT reading
+/// the `.pgdata` file. Shared by [`verify_pg_backup`] and PostgreSQL backup
+/// rotation (`--keep`, `#10830` `SRE-P1-5`).
 ///
 /// # Errors
 /// The first [`NativeBackupError`] found, in the order above.
-pub fn verify_pg_backup(
+pub fn verify_pg_manifest(
     manifest_bytes: &[u8],
-    mut data: std::fs::File,
     anchor: &VerifyingKey,
-) -> Result<VerifiedPgBackup, NativeBackupError> {
+) -> Result<NativeDumpBody, NativeBackupError> {
     let len = u64::try_from(manifest_bytes.len()).unwrap_or(u64::MAX);
     if len > PG_BACKUP_MAX_MANIFEST_BYTES {
         return Err(NativeBackupError::ManifestTooLarge { len });
@@ -484,6 +483,22 @@ pub fn verify_pg_backup(
             version: body.layout_version,
         });
     }
+    Ok(body)
+}
+
+/// Verify a PostgreSQL backup: manifest size, shape, domain, the signature
+/// against `anchor`, backend, layout, data-file length, segment tiling,
+/// every per-table digest and the whole-file digest, in that order. Nothing
+/// is written anywhere. Blocking: reads the whole data file.
+///
+/// # Errors
+/// The first [`NativeBackupError`] found, in the order above.
+pub fn verify_pg_backup(
+    manifest_bytes: &[u8],
+    mut data: std::fs::File,
+    anchor: &VerifyingKey,
+) -> Result<VerifiedPgBackup, NativeBackupError> {
+    let body = verify_pg_manifest(manifest_bytes, anchor)?;
     let actual = data
         .metadata()
         .map_err(|e| io_err("reading the data file length", &e))?
@@ -563,8 +578,113 @@ pub fn read_manifest_capped(path: &std::path::Path) -> Result<Vec<u8>, NativeBac
     Ok(out)
 }
 
+/// An unpublished owner-only (mode 0600 on Unix) backup artifact staged inside
+/// a private sibling directory via [`ai_memory_security::models::fs_durability::NoFollowStage`]
+/// (`#10830` `DR-P1-1`).
+///
+/// Dropping this handle before [`Self::sync_and_publish`] automatically removes
+/// the private staging file and directory without ever exposing a partial or
+/// empty file at the destination name.
+pub struct StagedPrivateFile {
+    stage: ai_memory_security::models::fs_durability::NoFollowStage,
+    dest: std::path::PathBuf,
+}
+
+impl StagedPrivateFile {
+    /// Clone the underlying open file descriptor so an async dumper such as
+    /// `MemoryStore::native_backup` can stream bytes into the staged file while
+    /// this wrapper retains ownership of the unpublished staging directory.
+    ///
+    /// # Errors
+    /// [`NativeBackupError::Io`] if duplicating the descriptor fails.
+    pub fn clone_file(&self) -> Result<std::fs::File, NativeBackupError> {
+        self.stage
+            .file()
+            .try_clone()
+            .map_err(|e| NativeBackupError::Io {
+                context: "cloning staged artifact handle".to_string(),
+                detail: e.to_string(),
+            })
+    }
+
+    /// Write `bytes` into the staged artifact file.
+    ///
+    /// # Errors
+    /// [`NativeBackupError::Io`] on write failure.
+    pub fn write_all(&mut self, bytes: &[u8]) -> Result<(), NativeBackupError> {
+        self.stage
+            .write_all(bytes)
+            .map_err(|e| NativeBackupError::Io {
+                context: "writing staged artifact".to_string(),
+                detail: format!("{e:#}"),
+            })
+    }
+
+    /// Fsync the staged file through its handle, then atomically publish it at
+    /// the destination name (refusing any existing file or planted symlink) and
+    /// verify directory-fsync durability (`#8950` / `#10214` / `DR-P1-1`).
+    ///
+    /// If `publish()` succeeded but `require_durable()` fails, removes the
+    /// newly published destination file best-effort before returning `Err`.
+    ///
+    /// # Errors
+    /// [`NativeBackupError::Io`] if fsync, publish, or directory fsync fails.
+    pub fn sync_and_publish(self) -> Result<std::fs::File, NativeBackupError> {
+        let Self { stage, dest } = self;
+        stage.sync_file().map_err(|e| NativeBackupError::Io {
+            context: "fsyncing staged artifact".to_string(),
+            detail: format!("{e:#}"),
+        })?;
+        let (file, durability) = stage.publish().map_err(|e| NativeBackupError::Io {
+            context: "publishing staged artifact".to_string(),
+            detail: format!("{e:#}"),
+        })?;
+        if let Err(e) = crate::sal_snapshot_file::require_durable(durability) {
+            drop(file);
+            let _ = std::fs::remove_file(&dest);
+            return Err(NativeBackupError::Io {
+                context: "confirming published artifact durability".to_string(),
+                detail: format!("{e:#}"),
+            });
+        }
+        Ok(file)
+    }
+}
+
+/// Refuse `path` if any file, directory, or symlink (including a dangling
+/// symlink) already occupies it (`#8950` / `DR-P1-1`).
+///
+/// # Errors
+/// [`NativeBackupError::Io`] if `path` is occupied or cannot be inspected.
+pub fn refuse_occupied_artifact(path: &std::path::Path) -> Result<(), NativeBackupError> {
+    ai_memory_security::models::fs_durability::refuse_occupied(path, "backup artifact").map_err(
+        |e| NativeBackupError::Io {
+            context: "checking artifact destination".to_string(),
+            detail: format!("{e:#}"),
+        },
+    )
+}
+
+/// Stage a new owner-only (mode 0600 on Unix) artifact file in a private
+/// sibling directory without publishing it at `path` yet (`#10830` `DR-P1-1`).
+/// Refuses any existing entry or planted symlink at `path` up front.
+///
+/// # Errors
+/// [`NativeBackupError::Io`] when `path` is occupied or staging fails.
+pub fn stage_private_file(path: &std::path::Path) -> Result<StagedPrivateFile, NativeBackupError> {
+    let stage = ai_memory_security::models::fs_durability::stage_beside(path, "backup artifact")
+        .map_err(|e| NativeBackupError::Io {
+            context: "staging an artifact file".to_string(),
+            detail: format!("{e:#}"),
+        })?;
+    Ok(StagedPrivateFile {
+        stage,
+        dest: path.to_path_buf(),
+    })
+}
+
 /// Create a new artifact file readable and writable by the owner only (mode
-/// 0600 on Unix) via the `#8950` no-follow funnel (`snapshot_file::stage_beside`
+/// 0600 on Unix) via the `#8950` no-follow funnel (`stage_beside` + `sync_file`
 /// + `publish`). Refuses any existing path or planted symlink without following
 /// or replacing it.
 ///
@@ -572,18 +692,7 @@ pub fn read_manifest_capped(path: &std::path::Path) -> Result<Vec<u8>, NativeBac
 /// [`NativeBackupError::Io`] when the file exists, is a symlink, or cannot be
 /// created.
 pub fn create_private_file(path: &std::path::Path) -> Result<std::fs::File, NativeBackupError> {
-    let (file, durability) =
-        ai_memory_security::models::fs_durability::stage_beside(path, "backup artifact")
-            .and_then(ai_memory_security::models::fs_durability::NoFollowStage::publish)
-            .map_err(|e| NativeBackupError::Io {
-                context: "creating an artifact file".to_string(),
-                detail: format!("{e:#}"),
-            })?;
-    crate::sal_snapshot_file::require_durable(durability).map_err(|e| NativeBackupError::Io {
-        context: "creating an artifact file".to_string(),
-        detail: format!("{e:#}"),
-    })?;
-    Ok(file)
+    stage_private_file(path)?.sync_and_publish()
 }
 
 #[cfg(test)]

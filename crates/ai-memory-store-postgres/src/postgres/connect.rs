@@ -95,6 +95,7 @@ impl PostgresStore {
             age_session_ready: true,
             age_graph_ensured: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             write_durability_cache: std::sync::Arc::new(tokio::sync::OnceCell::new()),
+            _pg_pool_observer: None,
             row_attest_runtime: std::sync::Arc::new(std::sync::RwLock::new(None)),
         })
     }
@@ -726,6 +727,18 @@ impl PostgresStore {
             // We hold the bootstrap advisory lock at the outer scope, so
             // call the lock-free body `migrate_locked()` here to avoid a
             // second acquire-from-different-session that would deadlock.
+            let pg_pool_observer: std::sync::Arc<
+                ai_memory_security::runtime_context::PgPoolObserverFn,
+            > = {
+                let pool_obs = pool.clone();
+                std::sync::Arc::new(move || ai_memory_security::runtime_context::PgPoolSnapshot {
+                    total: pool_obs.size(),
+                    idle: pool_obs.num_idle(),
+                    max_connections: pool_obs.options().get_max_connections(),
+                })
+            };
+            ai_memory_security::runtime_context::RuntimeContext::global()
+                .register_pg_pool_observer(&pg_pool_observer);
             let store = Self {
                 pool,
                 kg_backend,
@@ -746,6 +759,7 @@ impl PostgresStore {
                     std::sync::atomic::AtomicBool::new(age_graph_ready),
                 ),
                 write_durability_cache: std::sync::Arc::new(tokio::sync::OnceCell::new()),
+                _pg_pool_observer: Some(pg_pool_observer),
                 row_attest_runtime: std::sync::Arc::new(std::sync::RwLock::new(None)),
             };
             // v1.0.0 #2445 — the ladder is skipped under the operator hatch for

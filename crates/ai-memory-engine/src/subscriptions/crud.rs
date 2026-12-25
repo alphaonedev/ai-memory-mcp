@@ -37,7 +37,20 @@ pub fn insert(conn: &Connection, req: &NewSubscription<'_>) -> Result<String> {
         "INSERT INTO subscriptions (id, url, events, secret_hash, namespace_filter, agent_filter, created_by, created_at, event_types) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![id, req.url, events_csv, secret_hash, req.namespace_filter, req.agent_filter, req.created_by, now, event_types_json],
     )?;
+    refresh_active_subscriptions_gauge(conn);
     Ok(id)
+}
+
+/// #10830 (`SRE-P1-2`) — keep `ai_memory_subscriptions_active` live on every
+/// subscription create/delete.
+fn refresh_active_subscriptions_gauge(conn: &Connection) {
+    if let Ok(count) = conn.query_row("SELECT COUNT(*) FROM subscriptions", [], |r| {
+        r.get::<_, i64>(0)
+    }) {
+        crate::metrics::registry()
+            .subscriptions_active_gauge
+            .set(count);
+    }
 }
 
 /// Delete a subscription by id, optionally scoped to its owner.
@@ -62,6 +75,9 @@ pub fn delete(conn: &Connection, id: &str, caller_agent_id: Option<&str>) -> Res
     } else {
         conn.execute("DELETE FROM subscriptions WHERE id = ?1", params![id])?
     };
+    if n > 0 {
+        refresh_active_subscriptions_gauge(conn);
+    }
     Ok(n > 0)
 }
 

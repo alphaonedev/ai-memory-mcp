@@ -896,6 +896,29 @@ fn open_existing_guarded(path: &Path, access: ExistingAccess) -> Result<Connecti
     Ok(conn)
 }
 
+/// #10830 (`DR-P1-4`) — open a private staged SQLite snapshot for
+/// [`crate::storage::fts_integrity_check`] (`INSERT INTO memories_fts(memories_fts)
+/// VALUES('integrity-check')`) WITHOUT `SQLITE_OPEN_CREATE`, WITHOUT writer
+/// pragmas (`journal_mode = WAL`), and WITHOUT schema-behind refusal so older
+/// valid backups can still be restored byte-identically while corrupted FTS5
+/// shadow tables are refused before publishing.
+///
+/// # Errors
+/// Propagates open, SQLCipher key, or valid-time registration failures.
+pub fn open_staged_for_fts_integrity_check(path: &Path) -> Result<Connection> {
+    use rusqlite::OpenFlags;
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = open_keyed(
+        path,
+        flags,
+        "failed to open staged SQLite snapshot for FTS5 integrity check",
+    )?;
+    conn.busy_timeout(EXISTING_APPEND_BUSY_TIMEOUT)?;
+    Ok(conn)
+}
+
 /// #9175 — the ONE raw open behind [`open_read_only`] and
 /// [`open_existing_unmigrated`]: open `path` with `flags` (these callers never
 /// pass `SQLITE_OPEN_CREATE`), key it as the first operation, and register

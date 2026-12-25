@@ -113,6 +113,13 @@ const SQL_LOCAL_CLEAR_STATEMENT_TIMEOUT: &str = "SET LOCAL statement_timeout = 0
 /// transaction (`DATA-P0-2` / `#10830`).
 const SQL_LOCAL_CLEAR_LOCK_TIMEOUT: &str = "SET LOCAL lock_timeout = 0";
 
+/// Override `default_transaction_read_only = on` (set by
+/// `PostgresStore::connect_unmigrated`) for the single atomic restore
+/// transaction (`DR-P1-3` / `#10830`) so a restore target is opened without
+/// running any migration on connect while the restore itself still writes
+/// atomically (or rolls back cleanly on refusal with zero mutations).
+const SQL_TX_READ_WRITE: &str = "SET TRANSACTION READ WRITE";
+
 /// Every column of every ordinary table, in `attnum` order (including
 /// `a.atttypmod` so parameterized types such as `vector(768)` preserve and
 /// validate their dimension across backup/restore, `DATA-P0-2` / `#10830`).
@@ -886,177 +893,199 @@ pub(super) async fn native_restore_pg(
         .begin()
         .await
         .map_err(|e| to_store_err("native restore: begin", e))?;
-    sqlx::query(SQL_LOCAL_CLEAR_STATEMENT_TIMEOUT)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| to_store_err("native restore: clear statement_timeout", e))?;
-    sqlx::query(SQL_LOCAL_CLEAR_LOCK_TIMEOUT)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| to_store_err("native restore: clear lock_timeout", e))?;
-
-    let store_schema = active_store_schema(&mut tx).await?;
-    let target_version = schema_version(&mut tx, &store_schema).await?;
-    if target_version != body.schema_version {
-        return Err(NativeBackupError::SchemaMismatch {
-            artifact: body.schema_version,
-            target: target_version,
-        }
-        .into());
-    }
-    check_catalog(&body, &read_catalog(&mut tx, &store_schema).await?)?;
-
-    if !body.tables.is_empty() {
-        let list: Vec<String> = body
-            .tables
-            .iter()
-            .map(|t| quote_qualified(&t.schema, &t.name))
-            .collect();
-        sqlx::query(&format!(
-            "LOCK TABLE {} IN ACCESS EXCLUSIVE MODE",
-            list.join(", ")
-        ))
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| to_store_err("native restore: lock tables", e))?;
-    }
-    // Re-read under the locks: no DDL can have slipped in between.
-    check_catalog(&body, &read_catalog(&mut tx, &store_schema).await?)?;
-
-    for seg in &body.tables {
-        let any: bool = sqlx::query_scalar(&format!(
-            "SELECT EXISTS (SELECT 1 FROM {})",
-            quote_qualified(&seg.schema, &seg.name)
-        ))
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| to_store_err("native restore: emptiness check", e))?;
-        if any {
-            return Err(NativeBackupError::TargetNotEmpty {
-                table: seg.qualified(),
-            }
-            .into());
-        }
-    }
-
-    let age_present: bool = sqlx::query_scalar(SQL_AGE_PRESENT)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| to_store_err("native restore: probe AGE catalog", e))?;
-    if age_present {
-        check_age_graph_empty(&mut tx).await?;
-    }
-    check_no_active_triggers_or_rules(&mut tx, &body).await?;
-
-    sqlx::query("SET LOCAL session_replication_role = replica")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| replica_role_err(e, "native restore: triggers off"))?;
-    let mut buf = vec![0_u8; PG_BACKUP_CHUNK_BYTES];
-    let mut rows_total = 0_u64;
-    for seg in &body.tables {
-        let stmt = format!(
-            "COPY {} ({}) FROM STDIN (FORMAT binary)",
-            quote_qualified(&seg.schema, &seg.name),
-            column_list(&seg.columns)
-        );
-        let mut copy = tx
-            .copy_in_raw(&stmt)
-            .await
-            .map_err(|e| to_store_err(COPY_IN_CONTEXT, e))?;
-        if let Err(e) = feed_segment(&mut copy, &mut file, seg, &mut buf).await {
-            if let Err(abort) = copy.abort("ai-memory native restore refused").await {
-                tracing::warn!(error = %abort, "native restore: copy abort after refusal");
-            }
-            return Err(e);
-        }
-        let loaded = copy
-            .finish()
-            .await
-            .map_err(|e| to_store_err(COPY_IN_CONTEXT, e))?;
-        if loaded != seg.rows {
-            return Err(NativeBackupError::RowCountMismatch {
-                table: seg.qualified(),
-                expected: seg.rows,
-                actual: loaded,
-            }
-            .into());
-        }
-        rows_total = rows_total.saturating_add(loaded);
-    }
-
-    for s in &body.sequences {
-        sqlx::query("SELECT setval($1::regclass, $2, $3)")
-            .bind(quote_qualified(&s.schema, &s.name))
-            .bind(s.last_value)
-            .bind(s.is_called)
+    let result: StoreResult<NativeRestoreReport> = async {
+        sqlx::query(SQL_TX_READ_WRITE)
             .execute(&mut *tx)
             .await
-            .map_err(|e| to_store_err("native restore: set sequence", e))?;
-    }
-
-    let has = |t: (&str, &str)| body.tables.iter().any(|s| s.schema == t.0 && s.name == t.1);
-    let leases_table = (store_schema.as_str(), LEASES_TABLE_NAME);
-    let memories_table = (store_schema.as_str(), MEMORIES_TABLE_NAME);
-    let links_table = (store_schema.as_str(), LINKS_TABLE_NAME);
-
-    let leases_clamped = if has(leases_table) {
-        let leases_target = quote_qualified(&store_schema, LEASES_TABLE_NAME);
-        sqlx::query(&format!(
-            "UPDATE {leases_target} \
-             SET expires_at = extract(epoch FROM clock_timestamp())::bigint \
-             WHERE expires_at > extract(epoch FROM clock_timestamp())::bigint"
-        ))
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| to_store_err("native restore: clamp leases", e))?
-        .rows_affected()
-    } else {
-        0
-    };
-
-    sqlx::query("SET LOCAL session_replication_role = origin")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| to_store_err("native restore: triggers on", e))?;
-
-    if has(memories_table) {
-        let counter_target = quote_qualified(&store_schema, SYNC_SEQ_COUNTER_TABLE);
-        let has_counter: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
-            .bind(&counter_target)
-            .fetch_one(&mut *tx)
+            .map_err(|e| to_store_err("native restore: set read write", e))?;
+        sqlx::query(SQL_LOCAL_CLEAR_STATEMENT_TIMEOUT)
+            .execute(&mut *tx)
             .await
-            .map_err(|e| to_store_err("native restore: probe sync_seq_counter", e))?;
-        if has_counter {
-            let memories_target = quote_qualified(&store_schema, MEMORIES_TABLE_NAME);
+            .map_err(|e| to_store_err("native restore: clear statement_timeout", e))?;
+        sqlx::query(SQL_LOCAL_CLEAR_LOCK_TIMEOUT)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("native restore: clear lock_timeout", e))?;
+
+        let store_schema = active_store_schema(&mut tx).await?;
+        let target_version = schema_version(&mut tx, &store_schema).await?;
+        if target_version != body.schema_version {
+            return Err(NativeBackupError::SchemaMismatch {
+                artifact: body.schema_version,
+                target: target_version,
+            }
+            .into());
+        }
+        check_catalog(&body, &read_catalog(&mut tx, &store_schema).await?)?;
+
+        if !body.tables.is_empty() {
+            let list: Vec<String> = body
+                .tables
+                .iter()
+                .map(|t| quote_qualified(&t.schema, &t.name))
+                .collect();
             sqlx::query(&format!(
-                "UPDATE {counter_target} \
-                 SET head = GREATEST(head, COALESCE((SELECT MAX(sync_seq) FROM {memories_target}), 0)), \
-                     epoch = replace(gen_random_uuid()::text, '-', '') \
-                 WHERE id = 1"
+                "LOCK TABLE {} IN ACCESS EXCLUSIVE MODE",
+                list.join(", ")
             ))
             .execute(&mut *tx)
             .await
-            .map_err(|e| to_store_err("native restore: reset sync_seq_counter", e))?;
+            .map_err(|e| to_store_err("native restore: lock tables", e))?;
+        }
+        // Re-read under the locks: no DDL can have slipped in between.
+        check_catalog(&body, &read_catalog(&mut tx, &store_schema).await?)?;
+
+        for seg in &body.tables {
+            let any: bool = sqlx::query_scalar(&format!(
+                "SELECT EXISTS (SELECT 1 FROM {})",
+                quote_qualified(&seg.schema, &seg.name)
+            ))
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("native restore: emptiness check", e))?;
+            if any {
+                return Err(NativeBackupError::TargetNotEmpty {
+                    table: seg.qualified(),
+                }
+                .into());
+            }
+        }
+
+        let age_present: bool = sqlx::query_scalar(SQL_AGE_PRESENT)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("native restore: probe AGE catalog", e))?;
+        if age_present {
+            check_age_graph_empty(&mut tx).await?;
+        }
+        check_no_active_triggers_or_rules(&mut tx, &body).await?;
+
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| replica_role_err(e, "native restore: triggers off"))?;
+        let mut buf = vec![0_u8; PG_BACKUP_CHUNK_BYTES];
+        let mut rows_total = 0_u64;
+        for seg in &body.tables {
+            let stmt = format!(
+                "COPY {} ({}) FROM STDIN (FORMAT binary)",
+                quote_qualified(&seg.schema, &seg.name),
+                column_list(&seg.columns)
+            );
+            let mut copy = tx
+                .copy_in_raw(&stmt)
+                .await
+                .map_err(|e| to_store_err(COPY_IN_CONTEXT, e))?;
+            if let Err(e) = feed_segment(&mut copy, &mut file, seg, &mut buf).await {
+                if let Err(abort) = copy.abort("ai-memory native restore refused").await {
+                    tracing::warn!(error = %abort, "native restore: copy abort after refusal");
+                }
+                return Err(e);
+            }
+            let loaded = copy
+                .finish()
+                .await
+                .map_err(|e| to_store_err(COPY_IN_CONTEXT, e))?;
+            if loaded != seg.rows {
+                return Err(NativeBackupError::RowCountMismatch {
+                    table: seg.qualified(),
+                    expected: seg.rows,
+                    actual: loaded,
+                }
+                .into());
+            }
+            rows_total = rows_total.saturating_add(loaded);
+        }
+
+        for s in &body.sequences {
+            sqlx::query("SELECT setval($1::regclass, $2, $3)")
+                .bind(quote_qualified(&s.schema, &s.name))
+                .bind(s.last_value)
+                .bind(s.is_called)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("native restore: set sequence", e))?;
+        }
+
+        let has = |t: (&str, &str)| body.tables.iter().any(|s| s.schema == t.0 && s.name == t.1);
+        let leases_table = (store_schema.as_str(), LEASES_TABLE_NAME);
+        let memories_table = (store_schema.as_str(), MEMORIES_TABLE_NAME);
+        let links_table = (store_schema.as_str(), LINKS_TABLE_NAME);
+
+        let leases_clamped = if has(leases_table) {
+            let leases_target = quote_qualified(&store_schema, LEASES_TABLE_NAME);
+            sqlx::query(&format!(
+                "UPDATE {leases_target} \
+                 SET expires_at = extract(epoch FROM clock_timestamp())::bigint \
+                 WHERE expires_at > extract(epoch FROM clock_timestamp())::bigint"
+            ))
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("native restore: clamp leases", e))?
+            .rows_affected()
+        } else {
+            0
+        };
+
+        sqlx::query("SET LOCAL session_replication_role = origin")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("native restore: triggers on", e))?;
+
+        if has(memories_table) {
+            let counter_target = quote_qualified(&store_schema, SYNC_SEQ_COUNTER_TABLE);
+            let has_counter: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+                .bind(&counter_target)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("native restore: probe sync_seq_counter", e))?;
+            if has_counter {
+                let memories_target = quote_qualified(&store_schema, MEMORIES_TABLE_NAME);
+                sqlx::query(&format!(
+                    "UPDATE {counter_target} \
+                     SET head = GREATEST(head, COALESCE((SELECT MAX(sync_seq) FROM {memories_target}), 0)), \
+                         epoch = replace(gen_random_uuid()::text, '-', '') \
+                     WHERE id = 1"
+                ))
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("native restore: reset sync_seq_counter", e))?;
+            }
+        }
+
+        let age_edges_projected = if age_present && has(links_table) {
+            reproject_links(&mut tx, &store_schema).await?
+        } else {
+            0
+        };
+
+        Ok(NativeRestoreReport {
+            tables: u64::try_from(body.tables.len()).unwrap_or(u64::MAX),
+            rows: rows_total,
+            sequences: u64::try_from(body.sequences.len()).unwrap_or(u64::MAX),
+            leases_clamped,
+            age_edges_projected,
+        })
+    }
+    .await;
+
+    match result {
+        Ok(report) => {
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("native restore: commit", e))?;
+            Ok(report)
+        }
+        Err(err) => {
+            // Explicitly roll back before returning so ACCESS EXCLUSIVE table
+            // locks are released immediately rather than waiting on sqlx's lazy
+            // connection-drop rollback (#10830 DR-P1-3).
+            if let Err(rb) = tx.rollback().await {
+                tracing::warn!(error = %rb, "native restore: explicit rollback failed");
+            }
+            Err(err)
         }
     }
-
-    let age_edges_projected = if age_present && has(links_table) {
-        reproject_links(&mut tx, &store_schema).await?
-    } else {
-        0
-    };
-
-    tx.commit()
-        .await
-        .map_err(|e| to_store_err("native restore: commit", e))?;
-    Ok(NativeRestoreReport {
-        tables: u64::try_from(body.tables.len()).unwrap_or(u64::MAX),
-        rows: rows_total,
-        sequences: u64::try_from(body.sequences.len()).unwrap_or(u64::MAX),
-        leases_clamped,
-        age_edges_projected,
-    })
 }
 
 #[cfg(test)]

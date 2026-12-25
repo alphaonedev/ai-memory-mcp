@@ -253,7 +253,7 @@ impl PostgresStore {
         Ok(memory_id)
     }
 
-    pub(super) async fn enforce_governance_action_inner(
+    pub(super) async fn enforce_governance_action_pool(
         &self,
         action: ai_memory_sal::GovernedAction,
         namespace: &str,
@@ -263,7 +263,7 @@ impl PostgresStore {
         payload: &serde_json::Value,
         capability: Option<&ai_memory_security::governance::capability::CapabilityToken>,
     ) -> StoreResult<ai_memory_core::models::GovernanceDecision> {
-        use ai_memory_core::models::{GovernanceDecision, GovernanceLevel};
+        use ai_memory_core::models::GovernanceDecision;
         use ai_memory_security::config::{
             PermissionsMode, active_permissions_mode, record_permissions_decision,
         };
@@ -312,6 +312,52 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin enforce_governance_action tx", e))?;
+        let decision = self
+            .enforce_governance_action_inner(
+                &mut tx,
+                action,
+                namespace,
+                agent_id,
+                memory_id,
+                memory_owner,
+                payload,
+                capability,
+            )
+            .await?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("commit enforce_governance_action tx", e))?;
+        Ok(decision)
+    }
+
+    /// #10830 (`DATA-P1-3`) — transaction-bound core of
+    /// [`Self::enforce_governance_action_pool`]. Runs every policy lookup,
+    /// namespace-owner resolution, registered-agent check, and conditional
+    /// `pending_actions` INSERT inside the caller's existing transaction `tx`
+    /// (zero second-connection pool checkouts, zero out-of-transaction commits).
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub(super) async fn enforce_governance_action_inner(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        action: ai_memory_sal::GovernedAction,
+        namespace: &str,
+        agent_id: &str,
+        memory_id: Option<&str>,
+        memory_owner: Option<&str>,
+        payload: &serde_json::Value,
+        capability: Option<&ai_memory_security::governance::capability::CapabilityToken>,
+    ) -> StoreResult<ai_memory_core::models::GovernanceDecision> {
+        use ai_memory_core::models::{GovernanceDecision, GovernanceLevel};
+        use ai_memory_security::config::{
+            PermissionsMode, active_permissions_mode, record_permissions_decision,
+        };
+
+        let mode = active_permissions_mode();
+        record_permissions_decision(mode);
+
+        if mode == PermissionsMode::Off {
+            return Ok(GovernanceDecision::Allow);
+        }
 
         // Resolve the policy via the leaf-first walk — inline here so
         // every namespace_meta + memories.metadata read shares the same
@@ -324,13 +370,13 @@ impl PostgresStore {
         // this issue is about, which is the #2488 opposite-directions class.
         // #2542 — GOVERNANCE view (entitled parents only), mirroring the pool-side
         // `resolve_governance_policy` so the in-tx enforce agrees with the resolver.
-        let chain = build_namespace_chain_in_tx(&mut tx, namespace, true).await?;
+        let chain = build_namespace_chain_in_tx(tx, namespace, true).await?;
         let mut resolved_policy: Option<ai_memory_core::models::GovernancePolicy> = None;
         let mut severed = false;
         for ns in chain.iter().rev() {
             let row: Option<(Option<String>,)> = sqlx::query_as(SQL_SELECT_STANDARD_ID_BY_NS)
                 .bind(ns)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .map_err(|e| to_store_err("resolve_governance_policy lookup (tx)", e))?;
             let standard_id = match row {
@@ -346,7 +392,7 @@ impl PostgresStore {
             let meta: Option<(serde_json::Value,)> =
                 sqlx::query_as("SELECT metadata FROM memories WHERE id = $1")
                     .bind(&standard_id)
-                    .fetch_optional(&mut *tx)
+                    .fetch_optional(&mut **tx)
                     .await
                     .map_err(|e| to_store_err("read governance standard metadata", e))?;
             let Some((m,)) = meta else {
@@ -437,7 +483,7 @@ impl PostgresStore {
                  WHERE nm.namespace = $1",
             )
             .bind(ns)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(|e| to_store_err("namespace_owner chain lookup (tx)", e))?;
             if let Some((Some(o),)) = row {
@@ -454,7 +500,7 @@ impl PostgresStore {
             let row: Option<(String,)> = sqlx::query_as(SQL_SELECT_ID_BY_NS_TITLE)
                 .bind(AGENTS_NAMESPACE)
                 .bind(&title)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .map_err(|e| to_store_err("is_registered_agent (tx)", e))?;
             row.is_some()
@@ -607,11 +653,12 @@ impl PostgresStore {
         );
 
         // Enforce mode — Pending queues a pending_actions row inside
-        // the same tx so the audit trail is atomic with the decision.
+        // the caller's tx so the audit trail is atomic with the decision.
         if let GovernanceDecision::Pending(_) = decision {
-            // Wave-2 B7 — Allow arm is read-only; the Pending INSERT is
-            // a durable record-plane write (ERRORS-09).
-            self.gate_record_stop().await?;
+            // Wave-2 B7 / DATA-P1-3 — Allow arm is read-only; the Pending
+            // INSERT is a durable record-plane write. Use the tx-bound
+            // `gate_record_stop_on` so we never borrow a second pooled conn.
+            self.gate_record_stop_on(&mut *tx).await?;
             let pending_id = uuid::Uuid::new_v4().to_string();
             let now = chrono::Utc::now();
             let action_str = match action {
@@ -633,19 +680,11 @@ impl PostgresStore {
             .bind(payload)
             .bind(agent_id)
             .bind(now)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(|e| to_store_err("queue_pending_action (tx)", e))?;
-            tx.commit()
-                .await
-                .map_err(|e| to_store_err("commit enforce_governance_action tx", e))?;
             return Ok(GovernanceDecision::Pending(pending_id));
         }
-        // Allow / Deny: no write, but commit the (read-only) tx so the
-        // connection is returned cleanly to the pool.
-        tx.commit()
-            .await
-            .map_err(|e| to_store_err("commit enforce_governance_action tx (read-only)", e))?;
         Ok(decision)
     }
 }
