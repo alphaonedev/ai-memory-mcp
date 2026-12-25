@@ -475,6 +475,7 @@ fn mint_legacy_cutoff_in_tx(
         prev_hash: Vec::new(),
         sequence: head.saturating_add(1),
         cause_hash: None,
+        key_id: None,
     };
     // #10101 / #10102 — the resolver classifies every prefix row and certifies
     // only a contiguous legacy prefix before the first tagged row; the mint

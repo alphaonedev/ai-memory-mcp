@@ -168,6 +168,13 @@ mod ordering_determinism_2602_2615;
 #[cfg(feature = "sal-postgres")]
 mod ordering_determinism_2602_2615_pg;
 #[cfg(feature = "sal-postgres")]
+#[allow(
+    clippy::doc_markdown,
+    clippy::too_many_lines,
+    clippy::missing_panics_doc
+)]
+mod patch5_w2e_signed_writes_nhi_pg_10830;
+#[cfg(feature = "sal-postgres")]
 #[allow(clippy::needless_update)]
 mod perf_1579_postgres_backfill_tsv;
 #[allow(clippy::missing_panics_doc, clippy::doc_markdown)]

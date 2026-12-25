@@ -406,7 +406,20 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err(ai_memory_core::OP_CLEAR_NAMESPACE_STANDARD, e))?
             .rows_affected();
-        tx.commit()
+        let anchor = if rows_affected > 0 {
+            // #10830 (`S3-P1-2`) — atomic in-tx `namespace_meta.standard_cleared` audit row.
+            lease_audit_7098::append_op_audit_in_tx(
+                &mut tx,
+                ai_memory_security::signed_events::event_types::NAMESPACE_STANDARD_CLEARED,
+                ctx.effective_principal(),
+                &[namespace],
+            )
+            .await
+            .map_err(|e| to_store_err("clear_namespace_standard audit", e))?
+        } else {
+            ai_memory_security::governance::audit::PendingAuditAnchor::none()
+        };
+        pg_commit_and_emit(tx, anchor)
             .await
             .map_err(|e| to_store_err("clear_namespace_standard commit", e))?;
         Ok(rows_affected > 0)

@@ -82,6 +82,20 @@ impl SqliteStore {
                 metadata[k.as_str()] = v.clone();
             }
         }
+        // #10830 (`S3-P1-1`) — enforce `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`
+        // / `asi-hard` on SQLite SAL `notify` and ALWAYS stamp
+        // `metadata.attest_level` on inbox / A2A rows (parity with PG & MCP).
+        if !ctx.bypass_visibility && !crate::identity::session_signer::covers(&ctx.agent_id) {
+            crate::identity::attest::gate_unsigned_surface_attestation(&mut metadata).map_err(
+                |e| StoreError::PermissionDenied {
+                    action: "notify".to_string(),
+                    target: target_agent.to_string(),
+                    reason: e.to_string(),
+                },
+            )?;
+        } else {
+            crate::identity::attest::stamp_claimed_if_absent(&mut metadata);
+        }
         let mem = Memory {
             id: row_id,
             tier: resolved_tier,

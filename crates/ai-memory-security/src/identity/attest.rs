@@ -158,6 +158,9 @@ pub fn require_agent_attestation_for(surface: WriteSurface) -> bool {
     }) {
         return required;
     }
+    if crate::security_profile::is_asi_hard() {
+        return true;
+    }
     resolve_require_agent_attestation(
         std::env::var(ENV_REQUIRE_AGENT_ATTESTATION).ok().as_deref(),
         surface,
@@ -194,6 +197,9 @@ pub fn global_strict_attestation_enabled() -> bool {
         crate::effective_policy::EffectivePolicy::with_current(|p| p.global_strict_attestation)
     {
         return strict;
+    }
+    if crate::security_profile::is_asi_hard() {
+        return true;
     }
     matches!(
         std::env::var(ENV_REQUIRE_AGENT_ATTESTATION).ok().as_deref(),

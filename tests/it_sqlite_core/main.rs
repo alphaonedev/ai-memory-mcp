@@ -168,6 +168,12 @@ mod notification;
 mod optimistic_concurrency;
 mod overload_bounds;
 mod packaging_exec_lines_parse_3971;
+#[allow(
+    clippy::doc_markdown,
+    clippy::too_many_lines,
+    clippy::missing_panics_doc
+)]
+mod patch5_w2e_signed_writes_nhi_10830;
 #[allow(clippy::needless_update)]
 #[allow(clippy::doc_lazy_continuation)]
 mod permissions_mode_gate;

@@ -169,6 +169,7 @@ fn decontaminate_events_sqlite(
                 prev_hash: r.get::<_, Option<Vec<u8>>>(7)?.unwrap_or_default(),
                 sequence: r.get(8)?,
                 cause_hash: r.get(9)?,
+                key_id: None,
             })
         },
     )

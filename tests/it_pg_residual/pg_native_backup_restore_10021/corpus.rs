@@ -1046,6 +1046,11 @@ pub const CORPUS: &[(&str, &[&[Cell]])] = &[
             ),
             ("event_type", Some("memory.store"), "memory.store"),
             (
+                "key_id",
+                Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            ),
+            (
                 "payload_hash",
                 Some("\\x0202020202020202020202020202020202020202020202020202020202020202"),
                 "\\x0202020202020202020202020202020202020202020202020202020202020202",

@@ -61,6 +61,14 @@ pub fn with_daemon_signature(
             crate::models::AttestLevel::Unsigned.as_str().to_string(),
         ),
     };
+    let key_id = if signature.is_some()
+        && attest_level == crate::models::AttestLevel::DaemonSigned.as_str()
+    {
+        crate::governance::audit::resolve_daemon_verifying_key()
+            .map(|vk| crate::identity::row_attest_anchor::key_id_of(&vk))
+    } else {
+        None
+    };
     SignedEvent {
         id: uuid::Uuid::new_v4().to_string(),
         agent_id,
@@ -70,6 +78,7 @@ pub fn with_daemon_signature(
         attest_level,
         timestamp,
         cause_hash: cause_hash.map(<[u8]>::to_vec),
+        key_id,
         ..SignedEvent::default()
     }
 }
@@ -587,6 +596,7 @@ pub(super) fn read_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
                 // S3-P0-1: read the head's prev_hash so v2 chain bytes commit
                 // transitively to the full history.
                 prev_hash: row.get::<_, Option<Vec<u8>>>(9)?.unwrap_or_default(),
+                key_id: None,
             })
         })
         .context("read_chain_head: query_map")?
@@ -640,6 +650,7 @@ pub(super) fn recompute_signed_row_hashes_at(
                     sequence: row.get(7)?,
                     cause_hash: row.get::<_, Option<Vec<u8>>>(8)?,
                     prev_hash: row.get::<_, Option<Vec<u8>>>(9)?.unwrap_or_default(),
+                    key_id: None,
                 })
             },
         )
@@ -674,6 +685,7 @@ pub(super) fn read_signed_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result
         prev_hash: row.get::<_, Option<Vec<u8>>>(7)?.unwrap_or_default(),
         sequence: row.get(8)?,
         cause_hash: row.get::<_, Option<Vec<u8>>>(9)?,
+        key_id: None,
     })
 }
 
@@ -711,5 +723,6 @@ pub(super) fn row_to_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<SignedEv
         prev_hash: row.get::<_, Option<Vec<u8>>>(7)?.unwrap_or_default(),
         sequence: row.get(8)?,
         cause_hash: row.get::<_, Option<Vec<u8>>>(9)?,
+        key_id: None,
     })
 }

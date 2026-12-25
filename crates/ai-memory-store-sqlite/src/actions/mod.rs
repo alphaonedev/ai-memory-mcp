@@ -99,6 +99,10 @@ pub fn row_to_action(r: &rusqlite::Row<'_>) -> rusqlite::Result<Action> {
 /// Propagates the `rusqlite` insert error.
 pub fn create(conn: &Connection, action: &Action) -> rusqlite::Result<String> {
     gate_record_stop_actions(conn)?;
+    let tx = conn
+        .is_autocommit()
+        .then(|| crate::storage::connection::WriteTxn::begin(conn))
+        .transpose()?;
     conn.execute(
         "INSERT INTO actions \
             (id, namespace, kind, state, title, payload, priority, agent_id, \
@@ -120,6 +124,17 @@ pub fn create(conn: &Connection, action: &Action) -> rusqlite::Result<String> {
             action.updated_at,
         ],
     )?;
+    // #10830 (`S3-P1-2`) — atomic in-tx `coordination.action_create` audit row.
+    let actor = action.agent_id.as_deref().unwrap_or_default();
+    crate::storage::coordination_audit::emit_in_tx_rusqlite(
+        conn,
+        crate::coordination_audit::ACTION_CREATE,
+        actor,
+        &[&action.id, &action.kind, "create"],
+    )?;
+    if let Some(t) = tx {
+        t.commit()?;
+    }
     Ok(action.id.clone())
 }
 
@@ -197,14 +212,24 @@ pub fn transition(
     now: i64,
 ) -> rusqlite::Result<TransitionOutcome> {
     gate_record_stop_actions(conn)?;
+    let tx = conn
+        .is_autocommit()
+        .then(|| crate::storage::connection::WriteTxn::begin(conn))
+        .transpose()?;
     let current: Option<String> = conn
         .query_row(SELECT_ACTION_STATE_BY_ID_SQL, params![id], |r| r.get(0))
         .optional()?;
     let Some(cs) = current else {
+        if let Some(t) = tx {
+            t.commit()?;
+        }
         return Ok(TransitionOutcome::NotFound);
     };
     let from = crate::models::ActionState::from_str(&cs).unwrap_or_default();
     if !from.can_transition_to(to) {
+        if let Some(t) = tx {
+            t.commit()?;
+        }
         return Ok(TransitionOutcome::Illegal { from, to });
     }
     // #3191 F-2 — GUARDED compare-and-swap. Pre-fix the UPDATE was UNGUARDED
@@ -229,6 +254,9 @@ pub fn transition(
         let latest: Option<String> = conn
             .query_row(SELECT_ACTION_STATE_BY_ID_SQL, params![id], |r| r.get(0))
             .optional()?;
+        if let Some(t) = tx {
+            t.commit()?;
+        }
         return Ok(match latest {
             None => TransitionOutcome::NotFound,
             Some(ls) => TransitionOutcome::Illegal {
@@ -237,7 +265,18 @@ pub fn transition(
             },
         });
     }
+    // #10830 (`S3-P1-2`) — atomic in-tx `coordination.action_transition` audit row.
+    let actor = claimed_by.unwrap_or_default();
+    crate::storage::coordination_audit::emit_in_tx_rusqlite(
+        conn,
+        crate::coordination_audit::ACTION_TRANSITION,
+        actor,
+        &[id, to.as_str(), actor],
+    )?;
     let action = conn.query_row(&action_select_by_id_sql(), params![id], row_to_action)?;
+    if let Some(t) = tx {
+        t.commit()?;
+    }
     Ok(TransitionOutcome::Updated(action))
 }
 
@@ -278,6 +317,10 @@ pub fn transition_cas(
     if !from.can_transition_to(to) {
         return Ok(CasOutcome::Illegal { from, to });
     }
+    let tx = conn
+        .is_autocommit()
+        .then(|| crate::storage::connection::WriteTxn::begin(conn))
+        .transpose()?;
     // Atomic compare-and-swap: the `AND state = ?5` predicate is the guard.
     let changed = conn.execute(
         "UPDATE actions SET state = ?1, claimed_by = ?2, updated_at = ?3 \
@@ -290,6 +333,9 @@ pub fn transition_cas(
         let current: Option<String> = conn
             .query_row(SELECT_ACTION_STATE_BY_ID_SQL, params![id], |r| r.get(0))
             .optional()?;
+        if let Some(t) = tx {
+            t.commit()?;
+        }
         return Ok(match current {
             None => CasOutcome::NotFound,
             Some(cs) => CasOutcome::StateMismatch {
@@ -297,7 +343,18 @@ pub fn transition_cas(
             },
         });
     }
+    // #10830 (`S3-P1-2`) — atomic in-tx `coordination.action_transition` audit row.
+    let actor = claimed_by.unwrap_or_default();
+    crate::storage::coordination_audit::emit_in_tx_rusqlite(
+        conn,
+        crate::coordination_audit::ACTION_TRANSITION,
+        actor,
+        &[id, to.as_str(), actor],
+    )?;
     let action = conn.query_row(&action_select_by_id_sql(), params![id], row_to_action)?;
+    if let Some(t) = tx {
+        t.commit()?;
+    }
     Ok(CasOutcome::Applied(action))
 }
 
@@ -509,11 +566,25 @@ pub fn add_edge(
     {
         return Ok(AddEdgeOutcome::WouldCycle);
     }
+    let tx = conn
+        .is_autocommit()
+        .then(|| crate::storage::connection::WriteTxn::begin(conn))
+        .transpose()?;
     conn.execute(
         "INSERT OR IGNORE INTO action_edges (from_action, to_action, edge_type, created_at) \
          VALUES (?1, ?2, ?3, ?4)",
         params![from_action, to_action, edge_type.as_str(), now],
     )?;
+    // #10830 (`S3-P1-2`) — atomic in-tx `coordination.action_add_edge` audit row.
+    crate::storage::coordination_audit::emit_in_tx_rusqlite(
+        conn,
+        crate::coordination_audit::ACTION_ADD_EDGE,
+        "",
+        &[from_action, to_action, edge_type.as_str()],
+    )?;
+    if let Some(t) = tx {
+        t.commit()?;
+    }
     Ok(AddEdgeOutcome::Added)
 }
 

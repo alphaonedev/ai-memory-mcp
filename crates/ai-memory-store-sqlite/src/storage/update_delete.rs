@@ -601,6 +601,8 @@ pub(super) fn delete_inner(conn: &Connection, id: &str) -> Result<bool> {
     // #3253/#3245 regressed this behind the probe; the #3272 audit reinstates
     // the pre-#3253 unconditional sever (postgres twin: `pg_hard_delete_in_tx`).
     sever_namespace_standards(conn, id)?;
+    let mut deleted_actor: Option<String> = None;
+    let mut deleted_ns: Option<String> = None;
     if let Some((ns, ver, agent_id)) = conn
         .query_row(SQL_SELECT_NS_VERSION_AGENT_BY_ID, params![id], |r| {
             Ok((
@@ -611,6 +613,8 @@ pub(super) fn delete_inner(conn: &Connection, id: &str) -> Result<bool> {
         })
         .optional()?
     {
+        deleted_actor = agent_id.clone();
+        deleted_ns = Some(ns.clone());
         // #3192 — tombstone + crypto-erase + DLQ/dedup remanence purge, all now
         // inside the shared `tombstone_and_erase` primitive (#3286) so every
         // hard-delete funnel — this `delete`, and `gc`/`size_gc` eviction via
@@ -640,6 +644,19 @@ pub(super) fn delete_inner(conn: &Connection, id: &str) -> Result<bool> {
         }
     }
     let changed = conn.execute(SQL_DELETE_MEMORY_BY_ID, params![id])?;
+    if changed > 0 {
+        // #10830 (`S3-P1-2`) — atomic in-tx `memory.deleted` audit row.
+        let actor = deleted_actor
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::identity::sentinels::DAEMON_PRINCIPAL);
+        crate::storage::coordination_audit::emit_in_tx(
+            conn,
+            crate::signed_events::event_types::MEMORY_DELETED,
+            actor,
+            &[id, deleted_ns.as_deref().unwrap_or("")],
+        )?;
+    }
     Ok(changed > 0)
 }
 

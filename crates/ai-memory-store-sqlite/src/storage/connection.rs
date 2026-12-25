@@ -668,6 +668,8 @@ pub fn open(path: &Path) -> Result<Connection> {
         .context("agent_lineage schema-masked data-loss gate (#3172)")?;
     apply_check_constraint_triggers(&conn)
         .context("failed to apply R1-M2 CHECK-constraint triggers")?;
+    crate::storage::migrations::ensure_w2e_schema_upgrades(&conn)
+        .context("failed to apply Patch 5 W2E schema upgrades")?;
     // v1.0.0 #1946 (A1) — OPEN-TIME rollback-evidence head check. `db::open`
     // is the funnel every interface BOOT (CLI per-command, HTTP daemon, MCP
     // stdio) crosses — but NOT every write: #2445 catalogued the production

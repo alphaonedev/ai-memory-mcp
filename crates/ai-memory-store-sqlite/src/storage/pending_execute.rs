@@ -124,12 +124,12 @@ pub fn execute_pending_action_gated(
     // written server-side, after an effect) has its effect applied: the local
     // approve-then-execute path must not run it a second time.
     if payload_has_effect_marker(&pa.payload) {
-        emit_pending_action_event(
+        super::emit_pending_action_event_checked(
             conn,
             &pa,
             PENDING_ACTION_APPROVED_EVENT,
             pa.decided_by.as_deref(),
-        );
+        )?;
         return Ok(None);
     }
     let memory_id = execute_pending_effect(conn, &pa, owner_gate)?;
@@ -142,16 +142,13 @@ pub fn execute_pending_action_gated(
             pa.id
         );
     }
-    // S5-M1: emit the approve audit row after the side-effecting write
-    // succeeded so the audit chain reflects the post-execute state. The
-    // emit is best-effort (warn-only) so an audit-side failure does not
-    // roll back the governance decision.
-    emit_pending_action_event(
+    // S5-M1 / #10830 (`S3-P1-2`): fail-closed audit append for approved pending actions.
+    super::emit_pending_action_event_checked(
         conn,
         &pa,
         PENDING_ACTION_APPROVED_EVENT,
         pa.decided_by.as_deref(),
-    );
+    )?;
     Ok(memory_id)
 }
 

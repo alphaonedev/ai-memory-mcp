@@ -451,6 +451,28 @@ pub(super) fn insert_inner(
         if !matches!(vv_mode, VvMode::RemoteKeepVerbatim) {
             crate::storage::cost_sqlite::record_write_sqlite(conn, mem, &actual_id);
         }
+        // #10830 (`S3-P1-2`) — atomic in-tx `signed_events` audit row for
+        // every memory create/upsert (plus `agent.registered` for `_agents`).
+        let audit_actor = mem
+            .metadata
+            .get("agent_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::identity::sentinels::DAEMON_PRINCIPAL);
+        crate::storage::coordination_audit::emit_in_tx(
+            conn,
+            crate::signed_events::event_types::MEMORY_STORED,
+            audit_actor,
+            &[&actual_id, &mem.namespace, &mem.title],
+        )?;
+        if mem.namespace == crate::models::AGENTS_NAMESPACE {
+            crate::storage::coordination_audit::emit_in_tx(
+                conn,
+                crate::signed_events::event_types::AGENT_REGISTERED,
+                audit_actor,
+                &[audit_actor, &actual_id],
+            )?;
+        }
         Ok(actual_id)
     })();
     if let Some(write_txn) = write_txn {

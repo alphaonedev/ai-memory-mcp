@@ -329,6 +329,7 @@ fn s3_p0_1_daemon_row_signing_input_v2_commits_to_prev_hash() {
         prev_hash: vec![0xAA; 32],
         sequence: 2,
         cause_hash: None,
+        key_id: None,
     };
     let in_a = daemon_row_signing_input_v2(&ev);
     ev.prev_hash = vec![0xBB; 32];

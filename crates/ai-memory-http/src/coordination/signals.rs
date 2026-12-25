@@ -61,6 +61,21 @@ pub async fn send_signal(
         Ok(caller) => caller,
         Err(refusal) => return refusal,
     };
+    // #10830 (`S3-P1-1`) — HTTP `POST /api/v1/signals` presents no caller
+    // Ed25519 signature; refuse unconditionally under
+    // `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` / `asi-hard` (never allow raw
+    // `X-Agent-Id` matching `app.active_keypair` to bypass strict mode or act
+    // as a daemon signing oracle).
+    if crate::identity::attest::global_strict_attestation_enabled() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "code": crate::errors::error_codes::ATTESTATION_FAILED,
+                "error": crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE,
+            })),
+        )
+            .into_response();
+    }
     // #3226 — reject an unknown `signal_type` like MCP `handle_signal_send`
     // (A6-13 / #3007 sibling). An ABSENT value still defaults; a PRESENT
     // but unknown token is 400, never silently coerced to `notify`.

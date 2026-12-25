@@ -264,6 +264,11 @@ fn rejects_tampered_signature_with_enrolled_pubkey() {
     let signing_key = SigningKey::generate(&mut OsRng);
     let pubkey_b64 = B64_STD.encode(signing_key.verifying_key().to_bytes());
     let _guard = EnvVarGuard::set("AI_MEMORY_L4_HOST_PUBKEY_ALLOWLIST", pubkey_b64.as_str());
+    // #10830 (`S3-P1-3`): MCP capture_turn binds host_pubkey_b64 to the caller's
+    // enrolled key in `_agents`, matching HTTP `capture_turn/attestation.rs`.
+    ai_memory::db::register_agent(&conn, "ai:signed-host", "host", &[]).expect("register host");
+    ai_memory::db::bind_agent_pubkey_with_signing_key(&conn, "ai:signed-host", &signing_key)
+        .expect("bind host pubkey");
 
     // Sign a DIFFERENT payload than what we send so verify_strict
     // rejects.
@@ -295,6 +300,11 @@ fn accepts_verified_signature_and_lands_signed_by_peer_attest_level() {
     let signing_key = SigningKey::generate(&mut OsRng);
     let pubkey_b64 = B64_STD.encode(signing_key.verifying_key().to_bytes());
     let _guard = EnvVarGuard::set("AI_MEMORY_L4_HOST_PUBKEY_ALLOWLIST", pubkey_b64.as_str());
+    // #10830 (`S3-P1-3`): MCP capture_turn binds host_pubkey_b64 to the caller's
+    // enrolled key in `_agents`, matching HTTP `capture_turn/attestation.rs`.
+    ai_memory::db::register_agent(&conn, "ai:signed-host", "host", &[]).expect("register host");
+    ai_memory::db::bind_agent_pubkey_with_signing_key(&conn, "ai:signed-host", &signing_key)
+        .expect("bind host pubkey");
 
     let canonical = format!(
         "{}\0{}\0{}\0{}",

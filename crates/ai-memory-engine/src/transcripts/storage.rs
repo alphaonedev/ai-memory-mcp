@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::config::{ResolvedTranscriptLifecycle, TranscriptsConfig};
+use crate::config::TranscriptsConfig;
 
 /// Tracing target for transcript retention / lifecycle sweeps
 /// (#1558 tracing-target SSOT).
@@ -324,6 +324,7 @@ pub fn sweep_transcript_lifecycle(
     conn: &Connection,
     cfg: &TranscriptsConfig,
 ) -> Result<SweepReport> {
+    crate::storage::record_stop::gate_storage_conn(conn)?;
     let now = Utc::now();
     let mut report = SweepReport::default();
 
@@ -337,67 +338,108 @@ pub fn sweep_transcript_lifecycle(
     Ok(report)
 }
 
+/// #10830 (`NHI-P1-4`) — bounded keyset chunk size for
+/// [`sweep_transcript_lifecycle`] archive and prune scans so large transcript
+/// tables never load all rows into memory or issue N+1 `COUNT(*)` queries.
+const SWEEP_CHUNK_SIZE: i64 = 500;
+
 /// Phase-1 helper extracted for readability — see
 /// [`sweep_transcript_lifecycle`] for the full contract.
+///
+/// #10830 (`NHI-P1-4`) — keyset-chunked scan (`SWEEP_CHUNK_SIZE`) with
+/// `NOT EXISTS` pushdown so transcripts still linked to any live memory
+/// (`expires_at IS NULL OR expires_at > now`) are filtered inside SQLite
+/// instead of loading every transcript and issuing N+1 `COUNT(*)` queries.
 fn archive_phase(
     conn: &Connection,
     cfg: &TranscriptsConfig,
     now: DateTime<Utc>,
     report: &mut SweepReport,
 ) -> Result<()> {
-    // Pull every live row up front — the per-namespace TTL means we
-    // cannot push the age cutoff into SQL without committing to the
-    // global default, and the per-row aliveness check (all linked
-    // memories expired) needs another query anyway.
-    let live_candidates: Vec<(String, String, String)> = {
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, namespace, created_at
-                 FROM memory_transcripts
-                 WHERE archived_at IS NULL",
-            )
-            .context("PREPARE archive_phase scan failed")?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })
-            .context("QUERY archive_phase scan failed")?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .context("decode archive_phase rows")?
-    };
-
-    for (id, namespace, created_at) in live_candidates {
-        let resolved = cfg.resolve(&namespace);
-        match should_archive(conn, &id, &created_at, now, resolved) {
-            Ok(true) => {
-                let stamp = now.to_rfc3339();
-                if let Err(e) = conn.execute(
-                    "UPDATE memory_transcripts
-                        SET archived_at = ?1
-                      WHERE id = ?2 AND archived_at IS NULL",
-                    params![stamp, id],
-                ) {
+    let now_str = now.to_rfc3339();
+    let mut cursor = String::new();
+    loop {
+        let chunk: Vec<(String, String, String)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT t.id, t.namespace, t.created_at
+                     FROM memory_transcripts t
+                     WHERE t.archived_at IS NULL
+                       AND t.id > ?1
+                       AND NOT EXISTS (
+                           SELECT 1
+                             FROM memory_transcript_links l
+                             JOIN memories m ON m.id = l.memory_id
+                            WHERE l.transcript_id = t.id
+                              AND (m.expires_at IS NULL OR m.expires_at > ?2)
+                       )
+                     ORDER BY t.id ASC
+                     LIMIT ?3",
+                )
+                .context("PREPARE archive_phase scan failed")?;
+            let rows = stmt
+                .query_map(params![cursor, now_str, SWEEP_CHUNK_SIZE], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })
+                .context("QUERY archive_phase scan failed")?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .context("decode archive_phase rows")?
+        };
+        let chunk_len = chunk.len();
+        if chunk_len == 0 {
+            break;
+        }
+        for (id, namespace, created_at) in chunk {
+            cursor = id.clone();
+            let resolved = cfg.resolve(&namespace);
+            let created = match DateTime::parse_from_rfc3339(&created_at) {
+                Ok(t) => t.with_timezone(&Utc),
+                Err(e) => {
+                    tracing::warn!(
+                        target: LIFECYCLE_TRACE_TARGET,
+                        "archive eligibility check failed for transcript {id}: {e}"
+                    );
+                    report.errors += 1;
+                    continue;
+                }
+            };
+            let archive_at = created + Duration::seconds(resolved.default_ttl_secs);
+            if archive_at >= now {
+                continue;
+            }
+            // Re-verify `NOT EXISTS` inside the UPDATE so a concurrent link
+            // inserted after the chunk SELECT cannot archive a live transcript.
+            match conn.execute(
+                "UPDATE memory_transcripts
+                    SET archived_at = ?1
+                  WHERE id = ?2
+                    AND archived_at IS NULL
+                    AND NOT EXISTS (
+                        SELECT 1
+                          FROM memory_transcript_links l
+                          JOIN memories m ON m.id = l.memory_id
+                         WHERE l.transcript_id = memory_transcripts.id
+                           AND (m.expires_at IS NULL OR m.expires_at > ?3)
+                    )",
+                params![now_str, id, now_str],
+            ) {
+                Ok(n) if n > 0 => report.archived += n,
+                Ok(_) => {}
+                Err(e) => {
                     tracing::warn!(
                         target: LIFECYCLE_TRACE_TARGET,
                         "archive UPDATE failed for transcript {id}: {e}"
                     );
                     report.errors += 1;
-                } else {
-                    report.archived += 1;
                 }
             }
-            Ok(false) => {}
-            Err(e) => {
-                tracing::warn!(
-                    target: LIFECYCLE_TRACE_TARGET,
-                    "archive eligibility check failed for transcript {id}: {e}"
-                );
-                report.errors += 1;
-            }
+        }
+        if i64::try_from(chunk_len).unwrap_or(i64::MAX) < SWEEP_CHUNK_SIZE {
+            break;
         }
     }
     Ok(())
@@ -405,108 +447,78 @@ fn archive_phase(
 
 /// Phase-2 helper extracted for readability — see
 /// [`sweep_transcript_lifecycle`].
+///
+/// #10830 (`NHI-P1-4`) — keyset-chunked scan (`SWEEP_CHUNK_SIZE`) over
+/// `archived_at IS NOT NULL` rows so pruning stays O(1) in memory.
 fn prune_phase(
     conn: &Connection,
     cfg: &TranscriptsConfig,
     now: DateTime<Utc>,
     report: &mut SweepReport,
 ) -> Result<()> {
-    let candidates: Vec<(String, String, String)> = {
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, namespace, archived_at
-                 FROM memory_transcripts
-                 WHERE archived_at IS NOT NULL",
-            )
-            .context("PREPARE prune_phase scan failed")?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })
-            .context("QUERY prune_phase scan failed")?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .context("decode prune_phase rows")?
-    };
-
-    for (id, namespace, archived_at) in candidates {
-        let resolved = cfg.resolve(&namespace);
-        let archived_at = match DateTime::parse_from_rfc3339(&archived_at) {
-            Ok(t) => t.with_timezone(&Utc),
-            Err(e) => {
-                tracing::warn!(
-                    target: LIFECYCLE_TRACE_TARGET,
-                    "transcript {id} has unparseable archived_at {archived_at:?}: {e}"
-                );
-                report.errors += 1;
+    let mut cursor = String::new();
+    loop {
+        let chunk: Vec<(String, String, String)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, namespace, archived_at
+                     FROM memory_transcripts
+                     WHERE archived_at IS NOT NULL
+                       AND id > ?1
+                     ORDER BY id ASC
+                     LIMIT ?2",
+                )
+                .context("PREPARE prune_phase scan failed")?;
+            let rows = stmt
+                .query_map(params![cursor, SWEEP_CHUNK_SIZE], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })
+                .context("QUERY prune_phase scan failed")?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .context("decode prune_phase rows")?
+        };
+        let chunk_len = chunk.len();
+        if chunk_len == 0 {
+            break;
+        }
+        for (id, namespace, archived_at) in chunk {
+            cursor = id.clone();
+            let resolved = cfg.resolve(&namespace);
+            let archived_at = match DateTime::parse_from_rfc3339(&archived_at) {
+                Ok(t) => t.with_timezone(&Utc),
+                Err(e) => {
+                    tracing::warn!(
+                        target: LIFECYCLE_TRACE_TARGET,
+                        "transcript {id} has unparseable archived_at {archived_at:?}: {e}"
+                    );
+                    report.errors += 1;
+                    continue;
+                }
+            };
+            let prune_at = archived_at + Duration::seconds(resolved.archive_grace_secs);
+            if prune_at >= now {
                 continue;
             }
-        };
-        let prune_at = archived_at + Duration::seconds(resolved.archive_grace_secs);
-        if prune_at >= now {
-            continue;
-        }
-        match conn.execute("DELETE FROM memory_transcripts WHERE id = ?1", params![id]) {
-            Ok(n) => report.pruned += n,
-            Err(e) => {
-                tracing::warn!(
-                    target: LIFECYCLE_TRACE_TARGET,
-                    "prune DELETE failed for transcript {id}: {e}"
-                );
-                report.errors += 1;
+            match conn.execute("DELETE FROM memory_transcripts WHERE id = ?1", params![id]) {
+                Ok(n) => report.pruned += n,
+                Err(e) => {
+                    tracing::warn!(
+                        target: LIFECYCLE_TRACE_TARGET,
+                        "prune DELETE failed for transcript {id}: {e}"
+                    );
+                    report.errors += 1;
+                }
             }
+        }
+        if i64::try_from(chunk_len).unwrap_or(i64::MAX) < SWEEP_CHUNK_SIZE {
+            break;
         }
     }
     Ok(())
-}
-
-/// Decide whether a single transcript is archive-eligible at `now`
-/// given the resolved [`ResolvedTranscriptLifecycle`].
-///
-/// Returns `Ok(true)` only when BOTH conditions hold:
-///   1. `created_at + default_ttl_secs < now`
-///   2. every memory linked via `memory_transcript_links` has
-///      `expires_at` in the past, OR no memories link the transcript
-///      at all.
-///
-/// A memory whose `expires_at` is NULL counts as "live forever" and
-/// keeps the transcript live too — same as the substrate's
-/// [`purge_expired`] semantics for transcript rows themselves.
-fn should_archive(
-    conn: &Connection,
-    transcript_id: &str,
-    created_at: &str,
-    now: DateTime<Utc>,
-    resolved: ResolvedTranscriptLifecycle,
-) -> Result<bool> {
-    // Age cutoff first — cheaper than the join.
-    let created = DateTime::parse_from_rfc3339(created_at)
-        .with_context(|| format!("transcript {transcript_id} has unparseable created_at"))?
-        .with_timezone(&Utc);
-    let archive_at = created + Duration::seconds(resolved.default_ttl_secs);
-    if archive_at >= now {
-        return Ok(false);
-    }
-
-    // Aliveness check: count linked memories with NULL or future
-    // `expires_at`. SQLite returns 0 for the COUNT when the join is
-    // empty, so a transcript with no links is trivially eligible.
-    let now_str = now.to_rfc3339();
-    let alive: i64 = conn
-        .query_row(
-            "SELECT COUNT(*)
-               FROM memory_transcript_links l
-               JOIN memories m ON m.id = l.memory_id
-              WHERE l.transcript_id = ?1
-                AND (m.expires_at IS NULL OR m.expires_at > ?2)",
-            params![transcript_id, now_str],
-            |r| r.get(0),
-        )
-        .with_context(|| format!("alive-memory count failed for transcript {transcript_id}"))?;
-    Ok(alive == 0)
 }
 
 pub(crate) use crate::store::sal_transcript::zstd_compress;

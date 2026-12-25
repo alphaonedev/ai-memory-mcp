@@ -91,6 +91,19 @@ pub async fn delete_link(
         Ok(caller) => caller,
         Err(refusal) => return refusal,
     };
+    // #10830 (`S3-P1-1`) — HTTP `DELETE /api/v1/links` presents no caller
+    // Ed25519 signature; refuse under `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` /
+    // `asi-hard`.
+    if crate::identity::attest::global_strict_attestation_enabled() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "code": crate::errors::error_codes::ATTESTATION_FAILED,
+                "error": crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE,
+            })),
+        )
+            .into_response();
+    }
     crate::governance::audit::record_decision(
         &caller,
         "allow",

@@ -67,6 +67,18 @@ async fn update_memory_write(
     ) {
         return resp;
     }
+    // #10830 (`S3-P1-1`) — `PUT /memories/{id}` carries no caller Ed25519
+    // signature; refuse under `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` / `asi-hard`.
+    if crate::identity::attest::global_strict_attestation_enabled() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "code": crate::errors::error_codes::ATTESTATION_FAILED,
+                "error": crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE,
+            })),
+        )
+            .into_response();
+    }
     if let Err(e) = validate::RequestValidator::validate_update(&body) {
         return (
             StatusCode::BAD_REQUEST,

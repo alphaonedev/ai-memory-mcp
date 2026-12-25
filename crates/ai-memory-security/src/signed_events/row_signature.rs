@@ -7,6 +7,7 @@ use super::canonical::{
     SIGNED_EVENT_ROW_COLUMNS, SignedEvent, genesis_db_id, read_signed_event_row,
 };
 use super::event_types;
+use super::key_ring::{AuditKeyRing, KeyLookup};
 use super::legacy_cutoff::{
     DaemonForm, LEGACY_CUTOFF_EVENT_TYPE, LegacyCutoff, LegacyCutoffResolver, daemon_signature_form,
 };
@@ -305,39 +306,25 @@ pub fn classify_row_signature_v2(
     cutoff: &LegacyCutoff,
     require_v2_sig: bool,
 ) -> RowSignatureVerdict {
+    let ring = AuditKeyRing::from_primaries(daemon_verifier, recorder_verifier, operator_verifier);
+    classify_row_signature_with_keyring(event, &ring, cutoff, require_v2_sig)
+}
+
+/// #10830 (`NHI-P1-5`) — key-rotation-aware twin of [`classify_row_signature_v2`].
+/// Uses [`AuditKeyRing`] and `event.key_id` to resolve the signing key across
+/// active and historical daemon / recorder / operator keys, failing closed when
+/// an explicit `key_id` does not match any enrolled key for that role.
+#[must_use]
+pub fn classify_row_signature_with_keyring(
+    event: &SignedEvent,
+    keyring: &AuditKeyRing,
+    cutoff: &LegacyCutoff,
+    require_v2_sig: bool,
+) -> RowSignatureVerdict {
     match SignerIdentity::of(&event.attest_level) {
-        // v0.9.0 G13 (#1828) — identity-lineage WITNESS row. Its
-        // `signature` is the succession signature by the record's
-        // PREDECESSOR key over the `LINEAGE_DOMAIN`-tagged bytes, not a
-        // daemon/recorder signature over `signing_input_bytes`, so the
-        // daemon verifier would ALWAYS false-fail it. Succession
-        // validity is owned by `identity::lineage::verify_lineage`
-        // (surfaced as `AuditTrailReport::lineage`); this walk still
-        // audits the row's CHAIN LINKAGE — the same disjoint-property
-        // split the module docs pin for chain-break vs signature.
-        //
-        // v1.0.0 L4 (PR-3) — COUNTED as `Skipped(LineageWitness)` rather than
-        // silently discarded: once an out-of-band audit pin is enrolled a row
-        // DOWNGRADED into this skip class (attest relabeled, signature stripped)
-        // stops being a free pass — it is `unverified` → dirty. See
-        // [`SignatureCheck`].
         SignerIdentity::LineageWitness => RowSignatureVerdict::Skipped(SkipReason::LineageWitness),
-        SignerIdentity::Recorder => classify_recorder_row(event, recorder_verifier),
-        SignerIdentity::Operator => classify_operator_row(event, operator_verifier),
-        // #10105 (option C, the lineage precedent) — an agent-signed domain
-        // object is signed by the agent's (or peer's) own key over that
-        // domain's bytes, so the daemon verifier would ALWAYS false-fail it.
-        // The walk checks its chain linkage (in the caller) and that a
-        // signature of the right length is present; it never verifies it.
-        //
-        // #10681 (#1414 / #1415 / #3548) — L4 `memory_capture_turn` without a
-        // host signature intentionally records `attest_level = "self_signed"`
-        // ("host-volunteered, no cryptographic host signature") with
-        // `signature = None`, whereas a host-signed capture records
-        // `attest_level = "signed_by_peer"` with a verified 64-byte Ed25519
-        // signature. Classify that exact by-design shape as `UnsignedByDesign`
-        // while keeping `AgentSignatureMissing` fail-closed for every other
-        // event type and for `signed_by_peer` / `peer_attested`.
+        SignerIdentity::Recorder => classify_recorder_row(event, keyring),
+        SignerIdentity::Operator => classify_operator_row(event, keyring),
         SignerIdentity::Agent(agent_attest) => match event.signature.as_deref() {
             None if agent_attest == AgentAttestation::SelfSigned
                 && event.event_type == event_types::MEMORY_CAPTURE_TURN =>
@@ -351,14 +338,6 @@ pub fn classify_row_signature_v2(
             Some(_) => RowSignatureVerdict::Failed(SignatureFailure::AgentSignatureMalformed),
         },
         SignerIdentity::Unsigned if event.event_type == event_types::MEMORY_LINK_INVALIDATED => {
-            // #3203 / #10681 — `memory_link.invalidated` preserves the
-            // superseded link's 64-byte prior Ed25519 signature in `signature`
-            // (for forensic join back to `memory_link.created`) under
-            // `attest_level = "unsigned"`. It is NOT a daemon signature over
-            // the invalidation's `payload_hash`. Fail closed on any malformed
-            // non-empty length; skip cleanly as `AgentSignedDomainObject` when
-            // a 64-byte prior signature is present, or `UnsignedByDesign` when
-            // absent/empty.
             match event.signature.as_deref() {
                 Some(sig) if sig.len() == ed25519_dalek::SIGNATURE_LENGTH => {
                     RowSignatureVerdict::Skipped(SkipReason::AgentSignedDomainObject)
@@ -370,30 +349,29 @@ pub fn classify_row_signature_v2(
             }
         }
         SignerIdentity::Daemon
-            if recorder_verifier.is_some()
+            if keyring.has_recorder_key()
                 && event.event_type
                     == crate::governance::agent_action::GOVERNANCE_CHECK_EVENT_TYPE =>
         {
-            // C2 DAEMON DEMOTION — a daemon-signed governance row is no longer an
-            // acceptable recorder attestation once a recorder key is enrolled.
             RowSignatureVerdict::Failed(SignatureFailure::DaemonRoleDemotion)
         }
         SignerIdentity::Daemon | SignerIdentity::Unsigned | SignerIdentity::Unrecognised => {
-            classify_daemon_row(event, daemon_verifier, cutoff, require_v2_sig)
+            classify_daemon_row(event, keyring, cutoff, require_v2_sig)
         }
     }
 }
 
-/// v0.9.0 G9 (#1826) — a `recorder_signed` row (C6: withheld when no recorder
-/// pubkey is enrolled).
-fn classify_recorder_row(
-    event: &SignedEvent,
-    recorder_verifier: Option<&ed25519_dalek::VerifyingKey>,
-) -> RowSignatureVerdict {
-    let Some(rk) = recorder_verifier else {
-        // v1.0.0 L4 — COUNTED as `Skipped(RecorderUnenrolled)`, not
-        // discarded (closes the same downgrade class as the lineage arm).
-        return RowSignatureVerdict::Skipped(SkipReason::RecorderUnenrolled);
+/// v0.9.0 G9 (#1826) + `NHI-P1-5` — a `recorder_signed` row (C6: withheld when
+/// no recorder pubkey is enrolled; rotated keys resolved by `event.key_id`).
+fn classify_recorder_row(event: &SignedEvent, keyring: &AuditKeyRing) -> RowSignatureVerdict {
+    let candidates = match keyring.resolve_recorder(event.key_id.as_deref()) {
+        KeyLookup::Unenrolled => {
+            return RowSignatureVerdict::Skipped(SkipReason::RecorderUnenrolled);
+        }
+        KeyLookup::UnknownKeyId => {
+            return RowSignatureVerdict::Failed(SignatureFailure::RecorderVerification);
+        }
+        KeyLookup::Candidates(keys) => keys,
     };
     let ok = match event.signature.as_deref() {
         Some(sig_bytes) if !sig_bytes.is_empty() => match <[u8; 64]>::try_from(sig_bytes) {
@@ -403,7 +381,9 @@ fn classify_recorder_row(
                     &event.payload_hash,
                     event.cause_hash.as_deref(),
                 );
-                rk.verify_strict(&preimage, &sig).is_ok()
+                candidates
+                    .iter()
+                    .any(|rk| rk.verify_strict(&preimage, &sig).is_ok())
             }
             Err(_) => false,
         },
@@ -416,99 +396,101 @@ fn classify_recorder_row(
     }
 }
 
-/// #10684 — an `operator_signed` row (`rules_store`, `policy_version`,
-/// `epoch_apply`). Signs `event.payload_hash` (32 bytes) directly with the
-/// operator Ed25519 key.
-///
-/// - Missing or malformed (`len != 64`) signature fails closed with
-///   `OperatorVerification` even when no operator pubkey is enrolled.
-/// - Enrolled `operator_verifier`: `verify_strict(&event.payload_hash, &sig)`
-///   -> `Verified` if valid, `Failed(OperatorVerification)` otherwise.
-/// - Unenrolled (`None`): `Skipped(OperatorUnenrolled)` (never false-fails
-///   against the daemon key).
-fn classify_operator_row(
-    event: &SignedEvent,
-    operator_verifier: Option<&ed25519_dalek::VerifyingKey>,
-) -> RowSignatureVerdict {
+/// #10684 + `NHI-P1-5` — an `operator_signed` row (`rules_store`,
+/// `policy_version`, `epoch_apply`). Resolves active + historical operator
+/// keys via `event.key_id`.
+fn classify_operator_row(event: &SignedEvent, keyring: &AuditKeyRing) -> RowSignatureVerdict {
     let sig_arr: [u8; 64] = match event.signature.as_deref() {
         Some(sig_bytes) => match <[u8; 64]>::try_from(sig_bytes) {
-            Ok(arr) => arr,
+            Ok(sig_fixed) => sig_fixed,
             Err(_) => {
                 return RowSignatureVerdict::Failed(SignatureFailure::OperatorVerification);
             }
         },
         None => return RowSignatureVerdict::Failed(SignatureFailure::OperatorVerification),
     };
-    let Some(ok) = operator_verifier else {
-        return RowSignatureVerdict::Skipped(SkipReason::OperatorUnenrolled);
+    let candidates = match keyring.resolve_operator(event.key_id.as_deref()) {
+        KeyLookup::Unenrolled => {
+            return RowSignatureVerdict::Skipped(SkipReason::OperatorUnenrolled);
+        }
+        KeyLookup::UnknownKeyId => {
+            return RowSignatureVerdict::Failed(SignatureFailure::OperatorVerification);
+        }
+        KeyLookup::Candidates(keys) => keys,
     };
     let sig = ed25519_dalek::Signature::from_bytes(&sig_arr);
-    if ok.verify_strict(&event.payload_hash, &sig).is_ok() {
+    if candidates
+        .iter()
+        .any(|ok| ok.verify_strict(&event.payload_hash, &sig).is_ok())
+    {
         RowSignatureVerdict::Verified
     } else {
         RowSignatureVerdict::Failed(SignatureFailure::OperatorVerification)
     }
 }
 
-/// The legacy daemon verifier for `daemon_signed`, `unsigned` and
-/// unrecognised rows.
+/// The daemon verifier for `daemon_signed`, `unsigned` and unrecognised rows,
+/// supporting multi-year key rotation via `event.key_id` + [`AuditKeyRing`].
 fn classify_daemon_row(
     event: &SignedEvent,
-    daemon_verifier: Option<&ed25519_dalek::VerifyingKey>,
+    keyring: &AuditKeyRing,
     cutoff: &LegacyCutoff,
     require_v2_sig: bool,
 ) -> RowSignatureVerdict {
-    // Legacy daemon verifier (#1071 / #1452), unchanged — the caller resolves
-    // the EFFECTIVE verifier (the out-of-band `AI_MEMORY_AUDIT_PUBKEY` pin when
-    // enrolled, else the in-process daemon key), so this arm is pin-agnostic.
-    let Some(vk) = daemon_verifier else {
-        // No key to verify against (unsigned daemon + no pin). v1.0.0 L4 —
-        // COUNTED as `Skipped(NoVerifier)`; never dirties without a pin.
-        return RowSignatureVerdict::Skipped(SkipReason::NoVerifier);
+    let candidates = match keyring.resolve_daemon(event.key_id.as_deref()) {
+        KeyLookup::Unenrolled => return RowSignatureVerdict::Skipped(SkipReason::NoVerifier),
+        KeyLookup::UnknownKeyId => {
+            if event.attest_level == crate::models::AttestLevel::Unsigned.as_str()
+                && event.signature.as_ref().is_none_or(Vec::is_empty)
+            {
+                return RowSignatureVerdict::Skipped(SkipReason::UnsignedByDesign);
+            }
+            return RowSignatureVerdict::Failed(SignatureFailure::DaemonSignature);
+        }
+        KeyLookup::Candidates(keys) => keys,
     };
     match event.signature.as_ref() {
         Some(sig_bytes) if !sig_bytes.is_empty() => {
-            // #10074 (CWE-347, 3-agent vote (71472661) V1-SIGNED-EVENTS-FALLBACK)
-            // — the signature verifies under exactly ONE form
-            // ([`daemon_signature_form`]), and the verdict is a function of
-            // that form and the row's place relative to the validated
-            // [`LegacyCutoff`]. There is no accept-either: an untagged legacy
-            // form is accepted only at or below the cutoff (S-5), the cutoff
-            // row only when it IS the validated cutoff row, and every other
-            // daemon domain's signature (tombstone, revision leaf, governance,
-            // event payload) matches no form here (S-4).
-            let form = daemon_signature_form(vk, event);
             let in_prefix = event.sequence >= 1 && event.sequence <= cutoff.sequence();
-            match form {
-                DaemonForm::EventRowV2Tagged if event.event_type != LEGACY_CUTOFF_EVENT_TYPE => {
-                    RowSignatureVerdict::Verified
+            let mut saw_legacy_after_cutoff = false;
+            for vk in candidates {
+                let form = daemon_signature_form(vk, event);
+                match form {
+                    DaemonForm::EventRowV2Tagged
+                        if event.event_type != LEGACY_CUTOFF_EVENT_TYPE =>
+                    {
+                        return RowSignatureVerdict::Verified;
+                    }
+                    DaemonForm::EventRowTagged
+                        if !require_v2_sig && event.event_type != LEGACY_CUTOFF_EVENT_TYPE =>
+                    {
+                        return RowSignatureVerdict::Verified;
+                    }
+                    DaemonForm::CutoffV2Tagged if cutoff.row_sequence() == Some(event.sequence) => {
+                        return RowSignatureVerdict::Verified;
+                    }
+                    DaemonForm::CutoffTagged
+                        if !require_v2_sig && cutoff.row_sequence() == Some(event.sequence) =>
+                    {
+                        return RowSignatureVerdict::Verified;
+                    }
+                    DaemonForm::LegacyIdentity | DaemonForm::LegacyPayloadOnly
+                        if !require_v2_sig && in_prefix =>
+                    {
+                        return RowSignatureVerdict::Verified;
+                    }
+                    DaemonForm::LegacyPayloadOnly => {
+                        saw_legacy_after_cutoff = true;
+                    }
+                    _ => {}
                 }
-                DaemonForm::EventRowTagged
-                    if !require_v2_sig && event.event_type != LEGACY_CUTOFF_EVENT_TYPE =>
-                {
-                    RowSignatureVerdict::Verified
-                }
-                DaemonForm::CutoffV2Tagged if cutoff.row_sequence() == Some(event.sequence) => {
-                    RowSignatureVerdict::Verified
-                }
-                DaemonForm::CutoffTagged
-                    if !require_v2_sig && cutoff.row_sequence() == Some(event.sequence) =>
-                {
-                    RowSignatureVerdict::Verified
-                }
-                DaemonForm::LegacyIdentity | DaemonForm::LegacyPayloadOnly
-                    if !require_v2_sig && in_prefix =>
-                {
-                    RowSignatureVerdict::Verified
-                }
-                DaemonForm::LegacyPayloadOnly => {
-                    RowSignatureVerdict::Failed(SignatureFailure::LegacyPayloadOnlyAfterCutoff)
-                }
-                _ => RowSignatureVerdict::Failed(SignatureFailure::DaemonSignature),
+            }
+            if saw_legacy_after_cutoff {
+                RowSignatureVerdict::Failed(SignatureFailure::LegacyPayloadOnlyAfterCutoff)
+            } else {
+                RowSignatureVerdict::Failed(SignatureFailure::DaemonSignature)
             }
         }
-        // #1452 — fail-closed on a missing signature when a verifier IS
-        // installed, EXCEPT the by-design legacy `unsigned` rows (withheld).
         _ => {
             if event.attest_level == crate::models::AttestLevel::Unsigned.as_str() {
                 RowSignatureVerdict::Skipped(SkipReason::UnsignedByDesign)
@@ -530,24 +512,63 @@ pub fn resolve_sqlite_legacy_cutoff(
     conn: &Connection,
     verifier: Option<&ed25519_dalek::VerifyingKey>,
 ) -> Result<LegacyCutoff> {
-    let mut stmt = conn
-        .prepare(&format!(
+    let ring = AuditKeyRing::from_primaries(verifier, None, None);
+    resolve_sqlite_legacy_cutoff_with_keyring(conn, &ring)
+}
+
+/// #10830 (`NHI-P1-5`) — resolve the SQLite legacy cutoff using [`AuditKeyRing`]
+/// (`keyring.resolve_daemon(cutoff_row.key_id.as_deref())`) so daemon key
+/// rotation preserves verification of pre-cutoff legacy rows.
+///
+/// # Errors
+/// Propagates a `rusqlite` read error.
+pub fn resolve_sqlite_legacy_cutoff_with_keyring(
+    conn: &Connection,
+    keyring: &AuditKeyRing,
+) -> Result<LegacyCutoff> {
+    let has_key_id = super::key_ring::signed_events_has_key_id(conn);
+    let cutoff_sql = if has_key_id {
+        format!(
+            "SELECT {SIGNED_EVENT_ROW_COLUMNS}, key_id FROM signed_events WHERE event_type = ?1 \
+             ORDER BY COALESCE(sequence, 0) ASC LIMIT 2"
+        )
+    } else {
+        format!(
             "SELECT {SIGNED_EVENT_ROW_COLUMNS} FROM signed_events WHERE event_type = ?1 \
              ORDER BY COALESCE(sequence, 0) ASC LIMIT 2"
-        ))
+        )
+    };
+    let mut stmt = conn
+        .prepare(&cutoff_sql)
         .context("legacy cutoff: prepare")?;
     let cutoffs: Vec<SignedEvent> = stmt
-        .query_map(params![LEGACY_CUTOFF_EVENT_TYPE], read_signed_event_row)
+        .query_map(params![LEGACY_CUTOFF_EVENT_TYPE], |row| {
+            let mut ev = read_signed_event_row(row)?;
+            if has_key_id {
+                ev.key_id = row.get(10)?;
+            }
+            Ok(ev)
+        })
         .context("legacy cutoff: query")?
         .collect::<rusqlite::Result<_>>()
         .context("legacy cutoff: collect")?;
     let [cutoff_row] = cutoffs.as_slice() else {
         return Ok(LegacyCutoff::none());
     };
+    let candidates = match keyring.resolve_daemon(cutoff_row.key_id.as_deref()) {
+        KeyLookup::Candidates(keys) => keys,
+        KeyLookup::Unenrolled | KeyLookup::UnknownKeyId => return Ok(LegacyCutoff::none()),
+    };
     let db_id = genesis_db_id(conn)?;
-    let mut resolver = LegacyCutoffResolver::new(cutoff_row, verifier, db_id.as_deref());
-    feed_sqlite_prefix(conn, cutoff_row.sequence, &mut resolver)?;
-    Ok(resolver.finish())
+    for vk in candidates {
+        let mut resolver = LegacyCutoffResolver::new(cutoff_row, Some(vk), db_id.as_deref());
+        feed_sqlite_prefix(conn, cutoff_row.sequence, &mut resolver)?;
+        let resolved = resolver.finish();
+        if resolved.row_sequence().is_some() {
+            return Ok(resolved);
+        }
+    }
+    Ok(LegacyCutoff::none())
 }
 
 /// #10074 — feed every row with `sequence < below` to `resolver`, ascending.

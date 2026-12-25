@@ -193,6 +193,30 @@ pub async fn create_link(
     ) {
         return resp;
     }
+    // #10830 (`S3-P1-1`) — enforce `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` /
+    // `asi-hard` on HTTP `POST /api/v1/links` when no signing keypair bound to
+    // the caller is active.
+    if crate::identity::attest::global_strict_attestation_enabled() {
+        let link_caller = match crate::handlers::caller_identity::http_caller(&headers) {
+            Ok(c) => c,
+            Err(refusal) => return refusal,
+        };
+        if app
+            .active_keypair
+            .as_ref()
+            .as_ref()
+            .is_none_or(|kp| !kp.can_sign() || kp.agent_id != link_caller)
+        {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "code": crate::errors::error_codes::ATTESTATION_FAILED,
+                    "error": crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE,
+                })),
+            )
+                .into_response();
+        }
+    }
 
     // #8994 — source VISIBILITY before anything that could answer
     // differently for a private source and an absent one (the target

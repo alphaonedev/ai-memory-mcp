@@ -219,15 +219,8 @@ pub fn handle_checkpoint_resolve(
                 cp.signature = sig;
                 cp.resolver_pubkey = pubkey;
             }
-            // #1722 — coordination observability: best-effort audit row for the
-            // resolution, attributed to the resolving agent (`resolved_by`).
-            // Identity = checkpoint id / resolver / target state.
-            crate::coordination_audit::emit(
-                conn,
-                crate::coordination_audit::CHECKPOINT_RESOLVE,
-                resolved_by,
-                &[id, resolved_by, state.as_str()],
-            );
+            // #10830 (`S3-P1-2`): `CHECKPOINT_RESOLVE` audit row is emitted
+            // atomically inside `checkpoints::resolve`'s transaction.
             let attest_level = if cp.signature.is_empty() {
                 crate::models::AttestLevel::Unsigned.as_str()
             } else if operator_attested {

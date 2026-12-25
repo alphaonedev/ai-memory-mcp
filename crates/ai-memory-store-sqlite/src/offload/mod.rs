@@ -53,7 +53,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 use crate::identity::keypair::AgentKeypair;
-use crate::signed_events::{SignedEvent, append_signed_event, payload_hash};
+use crate::signed_events::{SignedEvent, append_signed_event_no_tx, payload_hash};
+use crate::storage::connection::WriteTxn;
 
 /// Default zstd compression level — matches the sidechain transcripts
 /// pipeline (`transcripts::storage::ZSTD_LEVEL`).
@@ -109,6 +110,19 @@ pub struct DerefResult {
 /// crate into the default feature set.
 pub use crate::errors::governance_refusal::OffloadError;
 
+/// Domain separation tag for v2 canonical offload signing bundles (`S3-NHI-P1-4`).
+pub const OFFLOAD_PAYLOAD_V2_DST: &str = "ai-memory/context-offload/v2";
+
+/// Finite default TTL applied when a caller omits `ttl_seconds` (`S3-NHI-P1-4`):
+/// 7 days, sourced from [`crate::SECS_PER_DAY`] so blobs cannot accumulate
+/// forever without an explicit retention override.
+#[allow(clippy::cast_sign_loss)]
+pub const DEFAULT_OFFLOAD_TTL_SECONDS: u64 = 7 * (crate::SECS_PER_DAY as u64);
+
+/// Default age ceiling for orphan GC of legacy `ttl_seconds IS NULL` blobs
+/// (`S3-NHI-P1-4`): 30 days.
+pub const DEFAULT_ORPHAN_MAX_AGE_SECONDS: i64 = 30 * crate::SECS_PER_DAY;
+
 /// Static configuration consumed by [`ContextOffloader`].
 #[derive(Debug, Clone)]
 pub struct OffloadConfig {
@@ -118,8 +132,9 @@ pub struct OffloadConfig {
     /// v0.8.0 (substrate-only in v0.7.0).
     pub max_offload_blob_bytes: u32,
     /// Default TTL applied when the caller passes `ttl_seconds = None`.
-    /// `None` (the default) means "permanent until explicit operator
-    /// delete".
+    /// Defaults to [`Some(DEFAULT_OFFLOAD_TTL_SECONDS)`] (7 days) so offloaded
+    /// blobs always carry a finite retention horizon unless a caller
+    /// explicitly overrides `OffloadConfig`.
     pub default_offload_ttl_seconds: Option<u64>,
 }
 
@@ -127,7 +142,7 @@ impl Default for OffloadConfig {
     fn default() -> Self {
         Self {
             max_offload_blob_bytes: DEFAULT_MAX_OFFLOAD_BLOB_BYTES,
-            default_offload_ttl_seconds: None,
+            default_offload_ttl_seconds: Some(DEFAULT_OFFLOAD_TTL_SECONDS),
         }
     }
 }
@@ -172,6 +187,10 @@ impl<'a> ContextOffloader<'a> {
         ttl_seconds: Option<u64>,
         agent_id: &str,
     ) -> Result<OffloadResult> {
+        // #10830 (`S3-NHI-P1-4`) — record-stop fence before any write or
+        // compression work so a frozen substrate refuses offload writes.
+        crate::storage::record_stop::gate_storage_conn(self.conn)?;
+
         let limit = self.config.max_offload_blob_bytes as usize;
         if content.len() > limit {
             return Err(anyhow!(OffloadError::SizeLimitExceeded {
@@ -184,71 +203,84 @@ impl<'a> ContextOffloader<'a> {
         let ref_id = ref_id_from_sha(&sha);
         let stored_at = now_unix_seconds();
         let effective_ttl = ttl_seconds.or(self.config.default_offload_ttl_seconds);
+        let ttl_param: Option<i64> = effective_ttl.and_then(|n| i64::try_from(n).ok());
         // Compress AFTER the integrity hash is taken — the stored
         // sha256 commits to the ORIGINAL bytes so a future codec
         // upgrade can decode legacy rows without breaking the
         // integrity check.
         let blob = zstd_compress(content.as_bytes()).context("zstd compression failed")?;
 
-        // Canonical signing bundle. `i64::try_from` keeps the encoded
-        // bytes byte-stable for the verifier; an `i128`-shaped value
-        // would never survive the round-trip through SQLite anyway.
+        // Canonical v2 signing bundle (`S3-NHI-P1-4`): deterministic
+        // length-first CBOR with `_dst = "ai-memory/context-offload/v2"`
+        // covering `agent_id` and `ttl_seconds` in addition to the blob
+        // integrity fields.
         let stored_at_signed: i64 = stored_at;
+        let payload_v2 = canonical_payload_v2(
+            &ref_id,
+            &sha,
+            stored_at_signed,
+            namespace,
+            agent_id,
+            ttl_param,
+        )?;
         let signature_b64 = if let Some(keypair) = self.signer {
-            let payload = canonical_payload(&ref_id, &sha, stored_at_signed, namespace)?;
             let signing = keypair.private.as_ref().with_context(|| {
                 format!(
                     "AgentKeypair for {} has no private key — cannot sign offload",
                     keypair.agent_id
                 )
             })?;
-            URL_SAFE_NO_PAD.encode(signing.sign(&payload).to_bytes())
+            URL_SAFE_NO_PAD.encode(signing.sign(&payload_v2).to_bytes())
         } else {
             String::new()
         };
 
-        let ttl_param: Option<i64> = effective_ttl.and_then(|n| i64::try_from(n).ok());
-        self.conn
-            .execute(
-                "INSERT INTO offloaded_blobs (
-                    ref_id, namespace, content_zstd, content_sha256,
-                    stored_at, ttl_seconds, agent_id, signature_b64
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                 ON CONFLICT(ref_id) DO UPDATE SET
-                    namespace = excluded.namespace,
-                    content_zstd = excluded.content_zstd,
-                    content_sha256 = excluded.content_sha256,
-                    stored_at = excluded.stored_at,
-                    ttl_seconds = excluded.ttl_seconds,
-                    agent_id = excluded.agent_id,
-                    signature_b64 = excluded.signature_b64",
-                params![
-                    ref_id,
-                    namespace,
-                    blob,
-                    sha,
-                    stored_at,
-                    ttl_param,
-                    agent_id,
-                    signature_b64,
-                ],
-            )
-            .context("INSERT into offloaded_blobs failed")?;
+        // #10830 (`S3-NHI-P1-4`) — atomic write + audit inside ONE `WriteTxn`
+        // keyed by composite PK `(agent_id, namespace, ref_id)` so one agent
+        // cannot overwrite/hijack another agent's blob for identical content.
+        let write_txn = WriteTxn::begin(self.conn)?;
+        let tx_result = (|| -> Result<()> {
+            self.conn
+                .execute(
+                    "INSERT INTO offloaded_blobs (
+                        ref_id, namespace, content_zstd, content_sha256,
+                        stored_at, ttl_seconds, agent_id, signature_b64
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT(agent_id, namespace, ref_id) DO UPDATE SET
+                        content_zstd = excluded.content_zstd,
+                        content_sha256 = excluded.content_sha256,
+                        stored_at = excluded.stored_at,
+                        ttl_seconds = excluded.ttl_seconds,
+                        signature_b64 = excluded.signature_b64",
+                    params![
+                        ref_id,
+                        namespace,
+                        blob,
+                        sha,
+                        stored_at,
+                        ttl_param,
+                        agent_id,
+                        signature_b64,
+                    ],
+                )
+                .context("INSERT into offloaded_blobs failed")?;
 
-        // Audit: sibling row in signed_events binds this write to the
-        // H5 cross-row hash chain so a downstream auditor can replay
-        // the exact offload event without diffing the mutable
-        // offloaded_blobs table.
-        append_audit_row(
-            self.conn,
-            agent_id,
-            "context_offloaded",
-            &ref_id,
-            &sha,
-            namespace,
-            stored_at_signed,
-            &signature_b64,
-        )?;
+            append_audit_row_in_tx(
+                self.conn,
+                agent_id,
+                crate::signed_events::event_types::CONTEXT_OFFLOADED,
+                &payload_v2,
+                &signature_b64,
+            )?;
+            Ok(())
+        })();
+        match tx_result {
+            Ok(()) => write_txn.commit()?,
+            Err(e) => {
+                write_txn.rollback();
+                return Err(e);
+            }
+        }
 
         Ok(OffloadResult {
             ref_id,
@@ -282,29 +314,60 @@ impl<'a> ContextOffloader<'a> {
     /// - [`OffloadError::SignatureFailed`] when a signer was provided
     ///   and the stored Ed25519 signature fails to verify.
     pub fn deref(&self, ref_id: &str, caller_agent_id: Option<&str>) -> Result<DerefResult> {
-        // #3392 — read `ttl_seconds` too, so the read path can REFUSE an expired
-        // blob instead of serving it verbatim (TTL was write-side only before).
-        let row: Option<(Vec<u8>, String, i64, Option<i64>, String, String, String)> = self
-            .conn
-            .query_row(
-                "SELECT content_zstd, content_sha256, stored_at, ttl_seconds, namespace,
-                        agent_id, signature_b64
-                 FROM offloaded_blobs WHERE ref_id = ?1",
-                params![ref_id],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        r.get(6)?,
-                    ))
-                },
-            )
-            .optional()
-            .context("SELECT offloaded_blobs failed")?;
+        // #3392 + #10830 (`S3-NHI-P1-4`) — read `ttl_seconds` and scope lookup
+        // by `(agent_id, ref_id)` when `caller_agent_id` is `Some` so two
+        // agents offloading identical content never collide or hijack each
+        // other's rows under the `(agent_id, namespace, ref_id)` composite PK.
+        let row: Option<(Vec<u8>, String, i64, Option<i64>, String, String, String)> =
+            if let Some(caller) = caller_agent_id {
+                self.conn
+                    .query_row(
+                        "SELECT content_zstd, content_sha256, stored_at, ttl_seconds, namespace,
+                                agent_id, signature_b64
+                         FROM offloaded_blobs
+                         WHERE ref_id = ?1 AND agent_id = ?2
+                         ORDER BY stored_at DESC
+                         LIMIT 1",
+                        params![ref_id, caller],
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                                r.get(6)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .context("SELECT offloaded_blobs failed")?
+            } else {
+                self.conn
+                    .query_row(
+                        "SELECT content_zstd, content_sha256, stored_at, ttl_seconds, namespace,
+                                agent_id, signature_b64
+                         FROM offloaded_blobs
+                         WHERE ref_id = ?1
+                         ORDER BY stored_at DESC
+                         LIMIT 1",
+                        params![ref_id],
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                                r.get(6)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .context("SELECT offloaded_blobs failed")?
+            };
 
         let (blob, stored_sha, stored_at, ttl_seconds, namespace, agent_id, signature_b64) = row
             .ok_or_else(|| {
@@ -313,19 +376,6 @@ impl<'a> ContextOffloader<'a> {
                 })
             })?;
 
-        // #3392 (RETENTION) — enforce TTL on READ, for EVERY caller. Before this,
-        // `ttl_seconds` was honoured only by the write-side reaper, so a blob past
-        // its TTL was served verbatim to a caller who believed it was gone. An
-        // expired blob is NotFound (leak-resistant, same disposition as the SEC-4
-        // ownership gate). This check does NOT key on `caller_agent_id`: the only
-        // production caller passing `None` is the operator CLI (`ai-memory deref`,
-        // a user read that must honour retention too), and the daily sweep
-        // (`sweep_expired`) deletes by `stored_at + ttl` without ever calling
-        // `deref` — so an absence-of-caller exemption would protect nothing
-        // and leave the leak open on the CLI path.
-        // `ttl_seconds = 0` is the caller's explicit "expire immediately"
-        // (#3171 admits it; the sweep reaps it on its next pass) — it is not
-        // "no TTL", so there is no `ttl > 0` arm here.
         if let Some(ttl) = ttl_seconds
             && stored_at.saturating_add(ttl) <= now_unix_seconds()
         {
@@ -334,14 +384,6 @@ impl<'a> ContextOffloader<'a> {
             }));
         }
 
-        // SEC-4 (Cluster D, issue #767) — IDOR gate. The MCP
-        // `handle_deref` handler always passes an authenticated
-        // `caller_agent_id`; substrate-internal callers that
-        // legitimately need to reach any row (TTL sweeper, integrity
-        // audit, operator dump) pass `None` to BYPASS this check.
-        // Mismatch maps to NotFound (not Unauthorized) so a casual
-        // probe cannot enumerate ref_ids by error-message
-        // differentiation.
         if let Some(caller) = caller_agent_id
             && caller != agent_id
         {
@@ -355,55 +397,75 @@ impl<'a> ContextOffloader<'a> {
             }));
         }
 
-        // Optional: verify the signature against the supplied key + historical
-        // verifying keys (NHI-P0-3: key rotation must not break historical
-        // offloaded blobs, and every check uses `verify_strict`) BEFORE
-        // decompressing. Catches tampered blobs early without the zstd
-        // round-trip cost. Skipped when the offloader has no keypair
-        // (read-only workflows).
+        let payload_v2 = canonical_payload_v2(
+            ref_id,
+            &stored_sha,
+            stored_at,
+            &namespace,
+            &agent_id,
+            ttl_seconds,
+        )?;
+
+        // #10830 (`S3-NHI-P1-4`) — when a signer is configured, FAIL CLOSED on
+        // an empty `signature_b64` instead of silently skipping verification.
+        // Verify strictly (`verify_strict_with_any_key`) over v2 first, then
+        // legacy v1 only for pre-v1.0.5 blobs signed before `_dst` v2 existed.
         if let Some(keypair) = self.signer {
-            if !signature_b64.is_empty() {
-                let payload = canonical_payload(ref_id, &stored_sha, stored_at, &namespace)?;
-                let sig_bytes = URL_SAFE_NO_PAD
-                    .decode(signature_b64.as_bytes())
-                    .context("decode stored signature_b64")?;
-                let mut candidates = crate::storage::lookup_verifying_keys_at_sqlite(
-                    self.conn,
-                    &agent_id,
-                    Some(stored_at),
-                )
-                .context("resolve verifying keys for offload deref")?;
-                let signer_revoked = crate::storage::is_verifying_key_revoked_sqlite(
-                    self.conn,
-                    &agent_id,
-                    &keypair.public,
-                )
-                .context("check revocation status for offload signer key")?;
-                if !signer_revoked
-                    && !candidates
-                        .iter()
-                        .any(|k| k.to_bytes() == keypair.public.to_bytes())
-                {
-                    candidates.insert(0, keypair.public);
-                }
-                if crate::identity::verify::verify_strict_with_any_key(
+            if signature_b64.is_empty() {
+                return Err(anyhow!(OffloadError::SignatureFailed {
+                    ref_id: ref_id.to_string(),
+                }));
+            }
+            let sig_bytes = URL_SAFE_NO_PAD
+                .decode(signature_b64.as_bytes())
+                .map_err(|_| OffloadError::SignatureFailed {
+                    ref_id: ref_id.to_string(),
+                })?;
+            let mut candidates = crate::storage::lookup_verifying_keys_at_sqlite(
+                self.conn,
+                &agent_id,
+                Some(stored_at),
+            )
+            .context("resolve verifying keys for offload deref")?;
+            let signer_revoked = crate::storage::is_verifying_key_revoked_sqlite(
+                self.conn,
+                &agent_id,
+                &keypair.public,
+            )
+            .context("check revocation status for offload signer key")?;
+            if keypair.agent_id == agent_id
+                && !signer_revoked
+                && !candidates
+                    .iter()
+                    .any(|k| k.to_bytes() == keypair.public.to_bytes())
+            {
+                candidates.insert(0, keypair.public);
+            }
+            let v2_ok = crate::identity::verify::verify_strict_with_any_key(
+                &candidates,
+                &payload_v2,
+                &sig_bytes,
+            )
+            .is_some();
+            let v1_ok = if v2_ok {
+                true
+            } else {
+                let payload_v1 = canonical_payload(ref_id, &stored_sha, stored_at, &namespace)?;
+                crate::identity::verify::verify_strict_with_any_key(
                     &candidates,
-                    &payload,
+                    &payload_v1,
                     &sig_bytes,
                 )
-                .is_none()
-                {
-                    return Err(anyhow!(OffloadError::SignatureFailed {
-                        ref_id: ref_id.to_string(),
-                    }));
-                }
+                .is_some()
+            };
+            if !v1_ok {
+                return Err(anyhow!(OffloadError::SignatureFailed {
+                    ref_id: ref_id.to_string(),
+                }));
             }
         }
 
         let bytes = zstd_decompress(&blob).context("zstd decompression failed")?;
-        // Refuse to surface non-UTF-8 content — the offload API is
-        // string-shaped at the input boundary, so a non-UTF-8 stream
-        // is by definition a tampered or corrupted row.
         let content = String::from_utf8(bytes).map_err(|_| OffloadError::IntegrityFailed {
             ref_id: ref_id.to_string(),
         })?;
@@ -414,16 +476,26 @@ impl<'a> ContextOffloader<'a> {
             }));
         }
 
-        append_audit_row(
-            self.conn,
-            &agent_id,
-            "context_dereferenced",
-            ref_id,
-            &stored_sha,
-            &namespace,
-            stored_at,
-            &signature_b64,
-        )?;
+        // Read-only `deref()` stays available under `record_stop` (matching
+        // `skill_get.rs`), while still failing closed on audit-append errors
+        // whenever the record plane is live.
+        if crate::storage::record_stop::gate_storage_conn(self.conn).is_ok() {
+            let write_txn = WriteTxn::begin(self.conn)?;
+            let audit_res = append_audit_row_in_tx(
+                self.conn,
+                &agent_id,
+                crate::signed_events::event_types::CONTEXT_DEREFERENCED,
+                &payload_v2,
+                &signature_b64,
+            );
+            match audit_res {
+                Ok(()) => write_txn.commit()?,
+                Err(e) => {
+                    write_txn.rollback();
+                    return Err(e);
+                }
+            }
+        }
 
         Ok(DerefResult {
             content,
@@ -496,10 +568,8 @@ fn hex_nibble(byte: u8) -> u8 {
     }
 }
 
-/// RFC 8949 §4.2.1 deterministic CBOR over `{ ref_id, content_sha256,
-/// stored_at, namespace }`. Same encoder family as the H2 link
-/// signer; map keys are sorted lexicographically by the underlying
-/// BTreeMap iteration.
+/// Legacy v1 CBOR over `{ ref_id, content_sha256, stored_at, namespace }`
+/// retained strictly for backward verification of pre-v1.0.5 offloaded rows.
 fn canonical_payload(
     ref_id: &str,
     content_sha256: &str,
@@ -521,6 +591,51 @@ fn canonical_payload(
     );
     let mut buf = Vec::new();
     ciborium::into_writer(&value, &mut buf).context("encode canonical offload payload")?;
+    Ok(buf)
+}
+
+/// #10830 (`S3-NHI-P1-4`) — RFC 8949 §4.2.1 length-first deterministic CBOR
+/// v2 signing bundle covering `_dst`, `ref_id`, `agent_id`, `namespace`,
+/// `stored_at`, `ttl_seconds`, and `content_sha256`.
+pub fn canonical_payload_v2(
+    ref_id: &str,
+    content_sha256: &str,
+    stored_at: i64,
+    namespace: &str,
+    agent_id: &str,
+    ttl_seconds: Option<i64>,
+) -> Result<Vec<u8>> {
+    // RFC 8949 §4.2.1 canonical map key order: shortest UTF-8 byte length first,
+    // then lexicographical byte order:
+    //   "_dst" (4), "ref_id" (6), "agent_id" (8), "namespace" (9),
+    //   "stored_at" (9), "ttl_seconds" (11), "content_sha256" (14).
+    let ttl_val = match ttl_seconds {
+        Some(ttl) => ciborium::Value::Integer(ttl.into()),
+        None => ciborium::Value::Null,
+    };
+    let entries: [(&str, ciborium::Value); 7] = [
+        (
+            "_dst",
+            ciborium::Value::Text(OFFLOAD_PAYLOAD_V2_DST.to_string()),
+        ),
+        ("ref_id", ciborium::Value::Text(ref_id.to_string())),
+        ("agent_id", ciborium::Value::Text(agent_id.to_string())),
+        ("namespace", ciborium::Value::Text(namespace.to_string())),
+        ("stored_at", ciborium::Value::Integer(stored_at.into())),
+        ("ttl_seconds", ttl_val),
+        (
+            crate::models::field_names::CONTENT_SHA256,
+            ciborium::Value::Text(content_sha256.to_string()),
+        ),
+    ];
+    let value = ciborium::Value::Map(
+        entries
+            .into_iter()
+            .map(|(k, v)| (ciborium::Value::Text(k.to_string()), v))
+            .collect(),
+    );
+    let mut buf = Vec::new();
+    ciborium::into_writer(&value, &mut buf).context("encode canonical offload v2 payload")?;
     Ok(buf)
 }
 
@@ -563,22 +678,17 @@ fn zstd_decompress(input: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Audit-row helper. Keeps the offload + deref call sites
-/// symmetrical — both event types commit to the same canonical
-/// payload bytes, so a downstream verifier can re-derive the hash
-/// without branching on event type.
-fn append_audit_row(
+/// Atomic in-tx audit-row helper (`S3-NHI-P1-4`). Runs inside the caller's
+/// `WriteTxn` via `append_signed_event_no_tx` and defers its off-table audit
+/// anchor until `COMMIT`, so a failed audit append rolls back the blob write.
+fn append_audit_row_in_tx(
     conn: &Connection,
     agent_id: &str,
     event_type: &str,
-    ref_id: &str,
-    content_sha256: &str,
-    namespace: &str,
-    stored_at: i64,
+    payload: &[u8],
     signature_b64: &str,
 ) -> Result<()> {
-    let payload = canonical_payload(ref_id, content_sha256, stored_at, namespace)?;
-    let hash = payload_hash(&payload);
+    let hash = payload_hash(payload);
     let signature_bytes = if signature_b64.is_empty() {
         None
     } else {
@@ -588,10 +698,6 @@ fn append_audit_row(
                 .context("decode signature_b64 for audit row")?,
         )
     };
-    // #1438 fix: prior code wrote orphan attest_level="signed" — not a valid
-    // AttestLevel variant, leaking a fourth-shape that AttestLevel::from_str
-    // silently downgraded to None. The offload audit row is signed locally
-    // by the daemon, so the canonical variant is SelfSigned.
     let attest_level = if signature_bytes.is_some() {
         crate::models::AttestLevel::SelfSigned.as_str()
     } else {
@@ -605,70 +711,184 @@ fn append_audit_row(
         signature: signature_bytes,
         attest_level: attest_level.to_string(),
         timestamp: chrono::Utc::now().to_rfc3339(),
-        prev_hash: Vec::new(),
-        sequence: 0,
-        // v73 (#1822, G5a): offload audit rows bind no triggering cause.
-        cause_hash: None,
+        ..SignedEvent::default()
     };
-    append_signed_event(conn, &event)?;
+    let anchor = append_signed_event_no_tx(conn, &event)?;
+    crate::storage::escalation_deferral::defer_audit_anchor(conn, anchor);
     Ok(())
 }
 
 /// Daily TTL sweep. Removes every blob whose `stored_at +
-/// ttl_seconds < now`. Bounded to `max_per_run` rows per call so a
-/// pathological backlog can't monopolise the connection; callers
-/// (the daemon background loop) re-invoke at the configured cadence.
-///
-/// `sleep_between_deletes` is honoured between row deletions to keep
-/// the connection lock window short under contended write traffic.
-///
-/// # Errors
-///
-/// Bubbles SQLite errors. A successful run returns the count of
-/// deleted rows.
+/// ttl_seconds < now`, keyed by composite PK `(agent_id, namespace, ref_id)`
+/// so one agent's expired blob never affects another agent's live row.
 pub fn sweep_expired(
     conn: &Connection,
     now_unix: i64,
     max_per_run: usize,
     sleep_between_deletes: std::time::Duration,
 ) -> Result<usize> {
-    // Wave-2 B10 — OUT-OF-PLANE for record-stop: TTL GC of
-    // `offloaded_blobs` is not record-plane content. The B7 structural
-    // scanner already skip_paths `src/offload/`. A stop must not
-    // accumulate expired blob files.
+    crate::storage::record_stop::gate_storage_conn(conn)?;
     let limit_i64 = i64::try_from(max_per_run).unwrap_or(i64::MAX);
     let mut stmt = conn
         .prepare(
-            "SELECT ref_id FROM offloaded_blobs
+            "SELECT agent_id, namespace, ref_id FROM offloaded_blobs
              WHERE ttl_seconds IS NOT NULL
                AND (stored_at + ttl_seconds) < ?1
              ORDER BY stored_at ASC
              LIMIT ?2",
         )
         .context("prepare TTL sweep select")?;
-    let candidates: Vec<String> = stmt
-        .query_map(params![now_unix, limit_i64], |r| r.get::<_, String>(0))
+    let candidates: Vec<(String, String, String)> = stmt
+        .query_map(params![now_unix, limit_i64], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })
         .context("execute TTL sweep select")?
         .collect::<rusqlite::Result<Vec<_>>>()
         .context("collect TTL sweep candidates")?;
     drop(stmt);
 
     let mut deleted = 0usize;
-    for ref_id in candidates {
-        // Re-evaluate the TTL predicate in the DELETE itself so a concurrent
-        // `offload()` that refreshed `stored_at` between the SELECT above and
-        // this row's DELETE does not cause the fresh blob to be dropped (#1264).
+    for (agent_id, namespace, ref_id) in candidates {
         let rows = conn
             .execute(
                 "DELETE FROM offloaded_blobs
-                 WHERE ref_id = ?1
+                 WHERE agent_id = ?1
+                   AND namespace = ?2
+                   AND ref_id = ?3
                    AND ttl_seconds IS NOT NULL
-                   AND (stored_at + ttl_seconds) < ?2",
-                params![ref_id, now_unix],
+                   AND (stored_at + ttl_seconds) < ?4",
+                params![agent_id, namespace, ref_id, now_unix],
             )
             .with_context(|| format!("DELETE offloaded_blob {ref_id}"))?;
         if rows > 0 {
             deleted += 1;
+        }
+        if !sleep_between_deletes.is_zero() {
+            std::thread::sleep(sleep_between_deletes);
+        }
+    }
+    Ok(deleted)
+}
+
+/// #10830 (`S3-NHI-P1-4`) — orphan GC for legacy `ttl_seconds IS NULL` blobs
+/// older than `max_orphan_age_secs` that are no longer referenced in any live
+/// memory row (`content` or `metadata`). Bounded by `max_per_run`.
+///
+/// # Errors
+/// Bubbles SQLite errors.
+pub fn sweep_orphans(
+    conn: &Connection,
+    now_unix: i64,
+    max_orphan_age_secs: i64,
+    max_per_run: usize,
+    sleep_between_deletes: std::time::Duration,
+) -> Result<usize> {
+    crate::storage::record_stop::gate_storage_conn(conn)?;
+
+    // Fail safe on encrypted databases: `instr(content, ref_id)` cannot inspect
+    // ciphertext envelopes in `memories` or `archived_memories`, so deleting
+    // legacy blobs when any encrypted row exists could cause silent data loss.
+    let has_encrypted: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM memories WHERE encrypted_envelope IS NOT NULL)
+                 OR EXISTS(SELECT 1 FROM archived_memories WHERE encrypted_envelope IS NOT NULL)",
+            [],
+            |r| r.get::<_, i64>(0).map(|n| n != 0),
+        )
+        .context("check encrypted_envelope presence before orphan sweep")?;
+    if has_encrypted {
+        return Ok(0);
+    }
+
+    let cutoff = now_unix.saturating_sub(max_orphan_age_secs.max(0));
+    let limit_i64 = i64::try_from(max_per_run).unwrap_or(i64::MAX);
+    let mut stmt = conn
+        .prepare(
+            "SELECT o.agent_id, o.namespace, o.ref_id
+             FROM offloaded_blobs o
+             WHERE o.ttl_seconds IS NULL
+               AND o.stored_at < ?1
+               AND NOT EXISTS (
+                   SELECT 1 FROM memories m
+                   WHERE instr(m.content, o.ref_id) > 0
+                      OR instr(m.metadata, o.ref_id) > 0
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM archived_memories am
+                   WHERE instr(am.content, o.ref_id) > 0
+                      OR instr(am.metadata, o.ref_id) > 0
+               )
+             ORDER BY o.stored_at ASC
+             LIMIT ?2",
+        )
+        .context("prepare orphan sweep select")?;
+    let candidates: Vec<(String, String, String)> = stmt
+        .query_map(params![cutoff, limit_i64], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })
+        .context("execute orphan sweep select")?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .context("collect orphan sweep candidates")?;
+    drop(stmt);
+
+    let mut deleted = 0usize;
+    for (agent_id, namespace, ref_id) in candidates {
+        // Re-check both `memories` and `archived_memories` inside an atomic
+        // `WriteTxn` so a concurrent write referencing `ref_id` between the
+        // candidate SELECT and DELETE can never lose its blob (no TOCTOU).
+        let write_txn = WriteTxn::begin(conn)?;
+        let rows = (|| -> Result<usize> {
+            let encrypted_now: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM memories WHERE encrypted_envelope IS NOT NULL)
+                         OR EXISTS(SELECT 1 FROM archived_memories WHERE encrypted_envelope IS NOT NULL)",
+                    [],
+                    |r| r.get::<_, i64>(0).map(|n| n != 0),
+                )
+                .context("recheck encrypted_envelope before orphan DELETE")?;
+            if encrypted_now {
+                return Ok(0);
+            }
+            conn.execute(
+                "DELETE FROM offloaded_blobs
+                 WHERE agent_id = ?1
+                   AND namespace = ?2
+                   AND ref_id = ?3
+                   AND ttl_seconds IS NULL
+                   AND stored_at < ?4
+                   AND NOT EXISTS (
+                       SELECT 1 FROM memories m
+                       WHERE instr(m.content, ?3) > 0
+                          OR instr(m.metadata, ?3) > 0
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM archived_memories am
+                       WHERE instr(am.content, ?3) > 0
+                          OR instr(am.metadata, ?3) > 0
+                   )",
+                params![agent_id, namespace, ref_id, cutoff],
+            )
+            .with_context(|| format!("DELETE orphan offloaded_blob {ref_id}"))
+        })();
+        match rows {
+            Ok(n) => {
+                write_txn.commit()?;
+                if n > 0 {
+                    deleted += 1;
+                }
+            }
+            Err(e) => {
+                write_txn.rollback();
+                return Err(e);
+            }
         }
         if !sleep_between_deletes.is_zero() {
             std::thread::sleep(sleep_between_deletes);

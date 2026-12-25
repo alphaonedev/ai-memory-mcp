@@ -349,7 +349,21 @@ impl PostgresStore {
             }
         }
 
-        tx.commit()
+        let anchor = if removed {
+            // #10830 (`S3-P1-2`) — atomic in-tx `memory_link.deleted` audit row.
+            lease_audit_7098::append_op_audit_in_tx(
+                &mut tx,
+                ai_memory_security::signed_events::event_types::MEMORY_LINK_DELETED,
+                ctx.effective_principal(),
+                &[source_id, target_id],
+            )
+            .await
+            .map_err(|e| to_store_err("delete_link audit", e))?
+        } else {
+            ai_memory_security::governance::audit::PendingAuditAnchor::none()
+        };
+
+        pg_commit_and_emit(tx, anchor)
             .await
             .map_err(|e| to_store_err("commit delete_link tx", e))?;
         Ok(removed)

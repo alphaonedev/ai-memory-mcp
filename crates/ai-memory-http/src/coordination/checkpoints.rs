@@ -82,6 +82,21 @@ pub async fn resolve_checkpoint(
         Ok(caller) => caller,
         Err(refusal) => return refusal,
     };
+    // #10830 (`S3-P1-1`) — HTTP `POST /api/v1/checkpoints/{id}/resolve`
+    // presents no caller Ed25519 signature; refuse unconditionally under
+    // `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` / `asi-hard` (never allow raw
+    // `X-Agent-Id` matching `app.active_keypair` to bypass strict mode or act
+    // as a daemon signing oracle).
+    if crate::identity::attest::global_strict_attestation_enabled() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "code": crate::errors::error_codes::ATTESTATION_FAILED,
+                "error": crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE,
+            })),
+        )
+            .into_response();
+    }
     // #8759 / #8773 — a body `resolved_by` is a claim to COMPARE, never the
     // acting identity: shape-check it (400, same as `claimed_by`), then bind it
     // to the header principal through the one helper (403 on a mismatch).
@@ -177,19 +192,10 @@ pub async fn resolve_checkpoint(
         Err(resp) => return resp,
     };
 
-    // #1722 coordination observability — best-effort audit row, attributed to
-    // the resolving node. The audit table always lives on the sqlite `app.db`
-    // connection regardless of the storage backend (same posture as the
-    // `send_signal` quota charge), so this is backend-uniform.
-    {
-        let conn = app.db.lock().await;
-        crate::coordination_audit::emit(
-            &conn.0,
-            crate::coordination_audit::CHECKPOINT_RESOLVE,
-            &node_agent_id,
-            &[&checkpoint_id, &node_agent_id, state.as_str()],
-        );
-    }
+    // #10830 (`S3-P1-2`) — checkpoint resolution `signed_events` audit rows are
+    // now emitted ATOMICALLY inside the SQLite `checkpoints::resolve` and
+    // PostgreSQL `checkpoint_resolve` transactions (never post-hoc to dummy
+    // SQLite `app.db` on PostgreSQL!).
 
     let mut response = json!({
         (crate::mcp::param_names::ID): cp.id,

@@ -30,7 +30,11 @@ pub use crate::store::sal_reflect::{
 /// the canonical-CBOR encoding of the structured fields, so a future
 /// auditor can re-derive the same hash from any honest source of the
 /// same fields.
-pub fn emit_reflection_depth_exceeded_audit(
+/// Fail-closed variant of [`emit_reflection_depth_exceeded_audit`] (`#10830`,
+/// `S3-P1-2`): propagates CBOR encode or `signed_events` append errors instead
+/// of swallowing them.
+#[allow(clippy::too_many_arguments)]
+pub fn emit_reflection_depth_exceeded_audit_checked(
     conn: &Connection,
     agent_id: &str,
     attempted: u32,
@@ -39,9 +43,9 @@ pub fn emit_reflection_depth_exceeded_audit(
     source_ids: &[String],
     proposed_title: &str,
     peer_origin: Option<&str>,
-) {
+) -> std::result::Result<(), ReflectError> {
     let created_at = Utc::now().to_rfc3339();
-    let cbor = match canonical_cbor_reflection_depth_exceeded(
+    let cbor = canonical_cbor_reflection_depth_exceeded(
         agent_id,
         attempted,
         cap,
@@ -50,23 +54,8 @@ pub fn emit_reflection_depth_exceeded_audit(
         proposed_title,
         &created_at,
         peer_origin,
-    ) {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::warn!(
-                target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
-                agent_id, attempted, cap, namespace,
-                "failed to encode canonical CBOR for reflection_depth_exceeded audit: {e}"
-            );
-            return;
-        }
-    };
-    // v0.7.0 L2-2 — distinguish the audit row's `event_type` so
-    // operators (and downstream tooling) can filter the cross-peer
-    // refusal stream from the local-only stream without re-decoding
-    // the CBOR payload. The two-variant `event_type` does not change
-    // the audit-chain contract: payload_hash + signature + timestamp
-    // semantics remain identical; only the textual label differs.
+    )
+    .map_err(|e| ReflectError::Database(format!("reflection_depth_exceeded CBOR encode: {e}")))?;
     let event_type = if peer_origin.is_some() {
         "reflection.depth_exceeded.cross_peer"
     } else {
@@ -82,7 +71,37 @@ pub fn emit_reflection_depth_exceeded_audit(
         timestamp: created_at,
         ..crate::signed_events::SignedEvent::default()
     };
-    if let Err(e) = crate::signed_events::append_signed_event(conn, &event) {
+    crate::signed_events::append_signed_event(conn, &event).map_err(|e| {
+        ReflectError::Database(format!(
+            "reflection_depth_exceeded audit append failed: {e}"
+        ))
+    })?;
+    Ok(())
+}
+
+/// Legacy compatibility wrapper delegating to
+/// [`emit_reflection_depth_exceeded_audit_checked`].
+#[allow(clippy::too_many_arguments)]
+pub fn emit_reflection_depth_exceeded_audit(
+    conn: &Connection,
+    agent_id: &str,
+    attempted: u32,
+    cap: u32,
+    namespace: &str,
+    source_ids: &[String],
+    proposed_title: &str,
+    peer_origin: Option<&str>,
+) {
+    if let Err(e) = emit_reflection_depth_exceeded_audit_checked(
+        conn,
+        agent_id,
+        attempted,
+        cap,
+        namespace,
+        source_ids,
+        proposed_title,
+        peer_origin,
+    ) {
         tracing::warn!(
             target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
             agent_id, attempted, cap, namespace,
@@ -135,22 +154,19 @@ pub(super) fn run_decorrelation_write_gate(
     }
     let quorum_n = crate::config::reflect_decorrelation_quorum_n();
 
-    // Empty-attestation short-circuit (M-THROUGHPUT): the write-gate can only
-    // ever REFUSE/ADVISE on an ATTESTED-family signal, and `attested_family_of`
-    // resolves a family ONLY from a `model_attestations` row. With that table
-    // empty (the default posture), every row's attested lookup is `None`, so
-    // `attested_rows == 0` and `decorrelation_write_action` returns `Proceed`
-    // UNCONDITIONALLY (decorrelation_probe.rs — `InsufficientAttested { 0 } =>
-    // Proceed`, silent, mode-independent). Skip the up-to-`LIST_MAX_LIMIT`
-    // corpus scan + per-row JSON parse in that case — provably the same
-    // observable outcome (a bare `Ok(())`, no advisory emitted) at O(1).
-    let any_attested: bool = conn
-        .query_row("SELECT EXISTS(SELECT 1 FROM model_attestations)", [], |r| {
-            r.get(0)
-        })
-        .map_err(|e| ReflectError::Database(e.to_string()))?;
-    if !any_attested {
-        return Ok(());
+    // Empty-attestation short-circuit (M-THROUGHPUT) — valid ONLY in Advisory
+    // mode where zero attested rows return Proceed silently. Under `Enforce`
+    // (`NHI-P1-8`), an unattested monoculture (`total_reflections >= floor`
+    // with 0 attested rows) MUST fail closed and refuse.
+    if !matches!(mode, crate::config::ReflectDecorrelationMode::Enforce) {
+        let any_attested: bool = conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM model_attestations)", [], |r| {
+                r.get(0)
+            })
+            .map_err(|e| ReflectError::Database(e.to_string()))?;
+        if !any_attested {
+            return Ok(());
+        }
     }
 
     // #2028 — Full corpus size is an UNCAPPED `COUNT(*)`, distinct from the
@@ -232,7 +248,7 @@ pub(super) fn run_decorrelation_write_gate(
             distinct_attested_families,
             attested_rows,
         } => {
-            emit_reflection_decorrelation_refused_audit(
+            emit_reflection_decorrelation_refused_audit_checked(
                 conn,
                 agent_id,
                 target_namespace,
@@ -241,7 +257,7 @@ pub(super) fn run_decorrelation_write_gate(
                 quorum_n,
                 proposed_title,
                 source_ids,
-            );
+            )?;
             Err(ReflectError::DecorrelationRefused {
                 distinct_attested_families,
                 attested_rows,
@@ -252,12 +268,11 @@ pub(super) fn run_decorrelation_write_gate(
     }
 }
 
-/// v0.9.0 §25.3 S2 (D3-021, #1767) — append a signed
-/// `reflection.decorrelation_refused` row to `signed_events`. Best-effort
-/// (mirrors [`emit_reflection_depth_exceeded_audit`]): audit-write
-/// failure is logged but does NOT crater the refusal path.
+/// Fail-closed variant of [`emit_reflection_decorrelation_refused_audit`]
+/// (`#10830`, `S3-P1-2`): propagates CBOR encode or `signed_events` append
+/// errors instead of swallowing them.
 #[allow(clippy::too_many_arguments)]
-pub fn emit_reflection_decorrelation_refused_audit(
+pub fn emit_reflection_decorrelation_refused_audit_checked(
     conn: &Connection,
     agent_id: &str,
     namespace: &str,
@@ -266,9 +281,9 @@ pub fn emit_reflection_decorrelation_refused_audit(
     quorum_n: usize,
     proposed_title: &str,
     source_ids: &[String],
-) {
+) -> std::result::Result<(), ReflectError> {
     let created_at = Utc::now().to_rfc3339();
-    let cbor = match canonical_cbor_reflection_decorrelation_refused(
+    let cbor = canonical_cbor_reflection_decorrelation_refused(
         agent_id,
         namespace,
         distinct_attested_families as u64,
@@ -277,17 +292,12 @@ pub fn emit_reflection_decorrelation_refused_audit(
         source_ids,
         proposed_title,
         &created_at,
-    ) {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::warn!(
-                target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
-                agent_id, namespace,
-                "failed to encode canonical CBOR for reflection_decorrelation_refused audit: {e}"
-            );
-            return;
-        }
-    };
+    )
+    .map_err(|e| {
+        ReflectError::Database(format!(
+            "failed to encode canonical CBOR for reflection_decorrelation_refused audit: {e}"
+        ))
+    })?;
     let event = crate::signed_events::SignedEvent {
         id: uuid::Uuid::new_v4().to_string(),
         agent_id: agent_id.to_string(),
@@ -298,11 +308,8 @@ pub fn emit_reflection_decorrelation_refused_audit(
         timestamp: created_at,
         ..crate::signed_events::SignedEvent::default()
     };
-    if let Err(e) = crate::signed_events::append_signed_event(conn, &event) {
-        tracing::warn!(
-            target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
-            agent_id, namespace,
-            "failed to append reflection_decorrelation_refused audit row: {e}"
-        );
-    }
+    crate::signed_events::append_signed_event(conn, &event).map_err(|e| {
+        ReflectError::Database(format!("decorrelation_refused audit append failed: {e}"))
+    })?;
+    Ok(())
 }

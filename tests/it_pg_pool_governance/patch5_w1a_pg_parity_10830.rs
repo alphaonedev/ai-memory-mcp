@@ -268,6 +268,7 @@ async fn pg_s3_p0_1_2_and_3_chains_and_short_ttl_roundtrip_10830() {
         prev_hash: r.7.clone(),
         sequence: r.8,
         cause_hash: r.9.clone(),
+        key_id: None,
     };
     let ev1 = to_ev(&ev_rows[0]);
     let ev2 = to_ev(&ev_rows[1]);

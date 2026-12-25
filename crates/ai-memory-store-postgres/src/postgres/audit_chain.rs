@@ -145,6 +145,7 @@ pub(crate) async fn pg_append_signed_event_with_chain_in_tx(
         prev_hash,
         sequence: next_seq,
         cause_hash: cause_hash.map(<[u8]>::to_vec),
+        key_id: None,
     };
     let mut head_hasher = Sha256::new();
     if ai_memory_security::signed_events::chain_hash_v2_enabled() {
@@ -398,6 +399,7 @@ pub(super) type PgSignedEventWalkRow = (
     Vec<u8>,
     i64,
     Option<Vec<u8>>,
+    Option<String>,
 );
 
 /// S3-P0-1 (#10830) — postgres twin of `signed_events::recompute_signed_row_hashes_at`.
@@ -413,7 +415,7 @@ pub(super) async fn pg_recompute_signed_row_hashes_at(
     use sha2::{Digest, Sha256};
     let row: Option<PgSignedEventWalkRow> = sqlx::query_as(
         "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                timestamp, prev_hash, sequence, cause_hash \
+                timestamp, prev_hash, sequence, cause_hash, key_id \
          FROM signed_events WHERE sequence = $1 LIMIT 1",
     )
     .bind(sequence)
@@ -422,7 +424,7 @@ pub(super) async fn pg_recompute_signed_row_hashes_at(
     .ok()
     .flatten();
     row.map(
-        |(id, agent, etype, ph, sig, attest, ts, prev_hash, seq, cause)| {
+        |(id, agent, etype, ph, sig, attest, ts, prev_hash, seq, cause, key_id)| {
             let event = SignedEvent {
                 id,
                 agent_id: agent,
@@ -434,6 +436,7 @@ pub(super) async fn pg_recompute_signed_row_hashes_at(
                 prev_hash,
                 sequence: seq,
                 cause_hash: cause,
+                key_id,
             };
             let mut h2 = Sha256::new();
             h2.update(canonical_chain_bytes_v2(&event));

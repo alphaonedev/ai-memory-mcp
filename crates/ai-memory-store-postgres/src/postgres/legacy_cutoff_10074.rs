@@ -23,12 +23,23 @@ use ai_memory_security::signed_events::{
 
 /// The full-row projection, in [`PgSignedEventWalkRow`] order.
 const PG_ROW_COLUMNS: &str = "id, agent_id, event_type, payload_hash, signature, attest_level, \
-     timestamp, prev_hash, sequence, cause_hash";
+     timestamp, prev_hash, sequence, cause_hash, key_id";
 
-/// Map one walk row to a [`SignedEvent`], keeping `prev_hash`.
+/// Map one walk row to a [`SignedEvent`], keeping `prev_hash` and `key_id`.
 fn to_event(row: PgSignedEventWalkRow) -> SignedEvent {
-    let (id, agent_id, event_type, payload_hash, signature, attest_level, ts, prev, seq, cause) =
-        row;
+    let (
+        id,
+        agent_id,
+        event_type,
+        payload_hash,
+        signature,
+        attest_level,
+        ts,
+        prev,
+        seq,
+        cause,
+        key_id,
+    ) = row;
     SignedEvent {
         id,
         agent_id,
@@ -40,6 +51,7 @@ fn to_event(row: PgSignedEventWalkRow) -> SignedEvent {
         prev_hash: prev,
         sequence: seq,
         cause_hash: cause,
+        key_id,
     }
 }
 
@@ -98,37 +110,25 @@ impl PrefixPages {
     }
 }
 
-/// #10074 (S-2) — resolve the postgres legacy cutoff over the WHOLE table,
-/// whatever window the caller walks. Zero, two or more cutoff rows, or one
-/// that fails any check, yields [`LegacyCutoff::none`].
-///
-/// #10106 — the cutoff query and the prefix read run in ONE `REPEATABLE READ
-/// READ ONLY` transaction, so they judge the same snapshot (no append or
-/// rewrite can land between them), and the prefix is read in keyset pages of
-/// [`PG_PREFIX_PAGE_ROWS`] fed to the streaming resolver, so memory stays
-/// bounded whatever the table size.
+/// #10074 (S-2) + #10830 (`NHI-P1-5`) — resolve the postgres legacy cutoff
+/// inside the caller's `REPEATABLE READ READ ONLY` transaction using
+/// [`ai_memory_security::signed_events::AuditKeyRing`] so daemon key rotation
+/// preserves verification of pre-cutoff legacy rows and the cutoff shares the
+/// exact snapshot of the surrounding paginated audit walk.
 ///
 /// # Errors
 /// Propagates a pg read error.
-pub(super) async fn resolve_pg_legacy_cutoff(
-    pool: &sqlx::PgPool,
-    verifier: Option<&VerifyingKey>,
+pub(super) async fn resolve_pg_legacy_cutoff_in_tx(
+    conn: &mut sqlx::PgConnection,
+    keyring: &ai_memory_security::signed_events::AuditKeyRing,
     db_id: Option<&str>,
 ) -> StoreResult<LegacyCutoff> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| to_store_err("legacy_cutoff.begin", e))?;
-    sqlx::query(super::SQL_SET_TX_REPEATABLE_READ_ONLY)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| to_store_err("legacy_cutoff.snapshot", e))?;
     let cutoffs: Vec<PgSignedEventWalkRow> = sqlx::query_as(&format!(
         "SELECT {PG_ROW_COLUMNS} FROM signed_events WHERE event_type = $1 \
          ORDER BY sequence ASC LIMIT 2"
     ))
     .bind(LEGACY_CUTOFF_EVENT_TYPE)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut *conn)
     .await
     .map_err(|e| to_store_err("legacy_cutoff.rows", e))?;
     // #10107: a second cutoff-type row means no cutoff. The candidate is the
@@ -140,18 +140,27 @@ pub(super) async fn resolve_pg_legacy_cutoff(
     let Some(cutoff_row) = cutoffs.into_iter().next().map(to_event) else {
         return Ok(LegacyCutoff::none());
     };
-    let mut resolver = LegacyCutoffResolver::new(&cutoff_row, verifier, db_id);
-    let mut pages = PrefixPages::below(cutoff_row.sequence);
-    while let Some(page) = pages.next(&mut tx, "legacy_cutoff.prefix").await? {
-        for ev in &page {
-            resolver.feed(ev);
+    let candidates = match keyring.resolve_daemon(cutoff_row.key_id.as_deref()) {
+        ai_memory_security::signed_events::KeyLookup::Candidates(keys) => keys,
+        ai_memory_security::signed_events::KeyLookup::Unenrolled
+        | ai_memory_security::signed_events::KeyLookup::UnknownKeyId => {
+            return Ok(LegacyCutoff::none());
+        }
+    };
+    for vk in candidates {
+        let mut resolver = LegacyCutoffResolver::new(&cutoff_row, Some(vk), db_id);
+        let mut pages = PrefixPages::below(cutoff_row.sequence);
+        while let Some(page) = pages.next(&mut *conn, "legacy_cutoff.prefix").await? {
+            for ev in &page {
+                resolver.feed(ev);
+            }
+        }
+        let resolved = resolver.finish();
+        if resolved.row_sequence().is_some() {
+            return Ok(resolved);
         }
     }
-    // Read only: ending the transaction writes nothing.
-    tx.rollback()
-        .await
-        .map_err(|e| to_store_err("legacy_cutoff.end", e))?;
-    Ok(resolver.finish())
+    Ok(LegacyCutoff::none())
 }
 
 /// #10104 — the cutoff-type rows of the table (lowest sequence first, at
@@ -291,6 +300,7 @@ impl PostgresStore {
             prev_hash: Vec::new(),
             sequence: head.saturating_add(1),
             cause_hash: None,
+            key_id: None,
         };
         let mut resolver = LegacyCutoffResolver::new(&row, Some(&vk), Some(&db_id));
         // The same structural check the sqlite mint runs through

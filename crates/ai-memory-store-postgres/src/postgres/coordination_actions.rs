@@ -18,7 +18,17 @@ impl PostgresStore {
         let id = self
             .create_guarded_action_in_transaction(&mut tx, action.clone())
             .await?;
-        tx.commit()
+        // #10830 (`S3-P1-2`) — atomic in-tx `coordination.action_create`.
+        let actor = action.agent_id.as_deref().unwrap_or_default();
+        let anchor = lease_audit_7098::append_op_audit_in_tx(
+            &mut tx,
+            ai_memory_security::coordination_audit::ACTION_CREATE,
+            actor,
+            &[&id, &action.kind, "create"],
+        )
+        .await
+        .map_err(|e| to_store_err("action_create audit", e))?;
+        pg_commit_and_emit(tx, anchor)
             .await
             .map_err(|e| to_store_err("action_create commit", e))?;
         Ok(id)
@@ -101,7 +111,17 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("action_transition refetch", e))?;
         let action = pg_row_to_action(&row)?;
-        tx.commit()
+        // #10830 (`S3-P1-2`) — atomic in-tx `coordination.action_transition`.
+        let actor = claimed_by.unwrap_or_default();
+        let anchor = lease_audit_7098::append_op_audit_in_tx(
+            &mut tx,
+            ai_memory_security::coordination_audit::ACTION_TRANSITION,
+            actor,
+            &[id, to.as_str(), actor],
+        )
+        .await
+        .map_err(|e| to_store_err("action_transition audit", e))?;
+        pg_commit_and_emit(tx, anchor)
             .await
             .map_err(|e| to_store_err("commit action_transition", e))?;
         Ok(action)
@@ -160,7 +180,17 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("action_transition_cas refetch", e))?;
         let action = pg_row_to_action(&row)?;
-        tx.commit()
+        // #10830 (`S3-P1-2`) — atomic in-tx `coordination.action_transition`.
+        let actor = claimed_by.unwrap_or_default();
+        let anchor = lease_audit_7098::append_op_audit_in_tx(
+            &mut tx,
+            ai_memory_security::coordination_audit::ACTION_TRANSITION,
+            actor,
+            &[id, to.as_str(), actor],
+        )
+        .await
+        .map_err(|e| to_store_err("action_transition_cas audit", e))?;
+        pg_commit_and_emit(tx, anchor)
             .await
             .map_err(|e| to_store_err("commit action_transition_cas", e))?;
         Ok(CasOutcome::Applied(action))
@@ -249,7 +279,16 @@ impl PostgresStore {
         }
         self.add_action_edge_in_transaction(&mut tx, from_action, to_action, edge_type, now)
             .await?;
-        tx.commit()
+        // #10830 (`S3-P1-2`) — atomic in-tx `coordination.action_add_edge`.
+        let anchor = lease_audit_7098::append_op_audit_in_tx(
+            &mut tx,
+            ai_memory_security::coordination_audit::ACTION_ADD_EDGE,
+            ctx.effective_principal(),
+            &[from_action, to_action, edge_type.as_str()],
+        )
+        .await
+        .map_err(|e| to_store_err("action_add_edge audit", e))?;
+        pg_commit_and_emit(tx, anchor)
             .await
             .map_err(|e| to_store_err("action_add_edge commit", e))?;
         Ok(())

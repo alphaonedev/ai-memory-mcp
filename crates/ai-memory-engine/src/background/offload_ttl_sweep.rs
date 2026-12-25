@@ -151,7 +151,20 @@ impl SweepAdapter
     )
 {
     fn run_sweep_chunk(&self, now_unix: i64, chunk_cap: usize) -> anyhow::Result<usize> {
-        sweep_expired(&self.0, now_unix, chunk_cap, Duration::ZERO)
+        let expired = sweep_expired(&self.0, now_unix, chunk_cap, Duration::ZERO)?;
+        let rem = chunk_cap.saturating_sub(expired);
+        let orphans = if rem > 0 {
+            crate::offload::sweep_orphans(
+                &self.0,
+                now_unix,
+                crate::offload::DEFAULT_ORPHAN_MAX_AGE_SECONDS,
+                rem,
+                Duration::ZERO,
+            )?
+        } else {
+            0
+        };
+        Ok(expired + orphans)
     }
 }
 

@@ -91,6 +91,10 @@ pub fn row_to_signal(r: &rusqlite::Row<'_>) -> rusqlite::Result<Signal> {
 /// Propagates the `rusqlite` insert error.
 pub fn insert(conn: &Connection, signal: &Signal) -> rusqlite::Result<String> {
     crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
+    let tx = conn
+        .is_autocommit()
+        .then(|| crate::storage::connection::WriteTxn::begin(conn))
+        .transpose()?;
     conn.execute(
         "INSERT INTO signals \
             (id, namespace, from_agent, to_agent, subject, body, signal_type, \
@@ -117,6 +121,22 @@ pub fn insert(conn: &Connection, signal: &Signal) -> rusqlite::Result<String> {
             signal.sender_pubkey,
         ],
     )?;
+    // #10830 (`S3-P1-2`) — atomic in-tx `coordination.signal_send` audit row.
+    crate::storage::coordination_audit::emit_in_tx_rusqlite(
+        conn,
+        crate::coordination_audit::SIGNAL_SEND,
+        &signal.from_agent,
+        &[
+            &signal.id,
+            &signal.from_agent,
+            signal.to_agent.as_deref().unwrap_or(""),
+            &signal.subject,
+            signal.signal_type.as_str(),
+        ],
+    )?;
+    if let Some(t) = tx {
+        t.commit()?;
+    }
     Ok(signal.id.clone())
 }
 
@@ -365,11 +385,35 @@ pub fn authorize_ack(signal: &Signal, caller: &str) -> Result<(), AckDenied> {
 /// # Errors
 /// Propagates the `rusqlite` update error.
 pub fn mark_acked(conn: &Connection, id: &str, now: i64) -> rusqlite::Result<bool> {
+    mark_acked_by(conn, id, now, "")
+}
+
+/// Mark a signal acknowledged with explicit actor attribution for the atomic
+/// in-tx `coordination.signal_ack` audit row (`#10830`, `S3-P1-2`).
+///
+/// # Errors
+/// Propagates any SQLite or `signed_events` append error (rolling back the ack).
+pub fn mark_acked_by(conn: &Connection, id: &str, now: i64, actor: &str) -> rusqlite::Result<bool> {
     crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
+    let tx = conn
+        .is_autocommit()
+        .then(|| crate::storage::connection::WriteTxn::begin(conn))
+        .transpose()?;
     let n = conn.execute(
         "UPDATE signals SET acknowledged_at = ?1 WHERE id = ?2 AND acknowledged_at IS NULL",
         params![now, id],
     )?;
+    if n > 0 {
+        crate::storage::coordination_audit::emit_in_tx_rusqlite(
+            conn,
+            crate::coordination_audit::SIGNAL_ACK,
+            actor,
+            &[id, actor, "ack"],
+        )?;
+    }
+    if let Some(t) = tx {
+        t.commit()?;
+    }
     Ok(n > 0)
 }
 

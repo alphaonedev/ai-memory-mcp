@@ -171,16 +171,6 @@ pub fn handle_checkpoint_create(
     crate::checkpoints::insert(conn, &cp)
         .map_err(|e| crate::error_text::mcp_foreign_err("checkpoint_create", e))?;
 
-    // #1722 — coordination observability: best-effort audit row for the
-    // create, attributed to the creating agent (`created_by`, "" when
-    // unspecified). Identity = checkpoint id / creator / "create".
-    crate::coordination_audit::emit(
-        conn,
-        crate::coordination_audit::CHECKPOINT_CREATE,
-        &cp.created_by,
-        &[&cp.id, &cp.created_by, "create"],
-    );
-
     Ok(json!({
         (param_names::ID): cp.id,
         (RESP_CHECKPOINT): serde_json::to_value(&cp).map_err(|e| e.to_string())?,

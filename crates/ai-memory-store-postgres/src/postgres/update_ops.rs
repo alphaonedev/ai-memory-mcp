@@ -666,7 +666,21 @@ impl PostgresStore {
                 .await?;
             }
         }
-        tx.commit()
+        // #10830 (`S3-P1-2`) — atomic in-tx `memory.updated` audit row.
+        let audit_actor = retained_seal_agent_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(ctx.effective_principal());
+        let audit_title = governed.title.as_str();
+        let anchor = lease_audit_7098::append_op_audit_in_tx(
+            &mut tx,
+            ai_memory_security::signed_events::event_types::MEMORY_UPDATED,
+            audit_actor,
+            &[id, &governed.namespace, audit_title],
+        )
+        .await
+        .map_err(|e| to_store_err("update audit", e))?;
+        pg_commit_and_emit(tx, anchor)
             .await
             .map_err(|e| to_store_err("update commit tx", e))?;
         Ok(())

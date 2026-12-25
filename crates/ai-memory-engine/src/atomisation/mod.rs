@@ -266,6 +266,12 @@ fn write_atom(
                 .and_then(serde_json::Value::as_str),
         },
     );
+    // #10830 (`S3-P1-1`) — enforce `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` /
+    // `asi-hard` on `atomise` unless the stdio session signer covers
+    // `calling_agent_id`.
+    if !crate::identity::session_signer::covers(calling_agent_id) {
+        crate::identity::attest::gate_unsigned_surface_attestation(&mut metadata)?;
+    }
     if let Some(obj) = metadata.as_object_mut() {
         obj.insert(
             "atom_source_id".to_string(),

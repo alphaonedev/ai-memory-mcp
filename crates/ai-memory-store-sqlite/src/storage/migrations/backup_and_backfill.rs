@@ -343,6 +343,7 @@ pub fn migrate_v34_backfill_chain(conn: &Connection) -> Result<()> {
                     // v73: pre-existing rows being backfilled predate the
                     // cause_hash column — no cause to fold.
                     cause_hash: None,
+                    key_id: None,
                 },
             ))
         })?
@@ -389,6 +390,7 @@ pub fn migrate_v34_backfill_chain(conn: &Connection) -> Result<()> {
                         prev_hash: row.get::<_, Option<Vec<u8>>>(8)?.unwrap_or_default(),
                         // v73: v34 backfill predates cause_hash.
                         cause_hash: None,
+                        key_id: None,
                     })
                 },
             )

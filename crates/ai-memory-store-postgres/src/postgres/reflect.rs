@@ -226,7 +226,7 @@ impl PostgresStore {
                 &input.title,
                 peer_origin.as_deref(),
             )
-            .await;
+            .await?;
             return Err(ReflectError::DepthExceeded {
                 attempted: new_depth_u32,
                 cap,

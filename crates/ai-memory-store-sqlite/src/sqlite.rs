@@ -23,6 +23,7 @@ mod governance;
 mod identity_federation;
 mod kg;
 mod owner_gate;
+mod persona_sal;
 mod quarantine_archive;
 mod recall_notify;
 mod swarm_cognition;

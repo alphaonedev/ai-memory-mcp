@@ -257,8 +257,8 @@ const SQL_SIGNED_EVENTS_HEAD: &str = "SELECT id, agent_id, event_type, payload_h
 /// still raised as SQLSTATE `23505` and is still permanent.
 const SQL_INSERT_SIGNED_EVENT: &str = "INSERT INTO signed_events \
         (id, agent_id, event_type, payload_hash, signature, attest_level, timestamp, \
-         prev_hash, sequence, cause_hash) \
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+         prev_hash, sequence, cause_hash, key_id) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
      ON CONFLICT (sequence) DO NOTHING";
 
 /// `memory_revisions` head read — the leaf carrying the highest `sequence`,
@@ -484,6 +484,7 @@ pub(super) async fn append_signed_event_row(
                     prev_hash: h_prev_hash,
                     sequence: seq,
                     cause_hash: h_cause,
+                    key_id: None,
                 };
                 let canon = if use_v2 {
                     canonical_chain_bytes_v2(&event)
@@ -513,6 +514,7 @@ pub(super) async fn append_signed_event_row(
                 prev_hash: prev_hash.clone(),
                 sequence: next_seq,
                 cause_hash: cause_hash.map(<[u8]>::to_vec),
+                key_id: None,
             };
             let input = if use_v2 {
                 daemon_row_signing_input_v2(&row_view)
@@ -529,6 +531,8 @@ pub(super) async fn append_signed_event_row(
             signature.map(<[u8]>::to_vec)
         };
 
+        let effective_key_id =
+            ai_memory_security::signed_events::derive_event_key_id(attest_level, None);
         let inserted = sqlx::query(SQL_INSERT_SIGNED_EVENT)
             .bind(id)
             .bind(agent_id)
@@ -540,6 +544,7 @@ pub(super) async fn append_signed_event_row(
             .bind(&prev_hash)
             .bind(next_seq)
             .bind(cause_hash.map(<[u8]>::to_vec))
+            .bind(effective_key_id)
             .execute(&mut **tx)
             .await?;
 
@@ -928,6 +933,7 @@ mod tests {
                 prev_hash: prev_row.9,
                 sequence: prev_row.7.unwrap_or(0),
                 cause_hash: prev_row.8,
+                key_id: None,
             };
             let mut h = Sha256::new();
             h.update(ai_memory_security::signed_events::canonical_chain_bytes_v2(

@@ -405,14 +405,15 @@ impl SqliteStore {
 
     pub(super) async fn signal_ack_impl(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         id: &str,
         now: i64,
     ) -> StoreResult<bool> {
         let id = id.to_string();
+        let actor = ctx.effective_principal().to_string();
         self.with_write(move |conn| {
             let id = id.as_str();
-            crate::signals::mark_acked(conn, id, now).map_err(box_err)
+            crate::signals::mark_acked_by(conn, id, now, &actor).map_err(box_err)
         })
         .await
     }

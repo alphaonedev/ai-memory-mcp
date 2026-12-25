@@ -609,6 +609,16 @@ impl PostgresStore {
                     if matches!(self.kg_backend, KgBackend::Age) {
                         unproject_memory_from_age(&mut tx, id).await?;
                     }
+                    // #10830 (`S3-P1-2`) — atomic in-tx `memory.archived` audit row.
+                    let arch_anchor = lease_audit_7098::append_op_audit_in_tx(
+                        &mut tx,
+                        ai_memory_security::signed_events::event_types::MEMORY_ARCHIVED,
+                        ctx.effective_principal(),
+                        &[id, archive_reason],
+                    )
+                    .await
+                    .map_err(|e| to_store_err("archive_by_ids audit", e))?;
+                    anchor = anchor.merge(arch_anchor);
                     moved += 1;
                 }
 
@@ -1120,8 +1130,17 @@ impl PostgresStore {
                     .execute(&mut *tx)
                     .await
                     .map_err(|e| to_store_err("archive_restore delete", e))?;
+                // #10830 (`S3-P1-2`) — atomic in-tx `memory.restored` audit row.
+                let anchor = lease_audit_7098::append_op_audit_in_tx(
+                    &mut tx,
+                    ai_memory_security::signed_events::event_types::MEMORY_RESTORED,
+                    ctx.effective_principal(),
+                    &[id],
+                )
+                .await
+                .map_err(|e| to_store_err("archive_restore audit", e))?;
 
-                tx.commit()
+                pg_commit_and_emit(tx, anchor)
                     .await
                     .map_err(|e| to_store_err("archive_restore commit", e))?;
                 Ok(true)

@@ -137,12 +137,24 @@ pub fn decorrelation_write_action(
     }
     match *outcome {
         QuorumOutcome::MeetsQuorum { .. } => WriteGateAction::Proceed,
-        QuorumOutcome::InsufficientAttested { attested_rows: 0 } => WriteGateAction::Proceed,
-        QuorumOutcome::InsufficientAttested { attested_rows } => WriteGateAction::Advise(format!(
-            "reflection decorrelation: only {attested_rows} ATTESTED of {total_reflections} \
-             corpus reflections (quorum_n={quorum_n}); insufficient attested evidence — \
-             {CLAIMED_NOT_ATTESTED_CAVEAT}"
-        )),
+        QuorumOutcome::InsufficientAttested { attested_rows } => match mode {
+            // #10830 (`NHI-P1-8`) — under `Enforce`, fail closed on an
+            // unattested monoculture once the namespace reaches
+            // `MIN_REFLECTIONS_FLOOR` so omitting attestation cannot bypass
+            // decorrelation enforcement.
+            Mode::Enforce if total_reflections >= MIN_REFLECTIONS_FLOOR => {
+                WriteGateAction::Refuse {
+                    distinct_attested_families: 0,
+                    attested_rows,
+                }
+            }
+            _ if attested_rows == 0 => WriteGateAction::Proceed,
+            _ => WriteGateAction::Advise(format!(
+                "reflection decorrelation: only {attested_rows} ATTESTED of {total_reflections} \
+                 corpus reflections (quorum_n={quorum_n}); insufficient attested evidence — \
+                 {CLAIMED_NOT_ATTESTED_CAVEAT}"
+            )),
+        },
         QuorumOutcome::AttestedMonoculture {
             distinct_attested_families,
             attested_rows,

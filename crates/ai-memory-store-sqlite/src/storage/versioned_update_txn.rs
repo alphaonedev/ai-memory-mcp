@@ -491,6 +491,18 @@ pub(super) fn update_with_expected_version_gated(
                         Some(update_agent_id).filter(|s| !s.is_empty()),
                         &now,
                     )?;
+                    // #10830 (`S3-P1-2`) — atomic in-tx `memory.updated` audit row.
+                    let audit_actor = if update_agent_id.is_empty() {
+                        crate::identity::sentinels::DAEMON_PRINCIPAL
+                    } else {
+                        update_agent_id
+                    };
+                    crate::storage::coordination_audit::emit_in_tx(
+                        conn,
+                        crate::signed_events::event_types::MEMORY_UPDATED,
+                        audit_actor,
+                        &[id, namespace, new_title],
+                    )?;
                     Ok((true, content_changed))
                 }
                 Err(rusqlite::Error::SqliteFailure(err, message))

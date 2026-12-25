@@ -155,6 +155,18 @@ pub async fn notify(
         )
             .into_response();
     }
+    // #10830 (`S3-P1-1`) — HTTP `POST /api/v1/notify` carries no caller
+    // Ed25519 signature; refuse under `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` / `asi-hard`.
+    if crate::identity::attest::global_strict_attestation_enabled() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "code": crate::errors::error_codes::ATTESTATION_FAILED,
+                "error": crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE,
+            })),
+        )
+            .into_response();
+    }
 
     // v1.0.0 batch-2 (cross-backend parity) — normalize the caller-supplied
     // priority ONCE, ABOVE the backend branch, through the shared

@@ -1807,6 +1807,59 @@ impl crate::store::MemoryStoreCognition for SqliteStore {
         self.find_paths_impl(ctx, source_id, target_id, max_depth, max_results)
             .await
     }
+
+    async fn get_latest_persona_memory(
+        &self,
+        ctx: &CallerContext,
+        entity_id: &str,
+        namespace: &str,
+    ) -> StoreResult<Option<Memory>> {
+        self.get_latest_persona_memory_impl(ctx, entity_id, namespace)
+            .await
+    }
+
+    async fn next_persona_version(
+        &self,
+        _ctx: &CallerContext,
+        entity_id: &str,
+        namespace: &str,
+    ) -> StoreResult<i32> {
+        self.next_persona_version_impl(entity_id, namespace).await
+    }
+
+    async fn load_reflections_for_entity(
+        &self,
+        _ctx: &CallerContext,
+        entity_id: &str,
+        namespace: Option<&str>,
+        limit: usize,
+        reader: Option<&str>,
+    ) -> StoreResult<Vec<Memory>> {
+        self.load_reflections_for_entity_impl(entity_id, namespace, limit, reader)
+            .await
+    }
+
+    async fn persist_persona_atomic(
+        &self,
+        _ctx: &CallerContext,
+        persona_mem: &Memory,
+        source_ids: &[String],
+        agent_id: &str,
+        signature: Option<&[u8]>,
+        attest_level: &str,
+        signer: Option<&crate::identity::keypair::AgentKeypair>,
+    ) -> StoreResult<String> {
+        self.gate_record_stop()?;
+        self.persist_persona_atomic_impl(
+            persona_mem,
+            source_ids,
+            agent_id,
+            signature,
+            attest_level,
+            signer,
+        )
+        .await
+    }
 }
 
 #[async_trait::async_trait]

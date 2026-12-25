@@ -65,6 +65,21 @@ pub(super) fn synthesize_proposal(
         .max_by_key(tier_rank)
         .unwrap_or(Tier::Mid);
     let priority = cluster.iter().map(|m| m.priority).max().unwrap_or(5);
+    // #10830 (`NHI-P1-8`) — propagate `min(source.confidence)` (mapping any
+    // non-finite score to 0.0 fail-closed) instead of laundering low-confidence
+    // observations into 1.0.
+    let confidence = cluster
+        .iter()
+        .map(|m| {
+            if m.confidence.is_finite() {
+                m.confidence
+            } else {
+                0.0
+            }
+        })
+        .min_by(f64::total_cmp)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
 
     let now = Utc::now().to_rfc3339();
     Ok(Memory {
@@ -75,7 +90,7 @@ pub(super) fn synthesize_proposal(
         content: summary_text,
         tags: vec![],
         priority,
-        confidence: 1.0,
+        confidence,
         // Substrate `validate_source` accepts a closed set; "system"
         // is the curator's canonical entry-point for autonomous
         // writes (see consolidation pass, autonomy passes).
@@ -112,7 +127,7 @@ pub(super) fn synthesize_proposal(
         citations: Vec::new(),
         source_uri: None,
         source_span: None,
-        confidence_source: ConfidenceSource::CallerProvided,
+        confidence_source: ConfidenceSource::CuratorDerived,
         confidence_signals: None,
         confidence_decayed_at: None,
         version: 1,

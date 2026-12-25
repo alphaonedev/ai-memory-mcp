@@ -94,11 +94,26 @@ pub use crate::signed_events::checkpoint_sql::row_to_checkpoint;
 /// Propagates the `rusqlite` insert error.
 pub fn insert(conn: &Connection, cp: &Checkpoint) -> rusqlite::Result<String> {
     crate::storage::record_stop::ensure_live_schema_gate_registered();
-    crate::signed_events::checkpoint_sql::insert_gated(
+    let tx = conn
+        .is_autocommit()
+        .then(|| crate::storage::connection::WriteTxn::begin(conn))
+        .transpose()?;
+    let id = crate::signed_events::checkpoint_sql::insert_gated(
         conn,
         cp,
         crate::storage::record_stop::write_gate_err_to_rusqlite,
-    )
+    )?;
+    // #10830 (`S3-P1-2`) — atomic in-tx `coordination.checkpoint_create` audit row.
+    crate::storage::coordination_audit::emit_in_tx_rusqlite(
+        conn,
+        crate::coordination_audit::CHECKPOINT_CREATE,
+        &cp.created_by,
+        &[&cp.id, &cp.created_by, "create"],
+    )?;
+    if let Some(t) = tx {
+        t.commit()?;
+    }
+    Ok(id)
 }
 
 /// Fetch a checkpoint by id. `None` when absent.
@@ -337,6 +352,13 @@ pub fn resolve(
             )?;
         }
     }
+    // #10830 (`S3-P1-2`) — atomic in-tx `coordination.checkpoint_resolve` audit row.
+    crate::storage::coordination_audit::emit_in_tx_rusqlite(
+        conn,
+        crate::coordination_audit::CHECKPOINT_RESOLVE,
+        resolved_by,
+        &[id, resolved_by, state.as_str()],
+    )?;
     tx.commit()?;
     Ok(ResolveOutcome::Resolved(Box::new(row)))
 }

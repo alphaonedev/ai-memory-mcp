@@ -145,6 +145,7 @@ pub(crate) async fn set_namespace_standard_gated(
     // #4495 — a federated re-parent must not have detached the target from a
     // governing ancestor the actor does not own (read after the write, in the
     // same tx; a refusal drops the tx, rolling the write back).
+    let mut fed_actor_owned: Option<String> = None;
     if let Some((actor, before)) = federated {
         let after = ns_standard_ancestor_4356::governing_ancestor_in_tx(&mut tx, namespace).await?;
         ai_memory_sal::sal_reflect::fed_helpers::federated_reparent_admission(
@@ -153,8 +154,29 @@ pub(crate) async fn set_namespace_standard_gated(
             &after,
         )
         .map_err(|r| ai_memory_sal::set_refusal_to_store_err(r, namespace))?;
+        fed_actor_owned = actor;
     }
-    tx.commit()
+    // #10830 (`S3-P1-2`) — atomic in-tx `namespace_meta.standard_set` audit row.
+    let audit_actor = match gate {
+        BindGate::Caller(ctx) => ctx.effective_principal(),
+        BindGate::Federated(_) => fed_actor_owned
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(ai_memory_security::identity::sentinels::DAEMON_PRINCIPAL),
+    };
+    let anchor = super::lease_audit_7098::append_op_audit_in_tx(
+        &mut tx,
+        ai_memory_security::signed_events::event_types::NAMESPACE_STANDARD_SET,
+        audit_actor,
+        &[
+            namespace,
+            standard_id,
+            resolved_parent.as_deref().unwrap_or(""),
+        ],
+    )
+    .await
+    .map_err(|e| to_store_err("set_namespace_standard audit", e))?;
+    super::pg_commit_and_emit(tx, anchor)
         .await
         .map_err(|e| to_store_err("set_namespace_standard commit", e))?;
     Ok(())

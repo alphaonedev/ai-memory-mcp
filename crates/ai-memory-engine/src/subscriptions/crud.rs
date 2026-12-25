@@ -33,10 +33,25 @@ pub fn insert(conn: &Connection, req: &NewSubscription<'_>) -> Result<String> {
         (req.events.to_string(), None)
     };
 
-    conn.execute(
-        "INSERT INTO subscriptions (id, url, events, secret_hash, namespace_filter, agent_filter, created_by, created_at, event_types) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![id, req.url, events_csv, secret_hash, req.namespace_filter, req.agent_filter, req.created_by, now, event_types_json],
-    )?;
+    // #10830 (`S3-P1-2`) — wrap subscription insert + `subscription.created`
+    // audit row in ONE write transaction.
+    let audit_actor = req
+        .created_by
+        .filter(|s| !s.is_empty())
+        .unwrap_or(crate::identity::sentinels::DAEMON_PRINCIPAL);
+    crate::storage::connection::in_write_txn(conn, || {
+        conn.execute(
+            "INSERT INTO subscriptions (id, url, events, secret_hash, namespace_filter, agent_filter, created_by, created_at, event_types) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![id, req.url, events_csv, secret_hash, req.namespace_filter, req.agent_filter, req.created_by, now, event_types_json],
+        )?;
+        crate::storage::coordination_audit::emit_in_tx(
+            conn,
+            crate::signed_events::event_types::SUBSCRIPTION_CREATED,
+            audit_actor,
+            &[&id, req.url, &events_csv],
+        )?;
+        Ok(())
+    })?;
     Ok(id)
 }
 
@@ -54,15 +69,30 @@ pub fn insert(conn: &Connection, req: &NewSubscription<'_>) -> Result<String> {
 /// Returns true if a row was removed (i.e. it both existed AND matched
 /// the owner clause when one was supplied).
 pub fn delete(conn: &Connection, id: &str, caller_agent_id: Option<&str>) -> Result<bool> {
-    let n = if let Some(aid) = caller_agent_id {
-        conn.execute(
-            "DELETE FROM subscriptions WHERE id = ?1 AND created_by = ?2",
-            params![id, aid],
-        )?
-    } else {
-        conn.execute("DELETE FROM subscriptions WHERE id = ?1", params![id])?
-    };
-    Ok(n > 0)
+    // #10830 (`S3-P1-2`) — wrap subscription delete + `subscription.deleted`
+    // audit row in ONE write transaction.
+    let audit_actor = caller_agent_id
+        .filter(|s| !s.is_empty())
+        .unwrap_or(crate::identity::sentinels::DAEMON_PRINCIPAL);
+    crate::storage::connection::in_write_txn(conn, || {
+        let n = if let Some(aid) = caller_agent_id {
+            conn.execute(
+                "DELETE FROM subscriptions WHERE id = ?1 AND created_by = ?2",
+                params![id, aid],
+            )?
+        } else {
+            conn.execute("DELETE FROM subscriptions WHERE id = ?1", params![id])?
+        };
+        if n > 0 {
+            crate::storage::coordination_audit::emit_in_tx(
+                conn,
+                crate::signed_events::event_types::SUBSCRIPTION_DELETED,
+                audit_actor,
+                &[id],
+            )?;
+        }
+        Ok(n > 0)
+    })
 }
 
 /// #3407 — the recorded creator of subscription `id` (`created_by`), or
