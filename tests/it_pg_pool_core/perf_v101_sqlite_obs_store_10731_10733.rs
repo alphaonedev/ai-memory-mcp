@@ -735,9 +735,14 @@ async fn pg_record_write_coalesced_upsert_parity_and_no_sync_commit_leak_10733()
         .expect("bootstrap postgres schema");
     drop(bootstrap);
 
+    // Pin session synchronous_commit = on so the post-tx leak assertion tests
+    // SET LOCAL reversion hermetically even on ephemeral CI DBs with DB-level
+    // synchronous_commit = off.
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let sync_url = format!("{url}{separator}options=-c%20synchronous_commit%3Don");
     let pool = PgPoolOptions::new()
         .max_connections(1)
-        .connect(&url)
+        .connect(&sync_url)
         .await
         .expect("connect single-connection postgres pool");
 

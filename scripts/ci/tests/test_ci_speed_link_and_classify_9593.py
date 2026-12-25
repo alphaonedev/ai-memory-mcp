@@ -149,8 +149,8 @@ ALLOWED_DYNAMIC_ENV_WRITERS = frozenset({
     ("ci.yml", "check", _SETUP_MOLD_RUN),
     ("ci.yml", "check", ('AI_MEMORY_TEST_POSTGRES_URL="$new_url" python3 -I scripts/test/pg_isolated_binary.py '
                          'setup --db "$CI_FED_DB" --jobs 8 --emit-env >> "$GITHUB_ENV"')),
-    ("ci.yml", "check", ('if ! python3 -I scripts/ci/pg_pool_bootstrap.py setup '
-                         '--run-id "$pg_pool_run_id" --slots "$pg_pool_slots" '
+    ("ci.yml", "check", ('if ! python3 -I scripts/ci/pg_pool_bootstrap.py setup --cache-template '
+                         '--sync-off-db "$CI_FED_DB" --run-id "$pg_pool_run_id" --slots "$pg_pool_slots" '
                          '--url-file "$url_file" --env-file "$GITHUB_ENV"; then')),
     ("ci.yml", "check", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
                          '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),

@@ -314,8 +314,9 @@ fn postgres_http_write_receipts_3555() {
 /// env gate sees a named call, not a detached async block).
 #[cfg(feature = "sal-postgres")]
 async fn exercise_postgres_local(url: String) {
-    exercise_local(postgres_app_state(&url).await, "per-commit").await;
     let separator = if url.contains('?') { '&' } else { '?' };
+    let synchronous = format!("{url}{separator}options=-c%20synchronous_commit%3Don");
+    exercise_local(postgres_app_state(&synchronous).await, "per-commit").await;
     let asynchronous = format!("{url}{separator}options=-c%20synchronous_commit%3Doff");
     exercise_local(
         postgres_app_state(&asynchronous).await,

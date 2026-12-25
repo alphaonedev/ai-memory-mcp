@@ -35,6 +35,8 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import hashlib
+import math
 import os
 from pathlib import Path
 import re
@@ -157,6 +159,8 @@ EXIT_USAGE = 2
 
 IDENT_MAX_BYTES = 63
 TEMPLATE_PREFIX = "ai_memory_tpl_"
+CACHED_TEMPLATE_PREFIX = "ai_memory_tpl_m_"
+BUILD_TEMPLATE_PREFIX = "ai_memory_tpl_build_"
 DEFAULT_PREFIX_BASE = "ai_memory_p_"
 SLOT_SEGMENT = "_slot_"
 DDL_SEGMENT = "_ddl_"
@@ -164,12 +168,23 @@ LANE_DB_PREFIX = "ai_memory_"
 OPERATOR_DB = "ai_memory"
 SHARED_LIVE_STORE_DB = "ai_memory_" + "test"
 SHARED_LIVE_STORE_PORT = 5445
+PROTECTED_DBS = frozenset({
+    OPERATOR_DB,
+    "aimemory",
+    SHARED_LIVE_STORE_DB,
+    "postgres",
+    "template0",
+    "template1",
+})
 
 DEFAULT_SLOTS = 10
 MIN_SLOTS = 1
 MAX_SLOTS = 64
 DEFAULT_EMBEDDING_DIM = 384
 CURRENT_SCHEMA_VERSION = 109
+MIGRATIONS_PG_REL = Path("migrations") / "postgres"
+DEFAULT_GC_OLDER_THAN_HOURS = 24.0
+CACHED_TEMPLATE_PRUNE_MIN_AGE_HOURS = 6.0
 
 ENV_POSTGRES_URL = "AI_MEMORY_TEST_POSTGRES_URL"
 ENV_POOL_PREFIX = "AI_MEMORY_PG_POOL_PREFIX"
@@ -188,13 +203,22 @@ DROP_RETRY_BACKOFF_SECS = 0.4
 RESERVED_SERVER_CONNS = 10
 
 URL_SCHEMES = ("postgres", "postgresql")
-IDENT_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
-RUN_ID_RE = re.compile(r"^[a-z0-9_]{1,24}$")
-PREFIX_RE = re.compile(r"^ai_memory(?:_[a-z0-9_]+)?$")
-TEMPLATE_DB_RE = re.compile(r"^ai_memory_tpl_[a-z0-9_]{1,24}$")
-SLOT_DB_RE = re.compile(r"^ai_memory(?:_[a-z0-9_]+)?_slot_([0-9]{1,2})$")
-DDL_DB_RE = re.compile(r"^ai_memory(?:_[a-z0-9_]+)?_ddl_[0-9]{10}_[0-9a-f]{8}$")
-DDL_SUFFIX_RE = re.compile(r"^[0-9]{10}_[0-9a-f]{8}$")
+IDENT_RE = re.compile(r"\A[a-z][a-z0-9_]{0,62}\Z")
+RUN_ID_RE = re.compile(r"\A[a-z0-9_]{1,24}\Z")
+PREFIX_RE = re.compile(r"\Aai_memory(?:_[a-z0-9_]+)?\Z")
+TEMPLATE_DB_RE = re.compile(r"\Aai_memory_tpl_[a-z0-9_]{1,49}\Z")
+CACHED_TEMPLATE_RE = re.compile(r"\Aai_memory_tpl_m_[0-9a-f]{12}\Z")
+BUILD_TEMPLATE_RE = re.compile(r"\Aai_memory_tpl_build_[a-z0-9_]{1,24}\Z")
+SLOT_DB_RE = re.compile(r"\Aai_memory(?:_[a-z0-9_]+)?_slot_([0-9]{1,2})\Z")
+DDL_DB_RE = re.compile(r"\Aai_memory(?:_[a-z0-9_]+)?_ddl_[0-9]{10}_[0-9a-f]{8}\Z")
+DDL_SUFFIX_RE = re.compile(r"\A[0-9]{10}_[0-9a-f]{8}\Z")
+EPHEMERAL_CI_DB_RE = re.compile(r"\Aai_memory_test_ci_[0-9]{1,20}_[0-9]{1,5}_[a-z0-9_]{1,36}\Z")
+EPHEMERAL_CI_TPL_RE = re.compile(r"\Aai_memory_test_ci_[0-9]{1,20}_[0-9]{1,5}_[a-z0-9_]{1,36}_tpl\Z")
+EPHEMERAL_ISO_DB_RE = re.compile(
+    r"\Aai_memory_(?:iso_[a-z0-9_]{1,48}|t_[a-z0-9]{1,20}_[0-9]{10}_[0-9a-f]{8})\Z"
+)
+POOL_PREFIX_DB_RE = re.compile(r"\Aai_memory_p_[a-z0-9_]{1,50}\Z")
+SHA_HEX_RE = re.compile(r"\A[0-9a-f]{12,64}\Z")
 CRED_REDACT_RE = re.compile(r"://[^/@\s]*@")
 QUERY_PASS_REDACT_RE = re.compile(r"([?&](?:password|passwd|pass|pwd)=)([^&#\s]+)", re.IGNORECASE)
 
@@ -305,6 +329,19 @@ def validate_prefix(prefix: str) -> str:
     return prefix
 
 
+def validate_ident(name: str, label: str = "database") -> str:
+    """Validate a PostgreSQL identifier against `^[a-z][a-z0-9_]{0,62}$` (<= 63 UTF-8 bytes)."""
+    if not isinstance(name, str) or not name:
+        raise BootstrapError(f"invalid {label} database name {name!r}: must be a non-empty string", EXIT_USAGE)
+    raw_bytes = name.encode("utf-8")
+    if len(raw_bytes) > IDENT_MAX_BYTES or not IDENT_RE.match(name):
+        raise BootstrapError(
+            f"invalid {label} database name {name!r}: must be <= {IDENT_MAX_BYTES} bytes matching {IDENT_RE.pattern}",
+            EXIT_USAGE,
+        )
+    return name
+
+
 def _is_valid_slot_db(name: str) -> bool:
     match = SLOT_DB_RE.match(name)
     if not match:
@@ -322,7 +359,7 @@ def validate_managed_db_name(
     """Refuse any database name that does not match an exact managed pool DB shape.
 
     Only the 3 exact PgTestPool shapes are ever permitted (all <= 63 bytes):
-      * template: `^ai_memory_tpl_[a-z0-9_]{1,24}$`
+      * template: `^ai_memory_tpl_[a-z0-9_]{1,49}$`
       * slot:     `^ai_memory(?:_[a-z0-9_]+)?_slot_[0-9]{1,2}$` (slot < MAX_SLOTS)
       * ddl:      `^ai_memory(?:_[a-z0-9_]+)?_ddl_[0-9]{10}_[0-9a-f]{8}$`
 
@@ -330,20 +367,10 @@ def validate_managed_db_name(
     names are refused unconditionally on every port (#3883 F1).
     """
     _ = port
-    raw_bytes = name.encode("utf-8")
-    if len(raw_bytes) > IDENT_MAX_BYTES or not IDENT_RE.match(name):
+    validate_ident(name, label)
+    if name in PROTECTED_DBS:
         raise BootstrapError(
-            f"invalid {label} database name {name!r}: must be <= {IDENT_MAX_BYTES} bytes matching {IDENT_RE.pattern}",
-            EXIT_USAGE,
-        )
-    if name == OPERATOR_DB:
-        raise BootstrapError(
-            f"refusing {label} database {name!r}: operator live database",
-            EXIT_USAGE,
-        )
-    if name == SHARED_LIVE_STORE_DB:
-        raise BootstrapError(
-            f"refusing {label} database {name!r}: shared live store",
+            f"refusing {label} database {name!r}: protected database",
             EXIT_USAGE,
         )
     is_tpl = bool(TEMPLATE_DB_RE.match(name))
@@ -373,6 +400,139 @@ def validate_managed_db_name(
             EXIT_USAGE,
         )
     return name
+
+
+def validate_ephemeral_db_name(
+    name: str,
+    label: str = "ephemeral database",
+    port: int | None = None,
+) -> str:
+    """Validate that `name` is strictly an ephemeral CI test DB (never a protected/live DB)."""
+    _ = port
+    validate_ident(name, label)
+    if name in PROTECTED_DBS:
+        raise BootstrapError(
+            f"refusing {label} {name!r}: protected database",
+            EXIT_USAGE,
+        )
+    allowed = (
+        bool(TEMPLATE_DB_RE.match(name))
+        or _is_valid_slot_db(name)
+        or bool(DDL_DB_RE.match(name))
+        or (bool(EPHEMERAL_CI_DB_RE.match(name)) and not name.endswith("_tpl"))
+        or bool(EPHEMERAL_ISO_DB_RE.match(name))
+    )
+    if not allowed:
+        raise BootstrapError(
+            f"refusing {label} {name!r}: not an allowed ephemeral CI test database",
+            EXIT_USAGE,
+        )
+    return name
+
+
+def is_gc_eligible_db_name(name: str) -> bool:
+    """True iff `name` is an ephemeral CI test DB eligible for leak garbage collection."""
+    if not isinstance(name, str) or not name or len(name.encode("utf-8")) > IDENT_MAX_BYTES:
+        return False
+    if not IDENT_RE.match(name) or name in PROTECTED_DBS:
+        return False
+    return bool(
+        POOL_PREFIX_DB_RE.match(name)
+        or EPHEMERAL_CI_DB_RE.match(name)
+        or EPHEMERAL_CI_TPL_RE.match(name)
+        or EPHEMERAL_ISO_DB_RE.match(name)
+        or TEMPLATE_DB_RE.match(name)
+    )
+
+
+def validate_gc_target_db_name(name: str, port: int | None = None) -> str:
+    """Fail-closed validation before GC drops a leaked ephemeral CI database."""
+    _ = port
+    validate_ident(name, "gc target")
+    if name in PROTECTED_DBS:
+        raise BootstrapError(f"refusing gc target {name!r}: protected database", EXIT_USAGE)
+    if not is_gc_eligible_db_name(name):
+        raise BootstrapError(
+            f"refusing gc target {name!r}: does not match an allowed ephemeral test DB prefix",
+            EXIT_USAGE,
+        )
+    return name
+
+
+def is_cached_template_db(name: str) -> bool:
+    """True iff `name` is a migration-hash cached template DB (`ai_memory_tpl_m_<sha12>`)."""
+    return bool(CACHED_TEMPLATE_RE.match(name))
+
+
+def compute_migration_digest(
+    repo_root: Path,
+    *,
+    schema_version: int = CURRENT_SCHEMA_VERSION,
+    embedding_dim: int = DEFAULT_EMBEDDING_DIM,
+    migrated: bool = False,
+) -> str:
+    """Compute a deterministic SHA-256 hex digest over `migrations/postgres/*.sql` + schema params."""
+    mig_parent = repo_root / MIGRATIONS_PG_REL.parent
+    mig_dir = repo_root / MIGRATIONS_PG_REL
+    if mig_parent.is_symlink() or mig_dir.is_symlink():
+        raise BootstrapError(
+            f"refusing symlinked postgres migrations directory: {mig_dir}",
+            EXIT_USAGE,
+        )
+    if not mig_dir.is_dir():
+        raise BootstrapError(
+            f"postgres migrations directory not found: {mig_dir}",
+            EXIT_USAGE,
+        )
+    try:
+        sql_files = sorted(p for p in mig_dir.iterdir() if p.name.endswith(".sql"))
+    except OSError as exc:
+        raise BootstrapError(
+            f"cannot list postgres migrations directory {mig_dir}: {type(exc).__name__}",
+            EXIT_ERROR,
+        ) from exc
+    if not sql_files:
+        raise BootstrapError(
+            f"no .sql migration files found in {mig_dir}",
+            EXIT_USAGE,
+        )
+    hasher = hashlib.sha256()
+    hasher.update(
+        f"schema_version={schema_version}\nembedding_dim={embedding_dim}\nmigrated={int(migrated)}\n".encode("utf-8")
+    )
+    for path in sql_files:
+        if path.is_symlink() or not path.is_file():
+            raise BootstrapError(
+                f"refusing non-regular migration file: {path}",
+                EXIT_USAGE,
+            )
+        try:
+            payload = path.read_bytes()
+        except OSError as exc:
+            raise BootstrapError(
+                f"cannot read migration file {path}: {type(exc).__name__}",
+                EXIT_ERROR,
+            ) from exc
+        hasher.update(path.name.encode("utf-8"))
+        hasher.update(b"\x00")
+        hasher.update(payload)
+        hasher.update(b"\x00")
+    return hasher.hexdigest()
+
+
+def cached_template_db_name(digest_hex: str) -> str:
+    """Build the cached template DB name `ai_memory_tpl_m_<sha12>` from a hex digest."""
+    if not isinstance(digest_hex, str) or not SHA_HEX_RE.match(digest_hex):
+        raise BootstrapError(f"invalid migration digest {digest_hex!r}", EXIT_USAGE)
+    name = f"{CACHED_TEMPLATE_PREFIX}{digest_hex[:12]}"
+    return validate_managed_db_name(name, "cached template", kind="template")
+
+
+def build_template_db_name(run_id: str) -> str:
+    """Build the temporary template build DB name `ai_memory_tpl_build_<run_id>`."""
+    clean = sanitize_run_id(run_id)
+    name = f"{BUILD_TEMPLATE_PREFIX}{clean}"
+    return validate_managed_db_name(name, "build template", kind="template")
 
 
 def template_db_name(run_id: str) -> str:
@@ -761,25 +921,53 @@ def create_database_from_template(
     )
 
 
-def drop_database(
+def _db_age_sql_expr() -> str:
+    """SQL expression estimating a database's age in seconds (`-1` when unknown)."""
+    return (
+        "COALESCE("
+        "  CASE WHEN current_setting('is_superuser') = 'on' "
+        "       THEN EXTRACT(EPOCH FROM (now() - (pg_stat_file('base/' || d.oid || '/PG_VERSION', true)).modification)) "
+        "  END, "
+        "  EXTRACT(EPOCH FROM (now() - s.stats_reset)), "
+        "  -1"
+        ")::bigint"
+    )
+
+
+def _drop_validated_database(
     params: PgConnParams,
     maint_db: str,
     db_name: str,
     *,
     force: bool = False,
 ) -> None:
-    """Drop a managed database; unlocks template flag if needed."""
-    validate_managed_db_name(db_name, "drop target", port=params.port)
-    # Unlock in case it is a template DB (no-op if not exists or not template).
-    unlock_sql = (
-        "DO $$\n"
-        "BEGIN\n"
-        f"  IF EXISTS (SELECT 1 FROM pg_database WHERE datname = '{db_name}' AND datistemplate) THEN\n"
-        f"    EXECUTE 'ALTER DATABASE {quote_ident(db_name)} WITH IS_TEMPLATE = false';\n"
-        "  END IF;\n"
-        "END $$;\n"
+    """Drop an already-validated database; restores template lock flags if DROP fails."""
+    probe_sql = (
+        "SELECT datistemplate::text || '|' || datallowconn::text "
+        f"FROM pg_database WHERE datname = '{db_name}';"
     )
-    run_psql(params, maint_db, unlock_sql)
+    probe = run_psql(params, maint_db, probe_sql, tuples_only=True)
+    probe_state = probe.stdout.strip() if probe.returncode == 0 else ""
+    was_locked_template = probe_state == "true|false"
+    was_template = probe_state in ("true|false", "true|true")
+
+    if was_template:
+        run_psql(
+            params,
+            maint_db,
+            f"ALTER DATABASE {quote_ident(db_name)} WITH IS_TEMPLATE = false;",
+        )
+    elif probe.returncode != 0:
+        # Fallback if the state probe failed: unlock only when marked datistemplate.
+        unlock_sql = (
+            "DO $$\n"
+            "BEGIN\n"
+            f"  IF EXISTS (SELECT 1 FROM pg_database WHERE datname = '{db_name}' AND datistemplate) THEN\n"
+            f"    EXECUTE 'ALTER DATABASE {quote_ident(db_name)} WITH IS_TEMPLATE = false';\n"
+            "  END IF;\n"
+            "END $$;\n"
+        )
+        run_psql(params, maint_db, unlock_sql)
 
     drop_sql = (
         f"DROP DATABASE IF EXISTS {quote_ident(db_name)} WITH (FORCE);"
@@ -796,10 +984,182 @@ def drop_database(
             time.sleep(DROP_RETRY_BACKOFF_SECS * attempt)
             continue
         break
+
+    # Restore template lock flags before failing so a busy/failed DROP never
+    # leaves a cached or active template poisoned (datistemplate=false).
+    if was_locked_template or (not force and is_cached_template_db(db_name)):
+        run_psql(
+            params,
+            maint_db,
+            f"ALTER DATABASE {quote_ident(db_name)} WITH IS_TEMPLATE = true ALLOW_CONNECTIONS = false;",
+        )
+    elif was_template:
+        run_psql(
+            params,
+            maint_db,
+            f"ALTER DATABASE {quote_ident(db_name)} WITH IS_TEMPLATE = true;",
+        )
+
     raise BootstrapError(
         f"DROP DATABASE {db_name} failed: {last_err[-400:]}",
         EXIT_ERROR,
     )
+
+
+def drop_database(
+    params: PgConnParams,
+    maint_db: str,
+    db_name: str,
+    *,
+    force: bool = False,
+) -> None:
+    """Drop a managed database; unlocks template flag if needed and restores on failure."""
+    validate_managed_db_name(db_name, "drop target", port=params.port)
+    _drop_validated_database(params, maint_db, db_name, force=force)
+
+
+def set_synchronous_commit_off(
+    params: PgConnParams,
+    maint_db: str,
+    db_name: str,
+) -> None:
+    """Disable synchronous WAL flush on ONE validated ephemeral CI test database only.
+
+    PostgreSQL `CREATE DATABASE ... TEMPLATE` does not copy `pg_db_role_setting`
+    database-level GUCs, so this must be applied to every newly cloned slot DB
+    as well as freshly created template/CI databases. Protected live databases
+    (`PROTECTED_DBS`: operator live DB, shared live store, `postgres`,
+    `template0`, `template1`) are refused unconditionally before any SQL is
+    emitted.
+    """
+    validate_ephemeral_db_name(db_name, "synchronous_commit=off target", port=params.port)
+    run_psql_checked(
+        params,
+        maint_db,
+        f"ALTER DATABASE {quote_ident(db_name)} SET synchronous_commit = off;",
+        f"set synchronous_commit=off on {db_name}",
+    )
+
+
+def template_is_locked(
+    params: PgConnParams,
+    maint_db: str,
+    template_db: str,
+) -> bool:
+    """True iff `template_db` exists with `datistemplate = true` and `datallowconn = false`."""
+    validate_managed_db_name(template_db, "template", port=params.port, kind="template")
+    sql = (
+        "SELECT datistemplate::text || '|' || datallowconn::text "
+        f"FROM pg_database WHERE datname = '{template_db}';"
+    )
+    out = run_psql_checked(
+        params,
+        maint_db,
+        sql,
+        f"inspect template {template_db}",
+        tuples_only=True,
+    ).strip()
+    return out == "true|false"
+
+
+def list_cached_templates_with_age(
+    params: PgConnParams,
+    maint_db: str,
+) -> list[tuple[str, int]]:
+    """List migration-hash cached templates with estimated age in seconds (`-1` if unknown)."""
+    sql = (
+        f"SELECT d.datname, {_db_age_sql_expr()} AS age_secs "
+        "FROM pg_database d "
+        "LEFT JOIN pg_stat_database s ON s.datid = d.oid "
+        f"WHERE starts_with(d.datname, '{CACHED_TEMPLATE_PREFIX}') "
+        "ORDER BY d.datname;"
+    )
+    out = run_psql_checked(params, maint_db, sql, "list cached templates", tuples_only=True)
+    result: list[tuple[str, int]] = []
+    for raw_line in out.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split("|")
+        if len(parts) != 2:
+            continue
+        db_name = parts[0].strip()
+        if not CACHED_TEMPLATE_RE.match(db_name):
+            continue
+        try:
+            age_secs = int(parts[1].strip())
+        except ValueError:
+            age_secs = -1
+        result.append((db_name, age_secs))
+    return result
+
+
+def list_cached_templates(
+    params: PgConnParams,
+    maint_db: str,
+) -> list[str]:
+    """List existing migration-hash cached template databases (`ai_memory_tpl_m_<sha12>`)."""
+    return [db for db, _age in list_cached_templates_with_age(params, maint_db)]
+
+
+def prune_stale_cached_templates(
+    params: PgConnParams,
+    maint_db: str,
+    keep_template: str,
+    *,
+    min_age_hours: float = CACHED_TEMPLATE_PRUNE_MIN_AGE_HOURS,
+) -> tuple[list[str], list[str], list[str]]:
+    """Drop stale older `ai_memory_tpl_m_*` templates (never `keep_template`, never FORCE).
+
+    Because locked templates have `ALLOW_CONNECTIONS = false`, a concurrent CI job
+    on an older commit has 0 open connections to its template between slot cloning
+    and `acquire_ddl_isolated()`. Therefore any template younger than `min_age_hours`
+    (default 6h, well above max CI job duration) or with unknown age (`< 0`) is
+    skipped fail-safe. Busy templates (`is being accessed by other users`) are also
+    skipped cleanly and restored to locked template state by `drop_database`.
+    """
+    validate_managed_db_name(keep_template, "keep template", port=params.port, kind="template")
+    if (
+        isinstance(min_age_hours, bool)
+        or not isinstance(min_age_hours, (int, float))
+        or not math.isfinite(min_age_hours)
+        or min_age_hours <= 0
+    ):
+        raise BootstrapError(
+            f"invalid min_age_hours {min_age_hours!r}: must be a finite positive number",
+            EXIT_USAGE,
+        )
+    cutoff_secs = int(min_age_hours * 3600)
+    dropped: list[str] = []
+    skipped_busy: list[str] = []
+    skipped_young: list[str] = []
+    for db, age_secs in list_cached_templates_with_age(params, maint_db):
+        if db == keep_template:
+            continue
+        if age_secs < 0 or age_secs < cutoff_secs:
+            skipped_young.append(db)
+            continue
+        try:
+            drop_database(params, maint_db, db, force=False)
+            dropped.append(db)
+        except BootstrapError as exc:
+            if "is being accessed by other users" in str(exc):
+                skipped_busy.append(db)
+            else:
+                raise
+    return dropped, skipped_busy, skipped_young
+
+
+def drop_ephemeral_database(
+    params: PgConnParams,
+    maint_db: str,
+    db_name: str,
+    *,
+    force: bool = False,
+) -> None:
+    """Drop a validated leaked ephemeral CI database (GC path); restores template lock on failure."""
+    validate_gc_target_db_name(db_name, port=params.port)
+    _drop_validated_database(params, maint_db, db_name, force=force)
 
 
 def list_matching_dbs(
@@ -833,58 +1193,159 @@ def format_env_exports(
     ]
 
 
+def _build_and_lock_template(
+    params: PgConnParams,
+    maint_db: str,
+    target_db: str,
+    *,
+    init_bin: str,
+    embedding_dim: int,
+) -> int:
+    """Create, tune, provision, verify, and lock one template DB."""
+    validate_managed_db_name(target_db, "template", port=params.port, kind="template")
+    run_psql_checked(
+        params,
+        maint_db,
+        f"CREATE DATABASE {quote_ident(target_db)};",
+        f"create template {target_db}",
+    )
+    set_synchronous_commit_off(params, maint_db, target_db)
+    ensure_age_graph(params, target_db)
+    if init_bin:
+        apply_schema_via_init_bin(
+            params, target_db, Path(init_bin), embedding_dim
+        )
+    schema_ver = verify_template_schema(
+        params, target_db, require_migrated=bool(init_bin)
+    )
+    run_psql_checked(
+        params,
+        maint_db,
+        f"ALTER DATABASE {quote_ident(target_db)} WITH IS_TEMPLATE = true ALLOW_CONNECTIONS = false;",
+        f"lock template {target_db}",
+    )
+    return schema_ver
+
+
+def _ensure_cached_template(
+    params: PgConnParams,
+    maint_db: str,
+    cached_db: str,
+    run_id: str,
+    *,
+    init_bin: str,
+    embedding_dim: int,
+    force_recreate: bool,
+) -> tuple[int, bool]:
+    """Reuse or atomically build+promote `cached_db`; returns `(schema_ver, cache_hit)`."""
+    validate_managed_db_name(cached_db, "cached template", port=params.port, kind="template")
+    if not force_recreate and template_is_locked(params, maint_db, cached_db):
+        return (CURRENT_SCHEMA_VERSION if init_bin else 0), True
+
+    if force_recreate:
+        drop_database(params, maint_db, cached_db, force=True)
+
+    build_db = build_template_db_name(run_id)
+    drop_database(params, maint_db, build_db, force=force_recreate)
+    try:
+        schema_ver = _build_and_lock_template(
+            params,
+            maint_db,
+            build_db,
+            init_bin=init_bin,
+            embedding_dim=embedding_dim,
+        )
+        rename_sql = f"ALTER DATABASE {quote_ident(build_db)} RENAME TO {quote_ident(cached_db)};"
+        proc = run_psql(params, maint_db, rename_sql)
+        if proc.returncode == 0:
+            return schema_ver, False
+        detail = redact_text((proc.stderr or proc.stdout or "").strip())
+        detail_lower = detail.lower()
+        winner_locked = False
+        if "already exists" in detail_lower or "pg_database_datname_index" in detail_lower:
+            winner_locked = template_is_locked(params, maint_db, cached_db)
+            if not winner_locked:
+                raise BootstrapError(
+                    f"concurrent cached template {cached_db} exists but is not locked",
+                    EXIT_ERROR,
+                )
+        else:
+            try:
+                winner_locked = template_is_locked(params, maint_db, cached_db)
+            except BootstrapError:
+                winner_locked = False
+        if winner_locked:
+            # Concurrent runner promoted the identical migration-hash template first
+            # (SQLSTATE 42P04 "already exists" or 23505 "pg_database_datname_index").
+            drop_database(params, maint_db, build_db, force=True)
+            return schema_ver, True
+        raise BootstrapError(
+            f"promote cached template {build_db} -> {cached_db} failed (exit {proc.returncode}): {detail[-400:]}",
+            EXIT_ERROR,
+        )
+    except BootstrapError:
+        try:
+            drop_database(params, maint_db, build_db, force=True)
+        except BootstrapError as cleanup_exc:
+            wa.err(
+                f"pg_pool_bootstrap: cleanup of {build_db} failed: "
+                f"{redact_text(str(cleanup_exc))}"
+            )
+        raise
+
+
 def cmd_setup(args: argparse.Namespace) -> int:
     t0 = time.monotonic()
     params = load_url(Path(args.url_file) if args.url_file else None)
     run_id = sanitize_run_id(args.run_id)
     slots = validate_slots(args.slots)
     prefix = validate_prefix(args.prefix) if args.prefix else default_pool_prefix(run_id)
-    template_db = template_db_name(run_id)
     slot_dbs = [slot_db_name(prefix, i, port=params.port) for i in range(slots)]
+    extra_sync_off_dbs = [
+        validate_ephemeral_db_name(extra_db, "synchronous_commit=off target", port=params.port)
+        for extra_db in (getattr(args, "sync_off_db", None) or [])
+    ]
     maint_db = "postgres"
 
     active_conns, max_conns = check_connection_budget(params, maint_db, slots)
 
-    # Clean any stale same-run template/slots before creating fresh ones.
+    # Clean any stale same-run slots before creating fresh ones.
     for db in slot_dbs:
         drop_database(params, maint_db, db, force=args.force_recreate)
-    drop_database(params, maint_db, template_db, force=args.force_recreate)
 
-    # 1. Create template DB + extensions + AGE graph.
     t_tpl = time.monotonic()
-    run_psql_checked(
-        params,
-        maint_db,
-        f"CREATE DATABASE {quote_ident(template_db)};",
-        f"create template {template_db}",
-    )
-    ensure_age_graph(params, template_db)
-
-    # 2. When `--init-bin` is supplied, pre-migrate template DB via the canonical
-    # Rust `ai-memory schema-init` binary (100% single source of truth, including
-    # all Rust-inline migrations). Otherwise leave the template with extensions +
-    # AGE `memory_graph` so each slot's first `PostgresStore::connect()` applies
-    # the canonical Rust migration ladder once and every subsequent test reuses
-    # that migrated slot via fast TRUNCATE+AGE reset (~8-15 ms).
-    if args.init_bin:
-        apply_schema_via_init_bin(
-            params, template_db, Path(args.init_bin), args.embedding_dim
+    cache_hit = False
+    if args.cache_template:
+        digest = compute_migration_digest(
+            Path(args.repo_root),
+            schema_version=CURRENT_SCHEMA_VERSION,
+            embedding_dim=args.embedding_dim,
+            migrated=bool(args.init_bin),
         )
-
-    schema_ver = verify_template_schema(
-        params, template_db, require_migrated=bool(args.init_bin)
-    )
-
-    # 3. Lock template so no stray connection can block `CREATE DATABASE ... TEMPLATE`.
-    run_psql_checked(
-        params,
-        maint_db,
-        f"ALTER DATABASE {quote_ident(template_db)} WITH IS_TEMPLATE = true ALLOW_CONNECTIONS = false;",
-        f"lock template {template_db}",
-    )
+        template_db = cached_template_db_name(digest)
+        schema_ver, cache_hit = _ensure_cached_template(
+            params,
+            maint_db,
+            template_db,
+            run_id,
+            init_bin=args.init_bin,
+            embedding_dim=args.embedding_dim,
+            force_recreate=args.force_recreate,
+        )
+    else:
+        template_db = template_db_name(run_id)
+        drop_database(params, maint_db, template_db, force=args.force_recreate)
+        schema_ver = _build_and_lock_template(
+            params,
+            maint_db,
+            template_db,
+            init_bin=args.init_bin,
+            embedding_dim=args.embedding_dim,
+        )
     tpl_elapsed = time.monotonic() - t_tpl
 
-    # 4. Clone N pre-migrated slot DBs.
+    # 4. Clone N pre-migrated slot DBs and set synchronous_commit = off on each
+    # (PostgreSQL CREATE DATABASE ... TEMPLATE does not copy pg_db_role_setting).
     t_clone = time.monotonic()
     for db in slot_dbs:
         create_database_from_template(
@@ -894,6 +1355,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
             template_db,
             connection_limit=args.connection_limit,
         )
+        set_synchronous_commit_off(params, maint_db, db)
+    for extra_db in extra_sync_off_dbs:
+        set_synchronous_commit_off(params, maint_db, extra_db)
     clone_elapsed = time.monotonic() - t_clone
     total_elapsed = time.monotonic() - t0
 
@@ -912,7 +1376,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     else:
         wa.out(
             f"pg_pool_bootstrap setup ok: run_id={run_id} template={template_db} "
-            f"prefix={prefix} slots={slots} schema_v={schema_ver} "
+            f"cache_hit={int(cache_hit)} prefix={prefix} slots={slots} schema_v={schema_ver} "
             f"conns={active_conns}/{max_conns} "
             f"template_s={tpl_elapsed:.2f} clone_s={clone_elapsed:.2f} total_s={total_elapsed:.2f}"
         )
@@ -972,12 +1436,27 @@ def cmd_teardown(args: argparse.Namespace) -> int:
             except BootstrapError as exc:
                 errors.append(str(exc))
 
-    # 3. Unlock and drop the template DB.
-    try:
-        drop_database(params, maint_db, template_db, force=args.force)
-        dropped.append(template_db)
-    except BootstrapError as exc:
-        errors.append(str(exc))
+    # 3. Cached migration-hash templates are kept across runs while stale older
+    # cached templates are pruned; uncached per-run templates are dropped.
+    pruned_stale: list[str] = []
+    skipped_busy: list[str] = []
+    skipped_young: list[str] = []
+    template_kept = False
+    if is_cached_template_db(template_db) and not getattr(args, "drop_cached_template", False):
+        template_kept = True
+        try:
+            pruned_stale, skipped_busy, skipped_young = prune_stale_cached_templates(
+                params, maint_db, keep_template=template_db
+            )
+            dropped.extend(pruned_stale)
+        except BootstrapError as exc:
+            errors.append(str(exc))
+    else:
+        try:
+            drop_database(params, maint_db, template_db, force=args.force)
+            dropped.append(template_db)
+        except BootstrapError as exc:
+            errors.append(str(exc))
 
     elapsed = time.monotonic() - t0
     if errors:
@@ -986,7 +1465,99 @@ def cmd_teardown(args: argparse.Namespace) -> int:
         return EXIT_ERROR
     wa.out(
         f"pg_pool_bootstrap teardown ok: run_id={run_id} dropped={len(dropped)} "
-        f"template={template_db} total_s={elapsed:.2f}"
+        f"template={template_db} template_kept={int(template_kept)} "
+        f"pruned_stale={len(pruned_stale)} skipped_busy={len(skipped_busy)} "
+        f"skipped_young={len(skipped_young)} total_s={elapsed:.2f}"
+    )
+    return EXIT_OK
+
+
+def cmd_gc(args: argparse.Namespace) -> int:
+    """OPS-HYG-5: safely drop idle leaked ephemeral CI test databases older than N hours."""
+    t0 = time.monotonic()
+    older_than_hours = args.older_than_hours
+    if (
+        isinstance(older_than_hours, bool)
+        or not isinstance(older_than_hours, (int, float))
+        or not math.isfinite(older_than_hours)
+        or older_than_hours <= 0
+    ):
+        raise BootstrapError(
+            f"--older-than-hours must be a finite positive number, got {older_than_hours!r}",
+            EXIT_USAGE,
+        )
+    cutoff_secs = int(older_than_hours * 3600)
+    keep_template = (args.keep_template or "").strip()
+    if keep_template:
+        validate_managed_db_name(keep_template, "keep-template", kind="template")
+
+    params = load_url(Path(args.url_file) if args.url_file else None)
+    maint_db = "postgres"
+    protected_sql = ", ".join(f"'{db}'" for db in sorted(PROTECTED_DBS))
+    sql = (
+        f"SELECT d.datname, {_db_age_sql_expr()} AS age_secs, "
+        "(SELECT count(*) FROM pg_stat_activity a WHERE a.datname = d.datname) AS active_conns "
+        "FROM pg_database d "
+        "LEFT JOIN pg_stat_database s ON s.datid = d.oid "
+        f"WHERE d.datname NOT IN ({protected_sql}) "
+        "ORDER BY d.datname;"
+    )
+    out = run_psql_checked(params, maint_db, sql, "gc list databases", tuples_only=True)
+
+    dropped: list[str] = []
+    skipped_active: list[str] = []
+    skipped_young: list[str] = []
+    skipped_protected: list[str] = []
+    errors: list[str] = []
+
+    for raw_line in out.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split("|")
+        if len(parts) != 3:
+            continue
+        db_name = parts[0].strip()
+        try:
+            age_secs = int(parts[1].strip())
+            active_conns = int(parts[2].strip())
+        except ValueError:
+            continue
+        if not is_gc_eligible_db_name(db_name):
+            skipped_protected.append(db_name)
+            continue
+        if keep_template and db_name == keep_template:
+            skipped_young.append(db_name)
+            continue
+        if active_conns > 0:
+            skipped_active.append(db_name)
+            continue
+        if age_secs < 0 or age_secs < cutoff_secs:
+            skipped_young.append(db_name)
+            continue
+        if args.dry_run:
+            dropped.append(db_name)
+            wa.out(f"pg_pool_bootstrap gc dry-run: would drop {db_name} (age_s={age_secs})")
+            continue
+        try:
+            drop_ephemeral_database(params, maint_db, db_name, force=False)
+            dropped.append(db_name)
+        except BootstrapError as exc:
+            if "is being accessed by other users" in str(exc):
+                skipped_active.append(db_name)
+            else:
+                errors.append(str(exc))
+
+    elapsed = time.monotonic() - t0
+    if errors:
+        for err in errors:
+            wa.err(f"pg_pool_bootstrap gc error: {err}")
+        return EXIT_ERROR
+    wa.out(
+        f"pg_pool_bootstrap gc ok: dry_run={int(args.dry_run)} older_than_h={older_than_hours:g} "
+        f"dropped={len(dropped)} skipped_active={len(skipped_active)} "
+        f"skipped_young={len(skipped_young)} skipped_other={len(skipped_protected)} "
+        f"total_s={elapsed:.2f}"
     )
     return EXIT_OK
 
@@ -1025,6 +1596,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--init-bin", default="", help="Optional path to compiled ai-memory binary for schema-init.")
     p_setup.add_argument("--embedding-dim", type=int, default=DEFAULT_EMBEDDING_DIM, help="Embedding column dimension.")
     p_setup.add_argument("--connection-limit", type=int, default=None, help="Optional per-slot CONNECTION LIMIT.")
+    p_setup.add_argument("--cache-template", action="store_true", help="Reuse or atomically build migration-hash cached template ai_memory_tpl_m_<sha12>.")
+    p_setup.add_argument("--sync-off-db", action="append", default=[], help="Additional validated ephemeral CI database (e.g. $CI_FED_DB) to set synchronous_commit = off.")
     p_setup.add_argument("--emit-env", action="store_true", help="Print KEY=VAL exports to stdout (no credentials).")
     p_setup.add_argument("--env-file", default="", help="Append KEY=VAL exports to this env file path (no credentials).")
     p_setup.add_argument("--force-recreate", action="store_true", help="Force-drop pre-existing same-run DBs before setup.")
@@ -1037,7 +1610,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_td.add_argument("--template", default="", help="Template DB name (defaults to AI_MEMORY_PG_POOL_TEMPLATE).")
     p_td.add_argument("--url-file", default="", help="Path to 0600 file holding base postgres URL.")
     p_td.add_argument("--force", action="store_true", help="Use DROP DATABASE ... WITH (FORCE) on teardown.")
+    p_td.add_argument("--drop-cached-template", action="store_true", help="Also drop a migration-hash cached template instead of preserving it.")
     p_td.set_defaults(func=cmd_teardown)
+
+    p_gc = sub.add_parser("gc", help="Safely drop idle leaked ephemeral CI test databases older than N hours.")
+    p_gc.add_argument("--older-than-hours", type=float, default=DEFAULT_GC_OLDER_THAN_HOURS, help=f"Minimum database age in hours before dropping (default {DEFAULT_GC_OLDER_THAN_HOURS:g}).")
+    p_gc.add_argument("--keep-template", default="", help="Optional cached template DB name to always preserve.")
+    p_gc.add_argument("--url-file", default="", help="Path to 0600 file holding base postgres URL.")
+    p_gc.add_argument("--dry-run", action="store_true", help="List eligible leaked databases without dropping them.")
+    p_gc.set_defaults(func=cmd_gc)
 
     p_st = sub.add_parser("status", help="Show active slot databases and server connection headroom.")
     p_st.add_argument("--run-id", default="", help="Run identifier.")

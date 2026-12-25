@@ -704,7 +704,12 @@ mod pg_live {
             eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL unset");
             return;
         };
-        let store = PostgresStore::connect(&url).await.expect("connect pg");
+        // Pin synchronous_commit = on on the primary store so per-store durability
+        // comparison against `async_store` (synchronous_commit = off) is hermetic
+        // even on ephemeral CI DBs with DB-level synchronous_commit = off.
+        let separator = if url.contains('?') { '&' } else { '?' };
+        let sync_url = format!("{url}{separator}options=-c%20synchronous_commit%3Don");
+        let store = PostgresStore::connect(&sync_url).await.expect("connect pg");
         let _perm_guard = PermissionsModeGuard::set(PermissionsMode::Enforce);
         let alice = CallerContext::for_agent(AGENT_ALICE);
 
@@ -878,7 +883,6 @@ mod pg_live {
         let dur_2 = store.write_durability().await.expect("write_durability #2");
         assert_eq!(dur_1, dur_2, "cached write_durability must stay identical");
 
-        let separator = if url.contains('?') { '&' } else { '?' };
         let async_url = format!("{url}{separator}options=-c%20synchronous_commit%3Doff");
         let async_store = PostgresStore::connect(&async_url)
             .await
