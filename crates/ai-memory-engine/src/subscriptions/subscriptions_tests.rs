@@ -5,6 +5,7 @@
 
 use super::*;
 
+mod cov_send_and_guards_10832;
 mod crud_and_signing_tests;
 mod delivery_and_e2e_tests;
 mod k6_dlq_and_replay_tests;

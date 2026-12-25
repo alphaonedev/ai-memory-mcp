@@ -431,3 +431,7 @@ mod handler_tests;
 #[cfg(test)]
 #[path = "consolidate/admission_and_index_tests.rs"]
 mod admission_and_index_tests;
+
+#[cfg(test)]
+#[path = "consolidate/cov_edge_paths_10832.rs"]
+mod cov_edge_paths_10832;
