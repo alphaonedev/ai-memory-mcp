@@ -672,7 +672,7 @@ impl SqliteStore {
                 let at_ts = ca
                     .as_deref()
                     .and_then(crate::identity::verify::parse_rfc3339_unix_secs);
-                let keys = crate::storage::lookup_verifying_keys_at_sqlite(&conn, observed, at_ts)
+                let keys = crate::storage::lookup_verifying_keys_at_sqlite(conn, observed, at_ts)
                     .map_err(|e| StoreError::IntegrityFailed {
                         detail: format!("verify_link: resolve verifying keys for {observed}: {e}"),
                     })?;

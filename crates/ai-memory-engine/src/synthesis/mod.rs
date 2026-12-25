@@ -256,7 +256,6 @@ pub fn build_prompt_with_cap(
 /// candidates labelled. `principals[i]` is the effective principal of
 /// `candidates[i]` (`None`, or a slice shorter than `candidates`, means owner
 /// content, unlabelled and byte-identical to the unlabelled prompt).
-#[must_use]
 pub fn build_prompt_labelled(
     incoming_title: &str,
     incoming_content: &str,

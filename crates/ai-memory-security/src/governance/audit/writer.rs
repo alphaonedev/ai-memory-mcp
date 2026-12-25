@@ -5,15 +5,15 @@
 
 #![allow(unsafe_code)]
 use std::io::Write;
+#[cfg(any(test, debug_assertions))]
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, Sender};
 
 use anyhow::Context;
 
-use super::ack_barrier;
 use super::chain::{PendingRow, RowOutcome, append_to_chain, chain_writer};
-use super::constants::AUDIT_TRACE_TARGET;
+use super::{ack_barrier, constants::AUDIT_TRACE_TARGET};
 
 // ---------------------------------------------------------------------------
 // Background single-writer (#1472)
@@ -177,17 +177,17 @@ pub(super) fn write_batch(
             RowOutcome::NotWritten => failed.push(seq),
         }
     }
-    if !written.is_empty() {
-        if let Err(e) = sync() {
-            crate::metrics::inc_forensic_sink_unavailable();
-            tracing::error!(
-                target: AUDIT_TRACE_TARGET,
-                "forensic: syncing the written rows failed: {e}; {} rows are not known \
-                 to be durable (#9864)",
-                written.len()
-            );
-            failed.append(&mut written);
-        }
+    if !written.is_empty()
+        && let Err(e) = sync()
+    {
+        crate::metrics::inc_forensic_sink_unavailable();
+        tracing::error!(
+            target: AUDIT_TRACE_TARGET,
+            "forensic: syncing the written rows failed: {e}; {} rows are not known \
+             to be durable (#9864)",
+            written.len()
+        );
+        failed.append(&mut written);
     }
     ledger.settle(max_seq, &failed);
 }

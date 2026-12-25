@@ -264,6 +264,9 @@ impl crate::store::MemoryStoreCognition for B17B2FaultStore {
 impl crate::store::MemoryStoreFederation for B17B2FaultStore {}
 
 #[cfg(feature = "sal")]
+impl crate::store::MemoryStoreOffload for B17B2FaultStore {}
+
+#[cfg(feature = "sal")]
 impl crate::store::MemoryStore for B17B2FaultStore {}
 
 #[cfg(feature = "sal")]

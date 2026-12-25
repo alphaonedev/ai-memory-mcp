@@ -426,7 +426,7 @@ impl PostgresStore {
         // row's `agent_id` (#1784), so a peer-keyed seal left a row nothing
         // could decrypt. A losing inbound row keeps the local envelope, which is
         // already consistent — the reconcile matches nothing and no-ops.
-        let remote_seal = seal_content_for_upsert(&mut *tx, memory).await?;
+        let remote_seal = seal_content_for_upsert(&mut tx, memory).await?;
         let (remote_content, remote_envelope) = (remote_seal.content(), remote_seal.envelope());
         let row = sqlx::query(
             &format!(
@@ -706,7 +706,7 @@ impl PostgresStore {
         .bind(&memory.namespace)
         .bind(&memory.title)
         // #2292 — sealed placeholder ("" under an enabled gate, else verbatim).
-        .bind(&remote_content)
+        .bind(remote_content)
         .bind(&tags_json)
         .bind(memory.priority)
         .bind(memory.confidence)
@@ -780,7 +780,7 @@ impl PostgresStore {
         // #2383 (N1) — invariant backstop, same tx: a non-NULL
         // `encrypted_envelope` MUST open under the row's persisted
         // `metadata.agent_id`.
-        reconcile_envelope_owner(&mut *tx, &applied_id, &memory.content, &remote_seal).await?;
+        reconcile_envelope_owner(&mut tx, &applied_id, &memory.content, &remote_seal).await?;
         merge_version_4216::bump_if_user_data_changed(&mut tx, slot_pre.as_ref(), &applied_id)
             .await?;
         // APPEND-ONLY-SANCTIONED (#1823 G6 / #2954) — COW SUPERSEDE: the

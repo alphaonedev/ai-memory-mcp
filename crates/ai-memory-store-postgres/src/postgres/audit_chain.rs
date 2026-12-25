@@ -506,12 +506,12 @@ impl PostgresStore {
                     .bind(&event_id)
                     .fetch_optional(&pool)
                     .await;
-                    if let Ok(Some(prev_hash)) = existing {
-                        if prev_hash == hash {
-                            metrics.appended.fetch_add(1, Ordering::Relaxed);
-                            metrics.completed.fetch_add(1, Ordering::Relaxed);
-                            break;
-                        }
+                    if let Ok(Some(prev_hash)) = existing
+                        && prev_hash == hash
+                    {
+                        metrics.appended.fetch_add(1, Ordering::Relaxed);
+                        metrics.completed.fetch_add(1, Ordering::Relaxed);
+                        break;
                     }
                     let res = pg_append_signed_event_with_chain(
                         &pool,

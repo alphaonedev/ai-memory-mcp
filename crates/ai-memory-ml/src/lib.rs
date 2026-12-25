@@ -13,7 +13,7 @@
 // Match root `src/lib.rs` and `crates/ai-memory-security/src/lib.rs` while L2
 // modules carry pre-existing pedantic/all backlog; the later attribute
 // re-denies `clippy::disallowed_methods` (#10176).
-#![allow(clippy::pedantic, clippy::all)]
+#![allow(clippy::pedantic)]
 #![deny(clippy::disallowed_methods)]
 
 // Shared L0 constants re-exported for L2 modules.

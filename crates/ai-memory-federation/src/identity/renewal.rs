@@ -222,11 +222,11 @@ pub fn spawn_refresh_outbound_credential(
         loop {
             let now_unix = chrono::Utc::now().timestamp();
             let outcome = refresh_once(outbound::shared(), now_unix);
-            if outcome == RenewalOutcome::Reloaded {
-                if let Some(cred) = outbound::shared().current() {
-                    let lock = db.lock().await;
-                    emit_renewal_audit(&lock.0, cred.credential(), now_unix);
-                }
+            if outcome == RenewalOutcome::Reloaded
+                && let Some(cred) = outbound::shared().current()
+            {
+                let lock = db.lock().await;
+                emit_renewal_audit(&lock.0, cred.credential(), now_unix);
             }
             // FED-P4d — refresh the slower-rotating intermediate chain on the
             // same tick. A load/parse fault is logged and the prior chain is

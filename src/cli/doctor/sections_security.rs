@@ -175,11 +175,7 @@ pub(super) fn section_transit_encryption_3705(
                 .to_string(),
             0_i64,
         ),
-        Some(c) => match c.query_row(
-            "SELECT COUNT(*) FROM subscriptions WHERE lower(substr(url, 1, 7)) = 'http://'",
-            [],
-            |r| r.get::<_, i64>(0),
-        ) {
+        Some(c) => match crate::storage::cli_queries::count_plaintext_http_subscriptions(c) {
             Ok(n) => (format!("{n} (refused at dispatch and at create)"), n),
             Err(e) => (format!("unreadable: {e}"), 0_i64),
         },

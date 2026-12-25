@@ -157,6 +157,36 @@ impl crate::store::MemoryStoreCore for SqliteStore {
     ) -> StoreResult<std::collections::HashMap<String, String>> {
         self.latest_link_attest_levels_impl(ids).await
     }
+
+    async fn get_any(&self, id: &str) -> StoreResult<Option<Memory>> {
+        self.gate_read_freeze()?;
+        self.get_any_impl(id).await
+    }
+
+    async fn update_with_expected_version(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+        patch: UpdatePatch,
+        expected_version: Option<i64>,
+    ) -> StoreResult<i64> {
+        self.gate_record_stop()?;
+        self.update_with_expected_version_impl(ctx, id, patch, expected_version)
+            .await
+    }
+
+    async fn forget_returning_ids(
+        &self,
+        ctx: &CallerContext,
+        namespace: Option<&str>,
+        pattern: Option<&str>,
+        tier: Option<&Tier>,
+        archive: bool,
+    ) -> StoreResult<Vec<(String, String)>> {
+        self.gate_record_stop()?;
+        self.forget_returning_ids_impl(ctx, namespace, pattern, tier, archive)
+            .await
+    }
 }
 
 #[async_trait::async_trait]
@@ -280,6 +310,23 @@ impl crate::store::MemoryStoreBatchEmbed for SqliteStore {
         id: &str,
     ) -> StoreResult<Option<(Vec<f32>, Option<String>)>> {
         self.get_embedding_with_space_impl(_ctx, id).await
+    }
+
+    async fn read_document_snapshot(
+        &self,
+        id: &str,
+    ) -> StoreResult<Option<crate::store::sal_embed::DocumentSnapshot>> {
+        SqliteStore::read_document_snapshot(self, id).await
+    }
+
+    async fn update_embedding_if_document(
+        &self,
+        id: &str,
+        embedding: &[f32],
+        space: &str,
+        expected: &crate::store::sal_embed::DocumentSnapshot,
+    ) -> StoreResult<u64> {
+        SqliteStore::update_embedding_if_document(self, id, embedding, space, expected).await
     }
 }
 
@@ -1245,6 +1292,91 @@ impl crate::store::MemoryStoreGovernance for SqliteStore {
         self.decide_pending_action_impl(_ctx, id, approve, decided_by)
             .await
     }
+
+    async fn list_pending_actions_filtered(
+        &self,
+        status: Option<&str>,
+        namespace: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<Vec<serde_json::Value>> {
+        self.list_pending_actions_filtered_impl(status, namespace, limit)
+            .await
+    }
+
+    async fn get_namespace_meta_entry(
+        &self,
+        namespace: &str,
+    ) -> StoreResult<Option<crate::models::NamespaceMetaEntry>> {
+        self.get_namespace_meta_entry_impl(namespace).await
+    }
+
+    async fn set_namespace_standard_federated(
+        &self,
+        actor_for: &(dyn for<'a> Fn(Option<&'a str>) -> Option<String> + Send + Sync),
+        namespace: &str,
+        standard_id: &str,
+        parent: Option<&str>,
+    ) -> StoreResult<()> {
+        self.gate_record_stop()?;
+        self.set_namespace_standard_federated_impl(actor_for, namespace, standard_id, parent)
+            .await
+    }
+
+    async fn list_governance_rules(
+        &self,
+        kind: Option<&str>,
+        enabled_only: bool,
+    ) -> StoreResult<Vec<crate::governance::rules_store::Rule>> {
+        self.list_governance_rules_impl(kind, enabled_only).await
+    }
+
+    async fn check_agent_action(
+        &self,
+        agent_id: &str,
+        action: &crate::governance::agent_action::AgentAction,
+    ) -> StoreResult<crate::governance::agent_action::Decision> {
+        self.check_agent_action_impl(agent_id, action).await
+    }
+
+    async fn list_subscription_dlq(
+        &self,
+        sub_id: Option<&str>,
+        limit: usize,
+        caller: &str,
+        is_admin: bool,
+    ) -> StoreResult<Vec<crate::store::SalSubscriptionDlqEntry>> {
+        self.list_subscription_dlq_impl(sub_id, limit, caller, is_admin)
+            .await
+    }
+
+    async fn list_subscription_events_for_replay(
+        &self,
+        sub_id: &str,
+        since_rfc3339: &str,
+        limit: usize,
+        caller: &str,
+    ) -> StoreResult<crate::store::SalSubscriptionReplayResult> {
+        self.list_subscription_events_for_replay_impl(sub_id, since_rfc3339, limit, caller)
+            .await
+    }
+
+    async fn prune_confidence_shadow(&self, retention_days: i64) -> StoreResult<usize> {
+        self.gate_record_stop()?;
+        self.prune_confidence_shadow_impl(retention_days).await
+    }
+
+    async fn reset_daily_agent_quotas(&self) -> StoreResult<usize> {
+        self.gate_record_stop()?;
+        self.reset_daily_agent_quotas_impl().await
+    }
+
+    async fn sweep_transcript_lifecycle(
+        &self,
+        cfg: &crate::config::TranscriptsConfig,
+    ) -> StoreResult<crate::store::SalTranscriptSweepReport> {
+        self.gate_record_stop()?;
+        self.sweep_transcript_lifecycle_impl(cfg).await
+    }
 }
 
 #[async_trait::async_trait]
@@ -1625,6 +1757,61 @@ impl crate::store::MemoryStoreIntrospectionKg for SqliteStore {
             agent_id,
         )
         .await
+    }
+
+    async fn taxonomy_namespaces(&self, prefix: Option<&str>) -> StoreResult<Vec<(String, i64)>> {
+        self.taxonomy_namespaces_impl(prefix).await
+    }
+
+    async fn conserve_contradiction(
+        &self,
+        loser_id: &str,
+        winner_id: &str,
+        confidence: Option<f64>,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        self.conserve_contradiction_impl(loser_id, winner_id, confidence)
+            .await
+    }
+
+    async fn cost_execute_query(
+        &self,
+        query: &crate::cost::CostQuery,
+    ) -> StoreResult<crate::cost::CostReport> {
+        self.cost_execute_query_impl(query).await
+    }
+
+    async fn cost_lineage_rollup(
+        &self,
+        root_id: &str,
+        max_depth: usize,
+    ) -> StoreResult<crate::cost::CostRollup> {
+        self.cost_lineage_rollup_impl(root_id, max_depth).await
+    }
+
+    async fn cost_lineage_descendant_ids(
+        &self,
+        root_id: &str,
+        max_depth: usize,
+    ) -> StoreResult<Vec<String>> {
+        self.cost_lineage_descendant_ids_impl(root_id, max_depth)
+            .await
+    }
+
+    async fn cost_lineage_nodes_rollup(
+        &self,
+        root_id: &str,
+        node_ids: &[&str],
+    ) -> StoreResult<crate::cost::CostRollup> {
+        self.cost_lineage_nodes_rollup_impl(root_id, node_ids).await
+    }
+
+    async fn refresh_cost_metrics(
+        &self,
+        metrics: &crate::metrics::Metrics,
+        now_unix: i64,
+    ) -> StoreResult<()> {
+        self.refresh_cost_metrics_impl(metrics, now_unix).await
     }
 }
 
@@ -2110,6 +2297,99 @@ impl crate::store::MemoryStoreFederation for SqliteStore {
     async fn apply_remote_restore(&self, _ctx: &CallerContext, id: &str) -> StoreResult<bool> {
         self.gate_record_stop()?;
         self.apply_remote_restore_impl(_ctx, id).await
+    }
+
+    async fn fleet_control_is_applied(
+        &self,
+        entry_kind: &str,
+        entry_id: &str,
+    ) -> StoreResult<bool> {
+        self.fleet_control_is_applied_impl(entry_kind, entry_id)
+            .await
+    }
+
+    async fn fleet_control_record_applied(
+        &self,
+        entry_kind: &str,
+        entry_id: &str,
+        issued_at: &str,
+        root_namespace: Option<&str>,
+        envelope_json: &str,
+    ) -> StoreResult<bool> {
+        self.fleet_control_record_applied_impl(
+            entry_kind,
+            entry_id,
+            issued_at,
+            root_namespace,
+            envelope_json,
+        )
+        .await
+    }
+
+    async fn fleet_control_record_outbound(
+        &self,
+        entry_kind: &str,
+        entry_id: &str,
+        issued_at: &str,
+        root_namespace: Option<&str>,
+        envelope_json: &str,
+        cutoff_rfc3339: &str,
+        max_entries: usize,
+    ) -> StoreResult<()> {
+        self.fleet_control_record_outbound_impl(
+            entry_kind,
+            entry_id,
+            issued_at,
+            root_namespace,
+            envelope_json,
+            cutoff_rfc3339,
+            max_entries,
+        )
+        .await
+    }
+
+    async fn fleet_control_recent_outbound(
+        &self,
+        entry_kind: &str,
+        since: Option<&str>,
+        cutoff_rfc3339: &str,
+        max_entries: usize,
+    ) -> StoreResult<Vec<(String, Option<String>)>> {
+        self.fleet_control_recent_outbound_impl(entry_kind, since, cutoff_rfc3339, max_entries)
+            .await
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreOffload for SqliteStore {
+    async fn offload_put(
+        &self,
+        req: &crate::store::OffloadPutRequest,
+    ) -> StoreResult<crate::store::OffloadPutResult> {
+        self.gate_record_stop()?;
+        self.offload_put_impl(req).await
+    }
+
+    async fn offload_deref(
+        &self,
+        ref_id: &str,
+        namespace: &str,
+        agent_id: &str,
+        verify_keys: &[ed25519_dalek::VerifyingKey],
+    ) -> StoreResult<crate::store::OffloadDerefResult> {
+        self.gate_read_freeze()?;
+        self.offload_deref_impl(ref_id, namespace, agent_id, verify_keys)
+            .await
+    }
+
+    async fn offload_sweep_expired(
+        &self,
+        now: i64,
+        orphan_max_age_secs: i64,
+    ) -> StoreResult<usize> {
+        self.gate_record_stop()?;
+        self.offload_sweep_expired_impl(now, orphan_max_age_secs)
+            .await
     }
 }
 

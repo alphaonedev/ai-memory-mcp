@@ -40,7 +40,9 @@ use super::supervisors::{
 };
 #[cfg(feature = "sal")]
 use super::supervisors::{
-    spawn_postgres_fold_loop_if_enabled, spawn_postgres_maintenance_loop_with_ctx,
+    spawn_postgres_agent_quota_reset_loop, spawn_postgres_fold_loop_if_enabled,
+    spawn_postgres_maintenance_loop_with_shadow_retention, spawn_postgres_offload_ttl_sweep_loop,
+    spawn_postgres_pending_timeout_sweep_loop, spawn_postgres_transcript_lifecycle_sweep_loop,
 };
 use super::tls_posture::{
     TlsMaterial, api_key_bind_guard, boot_security_posture_warnings,
@@ -691,7 +693,7 @@ pub(super) async fn init_embedder_llm_and_federation(
     .context("federation config")?;
     // #9996 — peers are deny-scoped unless AI_MEMORY_FED_PEER_OUTBOUND_SCOPE
     // opens them (a malformed value refuses boot); one WARN per unscoped peer.
-    federation = federation::shared_source::install_for_serve(federation, &peer_set)
+    federation = federation::shared_source::install_for_serve(federation, peer_set)
         .context("federation outbound scope")?;
 
     // v1.0.0 TRACT G16 (#1830) — durability-model boot disclosure: the first
@@ -823,6 +825,7 @@ pub(super) async fn wire_store_and_spawn_workers(
     daemon_keypair_outcome: Option<crate::identity::keypair::EnsureOutcome>,
     storage_backend: crate::handlers::StorageBackend,
     #[cfg(feature = "sal")] store_handle: Arc<dyn crate::store::MemoryStore>,
+    #[cfg(feature = "sal-postgres")] pg_store: Option<Arc<crate::store::postgres::PostgresStore>>,
     #[cfg(feature = "sal")] backfill_admin_ctx: crate::store::CallerContext,
     #[cfg(feature = "sal")] pg_maint_admin_ctx: crate::store::CallerContext,
 ) -> Result<(ServeBootstrap, bool)> {
@@ -889,9 +892,7 @@ pub(super) async fn wire_store_and_spawn_workers(
     // [G1]/[G2]-blocked NULL-space rows by re-embedding from durable text.
     #[cfg(feature = "sal-postgres")]
     if matches!(storage_backend, crate::handlers::StorageBackend::Postgres)
-        && let Some(pg) = store_handle
-            .as_any()
-            .downcast_ref::<crate::store::postgres::PostgresStore>()
+        && let Some(ref pg) = pg_store
     {
         // `#10830` (`STD5-P1-1`) — PostgreSQL parity for SEC-2
         // `require_operator_pubkey` + `#3430` inert-rules boot audit, plus
@@ -988,12 +989,9 @@ pub(super) async fn wire_store_and_spawn_workers(
         let sink: std::sync::Arc<dyn federation::FederationDlqSink> = match storage_backend {
             #[cfg(feature = "sal-postgres")]
             crate::handlers::StorageBackend::Postgres => {
-                if let Some(pg) = store_handle
-                    .as_any()
-                    .downcast_ref::<crate::store::postgres::PostgresStore>()
-                {
+                if let Some(ref pg) = pg_store {
                     std::sync::Arc::new(federation::push_dlq::PostgresDlqSink::new(
-                        std::sync::Arc::new(pg.clone()),
+                        std::sync::Arc::clone(pg),
                     ))
                 } else {
                     // err-lowercase-msg / obs-structured-fields: single format
@@ -1137,16 +1135,13 @@ pub(super) async fn wire_store_and_spawn_workers(
             crate::config::age_projection_mode(),
             crate::config::AgeProjectionMode::Deferred
         );
-        if let Some(pg) = store_handle
-            .as_any()
-            .downcast_ref::<crate::store::postgres::PostgresStore>()
-        {
+        if let Some(ref pg) = pg_store {
             let interval = std::time::Duration::from_secs(if params.catchup_interval_secs > 0 {
                 params.catchup_interval_secs
             } else {
                 30
             });
-            task_handles.push(std::sync::Arc::new(pg.clone()).spawn_drainer(interval));
+            task_handles.push(std::sync::Arc::clone(pg).spawn_drainer(interval));
             let mode = if deferred { "deferred" } else { "sync" };
             let secs = interval.as_secs();
             tracing::info!("{M_KG_DRAINER_A}{mode}{M_KG_DRAINER_B}{secs}s");
@@ -1601,55 +1596,54 @@ pub(super) async fn wire_store_and_spawn_workers(
         }
     }
 
-    // Automatic GC. Cluster G (#767) — pass through the operator-
-    // tunable `[confidence] shadow_retention_days` so the periodic
-    // sweep on `confidence_shadow_observations` runs at the configured
-    // window (default 30 days).
+    // Automatic GC & SQLite-only periodic maintenance loops (`#10830` `ARCH-02`):
+    // gated strictly on `StorageBackend::Sqlite` so PostgreSQL daemons never
+    // waste locks/IO polling the empty local SQLite sidecar.
     let shadow_retention_days = app_config.confidence.as_ref().map_or(
         crate::confidence::shadow::DEFAULT_SHADOW_RETENTION_DAYS,
         crate::config::ConfidenceConfig::effective_shadow_retention_days,
     );
-    task_handles.push(spawn_gc_loop_with_shadow_retention_tracked(
-        db_state.clone(),
-        app_config.archive_retention(),
-        shadow_retention_days,
-        Duration::from_secs(params.gc_interval_secs),
-        Arc::clone(&blocking_tasks),
-    ));
+    if matches!(
+        app_state.storage_backend,
+        crate::handlers::StorageBackend::Sqlite
+    ) {
+        task_handles.push(spawn_gc_loop_with_shadow_retention_tracked(
+            db_state.clone(),
+            app_config.archive_retention(),
+            shadow_retention_days,
+            Duration::from_secs(params.gc_interval_secs),
+            Arc::clone(&blocking_tasks),
+        ));
 
-    // #1690 — offloaded_blobs TTL sweep. `offload_ttl_sweep::spawn` existed but
-    // was never pushed into the bootstrap spawn list, so offloaded blobs grew
-    // unbounded (the module doc-comment claiming it was "spawned by
-    // bootstrap_serve" was false until this wiring). Daily cadence.
-    task_handles.push(crate::background::offload_ttl_sweep::spawn(
-        db_state.clone(),
-        crate::background::offload_ttl_sweep::DEFAULT_INTERVAL,
-    ));
+        // #1690 — offloaded_blobs TTL sweep (SQLite).
+        task_handles.push(crate::background::offload_ttl_sweep::spawn(
+            db_state.clone(),
+            crate::background::offload_ttl_sweep::DEFAULT_INTERVAL,
+        ));
 
-    // #1709 Pillar-1 + #10830 (`DIST-P1-4`) — reclaim expired action leases
-    // every 60s (`DEFAULT_INTERVAL = SECS_PER_MINUTE`) and broadcast signed
-    // `ActionTransitionOp` (`Claimed -> Pending`) for `#2419`-requeued actions.
-    let sweep_fed = Arc::clone(&app_state.federation);
-    let sweep_kp = Arc::clone(&app_state.active_keypair);
-    task_handles.push(crate::background::lease_sweep::spawn_with_on_requeue(
-        db_state.clone(),
-        crate::background::lease_sweep::DEFAULT_INTERVAL,
-        move |requeued, now| {
-            let fed = Arc::clone(&sweep_fed);
-            let kp = Arc::clone(&sweep_kp);
-            async move {
-                if let Some(cfg) = fed.as_ref().as_ref() {
-                    crate::federation::sync::broadcast_lease_requeues(
-                        cfg,
-                        kp.as_ref().as_ref(),
-                        &requeued,
-                        now,
-                    )
-                    .await;
+        // #1709 Pillar-1 + #10830 (`DIST-P1-4`) — reclaim expired action leases (SQLite).
+        let sweep_fed = Arc::clone(&app_state.federation);
+        let sweep_kp = Arc::clone(&app_state.active_keypair);
+        task_handles.push(crate::background::lease_sweep::spawn_with_on_requeue(
+            db_state.clone(),
+            crate::background::lease_sweep::DEFAULT_INTERVAL,
+            move |requeued, now| {
+                let fed = Arc::clone(&sweep_fed);
+                let kp = Arc::clone(&sweep_kp);
+                async move {
+                    if let Some(cfg) = fed.as_ref().as_ref() {
+                        crate::federation::sync::broadcast_lease_requeues(
+                            cfg,
+                            kp.as_ref().as_ref(),
+                            &requeued,
+                            now,
+                        )
+                        .await;
+                    }
                 }
-            }
-        },
-    ));
+            },
+        ));
+    }
 
     // v1.0.0 #2579 — the paced FTS5 integrity checker whose CACHED verdict
     // `/health` renders. It runs on its OWN connection (the db PATH, not the
@@ -1703,7 +1697,39 @@ pub(super) async fn wire_store_and_spawn_workers(
     // then-abort tests below); the loop bodies live in
     // `background::access_fold`.
     let fold_interval_secs = crate::config::access_fold_interval_secs();
-    spawn_sqlite_fold_loop_if_enabled(&mut task_handles, &db_state, fold_interval_secs);
+    if matches!(
+        app_state.storage_backend,
+        crate::handlers::StorageBackend::Sqlite
+    ) {
+        spawn_sqlite_fold_loop_if_enabled(&mut task_handles, &db_state, fold_interval_secs);
+
+        // v0.6.0 GA: periodic WAL checkpoint (SQLite only).
+        task_handles.push(spawn_wal_checkpoint_loop(
+            db_state.clone(),
+            Duration::from_secs(WAL_CHECKPOINT_INTERVAL_SECS),
+        ));
+
+        // v0.7.0 K2: pending_actions timeout sweeper (SQLite, 60s cadence).
+        task_handles.push(spawn_pending_timeout_sweep_loop(
+            db_state.clone(),
+            db_path.to_path_buf(),
+            PENDING_TIMEOUT_DEFAULT_SECS,
+            Duration::from_secs(PENDING_TIMEOUT_SWEEP_INTERVAL_SECS),
+        ));
+
+        // v0.7.0 I3: transcript archive→prune lifecycle sweeper (SQLite).
+        task_handles.push(spawn_transcript_lifecycle_sweep_loop(
+            db_state.clone(),
+            app_config.effective_transcripts(),
+            Duration::from_secs(TRANSCRIPT_LIFECYCLE_SWEEP_INTERVAL_SECS),
+        ));
+
+        // v0.7.0 K8: agent-quota daily-counter reset sweeper (SQLite).
+        task_handles.push(spawn_agent_quota_reset_loop(
+            db_state.clone(),
+            Duration::from_secs(AGENT_QUOTA_RESET_INTERVAL_SECS),
+        ));
+    }
     #[cfg(feature = "sal")]
     spawn_postgres_fold_loop_if_enabled(
         &mut task_handles,
@@ -1712,77 +1738,43 @@ pub(super) async fn wire_store_and_spawn_workers(
         fold_interval_secs,
     );
 
-    // FBL-22 (v1.0.0) — postgres serve maintenance loop (gc + archive-purge +
-    // lease-sweep). The sqlite gc/lease/pending loops above all bind the local
-    // sqlite `Db` mutex, so a `--store-url postgres://…` daemon never reaped
-    // expired rows / stale archives / expired leases on its pg corpus (the
-    // ARCHITECTURE_REFERENCE.md GC contract was silently false on postgres). This drives the
-    // existing SAL trait methods on the pg backend at the same GC cadence.
-
+    // FBL-22 + `#10830` (`ARCH-02`) — PostgreSQL maintenance loops (gc +
+    // archive-purge + shadow_gc + lease-sweep + dedicated 60s pending-timeout
+    // sweeper + offload TTL sweep + transcript lifecycle sweep + daily agent
+    // quota reset).
     #[cfg(feature = "sal")]
-    {
+    if matches!(
+        app_state.storage_backend,
+        crate::handlers::StorageBackend::Postgres
+    ) {
         let pg_archive_on_gc = { db_state.lock().await.3 };
-        spawn_postgres_maintenance_loop_with_ctx(
+        spawn_postgres_maintenance_loop_with_shadow_retention(
             &mut task_handles,
             app_state.storage_backend,
             &app_state,
             pg_maint_admin_ctx,
             pg_archive_on_gc,
             app_config.archive_retention(),
+            shadow_retention_days,
         );
+        task_handles.push(spawn_postgres_pending_timeout_sweep_loop(
+            app_state.clone(),
+            Duration::from_secs(PENDING_TIMEOUT_SWEEP_INTERVAL_SECS),
+        ));
+        task_handles.push(spawn_postgres_offload_ttl_sweep_loop(
+            Arc::clone(&app_state.store),
+            crate::background::offload_ttl_sweep::DEFAULT_INTERVAL,
+        ));
+        task_handles.push(spawn_postgres_transcript_lifecycle_sweep_loop(
+            Arc::clone(&app_state.store),
+            app_config.effective_transcripts(),
+            Duration::from_secs(TRANSCRIPT_LIFECYCLE_SWEEP_INTERVAL_SECS),
+        ));
+        task_handles.push(spawn_postgres_agent_quota_reset_loop(
+            Arc::clone(&app_state.store),
+            Duration::from_secs(AGENT_QUOTA_RESET_INTERVAL_SECS),
+        ));
     }
-
-    // v0.6.0 GA: periodic WAL checkpoint. Under continuous writes the WAL
-    // file grows until SQLite's auto-checkpoint fires (every 1000 pages by
-    // default) — which is inconsistent timing and can leave the file at
-    // hundreds of MB between auto-checkpoints. A dedicated task running on
-    // a fixed cadence keeps the WAL bounded and makes operational storage
-    // behaviour predictable. We stagger from GC to avoid lock-contention
-    // bursts. See docs/ARCHITECTURAL_LIMITS.md for why this workaround is
-    // necessary in a single-connection daemon.
-    task_handles.push(spawn_wal_checkpoint_loop(
-        db_state.clone(),
-        Duration::from_secs(WAL_CHECKPOINT_INTERVAL_SECS),
-    ));
-
-    // v0.7.0 K2: pending_actions timeout sweeper. Closes the v0.6.3.1
-    // honest-Capabilities-v2 disclosure that `default_timeout_seconds`
-    // was advertised in v1 but unused. 60-second cadence; per-row
-    // override via the `default_timeout_seconds` column. The global
-    // default below is the fall-through when the per-row column is
-    // NULL — matches the `doctor_oldest_pending_age_secs` 24h CRIT
-    // window so a row that would already be flagged red also expires.
-    task_handles.push(spawn_pending_timeout_sweep_loop(
-        db_state.clone(),
-        db_path.to_path_buf(),
-        PENDING_TIMEOUT_DEFAULT_SECS,
-        Duration::from_secs(PENDING_TIMEOUT_SWEEP_INTERVAL_SECS),
-    ));
-
-    // v0.7.0 I3: transcript archive→prune lifecycle sweeper. Resolves
-    // per-namespace TTL + grace from `[transcripts]` in config.toml
-    // (compiled defaults: 30-day TTL, 7-day grace) and runs every 10
-    // minutes — heavier than K2's 60s scan because phase 1 walks the
-    // I2 join table per candidate. Companion to the K2 sweeper above:
-    // both follow the same spawn-per-interval shape so shutdown +
-    // observability behave identically.
-    task_handles.push(spawn_transcript_lifecycle_sweep_loop(
-        db_state.clone(),
-        app_config.effective_transcripts(),
-        Duration::from_secs(TRANSCRIPT_LIFECYCLE_SWEEP_INTERVAL_SECS),
-    ));
-
-    // v0.7.0 K8: agent-quota daily-counter reset sweeper. Resets
-    // `current_memories_today` + `current_links_today` for every row
-    // whose `day_started_at` predates the current UTC date. 60-second
-    // cadence — same shape as the K2 pending sweeper above. The
-    // inline-roll branch in `crate::quotas::check_quota` /
-    // `crate::quotas::record_op` is the per-write fallback so the
-    // substrate stays honest even if this sweep is delayed.
-    task_handles.push(spawn_agent_quota_reset_loop(
-        db_state.clone(),
-        Duration::from_secs(AGENT_QUOTA_RESET_INTERVAL_SECS),
-    ));
 
     // v0.7.0 fold-A2A1.4 (#702) — mtls_enforced is true when the
     // operator configured the full TLS+mTLS stack (cert+key+allowlist).

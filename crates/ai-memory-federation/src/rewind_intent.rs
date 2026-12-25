@@ -44,17 +44,12 @@ pub use crate::rewind_intent_ledger::{
     recent_rewind_intents_sqlite, record_applied_control_sqlite,
     record_outbound_fleet_record_stop_sqlite, record_outbound_rewind_intent_sqlite,
 };
-#[cfg(feature = "sal-postgres")]
-pub use crate::rewind_intent_ledger::{
-    acquire_pg_control_lock, ensure_fleet_control_ledger_pg, is_control_applied_pg,
-    recent_fleet_record_stops_pg, recent_rewind_intents_pg, record_applied_control_pg,
-    record_outbound_fleet_record_stop_pg, record_outbound_rewind_intent_pg,
-    release_pg_control_lock,
-};
 #[cfg(feature = "sal")]
 pub use crate::rewind_intent_ledger::{
     apply_pulled_fleet_control_store, apply_pulled_fleet_stops_store,
-    apply_pulled_rewind_intents_store,
+    apply_pulled_rewind_intents_store, recent_fleet_record_stops_store,
+    recent_rewind_intents_store, record_outbound_fleet_record_stop_store,
+    record_outbound_rewind_intent_store,
 };
 
 /// Explicit comma-separated allowlist of peer/operator key IDs authorized to
@@ -230,18 +225,6 @@ fn verify_freshness_window_at(
         });
     }
     Ok(())
-}
-
-fn verify_freshness_at(
-    issued_at: &str,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<(), RewindIntentError> {
-    verify_freshness_window_at(
-        issued_at,
-        now,
-        FLEET_CONTROL_MAX_CLOCK_SKEW_SECS,
-        FLEET_CONTROL_MAX_CLOCK_SKEW_SECS,
-    )
 }
 
 fn verify_canonical(

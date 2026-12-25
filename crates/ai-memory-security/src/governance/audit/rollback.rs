@@ -3,6 +3,7 @@
 
 //! Off-database head-anchor log, restore sanctions, and rollback enforcement.
 
+#[cfg(unix)]
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;

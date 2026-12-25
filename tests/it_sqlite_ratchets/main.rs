@@ -30,6 +30,7 @@ mod token_scan;
 
 mod armed_connection_ratchet_10091;
 mod authority_boundary_3549;
+#[cfg(feature = "bench-cli")]
 #[allow(clippy::missing_panics_doc)]
 mod bench_baseline_1987;
 #[allow(clippy::needless_update)]

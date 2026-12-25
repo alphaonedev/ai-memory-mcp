@@ -680,7 +680,7 @@ pub fn build_promotion_clone(
         expires_at: source.expires_at.clone(),
         metadata: clone_metadata,
         reflection_depth: source.reflection_depth,
-        memory_kind: source.memory_kind.clone(),
+        memory_kind: source.memory_kind,
         entity_id: None,
         persona_version: None,
         citations: Vec::new(),

@@ -571,8 +571,6 @@ pub(crate) const READ_RELATION: &str = "read relation";
 /// v0.9.0 G13-mem (#1859) — shared `relation` column name for the lineage
 /// row decodes.
 pub(super) const READ_RELATION_COL: &str = "relation";
-/// v0.9.0 G13-mem (#1859) — shared `read depth` decode-context label.
-pub(super) const READ_DEPTH: &str = "read depth";
 /// #2511 — shared `relationships(p)` result-column name. Every AGE read that
 /// re-derives a path's semantics Rust-side (`kg_query_cypher`,
 /// `lineage_cypher`) projects the edge list under this ONE name, so the
@@ -674,8 +672,6 @@ pub(super) const ARCHIVED_LIST_FALLBACK_I64: i64 = 50;
 /// warning is that the next oversized caller can find its own call site), and
 /// so the strings stay out of the hardcoded-literal gate's way.
 pub(super) const LIST_SURFACE: &str = "list";
-/// See [`LIST_SURFACE`].
-pub(super) const SEARCH_SURFACE: &str = "search";
 /// See [`LIST_SURFACE`].
 pub(super) const LIST_ARCHIVED_SURFACE: &str = "list_archived";
 

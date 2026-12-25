@@ -997,6 +997,47 @@ run_gate() {
         fi
     fi
 
+    # ---- Rule (h): crate-local migration SQL mirror byte-identity (#10830) --
+    # `cargo publish` requires crate-local copies under
+    # `crates/ai-memory-store-{postgres,sqlite}/migrations/`. Every mirrored
+    # `.sql` file MUST exist at the matching path under root `migrations/` AND
+    # be byte-for-byte identical so crate packages can never drift from root.
+    if [[ -z "${LADDER_MIGRATIONS_DIR:-}" ]]; then
+        local _mirror_pair _crate_sub _mirror_dir _mfile _mrel _root_file _mcount
+        for _mirror_pair in \
+            "postgres:crates/ai-memory-store-postgres/migrations" \
+            "sqlite:crates/ai-memory-store-sqlite/migrations"; do
+            _crate_sub="${_mirror_pair#*:}"
+            _mirror_dir="$ROOT/$_crate_sub"
+            if [[ -L "$_mirror_dir" || ! -d "$_mirror_dir" ]]; then
+                echo "❌ migration-ladder: RULE (h) crate-local mirror directory missing or symlinked: $_crate_sub" >&2
+                violations=$((violations + 1))
+                continue
+            fi
+            _mcount=0
+            while IFS= read -r _mfile; do
+                [[ -z "$_mfile" ]] && continue
+                _mcount=$((_mcount + 1))
+                _mrel="${_mfile#$_mirror_dir/}"
+                _root_file="$mig_dir/$_mrel"
+                if [[ -L "$_mfile" ]]; then
+                    echo "❌ migration-ladder: RULE (h) crate-local mirror $_crate_sub/$_mrel is a symlink (must be a regular file copy)." >&2
+                    violations=$((violations + 1))
+                elif [[ ! -f "$_root_file" ]]; then
+                    echo "❌ migration-ladder: RULE (h) crate-local mirror $_crate_sub/$_mrel has NO matching root file migrations/$_mrel." >&2
+                    violations=$((violations + 1))
+                elif ! cmp -s "$_mfile" "$_root_file"; then
+                    echo "❌ migration-ladder: RULE (h) crate-local mirror $_crate_sub/$_mrel drifted from root migrations/$_mrel (must be byte-for-byte identical)." >&2
+                    violations=$((violations + 1))
+                fi
+            done < <(find "$_mirror_dir" \( -type f -o -type l \) -name '*.sql' | LC_ALL=C sort)
+            if (( _mcount == 0 )); then
+                echo "❌ migration-ladder: RULE (h) crate-local mirror $_crate_sub contains 0 .sql files (fail-closed)." >&2
+                violations=$((violations + 1))
+            fi
+        done
+    fi
+
     if (( violations > 0 )); then
         return 1
     fi

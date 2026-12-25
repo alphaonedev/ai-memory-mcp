@@ -149,6 +149,14 @@ pub(super) type ConfiguredEmbeddingDim =
     Option<crate::store::embedding_dim_policy::EmbeddingDimIntent>;
 
 #[cfg(feature = "sal")]
+pub(super) struct BuiltStoreHandle {
+    pub(super) backend: crate::handlers::StorageBackend,
+    pub(super) store: Arc<dyn crate::store::MemoryStore>,
+    #[cfg(feature = "sal-postgres")]
+    pub(super) postgres: Option<Arc<crate::store::postgres::PostgresStore>>,
+}
+
+#[cfg(feature = "sal")]
 pub(super) async fn build_store_handle(
     store_url: Option<&str>,
     db_path: &Path,
@@ -160,7 +168,7 @@ pub(super) async fn build_store_handle(
     crate::handlers::StorageBackend,
     Arc<dyn crate::store::MemoryStore>,
 )> {
-    build_store_handle_with_vector_index(
+    let built = build_store_handle_for_serve(
         store_url,
         db_path,
         postgres_statement_timeout_secs,
@@ -169,12 +177,13 @@ pub(super) async fn build_store_handle(
         pool,
         None,
     )
-    .await
+    .await?;
+    Ok((built.backend, built.store))
 }
 
 #[cfg(feature = "sal")]
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn build_store_handle_with_vector_index(
+pub(super) async fn build_store_handle_for_serve(
     store_url: Option<&str>,
     db_path: &Path,
     postgres_statement_timeout_secs: Option<u64>,
@@ -203,10 +212,7 @@ pub(super) async fn build_store_handle_with_vector_index(
     // #10749 — shared daemon vector index handle wired into `SqliteStore` so
     // `SqliteStore::recall_hybrid` uses the ANN index instead of linear scan.
     vector_index: Option<crate::store::sqlite::SharedVectorIndex>,
-) -> Result<(
-    crate::handlers::StorageBackend,
-    Arc<dyn crate::store::MemoryStore>,
-)> {
+) -> Result<BuiltStoreHandle> {
     use crate::handlers::StorageBackend;
 
     // #1927 (CWE-214) — prefer a non-argv credential channel
@@ -276,7 +282,12 @@ pub(super) async fn build_store_handle_with_vector_index(
                         .arm_row_attestations_from_env(pg_session_agent.as_deref())
                         .await
                         .context("arm PostgreSQL row_attestations (S3-P0-4)")?;
-                    Ok((StorageBackend::Postgres, Arc::new(store)))
+                    let pg_arc = Arc::new(store);
+                    Ok(BuiltStoreHandle {
+                        backend: StorageBackend::Postgres,
+                        store: Arc::clone(&pg_arc) as Arc<dyn crate::store::MemoryStore>,
+                        postgres: Some(pg_arc),
+                    })
                 }
                 #[cfg(not(feature = "sal-postgres"))]
                 {
@@ -303,7 +314,12 @@ pub(super) async fn build_store_handle_with_vector_index(
                 if let Some(vi) = vector_index {
                     store = store.with_vector_index(vi);
                 }
-                Ok((StorageBackend::Sqlite, Arc::new(store)))
+                Ok(BuiltStoreHandle {
+                    backend: StorageBackend::Sqlite,
+                    store: Arc::new(store),
+                    #[cfg(feature = "sal-postgres")]
+                    postgres: None,
+                })
             } else {
                 // #1579 A3 (SECURITY) — a mistyped scheme can still
                 // carry credentials; redact before echoing.
@@ -324,7 +340,12 @@ pub(super) async fn build_store_handle_with_vector_index(
             if let Some(vi) = vector_index {
                 store = store.with_vector_index(vi);
             }
-            Ok((StorageBackend::Sqlite, Arc::new(store)))
+            Ok(BuiltStoreHandle {
+                backend: StorageBackend::Sqlite,
+                store: Arc::new(store),
+                #[cfg(feature = "sal-postgres")]
+                postgres: None,
+            })
         }
     }
 }

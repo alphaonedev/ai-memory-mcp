@@ -118,6 +118,9 @@ mod federation_by_id_4447; // #9018 archive-first consolidate source (qual_10 bu
 mod merge_barrier_9147;
 // #8542 — v109 pending_actions at-rest decision signature (own module: qual_10 budget).
 mod pending_decision_sig_8542;
+// #10830 — ARCH-02/03/05 PG parity & offload helpers (own modules: qual_10 budget).
+mod arch_parity;
+mod offload_pg;
 // #10830 (NHI-P1-4) — PostgreSQL SAL persona lookup, reflection loader & atomic persist.
 mod persona_sal;
 // #10040 / #10830 (S3-P0-4) — PostgreSQL row_attestations write-guard triggers,

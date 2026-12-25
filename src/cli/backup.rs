@@ -488,12 +488,7 @@ fn run_backup_with(
     // #2444 — provenance recorded INTO the manifest so the artifact is
     // self-describing: which backend produced it, which migration ladder it is
     // on, and how many memories it actually contains.
-    let memory_count: i64 = conn
-        .query_row(
-            crate::storage::index_coverage::SQL_TOTAL_MEMORIES,
-            [],
-            |r| r.get(0),
-        )
+    let memory_count: i64 = crate::storage::cli_queries::count_total_memories(&conn)
         .context("counting memories in the source DB")?;
     // v1.0.0 #4323 — read the stamp through the tri-state probe, never a bare
     // `SELECT … FROM schema_version`. A populated store whose relation was
@@ -518,11 +513,8 @@ fn run_backup_with(
     // fails on any entry; size, hash and fsync come from the staged handle.
     snapshot_file::refuse_occupied(&manifest_path, "manifest")?;
     let stage = snapshot_file::stage_beside(&snapshot_path, "snapshot")?;
-    conn.execute(
-        "VACUUM INTO ?1",
-        rusqlite::params![stage.path().to_string_lossy()],
-    )
-    .context("VACUUM INTO failed")?;
+    crate::storage::cli_queries::vacuum_into_path(&conn, stage.path())
+        .context("VACUUM INTO failed")?;
     drop(conn);
     stage.verify_identity()?;
 

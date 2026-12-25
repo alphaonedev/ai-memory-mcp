@@ -335,7 +335,7 @@ impl MetricsCounters {
         let dropped = self.dropped.load(Ordering::Relaxed);
         let n = self.latency_n.load(Ordering::Relaxed);
         let sum = self.latency_sum_us.load(Ordering::Relaxed);
-        let mean_latency_us = if n == 0 { 0 } else { sum / n };
+        let mean_latency_us = sum.checked_div(n).unwrap_or(0);
         ExecutorMetrics {
             events_fired: fired,
             events_dropped: dropped,
@@ -533,10 +533,6 @@ pub(super) async fn drive_exec_child(
     // The child may write multiple newlines; the decision is the
     // last non-empty line. Hooks that print debug output to stdout
     // before their decision Just Work this way.
-    let decision_line = stdout
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .next_back()
-        .unwrap_or("");
+    let decision_line = stdout.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("");
     parse_decision_line(decision_line)
 }

@@ -248,7 +248,7 @@ footer a{color:var(--ink-mid)}
   <div class="container">
     <span class="eyebrow">1. Certified Data Tier &amp; Build</span>
     <h2>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0</h2>
-    <p class="lede">Build <code>ai-memory</code> on Rust 1.100.1 with <code>--features sal,sal-postgres</code> (101 CLI subcommands including <code>migrate</code>, <code>schema-init</code>, and <code>cost</code>). On PostgreSQL, agents never connect directly to the database: every request terminates at <code>ai-memory serve</code> over HTTPS, where <code>postgres_route_gate</code> serves 84 of the 97 unique paths (97 of 111 route registrations) and answers the remaining 13 with a uniform <code>501 NOT IMPLEMENTED</code>.</p>
+    <p class="lede">Build <code>ai-memory</code> on Rust 1.100.1 with <code>--features sal,sal-postgres</code> (101 CLI subcommands including <code>migrate</code>, <code>schema-init</code>, and <code>cost</code>). On PostgreSQL, agents never connect directly to the database: every request terminates at <code>ai-memory serve</code> over HTTPS, where <code>postgres_route_gate</code> serves 84 of the 102 unique paths (102 of 116 route registrations) and answers the remaining 13 with a uniform <code>501 NOT IMPLEMENTED</code>.</p>
 
     <div class="cards">
       <div class="card cyan">

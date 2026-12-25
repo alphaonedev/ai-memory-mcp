@@ -406,10 +406,10 @@ fn fk_order(
         if child == parent || !known.contains(&child) || !known.contains(&parent) {
             continue;
         }
-        if children.entry(parent).or_default().insert(child.clone()) {
-            if let Some(n) = parents_left.get_mut(&child) {
-                *n = n.saturating_add(1);
-            }
+        if children.entry(parent).or_default().insert(child.clone())
+            && let Some(n) = parents_left.get_mut(&child)
+        {
+            *n = n.saturating_add(1);
         }
     }
     let mut ready: BTreeSet<RelKey> = parents_left

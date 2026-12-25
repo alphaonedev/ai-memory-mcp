@@ -103,7 +103,7 @@ fn is_crate_cfg_test_file(src: &str) -> bool {
 #[test]
 fn every_string_carrier_in_mcp_tools_is_a_typed_root_or_an_allowed_foreign_wrap_3713() {
     let dir = pathpin::pin_rs_root(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/ai-memory-mcp/src/tools"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/ai-memory-engine/src/tools"),
         10,
     );
     let mut rs_files = Vec::new();
@@ -158,7 +158,7 @@ fn every_string_carrier_in_mcp_tools_is_a_typed_root_or_an_allowed_foreign_wrap_
     }
     assert!(
         files > 25,
-        "parser drift: only {files} production files under crates/ai-memory-mcp/src/tools"
+        "parser drift: only {files} production files under crates/ai-memory-engine/src/tools"
     );
     assert!(
         saw_store_mod && saw_update_schema,

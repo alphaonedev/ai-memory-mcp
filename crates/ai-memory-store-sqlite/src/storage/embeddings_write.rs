@@ -392,8 +392,7 @@ pub fn get_embeddings_many(
     }
     const CHUNK: usize = 500;
     for chunk in ids.chunks(CHUNK) {
-        let placeholders = std::iter::repeat("?")
-            .take(chunk.len())
+        let placeholders = std::iter::repeat_n("?", chunk.len())
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(

@@ -546,7 +546,6 @@ pub const EX_CONFIG: i32 = 78;
 
 /// Thin wrapper around `std::env::var` so dynamic env-key lookups stay
 /// centralized in one module (census #10286).
-#[must_use]
 pub(super) fn read_env_var(name: &str) -> Result<String, std::env::VarError> {
     std::env::var(name)
 }

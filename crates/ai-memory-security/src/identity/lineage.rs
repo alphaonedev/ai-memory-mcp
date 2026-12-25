@@ -626,10 +626,9 @@ pub fn verify_lineage_with_recovery(
         if matches!(
             record.reason,
             LineageReason::Revocation | LineageReason::Recovery
-        ) {
-            if let Some(from_seq) = record.suspected_compromise_from_seq {
-                revoked_from_seq = Some(from_seq);
-            }
+        ) && let Some(from_seq) = record.suspected_compromise_from_seq
+        {
+            revoked_from_seq = Some(from_seq);
         }
 
         // C1 — every record (genesis included) must be anchored to its

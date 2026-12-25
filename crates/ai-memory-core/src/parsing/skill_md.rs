@@ -270,17 +270,17 @@ pub fn parse(source: &str) -> Result<SkillManifest, String> {
         serde_json::to_value(&raw.extra)
             .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new()))
     };
-    if !composes_with_reflections.is_empty() {
-        if let serde_json::Value::Object(ref mut map) = metadata {
-            // Only insert when the key isn't already present in extras;
-            // an out-of-band metadata override would be surprising but
-            // is technically supported by the YAML schema.
-            map.entry("composes_with_reflections".to_string())
-                .or_insert_with(|| {
-                    serde_json::to_value(&composes_with_reflections)
-                        .unwrap_or(serde_json::Value::Array(Vec::new()))
-                });
-        }
+    if !composes_with_reflections.is_empty()
+        && let serde_json::Value::Object(ref mut map) = metadata
+    {
+        // Only insert when the key isn't already present in extras;
+        // an out-of-band metadata override would be surprising but
+        // is technically supported by the YAML schema.
+        map.entry("composes_with_reflections".to_string())
+            .or_insert_with(|| {
+                serde_json::to_value(&composes_with_reflections)
+                    .unwrap_or(serde_json::Value::Array(Vec::new()))
+            });
     }
 
     Ok(SkillManifest {

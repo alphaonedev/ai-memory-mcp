@@ -420,7 +420,6 @@ pub mod signed {
     /// The returned [`ExemptionGuard`] MUST be held across the downstream
     /// `execute_pending_action` and dropped right after. The `pending_id` is
     /// retained for forensic attribution; the L1-6 producer matches on `cid`.
-    #[must_use]
     pub fn register_execution_exemption(pending_id: &str, cid: &str) -> ExemptionGuard {
         if let Ok(mut g) = exemptions().lock() {
             g.insert(cid.to_string(), pending_id.to_string());

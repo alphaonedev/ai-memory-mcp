@@ -161,7 +161,7 @@ pub async fn apply_pre_recall_expand(
         namespace: namespace.to_string(),
         k,
     };
-    let payload = serde_json::to_value(&payload_struct).unwrap_or_else(|_| Value::Null);
+    let payload = serde_json::to_value(&payload_struct).unwrap_or(Value::Null);
 
     let result = chain
         .fire(HookEvent::PreRecallExpand, payload, registry)

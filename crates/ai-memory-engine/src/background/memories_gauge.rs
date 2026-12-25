@@ -243,16 +243,9 @@ impl SalCountStore for dyn crate::store::MemoryStore {
     }
 
     async fn refresh_cost_metrics(&self, metrics: &crate::metrics::Metrics, now_unix: i64) {
-        #[cfg(feature = "sal-postgres")]
-        if let Some(pg) = self
-            .as_any()
-            .downcast_ref::<crate::store::postgres::PostgresStore>()
-        {
-            let _ =
-                crate::cost::postgres::refresh_metrics_pg_into(metrics, pg.pool(), now_unix).await;
-        }
-        #[cfg(not(feature = "sal-postgres"))]
-        let _ = (metrics, now_unix);
+        let _ =
+            crate::store::MemoryStoreIntrospectionKg::refresh_cost_metrics(self, metrics, now_unix)
+                .await;
     }
 }
 

@@ -19,7 +19,7 @@ mcp__memory__memory_store {
 }
 ```
 
-L2/L3/L4 (`memory_capture_turn`) only backstop L1; the nag watcher (`src/recover/nag.rs`) WARNs + emits `capture_lag` after N turns (default 5, `AI_MEMORY_CAPTURE_NAG_THRESHOLD`) without a `memory_store`.
+L2/L3/L4 (`memory_capture_turn`) only backstop L1; the nag watcher (`crates/ai-memory-engine/src/recover/nag.rs`) WARNs + emits `capture_lag` after N turns (default 5, `AI_MEMORY_CAPTURE_NAG_THRESHOLD`) without a `memory_store`.
 
 ## Required Reading at Session Start (AI agents)
 
@@ -68,11 +68,11 @@ These bind you even if you never open `docs/reference/ARCHITECTURE_REFERENCE.md`
 
 **CLI command**: `Command` variant → `Args` struct → dispatch case in `main()` → `cmd_*` handler (`&Path` db + args).
 
-**MCP tool**: (1) `<ToolName>Request` in `src/mcp/tools/<name>.rs` with `#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]`; **NEVER add `deny_unknown_fields`** (serde or schemars; #1052, pinned by `tests/mcp_input_schema_no_false_strict_1052.rs`); serde still enforces required fields (no `#[serde(default)]` = error when missing); field doc-comments become schema `description`s (`#[schemars(description = "...")]` if it starts with `#`). (2) zero-sized `<ToolName>Tool` + `impl McpTool` (`name`, `description`, `docs`, `family`, `input_schema`). (3) register `RegisteredTool::of::<crate::mcp::<name>::<ToolName>Tool>()` in `registered_tools()` (`src/mcp/registry.rs`). (4) `pub(super) fn handle_<name>(...)` in the same file + dispatch arm in `src/mcp/dispatch.rs::handle_request`. (5) `d1_6_987_tests` mod using `crate::mcp::parity_test_helpers::*` (`derived_props_for`, `assert_property_set_parity`, `assert_descriptions_match`). `tools/list` goes through `registry::strip_docs_from_tools` (keeps the short top-level `description` ≤ 50 tokens and the full `inputSchema` shape); keep the C5 ≤ 11000 cl100k token ceiling (`tests/token_budget_guard.rs`); full prose via `memory_capabilities { family, include_schema: true, verbose: true }`.
+**MCP tool**: (1) `<ToolName>Request` in `crates/ai-memory-engine/src/tools/<name>.rs` with `#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]`; **NEVER add `deny_unknown_fields`** (serde or schemars; #1052, pinned by `tests/mcp_input_schema_no_false_strict_1052.rs`); serde still enforces required fields (no `#[serde(default)]` = error when missing); field doc-comments become schema `description`s (`#[schemars(description = "...")]` if it starts with `#`). (2) zero-sized `<ToolName>Tool` + `impl McpTool` (`name`, `description`, `docs`, `family`, `input_schema`). (3) register `RegisteredTool::of::<crate::mcp::<name>::<ToolName>Tool>()` in `registered_tools()` (`crates/ai-memory-engine/src/registry.rs`). (4) `pub(super) fn handle_<name>(...)` in the same file + dispatch arm in `crates/ai-memory-mcp/src/dispatch.rs::handle_request`. (5) `d1_6_987_tests` mod using `crate::mcp::parity_test_helpers::*` (`derived_props_for`, `assert_property_set_parity`, `assert_descriptions_match`). `tools/list` goes through `registry::strip_docs_from_tools` (keeps the short top-level `description` ≤ 50 tokens and the full `inputSchema` shape); keep the C5 ≤ 11000 cl100k token ceiling (`tests/token_budget_guard.rs`); full prose via `memory_capabilities { family, include_schema: true, verbose: true }`.
 
-**HTTP endpoint**: route in `main.rs` router → handler in `handlers.rs` with the `Db` extractor.
+**HTTP endpoint**: route in `crates/ai-memory-http/src/router.rs` → handler in `crates/ai-memory-http/src/` with the `Db` / SAL store extractor.
 
-**Database operation** (SAL, #961): add to the `MemoryStore` trait (`src/store/mod.rs`) FIRST, implement on `SqliteStore` AND `PostgresStore` (`src/store/{sqlite,postgres}.rs`), call as `app.store.<method>(...).await`. NEVER add only a `crate::storage::*` free-function (postgres never sees it; route gate returns 501).
+**Database operation** (SAL, #961): add to the `MemoryStore` trait (`crates/ai-memory-sal/src/traits.rs`, re-exported via `src/store/mod.rs`) FIRST, implement on `SqliteStore` AND `PostgresStore` (`crates/ai-memory-store-{sqlite,postgres}/`), call as `app.store.<method>(...).await`. NEVER add only a `crate::storage::*` free-function (postgres never sees it; route gate returns 501).
 
 ## Code Style
 
@@ -96,7 +96,7 @@ These bind you even if you never open `docs/reference/CODE_STYLE.md`. Quoted ver
 
 > Overrides any framing of "non-blocking", "trend-line" or "surface-level". Applies to every agent touching this repository.
 
-**The rule.** If you find an issue, OPEN AN ISSUE, TRACK THE ISSUE, FIX THE ISSUE. Every issue gets fixed; there is no "surface-level" issue, every gap is a defect. World-class only (106 MCP tools at `--profile full`, 111 production HTTP route registrations / 97 unique URL paths, 101 CLI subcommands (99 in the default build) at v1.0.0).
+**The rule.** If you find an issue, OPEN AN ISSUE, TRACK THE ISSUE, FIX THE ISSUE. Every issue gets fixed; there is no "surface-level" issue, every gap is a defect. World-class only (106 MCP tools at `--profile full`, 116 production HTTP route registrations / 102 unique URL paths, 101 CLI subcommands (99 in the default build) at v1.0.0).
 
 **Mechanics.** Discovery → tracker entry → fix → close is one non-divisible workflow (the discoverer does all three or hands each to a named queue/PR with a tracker reference). Every `auto-filed-by-agent` issue MUST have a "Proposed fix" section (paths + line counts). Per test-campaign phase a "findings" memory lists EVERY anomaly; all reach the tracker before the next phase. Docs-vs-code drift is a defect: file AND fix it. Never classify a finding as "non-blocking", "docs-drift", "trend-line", "MCP-coverage-gap" or any framing that would let the issue rot in a queue. BANNED in writeups and agent reports: "non-blocking", "trend-line gap", "surface-level", "P2/P3 follow-up", "vN+1 polish", "DEFER-TO-V080", "WONTFIX", "operator-decision-pending", "address with rationale", "no network access from this worktree", "out of scope for this session" (when you just haven't done it), "operator should close/commit…", "I lack capability X" (without verification).
 
@@ -245,12 +245,11 @@ Worktree-isolated agents have committed against a STALE base (pre-modularisation
 **Sub-agent:** (1) Read CLAUDE.md and this section first; as the FIRST substantive action (pre-flight at boot, not after the gates) check the file-layout invariants of your scope:
 
 ```bash
-# Must be modular at v0.7.0:
-test -d src/handlers && test -d src/handlers/http.rs -o -f src/handlers/http.rs
-test -d src/mcp && test -d src/mcp/tools
-# Must NOT be monolithic:
-test ! -f src/handlers.rs || (echo "STALE BASE — abort" >&2 && exit 64)
-test ! -f src/mcp.rs || (echo "STALE BASE — abort" >&2 && exit 64)
+# Must be modular workspace layout:
+test -d crates/ai-memory-http/src && test -f crates/ai-memory-http/src/http.rs
+test -d crates/ai-memory-mcp/src && test -d crates/ai-memory-engine/src/tools
+# Must NOT be stale monolithic pre-workspace layout:
+test ! -d src/handlers && test ! -d src/mcp || (echo "STALE BASE — abort" >&2 && exit 64)
 ```
 
 Halt with exit 64 (`EX_USAGE`) on a stale base and report to the parent. (2) Every commit message MUST carry `Base: <full SHA from parent at spawn time>`; emit the base SHA in every handoff memory too. (3) **Refuse to cherry-pick yourself**: commit to your own worktree branch and report SHA + base SHA; never push to the parent branch; the parent owns cherry-pick/re-dispatch.

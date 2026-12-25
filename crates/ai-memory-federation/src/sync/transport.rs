@@ -20,7 +20,6 @@ use crate::models::field_names;
 pub(super) const CATCHUP_HEADER: &str = "X-Catchup";
 /// [`CATCHUP_HEADER`] value for the `bulk_catchup_push` batch lane.
 pub(super) const CATCHUP_HEADER_VALUE_BULK: &str = "bulk";
-/// Reason string stamped when a peer fanout task fails to join (`#10830`).
 
 /// #3148 — the SINGLE governed outbound-POST builder shared by EVERY
 /// federation egress lane in this module (`post_once`'s per-row fanout AND

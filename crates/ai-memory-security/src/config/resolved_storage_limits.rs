@@ -23,13 +23,13 @@ pub struct ResolvedStorage {
     /// #1579 B7 — resolved sqlite `PRAGMA mmap_size` in bytes
     /// (`AI_MEMORY_DB_MMAP_SIZE` env > `[storage].db_mmap_size_bytes`
     /// > compiled 256 MiB default). `0` disables memory-mapped I/O.
-    /// Seeded into `crate::storage::set_db_mmap_size` at boot.
+    /// > Seeded into `crate::storage::set_db_mmap_size` at boot.
     pub db_mmap_size_bytes: i64,
     /// #1735 (Pillar-4 4.C) — resolved AGE-projection mode
     /// (`AI_MEMORY_AGE_PROJECTION_MODE` env > `[storage].age_projection_mode`
     /// > compiled default `Sync`). Seeded into
-    /// `crate::config::set_age_projection_mode` at boot; read by
-    /// `PostgresStore::link_internal`.
+    /// > `crate::config::set_age_projection_mode` at boot; read by
+    /// > `PostgresStore::link_internal`.
     pub age_projection_mode: AgeProjectionMode,
     /// v0.9.0 G6 (#1823) — resolved append-only spine flag
     /// (`AI_MEMORY_APPEND_ONLY` env > `[storage].append_only` > compiled

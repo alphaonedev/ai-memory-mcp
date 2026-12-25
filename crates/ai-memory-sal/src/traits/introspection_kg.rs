@@ -460,4 +460,79 @@ pub trait MemoryStoreIntrospectionKg: Send + Sync {
             capability: "ENTITY_REGISTER".to_string(),
         })
     }
+
+    /// Per-namespace live memory counts for taxonomy projection (`#10830` `ARCH-05`).
+    async fn taxonomy_namespaces(&self, _prefix: Option<&str>) -> StoreResult<Vec<(String, i64)>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "TAXONOMY_NAMESPACES".to_string(),
+        })
+    }
+
+    /// Conservation-grade contradiction update (`#10646` / `#10830` `ARCH-05`).
+    async fn conserve_contradiction(
+        &self,
+        _loser_id: &str,
+        _winner_id: &str,
+        _confidence: Option<f64>,
+    ) -> StoreResult<bool> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "CONSERVE_CONTRADICTION".to_string(),
+        })
+    }
+
+    /// Execute an admin/namespace/lineage cost query (`#3323` / `#10830` `ARCH-05`).
+    async fn cost_execute_query(
+        &self,
+        _query: &crate::cost::CostQuery,
+    ) -> StoreResult<crate::cost::CostReport> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "COST_QUERY".to_string(),
+        })
+    }
+
+    /// Compute a lineage cost rollup starting from `root_id` (`#3323` / `#10830` `ARCH-05`).
+    async fn cost_lineage_rollup(
+        &self,
+        _root_id: &str,
+        _max_depth: usize,
+    ) -> StoreResult<crate::cost::CostRollup> {
+        Err(StoreError::UnsupportedCapability {
+            capability: CAP_COST_LINEAGE_ROLLUP.to_string(),
+        })
+    }
+
+    /// Return lineage descendant ids reachable from `root_id` within `max_depth`
+    /// (`#3323` / `#10830` `ARCH-05`).
+    async fn cost_lineage_descendant_ids(
+        &self,
+        _root_id: &str,
+        _max_depth: usize,
+    ) -> StoreResult<Vec<String>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: CAP_COST_LINEAGE_ROLLUP.to_string(),
+        })
+    }
+
+    /// Compute a lineage cost rollup restricted to visible `node_ids`
+    /// (`#3323` / `#10830` `ARCH-05`).
+    async fn cost_lineage_nodes_rollup(
+        &self,
+        _root_id: &str,
+        _node_ids: &[&str],
+    ) -> StoreResult<crate::cost::CostRollup> {
+        Err(StoreError::UnsupportedCapability {
+            capability: CAP_COST_LINEAGE_ROLLUP.to_string(),
+        })
+    }
+
+    /// Refresh Prometheus cost gauges from this store (`#3323` / `#10830` `ARCH-05`).
+    async fn refresh_cost_metrics(
+        &self,
+        _metrics: &crate::metrics::Metrics,
+        _now_unix: i64,
+    ) -> StoreResult<()> {
+        Ok(())
+    }
 }
+
+const CAP_COST_LINEAGE_ROLLUP: &str = "COST_LINEAGE_ROLLUP";

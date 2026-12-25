@@ -266,24 +266,18 @@ async fn detect_contradiction_pg(
             )
                 .into_response();
         }
-        #[cfg(feature = "sal-postgres")]
-        if let Some(pg) = app
+        match app
             .store
-            .as_any()
-            .downcast_ref::<crate::store::postgres::PostgresStore>()
+            .conserve_contradiction(&loser.id, &winner.id, Some(outcome.confidence))
+            .await
         {
-            match pg
-                .conserve_contradiction_pg(&loser.id, &winner.id, Some(outcome.confidence))
-                .await
-            {
-                Ok(true) => {
-                    conserved = true;
-                    winner_id = Some(winner.id.clone());
-                    loser_id = Some(loser.id.clone());
-                }
-                Ok(false) => {}
-                Err(e) => return super::store_err_to_response(e),
+            Ok(true) => {
+                conserved = true;
+                winner_id = Some(winner.id.clone());
+                loser_id = Some(loser.id.clone());
             }
+            Ok(false) | Err(crate::store::StoreError::UnsupportedCapability { .. }) => {}
+            Err(e) => return super::store_err_to_response(e),
         }
     }
 

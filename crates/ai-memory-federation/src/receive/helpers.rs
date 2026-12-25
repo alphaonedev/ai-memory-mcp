@@ -37,7 +37,7 @@ pub fn log_catchup_http_skip(peer_id: &str, status: reqwest::StatusCode) {
 /// error's Display names the full request URL (`for url (…)`), and a peer
 /// URL may carry a credential.
 pub fn log_catchup_unreachable(peer_id: &str, e: &reqwest::Error) {
-    let class = crate::url_display::TransportFailure::classify(e);
+    let class = crate::url_display::classify_reqwest_error(e);
     tracing::debug!("catchup: peer {peer_id} unreachable: {class}");
     crate::freshness::record(
         peer_id,

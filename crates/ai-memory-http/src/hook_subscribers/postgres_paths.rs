@@ -829,20 +829,18 @@ async fn pg_namespace_meta_entry(
     app: &AppState,
     ns: &str,
 ) -> Option<crate::models::NamespaceMetaEntry> {
-    #[cfg(feature = "sal-postgres")]
-    if let Some(pg) = app
-        .store
-        .as_any()
-        .downcast_ref::<crate::store::postgres::PostgresStore>()
-    {
-        return match pg.get_namespace_meta_entry(ns).await {
-            Ok(entry) => entry,
-            Err(e) => {
-                tracing::warn!("set_namespace_standard(pg): namespace_meta read-back failed: {e}");
-                None
-            }
-        };
+    #[cfg(feature = "sal")]
+    match app.store.get_namespace_meta_entry(ns).await {
+        Ok(entry) => entry,
+        Err(crate::store::StoreError::UnsupportedCapability { .. }) => None,
+        Err(e) => {
+            tracing::warn!("set_namespace_standard(pg): namespace_meta read-back failed: {e}");
+            None
+        }
     }
-    let _ = (app, ns);
-    None
+    #[cfg(not(feature = "sal"))]
+    {
+        let _ = (app, ns);
+        None
+    }
 }

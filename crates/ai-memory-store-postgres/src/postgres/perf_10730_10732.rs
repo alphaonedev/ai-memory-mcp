@@ -556,8 +556,7 @@ impl PostgresStore {
     ) -> StoreResult<Vec<Memory>> {
         let limit_usize = filter
             .limit
-            .min(ai_memory_core::models::vocab::LIST_MAX_LIMIT)
-            .max(1);
+            .clamp(1, ai_memory_core::models::vocab::LIST_MAX_LIMIT);
         let limit: i64 = i64::try_from(limit_usize).unwrap_or(50);
         let caller = ctx.effective_principal();
         let caller_opt: Option<&str> = if ctx.bypass_visibility {

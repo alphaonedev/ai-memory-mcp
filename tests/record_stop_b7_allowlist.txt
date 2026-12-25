@@ -232,3 +232,27 @@ crates/ai-memory-store-postgres/src/postgres/row_attest_pg.rs	attest_pg_row_chan
 crates/ai-memory-store-postgres/src/postgres/version_repair_4371.rs	repair_poisoned_versions
 crates/ai-memory-store-postgres/src/postgres_atom_columns.rs	apply_in_tx
 crates/ai-memory-store-sqlite/src/sqlite/archive_migrate_9946.rs	import_archived_sqlite
+# #10830 (`ARCH-05` / `ARCH-10`) — non-record-plane control/bookkeeping writes moved
+# into L3b storage crates:
+#   - `push_dlq.rs` (10 fns): moved from `ai-memory-federation/src/push_dlq/postgres.rs`;
+#     federation push-DLQ durability bookkeeping, same class as `sync_state` / `subscription_dlq`.
+#   - `fleet_control_record_{applied,outbound}_{inner,impl}` (4 fns): moved from
+#     `ai-memory-federation/src/rewind_intent_ledger.rs`; fleet control-plane actuator ledger
+#     (must stay live during record-stop so fleet stop/resume/rewind intents persist).
+#   - `cli_queries.rs::restamp_schema_version` (1 fn): moved from `src/cli/doctor/local.rs`;
+#     explicit offline operator `doctor --repair-schema-version` verb.
+crates/ai-memory-store-postgres/src/push_dlq.rs	enqueue_push_failure
+crates/ai-memory-store-postgres/src/push_dlq.rs	mark_dlq_row_replayed
+crates/ai-memory-store-postgres/src/push_dlq.rs	mark_dlq_rows_replayed_batch
+crates/ai-memory-store-postgres/src/push_dlq.rs	bump_dlq_attempt
+crates/ai-memory-store-postgres/src/push_dlq.rs	quarantine_dlq_row
+crates/ai-memory-store-postgres/src/push_dlq.rs	note_dlq_throttled
+crates/ai-memory-store-postgres/src/push_dlq.rs	reset_throttled_quarantine
+crates/ai-memory-store-postgres/src/push_dlq.rs	redrive_out_of_scope_quarantine
+crates/ai-memory-store-postgres/src/push_dlq.rs	expand_erasure_sentinel
+crates/ai-memory-store-postgres/src/push_dlq.rs	prune_replayed_dlq_rows
+crates/ai-memory-store-postgres/src/postgres/arch_parity.rs	fleet_control_record_applied_inner
+crates/ai-memory-store-postgres/src/postgres/arch_parity.rs	fleet_control_record_outbound_inner
+crates/ai-memory-store-sqlite/src/sqlite/arch_parity.rs	fleet_control_record_applied_impl
+crates/ai-memory-store-sqlite/src/sqlite/arch_parity.rs	fleet_control_record_outbound_impl
+crates/ai-memory-store-sqlite/src/storage/cli_queries.rs	restamp_schema_version

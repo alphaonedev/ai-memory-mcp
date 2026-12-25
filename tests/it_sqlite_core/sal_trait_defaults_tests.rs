@@ -197,6 +197,7 @@ impl ai_memory::store::MemoryStoreCognition for MinimalStore {}
 
 impl ai_memory::store::MemoryStoreFederation for MinimalStore {}
 
+impl ai_memory::store::MemoryStoreOffload for MinimalStore {}
 impl MemoryStore for MinimalStore {}
 
 /// Configurable backfill double for the sweep loop-termination
@@ -341,6 +342,7 @@ impl ai_memory::store::MemoryStoreCognition for StalledBackfillStore {}
 
 impl ai_memory::store::MemoryStoreFederation for StalledBackfillStore {}
 
+impl ai_memory::store::MemoryStoreOffload for StalledBackfillStore {}
 impl MemoryStore for StalledBackfillStore {}
 
 /// Minimal adapter that implements only the required trait methods
@@ -466,6 +468,7 @@ impl ai_memory::store::MemoryStoreCognition for DefaultImplProbeStore {}
 
 impl ai_memory::store::MemoryStoreFederation for DefaultImplProbeStore {}
 
+impl ai_memory::store::MemoryStoreOffload for DefaultImplProbeStore {}
 impl MemoryStore for DefaultImplProbeStore {}
 
 #[tokio::test]
@@ -591,6 +594,7 @@ async fn backfill_sweep_handles_zero_batch_embed_err_and_write_err() {
     impl ai_memory::store::MemoryStoreIntrospectionKg for BackfillStore {}
     impl ai_memory::store::MemoryStoreCognition for BackfillStore {}
     impl ai_memory::store::MemoryStoreFederation for BackfillStore {}
+    impl ai_memory::store::MemoryStoreOffload for BackfillStore {}
     impl MemoryStore for BackfillStore {}
 
     struct FailingEmbedder;

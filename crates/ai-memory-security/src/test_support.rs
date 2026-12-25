@@ -172,6 +172,7 @@ impl LineageDagIsolation {
     /// change them — seeders call [`set_lineage_dag`] /
     /// [`set_consolidate_tombstone_sources`] next; readers use
     /// [`no_lineage_dag_guard`] which asserts OFF.
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         let lock = lineage_dag_lock();
         let (prev_dag, prev_tombstone) = crate::config::lineage_flags_snapshot();
@@ -218,7 +219,6 @@ pub const LINEAGE_FIXTURE_NEWER_AT: &str = "2026-03-01T00:00:00+00:00";
 /// compiled default ON, tombstone sub-flag tracking it). Lib-test
 /// `bootstrap_serve` skips the real seed (`#[cfg(not(test))]`); daemon-boot
 /// tests must opt in through this helper so a leaked ON restores on drop.
-#[must_use]
 pub fn simulate_production_lineage_seed() -> LineageDagIsolation {
     let g = LineageDagIsolation::new();
     g.set_lineage_dag(true);
@@ -240,7 +240,6 @@ impl Drop for LineageDagIsolation {
 /// leaked `true` (the pre-#3577 `FLAG_LOCK`-only restore), this
 /// asserts loudly instead of failing later inside `create_link` as a
 /// flake.
-#[must_use]
 pub fn no_lineage_dag_guard() -> LineageDagIsolation {
     let g = LineageDagIsolation::new();
     assert!(
@@ -715,6 +714,7 @@ pub struct TestSandbox {
 impl TestSandbox {
     /// # Panics
     /// Panics if the sandbox cannot be allocated (test setup).
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         let dir = private_dir_in_base(".ai-memory-child-").expect("#10176 allocate child sandbox");
         let root = dir

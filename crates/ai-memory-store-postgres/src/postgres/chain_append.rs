@@ -169,11 +169,13 @@ static CHAIN_APPEND_LOCK_ESCALATIONS_TOTAL: AtomicU64 = AtomicU64::new(0);
 /// Reads the process-wide re-derivation counter. Monotonic; a test takes a
 /// before/after delta rather than an absolute value so it composes with any
 /// other append that ran in the same binary.
+#[cfg(test)]
 pub(crate) fn retries_total() -> u64 {
     CHAIN_APPEND_RETRIES_TOTAL.load(Ordering::Relaxed)
 }
 
 /// Reads the process-wide advisory-lock escalation counter (`DATA-P0-1`).
+#[cfg(test)]
 pub(crate) fn lock_escalations_total() -> u64 {
     CHAIN_APPEND_LOCK_ESCALATIONS_TOTAL.load(Ordering::Relaxed)
 }

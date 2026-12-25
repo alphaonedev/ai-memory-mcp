@@ -49,21 +49,12 @@ pub(super) fn sync_disposition(
     )?
     .instant()
     .timestamp_micros();
-    let epoch_fn = crate::storage::connection::SQL_FN_RFC3339_EPOCH_MICROS;
-    let dest_newer: bool = dest.query_row(
-        &format!(
-            "SELECT EXISTS(SELECT 1 FROM memories \
-             WHERE (id = ?1 OR (title = ?2 AND namespace = ?3 AND {})) \
-             AND ({epoch_fn}(updated_at) > ?4 OR ({epoch_fn}(updated_at) = ?4 AND id >= ?1)))",
-            models::TITLE_SLOT_INDEX_PREDICATE
-        ),
-        rusqlite::params![
-            incoming.id,
-            incoming.title,
-            incoming.namespace,
-            incoming_micros
-        ],
-        |r| r.get(0),
+    let dest_newer: bool = crate::storage::cli_queries::sync_destination_is_newer(
+        dest,
+        &incoming.id,
+        &incoming.title,
+        &incoming.namespace,
+        incoming_micros,
     )?;
     Ok(if dest_newer {
         SyncDisposition::KeptDestination

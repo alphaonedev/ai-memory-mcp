@@ -12,6 +12,7 @@ impl PostgresStore {
     /// # Errors
     ///
     /// Returns `StoreError::BackendUnavailable` if migration fails.
+    #[cfg(test)]
     pub(super) async fn migrate(&self) -> StoreResult<()> {
         // v0.7.0 ship-hardening: serialize concurrent migrate() applies
         // across processes (and across in-process parallel connect()

@@ -658,7 +658,6 @@ pub fn resolve_governance_subject(
 /// count tests (`src/mcp/mod.rs`) can never observe each other's mutation.
 /// Acquire it before any env mutation OR any env-sensitive assertion.
 #[cfg(any(test, feature = "test-support"))]
-#[must_use]
 pub fn agent_id_env_test_lock() -> std::sync::MutexGuard<'static, ()> {
     use std::sync::{Mutex, OnceLock};
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();

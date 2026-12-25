@@ -73,7 +73,7 @@ pub fn verify(bundle_path: &Path) -> Result<VerificationReport> {
             None => report.extra_files.push(path.clone()),
         }
     }
-    for (path, _) in manifest_index.iter() {
+    for path in manifest_index.keys() {
         if !files.contains_key(*path) {
             report.missing_files.push((*path).to_string());
         }

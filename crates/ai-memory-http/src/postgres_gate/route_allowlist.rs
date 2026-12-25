@@ -341,6 +341,18 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         ("POST", p) if admin_quarantine_release_subtree_path(p) => true,
         // #10646 (G-02 Wave 2A) — admin-gated record-stop (+ read-freeze + fleet) on both backends.
         ("GET" | "POST", crate::handlers::routes::ADMIN_RECORD_STOP) => true,
+        // #10830 (`ARCH-03`) — 5 remaining non-skill routes ported to SAL on PG +
+        // HTTP surfaces for already-implemented PG `action_frontier` and `lease_*`.
+        ("POST", crate::handlers::routes::SHARE) => true,
+        ("POST", crate::handlers::routes::MEMORY_RULE_LIST) => true,
+        ("POST", crate::handlers::routes::MEMORY_CHECK_AGENT_ACTION) => true,
+        ("POST", crate::handlers::routes::MEMORY_SUBSCRIPTION_DLQ_LIST) => true,
+        ("POST", crate::handlers::routes::MEMORY_SUBSCRIPTION_REPLAY) => true,
+        ("GET", crate::handlers::routes::ACTIONS_FRONTIER) => true,
+        ("POST", crate::handlers::routes::LEASES) => true,
+        ("POST", crate::handlers::routes::LEASES_RENEW) => true,
+        ("POST", crate::handlers::routes::LEASES_RELEASE) => true,
+        ("GET", p) if leases_id_path(p) => true,
         _ => false,
     }
 }
@@ -536,6 +548,16 @@ pub(super) fn actions_transition_path(p: &str) -> bool {
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))
 }
 
+/// #10830 (`ARCH-03`) — `/api/v1/leases/{action_id}` shape check (excludes
+/// fixed POST sub-routes `/renew` and `/release`).
+#[cfg(feature = "sal")]
+pub(super) fn leases_id_path(p: &str) -> bool {
+    let Some(rest) = p.strip_prefix("/api/v1/leases/") else {
+        return false;
+    };
+    !rest.is_empty() && rest != "renew" && rest != "release" && !rest.contains('/')
+}
+
 /// #2391 — `/api/v1/checkpoints/{id}/resolve` shape check. Mirrors
 /// [`actions_transition_path`] exactly.
 #[cfg(feature = "sal")]
@@ -689,6 +711,11 @@ pub fn path_is_registered_route(method: &axum::http::Method, path: &str) -> bool
         // reaches the 404-vs-501 branch this table feeds — caught by the
         // Phase-1 anti-regression gate `pg_supported_route_inventory_gate`).
         ("POST", crate::handlers::routes::SIGNALS) => true,
+        // #10830 (`ARCH-03`) — action frontier + lease management routes.
+        ("GET", crate::handlers::routes::ACTIONS_FRONTIER) => true,
+        ("POST", crate::handlers::routes::LEASES) => true,
+        ("POST", crate::handlers::routes::LEASES_RENEW) => true,
+        ("POST", crate::handlers::routes::LEASES_RELEASE) => true,
         // Cluster E API-2 — Agent Skills (parameterless variants).
         ("POST", crate::handlers::routes::SKILL_REGISTER) => true,
         ("GET", crate::handlers::routes::SKILL_LIST) => true,
@@ -744,6 +771,7 @@ pub fn path_is_registered_route(method: &axum::http::Method, path: &str) -> bool
         // (#2391) — registered + pg-supported, previously absent from this
         // router mirror (Phase-1 anti-regression-gate finding).
         ("POST", p) if actions_transition_path(p) => true,
+        ("GET", p) if leases_id_path(p) => true,
         ("POST", p) if checkpoints_resolve_path(p) => true,
         // /api/v1/admin/quarantine/{id}/release (#2402) + release-subtree (#10646 G-13b)
         ("POST", p) if admin_quarantine_release_path(p) => true,

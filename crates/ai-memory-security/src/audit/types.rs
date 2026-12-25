@@ -319,8 +319,8 @@ pub struct AuditTrailStatus {
     pub latched: bool,
 }
 
-/// #3975 — the flat audit trail's state and delivery counters, read at call
-/// time (the `/metrics` collector and `doctor` both use it).
+// #3975 — the flat audit trail's state and delivery counters, read at call
+// time (the `/metrics` collector and `doctor` both use it).
 
 /// Sanitize a field for log emission: strip control chars + newlines
 /// (prevent log injection) and cap to `max_chars` (prevent unbounded

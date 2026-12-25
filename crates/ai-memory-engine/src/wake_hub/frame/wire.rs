@@ -134,7 +134,7 @@ impl ErrorCode {
     /// unknown value is fatal (see [`Self::from_wire`]).
     #[must_use]
     pub fn wire_is_session_fatal(code: u16) -> bool {
-        Self::from_wire(code).map_or(true, Self::is_session_fatal)
+        Self::from_wire(code).is_none_or(Self::is_session_fatal)
     }
 }
 
@@ -249,7 +249,7 @@ impl Kind {
             8 => Ok(Self::Ping),
             9 => Ok(Self::Pong),
             10 => Ok(Self::Error),
-            11 | 12 | 13 => Err(FrameError::ReservedPayloadKind(v)),
+            11..=13 => Err(FrameError::ReservedPayloadKind(v)),
             other => Err(FrameError::UnknownKind(other)),
         }
     }

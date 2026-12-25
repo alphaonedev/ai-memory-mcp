@@ -45,7 +45,7 @@ prometheus = { version = "0.13", default-features = false }
 rand_core = { version = "0.6", features = ["std"] }
 rcgen = { version = "=0.14.7", default-features = false, features = ["pem", "ring", "x509-parser"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-rusqlite = { version = "0.32", features = ["functions"] }
+rusqlite = { version = "0.32", features = ["functions", "modern_sqlite"] }
 rustls = { version = "0.23", features = ["ring"] }
 same-file = "1"
 schemars = "0.8"

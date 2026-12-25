@@ -14,8 +14,16 @@
 // `sqlite_integrity` C-API check, and unit-test `std::env` / `libc` calls) keep explicit
 // `// SAFETY:` comments with narrowly scoped `#[allow(unsafe_code)]`.
 #![deny(unsafe_code)]
-#![allow(clippy::pedantic, clippy::all)]
+#![allow(clippy::pedantic)]
 #![deny(clippy::disallowed_methods)]
+// #10830 (`ARCH-06`) — narrow legacy allowances replacing blanket `clippy::all`.
+#![allow(
+    clippy::doc_lazy_continuation,
+    clippy::large_enum_variant,
+    clippy::result_large_err,
+    clippy::too_many_arguments,
+    clippy::type_complexity
+)]
 
 // Shared L0/L1/root constants re-exported for L3b modules.
 pub use ai_memory_core::{
@@ -51,7 +59,12 @@ pub use ai_memory_core::content_patch;
 pub use ai_memory_core::durability;
 pub use ai_memory_core::errors;
 pub use ai_memory_core::harness;
-pub use ai_memory_core::kg;
+pub mod kg {
+    pub mod cycle_check {
+        pub use crate::storage::cycle_check::would_create_reflection_cycle;
+        pub use ai_memory_core::kg::cycle_check::*;
+    }
+}
 pub use ai_memory_core::log_paths;
 pub use ai_memory_core::models;
 #[cfg(any(test, feature = "test-support"))]
@@ -65,11 +78,11 @@ pub use ai_memory_core::retention;
 pub use ai_memory_core::sizes;
 pub use ai_memory_core::stop_signal;
 pub use ai_memory_core::toon;
-pub use ai_memory_core::url_display;
 pub use ai_memory_core::validate;
 pub use ai_memory_core::visibility;
 pub use ai_memory_core::write_receipt;
 pub use ai_memory_core::yaml_frontmatter;
+pub use ai_memory_security::url_display;
 
 // Re-export L1 modules under `crate::`.
 pub use ai_memory_security::agent_key_file;

@@ -3,15 +3,21 @@
 
 //! Benchmark and `recover-previous-session` CLI helpers extracted from `src/daemon_runtime.rs`.
 
+#[cfg(feature = "bench-cli")]
 use std::io::Write as _;
+#[cfg(feature = "bench-cli")]
 use std::path::Path;
 
 use anyhow::Result;
 
+use crate::cli;
 use crate::config::AppConfig;
-use crate::{bench, cli, db};
+#[cfg(feature = "bench-cli")]
+use crate::{bench, db};
 
+#[cfg(feature = "bench-cli")]
 use super::cli_subargs::BenchArgs;
+#[cfg(feature = "bench-cli")]
 use super::serve;
 #[cfg(feature = "sal")]
 use super::store_factory::build_curator_store;
@@ -86,6 +92,7 @@ pub(super) async fn dispatch_recover_previous_session(
     }
 }
 
+#[cfg(feature = "bench-cli")]
 pub(super) fn cmd_bench(args: &BenchArgs) -> Result<()> {
     // L10 (Wave-2) — the relevance-at-scale harness is a distinct sub-mode
     // that reports ranking quality (precision@k / nDCG@k / contamination),

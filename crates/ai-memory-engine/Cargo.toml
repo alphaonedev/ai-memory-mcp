@@ -18,6 +18,7 @@ e2e = [
     "ai-memory-sal/e2e",
     "ai-memory-store-sqlite/e2e",
     "ai-memory-store-postgres?/e2e",
+    "ai-memory-federation/e2e",
 ]
 fs-notify = [
     "dep:notify",
@@ -27,6 +28,7 @@ fs-notify = [
     "ai-memory-sal/fs-notify",
     "ai-memory-store-sqlite/fs-notify",
     "ai-memory-store-postgres?/fs-notify",
+    "ai-memory-federation/fs-notify",
 ]
 sal = [
     "ai-memory-core/sal",
@@ -35,6 +37,7 @@ sal = [
     "ai-memory-sal/sal",
     "ai-memory-store-sqlite/sal",
     "ai-memory-store-postgres?/sal",
+    "ai-memory-federation/sal",
 ]
 sal-postgres = [
     "sal",
@@ -45,6 +48,7 @@ sal-postgres = [
     "ai-memory-sal/sal-postgres",
     "ai-memory-store-sqlite/sal-postgres",
     "ai-memory-store-postgres/sal-postgres",
+    "ai-memory-federation/sal-postgres",
     "ai-memory-test-support?/sal-postgres",
 ]
 sqlcipher = [
@@ -55,6 +59,7 @@ sqlcipher = [
     "ai-memory-sal/sqlcipher",
     "ai-memory-store-sqlite/sqlcipher",
     "ai-memory-store-postgres?/sqlcipher",
+    "ai-memory-federation/sqlcipher",
 ]
 sqlite-bundled = [
     "rusqlite/bundled",
@@ -64,6 +69,7 @@ sqlite-bundled = [
     "ai-memory-sal/sqlite-bundled",
     "ai-memory-store-sqlite/sqlite-bundled",
     "ai-memory-store-postgres?/sqlite-bundled",
+    "ai-memory-federation/sqlite-bundled",
 ]
 syslog = [
     "ai-memory-core/syslog",
@@ -72,6 +78,7 @@ syslog = [
     "ai-memory-sal/syslog",
     "ai-memory-store-sqlite/syslog",
     "ai-memory-store-postgres?/syslog",
+    "ai-memory-federation/syslog",
 ]
 test-support = [
     "dep:ai-memory-test-support",
@@ -81,6 +88,7 @@ test-support = [
     "ai-memory-sal/test-support",
     "ai-memory-store-sqlite/test-support",
     "ai-memory-store-postgres?/test-support",
+    "ai-memory-federation/test-support",
 ]
 test-with-models = [
     "ai-memory-core/test-with-models",
@@ -89,6 +97,7 @@ test-with-models = [
     "ai-memory-sal/test-with-models",
     "ai-memory-store-sqlite/test-with-models",
     "ai-memory-store-postgres?/test-with-models",
+    "ai-memory-federation/test-with-models",
 ]
 vectorlite = [
     "ai-memory-core/vectorlite",
@@ -97,11 +106,13 @@ vectorlite = [
     "ai-memory-sal/vectorlite",
     "ai-memory-store-sqlite/vectorlite",
     "ai-memory-store-postgres?/vectorlite",
+    "ai-memory-federation/vectorlite",
 ]
 
 [dependencies]
-ai-memory-a2a = { path = "../ai-memory-a2a", version = "1.0.3" }
+ai-memory-a2a = { path = "../ai-memory-a2a", version = "1.0.4" }
 ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", version = "1.0.4", default-features = false }
+ai-memory-federation = { path = "../ai-memory-federation", version = "1.0.4", default-features = false }
 ai-memory-ml = { path = "../ai-memory-ml", version = "1.0.4", default-features = false }
 ai-memory-sal = { path = "../ai-memory-sal", version = "1.0.4", default-features = false }
 ai-memory-security = { path = "../ai-memory-security", version = "1.0.4", default-features = false }
@@ -114,6 +125,7 @@ axum = { version = "0.8", features = ["json"] }
 base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", features = ["clock", "serde"] }
+ciborium = "0.2"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "6"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
@@ -124,6 +136,7 @@ rand_core = { version = "0.6", features = ["std"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["functions"] }
 rustls = { version = "0.23", features = ["ring"] }
+schemars = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
@@ -137,12 +150,14 @@ toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 uuid = { version = "1", features = ["v4", "v7"] }
+zstd = { version = "0.14.3", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
 ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", default-features = false, features = ["test-support"] }
+ai-memory-federation = { path = "../ai-memory-federation", default-features = false, features = ["test-support"] }
 ai-memory-ml = { path = "../ai-memory-ml", default-features = false, features = ["test-support"] }
 ai-memory-sal = { path = "../ai-memory-sal", default-features = false, features = ["test-support"] }
 ai-memory-security = { path = "../ai-memory-security", default-features = false, features = ["test-support"] }
@@ -155,6 +170,7 @@ tempfile = "3"
 tokio = { version = "1.52.1", features = ["full", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 uuid = { version = "1", features = ["v4", "v7"] }
+wiremock = "0.6"
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"

@@ -336,21 +336,22 @@ pub fn resolve(
     // caller-mintable authority, so it degrades to Unsigned here (verify:false)
     // on every funnel that reaches this free-fn (MCP, HTTP sqlite lane, SAL
     // sqlite twin) rather than being auto-signed and fanned to the mesh.
-    if let Some(kp) = keypair {
-        if kp.can_sign() && !withhold_daemon_signature(&row) {
-            sign_resolution_into(&mut row, kp).map_err(|e| {
-                // `?` below drops `tx` -> the CAS state-flip ROLLS BACK, so the
-                // checkpoint stays PENDING and a retry can succeed (never a
-                // permanently-stranded resolved-but-unsigned row).
-                rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(format!(
-                    "checkpoint resolution sign failed: {e:#}"
-                ))))
-            })?;
-            conn.execute(
-                "UPDATE checkpoints SET signature = ?1, resolver_pubkey = ?2 WHERE id = ?3",
-                params![row.signature, row.resolver_pubkey, id],
-            )?;
-        }
+    if let Some(kp) = keypair
+        && kp.can_sign()
+        && !withhold_daemon_signature(&row)
+    {
+        sign_resolution_into(&mut row, kp).map_err(|e| {
+            // `?` below drops `tx` -> the CAS state-flip ROLLS BACK, so the
+            // checkpoint stays PENDING and a retry can succeed (never a
+            // permanently-stranded resolved-but-unsigned row).
+            rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(format!(
+                "checkpoint resolution sign failed: {e:#}"
+            ))))
+        })?;
+        conn.execute(
+            "UPDATE checkpoints SET signature = ?1, resolver_pubkey = ?2 WHERE id = ?3",
+            params![row.signature, row.resolver_pubkey, id],
+        )?;
     }
     // #10830 (`S3-P1-2`) — atomic in-tx `coordination.checkpoint_resolve` audit row.
     crate::storage::coordination_audit::emit_in_tx_rusqlite(

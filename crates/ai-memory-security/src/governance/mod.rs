@@ -715,14 +715,14 @@ fn merge_delta(prior: Option<MemoryDelta>, next: MemoryDelta) -> MemoryDelta {
 /// store / delete pipeline without the rule loader having to know
 /// about K9 internals.
 fn op_matches_action_type(op: Op, action_type: &str) -> bool {
-    match (op, action_type) {
+    matches!(
+        (op, action_type),
         (Op::MemoryStore, "store")
-        | (Op::MemoryDelete, "delete")
-        | (Op::MemoryArchive, "archive" | "promote")
-        | (Op::MemoryConsolidate, crate::audit::OP_CONSOLIDATE)
-        | (Op::MemoryLink, "link") => true,
-        _ => false,
-    }
+            | (Op::MemoryDelete, "delete")
+            | (Op::MemoryArchive, "archive" | "promote")
+            | (Op::MemoryConsolidate, crate::audit::OP_CONSOLIDATE)
+            | (Op::MemoryLink, "link")
+    )
 }
 
 /// Promote every entry in

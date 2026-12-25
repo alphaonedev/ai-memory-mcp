@@ -120,7 +120,7 @@ fn hook_not_installed_reason_is_actionable() {
 fn skill_export_uses_check_not_check_governed() {
     let src = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/crates/ai-memory-mcp/src/tools/skill_export.rs"
+        "/crates/ai-memory-engine/src/tools/skill_export.rs"
     ));
     assert!(
         src.contains("wire_check::check(&skill_md_action)"),

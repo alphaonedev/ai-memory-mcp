@@ -288,10 +288,10 @@ pub(super) fn fingerprint_public_bytes(bytes: &[u8; X25519_KEY_LEN]) -> String {
 }
 
 fn peek_public_key_bytes(agent_id: &str) -> Option<[u8; X25519_KEY_LEN]> {
-    if let Ok(guard) = keypair_cache().lock() {
-        if let Some(kp) = guard.get(agent_id) {
-            return Some(*kp.public.as_bytes());
-        }
+    if let Ok(guard) = keypair_cache().lock()
+        && let Some(kp) = guard.get(agent_id)
+    {
+        return Some(*kp.public.as_bytes());
     }
     let dir = keypair_persist_dir().ok()?;
     load_keypair_from_disk(agent_id, &dir)

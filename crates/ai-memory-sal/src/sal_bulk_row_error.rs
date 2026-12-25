@@ -5,7 +5,7 @@
 //! and sanitizer lifted from `src/handlers/errors.rs` so `store` (L3)
 //! stays within L3 instead of calling upward into `handlers` (L5).
 
-use axum::http::StatusCode;
+use http::StatusCode;
 
 /// The #851 sanitized, allowlisted wire label for a validation failure
 /// (the `VALIDATION_FAILED` / HTTP 400 class). Defined once and referenced

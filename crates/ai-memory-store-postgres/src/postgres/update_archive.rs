@@ -385,13 +385,13 @@ impl PostgresStore {
             expires_at: new_expires.clone(),
             metadata: new_metadata.clone(),
             reflection_depth: existing.reflection_depth,
-            memory_kind: existing.memory_kind.clone(),
+            memory_kind: existing.memory_kind,
             entity_id: existing.entity_id.clone(),
             persona_version: existing.persona_version,
             citations: existing.citations.clone(),
             source_uri: new_source_uri.clone(),
             source_span: existing.source_span,
-            confidence_source: existing.confidence_source.clone(),
+            confidence_source: existing.confidence_source,
             confidence_signals: existing.confidence_signals.clone(),
             confidence_decayed_at: existing.confidence_decayed_at.clone(),
             version: ai_memory_core::models::default_memory_version(),
@@ -574,7 +574,7 @@ impl PostgresStore {
         // a fresh-id INSERT with NO ON CONFLICT arm, so only the column + bind
         // are needed.
         let (supersede_content, supersede_envelope) =
-            seal_content_for_insert(&mut *tx, &candidate).await?;
+            seal_content_for_insert(&mut tx, &candidate).await?;
         sqlx::query(
             "INSERT INTO memories
                 (id, tier, namespace, title, content, tags, priority, confidence,

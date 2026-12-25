@@ -495,8 +495,8 @@ pub(super) fn restore_archived_impl(
                     CASE WHEN cid IS NOT NULL THEN cid_genesis ELSE ?4 END,
                     valid_from, valid_until
              FROM archived_memories WHERE id = ?2",
-                content = &*agent_projection::RESTORE_CONTENT,
-                metadata = &*agent_projection::RESTORE_METADATA,
+                content = *agent_projection::RESTORE_CONTENT,
+                metadata = *agent_projection::RESTORE_METADATA,
                 local_restored_at = field_names::LOCAL_RESTORED_AT,
             ),
             params![
@@ -764,8 +764,8 @@ pub fn restore_archived_for_caller(conn: &Connection, id: &str, caller: &str) ->
                     CASE WHEN cid IS NOT NULL THEN cid_genesis ELSE ?4 END,
                     valid_from, valid_until
              FROM archived_memories WHERE id = ?2",
-                content = &*agent_projection::RESTORE_CONTENT,
-                metadata = &*agent_projection::RESTORE_METADATA,
+                content = *agent_projection::RESTORE_CONTENT,
+                metadata = *agent_projection::RESTORE_METADATA,
                 local_restored_at = field_names::LOCAL_RESTORED_AT,
             ),
             params![

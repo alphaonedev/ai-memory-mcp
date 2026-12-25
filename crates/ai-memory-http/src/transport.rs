@@ -618,15 +618,12 @@ pub async fn prometheus_metrics(State(app): State<AppState>) -> impl IntoRespons
 /// once per process (subsequent scrapes stay O(1) and constant-cost).
 async fn cold_prime_cost_gauges(app: &AppState) {
     let now = chrono::Utc::now().timestamp();
-    #[cfg(feature = "sal-postgres")]
+    #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
-        if let Some(pg) = app
+        let _ = app
             .store
-            .as_any()
-            .downcast_ref::<crate::store::postgres::PostgresStore>()
-        {
-            let _ = crate::cost::postgres::refresh_metrics_pg(pg.pool(), now).await;
-        }
+            .refresh_cost_metrics(crate::metrics::registry(), now)
+            .await;
         return;
     }
     let db = app.db.clone();

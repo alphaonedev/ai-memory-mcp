@@ -131,11 +131,11 @@ pub fn read_peer_cred(fd: RawFd) -> io::Result<PeerCred> {
         if rc != 0 {
             return Err(io::Error::last_os_error());
         }
-        return Ok(PeerCred {
+        Ok(PeerCred {
             uid: cred.uid,
             gid: cred.gid,
             pid: Some(cred.pid),
-        });
+        })
     }
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -241,8 +241,8 @@ pub fn configure_fd_limit(configured_max_connections: usize) -> Result<FdBudget>
     if rc != 0 {
         return Err(io::Error::last_os_error()).context("wake-hub: could not read RLIMIT_NOFILE");
     }
-    let hard = u64::from(rl.rlim_max);
-    let soft_before = u64::from(rl.rlim_cur);
+    let hard = rl.rlim_max;
+    let soft_before = rl.rlim_cur;
     let target = DESIRED_NOFILE.min(hard).max(soft_before);
     let mut soft = soft_before;
     if target > soft_before {

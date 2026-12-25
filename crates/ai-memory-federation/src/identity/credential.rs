@@ -460,12 +460,11 @@ impl SignedCredential {
 /// Map a missing-prefix header to the right error: a recognised future
 /// `vN=` marker is an unsupported version; anything else is malformed.
 fn unsupported_or_malformed(value: &str) -> CredentialError {
-    if let Some(rest) = value.strip_prefix('v') {
-        if let Some((digits, _)) = rest.split_once('=') {
-            if let Ok(v) = digits.parse::<u16>() {
-                return CredentialError::UnsupportedVersion(v);
-            }
-        }
+    if let Some(rest) = value.strip_prefix('v')
+        && let Some((digits, _)) = rest.split_once('=')
+        && let Ok(v) = digits.parse::<u16>()
+    {
+        return CredentialError::UnsupportedVersion(v);
     }
     CredentialError::Malformed
 }

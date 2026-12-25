@@ -254,7 +254,7 @@ pub(super) fn redact_value_leaves_inner(
                     out.insert(out_key, v.clone());
                 }
             }
-            changed.then(|| serde_json::Value::Object(out))
+            changed.then_some(serde_json::Value::Object(out))
         }
         serde_json::Value::Array(arr) => {
             let mut changed = false;
@@ -269,7 +269,7 @@ pub(super) fn redact_value_leaves_inner(
                     out.push(v.clone());
                 }
             }
-            changed.then(|| serde_json::Value::Array(out))
+            changed.then_some(serde_json::Value::Array(out))
         }
         _ => None,
     }

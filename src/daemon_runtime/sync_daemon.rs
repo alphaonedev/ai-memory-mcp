@@ -158,7 +158,7 @@ pub(super) async fn execute_sync_pull_and_push(
     let resp = req.send().await.map_err(|e| {
         anyhow::anyhow!(
             "sync-daemon: pull {}",
-            crate::url_display::network_failure(&e)
+            ai_memory_security::url_display::network_failure(&e)
         )
     })?;
     if !resp.status().is_success() {

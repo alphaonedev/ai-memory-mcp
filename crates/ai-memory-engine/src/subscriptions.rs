@@ -225,17 +225,10 @@ pub mod webhook_events {
     pub const AGENT_NOTIFIED: &str = "agent_notified";
 }
 
-/// Insert a subscription, hashing any secret before persisting.
-///
-/// Returns the new subscription's id.
-///
-/// P5 (G9): when `event_types` is `Some`, the structured opt-in list is
-/// JSON-encoded into the new `event_types` column AND mirrored into
-
-/// the blocking-HTTP + audit-write step runs inside
-/// [`tokio::task::spawn_blocking`] so the dispatcher uses the
-/// existing runtime's blocking-thread pool instead of unbounded
-/// OS-thread spawn.
+/// Default upper bound on concurrent webhook dispatches; the blocking-HTTP
+/// + audit-write step runs inside [`tokio::task::spawn_blocking`] so the
+/// dispatcher uses the existing runtime's blocking-thread pool instead of
+/// unbounded OS-thread spawn.
 ///
 /// Operators tune the bound via `AI_MEMORY_WEBHOOK_DISPATCH_CONCURRENCY`.
 /// Values outside `1..=4096` fall back to the default with a warn-log.
@@ -461,7 +454,7 @@ pub(super) fn send(
         Ok(c) => c,
         Err(e) => {
             // #3724 — the reqwest builder error is operator-log only.
-            tracing::warn!(target: SUBSCRIPTIONS_TRACE_TARGET, "webhook client build failed for {target}: {}", crate::url_display::TransportFailure::classify(&e));
+            tracing::warn!(target: SUBSCRIPTIONS_TRACE_TARGET, "webhook client build failed for {target}: {}", crate::url_display::classify_reqwest_error(&e));
             return Err(dlq_reason::CLIENT_BUILD.to_string());
         }
     };
@@ -499,14 +492,14 @@ pub(super) fn send(
     // `WEBHOOK_ACK_MAX_BYTES`. A `Content-Length` over the cap is
     // rejected up front; a chunked/streamed body is read through a
     // `Take` limiter so an over-cap stream cannot exhaust memory.
-    if let Some(len) = resp.content_length() {
-        if len > WEBHOOK_ACK_MAX_BYTES as u64 {
-            tracing::warn!(
-                target: SUBSCRIPTIONS_TRACE_TARGET,
-                "webhook ack from {target}: content-length {len} exceeds {WEBHOOK_ACK_MAX_BYTES}"
-            );
-            return Err(dlq_reason::ACK_TOO_LARGE.to_string());
-        }
+    if let Some(len) = resp.content_length()
+        && len > WEBHOOK_ACK_MAX_BYTES as u64
+    {
+        tracing::warn!(
+            target: SUBSCRIPTIONS_TRACE_TARGET,
+            "webhook ack from {target}: content-length {len} exceeds {WEBHOOK_ACK_MAX_BYTES}"
+        );
+        return Err(dlq_reason::ACK_TOO_LARGE.to_string());
     }
     let ack_body = {
         use std::io::Read as _;

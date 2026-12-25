@@ -130,6 +130,7 @@ pub(super) fn warn_age_fallback(op: &str, source_id: &str, err: &StoreError) {
 /// v0.7.0 fold-A2A1.3 (#700) — variant of [`warn_age_fallback`] for
 /// the two-id `find_paths` operation, where the structured event
 /// needs both `source_id` and `target_id`.
+#[cfg(test)]
 pub(super) fn warn_age_fallback_pair(op: &str, source_id: &str, target_id: &str, err: &StoreError) {
     // #3883 — the THIRD reason class, two-id variant (find_paths).
     if is_age_graph_orphan(err) {

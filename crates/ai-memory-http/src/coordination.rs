@@ -29,10 +29,15 @@
 
 mod actions;
 mod checkpoints;
+mod leases;
 mod signals;
 
 pub use actions::{ActionTransitionRequest, transition_action};
 pub use checkpoints::{CheckpointResolveHttpRequest, resolve_checkpoint};
+pub use leases::{
+    ActionFrontierQuery, LeaseReleaseRequest, LeaseWriteRequest, action_frontier, lease_acquire,
+    lease_get, lease_release, lease_renew,
+};
 pub use signals::{SendSignalRequest, send_signal};
 
 #[cfg(test)]

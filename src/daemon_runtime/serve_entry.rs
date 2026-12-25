@@ -29,9 +29,7 @@ use super::security_gates::{
 };
 use super::serve as serve_helpers;
 #[cfg(feature = "sal")]
-use super::store_factory::{
-    build_store_handle_with_vector_index, resolve_configured_embedding_dim,
-};
+use super::store_factory::{build_store_handle_for_serve, resolve_configured_embedding_dim};
 use super::store_factory::{ensure_and_load_daemon_keypair, maybe_install_cross_encoder};
 
 /// Build all daemon state and spawn background tasks. Returns the
@@ -99,7 +97,7 @@ pub async fn bootstrap_serve(
     let configured_embedding_dim =
         resolve_configured_embedding_dim(app_config, &compute_ctx.tier_config);
     #[cfg(feature = "sal")]
-    let (storage_backend, store_handle) = build_store_handle_with_vector_index(
+    let built_store = build_store_handle_for_serve(
         args.store_url.as_deref(),
         db_path,
         app_config.postgres_statement_timeout_secs,
@@ -110,6 +108,12 @@ pub async fn bootstrap_serve(
     )
     .await
     .context("build SAL store handle")?;
+    #[cfg(feature = "sal")]
+    let storage_backend = built_store.backend;
+    #[cfg(feature = "sal")]
+    let store_handle = built_store.store;
+    #[cfg(feature = "sal-postgres")]
+    let pg_store = built_store.postgres;
     #[cfg(not(feature = "sal"))]
     let storage_backend = crate::handlers::StorageBackend::Sqlite;
 
@@ -133,6 +137,8 @@ pub async fn bootstrap_serve(
         storage_backend,
         #[cfg(feature = "sal")]
         store_handle,
+        #[cfg(feature = "sal-postgres")]
+        pg_store,
         #[cfg(feature = "sal")]
         backfill_admin_ctx,
         #[cfg(feature = "sal")]

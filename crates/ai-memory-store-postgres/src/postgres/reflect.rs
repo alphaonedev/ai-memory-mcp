@@ -356,14 +356,14 @@ impl PostgresStore {
         // authenticated SYSTEM principal (bypass_visibility) is exempt — its
         // candidate was already stamped above; a tenant reflect is REFUSED
         // when it carries no why_trace under AI_MEMORY_REQUIRE_WHY_TRACE=1.
-        if !ctx.bypass_visibility {
-            if let Err(e) = consult_why_trace_gate_pg(&candidate) {
-                let reason = match &e {
-                    StoreError::PermissionDenied { reason, .. } => reason.clone(),
-                    other => other.to_string(),
-                };
-                return Err(ReflectError::HookVeto { reason, code: 403 });
-            }
+        if !ctx.bypass_visibility
+            && let Err(e) = consult_why_trace_gate_pg(&candidate)
+        {
+            let reason = match &e {
+                StoreError::PermissionDenied { reason, .. } => reason.clone(),
+                other => other.to_string(),
+            };
+            return Err(ReflectError::HookVeto { reason, code: 403 });
         }
 
         let mut tx = self
@@ -466,7 +466,7 @@ impl PostgresStore {
         )
         .await
         .map_err(|e| ReflectError::Database(e.to_string()))?;
-        let reflect_seal = seal_content_for_upsert(&mut *tx, &candidate)
+        let reflect_seal = seal_content_for_upsert(&mut tx, &candidate)
             .await
             .map_err(|e| ReflectError::Database(e.to_string()))?;
         let (reflect_content, reflect_envelope) = (reflect_seal.content(), reflect_seal.envelope());
@@ -543,7 +543,7 @@ impl PostgresStore {
         .bind(&target_namespace)
         .bind(&input.title)
         // #2292 — sealed placeholder ("" under an enabled gate, else content).
-        .bind(&reflect_content)
+        .bind(reflect_content)
         .bind(&tags_json)
         .bind(input.priority.clamp(1, 10))
         .bind(input.confidence.clamp(0.0, 1.0))
@@ -584,7 +584,7 @@ impl PostgresStore {
         // `encrypted_envelope` MUST open under the row's persisted
         // `metadata.agent_id`. Repairs the concurrent-first-creation race the
         // pre-read cannot close under READ COMMITTED.
-        reconcile_envelope_owner(&mut *tx, &actual_id, &candidate.content, &reflect_seal)
+        reconcile_envelope_owner(&mut tx, &actual_id, &candidate.content, &reflect_seal)
             .await
             .map_err(|e| ReflectError::Database(e.to_string()))?;
 

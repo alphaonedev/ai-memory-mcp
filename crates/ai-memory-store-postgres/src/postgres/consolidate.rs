@@ -537,7 +537,7 @@ impl PostgresStore {
                 .await
                 .map_err(|e| to_store_err("consolidate pre-overwrite dest snapshot", e))?;
         }
-        let consolidate_seal = seal_content_for_upsert(&mut *tx, &candidate).await?;
+        let consolidate_seal = seal_content_for_upsert(&mut tx, &candidate).await?;
         let (consolidate_content, consolidate_envelope) =
             (consolidate_seal.content(), consolidate_seal.envelope());
         let (inserted_id, new_row_cid): (String, Option<String>) = sqlx::query_as(
@@ -613,7 +613,7 @@ impl PostgresStore {
         .bind(namespace)
         .bind(title)
         // #2292 — sealed placeholder ("" under an enabled gate, else summary).
-        .bind(&consolidate_content)
+        .bind(consolidate_content)
         .bind(&tags_value)
         .bind(max_priority)
         .bind(source)
@@ -650,13 +650,8 @@ impl PostgresStore {
         // `encrypted_envelope` MUST open under the row's persisted
         // `metadata.agent_id`. Repairs the concurrent-first-creation race the
         // pre-read cannot close under READ COMMITTED.
-        reconcile_envelope_owner(
-            &mut *tx,
-            &inserted_id,
-            &candidate.content,
-            &consolidate_seal,
-        )
-        .await?;
+        reconcile_envelope_owner(&mut tx, &inserted_id, &candidate.content, &consolidate_seal)
+            .await?;
         let new_id = inserted_id;
 
         // v1.0.0 #2948 — the destination in-place content overwrite is a COW

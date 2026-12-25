@@ -294,26 +294,19 @@ async fn update_memory_write(
         // legacy last-write-wins trait path, mirroring sqlite.
         // #8948 — a title/content patch re-embeds after the commit.
         let content_patched = patch.title.is_some() || patch.content.is_some();
-        let update_result: Result<(), crate::store::StoreError> = {
-            #[cfg(feature = "sal-postgres")]
+        let update_result: Result<(), crate::store::StoreError> = match if_match_version {
+            Some(expected) => match app
+                .store
+                .update_with_expected_version(&ctx, &id, patch.clone(), Some(expected))
+                .await
             {
-                match (
-                    if_match_version,
-                    app.store
-                        .as_any()
-                        .downcast_ref::<crate::store::postgres::PostgresStore>(),
-                ) {
-                    (Some(expected), Some(pg)) => pg
-                        .update_with_expected_version(&ctx, &id, patch, Some(expected))
-                        .await
-                        .map(|_new_version| ()),
-                    _ => app.store.update(&ctx, &id, patch).await,
+                Ok(_new_version) => Ok(()),
+                Err(crate::store::StoreError::UnsupportedCapability { .. }) => {
+                    app.store.update(&ctx, &id, patch).await
                 }
-            }
-            #[cfg(not(feature = "sal-postgres"))]
-            {
-                app.store.update(&ctx, &id, patch).await
-            }
+                Err(e) => Err(e),
+            },
+            None => app.store.update(&ctx, &id, patch).await,
         };
         return match update_result {
             Ok(()) => {
@@ -389,17 +382,9 @@ async fn update_memory_write(
                 // the counter. Best-effort compensating decrement via the
                 // inherent pg helper (downcast, mirroring the If-Match
                 // path); the sqlite branch refunds via `refund_storage_only`.
-                #[cfg(feature = "sal-postgres")]
-                if let Some((ref owner, ref ns, delta)) = quota_charge
-                    && let Some(pg) = app
-                        .store
-                        .as_any()
-                        .downcast_ref::<crate::store::postgres::PostgresStore>()
-                {
-                    pg.refund_update_growth(owner, ns, delta).await;
+                if let Some((ref owner, ref ns, delta)) = quota_charge {
+                    app.store.refund_update_growth(owner, ns, delta).await;
                 }
-                #[cfg(not(feature = "sal-postgres"))]
-                let _ = &quota_charge;
                 // #1628 — map the version-gated conflict to the SAME
                 // 409 CONFLICT envelope the sqlite branch returns (see
                 // the `VersionConflict` downcast arm below): byte-equal

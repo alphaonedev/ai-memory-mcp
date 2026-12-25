@@ -680,7 +680,7 @@ fn disk_free_gib_at_path(path: &std::path::Path) -> Option<u64> {
         return None;
     }
     // Free blocks for unprivileged users × fragment size = free bytes.
-    let free_bytes = u64::from(buf.f_bavail).saturating_mul(u64::from(buf.f_frsize));
+    let free_bytes = buf.f_bavail.saturating_mul(buf.f_frsize);
     Some(free_bytes / (1024 * 1024 * 1024))
 }
 

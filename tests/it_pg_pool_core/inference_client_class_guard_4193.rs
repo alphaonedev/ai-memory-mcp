@@ -203,7 +203,7 @@ const ALLOWLIST: [Allowed; 11] = [
         proxy: Proxy::HonoursEnv,
     },
     Allowed {
-        file: "crates/ai-memory-mcp/src/tools/store/transport.rs",
+        file: "crates/ai-memory-engine/src/tools/store/transport.rs",
         func: "forward_to_http",
         count: 1,
         reason: "non-inference: remote store transport (memory_store forwarding to a daemon); Policy::none (#9367), env-proxy behaviour tracked #9318",

@@ -311,6 +311,7 @@ impl MemoryStoreArchivePortability for CountingStore {
 impl MemoryStoreCognition for CountingStore {}
 #[async_trait::async_trait]
 impl MemoryStoreFederation for CountingStore {}
+impl ai_memory::store::MemoryStoreOffload for CountingStore {}
 impl MemoryStore for CountingStore {}
 
 fn make_memory(id: &str, title: &str, owner: &str, created_at: &str) -> Memory {

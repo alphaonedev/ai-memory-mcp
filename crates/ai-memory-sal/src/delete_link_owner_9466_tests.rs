@@ -346,6 +346,7 @@ pub fn judge(case: &Case, got: &StoreResult<bool>, edges_after: i64) -> StoreRes
 /// The owner field values both classifiers are checked over: `(JSON, the
 /// postgres `jsonb_typeof`, the postgres `->>` text, expected stamp)`.
 /// `None` JSON = the key is missing.
+#[cfg(test)]
 const FIELD_CORPUS: &[(
     Option<&str>,
     Option<&str>,

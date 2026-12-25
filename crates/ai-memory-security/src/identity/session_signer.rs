@@ -379,8 +379,7 @@ pub fn install_from_env_with<C: ?Sized>(
     let Some(agent_id) = session_agent else {
         return Err(crate::errors::refusal(REFUSE_NO_AGENT));
     };
-    let signing = read_session_key(std::path::Path::new(&raw))
-        .map_err(|reason| crate::errors::refusal(reason))?;
+    let signing = read_session_key(std::path::Path::new(&raw)).map_err(crate::errors::refusal)?;
     let public = signing.verifying_key();
 
     let bound = lookup_bound(conn, agent_id)

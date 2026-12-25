@@ -275,7 +275,13 @@ pub async fn status(State(app): State<AppState>) -> Response {
         || schema.is_none()
         || (fts_state != PROBE_NOT_APPLICABLE && verdict.is_unhealthy());
     let catchup = crate::federation::freshness::catchup_interval();
-    let mut fed_peer_degraded = false;
+    let fed_peer_degraded = app.federation.as_ref().as_ref().is_some_and(|f| {
+        f.peers.iter().any(|p| {
+            crate::federation::freshness::snapshot_for(&p.id).is_some_and(|f_snap| {
+                f_snap.pull.consecutive_failures > 0 || f_snap.push.consecutive_failures > 0
+            })
+        })
+    });
     let peers: Vec<_> = app
         .federation
         .as_ref()
@@ -284,14 +290,12 @@ pub async fn status(State(app): State<AppState>) -> Response {
             f.peers
                 .iter()
                 .map(|p| {
-                    let fresh = crate::federation::freshness::snapshot_for(&p.id);
-                    if let Some(ref f_snap) = fresh
-                        && (f_snap.pull.consecutive_failures > 0
-                            || f_snap.push.consecutive_failures > 0)
-                    {
-                        fed_peer_degraded = true;
-                    }
-                    peer_status(&p.id, fresh.as_ref(), catchup, now)
+                    peer_status(
+                        &p.id,
+                        crate::federation::freshness::snapshot_for(&p.id).as_ref(),
+                        catchup,
+                        now,
+                    )
                 })
                 .collect()
         })

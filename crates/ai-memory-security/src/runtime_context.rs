@@ -234,11 +234,11 @@ impl Drop for RuntimeContext {
     /// scope exit so the HMAC signing key does not linger on the heap
     /// past the runtime context's lifetime.
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.hooks_hmac_secret.write() {
-            if let Some(secret) = guard.as_mut() {
-                use zeroize::Zeroize;
-                secret.zeroize();
-            }
+        if let Ok(mut guard) = self.hooks_hmac_secret.write()
+            && let Some(secret) = guard.as_mut()
+        {
+            use zeroize::Zeroize;
+            secret.zeroize();
         }
     }
 }

@@ -424,7 +424,7 @@ fn skip_path(rel: &str) -> bool {
     // behind an entry gate (MCP dispatch / federation chokepoint /
     // schema). A new write-SQL fn in a NON-skipped path still fails.
     rel.contains("/mcp/tools/")
-        || rel.starts_with("crates/ai-memory-mcp/src/tools/")
+        || rel.starts_with("crates/ai-memory-engine/src/tools/")
         || rel.ends_with("tests.rs")
         || rel.ends_with("/migrations.rs")
         || rel.contains("/migrations/")
@@ -3270,9 +3270,8 @@ fn b7_map_err_gate_conditions_9414() {
 }
 
 /// #9414 — the allowlist row count, pinned: a new row without a change here
-/// is red (74 on #9414 + 2 live #9586 replay rows + 4 live #10084/#10042/#10452
-/// operator/restore rows = 80).
-const B7_ALLOWLIST_ROW_COUNT_9414: usize = 101;
+/// is red (101 + 15 #10830 ARCH-05/ARCH-10 control-plane/DLQ/repair rows = 116).
+const B7_ALLOWLIST_ROW_COUNT_9414: usize = 116;
 /// #9414 — rows the ruling accepted only with a reason citing the filed
 /// product change that removes them.
 const B7_RULED_ALLOWLIST_ROWS_9414: &[(&str, &str)] = &[

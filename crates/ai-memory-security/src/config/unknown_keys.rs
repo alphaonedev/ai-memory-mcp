@@ -89,16 +89,16 @@ fn resolve<'a>(root: &'a RootSchema, schema: &'a Schema) -> Node<'a> {
         if !object.properties.is_empty() {
             return Node::Struct(&object.properties);
         }
-        if let Some(additional) = &object.additional_properties {
-            if let Schema::Object(_) = additional.as_ref() {
-                return Node::Map(additional);
-            }
+        if let Some(additional) = &object.additional_properties
+            && let Schema::Object(_) = additional.as_ref()
+        {
+            return Node::Map(additional);
         }
     }
-    if let Some(array) = &obj.array {
-        if let Some(schemars::schema::SingleOrVec::Single(items)) = &array.items {
-            return Node::Array(items);
-        }
+    if let Some(array) = &obj.array
+        && let Some(schemars::schema::SingleOrVec::Single(items)) = &array.items
+    {
+        return Node::Array(items);
     }
     // `Option<T>` renders as `anyOf: [T, null]`; pick the first variant
     // that resolves to something structured.

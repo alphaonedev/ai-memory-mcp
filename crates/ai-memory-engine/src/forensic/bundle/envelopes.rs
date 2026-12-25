@@ -168,10 +168,10 @@ pub(super) fn read_classified_for_bundle(
             })
             .optional()
             .context("classified read for bundle")?;
-        if let Some(mem) = row.and_then(|classified| guard.take(classified)) {
-            if mem.lifecycle_state.is_recall_visible() {
-                plain.push(mem);
-            }
+        if let Some(mem) = row.and_then(|classified| guard.take(classified))
+            && mem.lifecycle_state.is_recall_visible()
+        {
+            plain.push(mem);
         }
     }
     guard.finish().map_err(anyhow::Error::new)?;

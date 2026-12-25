@@ -15,8 +15,15 @@
 // unit-test `std::env` calls keep explicit `// SAFETY:` comments with narrowly
 // scoped `#[allow(unsafe_code)]`.
 #![deny(unsafe_code)]
-#![allow(clippy::pedantic, clippy::all)]
+#![allow(clippy::pedantic)]
 #![deny(clippy::disallowed_methods)]
+// #10830 (`ARCH-06`) — narrow legacy allowances replacing blanket `clippy::all`.
+#![allow(
+    clippy::doc_lazy_continuation,
+    clippy::should_implement_trait,
+    clippy::too_many_arguments,
+    clippy::type_complexity
+)]
 
 // Shared L0/L1/L3 constants re-exported under `crate::`.
 pub use ai_memory_core::{
@@ -59,11 +66,11 @@ pub use ai_memory_core::retention;
 pub use ai_memory_core::sizes;
 pub use ai_memory_core::stop_signal;
 pub use ai_memory_core::toon;
-pub use ai_memory_core::url_display;
 pub use ai_memory_core::validate;
 pub use ai_memory_core::visibility;
 pub use ai_memory_core::write_receipt;
 pub use ai_memory_core::yaml_frontmatter;
+pub use ai_memory_security::url_display;
 
 // Re-export L1 modules under `crate::`.
 pub use ai_memory_security::agent_key_file;
@@ -149,9 +156,32 @@ pub mod store {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub use ai_memory_security::test_support;
+pub mod test_support {
+    pub use ai_memory_security::test_support::*;
+
+    #[cfg(test)]
+    pub fn no_passphrase_guard() -> crate::storage::connection::PassphraseEnvIsolation {
+        let iso = crate::storage::connection::PassphraseEnvIsolation::enter();
+        assert!(
+            crate::storage::connection::db_passphrase().is_none(),
+            "passphrase slot non-empty while holding PassphraseEnvIsolation (#3539)"
+        );
+        iso
+    }
+}
 #[cfg(any(test, feature = "test-support"))]
 pub use ai_memory_test_support::tmp_retain as test_tmp_retain;
+#[cfg(test)]
+pub(crate) mod test_resolver {
+    pub(crate) use ai_memory_test_support::cfg_test_modules;
+}
+#[cfg(test)]
+pub(crate) static SHARED_PERMISSION_RULES_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) const SCORE_DISPLAY_ROUND_FACTOR: f64 = 1000.0;
+pub(crate) const RECALL_PRIMARY_CTX_BLEND: f32 = 0.7;
+pub(crate) const HEADER_API_KEY: &str = "x-api-key";
+pub(crate) use ai_memory_federation as federation;
 
 // ---- 23 L4 engine modules (#10749 Phase 3C Wave 5b) -----------------------
 pub mod atomisation;
@@ -177,3 +207,237 @@ pub mod wake_client;
 pub mod wake_hub;
 pub mod wake_sink;
 pub mod write_events;
+
+// ---- L4 transport-agnostic tool services (#10830 ARCH-04) -----------------
+#[doc(hidden)]
+pub mod audit_bridge;
+pub mod error_text;
+pub mod governance_gates;
+pub mod namespace_standard;
+pub mod param_guard;
+pub mod param_names;
+pub mod read_only_tools;
+pub mod registry;
+pub mod registry_wire;
+#[doc(hidden)]
+pub mod schema_enum;
+pub mod tool_schema;
+pub mod tool_sizes;
+
+#[doc(hidden)]
+#[path = "tools/action.rs"]
+pub mod action;
+#[doc(hidden)]
+#[path = "tools/agent.rs"]
+pub mod agent;
+#[doc(hidden)]
+#[path = "tools/archive.rs"]
+pub mod archive;
+#[doc(hidden)]
+#[path = "tools/atomise.rs"]
+pub mod atomise;
+#[doc(hidden)]
+#[path = "tools/auto_tag.rs"]
+pub mod auto_tag;
+#[doc(hidden)]
+#[path = "tools/calibrate_confidence.rs"]
+pub mod calibrate_confidence;
+#[doc(hidden)]
+#[path = "tools/capabilities.rs"]
+pub mod capabilities;
+#[doc(hidden)]
+#[path = "tools/capture_turn.rs"]
+pub mod capture_turn;
+#[doc(hidden)]
+#[path = "tools/check_agent_action.rs"]
+pub mod check_agent_action;
+#[doc(hidden)]
+#[path = "tools/check_duplicate.rs"]
+pub mod check_duplicate;
+#[doc(hidden)]
+#[path = "tools/checkpoint.rs"]
+pub mod checkpoint;
+#[doc(hidden)]
+#[path = "tools/consolidate.rs"]
+pub mod consolidate;
+#[doc(hidden)]
+#[path = "tools/corroborate.rs"]
+pub mod corroborate;
+#[doc(hidden)]
+#[path = "tools/delete.rs"]
+pub mod delete;
+#[doc(hidden)]
+#[path = "tools/dependents_of_invalidated.rs"]
+pub mod dependents_of_invalidated;
+#[doc(hidden)]
+#[path = "tools/detect_contradiction.rs"]
+pub mod detect_contradiction;
+#[doc(hidden)]
+#[path = "tools/entity_get_by_alias.rs"]
+pub mod entity_get_by_alias;
+#[doc(hidden)]
+#[path = "tools/entity_register.rs"]
+pub mod entity_register;
+#[doc(hidden)]
+#[path = "tools/expand_query.rs"]
+pub mod expand_query;
+#[doc(hidden)]
+#[path = "tools/export_reflection.rs"]
+pub mod export_reflection;
+#[doc(hidden)]
+#[path = "tools/find_paths.rs"]
+pub mod find_paths;
+#[doc(hidden)]
+#[path = "tools/forget.rs"]
+pub mod forget;
+#[doc(hidden)]
+#[path = "tools/get.rs"]
+pub mod get;
+#[doc(hidden)]
+#[path = "tools/get_taxonomy.rs"]
+pub mod get_taxonomy;
+#[doc(hidden)]
+#[path = "tools/ingest_multistep.rs"]
+pub mod ingest_multistep;
+#[doc(hidden)]
+#[path = "tools/kg_invalidate.rs"]
+pub mod kg_invalidate;
+#[doc(hidden)]
+#[path = "tools/kg_query.rs"]
+pub mod kg_query;
+#[doc(hidden)]
+#[path = "tools/kg_timeline.rs"]
+pub mod kg_timeline;
+#[doc(hidden)]
+#[path = "tools/lineage.rs"]
+pub mod lineage;
+#[doc(hidden)]
+#[path = "tools/link.rs"]
+pub mod link;
+#[doc(hidden)]
+#[path = "tools/list.rs"]
+pub mod list;
+#[path = "tools/load_family.rs"]
+pub mod load_family;
+#[doc(hidden)]
+#[path = "tools/namespace.rs"]
+pub mod namespace;
+#[doc(hidden)]
+#[path = "tools/notify.rs"]
+pub mod notify;
+#[doc(hidden)]
+#[path = "tools/pending.rs"]
+pub mod pending;
+#[doc(hidden)]
+#[path = "tools/promote.rs"]
+pub mod promote;
+#[doc(hidden)]
+#[path = "tools/quota_status.rs"]
+pub mod quota_status;
+#[doc(hidden)]
+#[path = "tools/recall.rs"]
+pub mod recall;
+#[doc(hidden)]
+#[path = "tools/recall_decorate.rs"]
+pub mod recall_decorate;
+#[doc(hidden)]
+#[path = "tools/recall_observations.rs"]
+pub mod recall_observations;
+#[doc(hidden)]
+#[path = "tools/reflect.rs"]
+pub mod reflect;
+#[doc(hidden)]
+#[path = "tools/reflection_origin.rs"]
+pub mod reflection_origin;
+#[doc(hidden)]
+#[path = "tools/replay.rs"]
+pub mod replay;
+#[doc(hidden)]
+#[path = "tools/routine.rs"]
+pub mod routine;
+#[doc(hidden)]
+#[path = "tools/rule_list.rs"]
+pub mod rule_list;
+#[doc(hidden)]
+#[path = "tools/search.rs"]
+pub mod search;
+#[doc(hidden)]
+#[path = "tools/session_start.rs"]
+pub mod session_start;
+#[path = "tools/share.rs"]
+pub mod share;
+#[doc(hidden)]
+#[path = "tools/signal.rs"]
+pub mod signal;
+#[doc(hidden)]
+#[path = "tools/skill_compositional_context.rs"]
+pub mod skill_compositional_context;
+#[doc(hidden)]
+#[path = "tools/skill_export.rs"]
+pub mod skill_export;
+#[doc(hidden)]
+#[path = "tools/skill_get.rs"]
+pub mod skill_get;
+#[doc(hidden)]
+#[path = "tools/skill_integrity.rs"]
+pub mod skill_integrity;
+#[doc(hidden)]
+#[path = "tools/skill_list.rs"]
+pub mod skill_list;
+#[doc(hidden)]
+#[path = "tools/skill_promote.rs"]
+pub mod skill_promote;
+#[doc(hidden)]
+#[path = "tools/skill_read_text.rs"]
+pub mod skill_read_text;
+#[doc(hidden)]
+#[path = "tools/skill_register.rs"]
+pub mod skill_register;
+#[doc(hidden)]
+#[path = "tools/skill_resource.rs"]
+pub mod skill_resource;
+#[doc(hidden)]
+#[path = "tools/skill_retire.rs"]
+pub mod skill_retire;
+#[doc(hidden)]
+#[path = "tools/skill_zstd.rs"]
+pub mod skill_zstd;
+#[doc(hidden)]
+#[path = "tools/subscribe.rs"]
+pub mod subscribe;
+#[doc(hidden)]
+#[path = "tools/swarm_rewind.rs"]
+pub mod swarm_rewind;
+#[doc(hidden)]
+#[path = "tools/cost.rs"]
+pub mod tool_cost;
+#[doc(hidden)]
+#[path = "tools/offload.rs"]
+pub mod tool_offload;
+#[doc(hidden)]
+#[path = "tools/persona.rs"]
+pub mod tool_persona;
+#[doc(hidden)]
+#[path = "tools/store/mod.rs"]
+pub mod tool_store;
+#[doc(hidden)]
+#[path = "tools/update.rs"]
+pub mod update;
+#[doc(hidden)]
+#[path = "tools/verify.rs"]
+pub mod verify;
+
+#[cfg(test)]
+#[path = "tools/d1_4_985_helpers.rs"]
+pub(crate) mod d1_4_985_helpers;
+#[cfg(test)]
+mod param_numeric_3374_tests;
+#[cfg(test)]
+mod param_shapes_3365_tests;
+#[cfg(test)]
+pub(crate) mod parity_test_helpers;
+#[cfg(test)]
+mod registry_tests;
+
+pub mod tool_services;
+pub use tool_services::tools;

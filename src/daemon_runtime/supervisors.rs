@@ -18,9 +18,12 @@ use crate::embeddings::Embedder;
 use crate::handlers::{ApiKeyState, AppState, Db};
 
 use super::constants::{FamilyEmbeddingsCache, GC_INTERVAL_SECS};
-#[cfg(feature = "sal")]
-use super::maintenance_tick_10009::pg_maintenance_tick;
 use super::maintenance_tick_10009::sqlite_gc_tick;
+#[cfg(feature = "sal")]
+use super::maintenance_tick_10009::{
+    pg_agent_quota_reset_tick, pg_maintenance_tick_with_shadow_retention, pg_offload_ttl_tick,
+    pg_pending_timeout_tick, pg_transcript_lifecycle_tick,
+};
 
 pub(super) struct BlockingTaskGuard(pub(super) Arc<AtomicUsize>);
 
@@ -122,7 +125,7 @@ pub(super) fn spawn_postgres_fold_loop_if_enabled(
 /// Spawn the PostgreSQL periodic maintenance loop given an already-constructed
 /// admin [`crate::store::CallerContext`]. Called by
 /// `spawn_postgres_maintenance_loop_if_enabled` in `daemon_runtime`.
-#[cfg(feature = "sal")]
+#[cfg(all(test, feature = "sal"))]
 pub(super) fn spawn_postgres_maintenance_loop_with_ctx(
     task_handles: &mut Vec<JoinHandle<()>>,
     backend: crate::handlers::StorageBackend,
@@ -130,6 +133,27 @@ pub(super) fn spawn_postgres_maintenance_loop_with_ctx(
     admin: crate::store::CallerContext,
     archive_on_gc: bool,
     archive_max_days: Option<crate::validate::RetentionDays>,
+) {
+    spawn_postgres_maintenance_loop_with_shadow_retention(
+        task_handles,
+        backend,
+        app,
+        admin,
+        archive_on_gc,
+        archive_max_days,
+        crate::confidence::shadow::DEFAULT_SHADOW_RETENTION_DAYS,
+    );
+}
+
+#[cfg(feature = "sal")]
+pub(super) fn spawn_postgres_maintenance_loop_with_shadow_retention(
+    task_handles: &mut Vec<JoinHandle<()>>,
+    backend: crate::handlers::StorageBackend,
+    app: &AppState,
+    admin: crate::store::CallerContext,
+    archive_on_gc: bool,
+    archive_max_days: Option<crate::validate::RetentionDays>,
+    shadow_retention_days: i64,
 ) {
     if !matches!(backend, crate::handlers::StorageBackend::Postgres) {
         return;
@@ -139,9 +163,69 @@ pub(super) fn spawn_postgres_maintenance_loop_with_ctx(
         let interval = Duration::from_secs(GC_INTERVAL_SECS);
         loop {
             tokio::time::sleep(interval).await;
-            pg_maintenance_tick(&app, &admin, archive_on_gc, archive_max_days).await;
+            pg_maintenance_tick_with_shadow_retention(
+                &app,
+                &admin,
+                archive_on_gc,
+                archive_max_days,
+                shadow_retention_days,
+            )
+            .await;
         }
     }));
+}
+
+#[cfg(feature = "sal")]
+pub(super) fn spawn_postgres_pending_timeout_sweep_loop(
+    app: AppState,
+    interval: Duration,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(interval).await;
+            pg_pending_timeout_tick(&app).await;
+        }
+    })
+}
+
+#[cfg(feature = "sal")]
+pub(super) fn spawn_postgres_offload_ttl_sweep_loop(
+    store: Arc<dyn crate::store::MemoryStore>,
+    interval: Duration,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(interval).await;
+            pg_offload_ttl_tick(store.as_ref()).await;
+        }
+    })
+}
+
+#[cfg(feature = "sal")]
+pub(super) fn spawn_postgres_transcript_lifecycle_sweep_loop(
+    store: Arc<dyn crate::store::MemoryStore>,
+    cfg: crate::config::TranscriptsConfig,
+    interval: Duration,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(interval).await;
+            pg_transcript_lifecycle_tick(store.as_ref(), &cfg).await;
+        }
+    })
+}
+
+#[cfg(feature = "sal")]
+pub(super) fn spawn_postgres_agent_quota_reset_loop(
+    store: Arc<dyn crate::store::MemoryStore>,
+    interval: Duration,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(interval).await;
+            pg_agent_quota_reset_tick(store.as_ref()).await;
+        }
+    })
 }
 
 /// v1.0.0 #2167 (S5/S6) — open a private boot connection and run the sqlite
@@ -531,7 +615,6 @@ pub fn spawn_wal_checkpoint_loop(state: Db, interval: Duration) -> JoinHandle<()
 /// this module can build the router without naming `crate::build_router`
 /// directly, and so future router-composition logic (e.g. middleware
 /// reorder, custom layers) lives in one place.
-#[must_use]
 pub fn build_router(app_state: AppState, api_key_state: ApiKeyState) -> Router {
     crate::build_router(api_key_state, app_state)
 }

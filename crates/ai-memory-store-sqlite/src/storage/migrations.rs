@@ -491,7 +491,7 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     super::schema_guard::assert_schema_not_poisoned(
         version,
         super::schema_guard::BACKEND_SQLITE,
-        &conn.path().unwrap_or("<in-memory>").to_string(),
+        conn.path().unwrap_or("<in-memory>"),
     )?;
 
     // v1.0.0 #2445 — DOWNGRADE guard, defense-in-depth behind the pre-bootstrap
@@ -502,7 +502,7 @@ pub fn migrate(conn: &Connection) -> Result<()> {
             version,
             CURRENT_SCHEMA_VERSION,
             super::schema_guard::BACKEND_SQLITE,
-            &conn.path().unwrap_or("<in-memory>").to_string(),
+            conn.path().unwrap_or("<in-memory>"),
         )?;
         // The hatch authorised this database: leave it EXACTLY as found. The
         // ladder must not run, and the bootstrap DDL must not be replayed.
@@ -554,15 +554,15 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     // the database with the longest ladder still to replay — precisely the one
     // that most needs a snapshot. Probe for durable rows so the snapshot can
     // never again be suppressed on a populated database.
-    if version > 0 || database_holds_durable_rows(conn)? {
-        if let Some(snapshot) = snapshot_before_migration(conn, version, CURRENT_SCHEMA_VERSION)? {
-            tracing::info!(
-                from_version = version,
-                to_version = CURRENT_SCHEMA_VERSION,
-                snapshot = %snapshot.display(),
-                "pre-migration database snapshot written"
-            );
-        }
+    if (version > 0 || database_holds_durable_rows(conn)?)
+        && let Some(snapshot) = snapshot_before_migration(conn, version, CURRENT_SCHEMA_VERSION)?
+    {
+        tracing::info!(
+            from_version = version,
+            to_version = CURRENT_SCHEMA_VERSION,
+            snapshot = %snapshot.display(),
+            "pre-migration database snapshot written"
+        );
     }
 
     let write_txn = super::connection::WriteTxn::begin_exclusive(conn)?;

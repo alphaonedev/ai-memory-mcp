@@ -52,22 +52,11 @@ pub struct NewSubscription<'a> {
 /// v0.6.3.1 honest-Capabilities-v2 disclosure that
 /// `approval.subscribers` was advertised but never published — the
 /// K10 Approval API HTTP+SSE handler consumes these events directly.
-///
-/// v0.7 J4 / G14 — `memory_link_invalidated` also joins so subscribers
-/// can replay the audit-edge timeline (every successful
-/// `memory_kg_invalidate` fires this event after the link's
-/// `valid_until` is set, regardless of which KG backend handled the
-/// SET).
-// v0.7.x (issue #1174 PR1 — pm-v3.1 MCP tool name sweep): the three
-// entries that ARE MCP tool names reference the canonical
-// `tool_names` consts.
-//
-
-/// deliveries. The dispatcher attempts the initial POST, then up to
-/// three retries spaced [200ms, 1s, 5s] apart. After the final retry
-/// fails the row lands in `subscription_dlq` for K7's inspector tool
-/// to surface. Exposed as a constant so tests can reason about the
-/// total wall-clock budget (≈ 6.2s + per-attempt timeout).
+/// Retry backoff schedule for webhook deliveries. The dispatcher attempts the
+/// initial POST, then up to three retries spaced [200ms, 1s, 5s] apart. After
+/// the final retry fails the row lands in `subscription_dlq` for K7's inspector
+/// tool to surface. Exposed as a constant so tests can reason about the total
+/// wall-clock budget (≈ 6.2s + per-attempt timeout).
 pub const RETRY_BACKOFFS: &[std::time::Duration] = &[
     std::time::Duration::from_millis(200),
     std::time::Duration::from_secs(1),
@@ -129,18 +118,6 @@ pub mod dlq_reason {
     /// drain deadline; recorded instead of dropped. Nothing was sent.
     pub const SHUTDOWN_UNSTARTED: &str = "shutdown_unstarted";
 }
-
-/// PERF-3 (fix campaign 2026-05-26, FX-10) — default upper bound on the
-/// number of webhook deliveries that may be in flight concurrently.
-///
-/// Pre-fix posture: every matching subscriber span on every store event
-/// spawned a fresh `std::thread::spawn` worker that opened its own
-/// SQLite connection. At 1000 subscribers this minted 1000 OS threads
-/// (~1 MB stack each = 1 GB virtual) and 1000 SQLite handles per
-/// store event, bypassing the existing Tokio runtime entirely.
-///
-/// Post-fix posture: each delivery is enqueued on a bounded
-/// [`tokio::sync::Semaphore`] (default permits = this constant) and
 
 /// One row of the `subscription_events` per-delivery audit log. K6
 /// writes one row before each network send; K7's
@@ -329,11 +306,6 @@ pub struct LinkInvalidatedEventDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_valid_until: Option<String>,
 }
-
-/// Fire an event to all matching subscribers. Each dispatch is
-/// fire-and-forget — the caller is NOT blocked on delivery. Errors are
-/// logged and counted in the DB via `failure_count`.
-///
 
 /// v0.7.0 K6 — outcome of a single attempt or full retry ladder.
 ///

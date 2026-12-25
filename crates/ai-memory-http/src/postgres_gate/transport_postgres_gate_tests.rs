@@ -658,28 +658,17 @@ fn registered_route_table_covers_every_router_registration_1410() {
 
 #[test]
 fn registered_route_not_in_postgres_allowlist_1410() {
-    // `/api/v1/share` (POST) IS a registered route per
-    // `build_router_with_timeout` (lines ~624 in `src/lib.rs`),
-    // but it is NOT in `postgres_endpoint_supported`. The pre-#1410
-    // gate emitted a fabricated 501 for unknown paths AND for this
-    // case; post-#1410 the wire surface MUST emit 501 for THIS
-    // case (route exists, postgres-unimplemented) AND 404 for the
-    // unknown case (no route at all). This test pins the "501
-    // case" half of the contract; `unknown_path_not_a_registered_route_1410`
-    // pins the "404 case" half.
+    // `#10830` (`ARCH-03`) — `/api/v1/share` (POST) is now SAL-backed on
+    // PostgreSQL (registered AND allowlisted).
     assert!(path_is_registered_route(
         &Method::POST,
         crate::handlers::routes::SHARE
     ));
-    assert!(!postgres_endpoint_supported(
+    assert!(postgres_endpoint_supported(
         &Method::POST,
         crate::handlers::routes::SHARE
     ));
-    // The route_1111 family used to be the second example of this
-    // shape; #3064 (lane L-PGP) gave every member a postgres SAL arm,
-    // so it is now registered AND allowlisted — pinned here so a
-    // future allowlist regression on that family fails loudly instead
-    // of silently re-emitting the fabricated 501.
+    // The route_1111 family is registered AND allowlisted.
     assert!(path_is_registered_route(
         &Method::POST,
         crate::handlers::routes::MEMORY_SMART_LOAD
@@ -688,7 +677,7 @@ fn registered_route_not_in_postgres_allowlist_1410() {
         &Method::POST,
         crate::handlers::routes::MEMORY_SMART_LOAD
     ));
-    // Skill surface — registered but not postgres-allowlisted.
+    // Skill surface — registered but not postgres-allowlisted (501 case).
     assert!(path_is_registered_route(
         &Method::GET,
         crate::handlers::routes::SKILL_LIST

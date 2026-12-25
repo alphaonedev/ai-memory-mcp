@@ -19,14 +19,15 @@ use anyhow::Result;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
+#[cfg(feature = "sal")]
+use super::cli_subargs::MigrateArgs;
+#[cfg(feature = "bench-cli")]
 use crate::bench_relevance;
 use crate::config::AppConfig;
 #[cfg(any(test, feature = "test-support"))]
 use crate::handlers::{ApiKeyState, AppState};
 #[cfg(feature = "sal")]
 use crate::migrate;
-#[cfg(feature = "sal")]
-use crate::migrate::MigrateArgs;
 use crate::tls;
 use crate::url_display::db_path_display;
 
@@ -127,7 +128,7 @@ pub(super) fn init_banner_hooks_and_reload(
     }
 
     // #8444 r2: the Agent Card URL is configured or daemon-derived, never from headers.
-    crate::a2a::init_card_base_url(tls_explicit, &addr);
+    crate::a2a::init_card_base_url(tls_explicit, addr);
     crate::write_events::ensure_store_notify_hooks_installed();
     tracing::info!("database: {}", db_path_display(db_path));
 
@@ -424,6 +425,7 @@ pub(super) async fn quiesce_and_drain_before_certification(
 }
 
 /// L10 (Wave-2) relevance-at-scale sub-mode of `bench`.
+#[cfg(feature = "bench-cli")]
 pub(super) fn cmd_bench_relevance(k: usize, scale: Option<usize>, json: bool) -> Result<()> {
     let k = k.max(1);
     let scales: Vec<usize> = match scale {

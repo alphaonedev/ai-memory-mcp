@@ -331,12 +331,12 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "793d95b745c5af2e5d24805de45309f6",
         "84193c7f38050ffa71a2bbf55ff58ce9",
     ]),
-    ("crates/ai-memory-mcp/src/tools/capabilities.rs", &[
+    ("crates/ai-memory-engine/src/tools/capabilities.rs", &[
         "3472e2ee655bf55c861b026f2b11640b",
         "26e1f26a92e613b094a02c8b9a7515d6",
         "3964a8494766fb3a2d701b83df3be3bd",
     ]),
-    ("crates/ai-memory-mcp/src/tools/checkpoint.rs", &[
+    ("crates/ai-memory-engine/src/tools/checkpoint.rs", &[
         "9d683df305e8d5ef90b4846ade95abe9",
         "e16ab3d1e306cff5653e96341b78de2e",
         "9d683df305e8d5ef90b4846ade95abe9",

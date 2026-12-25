@@ -359,7 +359,10 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
             if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*', a):
                 out.append(last_seg(a))          # a bare path: a handler or a state binding;
         return out                               # a state binding simply never matches a fn name
-    for p_lib in sorted(p for p in files if _src_rel(p) == 'lib.rs'):
+    for p_lib in sorted(
+        p for p in files
+        if _src_rel(p) == 'lib.rs' or p == 'crates/ai-memory-http/src/router.rs'
+    ):
         t = files[p_lib]['text']
         # 2026-10-02 (#4501, GOD ai:god-zsg): take the handler out of the call's BALANCED argument
         # list, not out of a single-line regex. The old patterns required the handler to be the last

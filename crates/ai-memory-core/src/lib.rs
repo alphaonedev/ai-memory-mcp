@@ -7,8 +7,10 @@
 #![forbid(unsafe_code)]
 // Match root `src/lib.rs` while L0 modules carry pre-existing pedantic/all
 // backlog; the later attribute re-denies `clippy::disallowed_methods` (#10176).
-#![allow(clippy::pedantic, clippy::all)]
+#![allow(clippy::pedantic)]
 #![deny(clippy::disallowed_methods)]
+// #10830 (`ARCH-06`) — narrow legacy allowances replacing blanket `clippy::all`.
+#![allow(clippy::doc_lazy_continuation, clippy::should_implement_trait)]
 
 // Shared L0 constants re-exported at the root of `ai_memory`.
 pub const SECS_PER_HOUR: i64 = 3_600;

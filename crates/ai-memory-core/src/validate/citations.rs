@@ -45,10 +45,10 @@ pub fn validate_citation(c: &Citation) -> Result<()> {
             c.accessed_at
         );
     }
-    if let Some(ref h) = c.hash {
-        if h.len() != 64 || !h.chars().all(|ch| ch.is_ascii_hexdigit()) {
-            bail!("citation.hash must be 64 hex characters (SHA-256 digest)");
-        }
+    if let Some(ref h) = c.hash
+        && (h.len() != 64 || !h.chars().all(|ch| ch.is_ascii_hexdigit()))
+    {
+        bail!("citation.hash must be 64 hex characters (SHA-256 digest)");
     }
     if let Some(ref span) = c.span {
         validate_source_span(span)?;

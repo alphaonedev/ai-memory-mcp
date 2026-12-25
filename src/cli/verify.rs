@@ -251,7 +251,7 @@ fn run_with_sweep_sql(
     out: &mut CliOutput<'_>,
     sweep_sql: &str,
 ) -> Result<i32> {
-    let json = args.format.to_ascii_lowercase() == "json";
+    let json = args.format.eq_ignore_ascii_case("json");
     let root_id = args.memory_id.as_str();
     let conn = match crate::db::open(db_path) {
         Ok(conn) => conn,

@@ -136,6 +136,7 @@ pub const FED_CREDENTIAL_RENEWED: &str = "federation.credential_renewed";
 /// emitted row's `payload_hash` is the SHA-256 over the removed
 /// rule's canonical signing bytes and `signature` is the operator's
 /// Ed25519 signature over that hash.
+pub const GOVERNANCE_CHECK: &str = "governance.check";
 pub const GOVERNANCE_RULE_REMOVED: &str = "governance.rule_removed";
 
 /// #1955 [P1][R45] — `signed_events.event_type` for the substrate

@@ -186,10 +186,7 @@ async fn pg_existing_cutoff(
     // #10106 — the prefix below the existing cutoff row, one page at a time.
     let mut resolver = LegacyCutoffResolver::new(&row, Some(vk), Some(db_id));
     let mut pages = PrefixPages::below(row.sequence);
-    while let Some(page) = pages
-        .next(&mut **tx, "mint_legacy_cutoff.cutoff_prefix")
-        .await?
-    {
+    while let Some(page) = pages.next(tx, "mint_legacy_cutoff.cutoff_prefix").await? {
         for r in &page {
             resolver.feed(r);
         }

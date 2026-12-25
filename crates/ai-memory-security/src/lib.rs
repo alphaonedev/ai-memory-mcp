@@ -14,8 +14,17 @@
 #![deny(unsafe_code)]
 // Match root `src/lib.rs` while L1 modules carry pre-existing pedantic/all
 // backlog; the later attribute re-denies `clippy::disallowed_methods` (#10176).
-#![allow(clippy::pedantic, clippy::all)]
+#![allow(clippy::pedantic)]
 #![deny(clippy::disallowed_methods)]
+// #10830 (`ARCH-06`) — narrow legacy allowances replacing blanket `clippy::all`.
+#![allow(
+    clippy::doc_lazy_continuation,
+    clippy::large_enum_variant,
+    clippy::result_large_err,
+    clippy::should_implement_trait,
+    clippy::too_many_arguments,
+    clippy::type_complexity
+)]
 
 // Shared L0 constants re-exported for L1 modules.
 pub use ai_memory_core::{
@@ -52,7 +61,7 @@ pub use ai_memory_core::retention;
 pub use ai_memory_core::sizes;
 pub use ai_memory_core::stop_signal;
 pub use ai_memory_core::toon;
-pub use ai_memory_core::url_display;
+pub mod url_display;
 pub use ai_memory_core::validate;
 pub use ai_memory_core::visibility;
 pub use ai_memory_core::write_receipt;

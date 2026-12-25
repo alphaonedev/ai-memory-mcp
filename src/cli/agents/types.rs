@@ -280,7 +280,6 @@ pub enum PendingAction {
 /// - no token channel was supplied;
 /// - the file cannot be read or (unix) has group/world-accessible permissions
 ///   without the lax-perms opt-out ([`read_api_key_token_file`]).
-
 pub(super) fn resolve_bind_api_key_token_inner(
     argv_token: Option<&str>,
     token_file: Option<&Path>,
@@ -300,10 +299,10 @@ pub(super) fn resolve_bind_api_key_token_inner(
     if let Some(path) = token_file {
         return read_api_key_token_file(path);
     }
-    if let Some(env_path) = std::env::var_os(AGENT_API_KEY_FILE_ENV) {
-        if !env_path.is_empty() {
-            return read_api_key_token_file(Path::new(&env_path));
-        }
+    if let Some(env_path) = std::env::var_os(AGENT_API_KEY_FILE_ENV)
+        && !env_path.is_empty()
+    {
+        return read_api_key_token_file(Path::new(&env_path));
     }
     anyhow::bail!(
         "bind-api-key: no api-key token — supply `--token-file <0600 path>` or set \

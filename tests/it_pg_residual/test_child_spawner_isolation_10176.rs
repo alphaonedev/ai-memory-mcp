@@ -778,13 +778,12 @@ fn table(site: Site) -> Option<&'static [Row]> {
     }
 }
 
-/// Inner-attribute silences: only the library root, where the second line
-/// re-denies the one lint the first line's group would switch off.
+/// Inner-attribute silences: only the library root's `#![deny(clippy::disallowed_methods)]`
+/// (#10830 ARCH-06 removed `#![allow(clippy::pedantic, clippy::all)]`).
 const INNER_ROWS: &[Row] = &[Row {
     path: "src/lib.rs",
-    count: 2,
-    reason: "the library-wide allow of clippy::pedantic and clippy::all (bin target is the lint gate) \
-             and the #10176 re-deny of clippy::disallowed_methods after it",
+    count: 1,
+    reason: "the #10176 explicit deny of clippy::disallowed_methods on src/lib.rs",
 }];
 
 const EXTERN_ROWS: &[Row] = &[];
@@ -2362,14 +2361,16 @@ fn the_layer_one_inputs_are_pinned_10176() {
         let pinned = explicit || by_macro;
         assert!(pinned, "#10176: {entry} has no pin in {PINS_FILE}");
     }
-    // src/lib.rs: the group allow, then the re-deny after it.
+    // src/lib.rs: no blanket `clippy::all` allow (#10830 ARCH-06), and explicit deny present.
     let lib = read_rel("src/lib.rs");
     let lines: Vec<&str> = lib.lines().map(str::trim).collect();
-    let allow = lines.iter().position(|l| *l == LIB_GROUP_ALLOW);
-    let deny = lines.iter().position(|l| *l == LIB_REDENY);
     assert!(
-        matches!((allow, deny), (Some(a), Some(d)) if a < d),
-        "#10176: src/lib.rs holds {LIB_GROUP_ALLOW} and then {LIB_REDENY}"
+        !lines.iter().any(|l| *l == LIB_GROUP_ALLOW),
+        "#10830 ARCH-06: src/lib.rs must NOT hold blanket {LIB_GROUP_ALLOW}"
+    );
+    assert!(
+        lines.iter().any(|l| *l == LIB_REDENY),
+        "#10176: src/lib.rs must hold {LIB_REDENY}"
     );
     // The toolchain the closed set of silence names was read from.
     let toolchain = read_rel("rust-toolchain.toml");

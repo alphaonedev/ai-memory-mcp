@@ -33,7 +33,7 @@ impl Drop for StrictDimGuard {
 /// search beam (52 total ≪ default ef). Models the production
 /// hazard: a huge foreign corpus crowds a small namespace out of
 /// the fixed global cutoff.
-#[allow(clippy::cast_precision_loss)]
+#[allow(clippy::cast_precision_loss, clippy::type_complexity)]
 fn starvation_fixture() -> (Vec<(String, Vec<f32>)>, Vec<String>, Vec<f32>) {
     let query = make_embedding(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     let mut entries = Vec::new();

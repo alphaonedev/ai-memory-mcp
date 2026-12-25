@@ -146,7 +146,7 @@ pub fn lookup_verifying_keys_at_with_history_and_revocations(
                     .filter(|row| row.revoked_at.is_none())
                     .collect()
             };
-        eligible.sort_by(|a, b| b.version.cmp(&a.version));
+        eligible.sort_by_key(|row| std::cmp::Reverse(row.version));
         for row in eligible {
             if let Ok(vk) = keypair::decode_public_base64(&row.pubkey_b64) {
                 push_unique(vk, &revoked_raw);

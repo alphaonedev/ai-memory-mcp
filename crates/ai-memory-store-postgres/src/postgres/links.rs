@@ -426,7 +426,7 @@ impl PostgresStore {
             PgLinkWrite::Sign(keypair) => keypair,
             PgLinkWrite::Restore(..) => None,
         };
-        self.gate_record_stop_on(&mut **tx).await?;
+        self.gate_record_stop_on(tx).await?;
         // #4210 — both endpoints in ascending id order BEFORE the gate's source
         // `FOR UPDATE` and the INSERT's FK key-share on the target.
         let ends = lock_order_4209::link_endpoint_locks(&link.source_id, &link.target_id);
@@ -442,7 +442,7 @@ impl PostgresStore {
                 _,
                 ai_memory_sal::sal_portability::link_restore_pure::LinkRestoreGates::Import,
             ) => {
-                self.validate_link_pre_create_pg(&mut **tx, ctx, link, keypair)
+                self.validate_link_pre_create_pg(tx, ctx, link, keypair)
                     .await?;
             }
             PgLinkWrite::Restore(
@@ -1018,26 +1018,6 @@ impl PostgresStore {
                 archived_at: None,
             },
         ))
-    }
-
-    /// The lineage-DAG cid of one link endpoint, or `None` when the DAG is
-    /// off (the legacy row shape) or the endpoint carries none.
-    pub(super) async fn derive_link_cid_pg(
-        &self,
-        id: &str,
-        end: &str,
-    ) -> StoreResult<Option<String>> {
-        if !ai_memory_security::config::lineage_dag_enabled() {
-            return Ok(None);
-        }
-        Ok(
-            sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| to_store_err(&format!("read {end} cid"), e))?
-                .flatten(),
-        )
     }
 }
 

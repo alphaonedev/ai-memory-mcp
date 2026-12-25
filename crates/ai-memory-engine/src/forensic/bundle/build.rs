@@ -52,17 +52,17 @@ pub fn build_files(
                 }
             }
             // Atom → source (when this id is an atom)
-            if let Some(parent_id) = atom_of_for(conn, mid)? {
-                if !expanded.contains(&parent_id) {
-                    expanded.push(parent_id.clone());
-                    // Recursively pick up sibling atoms of that
-                    // parent so the auditor sees the whole sibling
-                    // cohort, not just the one atom that was the
-                    // entry point.
-                    for atom_id in atom_ids_of_source(conn, &parent_id)? {
-                        if !expanded.contains(&atom_id) {
-                            expanded.push(atom_id);
-                        }
+            if let Some(parent_id) = atom_of_for(conn, mid)?
+                && !expanded.contains(&parent_id)
+            {
+                expanded.push(parent_id.clone());
+                // Recursively pick up sibling atoms of that
+                // parent so the auditor sees the whole sibling
+                // cohort, not just the one atom that was the
+                // entry point.
+                for atom_id in atom_ids_of_source(conn, &parent_id)? {
+                    if !expanded.contains(&atom_id) {
+                        expanded.push(atom_id);
                     }
                 }
             }

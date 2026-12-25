@@ -481,12 +481,12 @@ pub(crate) use crate::background::hnsw_boot::load_boot_index_entries;
 /// (`get_all_embeddings` + `VectorIndex::build` on the startup path):
 /// P1 measured spawn→initialize at 40 s for a 10k-vector corpus and
 /// >28 min at 100k. This loader moves the whole load+build off the
-/// startup path onto a background thread, reusing the #968
-/// double-buffer rebuild machinery: the daemon binds and answers
-/// immediately with an EMPTY index; semantic recall degrades to its
-/// keyword/FTS blend until the warmed graph swaps in (the #519
-/// proactive conflict check routes to its bounded-scan fallback for
-/// the same window via [`hnsw::VectorIndex::is_fully_searchable`]).
+/// > startup path onto a background thread, reusing the #968
+/// > double-buffer rebuild machinery: the daemon binds and answers
+/// > immediately with an EMPTY index; semantic recall degrades to its
+/// > keyword/FTS blend until the warmed graph swaps in (the #519
+/// > proactive conflict check routes to its bounded-scan fallback for
+/// > the same window via [`hnsw::VectorIndex::is_fully_searchable`]).
 ///
 /// Locking discipline: the `AppState.vector_index` outer mutex is
 /// held only for microsecond-scale steps (seed-extend, schedule,

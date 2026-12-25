@@ -50,7 +50,7 @@ use crate::cfg_test_modules;
 /// the signal to re-decide its disposition rather than inherit a stale one.
 const FUNNEL_LEDGER: &[(&str, &str, &str)] = &[
     (
-        "crates/ai-memory-mcp/src/tools/store/mod.rs",
+        "crates/ai-memory-engine/src/tools/store/mod.rs",
         "pub(crate) fn handle_store(",
         "WIRED (synchronous + deferred). The MCP stdio store path, sqlite-only \
          by construction (#1675/n24). This is the ONLY surface where Batman \
@@ -82,7 +82,7 @@ const FUNNEL_LEDGER: &[(&str, &str, &str)] = &[
          or a `memory_atomise` sweep, at their own pacing.",
     ),
     (
-        "crates/ai-memory-mcp/src/tools/capture_turn.rs",
+        "crates/ai-memory-engine/src/tools/capture_turn.rs",
         "pub fn handle_capture_turn(",
         "NOT WIRED, deliberately. L4 turn capture is a verbatim transcript line, \
          not authored prose — the #1393 transcript-classify pass is the curator \
@@ -125,7 +125,7 @@ const FUNNEL_LEDGER: &[(&str, &str, &str)] = &[
 /// in either direction.
 const CALL_SITE_LEDGER: &[(&str, &str, usize, &str)] = &[
     (
-        "crates/ai-memory-mcp/src/tools/store/mod.rs",
+        "crates/ai-memory-engine/src/tools/store/mod.rs",
         "run_auto_atomise(",
         1,
         "The MCP store funnel. ONE call for all three modes — the pre-v1.0.0 \

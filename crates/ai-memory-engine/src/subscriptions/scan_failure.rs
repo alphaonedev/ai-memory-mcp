@@ -289,16 +289,14 @@ fn settled_text(attempts: usize, error_class: &str) -> String {
 /// behind is a stale record, never a lost event.
 pub fn clear_scan_failure(db_path: &std::path::Path, row_id: i64) {
     let prefix_len = i64::try_from(DISPATCH_SCAN_FAILED_SUB_ID.len()).unwrap_or(i64::MAX);
-    let cleared = crate::db::open(db_path)
-        .map_err(anyhow::Error::from)
-        .and_then(|conn| {
-            conn.execute(
-                "DELETE FROM subscription_dlq \
+    let cleared = crate::db::open(db_path).and_then(|conn| {
+        conn.execute(
+            "DELETE FROM subscription_dlq \
                  WHERE id = ?1 AND substr(subscription_id, 1, ?2) = ?3",
-                rusqlite::params![row_id, prefix_len, DISPATCH_SCAN_FAILED_SUB_ID],
-            )
-            .map_err(anyhow::Error::from)
-        });
+            rusqlite::params![row_id, prefix_len, DISPATCH_SCAN_FAILED_SUB_ID],
+        )
+        .map_err(anyhow::Error::from)
+    });
     if let Err(e) = cleared {
         tracing::warn!(
             row_id = row_id,
@@ -327,16 +325,14 @@ pub fn settle_scan_failure(
     };
     let now = chrono::Utc::now().to_rfc3339();
     let attempts = i64::try_from(attempts).unwrap_or(i64::MAX);
-    let settled = crate::db::open(db_path)
-        .map_err(anyhow::Error::from)
-        .and_then(|conn| {
-            conn.execute(
-                "UPDATE subscription_dlq \
+    let settled = crate::db::open(db_path).and_then(|conn| {
+        conn.execute(
+            "UPDATE subscription_dlq \
                  SET retry_count = ?2, last_error = ?3, last_failed_at = ?4 WHERE id = ?1",
-                rusqlite::params![row_id, attempts, text, now],
-            )
-            .map_err(anyhow::Error::from)
-        });
+            rusqlite::params![row_id, attempts, text, now],
+        )
+        .map_err(anyhow::Error::from)
+    });
     if let Err(e) = settled {
         tracing::warn!(row_id = row_id, error = %e, "could not settle the failed-lookup DLQ row (#7498)");
     }

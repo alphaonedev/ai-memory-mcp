@@ -280,15 +280,13 @@ pub(crate) fn snapshot_before_repair(
         crate::storage::snapshot_file::seam::Point::Fill,
         &snapshot_path,
     );
-    let escaped = stage.path().to_string_lossy().replace('\'', "''");
-    conn.execute(&format!("VACUUM INTO '{escaped}'"), [])
-        .with_context(|| {
-            format!(
-                "snapshot before schema-version restamp failed; refusing to touch the stamp \
+    crate::storage::cli_queries::vacuum_into_path(conn, stage.path()).with_context(|| {
+        format!(
+            "snapshot before schema-version restamp failed; refusing to touch the stamp \
                  without a recoverable backup at {}",
-                snapshot_path.display()
-            )
-        })?;
+            snapshot_path.display()
+        )
+    })?;
     stage
         .file()
         .sync_all()
@@ -456,8 +454,8 @@ fn detector_unset_pinned_knobs() -> Vec<&'static str> {
 #[cfg(unix)]
 fn current_euid() -> u32 {
     // SAFETY: geteuid has no preconditions (UNSAFE-01).
-    let euid = unsafe { libc::geteuid() };
-    euid
+
+    unsafe { libc::geteuid() }
 }
 
 #[cfg(not(unix))]

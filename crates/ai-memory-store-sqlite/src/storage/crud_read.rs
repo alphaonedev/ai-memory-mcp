@@ -75,8 +75,7 @@ pub fn get_many(conn: &Connection, ids: &[String]) -> Result<HashMap<String, Mem
     }
     const CHUNK: usize = 500;
     for chunk in ids.chunks(CHUNK) {
-        let placeholders = std::iter::repeat("?")
-            .take(chunk.len())
+        let placeholders = std::iter::repeat_n("?", chunk.len())
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!("SELECT * FROM memories WHERE id IN ({placeholders})");
@@ -308,7 +307,6 @@ pub fn touch_many(
 /// unbounded write burst on the sqlite writer mutex (vote condition 4).
 pub use crate::models::vocab::FOLD_CHUNK_MEMORIES;
 
-#[allow(clippy::too_many_arguments)]
 /// Update a memory by ID. Returns (found, `content_changed`) so callers can
 /// re-generate embeddings when the searchable text has changed.
 /// v0.7.0 Provenance Gap 1 (issue #884) — typed optimistic-concurrency

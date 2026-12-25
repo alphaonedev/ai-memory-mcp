@@ -20,13 +20,13 @@ pub(super) fn validate_manifest_metadata(
     manifest: &ManifestFacts,
     snapshot_path: &Path,
 ) -> Result<()> {
-    if let Some(backend) = manifest.backend.as_deref() {
-        if backend != BACKEND_SQLITE {
-            anyhow::bail!(
-                "snapshot {} declares backend `{backend}`, but `restore` writes a local SQLite database. Refusing a cross-backend restore (#2444).",
-                snapshot_path.display()
-            );
-        }
+    if let Some(backend) = manifest.backend.as_deref()
+        && backend != BACKEND_SQLITE
+    {
+        anyhow::bail!(
+            "snapshot {} declares backend `{backend}`, but `restore` writes a local SQLite database. Refusing a cross-backend restore (#2444).",
+            snapshot_path.display()
+        );
     }
     if let Some(snap_version) = manifest.schema_version {
         let ours = crate::storage::migrations::current_schema_version();
@@ -64,18 +64,12 @@ pub(super) fn probe_staged_snapshot(
             snapshot_path.display()
         )
     })?;
-    let _: i64 = probe
-        .query_row(
-            crate::storage::index_coverage::SQL_TOTAL_MEMORIES,
-            [],
-            |r| r.get(0),
+    let _: i64 = crate::storage::cli_queries::count_total_memories(&probe).with_context(|| {
+        format!(
+            "snapshot {} has no `memories` table — it is not an ai-memory database. Refusing to restore it over the live corpus (#2444)",
+            snapshot_path.display()
         )
-        .with_context(|| {
-            format!(
-                "snapshot {} has no `memories` table — it is not an ai-memory database. Refusing to restore it over the live corpus (#2444)",
-                snapshot_path.display()
-            )
-        })?;
+    })?;
     let stamp = crate::storage::probe_schema_stamp(&probe).with_context(|| {
         format!(
             "cannot read the schema version of snapshot {} — refusing to restore it over the live corpus (#2445)",

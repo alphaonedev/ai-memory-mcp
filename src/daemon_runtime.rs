@@ -86,10 +86,12 @@ pub use builders::{
     build_embedder, build_llm_client, build_vector_index, spawn_vector_index_boot_load,
 };
 pub use cli_command::{Cli, Command};
+#[cfg(feature = "bench-cli")]
+pub use cli_subargs::BenchArgs;
 #[cfg(feature = "sal")]
 pub use cli_subargs::MigrateArgs;
 pub use cli_subargs::{
-    BenchArgs, CompletionsArgs, DoctorCliArgs, GovernanceAction, GovernanceCliArgs, ServeArgs,
+    CompletionsArgs, DoctorCliArgs, GovernanceAction, GovernanceCliArgs, ServeArgs,
 };
 #[cfg(test)]
 pub(crate) use constants::DEFAULT_DB;
@@ -121,9 +123,12 @@ pub fn resolve_admin_agent_ids_from_raw_for_test(
 pub(crate) use governance_hooks::{
     install_governance_pre_action_hook, install_governance_pre_write_hook,
 };
-#[cfg(feature = "sal")]
-pub use maintenance_tick_10009::pg_maintenance_tick;
 pub use maintenance_tick_10009::sqlite_gc_tick;
+#[cfg(feature = "sal")]
+pub use maintenance_tick_10009::{
+    pg_agent_quota_reset_tick, pg_maintenance_tick, pg_maintenance_tick_with_shadow_retention,
+    pg_offload_ttl_tick, pg_pending_timeout_tick, pg_transcript_lifecycle_tick,
+};
 pub use security_gates::{
     ENV_REQUIRE_TLS, allow_plaintext_nonloopback_enabled, require_tls_enabled,
 };
@@ -581,7 +586,6 @@ const fn needs_cli_sqlite_row_attest_arm(cmd: &Command) -> bool {
         | Command::Capability(_)
         | Command::Deref(_)
         | Command::Backup(_)
-        | Command::Bench(_)
         | Command::Doctor(_)
         | Command::Boot(_)
         | Command::Install(_)
@@ -618,6 +622,8 @@ const fn needs_cli_sqlite_row_attest_arm(cmd: &Command) -> bool {
         | Command::Features => false,
         #[cfg(feature = "sal")]
         Command::Migrate(_) | Command::SchemaInit(_) => false,
+        #[cfg(feature = "bench-cli")]
+        Command::Bench(_) => false,
     }
 }
 
@@ -740,7 +746,6 @@ fn command_explicit_pg_store_url(cmd: &Command) -> bool {
         | Command::ModelAttest(_)
         | Command::EpochApply(_)
         | Command::Pending(_)
-        | Command::Bench(_)
         | Command::Doctor(_)
         | Command::Boot(_)
         | Command::Install(_)
@@ -785,6 +790,8 @@ fn command_explicit_pg_store_url(cmd: &Command) -> bool {
         | Command::ReflectionOrigin(_)
         | Command::QuotaStatus(_)
         | Command::Features => None,
+        #[cfg(feature = "bench-cli")]
+        Command::Bench(_) => None,
     };
     url.is_some_and(crate::store_url::is_postgres_url)
 }
@@ -810,8 +817,10 @@ use crate::handlers::{ApiKeyState, AppState, Db};
 use crate::hnsw;
 #[cfg(test)]
 use crate::tls;
+#[cfg(all(test, feature = "bench-cli"))]
+use bench_cmd::cmd_bench;
 #[cfg(test)]
-use bench_cmd::{cmd_bench, dispatch_recover_previous_session};
+use bench_cmd::dispatch_recover_previous_session;
 #[cfg(all(test, feature = "sal-postgres"))]
 use builders::verify_audit_trail_postgres;
 #[cfg(test)]

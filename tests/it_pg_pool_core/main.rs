@@ -182,6 +182,13 @@ mod patch5_w2b_pg_10830;
 )]
 mod patch5_w2e_signed_writes_nhi_pg_10830;
 #[cfg(feature = "sal-postgres")]
+#[allow(
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines
+)]
+mod patch5_w3a_arch_hygiene_10830;
+#[cfg(feature = "sal-postgres")]
 #[allow(clippy::needless_update)]
 mod perf_1579_postgres_backfill_tsv;
 #[cfg(feature = "sal")]
@@ -311,11 +318,6 @@ mod sqlite_list_limit_clamp_1877;
 #[allow(clippy::missing_panics_doc)]
 mod sqlite_write_clock_10403;
 #[cfg(feature = "sal-postgres")]
-#[allow(
-    clippy::doc_markdown,
-    clippy::missing_panics_doc,
-    clippy::too_many_lines
-)]
 mod std2_self_protection_pg_10830;
 #[cfg(feature = "sal")]
 mod store_url_ambiguous_userinfo_6096;

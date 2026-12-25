@@ -4973,14 +4973,14 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "a thread-local RefCell of Arc<EffectivePolicy>; SecretScreenMode moved to ai_memory_core (pure L0 enum)",
     ),
     (
-        "crates/ai-memory-mcp/src/tool_sizes.rs",
+        "crates/ai-memory-engine/src/tool_sizes.rs",
         "VERBOSE_TABLE",
         "type=5b41614d",
         r#"Foreign { root: "ai_memory_core", name: "ToolSize" }"#,
         "a OnceLock cache of pure L0 ToolSize data from ai_memory_core; holds no lock after init",
     ),
     (
-        "crates/ai-memory-mcp/src/tool_sizes.rs",
+        "crates/ai-memory-engine/src/tool_sizes.rs",
         "TRIMMED_TABLE",
         "type=5b41614d",
         r#"Foreign { root: "ai_memory_core", name: "ToolSize" }"#,
@@ -7204,10 +7204,7 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "HOLD_STALLS",
     ),
     ("crates/ai-memory-federation/src/push_dlq/tests.rs", "LOCK"),
-    (
-        "crates/ai-memory-federation/src/push_dlq_cap.rs",
-        "CAP_REFUSALS",
-    ),
+    ("crates/ai-memory-sal/src/federation_dlq.rs", "CAP_REFUSALS"),
     ("crates/ai-memory-federation/src/signing.rs", "M"),
     (
         "crates/ai-memory-federation/src/sync/fanout_control.rs",
@@ -7298,21 +7295,21 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "MCP_EMBED_SKIP_AMORT",
     ),
     (
-        "crates/ai-memory-mcp/src/governance_gates.rs",
+        "crates/ai-memory-engine/src/governance_gates.rs",
         "PRE_EVENT_ENFORCE_GATE",
     ),
     (
-        "crates/ai-memory-mcp/src/lib.rs",
+        "crates/ai-memory-engine/src/lib.rs",
         "SHARED_PERMISSION_RULES_GUARD",
     ),
-    ("crates/ai-memory-mcp/src/registry_wire.rs", "CACHE"),
+    ("crates/ai-memory-engine/src/registry_wire.rs", "CACHE"),
     (
         "crates/ai-memory-mcp/src/signal_hooks.rs",
         "PRE_SIGNAL_SEND_GATE",
     ),
-    ("crates/ai-memory-mcp/src/tools/capture_turn.rs", "LOCK"),
-    ("crates/ai-memory-mcp/src/tools/recall_tests.rs", "M"),
-    ("crates/ai-memory-mcp/src/tools/rule_list.rs", "ENV_LOCK"),
+    ("crates/ai-memory-engine/src/tools/capture_turn.rs", "LOCK"),
+    ("crates/ai-memory-engine/src/tools/recall_tests.rs", "M"),
+    ("crates/ai-memory-engine/src/tools/rule_list.rs", "ENV_LOCK"),
     (
         "crates/ai-memory-engine/src/portability/import.rs",
         "IMPORT_TRACE_GUARD",

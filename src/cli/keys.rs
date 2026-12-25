@@ -309,10 +309,10 @@ fn run_init(
             "  {:<17} {word:<18} {reason}",
             step.role.label()
         )?;
-        if matches!(step.action, Action::CannotMint) {
-            if let Some(cmd) = &after.role(step.role).mint_command {
-                writeln!(out.stdout, "  {:<17} fix: {cmd}", "")?;
-            }
+        if matches!(step.action, Action::CannotMint)
+            && let Some(cmd) = &after.role(step.role).mint_command
+        {
+            writeln!(out.stdout, "  {:<17} fix: {cmd}", "")?;
         }
     }
     print_lists(&after, out)
@@ -498,13 +498,13 @@ pub(crate) fn inventory(
     // registered ids — never re-derive the identity here.
     let signer = crate::identity::resolve_agent_id(caller_agent_id, None)?;
     let url = crate::store_url::resolve_store_url(url)?;
-    if let Some(url) = &url {
-        if crate::store_url::is_postgres_url(url) {
-            #[cfg(feature = "sal-postgres")]
-            return postgres(url, dir, delete, include_public_only, &signer);
-            #[cfg(not(feature = "sal-postgres"))]
-            bail!("PostgreSQL key registry requires the sal-postgres feature");
-        }
+    if let Some(url) = &url
+        && crate::store_url::is_postgres_url(url)
+    {
+        #[cfg(feature = "sal-postgres")]
+        return postgres(url, dir, delete, include_public_only, &signer);
+        #[cfg(not(feature = "sal-postgres"))]
+        bail!("PostgreSQL key registry requires the sal-postgres feature");
     }
     let db = match url.as_deref() {
         None => db,
@@ -575,14 +575,7 @@ fn sqlite(
             );
         }
     }
-    let metadata = {
-        let mut statement = conn.prepare("SELECT metadata FROM memories WHERE namespace = ?1")?;
-        statement
-            .query_map([crate::models::AGENTS_NAMESPACE], |row| {
-                row.get::<_, String>(0)
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-    };
+    let metadata = crate::storage::cli_queries::list_registered_agent_metadata(&conn)?;
     let mut ids = key_inventory::registered_ids(metadata)?;
     ids.insert(signer.to_owned());
     let result = key_inventory::inspect(dir, &ids, delete, include_public_only);

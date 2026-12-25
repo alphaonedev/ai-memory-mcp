@@ -14,6 +14,7 @@ use tokio::sync::Mutex;
 
 use crate::db;
 
+mod arch_parity;
 mod archive_migrate_9946;
 mod coordination;
 mod crud;

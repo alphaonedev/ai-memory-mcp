@@ -63,7 +63,7 @@ fn rebuild_async_does_not_block_search_968() {
     });
     // Wait for both to finish. The rebuild thread may take seconds;
     // the search thread must NOT.
-    let _ = search_handle.join().expect("search thread panicked");
+    search_handle.join().expect("search thread panicked");
     let search_elapsed = search_start.elapsed();
     // The 50-search loop with a 2k-entry index should complete in
     // tens of ms. We use a 5-second budget — wide enough to

@@ -32,30 +32,29 @@ async fn federated_namespace_meta_bind(
     standard_id: &str,
     parent: Option<&str>,
 ) -> Result<(), crate::store::StoreError> {
-    #[cfg(feature = "sal-postgres")]
-    if let Some(pg) = app
+    let bypass = crate::federation::peer_attestation::trust_body_agent_id_bypass();
+    let actor_for = |owner: Option<&str>| {
+        crate::federation::ns_meta_ancestor_gate::federated_bind_actor(
+            peer_header,
+            sender_agent_id,
+            owner,
+            attest_cfg,
+            bypass,
+        )
+    };
+    match app
         .store
-        .as_any()
-        .downcast_ref::<crate::store::postgres::PostgresStore>()
+        .set_namespace_standard_federated(&actor_for, namespace, standard_id, parent)
+        .await
     {
-        let bypass = crate::federation::peer_attestation::trust_body_agent_id_bypass();
-        let actor_for = |owner: Option<&str>| {
-            crate::federation::ns_meta_ancestor_gate::federated_bind_actor(
-                peer_header,
-                sender_agent_id,
-                owner,
-                attest_cfg,
-                bypass,
-            )
-        };
-        return pg
-            .set_namespace_standard_federated(&actor_for, namespace, standard_id, parent)
-            .await;
+        Err(crate::store::StoreError::UnsupportedCapability { .. }) => {
+            Err(crate::store::set_refusal_to_store_err(
+                crate::ns_standard_ancestor::SetRefusal::Unverifiable,
+                namespace,
+            ))
+        }
+        other => other,
     }
-    Err(crate::store::set_refusal_to_store_err(
-        crate::ns_standard_ancestor::SetRefusal::Unverifiable,
-        namespace,
-    ))
 }
 
 /// #2479 / #3075 — postgres READER for the severed-out-of-scope-parent WARN.

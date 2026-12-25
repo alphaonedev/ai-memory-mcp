@@ -807,7 +807,7 @@ impl PostgresStore {
                 // namespace)` would otherwise be refused on a direct write.
                 // Load the archived row shaped as a `Memory` and fire the hook
                 // BEFORE the INSERT lands.
-                let candidate = Self::load_archived_as_memory_pg(&mut *tx, id).await?;
+                let candidate = Self::load_archived_as_memory_pg(&mut tx, id).await?;
                 // #3124 — an UNSTAMPED row the owner probe above already admitted
                 // (and reported) is not re-decided here: re-running the policy would
                 // WARN + count the same restore twice. Every other row is re-checked

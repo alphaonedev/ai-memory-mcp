@@ -164,24 +164,10 @@ impl PostgresStore {
     /// single-node acyclicity invariant, whereas refusing merely reduces
     /// function (North Star: degrade, never corrupt). The walk is purely
     /// STRUCTURAL (follows edge ids, never re-compares `created_at`).
-    pub(super) async fn lineage_would_close_cycle_pg(
-        &self,
-        source_id: &str,
-        target_id: &str,
-    ) -> bool {
-        let Ok(mut conn) = self.pool.acquire().await else {
-            tracing::warn!(
-                "lineage cycle-check acquire failed; refusing edge {source_id} -> {target_id}"
-            );
-            return true;
-        };
-        Self::lineage_would_close_cycle_pg_on(&mut conn, source_id, target_id).await
-    }
-
-    /// Transaction-bound twin of [`Self::lineage_would_close_cycle_pg`]
-    /// (`DATA-P0-3` / `#10830`): runs the cycle walk on the caller's held
-    /// connection `&mut *conn` so `validate_link_pre_create_pg` never borrows
-    /// a second connection from `self.pool` while holding a transaction.
+    /// Transaction-bound lineage cycle check (`DATA-P0-3` / `#10830`): runs
+    /// the cycle walk on the caller's held connection `&mut *conn` so
+    /// `validate_link_pre_create_pg` never borrows a second connection from
+    /// `self.pool` while holding a transaction.
     pub(super) async fn lineage_would_close_cycle_pg_on(
         conn: &mut sqlx::PgConnection,
         source_id: &str,
@@ -704,10 +690,6 @@ impl PostgresStore {
         .await
         .map_err(|e| super::to_store_err("pg_row_attestations_armed", e))?;
         Ok(armed.is_some_and(|(b,)| b))
-    }
-
-    pub(super) async fn pg_row_attestations_armed(&self) -> StoreResult<bool> {
-        self.pg_row_attestations_armed_on(&self.pool).await
     }
 
     /// #10141 — Read `agent_lineage` rows on the supplied executor (allows
