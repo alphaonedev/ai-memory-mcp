@@ -12,11 +12,7 @@
 //! - `S3-P2-4` (PG `reflect` fail-closed on unsigned `reflects_on` under strict
 //!   attestation + PG `SignableLinkV2` CID commitment & tamper rejection)
 
-#![cfg(feature = "sal-postgres")]
-
-#[path = "common/mod.rs"]
-#[allow(unused_imports)]
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::Duration;

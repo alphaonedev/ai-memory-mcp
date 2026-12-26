@@ -173,6 +173,13 @@ mod ordering_determinism_2602_2615_pg;
     clippy::missing_panics_doc,
     clippy::too_many_lines
 )]
+mod p5_w3c_pg_live_10830;
+#[cfg(feature = "sal-postgres")]
+#[allow(
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines
+)]
 mod patch5_w2b_pg_10830;
 #[cfg(feature = "sal-postgres")]
 #[allow(
