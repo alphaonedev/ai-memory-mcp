@@ -483,6 +483,7 @@ mod tests {
             prev_hash: vec![0x00; 32],
             sequence: 7,
             cause_hash: None,
+            key_id: None,
         };
         let dto = SignedEventDto::from(&ev);
         let json = serde_json::to_string(&dto).unwrap();

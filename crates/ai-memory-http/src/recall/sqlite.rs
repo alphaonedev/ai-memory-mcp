@@ -105,23 +105,27 @@ pub(super) async fn execute_sqlite_recall(
         _ => None,
     };
 
-    // Stage (a) — HNSW search OUTSIDE the DB lock. The vector_index
-    // mutex is its own lock and does not touch the DB connection,
-    // so taking + releasing it here costs nothing in DB-mutex
-    // contention. `idx.search()` reads the immutable active graph
-    // and returns owned `Vec<VectorHit>`; the guard drops at the
-    // end of this scope so the next recall's search can overlap.
+    // Stage (a) — HNSW search OUTSIDE the DB lock using a parallel-read
+    // `RwLock` guard (`#10830` `PERF-P1-4`) on the blocking pool so concurrent
+    // recalls overlap their CPU-bound ANN walks without blocking Tokio workers.
     let precomputed_hits: Option<Vec<crate::hnsw::VectorHit>> = if let Some(ref qe) = query_emb {
-        let vi_guard = app.vector_index.lock().await;
-        let hits = if let Some(idx) = vi_guard.as_ref() {
-            let ann_limit = (limit * 5).max(50);
-            idx.search(qe, ann_limit, ns_allowlist.as_deref())
-        } else {
-            // No HNSW index → empty hit slice. `semantic_phase`
-            // skips the per-hit loop on an empty slice and falls
-            // through to the linear-scan branch under the lock
-            // (preserving pre-fix behaviour for the no-HNSW path).
-            Vec::new()
+        let vi_guard = std::sync::Arc::clone(&app.vector_index).read_owned().await;
+        let qe_owned = qe.clone();
+        let ann_limit = (limit * 5).max(50);
+        let hits = match tokio::task::spawn_blocking(move || {
+            vi_guard.as_ref().map_or_else(Vec::new, |idx| {
+                idx.search(&qe_owned, ann_limit, ns_allowlist.as_deref())
+            })
+        })
+        .await
+        {
+            Ok(h) => h,
+            Err(e) => {
+                tracing::warn!(
+                    "recall (sqlite): HNSW search worker failed (falling back to linear scan): {e}"
+                );
+                Vec::new()
+            }
         };
         Some(hits)
     } else {
@@ -340,58 +344,95 @@ pub(super) async fn execute_sqlite_recall(
             // into `recall_observations` and `swarm_guard` (parity with
             // Postgres HTTP, MCP, and CLI so filtered-out rows never inflate
             // access ladders or trip swarm circuit breakers).
+            // `#10830` (`PERF-P1-4`): when the bounded async batcher queue is
+            // wired (live daemon), enqueue `recall_observations` non-blockingly
+            // and only touch SQLite if `swarm_guard` trips. Bare test scaffolds
+            // with `recall_obs_queue: None` fall back to synchronous `db_op`.
             {
-                #[allow(clippy::cast_possible_wrap)]
-                let recorded: Vec<(String, i64, f64)> = r
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (m, s))| (m.id.clone(), (i + 1) as i64, *s))
-                    .collect();
-                let recall_id_w = recall_id.clone();
-                let agent_for_ledger = ledger_reader.map(str::to_string);
-                let ns_for_ledger = namespace.map(str::to_string);
-                if let Err(e) = db_op(app.db.clone(), move |guard| {
-                    if crate::observations::table_exists(&guard.0) {
-                        let candidates: Vec<crate::observations::Candidate<'_>> = recorded
-                            .iter()
-                            .map(|(id, rank, score)| crate::observations::Candidate {
-                                memory_id: id.as_str(),
-                                retriever: mode,
-                                rank: *rank,
-                                score: *score,
-                            })
-                            .collect();
-                        if let Err(e) = crate::observations::record_recall_with_identity(
-                            &guard.0,
-                            &recall_id_w,
-                            &candidates,
-                            agent_for_ledger.as_deref(),
-                            ns_for_ledger.as_deref(),
-                        ) {
-                            tracing::warn!(
-                                "recall (sqlite-http): record_recall failed (non-fatal): {e}"
-                            );
-                        }
-                        let sg = crate::swarm_guard::global_guard();
-                        let ns_fallback = ns_for_ledger.as_deref().unwrap_or("default");
-                        for (id, _, _) in &recorded {
-                            if let Some(snap) =
-                                sg.record_recall(ns_fallback, id, agent_for_ledger.as_deref(), 1)
-                            {
+                let sg = crate::swarm_guard::global_guard();
+                let ns_fallback = namespace.unwrap_or("default");
+                let mut trips: Vec<crate::swarm_guard::TripSnapshot> = Vec::new();
+                for (m, _) in &r {
+                    if let Some(snap) = sg.record_recall(ns_fallback, &m.id, ledger_reader, 1) {
+                        trips.push(snap);
+                    }
+                }
+                if let Some(ref queue) = app.recall_obs_queue {
+                    #[allow(clippy::cast_possible_wrap)]
+                    let candidates: Vec<(String, String, i64, f64)> = r
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (m, s))| (m.id.clone(), mode.to_string(), (i + 1) as i64, *s))
+                        .collect();
+                    let _ = queue.try_enqueue(crate::recall_obs_batcher::RecallObsRecord {
+                        recall_id: recall_id.clone(),
+                        candidates,
+                        agent_id: ledger_reader.map(str::to_string),
+                        namespace: namespace.map(str::to_string),
+                    });
+                    if !trips.is_empty()
+                        && let Err(e) = db_op(app.db.clone(), move |guard| {
+                            for snap in &trips {
                                 crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(
-                                    &guard.0, &snap,
+                                    &guard.0, snap,
+                                );
+                            }
+                        })
+                        .await
+                    {
+                        tracing::warn!(
+                            target: crate::handlers::transport::DB_OP_TRACE_TARGET,
+                            error = %e,
+                            "recall (sqlite-http): swarm_guard trip audit could not be dispatched"
+                        );
+                    }
+                } else {
+                    #[allow(clippy::cast_possible_wrap)]
+                    let recorded: Vec<(String, i64, f64)> = r
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (m, s))| (m.id.clone(), (i + 1) as i64, *s))
+                        .collect();
+                    let recall_id_w = recall_id.clone();
+                    let agent_for_ledger = ledger_reader.map(str::to_string);
+                    let ns_for_ledger = namespace.map(str::to_string);
+                    if let Err(e) = db_op(app.db.clone(), move |guard| {
+                        if crate::observations::table_exists(&guard.0) {
+                            let candidates: Vec<crate::observations::Candidate<'_>> = recorded
+                                .iter()
+                                .map(|(id, rank, score)| crate::observations::Candidate {
+                                    memory_id: id.as_str(),
+                                    retriever: mode,
+                                    rank: *rank,
+                                    score: *score,
+                                })
+                                .collect();
+                            if let Err(e) = crate::observations::record_recall_with_identity(
+                                &guard.0,
+                                &recall_id_w,
+                                &candidates,
+                                agent_for_ledger.as_deref(),
+                                ns_for_ledger.as_deref(),
+                            ) {
+                                tracing::warn!(
+                                    "recall (sqlite-http): record_recall failed (non-fatal): {e}"
+                                );
+                            }
+                            for snap in &trips {
+                                crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(
+                                    &guard.0, snap,
                                 );
                             }
                         }
+                    })
+                    .await
+                    {
+                        tracing::warn!(
+                            target: crate::handlers::transport::DB_OP_TRACE_TARGET,
+                            error = %e,
+                            "recall (sqlite-http): observation-ledger write could not be dispatched"
+                        );
                     }
-                })
-                .await
-                {
-                    tracing::warn!(
-                        target: crate::handlers::transport::DB_OP_TRACE_TARGET,
-                        error = %e,
-                        "recall (sqlite-http): observation-ledger write could not be dispatched"
-                    );
                 }
             }
             // Stage (d) — verbose-provenance decoration. The

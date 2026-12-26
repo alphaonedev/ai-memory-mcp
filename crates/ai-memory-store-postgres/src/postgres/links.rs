@@ -10,19 +10,25 @@ impl PostgresStore {
     /// (`valid_from`, `valid_until`, `observed_by`, `attest_level`)
     /// the `memory_get_links` MCP tool's docstring promises.
     ///
-    /// Returns every link row where `id` is either source OR target,
-    /// projecting the full row shape so the read path matches the
-    /// SQLite contract byte-for-byte.
+    /// Returns up to [`ai_memory_core::models::vocab::GET_LINKS_MAX_LIMIT`]
+    /// link rows where `id` is either source OR target, ordered most-recent
+    /// first (`created_at DESC`) and projecting the full row shape so the read
+    /// path matches [`Self::get_links_for_anchor_inner`] and SQLite
+    /// `db::get_links` byte-for-byte.
     pub async fn get_links(&self, id: &str) -> StoreResult<Vec<MemoryLink>> {
+        let limit =
+            i64::try_from(ai_memory_core::models::vocab::GET_LINKS_MAX_LIMIT).unwrap_or(1_000);
         let rows = sqlx::query(
             "SELECT source_id, target_id, relation, created_at,
                     valid_from, valid_until, observed_by,
                     COALESCE(attest_level, 'unsigned') AS attest_level
              FROM memory_links
              WHERE source_id = $1 OR target_id = $1
-             ORDER BY source_id, target_id, relation",
+             ORDER BY created_at DESC
+             LIMIT $2",
         )
         .bind(id)
+        .bind(limit)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| to_store_err("get_links", e))?;

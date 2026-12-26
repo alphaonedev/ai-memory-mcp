@@ -344,6 +344,68 @@ impl PostgresStore {
         Ok(true)
     }
 
+    /// `#10830` (`SEC-P1-5` + `PERF-P1-1`) — read-plane freeze gate riding the
+    /// `#3276` single-flight TTL refresh; lock-free atomic load on the hot path.
+    pub(super) async fn gate_read_freeze(&self) -> StoreResult<()> {
+        self.refresh_record_stop_if_stale().await;
+        ai_memory_sal::record_stop::gate_read_flag(&self.record_stop)
+    }
+
+    /// `#10830` (`SEC-P1-4`) — append a signed `swarm.circuit_breaker.tripped`
+    /// audit event to PostgreSQL `signed_events` and, when
+    /// `snap.auto_record_stop` is armed, engage PostgreSQL `record_stop`.
+    pub(super) async fn emit_swarm_guard_trip_pg(
+        &self,
+        snap: &ai_memory_security::swarm_guard::TripSnapshot,
+    ) -> StoreResult<()> {
+        let bytes =
+            ai_memory_security::swarm_guard::trip_audit_payload_bytes(snap).map_err(|e| {
+                StoreError::BackendUnavailable {
+                    backend: "postgres".to_string(),
+                    sqlstate: None,
+                    detail: format!("swarm_guard payload: {e}"),
+                }
+            })?;
+        let now = chrono::Utc::now();
+        let event = ai_memory_security::signed_events::with_daemon_signature(
+            ai_memory_security::signed_events::payload_hash(&bytes),
+            ai_memory_security::swarm_guard::SWARM_GUARD_ACTOR_ID.to_string(),
+            ai_memory_security::signed_events::event_types::SWARM_CIRCUIT_BREAKER_TRIPPED
+                .to_string(),
+            now.to_rfc3339(),
+            None,
+        );
+        pg_append_signed_event_with_chain(
+            &self.pool,
+            PgSignedEventInsert {
+                id: event.id.as_str(),
+                agent_id: event.agent_id.as_str(),
+                event_type: event.event_type.as_str(),
+                payload_hash: event.payload_hash.as_slice(),
+                signature: event.signature.as_deref(),
+                attest_level: event.attest_level.as_str(),
+                timestamp: now,
+                cause_hash: None,
+            },
+        )
+        .await
+        .map_err(|e| StoreError::BackendUnavailable {
+            backend: "postgres".to_string(),
+            sqlstate: None,
+            detail: e.to_string(),
+        })?;
+        if snap.auto_record_stop {
+            let _ = self
+                .pg_actuate_record_stop(
+                    true,
+                    ai_memory_security::swarm_guard::SWARM_GUARD_ACTOR_ID,
+                    ai_memory_sal::record_stop::SCOPE_RECORD_PLANE,
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
     /// #1955 R45 — engage/release the record-stop on postgres.
     pub(super) async fn record_stop_inner(
         &self,
@@ -406,7 +468,20 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err(ai_memory_core::OP_CLEAR_NAMESPACE_STANDARD, e))?
             .rows_affected();
-        tx.commit()
+        let anchor = if rows_affected > 0 {
+            // #10830 (`S3-P1-2`) — atomic in-tx `namespace_meta.standard_cleared` audit row.
+            lease_audit_7098::append_op_audit_in_tx(
+                &mut tx,
+                ai_memory_security::signed_events::event_types::NAMESPACE_STANDARD_CLEARED,
+                ctx.effective_principal(),
+                &[namespace],
+            )
+            .await
+            .map_err(|e| to_store_err("clear_namespace_standard audit", e))?
+        } else {
+            ai_memory_security::governance::audit::PendingAuditAnchor::none()
+        };
+        pg_commit_and_emit(tx, anchor)
             .await
             .map_err(|e| to_store_err("clear_namespace_standard commit", e))?;
         Ok(rows_affected > 0)

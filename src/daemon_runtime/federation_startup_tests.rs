@@ -507,6 +507,9 @@ async fn test_run_dispatch_get_command() {
 async fn test_run_dispatch_verify_signed_events_chain_command() {
     let _g = no_config_env();
     let env = TestEnv::fresh();
+    // #10830 (SRE-P1-1) — verify-signed-events-chain opens read-only and refuses
+    // a missing database file; initialize the empty DB first.
+    let _init = crate::db::open(&env.db_path).expect("init empty db");
     let cfg = AppConfig::default();
     let cli = Cli::try_parse_from([
         "ai-memory",

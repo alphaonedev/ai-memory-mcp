@@ -113,6 +113,9 @@ pub fn validate_source_uri(s: &str) -> Result<()> {
             if payload.trim().is_empty() {
                 bail!("source URI scheme '{prefix}' has empty payload");
             }
+            // STD2-P1-5 (#10830) — screen `source_uri` (and `citations[].uri`,
+            // which delegates here) for embedded credentials under Refuse mode.
+            super::screen::screen_for_caller(trimmed).map_err(|r| anyhow::anyhow!("{r}"))?;
             Ok(())
         }
         None => bail!(

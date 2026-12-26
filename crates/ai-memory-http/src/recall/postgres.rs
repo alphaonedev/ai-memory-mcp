@@ -292,7 +292,14 @@ pub(super) async fn execute_postgres_recall(
                     .enumerate()
                     .map(|(i, (m, s))| (m.id.clone(), mode.to_string(), (i + 1) as i64, *s))
                     .collect();
-                if let Err(e) = app
+                if let Some(ref queue) = app.recall_obs_queue {
+                    let _ = queue.try_enqueue(crate::recall_obs_batcher::RecallObsRecord {
+                        recall_id: recall_id.clone(),
+                        candidates,
+                        agent_id: ledger_reader.map(str::to_string),
+                        namespace: namespace.map(str::to_string),
+                    });
+                } else if let Err(e) = app
                     .store
                     .record_recall_observation(&recall_id, &candidates, ledger_reader, namespace)
                     .await
@@ -307,7 +314,10 @@ pub(super) async fn execute_postgres_recall(
                     let tok = crate::swarm_guard::estimate_tokens(m.title.len() + m.content.len());
                     if let Some(snap) = sg.record_recall(&m.namespace, &m.id, caller_principal, tok)
                     {
-                        crate::swarm_guard::emit_trip_audit_pg(&snap);
+                        crate::handlers::create::sqlite_stages::emit_swarm_guard_trip_audit(
+                            app, snap,
+                        )
+                        .await;
                     }
                 }
             }

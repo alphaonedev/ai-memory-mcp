@@ -95,7 +95,7 @@ pub fn handle_skill_register_as(
     // -----------------------------------------------------------------------
     // Input: folder_path or inline_skill
     // -----------------------------------------------------------------------
-    let (skill_md_text, resource_files): (String, Vec<(String, String, Vec<u8>)>) =
+    let (skill_md_text, mut resource_files): (String, Vec<(String, String, Vec<u8>)>) =
         if let Some(folder_str) = params["folder_path"].as_str() {
             // #1923 (HIGH, CWE-22/CWE-59) — `folder_path` is fully caller-
             // controlled and this handler is in the unprivileged `Other`
@@ -154,7 +154,7 @@ pub fn handle_skill_register_as(
     // -----------------------------------------------------------------------
     // Parse + validate SKILL.md
     // -----------------------------------------------------------------------
-    let manifest = skill_md::parse(&skill_md_text).map_err(refusal)?;
+    let mut manifest = skill_md::parse(&skill_md_text).map_err(refusal)?;
 
     // v0.9.0 §11.5 B7-SKILL (#1865) — accept + VALIDATE `parameters_schema`
     // at REGISTER time. FAIL CLOSED here (before any DB write below): skill
@@ -201,6 +201,62 @@ pub fn handle_skill_register_as(
         && let Value::Object(ref mut map) = metadata
     {
         map.insert(field_names::PARAMETERS_SCHEMA.to_string(), schema.clone());
+    }
+    // STD2-P1-6 (#10830) — screen all caller-supplied skill fields (metadata,
+    // frontmatter text, markdown body, and resource payloads) BEFORE digest
+    // computation and signing so Refuse rejects credentials and Redact persists
+    // + signs the redacted bytes with an intact digest.
+    crate::secret_screen::screen_text_field_for_caller(&mut manifest.name)
+        .map_err(|r| refusal(r.to_string()))?;
+    crate::secret_screen::screen_text_field_for_caller(&mut manifest.description)
+        .map_err(|r| refusal(r.to_string()))?;
+    if let Some(ref mut lic) = manifest.license {
+        crate::secret_screen::screen_text_field_for_caller(lic)
+            .map_err(|r| refusal(r.to_string()))?;
+    }
+    if let Some(ref mut compat) = manifest.compatibility {
+        crate::secret_screen::screen_text_field_for_caller(compat)
+            .map_err(|r| refusal(r.to_string()))?;
+    }
+    for tool in &mut manifest.allowed_tools {
+        crate::secret_screen::screen_text_field_for_caller(tool)
+            .map_err(|r| refusal(r.to_string()))?;
+    }
+    crate::secret_screen::screen_text_field_for_caller(&mut manifest.body)
+        .map_err(|r| refusal(r.to_string()))?;
+    crate::secret_screen::screen_json_field_for_caller(&mut metadata)
+        .map_err(|r| refusal(r.to_string()))?;
+    for (rel_path, _, content) in &mut resource_files {
+        let screening_active =
+            crate::secret_screen::screen_mode() != crate::secret_screen::SecretScreenMode::Off;
+        if screening_active
+            && let crate::secret_screen::ScreenOutcome::Hit { kinds, .. } =
+                crate::secret_screen::screen(rel_path)
+        {
+            return Err(refusal(
+                crate::secret_screen::SecretRefusal { kinds }.to_string(),
+            ));
+        }
+        if let Ok(text) = std::str::from_utf8(content) {
+            let mut owned = text.to_string();
+            crate::secret_screen::screen_text_field_for_caller(&mut owned)
+                .map_err(|r| refusal(r.to_string()))?;
+            if owned.as_bytes() != content.as_slice() {
+                *content = owned.into_bytes();
+            }
+        } else if screening_active {
+            // Non-UTF-8 binary resources cannot be losslessly redacted in place:
+            // fail closed under BOTH Refuse and Redact modes when a credential
+            // pattern is detected in the lossy view.
+            let lossy = String::from_utf8_lossy(content);
+            if let crate::secret_screen::ScreenOutcome::Hit { kinds, .. } =
+                crate::secret_screen::screen(&lossy)
+            {
+                return Err(refusal(
+                    crate::secret_screen::SecretRefusal { kinds }.to_string(),
+                ));
+            }
+        }
     }
     // #8832 (code MEDIUM 2; 3-agent vote (71472661) B 3-0, B-8) — a key in
     // the substrate-reserved `_` namespace is never accepted from the caller,

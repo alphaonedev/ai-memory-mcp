@@ -172,45 +172,90 @@ impl PostgresStore {
     /// concurrently with `recall_observation_insert`.
     pub async fn recall_observation_gc(&self, ttl_days: i64) -> StoreResult<usize> {
         let cutoff = chrono::Utc::now() - chrono::Duration::days(ttl_days.max(1));
-        self.recall_observation_prune_guarded(cutoff).await
+        self.recall_observation_prune_guarded(cutoff, Self::RECALL_OBSERVATION_PRUNE_CHUNK_LIMIT)
+            .await
     }
 
-    /// v0.9.0 P0-1 (#1869) — folded-guarded ledger prune shared by the
-    /// inherent + trait `recall_observation_gc` twins. Folded rows
-    /// prune silently; unfolded rows older than the same cutoff are
-    /// ALSO pruned (age-capped safety valve — a dead fold loop or a
-    /// third-party no-op SAL fold must not grow the table forever) but
-    /// each such sweep WARNs, because their access signal (TTL
-    /// extensions / promotion / priority) is discarded. Mirrors
+    /// Maximum rows deleted per chunk in [`Self::recall_observation_prune_guarded`]
+    /// (`#10830` `PERF-P1-5`), bounding per-statement lock duration and WAL spikes.
+    pub const RECALL_OBSERVATION_PRUNE_CHUNK_LIMIT: i64 = 5_000;
+
+    /// v0.9.0 P0-1 (#1869) + PERF-P1-5 (#10830) — folded-guarded ledger prune
+    /// shared by the inherent + trait `recall_observation_gc` twins. Deletes in
+    /// bounded `ctid` chunks (`chunk_limit`, clamped to `>= 1`; production callers
+    /// pass [`Self::RECALL_OBSERVATION_PRUNE_CHUNK_LIMIT`]) so multi-week runs
+    /// never hold long table-wide delete locks or bloat WAL spikes. Folded rows
+    /// prune silently; unfolded rows older than the same cutoff are ALSO pruned
+    /// (age-capped safety valve) with a WARN. Mirrors
     /// [`crate::observations::gc::prune_before`].
-    pub(super) async fn recall_observation_prune_guarded(
+    pub async fn recall_observation_prune_guarded(
         &self,
         cutoff: chrono::DateTime<Utc>,
+        chunk_limit: i64,
     ) -> StoreResult<usize> {
-        let folded =
-            sqlx::query("DELETE FROM recall_observations WHERE observed_at < $1 AND folded")
-                .bind(cutoff)
-                .execute(&self.pool)
-                .await
-                .map_err(|e| to_store_err("recall_observation_gc (folded)", e))?
-                .rows_affected();
-        let unfolded =
-            sqlx::query("DELETE FROM recall_observations WHERE observed_at < $1 AND NOT folded")
-                .bind(cutoff)
-                .execute(&self.pool)
-                .await
-                .map_err(|e| to_store_err("recall_observation_gc (unfolded valve)", e))?
-                .rows_affected();
-        if unfolded > 0 {
-            tracing::warn!(
-                target: TRACE_TARGET,
-                "recall_observations pruner deleted {unfolded} UNFOLDED row(s) older than \
-                 the ledger TTL — their access signal is lost. The fold loop appears dead \
-                 or unwired; check AI_MEMORY_ACCESS_FOLD_INTERVAL_SECS and the daemon's \
-                 postgres fold loop."
-            );
+        let limit = chunk_limit.max(1);
+        let mut folded: u64 = 0;
+        loop {
+            let deleted = sqlx::query(
+                "DELETE FROM recall_observations \
+                 WHERE ctid IN ( \
+                     SELECT ctid FROM recall_observations \
+                     WHERE observed_at < $1 AND folded \
+                     LIMIT $2 \
+                 )",
+            )
+            .bind(cutoff)
+            .bind(limit)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| to_store_err("recall_observation_gc (folded)", e))?
+            .rows_affected();
+            if deleted == 0 {
+                break;
+            }
+            folded = folded.saturating_add(deleted);
+            tokio::task::yield_now().await;
         }
-        Ok(usize::try_from(folded + unfolded).unwrap_or(0))
+        let warn_unfolded = |count: u64| {
+            if count > 0 {
+                tracing::warn!(
+                    target: TRACE_TARGET,
+                    "recall_observations pruner deleted {count} UNFOLDED row(s) older than \
+                     the ledger TTL — their access signal is lost. The fold loop appears dead \
+                     or unwired; check AI_MEMORY_ACCESS_FOLD_INTERVAL_SECS and the daemon's \
+                     postgres fold loop."
+                );
+            }
+        };
+        let mut unfolded: u64 = 0;
+        loop {
+            let deleted = match sqlx::query(
+                "DELETE FROM recall_observations \
+                 WHERE ctid IN ( \
+                     SELECT ctid FROM recall_observations \
+                     WHERE observed_at < $1 AND NOT folded \
+                     LIMIT $2 \
+                 )",
+            )
+            .bind(cutoff)
+            .bind(limit)
+            .execute(&self.pool)
+            .await
+            {
+                Ok(res) => res.rows_affected(),
+                Err(e) => {
+                    warn_unfolded(unfolded);
+                    return Err(to_store_err("recall_observation_gc (unfolded valve)", e));
+                }
+            };
+            if deleted == 0 {
+                break;
+            }
+            unfolded = unfolded.saturating_add(deleted);
+            tokio::task::yield_now().await;
+        }
+        warn_unfolded(unfolded);
+        Ok(usize::try_from(folded.saturating_add(unfolded)).unwrap_or(usize::MAX))
     }
 
     /// v0.9.0 P0-1 (#1869) + NHI-P0-1 (#10830) — postgres confidence-decay

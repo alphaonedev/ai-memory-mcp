@@ -163,7 +163,14 @@ pub(super) async fn apply_memories(
         // over exactly the bytes `PostgresStore::merge_inbound` persists. Redact
         // touches only content/title/write_signature; attribution reads/writes
         // only agent_id/attest_level, so the reorder is behavior-preserving.
-        crate::federation::receive_auth::redact_inbound_before_attestation(&mut to_insert);
+        if let Err(refusal) =
+            crate::federation::receive_auth::redact_inbound_before_attestation(&mut to_insert)
+        {
+            const M_PG_SCREEN: &str = "sync_push (postgres): inbound memory refused by secret screen residual check (#10830 SEC-P1-1)";
+            tracing::warn!(target: ATTESTATION_TRACE_TARGET, memory_id = %to_insert.id, refusal = %refusal, "{M_PG_SCREEN}");
+            counters.skipped += 1;
+            continue;
+        }
         // #2863 — resolve the CLAIMED author's enrolled key up front so a
         // cryptographically-attested third-party claim (a valid propagated
         // write_signature) is HONORED rather than re-attributed to the daemon
@@ -239,7 +246,9 @@ pub(super) async fn apply_memories(
             bound_pubkey.as_ref(),
             crate::federation::receive_auth::require_write_sig_enabled(),
         ) {
-            if let Some(pid) = env.peer_header.or(Some(env.body.sender_agent_id.as_str())) {
+            // #10830 (`STD2-NHI-P1-7`) — anti-eclipse: attribute reputation
+            // violations ONLY to cryptographically authenticated peers.
+            if let Some(pid) = env.authenticated_peer {
                 crate::federation::peer_reputation::global_peer_reputation().record_violation(
                     pid,
                     crate::federation::peer_reputation::ViolationKind::ForgedSignature,
@@ -289,19 +298,39 @@ pub(super) async fn apply_memories(
             inbound_is_admin,
             crate::config::ResolvedTtl::default().ttl_for_tier(&crate::models::Tier::Mid),
         );
-        let reputation_peer = env.peer_header.or(Some(env.body.sender_agent_id.as_str()));
+        // #10830 (`STD2-NHI-P1-7`) — attribute violations ONLY to
+        // cryptographically authenticated peers; check quarantine against
+        // authenticated_peer or claimed peer_header (fail-closed read).
         if to_insert.lifecycle_state == crate::models::LifecycleState::Quarantined
-            && let Some(pid) = reputation_peer
+            && let Some(pid) = env.authenticated_peer
         {
             crate::federation::peer_reputation::global_peer_reputation().record_violation(
                 pid,
                 crate::federation::peer_reputation::ViolationKind::UnattributedQuarantine,
             );
         }
+        let reputation_check_peer = env.authenticated_peer.or(env.peer_header);
         crate::federation::peer_reputation::apply_peer_reputation_quarantine(
             &mut to_insert,
-            reputation_peer,
+            reputation_check_peer,
         );
+        // #10830 (`STD2-NHI-P1-7`) — feed federation ingress into SwarmGuard so
+        // remote write bursts cannot bypass local swarm circuit breakers.
+        let guard_tokens =
+            crate::swarm_guard::estimate_tokens(to_insert.title.len() + to_insert.content.len());
+        let mut guard_probe =
+            match crate::swarm_guard::global_guard().acquire_write_probe(&to_insert.namespace) {
+                Ok(probe) => probe,
+                Err(snap) => {
+                    return Some(
+                        (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(crate::swarm_guard::tripped_http_error_body(&snap)),
+                        )
+                            .into_response(),
+                    );
+                }
+            };
         // #10646 G-05 — pre-apply inbound ancestor taint guard (postgres twin).
         let batch_link_triples: Vec<(&str, &str, &str)> = env
             .body
@@ -461,6 +490,12 @@ pub(super) async fn apply_memories(
                 counters.merge_barrier_dropped += 1;
             }
             Ok(crate::storage::InboundMergeOutcome::Applied(applied_id)) => {
+                guard_probe.disarm();
+                if let Some(snap) = crate::swarm_guard::global_guard()
+                    .record_write(&to_insert.namespace, guard_tokens)
+                {
+                    crate::swarm_guard::emit_trip_audit_pg(&snap);
+                }
                 counters.applied += 1;
                 // #10646 G-05 — ensure an existing local `open` row merged
                 // against a tainted inbound descendant is also stamped

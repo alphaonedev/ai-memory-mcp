@@ -59,6 +59,29 @@ pub fn require_text(field: &str, value: &str, max: usize) -> Result<(), String> 
     if value.trim().is_empty() {
         return Err(format!("{field} must not be empty"));
     }
+    check_text_bounds_and_chars(field, value, max)
+}
+
+/// Bound an optional text field to `max` bytes, reject disallowed control
+/// characters, and apply caller-origin secret screening (refuse under `Refuse`,
+/// redact in place under `Redact`, no-op under `Off`). Empty strings are
+/// permitted for optional fields; `None` is a no-op.
+///
+/// # Errors
+/// A stringified length-cap, control-char, or secret-screen refusal.
+pub fn validate_optional_text_and_screen(
+    field: &str,
+    value: &mut Option<String>,
+    max: usize,
+) -> Result<(), String> {
+    let Some(val) = value.as_mut() else {
+        return Ok(());
+    };
+    check_text_bounds_and_chars(field, val, max)?;
+    crate::secret_screen::screen_text_field_for_caller(val).map_err(|r| r.to_string())
+}
+
+fn check_text_bounds_and_chars(field: &str, value: &str, max: usize) -> Result<(), String> {
     if value.len() > max {
         return Err(format!("{field} exceeds the {max}-byte limit"));
     }

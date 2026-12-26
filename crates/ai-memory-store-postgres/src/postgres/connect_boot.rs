@@ -342,4 +342,191 @@ impl PostgresStore {
         .map_err(|e| to_store_err("record lineage high-water mark", e))?;
         Ok(())
     }
+
+    /// `#10830` (`STD5-P1-1`) — PostgreSQL twin of `#3113`
+    /// `migration_require_core_tables`: verify that every core relation exists
+    /// after migration, failing closed when `migration_require_core_tables()`
+    /// is armed (`asi-hard`) and any core relation is absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::IntegrityFailed`] when required core tables are
+    /// missing and `migration_require_core_tables()` is true, or
+    /// [`StoreError::BackendUnavailable`] on probe failure.
+    pub async fn enforce_core_tables_if_required(&self) -> StoreResult<()> {
+        let mut missing: Vec<&str> = Vec::new();
+        for table in ai_memory_sal::sal_schema::PG_CORE_TABLES {
+            let present: Option<String> = sqlx::query_scalar("SELECT to_regclass($1)::text")
+                .bind(*table)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|e| to_store_err("probe core table presence", e))?;
+            if present.is_none() {
+                missing.push(table);
+            }
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let detail = format!(
+            "postgres core relation integrity failure (#3113 / #10830 STD5-P1-1): missing core \
+             table(s): {}",
+            missing.join(", ")
+        );
+        if ai_memory_security::config::migration_require_core_tables() {
+            return Err(StoreError::IntegrityFailed { detail });
+        }
+        tracing::warn!(target: TRACE_TARGET, "{detail}");
+        Ok(())
+    }
+
+    /// `#10830` (`STD5-P1-1`) — PostgreSQL twin of `#1946`
+    /// `enforce_rollback_check_at_open`: reads the surviving `signed_events`
+    /// head sequence and genesis `db_id` from PostgreSQL and applies the
+    /// open-time rollback-evidence disposition (`AI_MEMORY_REQUIRE_ROLLBACK_CHECK=1`
+    /// refuses connect on rollback evidence or missing off-table anchor).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::IntegrityFailed`] when require-mode refuses open.
+    pub async fn enforce_rollback_check_at_open(&self) -> StoreResult<()> {
+        let db_head: i64 =
+            sqlx::query_scalar("SELECT COALESCE(MAX(sequence), 0)::bigint FROM signed_events")
+                .fetch_one(&self.pool)
+                .await
+                .unwrap_or(0);
+        let genesis: Option<(String, String, Vec<u8>)> =
+            sqlx::query_as(ai_memory_security::signed_events::GENESIS_ROW_SQL)
+                .fetch_optional(&self.pool)
+                .await
+                .ok()
+                .flatten();
+        let db_id = genesis.map(|(gid, gagent, gpayload)| {
+            ai_memory_security::signed_events::db_id_from_genesis_parts(&gid, &gagent, &gpayload)
+        });
+        let verdict = ai_memory_security::governance::audit::compute_rollback_verdict_for_report(
+            db_head,
+            db_id.as_deref(),
+        );
+        ai_memory_security::governance::audit::apply_rollback_disposition_at_open(&verdict).map_err(
+            |e| StoreError::IntegrityFailed {
+                detail: format!("{e:#}"),
+            },
+        )
+    }
+
+    /// `#10830` (`STD5-P1-1`) — PostgreSQL twin of SEC-2
+    /// `require_operator_pubkey` + `#3430` inert-rules boot audit. Inspects
+    /// PostgreSQL `governance_rules` (when the relation exists on this PG
+    /// database) rather than the empty local SQLite sidecar.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::IntegrityFailed`] when SEC-2 fail-closed refuses
+    /// startup because enabled rules exist without a resolved operator pubkey.
+    pub async fn audit_governance_rules_posture(
+        &self,
+        require_operator_pubkey: bool,
+    ) -> StoreResult<()> {
+        let has_table: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('governance_rules')::text")
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|e| to_store_err("probe governance_rules relation", e))?;
+        if has_table.is_none() {
+            return Ok(());
+        }
+        let enabled_rule_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM governance_rules WHERE enabled::text IN ('1', 'true', 't')",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| to_store_err("count enabled governance_rules", e))?;
+        let enabled_usize = usize::try_from(enabled_rule_count).unwrap_or(0);
+        let operator_pubkey =
+            ai_memory_security::governance::rules_store::resolve_operator_pubkey();
+        let pubkey_resolved = operator_pubkey.is_some();
+        if enabled_usize > 0 && !pubkey_resolved {
+            ai_memory_security::governance::rules_store::log_missing_operator_pubkey_once(
+                enabled_rule_count,
+            );
+            if require_operator_pubkey || ai_memory_security::security_profile::is_asi_hard() {
+                return Err(StoreError::IntegrityFailed {
+                    detail: format!(
+                        "SEC-2 fail-closed (postgres): `[governance] require_operator_pubkey = true` \
+                         is active and PostgreSQL `governance_rules` contains {enabled_usize} \
+                         enabled row(s) with no resolved operator pubkey (#10830 STD5-P1-1)"
+                    ),
+                });
+            }
+        }
+        if enabled_usize > 0 && pubkey_resolved {
+            type GovernanceRuleRow = (
+                String,
+                String,
+                String,
+                String,
+                String,
+                Option<String>,
+                String,
+                i64,
+                bool,
+                Option<Vec<u8>>,
+                Option<String>,
+            );
+            let rows: Vec<GovernanceRuleRow> = sqlx::query_as(
+                "SELECT id, kind, matcher, severity, reason, namespace, \
+                        created_by, created_at, \
+                        (enabled::text IN ('1', 'true', 't')) AS enabled_bool, \
+                        signature, attest_level \
+                 FROM governance_rules \
+                 WHERE enabled::text IN ('1', 'true', 't')",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| to_store_err("list enabled governance_rules", e))?;
+            let mut inert: Vec<String> = Vec::new();
+            for (
+                id,
+                kind,
+                matcher,
+                severity,
+                reason,
+                namespace,
+                created_by,
+                created_at,
+                enabled,
+                signature,
+                attest_level,
+            ) in rows
+            {
+                let rule = ai_memory_security::governance::rules_store::Rule {
+                    id: id.clone(),
+                    kind,
+                    matcher,
+                    severity,
+                    reason,
+                    namespace: namespace.unwrap_or_default(),
+                    created_by,
+                    created_at,
+                    enabled,
+                    signature,
+                    attest_level: attest_level.unwrap_or_default(),
+                };
+                let state = ai_memory_security::governance::rules_store::enforcement_state(
+                    &rule,
+                    operator_pubkey.as_ref(),
+                );
+                if !state.is_enforced() {
+                    inert.push(format!("{id}({})", state.as_str()));
+                }
+            }
+            if !inert.is_empty() {
+                let inert_rules = inert.join(",");
+                const M_PG_INERT: &str = "L1-6 #3430 (postgres): enabled governance rule(s) are DROPPED by the load gate and enforce nothing (#10830 STD5-P1-1)";
+                tracing::warn!(%inert_rules, enabled_rule_count = enabled_usize, "{M_PG_INERT}");
+            }
+        }
+        Ok(())
+    }
 }

@@ -334,9 +334,9 @@ const ALLOW: &[Allow] = &[
     allow(
         "crates/ai-memory-security/src/mtls_agent_binding.rs",
         HeaderName,
-        Exactly(4),
-        "#9666: bind_request's claimed read (first value, lossy UTF-8) is client-visible \
-         and waits for a decision; the other three are its insert and two refusal texts",
+        Exactly(6),
+        "#9666 / #10830 SEC-P1-3: bind_request reads headers.get_all(HEADER_AGENT_ID) \
+         to fail closed on duplicate/non-UTF-8 headers before insert and refusal texts",
     ),
     allow(
         "src/daemon_runtime/security_gates.rs",
@@ -1331,7 +1331,7 @@ fn deny_corpus_is_refused_with_the_exact_offender_9616() {
         vec![
             "crates/ai-memory-security/src/mtls_agent_binding.rs: header-fragment 0 (allowed 2)"
                 .to_owned(),
-            "crates/ai-memory-security/src/mtls_agent_binding.rs: header-name 1 (allowed 4)"
+            "crates/ai-memory-security/src/mtls_agent_binding.rs: header-name 1 (allowed 6)"
                 .to_owned(),
         ]
     );

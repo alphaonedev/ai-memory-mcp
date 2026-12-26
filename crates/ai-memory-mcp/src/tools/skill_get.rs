@@ -42,7 +42,7 @@ fn record_skill_invocation(
     namespace: &str,
     name: &str,
     caller: String,
-) -> Value {
+) -> anyhow::Result<Value> {
     let payload = json!({
         "skill_id": skill_id,
         "namespace": namespace,
@@ -62,19 +62,15 @@ fn record_skill_invocation(
         ..crate::signed_events::SignedEvent::default()
     };
     // #3818 (5-agent vote 4d3ea1c5) — gate the SKILL_INVOKED audit append at the
-    // CALL SITE: under record-stop, skip it. A read must not mutate the audit
-    // chain while stopped (record-stop = no record-plane mutation, reads stay
-    // live). NOT inside `append_signed_event`: the record-stop RESUME actuator
-    // appends through it (`append_attestation_sqlite`, B7-allowlisted), so gating
-    // the primitive would wedge the stop unreleasable. The best-effort `let _ =`
-    // already absorbs the skip.
+    // CALL SITE: under record-stop, skip it so reads stay live while stopped.
+    // Otherwise fail closed on audit append error (`#10830`, `S3-P1-2`).
     if crate::storage::record_stop::gate_storage_conn_rusqlite(conn).is_ok() {
-        let _ = crate::signed_events::append_signed_event(conn, &event); // best-effort
+        crate::signed_events::append_signed_event(conn, &event)?;
     }
-    json!({
+    Ok(json!({
         "event_id": event_id,
         "recorded_at": recorded_at,
-    })
+    }))
 }
 
 /// MCP `memory_skill_get` substrate handler.
@@ -173,10 +169,11 @@ pub fn handle_skill_get(
         conn, &skill.id
     ));
 
-    // v0.9.0 §11.5 B7-SKILL (#1865) — capture the invocation record.
-    // Best-effort; never fails an otherwise-successful activation fetch.
+    // v0.9.0 §11.5 B7-SKILL (#1865) / #10830 (`S3-P1-2`) — capture the
+    // invocation record (fail-closed when not record-stopped).
     response[field_names::INVOCATION_RECORD] =
-        record_skill_invocation(conn, &skill.id, &skill.namespace, &skill.name, caller);
+        record_skill_invocation(conn, &skill.id, &skill.namespace, &skill.name, caller)
+            .map_err(|e| crate::error_text::mcp_foreign_err("skill_invoked audit append", e))?;
 
     // Resource list (paths only — content via memory_skill_resource), from
     // the verified rows, ordered by path.

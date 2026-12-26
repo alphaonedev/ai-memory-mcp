@@ -18,7 +18,17 @@ impl PostgresStore {
         let id = self
             .create_guarded_action_in_transaction(&mut tx, action.clone())
             .await?;
-        tx.commit()
+        // #10830 (`S3-P1-2`) — atomic in-tx `coordination.action_create`.
+        let actor = action.agent_id.as_deref().unwrap_or_default();
+        let anchor = lease_audit_7098::append_op_audit_in_tx(
+            &mut tx,
+            ai_memory_security::coordination_audit::ACTION_CREATE,
+            actor,
+            &[&id, &action.kind, "create"],
+        )
+        .await
+        .map_err(|e| to_store_err("action_create audit", e))?;
+        pg_commit_and_emit(tx, anchor)
             .await
             .map_err(|e| to_store_err("action_create commit", e))?;
         Ok(id)
@@ -74,12 +84,19 @@ impl PostgresStore {
         // structural parity + defense-in-depth: it can only miss if the locked
         // state changed under us (impossible under `FOR UPDATE`), in which case
         // we fail closed rather than silently refetching a row we did not write.
+        // #10830 (`DIST-P1-4`) — transitioning to `Pending` releases ownership:
+        // never clobber or leave a stale `claimed_by` on a `Pending` action.
+        let effective_claimed_by = if to == ai_memory_core::models::ActionState::Pending {
+            None
+        } else {
+            claimed_by
+        };
         let changed = sqlx::query(
             "UPDATE actions SET state = $1, claimed_by = $2, updated_at = $3 \
              WHERE id = $4 AND state = $5",
         )
         .bind(to.as_str())
-        .bind(claimed_by)
+        .bind(effective_claimed_by)
         .bind(now)
         .bind(id)
         .bind(from.as_str())
@@ -101,7 +118,17 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("action_transition refetch", e))?;
         let action = pg_row_to_action(&row)?;
-        tx.commit()
+        // #10830 (`S3-P1-2`) — atomic in-tx `coordination.action_transition`.
+        let actor = claimed_by.unwrap_or_default();
+        let anchor = lease_audit_7098::append_op_audit_in_tx(
+            &mut tx,
+            ai_memory_security::coordination_audit::ACTION_TRANSITION,
+            actor,
+            &[id, to.as_str(), actor],
+        )
+        .await
+        .map_err(|e| to_store_err("action_transition audit", e))?;
+        pg_commit_and_emit(tx, anchor)
             .await
             .map_err(|e| to_store_err("commit action_transition", e))?;
         Ok(action)
@@ -144,11 +171,18 @@ impl PostgresStore {
             // Lost the CAS — local state has moved past `from`. Safe no-op.
             return Ok(CasOutcome::StateMismatch { current: cur });
         }
+        // #10830 (`DIST-P1-4`) — transitioning to `Pending` releases ownership:
+        // never clobber or leave a stale `claimed_by` on a `Pending` action.
+        let effective_claimed_by = if to == ai_memory_core::models::ActionState::Pending {
+            None
+        } else {
+            claimed_by
+        };
         sqlx::query(
             "UPDATE actions SET state = $1, claimed_by = $2, updated_at = $3 WHERE id = $4",
         )
         .bind(to.as_str())
-        .bind(claimed_by)
+        .bind(effective_claimed_by)
         .bind(now)
         .bind(id)
         .execute(&mut *tx)
@@ -160,10 +194,114 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("action_transition_cas refetch", e))?;
         let action = pg_row_to_action(&row)?;
-        tx.commit()
+        // #10830 (`S3-P1-2`) — atomic in-tx `coordination.action_transition`.
+        let actor = claimed_by.unwrap_or_default();
+        let anchor = lease_audit_7098::append_op_audit_in_tx(
+            &mut tx,
+            ai_memory_security::coordination_audit::ACTION_TRANSITION,
+            actor,
+            &[id, to.as_str(), actor],
+        )
+        .await
+        .map_err(|e| to_store_err("action_transition_cas audit", e))?;
+        pg_commit_and_emit(tx, anchor)
             .await
             .map_err(|e| to_store_err("commit action_transition_cas", e))?;
         Ok(CasOutcome::Applied(action))
+    }
+
+    /// `#10830` (`DIST-P1-4`) — fuse the lease check, holder authorization,
+    /// current-state fetch, and CAS update into ONE PostgreSQL transaction
+    /// (`SELECT ... FROM leases ... FOR UPDATE` -> `authorize_claimed_by` ->
+    /// `SELECT state, namespace FROM actions ... FOR UPDATE` -> `UPDATE actions`),
+    /// closing the multi-transaction TOCTOU race where a lease could expire and
+    /// be re-acquired between `lease_get` and `action_transition_cas`.
+    /// Lock order (`leases` -> `actions`) matches `lease_sweep_expired_inner`
+    /// (`CONCURRENCY-04`).
+    pub(super) async fn action_transition_leased_inner(
+        &self,
+        ctx: &CallerContext,
+        action_id: &str,
+        to: ai_memory_core::models::ActionState,
+        claimed_by: Option<&str>,
+        now: i64,
+    ) -> StoreResult<ai_memory_sal::sal_workflows::LeasedTransitionOutcome> {
+        use ai_memory_sal::sal_workflows::LeasedTransitionOutcome;
+        self.gate_record_stop().await?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("begin action_transition_leased tx", e))?;
+        let lease_row = sqlx::query(
+            "SELECT action_id, holder, acquired_at, expires_at, heartbeat_at \
+               FROM leases WHERE action_id = $1 FOR UPDATE",
+        )
+        .bind(action_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("action_transition_leased lease select", e))?;
+        let lease = lease_row.as_ref().map(pg_row_to_lease).transpose()?;
+        let principal = ai_memory_security::coordination_guard::ActingPrincipal::Authenticated(
+            ctx.effective_principal(),
+        );
+        if let Err(msg) = ai_memory_sal::sal_workflows::authorize_claimed_by(
+            claimed_by,
+            principal,
+            lease.as_ref(),
+            now,
+            action_id,
+        ) {
+            return Ok(LeasedTransitionOutcome::LeaseUnauthorized(msg));
+        }
+        let action_meta: Option<(String, String)> =
+            sqlx::query_as("SELECT state, namespace FROM actions WHERE id = $1 FOR UPDATE")
+                .bind(action_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("action_transition_leased action select", e))?;
+        let Some((state_str, namespace)) = action_meta else {
+            return Ok(LeasedTransitionOutcome::NotFound);
+        };
+        let from_state =
+            ai_memory_core::models::ActionState::from_str(&state_str).unwrap_or_default();
+        if !from_state.can_transition_to(to) {
+            return Ok(LeasedTransitionOutcome::Illegal {
+                from: from_state,
+                to,
+            });
+        }
+        let effective_claimed_by = if to == ai_memory_core::models::ActionState::Pending {
+            None
+        } else {
+            claimed_by
+        };
+        sqlx::query(
+            "UPDATE actions SET state = $1, claimed_by = $2, updated_at = $3 \
+             WHERE id = $4 AND state = $5",
+        )
+        .bind(to.as_str())
+        .bind(effective_claimed_by)
+        .bind(now)
+        .bind(action_id)
+        .bind(from_state.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("action_transition_leased update", e))?;
+        let row = sqlx::query(PG_ACTION_SELECT_BY_ID)
+            .bind(action_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("action_transition_leased refetch", e))?;
+        let action = pg_row_to_action(&row)?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("commit action_transition_leased", e))?;
+        Ok(LeasedTransitionOutcome::Applied {
+            action,
+            from_state,
+            namespace,
+        })
     }
 
     pub(super) async fn action_transition_cas_once_inner(
@@ -249,7 +387,16 @@ impl PostgresStore {
         }
         self.add_action_edge_in_transaction(&mut tx, from_action, to_action, edge_type, now)
             .await?;
-        tx.commit()
+        // #10830 (`S3-P1-2`) — atomic in-tx `coordination.action_add_edge`.
+        let anchor = lease_audit_7098::append_op_audit_in_tx(
+            &mut tx,
+            ai_memory_security::coordination_audit::ACTION_ADD_EDGE,
+            ctx.effective_principal(),
+            &[from_action, to_action, edge_type.as_str()],
+        )
+        .await
+        .map_err(|e| to_store_err("action_add_edge audit", e))?;
+        pg_commit_and_emit(tx, anchor)
             .await
             .map_err(|e| to_store_err("action_add_edge commit", e))?;
         Ok(())
@@ -436,9 +583,11 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin lease_renew tx", e))?;
+        // #10830 (`DIST-P1-4`) — guard `AND expires_at > $2` so an already-expired
+        // lease awaiting sweep cannot be zombie-renewed by its stale holder.
         let n = sqlx::query(
             "UPDATE leases SET expires_at = $1, heartbeat_at = $2 \
-              WHERE action_id = $3 AND holder = $4",
+              WHERE action_id = $3 AND holder = $4 AND expires_at > $2",
         )
         .bind(expires_at)
         .bind(now)
@@ -531,25 +680,19 @@ impl PostgresStore {
     }
 
     pub(super) async fn lease_sweep_expired_inner(&self, now: i64) -> StoreResult<usize> {
+        let (reclaimed, _requeued) = self.lease_sweep_expired_requeued_inner(now).await?;
+        Ok(reclaimed)
+    }
+
+    pub(super) async fn lease_sweep_expired_requeued_inner(
+        &self,
+        now: i64,
+    ) -> StoreResult<(
+        usize,
+        Vec<ai_memory_sal::sal_workflows::RequeuedLeaseAction>,
+    )> {
         self.gate_record_stop().await?;
         use sqlx::Row;
-        // #2371 — `RETURNING` makes the reclaimed set EXACTLY the rows deleted
-        // (atomic; no SELECT-then-DELETE TOCTOU), so the FORCED reclamation
-        // leaves the same tamper-evident coordination-audit trace the voluntary
-        // lease ops do — the backend-parity twin of the sqlite
-        // `crate::actions::sweep_expired_leases_audited` path.
-        //
-        // #2419 — the delete AND the `claimed -> pending` requeue of the actions
-        // it strands run in ONE transaction, the backend twin of the sqlite
-        // `sweep_expired_leases_reclaim`. Without the requeue an action whose
-        // holder died sat in `claimed` with no lease: not leased by anyone, yet
-        // invisible to `action_frontier` (which selects `state = 'pending'`)
-        // FOREVER. `claimed -> pending` is already a legal edge, so no state and
-        // no migration is added; the `AND a.state = '<claimed>'` predicate is
-        // the CAS guard (an action a live worker advanced to `in_progress`
-        // loses it and is left alone). The requeue is SET-BASED (`= ANY($2)`)
-        // rather than one statement per id so a large expired batch does not
-        // hold the write transaction open across N round trips.
         let mut tx = self
             .pool
             .begin()
@@ -571,12 +714,12 @@ impl PostgresStore {
                 .map_err(|e| to_store_err("lease_sweep_expired.holder", e))?;
             reclaimed.push((action_id, holder));
         }
-        let mut requeued: Vec<String> = Vec::new();
+        let mut requeued: Vec<ai_memory_sal::sal_workflows::RequeuedLeaseAction> = Vec::new();
         if !reclaimed.is_empty() {
             let ids: Vec<String> = reclaimed.iter().map(|(id, _)| id.clone()).collect();
             let sql = format!(
                 "UPDATE actions a SET state = '{pending}', claimed_by = NULL, updated_at = $1 \
-                  WHERE a.id = ANY($2) AND a.state = '{claimed}' RETURNING a.id",
+                  WHERE a.id = ANY($2) AND a.state = '{claimed}' RETURNING a.id, a.namespace",
                 pending = ai_memory_core::models::ActionState::Pending.as_str(),
                 claimed = ai_memory_core::models::ActionState::Claimed.as_str(),
             );
@@ -587,16 +730,16 @@ impl PostgresStore {
                 .await
                 .map_err(|e| to_store_err("lease_sweep_expired.requeue", e))?;
             for r in &updated {
-                requeued.push(
-                    r.try_get("id")
+                requeued.push(ai_memory_sal::sal_workflows::RequeuedLeaseAction {
+                    action_id: r
+                        .try_get("id")
                         .map_err(|e| to_store_err("lease_sweep_expired.requeue.id", e))?,
-                );
+                    namespace: r
+                        .try_get("namespace")
+                        .map_err(|e| to_store_err("lease_sweep_expired.requeue.namespace", e))?,
+                });
             }
         }
-        // #7098 - the audit rows (one reclaim row per lease, plus a requeue row
-        // when the action went back to pending) are appended inside the sweep
-        // transaction, failing closed: an append error drops `tx`, rolling the
-        // DELETE and the requeue back, so no lease is revoked untraced.
         let mut anchor = ai_memory_security::governance::audit::PendingAuditAnchor::none();
         for (action_id, holder) in &reclaimed {
             let reclaim_anchor = lease_audit_7098::append_lease_audit_in_tx(
@@ -613,7 +756,7 @@ impl PostgresStore {
                 ))
             })?;
             anchor = anchor.merge(reclaim_anchor);
-            if requeued.iter().any(|id| id == action_id) {
+            if requeued.iter().any(|item| item.action_id == *action_id) {
                 let requeue_anchor = lease_audit_7098::append_lease_audit_in_tx(
                     &mut tx,
                     ai_memory_security::coordination_audit::ACTION_LEASE_EXPIRE_REQUEUE,
@@ -634,8 +777,6 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("lease_sweep_expired.commit", e))?;
         if !requeued.is_empty() {
-            // obs-structured-fields — same field shape as the sqlite twin so one
-            // aggregator query covers both backends.
             tracing::info!(
                 target: ai_memory_core::models::vocab::LEASE_SWEEP_TRACE_TARGET,
                 requeued = requeued.len(),
@@ -643,6 +784,6 @@ impl PostgresStore {
                 "lease sweep requeued stranded claimed actions to pending"
             );
         }
-        Ok(reclaimed.len())
+        Ok((reclaimed.len(), requeued))
     }
 }

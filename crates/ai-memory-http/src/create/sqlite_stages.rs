@@ -19,20 +19,16 @@ use super::embed::shipped_embedding;
 use super::pre_event::http_pre_governance_decision_gate;
 use super::projection::{OverflowLog, memory_payload_bytes};
 
-pub(super) type SqliteDbLock<'a> = tokio::sync::MutexGuard<
-    'a,
-    (
-        rusqlite::Connection,
-        std::path::PathBuf,
-        crate::config::ResolvedTtl,
-        bool,
-    ),
->;
+pub(super) type SqliteDbTuple = (
+    rusqlite::Connection,
+    std::path::PathBuf,
+    crate::config::ResolvedTtl,
+    bool,
+);
 
-/// #1579 A5 — ANN candidate pool for the proactive conflict check (#519).
-/// Runs BEFORE the DB lock (vector-index mutex only — the FX-4/PERF-2 recall
-/// lock discipline). `None` ⇒ force-bypass, no embedding, or no
-/// fully-searchable non-empty index.
+/// #1579 A5 / `#10830` (`PERF-P1-4`) — ANN candidate pool for the proactive
+/// conflict check (#519). Runs BEFORE the DB lock using a shared `RwLock` read
+/// guard so concurrent recalls/creates read in parallel.
 pub(super) async fn search_conflict_candidates(
     app: &AppState,
     force: bool,
@@ -42,7 +38,7 @@ pub(super) async fn search_conflict_candidates(
         return None;
     }
     let qe = embedding?;
-    let vi = app.vector_index.lock().await;
+    let vi = app.vector_index.read().await;
     vi.as_ref()
         .filter(|idx| idx.is_fully_searchable() && !idx.is_empty())
         .map(|idx| {
@@ -53,49 +49,41 @@ pub(super) async fn search_conflict_candidates(
         })
 }
 
-/// #866 stage 4 — substrate governance pre-write hook. Walks the
-/// inheritance chain via `db::enforce_governance` and either:
-///   - `Allow`: returns `Ok(lock)` to the orchestrator (caller proceeds
-///     to the insert stage).
-///   - `Deny`: short-circuits with 403 FORBIDDEN + the operator-
-///     authored reason verbatim.
-///   - `Pending`: queues the action in `pending_actions`, fires the
-///     K4 `approval_requested` webhook, then drops the lock and
-///     fans the pending row out to federation peers via
-///     `broadcast_pending_quorum`. Returns 202 ACCEPTED with the
-///     pending id so the caller can drive the consensus path through
-///     `POST /pending/{id}/approve`.
-pub(super) async fn enforce_create_governance<'a>(
-    app: &AppState,
-    lock: SqliteDbLock<'a>,
+/// Synchronous governance outcome returned out of the SQLite `db_op` closure
+/// so `Pending` federation broadcasts execute after the DB lock drops.
+pub(super) enum SqliteGovernanceOutcome {
+    Allow,
+    Pending {
+        pending_id: String,
+        namespace: String,
+        pending_row: Option<crate::models::PendingAction>,
+    },
+    ShortCircuit(axum::response::Response),
+}
+
+/// #866 stage 4 — synchronous substrate governance pre-write hook executed
+/// inside `db_op`. Returns `Allow`, `Pending` (for post-lock federation
+/// broadcast), or `ShortCircuit` (403/500/503 response).
+pub(super) fn evaluate_create_governance_sync(
+    lock: &SqliteDbTuple,
     mem: &Memory,
-    // v0.9.0 G10.1 (#1827) — the edge-parsed capability token (or None).
     capability: Option<&crate::governance::capability::CapabilityToken>,
-) -> Result<SqliteDbLock<'a>, axum::response::Response> {
+) -> SqliteGovernanceOutcome {
     use crate::models::{GovernanceDecision, GovernedAction};
-    // #869 audit (Category B — safe default): missing or non-string
-    // `agent_id` collapses to `""`. The governance engine treats the
-    // empty agent the same as an anonymous caller (no per-agent rules
-    // match), which is the documented fail-closed posture.
     let agent_for_gov = mem
         .metadata
         .get("agent_id")
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
-    // #869 — silently degrading to `Value::Null` would let the
-    // governance engine see a different payload than the one we
-    // were about to commit. Fail closed with a 500 instead.
     let payload = match to_value_or_500("create_memory.governance.payload", mem) {
         Ok(v) => v,
-        Err(resp) => return Err(resp),
+        Err(resp) => return SqliteGovernanceOutcome::ShortCircuit(resp),
     };
-    // #2356 (W1A6-03) — `pre_governance_decision` mandatory-hook-presence
-    // consult BEFORE the governance decision dispatches (sqlite branch).
     if let Some(resp) =
         http_pre_governance_decision_gate(&mem.namespace, "store", &agent_for_gov, None)
     {
-        return Err(resp);
+        return SqliteGovernanceOutcome::ShortCircuit(resp);
     }
     match db::enforce_governance(
         &lock.0,
@@ -107,53 +95,66 @@ pub(super) async fn enforce_create_governance<'a>(
         &payload,
         capability,
     ) {
-        Ok(GovernanceDecision::Allow) => Ok(lock),
-        Ok(GovernanceDecision::Deny(refusal)) => Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({"error": crate::governance::deny_message(
-                "store",
-                crate::governance::DenyGate::Governance,
-                &refusal.reason,
-            )})),
-        )
-            .into_response()),
+        Ok(GovernanceDecision::Allow) => SqliteGovernanceOutcome::Allow,
+        Ok(GovernanceDecision::Deny(refusal)) => SqliteGovernanceOutcome::ShortCircuit(
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error": crate::governance::deny_message(
+                    "store",
+                    crate::governance::DenyGate::Governance,
+                    &refusal.reason,
+                )})),
+            )
+                .into_response(),
+        ),
         Ok(GovernanceDecision::Pending(pending_id)) => {
-            // v0.6.2 (S34): fan out the new pending row so peers can
-            // approve / reject / list it.
             let pending_row = db::get_pending_action(&lock.0, &pending_id).ok().flatten();
-            // v0.7.0 K4 — fire the `approval_requested` webhook event
-            // BEFORE the lock drops; best-effort.
             crate::subscriptions::dispatch_approval_requested(&lock.0, &pending_id, &lock.1);
-            let namespace = mem.namespace.clone();
-            drop(lock);
-            if let (Some(pa), Some(fed)) = (pending_row.as_ref(), app.federation.as_ref()) {
-                match crate::federation::broadcast_pending_quorum(fed, pa).await {
-                    Ok(tracker) => {
-                        if let Err(err) = crate::federation::finalise_quorum(&tracker) {
-                            let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
-                            return Err(under_replicated_response(&payload));
-                        }
-                    }
-                    Err(err) => {
-                        let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
-                        return Err(under_replicated_response(&payload));
-                    }
+            SqliteGovernanceOutcome::Pending {
+                pending_id,
+                namespace: mem.namespace.clone(),
+                pending_row,
+            }
+        }
+        Err(e) => {
+            SqliteGovernanceOutcome::ShortCircuit(crate::handlers::errors::governance_error_500(&e))
+        }
+    }
+}
+
+/// Post-lock async completion for a `Pending` governance decision: broadcasts
+/// the pending action to federation peers and builds the `202 Accepted` body.
+pub(super) async fn finish_pending_governance_broadcast(
+    app: &AppState,
+    pending_id: String,
+    namespace: String,
+    pending_row: Option<crate::models::PendingAction>,
+) -> axum::response::Response {
+    if let (Some(pa), Some(fed)) = (pending_row.as_ref(), app.federation.as_ref()) {
+        match crate::federation::broadcast_pending_quorum(fed, pa).await {
+            Ok(tracker) => {
+                if let Err(err) = crate::federation::finalise_quorum(&tracker) {
+                    let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
+                    return under_replicated_response(&payload);
                 }
             }
-            Err((
-                StatusCode::ACCEPTED,
-                Json(json!({
-                    "status": "pending",
-                    (field_names::PENDING_ID): pending_id,
-                    "reason": crate::errors::msg::GOVERNANCE_REQUIRES_APPROVAL,
-                    "action": "store",
-                    "namespace": namespace,
-                })),
-            )
-                .into_response())
+            Err(err) => {
+                let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
+                return under_replicated_response(&payload);
+            }
         }
-        Err(e) => Err(crate::handlers::errors::governance_error_500(&e)),
     }
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "status": "pending",
+            (field_names::PENDING_ID): pending_id,
+            "reason": crate::errors::msg::GOVERNANCE_REQUIRES_APPROVAL,
+            "action": "store",
+            "namespace": namespace,
+        })),
+    )
+        .into_response()
 }
 
 /// v0.7.0 (issue #519) — proactive contradiction detection. Refuse the write
@@ -309,7 +310,7 @@ pub(super) async fn fanout_and_assemble_create_response(
     let shipped = shipped_embedding(app, actual_id, embedding.as_deref());
     // HNSW warm-up after the DB lock dropped (done by the caller).
     if let Some(vec) = embedding {
-        let mut idx_lock = app.vector_index.lock().await;
+        let mut idx_lock = app.vector_index.write().await;
         if let Some(idx) = idx_lock.as_mut() {
             idx.insert(actual_id.to_string(), vec);
         }
@@ -453,8 +454,9 @@ pub(super) fn upsert_embed_status(
     }
 }
 
-/// #10646 G-01 — emit the swarm-guard trip audit event for the active backend.
-pub(super) async fn emit_swarm_guard_trip_audit(
+/// #10646 G-01 / #10830 (`SEC-P1-4`) — emit the swarm-guard trip audit event
+/// (and optional `auto_record_stop`) for the active backend (SQLite or PG).
+pub(crate) async fn emit_swarm_guard_trip_audit(
     app: &AppState,
     snap: crate::swarm_guard::TripSnapshot,
 ) {
@@ -464,6 +466,11 @@ pub(super) async fn emit_swarm_guard_trip_audit(
         crate::handlers::StorageBackend::Postgres
     ) {
         crate::swarm_guard::emit_trip_audit_pg(&snap);
+        if let Err(e) = app.store.emit_swarm_guard_trip(&snap).await {
+            const M_PG_TRIP_ERR: &str =
+                "swarm_guard: failed to persist trip audit / auto_record_stop on postgres";
+            tracing::warn!(target: crate::swarm_guard::TRACE_TARGET, namespace = %snap.namespace, error = %e, "{M_PG_TRIP_ERR}");
+        }
         return;
     }
     if let Err(e) = crate::handlers::transport::db_op(app.db.clone(), move |lock| {
@@ -474,7 +481,7 @@ pub(super) async fn emit_swarm_guard_trip_audit(
         tracing::warn!(
             target: crate::handlers::transport::DB_OP_TRACE_TARGET,
             error = %e,
-            "create_memory: swarm_guard trip audit could not be dispatched"
+            "swarm_guard trip audit could not be dispatched"
         );
     }
 }

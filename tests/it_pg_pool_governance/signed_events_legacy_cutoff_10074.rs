@@ -116,6 +116,7 @@ fn load_rows(conn: &rusqlite::Connection) -> Vec<SignedEvent> {
             prev_hash: r.get::<_, Option<Vec<u8>>>(7)?.unwrap_or_default(),
             sequence: r.get(8)?,
             cause_hash: r.get(9)?,
+            key_id: None,
         })
     })
     .expect("query")
@@ -215,6 +216,7 @@ fn insert_head_row(
         prev_hash,
         sequence: next_sequence(conn),
         cause_hash: None,
+        key_id: None,
     };
     ev.signature = Some(sign(&ev));
     conn.execute(
@@ -757,6 +759,7 @@ fn s5_no_tagged_signature_verifies_as_legacy_10074() {
             prev_hash: ZERO_HASH.to_vec(),
             sequence: i64::try_from(round).expect("small") + 1,
             cause_hash: None,
+            key_id: None,
         };
         let identity = daemon_row_signing_input(&ev);
         for d in DaemonDomain::ALL {
@@ -1462,6 +1465,7 @@ fn agent_event(attest: &str, sig: AgentSig, sequence: i64) -> SignedEvent {
         prev_hash: ZERO_HASH.to_vec(),
         sequence,
         cause_hash: None,
+        key_id: None,
     }
 }
 

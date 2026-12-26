@@ -29,7 +29,7 @@
 
 use crate::receive_auth::lanes::{
     LANE_ACTION_TRANSITIONS, LANE_ARCHIVES, LANE_CHECKPOINTS, LANE_DELETIONS, LANE_EMBEDDINGS,
-    LANE_FLEET_RECORD_STOPS, LANE_LINKS, LANE_MEMORIES, LANE_NAMESPACE_META,
+    LANE_FLEET_RECORD_STOPS, LANE_LINEAGE_RECORDS, LANE_LINKS, LANE_MEMORIES, LANE_NAMESPACE_META,
     LANE_NAMESPACE_META_CLEARS, LANE_PENDING_DECISIONS, LANE_PENDINGS, LANE_RESTORES,
     LANE_REWIND_INTENTS, LANE_SIGNALS,
 };
@@ -54,6 +54,8 @@ pub enum SyncPushWriteLane {
     RewindIntents,
     /// #10646 (`G-02` Wave 2A) — signed fleet record-stop actuations.
     FleetRecordStops,
+    /// #10830 (`NHI-P1-6`) — predecessor/guardian-signed `agent_lineage` records.
+    LineageRecords,
 }
 
 impl SyncPushWriteLane {
@@ -76,6 +78,7 @@ impl SyncPushWriteLane {
             Self::Checkpoints => LANE_CHECKPOINTS,
             Self::RewindIntents => LANE_REWIND_INTENTS,
             Self::FleetRecordStops => LANE_FLEET_RECORD_STOPS,
+            Self::LineageRecords => LANE_LINEAGE_RECORDS,
         }
     }
 
@@ -96,8 +99,10 @@ impl SyncPushWriteLane {
             Self::ActionTransitions => ConfinementKind::ByIdStoredNamespace,
             // #2650: wire `cp.namespace` is the freeze-anchor write subject.
             Self::Checkpoints => ConfinementKind::ClaimedNamespace,
-            // #10646 (`G-02`): Ed25519-signed fleet control-plane lanes.
-            Self::RewindIntents | Self::FleetRecordStops => ConfinementKind::FleetControl,
+            // #10646 (`G-02`) / #10830 (`NHI-P1-6`): Ed25519-signed fleet control & identity lineage lanes.
+            Self::RewindIntents | Self::FleetRecordStops | Self::LineageRecords => {
+                ConfinementKind::FleetControl
+            }
         }
     }
 }
@@ -197,6 +202,7 @@ pub const ALL_SYNC_PUSH_WRITE_LANES: &[SyncPushWriteLane] = &[
     SyncPushWriteLane::Checkpoints,
     SyncPushWriteLane::RewindIntents,
     SyncPushWriteLane::FleetRecordStops,
+    SyncPushWriteLane::LineageRecords,
 ];
 
 /// Complete inventory of the non-write-lane metadata fields (#2723). Together

@@ -97,7 +97,6 @@ pub(super) fn update_with_expected_version_gated(
 
         let new_title = title.unwrap_or(&existing.title);
         let new_content = content.unwrap_or(&existing.content);
-        let content_changed = new_title != existing.title || new_content != existing.content;
 
         // Tier downgrade protection: never downgrade, consistent with insert path.
         let effective_tier = match (tier, &existing.tier) {
@@ -167,77 +166,41 @@ pub(super) fn update_with_expected_version_gated(
             metadata,
         )?;
         let metadata = metadata.unwrap_or(&existing.metadata);
-        // #3420 (security-high) — reconcile the row's ATTESTATION with the signed
-        // envelope this update is about to write. `PUT /memories/{id}` (and the MCP
-        // / CLI twins, which all funnel here) can rewrite `title`, `content` and
-        // `namespace` — all INSIDE the signed `SignableWrite` envelope — while
-        // #3015 preserves `metadata.attest_level` / `metadata.write_signature`
-        // across the patch. The combination persisted a row asserting
-        // `agent_attested` beside a signature that can never again be re-derived
-        // from it: unverifiable by construction, yet believed by every trust
-        // surface that reads `attest_level`. The shared entitlement funnel keeps
-        // the stored attestation while the envelope is intact, drops it to
-        // `claimed` (signature removed) when the envelope is rewritten, and never
-        // lets an update MINT one from caller-supplied metadata. `created_at` /
-        // `kind` / `agent_id` are not patchable on this in-place funnel, so they
-        // are the same on both sides — passed explicitly so the envelope field set
-        // is stated in full at the site.
-        let existing_agent_id = metadata_agent_id_slot(&existing.metadata).unwrap_or("");
-        let after_source_uri = source_uri.or(existing.source_uri.as_deref());
-        let after_valid_until = valid_until.or(existing.valid_until.as_deref());
-        let after_lifecycle = existing.lifecycle_state.as_str();
-        let attest_entitled = crate::identity::attest::entitled_update_attestation(
-            &existing.metadata,
-            crate::identity::attest::SignedEnvelopeFields::from_memory(
-                &existing,
-                existing_agent_id,
-            ),
-            crate::identity::attest::SignedEnvelopeFields {
-                agent_id: existing_agent_id,
-                namespace,
-                title: new_title,
-                kind: existing.memory_kind.as_str(),
-                created_at: &existing.created_at,
-                content: new_content,
-                scope: metadata.get("scope").and_then(serde_json::Value::as_str),
-                tier: effective_tier.as_str(),
-                priority,
-                confidence_bits: crate::identity::sign::canonical_confidence_bits(confidence),
-                tags,
-                user_metadata_sha256: crate::identity::sign::canonical_user_metadata_sha256(
-                    metadata,
-                ),
-                expires_at: if matches!(*effective_tier, Tier::Long)
-                    || explicitly_cleared_expires_at
-                {
-                    None
-                } else {
-                    expires_at
-                        .map(std::borrow::Cow::Borrowed)
-                        .or_else(|| existing.effective_expires_at().map(std::borrow::Cow::Owned))
-                },
-                source_uri: after_source_uri,
-                valid_from: existing
-                    .valid_from
-                    .as_deref()
-                    .map(std::borrow::Cow::Borrowed),
-                valid_until: after_valid_until.map(std::borrow::Cow::Borrowed),
-                lifecycle_state: after_lifecycle,
-            },
-        );
-        let attest_reconciled =
-            crate::identity::attest::apply_entitled_attestation(metadata, &attest_entitled);
-        if attest_reconciled.is_some() {
-            tracing::warn!(
-                target: "ai_memory::storage::update",
-                memory_id = %existing.id,
-                downgrade = attest_entitled.is_downgrade_from(&existing.metadata),
-                "update reconciled the row's attestation: the persisted \
-                 attest_level/write_signature are the substrate-entitled pair for the \
-                 post-update signed envelope, not the caller-supplied or stale ones (#3420)"
-            );
-        }
-        let metadata = attest_reconciled.as_ref().unwrap_or(metadata);
+        // STD2-P1-6 (#10830) — run origin-blind storage redaction on the
+        // post-merge candidate BEFORE computing `content_changed`,
+        // `STD2-NHI-P0-1` corroboration hashes, or `#3420` signed-attestation
+        // reconciliation so redacted writes never preserve a stale
+        // `write_signature` or hash unredacted bytes into `corroboration`.
+        let pre_screen_candidate = Memory {
+            tier: effective_tier.clone(),
+            namespace: namespace.to_string(),
+            title: new_title.to_string(),
+            content: new_content.to_string(),
+            tags: tags.clone(),
+            priority,
+            confidence,
+            expires_at: expires_at.map(str::to_string),
+            metadata: metadata.clone(),
+            source_uri: source_uri
+                .map(str::to_string)
+                .or_else(|| existing.source_uri.clone()),
+            // v1.0.0 #1834 — reflect the post-merge valid_until for governance
+            // (valid_from is carried immutably by the `..existing` spread).
+            valid_until: valid_until
+                .map(str::to_string)
+                .or_else(|| existing.valid_until.clone()),
+            ..existing.clone()
+        };
+        let screened =
+            crate::secret_screen::redact_memory_for_storage_checked(&pre_screen_candidate)?
+                .unwrap_or(pre_screen_candidate);
+        let new_title = screened.title.as_str();
+        let new_content = screened.content.as_str();
+        let tags = &screened.tags;
+        let metadata = &screened.metadata;
+        let after_source_uri = screened.source_uri.as_deref();
+        let content_changed = new_title != existing.title || new_content != existing.content;
+
         // #8443 — drop a caller `content_principal` the row never had (the SQL
         // overlay re-applies only an existing one).
         let scrubbed =
@@ -246,7 +209,7 @@ pub(super) fn update_with_expected_version_gated(
         // defense-in-depth inside the write transaction:
         // * Any mutation to `title`, `content`, or canonicalized `valid_until`
         //   resets `metadata.corroboration` to `Asserted` bound to the new
-        //   content SHA-256 and version.
+        //   post-redaction content SHA-256 and version.
         // * On a non-substantive metadata update, unconditionally preserve
         //   `existing.metadata.corroboration` while holding the write lock so
         //   concurrent corroborations cannot be clobbered by a stale pre-read.
@@ -304,36 +267,103 @@ pub(super) fn update_with_expected_version_gated(
             let target = corrob_adjusted_meta.get_or_insert_with(|| (*scrubbed).clone());
             crate::identity::downgrade_loader_attest_on_caller_mutation(target);
         }
+        // #10830 (`DIST-P1-3`) — callers can neither forge nor advance
+        // `_local_restored_at` on local updates.
+        if corrob_adjusted_meta
+            .as_ref()
+            .unwrap_or(&scrubbed)
+            .get(field_names::LOCAL_RESTORED_AT)
+            != existing.metadata.get(field_names::LOCAL_RESTORED_AT)
+        {
+            let target = corrob_adjusted_meta.get_or_insert_with(|| (*scrubbed).clone());
+            crate::models::crdt_merge::preserve_or_strip_local_restored_at(
+                &existing.metadata,
+                target,
+            );
+        }
         let metadata = corrob_adjusted_meta.as_ref().unwrap_or(&scrubbed);
 
+        // #3420 (security-high) — reconcile the row's ATTESTATION with the signed
+        // envelope this update is about to write (post-redaction and
+        // post-corroboration). `PUT /memories/{id}` (and the MCP / CLI twins,
+        // which all funnel here) can rewrite `title`, `content` and `namespace`
+        // — all INSIDE the signed `SignableWrite` envelope — while #3015
+        // preserves `metadata.attest_level` / `metadata.write_signature` across
+        // the patch. The shared entitlement funnel keeps the stored attestation
+        // while the envelope is intact, drops it to `claimed` (signature
+        // removed) when the envelope is rewritten (including by storage
+        // redaction), and never lets an update MINT one from caller-supplied
+        // metadata.
+        let existing_agent_id = metadata_agent_id_slot(&existing.metadata).unwrap_or("");
+        let after_valid_until = valid_until.or(existing.valid_until.as_deref());
+        let after_lifecycle = existing.lifecycle_state.as_str();
+        let attest_entitled = crate::identity::attest::entitled_update_attestation(
+            &existing.metadata,
+            crate::identity::attest::SignedEnvelopeFields::from_memory(
+                &existing,
+                existing_agent_id,
+            ),
+            crate::identity::attest::SignedEnvelopeFields {
+                agent_id: existing_agent_id,
+                namespace,
+                title: new_title,
+                kind: existing.memory_kind.as_str(),
+                created_at: &existing.created_at,
+                content: new_content,
+                scope: metadata.get("scope").and_then(serde_json::Value::as_str),
+                tier: effective_tier.as_str(),
+                priority,
+                confidence_bits: crate::identity::sign::canonical_confidence_bits(confidence),
+                tags,
+                user_metadata_sha256: crate::identity::sign::canonical_user_metadata_sha256(
+                    metadata,
+                ),
+                expires_at: if matches!(*effective_tier, Tier::Long)
+                    || explicitly_cleared_expires_at
+                {
+                    None
+                } else {
+                    expires_at
+                        .map(std::borrow::Cow::Borrowed)
+                        .or_else(|| existing.effective_expires_at().map(std::borrow::Cow::Owned))
+                },
+                source_uri: after_source_uri,
+                valid_from: existing
+                    .valid_from
+                    .as_deref()
+                    .map(std::borrow::Cow::Borrowed),
+                valid_until: after_valid_until.map(std::borrow::Cow::Borrowed),
+                lifecycle_state: after_lifecycle,
+            },
+        );
+        let attest_reconciled =
+            crate::identity::attest::apply_entitled_attestation(metadata, &attest_entitled);
+        if attest_reconciled.is_some() {
+            tracing::warn!(
+                target: "ai_memory::storage::update",
+                memory_id = %existing.id,
+                downgrade = attest_entitled.is_downgrade_from(&existing.metadata),
+                "update reconciled the row's attestation: the persisted \
+                 attest_level/write_signature are the substrate-entitled pair for the \
+                 post-update signed envelope, not the caller-supplied or stale ones (#3420)"
+            );
+        }
+        let metadata = attest_reconciled.as_ref().unwrap_or(metadata);
+
         // #1451 (SEC, HIGH) — substrate governance pre-write gate on the
-        // optimistic-update path. The insert/supersede/consolidate/restore
-        // paths all consult GOVERNANCE_PRE_WRITE; update was the lone gap,
-        // so a refuse rule could be evaded by storing benign content then
-        // updating it into the refused namespace/tier/title. Build the
-        // post-merge row and consult BEFORE any SQL touches the DB; a
-        // refusal returns the typed GovernanceRefusal with no row mutated.
+        // optimistic-update path. Consult on the final reconciled row BEFORE
+        // any SQL touches the DB; a refusal returns the typed GovernanceRefusal
+        // with no row mutated.
         let governed = Memory {
-            tier: effective_tier.clone(),
-            namespace: namespace.to_string(),
-            title: new_title.to_string(),
-            content: new_content.to_string(),
-            tags: tags.clone(),
-            priority,
-            confidence,
-            expires_at: expires_at.map(str::to_string),
             metadata: metadata.clone(),
-            source_uri: source_uri
-                .map(str::to_string)
-                .or_else(|| existing.source_uri.clone()),
-            // v1.0.0 #1834 — reflect the post-merge valid_until for governance
-            // (valid_from is carried immutably by the `..existing` spread).
-            valid_until: valid_until
-                .map(str::to_string)
-                .or_else(|| existing.valid_until.clone()),
-            ..existing.clone()
+            ..screened
         };
         consult_governance_pre_write(&governed)?;
+        let new_title = governed.title.as_str();
+        let new_content = governed.content.as_str();
+        let tags = &governed.tags;
+        let metadata = &governed.metadata;
+        let source_uri = governed.source_uri.as_deref();
         // #8341 - the ledger projection, read under the write lock (#9405).
         let projected = agent_projection::projected(conn, &governed)?;
         let (new_content, metadata) = projected.as_ref().map_or((new_content, metadata), |p| {
@@ -598,6 +628,18 @@ pub(super) fn update_with_expected_version_gated(
                         namespace,
                         Some(update_agent_id).filter(|s| !s.is_empty()),
                         &now,
+                    )?;
+                    // #10830 (`S3-P1-2`) — atomic in-tx `memory.updated` audit row.
+                    let audit_actor = if update_agent_id.is_empty() {
+                        crate::identity::sentinels::DAEMON_PRINCIPAL
+                    } else {
+                        update_agent_id
+                    };
+                    crate::storage::coordination_audit::emit_in_tx(
+                        conn,
+                        crate::signed_events::event_types::MEMORY_UPDATED,
+                        audit_actor,
+                        &[id, namespace, new_title],
                     )?;
                     Ok((true, content_changed))
                 }

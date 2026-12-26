@@ -85,28 +85,14 @@ pub(super) async fn store_and_broadcast_pg(
     }
 }
 
-/// #1886 — fetch `(tier_default, mid_ttl_secs)` from the shared `ResolvedTtl`
-/// tuple without holding the writer lock across network work.
-pub(super) async fn resolve_pg_ttls(
-    app: &AppState,
-    tier: &Tier,
-) -> Result<(Option<i64>, Option<i64>), axum::response::Response> {
-    let tier_for_ttl = tier.clone();
-    crate::handlers::transport::db_op(app.db.clone(), move |lock| {
-        (
-            lock.2.ttl_for_tier(&tier_for_ttl),
-            lock.2.ttl_for_tier(&Tier::Mid),
-        )
-    })
-    .await
-    .map_err(|e| {
-        tracing::error!(
-            target: crate::handlers::transport::DB_OP_TRACE_TARGET,
-            error = %e,
-            "create_memory_postgres: ttl_for_tier lookup failed"
-        );
-        crate::handlers::errors::handler_error_500(&e)
-    })
+/// #1886 / `#10830` (`PERF-P1-2`) — fetch `(tier_default, mid_ttl_secs)`
+/// directly from [`AppState::resolved_ttl`] without acquiring the dummy SQLite
+/// mutex or touching the blocking pool.
+pub(super) fn resolve_pg_ttls(app: &AppState, tier: &Tier) -> (Option<i64>, Option<i64>) {
+    (
+        app.resolved_ttl.ttl_for_tier(tier),
+        app.resolved_ttl.ttl_for_tier(&Tier::Mid),
+    )
 }
 
 /// v0.7.0 Wave-3 Continuation 3 (Phase 20) + #2356 — pre-event hook gate

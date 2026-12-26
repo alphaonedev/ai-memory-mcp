@@ -134,7 +134,12 @@ pub fn handle_find_paths(
         .filter(|path| {
             path.iter().all(|id| {
                 matches!(db::get_any(conn, id), Ok(Some(mem))
-            if crate::visibility::is_readable_on_query(&mem, caller, (id == source_id || id == target_id).then_some(mem.namespace.as_str())))
+                if mem.lifecycle_state.is_recall_visible()
+                    && crate::visibility::is_readable_on_query(
+                        &mem,
+                        caller,
+                        (id == source_id || id == target_id).then_some(mem.namespace.as_str()),
+                    ))
             })
         })
         .collect();

@@ -14,10 +14,12 @@ use super::{PostureCheck, check};
 pub const CONTROL_DATA_TIER: &str = "data tier";
 
 const REQUIRED: &str = "sqlite (local embedded) or postgres (DSN pins sslmode=verify-full with \
-                        sslrootcert, and live server exposes vector + age extensions)";
+                        sslrootcert, synchronous_commit != off, and live server exposes vector + \
+                        age extensions)";
 const REMEDIATION: &str = "for postgres, set AI_MEMORY_STORE_URL / AI_MEMORY_STORE_URL_FILE with \
-                           `sslmode=verify-full&sslrootcert=<ca.crt>` and ensure both `vector` \
-                           and `age` extensions are installed on the target database (#9921)";
+                           `sslmode=verify-full&sslrootcert=<ca.crt>`, ensure `synchronous_commit` \
+                           is not `off`, and ensure both `vector` and `age` extensions are \
+                           installed on the target database (#9921, #10830 SRE-P1-3)";
 
 /// Live read-only PostgreSQL data-tier observation collected by `doctor
 /// --posture enterprise-federation` (never contains DSN credentials).
@@ -42,7 +44,7 @@ pub struct LivePgDataTierObservation {
 /// True when `dsn` specifies a non-empty `sslrootcert` query parameter (using
 /// libpq's last-occurrence precedence), or when the transport is a local unix
 /// domain socket where TLS certificates do not apply.
-fn dsn_has_root_cert_or_unix_socket(dsn: &str) -> bool {
+fn dsn_has_ca_pin_or_unix_socket(dsn: &str) -> bool {
     if matches!(
         crate::transit_encryption::dsn_floor_verdict(dsn),
         crate::transit_encryption::SslmodeFloor::UnixSocket { .. }
@@ -97,25 +99,26 @@ pub fn check_data_tier(
 
     let transport = pg_transport_label(dsn);
     let tls_verify_full = crate::transit_encryption::dsn_pins_sslmode_verify_full(dsn);
-    let root_cert_label = if dsn_has_root_cert_or_unix_socket(dsn) {
+    let ca_pin_present = dsn_has_ca_pin_or_unix_socket(dsn);
+    let ca_pin_status = if ca_pin_present {
         "explicit-or-unix"
     } else {
-        "system-ca"
+        "missing"
     };
 
     let Some(obs) = live_pg else {
         // Pre-runtime boot gate (`evaluate` without a live connection) checks
-        // the static DSN TLS floor (#3705) and honestly notes that the live
-        // extension probe was not observed (matching `synchronous.rs`).
+        // the static DSN TLS floor (#3705) + explicit `sslrootcert` (`SRE-P1-3`)
+        // and honestly notes that the live extension probe was not observed.
         return check(
             CONTROL_DATA_TIER,
             REQUIRED,
             format!(
                 "backend=postgres; transport={transport}; sslmode=verify-full={tls_verify_full}; \
-                 sslrootcert={root_cert_label}; live data-tier probe not observed (no database \
+                 sslrootcert={ca_pin_status}; live data-tier probe not observed (no database \
                  connection in this evaluation)"
             ),
-            tls_verify_full,
+            tls_verify_full && ca_pin_present,
             REMEDIATION,
         );
     };
@@ -127,7 +130,7 @@ pub fn check_data_tier(
             REQUIRED,
             format!(
                 "backend=postgres; transport={transport}; sslmode=verify-full={tls_verify_full}; \
-                 sslrootcert={root_cert_label}; probe failed: {safe_err}"
+                 sslrootcert={ca_pin_status}; probe failed: {safe_err}"
             ),
             false,
             REMEDIATION,
@@ -144,6 +147,10 @@ pub fn check_data_tier(
 
     let server = obs.server_version.as_deref().unwrap_or("unknown");
     let sync_commit = obs.synchronous_commit.as_deref().unwrap_or("unknown");
+    let sync_commit_ok = obs
+        .synchronous_commit
+        .as_deref()
+        .is_some_and(|v| !crate::security_profile::is_falsy(v) && !v.trim().is_empty());
     let vector_s = obs.vector_version.as_deref().unwrap_or("missing");
     let age_s = obs.age_version.as_deref().unwrap_or("missing");
 
@@ -153,7 +160,7 @@ pub fn check_data_tier(
             REQUIRED,
             format!(
                 "backend=postgres (server={server}); transport={transport}; \
-                 sslmode=verify-full={tls_verify_full}; sslrootcert={root_cert_label}; \
+                 sslmode=verify-full={tls_verify_full}; sslrootcert={ca_pin_status}; \
                  missing extension(s): {}; synchronous_commit={sync_commit}",
                 missing_ext.join(", ")
             ),
@@ -167,10 +174,10 @@ pub fn check_data_tier(
         REQUIRED,
         format!(
             "backend=postgres (server={server}); transport={transport}; \
-             sslmode=verify-full={tls_verify_full}; sslrootcert={root_cert_label}; \
+             sslmode=verify-full={tls_verify_full}; sslrootcert={ca_pin_status}; \
              vector={vector_s}; age={age_s}; synchronous_commit={sync_commit}"
         ),
-        tls_verify_full,
+        tls_verify_full && ca_pin_present && sync_commit_ok,
         REMEDIATION,
     )
 }
@@ -204,7 +211,7 @@ mod tests {
         let dsn_good = format!(
             "postgres://app:{SECRET_PW}@db.example:5432/aimem?sslmode=verify-full&sslrootcert=/etc/ssl/ca.crt"
         );
-        let dsn_no_rootcert =
+        let dsn_no_ca_pin =
             format!("postgres://app:{SECRET_PW}@db.example:5432/aimem?sslmode=verify-full");
         let dsn_weak_tls = format!(
             "postgres://app:{SECRET_PW}@db.example:5432/aimem?sslmode=require&sslrootcert=/etc/ssl/ca.crt"
@@ -237,27 +244,36 @@ mod tests {
 
         // 2. Postgres healthy (verify-full + rootcert + vector + age) -> PASS when sal-postgres enabled.
         let c_good = check_data_tier(Some(&dsn_good), Some(&obs_good));
-        assert_eq!(c_good.pass, pg_tls_provable, "actual={}", c_good.actual);
+        assert_eq!(c_good.pass, pg_tls_provable);
         assert!(
             !c_good.actual.contains(SECRET_PW),
-            "actual must never echo DSN credentials: {}",
-            c_good.actual
+            "actual must never echo DSN credentials"
         );
         assert!(
             c_good.actual.contains("vector=1.0.0")
                 && c_good.actual.contains("age=1.7.0")
                 && c_good.actual.contains("synchronous_commit=on"),
-            "actual={}",
-            c_good.actual
+            "healthy PG data tier summary missing expected extension or sync-commit fields"
         );
 
-        // 3. Postgres without explicit sslrootcert reports system-ca.
-        let c_no_ca = check_data_tier(Some(&dsn_no_rootcert), Some(&obs_good));
-        assert_eq!(c_no_ca.pass, pg_tls_provable);
+        // 3. Postgres without explicit sslrootcert FAILS closed (#10830 SRE-P1-3).
+        let c_no_ca = check_data_tier(Some(&dsn_no_ca_pin), Some(&obs_good));
+        assert!(!c_no_ca.pass, "missing sslrootcert must fail");
         assert!(
-            c_no_ca.actual.contains("sslrootcert=system-ca"),
-            "{}",
-            c_no_ca.actual
+            c_no_ca.actual.contains("sslrootcert=missing"),
+            "missing sslrootcert must be reported in data tier summary"
+        );
+
+        // 3b. Postgres with synchronous_commit=off FAILS closed (#10830 SRE-P1-3).
+        let obs_sync_off = LivePgDataTierObservation {
+            synchronous_commit: Some("off".to_string()),
+            ..healthy_obs()
+        };
+        let c_sync_off = check_data_tier(Some(&dsn_good), Some(&obs_sync_off));
+        assert!(!c_sync_off.pass, "synchronous_commit=off must fail");
+        assert!(
+            c_sync_off.actual.contains("synchronous_commit=off"),
+            "synchronous_commit=off must be reported in data tier summary"
         );
 
         // 4. Postgres without verify-full -> FAIL.

@@ -423,7 +423,16 @@ pub(super) fn restore_archived_impl(
               kind_provenance, cid, cid_genesis, valid_from, valid_until)
              SELECT id, COALESCE(original_tier, 'long'), namespace, title, {content},
                     tags, priority, confidence, source, access_count, created_at,
-                    ?1, last_accessed_at, ?6, {metadata},
+                    ?1, last_accessed_at, ?6,
+                    -- #10830 (`DIST-P1-3`) — stamp node-local restore epoch so
+                    -- `#2716` erasure-supersede checks can distinguish an
+                    -- authorized local restore from a pre-erasure/skewed row.
+                    -- Guard with `json_valid` so corrupt archived metadata
+                    -- resets cleanly instead of raising `malformed JSON`.
+                    CASE WHEN json_valid({metadata}) AND json_type({metadata}) = 'object'
+                         THEN json_set({metadata}, '$.{local_restored_at}', ?1)
+                         ELSE json_object('{local_restored_at}', ?1)
+                    END,
                     -- v1.0.0 #2167 (S8) restore/migrate HEAL: keep the
                     -- archived vector ONLY when its space matches the live
                     -- active space (?5). A foreign- or NULL-space vector has
@@ -493,6 +502,7 @@ pub(super) fn restore_archived_impl(
              FROM archived_memories WHERE id = ?2",
                 content = &*agent_projection::RESTORE_CONTENT,
                 metadata = &*agent_projection::RESTORE_METADATA,
+                local_restored_at = field_names::LOCAL_RESTORED_AT,
             ),
             params![
                 now,
@@ -511,6 +521,18 @@ pub(super) fn restore_archived_impl(
         // correctly skipped (the FK would reject them).
         restore_links_for_memory(conn, id)?;
         conn.execute(SQL_DELETE_ARCHIVED_BY_ID, params![id])?;
+        // #10830 (`S3-P1-2`) — atomic in-tx `memory.restored` audit row.
+        let restore_actor = meta_value
+            .get("agent_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::identity::sentinels::DAEMON_PRINCIPAL);
+        crate::storage::coordination_audit::emit_in_tx(
+            conn,
+            crate::signed_events::event_types::MEMORY_RESTORED,
+            restore_actor,
+            &[id],
+        )?;
         Ok(true)
     })();
     match result {
@@ -675,7 +697,16 @@ pub fn restore_archived_for_caller(conn: &Connection, id: &str, caller: &str) ->
               kind_provenance, cid, cid_genesis, valid_from, valid_until)
              SELECT id, COALESCE(original_tier, 'long'), namespace, title, {content},
                     tags, priority, confidence, source, access_count, created_at,
-                    ?1, last_accessed_at, ?6, {metadata},
+                    ?1, last_accessed_at, ?6,
+                    -- #10830 (`DIST-P1-3`) — stamp node-local restore epoch so
+                    -- `#2716` erasure-supersede checks can distinguish an
+                    -- authorized local restore from a pre-erasure/skewed row.
+                    -- Guard with `json_valid` so corrupt archived metadata
+                    -- resets cleanly instead of raising `malformed JSON`.
+                    CASE WHEN json_valid({metadata}) AND json_type({metadata}) = 'object'
+                         THEN json_set({metadata}, '$.{local_restored_at}', ?1)
+                         ELSE json_object('{local_restored_at}', ?1)
+                    END,
                     -- v1.0.0 #2167 (S8) restore/migrate HEAL: keep the
                     -- archived vector ONLY when its space matches the live
                     -- active space (?5). A foreign- or NULL-space vector has
@@ -745,6 +776,7 @@ pub fn restore_archived_for_caller(conn: &Connection, id: &str, caller: &str) ->
              FROM archived_memories WHERE id = ?2",
                 content = &*agent_projection::RESTORE_CONTENT,
                 metadata = &*agent_projection::RESTORE_METADATA,
+                local_restored_at = field_names::LOCAL_RESTORED_AT,
             ),
             params![
                 now,
@@ -762,6 +794,18 @@ pub fn restore_archived_for_caller(conn: &Connection, id: &str, caller: &str) ->
         // idempotent). See [`restore_archived`] for the contract.
         restore_links_for_memory(conn, id)?;
         conn.execute(SQL_DELETE_ARCHIVED_BY_ID, params![id])?;
+        // #10830 (`S3-P1-2`) — atomic in-tx `memory.restored` audit row.
+        let restore_actor = meta_value
+            .get("agent_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::identity::sentinels::DAEMON_PRINCIPAL);
+        crate::storage::coordination_audit::emit_in_tx(
+            conn,
+            crate::signed_events::event_types::MEMORY_RESTORED,
+            restore_actor,
+            &[id],
+        )?;
         Ok(true)
     })();
     match result {

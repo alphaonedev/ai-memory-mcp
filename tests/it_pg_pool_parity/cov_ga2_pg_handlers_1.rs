@@ -70,6 +70,7 @@ const ADMIN_AGENT: &str = "ai:cov-ga2-pg";
 /// #8494 — the bootstrap pubkey bind needs a key-authenticated admin: this is
 /// the admin's enrolled per-agent api key, sent as `X-API-Key`.
 const ADMIN_TOKEN: &str = "cov-ga2-pg-admin-token-0123456789abcdef";
+const NON_ADMIN_TOKEN: &str = "cov-ga2-pg-shared-transport-token-0123456789";
 
 /// #8494 — live registry holding the admin's enrolled per-agent key.
 fn admin_enrolled_registry() -> Arc<ai_memory::handlers::identity_binding::EnrolledAgentKeys> {
@@ -136,8 +137,9 @@ fn router_for(store_concrete: PostgresStore) -> axum::Router {
     let store: Arc<dyn MemoryStore> = Arc::new(store_concrete);
     let app_state = AppState {
         db,
+        resolved_ttl: std::sync::Arc::new(ai_memory::config::ResolvedTtl::default()),
         embedder: Arc::new(None),
-        vector_index: Arc::new(Mutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(None),
         tier_config: Arc::new(FeatureTier::Keyword.config()),
         scoring: Arc::new(ResolvedScoring::default()),
@@ -158,6 +160,7 @@ fn router_for(store_concrete: PostgresStore) -> axum::Router {
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec![ADMIN_AGENT.to_string()]),
@@ -171,7 +174,7 @@ fn router_for(store_concrete: PostgresStore) -> axum::Router {
         http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
-        key: None,
+        key: Some(NON_ADMIN_TOKEN.to_string()),
         mtls_enforced: false,
         enrolled_agent_keys: Arc::clone(&app_state.enrolled_agent_keys),
         identity_mode: ai_memory::config::HttpIdentityMode::default(),
@@ -493,6 +496,7 @@ pg_test!(pg_list_pending_non_admin_filtered_to_caller, url, {
             "/api/v1/pending?status=pending&namespace={ns}&limit=1000"
         ))
         .header("x-agent-id", &non_admin)
+        .header("x-api-key", NON_ADMIN_TOKEN)
         .body(Body::empty())
         .unwrap();
     let (status, body) = decode(&router, req).await;

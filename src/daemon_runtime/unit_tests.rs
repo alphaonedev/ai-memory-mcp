@@ -69,8 +69,9 @@ pub(super) fn keyword_app_state(db_path: &Path) -> AppState {
     )));
     AppState {
         db: db_state,
+        resolved_ttl: Arc::new(ResolvedTtl::default()),
         embedder: Arc::new(None),
-        vector_index: Arc::new(Mutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(None),
         tier_config: Arc::new(FeatureTier::Keyword.config()),
         scoring: Arc::new(crate::config::ResolvedScoring::default()),
@@ -94,6 +95,7 @@ pub(super) fn keyword_app_state(db_path: &Path) -> AppState {
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
@@ -212,7 +214,7 @@ fn admin_header_trust_boot_refusal_truth_table_9947() {
                 HttpIdentityMode::Enforce,
             ] {
                 for mtls_allowlist_len in [0usize, 1, 2, 16] {
-                    for agent_api_key_count in [0usize, 1, 100] {
+                    for enrolled_count in [0usize, 1, 100] {
                         let attested_identity_enforced = mode == HttpIdentityMode::Enforce;
                         let expected_refuse = posture_engaged
                             && header_trust_enabled
@@ -223,13 +225,13 @@ fn admin_header_trust_boot_refusal_truth_table_9947() {
                             header_trust_enabled,
                             mtls_allowlist_len,
                             attested_identity_enforced,
-                            agent_api_key_count,
+                            agent_api_key_count: enrolled_count,
                         });
                         assert_eq!(
                             verdict.is_some(),
                             expected_refuse,
                             "mismatch for posture={posture_engaged} trust={header_trust_enabled} \
-                             mode={mode:?} allowlist={mtls_allowlist_len} keys={agent_api_key_count}: {verdict:?}"
+                             mode={mode:?} allowlist={mtls_allowlist_len} enrolled={enrolled_count}: {verdict:?}"
                         );
                         if let Some(msg) = verdict {
                             assert!(
@@ -1617,8 +1619,9 @@ async fn b3_1579_boot_loader_warms_index_off_the_startup_path() {
 
     // The daemon-shaped state: empty index behind the AppState
     // mutex — exactly what `serve` now constructs before binding.
-    let state: Arc<Mutex<Option<Box<dyn hnsw::VectorSearchIndex>>>> =
-        Arc::new(Mutex::new(Some(Box::new(hnsw::VectorIndex::empty()) as _)));
+    let state: Arc<tokio::sync::RwLock<Option<Box<dyn hnsw::VectorSearchIndex>>>> = Arc::new(
+        tokio::sync::RwLock::new(Some(Box::new(hnsw::VectorIndex::empty()) as _)),
+    );
     let handle = spawn_vector_index_boot_load(
         env.db_path.clone(),
         crate::embeddings::embedding_space_fingerprint("test-space"),
@@ -1630,7 +1633,7 @@ async fn b3_1579_boot_loader_warms_index_off_the_startup_path() {
     // guard) — a request-path access during warm-up must not
     // deadlock or block on the graph build.
     {
-        let guard = state.lock().await;
+        let guard = state.read().await;
         assert!(
             guard.is_some(),
             "index present (possibly cold) during warm-up"
@@ -1641,7 +1644,7 @@ async fn b3_1579_boot_loader_warms_index_off_the_startup_path() {
         .await
         .expect("join task");
 
-    let guard = state.lock().await;
+    let guard = state.read().await;
     let idx = guard.as_ref().expect("index");
     assert_eq!(idx.len(), 3, "every stored embedding seeded");
     assert!(

@@ -45,10 +45,11 @@ mod embed;
 mod postgres_stages;
 mod pre_event;
 mod projection;
-mod sqlite_stages;
+pub(crate) mod sqlite_stages;
 
 pub(crate) use pre_event::{
-    http_pre_event_gate, http_pre_governance_decision_gate, resolve_pre_event_namespaces,
+    http_pre_event_gate, http_pre_governance_decision_gate, resolve_memory_namespaces_for_ids,
+    resolve_pre_event_namespaces,
 };
 pub(crate) use projection::{
     CreateFieldError, METADATA_AGENT_ID_MISMATCH, build_create_memory, resolve_create_caller,
@@ -204,7 +205,7 @@ fn conflict_409_response(
 /// #866 stage 5 — quota check + `db::insert` (+ refund on failure, embedding
 /// write on success, typed `ConflictError` / `GovernanceRefusal` mapping).
 fn insert_create_with_quota(
-    lock: &sqlite_stages::SqliteDbLock<'_>,
+    lock: &sqlite_stages::SqliteDbTuple,
     mem: &Memory,
     embedding: &Option<Vec<f32>>,
     space: Option<&str>,
@@ -292,11 +293,7 @@ async fn create_memory_postgres(
         } else {
             now
         };
-    let (tier_default, mid_ttl_secs) = match postgres_stages::resolve_pg_ttls(app, &body.tier).await
-    {
-        Ok(ttls) => ttls,
-        Err(resp) => return resp,
-    };
+    let (tier_default, mid_ttl_secs) = postgres_stages::resolve_pg_ttls(app, &body.tier);
     let expires_at = crate::handlers::parity::resolve_create_expires_at(
         expiry_base,
         &body.tier,
@@ -515,9 +512,13 @@ async fn create_memory_write(
                     .into_response();
             }
         };
+    let tier_label = body.tier.as_str();
     let response =
         create_memory_write_admitted(app.clone(), headers, body, agent_id, metadata, capability)
             .await;
+    // #10830 (SRE-P1-2) — wire `ai_memory_store_total{tier,result}` across
+    // both SQLite and PostgreSQL HTTP create paths.
+    crate::metrics::record_store(tier_label, response.status().is_success());
     if response.status().is_success() {
         guard_probe.disarm();
         if let Some(snap) =
@@ -562,7 +563,6 @@ async fn create_memory_write_admitted(
         Err(resp) => return resp,
     };
 
-    let state = app.db.clone();
     let now = Utc::now();
     let expiry_base =
         if has_presented_signature(&body) && body.expires_at.is_none() && body.ttl_secs.is_none() {
@@ -573,125 +573,224 @@ async fn create_memory_write_admitted(
         } else {
             now
         };
-    let lock = state.lock().await;
     let expires_at = crate::handlers::parity::resolve_create_expires_at(
         expiry_base,
         &body.tier,
         body.expires_at.clone(),
         body.ttl_secs,
-        lock.2.ttl_for_tier(&body.tier),
+        app.resolved_ttl.ttl_for_tier(&body.tier),
     );
-    // Stage 2 — on_conflict resolution against the live connection.
-    let resolved_title =
-        match resolve_create_conflict_title(&lock.0, &body, on_conflict_mode, Some(&agent_id)) {
-            Ok(t) => t,
-            Err(resp) => return resp,
-        };
-    // #9554 — `SignableWrite` commits to `title`; refuse signed `on_conflict=version` rename.
-    if on_conflict_mode == crate::mcp::tools::OnConflictMode::Version
-        && has_presented_signature(&body)
-        && resolved_title != body.title
-    {
-        return crate::identity::signed_store_policy::signed_version_conflict_response();
-    }
-    let mut mem = build_create_memory(
-        &body,
-        metadata,
-        resolved_title,
-        body.tags.clone(),
-        expires_at,
-        &now,
-    );
+    let mid_ttl_secs = app.resolved_ttl.ttl_for_tier(&crate::models::Tier::Mid);
     let is_operator =
         crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &agent_id);
-    // #10646 G-03b — non-error summary discarded; mutates `mem` caps/corroboration stamp in place.
-    let _ = crate::corroboration::apply_create_corroboration_policy(
-        &mut mem,
-        &agent_id,
-        is_operator,
-        crate::corroboration::active_corroboration_config(),
-        lock.2.ttl_for_tier(&crate::models::Tier::Mid),
-        &now,
-    );
-    // #626 Layer-3 (C7) + #1985 — agent-attestation gate (sqlite branch).
-    let presented_sig = body
-        .signature
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(sig_b64) = presented_sig {
-        if let Some(resp) = attest::verify_and_admit_signed_sqlite(
-            &lock.0, &headers, &body, &mut mem, &agent_id, sig_b64,
-        ) {
-            return resp;
-        }
-    } else if let Err(e) = crate::storage::attest_admission::stamp_attestation_sync(
-        &lock.0,
-        &mut mem,
-        &agent_id,
-        None,
-        crate::identity::attest::WriteSurface::HttpDirect,
-    ) {
-        return attest::attestation_failed_response(&e, "attestation failed (sync unsigned path)");
-    }
-
-    // Stage 4 — governance pre-write hook.
-    let lock = match sqlite_stages::enforce_create_governance(&app, lock, &mem, capability.as_ref())
-        .await
-    {
-        Ok(lock) => lock,
-        Err(resp) => return resp,
-    };
-    let contradiction_ids = sqlite_stages::find_non_self_contradictions(
-        &lock.0,
-        &mem.title,
-        &mem.namespace,
-        &agent_id,
-        &mem.id,
-    );
-    // #519 — proactive contradiction detection.
-    if !body.force
-        && let Some(ref qe) = embedding
-        && let Some(resp) = sqlite_stages::check_proactive_conflict(
-            &lock.0,
-            &mem,
-            qe,
-            conflict_candidate_ids.as_deref(),
-            &agent_id,
-        )
-    {
-        return resp;
-    }
-
-    // Stage 5 — quota + insert.
     let create_space = app
         .embedder
         .as_ref()
         .as_ref()
         .map(|e| e.space_fingerprint());
     let fail_on_conflict = matches!(on_conflict_mode, crate::mcp::tools::OnConflictMode::Error);
-    let actual_id = match insert_create_with_quota(
-        &lock,
-        &mem,
-        &embedding,
-        create_space.as_deref(),
-        fail_on_conflict,
-        Some(&agent_id),
-    ) {
-        Ok(id) => id,
-        Err(resp) => return resp,
+    let app_for_db = app.clone();
+    let body_title = body.title.clone();
+    let body_content = body.content.clone();
+    let body_tags = body.tags.clone();
+    let body_namespace = body.namespace.clone();
+    let agent_id_for_db = agent_id.clone();
+    let embedding_for_db = embedding.clone();
+
+    enum SqliteCreateDbOutcome {
+        Committed {
+            mem: Box<Memory>,
+            actual_id: String,
+            contradiction_ids: Vec<String>,
+            embed_status: crate::embeddings::EmbedStatus,
+        },
+        PendingApproval {
+            pending_id: String,
+            namespace: String,
+            pending_row: Option<crate::models::PendingAction>,
+        },
+        ShortCircuit(axum::response::Response),
+    }
+
+    // `#10830` (`PERF-P1-4`) — offload all synchronous SQLite stages
+    // (on_conflict, attestation, governance, proactive conflict, quota +
+    // insert) onto the blocking pool via `db_op` so Tokio worker threads never
+    // stall on `rusqlite` I/O.
+    let db_outcome = match crate::handlers::transport::db_op(app.db.clone(), move |lock| {
+        // Stage 2 — on_conflict resolution against the live connection.
+        let resolved_title = match resolve_create_conflict_title(
+            &lock.0,
+            &body,
+            on_conflict_mode,
+            Some(&agent_id_for_db),
+        ) {
+            Ok(t) => t,
+            Err(resp) => return SqliteCreateDbOutcome::ShortCircuit(resp),
+        };
+        // #9554 — `SignableWrite` commits to `title`; refuse signed `on_conflict=version` rename.
+        if on_conflict_mode == crate::mcp::tools::OnConflictMode::Version
+            && has_presented_signature(&body)
+            && resolved_title != body.title
+        {
+            return SqliteCreateDbOutcome::ShortCircuit(
+                crate::identity::signed_store_policy::signed_version_conflict_response(),
+            );
+        }
+        let mut mem = build_create_memory(
+            &body,
+            metadata,
+            resolved_title,
+            body.tags.clone(),
+            expires_at,
+            &now,
+        );
+        // #10646 G-03b — non-error summary discarded; mutates `mem` caps/corroboration stamp in place.
+        let _ = crate::corroboration::apply_create_corroboration_policy(
+            &mut mem,
+            &agent_id_for_db,
+            is_operator,
+            crate::corroboration::active_corroboration_config(),
+            mid_ttl_secs,
+            &now,
+        );
+        // #626 Layer-3 (C7) + #1985 — agent-attestation gate (sqlite branch).
+        let presented_sig = body
+            .signature
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(sig_b64) = presented_sig {
+            if let Some(resp) = attest::verify_and_admit_signed_sqlite(
+                &lock.0,
+                &headers,
+                &body,
+                &mut mem,
+                &agent_id_for_db,
+                sig_b64,
+            ) {
+                return SqliteCreateDbOutcome::ShortCircuit(resp);
+            }
+        } else if let Err(e) = crate::storage::attest_admission::stamp_attestation_sync(
+            &lock.0,
+            &mut mem,
+            &agent_id_for_db,
+            None,
+            crate::identity::attest::WriteSurface::HttpDirect,
+        ) {
+            return SqliteCreateDbOutcome::ShortCircuit(attest::attestation_failed_response(
+                &e,
+                "attestation failed (sync unsigned path)",
+            ));
+        }
+
+        // Stage 4 — governance pre-write hook.
+        match sqlite_stages::evaluate_create_governance_sync(lock, &mem, capability.as_ref()) {
+            sqlite_stages::SqliteGovernanceOutcome::Allow => {}
+            sqlite_stages::SqliteGovernanceOutcome::Pending {
+                pending_id,
+                namespace,
+                pending_row,
+            } => {
+                return SqliteCreateDbOutcome::PendingApproval {
+                    pending_id,
+                    namespace,
+                    pending_row,
+                };
+            }
+            sqlite_stages::SqliteGovernanceOutcome::ShortCircuit(resp) => {
+                return SqliteCreateDbOutcome::ShortCircuit(resp);
+            }
+        }
+        let contradiction_ids = sqlite_stages::find_non_self_contradictions(
+            &lock.0,
+            &mem.title,
+            &mem.namespace,
+            &agent_id_for_db,
+            &mem.id,
+        );
+        // #519 — proactive contradiction detection.
+        if !body.force
+            && let Some(ref qe) = embedding_for_db
+            && let Some(resp) = sqlite_stages::check_proactive_conflict(
+                &lock.0,
+                &mem,
+                qe,
+                conflict_candidate_ids.as_deref(),
+                &agent_id_for_db,
+            )
+        {
+            return SqliteCreateDbOutcome::ShortCircuit(resp);
+        }
+
+        // Stage 5 — quota + insert.
+        let actual_id = match insert_create_with_quota(
+            lock,
+            &mem,
+            &embedding_for_db,
+            create_space.as_deref(),
+            fail_on_conflict,
+            Some(&agent_id_for_db),
+        ) {
+            Ok(id) => id,
+            Err(resp) => return SqliteCreateDbOutcome::ShortCircuit(resp),
+        };
+        let embed_status = sqlite_stages::upsert_embed_status(
+            &app_for_db,
+            &lock.0,
+            &actual_id,
+            &mem.id,
+            embed_status,
+        );
+        SqliteCreateDbOutcome::Committed {
+            mem: Box::new(mem),
+            actual_id,
+            contradiction_ids,
+            embed_status,
+        }
+    })
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            tracing::error!(
+                target: crate::handlers::transport::DB_OP_TRACE_TARGET,
+                error = %e,
+                "create_memory (sqlite): db_op dispatch failed"
+            );
+            return crate::handlers::errors::handler_error_500(&e);
+        }
     };
-    let embed_status =
-        sqlite_stages::upsert_embed_status(&app, &lock.0, &actual_id, &mem.id, embed_status);
-    drop(lock);
+
+    let (mem, actual_id, contradiction_ids, embed_status) = match db_outcome {
+        SqliteCreateDbOutcome::Committed {
+            mem,
+            actual_id,
+            contradiction_ids,
+            embed_status,
+        } => (*mem, actual_id, contradiction_ids, embed_status),
+        SqliteCreateDbOutcome::PendingApproval {
+            pending_id,
+            namespace,
+            pending_row,
+        } => {
+            return sqlite_stages::finish_pending_governance_broadcast(
+                &app,
+                pending_id,
+                namespace,
+                pending_row,
+            )
+            .await;
+        }
+        SqliteCreateDbOutcome::ShortCircuit(resp) => return resp,
+    };
 
     let auto_tag_outcome = try_enqueue_auto_tag(
         &app,
         &actual_id,
-        &body.title,
-        &body.content,
-        &body.tags,
-        &body.namespace,
+        &body_title,
+        &body_content,
+        &body_tags,
+        &body_namespace,
         &agent_id,
     );
     // #2984 — HTTP create funnel's Batman auto-atomise enqueue.

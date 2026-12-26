@@ -53,9 +53,56 @@ impl PostgresStore {
                 ai_memory_core::models::AttestLevel::Unsigned.as_str(),
             ),
         };
-        self.insert_signal_row_pg(&to_store)
-            .await?
-            .map_err(|e| to_store_err("signal_send", e))?;
+        // #10830 (`S3-P1-2`) — atomic in-tx signal insert + `coordination.signal_send`.
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("signal_send begin", e))?;
+        sqlx::query(
+            "INSERT INTO signals \
+                (id, namespace, from_agent, to_agent, subject, body, signal_type, \
+                 in_reply_to, correlation_id, reference_ids, created_at, expires_at, \
+                 delivered_at, read_at, acknowledged_at, signature, sender_pubkey) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+        )
+        .bind(&to_store.id)
+        .bind(&to_store.namespace)
+        .bind(&to_store.from_agent)
+        .bind(&to_store.to_agent)
+        .bind(&to_store.subject)
+        .bind(to_store.body.to_string())
+        .bind(to_store.signal_type.as_str())
+        .bind(&to_store.in_reply_to)
+        .bind(&to_store.correlation_id)
+        .bind(to_store.reference_ids.to_string())
+        .bind(to_store.created_at)
+        .bind(to_store.expires_at)
+        .bind(to_store.delivered_at)
+        .bind(to_store.read_at)
+        .bind(to_store.acknowledged_at)
+        .bind(&to_store.signature)
+        .bind(&to_store.sender_pubkey)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("signal_send", e))?;
+        let anchor = lease_audit_7098::append_op_audit_in_tx(
+            &mut tx,
+            ai_memory_security::coordination_audit::SIGNAL_SEND,
+            &to_store.from_agent,
+            &[
+                &to_store.id,
+                &to_store.from_agent,
+                to_store.to_agent.as_deref().unwrap_or(""),
+                &to_store.subject,
+                to_store.signal_type.as_str(),
+            ],
+        )
+        .await
+        .map_err(|e| to_store_err("signal_send audit", e))?;
+        pg_commit_and_emit(tx, anchor)
+            .await
+            .map_err(|e| to_store_err("signal_send commit", e))?;
         Ok(attest)
     }
 
@@ -133,20 +180,43 @@ impl PostgresStore {
 
     pub(super) async fn signal_ack_inner(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         id: &str,
         now: i64,
     ) -> StoreResult<bool> {
         self.gate_record_stop().await?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("signal_ack begin", e))?;
         let res = sqlx::query(
             "UPDATE signals SET acknowledged_at = $1 WHERE id = $2 AND acknowledged_at IS NULL",
         )
         .bind(now)
         .bind(id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("signal_ack", e))?;
-        Ok(res.rows_affected() > 0)
+        let acked = res.rows_affected() > 0;
+        let anchor = if acked {
+            // #10830 (`S3-P1-2`) — atomic in-tx `coordination.signal_ack`.
+            let actor = ctx.effective_principal();
+            lease_audit_7098::append_op_audit_in_tx(
+                &mut tx,
+                ai_memory_security::coordination_audit::SIGNAL_ACK,
+                actor,
+                &[id, actor, "ack"],
+            )
+            .await
+            .map_err(|e| to_store_err("signal_ack audit", e))?
+        } else {
+            ai_memory_security::governance::audit::PendingAuditAnchor::none()
+        };
+        pg_commit_and_emit(tx, anchor)
+            .await
+            .map_err(|e| to_store_err("signal_ack commit", e))?;
+        Ok(acked)
     }
 
     pub(super) async fn checkpoint_create_inner(
@@ -155,6 +225,11 @@ impl PostgresStore {
         cp: &ai_memory_core::models::Checkpoint,
     ) -> StoreResult<String> {
         self.gate_record_stop().await?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("checkpoint_create begin", e))?;
         // #1709 Pillar 1 — JSON columns (condition, metadata) stored as TEXT
         // (parity with sqlite); signature/resolver_pubkey are BYTEA, persisted
         // verbatim (empty for an unattested checkpoint).
@@ -181,9 +256,21 @@ impl PostgresStore {
         .bind(cp.deadline_at)
         .bind(cp.resolved_at)
         .bind(cp.metadata.to_string())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("checkpoint_create", e))?;
+        // #10830 (`S3-P1-2`) — atomic in-tx `coordination.checkpoint_create`.
+        let anchor = lease_audit_7098::append_op_audit_in_tx(
+            &mut tx,
+            ai_memory_security::coordination_audit::CHECKPOINT_CREATE,
+            &cp.created_by,
+            &[&cp.id, &cp.created_by, "create"],
+        )
+        .await
+        .map_err(|e| to_store_err("checkpoint_create audit", e))?;
+        pg_commit_and_emit(tx, anchor)
+            .await
+            .map_err(|e| to_store_err("checkpoint_create commit", e))?;
         Ok(cp.id.clone())
     }
 
@@ -335,7 +422,18 @@ impl PostgresStore {
                 .map_err(|e| to_store_err("checkpoint_resolve sign-persist", e))?;
             }
         }
-        tx.commit()
+        // #10830 (`S3-P1-2`) — atomic in-tx `coordination.checkpoint_resolve`
+        // written directly to PostgreSQL's `signed_events` chain (closing the
+        // HTTP dummy-SQLite audit sink defect).
+        let anchor = lease_audit_7098::append_op_audit_in_tx(
+            &mut tx,
+            ai_memory_security::coordination_audit::CHECKPOINT_RESOLVE,
+            resolved_by,
+            &[id, resolved_by, state.as_str()],
+        )
+        .await
+        .map_err(|e| to_store_err("checkpoint_resolve audit", e))?;
+        pg_commit_and_emit(tx, anchor)
             .await
             .map_err(|e| to_store_err("checkpoint_resolve commit", e))?;
         Ok(ResolveOutcome::Resolved(Box::new(cp)))

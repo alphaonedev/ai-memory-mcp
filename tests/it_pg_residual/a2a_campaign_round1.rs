@@ -878,6 +878,7 @@ fn a2a_8_signature_chain_triangle_integrity() {
             prev_hash: Vec::new(),
             sequence: 0,
             cause_hash: None,
+            key_id: None,
         };
         append_signed_event(conn, &event).expect("append");
     }

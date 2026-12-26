@@ -585,8 +585,9 @@ mod cov897_tests {
             Arc::new(crate::store::sqlite::SqliteStore::open(&path).expect("open SqliteStore"));
         let app = AppState {
             db,
+            resolved_ttl: std::sync::Arc::new(crate::config::ResolvedTtl::default()),
             embedder: Arc::new(None),
-            vector_index: Arc::new(Mutex::new(None)),
+            vector_index: Arc::new(tokio::sync::RwLock::new(None)),
             federation: Arc::new(None),
             tier_config: Arc::new(tier.config()),
             scoring: Arc::new(ResolvedScoring::default()),
@@ -608,6 +609,7 @@ mod cov897_tests {
             autonomous_hooks: autonomous,
             auto_tag_queue: None,
             atomise_queue: None,
+            recall_obs_queue: None,
             recall_scope: Arc::new(None),
             deferred_audit_queue: Arc::new(None),
             admin_agent_ids: Arc::new(Vec::new()),

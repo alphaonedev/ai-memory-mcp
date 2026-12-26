@@ -97,10 +97,15 @@ pub(super) async fn dispatch_ops_command(
                 let mut so = stdout;
                 let mut se = stderr;
                 let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-                let exit = cli::doctor::run_posture(
+                #[cfg(feature = "sal")]
+                let cli_store_url = a.store_url.as_deref();
+                #[cfg(not(feature = "sal"))]
+                let cli_store_url: Option<&str> = None;
+                let exit = cli::doctor::run_posture_with_store_url(
                     &posture,
                     a.json,
                     Some(db_path_doctor.as_path()),
+                    cli_store_url,
                     &mut out,
                 )?;
                 std::process::exit(exit);

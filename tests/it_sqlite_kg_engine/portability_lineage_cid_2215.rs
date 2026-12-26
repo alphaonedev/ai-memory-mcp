@@ -436,6 +436,7 @@ fn archived_endpoint_presence_rejects_forged_cid_and_restore_never_launders_9487
     let mut env_forged_pre = base_env.clone();
     env_forged_pre.memories.clear();
     env_forged_pre.links.clear();
+    env_forged_pre.signed_events.clear();
     env_forged_pre
         .archived_memory_links
         .push(ai_memory::portability::dto::ArchivedMemoryLinkDto {

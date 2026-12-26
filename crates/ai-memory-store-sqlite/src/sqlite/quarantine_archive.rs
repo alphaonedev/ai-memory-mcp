@@ -654,7 +654,11 @@ impl SqliteStore {
                             crate::storage::portability_sqlite::columns_all_null(conn, &mem.id)?,
                         )),
                     };
-                    let stored = db::insert_with_source_clock(conn, &mem)?;
+                    let stored = if signed_events.is_empty() {
+                        db::insert_with_source_clock(conn, &mem)?
+                    } else {
+                        db::insert_with_source_clock_without_audit(conn, &mem)?
+                    };
                     let takes = match before {
                         None => true,
                         Some((before_same, before_all_null)) => {
@@ -776,7 +780,12 @@ impl SqliteStore {
                     )
                     .map_err(box_err)?;
                 if exists == 0 {
-                    db::insert_with_source_clock(conn, &mem).map_err(write_funnel_err)?;
+                    if req.signed_events.is_empty() {
+                        db::insert_with_source_clock(conn, &mem).map_err(write_funnel_err)?;
+                    } else {
+                        db::insert_with_source_clock_without_audit(conn, &mem)
+                            .map_err(write_funnel_err)?;
+                    }
                 }
             }
             let (agent_lineage_staged, signed_events_staged, rebound, lineage_verdict, warnings) =

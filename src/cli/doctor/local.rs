@@ -170,6 +170,22 @@ pub(super) fn repair_schema_version_sqlite(
             |r| r.get(0),
         )
         .context("read current schema_version")?;
+    let max_schema = crate::models::vocab::MAX_SCHEMA_VERSION;
+    // STD2-P1-2 (#10830) — refuse downgrading a VALID schema-ahead stamp
+    // (`supported < observed <= MAX_SCHEMA_VERSION`). Such a database was
+    // written by a newer ai-memory binary, not a poisoned ledger; restamping
+    // it downward would let this older binary silently corrupt newer rows.
+    if observed > supported && observed <= max_schema {
+        writeln!(
+            out.stderr,
+            "ai-memory {verb}: refusing to downgrade valid schema-ahead stamp v{observed} to \
+             v{target} — this binary only understands up to v{supported} \
+             (MAX_SCHEMA_VERSION={max_schema}). A valid schema-ahead database was written by a \
+             newer binary, not a poisoned ledger; upgrade ai-memory or restore a pre-upgrade \
+             snapshot instead."
+        )?;
+        return Ok(2);
+    }
     let snapshot = snapshot_fn(&conn, resolved, observed, target)
         .context("snapshot-first backup before restamping schema_version")?;
     {

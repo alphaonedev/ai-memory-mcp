@@ -100,27 +100,31 @@ pub fn lifecycle_local_taint_wins_case(new: &str, old: &str, newer_wins: &str) -
     )
 }
 
-/// The always-preserved node-local metadata keys (#1824 G7 `contradiction_*`
-/// and the #3324 `contamination` marker): a LOCAL value survives every
-/// federation merge regardless of content changes.
-const NODE_LOCAL_ALWAYS_PRESERVED_KEYS: [&str; 4] = [
+/// The always-preserved node-local metadata keys (#1824 G7 `contradiction_*`,
+/// the #3324 `contamination` marker, and `#10830` `DIST-P1-3`
+/// `_local_restored_at`): a LOCAL value survives every federation merge
+/// regardless of content changes.
+const NODE_LOCAL_ALWAYS_PRESERVED_KEYS: [&str; 5] = [
     field_names::CONTRADICTION_CONSERVED,
     field_names::CONTRADICTION_SOFT_LOSER,
     field_names::CONTRADICTION_WINNER_ID,
     crate::models::vocab::CONTAMINATION_METADATA_KEY,
+    field_names::LOCAL_RESTORED_AT,
 ];
 
 /// The node-local metadata keys (#1824 G7 `contradiction_*`, the #3324
-/// `contamination` marker, and #10830 `STD2-NHI-P0-1` `corroboration`): a peer's
-/// value is NEVER adopted in [`merge_memory`] or in the title-slot newer-wins
-/// SQL arm of BOTH adapters (f1 goal4 FB). `corroboration` is preserved from
-/// LOCAL only when `(title, content, valid_from, valid_until)` are unchanged,
-/// and reset/dropped whenever substantive fields change. One source.
-pub const NODE_LOCAL_METADATA_KEYS: [&str; 5] = [
+/// `contamination` marker, `#10830` `DIST-P1-3` `_local_restored_at`, and
+/// `#10830` `STD2-NHI-P0-1` `corroboration`): a peer's value is NEVER adopted
+/// in [`merge_memory`] or in the title-slot newer-wins SQL arm of BOTH adapters
+/// (f1 goal4 FB). `corroboration` is preserved from LOCAL only when
+/// `(title, content, valid_from, valid_until)` are unchanged, and reset/dropped
+/// whenever substantive fields change. One source.
+pub const NODE_LOCAL_METADATA_KEYS: [&str; 6] = [
     field_names::CONTRADICTION_CONSERVED,
     field_names::CONTRADICTION_SOFT_LOSER,
     field_names::CONTRADICTION_WINNER_ID,
     crate::models::vocab::CONTAMINATION_METADATA_KEY,
+    field_names::LOCAL_RESTORED_AT,
     crate::models::config_section_types::CORROBORATION_METADATA_KEY,
 ];
 
@@ -306,8 +310,43 @@ pub fn normalise_inbound_node_local_overlay(mem: &mut Memory) -> bool {
         // (`identity::META_KEY_MODEL_FAMILY_ATTEST`); never adopt a peer's
         // wire `"loader_observed"` stamp across federation or import.
         changed |= obj.remove("model_family_attest").is_some();
+        // #10830 (`DIST-P1-3`) — `_local_restored_at` is stamped ONLY by local
+        // `restore_archived*`; never adopt a peer-supplied value from the wire
+        // or a peer could cancel local GDPR erasure.
+        changed |= obj
+            .remove(crate::models::field_names::LOCAL_RESTORED_AT)
+            .is_some();
     }
     changed
+}
+
+/// `#10830` (`DIST-P1-3`) — strip any caller-supplied `_local_restored_at`
+/// from metadata on local create/supersede paths so ONLY `restore_archived*`
+/// can stamp a restore epoch.
+pub fn strip_caller_local_restored_at(metadata: &mut serde_json::Value) {
+    if let Some(obj) = metadata.as_object_mut() {
+        obj.remove(crate::models::field_names::LOCAL_RESTORED_AT);
+    }
+}
+
+/// `#10830` (`DIST-P1-3`) — on local update paths, preserve any existing
+/// server-stamped `_local_restored_at` verbatim and strip any caller-forged
+/// addition or modification so callers can neither forge nor advance it.
+pub fn preserve_or_strip_local_restored_at(
+    existing: &serde_json::Value,
+    target: &mut serde_json::Value,
+) {
+    let key = crate::models::field_names::LOCAL_RESTORED_AT;
+    if let Some(obj) = target.as_object_mut() {
+        match existing.get(key) {
+            Some(prev) => {
+                obj.insert(key.to_string(), prev.clone());
+            }
+            None => {
+                obj.remove(key);
+            }
+        }
+    }
 }
 
 /// `max` of two RFC3339-string `Option`s with absence as the floor: a

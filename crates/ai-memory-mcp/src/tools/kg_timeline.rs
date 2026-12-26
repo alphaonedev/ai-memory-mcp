@@ -102,12 +102,15 @@ pub fn handle_kg_timeline(
     let mut events = db::kg_timeline(conn, source_id, since, until, limit)
         .map_err(|e| crate::error_text::mcp_foreign_err("kg_timeline", e))?;
 
-    // #3498/#3270: apply the same rule to every returned target, including
-    // hidden lifecycle states. A lookup error drops the event; a genuinely
-    // absent target retains the historical dangling-edge behavior.
+    // #3498/#3270 + STD2-P1-4 (#10830): apply both lifecycle visibility and
+    // caller visibility to every returned target. A hidden/quarantined/
+    // contaminated/tombstoned row or lookup error drops the event.
     {
         events.retain(|e| match db::get_any(conn, &e.target_id) {
-            Ok(Some(m)) => crate::visibility::is_readable_on_query(&m, caller, None),
+            Ok(Some(m)) => {
+                m.lifecycle_state.is_recall_visible()
+                    && crate::visibility::is_readable_on_query(&m, caller, None)
+            }
             Ok(None) => true,
             Err(_) => false,
         });

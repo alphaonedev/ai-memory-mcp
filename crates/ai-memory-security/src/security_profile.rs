@@ -85,6 +85,13 @@
 //! | `AI_MEMORY_AGENT_API_KEY_FILE_ALLOW_LAX_PERMS` | *(unset)* | PERMISSIVE-shaped: the per-agent api-key file lax-perms hatch is refused — a group/world-readable `AI_MEMORY_AGENT_API_KEY_FILE` is never silently accepted (#3781/#3813); the MCP forwarder's read of the same file (#9367) never honours the hatch |
 //! | `AI_MEMORY_REQUIRE_FORENSIC_SINK` | `1` | a forensic log whose chain tail cannot be established refuses boot instead of running without the forensic sink (#4199) |
 //! | `AI_MEMORY_MTLS_AGENT_BINDING` | `enforce` | mTLS client-certificate↔agent binding is `enforce`; `off`/`warn` refuse boot. Fails closed on mTLS listeners (`--mtls-allowlist`) without `AI_MEMORY_MTLS_AGENT_BINDING_MAP`; inert on non-mTLS listeners so standalone `asi-hard` daemons do not brick (#8357 / #10719) |
+//! | `AI_MEMORY_FED_TRUST_BODY_AGENT_ID` | *(unset)* | PERMISSIVE-shaped: the legacy body-`agent_id` trust bypass on `/sync/push` is refused under `asi-hard` (#10830 `STD5-P1-5`) |
+//! | `AI_MEMORY_FED_SYNC_TRUST_PEER` | *(unset)* | PERMISSIVE-shaped: the legacy `/sync/since` scope allowlist bypass is refused under `asi-hard` (#10830 `STD5-P1-5`) |
+//! | `AI_MEMORY_PASSPHRASE_FILE_ALLOW_LAX_PERMS` | *(unset)* | PERMISSIVE-shaped: the passphrase-file lax-perms hatch is refused under `asi-hard` (#10830 `STD5-P1-5`) |
+//! | `AI_MEMORY_CAPABILITY_FILE_ALLOW_LAX_PERMS` | *(unset)* | PERMISSIVE-shaped: the capability-file lax-perms hatch is refused under `asi-hard` (#10830 `STD5-P1-5`) |
+//! | `AI_MEMORY_ALLOW_LINEAGE_REGRESSION` | *(unset)* | PERMISSIVE-shaped: the `#3172` append-only lineage high-water regression bypass is refused under `asi-hard` (#10830 `STD5-P1-5`) |
+//! | `AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL` | *(unset)* | PERMISSIVE-shaped: the webhook/federation SSRF DNS fail-open hatch is refused under `asi-hard` (#10830 `STD5-P1-5`) |
+//! | `AI_MEMORY_ALLOW_LOOPBACK_WEBHOOKS` | *(unset)* | PERMISSIVE-shaped: the loopback webhook SSRF opt-in is refused under `asi-hard` (#10830 `STD5-P1-5`) |
 //!
 //! In addition, `asi-hard` forces the config-backed governance knob
 //! `[governance].require_operator_pubkey` to `true` (see
@@ -139,10 +146,12 @@ pub fn is_truthy_for_test(v: &str) -> bool {
     is_truthy(v)
 }
 use floors::{
-    cert_peer_binding_meets_floor, governance_fail_open_hatch_meets_floor,
-    lax_perms_hatch_meets_floor, mtls_agent_binding_meets_floor, permissions_mode_meets_floor,
+    cert_peer_binding_meets_floor, exact_one_hatch_meets_floor,
+    governance_fail_open_hatch_meets_floor, lax_perms_hatch_meets_floor,
+    mtls_agent_binding_meets_floor, permissions_mode_meets_floor,
     plaintext_peers_hatch_meets_floor, schema_ahead_hatch_meets_floor, secret_screen_meets_floor,
-    synchronous_meets_floor, unenrolled_peers_hatch_meets_floor, unstamped_mutation_meets_floor,
+    synchronous_meets_floor, truthy_hatch_meets_floor, unenrolled_peers_hatch_meets_floor,
+    unstamped_mutation_meets_floor,
 };
 pub use floors::{is_falsy, is_truthy};
 pub use posture::{
@@ -398,6 +407,43 @@ pub(crate) const KNOBS: &[KnobSpec] = &[
         hard_value: "enforce",
         meets_floor: mtls_agent_binding_meets_floor,
     },
+    // #10830 (`STD5-P1-5`) — pin all 7 remaining security escape hatches so
+    // `asi-hard` cannot boot with any bypass or lax-perms hatch open.
+    KnobSpec {
+        env: "AI_MEMORY_FED_TRUST_BODY_AGENT_ID",
+        hard_value: "",
+        meets_floor: exact_one_hatch_meets_floor,
+    },
+    KnobSpec {
+        env: "AI_MEMORY_FED_SYNC_TRUST_PEER",
+        hard_value: "",
+        meets_floor: exact_one_hatch_meets_floor,
+    },
+    KnobSpec {
+        env: crate::config::ENV_PASSPHRASE_FILE_ALLOW_LAX_PERMS,
+        hard_value: "",
+        meets_floor: lax_perms_hatch_meets_floor,
+    },
+    KnobSpec {
+        env: crate::governance::capability::CAPABILITY_FILE_ALLOW_LAX_PERMS_ENV,
+        hard_value: "",
+        meets_floor: lax_perms_hatch_meets_floor,
+    },
+    KnobSpec {
+        env: crate::config::ENV_ALLOW_LINEAGE_REGRESSION,
+        hard_value: "",
+        meets_floor: truthy_hatch_meets_floor,
+    },
+    KnobSpec {
+        env: crate::config::ENV_SSRF_GUARD_ALLOW_DNS_FAIL,
+        hard_value: "",
+        meets_floor: truthy_hatch_meets_floor,
+    },
+    KnobSpec {
+        env: "AI_MEMORY_ALLOW_LOOPBACK_WEBHOOKS",
+        hard_value: "",
+        meets_floor: truthy_hatch_meets_floor,
+    },
 ];
 
 /// The number of env knobs `asi-hard` pins — ONE named SSOT for a count that
@@ -429,7 +475,7 @@ pub fn pinned_knobs() -> Vec<(&'static str, &'static str)> {
 /// [`enforce_at_boot`], which may only run in the synchronous
 /// pre-runtime phase of `fn main()` (#2386), this is safe to call from
 /// any live process (e.g. `ai-memory doctor --posture
-/// enterprise-federation`, which reuses this as ONE SSOT for the 32
+/// enterprise-federation`, which reuses this as ONE SSOT for the 39
 /// `asi-hard` pinned knobs rather than re-deriving the KNOBS table).
 ///
 /// Returns `(env, current_value, hard_value)` triples.

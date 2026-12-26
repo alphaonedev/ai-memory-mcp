@@ -54,6 +54,9 @@ use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
 /// admin's enrolled per-agent api key, sent as `X-API-Key` by `post_as` /
 /// `put_as`.
 const ADMIN_TOKEN: &str = "cov-ga2-admin-token-0123456789abcdef";
+/// Shared transport key for non-admin callers so `api_key_auth` (#10830 SEC-P1-2)
+/// admits non-admin requests without binding them to `admin-caller`.
+const SHARED_TOKEN: &str = "cov-ga2-shared-transport-token-0123456789";
 
 /// #8494 — live registry holding `admin-caller`'s enrolled per-agent key.
 fn admin_enrolled_registry() -> Arc<ai_memory::handlers::identity_binding::EnrolledAgentKeys> {
@@ -87,8 +90,9 @@ fn build_router(backend: StorageBackend) -> (axum::Router, SidecarTempFile, Db) 
         Arc::new(ai_memory::store::sqlite::SqliteStore::open(&db_path).expect("open SqliteStore"));
     let app_state = AppState {
         db: db.clone(),
+        resolved_ttl: std::sync::Arc::new(ai_memory::config::ResolvedTtl::default()),
         embedder: Arc::new(None),
-        vector_index: Arc::new(Mutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(None),
         tier_config: Arc::new(FeatureTier::Keyword.config()),
         scoring: Arc::new(ResolvedScoring::default()),
@@ -109,6 +113,7 @@ fn build_router(backend: StorageBackend) -> (axum::Router, SidecarTempFile, Db) 
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         // Integration tests link the library WITHOUT `cfg(test)`, so the
@@ -126,7 +131,7 @@ fn build_router(backend: StorageBackend) -> (axum::Router, SidecarTempFile, Db) 
     };
     let router = ai_memory::build_router(
         ApiKeyState {
-            key: None,
+            key: Some(SHARED_TOKEN.to_string()),
             mtls_enforced: false,
             enrolled_agent_keys: Arc::clone(&app_state.enrolled_agent_keys),
             identity_mode: ai_memory::config::HttpIdentityMode::default(),
@@ -148,6 +153,18 @@ async fn read_json(resp: axum::response::Response) -> (StatusCode, Value) {
     )
 }
 
+/// Select the transport credential for `agent_id`: the admin's enrolled
+/// per-agent key for `"admin-caller"`, and the shared transport key for all
+/// other callers so `api_key_auth` (#10830 SEC-P1-2) does not rewrite non-admin
+/// callers to `"admin-caller"`.
+fn api_key_for(agent_id: &str) -> &'static str {
+    if agent_id == "admin-caller" {
+        ADMIN_TOKEN
+    } else {
+        SHARED_TOKEN
+    }
+}
+
 /// POST a JSON body with an explicit `X-Agent-Id` header.
 async fn post_as(
     router: &axum::Router,
@@ -160,7 +177,7 @@ async fn post_as(
         .uri(uri)
         .header("content-type", "application/json")
         .header("x-agent-id", agent_id)
-        .header("x-api-key", ADMIN_TOKEN)
+        .header("x-api-key", api_key_for(agent_id))
         .body(Body::from(serde_json::to_vec(&body).unwrap()))
         .unwrap();
     read_json(router.clone().oneshot(req).await.unwrap()).await
@@ -178,7 +195,7 @@ async fn put_as(
         .uri(uri)
         .header("content-type", "application/json")
         .header("x-agent-id", agent_id)
-        .header("x-api-key", ADMIN_TOKEN)
+        .header("x-api-key", api_key_for(agent_id))
         .body(Body::from(serde_json::to_vec(&body).unwrap()))
         .unwrap();
     read_json(router.clone().oneshot(req).await.unwrap()).await
@@ -196,6 +213,7 @@ async fn delete_as(
         .uri(uri)
         .header("content-type", "application/json")
         .header("x-agent-id", agent_id)
+        .header("x-api-key", api_key_for(agent_id))
         .body(Body::from(serde_json::to_vec(&body).unwrap()))
         .unwrap();
     read_json(router.clone().oneshot(req).await.unwrap()).await
@@ -203,14 +221,13 @@ async fn delete_as(
 
 /// GET with an explicit `X-Agent-Id` header.
 async fn get_as(router: &axum::Router, uri: &str, agent_id: &str) -> (StatusCode, Value) {
-    let mut builder = Request::builder()
+    let req = Request::builder()
         .method("GET")
         .uri(uri)
-        .header("x-agent-id", agent_id);
-    if agent_id == "admin-caller" {
-        builder = builder.header("x-api-key", ADMIN_TOKEN);
-    }
-    let req = builder.body(Body::empty()).unwrap();
+        .header("x-agent-id", agent_id)
+        .header("x-api-key", api_key_for(agent_id))
+        .body(Body::empty())
+        .unwrap();
     read_json(router.clone().oneshot(req).await.unwrap()).await
 }
 
@@ -613,6 +630,7 @@ async fn quota_status_invalid_header_agent_id_returns_400() {
         .uri("/api/v1/quota/status")
         .header("content-type", "application/json")
         .header("x-agent-id", "bad id with spaces")
+        .header("x-api-key", SHARED_TOKEN)
         .body(Body::from(serde_json::to_vec(&json!({})).unwrap()))
         .unwrap();
     let (status, _v) = read_json(r.clone().oneshot(req).await.unwrap()).await;

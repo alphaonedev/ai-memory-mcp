@@ -195,9 +195,30 @@ impl RuleCacheError {
 #[derive(Debug, Default)]
 pub struct RuleCache {
     by_kind: RwLock<HashMap<String, CachedKind>>,
+    /// `#10830` (`SEC-P1-5` + `PERF-P1-1`) — per-`AppState` lock-free
+    /// `RecordStopFlag` handle initialized once at router/bootstrap time so
+    /// HTTP reads check `freeze_reads` via an atomic load instead of acquiring
+    /// the global SQLite writer mutex.
+    record_stop_flag:
+        std::sync::OnceLock<Arc<crate::signed_events::record_stop_gate::RecordStopFlag>>,
 }
 
 impl RuleCache {
+    /// Return the cached per-instance lock-free `RecordStopFlag`, if seeded.
+    #[must_use]
+    pub fn record_stop_flag(
+        &self,
+    ) -> Option<&Arc<crate::signed_events::record_stop_gate::RecordStopFlag>> {
+        self.record_stop_flag.get()
+    }
+
+    /// Seed the per-instance lock-free `RecordStopFlag` once (idempotent).
+    pub fn set_record_stop_flag(
+        &self,
+        flag: Arc<crate::signed_events::record_stop_gate::RecordStopFlag>,
+    ) {
+        let _ = self.record_stop_flag.set(flag);
+    }
     /// Construct an empty cache. Cheap; safe to call per-test.
     #[must_use]
     pub fn new() -> Self {

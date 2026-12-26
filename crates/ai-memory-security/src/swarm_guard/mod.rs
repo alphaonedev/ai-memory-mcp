@@ -336,9 +336,29 @@ impl SwarmGuard {
     /// # Errors
     ///
     /// Returns [`TripSnapshot`] when the breaker is `Tripped` (or a `HalfOpen`
-    /// probe is already in flight within its lease).
+    /// probe is already in flight within its lease, or tracked namespace
+    /// capacity is saturated with tripped/half-open slots).
     pub fn acquire_write_probe(&self, namespace: &str) -> Result<ProbeGuard<'_>, TripSnapshot> {
-        self.acquire_write_probe_at(namespace, now_unix_secs())
+        self.acquire_write_probe_for_batch_at(namespace, 1, now_unix_secs())
+    }
+
+    /// Acquire a write admission guard for a bulk write of `batch_count` items
+    /// targeting `namespace` (`#10830` `SEC-P1-4`).
+    ///
+    /// When `namespace` is `Tripped` (past cooldown) or `HalfOpen`, a batch
+    /// with `batch_count > 1` is refused fail-closed without consuming the
+    /// single-probe slot so bulk writes cannot bypass `HalfOpen` single-probe
+    /// admission.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TripSnapshot`] when the breaker refuses the write.
+    pub fn acquire_write_probe_for_batch(
+        &self,
+        namespace: &str,
+        batch_count: usize,
+    ) -> Result<ProbeGuard<'_>, TripSnapshot> {
+        self.acquire_write_probe_for_batch_at(namespace, batch_count, now_unix_secs())
     }
 
     /// Deterministic-clock twin of [`Self::acquire_write_probe`].
@@ -351,6 +371,20 @@ impl SwarmGuard {
         namespace: &str,
         now: u64,
     ) -> Result<ProbeGuard<'_>, TripSnapshot> {
+        self.acquire_write_probe_for_batch_at(namespace, 1, now)
+    }
+
+    /// Deterministic-clock twin of [`Self::acquire_write_probe_for_batch`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TripSnapshot`] when the breaker refuses the write.
+    pub fn acquire_write_probe_for_batch_at(
+        &self,
+        namespace: &str,
+        batch_count: usize,
+        now: u64,
+    ) -> Result<ProbeGuard<'_>, TripSnapshot> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if !guard.cfg.enabled {
             return Ok(ProbeGuard {
@@ -361,6 +395,35 @@ impl SwarmGuard {
             });
         }
         let auto_record_stop = guard.cfg.auto_record_stop;
+        let cooldown_secs = guard.cfg.cooldown_secs;
+        let cutoff = now.saturating_sub(guard.cfg.window_secs);
+        if !guard.namespaces.contains_key(namespace) {
+            if guard.namespaces.len() >= MAX_TRACKED_NAMESPACES {
+                guard.evict_closed_if_at_cap(cutoff);
+            }
+            if guard.namespaces.len() >= MAX_TRACKED_NAMESPACES {
+                // `#10830` (`SEC-P1-4`) — fail closed when every tracked slot
+                // is saturated with active `Tripped`/`HalfOpen` breakers.
+                let tracked = guard.namespaces.len();
+                return Err(TripSnapshot {
+                    namespace: namespace.to_string(),
+                    reason: TripReason::NamespaceCapacityExhausted {
+                        tracked,
+                        limit: MAX_TRACKED_NAMESPACES,
+                    },
+                    triggered_at_secs: now,
+                    cooldown_until_secs: now.saturating_add(cooldown_secs),
+                    root_id: None,
+                    auto_record_stop,
+                });
+            }
+            return Ok(ProbeGuard {
+                guard: self,
+                namespace: namespace.to_string(),
+                acquired_half_open: false,
+                disarmed: true,
+            });
+        }
         let Some(win) = guard.namespaces.get_mut(namespace) else {
             return Ok(ProbeGuard {
                 guard: self,
@@ -379,6 +442,16 @@ impl SwarmGuard {
                 cooldown_until_secs,
             } => {
                 if now >= cooldown_until_secs {
+                    if batch_count > 1 {
+                        return Err(TripSnapshot {
+                            namespace: ns,
+                            reason,
+                            triggered_at_secs,
+                            cooldown_until_secs: now.saturating_add(DEFAULT_PROBE_LEASE_SECS),
+                            root_id,
+                            auto_record_stop,
+                        });
+                    }
                     win.state = Some(BreakerState::HalfOpen {
                         prior_reason: reason,
                         probe_in_flight: true,
@@ -403,7 +476,7 @@ impl SwarmGuard {
             } => {
                 let lease_expired =
                     now.saturating_sub(probe_started_at_secs) >= DEFAULT_PROBE_LEASE_SECS;
-                if probe_in_flight && !lease_expired {
+                if (probe_in_flight && !lease_expired) || batch_count > 1 {
                     return Err(TripSnapshot {
                         namespace: namespace.to_string(),
                         reason: prior_reason,
@@ -472,7 +545,16 @@ impl SwarmGuard {
 
         let (write_count, token_sum, was_half_open) = {
             let Some(win) = guard.get_or_insert_namespace(namespace, cutoff) else {
-                return None;
+                let tracked = guard.namespaces.len();
+                return Some(guard.trip(
+                    namespace,
+                    TripReason::NamespaceCapacityExhausted {
+                        tracked,
+                        limit: MAX_TRACKED_NAMESPACES,
+                    },
+                    None,
+                    now,
+                ));
             };
             win.prune(cutoff);
             win.push_write(now);
@@ -545,7 +627,16 @@ impl SwarmGuard {
 
         let (recalls, distinct_readers, token_sum) = {
             let Some(win) = guard.get_or_insert_namespace(namespace, cutoff) else {
-                return None;
+                let tracked = guard.namespaces.len();
+                return Some(guard.trip(
+                    namespace,
+                    TripReason::NamespaceCapacityExhausted {
+                        tracked,
+                        limit: MAX_TRACKED_NAMESPACES,
+                    },
+                    Some(memory_id.to_string()),
+                    now,
+                ));
             };
             win.prune(cutoff);
             let tsum = win.record_tokens(now, tokens);
@@ -618,7 +709,16 @@ impl SwarmGuard {
 
         let count = {
             let Some(win) = guard.get_or_insert_namespace(namespace, cutoff) else {
-                return None;
+                let tracked = guard.namespaces.len();
+                return Some(guard.trip(
+                    namespace,
+                    TripReason::NamespaceCapacityExhausted {
+                        tracked,
+                        limit: MAX_TRACKED_NAMESPACES,
+                    },
+                    root_id.map(str::to_string),
+                    now,
+                ));
             };
             win.prune(cutoff);
             win.push_contradiction(now);
@@ -712,12 +812,17 @@ pub fn global_guard() -> &'static SwarmGuard {
 ///
 /// Production SQLite callers use
 /// [`crate::storage::swarm_guard_stop::emit_trip_audit_sqlite`], which wires
-/// `crate::storage::record_stop::actuate_sqlite` at L3.
-pub fn emit_trip_audit_sqlite_with<E: std::fmt::Display>(
-    conn: &rusqlite::Connection,
-    snap: &TripSnapshot,
-    actuate_stop: impl FnOnce(&rusqlite::Connection) -> Result<(), E>,
-) {
+/// Actor principal stamped on `swarm.circuit_breaker.tripped` audit events and
+/// auto-engaged `record_stop` rows across SQLite and PostgreSQL.
+pub const SWARM_GUARD_ACTOR_ID: &str = "system:swarm-guard";
+
+/// Serialize the canonical audit payload for a [`TripSnapshot`] so SQLite and
+/// PostgreSQL emit byte-identical `payload_hash` commitments.
+///
+/// # Errors
+///
+/// Propagates `serde_json::Error` if serialization fails.
+pub fn trip_audit_payload_bytes(snap: &TripSnapshot) -> Result<Vec<u8>, serde_json::Error> {
     let payload = serde_json::json!({
         "action": "swarm_circuit_breaker_tripped",
         "namespace": snap.namespace,
@@ -726,12 +831,21 @@ pub fn emit_trip_audit_sqlite_with<E: std::fmt::Display>(
         "triggered_at_secs": snap.triggered_at_secs,
         "cooldown_until_secs": snap.cooldown_until_secs,
     });
-    let Ok(bytes) = serde_json::to_vec(&payload) else {
+    serde_json::to_vec(&payload)
+}
+
+/// `crate::storage::record_stop::actuate_sqlite` at L3.
+pub fn emit_trip_audit_sqlite_with<E: std::fmt::Display>(
+    conn: &rusqlite::Connection,
+    snap: &TripSnapshot,
+    actuate_stop: impl FnOnce(&rusqlite::Connection) -> Result<(), E>,
+) {
+    let Ok(bytes) = trip_audit_payload_bytes(snap) else {
         return;
     };
     let event = crate::signed_events::with_daemon_signature(
         crate::signed_events::payload_hash(&bytes),
-        "system:swarm-guard".to_string(),
+        SWARM_GUARD_ACTOR_ID.to_string(),
         crate::signed_events::event_types::SWARM_CIRCUIT_BREAKER_TRIPPED.to_string(),
         chrono::Utc::now().to_rfc3339(),
         None,

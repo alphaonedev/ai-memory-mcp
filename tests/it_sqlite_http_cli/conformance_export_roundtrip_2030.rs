@@ -195,6 +195,11 @@ fn durable_memory() -> Memory {
 fn seed_all_classes(conn: &Connection) {
     // memories — the durable source-of-truth TEXT lane (L1).
     ai_memory::db::insert(conn, &durable_memory()).expect("insert durable memory");
+    // #10830 (`S3-P1-2`): `db::insert` now emits a runtime-UUID `memory.stored`
+    // row into `signed_events`. Clear it before seeding the deterministic
+    // `evt-0..3` chain below so the committed golden stays byte-exact.
+    conn.execute("DELETE FROM signed_events", [])
+        .expect("clear nondeterministic insert audit for golden fixture");
 
     // signed_events — a real hash-linked V-4 chain (L2). Fixed ids + payloads →
     // deterministic `prev_hash`/`sequence`.

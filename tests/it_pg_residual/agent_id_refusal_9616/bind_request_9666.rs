@@ -81,24 +81,36 @@ async fn run(values: &[&[u8]]) -> Outcome {
 async fn bind_request_header_forms_are_pinned_as_measured_9666() {
     let bound = || Outcome::Passed(vec![CERT_AGENT.as_bytes().to_vec()]);
     let refused = || Outcome::Refused(StatusCode::FORBIDDEN, mismatch_body());
+    let dup_refused = || {
+        Outcome::Refused(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "error": "invalid agent_id: more than one X-Agent-Id header" }),
+        )
+    };
+    let non_utf8_refused = || {
+        Outcome::Refused(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "error": "invalid agent_id: X-Agent-Id header is not valid UTF-8" }),
+        )
+    };
     let rows: &[(&str, &[&[u8]], Outcome)] = &[
         ("absent", &[], bound()),
         ("empty", &[b""], bound()),
         ("the certificate's agent", &[CERT_AGENT.as_bytes()], bound()),
         ("another agent", &[OTHER_AGENT.as_bytes()], refused()),
-        // First value is the certificate's agent: passed, and the insert
-        // drops the second value, so no later layer sees it.
+        // #10830 (`SEC-P1-3`): duplicate and non-UTF-8 `X-Agent-Id` headers
+        // fail closed with 400 before `decide` or `set_agent_header` runs.
         (
             "duplicate, certificate's agent first",
             &[CERT_AGENT.as_bytes(), OTHER_AGENT.as_bytes()],
-            bound(),
+            dup_refused(),
         ),
         (
             "duplicate, other agent first",
             &[OTHER_AGENT.as_bytes(), CERT_AGENT.as_bytes()],
-            refused(),
+            dup_refused(),
         ),
-        ("non-utf8", &[b"ai:\xffx"], refused()),
+        ("non-utf8", &[b"ai:\xffx"], non_utf8_refused()),
     ];
     for (name, values, want) in rows {
         assert_eq!(&run(values).await, want, "{name}");

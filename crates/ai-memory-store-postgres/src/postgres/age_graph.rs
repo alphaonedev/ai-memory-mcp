@@ -712,14 +712,51 @@ pub(super) async fn unproject_memory_from_age(
                 .execute(&mut **tx)
                 .await
                 .map_err(|e2| to_store_err("release savepoint unproject_memory_age", e2))?;
-            tracing::warn!(
-                target: TRACE_TARGET_KG,
-                memory_id = %id,
-                err = %e,
-                "AGE unprojection skipped on memory hard-delete — relational \
-                 row already removed. kg_query may surface a ghost edge to this \
-                 id until reconciled; find_paths degrades to the CTE."
-            );
+            // #10830 (DATA-P1-2) — durably enqueue `KG_UNPROJECT_MARKER_RELATION`
+            // inside the caller's SAME transaction so the relational delete and
+            // its reconciliation marker commit atomically (eliminating permanent
+            // ghost `:Memory` nodes when AGE fails on tx-scoped deletes such as
+            // `run_gc`, `size_gc`, `forget`, and `consolidate`).
+            let metrics = ai_memory_security::metrics::registry();
+            if is_age_graph_orphan(&e) {
+                sqlx::query(SQL_ENQUEUE_KG_UNPROJECTION_QUARANTINED)
+                    .bind(id)
+                    .bind(KG_UNPROJECT_MARKER_RELATION)
+                    .bind(PostgresStore::MAX_AGE_PROJECTION_ATTEMPTS)
+                    .bind(format!("{AGE_GRAPH_ORPHAN_LAST_ERROR_PREFIX} {e}"))
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(|e2| {
+                        to_store_err("enqueue quarantined kg unprojection marker (orphan)", e2)
+                    })?;
+                metrics.age_projection_quarantined_total.inc();
+                tracing::warn!(
+                    target: TRACE_TARGET_KG,
+                    memory_id = %id,
+                    reason = AGE_FALLBACK_REASON_GRAPH_ORPHAN,
+                    err = %e,
+                    "AGE unprojection deferred (graph ORPHANED) on memory hard-delete — \
+                     enqueued quarantined __ai_memory_unproject__ marker in kg_projection_outbox \
+                     so the ghost :Memory node self-heals once the AGE registry is repaired."
+                );
+            } else {
+                sqlx::query(SQL_ENQUEUE_KG_UNPROJECTION)
+                    .bind(id)
+                    .bind(KG_UNPROJECT_MARKER_RELATION)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(|e2| to_store_err("enqueue kg unprojection marker", e2))?;
+                metrics.age_projection_failed_total.inc();
+                tracing::warn!(
+                    target: TRACE_TARGET_KG,
+                    memory_id = %id,
+                    reason = AGE_FALLBACK_REASON_UNREACHABLE,
+                    err = %e,
+                    "AGE unprojection deferred on memory hard-delete — enqueued \
+                     __ai_memory_unproject__ marker in kg_projection_outbox inside the \
+                     delete transaction for reconciliation by the drainer."
+                );
+            }
             Ok(())
         }
         Err(e) => {

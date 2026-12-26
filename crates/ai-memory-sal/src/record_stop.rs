@@ -36,6 +36,30 @@ pub fn gate_sqlite_path(path: &Path) -> Result<(), super::StoreError> {
     gate_flag(&super::sal_record_stop::flag_for_key(path))
 }
 
+/// SAL read-funnel gate over a shared [`RecordStopFlag`] (`#10830` `SEC-P1-5`).
+/// Refuses with [`super::StoreError::Stopped`] ONLY when record-stop is engaged
+/// with `freeze_reads == true`. Lock-free atomic check on the hot path.
+///
+/// # Errors
+///
+/// [`super::StoreError::Stopped`] when caller reads are frozen.
+pub fn gate_read_flag(flag: &RecordStopFlag) -> Result<(), super::StoreError> {
+    if let Some((issued_by, scope)) = flag.read_freeze_refusal() {
+        return Err(super::StoreError::Stopped { issued_by, scope });
+    }
+    Ok(())
+}
+
+/// SAL read-funnel gate keyed by the store's DB path — the sqlite adapter's
+/// lock-free read-freeze gate (`#10830` `SEC-P1-5` + `PERF-P1-1`).
+///
+/// # Errors
+///
+/// [`super::StoreError::Stopped`] when caller reads are frozen.
+pub fn gate_read_sqlite_path(path: &Path) -> Result<(), super::StoreError> {
+    gate_read_flag(&super::sal_record_stop::flag_for_key(path))
+}
+
 /// SAL write-funnel gate over a shared [`RecordStopFlag`] — the postgres
 /// store instance's gate. Maps the shared stop state to the SAL-only
 /// [`super::StoreError::Stopped`].

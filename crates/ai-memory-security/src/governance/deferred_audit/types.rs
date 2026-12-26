@@ -40,7 +40,7 @@ pub(super) const PANIC_RETRY_BACKOFF_MAX_MS: u64 = 1_000;
 /// Production retry budget for one unresolved in-flight occurrence. Three
 /// retries after the initial attempt preserve prefix order without allowing a
 /// permanent sink failure to head-of-line block the queue indefinitely.
-pub(super) const SUPERVISOR_MAX_RETRIES: u32 = 3;
+pub const SUPERVISOR_MAX_RETRIES: u32 = 3;
 
 /// Defensive upper bound for one journal frame. Refusal payloads are normally
 /// only a few KiB; bounding recovery prevents a corrupt length prefix from
@@ -462,7 +462,7 @@ impl DeferredAuditMetrics {
     /// (`ai_memory_deferred_audit_drainer_terminal_state`), which is the
     /// surface a fleet alerts on: a daemon whose audit drainer is dead keeps
     /// serving requests, so the condition is invisible without it.
-    pub(super) fn record_terminal_state(&self, state: DrainTerminalState) {
+    pub fn record_terminal_state(&self, state: DrainTerminalState) {
         if self
             .terminal_state
             .compare_exchange(

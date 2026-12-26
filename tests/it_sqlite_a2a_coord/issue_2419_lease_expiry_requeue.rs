@@ -126,8 +126,6 @@ fn expired_lease_requeues_stranded_claimed_node_onto_frontier_2419() {
 fn requeue_emits_distinct_forced_reversion_audit_row_2419() {
     let conn = fresh();
     claimed_with_expired_lease(&conn, "act-audited", "holder-x");
-    actions::sweep_expired_leases_audited(&conn, NOW).expect("sweep");
-
     let count = |event_type: &str| -> i64 {
         conn.query_row(
             "SELECT COUNT(*) FROM signed_events WHERE event_type = ?1 AND agent_id = ?2",
@@ -136,6 +134,9 @@ fn requeue_emits_distinct_forced_reversion_audit_row_2419() {
         )
         .expect("count")
     };
+    let transitions_before_sweep = count(ai_memory::coordination_audit::ACTION_TRANSITION);
+    actions::sweep_expired_leases_audited(&conn, NOW).expect("sweep");
+
     // FAILS pre-fix: the requeue slug is never emitted (0 rows).
     assert_eq!(
         count(ai_memory::coordination_audit::ACTION_LEASE_EXPIRE_REQUEUE),
@@ -149,7 +150,7 @@ fn requeue_emits_distinct_forced_reversion_audit_row_2419() {
     );
     assert_eq!(
         count(ai_memory::coordination_audit::ACTION_TRANSITION),
-        0,
+        transitions_before_sweep,
         "a FORCED reversion must NOT masquerade as a caller-requested transition"
     );
 }

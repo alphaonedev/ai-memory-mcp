@@ -57,8 +57,9 @@ fn build_sqlite_router() -> axum::Router {
         Arc::new(ai_memory::store::sqlite::SqliteStore::open(&db_path).expect("SqliteStore"));
     let app_state = AppState {
         db,
+        resolved_ttl: std::sync::Arc::new(ai_memory::config::ResolvedTtl::default()),
         embedder: Arc::new(None),
-        vector_index: Arc::new(tokio::sync::Mutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(None),
         tier_config: Arc::new(ai_memory::config::FeatureTier::Keyword.config()),
         scoring: Arc::new(ai_memory::config::ResolvedScoring::default()),
@@ -79,6 +80,7 @@ fn build_sqlite_router() -> axum::Router {
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
@@ -320,8 +322,8 @@ async fn a_replayed_nonce_on_a_signed_push_is_refused() {
     let router = build_sqlite_router();
 
     let body = push_body();
-    let nonce = "cov-3521-nonce-a";
-    let sig = fed_signing::sign_body_with_nonce_header(&signer, &body, nonce);
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let sig = fed_signing::sign_body_with_nonce_header(&signer, &body, &nonce);
     let build = || {
         let mut b = Request::builder()
             .method("POST")
@@ -329,7 +331,7 @@ async fn a_replayed_nonce_on_a_signed_push_is_refused() {
             .header("content-type", "application/json")
             .header("x-peer-id", PEER_ID)
             .header(fed_signing::SIGNATURE_HEADER, sig.clone());
-        b = b.header(fed_signing::NONCE_HEADER, nonce);
+        b = b.header(fed_signing::NONCE_HEADER, nonce.as_str());
         b.body(Body::from(body.clone())).expect("request")
     };
 
@@ -407,15 +409,15 @@ async fn a_replayed_nonce_on_a_signed_sync_since_is_refused() {
     let path = "/api/v1/sync/since";
     let query = format!("peer={PEER_ID}");
     let canonical = fed_signing::canonical_get_bytes("GET", path, &query);
-    let nonce = "cov-3521-nonce-b";
-    let sig = fed_signing::sign_body_with_nonce_header(&signer, &canonical, nonce);
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let sig = fed_signing::sign_body_with_nonce_header(&signer, &canonical, &nonce);
     let build = || {
         Request::builder()
             .method("GET")
             .uri(format!("{path}?{query}"))
             .header("x-peer-id", PEER_ID)
             .header(fed_signing::SIGNATURE_HEADER, sig.clone())
-            .header(fed_signing::NONCE_HEADER, nonce)
+            .header(fed_signing::NONCE_HEADER, nonce.as_str())
             .body(Body::empty())
             .expect("request")
     };

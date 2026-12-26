@@ -71,10 +71,13 @@ fn pair_names_create_private_note_and_remove_created_helpers() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let fpath = dir.path().join("artifact.pgdata");
-    let _file = create_private(&fpath).expect("create_private new");
+    let staged = stage_private(&fpath).expect("stage_private new");
+    // Unstaged destination stays absent until sync_and_publish (DR-P1-1).
+    assert!(!fpath.exists());
+    let _published = staged.sync_and_publish().expect("publish staged pgdata");
     assert!(fpath.exists());
-    // Existing file must be refused (create_new).
-    assert!(create_private(&fpath).is_err());
+    // Existing file must be refused.
+    assert!(stage_private(&fpath).is_err());
 
     // note_created works on normal and poisoned mutexes.
     let created = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -398,4 +401,354 @@ fn run_pg_restore_refuses_unverified_missing_anchor_confirmation_and_unreachable
             .is_err()
         );
     }
+}
+
+fn write_signed_pg_pair(dir: &Path, id: &str, created_at: &str, key: &SigningKey) {
+    let (data_name, manifest_name) = pair_names(id);
+    let payload = format!("pg-dump-bytes-{id}");
+    std::fs::write(dir.join(&data_name), payload.as_bytes()).expect("write pgdata");
+    let digest = hex::encode(Sha256::digest(payload.as_bytes()));
+    let body = nb::NativeDumpBody {
+        domain: nb::PG_BACKUP_DOMAIN.to_string(),
+        backend: nb::PG_BACKUP_BACKEND.to_string(),
+        layout_version: nb::PG_BACKUP_LAYOUT_VERSION,
+        schema_version: 1,
+        tables: Vec::new(),
+        sequences: Vec::new(),
+        exclusions: Vec::new(),
+        data_len: u64::try_from(payload.len()).expect("len"),
+        data_sha256: digest,
+        created_at: created_at.to_string(),
+        embedding_dim: None,
+    };
+    let signed = nb::sign_pg_manifest(&body, key).expect("sign pg manifest");
+    let bytes = signed.to_json_bytes().expect("serialize manifest");
+    std::fs::write(dir.join(&manifest_name), bytes).expect("write manifest");
+}
+
+#[test]
+fn sre_p1_5_pg_backup_rotation_keeps_newest_and_preserves_unverified() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let key = SigningKey::from_bytes(&[0x5Au8; 32]);
+    let anchor = key.verifying_key();
+
+    write_signed_pg_pair(
+        dir.path(),
+        "ai-memory-2026-01-01T000000Z",
+        "2026-01-01T00:00:00Z",
+        &key,
+    );
+    write_signed_pg_pair(
+        dir.path(),
+        "ai-memory-2026-01-02T000000Z",
+        "2026-01-02T00:00:00Z",
+        &key,
+    );
+    write_signed_pg_pair(
+        dir.path(),
+        "ai-memory-2026-01-03T000000Z",
+        "2026-01-03T00:00:00Z",
+        &key,
+    );
+    write_signed_pg_pair(
+        dir.path(),
+        "ai-memory-2026-01-04T000000Z",
+        "2026-01-04T00:00:00Z",
+        &key,
+    );
+    // Unverified backup (no manifest) must NEVER be deleted by rotation.
+    let unverified = dir.path().join("ai-memory-2026-01-05T000000Z.pgdata");
+    std::fs::write(&unverified, b"unverified").expect("write unverified");
+
+    let mut out_buf = Vec::new();
+    let mut err_buf = Vec::new();
+    let mut out = CliOutput::from_std(&mut out_buf, &mut err_buf);
+    let report = prune_old_pg_backups(
+        dir.path(),
+        2,
+        Some(&anchor),
+        |p| std::fs::remove_file(p),
+        &mut out,
+    )
+    .expect("prune_old_pg_backups");
+
+    assert_eq!(
+        report.removed.len(),
+        2,
+        "must remove 2 oldest verified backups: {report:?}"
+    );
+    assert!(
+        report
+            .removed
+            .contains(&"ai-memory-2026-01-01T000000Z.pgdata".to_string())
+    );
+    assert!(
+        report
+            .removed
+            .contains(&"ai-memory-2026-01-02T000000Z.pgdata".to_string())
+    );
+    assert_eq!(
+        report.kept_unverified,
+        vec!["ai-memory-2026-01-05T000000Z.pgdata".to_string()]
+    );
+    assert!(report.remove_failures.is_empty());
+
+    // Oldest 2 pairs removed, newest 2 pairs kept, unverified kept.
+    assert!(
+        !dir.path()
+            .join("ai-memory-2026-01-01T000000Z.pgdata")
+            .exists()
+    );
+    assert!(
+        !dir.path()
+            .join("ai-memory-2026-01-01T000000Z.pgmanifest.json")
+            .exists()
+    );
+    assert!(
+        !dir.path()
+            .join("ai-memory-2026-01-02T000000Z.pgdata")
+            .exists()
+    );
+    assert!(
+        !dir.path()
+            .join("ai-memory-2026-01-02T000000Z.pgmanifest.json")
+            .exists()
+    );
+    assert!(
+        dir.path()
+            .join("ai-memory-2026-01-03T000000Z.pgdata")
+            .exists()
+    );
+    assert!(
+        dir.path()
+            .join("ai-memory-2026-01-04T000000Z.pgdata")
+            .exists()
+    );
+    assert!(unverified.exists());
+}
+
+#[test]
+fn sre_p1_5_manifest_replay_copies_cannot_evict_genuine_backups() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let key = SigningKey::from_bytes(&[0x5Bu8; 32]);
+    let anchor = key.verifying_key();
+
+    let id1 = "ai-memory-2026-01-01T000000Z";
+    let id2 = "ai-memory-2026-01-02T000000Z";
+    write_signed_pg_pair(dir.path(), id1, "2026-01-01T00:00:00Z", &key);
+    write_signed_pg_pair(dir.path(), id2, "2026-01-02T00:00:00Z", &key);
+
+    let src_manifest = dir.path().join(pair_names(id2).1);
+    let src_data = dir.path().join(pair_names(id2).0);
+    let src_len = std::fs::metadata(&src_data).expect("meta").len();
+
+    // Replay 1: copied signed manifest paired with a 0-byte stub .pgdata.
+    let empty_id = "ai-memory-zzzz-empty";
+    std::fs::write(dir.path().join(pair_names(empty_id).0), b"").expect("0-byte stub");
+    std::fs::copy(&src_manifest, dir.path().join(pair_names(empty_id).1)).expect("copy manifest 1");
+
+    // Replay 2: copied signed manifest paired with same-length garbage sorting
+    // BEFORE `2026-...` — MUST NOT hijack `verified` from genuine `id2`!
+    let early_fake_id = "ai-memory-0000-samelen";
+    let same_len_bytes = vec![b'X'; usize::try_from(src_len).expect("len")];
+    std::fs::write(
+        dir.path().join(pair_names(early_fake_id).0),
+        &same_len_bytes,
+    )
+    .expect("early same-len stub");
+    std::fs::copy(&src_manifest, dir.path().join(pair_names(early_fake_id).1))
+        .expect("copy manifest 2");
+
+    // Replay 3: same-length garbage sorting AFTER `2026-...`.
+    let late_fake_id = "ai-memory-zzzz-samelen";
+    std::fs::write(dir.path().join(pair_names(late_fake_id).0), &same_len_bytes)
+        .expect("late same-len stub");
+    std::fs::copy(&src_manifest, dir.path().join(pair_names(late_fake_id).1))
+        .expect("copy manifest 3");
+
+    let mut out_buf = Vec::new();
+    let mut err_buf = Vec::new();
+    let mut out = CliOutput::from_std(&mut out_buf, &mut err_buf);
+    // keep = 2: BOTH genuine backups MUST survive; genuine `id2` must NOT be
+    // misclassified as `kept_unverified` even though `0000-samelen` sorted first.
+    let report = prune_old_pg_backups(
+        dir.path(),
+        2,
+        Some(&anchor),
+        |p| std::fs::remove_file(p),
+        &mut out,
+    )
+    .expect("prune_old_pg_backups");
+
+    assert!(
+        report.removed.is_empty(),
+        "replayed manifests must NEVER evict distinct genuine backups: {report:?}"
+    );
+    assert!(
+        report.kept_unverified.contains(&pair_names(empty_id).0),
+        "0-byte replay must be kept_unverified: {report:?}"
+    );
+    assert!(
+        report
+            .kept_unverified
+            .contains(&pair_names(early_fake_id).0),
+        "early-sorting same-len fake must be kept_unverified: {report:?}"
+    );
+    assert!(
+        report.kept_unverified.contains(&pair_names(late_fake_id).0),
+        "late-sorting same-len fake must be kept_unverified: {report:?}"
+    );
+    assert!(
+        !report.kept_unverified.contains(&pair_names(id2).0),
+        "genuine id2 must remain verified and NOT be hijacked into kept_unverified"
+    );
+    assert!(dir.path().join(pair_names(id1).0).exists());
+    assert!(dir.path().join(pair_names(id2).0).exists());
+
+    // Replay 4: exact manifest + data copy sorting BEFORE `2026-...`.
+    // Both colliding copies must land in `kept_unverified` (neither deleted,
+    // neither consumes extra keep slots, no hijack).
+    let exact_copy_id = "ai-memory-0000-exactcopy";
+    std::fs::copy(&src_data, dir.path().join(pair_names(exact_copy_id).0))
+        .expect("copy exact data");
+    std::fs::copy(&src_manifest, dir.path().join(pair_names(exact_copy_id).1))
+        .expect("copy exact manifest");
+
+    let mut out_buf2 = Vec::new();
+    let mut err_buf2 = Vec::new();
+    let mut out2 = CliOutput::from_std(&mut out_buf2, &mut err_buf2);
+    let report2 = prune_old_pg_backups(
+        dir.path(),
+        1,
+        Some(&anchor),
+        |p| std::fs::remove_file(p),
+        &mut out2,
+    )
+    .expect("prune_old_pg_backups exact copy");
+
+    assert!(
+        report2.removed.is_empty(),
+        "exact copy collision must not evict distinct genuine id1: {report2:?}"
+    );
+    assert!(
+        report2
+            .kept_unverified
+            .contains(&pair_names(exact_copy_id).0),
+        "exact copy must be kept_unverified: {report2:?}"
+    );
+    assert!(
+        report2.kept_unverified.contains(&pair_names(id2).0),
+        "colliding duplicate pair must both be preserved in kept_unverified: {report2:?}"
+    );
+    assert!(dir.path().join(pair_names(id1).0).exists());
+    assert!(dir.path().join(pair_names(id2).0).exists());
+    assert!(dir.path().join(pair_names(exact_copy_id).0).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn sre_p1_5_symlinks_classified_unverified_and_never_followed_or_deleted() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let external = tempfile::tempdir().expect("external dir");
+    let key = SigningKey::from_bytes(&[0x5Cu8; 32]);
+    let anchor = key.verifying_key();
+
+    let id1 = "ai-memory-2026-01-01T000000Z";
+    let id2 = "ai-memory-2026-01-02T000000Z";
+    write_signed_pg_pair(dir.path(), id1, "2026-01-01T00:00:00Z", &key);
+    write_signed_pg_pair(dir.path(), id2, "2026-01-02T00:00:00Z", &key);
+
+    // Prepare a valid external pair and symlink data (pair A) + manifest (pair B).
+    let ext_id = "ai-memory-2026-01-03T000000Z";
+    write_signed_pg_pair(external.path(), ext_id, "2026-01-03T00:00:00Z", &key);
+    let (ext_data_name, ext_mf_name) = pair_names(ext_id);
+
+    let sym_data_id = "ai-memory-2026-01-03T000001Z";
+    std::os::unix::fs::symlink(
+        external.path().join(&ext_data_name),
+        dir.path().join(pair_names(sym_data_id).0),
+    )
+    .expect("symlink pgdata");
+    std::fs::copy(
+        external.path().join(&ext_mf_name),
+        dir.path().join(pair_names(sym_data_id).1),
+    )
+    .expect("copy manifest for sym data");
+
+    let sym_mf_id = "ai-memory-2026-01-03T000002Z";
+    std::fs::copy(
+        external.path().join(&ext_data_name),
+        dir.path().join(pair_names(sym_mf_id).0),
+    )
+    .expect("copy data for sym manifest");
+    std::os::unix::fs::symlink(
+        external.path().join(&ext_mf_name),
+        dir.path().join(pair_names(sym_mf_id).1),
+    )
+    .expect("symlink pgmanifest");
+
+    let mut out_buf = Vec::new();
+    let mut err_buf = Vec::new();
+    let mut out = CliOutput::from_std(&mut out_buf, &mut err_buf);
+    let report = prune_old_pg_backups(
+        dir.path(),
+        2,
+        Some(&anchor),
+        |p| std::fs::remove_file(p),
+        &mut out,
+    )
+    .expect("prune_old_pg_backups");
+
+    assert!(
+        report.removed.is_empty(),
+        "symlinked backups must not consume keep slots or evict genuine backups: {report:?}"
+    );
+    assert!(
+        report.kept_unverified.contains(&pair_names(sym_data_id).0),
+        "symlinked .pgdata must be kept_unverified: {report:?}"
+    );
+    assert!(
+        report.kept_unverified.contains(&pair_names(sym_mf_id).0),
+        "symlinked .pgmanifest.json must be kept_unverified: {report:?}"
+    );
+    assert!(
+        std::fs::symlink_metadata(dir.path().join(pair_names(sym_data_id).0)).is_ok(),
+        "symlinked .pgdata must never be deleted"
+    );
+    assert!(
+        std::fs::symlink_metadata(dir.path().join(pair_names(sym_mf_id).1)).is_ok(),
+        "symlinked .pgmanifest.json must never be deleted"
+    );
+    assert!(external.path().join(&ext_data_name).exists());
+    assert!(external.path().join(&ext_mf_name).exists());
+}
+
+#[test]
+fn sre_p1_5_keep_zero_deletes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let key = SigningKey::from_bytes(&[0x5Du8; 32]);
+    let anchor = key.verifying_key();
+
+    let id1 = "ai-memory-2026-01-01T000000Z";
+    let id2 = "ai-memory-2026-01-02T000000Z";
+    write_signed_pg_pair(dir.path(), id1, "2026-01-01T00:00:00Z", &key);
+    write_signed_pg_pair(dir.path(), id2, "2026-01-02T00:00:00Z", &key);
+
+    let mut out_buf = Vec::new();
+    let mut err_buf = Vec::new();
+    let mut out = CliOutput::from_std(&mut out_buf, &mut err_buf);
+    let report = prune_old_pg_backups(
+        dir.path(),
+        0,
+        Some(&anchor),
+        |p| std::fs::remove_file(p),
+        &mut out,
+    )
+    .expect("prune_old_pg_backups keep=0");
+
+    assert!(report.removed.is_empty());
+    assert!(report.kept_unverified.is_empty());
+    assert!(report.remove_failures.is_empty());
+    assert!(dir.path().join(pair_names(id1).0).exists());
+    assert!(dir.path().join(pair_names(id2).0).exists());
 }

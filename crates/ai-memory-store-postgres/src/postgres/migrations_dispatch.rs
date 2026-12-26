@@ -263,6 +263,15 @@ impl PostgresStore {
             }
         }
 
+        // STD2-P1-1 (#10830) — refuse a poisoned ledger inside `migrate_locked`
+        // unconditionally (ignoring any schema-ahead override hatch),
+        // defense-in-depth behind the pre-bootstrap connect gate.
+        ai_memory_sal::sal_schema::assert_schema_not_poisoned(
+            i64::from(current_version),
+            ai_memory_sal::sal_schema::BACKEND_POSTGRES,
+            POSTGRES_STORE_LABEL,
+        )?;
+
         // v1.0.0 #2445 — DOWNGRADE guard, defense-in-depth behind the
         // pre-bootstrap gate in `connect_*`. `>` refuses (an older binary
         // writing a newer schema drops columns it does not know); `==` keeps
@@ -278,6 +287,7 @@ impl PostgresStore {
             return Ok(());
         }
         if current_version == CURRENT_SCHEMA_VERSION {
+            self.ensure_w2e_schema_upgrades().await?;
             return Ok(());
         }
 
@@ -585,6 +595,88 @@ impl PostgresStore {
             self.migrate_v109().await?;
         }
 
+        self.ensure_w2e_schema_upgrades().await?;
+        Ok(())
+    }
+
+    /// #10830 (`S3-NHI-P1-4` + `NHI-P1-5`) — idempotent post-ladder schema
+    /// upgrades for `signed_events.key_id` and `offloaded_blobs` composite PK
+    /// `(agent_id, namespace, ref_id)`. Cheap catalog probes skip DDL when
+    /// already applied so steady-state opens take no exclusive table locks.
+    async fn ensure_w2e_schema_upgrades(&self) -> StoreResult<()> {
+        let has_key_id: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM information_schema.columns \
+                 WHERE table_schema = current_schema() \
+                   AND table_name = 'signed_events' \
+                   AND column_name = 'key_id' \
+             )",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| to_store_err("probe signed_events.key_id", e))?;
+        if !has_key_id {
+            sqlx::query("ALTER TABLE signed_events ADD COLUMN IF NOT EXISTS key_id TEXT")
+                .execute(&self.pool)
+                .await
+                .map_err(|e| to_store_err("add signed_events.key_id", e))?;
+        }
+
+        let offload_pk_cols: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) \
+             FROM pg_index i \
+             JOIN pg_class c ON c.oid = i.indrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() \
+               AND c.relname = 'offloaded_blobs' \
+               AND i.indisprimary \
+               AND array_length(i.indkey, 1) = 3",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| to_store_err("probe offloaded_blobs composite pk", e))?;
+        if offload_pk_cols == 0 {
+            let offload_exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS ( \
+                     SELECT 1 FROM information_schema.tables \
+                     WHERE table_schema = current_schema() \
+                       AND table_name = 'offloaded_blobs' \
+                 )",
+            )
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| to_store_err("probe offloaded_blobs exists", e))?;
+            if offload_exists {
+                let mut tx = self
+                    .pool
+                    .begin()
+                    .await
+                    .map_err(|e| to_store_err("begin offloaded_blobs pk upgrade", e))?;
+                sqlx::query(
+                    "ALTER TABLE offloaded_blobs DROP CONSTRAINT IF EXISTS offloaded_blobs_pkey",
+                )
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("drop offloaded_blobs_pkey", e))?;
+                sqlx::query(
+                    "ALTER TABLE offloaded_blobs \
+                     ADD CONSTRAINT offloaded_blobs_pkey PRIMARY KEY (agent_id, namespace, ref_id)",
+                )
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("add offloaded_blobs composite pk", e))?;
+                sqlx::query(
+                    "CREATE INDEX IF NOT EXISTS idx_offloaded_blobs_ref_id \
+                     ON offloaded_blobs(ref_id)",
+                )
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("create idx_offloaded_blobs_ref_id", e))?;
+                tx.commit()
+                    .await
+                    .map_err(|e| to_store_err("commit offloaded_blobs pk upgrade", e))?;
+            }
+        }
         Ok(())
     }
 }

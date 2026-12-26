@@ -14,8 +14,9 @@ pub(crate) mod transport;
 pub use ack::{ActionTransitionOp, UNPARSEABLE_SUCCESS_BODY_REASON};
 pub use broadcast_control::{
     broadcast_action_transition_quorum, broadcast_checkpoint_resolution_quorum,
+    broadcast_lease_requeues, broadcast_lineage_records_quorum,
     broadcast_namespace_meta_clear_quorum, broadcast_namespace_meta_quorum,
-    broadcast_signal_create_quorum, bulk_catchup_push,
+    broadcast_signal_create_quorum, build_signed_lease_requeue_op, bulk_catchup_push,
 };
 pub use broadcast_graph::{
     broadcast_consolidate_quorum, broadcast_link_quorum, broadcast_pending_decision_quorum,

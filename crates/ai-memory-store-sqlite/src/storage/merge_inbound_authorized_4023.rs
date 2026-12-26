@@ -202,7 +202,11 @@ pub fn merge_inbound_authorized(
                 }
                 // #4216 — a merge that changed user data moves the version.
                 crate::models::replicated_version::apply_version_rule(&existing, &mut merged);
-                overwrite_full_row_by_id(conn, &merged)?;
+                // #10830 (`STD1-P1-1`) — only snapshot & emit Supersede when
+                // the merge actually replaced `existing.content`, so no-op
+                // replays / losing pushes never overwrite recoverable history.
+                let content_changed = merged.content != existing.content;
+                overwrite_full_row_by_id(conn, &merged, content_changed)?;
                 Ok(Some(InboundMergeOutcome::Applied(merged.id)))
             }
             // No row by this id and no cross-id yield — defer to the

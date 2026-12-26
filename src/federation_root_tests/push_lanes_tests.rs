@@ -66,7 +66,7 @@ mod tests {
         }
         assert_eq!(
             ALL_SYNC_PUSH_WRITE_LANES.len(),
-            15,
+            16,
             "SyncPushBody write-lane count changed — update ALL_SYNC_PUSH_WRITE_LANES \
              and wire confinement (Gate 1 structural choke)"
         );
@@ -91,6 +91,7 @@ mod tests {
             LANE_CHECKPOINTS,
             LANE_REWIND_INTENTS,
             LANE_FLEET_RECORD_STOPS,
+            LANE_LINEAGE_RECORDS,
         ];
         let got: Vec<&str> = ALL_SYNC_PUSH_WRITE_LANES
             .iter()

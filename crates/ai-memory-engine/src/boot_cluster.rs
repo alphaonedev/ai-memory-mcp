@@ -29,6 +29,115 @@ use std::cmp::Ordering;
 /// `limit.clamp(1, 50)` / `limit.min(50)` on both surfaces.
 pub const BOOT_PAYLOAD_LIST_CAP: usize = 50;
 
+/// Cap on open `action_frontier` and `open_checkpoints` items surfaced in
+/// stratified `session_start` boot envelopes (`NHI-P1-1`).
+pub const BOOT_COORD_SLOT_CAP: usize = 10;
+
+/// JSON field name for the stratified boot `action_frontier` slot (`NHI-P1-1`).
+pub const BOOT_SLOT_ACTION_FRONTIER: &str = "action_frontier";
+
+/// Returns `true` when `mem` is a `Tier::Long` cryptographically attested
+/// anchor (`AttestLevel::AgentAttested`, `SignedByPeer`, `PeerAttested`, or
+/// `SelfSigned`).
+#[must_use]
+pub fn is_attested_long_anchor(mem: &Memory) -> bool {
+    if mem.tier != crate::models::Tier::Long {
+        return false;
+    }
+    let Some(level) = mem
+        .metadata
+        .get(field_names::ATTEST_LEVEL)
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    use crate::models::AttestLevel;
+    level == crate::models::attest_level::AttestLevel::AgentAttested.as_str()
+        || level == AttestLevel::SignedByPeer.as_str()
+        || level == AttestLevel::PeerAttested.as_str()
+        || level == AttestLevel::SelfSigned.as_str()
+}
+
+/// #10830 (`NHI-P1-1`) — stratify boot memory slots so permanent `Tier::Long`
+/// attested anchors are never evicted by noisy recent `Tier::Short`/`Tier::Mid`
+/// working-window turns.
+///
+/// Allocates up to `limit / 2` (at least 1 when `limit >= 2` and anchors exist)
+/// dedicated anchor slots from `long_candidates` (attested `Tier::Long` rows
+/// ranked strictly ahead of unattested `Tier::Long` rows), then fills the
+/// remaining slots from `recent_working` (excluding IDs already selected), and
+/// finally backfills any leftover capacity from remaining `long_candidates`.
+/// When `long_candidates` is empty, behaves identically to [`cluster_payload`].
+#[must_use]
+pub fn stratify_boot_memories(
+    long_candidates: Vec<Memory>,
+    recent_working: Vec<Memory>,
+    limit: usize,
+    embeddings: Option<&[Option<Vec<f32>>]>,
+) -> Vec<ClusteredMemory> {
+    let limit = limit.min(BOOT_PAYLOAD_LIST_CAP);
+    if limit == 0 {
+        return Vec::new();
+    }
+    if long_candidates.is_empty() {
+        return cluster_payload(recent_working, limit, embeddings);
+    }
+
+    // Partition `Tier::Long` candidates into cryptographically attested anchors
+    // vs unattested rows BEFORE calling `cluster_payload` (which re-sorts by
+    // priority/recency). Clustering `attested_long` first guarantees attested
+    // anchors strictly win the reserved `anchor_budget` slots even when an
+    // unattested `Tier::Long` memory carries a higher priority.
+    let (attested_long, unattested_long): (Vec<Memory>, Vec<Memory>) = long_candidates
+        .into_iter()
+        .partition(is_attested_long_anchor);
+    let anchor_budget = if limit == 1 {
+        usize::from(!attested_long.is_empty())
+    } else {
+        (limit / 2).max(1)
+    };
+    let mut clustered_anchors = cluster_payload(attested_long, limit, None);
+    if clustered_anchors.len() < limit && !unattested_long.is_empty() {
+        let extra = limit.saturating_sub(clustered_anchors.len());
+        clustered_anchors.extend(cluster_payload(unattested_long, extra, None));
+    }
+    let mut out: Vec<ClusteredMemory> = Vec::new();
+    let mut selected_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    let mut overflow_anchors: Vec<ClusteredMemory> = Vec::new();
+    for item in clustered_anchors {
+        if out.len() < anchor_budget && selected_ids.insert(item.memory.id.clone()) {
+            out.push(item);
+        } else {
+            overflow_anchors.push(item);
+        }
+    }
+
+    let remaining = limit.saturating_sub(out.len());
+    if remaining > 0 {
+        let filtered_recent: Vec<Memory> = recent_working
+            .into_iter()
+            .filter(|m| !selected_ids.contains(&m.id))
+            .collect();
+        for item in cluster_payload(filtered_recent, remaining, None) {
+            if selected_ids.insert(item.memory.id.clone()) {
+                out.push(item);
+            }
+        }
+    }
+
+    // Backfill any unused slots with remaining Tier::Long anchors.
+    for item in overflow_anchors {
+        if out.len() >= limit {
+            break;
+        }
+        if selected_ids.insert(item.memory.id.clone()) {
+            out.push(item);
+        }
+    }
+    out
+}
+
 /// Over-fetch multiplier so clustering can fill a `--limit` budget with
 /// distinct facts after collapsing near-duplicates. `limit=10` → fetch 50
 /// (the list cap); `limit=50` → fetch 50 (no extra rows exist in-window).
@@ -109,7 +218,7 @@ pub fn cluster_payload(
 
     let mut slots: Vec<Option<Memory>> = memories.into_iter().map(Some).collect();
     let mut used = vec![false; n];
-    let mut out = Vec::with_capacity(limit.min(n));
+    let mut out = Vec::new();
 
     for &i in &order {
         if used[i] {

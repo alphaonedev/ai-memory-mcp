@@ -124,22 +124,29 @@ pub fn build_coordination_event(
     )
 }
 
+/// Emit one `signed_events` audit row for a coordination state-mutation,
+/// failing closed (`#10830`, `S3-P1-2`) rather than swallowing append errors.
+///
+/// # Errors
+/// Propagates any `signed_events` append failure.
+pub fn emit_checked(
+    conn: &rusqlite::Connection,
+    event_type: &str,
+    actor: &str,
+    identity_parts: &[&str],
+) -> anyhow::Result<()> {
+    let event = build_coordination_event(event_type, actor, identity_parts);
+    crate::signed_events::append_signed_event(conn, &event)?;
+    Ok(())
+}
+
 /// Emit one `signed_events` audit row for a coordination state-mutation.
 ///
-/// Builds a SHA-256 `payload_hash` over `identity_parts` joined by the
-/// 0x1F unit separator, wraps it in a daemon-signed (or `unsigned` when no
-/// audit signing key is installed) [`crate::signed_events::SignedEvent`]
-/// attributed to `actor`, and appends it to the append-only chain via
-/// [`crate::signed_events::append_signed_event`].
-///
-/// **Best-effort (#1722).** Call this AFTER the coordination op has
-/// committed. On append error the failure is logged via `tracing::warn!`
-/// under the `ai_memory::coordination` target and swallowed — the op
-/// already succeeded, so an audit-append failure must not surface to the
-/// caller. See the module docs for the rationale.
+/// Kept for legacy compatibility; production handlers use [`emit_checked`]
+/// or transactional `storage::coordination_audit::emit_in_tx` (`#10830`,
+/// `S3-P1-2`).
 pub fn emit(conn: &rusqlite::Connection, event_type: &str, actor: &str, identity_parts: &[&str]) {
-    let event = build_coordination_event(event_type, actor, identity_parts);
-    if let Err(e) = crate::signed_events::append_signed_event(conn, &event) {
+    if let Err(e) = emit_checked(conn, event_type, actor, identity_parts) {
         tracing::warn!(
             target: TRACE_TARGET,
             event_type,

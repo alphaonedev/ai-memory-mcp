@@ -97,12 +97,17 @@ pub(super) fn check_reflection_cycle(
             timestamp: chrono::Utc::now().to_rfc3339(),
             ..crate::signed_events::SignedEvent::default()
         };
+        // #10830 (`S3-P1-2`) — fail-closed audit append on cycle refusal.
         if let Err(e) = crate::signed_events::append_signed_event(conn, &audit_event) {
             tracing::warn!(
                 target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
                 source_id, target_id,
                 "failed to append reflects_on.cycle_refused audit row: {e}"
             );
+            return Err(crate::error_text::mcp_foreign_err(
+                "reflects_on.cycle_refused audit append failed",
+                e,
+            ));
         }
 
         let err = crate::errors::MemoryError::ReflectionCycleDetected {

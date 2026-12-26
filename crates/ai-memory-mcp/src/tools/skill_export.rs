@@ -129,6 +129,35 @@ fn confine_export_target(target_str: &str, root: &Path) -> Result<PathBuf, Strin
     jail::confine_export_target(target_str, root, SKILLS_EXPORT_ROOT_ENV)
 }
 
+/// #3357 — re-assert containment AFTER `create_dir_all(&target)` so a
+/// symlink swap between pre-flight check and `SKILL.md` write fails closed.
+fn verify_post_create_target(
+    target_str: &str,
+    target: &Path,
+    export_root: &Path,
+) -> Result<PathBuf, SkillExportFailure> {
+    // #3762 — bind the raw io::Result first, so `?` below propagates only the mapped error.
+    let raw_target = std::fs::canonicalize(target);
+    let target = raw_target.map_err(|e| {
+        let requested = target_str;
+        tracing::error!(target: TRACE_TARGET, requested, error = %e, "{M_TGT_RES}");
+        let kind = skills_io_kind(e.kind());
+        SkillExportFailure::Refused(format!(
+            "cannot resolve target_folder '{target_str}' after creation: {kind}"
+        ))
+    })?;
+    if !target.starts_with(export_root) {
+        let (requested, root) = (target_str, export_root.display());
+        tracing::error!(target: TRACE_TARGET, requested, %root, "{M_ESCAPE}");
+        return Err(SkillExportFailure::Refused(format!(
+            "refusing target_folder '{target_str}': resolves outside the {} \
+             (path-escape refused; set {SKILLS_EXPORT_ROOT_ENV} to export elsewhere)",
+            skills_root_label(SkillsJail::Export)
+        )));
+    }
+    Ok(target)
+}
+
 /// #4065 — serialize the SKILL.md frontmatter with the YAML serializer.
 ///
 /// Delegates to [`frontmatter::build_frontmatter_yaml`] with the substrate's
@@ -420,25 +449,7 @@ fn export_in_root(
     // created component with a symlink out of the root between the pre-flight
     // check and the write below. Fail closed: the directory is left in place
     // (creating it is not the dangerous half) but nothing is written.
-    // #3762 — bind the raw io::Result first, so `?` below propagates only the mapped error.
-    let raw_target = std::fs::canonicalize(&target);
-    let target = raw_target.map_err(|e| {
-        let requested = target_str;
-        tracing::error!(target: TRACE_TARGET, requested, error = %e, "{M_TGT_RES}");
-        let kind = skills_io_kind(e.kind());
-        SkillExportFailure::Refused(format!(
-            "cannot resolve target_folder '{target_str}' after creation: {kind}"
-        ))
-    })?;
-    if !target.starts_with(&export_root) {
-        let (requested, root) = (target_str, export_root.display());
-        tracing::error!(target: TRACE_TARGET, requested, %root, "{M_ESCAPE}");
-        return Err(SkillExportFailure::Refused(format!(
-            "refusing target_folder '{target_str}': resolves outside the {} \
-             (path-escape refused; set {SKILLS_EXPORT_ROOT_ENV} to export elsewhere)",
-            skills_root_label(SkillsJail::Export)
-        )));
-    }
+    let target = verify_post_create_target(target_str, &target, &export_root)?;
     let skill_md_path = target.join("SKILL.md");
     std::fs::write(&skill_md_path, skill_md_content.as_bytes()).map_err(|e| {
         let (requested, path) = (target_str, skill_md_path.display());
@@ -558,7 +569,13 @@ fn export_in_root(
         timestamp: chrono::Utc::now().to_rfc3339(),
         ..SignedEvent::default()
     };
-    let _ = append_signed_event(conn, &event);
+    // #10830 (`S3-P1-2`) — fail-closed audit append (never swallow).
+    append_signed_event(conn, &event).map_err(|e| {
+        SkillExportFailure::Refused(crate::error_text::mcp_foreign_err(
+            "skill_export audit append",
+            e,
+        ))
+    })?;
 
     let digest_hex: String = skill.digest.iter().map(|b| format!("{b:02x}")).collect();
 

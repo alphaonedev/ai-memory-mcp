@@ -110,8 +110,12 @@ fn reviewed_boundary_inventory_and_sources_are_exact() {
             !boundary.role.is_empty(),
             "each allowance needs its rationale"
         );
-        if fingerprint(&source(&boundary.path), &boundary.mode) != boundary.sha256 {
-            changed.push(format!("{}: {}", boundary.path, boundary.role));
+        let actual_sha = fingerprint(&source(&boundary.path), &boundary.mode);
+        if actual_sha != boundary.sha256 {
+            changed.push(format!(
+                "{}: {} (got {actual_sha})",
+                boundary.path, boundary.role
+            ));
         }
     }
     assert!(

@@ -190,6 +190,11 @@ pub async fn import_memories(
         let ctx = crate::store::CallerContext::for_agent(caller.clone())
             .with_capability(capability.clone())
             .with_server_stamped_principal();
+        let wire_lineage = if has_lineage {
+            lineage_dtos_to_wire(&agent_lineage)
+        } else {
+            Vec::new()
+        };
         let outcome = match app
             .store
             .import_rows(
@@ -235,7 +240,12 @@ pub async fn import_memories(
             .into_iter()
             .map(federation_link)
             .collect();
-        let mut effects = Vec::with_capacity(outcome.stored_ids.len() + linked.len());
+        let mut effects = Vec::new();
+        if !wire_lineage.is_empty() {
+            effects.push(crate::handlers::fed_fanout::OwnedEffect::LineageRecords(
+                wire_lineage,
+            ));
+        }
         let mut unread: Vec<String> = Vec::new();
         for stored_id in &outcome.stored_ids {
             match app.store.get(&ctx, stored_id).await {
@@ -495,7 +505,11 @@ pub async fn import_memories(
                     crate::portability::atom_columns::columns_all_null(&lock.0, &mem.id)?,
                 )),
             };
-            let stored = db::insert(&lock.0, &mem)?;
+            let stored = if signed_events.is_empty() {
+                db::insert(&lock.0, &mem)?
+            } else {
+                db::insert_without_audit(&lock.0, &mem)?
+            };
             let takes = match before {
                 None => true,
                 Some((before_same, before_all_null)) => {
@@ -623,7 +637,15 @@ pub async fn import_memories(
         )
             .into_response();
     }
-    let mut effects = Vec::with_capacity(stored_ids.len() + linked.len());
+    let mut effects = Vec::new();
+    if has_lineage {
+        let wire_lineage = lineage_dtos_to_wire(&agent_lineage);
+        if !wire_lineage.is_empty() {
+            effects.push(crate::handlers::fed_fanout::OwnedEffect::LineageRecords(
+                wire_lineage,
+            ));
+        }
+    }
     let mut unread: Vec<String> = Vec::new();
     for stored_id in &stored_ids {
         match db::get(&lock.0, stored_id).ok().flatten() {
@@ -679,6 +701,23 @@ fn insert_lineage_receipt(
     if !warnings.is_empty() {
         receipt["lineage_warnings"] = json!(warnings);
     }
+}
+
+/// #10830 (`NHI-P1-6`) — convert verified imported `LineageDto`s into federation
+/// wire records for outbound `broadcast_lineage_records_quorum` fanout.
+fn lineage_dtos_to_wire(
+    dtos: &[crate::portability::dto::LineageDto],
+) -> Vec<crate::identity::lineage::WireLineageRecord> {
+    dtos.iter()
+        .filter_map(|dto| {
+            let export = dto.clone().try_into_domain().ok()?;
+            Some(crate::identity::lineage::WireLineageRecord::from_record(
+                &export.record,
+                &export.signature,
+                None,
+            ))
+        })
+        .collect()
 }
 
 /// 3-agent vote (71472661) L-8 — the federation wire never carries a link's

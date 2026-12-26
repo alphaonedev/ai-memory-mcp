@@ -15,19 +15,26 @@ use super::attestation::{
 use super::push_types::{MemoryLanes, SyncPushApplyContext, SyncPushCounters};
 use super::wire_types::ATTESTATION_TRACE_TARGET;
 
+/// Reason the SQLite `/sync/push` memory loop halted early with HTTP 429.
+pub(super) enum PushMemoryHalt {
+    Quota(crate::quotas::QuotaError),
+    SwarmGuard(crate::swarm_guard::TripSnapshot),
+}
+
 /// SQLite `/sync/push` memory-merge stage (causal apply order, per-item
-/// namespace scope, content attestation, quota check, inline shipped-vector
-/// persistence). Returns `Some(QuotaError)` on the first quota refusal so the
-/// caller can drop the DB lock and emit the 429 response.
+/// namespace scope, content attestation, quota check, SwarmGuard, inline
+/// shipped-vector persistence). Returns `Some(PushMemoryHalt)` on the first
+/// quota or SwarmGuard refusal so the caller can drop the DB lock and emit 429.
 pub(super) fn apply_inbound_memories(
     conn: &rusqlite::Connection,
     ctx: &SyncPushApplyContext<'_>,
     lanes: &MemoryLanes<'_>,
     counters: &mut SyncPushCounters,
-) -> Option<crate::quotas::QuotaError> {
+) -> Option<PushMemoryHalt> {
     let app = ctx.app;
     let body = ctx.body;
     let peer_header_owned = ctx.peer_header_owned;
+    let authenticated_peer = ctx.authenticated_peer;
     let attest_cfg = ctx.attest_cfg;
     let require_push_ns_scope = ctx.require_push_ns_scope;
     let ns_scope_needs_existing = ctx.ns_scope_needs_existing;
@@ -39,7 +46,7 @@ pub(super) fn apply_inbound_memories(
     let mut attestation_rejections = std::mem::take(&mut counters.attestation_rejections);
     let mut latest_seen = counters.latest_seen.take();
     let mut quota_refused = counters.quota_refused;
-    let mut first_quota_refusal: Option<crate::quotas::QuotaError> = None;
+    let mut halt_refusal: Option<PushMemoryHalt> = None;
     let mut deferred_embed = std::mem::take(&mut counters.deferred_embed);
     let mut hnsw_updates = std::mem::take(&mut counters.hnsw_updates);
 
@@ -197,7 +204,14 @@ pub(super) fn apply_inbound_memories(
         // only content/title/write_signature while attribution reads/writes only
         // agent_id/attest_level. A cross-mode raw-signed row has its stale
         // write_signature dropped inside the helper and lands honestly `claimed`.
-        crate::federation::receive_auth::redact_inbound_before_attestation(&mut to_insert);
+        if let Err(refusal) =
+            crate::federation::receive_auth::redact_inbound_before_attestation(&mut to_insert)
+        {
+            const M_PMM_SCREEN: &str = "sync_push (sqlite): inbound memory refused by secret screen residual check (#10830 SEC-P1-1)";
+            tracing::warn!(target: ATTESTATION_TRACE_TARGET, memory_id = %to_insert.id, refusal = %refusal, "{M_PMM_SCREEN}");
+            skipped += 1;
+            continue;
+        }
         // #2863 — resolve the CLAIMED author's enrolled key up front so a
         // cryptographically-attested third-party claim (a valid propagated
         // write_signature) is HONORED rather than re-attributed to the daemon
@@ -266,10 +280,9 @@ pub(super) fn apply_inbound_memories(
             author_bound_key.as_ref(),
             crate::federation::receive_auth::require_write_sig_enabled(),
         ) {
-            if let Some(pid) = peer_header_owned
-                .as_deref()
-                .or(Some(body.sender_agent_id.as_str()))
-            {
+            // #10830 (`STD2-NHI-P1-7`) — anti-eclipse: attribute reputation
+            // violations ONLY to cryptographically authenticated peers.
+            if let Some(pid) = authenticated_peer {
                 crate::federation::peer_reputation::global_peer_reputation().record_violation(
                     pid,
                     crate::federation::peer_reputation::ViolationKind::ForgedSignature,
@@ -305,21 +318,34 @@ pub(super) fn apply_inbound_memories(
             inbound_is_admin,
             crate::config::ResolvedTtl::default().ttl_for_tier(&crate::models::Tier::Mid),
         );
-        let reputation_peer = peer_header_owned
-            .as_deref()
-            .or(Some(body.sender_agent_id.as_str()));
+        // #10830 (`STD2-NHI-P1-7`) — attribute violations ONLY to
+        // cryptographically authenticated peers; check quarantine against
+        // authenticated_peer or claimed peer_header (fail-closed read).
         if to_insert.lifecycle_state == crate::models::LifecycleState::Quarantined
-            && let Some(pid) = reputation_peer
+            && let Some(pid) = authenticated_peer
         {
             crate::federation::peer_reputation::global_peer_reputation().record_violation(
                 pid,
                 crate::federation::peer_reputation::ViolationKind::UnattributedQuarantine,
             );
         }
+        let reputation_check_peer = authenticated_peer.or(peer_header_owned);
         crate::federation::peer_reputation::apply_peer_reputation_quarantine(
             &mut to_insert,
-            reputation_peer,
+            reputation_check_peer,
         );
+        // #10830 (`STD2-NHI-P1-7`) — feed federation ingress into SwarmGuard so
+        // remote write bursts cannot bypass local swarm circuit breakers.
+        let guard_tokens =
+            crate::swarm_guard::estimate_tokens(to_insert.title.len() + to_insert.content.len());
+        let mut guard_probe =
+            match crate::swarm_guard::global_guard().acquire_write_probe(&to_insert.namespace) {
+                Ok(probe) => probe,
+                Err(snap) => {
+                    halt_refusal = Some(PushMemoryHalt::SwarmGuard(snap));
+                    break;
+                }
+            };
         // #10646 G-05 — pre-apply inbound ancestor taint guard: if any
         // provenance ancestor (inline derived_from / citations, same-batch
         // links, or existing local memory_links) is locally contaminated,
@@ -415,8 +441,8 @@ pub(super) fn apply_inbound_memories(
                     ),
                 );
                 quota_refused += 1;
-                if first_quota_refusal.is_none() {
-                    first_quota_refusal = Some(q);
+                if halt_refusal.is_none() {
+                    halt_refusal = Some(PushMemoryHalt::Quota(q));
                 }
                 // Short-circuit: any further memories in this push
                 // would only deepen the cap breach. The remainder of
@@ -476,6 +502,12 @@ pub(super) fn apply_inbound_memories(
                 merge_barrier_dropped += 1;
             }
             Ok(crate::storage::InboundMergeOutcome::Applied(actual_id)) => {
+                guard_probe.disarm();
+                if let Some(snap) = crate::swarm_guard::global_guard()
+                    .record_write(&to_insert.namespace, guard_tokens)
+                {
+                    crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(conn, &snap);
+                }
                 applied += 1;
                 // #10646 G-05 — ensure an existing local `open` row merged
                 // against a tainted inbound descendant is also stamped
@@ -623,5 +655,5 @@ pub(super) fn apply_inbound_memories(
     counters.quota_refused = quota_refused;
     counters.deferred_embed = deferred_embed;
     counters.hnsw_updates = hnsw_updates;
-    first_quota_refusal
+    halt_refusal
 }

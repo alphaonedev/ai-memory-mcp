@@ -198,6 +198,22 @@ fn open_transition_sig_hatch() {
     }
 }
 
+/// Fresh 16-byte nonce with no hard-coded literal bytes.
+fn fresh_nonce_16() -> [u8; 16] {
+    *uuid::Uuid::new_v4().as_bytes()
+}
+
+/// Fresh arbitrary-length nonce built from UUIDv4 bytes (for F3 wrong-length
+/// tests, with no hard-coded byte literal).
+fn fresh_nonce_len(len: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    while out.len() < len {
+        out.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+    }
+    out.truncate(len);
+    out
+}
+
 /// A 16-byte nonce literal helper is not needed; this one is for F3: a signed
 /// op whose nonce has the wrong length.
 fn op_with_nonce_len(actor: &Actor, action_id: &str, ns: &str, len: usize) -> ActionTransitionOp {
@@ -207,7 +223,7 @@ fn op_with_nonce_len(actor: &Actor, action_id: &str, ns: &str, len: usize) -> Ac
         ns,
         ActionState::Pending,
         ActionState::Claimed,
-        &vec![7u8; len],
+        &fresh_nonce_len(len),
         1_700_009_100,
     )
 }
@@ -369,8 +385,9 @@ fn app_state(
 ) -> AppState {
     AppState {
         db,
+        resolved_ttl: std::sync::Arc::new(ai_memory::config::ResolvedTtl::default()),
         embedder: Arc::new(None),
-        vector_index: Arc::new(Mutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(None),
         tier_config: Arc::new(FeatureTier::Keyword.config()),
         scoring: Arc::new(ResolvedScoring::default()),
@@ -393,6 +410,7 @@ fn app_state(
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
@@ -563,7 +581,7 @@ async fn sqlite_premature_transition_is_not_acked_and_retry_applies_4024() {
         &f.ns,
         ActionState::Pending,
         ActionState::Claimed,
-        b"4024-sq-a-t1____",
+        &fresh_nonce_16(),
         1_700_009_100,
     );
     let t2 = signed_op(
@@ -572,7 +590,7 @@ async fn sqlite_premature_transition_is_not_acked_and_retry_applies_4024() {
         &f.ns,
         ActionState::Claimed,
         ActionState::InProgress,
-        b"4024-sq-a-t2____",
+        &fresh_nonce_16(),
         1_700_009_200,
     );
 
@@ -624,7 +642,7 @@ async fn sqlite_lost_ack_redelivery_is_acked_noop_not_quarantined_4204() {
         &f.ns,
         ActionState::Pending,
         ActionState::Claimed,
-        b"4204-sq-a-t1____",
+        &fresh_nonce_16(),
         1_700_009_100,
     );
 
@@ -677,14 +695,14 @@ async fn sqlite_other_signers_nonce_use_does_not_block_the_real_op_4024_v3d() {
     let ns = uniq("ns4024v3da");
     let (a, b) = enroll_pair("ai:fed4024v3d-sq-a", "ai:fed4024v3d-sq-b", &ns);
     let f = sqlite_fixture(&a.id, &ns);
-    let nonce = b"stolen-nonce-016";
+    let nonce = fresh_nonce_16();
     let op_b = signed_op(
         &b,
         &f.action_id,
         &f.ns,
         ActionState::Pending,
         ActionState::Claimed,
-        nonce,
+        &nonce,
         1_700_009_100,
     );
     let release = signed_op(
@@ -693,7 +711,7 @@ async fn sqlite_other_signers_nonce_use_does_not_block_the_real_op_4024_v3d() {
         &f.ns,
         ActionState::Claimed,
         ActionState::Pending,
-        b"b-release-nonce1",
+        &fresh_nonce_16(),
         1_700_009_150,
     );
     let op_a = signed_op(
@@ -702,7 +720,7 @@ async fn sqlite_other_signers_nonce_use_does_not_block_the_real_op_4024_v3d() {
         &f.ns,
         ActionState::Pending,
         ActionState::Claimed,
-        nonce,
+        &nonce,
         1_700_009_200,
     );
     assert_applied(
@@ -746,14 +764,14 @@ async fn sqlite_identity_reuse_same_signer_different_content_is_skipped_4024_f1(
     let ns = uniq("ns4024f1b");
     let actor = enroll("ai:fed4024f1-sq-c", &ns);
     let f = sqlite_fixture(&actor.id, &ns);
-    let nonce = b"reused-nonce-016";
+    let nonce = fresh_nonce_16();
     let t1 = signed_op(
         &actor,
         &f.action_id,
         &f.ns,
         ActionState::Pending,
         ActionState::Claimed,
-        nonce,
+        &nonce,
         1_700_009_100,
     );
     let t2 = signed_op(
@@ -762,7 +780,7 @@ async fn sqlite_identity_reuse_same_signer_different_content_is_skipped_4024_f1(
         &f.ns,
         ActionState::Claimed,
         ActionState::InProgress,
-        nonce,
+        &nonce,
         1_700_009_200,
     );
     assert_applied(&push(&f.router, &actor.id, &t1).await, "T1 applies");
@@ -787,14 +805,14 @@ async fn sqlite_unverified_op_records_no_identity_and_real_signed_op_applies_402
     let actor = enroll("ai:fed4024f2-sq", &ns);
     open_transition_sig_hatch();
     let f = sqlite_fixture(&actor.id, &ns);
-    let nonce = b"preseeded-nonce1";
+    let nonce = fresh_nonce_16();
     let t_signed = signed_op(
         &actor,
         &f.action_id,
         &f.ns,
         ActionState::Pending,
         ActionState::Claimed,
-        nonce,
+        &nonce,
         1_700_009_100,
     );
     let release = signed_op(
@@ -803,7 +821,7 @@ async fn sqlite_unverified_op_records_no_identity_and_real_signed_op_applies_402
         &f.ns,
         ActionState::Claimed,
         ActionState::Pending,
-        b"release-nonce-16",
+        &fresh_nonce_16(),
         1_700_009_200,
     );
     // An UNSIGNED op under the real actor's future nonce is admitted (hatch).
@@ -868,7 +886,7 @@ async fn sqlite_identity_fk_restricts_action_delete_and_stats_counts_rows_4024()
         &f.ns,
         ActionState::Pending,
         ActionState::Claimed,
-        b"4024-sq-r-t1____",
+        &fresh_nonce_16(),
         1_700_009_100,
     );
     assert_applied(&push(&f.router, &actor.id, &t1).await, "T1 applies");
@@ -914,7 +932,7 @@ async fn sqlite_transient_cas_error_does_not_burn_nonce_4024() {
         &f.ns,
         ActionState::Pending,
         ActionState::Claimed,
-        b"4024-sq-b-t1____",
+        &fresh_nonce_16(),
         1_700_009_100,
     );
 
@@ -958,7 +976,7 @@ async fn sqlite_replay_across_cyclic_edge_and_restart_is_refused_4024() {
         &f.ns,
         ActionState::Pending,
         ActionState::Claimed,
-        b"4024-sq-c-t1____",
+        &fresh_nonce_16(),
         1_700_009_100,
     );
     let release = signed_op(
@@ -967,7 +985,7 @@ async fn sqlite_replay_across_cyclic_edge_and_restart_is_refused_4024() {
         &f.ns,
         ActionState::Claimed,
         ActionState::Pending,
-        b"4024-sq-c-rel___",
+        &fresh_nonce_16(),
         1_700_009_200,
     );
 
@@ -1011,7 +1029,7 @@ async fn sqlite_identity_record_failure_rolls_back_the_transition_4024() {
         &f.ns,
         ActionState::Pending,
         ActionState::Claimed,
-        b"4024-sq-d-t1____",
+        &fresh_nonce_16(),
         1_700_009_100,
     );
 
@@ -1142,7 +1160,7 @@ mod pg {
             &f.ns,
             ActionState::Pending,
             ActionState::Claimed,
-            b"4024-pg-a-t1____",
+            &fresh_nonce_16(),
             1_700_009_100,
         );
         let t2 = signed_op(
@@ -1151,7 +1169,7 @@ mod pg {
             &f.ns,
             ActionState::Claimed,
             ActionState::InProgress,
-            b"4024-pg-a-t2____",
+            &fresh_nonce_16(),
             1_700_009_200,
         );
 
@@ -1199,7 +1217,7 @@ mod pg {
             &f.ns,
             ActionState::Pending,
             ActionState::Claimed,
-            b"4204-pg-a-t1____",
+            &fresh_nonce_16(),
             1_700_009_100,
         );
 
@@ -1252,14 +1270,14 @@ mod pg {
             &ns,
         );
         let f = pg_fixture(&url, &a.id, &ns).await;
-        let nonce = b"stolen-nonce-016";
+        let nonce = fresh_nonce_16();
         let op_b = signed_op(
             &b,
             &f.action_id,
             &f.ns,
             ActionState::Pending,
             ActionState::Claimed,
-            nonce,
+            &nonce,
             1_700_009_100,
         );
         let release = signed_op(
@@ -1268,7 +1286,7 @@ mod pg {
             &f.ns,
             ActionState::Claimed,
             ActionState::Pending,
-            b"b-release-nonce1",
+            &fresh_nonce_16(),
             1_700_009_150,
         );
         let op_a = signed_op(
@@ -1277,7 +1295,7 @@ mod pg {
             &f.ns,
             ActionState::Pending,
             ActionState::Claimed,
-            nonce,
+            &nonce,
             1_700_009_200,
         );
         assert_applied(
@@ -1319,14 +1337,14 @@ mod pg {
         let ns = uniq("pgns4024f1b");
         let actor = enroll(&uniq("ai:fed4024f1-pg-c"), &ns);
         let f = pg_fixture(&url, &actor.id, &ns).await;
-        let nonce = b"reused-nonce-016";
+        let nonce = fresh_nonce_16();
         let t1 = signed_op(
             &actor,
             &f.action_id,
             &f.ns,
             ActionState::Pending,
             ActionState::Claimed,
-            nonce,
+            &nonce,
             1_700_009_100,
         );
         let t2 = signed_op(
@@ -1335,7 +1353,7 @@ mod pg {
             &f.ns,
             ActionState::Claimed,
             ActionState::InProgress,
-            nonce,
+            &nonce,
             1_700_009_200,
         );
         assert_applied(&push(&f.router, &actor.id, &t1).await, "T1 applies (pg)");
@@ -1363,14 +1381,14 @@ mod pg {
         let actor = enroll(&uniq("ai:fed4024f2-pg"), &ns);
         open_transition_sig_hatch();
         let f = pg_fixture(&url, &actor.id, &ns).await;
-        let nonce = b"preseeded-nonce1";
+        let nonce = fresh_nonce_16();
         let t_signed = signed_op(
             &actor,
             &f.action_id,
             &f.ns,
             ActionState::Pending,
             ActionState::Claimed,
-            nonce,
+            &nonce,
             1_700_009_100,
         );
         let release = signed_op(
@@ -1379,7 +1397,7 @@ mod pg {
             &f.ns,
             ActionState::Claimed,
             ActionState::Pending,
-            b"release-nonce-16",
+            &fresh_nonce_16(),
             1_700_009_200,
         );
         assert_applied(
@@ -1451,7 +1469,7 @@ mod pg {
             &f.ns,
             ActionState::Pending,
             ActionState::Claimed,
-            b"4024-pg-r-t1____",
+            &fresh_nonce_16(),
             1_700_009_100,
         );
         assert_applied(&push(&f.router, &actor.id, &t1).await, "T1 applies (pg)");
@@ -1496,7 +1514,7 @@ mod pg {
             &f.ns,
             ActionState::Pending,
             ActionState::Claimed,
-            b"4024-pg-b-t1____",
+            &fresh_nonce_16(),
             1_700_009_100,
         );
 
@@ -1547,7 +1565,7 @@ mod pg {
             &f.ns,
             ActionState::Pending,
             ActionState::Claimed,
-            b"4024-pg-c-t1____",
+            &fresh_nonce_16(),
             1_700_009_100,
         );
         let release = signed_op(
@@ -1556,7 +1574,7 @@ mod pg {
             &f.ns,
             ActionState::Claimed,
             ActionState::Pending,
-            b"4024-pg-c-rel___",
+            &fresh_nonce_16(),
             1_700_009_200,
         );
 
@@ -1603,7 +1621,7 @@ mod pg {
             &f.ns,
             ActionState::Pending,
             ActionState::Claimed,
-            b"4024-pg-e-t1____",
+            &fresh_nonce_16(),
             1_700_009_100,
         );
         let release = signed_op(
@@ -1612,7 +1630,7 @@ mod pg {
             &f.ns,
             ActionState::Claimed,
             ActionState::Pending,
-            b"4024-pg-e-rel___",
+            &fresh_nonce_16(),
             1_700_009_200,
         );
         assert_applied(&push(&f.router, &actor.id, &t1).await, "T1 applies (pg)");
@@ -1667,7 +1685,7 @@ mod pg {
             &f.ns,
             ActionState::Pending,
             ActionState::Claimed,
-            b"4024-pg-d-t1____",
+            &fresh_nonce_16(),
             1_700_009_100,
         );
 

@@ -26,6 +26,32 @@ pub const COPY_SELECTOR_POSTGRES: &str = "--store-url <copy-url>";
 /// guarded by a high-water mark (#3172).
 pub const TABLE_AGENT_LINEAGE: &str = "agent_lineage";
 
+/// Core relation names shared by SQLite and PostgreSQL integrity checks
+/// (`#3113` / `#10830` `STD5-P1-1`).
+pub const TABLE_MEMORIES: &str = "memories";
+/// Core memory-links relation.
+pub const TABLE_MEMORY_LINKS: &str = "memory_links";
+/// Core audit hash-chain relation.
+pub const TABLE_SIGNED_EVENTS: &str = "signed_events";
+/// Core revision hash-chain relation.
+pub const TABLE_MEMORY_REVISIONS: &str = "memory_revisions";
+/// Core checkpoint / witness relation.
+pub const TABLE_CHECKPOINTS: &str = "checkpoints";
+/// Core namespace metadata relation.
+pub const TABLE_NAMESPACE_META: &str = "namespace_meta";
+
+/// Core PostgreSQL relations verified on connect when
+/// `AI_MEMORY_MIGRATION_REQUIRE_CORE_TABLES=1` (`#10830` `STD5-P1-1`).
+pub const PG_CORE_TABLES: &[&str] = &[
+    TABLE_MEMORIES,
+    TABLE_MEMORY_LINKS,
+    TABLE_SIGNED_EVENTS,
+    TABLE_AGENT_LINEAGE,
+    TABLE_MEMORY_REVISIONS,
+    TABLE_CHECKPOINTS,
+    TABLE_NAMESPACE_META,
+];
+
 /// Durable high-water-mark side table (bootstrap-`SCHEMA`, both backends).
 pub const TABLE_LINEAGE_WATERMARK: &str = "lineage_integrity_watermark";
 
@@ -418,10 +444,22 @@ pub fn live_write_verdict(
     backend: &'static str,
 ) -> Result<(), SchemaAheadOfBinary> {
     use std::sync::atomic::Ordering;
+    let target = crate::models::vocab::LIVE_TARGET_LABEL;
+    // STD2-P1-1 (#10830) — a live open connection can never legitimately
+    // observe schema_version < 1 (deleted, zeroed, or negative stamp).
+    // Refuse unconditionally regardless of any schema-ahead hatch.
+    if observed < 1 {
+        return Err(SchemaAheadOfBinary {
+            observed,
+            supported,
+            backend,
+            target: target.to_string(),
+            detail: render_zeroed(observed, supported, backend, target),
+        });
+    }
     if observed <= supported {
         return Ok(());
     }
-    let target = crate::models::vocab::LIVE_TARGET_LABEL;
     if observed > crate::models::vocab::MAX_SCHEMA_VERSION {
         return Err(SchemaAheadOfBinary {
             observed,

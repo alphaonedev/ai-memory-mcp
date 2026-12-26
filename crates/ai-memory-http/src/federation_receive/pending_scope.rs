@@ -745,7 +745,7 @@ pub(super) fn spawn_deferred_embedding_refresh(app: &AppState, rows: Vec<(String
                     continue;
                 }
             }
-            let mut idx_lock = vector_index.lock().await;
+            let mut idx_lock = vector_index.write().await;
             if let Some(idx) = idx_lock.as_mut() {
                 idx.remove(&id);
                 idx.insert(id.clone(), vec);

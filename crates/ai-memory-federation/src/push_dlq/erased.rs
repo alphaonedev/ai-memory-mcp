@@ -28,6 +28,46 @@ pub(crate) fn restore_supersedes(live_updated_at: &str, erasure_failed_at: &str)
     }
 }
 
+/// #10830 (`DIST-P1-3` / `#2716`) — epoch-aware restore-supersede check so a
+/// pre-erasure or clock-skewed live row can NEVER cancel a GDPR erasure:
+/// 1. Node-local `_local_restored_at` (set only by `restore_archived*`, never
+///    far-future) supersedes iff `>= erasure_failed_at` and `>= tombstoned_at`.
+/// 2. Without `_local_restored_at`, any tombstone returns `false`; otherwise
+///    falls back to [`restore_supersedes`] while rejecting far-future skew.
+#[must_use]
+pub(crate) fn restore_supersedes_with_epoch(
+    live_updated_at: &str,
+    erasure_failed_at: &str,
+    local_restored_at: Option<&str>,
+    tombstoned_at: Option<&str>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    let max_sane =
+        now + chrono::Duration::seconds(crate::pull_cursor::PULL_CURSOR_FUTURE_SKEW_SECS);
+    if let Some(restored) = local_restored_at {
+        let Ok(r) = chrono::DateTime::parse_from_rfc3339(restored) else {
+            return false;
+        };
+        if r.with_timezone(&chrono::Utc) > max_sane {
+            return false;
+        }
+        let after_erasure =
+            chrono::DateTime::parse_from_rfc3339(erasure_failed_at).is_ok_and(|f| r >= f);
+        let after_tombstone = tombstoned_at
+            .is_none_or(|t| chrono::DateTime::parse_from_rfc3339(t).is_ok_and(|ts| r >= ts));
+        return after_erasure && after_tombstone;
+    }
+    if tombstoned_at.is_some() {
+        return false;
+    }
+    if chrono::DateTime::parse_from_rfc3339(live_updated_at)
+        .is_ok_and(|live| live.with_timezone(&chrono::Utc) > max_sane)
+    {
+        return false;
+    }
+    restore_supersedes(live_updated_at, erasure_failed_at)
+}
+
 /// #2716 — is this pending DLQ payload a DELETE (a `deletions:[...]`
 /// body)? Only delete-shaped rows pay the F9 restore-race re-check on the
 /// replay POST path; store / link / catch-up rows fall straight through.

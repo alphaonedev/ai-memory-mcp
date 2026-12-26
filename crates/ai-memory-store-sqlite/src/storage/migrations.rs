@@ -27,6 +27,9 @@ use super::embed_skip::{self, TRIGGER_CLEAR_ON_CONTENT, TRIGGER_CLEAR_ON_EMBED};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 
+mod w2e_upgrades;
+pub(crate) use w2e_upgrades::ensure_w2e_schema_upgrades;
+
 /// Canonical schema-version probe — shared by both SAL adapters,
 /// `ai-memory boot`, and `schema-init` (#1558 batch 6).
 pub use crate::store::sal_sql_consts::SELECT_SCHEMA_VERSION_SQL;

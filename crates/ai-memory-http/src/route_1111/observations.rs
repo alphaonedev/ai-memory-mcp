@@ -195,6 +195,11 @@ pub async fn handle_recall_observations_http(
     _headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
+    // `#10830` (`PERF-P1-4`) — flush any buffered async recall_observations
+    // before reading so callers see read-your-writes consistency.
+    if let Some(ref queue) = app.recall_obs_queue {
+        queue.flush().await;
+    }
     // Fail closed without the authority layer (a scaffold router): a fresh
     // anonymous principal, which owns no row, never the whole ledger.
     let anonymous;

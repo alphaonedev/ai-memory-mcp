@@ -263,11 +263,10 @@ pub async fn approve_pending(
     // `{"approvals":[{"pubkey","signature"}, …]}`. Best-effort: an empty /
     // non-JSON body (the ordinary non-escalated approve) yields `Null`, which
     // the chokepoint treats as "no signatures presented".
-    let approvals_json: serde_json::Value =
-        serde_json::from_slice::<serde_json::Value>(&body_bytes)
-            .ok()
-            .and_then(|v| v.get("approvals").cloned())
-            .unwrap_or(serde_json::Value::Null);
+    let approvals_json: serde_json::Value = Json::<serde_json::Value>::from_bytes(&body_bytes)
+        .ok()
+        .and_then(|Json(v)| v.get("approvals").cloned())
+        .unwrap_or(serde_json::Value::Null);
 
     // #913 + #2634 / CB-24 — admin governance audit. Pre-fix a
     // `record_decision("allow")` fired UNCONDITIONALLY here, BEFORE the

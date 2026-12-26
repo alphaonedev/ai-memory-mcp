@@ -441,7 +441,10 @@ fn reflect_with_source_read(
         } else {
             None
         };
-        emit_reflection_depth_exceeded_audit(
+        // Best-effort refusal audit: the reflection is ALREADY being refused
+        // (`Err(ReflectError::DepthExceeded)` — zero DB write occurs), so an
+        // audit-table outage must warn rather than mask the typed cap refusal.
+        audit_and_decorrelation::emit_reflection_depth_exceeded_audit(
             conn,
             &input.agent_id,
             new_depth_u32,

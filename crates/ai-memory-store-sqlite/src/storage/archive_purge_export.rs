@@ -36,7 +36,18 @@ fn purge_archive_matching(
         // postgres purge: the DELETE settles as a unit and joins a caller's tx.
         let sql = format!("DELETE FROM archived_memories WHERE {where_clause}");
         return crate::storage::connection::in_write_txn(conn, || {
-            Ok(conn.execute(&sql, sql_params)?)
+            let deleted = conn.execute(&sql, sql_params)?;
+            if deleted > 0 {
+                // #10830 (`S3-P1-2`) — atomic in-tx `archive.purged` audit row.
+                let count_s = deleted.to_string();
+                crate::storage::coordination_audit::emit_in_tx(
+                    conn,
+                    crate::signed_events::event_types::ARCHIVE_PURGED,
+                    crate::identity::sentinels::DAEMON_PRINCIPAL,
+                    &[where_clause, &count_s],
+                )?;
+            }
+            Ok(deleted)
         });
     };
     // Lock acquisition precedes BEGIN IMMEDIATE. Detached sweep/reconcile code
@@ -54,7 +65,22 @@ fn purge_archive_matching(
     for id in &bundle_ids {
         deleted += tx.execute(SQL_DELETE_ARCHIVED_BY_ID, [id])?;
     }
+    let anchor = if deleted > 0 {
+        // #10830 (`S3-P1-2`) — atomic in-tx `archive.purged` audit row.
+        let count_s = deleted.to_string();
+        Some(crate::storage::coordination_audit::emit_in_tx_anchor(
+            &tx,
+            crate::signed_events::event_types::ARCHIVE_PURGED,
+            crate::identity::sentinels::DAEMON_PRINCIPAL,
+            &[where_clause, &count_s],
+        )?)
+    } else {
+        None
+    };
     tx.commit()?;
+    if let Some(a) = anchor {
+        a.emit_after_commit();
+    }
     for id in &bundle_ids {
         if let Err(error) = store.remove(id) {
             tracing::warn!(

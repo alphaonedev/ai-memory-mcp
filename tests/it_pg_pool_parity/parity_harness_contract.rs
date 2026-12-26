@@ -131,9 +131,10 @@ async fn link_audit_control(store: &dyn MemoryStore, raw: &RawDb) {
             .expect("audit endpoint");
     }
     let before = state_digest(raw).await;
-    assert!(
-        before.section("signed_events").is_empty(),
-        "F5: empty initial audit control"
+    assert_eq!(
+        before.section("signed_events"),
+        &[vec!["memory.stored", "2"]],
+        "F5: initial audit control holds only the two store events (#10830 S3-P1-2)"
     );
     let link = MemoryLink {
         source_id: PARITY_SRC_7100.to_string(),
@@ -156,7 +157,7 @@ async fn link_audit_control(store: &dyn MemoryStore, raw: &RawDb) {
     assert_eq!(after.section("links").len(), 1, "F5: link committed");
     assert_eq!(
         after.section("signed_events"),
-        &[vec![EVENT, "1"]],
+        &[vec!["memory.stored", "2"], vec![EVENT, "1"]],
         "F5: live link audit positive control"
     );
 }

@@ -151,6 +151,15 @@ pub fn archive_memory_no_tx(conn: &Connection, id: &str, reason: Option<&str>) -
             }
         }
         let removed = conn.execute(SQL_DELETE_MEMORY_BY_ID, params![id])?;
+        if removed > 0 {
+            // #10830 (`S3-P1-2`) — atomic in-tx `memory.archived` audit row.
+            crate::storage::coordination_audit::emit_in_tx(
+                conn,
+                crate::signed_events::event_types::MEMORY_ARCHIVED,
+                crate::identity::sentinels::DAEMON_PRINCIPAL,
+                &[id, reason],
+            )?;
+        }
         Ok(removed > 0)
     })();
     result
@@ -699,6 +708,15 @@ pub fn archive_memory_for_caller(
             }
         }
         let removed = conn.execute(SQL_DELETE_MEMORY_BY_ID, params![id])?;
+        if removed > 0 {
+            // #10830 (`S3-P1-2`) — atomic in-tx `memory.archived` audit row.
+            crate::storage::coordination_audit::emit_in_tx(
+                conn,
+                crate::signed_events::event_types::MEMORY_ARCHIVED,
+                crate::identity::sentinels::DAEMON_PRINCIPAL,
+                &[id, reason],
+            )?;
+        }
         Ok(removed > 0)
     })();
     match result {

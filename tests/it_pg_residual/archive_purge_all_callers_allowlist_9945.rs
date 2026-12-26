@@ -171,6 +171,11 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "Campaign X7 archive contract parity test",
     ),
     (
+        "tests/it_pg_pool_core/patch5_w2e_signed_writes_nhi_pg_10830.rs",
+        1,
+        "Wave 2E S3-P1-2 PG archive_purge_all audit verification test (#10830)",
+    ),
+    (
         "changelog.d/9945.fixed.md",
         1,
         "the changelog entry of #9945",
@@ -966,6 +971,18 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "reset_schema",
         1,
         "test resets its own scratch schema (#9933)",
+    ),
+    (
+        "tests/it_pg_pool_core/std2_self_protection_pg_10830.rs",
+        "create",
+        1,
+        "test drops its own scratch database before creating it (#10830)",
+    ),
+    (
+        "tests/it_pg_pool_core/std2_self_protection_pg_10830.rs",
+        "destroy",
+        1,
+        "test cleans up its own scratch database (#10830)",
     ),
     (
         "tests/it_pg_pool_core/embedding_dim_no_null_9952.rs",

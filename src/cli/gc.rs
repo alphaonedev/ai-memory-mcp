@@ -20,22 +20,21 @@ pub fn run_gc(
     let db_path = crate::cli::backup::refuse_pg_store(db_path, "gc", out)?;
     let db_path = db_path.as_path();
     let conn = db::open(db_path)?;
-    // v0.9.0 P0-1 (#1869) — fold-before-gc: apply pending recall-access
-    // TTL extensions from the `recall_observations` ledger BEFORE
-    // eviction is evaluated. This is also the ONLY fold trigger in
-    // CLI-only (no-daemon) topologies, where counts otherwise stay
-    // frozen between manual `gc` runs (documented deferral).
+    // #10830 (STD1-P1-6) — fold-before-gc fails closed: refuse to run eviction
+    // if folding pending recall-access TTL extensions fails.
     let resolved_ttl = app_config.effective_ttl();
-    if let Err(e) = db::fold_recall_accesses(
+    db::fold_recall_accesses(
         &conn,
         resolved_ttl.short_extend_secs,
         resolved_ttl.mid_extend_secs,
-    ) {
-        writeln!(
+    )
+    .map_err(|e| {
+        let _ = writeln!(
             out.stderr,
-            "ai-memory: recall-access fold failed (pre-gc): {e}"
-        )?;
-    }
+            "ai-memory: recall-access fold failed (pre-gc); skipping eviction: {e}"
+        );
+        e
+    })?;
     let count = db::gc(&conn, app_config.effective_archive_on_gc())?;
     // #2064 — erasure cold-tier sweep (no-op when disabled). This is the
     // bundling trigger for CLI-only (no-daemon) topologies, mirroring the
@@ -309,6 +308,62 @@ mod tests {
             run_namespaces(&db, true, &mut out).unwrap();
         }
         let v: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
+        assert_eq!(v["namespaces"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn test_gc_fails_closed_when_fold_recall_accesses_errors() {
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        let conn = db::open(&db).unwrap();
+        crate::storage::record_stop::actuate_sqlite(
+            &conn,
+            true,
+            "test-gc-fold-fail",
+            crate::storage::record_stop::SCOPE_RECORD_PLANE,
+        )
+        .unwrap();
+        drop(conn);
+        let cfg = config::AppConfig::default();
+        let err = {
+            let mut out = env.output();
+            run_gc(&db, false, &cfg, &mut out).unwrap_err()
+        };
+        assert!(!err.to_string().is_empty());
+        assert!(
+            env.stderr_str()
+                .contains("recall-access fold failed (pre-gc); skipping eviction"),
+            "stderr={}",
+            env.stderr_str()
+        );
+    }
+
+    #[test]
+    fn test_namespaces_with_substrate_prints_withheld_notice() {
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        seed_memory(&db, "alpha", "t1", "c1");
+        seed_memory(&db, "_curator/reports", "t2", "c2");
+        {
+            let mut out = env.output();
+            run_namespaces(&db, false, &mut out).unwrap();
+        }
+        let s = env.stdout_str();
+        assert!(s.contains("alpha"), "stdout={s}");
+        assert!(
+            s.contains("1 substrate namespace(s) withheld"),
+            "stdout={s}"
+        );
+
+        let mut env_json = TestEnv::fresh();
+        let db_json = env_json.db_path.clone();
+        seed_memory(&db_json, "_curator/reports", "t2", "c2");
+        {
+            let mut out = env_json.output();
+            run_namespaces(&db_json, true, &mut out).unwrap();
+        }
+        let v: serde_json::Value = serde_json::from_str(env_json.stdout_str().trim()).unwrap();
+        assert_eq!(v["substrate_namespaces_withheld"].as_u64(), Some(1));
         assert_eq!(v["namespaces"].as_array().unwrap().len(), 0);
     }
 }

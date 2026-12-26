@@ -46,8 +46,9 @@ fn app_state_with(db: Db, backend: StorageBackend, store: SalStore) -> AppState 
     let _ = &store;
     AppState {
         db,
+        resolved_ttl: std::sync::Arc::new(ai_memory::config::ResolvedTtl::default()),
         embedder: Arc::new(None),
-        vector_index: Arc::new(Mutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(None),
         tier_config: Arc::new(FeatureTier::Keyword.config()),
         scoring: Arc::new(ResolvedScoring::default()),
@@ -69,6 +70,7 @@ fn app_state_with(db: Db, backend: StorageBackend, store: SalStore) -> AppState 
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
@@ -296,7 +298,9 @@ async fn issue_3646_tls_auth_revocation_and_health_contract() {
         ] {
             assert!(value.get(field).is_some(), "missing v1 field {field}");
         }
-        assert_eq!(value["status"], "degraded");
+        // #10830 (SRE-P1-2): healthy store with no degraded runtime signals
+        // reports `"healthy"` rather than hardcoded `"degraded"`.
+        assert_eq!(value["status"], "healthy");
         assert_eq!(value["wake"]["fallback_state"]["issue"], 3657);
         assert!(value["database_schema_version"].as_i64().unwrap() > 0);
         let (code, body) = request(&secure, METRICS_PATH, "GET", key, cert).await;
@@ -309,16 +313,22 @@ async fn issue_3646_tls_auth_revocation_and_health_contract() {
             body.contains("# TYPE ai_memory_admission_inflight gauge"),
             "{body}"
         );
-        // #3915 — the three record-stop counters (#3877 / #3818) must RENDER,
-        // not merely increment: a counter nothing exposes is the #2444 shape.
+        // #3915 + #10830 (SRE-P1-2) — safety, timeout, log, and audit scalars
+        // must RENDER on `/api/v1/monitoring/metrics`.
         for name in [
+            "ai_memory_http_timeouts_total",
             "ai_memory_record_stop_gate_indeterminate_total",
             "ai_memory_governance_check_audit_suppressed_total",
             "ai_memory_capability_expansion_audit_suppressed_total",
             "ai_memory_federation_nonce_store_unavailable_total",
+            "ai_memory_forensic_sink_unavailable_total",
+            "ai_memory_swarm_guard_trips_total",
+            "ai_memory_deferred_audit_drainer_terminal_state",
+            "ai_memory_log_pipeline_active",
+            "ai_memory_audit_trail_active",
         ] {
             assert!(
-                body.contains(&format!("# TYPE {name} counter")),
+                body.contains(&format!("# TYPE {name} ")),
                 "{name} missing from the monitoring metrics render: {body}"
             );
         }

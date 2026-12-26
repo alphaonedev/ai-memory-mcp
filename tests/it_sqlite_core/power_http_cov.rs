@@ -46,8 +46,9 @@ fn build_router(db_path: &Path) -> (axum::Router, Db, String) {
     ));
     let app_state = AppState {
         db: db.clone(),
+        resolved_ttl: std::sync::Arc::new(ai_memory::config::ResolvedTtl::default()),
         embedder: Arc::new(None),
-        vector_index: Arc::new(Mutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(None),
         tier_config: Arc::new(FeatureTier::Keyword.config()),
         scoring: Arc::new(ResolvedScoring::default()),
@@ -68,6 +69,7 @@ fn build_router(db_path: &Path) -> (axum::Router, Db, String) {
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec![ADMIN_ID.to_string()]),
@@ -79,7 +81,7 @@ fn build_router(db_path: &Path) -> (axum::Router, Db, String) {
         http_identity_mode: HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
-        key: None,
+        key: Some("power-http-cov-shared-transport-key".to_string()),
         mtls_enforced: false,
         enrolled_agent_keys: enrolled,
         identity_mode: HttpIdentityMode::default(),
@@ -138,7 +140,13 @@ async fn get_json_auth(
 }
 
 async fn get_json(router: &axum::Router, uri: &str, agent: &str) -> (StatusCode, Value) {
-    get_json_auth(router, uri, agent, None).await
+    get_json_auth(
+        router,
+        uri,
+        agent,
+        Some("power-http-cov-shared-transport-key"),
+    )
+    .await
 }
 
 async fn post_json(
@@ -152,6 +160,7 @@ async fn post_json(
         .uri(uri)
         .header("content-type", "application/json")
         .header("x-agent-id", agent)
+        .header("x-api-key", "power-http-cov-shared-transport-key")
         .body(Body::from(payload.to_string()))
         .expect("build POST");
     let resp = router.clone().oneshot(req).await.expect("oneshot");

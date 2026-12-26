@@ -187,8 +187,9 @@ async fn build_with_admin(
     let keys = enrolled(with_keys);
     let app_state = AppState {
         db,
+        resolved_ttl: std::sync::Arc::new(ai_memory::config::ResolvedTtl::default()),
         embedder: Arc::new(None),
-        vector_index: Arc::new(tokio::sync::Mutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(None),
         tier_config: Arc::new(FeatureTier::Keyword.config()),
         scoring: Arc::new(ResolvedScoring::default()),
@@ -209,6 +210,7 @@ async fn build_with_admin(
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec![admin.to_string()]),
@@ -763,6 +765,18 @@ async fn assert_named_unproven_refused(with_keys: bool, shared_key: Option<&str>
         None,
     )
     .await;
+    if with_keys && shared_key.is_none() {
+        // #10830 (`SEC-P1-2`): when per-agent keys are enrolled and no shared
+        // key is configured, `api_key_auth` refuses keyless requests fail-closed
+        // with 401 before `authority_layer`.
+        assert_eq!(
+            out.status,
+            StatusCode::UNAUTHORIZED,
+            "B-1 keys={with_keys} shared=false: {}",
+            out.body
+        );
+        return;
+    }
     assert_eq!(
         out.status,
         StatusCode::FORBIDDEN,

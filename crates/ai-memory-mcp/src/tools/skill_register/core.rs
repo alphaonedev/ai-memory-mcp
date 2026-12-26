@@ -289,6 +289,19 @@ where
             (None, None)
         };
 
+    // #10830 (`S3-P1-1`) — enforce `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` /
+    // `asi-hard` on `skill_register`: refuse unsigned skill registration when
+    // no stdio session signer is installed (an installed session signer seals
+    // own-agent rows and refuses foreign-owner rows via `#10012`).
+    if signature_bytes.is_none()
+        && crate::identity::attest::global_strict_attestation_enabled()
+        && crate::identity::session_signer::session_signer().is_none()
+    {
+        return Err(RegisterCoreError::Text(
+            crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE.to_string(),
+        ));
+    }
+
     let allowed_tools_json =
         serde_json::to_string(allowed_tools).map_err(|e| format!("allowed_tools JSON: {e}"))?;
     let metadata_json =
@@ -454,16 +467,11 @@ where
         timestamp: chrono::Utc::now().to_rfc3339(),
         ..SignedEvent::default()
     };
-    // #1887 — we are already inside a BEGIN IMMEDIATE tx, so use the
-    // `_no_tx` variant: the public `append_signed_event` opens its OWN
-    // IMMEDIATE tx, which SQLite rejects as a nested transaction. Still
-    // best-effort — an audit-append error does not fail (or roll back) the
-    // registration; the audit row is simply skipped. #7241 - an appended
-    // row's audit anchor is emitted only after the COMMIT below.
-    let anchor = append_signed_event_no_tx(conn, &event).unwrap_or_else(|e| {
-        tracing::warn!("skill register: audit append skipped (best-effort): {e:#}");
-        crate::governance::audit::PendingAuditAnchor::none()
-    });
+    // #1887 + #10830 (`S3-P1-2`) — append `skill.registered` inside the SAME
+    // `BEGIN IMMEDIATE` transaction and FAIL CLOSED on error (rolling back the
+    // skill registration) instead of silently swallowing audit-append failures.
+    let anchor = append_signed_event_no_tx(conn, &event)
+        .map_err(|e| crate::error_text::mcp_foreign_err("skill register audit append", e))?;
 
     // v0.9.0 §11.5 B7-SKILL (#1865) — surface the version-chain position.
     let version = compute_skill_version(conn, &new_id);

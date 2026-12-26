@@ -72,9 +72,13 @@ fn store_only_migrated_node() -> (tempfile::TempDir, PathBuf, PathBuf, String) {
     private_dir(&key_dir);
 
     let conn = db::open(&db_path).expect("open + migrate");
-    // Registry row copied by a store-only migration; register_agent does NOT
-    // write signed_events, so the audit spine stays empty (born-dirty).
+    // Registry row copied by a store-only migration; simulate a store-only
+    // migration that copied `_agents` without migrating `signed_events` so the
+    // audit spine stays empty (born-dirty). (Under #10830 S3-P1-2, live
+    // `register_agent` emits `memory.stored` + `agent.registered` rows.)
     db::register_agent(&conn, AGENT, "ai:test", &[]).expect("register agent");
+    conn.execute("DELETE FROM signed_events", [])
+        .expect("clear signed_events to model store-only migration");
 
     // The agent's own keypair (self-signs the lineage genesis at bring-up).
     let kp = keypair::generate(AGENT).expect("gen keypair");

@@ -56,6 +56,10 @@ const M_KEYLESS_LOOPBACK_DIR: &str = "#7251: could not resolve key directory for
 const M_INERT_RULES: &str = "L1-6 #3430: enabled governance rule(s) are DROPPED by the load gate and enforce nothing. Re-sign with `ai-memory rules sign-seed --key <path>` (or re-run `ai-memory governance install-defaults`, which re-signs the post-state) using the key whose public half this node resolves. `ai-memory doctor` reports the same posture.";
 const M_AUDIT_RULES: &str = "L1-6 #3430: could not audit rule enforcement posture at boot; run `ai-memory doctor` to check whether any enabled rule is inert";
 const M_DEFERRED_AUDIT_SPAWNED: &str = "policy-engine item 3: deferred-audit drainer spawned (chain-logs storage refusals as `governance.refusal` rows in signed_events)";
+
+fn log_deferred_audit_spawned() {
+    tracing::info!("{M_DEFERRED_AUDIT_SPAWNED}");
+}
 const M_DURABILITY_A: &str = "durability model: ";
 const M_DURABILITY_B: &str = " (multi-node: ";
 const M_FED_A: &str = "federation enabled: W=";
@@ -154,9 +158,11 @@ pub(super) struct SqliteBootContext {
     pub(super) archive_on_gc: bool,
     pub(super) conn: Option<rusqlite::Connection>,
     pub(super) sqlite_registered_agents: usize,
-    pub(super) deferred_audit_queue: crate::governance::deferred_audit::DeferredAuditQueue,
-    pub(super) deferred_audit_shutdown: crate::governance::deferred_audit::DeferredAuditShutdown,
-    pub(super) deferred_audit_metrics: crate::governance::deferred_audit::DeferredAuditMetrics,
+    pub(super) deferred_audit: Option<(
+        crate::governance::deferred_audit::DeferredAuditQueue,
+        crate::governance::deferred_audit::DeferredAuditShutdown,
+        crate::governance::deferred_audit::DeferredAuditMetrics,
+    )>,
     pub(super) rule_cache: Arc<crate::governance::rule_cache::RuleCache>,
 }
 
@@ -164,7 +170,8 @@ pub(super) struct SqliteBootContext {
 pub(super) struct ComputeBootContext {
     pub(super) tier_config: crate::config::TierConfig,
     pub(super) embedder_arc: Arc<Option<Embedder>>,
-    pub(super) vector_index_state: Arc<Mutex<Option<Box<dyn hnsw::VectorSearchIndex>>>>,
+    pub(super) vector_index_state:
+        Arc<tokio::sync::RwLock<Option<Box<dyn hnsw::VectorSearchIndex>>>>,
     pub(super) llm: Option<crate::llm::OllamaClient>,
     pub(super) db_state: Db,
     pub(super) federation: Option<federation::FederationConfig>,
@@ -367,9 +374,35 @@ pub(super) fn preflight_and_open_sqlite(
     // unconditionally pure.)
     crate::federation::receive_auth::warn_fed_sig_default_flip_once();
 
+    // `#10830` (`STD5-P1-1`) — compute whether the configured store URL targets
+    // PostgreSQL BEFORE opening the local SQLite sidecar. On PG daemons,
+    // `PostgresStore::connect*` enforces `AI_MEMORY_REQUIRE_ROLLBACK_CHECK=1`
+    // against PG `signed_events`, and `wire_store_and_spawn_workers` runs SEC-2
+    // / `#3430` and installs the PG deferred-audit drainer — opening the empty
+    // local SQLite sidecar with SQLite's rollback check would brick every
+    // `asi-hard` PG daemon restart against a PG-written `head-anchor.log`.
+    #[cfg(feature = "sal")]
+    let targeting_postgres = crate::store_url::resolve_store_url(params.store_url)
+        .ok()
+        .flatten()
+        .is_some_and(|u| u.starts_with("postgres://") || u.starts_with("postgresql://"));
+    #[cfg(not(feature = "sal"))]
+    let targeting_postgres = false;
+
     let resolved_ttl = app_config.effective_ttl();
     let archive_on_gc = app_config.effective_archive_on_gc();
-    let conn = db::open(db_path)?;
+    let conn = if targeting_postgres {
+        db::open_sidecar_skip_rollback_check(db_path)?
+    } else {
+        db::open(db_path)?
+    };
+    // #10830 (`STD2-NHI-P1-7`) — bind durable peer-reputation ledger next to
+    // the database so degraded/quarantined peer records survive daemon restarts.
+    if db_path.as_os_str() != ":memory:" && db_path.parent().is_some() {
+        let rep_path = db_path.with_file_name("peer_reputation.json");
+        crate::federation::peer_reputation::global_peer_reputation()
+            .bind_persistence_path(rep_path);
+    }
     // S3-P0-4 (#10830) — arm SQLite row_attestations and the session write-seal
     // funnel on `serve` when AI_MEMORY_MCP_SIGNING_KEY_FILE is configured
     // (clean no-op when unset; fails closed on key drift or unanchored key).
@@ -400,8 +433,11 @@ pub(super) fn preflight_and_open_sqlite(
     // returns an `anyhow::Error` and the daemon does NOT start. This
     // is the right posture for hardened deployments that want strict
     // enforcement BEFORE the pubkey lands.
-    let enabled_rule_count =
-        crate::governance::rules_store::count_enabled_rules(&conn).unwrap_or(0);
+    let enabled_rule_count = if targeting_postgres {
+        0
+    } else {
+        crate::governance::rules_store::count_enabled_rules(&conn).unwrap_or(0)
+    };
     let pubkey_resolved = crate::governance::rules_store::resolve_operator_pubkey().is_some();
     if enabled_rule_count > 0 && !pubkey_resolved {
         crate::governance::rules_store::log_missing_operator_pubkey_once(enabled_rule_count);
@@ -501,23 +537,22 @@ pub(super) fn preflight_and_open_sqlite(
     // queue is built with the journal so every submit is durable before
     // the mpsc send. Runs BEFORE the governance hooks install below
     // (replay-all-then-go-live).
-    let (deferred_audit_queue, deferred_audit_shutdown) =
-        crate::storage::deferred_audit::install_deferred_audit_drainer_with_shutdown(db_path);
-    // Capture the shared atomic metrics handle BEFORE the queue is cloned
-    // into the governance hooks + moved onto `AppState`. `serve` polls
-    // these on shutdown to drain the queue before the WAL checkpoint.
-    let deferred_audit_metrics = deferred_audit_queue.metrics();
-    tracing::info!("{M_DEFERRED_AUDIT_SPAWNED}");
+    // `#10830` (`STD5-P1-1`) — skip spawning the SQLite deferred-audit drainer
+    // when targeting PostgreSQL; `wire_store_and_spawn_workers` installs the
+    // native PG drainer and wires both governance hooks to the selected queue.
+    let deferred_audit = if targeting_postgres {
+        None
+    } else {
+        let (queue, shutdown) =
+            crate::storage::deferred_audit::install_deferred_audit_drainer_with_shutdown(db_path);
+        let metrics = queue.metrics();
+        log_deferred_audit_spawned();
+        Some((queue, shutdown, metrics))
+    };
 
     // v0.7.0 #991 — per-instance rule cache shared by the substrate
-    // `GOVERNANCE_PRE_WRITE` storage hook (below), the
-    // `wire_check::GOVERNANCE_PRE_ACTION` action hook (below), and the
-    // `AppState.rule_cache` field (HTTP handler call sites). Cloning
-    // the `Arc<RuleCache>` into each captures-by-reference; the cache
-    // is dropped when the last reference (AppState + the two hooks)
-    // goes away on daemon shutdown. Per-instance means multi-daemon
-    // test fixtures don't cross-pollute (the contract that the #990
-    // revert restored after #983 shipped a process-wide singleton).
+    // `GOVERNANCE_PRE_WRITE` storage hook, the `wire_check::GOVERNANCE_PRE_ACTION`
+    // action hook, and the `AppState.rule_cache` field (HTTP handler call sites).
     let rule_cache: Arc<crate::governance::rule_cache::RuleCache> =
         Arc::new(crate::governance::rule_cache::RuleCache::new());
 
@@ -529,9 +564,7 @@ pub(super) fn preflight_and_open_sqlite(
         archive_on_gc,
         conn: Some(conn),
         sqlite_registered_agents,
-        deferred_audit_queue,
-        deferred_audit_shutdown,
-        deferred_audit_metrics,
+        deferred_audit,
         rule_cache,
     })
 }
@@ -583,8 +616,8 @@ pub(super) async fn init_embedder_llm_and_federation(
     // v1.0.0 #1860 — resolved through the backend-selecting funnel
     // (default backend unless the opt-in `vectorlite` feature + env
     // knob select the extension backend; fails closed to default).
-    let vector_index_state: Arc<Mutex<Option<Box<dyn hnsw::VectorSearchIndex>>>> =
-        Arc::new(Mutex::new(embedder.is_some().then(|| {
+    let vector_index_state: Arc<tokio::sync::RwLock<Option<Box<dyn hnsw::VectorSearchIndex>>>> =
+        Arc::new(tokio::sync::RwLock::new(embedder.is_some().then(|| {
             hnsw::boxed_configured_index(
                 index_limits.vector_index_capacity,
                 index_limits.vector_index_hard_fail_at_cap,
@@ -793,13 +826,13 @@ pub(super) async fn wire_store_and_spawn_workers(
     #[cfg(feature = "sal")] backfill_admin_ctx: crate::store::CallerContext,
     #[cfg(feature = "sal")] pg_maint_admin_ctx: crate::store::CallerContext,
 ) -> Result<(ServeBootstrap, bool)> {
+    #[allow(unused_mut)]
     let SqliteBootContext {
         normalized_api_key,
         tls_material,
+        resolved_ttl,
         sqlite_registered_agents,
-        deferred_audit_queue,
-        deferred_audit_shutdown,
-        deferred_audit_metrics,
+        mut deferred_audit,
         rule_cache,
         ..
     } = sqlite;
@@ -856,15 +889,85 @@ pub(super) async fn wire_store_and_spawn_workers(
     // [G1]/[G2]-blocked NULL-space rows by re-embedding from durable text.
     #[cfg(feature = "sal-postgres")]
     if matches!(storage_backend, crate::handlers::StorageBackend::Postgres)
-        && let Some(emb) = embedder_arc.as_ref()
         && let Some(pg) = store_handle
             .as_any()
             .downcast_ref::<crate::store::postgres::PostgresStore>()
     {
-        let active_fp = emb.space_fingerprint();
-        pg.embedding_space_boot_maintenance(&active_fp, emb.dim())
-            .await;
+        // `#10830` (`STD5-P1-1`) — PostgreSQL parity for SEC-2
+        // `require_operator_pubkey` + `#3430` inert-rules boot audit, plus
+        // native PostgreSQL deferred-audit drainer writing `governance.refusal`
+        // rows into PostgreSQL `signed_events` instead of the SQLite sidecar.
+        let require_operator_pubkey = app_config
+            .governance
+            .as_ref()
+            .is_some_and(|g| g.require_operator_pubkey)
+            || crate::security_profile::is_asi_hard();
+        pg.audit_governance_rules_posture(require_operator_pubkey)
+            .await
+            .context("postgres governance rules posture audit (#10830 STD5-P1-1)")?;
+        if let Some((_, old_shutdown, _)) = deferred_audit.take() {
+            let _ = old_shutdown.close_and_flush(Duration::from_secs(2)).await;
+        }
+        let (pg_queue, pg_shutdown) = pg.install_deferred_audit_drainer();
+        let pg_metrics = pg_queue.metrics();
+        log_deferred_audit_spawned();
+        deferred_audit = Some((pg_queue, pg_shutdown, pg_metrics));
+
+        if let Some(emb) = embedder_arc.as_ref() {
+            let active_fp = emb.space_fingerprint();
+            pg.embedding_space_boot_maintenance(&active_fp, emb.dim())
+                .await;
+        }
     }
+
+    let (deferred_audit_queue, deferred_audit_shutdown, deferred_audit_metrics) = deferred_audit
+        .unwrap_or_else(|| {
+            let (queue, shutdown) =
+                crate::storage::deferred_audit::install_deferred_audit_drainer_with_shutdown(
+                    db_path,
+                );
+            let metrics = queue.metrics();
+            log_deferred_audit_spawned();
+            (queue, shutdown, metrics)
+        });
+
+    // `#10830` (`STD5-P1-1`) / v0.7.0 `#1017` — install both process-wide
+    // governance hooks AFTER selecting the active backend's deferred-audit
+    // drainer so PG daemons bind the live PG `deferred_audit_queue` rather than
+    // a closed SQLite sidecar queue, and use the sidecar-safe open on PG so an
+    // empty local SQLite sidecar cannot trip `AI_MEMORY_REQUIRE_ROLLBACK_CHECK=1`.
+    let hook_conn_res = if matches!(storage_backend, crate::handlers::StorageBackend::Postgres) {
+        db::open_sidecar_skip_rollback_check(db_path)
+    } else {
+        db::open(db_path)
+    };
+    let hook_consultation_conn: Option<Arc<std::sync::Mutex<rusqlite::Connection>>> =
+        match hook_conn_res {
+            Ok(c) => Some(Arc::new(std::sync::Mutex::new(c))),
+            Err(e) => {
+                tracing::warn!(
+                    target: "ai_memory::daemon_runtime",
+                    "v0.7.0 #1017: failed to open hook consultation connection at {}: {}; \
+                     governance hooks will fail closed unless the explicit consultation-only \
+                     fail-open override is enabled and durable audit admission succeeds",
+                    crate::url_display::db_path_display(db_path),
+                    e,
+                );
+                None
+            }
+        };
+    crate::hooks::governance_install::install_governance_pre_write_hook(
+        db_path,
+        &deferred_audit_queue,
+        &rule_cache,
+        hook_consultation_conn.clone(),
+    );
+    crate::hooks::governance_install::install_governance_pre_action_hook(
+        db_path,
+        &deferred_audit_queue,
+        &rule_cache,
+        hook_consultation_conn,
+    );
 
     // v0.7.0 Track D #933 — federation push DLQ sink. Resolved here
     // (after `build_store_handle` returns the typed store) so the
@@ -963,7 +1066,11 @@ pub(super) async fn wire_store_and_spawn_workers(
         // archive flag carried alongside are inert here but kept so the
         // `Db` tuple shape matches.
         let catchup_db: Db = {
-            let conn = db::open(db_path)?;
+            let conn = if matches!(storage_backend, crate::handlers::StorageBackend::Postgres) {
+                db::open_sidecar_skip_rollback_check(db_path)?
+            } else {
+                db::open(db_path)?
+            };
             let (resolved_ttl, archive_on_gc) = {
                 let guard = db_state.lock().await;
                 (guard.2.clone(), guard.3)
@@ -1305,6 +1412,7 @@ pub(super) async fn wire_store_and_spawn_workers(
 
     let mut app_state = AppState {
         db: db_state.clone(),
+        resolved_ttl: Arc::new(resolved_ttl),
         embedder: embedder_arc,
         vector_index: vector_index_state,
         federation: Arc::new(federation),
@@ -1351,6 +1459,9 @@ pub(super) async fn wire_store_and_spawn_workers(
         // #2984/#2986 — placeholder; the real handle is wired below (and
         // only on a SQLITE-backed daemon — see the spawn site).
         atomise_queue: None,
+        // `#10830` (`PERF-P1-4`) — placeholder; wired below onto
+        // `app_state.runtime.background_tasks` + `shutdown_token`.
+        recall_obs_queue: None,
         // v0.7.0 (issue #518) — resolved recall_scope defaults from
         // `[agents.defaults.recall_scope]`. None preserves v0.6.x
         // recall semantics (no splice on session_default=true).
@@ -1398,6 +1509,11 @@ pub(super) async fn wire_store_and_spawn_workers(
         http_identity_mode,
     };
 
+    // `#10830` (`SEC-P1-5` / `PERF-P1-1`) — bind the lock-free per-AppState
+    // `RecordStopFlag` immediately at boot so read-freeze middleware never
+    // needs to lock `app.db` per HTTP request.
+    crate::handlers::record_stop_http::init_app_record_stop_flag(&app_state);
+
     // #2587 — spawn the bounded async auto_tag worker unconditionally
     // (mirrors the `deferred_audit_queue` "always present, cheap when
     // idle" shape: an idle worker is one parked task awaiting an empty
@@ -1422,6 +1538,31 @@ pub(super) async fn wire_store_and_spawn_workers(
         crate::background::auto_tag_worker::spawn(app_state.clone());
     app_state.auto_tag_queue = Some(auto_tag_tx);
     task_handles.push(auto_tag_handle);
+
+    // `#10830` (`PERF-P1-4`) — spawn the bounded async `recall_observations`
+    // batcher tracked on `app_state.runtime.background_tasks` and cooperatively
+    // flushed on `app_state.runtime.shutdown_token` cancellation.
+    #[cfg(feature = "sal")]
+    let recall_obs_queue = if matches!(storage_backend, crate::handlers::StorageBackend::Postgres) {
+        crate::handlers::recall_obs_batcher::spawn_store(
+            store_handle.clone(),
+            &app_state.runtime.background_tasks,
+            &app_state.runtime.shutdown_token,
+        )
+    } else {
+        crate::handlers::recall_obs_batcher::spawn_sqlite(
+            db_state.clone(),
+            &app_state.runtime.background_tasks,
+            &app_state.runtime.shutdown_token,
+        )
+    };
+    #[cfg(not(feature = "sal"))]
+    let recall_obs_queue = crate::handlers::recall_obs_batcher::spawn_sqlite(
+        db_state.clone(),
+        &app_state.runtime.background_tasks,
+        &app_state.runtime.shutdown_token,
+    );
+    app_state.recall_obs_queue = Some(recall_obs_queue);
 
     // #2984/#2986 — spawn the bounded, SINGLE-CONSUMER auto-atomise
     // worker. SQLITE ONLY: the atomiser is `rusqlite::Connection`-bound,
@@ -1485,10 +1626,29 @@ pub(super) async fn wire_store_and_spawn_workers(
         crate::background::offload_ttl_sweep::DEFAULT_INTERVAL,
     ));
 
-    // #1709 Pillar-1 — reclaim expired action leases.
-    task_handles.push(crate::background::lease_sweep::spawn(
+    // #1709 Pillar-1 + #10830 (`DIST-P1-4`) — reclaim expired action leases
+    // every 60s (`DEFAULT_INTERVAL = SECS_PER_MINUTE`) and broadcast signed
+    // `ActionTransitionOp` (`Claimed -> Pending`) for `#2419`-requeued actions.
+    let sweep_fed = Arc::clone(&app_state.federation);
+    let sweep_kp = Arc::clone(&app_state.active_keypair);
+    task_handles.push(crate::background::lease_sweep::spawn_with_on_requeue(
         db_state.clone(),
         crate::background::lease_sweep::DEFAULT_INTERVAL,
+        move |requeued, now| {
+            let fed = Arc::clone(&sweep_fed);
+            let kp = Arc::clone(&sweep_kp);
+            async move {
+                if let Some(cfg) = fed.as_ref().as_ref() {
+                    crate::federation::sync::broadcast_lease_requeues(
+                        cfg,
+                        kp.as_ref().as_ref(),
+                        &requeued,
+                        now,
+                    )
+                    .await;
+                }
+            }
+        },
     ));
 
     // v1.0.0 #2579 — the paced FTS5 integrity checker whose CACHED verdict

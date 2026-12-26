@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod attribution_tests;
+mod cap_and_control_cov_tests;
 mod helpers;
 
 use super::attestation::*;
@@ -398,7 +399,7 @@ fn pull_unsigned_and_malformed_rows_skip_history_resolution_3464() {
     let author = "ai:history-dos-3464";
     let mut unsigned = wsig_mem(author);
     unsigned.created_at = "attacker-controlled-not-rfc3339".to_string();
-    sanitize_inbound_pull_memory(&mut unsigned);
+    sanitize_inbound_pull_memory(&mut unsigned).expect("clean unsigned");
     assert!(
         crate::identity::attest::presented_attestation_author_needing_bound_key(&unsigned, None,)
             .is_none(),
@@ -420,7 +421,7 @@ fn pull_unsigned_and_malformed_rows_skip_history_resolution_3464() {
             crate::models::field_names::WRITE_SIGNATURE.to_string(),
             serde_json::Value::String("not base64!!!".to_string()),
         );
-    sanitize_inbound_pull_memory(&mut malformed);
+    sanitize_inbound_pull_memory(&mut malformed).expect("clean malformed");
     assert!(
         crate::identity::attest::presented_attestation_author_needing_bound_key(&malformed, None,)
             .is_none(),

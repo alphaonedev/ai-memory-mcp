@@ -587,12 +587,22 @@ impl PostgresStore {
                 } else {
                     (None, Vec::new(), Vec::new(), Vec::new(), Vec::new())
                 };
-                let (rows, anchor) = pg_hard_delete_in_tx(&mut tx, id)
+                let (rows, mut anchor) = pg_hard_delete_in_tx(&mut tx, id)
                     .await
                     .map_err(|e| to_store_err("delete", e))?;
                 if rows == 0 {
                     return Err(StoreError::NotFound { id: id.to_string() });
                 }
+                // #10830 (`S3-P1-2`) — atomic in-tx `memory.deleted` audit row.
+                let del_anchor = lease_audit_7098::append_op_audit_in_tx(
+                    &mut tx,
+                    ai_memory_security::signed_events::event_types::MEMORY_DELETED,
+                    ctx.effective_principal(),
+                    &[id, namespace.as_deref().unwrap_or("")],
+                )
+                .await
+                .map_err(|e| to_store_err("delete audit", e))?;
+                anchor = anchor.merge(del_anchor);
                 if let Some(ref rt) = pg_ra_rt {
                     if let Some(ref old_m) = ra_old_mem {
                         Self::attest_pg_row_delete_in_tx(

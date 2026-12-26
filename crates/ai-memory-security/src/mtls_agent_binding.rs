@@ -405,6 +405,33 @@ fn set_agent_header(req: &mut Request, agent: &str) -> Result<(), Response> {
     Ok(())
 }
 
+fn bad_agent_id_header_refusal(reason: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "error": crate::errors::msg::invalid("agent_id", reason) })),
+    )
+        .into_response()
+}
+
+/// #10830 (`SEC-P1-3`) — read `X-Agent-Id` via `get_all` and fail closed on
+/// duplicate or non-UTF-8 headers BEFORE `decide` or `set_agent_header` can
+/// inspect or overwrite the header map.
+fn parse_claimed_agent_header(headers: &axum::http::HeaderMap) -> Result<Option<String>, Response> {
+    let mut values = headers.get_all(crate::HEADER_AGENT_ID).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(bad_agent_id_header_refusal(
+            "more than one X-Agent-Id header",
+        ));
+    }
+    first
+        .to_str()
+        .map(|s| Some(s.to_string()))
+        .map_err(|_| bad_agent_id_header_refusal("X-Agent-Id header is not valid UTF-8"))
+}
+
 /// Apply the certificate binding to one request: called FIRST in
 /// `api_key_auth`, so every later layer (the api-key / per-agent key gate,
 /// the `/api/v1/sync/*` mTLS bypass, the #3549 authority chokepoint, every
@@ -414,17 +441,14 @@ fn set_agent_header(req: &mut Request, agent: &str) -> Result<(), Response> {
 /// refused by the existing `agent_id_body_header_mismatch` rule.
 ///
 /// # Errors
-/// The 403 response to return instead of running the request.
+/// The 400/403 response to return instead of running the request.
 pub fn bind_request(req: &mut Request) -> Result<(), Response> {
     let Some(binding) = req.extensions().get::<ClientCertAgentBinding>().cloned() else {
         return Ok(());
     };
     let path = req.uri().path().to_string();
     let sync_route = path.starts_with(crate::models::layer_consts::SYNC_PREFIX);
-    let claimed = req
-        .headers()
-        .get(crate::HEADER_AGENT_ID)
-        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
+    let claimed = parse_claimed_agent_header(req.headers())?;
     match decide(&binding, claimed.as_deref(), sync_route) {
         CertClaimDecision::Pass => Ok(()),
         CertClaimDecision::Bound { agent } => set_agent_header(req, &agent),

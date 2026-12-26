@@ -126,12 +126,69 @@ pub fn consolidate_with_expected_versions(
         // Verify all IDs exist and collect metadata in one pass
         let mut max_priority = 5i32;
         let mut all_tags: Vec<String> = Vec::new();
+        let mut all_citations: Vec<crate::models::Citation> = Vec::new();
+        let mut all_derived_from: Vec<String> = Vec::new();
         let mut total_access = 0i64;
         let mut merged_metadata = serde_json::Map::new();
         // Collect original agent_ids separately — they go into
         // `consolidated_from_agents` for forensic attribution.
         // The consolidator's own agent_id becomes `agent_id` on the result.
         let mut source_agent_ids: Vec<String> = Vec::new();
+        // #7111 + #10830 (`STD1-P1-2`) — admit the destination slot up front
+        // (typed, unnamed refusal of a hidden holder BEFORE touching any
+        // source) and capture any colliding live row's provenance & citations
+        // so they are unioned into the summary instead of clobbered.
+        let dest_preimage = consolidate_dest::admit_destination(
+            conn,
+            title,
+            namespace,
+            &new_id,
+            (!substrate_authored).then_some(consolidator_agent_id),
+        )?;
+        let dest_prior_version = dest_preimage.as_ref().and_then(|d| d.append_only_version);
+        if let Some(dest) = dest_preimage.as_ref()
+            && let Some(dest_mem) = get_any(conn, &dest.id)?
+        {
+            for c in dest_mem.citations {
+                if !all_citations.contains(&c) {
+                    all_citations.push(c);
+                }
+            }
+            if let Some(obj) = dest_mem.metadata.as_object() {
+                if let Some(items) = obj
+                    .get(crate::models::MemoryLinkRelation::DerivedFrom.as_str())
+                    .and_then(serde_json::Value::as_array)
+                {
+                    for v in items {
+                        if let Some(s) = v.as_str()
+                            && !all_derived_from.iter().any(|x| x == s)
+                        {
+                            all_derived_from.push(s.to_string());
+                        }
+                    }
+                }
+                if let Some(items) = obj
+                    .get(crate::META_KEY_CONSOLIDATED_FROM_AGENTS)
+                    .and_then(serde_json::Value::as_array)
+                {
+                    for v in items {
+                        if let Some(s) = v.as_str()
+                            && !source_agent_ids.iter().any(|x| x == s)
+                        {
+                            source_agent_ids.push(s.to_string());
+                        }
+                    }
+                }
+                if let Some(a) = obj
+                    .get(crate::META_KEY_AGENT_ID)
+                    .and_then(serde_json::Value::as_str)
+                    && !a.is_empty()
+                    && !source_agent_ids.iter().any(|x| x == a)
+                {
+                    source_agent_ids.push(a.to_string());
+                }
+            }
+        }
         // #8443 — each source's metadata, folded into the result's effective
         // principal after the read loop (a missing key is not owner content).
         let mut source_metas: Vec<serde_json::Value> = Vec::new();
@@ -178,6 +235,11 @@ pub fn consolidate_with_expected_versions(
                     min_confidence = min_confidence.min(mem.confidence);
                     max_priority = max_priority.max(mem.priority);
                     all_tags.extend(mem.tags);
+                    for c in mem.citations {
+                        if !all_citations.contains(&c) {
+                            all_citations.push(c);
+                        }
+                    }
                     total_access = total_access.saturating_add(mem.access_count);
                     // Merge metadata: later values overwrite earlier ones on key conflict.
                     // Intentionally SKIP `agent_id` to avoid last-write-wins forgery;
@@ -196,6 +258,30 @@ pub fn consolidate_with_expected_versions(
                                     && !source_agent_ids.contains(aid)
                                 {
                                     source_agent_ids.push(aid.clone());
+                                }
+                                continue;
+                            }
+                            if k == crate::models::MemoryLinkRelation::DerivedFrom.as_str() {
+                                if let Some(items) = v.as_array() {
+                                    for item in items {
+                                        if let Some(s) = item.as_str()
+                                            && !all_derived_from.iter().any(|x| x == s)
+                                        {
+                                            all_derived_from.push(s.to_string());
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
+                            if k == crate::META_KEY_CONSOLIDATED_FROM_AGENTS {
+                                if let Some(items) = v.as_array() {
+                                    for item in items {
+                                        if let Some(s) = item.as_str()
+                                            && !source_agent_ids.iter().any(|x| x == s)
+                                        {
+                                            source_agent_ids.push(s.to_string());
+                                        }
+                                    }
                                 }
                                 continue;
                             }
@@ -241,15 +327,21 @@ pub fn consolidate_with_expected_versions(
         }
         all_tags.sort();
         all_tags.dedup();
-        let tags_json = serde_json::to_string(&all_tags)?;
-        // Record source IDs in metadata for provenance (links would be CASCADE-deleted)
+        // Record source IDs (unioned with any colliding destination / transitive
+        // derived_from provenance, #10830 `STD1-P1-2`).
+        for id in ids {
+            if !all_derived_from.iter().any(|x| x == id) {
+                all_derived_from.push(id.clone());
+            }
+        }
         merged_metadata.insert(
             crate::models::MemoryLinkRelation::DerivedFrom
                 .as_str()
                 .to_string(),
             serde_json::Value::Array(
-                ids.iter()
-                    .map(|id| serde_json::Value::String(id.clone()))
+                all_derived_from
+                    .into_iter()
+                    .map(serde_json::Value::String)
                     .collect(),
             ),
         );
@@ -338,7 +430,6 @@ pub fn consolidate_with_expected_versions(
         }
         crate::validate::validate_metadata(&merged_metadata_value)
             .context("merged metadata exceeds size limit")?;
-        let metadata_json = serde_json::to_string(&merged_metadata_value)?;
 
         // FX-C5 — substrate governance pre-write hook parity. Consolidate
         // mints a fresh memory via a raw INSERT that bypasses the
@@ -373,7 +464,7 @@ pub fn consolidate_with_expected_versions(
             memory_kind: crate::models::MemoryKind::Claim,
             entity_id: None,
             persona_version: None,
-            citations: Vec::new(),
+            citations: all_citations.clone(),
             source_uri: None,
             source_span: None,
             // #1633 / #2935 — the engine DERIVES confidence (now the min over
@@ -393,6 +484,14 @@ pub fn consolidate_with_expected_versions(
             valid_from: None,
             valid_until: None,
         };
+        // STD2-P1-6 (#10830) — run origin-blind storage redaction on the
+        // consolidated candidate row (refusing residual hits) so Redact mode
+        // never persists raw credentials through `consolidate`.
+        let candidate = crate::secret_screen::redact_memory_for_storage_checked(&candidate)?
+            .unwrap_or(candidate);
+        let tags_json = serde_json::to_string(&candidate.tags)?;
+        let citations_json = serde_json::to_string(&candidate.citations)?;
+        let metadata_json = serde_json::to_string(&candidate.metadata)?;
         consult_governance_pre_write(&candidate)?;
         // #2121 — TRACT covenant clause 1 gate on the consolidate funnel
         // (the raw INSERT below bypasses `insert`'s gate). Unconditional
@@ -429,11 +528,13 @@ pub fn consolidate_with_expected_versions(
         } else {
             None
         };
-        let title = session_row.as_ref().map_or(title, |row| row.title.as_str());
+        let title = session_row
+            .as_ref()
+            .map_or(candidate.title.as_str(), |row| row.title.as_str());
         let (summary, metadata_json) = match (&session_row, &projected) {
             (Some(row), _) => (row.content.as_str(), serde_json::to_string(&row.metadata)?),
             (None, Some(p)) => (p.content.as_str(), serde_json::to_string(&p.metadata)?),
-            (None, None) => (summary, metadata_json),
+            (None, None) => (candidate.content.as_str(), metadata_json),
         };
         // v0.9.0 G8 (#1825) — a consolidated memory is a fresh genesis, so
         // it mints its own content-id from the (plaintext) summary + the
@@ -466,15 +567,12 @@ pub fn consolidate_with_expected_versions(
         let content_to_store = seal.content_to_store.as_str();
         let encrypted_envelope: Option<&[u8]> = seal.envelope_bytes();
 
-        // #7111 — destination slot admission (typed, unnamed refusal of a hidden
-        // holder) and the pre-image version for the #2948 SUPERSEDE leaf.
-        let dest_prior_version = consolidate_dest::admit_destination(
-            conn,
-            title,
-            namespace,
-            &new_id,
-            (!substrate_authored).then_some(consolidator_agent_id),
-        )?;
+        // #10830 (`STD1-P1-2`) — archive any colliding live destination row
+        // BEFORE the upsert overwrites it in place so prior content stays
+        // recoverable in `archived_memories` (`archive_reason = 'consolidate'`).
+        if let Some(dest) = dest_preimage.as_ref() {
+            archive_memory_insert_only(conn, &dest.id, field_names::ARCHIVE_REASON_CONSOLIDATE)?;
+        }
 
         // v0.7.0 #1466 — consolidate mints a fresh memory via this raw
         // INSERT, so it must carry the tier-default expiry too; otherwise a
@@ -510,7 +608,8 @@ pub fn consolidate_with_expected_versions(
                     cid_stamp.genesis,
                     encrypted_envelope,
                     min_confidence,
-                    candidate.memory_kind.as_str()
+                    candidate.memory_kind.as_str(),
+                    citations_json
                 ],
                 |r| r.get(0),
             ) {

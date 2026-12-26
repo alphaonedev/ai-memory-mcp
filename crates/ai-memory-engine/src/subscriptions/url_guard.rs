@@ -120,7 +120,7 @@ pub(super) fn normalize_webhook_host_port(host_port: &str, scheme: &str) -> Resu
 /// Shared by the resolution-failure branch and the RFC 1035
 /// hostname-shape branch so the two read the override identically.
 pub(super) fn ssrf_dns_fail_open() -> bool {
-    std::env::var("AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL")
+    std::env::var(crate::config::ENV_SSRF_GUARD_ALLOW_DNS_FAIL)
         .map(|v| crate::security_profile::is_truthy(&v))
         .unwrap_or(false)
 }

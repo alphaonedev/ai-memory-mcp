@@ -337,8 +337,28 @@ fn certified_pg_config_reaches_all_pass() {
     let approver_pubkey = String::from_utf8_lossy(&exported.stdout).trim().to_string();
     assert!(!approver_pubkey.is_empty(), "empty approver pubkey");
 
-    // checks #9-#12 — trust domain + peer fingerprints pin file + the peer
-    // attestation JSON (a prefix-CONFINED scope, never a bare `**`).
+    // checks #3 & #9-#12 — non-empty cert↔peer binding map (#10830 STD5-P1-7),
+    // non-empty TrustBundle dir (#10830 STD5-P1-6), trust domain + peer
+    // fingerprints pin file + peer attestation JSON.
+    let binding_map = sb.path().join("cert-peer-bindings.txt");
+    std::fs::write(
+        &binding_map,
+        "0000000000000000000000000000000000000000000000000000000000000000 peer-1\n",
+    )
+    .expect("write cert-peer binding map");
+    let binding_map = binding_map.to_string_lossy().into_owned();
+
+    let trust_bundle_dir = sb.path().join("trust-bundle");
+    std::fs::create_dir_all(&trust_bundle_dir).expect("create trust bundle dir");
+    let approver_vk = ai_memory::identity::keypair::decode_public_base64(&approver_pubkey)
+        .expect("decode approver pubkey");
+    std::fs::write(
+        trust_bundle_dir.join("issuer-1.pub"),
+        approver_vk.to_bytes(),
+    )
+    .expect("write trust bundle issuer pubkey");
+    let trust_bundle_dir = trust_bundle_dir.to_string_lossy().into_owned();
+
     let fingerprints = sb.path().join("peer-fingerprints.txt");
     std::fs::write(
         &fingerprints,
@@ -354,9 +374,14 @@ fn certified_pg_config_reaches_all_pass() {
                 ai_memory::security_profile::ENV_SECURITY_PROFILE,
                 ai_memory::security_profile::SecurityPosture::AsiHard.as_str(),
             ),
+            (ai_memory::tls::FED_CERT_PEER_BINDING_MAP_ENV, &binding_map),
             (
                 ai_memory::federation::identity::trust_bundle::TRUST_DOMAIN_ENV,
                 "test-fleet",
+            ),
+            (
+                ai_memory::federation::identity::trust_bundle::TRUST_BUNDLE_DIR_ENV,
+                &trust_bundle_dir,
             ),
             (ai_memory::tls::FED_PEER_FINGERPRINTS_ENV, &fingerprints),
             (

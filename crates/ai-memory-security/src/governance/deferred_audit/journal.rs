@@ -531,19 +531,19 @@ impl DeferredAuditJournal {
         Ok(())
     }
 
-    /// Truncate the journal to empty + fsync. Called after a successful
-    /// replay-and-drain at boot (every recovered event is now durably in
-    /// `signed_events`), so the file only ever holds the current run's
-    /// un-drained refusals.
+    /// Truncate the journal to empty + fsync after a successful boot replay.
     ///
     /// # Errors
-    /// Propagates the truncate / fsync IO error.
+    /// Propagates the spool lock, identity check, or truncate / fsync IO error.
     pub fn truncate(&self) -> Result<()> {
+        // #10830 (DATA-P1-5): lock spool before `self.file` (CONCURRENCY-04).
+        let _spool_guard = self.lock_spool()?;
         let mut f = self.file.lock().expect(JOURNAL_MUTEX_POISONED);
         f.set_len(0).context("journal truncate: set_len(0)")?;
         f.seek(SeekFrom::Start(0))
             .context("journal truncate: seek")?;
         f.sync_all().context("journal truncate: fsync")?;
+        self.verify_lock_identity()?;
         Ok(())
     }
 

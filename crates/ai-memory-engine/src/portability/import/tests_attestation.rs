@@ -347,7 +347,12 @@ fn trust_source_restore_of_mismatched_registration_keeps_ledger_8341() {
     };
     let src = fresh_conn("restore-mismatch-src-8341");
     bind(&src);
-    let env = build_full_envelope(&src, "src", "2026-07-14T00:00:00Z").expect("export");
+    let mut env = build_full_envelope(&src, "src", "2026-07-14T00:00:00Z").expect("export");
+    // #10830 (`S3-P1-2`): both `src` and `dst` are independent nodes whose
+    // `register_agent` calls emit independent `signed_events` spines. Drop
+    // `src`'s unrelated spine so this test exercises `_agents` binding
+    // precedence rather than the #2209 audit-chain fork refusal.
+    env.signed_events.clear();
     let dst = fresh_conn("restore-mismatch-dst-8341");
     bind(&dst);
     let ledger_before = crate::storage::agent_pubkey_versions(&dst, agent).expect("history");

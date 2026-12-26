@@ -23,6 +23,11 @@ pub(super) struct PushEnv<'a> {
     pub(super) apply_ctx: &'a CallerContext,
     pub(super) inbox_wake_ctx: &'a CallerContext,
     pub(super) peer_header: Option<&'a str>,
+    /// `#10830` (`STD2-NHI-P1-7`) — `Some(peer_id)` ONLY when the inbound
+    /// `/sync/push` was cryptographically authenticated via `X-Memory-Sig` or
+    /// mTLS cert-peer binding (anti-eclipse: violations are attributed ONLY to
+    /// authenticated peers).
+    pub(super) authenticated_peer: Option<&'a str>,
     pub(super) attest_cfg: &'a PeerAttestationConfig,
     pub(super) require_push_ns_scope: bool,
     pub(super) ns_scope_needs_existing: bool,
@@ -79,6 +84,9 @@ pub(super) struct PushCounters {
     pub(super) pending_decisions_applied: usize,
     pub(super) checkpoints_applied: usize,
     pub(super) checkpoints_conflicted: usize,
+    pub(super) lineage_records_applied: usize,
+    pub(super) lineage_records_noop: usize,
+    pub(super) lineage_records_rejected: usize,
     pub(super) archived: usize,
     pub(super) restored: usize,
     pub(super) namespace_meta_applied: usize,
@@ -88,6 +96,61 @@ pub(super) struct PushCounters {
     pub(super) quota_refused: usize,
     pub(super) first_quota_refusal: Option<QuotaError>,
     pub(super) deferred_embed: Vec<(String, String)>,
+}
+
+/// `#10830` (`NHI-P1-6`) — apply sorted `lineage_records[]` via SAL on Postgres,
+/// returning any `DeferredUnregistered` records so the caller can retry them
+/// once `memories[]` has landed.
+pub(super) async fn apply_lineage_records<'a>(
+    env: &PushEnv<'_>,
+    records: &[&'a crate::identity::lineage::WireLineageRecord],
+    counters: &mut PushCounters,
+    collect_deferred: bool,
+) -> Vec<&'a crate::identity::lineage::WireLineageRecord> {
+    let mut deferred = Vec::new();
+    for rec in records {
+        if env.body.dry_run {
+            counters.lineage_records_noop += 1;
+            continue;
+        }
+        match env
+            .app
+            .store
+            .apply_inbound_lineage_record(env.apply_ctx, rec)
+            .await
+        {
+            Ok(crate::identity::lineage::InboundLineageOutcome::Applied) => {
+                counters.lineage_records_applied += 1;
+            }
+            Ok(crate::identity::lineage::InboundLineageOutcome::Noop) => {
+                counters.lineage_records_noop += 1;
+            }
+            Ok(crate::identity::lineage::InboundLineageOutcome::DeferredUnregistered) => {
+                if collect_deferred {
+                    deferred.push(*rec);
+                } else {
+                    counters.lineage_records_noop += 1;
+                }
+            }
+            Ok(crate::identity::lineage::InboundLineageOutcome::Rejected(reason)) => {
+                if let Some(peer) = env.authenticated_peer {
+                    crate::federation::peer_reputation::global_peer_reputation().record_violation(
+                        peer,
+                        crate::federation::peer_reputation::ViolationKind::ForgedSignature,
+                    );
+                }
+                tracing::warn!(agent_id = %rec.agent_id, epoch = rec.epoch, reason = %reason, "sync_push (postgres): rejected inbound lineage record");
+                counters.lineage_records_rejected += 1;
+                counters.skipped += 1;
+            }
+            Err(e) => {
+                tracing::warn!(agent_id = %rec.agent_id, epoch = rec.epoch, error = %e, "sync_push (postgres): lineage apply error");
+                counters.lineage_records_rejected += 1;
+                counters.skipped += 1;
+            }
+        }
+    }
+    deferred
 }
 
 /// #1566 / #1579 B1 — deferred receive-side embedding refresh for the

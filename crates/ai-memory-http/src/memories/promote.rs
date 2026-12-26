@@ -48,6 +48,19 @@ pub async fn promote_memory(
     ) {
         return resp;
     }
+    // #10830 (`S3-P1-1`) — HTTP `POST /api/v1/memories/{id}/promote` presents
+    // no caller Ed25519 signature; refuse under `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`
+    // / `asi-hard`.
+    if crate::identity::attest::global_strict_attestation_enabled() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "code": crate::errors::error_codes::ATTESTATION_FAILED,
+                "error": crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE,
+            })),
+        )
+            .into_response();
+    }
     // #1924 (CWE-288) — consult the PRE-PROMOTE enforcement gate before the
     // tier-promotion write (HTTP parity with the MCP gate).
     // #2390 (N9) — the promoted row's namespace (see the `pre_delete` note).
@@ -73,12 +86,20 @@ pub async fn promote_memory(
     let target_tier = if body.is_empty() {
         Tier::Long
     } else {
-        let parsed: serde_json::Value = match serde_json::from_slice(&body) {
-            Ok(v) => v,
+        const MAX_PROMOTE_BODY_BYTES: usize = 64 * 1024;
+        if body.len() > MAX_PROMOTE_BODY_BYTES {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({"error": "promote body exceeds size limit"})),
+            )
+                .into_response();
+        }
+        let parsed: serde_json::Value = match Json::<serde_json::Value>::from_bytes(&body) {
+            Ok(Json(v)) => v,
             Err(e) => {
                 return (
                     StatusCode::BAD_REQUEST,
-                    Json(json!({"error": format!("invalid promote body JSON: {e}")})),
+                    Json(json!({"error": format!("invalid promote body JSON: {}", e.body_text())})),
                 )
                     .into_response();
             }

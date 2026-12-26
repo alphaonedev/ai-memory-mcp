@@ -108,8 +108,9 @@ fn app_state(backend: StorageBackend) -> AppState {
     );
     AppState {
         db,
+        resolved_ttl: std::sync::Arc::new(ai_memory::config::ResolvedTtl::default()),
         embedder: Arc::new(None),
-        vector_index: Arc::new(tokio::sync::Mutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(None),
         tier_config: Arc::new(ai_memory::config::FeatureTier::Keyword.config()),
         scoring: Arc::new(ai_memory::config::ResolvedScoring::default()),
@@ -130,6 +131,7 @@ fn app_state(backend: StorageBackend) -> AppState {
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec![ADMIN.to_string()]),

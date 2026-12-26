@@ -91,6 +91,124 @@ pub fn resolve_committed_quorum(
     Ok((policy.guardian_set_id(), threshold_u64))
 }
 
+/// `#10830` (`NHI-P1-6`) — shared fail-closed chain-consistency & structural
+/// pre-flight for BOTH SQLite and Postgres `append_lineage_record` /
+/// `apply_inbound_lineage_record`.
+///
+/// Enforces:
+/// * `record.not_before` is a valid RFC3339 timestamp;
+/// * for `LineageReason::Genesis` (only allowed when `head.is_none()`):
+///   `epoch == 0`, `prev_record_hash == ZERO_PREV_HASH`, decoded
+///   `predecessor_vk.to_bytes() == successor_vk.to_bytes()` (and matching b64),
+///   and `guardian_set_id`, `recovery_threshold`, and
+///   `suspected_compromise_from_seq` are all `None`;
+/// * for non-genesis (requires `head.is_some()`): contiguous `epoch`,
+///   `predecessor == head.successor`, `prev_record_hash == head.record_hash()`,
+///   and monotonic `parsed(record.not_before) >= parsed(head.not_before)`.
+///
+/// # Errors
+/// Returns a descriptive refusal message on any invariant violation.
+pub fn validate_lineage_record_against_head(
+    agent_id: &str,
+    record: &LineageRecord,
+    head: Option<&LineageRecord>,
+) -> std::result::Result<(), String> {
+    use crate::identity::keypair::decode_public_base64;
+    use crate::identity::lineage::{LineageReason, ZERO_PREV_HASH};
+
+    let record_nb = chrono::DateTime::parse_from_rfc3339(&record.not_before).map_err(|e| {
+        format!(
+            "invalid lineage not_before '{}' for '{agent_id}': {e}",
+            record.not_before
+        )
+    })?;
+    match (head, record.reason) {
+        (None, LineageReason::Genesis) => {
+            if record.epoch != 0 {
+                return Err(format!(
+                    "genesis lineage record for '{agent_id}' must have epoch 0, got {}",
+                    record.epoch
+                ));
+            }
+            if record.prev_record_hash != ZERO_PREV_HASH {
+                return Err(format!(
+                    "genesis lineage record for '{agent_id}' must carry ZERO_PREV_HASH"
+                ));
+            }
+            let pred_vk = decode_public_base64(&record.predecessor_pubkey_b64)
+                .map_err(|e| format!("invalid genesis predecessor pubkey for '{agent_id}': {e}"))?;
+            let succ_vk = decode_public_base64(&record.successor_pubkey_b64)
+                .map_err(|e| format!("invalid genesis successor pubkey for '{agent_id}': {e}"))?;
+            if pred_vk.to_bytes() != succ_vk.to_bytes()
+                || record.predecessor_pubkey_b64 != record.successor_pubkey_b64
+            {
+                return Err(format!(
+                    "genesis lineage record for '{agent_id}' must be self-anchored \
+                     (predecessor pubkey must equal successor pubkey)"
+                ));
+            }
+            if record.guardian_set_id.is_some()
+                || record.recovery_threshold.is_some()
+                || record.suspected_compromise_from_seq.is_some()
+            {
+                return Err(format!(
+                    "genesis lineage record for '{agent_id}' must not carry guardian or \
+                     compromise fields"
+                ));
+            }
+            Ok(())
+        }
+        (None, _) => Err(format!(
+            "no lineage enrolled for '{agent_id}' — enroll a genesis record first"
+        )),
+        (Some(_), LineageReason::Genesis) => Err(format!(
+            "lineage for '{agent_id}' already has a genesis record — append a rotation instead"
+        )),
+        (Some(head_rec), _) => {
+            if record.epoch != head_rec.epoch + 1 {
+                return Err(format!(
+                    "lineage record does not chain onto the current head for '{agent_id}': \
+                     lineage epoch {} does not succeed the head epoch {} — {}",
+                    record.epoch,
+                    head_rec.epoch,
+                    crate::models::vocab::SUCCESSION_ERR_NOT_HEAD
+                ));
+            }
+            if record.predecessor_pubkey_b64 != head_rec.successor_pubkey_b64 {
+                return Err(format!(
+                    "lineage record does not chain onto the current head for '{agent_id}': \
+                     lineage record predecessor is not the current head key — {}",
+                    crate::models::vocab::SUCCESSION_ERR_NOT_HEAD
+                ));
+            }
+            let head_hash = head_rec
+                .record_hash()
+                .map_err(|e| format!("hash lineage head for '{agent_id}': {e:#}"))?;
+            if record.prev_record_hash != head_hash {
+                return Err(format!(
+                    "lineage record does not chain onto the current head for '{agent_id}': \
+                     lineage record prev_record_hash does not link to the head record — {}",
+                    crate::models::vocab::SUCCESSION_ERR_NOT_HEAD
+                ));
+            }
+            let head_nb =
+                chrono::DateTime::parse_from_rfc3339(&head_rec.not_before).map_err(|e| {
+                    format!(
+                        "invalid head lineage not_before '{}' for '{agent_id}': {e}",
+                        head_rec.not_before
+                    )
+                })?;
+            if record_nb < head_nb {
+                return Err(format!(
+                    "lineage record not_before '{}' precedes head not_before '{}' for '{agent_id}'",
+                    record.not_before, head_rec.not_before
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
 /// Operator/admin request to raise a stored link's `attest_level`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RaiseLinkAttestRequest {

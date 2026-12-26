@@ -98,8 +98,9 @@ fn build_keyless(dir: &Path, mode: HttpIdentityMode) -> (axum::Router, NamedTemp
 
     let app_state = AppState {
         db,
+        resolved_ttl: std::sync::Arc::new(ai_memory::config::ResolvedTtl::default()),
         embedder: Arc::new(None),
-        vector_index: Arc::new(tokio::sync::Mutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(None),
         tier_config: Arc::new(FeatureTier::Keyword.config()),
         scoring: Arc::new(ResolvedScoring::default()),
@@ -120,6 +121,7 @@ fn build_keyless(dir: &Path, mode: HttpIdentityMode) -> (axum::Router, NamedTemp
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec![ADMIN_ID.to_string()]),
@@ -162,12 +164,19 @@ async fn post_gc_claim(router: axum::Router, agent_id: &str) -> Wire {
 }
 
 fn assert_generic(label: &str, w: &Wire) {
-    assert_eq!(w.0, StatusCode::FORBIDDEN, "{label}: status");
-    assert_eq!(w.2.len(), 31, "{label}: body length");
+    // #10830 (`SEC-P1-2`): when per-agent keys are enrolled even with no shared
+    // transport key (`key: None`), `api_key_auth` refuses credential-less
+    // requests fail-closed with 401 BEFORE reaching `require_admin`, identically
+    // for unknown and allowlisted-but-unattested admin claims.
+    assert_eq!(w.0, StatusCode::UNAUTHORIZED, "{label}: status");
+    let expected = format!(
+        r#"{{"error":"{}"}}"#,
+        ai_memory::errors::auth_messages::API_KEY_REFUSED_ERROR
+    );
     assert_eq!(
         String::from_utf8_lossy(&w.2),
-        GENERIC_ADMIN_REFUSAL,
-        "{label}: body is not the generic refusal"
+        expected,
+        "{label}: body is not the uniform transport auth refusal"
     );
 }
 
@@ -185,39 +194,21 @@ async fn run_keyless_child_assertions() {
         let unknown = post_gc_claim(r1, UNKNOWN_ADMIN_CLAIM).await;
         let (r2, _f2) = build_keyless(dir.path(), mode);
         let admin = post_gc_claim(r2, ADMIN_ID).await;
-        if mode == HttpIdentityMode::Enforce {
-            // #9341 B-1 — under Enforce the authority chokepoint refuses every
-            // unproven named principal before `require_admin`, identically for
-            // unknown and allowlisted admin ids regardless of header-trust.
-            assert_eq!(
-                unknown.0,
-                StatusCode::FORBIDDEN,
-                "{label}, unknown id: status"
-            );
-            assert!(
-                String::from_utf8_lossy(&unknown.2)
-                    .contains(ai_memory::handlers::authority::ATTESTED_IDENTITY_REQUIRED),
-                "{label}, unknown id: expected attested_identity_required"
-            );
-            assert_eq!(admin.0, unknown.0, "{label}: status differs");
-            assert_eq!(admin.1, unknown.1, "{label}: header map differs");
-            assert_eq!(admin.2, unknown.2, "{label}: body bytes differ");
-        } else {
-            assert_generic(&format!("{label}, unknown id"), &unknown);
-            assert_generic(&format!("{label}, allowlisted admin"), &admin);
-            assert_eq!(admin.0, unknown.0, "{label}: status differs");
-            assert_eq!(admin.1, unknown.1, "{label}: header map differs");
-            assert_eq!(admin.2, unknown.2, "{label}: body bytes differ");
-            match &reference {
-                None => reference = Some(unknown),
-                Some(r) => {
-                    assert_eq!(r.0, unknown.0, "{label}: status differs across modes");
-                    assert_eq!(r.1, unknown.1, "{label}: headers differ across modes");
-                    assert_eq!(r.2, unknown.2, "{label}: body differs across modes");
-                }
+        assert_generic(&format!("{label}, unknown id"), &unknown);
+        assert_generic(&format!("{label}, allowlisted admin"), &admin);
+        assert_eq!(admin.0, unknown.0, "{label}: status differs");
+        assert_eq!(admin.1, unknown.1, "{label}: header map differs");
+        assert_eq!(admin.2, unknown.2, "{label}: body bytes differ");
+        match &reference {
+            None => reference = Some(unknown),
+            Some(r) => {
+                assert_eq!(r.0, unknown.0, "{label}: status differs across modes");
+                assert_eq!(r.1, unknown.1, "{label}: headers differ across modes");
+                assert_eq!(r.2, unknown.2, "{label}: body differs across modes");
             }
         }
     }
+    let _ = GENERIC_ADMIN_REFUSAL;
     let snap = WireSnapshot::from_wire(reference.as_ref().expect("reference wire"));
     let encoded = serde_json::to_string(&snap).expect("serialize wire snapshot");
     println!("\n{WIRE_LINE_PREFIX}{encoded}");

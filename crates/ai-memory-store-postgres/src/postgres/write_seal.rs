@@ -523,6 +523,17 @@ pub(super) fn pg_store_prepare<'m>(
         // caller's own value is dropped (parity with the sqlite funnel).
         ai_memory_security::role_grounding::strip_content_principal(&mut memory.to_mut().metadata);
     }
+    // #10830 (`DIST-P1-3`) — `_local_restored_at` is stamped exclusively by
+    // local `restore_archived*`; strip any caller-supplied value on store.
+    if memory
+        .metadata
+        .get(field_names::LOCAL_RESTORED_AT)
+        .is_some()
+    {
+        ai_memory_core::models::crdt_merge::strip_caller_local_restored_at(
+            &mut memory.to_mut().metadata,
+        );
+    }
     consult_why_trace_gate_pg(&memory)?;
 
     let created_at = pg_write_clock(field_names::CREATED_AT, &memory.created_at)?;

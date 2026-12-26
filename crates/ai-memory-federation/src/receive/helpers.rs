@@ -477,3 +477,42 @@ pub fn urlencoding_encode(s: &str) -> String {
     }
     out
 }
+
+/// `#10830` (`SEC-P1-1`) — screen an inbound pulled memory before attestation;
+/// returns `true` when safe to proceed, or records an `InvalidMemory` refusal
+/// and returns `false` when the secret screen fails closed.
+pub fn catchup_sanitize_or_refuse_memory(
+    mem: &mut crate::models::Memory,
+    tracker: &mut crate::pull_cursor::PullCursorTracker,
+    raw: &serde_json::Value,
+    peer_id: &str,
+    row_ts: &str,
+    lane: &str,
+) -> bool {
+    if let Err(refusal) = crate::inbound_attest::sanitize_inbound_pull_memory(mem) {
+        const M_SCREEN_REFUSE: &str = "federation pull: inbound memory refused by secret screen residual check (#10830 SEC-P1-1)";
+        tracing::warn!(
+            target: crate::wire_consts::ATTESTATION_TRACE_TARGET,
+            lane,
+            memory_id = %mem.id,
+            refusal = %refusal,
+            "{M_SCREEN_REFUSE}"
+        );
+        catchup_refuse(
+            tracker,
+            raw,
+            peer_id,
+            row_ts,
+            crate::pull_cursor::RefusalReason::InvalidMemory,
+        );
+        return false;
+    }
+    true
+}
+
+#[cfg(feature = "sal")]
+pub use super::pull_helpers::apply_pulled_lineage_store;
+#[cfg(feature = "sal")]
+pub(super) use super::pull_helpers::catchup_refuse_forged_attest;
+pub(super) use super::pull_helpers::pull_commit_swarm_guard_sqlite;
+pub use super::pull_helpers::{apply_pulled_lineage_sqlite, extract_pulled_lineage_records};

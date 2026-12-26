@@ -23,6 +23,7 @@ mod governance;
 mod identity_federation;
 mod kg;
 mod owner_gate;
+mod persona_sal;
 mod quarantine_archive;
 mod recall_notify;
 mod swarm_cognition;
@@ -33,9 +34,11 @@ use errors::box_err;
 
 use crate::store::{BoxBackendError, StoreError, StoreResult};
 
-/// #10749 — shared vector search index handle matching
-/// [`crate::handlers::AppState::vector_index`].
-pub type SharedVectorIndex = Arc<Mutex<Option<Box<dyn crate::hnsw::VectorSearchIndex>>>>;
+/// #10749 / `#10830` (`PERF-P1-4`) — shared vector search index handle
+/// matching [`crate::handlers::AppState::vector_index`] (`RwLock` for parallel
+/// reads across concurrent recalls).
+pub type SharedVectorIndex =
+    Arc<tokio::sync::RwLock<Option<Box<dyn crate::hnsw::VectorSearchIndex>>>>;
 
 // pm-v3.1 hardcoded-literal ratchet: a string spelled 2+ times in this file is named once.
 
@@ -505,6 +508,12 @@ impl SqliteStore {
         // `record_stop_key` field doc for why the two can diverge and why
         // that split silently degraded SAL-layer stop enforcement on macOS.
         crate::store::record_stop::gate_sqlite_path(&self.record_stop_key)
+    }
+
+    /// `#10830` (`SEC-P1-5` + `PERF-P1-1`) — lock-free SAL read-freeze gate.
+    /// Refuses with [`StoreError::Stopped`] ONLY when `freeze_reads == true`.
+    fn gate_read_freeze(&self) -> StoreResult<()> {
+        crate::store::record_stop::gate_read_sqlite_path(&self.record_stop_key)
     }
 }
 

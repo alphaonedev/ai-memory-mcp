@@ -179,7 +179,7 @@ fn search_filtered_none_is_byte_identical_to_legacy_1005() {
     let k = 7;
     // Brute-force expectation over every live entry.
     let mut expected: Vec<(String, f32)> = {
-        let state = idx.inner.lock().expect("state lock");
+        let state = idx.inner.read().expect("state lock");
         state
             .all_entries
             .iter()
@@ -372,10 +372,10 @@ fn hard_fail_at_cap_rejects_insert_g2_1005() {
 #[test]
 fn capacity_zero_falls_back_to_default_1005() {
     let idx = VectorIndex::empty_with_capacity(0, false);
-    let cap = idx.inner.lock().expect("state lock").max_entries;
+    let cap = idx.inner.read().expect("state lock").max_entries;
     assert_eq!(cap, DEFAULT_MAX_ENTRIES);
     let idx = VectorIndex::build_with_capacity(Vec::new(), 42, true);
-    let state = idx.inner.lock().expect("state lock");
+    let state = idx.inner.read().expect("state lock");
     assert_eq!(state.max_entries, 42);
     assert!(state.hard_fail_at_cap);
 }

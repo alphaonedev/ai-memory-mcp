@@ -91,11 +91,51 @@ fn install_subscription_ca_cert(app_config: &config::AppConfig) -> Result<()> {
     Ok(())
 }
 
+/// `#10830` (`STD5-P1-2` / `STD5-P1-7`) — enforce the opt-in enterprise-federation
+/// certified-posture boot gate pre-runtime, threading CLI `--store-url` and
+/// `--mtls-allowlist` posture flags. Bypassed for `doctor --posture` (`#3003`).
+fn enforce_pre_runtime_enterprise_posture(
+    command: &daemon_runtime::Command,
+    app_config: &config::AppConfig,
+) -> Result<()> {
+    let is_posture_doctor = matches!(
+        command,
+        daemon_runtime::Command::Doctor(a) if a.posture.is_some()
+    );
+    if is_posture_doctor {
+        return Ok(());
+    }
+    #[cfg(feature = "sal")]
+    let cli_store_url: Option<&str> = match command {
+        daemon_runtime::Command::Serve(a) => a.store_url.as_deref(),
+        daemon_runtime::Command::Doctor(a) => a.store_url.as_deref(),
+        daemon_runtime::Command::Stop(a) => a.store_url.as_deref(),
+        _ => None,
+    };
+    #[cfg(not(feature = "sal"))]
+    let cli_store_url: Option<&str> = None;
+    let cli_mtls_configured: Option<bool> = match command {
+        daemon_runtime::Command::Serve(a) => Some(a.mtls_allowlist.is_some()),
+        _ => None,
+    };
+    ai_memory::daemon_runtime::enterprise_posture::enforce_at_boot_pre_runtime_with_cli(
+        app_config,
+        cli_store_url,
+        cli_mtls_configured,
+    )
+}
+
 fn init_boot_policies(app_config: &config::AppConfig) {
     config::set_active_permissions_mode(app_config.effective_permissions_mode());
-    if let Some(sg_cfg) = app_config.swarm_guard.clone() {
-        ai_memory::swarm_guard::global_guard().reconfigure(sg_cfg);
-    }
+    // `#10830` (`STD5-P1-8`) — strict `env > TOML > posture` precedence:
+    // `asi-hard` defaults to `enterprise_defaults()`, `[swarm_guard]` TOML
+    // overlays the posture default, and `AI_MEMORY_SWARM_GUARD_*` env vars
+    // always override TOML.
+    let sg_cfg = ai_memory::swarm_guard::SwarmGuardConfig::resolve(
+        app_config.swarm_guard.as_ref(),
+        ai_memory::security_profile::is_asi_hard(),
+    );
+    ai_memory::swarm_guard::global_guard().reconfigure(sg_cfg);
     ai_memory::corroboration::set_boot_corroboration_config(app_config.corroboration.as_ref());
 }
 
@@ -273,18 +313,22 @@ fn main() -> Result<()> {
         ai_memory::config::shape::detector::assess_pre_runtime(&app_config, &peers, announce)?;
     }
 
-    // #10749 — resolve and install the immutable `Arc<EffectivePolicy>` once
-    // for the lifetime of the process (virtual overlay for shape + all 32
-    // asi-hard KNOBS + anonymize_default + typed hot-path policy fields).
-    let effective_policy = if shape_ok {
-        ai_memory::effective_policy::EffectivePolicy::resolve(&app_config, &boot_env)?
-    } else {
+    // #10749 / #10830 (`STD5-P1-4`) — resolve and install the immutable
+    // `Arc<EffectivePolicy>` once for the lifetime of the process. `doctor`
+    // ALWAYS uses `resolve_for_doctor` and skips `security_profile::enforce_at_boot_pre_runtime`
+    // so below-floor knobs or an invalid `AI_MEMORY_SECURITY_PROFILE` never
+    // abort before `doctor --posture` renders all 25 rows and exits `2` (#3003).
+    let effective_policy = if is_doctor || !shape_ok {
         ai_memory::effective_policy::EffectivePolicy::resolve_for_doctor(&app_config, &boot_env)?
+    } else {
+        ai_memory::effective_policy::EffectivePolicy::resolve(&app_config, &boot_env)?
     };
     ai_memory::effective_policy::EffectivePolicy::install_global(effective_policy).map_err(
         |_| anyhow::anyhow!("EffectivePolicy already installed before pre-runtime boot"),
     )?;
-    ai_memory::security_profile::enforce_at_boot_pre_runtime()?;
+    if !is_doctor {
+        ai_memory::security_profile::enforce_at_boot_pre_runtime()?;
+    }
 
     // v1.0.0 #3124 — the unstamped-row mutation posture is a mandate-class
     // knob: an unrecognised token refuses boot (naming the knob, the token and
@@ -356,13 +400,7 @@ fn main() -> Result<()> {
     // error) instead of the contracted 2, and the operator is told to re-run
     // the command that just refused. Bypass the gate for that one subcommand
     // so the report always renders and the exit code is the contracted 2.
-    let is_posture_doctor = matches!(
-        &cli.command,
-        daemon_runtime::Command::Doctor(a) if a.posture.is_some()
-    );
-    if !is_posture_doctor {
-        ai_memory::daemon_runtime::enterprise_posture::enforce_at_boot_pre_runtime(&app_config)?;
-    }
+    enforce_pre_runtime_enterprise_posture(&cli.command, &app_config)?;
 
     // v0.7.0 K3 / #10646 — pin process-wide governance, swarm-guard, and
     // corroboration policy before any subcommand touches storage.
@@ -457,6 +495,7 @@ fn main() -> Result<()> {
             );
         } else {
             eprintln!("{}", audit::boot_refusal_message(&e));
+            drop(log_guard);
             std::process::exit(config::EX_CONFIG);
         }
     }
@@ -499,6 +538,7 @@ fn main() -> Result<()> {
             );
         } else {
             eprintln!("{}", ai_memory::governance::audit::boot_refusal_message(&e));
+            drop(log_guard);
             std::process::exit(config::EX_CONFIG);
         }
     }
@@ -568,9 +608,11 @@ fn main() -> Result<()> {
             .downcast_ref::<daemon_runtime::FatalShutdownError>()
             .is_some()
     }) {
-        // EX_TEMPFAIL. Exit before dropping the runtime: a synchronous writer
-        // that missed its shutdown deadline may be uncancellable, while its
-        // fsynced deferred-audit spool remains boot-recoverable.
+        // EX_TEMPFAIL. Flush the buffered file log before exiting; exit before
+        // dropping the runtime: a synchronous writer that missed its shutdown
+        // deadline may be uncancellable, while its fsynced deferred-audit spool
+        // remains boot-recoverable (`#10830` `SRE-P1-4`).
+        drop(log_guard);
         std::process::exit(75);
     }
     result

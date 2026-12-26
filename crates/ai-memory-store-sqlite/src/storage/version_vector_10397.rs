@@ -48,6 +48,42 @@ pub fn insert_with_source_clock(conn: &Connection, mem: &Memory) -> Result<Strin
     )
 }
 
+/// #10402 / #10830 (`S3-P1-2`) — source-row import insert that skips local
+/// `signed_events` emission when the enclosing lineage import transaction is
+/// replaying the bundle's own `signed_events` audit spine.
+///
+/// # Errors
+///
+/// Identical to [`super::insert`].
+pub fn insert_with_source_clock_without_audit(conn: &Connection, mem: &Memory) -> Result<String> {
+    super::insert_core::insert_inner_with_audit(
+        conn,
+        mem,
+        VersionVectorStampMode::PreserveSourceAndStamp,
+        InsertConflictArm::Merge,
+        None,
+        false,
+    )
+}
+
+/// #10402 / #10830 (`S3-P1-2`) — local-clock import insert that skips local
+/// `signed_events` emission when the enclosing lineage import transaction is
+/// replaying the bundle's own `signed_events` audit spine.
+///
+/// # Errors
+///
+/// Identical to [`super::insert`].
+pub fn insert_without_audit(conn: &Connection, mem: &Memory) -> Result<String> {
+    super::insert_core::insert_inner_with_audit(
+        conn,
+        mem,
+        VersionVectorStampMode::LocalDerived,
+        InsertConflictArm::Merge,
+        None,
+        false,
+    )
+}
+
 /// v0.7.0 fix campaign R1-M3 (#690) — insert a memory under an
 /// explicit [`super::ConflictMode`].
 ///
@@ -93,7 +129,7 @@ pub(super) fn derive_insert_metadata(
     vv_mode: VersionVectorStampMode<'_>,
     conflict_arm: InsertConflictArm,
 ) -> Result<serde_json::Value> {
-    match vv_mode {
+    let mut out = match vv_mode {
         VersionVectorStampMode::LocalDerived => {
             let prior_meta: Option<serde_json::Value> = if conflict_arm == InsertConflictArm::Merge
             {
@@ -116,7 +152,7 @@ pub(super) fn derive_insert_metadata(
                 &mem.updated_at,
                 write_now,
             );
-            Ok(m)
+            m
         }
         VersionVectorStampMode::LocalDerivedWithPrior(prior) => {
             let write_now = crate::models::write_clock::WriteClock::now()?.instant();
@@ -128,7 +164,7 @@ pub(super) fn derive_insert_metadata(
                 &mem.updated_at,
                 write_now,
             );
-            Ok(m)
+            m
         }
         VersionVectorStampMode::PreserveSourceAndStamp => {
             let mut m = mem.metadata.clone();
@@ -137,7 +173,7 @@ pub(super) fn derive_insert_metadata(
                 crate::identity::node_id::local_node_identity(),
                 &mem.updated_at,
             );
-            Ok(m)
+            m
         }
         VersionVectorStampMode::ImportPreserveSource => {
             let has_valid_vv = mem
@@ -146,19 +182,25 @@ pub(super) fn derive_insert_metadata(
                 .and_then(|v| serde_json::from_value::<crate::models::VectorClock>(v.clone()).ok())
                 .is_some_and(|vc| !vc.entries.is_empty());
             if has_valid_vv {
-                return Ok(mem.metadata.clone());
+                mem.metadata.clone()
+            } else {
+                let write_now = crate::models::write_clock::WriteClock::now()?.instant();
+                let mut m = mem.metadata.clone();
+                crate::models::stamp_local_version_vector(
+                    &mut m,
+                    None,
+                    crate::identity::node_id::local_node_identity(),
+                    &mem.updated_at,
+                    write_now,
+                );
+                m
             }
-            let write_now = crate::models::write_clock::WriteClock::now()?.instant();
-            let mut m = mem.metadata.clone();
-            crate::models::stamp_local_version_vector(
-                &mut m,
-                None,
-                crate::identity::node_id::local_node_identity(),
-                &mem.updated_at,
-                write_now,
-            );
-            Ok(m)
         }
-        VersionVectorStampMode::RemoteKeepVerbatim => Ok(mem.metadata.clone()),
-    }
+        VersionVectorStampMode::RemoteKeepVerbatim => mem.metadata.clone(),
+    };
+    // #10830 (`DIST-P1-3`) — `_local_restored_at` is stamped exclusively by
+    // local `restore_archived*`; strip it across EVERY insert/import funnel
+    // (including `turn_capture.rs` `ConflictMode::Error` and `insert_core.rs`).
+    crate::models::crdt_merge::strip_caller_local_restored_at(&mut out);
+    Ok(out)
 }

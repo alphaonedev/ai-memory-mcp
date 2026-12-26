@@ -177,6 +177,10 @@ impl PostgresStore {
 
     pub(super) async fn run_gc_inner(&self, archive: bool) -> StoreResult<usize> {
         self.gate_record_stop().await?;
+        // #10830 (STD1-P1-6) — fold pending recall-access TTL extensions BEFORE
+        // evaluating expiry, failing closed (skipping eviction) on error so
+        // recently recalled memories are never wrongly evicted or crypto-erased.
+        self.fold_recall_accesses_inner().await?;
         // #1026 (CRITICAL, 2026-05-21): wrap archive-INSERT + live-DELETE
         // in a single transaction. Pre-#1026 each statement auto-committed
         // on the unwrapped pool — a crash, statement_timeout, or pool
@@ -454,6 +458,11 @@ impl PostgresStore {
         if max_corpus_bytes <= 0 {
             return Ok(0);
         }
+
+        // #10830 (STD1-P1-6) — fold pending recall accesses BEFORE ranking
+        // victims by tier / priority / access_count / last_accessed_at, failing
+        // closed (skipping eviction) if the fold fails.
+        self.fold_recall_accesses_inner().await?;
 
         let mut corpus: i64 = sqlx::query_scalar(
             "SELECT COALESCE(SUM(\

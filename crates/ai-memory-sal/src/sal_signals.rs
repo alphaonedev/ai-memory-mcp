@@ -682,7 +682,13 @@ pub fn validate_corroborate_input(
                     "evidence exceeds {MAX_EVIDENCE_BYTES} bytes"
                 )));
             }
-            Some(ev.to_string())
+            // STD2-P1-6 (#10830) — screen caller-supplied corroboration
+            // evidence across both SQLite and PostgreSQL funnels (refuse under
+            // Refuse mode, redact in place under Redact mode).
+            let mut screened = ev.to_string();
+            crate::validate::screen::screen_text_field_for_caller(&mut screened)
+                .map_err(|r| CorroborationError::InvalidInput(r.to_string()))?;
+            Some(screened)
         }
     };
 

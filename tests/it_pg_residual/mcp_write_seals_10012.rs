@@ -1612,9 +1612,10 @@ fn signed_row_verifies(
                     .is_ok_and(|sig| public.verify_strict(&digest, &sig).is_ok())
         }
         "offloaded_blobs" => {
-            // The blob envelope, rebuilt here independently of the product
-            // code: deterministic CBOR over {content_sha256, namespace,
-            // ref_id, stored_at} (keys in sorted order), Ed25519 over it.
+            // The v2 blob envelope (#10830 S3-NHI-P1-4), rebuilt here
+            // independently of the product code: RFC 8949 §4.2.1 length-first
+            // deterministic CBOR over {_dst, ref_id, agent_id, namespace,
+            // stored_at, ttl_seconds, content_sha256}, Ed25519 verify_strict.
             let (Some(ref_id), Some(sha), Some(namespace), Some(stored_at), Some(sig)) = (
                 cell_opt(row, "ref_id"),
                 cell_opt(row, "content_sha256"),
@@ -1628,19 +1629,29 @@ fn signed_row_verifies(
             ) else {
                 return false;
             };
+            let Some(agent_id) = cell_opt(row, "agent_id") else {
+                return false;
+            };
+            let ttl_val = match cell_opt(row, "ttl_seconds").and_then(|v| v.parse::<i64>().ok()) {
+                Some(ttl) => ciborium::Value::Integer(ttl.into()),
+                None => ciborium::Value::Null,
+            };
             let text = |v: &str| ciborium::Value::Text(v.to_string());
             let envelope = ciborium::Value::Map(vec![
-                (text("content_sha256"), text(sha)),
-                (text("namespace"), text(namespace)),
+                (text("_dst"), text("ai-memory/context-offload/v2")),
                 (text("ref_id"), text(ref_id)),
+                (text("agent_id"), text(agent_id)),
+                (text("namespace"), text(namespace)),
                 (
                     text("stored_at"),
                     ciborium::Value::Integer(stored_at.into()),
                 ),
+                (text("ttl_seconds"), ttl_val),
+                (text("content_sha256"), text(sha)),
             ]);
             let mut payload = Vec::new();
             ciborium::into_writer(&envelope, &mut payload).expect("encode offload envelope");
-            cell_opt(row, "agent_id") == Some(AGENT)
+            agent_id == AGENT
                 && ed25519_dalek::Signature::from_slice(&sig)
                     .is_ok_and(|sig| public.verify_strict(&payload, &sig).is_ok())
         }

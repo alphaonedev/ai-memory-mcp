@@ -60,6 +60,7 @@ impl crate::store::MemoryStoreCore for SqliteStore {
     }
 
     async fn get(&self, ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
+        self.gate_read_freeze()?;
         self.get_impl(ctx, id).await
     }
 
@@ -74,6 +75,7 @@ impl crate::store::MemoryStoreCore for SqliteStore {
     }
 
     async fn list(&self, ctx: &CallerContext, filter: &Filter) -> StoreResult<Vec<Memory>> {
+        self.gate_read_freeze()?;
         self.list_impl(ctx, filter).await
     }
 
@@ -83,6 +85,7 @@ impl crate::store::MemoryStoreCore for SqliteStore {
         prefix: &str,
         limit: usize,
     ) -> StoreResult<Vec<Memory>> {
+        self.gate_read_freeze()?;
         self.list_by_namespace_prefix_impl(ctx, prefix, limit).await
     }
 
@@ -92,10 +95,12 @@ impl crate::store::MemoryStoreCore for SqliteStore {
         query: &str,
         filter: &Filter,
     ) -> StoreResult<Vec<Memory>> {
+        self.gate_read_freeze()?;
         self.search_impl(ctx, query, filter).await
     }
 
     async fn verify(&self, ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
+        self.gate_read_freeze()?;
         self.verify_impl(ctx, id).await
     }
 
@@ -127,6 +132,7 @@ impl crate::store::MemoryStoreCore for SqliteStore {
     }
 
     async fn get_links_for_anchor(&self, anchor_id: &str) -> StoreResult<Vec<MemoryLink>> {
+        self.gate_read_freeze()?;
         self.get_links_for_anchor_impl(anchor_id).await
     }
 
@@ -141,6 +147,7 @@ impl crate::store::MemoryStoreCore for SqliteStore {
     }
 
     async fn list_links(&self, namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
+        self.gate_read_freeze()?;
         self.list_links_impl(namespace).await
     }
 
@@ -468,6 +475,27 @@ impl crate::store::MemoryStoreIdentity for SqliteStore {
         self.record_stop_status_impl(_ctx).await
     }
 
+    fn record_stop_flag(&self) -> Option<crate::store::record_stop::RecordStopFlag> {
+        if !crate::signed_events::record_stop_gate::is_key_seeded(&self.record_stop_key) {
+            return None;
+        }
+        Some(crate::signed_events::record_stop_gate::flag_for_key(
+            &self.record_stop_key,
+        ))
+    }
+
+    async fn emit_swarm_guard_trip(
+        &self,
+        snap: &crate::swarm_guard::TripSnapshot,
+    ) -> StoreResult<()> {
+        let snap = snap.clone();
+        self.with_write(move |conn| {
+            crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(conn, &snap);
+            Ok(())
+        })
+        .await
+    }
+
     async fn register_agent(
         &self,
         _ctx: &CallerContext,
@@ -616,6 +644,23 @@ impl crate::store::MemoryStoreIdentity for SqliteStore {
         self.current_authoritative_key_impl(agent_id).await
     }
 
+    async fn list_lineage_records_since(
+        &self,
+        since: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<Vec<crate::identity::lineage::WireLineageRecord>> {
+        self.list_lineage_records_since_impl(since, limit).await
+    }
+
+    async fn apply_inbound_lineage_record(
+        &self,
+        _ctx: &CallerContext,
+        record: &crate::identity::lineage::WireLineageRecord,
+    ) -> StoreResult<crate::identity::lineage::InboundLineageOutcome> {
+        self.gate_record_stop()?;
+        self.apply_inbound_lineage_record_impl(record).await
+    }
+
     async fn recover_rebind(
         &self,
         _ctx: &CallerContext,
@@ -671,6 +716,19 @@ impl crate::store::MemoryStoreCoordination for SqliteStore {
     ) -> StoreResult<crate::actions::CasOutcome> {
         self.gate_record_stop()?;
         self.action_transition_cas_impl(_ctx, id, from, to, claimed_by, now)
+            .await
+    }
+
+    async fn action_transition_leased(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+        to: crate::models::ActionState,
+        claimed_by: Option<&str>,
+        now: i64,
+    ) -> StoreResult<crate::store::sal_workflows::LeasedTransitionOutcome> {
+        self.gate_record_stop()?;
+        self.action_transition_leased_impl(ctx, id, to, claimed_by, now)
             .await
     }
 
@@ -779,6 +837,14 @@ impl crate::store::MemoryStoreCoordination for SqliteStore {
     async fn lease_sweep_expired(&self, now: i64) -> StoreResult<usize> {
         self.gate_record_stop()?;
         self.lease_sweep_expired_impl(now).await
+    }
+
+    async fn lease_sweep_expired_requeued(
+        &self,
+        now: i64,
+    ) -> StoreResult<(usize, Vec<crate::store::sal_workflows::RequeuedLeaseAction>)> {
+        self.gate_record_stop()?;
+        self.lease_sweep_expired_requeued_impl(now).await
     }
 
     async fn sweep_pending_action_timeouts(
@@ -1624,6 +1690,7 @@ impl crate::store::MemoryStoreCognition for SqliteStore {
         query_embedding: Option<&[f32]>,
         filter: &Filter,
     ) -> StoreResult<Vec<(Memory, f64)>> {
+        self.gate_read_freeze()?;
         self.recall_hybrid_impl(ctx, query, query_embedding, filter)
             .await
     }
@@ -1806,6 +1873,59 @@ impl crate::store::MemoryStoreCognition for SqliteStore {
     ) -> StoreResult<Vec<Vec<String>>> {
         self.find_paths_impl(ctx, source_id, target_id, max_depth, max_results)
             .await
+    }
+
+    async fn get_latest_persona_memory(
+        &self,
+        ctx: &CallerContext,
+        entity_id: &str,
+        namespace: &str,
+    ) -> StoreResult<Option<Memory>> {
+        self.get_latest_persona_memory_impl(ctx, entity_id, namespace)
+            .await
+    }
+
+    async fn next_persona_version(
+        &self,
+        _ctx: &CallerContext,
+        entity_id: &str,
+        namespace: &str,
+    ) -> StoreResult<i32> {
+        self.next_persona_version_impl(entity_id, namespace).await
+    }
+
+    async fn load_reflections_for_entity(
+        &self,
+        _ctx: &CallerContext,
+        entity_id: &str,
+        namespace: Option<&str>,
+        limit: usize,
+        reader: Option<&str>,
+    ) -> StoreResult<Vec<Memory>> {
+        self.load_reflections_for_entity_impl(entity_id, namespace, limit, reader)
+            .await
+    }
+
+    async fn persist_persona_atomic(
+        &self,
+        _ctx: &CallerContext,
+        persona_mem: &Memory,
+        source_ids: &[String],
+        agent_id: &str,
+        signature: Option<&[u8]>,
+        attest_level: &str,
+        signer: Option<&crate::identity::keypair::AgentKeypair>,
+    ) -> StoreResult<String> {
+        self.gate_record_stop()?;
+        self.persist_persona_atomic_impl(
+            persona_mem,
+            source_ids,
+            agent_id,
+            signature,
+            attest_level,
+            signer,
+        )
+        .await
     }
 }
 

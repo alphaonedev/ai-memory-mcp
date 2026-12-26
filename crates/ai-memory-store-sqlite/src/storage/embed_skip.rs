@@ -326,6 +326,15 @@ mod tests {
             "/migrations/sqlite/0020_v07_signed_events.sql"
         )))
         .expect("apply v20 signed_events migration");
+        // STD2-P1-1 (#10830) — live write gate fails closed when `memories`
+        // exists without a valid `schema_version` stamp.
+        conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
+            .expect("create stub schema_version");
+        conn.execute(
+            "INSERT INTO schema_version (version) VALUES (?1)",
+            params![crate::storage::migrations::current_schema_version()],
+        )
+        .expect("stamp stub schema_version");
         conn
     }
 

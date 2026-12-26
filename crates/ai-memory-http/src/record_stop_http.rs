@@ -74,11 +74,77 @@ fn resolve_engage(body: &RecordStopBody) -> Result<bool, Response> {
     }
 }
 
-/// Shared HTTP read-freeze gate for caller read handlers (`get_memory`,
-/// `list_memories`, `search_memories`, `recall_memories_get`,
-/// `recall_memories_post`). Returns `Some(503)` ONLY when `record-stop` is
-/// engaged with `freeze_reads == true`; returns `None` when running or when
-/// stopped with default `freeze_reads == false`.
+/// Seed `app`'s cached lock-free `Arc<RecordStopFlag>` once from the active
+/// backend (`#10830` `SEC-P1-5` + `PERF-P1-1`). Called at router construction
+/// and bootstrap so HTTP reads never acquire the global SQLite writer mutex.
+pub fn init_app_record_stop_flag(app: &AppState) {
+    if app.record_stop_flag().is_some() {
+        return;
+    }
+    #[cfg(feature = "sal")]
+    if matches!(app.storage_backend, StorageBackend::Postgres)
+        && let Some(flag) = app.store.record_stop_flag()
+    {
+        app.set_record_stop_flag(std::sync::Arc::new(flag));
+        return;
+    }
+    if let Ok(lock) = app.db.try_lock() {
+        let key = crate::signed_events::record_stop_gate::conn_key(&lock.0);
+        if !crate::signed_events::record_stop_gate::is_key_seeded(&key)
+            && let Err(e) = crate::signed_events::record_stop_gate::seed_from_conn(&lock.0)
+        {
+            const M_SEED_FAIL: &str =
+                "record_stop_http: initial read-freeze seed failed; will retry fail-closed on read";
+            tracing::warn!(error = %e, "{M_SEED_FAIL}");
+            return;
+        }
+        let flag = crate::signed_events::record_stop_gate::flag_for_key(&key);
+        app.set_record_stop_flag(std::sync::Arc::new(flag));
+    }
+}
+
+/// Returns `true` when `method` + `path` MUST stay reachable even while
+/// `record-stop` has `freeze_reads == true` (`#10830` `SEC-P1-5`):
+/// - liveness/readiness/monitoring/metrics probes,
+/// - operator admin inspection & lift control routes (`/api/v1/admin/*`),
+/// - `POST /api/v1/sync/push` so a signed `SignedFleetRecordStop { action: Lift }`
+///   can reach and unfreeze a stopped peer (data pushes remain blocked by the
+///   write-plane `record-stop` gate inside `sync_push`).
+#[must_use]
+pub fn is_read_freeze_exempt_route(method: &axum::http::Method, path: &str) -> bool {
+    path == super::routes::HEALTH
+        || path == super::routes::METRICS
+        || path == super::routes::METRICS_BARE
+        || super::monitoring::is_health_path(path)
+        || path == super::routes::ADMIN_RECORD_STOP
+        || path == super::routes::ADMIN_QUARANTINE
+        || path.starts_with("/api/v1/admin/")
+        || (*method == axum::http::Method::POST && path == super::routes::SYNC_PUSH)
+}
+
+/// Central Axum middleware enforcing `freeze_reads` across ALL non-exempt HTTP
+/// routes (`#10830` `SEC-P1-5` + `PERF-P1-1`), using the lock-free
+/// `Arc<RecordStopFlag>` on [`AppState`].
+pub async fn record_stop_read_freeze_layer(
+    State(app): State<AppState>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if !is_read_freeze_exempt_route(req.method(), req.uri().path())
+        && let Some(resp) = refuse_if_reads_frozen(&app).await
+    {
+        return resp;
+    }
+    next.run(req).await
+}
+
+/// Shared HTTP read-freeze gate (`#10646` `G-02` / `#10830` `SEC-P1-5` +
+/// `PERF-P1-1`). Returns `Some(503)` ONLY when `record-stop` is engaged with
+/// `freeze_reads == true`; returns `None` when running or when stopped with
+/// default `freeze_reads == false`.
+///
+/// Uses the lock-free `Arc<RecordStopFlag>` cached on [`AppState`] so SQLite
+/// HTTP reads never acquire the global `app.db` writer mutex on the hot path.
 pub async fn refuse_if_reads_frozen(app: &AppState) -> Option<Response> {
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
@@ -91,7 +157,7 @@ pub async fn refuse_if_reads_frozen(app: &AppState) -> Option<Response> {
                 };
                 Some(crate::handlers::errors::record_stopped_response(&err))
             }
-            Ok(_) => None,
+            Ok(_) | Err(crate::store::StoreError::UnsupportedCapability { .. }) => None,
             Err(e) => {
                 tracing::warn!("record_stop read-freeze status check failed on postgres: {e}");
                 let err = crate::storage::StorageError::RecordStopIndeterminate {
@@ -102,8 +168,23 @@ pub async fn refuse_if_reads_frozen(app: &AppState) -> Option<Response> {
         };
     }
 
+    if let Some(flag) = app.record_stop_flag() {
+        return flag.read_freeze_refusal().map(|(issued_by, scope)| {
+            let err = crate::storage::StorageError::RecordStopped { issued_by, scope };
+            crate::handlers::errors::record_stopped_response(&err)
+        });
+    }
+
+    // Cold path (only if `init_app_record_stop_flag` has not yet populated the
+    // OnceLock, e.g. a direct handler unit test): seed once and cache the flag.
     let lock = app.db.lock().await;
-    match crate::storage::record_stop::gate_read_conn(&lock.0) {
+    let res = crate::storage::record_stop::gate_read_conn(&lock.0);
+    let key = crate::signed_events::record_stop_gate::conn_key(&lock.0);
+    if crate::signed_events::record_stop_gate::is_key_seeded(&key) {
+        let flag = crate::signed_events::record_stop_gate::flag_for_key(&key);
+        app.set_record_stop_flag(std::sync::Arc::new(flag));
+    }
+    match res {
         Ok(()) => None,
         Err(e) => Some(crate::handlers::errors::record_stopped_response(&e)),
     }

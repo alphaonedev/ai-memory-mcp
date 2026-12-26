@@ -501,15 +501,13 @@ pub use notify::{handle_notify_as_sender, handle_notify_as_sender_stamped};
 #[cfg(feature = "sal")]
 pub use notify::{inbox_envelope, inbox_message, notify_receipt};
 pub use pending::{handle_pending_approve, handle_pending_reject};
-// v0.7.0 #1389 L4 — host-volunteered turn capture per RFC-0001.
-// #1416 — `prepare_capture_turn` + the request type are re-exported so
-// the HTTP `POST /api/v1/capture_turn` route reuses the exact same
-// validation + Memory/SignedEvent construction as the MCP tool.
-pub use capture_turn::{MemoryCaptureTurnRequest, handle_capture_turn, handle_capture_turn_auto};
-// `prepare_capture_turn` is `pub(crate)` — re-export at crate visibility so
-// the HTTP handler (`crate::handlers::capture_turn`) can reach it without
-// widening the MCP tool's surface to the public API.
-pub use capture_turn::prepare_capture_turn;
+// v0.7.0 #1389 L4 / #1416 — host-volunteered turn capture + HTTP parity re-exports.
+pub use capture_turn::{
+    CAPTURE_TURN_TTL_SECS_ENV, CAPTURE_TURN_V2_DST, DEFAULT_CAPTURE_TURN_TTL_SECS,
+    MemoryCaptureTurnRequest, SignableCaptureTurnV2, ToolCallSummary, handle_capture_turn,
+    handle_capture_turn_auto, prepare_capture_turn, prepare_capture_turn_for_role,
+    resolve_capture_turn_ttl_secs,
+};
 pub use quota_status::handle_quota_status;
 // v0.7.0 (issue #691) — substrate-level agent-action rules engine.
 pub use check_agent_action::handle_check_agent_action;

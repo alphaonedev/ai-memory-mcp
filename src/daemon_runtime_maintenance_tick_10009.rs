@@ -44,15 +44,18 @@ pub async fn pg_maintenance_tick(
     archive_on_gc: bool,
     archive_max_days: Option<crate::validate::RetentionDays>,
 ) {
-    // Fold-before-gc (pg twin of the sqlite loop): apply pending
-    // recall-access TTL extensions before evaluating eviction.
-    if let Err(e) = app.store.fold_recall_accesses().await {
-        tracing::warn!("pg-maint: recall-access fold failed (pre-gc): {e}");
-    }
-    match app.store.run_gc(archive_on_gc).await {
-        Ok(n) if n > 0 => tracing::info!("pg-maint: expired {n} memories"),
-        Ok(_) => {}
-        Err(e) => tracing::warn!("pg-maint: run_gc failed: {e}"),
+    // #10830 (STD1-P1-6) — fold-before-gc fails closed: if folding pending
+    // recall-access TTL extensions fails, skip `run_gc` on this tick rather
+    // than evicting hot memories whose extensions have not been applied.
+    match app.store.fold_recall_accesses().await {
+        Ok(_) => match app.store.run_gc(archive_on_gc).await {
+            Ok(n) if n > 0 => tracing::info!("pg-maint: expired {n} memories"),
+            Ok(_) => {}
+            Err(e) => tracing::warn!("pg-maint: run_gc failed: {e}"),
+        },
+        Err(e) => {
+            tracing::warn!("pg-maint: recall-access fold failed (pre-gc); skipping run_gc: {e}");
+        }
     }
     match app.store.retention_purge(admin, archive_max_days).await {
         Ok(n) if n > 0 => {
@@ -62,9 +65,23 @@ pub async fn pg_maintenance_tick(
         Err(e) => tracing::warn!("pg-maint: retention_purge failed: {e}"),
     }
     let now = chrono::Utc::now().timestamp();
-    match app.store.lease_sweep_expired(now).await {
-        Ok(n) if n > 0 => tracing::info!("pg-maint: reclaimed {n} expired leases"),
-        Ok(_) => {}
+    match app.store.lease_sweep_expired_requeued(now).await {
+        Ok((n, requeued)) => {
+            if n > 0 {
+                tracing::info!("pg-maint: reclaimed {n} expired leases");
+            }
+            if !requeued.is_empty()
+                && let Some(cfg) = app.federation.as_ref().as_ref()
+            {
+                crate::federation::sync::broadcast_lease_requeues(
+                    cfg,
+                    app.active_keypair.as_ref().as_ref(),
+                    &requeued,
+                    now,
+                )
+                .await;
+            }
+        }
         Err(e) => tracing::warn!("pg-maint: lease_sweep_expired failed: {e}"),
     }
     // FBL-22 residual — K2 pending-timeout sweep on the pg corpus. The
@@ -126,17 +143,21 @@ pub fn sqlite_gc_tick(
     // eviction is evaluated — including when
     // AI_MEMORY_ACCESS_FOLD_INTERVAL_SECS=0 disables the
     // dedicated fold loop (the fold then rides this tick).
+    // #10830 (STD1-P1-6) — fold-before-gc fails closed: if the fold fails,
+    // skip `db::gc` on this tick so recently recalled rows are never evicted
+    // before their TTL extensions land.
     match db::fold_recall_accesses(conn, ttl.short_extend_secs, ttl.mid_extend_secs) {
-        Ok(n) if n > 0 => {
-            tracing::info!("gc: folded recall accesses for {n} memories (pre-gc)");
+        Ok(n) => {
+            if n > 0 {
+                tracing::info!("gc: folded recall accesses for {n} memories (pre-gc)");
+            }
+            match db::gc(conn, archive_on_gc) {
+                Ok(evicted) if evicted > 0 => tracing::info!("gc: expired {evicted} memories"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("gc: expiry pass failed: {e}"),
+            }
         }
-        Ok(_) => {}
-        Err(e) => tracing::warn!("recall-access fold failed (pre-gc): {e}"),
-    }
-    match db::gc(conn, archive_on_gc) {
-        Ok(n) if n > 0 => tracing::info!("gc: expired {n} memories"),
-        Ok(_) => {}
-        Err(e) => tracing::warn!("gc: expiry pass failed: {e}"),
+        Err(e) => tracing::warn!("recall-access fold failed (pre-gc); skipping gc eviction: {e}"),
     }
     // Auto-purge old archives if configured
     match db::auto_purge_archive(conn, archive_max_days) {

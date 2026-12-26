@@ -326,3 +326,108 @@ fn archive_restore_fault_renders_closed_3761() {
         "#3761: driver text must not cross to the caller: {err}"
     );
 }
+
+#[test]
+fn archive_list_stats_and_purge_db_errors_render_closed() {
+    let _envg = crate::identity::agent_id_env_test_lock();
+    let conn = open_conn();
+    conn.execute_batch("ALTER TABLE archived_memories RENAME TO archived_memories_gone")
+        .expect("rename archived_memories");
+
+    let list_err = handle_archive_list(&conn, &json!({}), None).unwrap_err();
+    assert_eq!(list_err, crate::error_text::DB_ERROR_TEXT);
+
+    let stats_err = handle_archive_stats(&conn, None).unwrap_err();
+    assert_eq!(stats_err, crate::error_text::DB_ERROR_TEXT);
+
+    let purge_err = handle_archive_purge(
+        &conn,
+        &json!({"older_than_days": 7, "agent_id": "ai:archive-owner"}),
+    )
+    .unwrap_err();
+    assert_eq!(purge_err, crate::error_text::DB_ERROR_TEXT);
+}
+
+#[test]
+fn archive_purge_refused_subject_records_refuse_audit_and_errors() {
+    let _envg = crate::identity::agent_id_env_test_lock();
+    let conn = open_conn();
+    let err = handle_archive_purge(&conn, &json!({"agent_id": "bad\ncaller"})).unwrap_err();
+    assert!(!err.is_empty(), "invalid agent_id must be refused");
+}
+
+#[test]
+fn gc_sweep_fold_error_dry_run_db_error_and_unreadable_policy_4043() {
+    let _envg = crate::identity::agent_id_env_test_lock();
+
+    // 1. Fold failure (record-stop engaged) fails closed on memory_gc.
+    let conn_stop = open_conn();
+    crate::storage::record_stop::actuate_sqlite(
+        &conn_stop,
+        true,
+        "test-mcp-gc-fold-fail",
+        crate::storage::record_stop::SCOPE_RECORD_PLANE,
+    )
+    .expect("engage record-stop");
+    let fold_err = handle_gc(&conn_stop, &json!({"dry_run": true}), true).unwrap_err();
+    assert!(
+        fold_err.contains("record plane stopped"),
+        "expected record-stop fold refusal, got: {fold_err}"
+    );
+
+    // 2. Dropped memories table fails closed on dry_run count and destructive gate probe.
+    let conn_drop = open_conn();
+    conn_drop
+        .execute_batch("DROP TABLE memories")
+        .expect("drop memories");
+    let dry_err = handle_gc(&conn_drop, &json!({"dry_run": true}), true).unwrap_err();
+    assert_eq!(dry_err, crate::error_text::DB_ERROR_TEXT);
+    let gate_err = handle_gc(&conn_drop, &json!({}), false).unwrap_err();
+    assert_eq!(gate_err, crate::error_text::DB_ERROR_TEXT);
+
+    // 3. Unreadable governance policy on an expired row's namespace is treated as governed (#4043).
+    let conn_gov = open_conn();
+    let past = (chrono::Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
+    let now = chrono::Utc::now().to_rfc3339();
+    let mem = crate::models::Memory {
+        cid: None,
+        valid_from: None,
+        valid_until: None,
+        id: uuid::Uuid::new_v4().to_string(),
+        tier: crate::models::Tier::Short,
+        namespace: "ns-broken-gov".to_string(),
+        title: "expired-row".to_string(),
+        content: "body".to_string(),
+        tags: vec![],
+        priority: 5,
+        confidence: 1.0,
+        source: "test".to_string(),
+        access_count: 0,
+        created_at: now.clone(),
+        updated_at: now,
+        last_accessed_at: None,
+        expires_at: Some(past),
+        metadata: json!({"agent_id": "ai:test-gov"}),
+        reflection_depth: 0,
+        memory_kind: crate::models::MemoryKind::Observation,
+        entity_id: None,
+        persona_version: None,
+        citations: Vec::new(),
+        source_uri: None,
+        source_span: None,
+        confidence_source: crate::models::ConfidenceSource::CallerProvided,
+        confidence_signals: None,
+        confidence_decayed_at: None,
+        version: 1,
+        lifecycle_state: crate::models::LifecycleState::Open,
+    };
+    crate::db::insert(&conn_gov, &mem).expect("insert expired row");
+    conn_gov
+        .execute_batch("DROP TABLE namespace_meta")
+        .expect("drop namespace_meta to trigger unreadable policy");
+    let gov_err = handle_gc(&conn_gov, &json!({}), false).unwrap_err();
+    assert!(
+        gov_err.contains("ns-broken-gov") && gov_err.contains("delete policy"),
+        "expected unreadable-policy governance refusal, got: {gov_err}"
+    );
+}

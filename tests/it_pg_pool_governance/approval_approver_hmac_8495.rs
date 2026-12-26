@@ -124,8 +124,9 @@ fn build(backend: Backend, posture: Posture) -> Harness {
     };
     let app_state = AppState {
         db,
+        resolved_ttl: std::sync::Arc::new(ai_memory::config::ResolvedTtl::default()),
         embedder: Arc::new(None),
-        vector_index: Arc::new(tokio::sync::Mutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(None),
         tier_config: Arc::new(ai_memory::config::FeatureTier::Keyword.config()),
         scoring: Arc::new(ai_memory::config::ResolvedScoring::default()),
@@ -146,6 +147,7 @@ fn build(backend: Backend, posture: Posture) -> Harness {
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
@@ -1562,8 +1564,9 @@ mod live_pg {
         )));
         let app_state = AppState {
             db,
+            resolved_ttl: std::sync::Arc::new(ai_memory::config::ResolvedTtl::default()),
             embedder: Arc::new(None),
-            vector_index: Arc::new(tokio::sync::Mutex::new(None)),
+            vector_index: Arc::new(tokio::sync::RwLock::new(None)),
             federation: Arc::new(None),
             tier_config: Arc::new(ai_memory::config::FeatureTier::Keyword.config()),
             scoring: Arc::new(ai_memory::config::ResolvedScoring::default()),
@@ -1584,6 +1587,7 @@ mod live_pg {
             autonomous_hooks: false,
             auto_tag_queue: None,
             atomise_queue: None,
+            recall_obs_queue: None,
             recall_scope: Arc::new(None),
             deferred_audit_queue: Arc::new(None),
             admin_agent_ids: Arc::new(Vec::new()),

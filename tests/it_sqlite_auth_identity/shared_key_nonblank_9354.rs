@@ -133,8 +133,8 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
     ),
     (
         "crates/ai-memory-http/src/transport.rs",
-        "if auth.key.is_none() {",
-        "ApiKeyState: presence check, the unset-key early return",
+        "if auth.key.is_none() && auth.enrolled_agent_keys.is_known_empty() {",
+        "ApiKeyState: presence check, unset-key + known-empty-enrolled-keys early return (#10830 SEC-P1-2)",
     ),
     (
         "src/daemon_runtime/security_gates.rs",
@@ -552,8 +552,9 @@ fn app_state(mode: HttpIdentityMode, enrolled: &Arc<EnrolledAgentKeys>) -> AppSt
     };
     AppState {
         db,
+        resolved_ttl: std::sync::Arc::new(ai_memory::config::ResolvedTtl::default()),
         embedder: Arc::new(None),
-        vector_index: Arc::new(tokio::sync::Mutex::new(None)),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
         federation: Arc::new(None),
         tier_config: Arc::new(ai_memory::config::FeatureTier::Keyword.config()),
         scoring: Arc::new(ai_memory::config::ResolvedScoring::default()),
@@ -575,6 +576,7 @@ fn app_state(mode: HttpIdentityMode, enrolled: &Arc<EnrolledAgentKeys>) -> AppSt
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
+        recall_obs_queue: None,
         recall_scope: Arc::new(None),
         deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(vec![]),
@@ -2098,7 +2100,18 @@ async fn c7_unset_key_behaves_as_before_in_every_mode_9354() {
             for header in headers {
                 let (status, body) = send(&app, READ_ROUTE, header).await.expect("carried");
                 carried += 1;
-                if (status, &body) != (baseline.0, &baseline.1) {
+                if posture.enrolled {
+                    // #10830 (`SEC-P1-2`): when per-agent keys are enrolled, an
+                    // unset shared key NEVER bypasses `api_key_auth`; unauthenticated
+                    // / garbage requests must fail closed with 401 Unauthorized.
+                    if status != REFUSAL_STATUS || body != refusal_body() {
+                        off_contract.push(format!(
+                            "{entry:?} {posture:?} header={}: expected {REFUSAL_STATUS} {}, got {status} {body}",
+                            header.map_or(0, <[u8]>::len),
+                            refusal_body(),
+                        ));
+                    }
+                } else if (status, &body) != (baseline.0, &baseline.1) {
                     off_contract.push(format!(
                         "{entry:?} {posture:?} header={}: {status} {body}",
                         header.map_or(0, <[u8]>::len)

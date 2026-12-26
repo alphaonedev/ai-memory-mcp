@@ -1011,16 +1011,20 @@ fn mcp_dispatch_fail_closed_record_stop_b6() {
         );
     }
     let dispatch = src
-        .split("Wave-2 B6 — MCP dispatch-layer record-stop fence")
+        .split("Wave-2 B6 + #10830 (`SEC-P1-5`) — MCP dispatch-layer record-stop")
         .nth(1)
-        .expect("MCP tools/call must carry the B6 dispatch fence");
+        .expect("MCP tools/call must carry the B6 + SEC-P1-5 dispatch fence");
     assert!(
-        dispatch.contains("if !mcp_tool_is_read_only(tool_name)"),
-        "dispatch must fail-closed on non-read tools"
+        dispatch.contains("if mcp_tool_is_read_only(tool_name)"),
+        "dispatch must distinguish read-only vs mutating tools"
+    );
+    assert!(
+        dispatch.contains("gate_read_conn(conn)"),
+        "dispatch must gate read-only tools under freeze_reads (SEC-P1-5)"
     );
     assert!(
         dispatch.contains("gate_storage_conn(conn)"),
-        "dispatch must call gate_storage_conn"
+        "dispatch must call gate_storage_conn for mutating tools"
     );
 }
 
@@ -1239,10 +1243,19 @@ fn b9_pg_reflect_embedding_and_sqlite_lease_source_pin() {
     let idx = actions
         .find("pub fn sweep_expired_leases_audited(")
         .expect("missing sweep_expired_leases_audited");
-    let window = &actions[idx..actions.len().min(idx.saturating_add(600))];
+    let window = &actions[idx..actions.len().min(idx.saturating_add(400))];
     assert!(
-        window.contains("gate_record_stop_actions"),
-        "sweep_expired_leases_audited must call gate_record_stop_actions"
+        window.contains("sweep_expired_leases_audited_requeued"),
+        "sweep_expired_leases_audited must delegate to sweep_expired_leases_audited_requeued"
+    );
+    let idx_requeued = actions
+        .find("pub fn sweep_expired_leases_audited_requeued(")
+        .expect("missing sweep_expired_leases_audited_requeued");
+    let window_requeued =
+        &actions[idx_requeued..actions.len().min(idx_requeued.saturating_add(600))];
+    assert!(
+        window_requeued.contains("gate_record_stop_actions"),
+        "sweep_expired_leases_audited_requeued must call gate_record_stop_actions"
     );
     let sqlite = std::fs::read_to_string(
         root.join("crates/ai-memory-store-sqlite/src/sqlite/trait_impl.rs"),

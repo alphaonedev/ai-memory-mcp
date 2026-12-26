@@ -289,4 +289,5 @@ mod sync_since_puller_ids_9596;
 mod sync_since_visibility_gate_948;
 mod sync_since_zero_touch_cred_10687;
 mod upsert_merge_field_set_coherence_2394_2395;
+mod w2c_federation_merge_dist_10830;
 mod webhook_shutdown_unstarted_dlq_3979;

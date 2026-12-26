@@ -677,7 +677,7 @@ const VERIFY_COLLECT_SITES_10116: &[(&str, [usize; 4])] = &[
     // Federation wire envelopes carry `Attestation` fields (never a verify-path row read).
     ("src/pull_cursor.rs", [0, 0, 2, 0]),
     ("src/receive/legacy.rs", [0, 0, 1, 0]),
-    ("src/receive/sal.rs", [0, 0, 2, 0]),
+    ("src/receive/pull_helpers.rs", [0, 0, 1, 0]),
     // Backend-neutral row_attest core lifted to ai-memory-sal (S3-P0-4 / #10830):
     // `VerifyInput` slices, `SealRecord::of` slice, and `SliceSource` test/PG adapter.
     ("src/row_attest/mod.rs", [0, 0, 4, 0]),

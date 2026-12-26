@@ -757,6 +757,10 @@ CERT_CHECK_DOC_FILES=(
 # Surfaces the asi-hard pinned-knob count rule walks (the rule's own list; the
 # coverage note at its call site says what each one carries). Hoisted into a
 # named array so the enrolled-input check below sees it (#5811).
+# docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md is excluded while
+# VOID or EXPIRED: check-cert-expiry holds its pre-marker region byte-identical
+# (#6124, matching the PGVECTOR_DOC_FILES exclusion in 7ebcf8f02); the updated
+# asi-hard knob count enters it only through re-certification.
 ASI_HARD_DOC_FILES=(
     CLAUDE.md
     docs/reference/ARCHITECTURE_REFERENCE.md
@@ -766,7 +770,6 @@ ASI_HARD_DOC_FILES=(
     docs/deploy/README.md
     docs/deploy/asi-hard.env
     docs/deploy/enterprise-federation.env
-    docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md
     docs/enterprise-deployment.md
     src/security_profile.rs
     src/enterprise_federation_posture.rs

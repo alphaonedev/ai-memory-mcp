@@ -164,7 +164,7 @@ fn run_text_and_json_report_agent_signed_rows_and_signature_defects() {
 
     // Text format: exercises holds-but-not-clean FAIL line, agent_rows_note, and DEFECT line.
     let text_args = VerifySignedEventsChainArgs {
-        format: "text".to_string(),
+        format: ai_memory::cli::verify_signed_events::VerifyOutputFormat::Text,
         ..VerifySignedEventsChainArgs::default()
     };
     let mut out_buf = Vec::new();
@@ -188,7 +188,7 @@ fn run_text_and_json_report_agent_signed_rows_and_signature_defects() {
 
     // JSON format: exercises AgentSignatureDefectJson mapping.
     let json_args = VerifySignedEventsChainArgs {
-        format: "json".to_string(),
+        format: ai_memory::cli::verify_signed_events::VerifyOutputFormat::Json,
         ..VerifySignedEventsChainArgs::default()
     };
     let mut out_buf = Vec::new();

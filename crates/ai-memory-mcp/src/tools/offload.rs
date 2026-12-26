@@ -53,6 +53,25 @@ pub fn handle_offload(
         .get(param_names::CONTENT)
         .and_then(Value::as_str)
         .ok_or(crate::errors::msg::CONTENT_REQUIRED)?;
+    let offload_config = OffloadConfig::default();
+    let limit = offload_config.max_offload_blob_bytes as usize;
+    if content.len() > limit {
+        return Err(crate::error_text::mcp_foreign_err(
+            "offload",
+            anyhow::Error::new(
+                ai_memory_store_sqlite::offload::OffloadError::SizeLimitExceeded {
+                    actual: content.len(),
+                    limit,
+                },
+            ),
+        ));
+    }
+    let mut content = content.to_string();
+    // STD2-P1-6 (#10830) — screen caller offload content before persistence
+    // (refuse under Refuse mode, mask under Redact mode). Size cap runs first
+    // so oversized payloads cannot trigger unbounded scanning.
+    crate::secret_screen::screen_text_field_for_caller(&mut content).map_err(|r| r.to_string())?;
+    let content = content.as_str();
     let namespace = resolve_namespace(params);
     // #3171 — `ttl_seconds` is declared `integer` (i64) but read via
     // `as_u64`, so a schema-valid NEGATIVE read as `None` and the blob
@@ -99,7 +118,7 @@ pub fn handle_offload(
         crate::identity::session_signer::SideRowSigner::NoSession
         | crate::identity::session_signer::SideRowSigner::NotCoveredPermissive => None,
     };
-    let off = ContextOffloader::new(conn, session_kp.as_ref(), OffloadConfig::default());
+    let off = ContextOffloader::new(conn, session_kp.as_ref(), offload_config);
     let result = off
         .offload(content, &namespace, ttl_seconds, agent_id)
         .map_err(|e| crate::error_text::mcp_foreign_err("offload", e))?;

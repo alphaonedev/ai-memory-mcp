@@ -275,20 +275,25 @@ pub async fn run_gc(State(app): State<AppState>, headers: IdentityHeaders) -> im
         crate::governance::audit::ForensicPayload::new(),
     );
 
+    // `#10830` (`PERF-P1-4`) — flush any buffered async `recall_observations`
+    // before fold-before-gc so recent recalls within the coalesce window never
+    // miss their `#1869` TTL extension on either backend.
+    if let Some(ref queue) = app.recall_obs_queue {
+        queue.flush().await;
+    }
+
     // v0.7.0 Wave-3 Continuation 3 (Phase 17) — postgres-backed daemons
     // route through the SAL trait. Returns the same `{expired_deleted}`
     // envelope so wire shape is backend-blind.
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
-        // v0.9.0 P0-1 (#1869) — fold-before-gc: this admin endpoint is
-        // one of the two postgres eviction paths (the other is
-        // spawn_postgres_maintenance_loop_if_enabled, FBL-22; #2362);
-        // BOTH must fold first, so the recall-access fold MUST run
-        // first here too or an unfolded TTL extension could be evicted
-        // out from under a hot memory. Best-effort: a fold failure is
-        // WARNed, never blocks the sweep.
+        // #10830 (STD1-P1-6) — fold-before-gc fails closed: skip eviction if
+        // folding pending recall-access TTL extensions fails.
         if let Err(e) = app.store.fold_recall_accesses().await {
-            tracing::warn!("run_gc (postgres): recall-access fold failed (pre-gc): {e}");
+            tracing::warn!(
+                "run_gc (postgres): recall-access fold failed (pre-gc); skipping eviction: {e}"
+            );
+            return store_err_to_response(e);
         }
         let archive_flag = {
             let lock = app.db.lock().await;
@@ -304,12 +309,14 @@ pub async fn run_gc(State(app): State<AppState>, headers: IdentityHeaders) -> im
     }
 
     let lock = app.db.lock().await;
-    // v0.9.0 P0-1 (#1869) — fold-before-gc (sqlite branch): apply
-    // pending recall-access TTL extensions before evaluating eviction.
+    // #10830 (STD1-P1-6) — fold-before-gc fails closed on sqlite too.
     if let Err(e) =
         db::fold_recall_accesses(&lock.0, lock.2.short_extend_secs, lock.2.mid_extend_secs)
     {
-        tracing::warn!("run_gc (sqlite): recall-access fold failed (pre-gc): {e}");
+        tracing::warn!(
+            "run_gc (sqlite): recall-access fold failed (pre-gc); skipping eviction: {e}"
+        );
+        return crate::handlers::errors::handler_error_500(&e);
     }
     match db::gc(&lock.0, lock.3) {
         Ok(n) => Json(json!({(field_names::EXPIRED_DELETED): n})).into_response(),

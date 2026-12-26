@@ -62,7 +62,7 @@ fn perf_7_valid_ids_cache_is_arc_str_typed() {
     let idx = VectorIndex::build(entries);
     // Trigger one search so the cache populates.
     let _ = idx.search(&[1.0, 0.0, 0.0], 2);
-    let state = idx.inner.lock().expect("lock state");
+    let state = idx.inner.read().expect("lock state");
     let cache = state
         .valid_ids_cache
         .as_ref()
@@ -545,7 +545,7 @@ fn hard_fail_at_cap_rejects_insert_and_eviction_sink_receives_payload() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let idx = VectorIndex::with_max_entries_for_test(2);
-    idx.inner.lock().unwrap().hard_fail_at_cap = true;
+    idx.inner.write().unwrap().hard_fail_at_cap = true;
     idx.insert("a".into(), make_embedding(&[1.0, 0.0, 0.0]));
     idx.insert("b".into(), make_embedding(&[0.0, 1.0, 0.0]));
     idx.insert("c".into(), make_embedding(&[0.0, 0.0, 1.0]));
@@ -616,7 +616,7 @@ fn hnsw_tracing_paths_cover_hard_fail_eviction_and_rate_ceiling() {
     tracing::subscriber::with_default(subscriber, || {
         tracing::callsite::rebuild_interest_cache();
         let hf = VectorIndex::with_max_entries_for_test(1);
-        hf.inner.lock().unwrap().hard_fail_at_cap = true;
+        hf.inner.write().unwrap().hard_fail_at_cap = true;
         hf.insert("hf-0".into(), make_embedding(&[1.0, 0.0, 0.0]));
         hf.insert("hf-1".into(), make_embedding(&[0.0, 1.0, 0.0]));
         assert_eq!(hf.len(), 1);
@@ -649,7 +649,7 @@ fn hnsw_poisoned_inner_mutex_recovers_on_insert_remove_and_search() {
     let idx = Arc::new(VectorIndex::empty());
     let idx_panic = Arc::clone(&idx);
     let _ = std::thread::spawn(move || {
-        let _guard = idx_panic.inner.lock().unwrap();
+        let _guard = idx_panic.inner.write().unwrap();
         panic!("intentional poison for recovery test");
     })
     .join();
@@ -658,6 +658,84 @@ fn hnsw_poisoned_inner_mutex_recovers_on_insert_remove_and_search() {
     assert_eq!(hits.first().map(|h| h.id.as_str()), Some("after-poison"));
     idx.remove("after-poison");
     assert!(idx.is_empty());
+}
+
+#[test]
+fn perf_p1_4_vector_index_inner_rwlock_permits_parallel_reads() {
+    let idx = Arc::new(VectorIndex::build(vec![
+        ("a".into(), make_embedding(&[1.0, 0.0, 0.0])),
+        ("b".into(), make_embedding(&[0.0, 1.0, 0.0])),
+    ]));
+    // Prime valid_ids_cache once.
+    let warm = idx.search(&make_embedding(&[1.0, 0.0, 0.0]), 2);
+    assert_eq!(warm.first().map(|h| h.id.as_str()), Some("a"));
+
+    // Hold a shared read guard on the main thread while a worker thread runs
+    // `search()` concurrently. With the old `Mutex<IndexState>` this would
+    // deadlock; with `RwLock<IndexState>` + atomic `warming_ready` fast-path
+    // the concurrent reader completes immediately.
+    let _held_read = idx.inner.read().expect("read guard");
+    let idx_bg = Arc::clone(&idx);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let hits = idx_bg.search(&make_embedding(&[0.0, 1.0, 0.0]), 1);
+        tx.send(hits.first().map(|h| h.id.clone())).expect("send");
+    });
+    let hit = rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("PERF-P1-4: concurrent search must not block on held read guard");
+    assert_eq!(hit.as_deref(), Some("b"));
+    drop(_held_read);
+    handle.join().expect("join");
+}
+
+#[test]
+fn perf_p1_4_concurrent_search_and_duplicate_id_eviction_never_panics() {
+    use std::sync::Barrier;
+    // Small cap (< 20 so eviction fires immediately at cap + 1) with duplicate
+    // IDs so `insert()` repeatedly clears `valid_ids_cache = None` while
+    // concurrent `search_filtered()` readers hammer the index.
+    let idx = Arc::new(VectorIndex::with_max_entries_for_test(8));
+    for i in 0..8 {
+        idx.insert(format!("dup-{}", i % 4), make_embedding(&[1.0, 0.0, 0.0]));
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let start = Arc::new(Barrier::new(5));
+
+    let mut readers = Vec::new();
+    for _ in 0..4 {
+        let idx_r = Arc::clone(&idx);
+        let stop_r = Arc::clone(&stop);
+        let start_r = Arc::clone(&start);
+        readers.push(std::thread::spawn(move || {
+            start_r.wait();
+            let q = make_embedding(&[1.0, 0.0, 0.0]);
+            let mut iters = 0_usize;
+            while !stop_r.load(Ordering::Acquire) || iters < 200 {
+                let hits = idx_r.search_filtered(&q, 4, None);
+                assert!(!hits.is_empty(), "live entries must stay searchable");
+                iters += 1;
+            }
+        }));
+    }
+
+    let idx_w = Arc::clone(&idx);
+    let stop_w = Arc::clone(&stop);
+    let start_w = Arc::clone(&start);
+    let writer = std::thread::spawn(move || {
+        start_w.wait();
+        for round in 0..400_usize {
+            let id = format!("dup-{}", round % 4);
+            idx_w.insert(id, make_embedding(&[1.0, 0.0, 0.0]));
+        }
+        stop_w.store(true, Ordering::Release);
+    });
+
+    writer.join().expect("writer must not panic");
+    for r in readers {
+        r.join()
+            .expect("concurrent reader must not panic on valid_ids_cache TOCTOU");
+    }
 }
 
 #[test]

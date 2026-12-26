@@ -385,11 +385,17 @@ fn add_edge_rejects_self_edge_and_cycle_3008() {
         add_edge(&conn, "Y", "X", EdgeType::Requires, 1_700_000_002).unwrap(),
         AddEdgeOutcome::WouldCycle
     );
-    // A cross-type cycle (X --blocks--> Y already exists via requires; a
-    // Y --unlocks--> X arc also closes the ordering cycle) is refused.
+    // A cross-type cycle (`X requires Y` already requires Y before X; adding
+    // `X unlocks Y` would also require X before Y) is refused.
+    assert_eq!(
+        add_edge(&conn, "X", "Y", EdgeType::Unlocks, 1_700_000_003).unwrap(),
+        AddEdgeOutcome::WouldCycle
+    );
+    // `Y unlocks X` points in the same execution order as `X requires Y`
+    // (Y before X) and therefore introduces no cycle.
     assert_eq!(
         add_edge(&conn, "Y", "X", EdgeType::Unlocks, 1_700_000_003).unwrap(),
-        AddEdgeOutcome::WouldCycle
+        AddEdgeOutcome::Added
     );
     // A sibling edge imposes no ordering, so even a "back" sibling arc is OK.
     assert_eq!(

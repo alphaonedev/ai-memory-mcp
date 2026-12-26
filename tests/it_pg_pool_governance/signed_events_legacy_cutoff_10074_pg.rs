@@ -230,6 +230,7 @@ fn make_row(
         prev_hash,
         sequence,
         cause_hash: None,
+        key_id: None,
     };
     let sig = match kind {
         Row::PayloadOnly => legacy_key().sign(&ev.payload_hash).to_bytes().to_vec(),
@@ -376,6 +377,7 @@ mod sqlite {
                 prev_hash: r.get::<_, Option<Vec<u8>>>(7)?.unwrap_or_default(),
                 sequence: r.get(8)?,
                 cause_hash: r.get(9)?,
+                key_id: None,
             })
         })
         .expect("query")
@@ -471,6 +473,7 @@ mod pg {
                     prev_hash: prev,
                     sequence: seq,
                     cause_hash: cause,
+                    key_id: None,
                 },
             )
             .collect()

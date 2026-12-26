@@ -93,13 +93,15 @@ pub fn resolve_auth_level_in(
     headers: &axum::http::HeaderMap,
     caller: &str,
 ) -> AuthLevel {
-    if enrolled.is_empty() {
-        return AuthLevel::Claimed;
-    }
-    // #8590 — a mapped mTLS certificate proved THIS principal at the
-    // authority chokepoint; it is a server-verified secret like the key.
+    // #8590 / #10830 SEC-P1-2 — a mapped mTLS certificate proved THIS principal
+    // at the authority chokepoint; it is a server-verified secret like the key.
+    // Check it BEFORE `enrolled.is_empty()` so mTLS-only deployments (no
+    // per-agent API keys enrolled) still resolve to `KeyAuthenticated`.
     if cert_proven_principal_is(caller) {
         return AuthLevel::KeyAuthenticated;
+    }
+    if enrolled.is_empty() {
+        return AuthLevel::Claimed;
     }
     let token = headers
         .get(crate::HEADER_API_KEY)
