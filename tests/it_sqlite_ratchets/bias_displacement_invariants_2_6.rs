@@ -114,7 +114,7 @@
 
 use ai_memory::db;
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
-use ai_memory::signed_events::{canonical_chain_bytes, list_signed_events};
+use ai_memory::signed_events::list_signed_events;
 use ai_memory::storage;
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -436,7 +436,7 @@ fn invariant_3_v4_chain_holds_across_substrate_attested_writes() {
         );
         let expected_prev = {
             let mut h = Sha256::new();
-            h.update(canonical_chain_bytes(prior));
+            h.update(ai_memory::signed_events::canonical_chain_bytes_v2(prior));
             h.finalize().to_vec()
         };
         assert_eq!(

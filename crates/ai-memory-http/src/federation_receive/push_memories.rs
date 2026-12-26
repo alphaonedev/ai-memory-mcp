@@ -295,6 +295,16 @@ pub(super) fn apply_inbound_memories(
             &mut to_insert,
             crate::federation::receive_auth::quarantine_unattributed_enabled(),
         );
+        // #10830 (`STD2-NHI-P0-1`) — strip wire corroboration and enforce
+        // `cap_non_operator_writes` for non-operator inbound authors.
+        let inbound_is_admin = crate::handlers::admin_role::is_admin_caller(app, &attribute_agent)
+            || crate::identity::is_admin_agent(&attribute_agent);
+        crate::federation::inbound_attest::apply_inbound_corroboration_caps(
+            &mut to_insert,
+            &attribute_agent,
+            inbound_is_admin,
+            crate::config::ResolvedTtl::default().ttl_for_tier(&crate::models::Tier::Mid),
+        );
         let reputation_peer = peer_header_owned
             .as_deref()
             .or(Some(body.sender_agent_id.as_str()));

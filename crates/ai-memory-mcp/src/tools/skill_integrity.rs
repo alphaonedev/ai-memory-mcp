@@ -398,12 +398,13 @@ fn verify_resource(skill_id: &str, row: ResourceRow) -> Result<VerifiedResource,
 /// signature is refused (#8834): it is either a stripped signature or a
 /// self-asserted signer, and neither may read as a signed skill.
 fn verify_signature(
+    conn: &Connection,
     skill_id: &str,
     digest: &[u8],
     signature: Option<&[u8]>,
     signing_agent: Option<&str>,
+    created_at: i64,
 ) -> Result<bool, String> {
-    use ed25519_dalek::Signature;
     let signing_agent = signing_agent.filter(|agent| !agent.is_empty());
     let Some(signature) = signature else {
         return match signing_agent {
@@ -411,14 +412,17 @@ fn verify_signature(
             None => Ok(false),
         };
     };
-    let key = signing_agent
-        .and_then(crate::identity::verify::lookup_peer_public_key)
-        .ok_or_else(|| msg::skill_signer_key_unavailable(skill_id))?;
-    let signature =
-        Signature::from_slice(signature).map_err(|_| msg::skill_signature_invalid(skill_id))?;
-    key.verify_strict(digest, &signature)
-        .map(|()| true)
-        .map_err(|_| msg::skill_signature_invalid(skill_id))
+    let keys = match signing_agent {
+        Some(agent) => crate::db::lookup_verifying_keys_at_sqlite(conn, agent, Some(created_at))
+            .map_err(|_| msg::skill_signer_key_unavailable(skill_id))?,
+        None => Vec::new(),
+    };
+    if keys.is_empty() {
+        return Err(msg::skill_signer_key_unavailable(skill_id));
+    }
+    crate::identity::verify::verify_strict_with_any_key(&keys, digest, signature)
+        .map(|_| true)
+        .ok_or_else(|| msg::skill_signature_invalid(skill_id))
 }
 
 /// #8832 / #8834 — load one skill for `caller`, or refuse.
@@ -518,9 +522,15 @@ pub(super) fn load_verified_skill(
         return Err(Integrity(msg::skill_digest_mismatch(&id)));
     }
 
-    let signature_verified =
-        verify_signature(&id, &digest, signature.as_deref(), signing_agent.as_deref())
-            .map_err(Integrity)?;
+    let signature_verified = verify_signature(
+        conn,
+        &id,
+        &digest,
+        signature.as_deref(),
+        signing_agent.as_deref(),
+        created_at,
+    )
+    .map_err(Integrity)?;
     // #8834 — a signer is served only when its signature verified: no read
     // funnel can return an unverified attribution, by construction.
     let signing_agent = signing_agent.filter(|_| signature_verified);

@@ -77,6 +77,7 @@ const GATE_MARKERS: &[&str] = &[
     "gate_storage_conn",
     "gate_storage_conn_rusqlite",
     "gate_record_stop",
+    "gate_record_stop_on",
     "refuse_if_record_stopped",
     "record_stop_status",
     // R4-G2: the SAL record-stop primitive (`store::record_stop::gate_flag`)
@@ -3271,7 +3272,7 @@ fn b7_map_err_gate_conditions_9414() {
 /// #9414 — the allowlist row count, pinned: a new row without a change here
 /// is red (74 on #9414 + 2 live #9586 replay rows + 4 live #10084/#10042/#10452
 /// operator/restore rows = 80).
-const B7_ALLOWLIST_ROW_COUNT_9414: usize = 99;
+const B7_ALLOWLIST_ROW_COUNT_9414: usize = 101;
 /// #9414 — rows the ruling accepted only with a reason citing the filed
 /// product change that removes them.
 const B7_RULED_ALLOWLIST_ROWS_9414: &[(&str, &str)] = &[

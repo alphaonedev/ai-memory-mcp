@@ -117,6 +117,10 @@ pub struct ServeBootstrap {
     /// Receiver-owned shutdown barrier for the deferred-audit supervisor.
     pub(crate) deferred_audit_shutdown: crate::governance::deferred_audit::DeferredAuditShutdown,
     pub(crate) blocking_tasks: Arc<AtomicUsize>,
+    /// `#10830` (`PERF-P0-4`) — joinable OS thread handle for the SQLite
+    /// single-consumer `atomise_worker`, joined during graceful shutdown after
+    /// `app_state.atomise_queue` drops.
+    pub(crate) atomise_worker_handle: Option<std::thread::JoinHandle<()>>,
 }
 
 /// Borrowed view of `ServeArgs` threaded into bootstrap phases so
@@ -366,6 +370,11 @@ pub(super) fn preflight_and_open_sqlite(
     let resolved_ttl = app_config.effective_ttl();
     let archive_on_gc = app_config.effective_archive_on_gc();
     let conn = db::open(db_path)?;
+    // S3-P0-4 (#10830) — arm SQLite row_attestations and the session write-seal
+    // funnel on `serve` when AI_MEMORY_MCP_SIGNING_KEY_FILE is configured
+    // (clean no-op when unset; fails closed on key drift or unanchored key).
+    let serve_session_agent = crate::identity::resolve_mcp_read_visibility_caller()?;
+    crate::storage::session_signer::install_from_env(&conn, serve_session_agent.as_deref(), false)?;
     db::boot_warn_corrupt_governance_standards(&conn); // #4285
     // v1.0.0 #3700 — read the sqlite agent registry while the connection is
     // still ours (it moves into the shared `Db` state below); the shape gate
@@ -1429,6 +1438,7 @@ pub(super) async fn wire_store_and_spawn_workers(
     // swappable handle + tier + keypair, never `app_state`: capturing the
     // state would keep the queue's own `SyncSender` alive and the worker
     // thread would never exit at shutdown.
+    let mut atomise_worker_handle: Option<std::thread::JoinHandle<()>> = None;
     if matches!(
         app_state.storage_backend,
         crate::handlers::StorageBackend::Sqlite
@@ -1436,13 +1446,18 @@ pub(super) async fn wire_store_and_spawn_workers(
         let provider_llm = Arc::clone(&app_state.llm);
         let provider_tier = Arc::clone(&app_state.tier_config);
         let provider_keypair = Arc::clone(&app_state.active_keypair);
-        app_state.atomise_queue = crate::background::atomise_worker::spawn(Arc::new(move || {
-            crate::atomisation::build_atomiser_from_swappable(
-                &provider_llm,
-                provider_tier.tier,
-                provider_keypair.as_ref().as_ref(),
-            )
-        }));
+        if let Some((queue, handle)) =
+            crate::background::atomise_worker::spawn_joinable(Arc::new(move || {
+                crate::atomisation::build_atomiser_from_swappable(
+                    &provider_llm,
+                    provider_tier.tier,
+                    provider_keypair.as_ref().as_ref(),
+                )
+            }))
+        {
+            app_state.atomise_queue = Some(queue);
+            atomise_worker_handle = Some(handle);
+        }
     }
 
     // Automatic GC. Cluster G (#767) — pass through the operator-
@@ -1650,6 +1665,7 @@ pub(super) async fn wire_store_and_spawn_workers(
             deferred_audit_metrics,
             deferred_audit_shutdown,
             blocking_tasks,
+            atomise_worker_handle,
         },
         mtls_enforced,
     ))

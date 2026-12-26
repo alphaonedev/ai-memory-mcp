@@ -25,9 +25,9 @@ use ai_memory::governance::daemon_signer::{self, DaemonDomain};
 use ai_memory::signed_events::{
     AgentAttestation, LEGACY_CUTOFF_EVENT_TYPE, LegacyCutoff, LegacyCutoffMintRefusal,
     LegacyCutoffMinted, RowSignatureVerdict, SignatureFailure, SignedEvent, SignerIdentity,
-    SkipReason, ZERO_HASH, append_signed_event, canonical_chain_bytes, classify_row_signature,
-    daemon_row_signing_input, legacy_cutoff_payload_hash, mint_legacy_cutoff, payload_hash,
-    resolve_sqlite_legacy_cutoff, verify_audit_trail, verify_chain,
+    SkipReason, ZERO_HASH, append_signed_event, classify_row_signature, daemon_row_signing_input,
+    legacy_cutoff_payload_hash, mint_legacy_cutoff, payload_hash, resolve_sqlite_legacy_cutoff,
+    verify_audit_trail, verify_chain,
 };
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use rusqlite::params;
@@ -130,19 +130,36 @@ fn row_at(conn: &rusqlite::Connection, seq: i64) -> SignedEvent {
         .expect("row at sequence")
 }
 
-/// Rewrite every `prev_hash` so the cross-row hash chain is intact again.
-/// `prev_hash` is under no row signature, so signatures survive the relink.
+/// Rewrite every `prev_hash` so the cross-row hash chain is intact again while
+/// preserving the historical v1->v2 boundary: rows before the first v2-signed
+/// row stay v1-chained (`canonical_chain_bytes`), and the first v2-signed row
+/// plus all subsequent rows are v2-chained (`canonical_chain_bytes_v2`).
 fn relink(conn: &rusqlite::Connection) {
-    let mut prev = ZERO_HASH.to_vec();
+    let vk = sink();
+    let mut prev_row: Option<SignedEvent> = None;
+    let mut seen_v2 = false;
     for row in load_rows(conn) {
+        let row_is_v2 = ai_memory::signed_events::is_v2_daemon_row_signature(&vk, &row);
+        if row_is_v2 {
+            seen_v2 = true;
+        }
+        let prev = match &prev_row {
+            None => ZERO_HASH.to_vec(),
+            Some(prior) if seen_v2 => {
+                Sha256::digest(ai_memory::signed_events::canonical_chain_bytes_v2(prior)).to_vec()
+            }
+            Some(prior) => {
+                Sha256::digest(ai_memory::signed_events::canonical_chain_bytes(prior)).to_vec()
+            }
+        };
         conn.execute(
             "UPDATE signed_events SET prev_hash = ?1 WHERE sequence = ?2",
             params![prev, row.sequence],
         )
         .expect("relink");
         let mut linked = row;
-        linked.prev_hash.clone_from(&prev);
-        prev = Sha256::digest(canonical_chain_bytes(&linked)).to_vec();
+        linked.prev_hash = prev;
+        prev_row = Some(linked);
     }
 }
 
@@ -165,12 +182,28 @@ enum Legacy {
 }
 
 /// A daemon-signed head row whose signature is made by `sign` over the row as
-/// it will be stored; the chain is relinked afterwards.
+/// it will be stored.
 fn insert_head_row(
     conn: &rusqlite::Connection,
     tag: &str,
     sign: impl FnOnce(&SignedEvent) -> Vec<u8>,
 ) -> i64 {
+    let vk = sink();
+    let existing = load_rows(conn);
+    let chain_has_v2 = existing
+        .iter()
+        .any(|r| ai_memory::signed_events::is_v2_daemon_row_signature(&vk, r));
+    let use_v2_link = chain_has_v2 || tag != "legacy";
+    let prev_hash = existing.last().map_or_else(
+        || ZERO_HASH.to_vec(),
+        |last| {
+            if use_v2_link {
+                Sha256::digest(ai_memory::signed_events::canonical_chain_bytes_v2(last)).to_vec()
+            } else {
+                Sha256::digest(ai_memory::signed_events::canonical_chain_bytes(last)).to_vec()
+            }
+        },
+    );
     let mut ev = SignedEvent {
         id: uuid::Uuid::new_v4().to_string(),
         agent_id: "daemon".to_string(),
@@ -179,7 +212,7 @@ fn insert_head_row(
         signature: None,
         attest_level: "daemon_signed".to_string(),
         timestamp: chrono::Utc::now().to_rfc3339(),
-        prev_hash: ZERO_HASH.to_vec(),
+        prev_hash,
         sequence: next_sequence(conn),
         cause_hash: None,
     };
@@ -202,7 +235,6 @@ fn insert_head_row(
         ],
     )
     .expect("insert head row");
-    relink(conn);
     ev.sequence
 }
 
@@ -322,7 +354,11 @@ fn s1_transplant_below_minted_cutoff_is_dirty_10074() {
     assert_eq!(cutoff.row_sequence(), None);
     let failed = failures(&conn, None);
     for seq in [1, 2, cutoff_row] {
-        assert!(failed.contains(&seq), "row {seq} fails; got {failed:?}");
+        assert!(
+            failed.contains(&seq),
+            "expected failure missing (failed_count={})",
+            failed.len()
+        );
     }
     assert!(trail_dirty(&conn), "the full verify is dirty");
 }
@@ -438,7 +474,7 @@ fn s1_same_form_substitution_in_prefix_voids_cutoff_10074() {
     let failed = failures(&conn, None);
     assert_eq!(
         failed,
-        vec![1, 2, cutoff_row],
+        vec![1, 2, 3, cutoff_row],
         "exact failures after the swap"
     );
     assert!(trail_dirty(&conn), "the full verify is dirty");
@@ -525,7 +561,11 @@ fn s2_duplicated_cutoff_row_means_no_cutoff_10074() {
     assert_eq!(cutoff.sequence(), 0, "two cutoff rows mean none");
     let failed = failures(&conn, None);
     for seq in [1, 2, cutoff_row, head] {
-        assert!(failed.contains(&seq), "row {seq} fails; got {failed:?}");
+        assert!(
+            failed.contains(&seq),
+            "expected failure missing (failed_count={})",
+            failed.len()
+        );
     }
     assert!(!failed.contains(&3), "the tagged row still verifies");
 }
@@ -550,7 +590,11 @@ fn s2_tampered_cutoff_row_means_no_cutoff_10074() {
     );
     let failed = failures(&conn, None);
     for seq in [1, 2, cutoff_row] {
-        assert!(failed.contains(&seq), "row {seq} fails; got {failed:?}");
+        assert!(
+            failed.contains(&seq),
+            "expected failure missing (failed_count={})",
+            failed.len()
+        );
     }
 }
 
@@ -631,7 +675,11 @@ fn s3_cutoff_is_minted_once_10074() {
     );
     assert_eq!(cutoff_rows(&conn), 0, "no second cutoff is signed");
     let failed = failures(&conn, None);
-    assert!(failed.contains(&1) && failed.contains(&2), "{failed:?}");
+    assert!(
+        failed.contains(&1) && failed.contains(&2),
+        "rows 1 and 2 expected to fail (failed_count={})",
+        failed.len()
+    );
 }
 
 /// S-3 — the mint refuses an empty chain and a prefix holding a row that
@@ -675,15 +723,19 @@ fn s4_every_domain_pair_is_disjoint_10074() {
     append_genuine(&conn);
     for d in DaemonDomain::ALL {
         let seq = insert_head_row(&conn, "domain", |ev| {
-            daemon_signer::sign(d, &daemon_row_signing_input(ev))
-                .expect("signer installed")
-                .0
+            daemon_signer::sign(
+                d,
+                &ai_memory::signed_events::daemon_row_signing_input_v2(ev),
+            )
+            .expect("signer installed")
+            .0
         });
         let failed = failures(&conn, None);
         assert_eq!(
             failed.contains(&seq),
             d != DaemonDomain::EventRow,
-            "a {d:?} signature in a signed_events row; failures {failed:?}"
+            "a {d:?} signature in a signed_events row (failed_count={})",
+            failed.len()
         );
     }
 }
@@ -1279,7 +1331,7 @@ fn c3_cutoff_and_event_row_domain_bytes_are_pinned_10106() {
     let (_d, _p, conn) = open_db();
     let cutoff_row = legacy_prefix_and_mint(&conn);
 
-    // Sign side: the stored signatures are over the pinned bytes.
+    // Sign side: the stored signatures are over the pinned bytes (S3-P0-1 v2).
     let cutoff = row_at(&conn, cutoff_row);
     let tagged = row_at(&conn, 3);
     for (row, tag, what) in [
@@ -1289,8 +1341,14 @@ fn c3_cutoff_and_event_row_domain_bytes_are_pinned_10106() {
         let sig = ed25519_dalek::Signature::from_slice(row.signature.as_deref().expect("signed"))
             .expect("64-byte signature");
         assert!(
-            vk.verify_strict(&pinned_preimage(tag, &daemon_row_signing_input(row)), &sig)
-                .is_ok(),
+            vk.verify_strict(
+                &pinned_preimage(
+                    tag,
+                    &ai_memory::signed_events::daemon_row_signing_input_v2(row)
+                ),
+                &sig
+            )
+            .is_ok(),
             "{what} is signed over the pinned domain bytes"
         );
     }
@@ -1299,7 +1357,7 @@ fn c3_cutoff_and_event_row_domain_bytes_are_pinned_10106() {
     let cutoff_sig = legacy_key()
         .sign(&pinned_preimage(
             LEGACY_CUTOFF_TAG_BYTES,
-            &daemon_row_signing_input(&cutoff),
+            &ai_memory::signed_events::daemon_row_signing_input_v2(&cutoff),
         ))
         .to_bytes()
         .to_vec();
@@ -1314,7 +1372,7 @@ fn c3_cutoff_and_event_row_domain_bytes_are_pinned_10106() {
         legacy_key()
             .sign(&pinned_preimage(
                 EVENT_ROW_TAG_BYTES,
-                &daemon_row_signing_input(ev),
+                &ai_memory::signed_events::daemon_row_signing_input_v2(ev),
             ))
             .to_bytes()
             .to_vec()
@@ -1337,9 +1395,15 @@ const SHORT_SIG_LEN: usize = 10;
 const AGENT_ATTEST_LEVELS: [&str; 3] = ["self_signed", "signed_by_peer", "peer_attested"];
 
 /// #10105 — a row of `attest_level` signed by the agent key (never the daemon
-/// key), or carrying `sig` verbatim; the chain is relinked afterwards.
+/// key), or carrying `sig` verbatim, chained onto the current head without
+/// rewriting prior rows' `prev_hash`.
 fn insert_agent_row(conn: &rusqlite::Connection, attest: &str, sig: AgentSig) -> i64 {
-    let ev = agent_event(attest, sig, next_sequence(conn));
+    let existing = load_rows(conn);
+    let mut ev = agent_event(attest, sig, next_sequence(conn));
+    ev.prev_hash = existing.last().map_or_else(
+        || ZERO_HASH.to_vec(),
+        |last| Sha256::digest(ai_memory::signed_events::canonical_chain_bytes_v2(last)).to_vec(),
+    );
     conn.execute(
         "INSERT INTO signed_events \
             (id, agent_id, event_type, payload_hash, signature, attest_level, timestamp, \
@@ -1358,7 +1422,6 @@ fn insert_agent_row(conn: &rusqlite::Connection, attest: &str, sig: AgentSig) ->
         ],
     )
     .expect("insert agent row");
-    relink(conn);
     ev.sequence
 }
 

@@ -89,11 +89,16 @@ fn redact_before_sign_then_emit_verifies_against_persisted_bytes_1801() {
     );
     let sig = attest::sign_memory_write(&kp, &mem, author).unwrap();
 
-    // The signature verifies against the PERSISTED (redacted) bytes.
-    let content_hash = attest::content_sha256(&mem.content);
-    let sw = signable(&mem, author, &content_hash);
-    verify::verify_write(&kp.public, &sw, &sig)
-        .expect("sign-after-redact MUST verify against the persisted bytes");
+    // The signature verifies against the PERSISTED (redacted) bytes (v2 envelope, #10830 S3-P0-3).
+    let level = attest::resolve_write_attest_level(
+        &mem,
+        author,
+        Some(&kp.public_base64()),
+        Some(&sig),
+        true,
+    )
+    .expect("sign-after-redact MUST verify against the persisted bytes");
+    assert_eq!(level, verify::AttestLevel::AgentAttested);
 
     // Item 2: EMIT persists the signature for federation propagation.
     attest::persist_write_signature(&mut mem, &sig);

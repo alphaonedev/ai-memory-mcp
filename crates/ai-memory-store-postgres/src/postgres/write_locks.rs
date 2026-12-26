@@ -36,7 +36,7 @@ pub(super) async fn pg_advisory_lock_title_namespace(
     title: &str,
     namespace: &str,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
+    sqlx::query(super::chain_append::SQL_ACQUIRE_CHAIN_ADVISORY_LOCK)
         .bind(title)
         .bind(namespace)
         .execute(&mut **tx)
@@ -145,7 +145,7 @@ pub(super) async fn pg_lock_memory_id_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: &str,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
+    sqlx::query(super::chain_append::SQL_ACQUIRE_CHAIN_ADVISORY_LOCK)
         .bind(PG_MEMORY_ID_LOCK_CLASS)
         .bind(id)
         .execute(&mut **tx)
@@ -186,6 +186,13 @@ pub(super) struct PgTitleSlotHolder {
     pub(super) id: String,
     pub(super) version: i64,
     pub(super) admission: ai_memory_core::models::TitleSlotAdmission,
+    pub(super) content: String,
+    pub(super) tier: Tier,
+    pub(super) priority: i32,
+    pub(super) confidence: f64,
+    pub(super) metadata: serde_json::Value,
+    pub(super) valid_from: Option<String>,
+    pub(super) valid_until: Option<String>,
 }
 
 /// The admission is decided by THE ONE two-axis predicate
@@ -202,7 +209,8 @@ where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
     let row = sqlx::query(&format!(
-        "SELECT id, version, lifecycle_state, namespace, metadata FROM memories \
+        "SELECT id, version, lifecycle_state, namespace, metadata, content, tier, \
+                priority, confidence, valid_from, valid_until FROM memories \
          WHERE title = $1 AND namespace = $2 AND {} LIMIT 1",
         ai_memory_core::models::TITLE_SLOT_INDEX_PREDICATE
     ))
@@ -224,10 +232,20 @@ where
             },
             viewer,
         );
+        let tier_raw: String = r.try_get("tier")?;
         Ok(PgTitleSlotHolder {
             id,
             version: r.try_get("version")?,
             admission,
+            content: r.try_get("content")?,
+            tier: Tier::from_str(&tier_raw).unwrap_or(Tier::Mid),
+            priority: r.try_get("priority")?,
+            confidence: r.try_get("confidence")?,
+            metadata,
+            valid_from: r
+                .try_get::<Option<String>, _>(ai_memory_core::models::field_names::VALID_FROM)?,
+            valid_until: r
+                .try_get::<Option<String>, _>(ai_memory_core::models::field_names::VALID_UNTIL)?,
         })
     })
     .transpose()

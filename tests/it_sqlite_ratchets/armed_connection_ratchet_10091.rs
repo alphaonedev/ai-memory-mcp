@@ -215,7 +215,7 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
     (
         "crates/ai-memory-security/src/revisions.rs",
         0,
-        1,
+        3,
         WHY_TEST_FIXTURE,
     ),
     (
@@ -225,10 +225,22 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         WHY_TEST_FILE,
     ),
     (
+        "crates/ai-memory-security/src/signed_events/verdict_and_audit_tests.rs",
+        5,
+        5,
+        WHY_TEST_FILE,
+    ),
+    (
         "crates/ai-memory-store-sqlite/src/storage/connection.rs",
         4,
         6,
         WHY_FUNNEL,
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/storage/connection/connection_tests/txn_and_passphrase_tests.rs",
+        5,
+        5,
+        WHY_TEST_FILE,
     ),
     (
         "crates/ai-memory-store-sqlite/src/storage/embed_skip.rs",
@@ -283,6 +295,12 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         0,
         2,
         WHY_TEST_FIXTURE,
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/storage/row_attest/tests/digest_and_verify_tests.rs",
+        1,
+        1,
+        WHY_TEST_FILE,
     ),
     (
         "crates/ai-memory-store-sqlite/src/storage/row_attestation_10379_tests.rs",
@@ -942,8 +960,8 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
     ),
     (
         "tests/it_pg_residual/row_attestations_10040.rs",
-        21,
-        21,
+        22,
+        22,
         WHY_TEST_FIXTURE,
     ),
     (

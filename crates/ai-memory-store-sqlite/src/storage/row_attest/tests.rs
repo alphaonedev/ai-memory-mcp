@@ -150,6 +150,7 @@ impl Fixture {
             table: "memories".to_string(),
             key,
             digest,
+            v1_digest: None,
         });
     }
 

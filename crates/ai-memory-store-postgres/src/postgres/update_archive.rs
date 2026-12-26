@@ -236,6 +236,38 @@ impl PostgresStore {
                 serde_json::Value::String(existing.id.clone()),
             );
         }
+        // #10830 (`STD2-NHI-P0-1`) — parity with SQLite
+        // `update_with_archive_on_supersede`: reset corroboration on any
+        // substantive `(title, content, valid_from, valid_until)` change under
+        // `FOR UPDATE`, preserve locked corroboration otherwise, and never
+        // adopt caller-forged `model_family_attest`.
+        let cur_vu_canon =
+            ai_memory_core::validate::canonical_valid_time_opt(existing.valid_until.as_deref());
+        let substantive_change = new_title != existing.title
+            || new_content != existing.content
+            || existing.valid_from.is_some()
+            || cur_vu_canon.is_some();
+        if substantive_change {
+            let new_sha = ai_memory_sal::sal_signals::corroboration_content_sha256(
+                &new_title,
+                &new_content,
+                None,
+                None,
+            );
+            ai_memory_sal::sal_signals::reset_corroboration_metadata_for_mutation(
+                &existing.metadata,
+                &mut new_metadata,
+                ai_memory_sal::sal_signals::active_corroboration_config(),
+                new_sha,
+                Some(ai_memory_core::models::default_memory_version()),
+            );
+        } else {
+            ai_memory_sal::sal_signals::preserve_corroboration_metadata(
+                &existing.metadata,
+                &mut new_metadata,
+            );
+        }
+        ai_memory_security::identity::downgrade_loader_attest_on_caller_mutation(&mut new_metadata);
 
         // FX-C5 — substrate governance pre-write hook parity. The
         // supersede path mints a NEW live row via a raw INSERT inside
@@ -271,14 +303,10 @@ impl PostgresStore {
             let existing_agent_id = metadata_agent_id_slot(&existing.metadata).unwrap_or("");
             let entitled = ai_memory_security::identity::attest::entitled_update_attestation(
                 &existing.metadata,
-                ai_memory_security::identity::attest::SignedEnvelopeFields {
-                    agent_id: existing_agent_id,
-                    namespace: &existing.namespace,
-                    title: &existing.title,
-                    kind: existing.memory_kind.as_str(),
-                    created_at: &existing.created_at,
-                    content: &existing.content,
-                },
+                ai_memory_security::identity::attest::SignedEnvelopeFields::from_memory(
+                    &existing,
+                    existing_agent_id,
+                ),
                 ai_memory_security::identity::attest::SignedEnvelopeFields {
                     agent_id: existing_agent_id,
                     namespace: &new_namespace,
@@ -286,6 +314,30 @@ impl PostgresStore {
                     kind: existing.memory_kind.as_str(),
                     created_at: &now_rfc,
                     content: &new_content,
+                    scope: new_metadata
+                        .get("scope")
+                        .and_then(serde_json::Value::as_str),
+                    tier: new_tier.as_str(),
+                    priority: new_priority,
+                    confidence_bits: ai_memory_security::identity::sign::canonical_confidence_bits(
+                        new_confidence,
+                    ),
+                    tags: &new_tags,
+                    user_metadata_sha256:
+                        ai_memory_security::identity::sign::canonical_user_metadata_sha256(
+                            &new_metadata,
+                        ),
+                    expires_at: new_expires.as_deref().map(std::borrow::Cow::Borrowed),
+                    source_uri: new_source_uri.as_deref(),
+                    valid_from: existing
+                        .valid_from
+                        .as_deref()
+                        .map(std::borrow::Cow::Borrowed),
+                    valid_until: existing
+                        .valid_until
+                        .as_deref()
+                        .map(std::borrow::Cow::Borrowed),
+                    lifecycle_state: existing.lifecycle_state.as_str(),
                 },
             );
             if let Some(reconciled) =

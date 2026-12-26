@@ -120,10 +120,11 @@ pub(crate) async fn pg_append_signed_event_with_chain_in_tx(
     // replayed `id` still fails PERMANENTLY on the primary key, which the
     // `ON CONFLICT (sequence)` arbiter deliberately does not cover.
     //
-    // Returns the sequence the WINNING attempt claimed and the signature it
-    // actually stored, so the watermark + witness anchors below commit to the
-    // row as it landed and can never carry a losing attempt's values.
-    let (next_seq, resigned) = chain_append::append_signed_event_row(tx, &row, timestamp).await?;
+    // Returns the sequence the WINNING attempt claimed, the signature it
+    // actually stored, and the winning `prev_hash`, so the watermark + witness
+    // anchors below commit to the exact v2/v1 row as it landed.
+    let (next_seq, resigned, prev_hash) =
+        chain_append::append_signed_event_row(tx, &row, timestamp).await?;
 
     // Compute the just-written head row's canonical hash (exactly what the
     // NEXT row's prev_hash would be) — shared by the #1850 watermark (item 7)
@@ -135,19 +136,24 @@ pub(crate) async fn pg_append_signed_event_with_chain_in_tx(
         payload_hash: payload_hash.to_vec(),
         // v1.0.0 L4 (PR-3) — anchor the STORED (re-signed) signature so the
         // off-table watermark / witness head hash matches what a verifier
-        // recomputes for the next row's prev_hash (`canonical_chain_bytes`
-        // commits the signature column). Mirrors the sqlite append discipline.
+        // recomputes for the next row's prev_hash.
         // #3527 — this is the signature the WINNING attempt actually stored
         // (the retry funnel returns it), never a value from a lost attempt.
         signature: resigned,
         attest_level: attest_level.to_string(),
         timestamp: timestamp.to_rfc3339(),
-        prev_hash: Vec::new(),
+        prev_hash,
         sequence: next_seq,
         cause_hash: cause_hash.map(<[u8]>::to_vec),
     };
     let mut head_hasher = Sha256::new();
-    head_hasher.update(canonical_chain_bytes(&head_view));
+    if ai_memory_security::signed_events::chain_hash_v2_enabled() {
+        head_hasher.update(ai_memory_security::signed_events::canonical_chain_bytes_v2(
+            &head_view,
+        ));
+    } else {
+        head_hasher.update(canonical_chain_bytes(&head_view));
+    }
     let head_hash_hex =
         ai_memory_security::signed_events::hex_lower(head_hasher.finalize().as_slice());
 
@@ -319,10 +325,12 @@ pub(super) async fn pg_emit_audit_head_witness_in_tx(
 pub(super) async fn pg_read_revision_head_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<(i64, String), sqlx::Error> {
-    use ai_memory_security::revisions::{RevisionLeaf, canonical_revision_chain_bytes};
-    use ai_memory_security::signed_events::ZERO_HASH;
+    use ai_memory_security::revisions::{
+        RevisionLeaf, canonical_revision_chain_bytes, canonical_revision_chain_bytes_v2,
+    };
+    use ai_memory_security::signed_events::{ZERO_HASH, chain_hash_v2_enabled};
     use sha2::{Digest, Sha256};
-    let head: Option<(
+    type RevHeadRow = (
         String,
         String,
         String,
@@ -332,7 +340,9 @@ pub(super) async fn pg_read_revision_head_in_tx(
         String,
         Option<Vec<u8>>,
         i64,
-    )> = sqlx::query_as(chain_append::SQL_MEMORY_REVISIONS_HEAD)
+        Vec<u8>,
+    );
+    let head: Option<RevHeadRow> = sqlx::query_as(chain_append::SQL_MEMORY_REVISIONS_HEAD)
         .fetch_optional(&mut **tx)
         .await?;
     match head {
@@ -347,6 +357,7 @@ pub(super) async fn pg_read_revision_head_in_tx(
             h_created_at,
             h_sig,
             h_seq,
+            h_prev_hash,
         )) => {
             let h_kind = ai_memory_security::revisions::RecordKind::from_str_opt(&h_kind)
                 .ok_or(sqlx::Error::Decode("memory_revisions: unknown kind".into()))?;
@@ -360,7 +371,11 @@ pub(super) async fn pg_read_revision_head_in_tx(
                 created_at: h_created_at,
                 signature: h_sig,
             };
-            let canon = canonical_revision_chain_bytes(&leaf, h_seq);
+            let canon = if chain_hash_v2_enabled() {
+                canonical_revision_chain_bytes_v2(&leaf, h_seq, &h_prev_hash)
+            } else {
+                canonical_revision_chain_bytes(&leaf, h_seq)
+            };
             let mut hasher = Sha256::new();
             hasher.update(&canon);
             Ok((
@@ -385,18 +400,16 @@ pub(super) type PgSignedEventWalkRow = (
     Option<Vec<u8>>,
 );
 
-/// v1.0.0 #2202 (CWE-354) — postgres twin of
-/// `signed_events::recompute_signed_row_hash_at`. Recompute the canonical hash of
-/// the SURVIVING `signed_events` row AT `sequence` (lowercase hex), or `None`
-/// when no row survives there (a gap → the head-hash lane withholds) or the read
-/// errors (`.ok()` degrade → withhold, never a false alarm). The timestamp is read
-/// back as the micro-precision `TIMESTAMPTZ` that the #2203-normalized anchor also
-/// hashes, so a clean pg chain matches.
-pub(super) async fn pg_recompute_signed_row_hash_at(
+/// S3-P0-1 (#10830) — postgres twin of `signed_events::recompute_signed_row_hashes_at`.
+/// Recomputes BOTH `(v2_hex, v1_hex)` for the surviving `signed_events` row at
+/// `sequence`, including `prev_hash` in the v2 transitive hash.
+pub(super) async fn pg_recompute_signed_row_hashes_at(
     pool: &PgPool,
     sequence: i64,
-) -> Option<String> {
-    use ai_memory_security::signed_events::{SignedEvent, canonical_chain_bytes};
+) -> Option<(String, String)> {
+    use ai_memory_security::signed_events::{
+        SignedEvent, canonical_chain_bytes, canonical_chain_bytes_v2,
+    };
     use sha2::{Digest, Sha256};
     let row: Option<PgSignedEventWalkRow> = sqlx::query_as(
         "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
@@ -409,7 +422,7 @@ pub(super) async fn pg_recompute_signed_row_hash_at(
     .ok()
     .flatten();
     row.map(
-        |(id, agent, etype, ph, sig, attest, ts, _prev, seq, cause)| {
+        |(id, agent, etype, ph, sig, attest, ts, prev_hash, seq, cause)| {
             let event = SignedEvent {
                 id,
                 agent_id: agent,
@@ -418,26 +431,31 @@ pub(super) async fn pg_recompute_signed_row_hash_at(
                 signature: sig,
                 attest_level: attest,
                 timestamp: ts.to_rfc3339(),
-                prev_hash: Vec::new(),
+                prev_hash,
                 sequence: seq,
                 cause_hash: cause,
             };
-            let mut h = Sha256::new();
-            h.update(canonical_chain_bytes(&event));
-            ai_memory_security::signed_events::hex_lower(h.finalize().as_slice())
+            let mut h2 = Sha256::new();
+            h2.update(canonical_chain_bytes_v2(&event));
+            let v2_hex = ai_memory_security::signed_events::hex_lower(h2.finalize().as_slice());
+            let mut h1 = Sha256::new();
+            h1.update(canonical_chain_bytes(&event));
+            let v1_hex = ai_memory_security::signed_events::hex_lower(h1.finalize().as_slice());
+            (v2_hex, v1_hex)
         },
     )
 }
 
-/// v1.0.0 #2202 (CWE-354) — postgres twin of
-/// `revisions::recompute_revision_row_hash_at`. Recompute the canonical hash of
-/// the SURVIVING `memory_revisions` row AT `sequence` (lowercase hex), or `None`
-/// when absent / unknown-kind / read error → the head-hash lane withholds.
-pub(super) async fn pg_recompute_revision_row_hash_at(
+/// S3-P0-1 (#10830) — postgres twin of `revisions::recompute_revision_row_hashes_at`.
+/// Recomputes BOTH `(v2_hex, v1_hex)` for the surviving `memory_revisions` row at
+/// `sequence`, including `prev_hash` in the v2 transitive hash.
+pub(super) async fn pg_recompute_revision_row_hashes_at(
     pool: &PgPool,
     sequence: i64,
-) -> Option<String> {
-    use ai_memory_security::revisions::{RevisionLeaf, canonical_revision_chain_bytes};
+) -> Option<(String, String)> {
+    use ai_memory_security::revisions::{
+        RevisionLeaf, canonical_revision_chain_bytes, canonical_revision_chain_bytes_v2,
+    };
     use sha2::{Digest, Sha256};
     type RevRow = (
         String,
@@ -448,10 +466,11 @@ pub(super) async fn pg_recompute_revision_row_hash_at(
         Option<String>,
         String,
         Option<Vec<u8>>,
+        Vec<u8>,
     );
     let row: Option<RevRow> = sqlx::query_as(
         "SELECT id, memory_id, kind, prior_version, namespace, agent_id, created_at, \
-                signature \
+                signature, prev_hash \
          FROM memory_revisions WHERE sequence = $1 LIMIT 1",
     )
     .bind(sequence)
@@ -459,24 +478,30 @@ pub(super) async fn pg_recompute_revision_row_hash_at(
     .await
     .ok()
     .flatten();
-    row.and_then(|(id, memory_id, kind, prior, ns, agent, created_at, sig)| {
-        let kind = ai_memory_security::revisions::RecordKind::from_str_opt(&kind)?;
-        let leaf = RevisionLeaf {
-            id,
-            memory_id,
-            kind,
-            prior_version: prior,
-            namespace: ns,
-            agent_id: agent,
-            created_at,
-            signature: sig,
-        };
-        let mut h = Sha256::new();
-        h.update(canonical_revision_chain_bytes(&leaf, sequence));
-        Some(ai_memory_security::signed_events::hex_lower(
-            h.finalize().as_slice(),
-        ))
-    })
+    row.and_then(
+        |(id, memory_id, kind, prior, ns, agent, created_at, sig, prev_hash)| {
+            let kind = ai_memory_security::revisions::RecordKind::from_str_opt(&kind)?;
+            let leaf = RevisionLeaf {
+                id,
+                memory_id,
+                kind,
+                prior_version: prior,
+                namespace: ns,
+                agent_id: agent,
+                created_at,
+                signature: sig,
+            };
+            let mut h2 = Sha256::new();
+            h2.update(canonical_revision_chain_bytes_v2(
+                &leaf, sequence, &prev_hash,
+            ));
+            let v2_hex = ai_memory_security::signed_events::hex_lower(h2.finalize().as_slice());
+            let mut h1 = Sha256::new();
+            h1.update(canonical_revision_chain_bytes(&leaf, sequence));
+            let v1_hex = ai_memory_security::signed_events::hex_lower(h1.finalize().as_slice());
+            Some((v2_hex, v1_hex))
+        },
+    )
 }
 
 #[allow(clippy::needless_pass_by_value)]

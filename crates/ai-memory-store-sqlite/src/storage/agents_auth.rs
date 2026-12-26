@@ -700,8 +700,11 @@ fn revoke_agent_pubkey_no_tx(conn: &Connection, agent_id: &str) -> Result<()> {
     if let Some(bound_at) = open_bound.as_deref() {
         validate_agent_pubkey_transition_time(bound_at, None, &now)?;
     }
+    super::pubkey_history::ensure_pubkey_history_revocation_columns(conn)?;
     conn.execute(
-        "UPDATE agent_pubkey_history SET superseded_at = ?2
+        "UPDATE agent_pubkey_history
+         SET superseded_at = ?2,
+             revoked_at = COALESCE(revoked_at, ?2)
          WHERE agent_id = ?1 AND superseded_at IS NULL",
         params![agent_id, &now],
     )?;

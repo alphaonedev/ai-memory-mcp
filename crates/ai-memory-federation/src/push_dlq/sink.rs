@@ -78,13 +78,30 @@ pub trait FederationDlqSink: Send + Sync {
         last_error: &str,
     ) -> Result<(), String>;
 
-    /// Return up to `limit` pending rows ordered by `failed_at` ASC
-    /// (oldest first so the replay worker drains the tail before
-    /// fresh failures). Empty vector = nothing to replay.
+    /// Return up to `limit` pending rows fairly partitioned across peers
+    /// (`ROW_NUMBER() OVER (PARTITION BY peer_id ORDER BY failed_at ASC, id ASC)`)
+    /// so one dead peer cannot head-of-line starve healthy peers (`#10830` `PERF-P0-2`).
     async fn take_pending_dlq_rows(
         &self,
         limit: usize,
     ) -> Result<Vec<FederationPushDlqRow>, String>;
+
+    /// Like [`Self::take_pending_dlq_rows`], excluding peers currently in
+    /// exponential backoff so backed-off peers consume zero batch slots.
+    async fn take_pending_dlq_rows_excluding_peers(
+        &self,
+        limit: usize,
+        excluded_peers: &[String],
+    ) -> Result<Vec<FederationPushDlqRow>, String> {
+        let rows = self.take_pending_dlq_rows(limit).await?;
+        if excluded_peers.is_empty() {
+            return Ok(rows);
+        }
+        Ok(rows
+            .into_iter()
+            .filter(|r| !excluded_peers.iter().any(|p| p == &r.peer_id))
+            .collect())
+    }
 
     /// Mark a DLQ row as replayed (the peer Acked), GUARDED by the
     /// `attempt_count` observed at take-time so a concurrent failure that
@@ -102,6 +119,20 @@ pub trait FederationDlqSink: Send + Sync {
         id: i64,
         expected_attempt_count: i32,
     ) -> Result<bool, String>;
+
+    /// `#10830` (`PERF-P0-2`) — batched CAS-guarded replay acknowledgement.
+    /// Marks every `(id, expected_attempt_count)` pair whose persisted
+    /// `attempt_count` still matches and returns the list of row IDs that were
+    /// actually marked replayed.
+    async fn mark_dlq_rows_replayed_batch(&self, rows: &[(i64, i32)]) -> Result<Vec<i64>, String> {
+        let mut marked = Vec::with_capacity(rows.len());
+        for &(id, expected) in rows {
+            if self.mark_dlq_row_replayed(id, expected).await? {
+                marked.push(id);
+            }
+        }
+        Ok(marked)
+    }
 
     /// Bump `attempt_count` + refresh `last_error` on an existing
     /// pending row. Used by the replay worker when a retry attempt

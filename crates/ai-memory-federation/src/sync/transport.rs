@@ -5,15 +5,14 @@
 //! draining, and push-DLQ failure landing for federation sync.
 
 use super::ack::{
-    AckOutcome, DEADLINE_EXCEEDED_REASON, FANOUT_RETRY_BACKOFF, UNPARSEABLE_SUCCESS_BODY_REASON,
-    http_status_reason, success_report_non_ack_reason,
+    AckOutcome, FANOUT_RETRY_BACKOFF, UNPARSEABLE_SUCCESS_BODY_REASON, http_status_reason,
+    success_report_non_ack_reason,
 };
-use crate::config_fed::{FederationConfig, PeerEndpoint};
+use crate::config_fed::PeerEndpoint;
 use crate::identity_fed::chain::CHAIN_HEADER;
 use crate::identity_fed::credential::CREDENTIAL_HEADER;
 use crate::identity_fed::outbound;
 use crate::models::field_names;
-use crate::replication::AckTracker;
 
 /// #3148 — the wire header marking a batched S40 catch-up POST, so the
 /// receiver can tell an idempotent catch-up replay from a per-row fanout.
@@ -21,6 +20,7 @@ use crate::replication::AckTracker;
 pub(super) const CATCHUP_HEADER: &str = "X-Catchup";
 /// [`CATCHUP_HEADER`] value for the `bulk_catchup_push` batch lane.
 pub(super) const CATCHUP_HEADER_VALUE_BULK: &str = "bulk";
+/// Reason string stamped when a peer fanout task fails to join (`#10830`).
 
 /// #3148 — the SINGLE governed outbound-POST builder shared by EVERY
 /// federation egress lane in this module (`post_once`'s per-row fanout AND
@@ -471,101 +471,40 @@ pub(crate) async fn post_and_classify(
     }
 }
 
-/// #2667 — the SINGLE implementation of the federation push-DLQ landing pass,
-/// the #933 (store) / #2498 (delete) pattern now applied to EVERY fanout lane.
-/// For each dispatched peer that did NOT ack inside the deadline (explicit
-/// `Fail`/`Throttled` outcomes AND deadline-evicted tasks whose outcome was
-/// never observed), enqueue a `federation_push_dlq` row keyed on `dlq_key` so
-/// `replay_federation_push_dlq` re-POSTs `body` when the peer recovers.
-///
-/// Pre-#2667 ONLY the store + delete lanes did this; the other 11
-/// `broadcast_*_quorum` lanes emitted a lone `tracing::warn!` and then dropped
-/// the failure — permanent, silent replica divergence, including governance
-/// (`namespace_meta`) and authority (`pending` / `pending_decision` /
-/// checkpoint-resolution / action-transition) state that the anti-entropy
-/// catch-up loop — which pulls MEMORY rows only — never reconciles.
-///
-/// ## DLQ key contract (`dlq_key` → `federation_push_dlq.memory_id`)
-///
-/// The DLQ row upserts on `(memory_id, peer_id)` (last-failure-wins) and the
-/// replay worker's #2716 restore-race guard consults `row.memory_id` as a
-/// LIVE-memory lookup ONLY for delete-shaped payloads (`payload_is_delete`):
-///
-/// - `store` + `delete` pass the BARE memory id: the delete lane's guard needs
-///   the real id, and their documented store-then-delete last-wins collision is
-///   deliberate (the newer delete supersedes a superseded pending store).
-/// - every OTHER lane passes a LANE-PREFIXED key (`archive:{id}`,
-///   `link:{s}:{t}:{rel}`, `namespace_meta:{ns}`,
-///   `action_transition:{id}:{to}:{ts}`, …). The `:`-bearing prefix can NEVER
-///   collide with a bare memory UUID (a store/delete row) nor with another
-///   lane's rows, so distinct pending ops on the same subject never clobber
-///   each other's `payload_json`. It is also load-bearing for `consolidate`:
-///   its legacy-mode body carries `deletions[]`, so a BARE `new_mem.id` key
-///   would trip `payload_is_delete`, the guard would find `new_mem.id` LIVE,
-///   and the whole consolidation would be SUPERSEDED (never replayed). The
-///   prefix makes the guard's lookup miss → the replay proceeds.
-///
-/// Best-effort: a sink error NEVER propagates — the local write already
-/// committed and the quorum verdict is already computed. `expected_id` on the
-/// replay POST is inert for these subcollection lanes (a `sync_push` 200 body
-/// carries no per-item `ids` echo), so a synthetic `dlq_key` is safe there.
-pub(crate) async fn land_push_failures(
-    config: &FederationConfig,
-    tracker: &AckTracker,
+/// Build per-peer single-key DLQ payload entries from a [`DispatchPlan`].
+pub(crate) fn single_key_dlq_entries(
     plan: &crate::outbound_scope::dispatch::DispatchPlan,
-    explicit_failures: Vec<(String, String)>,
     dlq_key: &str,
+) -> std::collections::HashMap<String, Vec<(String, serde_json::Value)>> {
+    plan.admitted()
+        .map(|(peer, scoped)| {
+            (
+                peer.id.clone(),
+                vec![(dlq_key.to_string(), scoped.stored().clone())],
+            )
+        })
+        .collect()
+}
+
+pub(super) async fn enqueue_dlq_entries_for_peer(
+    sink: &dyn crate::push_dlq::sink::FederationDlqSink,
+    peer_id: &str,
+    entries: &[(String, serde_json::Value)],
+    reason: &str,
     lane: &str,
 ) {
-    let Some(sink) = config.dlq_sink.as_ref() else {
-        return;
-    };
-    let acked = tracker.acked_peer_ids();
-    let explicit_map: std::collections::HashMap<String, String> =
-        explicit_failures.into_iter().collect();
-    // #9996 — only admitted peers can have a row, and only with the body cut
-    // to their scope.
-    for (peer, scoped) in plan.admitted() {
-        let peer_id = &peer.id;
-        if acked.contains(peer_id) {
-            continue;
-        }
-        // #2672 — DELIBERATELY left untagged. A deadline eviction is a fixed
-        // LOCAL literal with no peer-derived bytes and no digits, so it can
-        // never satisfy the legacy `LIKE '%429%'` arm nor any digit-keyed
-        // classifier token. What the class tag must cover is every reason that
-        // can EMBED peer-supplied data (the HTTP status line, the 2xx
-        // non-ack counts, the transport error) — those are stamped at the
-        // point they are minted, in `post_once` /
-        // `success_report_non_ack_reason`. Keeping this literal verbatim also
-        // preserves the exact-match `last_error == "deadline_exceeded"`
-        // contract the #2498 / #2667 lane suites pin.
-        let reason = explicit_map
-            .get(peer_id)
-            .cloned()
-            .unwrap_or_else(|| DEADLINE_EXCEEDED_REASON.to_string());
+    for (dlq_key, payload) in entries {
         if let Err(e) = sink
-            .enqueue_push_failure(dlq_key, peer_id, scoped.stored(), &reason)
+            .enqueue_push_failure(dlq_key, peer_id, payload, reason)
             .await
         {
-            tracing::warn!(
-                target: crate::constants::PUSH_DLQ_TRACE_TARGET,
-                dlq_key = %dlq_key,
-                peer_id = %peer_id,
-                lane = %lane,
-                "federation: failed to enqueue {lane} push-failure DLQ row for peer \
-                 {peer_id} on {dlq_key}: {e}",
-            );
+            const M_DLQ_ERR: &str = "federation: failed to enqueue push-failure DLQ row";
+            tracing::warn!(target: crate::constants::PUSH_DLQ_TRACE_TARGET, dlq_key = %dlq_key, peer_id = %peer_id, lane = %lane, error = %e, "{M_DLQ_ERR}");
         } else {
-            tracing::info!(
-                target: crate::constants::PUSH_DLQ_TRACE_TARGET,
-                dlq_key = %dlq_key,
-                peer_id = %peer_id,
-                reason = %reason,
-                lane = %lane,
-                "federation: enqueued {lane} push-failure DLQ row for peer {peer_id} \
-                 on {dlq_key} (reason: {reason})",
-            );
+            const M_DLQ_OK: &str = "federation: enqueued push-failure DLQ row";
+            tracing::info!(target: crate::constants::PUSH_DLQ_TRACE_TARGET, dlq_key = %dlq_key, peer_id = %peer_id, reason = %reason, lane = %lane, "{M_DLQ_OK}");
         }
     }
 }
+
+pub(crate) use super::fanout_control::execute_quorum_fanout;

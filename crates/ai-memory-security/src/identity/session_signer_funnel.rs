@@ -665,9 +665,13 @@ pub(super) fn verify_stored_seal_with(
     owner: Option<&str>,
     anchor: &AnchorLoad,
 ) -> StoredSealCheck {
-    use crate::identity::attest::content_sha256;
-    use crate::identity::sign::SignableWrite;
-    use crate::identity::verify::{AttestLevel, SIGNATURE_LEN, verify_write};
+    use crate::identity::attest::{
+        build_write_v2_attrs, canonical_write_temporal_fields, content_sha256,
+    };
+    use crate::identity::sign::{SignableWrite, canonical_user_metadata_sha256};
+    use crate::identity::verify::{
+        AttestLevel, SIGNATURE_LEN, require_write_v2_enabled, verify_write, verify_write_v2,
+    };
     use base64::Engine as _;
 
     let Some(owner) = owner else {
@@ -696,7 +700,18 @@ pub(super) fn verify_stored_seal_with(
         }
     };
     let content_hash = content_sha256(&row.content);
-    let write = SignableWrite {
+    let user_meta_hash = canonical_user_metadata_sha256(&row.metadata);
+    let (expires_at, valid_from, valid_until) = canonical_write_temporal_fields(row);
+    let write_v2 = build_write_v2_attrs(
+        row,
+        owner,
+        &content_hash,
+        &user_meta_hash,
+        expires_at.as_deref(),
+        valid_from.as_deref(),
+        valid_until.as_deref(),
+    );
+    let write_v1 = SignableWrite {
         agent_id: owner,
         namespace: &row.namespace,
         title: &row.title,
@@ -704,8 +719,10 @@ pub(super) fn verify_stored_seal_with(
         created_at: &row.created_at,
         content_sha256: &content_hash,
     };
+    let require_v2 = require_write_v2_enabled();
     match anchor.verify_key_for_span(owner, &row.created_at, |public| {
-        verify_write(public, &write, &signature).is_ok()
+        verify_write_v2(public, &write_v2, &signature).is_ok()
+            || (!require_v2 && verify_write(public, &write_v1, &signature).is_ok())
     }) {
         Ok(key_id) => StoredSealCheck::Verified { key_id },
         Err(refusal) => StoredSealCheck::Defect(match refusal {
@@ -739,3 +756,7 @@ pub(super) fn verify_stored_seal_with(
         }),
     }
 }
+
+#[cfg(test)]
+#[path = "session_signer_funnel_tests.rs"]
+mod tests;

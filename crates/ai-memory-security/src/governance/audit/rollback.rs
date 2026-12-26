@@ -47,13 +47,7 @@ pub fn rollback_counter_for(signed_head_sequence: i64) -> RollbackWire {
 }
 
 /// v1.0.0 #1946 B — append a signed witness checkpoint to the OFF-TABLE
-/// head-anchor log (fire-and-forget). One JSON line per emission on the
-/// [`WITNESS_KEY_DIR_ENV`] mount; a naive `DELETE FROM …` / DB-file rollback
-/// does not touch it, so `db::open` can later read the high-water head back.
-///
-/// A no-op (Ok) when the witness custody dir cannot be resolved or does not
-/// exist (opt-in: a deployment with no enrolled witness key never emits a
-/// witness in the first place). Errors are logged + swallowed by the caller.
+/// head-anchor log (fire-and-forget, opt-in when the witness dir exists).
 pub fn append_head_anchor(cp: &crate::models::Checkpoint) {
     if let Err(e) = try_append_head_anchor(cp, false) {
         tracing::warn!(
@@ -98,9 +92,9 @@ fn try_append_head_anchor(cp: &crate::models::Checkpoint, durable: bool) -> Resu
 #[cfg(unix)]
 fn sync_anchor_directory(dir: &Path) -> Result<()> {
     File::open(dir)
-        .with_context(|| format!("open head-anchor directory at {}", dir.display()))?
+        .with_context(|| format!("open witness anchor directory at {}", dir.display()))?
         .sync_all()
-        .context("fsync head-anchor directory")
+        .context("fsync witness anchor directory")
 }
 
 #[cfg(not(unix))]
@@ -407,6 +401,9 @@ pub fn append_restore_sanction(line: &str) -> Result<()> {
     let mut f = open_for_append_line_aligned(&path)
         .with_context(|| format!("open restore-sanction log at {}", path.display()))?;
     writeln!(f, "{line}").context("append restore-sanction line")?;
+    // DR-P0-1 (#10830): fsync sanction log + parent dir before reporting success.
+    f.sync_all().context("fsync restore-sanction log")?;
+    sync_anchor_directory(&dir)?;
     Ok(())
 }
 

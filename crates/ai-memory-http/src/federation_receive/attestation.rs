@@ -61,122 +61,9 @@ use super::wire_types::ATTESTATION_TRACE_TARGET;
 /// `claimed` at the peer. An unsigned / forged / unenrolled-author claim still
 /// re-attributes exactly as before (the honor path requires a VERIFIED enrolled
 /// signature, never mere presence).
-pub(crate) fn resolve_inbound_attribution(
-    to_insert: &mut Memory,
-    sender_agent_id: &str,
-    attest_cfg: &PeerAttestationConfig,
-    peer_id: Option<&str>,
-    claim_write_attested: bool,
-) -> String {
-    let Some(claimed) = to_insert
-        .metadata
-        .get(crate::META_KEY_AGENT_ID)
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string)
-    else {
-        // #3624 — an author-less inbound row was attributed to the sender for
-        // quota AND attestation, but the sender was NEVER written into the
-        // PERSISTED metadata, so the replicated row landed UNSTAMPED (#3124):
-        // the stored owner disagreed with the quota/attestation subject, and a
-        // later caller-scoped mutation of it was refused under
-        // `AI_MEMORY_UNSTAMPED_MUTATION=refuse`. Stamp the resolved attribution
-        // at this one point — the same `as_object_mut` write the re-attribution
-        // branch below uses (write paths always build object metadata) — so the
-        // three cannot diverge. `attest_level` is left to
-        // `apply_inbound_write_attestation`, which also runs for author-less rows.
-        // #3625 — routed through the ONE stamping predicate (moved, not a second
-        // copy). Only the reachable object cases fire here (Kept / Applied):
-        // the receive loop runs `validate_memory` FIRST, which refuses non-object
-        // metadata before attribution, so the `NotAnObject` arm is unreachable at
-        // receive (it is exercised only at the two import sites, which validate
-        // shape AFTER this predicate).
-        crate::identity::owner_stamp::ensure_stamped(&mut to_insert.metadata, sender_agent_id);
-        return sender_agent_id.to_string();
-    };
-    // The #238-attested body author is always trusted to author as itself.
-    if claimed == sender_agent_id {
-        return claimed;
-    }
-    // A relayed third-party claim is honored when EITHER (#2863) it carries a
-    // write_signature that cryptographically verifies against the claimed
-    // author's enrolled key, OR (enrolled posture) the operator authorized this
-    // peer to author as that agent. Zero-config (no allowlist) preserves the
-    // faith-based posture.
-    let authorized = claim_write_attested
-        || if attest_cfg.has_allowlist() {
-            peer_id
-                .and_then(|p| attest_cfg.scope_for(p))
-                .is_some_and(|scope| scope.allowed_sender_agent_ids.iter().any(|a| a == &claimed))
-        } else {
-            true
-        };
-    if authorized {
-        return claimed;
-    }
-    // Unauthorized relayed claim: do not trust it for quota OR ownership.
-    tracing::warn!(
-        target: ATTESTATION_TRACE_TARGET,
-        memory_id = %to_insert.id,
-        claimed_agent = %claimed,
-        sender = %sender_agent_id,
-        peer_id = %peer_id.unwrap_or(""),
-        "sync_push: peer not authorized to author as claimed agent_id (#1464); \
-         re-attributing the row to the sender"
-    );
-    if let Some(obj) = to_insert.metadata.as_object_mut() {
-        obj.insert(
-            crate::META_KEY_AGENT_ID.to_string(),
-            serde_json::Value::String(sender_agent_id.to_string()),
-        );
-        obj.insert(
-            crate::models::field_names::ATTEST_LEVEL.to_string(),
-            serde_json::Value::String(
-                crate::identity::verify::AttestLevel::Claimed
-                    .as_str()
-                    .to_string(),
-            ),
-        );
-    }
-    sender_agent_id.to_string()
-}
-
-/// #2863 — does this inbound row's presented `metadata.write_signature` VERIFY
-/// against `claimed_author`'s locally-enrolled key over the 6-field
-/// `SignableWrite`? Reuses the EXACT `attest_write` path the write-sig lane
-/// stamps with (over the POST-redaction persisted bytes — call this AFTER
-/// [`crate::federation::receive_auth::redact_inbound_before_attestation`]), so
-/// the honor decision [`resolve_inbound_attribution`] makes and the level
-/// [`apply_inbound_write_attestation`] stamps cannot disagree. A valid Ed25519
-/// signature is unforgeable proof of authorship independent of which peer
-/// relayed it; `claimed_bound_key` MUST come from the LOCAL enrolled keystore
-/// (`agent_pubkey`), never a wire-presented key. Returns `false` on any absent
-/// signature / unenrolled key / verification failure (fail-closed).
-pub(crate) fn inbound_claim_is_write_attested(
-    mem: &Memory,
-    claimed_author: &str,
-    resolved_pubkeys: Option<&crate::storage::AttestationPubkeyAt>,
-) -> bool {
-    let presented_sig = mem
-        .metadata
-        .get(crate::models::field_names::WRITE_SIGNATURE)
-        .and_then(serde_json::Value::as_str)
-        .and_then(|s| {
-            use base64::Engine;
-            base64::engine::general_purpose::STANDARD
-                .decode(s.trim())
-                .ok()
-        });
-    matches!(
-        crate::identity::attest::resolve_historical_write_attest_level(
-            mem,
-            claimed_author,
-            resolved_pubkeys,
-            presented_sig.as_deref(),
-            false,
-        ),
-        Ok(crate::identity::verify::AttestLevel::AgentAttested)
-    )
-}
+pub(crate) use crate::federation::inbound_attest::{
+    inbound_claim_is_write_attested, resolve_inbound_attribution,
+};
 
 /// #2720 F-12 (CWE-346) — bind the DECIDER of an inbound federated pending
 /// REJECT to the attested peer, never the self-asserted wire `decider`.
@@ -310,6 +197,7 @@ pub(crate) fn signal_author_authorized(
     attest_cfg: &PeerAttestationConfig,
     peer_id: Option<&str>,
     require_signal_sig: bool,
+    store_keys: Option<&[ed25519_dalek::VerifyingKey]>,
 ) -> bool {
     // Layer 1 — enrolled-posture authorship allowlist (mirrors the memory lane).
     if attest_cfg.has_allowlist() && sig.from_agent != sender_agent_id {
@@ -334,10 +222,20 @@ pub(crate) fn signal_author_authorized(
             return false;
         }
     }
-    // Layer 2 — opt-in strict author-signature against the enrolled key.
+    // Layer 2 — opt-in strict author-signature against store-backed + historical
+    // enrolled keys (NHI-P0-2/NHI-P0-3: revoked keys excluded, rotations preserved).
     if require_signal_sig {
-        let verified = crate::identity::verify::lookup_peer_public_key(&sig.from_agent)
-            .is_some_and(|key| crate::signals::verify_with_key(sig, key.as_bytes()));
+        let verified = match store_keys {
+            Some(keys) => keys
+                .iter()
+                .any(|key| crate::signals::verify_with_key(sig, key.as_bytes())),
+            None => crate::identity::verify::lookup_verifying_keys_at(
+                &sig.from_agent,
+                Some(sig.created_at),
+            )
+            .iter()
+            .any(|key| crate::signals::verify_with_key(sig, key.as_bytes())),
+        };
         if !verified {
             tracing::warn!(
                 target: ATTESTATION_TRACE_TARGET,
@@ -618,8 +516,10 @@ pub(crate) fn attest_dequarantine_target<'a>(
 #[cfg(test)]
 pub(crate) fn sanitize_and_attest_inbound_pull_memory(
     mem: &mut Memory,
+    peer_id: &str,
+    attest_cfg: &PeerAttestationConfig,
     resolved_pubkeys: Option<&crate::storage::AttestationPubkeyAt>,
 ) -> bool {
     sanitize_inbound_pull_memory(mem);
-    attest_inbound_pull_memory(mem, resolved_pubkeys)
+    attest_inbound_pull_memory(mem, peer_id, attest_cfg, resolved_pubkeys)
 }

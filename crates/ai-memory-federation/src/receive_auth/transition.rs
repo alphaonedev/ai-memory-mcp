@@ -61,10 +61,10 @@ pub fn authorize_remote_transition(
     local_lease_holder: Option<&str>,
     require_sig: bool,
 ) -> TransitionAuthz {
-    if let (Some(holder), Some(actor)) = (local_lease_holder, signable.claimed_by) {
-        if holder != actor {
-            return TransitionAuthz::RejectLeaseConflict;
-        }
+    if let (Some(holder), Some(actor)) = (local_lease_holder, signable.claimed_by)
+        && holder != actor
+    {
+        return TransitionAuthz::RejectLeaseConflict;
     }
     if signature.is_empty() {
         return if require_sig {
@@ -81,6 +81,45 @@ pub fn authorize_remote_transition(
         };
     };
     if verify_transition(signable, signature, key.as_bytes()) {
+        TransitionAuthz::Accept
+    } else {
+        TransitionAuthz::RejectForged
+    }
+}
+
+/// NHI-P0-3 (#10830) — history-aware twin of [`authorize_remote_transition`]
+/// accepting all candidate verifying keys covering `signable.created_at`.
+#[must_use]
+pub fn authorize_remote_transition_any(
+    signable: &SignableTransition<'_>,
+    signature: &[u8],
+    enrolled_keys: &[VerifyingKey],
+    local_lease_holder: Option<&str>,
+    require_sig: bool,
+) -> TransitionAuthz {
+    if let (Some(holder), Some(actor)) = (local_lease_holder, signable.claimed_by)
+        && holder != actor
+    {
+        return TransitionAuthz::RejectLeaseConflict;
+    }
+    if signature.is_empty() {
+        return if require_sig {
+            TransitionAuthz::RejectUnsigned
+        } else {
+            TransitionAuthz::AcceptUnverified
+        };
+    }
+    if enrolled_keys.is_empty() {
+        return if require_sig {
+            TransitionAuthz::RejectNotEnrolled
+        } else {
+            TransitionAuthz::AcceptUnverified
+        };
+    }
+    if enrolled_keys
+        .iter()
+        .any(|key| verify_transition(signable, signature, key.as_bytes()))
+    {
         TransitionAuthz::Accept
     } else {
         TransitionAuthz::RejectForged
@@ -176,6 +215,41 @@ pub fn authorize_remote_checkpoint_resolution(
         // #3164 — the verifying key travels WITH the verdict, so no call site
         // can pair an `Accept` with a missing key.
         CheckpointResolutionAuthz::Accept(*key)
+    } else {
+        CheckpointResolutionAuthz::RejectForged
+    }
+}
+
+/// NHI-P0-3 (#10830) — history-aware twin of
+/// [`authorize_remote_checkpoint_resolution`] accepting all candidate
+/// verifying keys covering `signable.resolved_at` and returning the exact key
+/// that verified.
+#[must_use]
+pub fn authorize_remote_checkpoint_resolution_any(
+    signable: &SignableCheckpointResolution<'_>,
+    signature: &[u8],
+    enrolled_keys: &[VerifyingKey],
+    require_sig: bool,
+) -> CheckpointResolutionAuthz {
+    if signature.is_empty() {
+        return if require_sig {
+            CheckpointResolutionAuthz::RejectUnsigned
+        } else {
+            CheckpointResolutionAuthz::AcceptUnverified
+        };
+    }
+    if enrolled_keys.is_empty() {
+        return if require_sig {
+            CheckpointResolutionAuthz::RejectNotEnrolled
+        } else {
+            CheckpointResolutionAuthz::AcceptUnverified
+        };
+    }
+    if let Some(matched) = enrolled_keys
+        .iter()
+        .find(|key| verify_checkpoint_resolution(signable, signature, key.as_bytes()))
+    {
+        CheckpointResolutionAuthz::Accept(*matched)
     } else {
         CheckpointResolutionAuthz::RejectForged
     }

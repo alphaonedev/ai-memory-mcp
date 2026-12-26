@@ -245,7 +245,6 @@ async fn bulk_create_write(
         ledger,
         caller,
         secret_refused,
-        require_attest,
         capability,
     )
     .await;
@@ -283,7 +282,6 @@ async fn bulk_create_write_admitted(
     mut ledger: BulkLedger,
     caller: String,
     secret_refused: std::collections::HashSet<usize>,
-    require_attest: bool,
     capability: Option<crate::governance::capability::CapabilityToken>,
 ) -> axum::response::Response {
     // ---- Stage 1 (NO DB LOCK) — validate + project every row. --------------
@@ -351,8 +349,23 @@ async fn bulk_create_write_admitted(
                 continue;
             }
         };
+        let expiry_base = if body
+            .signature
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+            && body.expires_at.is_none()
+            && body.ttl_secs.is_none()
+        {
+            body.created_at
+                .as_deref()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map_or(now, |dt| dt.with_timezone(&chrono::Utc))
+        } else {
+            now
+        };
         let expires_at = crate::handlers::parity::resolve_create_expires_at(
-            now,
+            expiry_base,
             // v1.0.0 #2399 — the long-tier permanence gate lives in the SSOT.
             &body.tier,
             body.expires_at.clone(),
@@ -399,7 +412,6 @@ async fn bulk_create_write_admitted(
             &headers,
             &caller,
             capability.as_ref(),
-            require_attest,
             prepared,
             embedding_space,
             ledger,
@@ -412,7 +424,6 @@ async fn bulk_create_write_admitted(
         &headers,
         &caller,
         capability.as_ref(),
-        require_attest,
         prepared,
         embedding_space,
         ledger,

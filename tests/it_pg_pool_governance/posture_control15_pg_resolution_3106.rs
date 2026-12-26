@@ -391,11 +391,11 @@ fn certified_pg_config_reaches_all_pass() {
     );
 
     let rows = control_rows(&out);
-    // #9921: `PG_DSN_VERIFY_FULL` targets a fictional unreachable host
-    // (`db.internal`), so check #25 (`data tier`) MUST fail closed when
-    // `doctor --posture` probes it; every other control in the certified pg
-    // config MUST pass. (Live PG 19.0 PASS is proven in
-    // `tests/posture_pg_data_tier_9921.rs`.)
+    // #9921 + #10830 (S3-P0-4): `PG_DSN_VERIFY_FULL` targets a fictional
+    // unreachable host (`db.internal`), so both live-PG controls — check #24
+    // (`row attestation trust anchor`, verifying PG row_attestations active)
+    // and check #25 (`data tier`) — MUST fail closed when `doctor --posture`
+    // probes it; every other control in the certified pg config MUST pass.
     let failing: Vec<&str> = rows
         .iter()
         .filter(|(_, pass)| !*pass)
@@ -403,8 +403,16 @@ fn certified_pg_config_reaches_all_pass() {
         .collect();
     assert_eq!(
         failing,
-        vec![ai_memory::enterprise_federation_posture::CONTROL_DATA_TIER],
-        "on unreachable fictional db.internal, only check #25 (data tier) may fail; failing={failing:?}"
+        vec![
+            "row attestation trust anchor",
+            ai_memory::enterprise_federation_posture::CONTROL_DATA_TIER,
+        ],
+        "on unreachable fictional db.internal, only live-PG checks #24 and #25 may fail; failing={failing:?}"
+    );
+    let anchor_actual = check_actual(&out, "row attestation trust anchor");
+    assert!(
+        anchor_actual.contains("probe failed:"),
+        "unreachable db.internal must fail closed on check #24 with probe error: {anchor_actual}"
     );
     let tier_actual = check_actual(
         &out,

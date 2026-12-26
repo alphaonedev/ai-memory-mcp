@@ -185,6 +185,9 @@ mod pg_clear_expires_at_10415;
 #[cfg(all(feature = "sal", feature = "sal-postgres"))]
 mod pg_cold_connect_barrier_4336;
 #[cfg(feature = "sal-postgres")]
+#[allow(clippy::await_holding_lock, clippy::too_many_lines)]
+mod pg_cov_booster_10832;
+#[cfg(feature = "sal-postgres")]
 #[allow(clippy::doc_markdown, clippy::missing_panics_doc)]
 mod pg_crud_mutations_cov;
 #[allow(clippy::doc_markdown, clippy::missing_panics_doc)]

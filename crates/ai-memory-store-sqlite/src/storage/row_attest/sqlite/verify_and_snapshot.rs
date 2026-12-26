@@ -15,7 +15,7 @@ use crate::storage::row_attest::anchor::{AnchorLoad, TrustAnchor};
 use crate::storage::row_attest::seal::{self, SealRecord, SealState};
 use crate::storage::row_attest::{
     Attestation, CanonicalRow, Cell, LiveRow, Op, Outcome, Report, STORE_ROW_TABLE, TABLES,
-    TableSpec, ZERO_DIGEST, encode_key, memory_id_of_key, row_digest,
+    TableSpec, ZERO_DIGEST, encode_key, memory_id_of_key, row_digest, v1_row_digest_from_v2_cells,
 };
 
 /// #10112 (R-10) — advance the anchored seal strictly under `anchor_dir` after
@@ -124,7 +124,31 @@ pub(super) fn register(conn: &Connection, source: SignerSource) -> Result<()> {
             .map_err(|reason| rusqlite::Error::UserFunctionError(reason.into()))?;
         Ok(rusqlite::types::Null)
     })?;
+    let store_fmt: Option<i64> = conn
+        .query_row(
+            "SELECT format_version FROM row_attestations WHERE table_name = ?1 LIMIT 1",
+            [STORE_ROW_TABLE],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let is_legacy_v1_store = store_fmt == Some(crate::storage::row_attest::FORMAT_VERSION_V1);
     for spec in TABLES {
+        // S3-P0-4 (#10830): on an already-armed legacy v1 store, only install
+        // triggers on v2-only tables once they have a cutover watermark (the
+        // 14 v1 tables always get triggers and upgrade rows smoothly v1 -> v2).
+        if is_legacy_v1_store && crate::storage::row_attest::v1_spec_for(spec.table).is_none() {
+            let has_cutover: bool = conn
+                .query_row(
+                    "SELECT 1 FROM row_attestations WHERE table_name = ?1 AND op = 'cutover' LIMIT 1",
+                    [spec.table],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if !has_cutover {
+                continue;
+            }
+        }
         conn.execute_batch(&trigger_sql(spec))
             .with_context(|| format!("row attestation triggers on {}", spec.table))?;
     }
@@ -295,10 +319,12 @@ impl crate::storage::row_attest::stream::Source for SqliteSource<'_> {
                     ZERO_DIGEST
                 }
             };
+            let v1_digest = v1_row_digest_from_v2_cells(spec, cells);
             f(&LiveRow {
                 table: spec.table.to_string(),
                 key: encode_key(spec, cells),
                 digest,
+                v1_digest,
             });
         })
     }

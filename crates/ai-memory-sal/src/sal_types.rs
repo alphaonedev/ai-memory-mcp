@@ -525,7 +525,8 @@ pub use governance_helpers::{corrupt_standard_of, warn_corrupt_standard};
 #[cfg(feature = "sal-postgres")]
 pub use pubkey_helpers::downgrade_registration_attestation;
 pub use pubkey_helpers::{
-    select_agent_pubkey_version_at, select_agent_pubkey_versions_for_attestation,
+    SelectedAttestationKeys, select_agent_pubkey_version_at,
+    select_agent_pubkey_versions_for_attestation, select_agent_pubkey_versions_with_revocations,
     strip_unproven_agent_pubkey_binding, validate_agent_pubkey_transition_time,
 };
 pub use storage_error::StorageError;

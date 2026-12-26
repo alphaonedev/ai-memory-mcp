@@ -280,6 +280,54 @@ pub fn classify_row_signature(
     operator_verifier: Option<&ed25519_dalek::VerifyingKey>,
     cutoff: &LegacyCutoff,
 ) -> RowSignatureVerdict {
+    classify_row_signature_v2(
+        event,
+        daemon_verifier,
+        recorder_verifier,
+        operator_verifier,
+        cutoff,
+        false,
+    )
+}
+
+/// S3-P0-1 (`#10830`) — downgrade-resistant twin of [`classify_row_signature`].
+/// When `require_v2_sig` is `true` (because the chain walk has already observed
+/// a transitive v2 link or v2 daemon signature), a legacy v1
+/// [`DaemonForm::EventRowTagged`] signature is refused as
+/// [`SignatureFailure::DaemonSignature`] so an attacker cannot downgrade a
+/// post-v2 row back to a `prev_hash`-free v1 daemon signature.
+#[must_use]
+pub fn classify_row_signature_v2(
+    event: &SignedEvent,
+    daemon_verifier: Option<&ed25519_dalek::VerifyingKey>,
+    recorder_verifier: Option<&ed25519_dalek::VerifyingKey>,
+    operator_verifier: Option<&ed25519_dalek::VerifyingKey>,
+    cutoff: &LegacyCutoff,
+    mut require_v2_sig: bool,
+) -> RowSignatureVerdict {
+    classify_row_signature_v2_tracking(
+        event,
+        daemon_verifier,
+        recorder_verifier,
+        operator_verifier,
+        cutoff,
+        &mut require_v2_sig,
+    )
+}
+
+/// S3-P0-1 (`#10830`) — single-pass twin of [`classify_row_signature_v2`] that
+/// also latches `*seen_v2 = true` when a row positively verifies under a v2
+/// daemon form (`EventRowV2Tagged` / `CutoffV2Tagged`), avoiding a second
+/// Ed25519 verification pass per row during multi-page chain walks.
+#[must_use]
+pub fn classify_row_signature_v2_tracking(
+    event: &SignedEvent,
+    daemon_verifier: Option<&ed25519_dalek::VerifyingKey>,
+    recorder_verifier: Option<&ed25519_dalek::VerifyingKey>,
+    operator_verifier: Option<&ed25519_dalek::VerifyingKey>,
+    cutoff: &LegacyCutoff,
+    seen_v2: &mut bool,
+) -> RowSignatureVerdict {
     match SignerIdentity::of(&event.attest_level) {
         // v0.9.0 G13 (#1828) — identity-lineage WITNESS row. Its
         // `signature` is the succession signature by the record's
@@ -354,7 +402,7 @@ pub fn classify_row_signature(
             RowSignatureVerdict::Failed(SignatureFailure::DaemonRoleDemotion)
         }
         SignerIdentity::Daemon | SignerIdentity::Unsigned | SignerIdentity::Unrecognised => {
-            classify_daemon_row(event, daemon_verifier, cutoff)
+            classify_daemon_row(event, daemon_verifier, cutoff, seen_v2)
         }
     }
 }
@@ -431,7 +479,9 @@ fn classify_daemon_row(
     event: &SignedEvent,
     daemon_verifier: Option<&ed25519_dalek::VerifyingKey>,
     cutoff: &LegacyCutoff,
+    seen_v2: &mut bool,
 ) -> RowSignatureVerdict {
+    let require_v2_sig = *seen_v2;
     // Legacy daemon verifier (#1071 / #1452), unchanged — the caller resolves
     // the EFFECTIVE verifier (the out-of-band `AI_MEMORY_AUDIT_PUBKEY` pin when
     // enrolled, else the in-process daemon key), so this arm is pin-agnostic.
@@ -454,13 +504,27 @@ fn classify_daemon_row(
             let form = daemon_signature_form(vk, event);
             let in_prefix = event.sequence >= 1 && event.sequence <= cutoff.sequence();
             match form {
-                DaemonForm::EventRowTagged if event.event_type != LEGACY_CUTOFF_EVENT_TYPE => {
+                DaemonForm::EventRowV2Tagged if event.event_type != LEGACY_CUTOFF_EVENT_TYPE => {
+                    *seen_v2 = true;
                     RowSignatureVerdict::Verified
                 }
-                DaemonForm::CutoffTagged if cutoff.row_sequence() == Some(event.sequence) => {
+                DaemonForm::EventRowTagged
+                    if !require_v2_sig && event.event_type != LEGACY_CUTOFF_EVENT_TYPE =>
+                {
                     RowSignatureVerdict::Verified
                 }
-                DaemonForm::LegacyIdentity | DaemonForm::LegacyPayloadOnly if in_prefix => {
+                DaemonForm::CutoffV2Tagged if cutoff.row_sequence() == Some(event.sequence) => {
+                    *seen_v2 = true;
+                    RowSignatureVerdict::Verified
+                }
+                DaemonForm::CutoffTagged
+                    if !require_v2_sig && cutoff.row_sequence() == Some(event.sequence) =>
+                {
+                    RowSignatureVerdict::Verified
+                }
+                DaemonForm::LegacyIdentity | DaemonForm::LegacyPayloadOnly
+                    if !require_v2_sig && in_prefix =>
+                {
                     RowSignatureVerdict::Verified
                 }
                 DaemonForm::LegacyPayloadOnly => {

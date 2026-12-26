@@ -52,13 +52,20 @@ pub const PG_BACKUP_MANIFEST_SUFFIX: &str = "pgmanifest.json";
 /// Read size used when hashing and streaming the data file.
 pub const PG_BACKUP_CHUNK_BYTES: usize = 64 * 1024;
 
-/// One dumped column: its name and its PostgreSQL type name (`pg_type.typname`).
+/// One dumped column: its name, its PostgreSQL type name (`pg_type.typname`),
+/// and its optional type modifier (`pg_attribute.atttypmod`, e.g. `768` for
+/// `vector(768)`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColumnSpec {
     /// Column name.
     pub name: String,
     /// `pg_type.typname` of the column.
     pub type_name: String,
+    /// Optional PostgreSQL `atttypmod` when `>= 0` (e.g. vector dimension).
+    /// Omitted on unparameterized types and backward-compatible with v1
+    /// manifests that did not serialize `type_mod`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_mod: Option<i32>,
 }
 
 /// One dumped table: where its binary COPY segment sits in the data file.
@@ -133,6 +140,28 @@ pub struct NativeDumpBody {
     pub data_sha256: String,
     /// RFC 3339 time the dump snapshot was taken.
     pub created_at: String,
+    /// Optional `memories.embedding` vector dimension recorded at dump time so
+    /// `restore` initializes an empty target store with the matching dimension
+    /// (`DATA-P0-2` / `#10830`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_dim: Option<u32>,
+}
+
+impl NativeDumpBody {
+    /// Returns the backup's embedding dimension from [`Self::embedding_dim`] or,
+    /// as a fallback, from the `memories.embedding` column's `type_mod`.
+    #[must_use]
+    pub fn resolved_embedding_dim(&self) -> Option<u32> {
+        self.embedding_dim.or_else(|| {
+            self.tables
+                .iter()
+                .find(|t| t.name == "memories")
+                .and_then(|t| t.columns.iter().find(|c| c.name == "embedding"))
+                .and_then(|c| c.type_mod)
+                .and_then(|m| u32::try_from(m).ok())
+                .filter(|&d| d > 0)
+        })
+    }
 }
 
 /// The manifest file: the base64 payload, its signature and a diagnostic signer.

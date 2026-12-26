@@ -922,7 +922,7 @@ async fn refused_storage_insert_signs_signed_events_row_when_daemon_keyed_1035()
     // binds the row's whole identity, strictly stronger than the pre-#1925
     // payload_hash-only check.
     let sig = Signature::from_slice(&sig_bytes).expect("64-byte ed25519 signature");
-    let signing_input = ai_memory::signed_events::daemon_row_signing_input(&row);
+    let signing_input = ai_memory::signed_events::daemon_row_signing_input_v2(&row);
     assert!(
         ai_memory::governance::daemon_signer::verify(
             &daemon_vk,
@@ -930,7 +930,7 @@ async fn refused_storage_insert_signs_signed_events_row_when_daemon_keyed_1035()
             &signing_input,
             &sig.to_bytes(),
         ),
-        "daemon verifying key must verify the stored sig over the #1925/#10084 EventRow input"
+        "daemon verifying key must verify the stored sig over the S3-P0-1 EventRow v2 input"
     );
 
     // And the AUTHORITATIVE production verifier agrees (no signature failures).

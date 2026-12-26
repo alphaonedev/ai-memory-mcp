@@ -32,6 +32,7 @@ pub(super) fn legacy_attestation_resolution(
 ) -> Option<crate::storage::AttestationPubkeyAt> {
     Some(crate::storage::AttestationPubkeyAt {
         candidate_pubkeys_b64: pubkey_b64.into_iter().map(str::to_string).collect(),
+        revoked_pubkeys_b64: Vec::new(),
         history_exists: false,
     })
 }

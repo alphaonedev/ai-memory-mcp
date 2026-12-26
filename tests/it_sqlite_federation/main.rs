@@ -263,7 +263,14 @@ mod monitoring_regression_3646;
 #[allow(clippy::await_holding_lock)]
 mod mtls_cert_peer_binding_2045;
 mod p1_8_sync_push_tls_9600_9630;
+#[allow(clippy::await_holding_lock, clippy::too_many_lines)]
+mod push_mutations_cov_10832;
 mod qual_fed_broadcast_reachability;
+#[cfg(feature = "sal")]
+#[allow(clippy::await_holding_lock, clippy::too_many_lines)]
+mod receive_sal_cov_10832;
+#[allow(clippy::await_holding_lock, clippy::too_many_lines)]
+mod rewind_intent_ledger_cov_10832;
 #[allow(clippy::missing_panics_doc, clippy::doc_markdown)]
 mod signed_events_dlq_replay_1046;
 #[allow(clippy::doc_markdown)]

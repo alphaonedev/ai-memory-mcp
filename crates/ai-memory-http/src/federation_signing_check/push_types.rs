@@ -110,8 +110,12 @@ pub(super) fn spawn_deferred_embedding_refresh_via_store(
     let store = app.store.clone();
     let embedder = app.embedder.clone();
     let ctx = ctx.clone();
-    tokio::spawn(async move {
+    let cancel = app.runtime.shutdown_token.clone();
+    let _handle = app.runtime.background_tasks.spawn(async move {
         for (id, text) in rows {
+            if cancel.is_cancelled() {
+                break;
+            }
             let emb = embedder.clone();
             let embed_res =
                 tokio::task::spawn_blocking(move || emb.as_ref().as_ref().map(|e| e.embed(&text)))

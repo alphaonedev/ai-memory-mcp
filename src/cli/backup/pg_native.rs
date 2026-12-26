@@ -97,8 +97,8 @@ where
     }
 }
 
-async fn connect(url: &str) -> Result<crate::store::postgres::PostgresStore> {
-    crate::store::postgres::PostgresStore::connect(url)
+async fn connect_unmigrated(url: &str) -> Result<crate::store::postgres::PostgresStore> {
+    crate::store::postgres::PostgresStore::connect_unmigrated(url)
         .await
         .with_context(|| {
             format!(
@@ -107,6 +107,30 @@ async fn connect(url: &str) -> Result<crate::store::postgres::PostgresStore> {
                 crate::url_display::store_url_display(url)
             )
         })
+}
+
+async fn connect_for_restore(
+    url: &str,
+    embedding_dim: u32,
+) -> Result<crate::store::postgres::PostgresStore> {
+    crate::store::postgres::PostgresStore::connect_with_dim_and_timeout(
+        url,
+        embedding_dim,
+        0,
+        crate::store::PoolConfig {
+            max_connections: 4,
+            min_connections: 1,
+            ..crate::store::PoolConfig::default()
+        },
+    )
+    .await
+    .with_context(|| {
+        format!(
+            "{} {}",
+            crate::store::postgres::CTX_CONNECT_POSTGRES_ADAPTER,
+            crate::url_display::store_url_display(url)
+        )
+    })
 }
 
 /// The two file names of one PostgreSQL backup id.
@@ -170,8 +194,10 @@ pub(super) fn run_pg_backup(
     // pre-existing entry that create_new refused).
     let created = std::sync::Mutex::new(Vec::<PathBuf>::new());
     let written = block_on(|| async {
-        // Connect first: an unreachable store creates nothing on disk.
-        let store = connect(url).await?;
+        // Connect read-only without running migrations (#4207 / DATA-P0-2): an
+        // unreachable store creates nothing on disk, and backup never migrates
+        // a live primary.
+        let store = connect_unmigrated(url).await?;
         std::fs::create_dir_all(&args.to)
             .with_context(|| format!("creating backup dir {}", args.to.display()))?;
         // create_new + 0600: an existing entry (file, symlink) is refused.
@@ -344,8 +370,12 @@ pub(super) fn run_pg_restore(
             anyhow::bail!("restore: not confirmed; nothing was written (#10021)");
         }
     }
+    let restore_dim = verified
+        .body()
+        .resolved_embedding_dim()
+        .unwrap_or(crate::store::postgres::DEFAULT_EMBEDDING_DIM);
     let report = block_on(|| async move {
-        let store = connect(url).await?;
+        let store = connect_for_restore(url, restore_dim).await?;
         store
             .native_restore(verified)
             .await
@@ -378,3 +408,7 @@ pub(super) fn run_pg_restore(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "pg_native_tests.rs"]
+mod tests;

@@ -264,6 +264,22 @@ impl PostgresStore {
             return Ok(false);
         }
 
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_links = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            row_attest_pg::read_pg_rows_where_two_cols_eq_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+                "source_id",
+                source_id,
+                "target_id",
+                target_id,
+            )
+            .await?
+        } else {
+            Vec::new()
+        };
+
         let res = sqlx::query("DELETE FROM memory_links WHERE source_id = $1 AND target_id = $2")
             .bind(source_id)
             .bind(target_id)
@@ -271,6 +287,17 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("delete memory_link", e))?;
         let removed = res.rows_affected() > 0;
+        if removed && let Some(ref rt) = pg_ra_rt {
+            for old_link in &ra_old_links {
+                Self::attest_pg_row_delete_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+                    old_link,
+                )
+                .await?;
+            }
+        }
 
         if removed && matches!(self.kg_backend, KgBackend::Age) {
             // #2376 (FIX #8) — unproject UNCONDITIONALLY on `KgBackend::Age`,
@@ -520,32 +547,32 @@ impl PostgresStore {
 
         let verified = if signature_present {
             let observed = obs.as_deref().unwrap_or("");
-            match ai_memory_security::identity::verify::lookup_peer_public_key(observed) {
-                None => {
-                    findings.push(format!(
-                        "signature present but no enrolled public key for observed_by={observed}"
-                    ));
-                    false
-                }
-                Some(pubkey) => {
-                    let signable = ai_memory_security::identity::sign::SignableLink {
-                        src_id: &src,
-                        dst_id: &tgt,
-                        relation: &rel,
-                        observed_by: obs.as_deref(),
-                        created_at: Some(ca_str.as_str()),
-                        valid_from: vf_str.as_deref(),
-                        valid_until: vu_str.as_deref(),
-                    };
-                    let sig_bytes = sig.as_deref().unwrap_or(&[]);
-                    match ai_memory_security::identity::verify::verify(
-                        &pubkey, &signable, sig_bytes,
-                    ) {
-                        Ok(()) => true,
-                        Err(e) => {
-                            findings.push(ai_memory_core::errors::msg::signature_verify_failed(e));
-                            false
-                        }
+            let keys = self
+                .lookup_verifying_keys_at_pg(observed, Some(ca.timestamp()))
+                .await?;
+            if keys.is_empty() {
+                findings.push(format!(
+                    "signature present but no enrolled public key for observed_by={observed}"
+                ));
+                false
+            } else {
+                let signable = ai_memory_security::identity::sign::SignableLink {
+                    src_id: &src,
+                    dst_id: &tgt,
+                    relation: &rel,
+                    observed_by: obs.as_deref(),
+                    created_at: Some(ca_str.as_str()),
+                    valid_from: vf_str.as_deref(),
+                    valid_until: vu_str.as_deref(),
+                };
+                let sig_bytes = sig.as_deref().unwrap_or(&[]);
+                match ai_memory_security::identity::verify::verify_link_with_any_key(
+                    &keys, &signable, sig_bytes,
+                ) {
+                    Ok(_) => true,
+                    Err(e) => {
+                        findings.push(ai_memory_core::errors::msg::signature_verify_failed(e));
+                        false
                     }
                 }
             }

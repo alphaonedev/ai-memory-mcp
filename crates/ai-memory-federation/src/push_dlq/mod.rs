@@ -55,6 +55,7 @@
 
 mod classify;
 mod erased;
+mod maintenance;
 #[cfg(feature = "sal-postgres")]
 mod postgres;
 mod replay;
@@ -72,7 +73,10 @@ pub use erased::ERASED_STORE_ROW_REASON;
 pub(crate) use erased::{ErasedStrip, restore_supersedes, strip_erased_memories};
 #[cfg(feature = "sal-postgres")]
 pub use postgres::PostgresDlqSink;
-pub use replay::{redrive_out_of_scope_once, replay_once, spawn_replay_federation_push_dlq};
+pub use replay::{
+    PeerBackoffTracker, ReplayPassStats, redrive_out_of_scope_once, replay_once,
+    replay_once_with_backoff, spawn_replay_federation_push_dlq,
+};
 pub use sink::{FederationDlqSink, FederationPushDlqRow, SentinelExpansion};
 pub use sqlite::SqliteDlqSink;
 

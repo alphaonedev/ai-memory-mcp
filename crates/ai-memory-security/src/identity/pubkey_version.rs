@@ -7,8 +7,20 @@ use anyhow::Context as _;
 
 use crate::models::pubkey_history::AgentPubkeyVersion;
 
-/// Select one strict-window row after validating dense, chronological,
-/// non-overlapping history.
+/// Result of selecting timestamp-eligible attestation keys while separating
+/// revoked keys so write/ingest paths can refuse or quarantine signatures
+/// minted by revoked keys (NHI-P0-2, #10830).
+#[derive(Debug, Clone)]
+pub struct SelectedAttestationKeys<'a> {
+    /// Non-revoked keys whose validity window covers the signed timestamp.
+    pub active_candidates: Vec<&'a AgentPubkeyVersion>,
+    /// Revoked keys for this identity (never eligible to mint new
+    /// `agent_attested` writes even for backdated timestamps).
+    pub revoked_keys: Vec<&'a AgentPubkeyVersion>,
+}
+
+/// Select one strict-window non-revoked row after validating dense,
+/// chronological, non-overlapping history.
 ///
 /// # Errors
 ///
@@ -18,13 +30,14 @@ pub fn select_agent_pubkey_version_at<'a>(
     at_rfc3339: &str,
 ) -> anyhow::Result<Option<&'a AgentPubkeyVersion>> {
     let selected = select_agent_pubkey_versions_at_with_skew(versions, at_rfc3339, 0)?;
-    if selected.len() > 1 {
+    if selected.active_candidates.len() > 1 {
         anyhow::bail!("ambiguous pubkey history: multiple keys cover the signed timestamp");
     }
-    Ok(selected.into_iter().next())
+    Ok(selected.active_candidates.into_iter().next())
 }
 
-/// Select skew-eligible re-verification candidates from a strict ledger.
+/// Select skew-eligible non-revoked re-verification candidates from a strict
+/// ledger. Revoked versions (`revoked_at.is_some()`) are excluded.
 ///
 /// # Errors
 ///
@@ -33,6 +46,20 @@ pub fn select_agent_pubkey_versions_for_attestation<'a>(
     versions: &'a [AgentPubkeyVersion],
     at_rfc3339: &str,
 ) -> anyhow::Result<Vec<&'a AgentPubkeyVersion>> {
+    Ok(select_agent_pubkey_versions_with_revocations(versions, at_rfc3339)?.active_candidates)
+}
+
+/// NHI-P0-2 (#10830) — select skew-eligible non-revoked attestation candidates
+/// AND collect all revoked versions on this identity's ledger so write/ingest
+/// paths can refuse backdated `agent_attested` minting with revoked keys.
+///
+/// # Errors
+///
+/// Fails closed on malformed timestamps or invalid history windows.
+pub fn select_agent_pubkey_versions_with_revocations<'a>(
+    versions: &'a [AgentPubkeyVersion],
+    at_rfc3339: &str,
+) -> anyhow::Result<SelectedAttestationKeys<'a>> {
     select_agent_pubkey_versions_at_with_skew(
         versions,
         at_rfc3339,
@@ -44,13 +71,14 @@ fn select_agent_pubkey_versions_at_with_skew<'a>(
     versions: &'a [AgentPubkeyVersion],
     at_rfc3339: &str,
     skew_secs: i64,
-) -> anyhow::Result<Vec<&'a AgentPubkeyVersion>> {
+) -> anyhow::Result<SelectedAttestationKeys<'a>> {
     let at = chrono::DateTime::parse_from_rfc3339(at_rfc3339)
         .with_context(|| "parsing signed envelope timestamp for pubkey-history lookup")?;
     let skew = chrono::Duration::seconds(skew_secs);
     let mut previous_bound: Option<chrono::DateTime<chrono::FixedOffset>> = None;
     let mut previous_end: Option<Option<chrono::DateTime<chrono::FixedOffset>>> = None;
-    let mut selected = Vec::new();
+    let mut active_candidates = Vec::new();
+    let mut revoked_keys = Vec::new();
 
     for (index, row) in versions.iter().enumerate() {
         if crate::identity::keypair::canonical_public_base64(&row.pubkey_b64)? != row.pubkey_b64 {
@@ -74,6 +102,19 @@ fn select_agent_pubkey_versions_at_with_skew<'a>(
             .with_context(|| {
                 format!("parsing pubkey history superseded_at for {}", row.agent_id)
             })?;
+        if let Some(revoked) = row.revoked_at.as_deref() {
+            chrono::DateTime::parse_from_rfc3339(revoked).with_context(|| {
+                format!("parsing pubkey history revoked_at for {}", row.agent_id)
+            })?;
+        }
+        if let Some(compromised) = row.compromised_from.as_deref() {
+            chrono::DateTime::parse_from_rfc3339(compromised).with_context(|| {
+                format!(
+                    "parsing pubkey history compromised_from for {}",
+                    row.agent_id
+                )
+            })?;
+        }
         if end.as_ref().is_some_and(|end| end <= &bound) {
             anyhow::bail!("invalid pubkey history window for {}", row.agent_id);
         }
@@ -106,11 +147,20 @@ fn select_agent_pubkey_versions_at_with_skew<'a>(
                     .context("pubkey history upper eligibility bound overflow")
             })
             .transpose()?;
-        if eligible_from <= at && eligible_until.as_ref().is_none_or(|end| &at < end) {
-            selected.push(row);
+        if row.revoked_at.is_some() {
+            // NHI-P0-2: a revoked key is NEVER returned as an eligible
+            // candidate for minting new `agent_attested` writes (even if the
+            // attacker backdates `created_at` before `revoked_at` or
+            // `compromised_from`).
+            revoked_keys.push(row);
+        } else if eligible_from <= at && eligible_until.as_ref().is_none_or(|end| &at < end) {
+            active_candidates.push(row);
         }
         previous_bound = Some(bound);
         previous_end = Some(end);
     }
-    Ok(selected)
+    Ok(SelectedAttestationKeys {
+        active_candidates,
+        revoked_keys,
+    })
 }

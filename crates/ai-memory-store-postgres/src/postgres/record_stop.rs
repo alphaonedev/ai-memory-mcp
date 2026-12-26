@@ -153,6 +153,30 @@ impl PostgresStore {
         self.gate_schema_live()
     }
 
+    /// Transaction-bound twin of [`Self::gate_record_stop`] (`DATA-P0-3` /
+    /// `#10830`): when the TTL refresh fires inside an already-open
+    /// transaction, re-reads `signed_events` on `&mut *conn` instead of
+    /// borrowing a second pooled connection (preventing `max_connections = 1`
+    /// self-deadlock).
+    pub(super) async fn gate_record_stop_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+    ) -> StoreResult<()> {
+        use std::sync::atomic::Ordering;
+        let now_ms = record_stop_refresh_now_ms();
+        let last = self.record_stop_refreshed_ms.load(Ordering::Acquire);
+        if now_ms.saturating_sub(last) >= RECORD_STOP_REFRESH_TTL_MS
+            && self
+                .record_stop_refreshed_ms
+                .compare_exchange(last, now_ms, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            self.seed_record_stop_on(&mut *conn).await;
+        }
+        ai_memory_sal::record_stop::gate_flag(&self.record_stop)?;
+        self.gate_schema_live()
+    }
+
     /// #3276 — TTL-bounded, single-flight durable re-check of the record-stop
     /// state for the write gate.
     ///
@@ -224,8 +248,16 @@ impl PostgresStore {
 
     /// #1955 R45 / #10646 G-02 — derive record-stop (+ read-freeze) state from pg `signed_events`.
     pub(super) async fn seed_record_stop(&self) {
+        self.apply_record_stop_probe(self.pg_read_record_stop_state().await);
+    }
+
+    async fn seed_record_stop_on(&self, conn: &mut sqlx::PgConnection) {
+        self.apply_record_stop_probe(Self::pg_read_record_stop_state_on(conn).await);
+    }
+
+    fn apply_record_stop_probe(&self, res: Result<Option<(String, bool)>, sqlx::Error>) {
         use ai_memory_sal::record_stop::{SCOPE_RECORD_AND_READ_PLANE, SCOPE_RECORD_PLANE};
-        match self.pg_read_record_stop_state().await {
+        match res {
             Ok(Some((who, freeze))) => {
                 let scope = if freeze {
                     SCOPE_RECORD_AND_READ_PLANE
@@ -245,6 +277,13 @@ impl PostgresStore {
     pub(super) async fn pg_read_record_stop_state(
         &self,
     ) -> Result<Option<(String, bool)>, sqlx::Error> {
+        let mut conn = self.pool.acquire().await?;
+        Self::pg_read_record_stop_state_on(&mut conn).await
+    }
+
+    async fn pg_read_record_stop_state_on(
+        conn: &mut sqlx::PgConnection,
+    ) -> Result<Option<(String, bool)>, sqlx::Error> {
         use ai_memory_security::signed_events::event_types::{
             SUBSTRATE_RECORD_RESUME, SUBSTRATE_RECORD_STOP, SUBSTRATE_RECORD_STOP_FREEZE_READS,
         };
@@ -256,7 +295,7 @@ impl PostgresStore {
         .bind(SUBSTRATE_RECORD_STOP)
         .bind(SUBSTRATE_RECORD_STOP_FREEZE_READS)
         .bind(SUBSTRATE_RECORD_RESUME)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *conn)
         .await?;
         Ok(match row {
             Some((et, who)) if et == SUBSTRATE_RECORD_STOP_FREEZE_READS => Some((who, true)),

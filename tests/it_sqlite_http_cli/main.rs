@@ -240,6 +240,8 @@ mod skills_read_error_8834;
 mod snapshot_nofollow_8950_cli;
 mod spawn_blocking_no_starvation_3745;
 mod spawn_gate_pins_10176;
+#[allow(clippy::too_many_lines)]
+mod swarm_rewind_http_cov_10832;
 #[cfg(feature = "sal")]
 mod tmp_leak_guard_6122;
 #[allow(clippy::doc_markdown, clippy::missing_panics_doc)]

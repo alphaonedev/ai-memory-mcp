@@ -88,11 +88,11 @@ pub(crate) const SQLSTATE_SERIALIZATION_FAILURE: &str = "40001";
 pub(crate) const TX_RETRYABLE_SQLSTATES: &[&str] =
     &[SQLSTATE_DEADLOCK_DETECTED, SQLSTATE_SERIALIZATION_FAILURE];
 
-/// Total attempts (the first try plus the retries). Three is the same shape
-/// as [`super::DDL_ARM_MAX_ATTEMPTS`]: a deadlock victim's peer commits in
-/// milliseconds, so if two further attempts both lose the race the
-/// contention is structural and the caller deserves the refusal now.
-pub(crate) const TX_RETRY_MAX_ATTEMPTS: u32 = 3;
+/// Total attempts (the first try plus the retries). Five absorbs transient
+/// `40P01`/`40001` deadlock victims even under concurrent advisory-lock
+/// escalation while keeping the retry budget strictly bounded (`DATA-P0-1`,
+/// `#10830`).
+pub(crate) const TX_RETRY_MAX_ATTEMPTS: u32 = 5;
 
 /// Base backoff (ms) before the FIRST retry; doubled per subsequent attempt
 /// and then jittered. Deliberately small — unlike the DDL arms (seconds,
@@ -170,7 +170,7 @@ pub(crate) fn backoff_delay_ms(attempt: u32, seed: u64) -> u64 {
 /// A fresh jitter seed. `OsRng` rather than a process-static counter so two
 /// daemons that boot together do not draw the same schedule (the
 /// `wake_sink::uds` reconnect-jitter precedent).
-fn jitter_seed() -> u64 {
+pub(crate) fn jitter_seed() -> u64 {
     use rand_core::RngCore as _;
     rand_core::OsRng.next_u64()
 }

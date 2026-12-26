@@ -27,6 +27,7 @@ use super::store_factory::resolve_configured_embedding_dim;
 pub(super) async fn dispatch_ops_command(
     cmd: Command,
     db_path: PathBuf,
+    db_was_explicit: bool,
     app_config: &AppConfig,
     audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
     j: bool,
@@ -196,17 +197,26 @@ pub(super) async fn dispatch_ops_command(
             // routed via dispatch::with_cli_output
             dispatch::with_cli_output(|out| cli::logs::run(a, app_config, out))
         }
-        Command::Audit(a) => {
+        Command::Audit(mut a) => {
+            if let cli::audit::AuditAction::VerifyRows(ref mut vr) = a.action {
+                vr.json |= j;
+            }
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
             let mut so = stdout;
             let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            // #3429 — hand the audit verbs the ONE resolved store path (the
-            // same `db_path` every other subcommand gets), never an
-            // `AppConfig` they would re-resolve with `effective_db(DEFAULT_DB)`
-            // (which silently discards a non-default `--db`/`AI_MEMORY_DB`).
-            match cli::audit::run(&db_path, a, app_config, &mut out)? {
+            // #3429 / #10830 — hand the audit verbs the ONE resolved store path
+            // plus `db_was_explicit` so `restore-attest` (`DR-P0-1`) and
+            // `audit verify-rows` (`S3-P0-4`) can refuse `--db` + `--store-url`
+            // / `AI_MEMORY_STORE_URL` conflicts.
+            match cli::audit::run_with_db_explicit(
+                &db_path,
+                db_was_explicit,
+                a,
+                app_config,
+                &mut out,
+            )? {
                 0 => Ok(()),
                 code => std::process::exit(code),
             }

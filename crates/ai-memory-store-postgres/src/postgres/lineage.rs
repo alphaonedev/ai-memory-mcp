@@ -18,7 +18,7 @@
 
 use super::{
     AGE_COL_PATH_EDGES, Agtype, CTX_BEGIN_AGE_TX, CTX_COMMIT_AGE_TX, CTX_SET_SEARCH_PATH,
-    KgBackend, PostgresStore, READ_DEPTH, READ_PATH_EDGES, READ_RELATION, READ_RELATION_COL,
+    KgBackend, PostgresStore, READ_PATH_EDGES, READ_RELATION, READ_RELATION_COL,
     SQL_SET_AGE_SEARCH_PATH, StoreError, StoreResult, age_cell_text_required,
     age_decode_entity_list, age_last_edge_relation, age_params_jsonb, is_age_runtime_failure,
     load_age_tolerated, strip_agtype_quotes, to_store_err, warn_age_fallback,
@@ -49,74 +49,94 @@ impl PostgresStore {
         ancestors: bool,
     ) -> StoreResult<Vec<ai_memory_core::models::LineageNode>> {
         validate_lineage_depth(max_depth)?;
-        let depth_cap = i32::try_from(max_depth).unwrap_or(i32::MAX);
         let p_in_list = lineage_relation_in_list();
         let (anchor_col, node_col, edge_cid_col) = if ancestors {
             ("source_id", "target_id", "target_cid")
         } else {
             ("target_id", "source_id", "source_cid")
         };
-        // Diamond-shaped provenance can reach one node through several
-        // paths; DISTINCT ON keeps the shortest-hop row per node so the
-        // wire shape matches the sqlite MIN(depth) GROUP BY.
+
+        // #10830 (STD2-P0-2) — bounded O(V + E) level-by-level BFS replacing
+        // the exponential `UNION ALL` recursive CTE (exact parity with SQLite
+        // `lineage_traverse`). Caps total discovered nodes at
+        // `LINEAGE_MAX_NODES` (failing closed with `TraversalBudgetExceeded`)
+        // and preserves `#3614` quarantined-node pass-through.
+        let quarantined_slug = ai_memory_core::models::LifecycleState::Quarantined.as_str();
+        let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+        visited.insert(root_id.to_string());
+        let mut frontier: Vec<String> = vec![root_id.to_string()];
+        let mut nodes: Vec<ai_memory_core::models::LineageNode> = Vec::new();
+        let step_limit =
+            i64::try_from(ai_memory_core::models::vocab::LINEAGE_MAX_NODES.saturating_add(2))
+                .unwrap_or(i64::MAX);
         let sql = format!(
-            "SELECT node_id, cid, relation, depth FROM (
-                SELECT DISTINCT ON (t.node_id)
-                       t.node_id, COALESCE(t.edge_cid, m.cid) AS cid,
-                       t.relation, t.depth
-                FROM (
-                    WITH RECURSIVE lineage(node_id, relation, edge_cid, depth, path) AS (
-                        SELECT ml.{node_col}, ml.relation, ml.{edge_cid_col}, 1,
-                               ARRAY[ml.{anchor_col}, ml.{node_col}]::TEXT[]
-                        FROM memory_links ml
-                        WHERE ml.{anchor_col} = $1 AND ml.relation IN ({p_in_list})
-                        UNION ALL
-                        SELECT ml.{node_col}, ml.relation, ml.{edge_cid_col}, t.depth + 1,
-                               t.path || ml.{node_col}
-                        FROM memory_links ml
-                        JOIN lineage t ON ml.{anchor_col} = t.node_id
-                        WHERE t.depth < $2 AND ml.relation IN ({p_in_list})
-                          AND NOT (ml.{node_col} = ANY(t.path))
-                    )
-                    SELECT node_id, relation, edge_cid, depth FROM lineage
-                ) t
-                LEFT JOIN memories m ON m.id = t.node_id
-                WHERE 1 = 1 {quarantine_hidden}
-                ORDER BY t.node_id, t.depth ASC
-            ) q
-            ORDER BY depth ASC, node_id ASC",
-            // #3614 (transitive arm) — same clause as the sqlite walk and the
-            // direct lister: a quarantined node never renders.
-            quarantine_hidden = ai_memory_core::models::quarantine_hidden_clause("m"),
+            "SELECT ml.{node_col} AS node_id, \
+                    COALESCE(ml.{edge_cid_col}, m.cid) AS cid, \
+                    ml.relation AS relation, \
+                    COALESCE(m.lifecycle_state, '') AS lifecycle_state \
+             FROM memory_links ml \
+             LEFT JOIN memories m ON m.id = ml.{node_col} \
+             WHERE ml.{anchor_col} = ANY($1::text[]) AND ml.relation IN ({p_in_list}) \
+             ORDER BY ml.{node_col} COLLATE \"C\" ASC, ml.relation COLLATE \"C\" ASC \
+             LIMIT $2"
         );
 
-        let rows = sqlx::query(&sql)
-            .bind(root_id)
-            .bind(depth_cap)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| to_store_err("cte lineage", e))?;
-
-        rows.iter()
-            .map(|r| {
+        for depth in 1..=max_depth {
+            if frontier.is_empty() {
+                break;
+            }
+            let rows = sqlx::query(&sql)
+                .bind(&frontier)
+                .bind(step_limit)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| to_store_err("bfs lineage", e))?;
+            if rows.len() > ai_memory_core::models::vocab::LINEAGE_MAX_NODES.saturating_add(1) {
+                return Err(StoreError::TraversalBudgetExceeded {
+                    detail: ai_memory_core::models::sal_pure::find_paths_budget_exceeded_message(),
+                });
+            }
+            let mut next_frontier: Vec<String> = Vec::new();
+            for r in &rows {
                 use sqlx::Row;
-                let depth_i: i32 = r
-                    .try_get::<i32, _>("depth")
-                    .map_err(|e| to_store_err(READ_DEPTH, e))?;
-                Ok(ai_memory_core::models::LineageNode {
-                    id: r
-                        .try_get::<String, _>("node_id")
-                        .map_err(|e| to_store_err("read node_id", e))?,
-                    cid: r
-                        .try_get::<Option<String>, _>("cid")
-                        .map_err(|e| to_store_err("read cid", e))?,
-                    relation: r
-                        .try_get::<String, _>(READ_RELATION_COL)
-                        .map_err(|e| to_store_err(READ_RELATION, e))?,
-                    depth: usize::try_from(depth_i).unwrap_or(0),
-                })
-            })
-            .collect()
+                let node_id: String = r
+                    .try_get::<String, _>("node_id")
+                    .map_err(|e| to_store_err("read node_id", e))?;
+                if !visited.insert(node_id.clone()) {
+                    continue;
+                }
+                if visited.len().saturating_sub(1)
+                    > ai_memory_core::models::vocab::LINEAGE_MAX_NODES
+                {
+                    return Err(StoreError::TraversalBudgetExceeded {
+                        detail:
+                            ai_memory_core::models::sal_pure::find_paths_budget_exceeded_message(),
+                    });
+                }
+                let cid: Option<String> = r
+                    .try_get::<Option<String>, _>("cid")
+                    .map_err(|e| to_store_err("read cid", e))?;
+                let relation: String = r
+                    .try_get::<String, _>(READ_RELATION_COL)
+                    .map_err(|e| to_store_err(READ_RELATION, e))?;
+                let lifecycle_state: String = r
+                    .try_get::<String, _>(ai_memory_core::models::field_names::LIFECYCLE_STATE)
+                    .map_err(|e| to_store_err("read lifecycle_state", e))?;
+                next_frontier.push(node_id.clone());
+                if lifecycle_state != quarantined_slug {
+                    nodes.push(ai_memory_core::models::LineageNode {
+                        id: node_id,
+                        cid,
+                        relation,
+                        depth,
+                    });
+                }
+            }
+            frontier = next_frontier;
+        }
+
+        nodes.sort_by(|a, b| a.depth.cmp(&b.depth).then_with(|| a.id.cmp(&b.id)));
+        Ok(nodes)
     }
 
     /// #3041 pg-twin — would adding the lineage edge `source_id` ->
@@ -149,49 +169,88 @@ impl PostgresStore {
         source_id: &str,
         target_id: &str,
     ) -> bool {
+        let Ok(mut conn) = self.pool.acquire().await else {
+            tracing::warn!(
+                "lineage cycle-check acquire failed; refusing edge {source_id} -> {target_id}"
+            );
+            return true;
+        };
+        Self::lineage_would_close_cycle_pg_on(&mut conn, source_id, target_id).await
+    }
+
+    /// Transaction-bound twin of [`Self::lineage_would_close_cycle_pg`]
+    /// (`DATA-P0-3` / `#10830`): runs the cycle walk on the caller's held
+    /// connection `&mut *conn` so `validate_link_pre_create_pg` never borrows
+    /// a second connection from `self.pool` while holding a transaction.
+    pub(super) async fn lineage_would_close_cycle_pg_on(
+        conn: &mut sqlx::PgConnection,
+        source_id: &str,
+        target_id: &str,
+    ) -> bool {
         let p_in_list = lineage_relation_in_list();
         let ceiling = ai_memory_core::models::vocab::LINEAGE_CYCLE_CHECK_MAX_DEPTH;
-        let ceiling_i32 = i32::try_from(ceiling).unwrap_or(i32::MAX);
-        // Lean id-only twin of `lineage_cte` (ancestors direction: anchor =
-        // source_id, node = target_id). Same per-hop P filter and same
-        // `= ANY(path)` visited-set guard; aggregates to (found, max_depth).
+        // #10830 (STD2-P0-2) — bounded O(V + E) level-by-level BFS replacing
+        // the exponential `UNION ALL` recursive CTE (exact parity with SQLite
+        // `lineage_ancestor_reachable`). Fails CLOSED on hit, depth truncation,
+        // `LINEAGE_MAX_NODES` budget overflow, or sqlx error.
+        let step_limit =
+            i64::try_from(ai_memory_core::models::vocab::LINEAGE_MAX_NODES.saturating_add(2))
+                .unwrap_or(i64::MAX);
         let sql = format!(
-            "WITH RECURSIVE walk(node_id, depth, path) AS (
-                 SELECT ml.target_id, 1, ARRAY[ml.source_id, ml.target_id]::TEXT[]
-                 FROM memory_links ml
-                 WHERE ml.source_id = $1 AND ml.relation IN ({p_in_list})
-               UNION ALL
-                 SELECT ml.target_id, w.depth + 1, w.path || ml.target_id
-                 FROM memory_links ml
-                 JOIN walk w ON ml.source_id = w.node_id
-                 WHERE w.depth < $2 AND ml.relation IN ({p_in_list})
-                   AND NOT (ml.target_id = ANY(w.path))
-             )
-             SELECT COALESCE(bool_or(node_id = $3), false) AS found,
-                    COALESCE(max(depth), 0) AS max_depth
-             FROM walk"
+            "SELECT DISTINCT ml.target_id \
+             FROM memory_links ml \
+             WHERE ml.source_id = ANY($1::text[]) AND ml.relation IN ({p_in_list}) \
+             LIMIT $2"
         );
-        match sqlx::query_as::<_, (bool, i32)>(&sql)
-            .bind(target_id)
-            .bind(ceiling_i32)
-            .bind(source_id)
-            .fetch_one(&self.pool)
-            .await
-        {
-            // Refuse on a hit OR on truncation: the CTE caps `depth < $2`, so
-            // a reached depth == the ceiling means the walk may have stopped
-            // short of a deeper `source` — treat as a positive (fail CLOSED).
-            Ok((found, max_depth)) => found || max_depth >= ceiling_i32,
-            Err(e) => {
-                // Fail CLOSED — a traversal error must never let a
-                // cycle-forming edge through (the #3041 pg fail-open class).
-                tracing::warn!(
-                    "lineage cycle-check walk failed; refusing edge \
-                     {source_id} -> {target_id}: {e}"
-                );
-                true
+        let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+        visited.insert(target_id.to_string());
+        let mut frontier: Vec<String> = vec![target_id.to_string()];
+
+        for depth in 1..=ceiling {
+            if frontier.is_empty() {
+                return false;
             }
+            let targets: Vec<String> = match sqlx::query_scalar(&sql)
+                .bind(&frontier)
+                .bind(step_limit)
+                .fetch_all(&mut *conn)
+                .await
+            {
+                Ok(rows) => rows,
+                Err(e) => {
+                    tracing::warn!(
+                        "lineage cycle-check walk failed; refusing edge \
+                         {source_id} -> {target_id}: {e}"
+                    );
+                    return true;
+                }
+            };
+            let hit_limit =
+                targets.len() > ai_memory_core::models::vocab::LINEAGE_MAX_NODES.saturating_add(1);
+            let mut next_frontier: Vec<String> = Vec::new();
+            for next_id in targets {
+                if next_id == source_id {
+                    return true;
+                }
+                if visited.insert(next_id.clone()) {
+                    if visited.len() > ai_memory_core::models::vocab::LINEAGE_MAX_NODES {
+                        return true;
+                    }
+                    next_frontier.push(next_id);
+                }
+            }
+            if hit_limit {
+                return true;
+            }
+            if next_frontier.is_empty() {
+                return false;
+            }
+            if depth >= ceiling {
+                return true;
+            }
+            frontier = next_frontier;
         }
+        false
     }
 
     /// v0.9.0 G13-mem (#1859) — Cypher (Apache AGE) lineage walk over the

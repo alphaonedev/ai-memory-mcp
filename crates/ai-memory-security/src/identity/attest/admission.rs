@@ -199,19 +199,11 @@ pub async fn admit_attested_write_async<S: AsyncAttestedWriteLedger + ?Sized>(
 // #3420 — attestation reconciliation across an UPDATE
 // ---------------------------------------------------------------------------
 
-/// #3420 — the exact field set the signed [`SignableWrite`] envelope commits
-/// to, captured BEFORE and AFTER an update so a funnel can decide whether a
-/// carried `write_signature` can still be re-derived from the row it now
-/// describes.
-///
-/// The envelope commits to
-/// `agent_id + namespace + title + kind + created_at + sha256(content)`
-/// (see [`sign_memory_write`] / [`resolve_write_attest_level`]);
-/// `content` is compared verbatim here rather than by digest because equal
-/// bytes trivially imply an equal digest and an unequal one is what matters.
-/// Every update funnel supplies both snapshots so no site can silently forget
-/// a field the envelope covers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// #3420 / S3-P0-3 (#10830) — the exact field set the signed `SignableWrite`
+/// v2 envelope commits to, captured BEFORE and AFTER an update so every update
+/// funnel invalidates any carried `write_signature` when ANY security-critical
+/// attribute is mutated without re-signing.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedEnvelopeFields<'a> {
     /// `metadata.agent_id` — the row's immutable author.
     pub agent_id: &'a str,
@@ -225,6 +217,91 @@ pub struct SignedEnvelopeFields<'a> {
     pub created_at: &'a str,
     /// The row's persisted content bytes.
     pub content: &'a str,
+    /// S3-P0-3: `metadata.scope`.
+    pub scope: Option<&'a str>,
+    /// S3-P0-3: [`crate::models::Tier::as_str`].
+    pub tier: &'a str,
+    /// S3-P0-3: priority.
+    pub priority: i32,
+    /// S3-P0-3: canonical IEEE-754 confidence bits.
+    pub confidence_bits: u64,
+    /// S3-P0-3: tag list.
+    pub tags: &'a [String],
+    /// S3-P0-3: SHA-256 of canonical user metadata (including `scope`).
+    pub user_metadata_sha256: [u8; 32],
+    /// S3-P0-3: canonical expiry timestamp (including `Short`/`Mid` default TTL).
+    pub expires_at: Option<std::borrow::Cow<'a, str>>,
+    /// S3-P0-3: source URI.
+    pub source_uri: Option<&'a str>,
+    /// S3-P0-3: canonical temporal validity start.
+    pub valid_from: Option<std::borrow::Cow<'a, str>>,
+    /// S3-P0-3: canonical temporal validity end.
+    pub valid_until: Option<std::borrow::Cow<'a, str>>,
+    /// S3-P0-3: [`crate::models::LifecycleState::as_str`].
+    pub lifecycle_state: &'a str,
+}
+
+impl<'a> SignedEnvelopeFields<'a> {
+    /// Capture every covered security-critical attribute from a [`crate::models::Memory`],
+    /// using the same canonical `effective_expires_at` / `valid_from` / `valid_until`
+    /// rendering that `sign_memory_write` signs over.
+    #[must_use]
+    pub fn from_memory(mem: &'a crate::models::Memory, agent_id: &'a str) -> Self {
+        let effective_exp = mem.effective_expires_at();
+        Self {
+            agent_id,
+            namespace: &mem.namespace,
+            title: &mem.title,
+            kind: mem.memory_kind.as_str(),
+            created_at: &mem.created_at,
+            content: &mem.content,
+            scope: mem
+                .metadata
+                .get("scope")
+                .and_then(serde_json::Value::as_str),
+            tier: mem.tier.as_str(),
+            priority: mem.priority,
+            confidence_bits: crate::identity::sign::canonical_confidence_bits(mem.confidence),
+            tags: &mem.tags,
+            user_metadata_sha256: crate::identity::sign::canonical_user_metadata_sha256(
+                &mem.metadata,
+            ),
+            expires_at: crate::validate::canonical_valid_time_opt(effective_exp.as_deref())
+                .map(std::borrow::Cow::Owned),
+            source_uri: mem.source_uri.as_deref(),
+            valid_from: crate::validate::canonical_valid_time_opt(mem.valid_from.as_deref())
+                .map(std::borrow::Cow::Owned),
+            valid_until: crate::validate::canonical_valid_time_opt(mem.valid_until.as_deref())
+                .map(std::borrow::Cow::Owned),
+            lifecycle_state: mem.lifecycle_state.as_str(),
+        }
+    }
+
+    /// Compare two envelopes with canonical temporal normalization on
+    /// `expires_at`, `valid_from`, and `valid_until`.
+    #[must_use]
+    pub fn equals_canonical(&self, other: &Self) -> bool {
+        self.agent_id == other.agent_id
+            && self.namespace == other.namespace
+            && self.title == other.title
+            && self.kind == other.kind
+            && self.created_at == other.created_at
+            && self.content == other.content
+            && self.scope == other.scope
+            && self.tier == other.tier
+            && self.priority == other.priority
+            && self.confidence_bits == other.confidence_bits
+            && self.tags == other.tags
+            && self.user_metadata_sha256 == other.user_metadata_sha256
+            && self.source_uri == other.source_uri
+            && self.lifecycle_state == other.lifecycle_state
+            && crate::validate::canonical_valid_time_opt(self.expires_at.as_deref())
+                == crate::validate::canonical_valid_time_opt(other.expires_at.as_deref())
+            && crate::validate::canonical_valid_time_opt(self.valid_from.as_deref())
+                == crate::validate::canonical_valid_time_opt(other.valid_from.as_deref())
+            && crate::validate::canonical_valid_time_opt(self.valid_until.as_deref())
+                == crate::validate::canonical_valid_time_opt(other.valid_until.as_deref())
+    }
 }
 
 /// #3420 — the attestation an updated row is ENTITLED to carry.
@@ -318,7 +395,7 @@ pub fn entitled_update_attestation(
         .get(crate::models::field_names::WRITE_SIGNATURE)
         .and_then(serde_json::Value::as_str)
         .map(ToString::to_string);
-    if before == after {
+    if before.equals_canonical(&after) {
         return EntitledAttestation {
             attest_level: stored_level,
             write_signature: stored_sig,

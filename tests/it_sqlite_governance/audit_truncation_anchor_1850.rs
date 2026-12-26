@@ -34,8 +34,8 @@ use std::sync::{Mutex, OnceLock};
 
 use ai_memory::governance::audit as forensic;
 use ai_memory::signed_events::{
-    HeadHashCheck, SignedEvent, TruncationCheck, append_signed_event, canonical_chain_bytes,
-    payload_hash, verify_audit_trail,
+    HeadHashCheck, SignedEvent, TruncationCheck, append_signed_event, payload_hash,
+    verify_audit_trail,
 };
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
@@ -313,7 +313,7 @@ fn anchor_real_head(conn: &Connection) -> i64 {
     let (seq, hash_hex) = conn
         .query_row(
             "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                    timestamp, sequence, cause_hash \
+                    timestamp, sequence, cause_hash, prev_hash \
              FROM signed_events ORDER BY sequence DESC LIMIT 1",
             [],
             |row| {
@@ -327,10 +327,10 @@ fn anchor_real_head(conn: &Connection) -> i64 {
                     timestamp: row.get(6)?,
                     sequence: row.get(7)?,
                     cause_hash: row.get::<_, Option<Vec<u8>>>(8)?,
-                    prev_hash: Vec::new(),
+                    prev_hash: row.get::<_, Vec<u8>>(9)?,
                 };
                 let mut h = Sha256::new();
-                h.update(canonical_chain_bytes(&ev));
+                h.update(ai_memory::signed_events::canonical_chain_bytes_v2(&ev));
                 Ok((ev.sequence, hex::encode(h.finalize())))
             },
         )
@@ -445,7 +445,7 @@ fn relink_prev_hash(conn: &Connection, seq: i64) {
     let prev_hash: Vec<u8> = conn
         .query_row(
             "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                    timestamp, sequence, cause_hash \
+                    timestamp, sequence, cause_hash, prev_hash \
              FROM signed_events WHERE sequence = ?1",
             params![seq - 1],
             |row| {
@@ -459,10 +459,10 @@ fn relink_prev_hash(conn: &Connection, seq: i64) {
                     timestamp: row.get(6)?,
                     sequence: row.get(7)?,
                     cause_hash: row.get::<_, Option<Vec<u8>>>(8)?,
-                    prev_hash: Vec::new(),
+                    prev_hash: row.get::<_, Vec<u8>>(9)?,
                 };
                 let mut h = Sha256::new();
-                h.update(canonical_chain_bytes(&ev));
+                h.update(ai_memory::signed_events::canonical_chain_bytes_v2(&ev));
                 Ok(h.finalize().to_vec())
             },
         )
@@ -510,13 +510,16 @@ fn same_length_rewrite_below_head_after_appends_is_head_hash_mismatch() {
     assert!(base.is_clean(), "base={base:?}");
 
     // SAME-LENGTH whole-suffix rewrite spanning row W: flip the anchored row's
-    // payload in place, then relink the next row so the chain walk stays intact.
+    // payload in place, then relink every subsequent row (S3-P0-1 v2 chain is
+    // transitive, so rewriting row W invalidates every downstream prev_hash).
     conn.execute(
         "UPDATE signed_events SET payload_hash = ?1 WHERE sequence = ?2",
         params![vec![0xABu8; 32], anchored],
     )
     .expect("rewrite anchored row payload in place");
-    relink_prev_hash(&conn, anchored + 1);
+    for seq in (anchored + 1)..=8 {
+        relink_prev_hash(&conn, seq);
+    }
 
     let report = verify_audit_trail(&conn, None, None).expect("verify rewritten");
     assert!(

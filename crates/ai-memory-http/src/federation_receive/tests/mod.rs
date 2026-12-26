@@ -5,6 +5,7 @@ mod attribution_tests;
 mod helpers;
 
 use super::attestation::*;
+use crate::federation::peer_attestation::PeerAttestationConfig;
 use crate::identity::{attest, keypair};
 use crate::models::Memory;
 use helpers::{
@@ -72,6 +73,7 @@ fn fast_old_key_signature_is_rechecked_across_rotation_skew_3464() {
             Some(author),
             Some(&crate::storage::AttestationPubkeyAt {
                 candidate_pubkeys_b64: authoritative,
+                revoked_pubkeys_b64: Vec::new(),
                 history_exists: true,
             }),
             false,
@@ -288,6 +290,7 @@ fn historical_registry_miss_never_falls_back_to_current_keydir_3464() {
     let history_miss = historical_author_key_or_warn(
         Ok::<_, &str>(crate::storage::AttestationPubkeyAt {
             candidate_pubkeys_b64: Vec::new(),
+            revoked_pubkeys_b64: Vec::new(),
             history_exists: true,
         }),
         author,
@@ -302,6 +305,7 @@ fn historical_registry_miss_never_falls_back_to_current_keydir_3464() {
     let legacy = historical_author_key_or_warn(
         Ok::<_, &str>(crate::storage::AttestationPubkeyAt {
             candidate_pubkeys_b64: Vec::new(),
+            revoked_pubkeys_b64: Vec::new(),
             history_exists: false,
         }),
         author,
@@ -333,9 +337,12 @@ fn pull_attestation_valid_sig_upgrades_and_applies_2715() {
     put_write_sig(&mut mem, &sig);
     let author_key = resolve_author_bound_key(None, author);
 
+    let zero = PeerAttestationConfig::default();
     assert!(
         attest_inbound_pull_memory(
             &mut mem,
+            "peer-pull-2715",
+            &zero,
             legacy_attestation_resolution(author_key.as_deref()).as_ref(),
         ),
         "a validly-signed pulled row must be applied"
@@ -351,9 +358,12 @@ fn pull_and_catchup_strip_registration_key_before_attestation_3464() {
     let author = "ai:registration-author";
     let kp = keypair::generate(author).expect("keypair");
     let mut mem = signed_registration(author, &kp, true);
+    let zero = PeerAttestationConfig::default();
     assert!(
         sanitize_and_attest_inbound_pull_memory(
             &mut mem,
+            author,
+            &zero,
             legacy_attestation_resolution(Some(&pk_b64(&kp))).as_ref(),
         ),
         "the stale signature is removed before verification, so pull safely downgrades"
@@ -394,9 +404,10 @@ fn pull_unsigned_and_malformed_rows_skip_history_resolution_3464() {
             .is_none(),
         "an unsigned row must not parse its timestamp through key history"
     );
+    let zero = PeerAttestationConfig::default();
     assert!(
-        attest_inbound_pull_memory(&mut unsigned, None),
-        "the unsigned federation row keeps its established claimed disposition"
+        attest_inbound_pull_memory(&mut unsigned, author, &zero, None),
+        "the self-authored unsigned federation row keeps its established claimed disposition"
     );
 
     let mut malformed = wsig_mem(author);
@@ -416,7 +427,7 @@ fn pull_unsigned_and_malformed_rows_skip_history_resolution_3464() {
         "a malformed signature must be refused without a history/timestamp lookup"
     );
     assert!(
-        !attest_inbound_pull_memory(&mut malformed, None),
+        !attest_inbound_pull_memory(&mut malformed, "peer-pull-3464", &zero, None),
         "a presented malformed signature is refused per row, never downgraded"
     );
 }
@@ -455,8 +466,11 @@ fn clean_signed_registration_still_attests_after_sanitization_3464() {
     let author = "ai:registration-author-clean";
     let kp = keypair::generate(author).expect("keypair");
     let mut mem = signed_registration(author, &kp, false);
+    let zero = PeerAttestationConfig::default();
     assert!(sanitize_and_attest_inbound_pull_memory(
         &mut mem,
+        "peer-pull-3464",
+        &zero,
         legacy_attestation_resolution(Some(&pk_b64(&kp))).as_ref()
     ));
     assert!(row_is_agent_attested(&mem));
@@ -481,9 +495,12 @@ fn pull_attestation_forged_sig_refused_2715() {
     put_write_sig(&mut mem, &sig);
     let author_key = resolve_author_bound_key(None, author);
 
+    let zero = PeerAttestationConfig::default();
     assert!(
         !attest_inbound_pull_memory(
             &mut mem,
+            "peer-pull-2715",
+            &zero,
             legacy_attestation_resolution(author_key.as_deref()).as_ref(),
         ),
         "a forged write_signature on the pull path must be REFUSED (skip the row)"
@@ -510,12 +527,28 @@ fn pull_attestation_unsigned_lands_claimed_2715() {
     );
     let author_key = resolve_author_bound_key(None, author);
 
+    let zero = PeerAttestationConfig::default();
+    // Third-party unsigned row is refused under strict require_write_sig=true (#10830 SEC-P0-3).
     assert!(
-        attest_inbound_pull_memory(
+        !attest_inbound_pull_memory_with_policy(
             &mut mem,
+            "peer-relay-2715",
+            &zero,
             legacy_attestation_resolution(author_key.as_deref()).as_ref(),
+            true,
         ),
-        "an unsigned pulled row is accepted (flagged claimed), never dropped"
+        "SEC-P0-3: unsigned third-party pulled row must be refused when require_write_sig=true"
+    );
+    // Under permissive opt-out (require_write_sig=false), it lands claimed and overrides self-assertion.
+    assert!(
+        attest_inbound_pull_memory_with_policy(
+            &mut mem,
+            "peer-relay-2715",
+            &zero,
+            legacy_attestation_resolution(author_key.as_deref()).as_ref(),
+            false,
+        ),
+        "an unsigned pulled row under require_write_sig=false is accepted (flagged claimed)"
     );
     assert_eq!(
         mem.metadata["attest_level"], "claimed",
@@ -538,12 +571,13 @@ fn pull_attestation_no_author_applies_unchanged_2715() {
         metadata: serde_json::json!({}),
         ..Memory::default()
     };
+    let zero = PeerAttestationConfig::default();
     assert!(
-        !attest_inbound_pull_memory_with_policy(&mut mem, None, true),
+        !attest_inbound_pull_memory_with_policy(&mut mem, "peer-pull-2715", &zero, None, true),
         "#10646 G-04: author-less pulled row must be refused when require_write_sig=true"
     );
     assert!(
-        attest_inbound_pull_memory_with_policy(&mut mem, None, false),
+        attest_inbound_pull_memory_with_policy(&mut mem, "peer-pull-2715", &zero, None, false),
         "staged rollout (require_write_sig=false) accepts author-less row for quarantine gate"
     );
 }
@@ -562,12 +596,13 @@ fn pull_attestation_no_author_strips_self_asserted_agent_attested_b4() {
         metadata: serde_json::json!({ "attest_level": "agent_attested" }),
         ..Memory::default()
     };
+    let zero = PeerAttestationConfig::default();
     assert!(
-        !attest_inbound_pull_memory_with_policy(&mut mem, None, true),
+        !attest_inbound_pull_memory_with_policy(&mut mem, "peer-pull-b4", &zero, None, true),
         "#10646 G-04: author-less row refused under strict write-sig"
     );
     assert!(
-        attest_inbound_pull_memory_with_policy(&mut mem, None, false),
+        attest_inbound_pull_memory_with_policy(&mut mem, "peer-pull-b4", &zero, None, false),
         "staged rollout applies author-less row"
     );
     assert_eq!(
@@ -606,8 +641,9 @@ fn pull_attestation_no_author_receive_redacts_credential_under_b64_b4() {
         }),
         ..Memory::default()
     };
+    let zero = PeerAttestationConfig::default();
     assert!(
-        attest_inbound_pull_memory_with_policy(&mut mem, None, false),
+        attest_inbound_pull_memory_with_policy(&mut mem, "peer-pull-b4", &zero, None, false),
         "staged rollout author-less credential row is redacted before apply"
     );
     assert_eq!(

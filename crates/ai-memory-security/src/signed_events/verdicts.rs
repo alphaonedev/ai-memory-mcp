@@ -318,6 +318,35 @@ pub fn compute_head_hash_verdict(
     }
 }
 
+/// S3-P0-1 (#10830) — version-aware [`HeadHashCheck`] verdict supporting both
+/// transitive v2 anchors (`canonical_chain_bytes_v2` /
+/// `canonical_revision_chain_bytes_v2`) and pre-upgrade legacy v1 anchors.
+///
+/// Because v2 and v1 are domain-separated SHA-256 preimages, a v2 anchor can
+/// never collide with a v1 recompute: tampering any interior row below a
+/// v2-anchored row changes the row's `prev_hash`, causing BOTH `recomputed_v2`
+/// and `recomputed_v1` to mismatch the v2 anchor (`Mismatch`). Meanwhile a
+/// pre-upgrade v1 anchor over an untampered row still matches `recomputed_v1`.
+#[must_use]
+pub fn compute_head_hash_verdict_v2(
+    anchored_hash: Option<&str>,
+    recomputed_v2: Option<&str>,
+    recomputed_v1: Option<&str>,
+    chain: &str,
+) -> HeadHashCheck {
+    let Some(anchored) = anchored_hash else {
+        return HeadHashCheck::Unknown;
+    };
+    let (Some(v2), Some(v1)) = (recomputed_v2, recomputed_v1) else {
+        return HeadHashCheck::Unknown;
+    };
+    if anchored.eq_ignore_ascii_case(v2) || anchored.eq_ignore_ascii_case(v1) {
+        HeadHashCheck::NotDetected
+    } else {
+        compute_head_hash_verdict(Some(anchored), Some(v2), chain)
+    }
+}
+
 /// v1.0.0 #1873 — fold the per-anchor [`HeadHashCheck`] verdicts (the #1850
 /// forensic watermark + the #1822 dual-chain witness, each for the chains it
 /// anchors) into the single `AuditTrailReport.head_hash` verdict. Precedence:

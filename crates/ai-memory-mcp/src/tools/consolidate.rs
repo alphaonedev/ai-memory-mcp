@@ -206,6 +206,19 @@ pub(super) fn handle_consolidate(
             consolidate_quota_op,
         )
     {
+        if crate::identity::session_signer::covers(&consolidator_agent_id)
+            && matches!(
+                &e,
+                crate::quotas::QuotaCheckError::Sql(sql_err)
+                    if format!("{sql_err:#}")
+                        .contains(crate::storage::row_attest::sqlite::REFUSE_KEY_MISMATCH)
+            )
+        {
+            return Err(format!(
+                "{}: bound session key mismatch or revoked",
+                crate::identity::session_signer::SEAL_REFUSAL_PREFIX
+            ));
+        }
         return Err(crate::error_text::mcp_foreign_err("handle_consolidate", e));
     }
     // #2121 — `memory_consolidate` is a TENANT-facing authoring write (the
@@ -418,3 +431,7 @@ mod handler_tests;
 #[cfg(test)]
 #[path = "consolidate/admission_and_index_tests.rs"]
 mod admission_and_index_tests;
+
+#[cfg(test)]
+#[path = "consolidate/cov_edge_paths_10832.rs"]
+mod cov_edge_paths_10832;

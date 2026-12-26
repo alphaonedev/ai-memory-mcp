@@ -247,6 +247,31 @@ pub fn update_with_archive_on_supersede(
                 serde_json::Value::String(existing.id.clone()),
             );
         }
+        // #10830 (`STD2-NHI-P0-1`) — a superseding row carrying changed title
+        // or content cannot inherit the archived row's prior corroboration; a
+        // metadata-only supersede preserves the locked row's corroboration and
+        // never adopts caller-forged `corroboration` or `loader_observed`.
+        if new_title != existing.title || new_content != existing.content {
+            let new_sha = crate::corroboration::corroboration_content_sha256(
+                &new_title,
+                &new_content,
+                existing.valid_from.as_deref(),
+                existing.valid_until.as_deref(),
+            );
+            crate::corroboration::reset_corroboration_metadata_for_mutation(
+                &existing.metadata,
+                &mut new_metadata,
+                crate::corroboration::active_corroboration_config(),
+                new_sha,
+                Some(1),
+            );
+        } else {
+            crate::corroboration::preserve_corroboration_metadata(
+                &existing.metadata,
+                &mut new_metadata,
+            );
+        }
+        crate::identity::downgrade_loader_attest_on_caller_mutation(&mut new_metadata);
         // #3420 — the SUPERSEDING row is a FRESH row: new id and, below, a fresh
         // `created_at` (= `now`). `created_at` is inside the signed
         // `SignableWrite` envelope, so a carried `write_signature` can NEVER
@@ -258,14 +283,10 @@ pub fn update_with_archive_on_supersede(
             let existing_agent_id = metadata_agent_id_slot(&existing.metadata).unwrap_or("");
             let entitled = crate::identity::attest::entitled_update_attestation(
                 &existing.metadata,
-                crate::identity::attest::SignedEnvelopeFields {
-                    agent_id: existing_agent_id,
-                    namespace: &existing.namespace,
-                    title: &existing.title,
-                    kind: existing.memory_kind.as_str(),
-                    created_at: &existing.created_at,
-                    content: &existing.content,
-                },
+                crate::identity::attest::SignedEnvelopeFields::from_memory(
+                    &existing,
+                    existing_agent_id,
+                ),
                 crate::identity::attest::SignedEnvelopeFields {
                     agent_id: existing_agent_id,
                     namespace: &new_namespace,
@@ -273,6 +294,29 @@ pub fn update_with_archive_on_supersede(
                     kind: existing.memory_kind.as_str(),
                     created_at: &now,
                     content: &new_content,
+                    scope: new_metadata
+                        .get("scope")
+                        .and_then(serde_json::Value::as_str),
+                    tier: new_tier.as_str(),
+                    priority: new_priority,
+                    confidence_bits: crate::identity::sign::canonical_confidence_bits(
+                        new_confidence,
+                    ),
+                    tags: &new_tags,
+                    user_metadata_sha256: crate::identity::sign::canonical_user_metadata_sha256(
+                        &new_metadata,
+                    ),
+                    expires_at: new_expires.as_deref().map(std::borrow::Cow::Borrowed),
+                    source_uri: new_source_uri.as_deref(),
+                    valid_from: existing
+                        .valid_from
+                        .as_deref()
+                        .map(std::borrow::Cow::Borrowed),
+                    valid_until: existing
+                        .valid_until
+                        .as_deref()
+                        .map(std::borrow::Cow::Borrowed),
+                    lifecycle_state: existing.lifecycle_state.as_str(),
                 },
             );
             if let Some(reconciled) =

@@ -27,8 +27,20 @@ impl PostgresStore {
     ) -> StoreResult<ai_memory_security::signed_events::AuditTrailReport> {
         use ai_memory_security::signed_events::{
             SignedEvent, TruncationCheck, ZERO_HASH, canonical_chain_bytes,
+            canonical_chain_bytes_v2,
         };
         use sha2::{Digest, Sha256};
+
+        // S3-P0-2 (#10830) — reject any NULL or <= 0 sequence rows (parity with
+        // SQLite verify_chain).
+        let (bad_seq_count, bad_seq_sample): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*), COALESCE(MIN(sequence), 0) \
+             FROM signed_events \
+             WHERE sequence IS NULL OR sequence <= 0",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| to_store_err("verify_audit_trail.invalid_seq", e))?;
 
         // Chain head (whole table, independent of the window).
         let head_sequence: i64 =
@@ -115,11 +127,18 @@ impl PostgresStore {
             None => 0,
         };
 
+        let in_process = ai_memory_security::governance::audit::resolve_daemon_verifying_key();
+        let daemon_verifier: Option<&ed25519_dalek::VerifyingKey> =
+            audit_pubkey.or(in_process.as_ref());
+
         // Expected prev_hash for the first in-window row: ZERO_HASH at floor 0,
-        // else the canonical hash of the row AT the floor (so the boundary link
-        // is CHECKED, not assumed — parity with sqlite verify_chain).
-        let mut expected_prev: Vec<u8> = if floor == 0 {
-            ZERO_HASH.to_vec()
+        // else BOTH v2 and v1 canonical hashes of the row AT the floor.
+        // S3-P0-2 (#10830): fail closed if `floor > 0` and the boundary row is missing.
+        // S3-P0-1 (#10830): seed `seen_v2_link` from row `floor` so windowed
+        // `--since` walks cannot hide a v2->v1 downgrade at `floor + 1`.
+        let mut seen_v2_link = false;
+        let (mut expected_prev_v2, mut expected_prev_v1): (Vec<u8>, Vec<u8>) = if floor == 0 {
+            (ZERO_HASH.to_vec(), ZERO_HASH.to_vec())
         } else {
             let floor_row: Option<PgSignedEventWalkRow> = sqlx::query_as(
                 "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
@@ -130,26 +149,66 @@ impl PostgresStore {
             .fetch_optional(&self.pool)
             .await
             .map_err(|e| to_store_err("verify_audit_trail.floor_row", e))?;
-            match floor_row {
-                Some((id, agent, etype, ph, sig, attest, ts, _prev, seq, cause)) => {
-                    let ev = SignedEvent {
-                        id,
-                        agent_id: agent,
-                        event_type: etype,
-                        payload_hash: ph,
-                        signature: sig,
-                        attest_level: attest,
-                        timestamp: ts.to_rfc3339(),
-                        prev_hash: Vec::new(),
-                        sequence: seq,
-                        cause_hash: cause,
-                    };
-                    let mut h = Sha256::new();
-                    h.update(canonical_chain_bytes(&ev));
-                    h.finalize().to_vec()
-                }
-                None => ZERO_HASH.to_vec(),
+            let Some((id, agent, etype, ph, sig, attest, ts, prev_hash, seq, cause)) = floor_row
+            else {
+                return Err(StoreError::IntegrityFailed {
+                    detail: format!(
+                        "verify_audit_trail: missing --since boundary row at sequence={floor}"
+                    ),
+                });
+            };
+            let ev = SignedEvent {
+                id,
+                agent_id: agent,
+                event_type: etype,
+                payload_hash: ph,
+                signature: sig,
+                attest_level: attest,
+                timestamp: ts.to_rfc3339(),
+                prev_hash,
+                sequence: seq,
+                cause_hash: cause,
+            };
+            if let Some(vk) = daemon_verifier
+                && ai_memory_security::signed_events::is_v2_daemon_row_signature(vk, &ev)
+            {
+                seen_v2_link = true;
             }
+            if !seen_v2_link && floor > 1 {
+                let pre_row: Option<PgSignedEventWalkRow> = sqlx::query_as(
+                    "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
+                            timestamp, prev_hash, sequence, cause_hash \
+                     FROM signed_events WHERE sequence = $1",
+                )
+                .bind(floor - 1)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| to_store_err("verify_audit_trail.pre_floor_row", e))?;
+                if let Some((pid, pag, pet, pph, psig, pat, pts, pprev, pseq, pcause)) = pre_row {
+                    let prev_ev = SignedEvent {
+                        id: pid,
+                        agent_id: pag,
+                        event_type: pet,
+                        payload_hash: pph,
+                        signature: psig,
+                        attest_level: pat,
+                        timestamp: pts.to_rfc3339(),
+                        prev_hash: pprev,
+                        sequence: pseq,
+                        cause_hash: pcause,
+                    };
+                    let mut ph2 = Sha256::new();
+                    ph2.update(canonical_chain_bytes_v2(&prev_ev));
+                    if ev.prev_hash.as_slice() == ph2.finalize().as_slice() {
+                        seen_v2_link = true;
+                    }
+                }
+            }
+            let mut h2 = Sha256::new();
+            h2.update(canonical_chain_bytes_v2(&ev));
+            let mut h1 = Sha256::new();
+            h1.update(canonical_chain_bytes(&ev));
+            (h2.finalize().to_vec(), h1.finalize().to_vec())
         };
 
         // Walk `sequence > floor` for the chain link + contiguity + gaps.
@@ -164,18 +223,6 @@ impl PostgresStore {
         .await
         .map_err(|e| to_store_err("verify_audit_trail.walk", e))?;
 
-        // v0.9.0 G9 (#1826), C7 — per-row Ed25519 verification, which the pg
-        // twin did ZERO of before. Resolve the daemon + recorder verifiers once
-        // and classify each row with the SHARED
-        // [`crate::signed_events::classify_row_signature`] so BOTH backends
-        // surface IDENTICAL signature_failures + role_separation_failures (K3).
-        // v1.0.0 L4 (PR-3) — the EFFECTIVE daemon verifier: the out-of-band
-        // `AI_MEMORY_AUDIT_PUBKEY` pin takes precedence when enrolled, else the
-        // in-process daemon key (byte-identical legacy when no pin). Same
-        // resolution as the sqlite `verify_chain` (K3 parity).
-        let in_process = ai_memory_security::governance::audit::resolve_daemon_verifying_key();
-        let daemon_verifier: Option<&ed25519_dalek::VerifyingKey> =
-            audit_pubkey.or(in_process.as_ref());
         // #10074 (S-2, S-7) — the whole-table cutoff, as on sqlite.
         let cutoff = legacy_cutoff_10074::resolve_pg_legacy_cutoff(
             &self.pool,
@@ -183,10 +230,13 @@ impl PostgresStore {
             watermark_db_id.as_deref(),
         )
         .await?;
+        // S3-P0-2 (#10830) — fail closed on malformed enrolled role/recorder pubkey.
         let recorder_verifier =
-            ai_memory_security::governance::audit::load_enrolled_recorder_pubkey()
-                .ok()
-                .flatten();
+            ai_memory_security::governance::audit::load_enrolled_recorder_pubkey().map_err(
+                |e| StoreError::IntegrityFailed {
+                    detail: format!("verify_audit_trail: load enrolled recorder pubkey: {e}"),
+                },
+            )?;
         // #10684 — operator pubkey authority, matching SQLite verify_chain.
         let operator_verifier =
             ai_memory_security::governance::rules_store::resolve_operator_pubkey();
@@ -196,17 +246,35 @@ impl PostgresStore {
         let mut agent_signed_rows_not_verified: u64 = 0;
 
         let total_events = rows.len();
-        let mut chain_intact = true;
-        let mut first_break_sequence: Option<i64> = None;
+        let mut chain_intact = bad_seq_count == 0;
+        let mut first_break_sequence: Option<i64> = (bad_seq_count > 0).then_some(bad_seq_sample);
         let mut sequence_gaps: Vec<(i64, i64)> = Vec::new();
         let mut expected_seq = floor + 1;
         for (id, agent, etype, ph, sig, attest, ts, prev_hash, seq, cause) in rows {
-            if seq > expected_seq {
-                sequence_gaps.push((expected_seq, seq - 1));
+            if seq != expected_seq {
+                if seq > expected_seq {
+                    sequence_gaps.push((expected_seq, seq - 1));
+                }
+                chain_intact = false;
+                if first_break_sequence.is_none() {
+                    first_break_sequence = Some(seq);
+                }
             }
-            if prev_hash != expected_prev && first_break_sequence.is_none() {
+            let link_ok = if prev_hash.len() != 32 {
+                false
+            } else if seq == 1 && floor == 0 {
+                prev_hash.as_slice() == ZERO_HASH.as_slice()
+            } else if prev_hash == expected_prev_v2 {
+                seen_v2_link = true;
+                true
+            } else {
+                !seen_v2_link && prev_hash == expected_prev_v1
+            };
+            if !link_ok && first_break_sequence.is_none() {
                 chain_intact = false;
                 first_break_sequence = Some(seq);
+            } else if !link_ok {
+                chain_intact = false;
             }
             let ev = SignedEvent {
                 id,
@@ -216,16 +284,17 @@ impl PostgresStore {
                 signature: sig,
                 attest_level: attest,
                 timestamp: ts.to_rfc3339(),
-                prev_hash: Vec::new(),
+                prev_hash,
                 sequence: seq,
                 cause_hash: cause,
             };
-            let rv = ai_memory_security::signed_events::classify_row_signature(
+            let rv = ai_memory_security::signed_events::classify_row_signature_v2_tracking(
                 &ev,
                 daemon_verifier,
                 recorder_verifier.as_ref(),
                 operator_verifier.as_ref(),
                 &cutoff,
+                &mut seen_v2_link,
             );
             if rv.is_verified() {
                 rows_positively_verified += 1;
@@ -240,18 +309,19 @@ impl PostgresStore {
             if rv.is_agent_signed_skip() {
                 agent_signed_rows_not_verified += 1;
             }
-            let mut h = Sha256::new();
-            h.update(canonical_chain_bytes(&ev));
-            expected_prev = h.finalize().to_vec();
+            let mut h2 = Sha256::new();
+            h2.update(canonical_chain_bytes_v2(&ev));
+            expected_prev_v2 = h2.finalize().to_vec();
+            let mut h1 = Sha256::new();
+            h1.update(canonical_chain_bytes(&ev));
+            expected_prev_v1 = h1.finalize().to_vec();
             expected_seq = seq + 1;
         }
 
-        // Surviving memory_revisions head (the second witnessed chain).
-        let revisions_head: i64 =
-            sqlx::query_scalar("SELECT COALESCE(MAX(sequence), 0) FROM memory_revisions")
-                .fetch_one(&self.pool)
-                .await
-                .map_err(|e| to_store_err("verify_audit_trail.rev_head", e))?;
+        // S3-P0-2 (#10830) — full `memory_revisions` hash-chain + signature walk
+        // (parity with SQLite `verify_revisions_chain`).
+        let revisions_chain = self.verify_revisions_chain(audit_pubkey).await?;
+        let revisions_head = revisions_chain.head_sequence;
 
         // Cause-binding coverage scan.
         let rows_without_cause: i64 = sqlx::query_scalar(
@@ -285,8 +355,9 @@ impl PostgresStore {
         let require_witness = ai_memory_security::governance::audit::require_witness_enabled();
         let require_cause = ai_memory_security::governance::audit::require_cause_binding_enabled();
         let enrolled = ai_memory_security::governance::audit::load_enrolled_witness_pubkey()
-            .ok()
-            .flatten();
+            .map_err(|e| StoreError::IntegrityFailed {
+                detail: format!("verify_audit_trail: load enrolled witness pubkey: {e}"),
+            })?;
         let witness = ai_memory_security::signed_events::compute_witness_verdict(
             witness_cp.as_ref(),
             enrolled.as_ref(),
@@ -320,16 +391,21 @@ impl PostgresStore {
             .await?;
         let require_role = ai_memory_security::governance::audit::require_role_separation_enabled();
         let enrolled_recorder =
-            ai_memory_security::governance::audit::load_enrolled_recorder_pubkey()
-                .ok()
-                .flatten();
+            ai_memory_security::governance::audit::load_enrolled_recorder_pubkey().map_err(
+                |e| StoreError::IntegrityFailed {
+                    detail: format!("verify_audit_trail: load enrolled recorder pubkey: {e}"),
+                },
+            )?;
         let enrolled_judge = ai_memory_security::governance::audit::load_enrolled_judge_pubkey()
-            .ok()
-            .flatten();
+            .map_err(|e| StoreError::IntegrityFailed {
+                detail: format!("verify_audit_trail: load enrolled judge pubkey: {e}"),
+            })?;
         let enrolled_stopper =
-            ai_memory_security::governance::audit::load_enrolled_stopper_pubkey()
-                .ok()
-                .flatten();
+            ai_memory_security::governance::audit::load_enrolled_stopper_pubkey().map_err(|e| {
+                StoreError::IntegrityFailed {
+                    detail: format!("verify_audit_trail: load enrolled stopper pubkey: {e}"),
+                }
+            })?;
         let role_separation = ai_memory_security::signed_events::compute_role_separation_verdict(
             verdict_cp.as_ref(),
             enforcement_cp.as_ref(),
@@ -442,12 +518,13 @@ impl PostgresStore {
                 && anchored_head > 0
                 && anchored_head <= head_sequence
             {
-                let recomputed = pg_recompute_signed_row_hash_at(&self.pool, anchored_head).await;
+                let recomputed = pg_recompute_signed_row_hashes_at(&self.pool, anchored_head).await;
                 verdicts.push(
                     ai_memory_security::signed_events::exoneration_gated_head_hash(
-                        ai_memory_security::signed_events::compute_head_hash_verdict(
+                        ai_memory_security::signed_events::compute_head_hash_verdict_v2(
                             Some(&anchored_hash),
-                            recomputed.as_deref(),
+                            recomputed.as_ref().map(|(v2, _)| v2.as_str()),
+                            recomputed.as_ref().map(|(_, v1)| v1.as_str()),
                             ai_memory_security::signed_events::CHAIN_SIGNED_EVENTS,
                         ),
                         exonerate_ok,
@@ -457,12 +534,13 @@ impl PostgresStore {
             if let Some(dual) = witness_dual {
                 if dual.signed_head_sequence > 0 && dual.signed_head_sequence <= head_sequence {
                     let recomputed =
-                        pg_recompute_signed_row_hash_at(&self.pool, dual.signed_head_sequence)
+                        pg_recompute_signed_row_hashes_at(&self.pool, dual.signed_head_sequence)
                             .await;
                     verdicts.push(
-                        ai_memory_security::signed_events::compute_head_hash_verdict(
+                        ai_memory_security::signed_events::compute_head_hash_verdict_v2(
                             Some(&dual.signed_head_hash),
-                            recomputed.as_deref(),
+                            recomputed.as_ref().map(|(v2, _)| v2.as_str()),
+                            recomputed.as_ref().map(|(_, v1)| v1.as_str()),
                             ai_memory_security::signed_events::CHAIN_SIGNED_EVENTS,
                         ),
                     );
@@ -470,13 +548,16 @@ impl PostgresStore {
                 if dual.revisions_head_sequence > 0
                     && dual.revisions_head_sequence <= revisions_head
                 {
-                    let recomputed =
-                        pg_recompute_revision_row_hash_at(&self.pool, dual.revisions_head_sequence)
-                            .await;
+                    let recomputed = pg_recompute_revision_row_hashes_at(
+                        &self.pool,
+                        dual.revisions_head_sequence,
+                    )
+                    .await;
                     verdicts.push(
-                        ai_memory_security::signed_events::compute_head_hash_verdict(
+                        ai_memory_security::signed_events::compute_head_hash_verdict_v2(
                             Some(&dual.revisions_head_hash),
-                            recomputed.as_deref(),
+                            recomputed.as_ref().map(|(v2, _)| v2.as_str()),
+                            recomputed.as_ref().map(|(_, v1)| v1.as_str()),
                             ai_memory_security::signed_events::CHAIN_MEMORY_REVISIONS,
                         ),
                     );
@@ -509,7 +590,88 @@ impl PostgresStore {
                 rows_positively_verified,
                 audit_pubkey.is_some(),
             ),
+            revisions_chain,
         })
+    }
+
+    /// S3-P0-2 (#10830) — full PostgreSQL `memory_revisions` hash-chain +
+    /// signature walk, sharing [`ai_memory_security::revisions::RevisionChainWalker`]
+    /// with the SQLite verifier for K3 parity.
+    ///
+    /// # Errors
+    /// Propagates any SQL query error wrapped in [`StoreError`].
+    pub async fn verify_revisions_chain(
+        &self,
+        audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
+    ) -> StoreResult<ai_memory_security::revisions::RevisionChainReport> {
+        use ai_memory_security::revisions::{RevisionChainWalker, StoredRevisionRow};
+
+        let (bad_count, bad_sample): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*), COALESCE(MIN(sequence), 0) \
+             FROM memory_revisions \
+             WHERE sequence IS NULL OR sequence <= 0",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| to_store_err("verify_revisions_chain.invalid_seq", e))?;
+
+        type PgRevWalkRow = (
+            String,
+            String,
+            String,
+            Option<i64>,
+            String,
+            Option<String>,
+            String,
+            Option<Vec<u8>>,
+            Vec<u8>,
+            i64,
+        );
+        let rows: Vec<PgRevWalkRow> = sqlx::query_as(
+            "SELECT id, memory_id, kind, prior_version, namespace, agent_id, created_at, \
+                    signature, prev_hash, sequence \
+             FROM memory_revisions \
+             WHERE sequence IS NOT NULL AND sequence > 0 \
+             ORDER BY sequence ASC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| to_store_err("verify_revisions_chain.walk", e))?;
+
+        let in_process = ai_memory_security::governance::audit::resolve_daemon_verifying_key();
+        let verifier = audit_pubkey.or(in_process.as_ref());
+        let mut walker = RevisionChainWalker::new(
+            verifier,
+            audit_pubkey.is_some(),
+            (bad_count > 0).then_some(bad_sample),
+        );
+        for (
+            id,
+            memory_id,
+            kind_raw,
+            prior_version,
+            namespace,
+            agent_id,
+            created_at,
+            signature,
+            prev_hash,
+            sequence,
+        ) in rows
+        {
+            walker.feed(&StoredRevisionRow {
+                id,
+                memory_id,
+                kind_raw,
+                prior_version,
+                namespace,
+                agent_id,
+                created_at,
+                signature,
+                prev_hash,
+                sequence,
+            });
+        }
+        Ok(walker.finish())
     }
 
     /// v0.9.0 G13 (#1828) — postgres twin of

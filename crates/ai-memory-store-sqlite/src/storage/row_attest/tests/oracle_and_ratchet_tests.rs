@@ -89,6 +89,7 @@ pub(super) fn drifted_store(n: usize) -> Fixture {
             table: "memories".to_string(),
             key,
             digest: [9_u8; 32],
+            v1_digest: None,
         });
     }
     f
@@ -124,7 +125,7 @@ fn all_drifted_100k_store_verifies_under_linear_ceilings_10116() {
     assert_eq!(r.defects.last(), Some(&head));
     assert_eq!(
         r.defects.first().map(String::as_str),
-        Some("memories: live row differs from its latest attestation 16")
+        Some("memories: live row differs from its latest attestation 26")
     );
 }
 
@@ -314,6 +315,7 @@ fn oracle_scenarios() -> Vec<(&'static str, Report)> {
         table: "memories".to_string(),
         key: encode_key(s, &cells),
         digest: row_digest(s, &cells),
+        v1_digest: None,
     });
     out.push(("unattested row inserted", fixture_report(&g)));
     let mut g = two_memories();
@@ -323,6 +325,7 @@ fn oracle_scenarios() -> Vec<(&'static str, Report)> {
         table: "memories".to_string(),
         key: encode_key(s, &cells),
         digest: row_digest(s, &cells),
+        v1_digest: None,
     });
     out.push(("drift beside an unattested row", fixture_report(&g)));
     let mut g = two_memories();
@@ -411,127 +414,127 @@ const ORACLE_10116: &[OracleRow] = &[
         &[],
         &[],
         &[],
-        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "unanchored",
         &[],
         &[],
         &[],
-        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "attestation deleted",
         &[
-            "memories: table sequence breaks between attestations 2 and 17",
-            "memories: row chain breaks at attestation 18",
+            "memories: table sequence breaks between attestations 2 and 27",
+            "memories: row chain breaks at attestation 28",
         ],
         &[
-            "memories: table sequence breaks between attestations 2 and 17",
-            "memories: row chain breaks at attestation 18",
+            "memories: table sequence breaks between attestations 2 and 27",
+            "memories: row chain breaks at attestation 28",
         ],
         &[],
-        "2/3 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "2/3 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "row drift",
         &[
-            "memories: live row differs from its latest attestation 18",
+            "memories: live row differs from its latest attestation 28",
             "memories: live rows do not match the signed table head (table_seq 3)",
         ],
         &[],
         &["m1"],
-        "1/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "1/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "replay of older content",
         &[
-            "memories: live row differs from its latest attestation 18",
+            "memories: live row differs from its latest attestation 28",
             "memories: live rows do not match the signed table head (table_seq 3)",
         ],
         &[],
         &["m1"],
-        "1/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "1/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "tail truncated",
         &[
-            "row_attestations tail truncated: newest id Some(17), high-water Some(18)",
-            "memories: live row differs from its latest attestation 16",
+            "row_attestations tail truncated: newest id Some(27), high-water Some(28)",
+            "memories: live row differs from its latest attestation 26",
             "memories: live rows do not match the signed table head (table_seq 2)",
         ],
-        &["row_attestations tail truncated: newest id Some(17), high-water Some(18)"],
+        &["row_attestations tail truncated: newest id Some(27), high-water Some(28)"],
         &["m1"],
-        "1/3 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "1/3 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "unsigned",
-        &["memories: attestation 18 (memories) is unsigned"],
-        &["memories: attestation 18 (memories) is unsigned"],
+        &["memories: attestation 28 (memories) is unsigned"],
+        &["memories: attestation 28 (memories) is unsigned"],
         &[],
-        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "names another store",
-        &["memories: attestation 18 names another store"],
-        &["memories: attestation 18 names another store"],
+        &["memories: attestation 28 names another store"],
+        &["memories: attestation 28 names another store"],
         &[],
-        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "covered columns differ",
-        &["memories: attestation 18 format or covered columns differ"],
-        &["memories: attestation 18 format or covered columns differ"],
+        &["memories: attestation 28 format or covered columns differ"],
+        &["memories: attestation 28 format or covered columns differ"],
         &[],
-        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "unknown op",
-        &["memories: attestation 18 has unknown op bogus"],
-        &["memories: attestation 18 has unknown op bogus"],
+        &["memories: attestation 28 has unknown op bogus"],
+        &["memories: attestation 28 has unknown op bogus"],
         &[],
-        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "row chain breaks",
-        &["memories: row chain breaks at attestation 18"],
-        &["memories: row chain breaks at attestation 18"],
+        &["memories: row chain breaks at attestation 28"],
+        &["memories: row chain breaks at attestation 28"],
         &[],
-        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "no store identity",
         &["row_attestations has no store-identity row"],
         &["row_attestations has no store-identity row"],
         &[],
-        "- - - - - - - - - - - - - -",
+        "- - - - - - - - - - - - - - - - - - - - - - - -",
     ),
     (
         "two store identities",
         &["row_attestations has more than one store-identity row"],
         &["row_attestations has more than one store-identity row"],
         &[],
-        "- - - - - - - - - - - - - -",
+        "- - - - - - - - - - - - - - - - - - - - - - - -",
     ),
     (
         "no leases cutover",
         &["leases: no cutover watermark"],
         &["leases: no cutover watermark"],
         &[],
-        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/0 0/1",
+        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/0 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "row and attestations deleted",
         &[
-            "memories: table sequence breaks between attestations 16 and 18",
+            "memories: table sequence breaks between attestations 26 and 28",
             "memories: live rows do not match the signed table head (table_seq 3)",
         ],
         &[
-            "memories: table sequence breaks between attestations 16 and 18",
+            "memories: table sequence breaks between attestations 26 and 28",
             "memories: live rows do not match the signed table head (table_seq 3)",
         ],
         &[],
-        "1/3 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "1/3 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "attested row gone",
@@ -544,7 +547,7 @@ const ORACLE_10116: &[OracleRow] = &[
             "memories: live rows do not match the signed table head (table_seq 3)",
         ],
         &[],
-        "1/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "1/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "unattested row inserted",
@@ -554,63 +557,63 @@ const ORACLE_10116: &[OracleRow] = &[
         ],
         &[],
         &["m9"],
-        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "drift beside an unattested row",
         &[
-            "memories: live row differs from its latest attestation 18",
+            "memories: live row differs from its latest attestation 28",
             "memories: live row has no attestation",
             "memories: live rows do not match the signed table head (table_seq 3)",
         ],
         &[],
         &["m1", "m9"],
-        "1/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "1/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "unexplained head mismatch",
         &[
-            "memories: live row differs from its latest attestation 18",
+            "memories: live row differs from its latest attestation 28",
             "memories: live rows do not match the signed table head (table_seq 4)",
         ],
         &["memories: live rows do not match the signed table head (table_seq 4)"],
         &["m1"],
-        "1/5 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "1/5 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "non-canonical",
         &["memories.content is not canonical: not utf-8"],
         &["memories.content is not canonical: not utf-8"],
         &[],
-        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "seal rolled back",
-        &["row_attestations rolled back below the anchored seal: newest id Some(18), sealed 19"],
-        &["row_attestations rolled back below the anchored seal: newest id Some(18), sealed 19"],
+        &["row_attestations rolled back below the anchored seal: newest id Some(28), sealed 29"],
+        &["row_attestations rolled back below the anchored seal: newest id Some(28), sealed 29"],
         &[],
-        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "seal head rolled back",
         &["memories: table sequence rolled back below the anchored seal: head 3, sealed 4"],
         &["memories: table sequence rolled back below the anchored seal: head 3, sealed 4"],
         &[],
-        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "seal unreadable",
         &["the anchored seal seal-10116 cannot be read: bad"],
         &["the anchored seal seal-10116 cannot be read: bad"],
         &[],
-        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
     (
         "seal current",
         &[],
         &[],
         &[],
-        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
+        "2/4 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1 0/1",
     ),
 ];
 
@@ -668,14 +671,20 @@ fn verify_matches_the_base_verdicts_10116() {
 /// must hold none of them; left out: `target`, `.git`, `.local-runs`,
 /// `.codegraph`, `node_modules` (build and scratch output, never source).
 const VERIFY_COLLECT_SITES_10116: &[(&str, [usize; 4])] = &[
+    // PostgreSQL row_attestations verifier (S3-P0-4 / #10830) builds VerifyInput
+    // inside a single REPEATABLE READ READ ONLY snapshot for SliceSource.
+    ("src/postgres/row_attest_pg.rs", [0, 0, 4, 0]),
     // Federation wire envelopes carry `Attestation` fields (never a verify-path row read).
     ("src/pull_cursor.rs", [0, 0, 2, 0]),
     ("src/receive/legacy.rs", [0, 0, 1, 0]),
     ("src/receive/sal.rs", [0, 0, 2, 0]),
-    // The `VerifyInput` slices, imports and tag or key `collect`s (no row read).
-    ("src/storage/row_attest/mod.rs", [0, 0, 4, 4]),
-    // `SealRecord::of` takes a slice; one `collect` parses a seal line.
-    ("src/storage/row_attest/seal.rs", [0, 0, 2, 1]),
+    // Backend-neutral row_attest core lifted to ai-memory-sal (S3-P0-4 / #10830):
+    // `VerifyInput` slices, `SealRecord::of` slice, and `SliceSource` test/PG adapter.
+    ("src/row_attest/mod.rs", [0, 0, 4, 0]),
+    ("src/row_attest/seal_types.rs", [0, 0, 2, 0]),
+    ("src/row_attest/stream.rs", [0, 0, 3, 0]),
+    // SQLite re-export facade naming `Attestation` / `LiveRow`.
+    ("src/storage/row_attest/mod.rs", [0, 0, 2, 0]),
     // Test code: the slice form the J1 fold is compared with, and the
     // `collect`s that build fixture SQL and expected marks (#10116 lane 2).
     (
@@ -691,8 +700,6 @@ const VERIFY_COLLECT_SITES_10116: &[(&str, [usize; 4])] = &[
         "src/storage/row_attest/sqlite/verify_and_snapshot.rs",
         [1, 0, 4, 2],
     ),
-    // The slice adapter buckets an in-memory store (never the SQLite path).
-    ("src/storage/row_attest/stream.rs", [0, 0, 3, 6]),
     // Test suite root and the ratchet submodule that names the two readers.
     ("src/storage/row_attest/tests.rs", [0, 0, 2, 0]),
     (
@@ -709,7 +716,7 @@ const VERIFY_COLLECT_SITES_10116: &[(&str, [usize; 4])] = &[
     ),
     (
         "tests/it_pg_residual/row_attestations_10040.rs",
-        [8, 2, 6, 0],
+        [8, 2, 9, 0],
     ),
     (
         "tests/it_sqlite_auth_identity/recovery_rebind_10112.rs",

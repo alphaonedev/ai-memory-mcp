@@ -162,5 +162,7 @@ pub(crate) use ai_memory_sal::delete_link_owner_9466;
 
 #[cfg(all(test, feature = "sal"))]
 pub(crate) use ai_memory_core::models::config_section_types::{
-    DEFAULT_ACQUIRE_TIMEOUT_SECS, DEFAULT_MAX_CONNECTIONS, DEFAULT_MIN_CONNECTIONS,
+    DEFAULT_ACQUIRE_TIMEOUT_SECS, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_CONNECTIONS_MAX,
+    DEFAULT_MAX_CONNECTIONS_MIN, DEFAULT_MIN_CONNECTIONS, default_max_connections,
+    default_max_connections_for_cores,
 };

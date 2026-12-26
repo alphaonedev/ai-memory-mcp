@@ -31,6 +31,10 @@ pub struct LivePgDataTierObservation {
     pub age_version: Option<String>,
     /// Server `SHOW synchronous_commit` setting, if observed.
     pub synchronous_commit: Option<String>,
+    /// Whether `row_attestations` carries at least one signed cutover
+    /// watermark on this PostgreSQL store (`S3-P0-4` / `#10830`), so doctor
+    /// Check #24 never reports a false-green on an unarmed PostgreSQL backend.
+    pub row_attest_active: Option<bool>,
     /// Credential-free error string if connecting or querying failed.
     pub probe_error: Option<String>,
 }
@@ -189,6 +193,7 @@ mod tests {
             vector_version: Some("1.0.0".to_string()),
             age_version: Some("1.7.0".to_string()),
             synchronous_commit: Some("on".to_string()),
+            row_attest_active: Some(true),
             probe_error: None,
         }
     }

@@ -81,19 +81,77 @@ impl PostgresStore {
         // governance pre-write gate below can evaluate the POST-MERGE row
         // (the hook payload is namespace/tier/memory_kind/title, see
         // `install_governance_pre_write_hook` in src/daemon_runtime.rs).
-        let cur: Option<(String, String, serde_json::Value, String, String, String)> =
-            sqlx::query_as(
-                // #4034 — FOR UPDATE: hold the row the merge reads until commit.
-                "SELECT title, content, metadata, namespace, tier, memory_kind \
-                 FROM memories WHERE id = $1 FOR UPDATE",
-            )
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| to_store_err("update read current", e))?;
-        let Some((cur_title, cur_content, cur_meta, cur_ns, cur_tier, cur_kind)) = cur else {
+        let cur_row = sqlx::query(
+            // #4034 — FOR UPDATE: hold the row the merge reads until commit.
+            "SELECT title, content, metadata, namespace, tier, memory_kind, \
+                    priority, confidence, tags, expires_at, source_uri, valid_from, \
+                    valid_until, lifecycle_state, version \
+             FROM memories WHERE id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("update read current", e))?;
+        let Some(row) = cur_row else {
             return Err(StoreError::NotFound { id: id.to_string() });
         };
+        let cur_version: i64 = row
+            .try_get("version")
+            .map_err(|e| to_store_err("read version", e))?;
+        let cur_title: String = row
+            .try_get("title")
+            .map_err(|e| to_store_err(READ_TITLE, e))?;
+        let cur_content: String = row
+            .try_get("content")
+            .map_err(|e| to_store_err(READ_CONTENT, e))?;
+        let cur_meta: serde_json::Value = row
+            .try_get("metadata")
+            .map_err(|e| to_store_err(READ_METADATA, e))?;
+        let cur_ns: String = row
+            .try_get("namespace")
+            .map_err(|e| to_store_err(READ_NAMESPACE, e))?;
+        let cur_tier: String = row
+            .try_get("tier")
+            .map_err(|e| to_store_err("read tier", e))?;
+        let cur_kind: String = row
+            .try_get(ai_memory_core::models::field_names::MEMORY_KIND)
+            .map_err(|e| to_store_err("read memory_kind", e))?;
+        let cur_priority: i32 = row
+            .try_get("priority")
+            .map_err(|e| to_store_err(READ_PRIORITY, e))?;
+        let cur_confidence: f64 = row
+            .try_get(ai_memory_core::models::field_names::CONFIDENCE)
+            .map_err(|e| to_store_err(READ_CONFIDENCE, e))?;
+        let cur_tags_json: serde_json::Value = row
+            .try_get("tags")
+            .map_err(|e| to_store_err("read tags", e))?;
+        let cur_tags: Vec<String> = serde_json::from_value(cur_tags_json).unwrap_or_default();
+        let cur_expires_at: Option<String> = row
+            .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(
+                ai_memory_core::models::field_names::EXPIRES_AT,
+            )
+            .ok()
+            .flatten()
+            .map(ai_memory_core::validate::render_canonical_utc);
+        let cur_source_uri: Option<String> = row
+            .try_get(ai_memory_core::models::field_names::SOURCE_URI)
+            .ok()
+            .flatten();
+        let cur_valid_from: Option<String> = row
+            .try_get(ai_memory_core::models::field_names::VALID_FROM)
+            .ok()
+            .flatten();
+        let cur_valid_until: Option<String> = row
+            .try_get(ai_memory_core::models::field_names::VALID_UNTIL)
+            .ok()
+            .flatten();
+        let cur_lifecycle: String = row
+            .try_get(ai_memory_core::models::field_names::LIFECYCLE_STATE)
+            .unwrap_or_else(|_| {
+                ai_memory_core::models::LifecycleState::Open
+                    .as_str()
+                    .to_string()
+            });
 
         // #2060/#2103 — TRACT covenant clause 2: authorship-immutability gate
         // on the DEFAULT (non-If-Match) postgres update path. Pre-#2103 this
@@ -141,6 +199,57 @@ impl PostgresStore {
         // an exact title/content comparison.
         let content_changed = snap_title.as_deref().is_some_and(|t| t != cur_title)
             || snap_content.as_deref().is_some_and(|c| c != cur_content);
+        let cur_vu_canon =
+            ai_memory_core::validate::canonical_valid_time_opt(cur_valid_until.as_deref());
+        let patch_vu_canon =
+            ai_memory_core::validate::canonical_valid_time_opt(patch.valid_until.as_deref());
+        let valid_until_changed = patch_vu_canon.is_some() && patch_vu_canon != cur_vu_canon;
+        // #10830 (`STD2-NHI-P0-1`) — parity with `update_with_expected_version_once`
+        // inside the PG `FOR UPDATE` transaction: reset corroboration on any
+        // substantive `(title, content, valid_until)` mutation, preserve locked
+        // `cur_meta.corroboration` on metadata-only updates (closing TOCTOU),
+        // and downgrade caller-supplied `model_family_attest`.
+        if (content_changed || valid_until_changed)
+            && (cur_meta
+                .get(ai_memory_core::models::config_section_types::CORROBORATION_METADATA_KEY)
+                .is_some()
+                || patch
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| {
+                        m.get(
+                            ai_memory_core::models::config_section_types::CORROBORATION_METADATA_KEY,
+                        )
+                    })
+                    .is_some())
+        {
+            let eff_title = patch.title.as_deref().unwrap_or(cur_title.as_str());
+            let eff_content = patch.content.as_deref().unwrap_or(cur_content.as_str());
+            let eff_valid_until = patch_vu_canon.as_deref().or(cur_vu_canon.as_deref());
+            let new_sha = ai_memory_sal::sal_signals::corroboration_content_sha256(
+                eff_title,
+                eff_content,
+                cur_valid_from.as_deref(),
+                eff_valid_until,
+            );
+            let mut target_meta = patch.metadata.clone().unwrap_or_else(|| cur_meta.clone());
+            ai_memory_sal::sal_signals::reset_corroboration_metadata_for_mutation(
+                &cur_meta,
+                &mut target_meta,
+                ai_memory_sal::sal_signals::active_corroboration_config(),
+                new_sha,
+                Some(cur_version.saturating_add(1)),
+            );
+            patch.metadata = Some(target_meta);
+        } else if !content_changed
+            && !valid_until_changed
+            && let Some(target_meta) = patch.metadata.as_mut()
+        {
+            ai_memory_sal::sal_signals::preserve_corroboration_metadata(&cur_meta, target_meta);
+        }
+        if let Some(target_meta) = patch.metadata.as_mut() {
+            ai_memory_security::identity::downgrade_loader_attest_on_caller_mutation(target_meta);
+        }
 
         // #3420 (security-high) — decide the attestation this row is ENTITLED
         // to BEFORE the governance builder consumes `cur_meta` / `cur_ns` /
@@ -148,9 +257,39 @@ impl PostgresStore {
         // (`update_with_expected_version_once`) and of the sqlite
         // `storage::update_with_expected_version`, through the ONE shared
         // decision so the three cannot drift.
+        let existing_tier = Tier::from_str(&cur_tier).unwrap_or(Tier::Long);
+        let effective_tier = match (patch.tier.as_ref(), existing_tier) {
+            (Some(_), Tier::Long) => Tier::Long,
+            (Some(Tier::Short), Tier::Mid) => Tier::Mid,
+            (Some(req), _) => req.clone(),
+            (None, existing) => existing,
+        };
         let attest_pre_agent_id = metadata_agent_id_slot(&cur_meta)
             .unwrap_or_default()
             .to_string();
+        let attest_post_merge = patch.metadata.clone().unwrap_or_else(|| cur_meta.clone());
+        let after_tags = patch.tags.as_deref().unwrap_or(cur_tags.as_slice());
+        let after_priority = patch.priority.unwrap_or(cur_priority);
+        let after_confidence = patch.confidence.unwrap_or(cur_confidence);
+        let after_expires_at: Option<String> = if matches!(effective_tier, Tier::Long) {
+            None
+        } else {
+            match patch.expires_at.as_deref() {
+                Some("" | "null") => None,
+                Some(v) => ai_memory_core::validate::canonical_valid_time_opt(Some(v)),
+                None => cur_expires_at.clone(),
+            }
+        };
+        let after_source_uri = patch.source_uri.as_deref().or(cur_source_uri.as_deref());
+        let after_valid_until_canon =
+            ai_memory_core::validate::canonical_valid_time_opt(patch.valid_until.as_deref());
+        let after_valid_until = after_valid_until_canon
+            .as_deref()
+            .or(cur_valid_until.as_deref());
+        let after_lifecycle: &str = match patch.lifecycle_state {
+            Some(ref s) => s.as_str(),
+            None => cur_lifecycle.as_str(),
+        };
         let attest_entitled = ai_memory_security::identity::attest::entitled_update_attestation(
             &cur_meta,
             ai_memory_security::identity::attest::SignedEnvelopeFields {
@@ -160,6 +299,20 @@ impl PostgresStore {
                 kind: &cur_kind,
                 created_at: PG_CREATED_AT_NOT_PATCHABLE,
                 content: &cur_content,
+                scope: cur_meta.get("scope").and_then(serde_json::Value::as_str),
+                tier: cur_tier.as_str(),
+                priority: cur_priority,
+                confidence_bits: ai_memory_security::identity::sign::canonical_confidence_bits(
+                    cur_confidence,
+                ),
+                tags: &cur_tags,
+                user_metadata_sha256:
+                    ai_memory_security::identity::sign::canonical_user_metadata_sha256(&cur_meta),
+                expires_at: cur_expires_at.as_deref().map(std::borrow::Cow::Borrowed),
+                source_uri: cur_source_uri.as_deref(),
+                valid_from: cur_valid_from.as_deref().map(std::borrow::Cow::Borrowed),
+                valid_until: cur_valid_until.as_deref().map(std::borrow::Cow::Borrowed),
+                lifecycle_state: cur_lifecycle.as_str(),
             },
             ai_memory_security::identity::attest::SignedEnvelopeFields {
                 agent_id: &attest_pre_agent_id,
@@ -168,9 +321,26 @@ impl PostgresStore {
                 kind: &cur_kind,
                 created_at: PG_CREATED_AT_NOT_PATCHABLE,
                 content: patch.content.as_deref().unwrap_or(cur_content.as_str()),
+                scope: attest_post_merge
+                    .get("scope")
+                    .and_then(serde_json::Value::as_str),
+                tier: effective_tier.as_str(),
+                priority: after_priority,
+                confidence_bits: ai_memory_security::identity::sign::canonical_confidence_bits(
+                    after_confidence,
+                ),
+                tags: after_tags,
+                user_metadata_sha256:
+                    ai_memory_security::identity::sign::canonical_user_metadata_sha256(
+                        &attest_post_merge,
+                    ),
+                expires_at: after_expires_at.as_deref().map(std::borrow::Cow::Borrowed),
+                source_uri: after_source_uri,
+                valid_from: cur_valid_from.as_deref().map(std::borrow::Cow::Borrowed),
+                valid_until: after_valid_until.map(std::borrow::Cow::Borrowed),
+                lifecycle_state: after_lifecycle,
             },
         );
-        let attest_post_merge = patch.metadata.clone().unwrap_or_else(|| cur_meta.clone());
         let attest_needs_reconcile =
             ai_memory_security::identity::attest::apply_entitled_attestation(
                 &attest_post_merge,
@@ -179,31 +349,6 @@ impl PostgresStore {
             .is_some();
         let attest_downgrade = attest_entitled.is_downgrade_from(&cur_meta);
 
-        // #2141 (SEC, HIGH — #1451 parity) — substrate governance pre-write
-        // gate on the DEFAULT (non-If-Match) postgres update path. Pre-#2141
-        // this funnel was the LAST un-gated postgres update surface: the
-        // If-Match path (`update_with_expected_version_once`, #1451 block)
-        // and the supersede twin (`update_with_archive_on_supersede`, FX-C5)
-        // both consult GOVERNANCE_PRE_WRITE on the post-merge/candidate row,
-        // and the sqlite twin gates ALL updates via
-        // `storage::update_with_expected_version` (src/storage/mod.rs, #1451)
-        // — so on postgres a refuse rule could be evaded by storing benign
-        // content then PUT-ing it (WITHOUT If-Match) into the refused
-        // namespace / tier / title. Build the post-merge candidate exactly
-        // the way the If-Match path does (patch-or-current fields; the
-        // tier-downgrade protection mirrors the SQL `tier_rank` CASE below
-        // so the gate sees the tier that will actually be written) and
-        // consult BEFORE any SQL mutation — a refusal's early return drops
-        // `tx`, rolling back with no row mutated. Ordering mirrors sqlite +
-        // the If-Match path (#2106 item 3): authorship gate FIRST (above),
-        // then governance.
-        let existing_tier = Tier::from_str(&cur_tier).unwrap_or(Tier::Long);
-        let effective_tier = match (patch.tier.as_ref(), existing_tier) {
-            (Some(_), Tier::Long) => Tier::Long,
-            (Some(Tier::Short), Tier::Mid) => Tier::Mid,
-            (Some(req), _) => req.clone(),
-            (None, existing) => existing,
-        };
         let governed = Memory {
             namespace: patch.namespace.clone().unwrap_or(cur_ns),
             tier: effective_tier,
@@ -214,6 +359,30 @@ impl PostgresStore {
             ..Memory::default()
         };
         consult_governance_pre_write_pg(&governed)?;
+
+        let pg_ra_rt = self.row_attest_runtime();
+        let (ra_old_mem, ra_old_arch) = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let old_mem = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                &[id],
+            )
+            .await?;
+            let old_arch = if content_changed {
+                row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+                    &[id],
+                )
+                .await?
+            } else {
+                None
+            };
+            (old_mem, old_arch)
+        } else {
+            (None, None)
+        };
 
         // #1799 — DELETE+INSERT the prior content into `archived_memories`
         // under archive_reason='in_place_edit', SAME memory_id (no fork),
@@ -462,6 +631,41 @@ impl PostgresStore {
         #[cfg(any(test, feature = "test-support"))]
         crate::durability::test_in_tx_fault::patched_before_lifecycle(id);
         lifecycle_tx_3152::apply_lifecycle_patch_in_tx(&mut tx, id, lifecycle_target).await?;
+        if let Some(ref rt) = pg_ra_rt {
+            if content_changed
+                && let Some(new_arch) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+                    &[id],
+                )
+                .await?
+            {
+                Self::attest_pg_row_upsert_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+                    ra_old_arch.as_deref(),
+                    &new_arch,
+                )
+                .await?;
+            }
+            if let Some(new_mem) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                &[id],
+            )
+            .await?
+            {
+                Self::attest_pg_row_upsert_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORIES,
+                    ra_old_mem.as_deref(),
+                    &new_mem,
+                )
+                .await?;
+            }
+        }
         tx.commit()
             .await
             .map_err(|e| to_store_err("update commit tx", e))?;
