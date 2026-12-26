@@ -70,6 +70,7 @@ const ADMIN_AGENT: &str = "ai:cov-ga2-pg";
 /// #8494 — the bootstrap pubkey bind needs a key-authenticated admin: this is
 /// the admin's enrolled per-agent api key, sent as `X-API-Key`.
 const ADMIN_TOKEN: &str = "cov-ga2-pg-admin-token-0123456789abcdef";
+const NON_ADMIN_TOKEN: &str = "cov-ga2-pg-shared-transport-token-0123456789";
 
 /// #8494 — live registry holding the admin's enrolled per-agent key.
 fn admin_enrolled_registry() -> Arc<ai_memory::handlers::identity_binding::EnrolledAgentKeys> {
@@ -173,7 +174,7 @@ fn router_for(store_concrete: PostgresStore) -> axum::Router {
         http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
-        key: None,
+        key: Some(NON_ADMIN_TOKEN.to_string()),
         mtls_enforced: false,
         enrolled_agent_keys: Arc::clone(&app_state.enrolled_agent_keys),
         identity_mode: ai_memory::config::HttpIdentityMode::default(),
@@ -495,6 +496,7 @@ pg_test!(pg_list_pending_non_admin_filtered_to_caller, url, {
             "/api/v1/pending?status=pending&namespace={ns}&limit=1000"
         ))
         .header("x-agent-id", &non_admin)
+        .header("x-api-key", NON_ADMIN_TOKEN)
         .body(Body::empty())
         .unwrap();
     let (status, body) = decode(&router, req).await;

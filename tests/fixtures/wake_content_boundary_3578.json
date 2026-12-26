@@ -21,7 +21,7 @@
     "path": "crates/ai-memory-engine/src/wake_hub/conn.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
-    "sha256": "f1dbe3c46236a4a3b98cd5b7915dd2d53943222be110f2e152c3896a56735731"
+    "sha256": "e6cb7b2134f51ad76c660984140dc4952bee275d20b8695c59cc8606bf148606"
   },
   {
     "path": "crates/ai-memory-engine/src/wake_hub/delegation_verifier.rs",
@@ -93,7 +93,7 @@
     "path": "crates/ai-memory-engine/src/wake_hub/routing.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
-    "sha256": "6a9db0a05a56f38262cf044a7390c172efccf985d258f85f415911f667984cff"
+    "sha256": "a10cf9f99b6c8f6948bc236cdf7b1440e9b11d73b82e127c7a5526f81338ffdf"
   },
   {
     "path": "crates/ai-memory-engine/src/wake_hub/server.rs",

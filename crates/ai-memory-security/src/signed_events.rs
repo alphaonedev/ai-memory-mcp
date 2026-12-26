@@ -756,26 +756,31 @@ pub fn list_signed_events(
 ) -> Result<Vec<SignedEvent>> {
     let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
     let offset_i64 = i64::try_from(offset).unwrap_or(0);
+    let key_id_expr = if signed_events_has_key_id(conn) {
+        "key_id"
+    } else {
+        "NULL"
+    };
     if let Some(agent) = agent_id {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, timestamp, \
-                    prev_hash, COALESCE(sequence, 0), cause_hash \
+                    prev_hash, COALESCE(sequence, 0), cause_hash, {key_id_expr} \
              FROM signed_events \
              WHERE agent_id = ?1 \
              ORDER BY timestamp ASC, id ASC \
-             LIMIT ?2 OFFSET ?3",
-        )?;
+             LIMIT ?2 OFFSET ?3"
+        ))?;
         let rows = stmt.query_map(params![agent, limit_i64, offset_i64], row_to_event)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Into::into)
     } else {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, timestamp, \
-                    prev_hash, COALESCE(sequence, 0), cause_hash \
+                    prev_hash, COALESCE(sequence, 0), cause_hash, {key_id_expr} \
              FROM signed_events \
              ORDER BY timestamp ASC, id ASC \
-             LIMIT ?1 OFFSET ?2",
-        )?;
+             LIMIT ?1 OFFSET ?2"
+        ))?;
         let rows = stmt.query_map(params![limit_i64, offset_i64], row_to_event)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Into::into)

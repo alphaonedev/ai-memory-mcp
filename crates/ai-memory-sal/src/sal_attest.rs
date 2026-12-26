@@ -167,7 +167,8 @@ pub fn validate_lineage_record_against_head(
         (Some(head_rec), _) => {
             if record.epoch != head_rec.epoch + 1 {
                 return Err(format!(
-                    "lineage epoch {} does not succeed the head epoch {} for '{agent_id}' — {}",
+                    "lineage record does not chain onto the current head for '{agent_id}': \
+                     lineage epoch {} does not succeed the head epoch {} — {}",
                     record.epoch,
                     head_rec.epoch,
                     crate::models::vocab::SUCCESSION_ERR_NOT_HEAD
@@ -175,7 +176,8 @@ pub fn validate_lineage_record_against_head(
             }
             if record.predecessor_pubkey_b64 != head_rec.successor_pubkey_b64 {
                 return Err(format!(
-                    "lineage record predecessor is not the current head key for '{agent_id}' — {}",
+                    "lineage record does not chain onto the current head for '{agent_id}': \
+                     lineage record predecessor is not the current head key — {}",
                     crate::models::vocab::SUCCESSION_ERR_NOT_HEAD
                 ));
             }
@@ -184,7 +186,9 @@ pub fn validate_lineage_record_against_head(
                 .map_err(|e| format!("hash lineage head for '{agent_id}': {e:#}"))?;
             if record.prev_record_hash != head_hash {
                 return Err(format!(
-                    "lineage record prev_record_hash does not link to the head record for '{agent_id}'"
+                    "lineage record does not chain onto the current head for '{agent_id}': \
+                     lineage record prev_record_hash does not link to the head record — {}",
+                    crate::models::vocab::SUCCESSION_ERR_NOT_HEAD
                 ));
             }
             let head_nb =

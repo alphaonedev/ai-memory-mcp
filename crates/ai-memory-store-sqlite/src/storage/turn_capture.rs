@@ -117,8 +117,18 @@ pub fn capture_turn_idempotent(
         if substrate_authored {
             stamp_substrate_why_trace(&mut captured.metadata);
         }
-        let inserted_id =
-            insert(conn, &captured).map_err(|e| idempotent_err(ERR_MEMORY_INSERT, e))?;
+        // `capture_turn_idempotent` emits its own `memory.capture_turn`
+        // signed_event in this same transaction (PG parity), so suppress the
+        // generic `memory.stored` audit row inside `insert_inner_with_audit`.
+        let inserted_id = insert_core::insert_inner_with_audit(
+            conn,
+            &captured,
+            VvMode::LocalDerived,
+            InsertConflictArm::Merge,
+            None,
+            false,
+        )
+        .map_err(|e| idempotent_err(ERR_MEMORY_INSERT, e))?;
 
         conn.prepare_cached(
             "INSERT INTO transcript_line_dedup \
@@ -281,8 +291,18 @@ where
         if substrate_authored {
             stamp_substrate_why_trace(&mut captured.metadata);
         }
-        let inserted_id =
-            insert(conn, &captured).map_err(|e| idempotent_err(ERR_MEMORY_INSERT, e))?;
+        // `capture_turn_idempotent` emits its own `memory.capture_turn`
+        // signed_event in this same transaction (PG parity), so suppress the
+        // generic `memory.stored` audit row inside `insert_inner_with_audit`.
+        let inserted_id = insert_core::insert_inner_with_audit(
+            conn,
+            &captured,
+            VvMode::LocalDerived,
+            InsertConflictArm::Merge,
+            None,
+            false,
+        )
+        .map_err(|e| idempotent_err(ERR_MEMORY_INSERT, e))?;
 
         conn.prepare_cached(
             "INSERT INTO transcript_line_dedup \
@@ -425,8 +445,17 @@ pub fn recover_turn_idempotent(
         if substrate_authored {
             stamp_substrate_why_trace(&mut recovered.metadata);
         }
-        let inserted_id =
-            insert(conn, &recovered).map_err(|e| idempotent_err(ERR_MEMORY_INSERT, e))?;
+        // `recover_turn_idempotent` emits its own `memory.capture_turn`
+        // signed_event in this same transaction (PG parity).
+        let inserted_id = insert_core::insert_inner_with_audit(
+            conn,
+            &recovered,
+            VvMode::LocalDerived,
+            InsertConflictArm::Merge,
+            None,
+            false,
+        )
+        .map_err(|e| idempotent_err(ERR_MEMORY_INSERT, e))?;
         conn.prepare_cached(
             "INSERT INTO transcript_line_dedup \
              (sha256, memory_id, host_kind, transcript_path, \

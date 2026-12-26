@@ -273,10 +273,18 @@ async fn assert_lineage_roundtrip_and_refusals(store: Arc<dyn MemoryStore>, labe
 fn admin_enrolled_registry() -> Arc<ai_memory::handlers::identity_binding::EnrolledAgentKeys> {
     let registry = Arc::new(ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty());
     registry.mutate(|m| {
-        *m = std::collections::HashMap::from([(
-            ai_memory::handlers::identity_binding::api_key_sha256_hex(ADMIN_TOKEN),
-            ADMIN_AGENT.to_string(),
-        )]);
+        *m = std::collections::HashMap::from([
+            (
+                ai_memory::handlers::identity_binding::api_key_sha256_hex(ADMIN_TOKEN),
+                ADMIN_AGENT.to_string(),
+            ),
+            (
+                ai_memory::handlers::identity_binding::api_key_sha256_hex(
+                    "lineage-10402-non-admin-token",
+                ),
+                "ai:not-an-admin".to_string(),
+            ),
+        ]);
     });
     registry
 }
@@ -360,6 +368,7 @@ async fn assert_admin_http_lineage_import(
         .uri("/api/v1/import")
         .header("content-type", "application/json")
         .header("x-agent-id", "ai:not-an-admin")
+        .header("x-api-key", "lineage-10402-non-admin-token")
         .body(Body::from(serde_json::to_vec(&body).expect("json")))
         .expect("req");
     let resp = router.clone().oneshot(req).await.expect("resp");

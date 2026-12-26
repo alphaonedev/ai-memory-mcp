@@ -84,6 +84,16 @@ fn asi_hard_refuses_every_pinned_knob_below_floor_with_exact_loosening_refusal()
         (agent_api_key_file_allow_lax_perms_env(), "1"),
         (REQUIRE_FORENSIC_SINK_ENV, "0"),
         (MTLS_AGENT_BINDING_ENV, "warn"),
+        ("AI_MEMORY_FED_TRUST_BODY_AGENT_ID", "1"),
+        ("AI_MEMORY_FED_SYNC_TRUST_PEER", "1"),
+        (ai_memory::config::ENV_PASSPHRASE_FILE_ALLOW_LAX_PERMS, "1"),
+        (
+            ai_memory::governance::capability::CAPABILITY_FILE_ALLOW_LAX_PERMS_ENV,
+            "1",
+        ),
+        (ai_memory::config::ENV_ALLOW_LINEAGE_REGRESSION, "1"),
+        (ai_memory::config::ENV_SSRF_GUARD_ALLOW_DNS_FAIL, "1"),
+        ("AI_MEMORY_ALLOW_LOOPBACK_WEBHOOKS", "1"),
     ];
     assert_eq!(
         loosening_samples.len(),

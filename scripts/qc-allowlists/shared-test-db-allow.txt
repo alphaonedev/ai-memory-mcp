@@ -10,10 +10,10 @@ tests/common/lane_db.rs:182   # refusal predicate cases (lane_database_predicate
 tests/common/lane_db.rs:186   # refusal predicate cases (lane_database_predicate_cases_3777) name the shared database on purpose
 tests/common/lane_db.rs:189   # refusal predicate cases (lane_database_predicate_cases_3777) name the shared database on purpose
 tests/it_pg_pool_core/export_import_false_success_2490.rs:78   # refusal probe constant (never connected); rename later
-tests/it_pg_pool_governance/http_notify_caller_binding_3579.rs:347   # asserts the lane URL is NOT the shared database
+tests/it_pg_pool_governance/http_notify_caller_binding_3579.rs:349   # asserts the lane URL is NOT the shared database
 tests/it_pg_pool_core/pg_isolate_helper_6383.rs:82   # negative case: helper must refuse the shared name
 tests/it_pg_pool_core/pg_isolate_helper_6383.rs:421   # negative case: helper must refuse the shared name
-tests/it_pg_pool_protocol/wake_hub_write_authority_3578.rs:703   # asserts the lane URL is NOT the shared database
+tests/it_pg_pool_protocol/wake_hub_write_authority_3578.rs:708   # asserts the lane URL is NOT the shared database
 infra/lan-parity-test/docker-compose.yml:87   # LAN parity dev compose container database (parity Pass 1 rework burns this down)
 infra/lan-parity-test/docker-compose.yml:99   # LAN parity dev compose container database (parity Pass 1 rework burns this down)
 infra/lan-parity-test/docker-compose.yml:161   # LAN parity dev compose container database (parity Pass 1 rework burns this down)

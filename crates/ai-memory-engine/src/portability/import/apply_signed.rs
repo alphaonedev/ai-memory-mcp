@@ -41,8 +41,8 @@ pub(super) fn apply_signed_events(
             .execute(
                 "INSERT OR IGNORE INTO signed_events \
                     (id, agent_id, event_type, payload_hash, signature, attest_level, \
-                     timestamp, prev_hash, sequence, cause_hash) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                     timestamp, prev_hash, sequence, cause_hash, key_id) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     ev.id,
                     ev.agent_id,
@@ -54,6 +54,7 @@ pub(super) fn apply_signed_events(
                     ev.prev_hash,
                     ev.sequence,
                     ev.cause_hash,
+                    ev.key_id,
                 ],
             )
             .with_context(|| format!("import signed_event {}", ev.id))?;
@@ -73,7 +74,7 @@ pub(super) fn apply_signed_events(
                      WHERE id = ?1 AND agent_id = ?2 AND event_type = ?3 \
                        AND payload_hash = ?4 AND signature IS ?5 AND attest_level = ?6 \
                        AND timestamp = ?7 AND prev_hash = ?8 AND sequence = ?9 \
-                       AND cause_hash IS ?10)",
+                       AND cause_hash IS ?10 AND key_id IS ?11)",
                     params![
                         ev.id,
                         ev.agent_id,
@@ -85,6 +86,7 @@ pub(super) fn apply_signed_events(
                         ev.prev_hash,
                         ev.sequence,
                         ev.cause_hash,
+                        ev.key_id,
                     ],
                     |r| r.get(0),
                 )

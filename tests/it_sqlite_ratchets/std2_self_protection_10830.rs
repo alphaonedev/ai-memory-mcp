@@ -773,7 +773,7 @@ fn std2_p1_6_offload_checkpoint_corroborate_signal_skill_screen_secrets() {
         let cp_id = cp["checkpoint"]["id"].as_str().unwrap().to_string();
         let resolved_by = cp["checkpoint"]["created_by"].as_str().unwrap().to_string();
 
-        let cp_secret_resp = mcp_call(
+        let cp_screen_resp = mcp_call(
             &conn,
             &path,
             "memory_checkpoint_resolve",
@@ -785,12 +785,11 @@ fn std2_p1_6_offload_checkpoint_corroborate_signal_skill_screen_secrets() {
                 "resolution_note": "ok"
             }),
         );
-        let err_secret = mcp_error_text(&cp_secret_resp).unwrap_or_else(|| {
-            panic!("checkpoint_resolve must refuse secret in resolution: {cp_secret_resp}")
-        });
+        let screen_err = mcp_error_text(&cp_screen_resp)
+            .expect("checkpoint_resolve must refuse credential material in resolution");
         assert!(
-            err_secret.contains("credential material"),
-            "cp secret err: {err_secret}"
+            screen_err.contains("credential material"),
+            "checkpoint_resolve refusal must cite credential material"
         );
 
         let oversized = "x".repeat(ai_memory::coordination_guard::MAX_TEXT_FIELD_BYTES + 1);

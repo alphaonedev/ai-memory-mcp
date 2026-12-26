@@ -67,14 +67,6 @@ const ALLOWLIST: &[(&str, usize, &str)] = &[
          mechanical.)",
     ),
     (
-        "src/cli/schema_init.rs",
-        1,
-        "READ-ONLY catalog enumeration (`sqlite_master` + `schema_version`), \
-         opened with `SQLITE_OPEN_READ_ONLY` (#10091) so it can never write, \
-         and it runs only after `migrate::open_store` has already opened and \
-         guarded the same file in-process.",
-    ),
-    (
         "src/cli/backup.rs",
         1,
         "`lock_exclusive`, the ONE raw open in the module: the LIVENESS \

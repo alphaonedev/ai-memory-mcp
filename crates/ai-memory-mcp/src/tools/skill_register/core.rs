@@ -290,8 +290,13 @@ where
         };
 
     // #10830 (`S3-P1-1`) — enforce `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` /
-    // `asi-hard` on `skill_register`: refuse unsigned skill registration.
-    if signature_bytes.is_none() && crate::identity::attest::global_strict_attestation_enabled() {
+    // `asi-hard` on `skill_register`: refuse unsigned skill registration when
+    // no stdio session signer is installed (an installed session signer seals
+    // own-agent rows and refuses foreign-owner rows via `#10012`).
+    if signature_bytes.is_none()
+        && crate::identity::attest::global_strict_attestation_enabled()
+        && crate::identity::session_signer::session_signer().is_none()
+    {
         return Err(RegisterCoreError::Text(
             crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE.to_string(),
         ));

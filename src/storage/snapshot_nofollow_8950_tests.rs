@@ -470,7 +470,13 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     // `open_private_lock_file` opens `<seal>.lock` with `O_NOFOLLOW | O_CLOEXEC`
     // and mode `0o600` after `enforce_key_path_chain_secure`, shared by both
     // SQLite `seal.rs` and PostgreSQL `row_attest_pg.rs`.
-    ("crates/ai-memory-security/src/models/fs_durability.rs", 3),
+    // #10830 (`STD2-NHI-P1-7`): 3 -> 4 (`read_regular_nofollow_capped` opens
+    // READ-only with `O_NOFOLLOW | O_CLOEXEC`).
+    ("crates/ai-memory-security/src/models/fs_durability.rs", 4),
+    // #10830 (`DIST-P1-4` / `STD2-NHI-P1-7`): production I/O routes through
+    // `fs_durability::{open_new_private_io, read_regular_nofollow_capped}`;
+    // the 2 matches are `std::fs::write` test fixtures inside `#[cfg(test)]`.
+    ("crates/ai-memory-federation/src/peer_reputation.rs", 2),
     ("src/storage/snapshot_file.rs", 1),
     ("src/storage/sqlite_integrity.rs", 1),
     ("src/store_url.rs", 1),

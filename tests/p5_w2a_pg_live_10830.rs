@@ -407,8 +407,7 @@ async fn pg_std5_p1_1_and_sre_p1_3_p1_4_startup_checks_drainer_witness_and_close
     if env.url().contains("sslmode=verify-full") && env.url().contains("sslrootcert=") {
         assert!(
             chk.pass,
-            "live PG Check #25 must pass with verify-full + sslrootcert: {}",
-            chk.actual
+            "live PG Check #25 must pass with verify-full + sslrootcert"
         );
     }
 

@@ -109,6 +109,9 @@ fn stopper_anchor_names_the_evaluating_policy_4044() {
     .expect("P0 rule");
     let p0 = current_policy_version(&conn).expect("p0");
     // One-shot seam: the first verdict audit row advances the policy sequence.
+    // Populate `prev_hash` + `sequence` so subsequent in-tx `signed_events`
+    // appends (such as `checkpoints::insert` under #10830 S3-P1-2) read a
+    // valid chain head instead of hitting NULL sequence/prev_hash.
     conn.execute_batch(&format!(
         "CREATE TABLE race_once_4044 (x INTEGER);
          CREATE TRIGGER race_4044 AFTER INSERT ON signed_events
@@ -116,9 +119,9 @@ fn stopper_anchor_names_the_evaluating_policy_4044() {
               AND (SELECT COUNT(*) FROM race_once_4044) = 0
          BEGIN
            INSERT INTO race_once_4044 VALUES (1);
-           INSERT INTO signed_events (id, agent_id, event_type, payload_hash, timestamp)
+           INSERT INTO signed_events (id, agent_id, event_type, payload_hash, timestamp, prev_hash, sequence)
            VALUES ('race-4044', 'operator', '{GOVERNANCE_POLICY_ADVANCED}',
-                   zeroblob(32), '2026-01-01T00:00:00Z');
+                   zeroblob(32), '2026-01-01T00:00:00Z', zeroblob(32), COALESCE(NEW.sequence, 0) + 1);
          END;"
     ))
     .expect("install race seam");

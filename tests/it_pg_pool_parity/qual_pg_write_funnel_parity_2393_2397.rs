@@ -328,6 +328,12 @@ const CHILD_MEMORIES_WRITERS: &[(&str, &str, InsertOps, DeleteOps)] = &[
         DeleteOps::IN_TX_ONCE,
     ),
     (
+        pg_sub!("persona_sal.rs"),
+        "persist_persona_atomic_inner",
+        InsertOps::BOUND_ONCE,
+        DeleteOps::NONE,
+    ),
+    (
         pg_sub!("reflect.rs"),
         "reflect_with_hooks",
         InsertOps::BOUND_ONCE,

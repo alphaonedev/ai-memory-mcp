@@ -81,6 +81,9 @@ const BODY_CAP: usize = 4 * 1024 * 1024;
 /// The enrolled per-agent api key (never sent by the sync clients).
 const ENROLLED_TOKEN: &str = "enrolled-9766-token";
 const ENROLLED_AGENT: &str = "enrolled-agent-9766";
+/// Shared transport key presented only by the non-exempt control request so
+/// `api_key_auth` (#10830 SEC-P1-2) passes it through to `authority_layer`.
+const CONTROL_SHARED_KEY: &str = "control-shared-9766-token";
 
 async fn env_lock() -> tokio::sync::MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -302,8 +305,12 @@ async fn spawn_receiver(
     kp_mod::save_public_only(&pub_only, key_dir.path()).expect("enrol sender pubkey on receiver");
 
     let api_key_state = ApiKeyState {
-        key: None,
-        mtls_enforced: false,
+        key: Some(CONTROL_SHARED_KEY.to_string()),
+        // #10830 (`SEC-P1-2`): when per-agent keys are enrolled, `api_key_auth`
+        // no longer bypasses keyless requests unless mTLS peer auth covers
+        // `/api/v1/sync/*`. Mark mTLS enforced so this test exercises the
+        // `authority_layer` `/api/v1/sync/*` exemption without weakening SEC-P1-2.
+        mtls_enforced: true,
         enrolled_agent_keys: enrolled_keys(),
         identity_mode: HttpIdentityMode::Enforce,
         ..Default::default()
@@ -364,6 +371,7 @@ async fn control_reserved_agent_id_is_refused_on_non_exempt_route_9766() {
 
     let resp = client()
         .get(format!("{}{CONTROL_PATH}", rx.url))
+        .header(ai_memory::HEADER_API_KEY, CONTROL_SHARED_KEY)
         .header(ai_memory::HEADER_AGENT_ID, RESERVED_AGENT_ID)
         .send()
         .await

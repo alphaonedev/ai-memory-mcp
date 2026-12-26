@@ -231,6 +231,11 @@ fn seed_dest(db: &Path, rows: &[(&str, &str)]) {
         mem.content = DEST_CONTENT.to_string();
         ai_memory::db::insert(&conn, &mem).expect("insert dest row");
     }
+    // #10830 (`S3-P1-2`): clear synthetic dest `memory.stored` audit rows so
+    // `export --full` imports exercise the atom-columns rules rather than the
+    // #2209 independent-node audit-chain fork refusal.
+    conn.execute("DELETE FROM signed_events", [])
+        .expect("clear synthetic dest signed_events");
     drop(conn);
     ai_memory(db).args(["stats"]).assert().success();
 }
@@ -691,6 +696,8 @@ fn seed_identical_parent(db: &Path) {
     ai_memory(db).args(["stats"]).assert().success();
     let conn = ai_memory::db::open(db).expect("open dest db");
     ai_memory::db::insert(&conn, &memory(PARENT_ID, "parent")).expect("insert parent");
+    conn.execute("DELETE FROM signed_events", [])
+        .expect("clear synthetic dest signed_events");
     drop(conn);
     ai_memory(db).args(["stats"]).assert().success();
 }
@@ -1204,6 +1211,12 @@ async fn reimport_after_the_parent_arrives_rewrites_no_stored_row_10411() {
                 receipt
             }
             "full" => {
+                // `partial` was a v1 convenience import that emitted local
+                // `memory.stored` rows on `dest` (#10830 S3-P1-2); clear them
+                // before re-importing `whole_full` from `src`.
+                raw(&dest)
+                    .execute("DELETE FROM signed_events", [])
+                    .expect("clear v1 partial signed_events");
                 let (code, receipt, stderr) = import_receipt(&dest, &whole_full);
                 assert_eq!(code, Some(0), "{path}: {stderr}");
                 receipt

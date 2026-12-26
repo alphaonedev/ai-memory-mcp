@@ -315,11 +315,24 @@ fn metadata_restore_resets_corrupt_archived_metadata() {
     )
     .unwrap();
 
-    // Restore — should reset metadata to {} instead of failing
+    // Restore — should reset corrupt metadata instead of failing, retaining
+    // only the server-stamped `_local_restored_at` marker (`DIST-P1-3`).
     let restored = restore_archived(&conn, &id).unwrap();
     assert!(restored);
     let got = get(&conn, &id).unwrap().unwrap();
-    assert_eq!(got.metadata, serde_json::json!({}));
+    assert!(
+        got.metadata
+            .get(crate::models::field_names::LOCAL_RESTORED_AT)
+            .and_then(|v| v.as_str())
+            .is_some(),
+        "restore must stamp _local_restored_at even when resetting corrupt metadata: {:?}",
+        got.metadata
+    );
+    let mut stripped = got.metadata.clone();
+    if let Some(obj) = stripped.as_object_mut() {
+        obj.remove(crate::models::field_names::LOCAL_RESTORED_AT);
+    }
+    assert_eq!(stripped, serde_json::json!({}));
 }
 
 #[test]

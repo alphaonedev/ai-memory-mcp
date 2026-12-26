@@ -196,17 +196,22 @@ fn test_offload_namespace_isolation() {
     let dup_b = off
         .offload("same body", "tenant-b", None, "ai:bob")
         .expect("dup-b");
-    // Same content → same ref_id (UPSERT semantics keep the row
-    // namespaced under the most recent writer).
+    // Same content → same ref_id, isolated per (agent_id, namespace, ref_id)
+    // (#10830 S3-NHI-P1-4): neither tenant clobbers the other's row.
     assert_eq!(dup_a.ref_id, dup_b.ref_id);
-    let final_ns: String = conn
-        .query_row(
-            "SELECT namespace FROM offloaded_blobs WHERE ref_id = ?1",
-            params![dup_a.ref_id],
-            |r| r.get(0),
-        )
-        .expect("namespace");
-    assert_eq!(final_ns, "tenant-b", "UPSERT keeps the latest namespace");
+    let mut namespaces: Vec<String> = conn
+        .prepare("SELECT namespace FROM offloaded_blobs WHERE ref_id = ?1 ORDER BY namespace")
+        .expect("prepare")
+        .query_map(params![dup_a.ref_id], |r| r.get(0))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("collect");
+    namespaces.sort();
+    assert_eq!(
+        namespaces,
+        vec!["tenant-a".to_string(), "tenant-b".to_string()],
+        "composite PK (agent_id, namespace, ref_id) isolates identical payloads across tenants"
+    );
 
     // Independent check that the substrate-level engine deref still
     // works after the UPSERT.

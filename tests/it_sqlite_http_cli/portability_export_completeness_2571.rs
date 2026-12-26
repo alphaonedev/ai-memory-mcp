@@ -295,8 +295,12 @@ fn archived_memory_import_refuses_dual_residency_for_genuine_archival() {
     let (_src_path, src) = fresh_db("src-dual");
     ai_memory::storage::insert(&src, &mem("m-dual", "t", "ns", "c")).expect("seed live");
     ai_memory::storage::archive_memory(&src, "m-dual", Some("manual")).expect("archive");
-    let env = emit::build_full_envelope(&src, "issue-2571-dual-test", "2026-08-11T00:00:00Z")
+    let mut env = emit::build_full_envelope(&src, "issue-2571-dual-test", "2026-08-11T00:00:00Z")
         .expect("build envelope");
+    // #10830 (`S3-P1-2`): `src` and `dst` are independent stores that each ran
+    // `storage::insert`; clear `src`'s unrelated audit spine so this test
+    // exercises dual-residency refusal rather than the #2209 audit fork gate.
+    env.signed_events.clear();
     assert_eq!(env.archived_memories.len(), 1);
 
     // The DESTINATION already has the SAME id LIVE (unrelated to the

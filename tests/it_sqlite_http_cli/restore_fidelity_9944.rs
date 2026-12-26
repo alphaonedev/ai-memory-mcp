@@ -123,7 +123,9 @@ const NOT_V2_CLASS: &str =
 const RESTAMPED_COLUMN: &str = "updated_at";
 const SYNC_SEQ_COLUMN: &str = "sync_seq";
 /// The columns an archive restore may change, exactly (BTreeMap key order).
-const ARCHIVE_RESTORE_RESTAMPED: &[&str] = &[SYNC_SEQ_COLUMN, RESTAMPED_COLUMN];
+/// #10830 (`DIST-P1-3`): `archive_restore` stamps `_local_restored_at` into
+/// `metadata` in addition to `sync_seq` and `updated_at`.
+const ARCHIVE_RESTORE_RESTAMPED: &[&str] = &["metadata", SYNC_SEQ_COLUMN, RESTAMPED_COLUMN];
 /// Why: the restore is itself a write (`restore_archived` binds `now` and the
 /// local `sync_seq` trigger assigns the next monotonic cursor), so federation
 /// peers adopt the un-forget and pullers see the restored row.
@@ -1090,6 +1092,7 @@ fn seed_signed_spine(conn: &rusqlite::Connection, db: &Path, live: &[String], li
             attest_level: "unsigned".into(),
             timestamp: (*ts).into(),
             cause_hash: Some(payload_hash(format!("cause-{k}").as_bytes())),
+            key_id: Some(format!("fidelity-9944-key-{k}")),
             ..SignedEvent::default()
         };
         append_signed_event(conn, &ev).expect("signed event");
@@ -1956,6 +1959,32 @@ fn archive_then_restore_reproduces_the_row_its_embedding_and_its_links_9944() {
         differing, ARCHIVE_RESTORE_RESTAMPED,
         "the restored memories row differs from its pre-archive image in columns {differing:?}; \
          only {ARCHIVE_RESTORE_RESTAMPED:?} may change ({ARCHIVE_RESTORE_RESTAMP_REASON})"
+    );
+    // #10830 (`DIST-P1-3`): `metadata` may differ ONLY by the server-stamped
+    // `_local_restored_at` RFC3339 key.
+    let meta_json = |rows: &[Row]| -> serde_json::Value {
+        let raw = rows[0]
+            .get("metadata")
+            .and_then(SqlValue::as_str)
+            .expect("metadata is JSON text");
+        serde_json::from_str(raw).expect("parse metadata JSON")
+    };
+    let before_meta = meta_json(&before.0);
+    let mut after_meta = meta_json(&after.0);
+    let restored_at = after_meta
+        .as_object_mut()
+        .expect("metadata object")
+        .remove(ai_memory::models::field_names::LOCAL_RESTORED_AT)
+        .expect("archive_restore must stamp _local_restored_at");
+    chrono::DateTime::parse_from_rfc3339(
+        restored_at
+            .as_str()
+            .expect("_local_restored_at must be a string"),
+    )
+    .expect("_local_restored_at must be RFC3339");
+    assert_eq!(
+        after_meta, before_meta,
+        "restored metadata must match pre-archive metadata after stripping _local_restored_at"
     );
     let sync_seq = |rows: &[Row]| match rows[0].get(SYNC_SEQ_COLUMN) {
         Some(SqlValue::Integer(n)) => *n,

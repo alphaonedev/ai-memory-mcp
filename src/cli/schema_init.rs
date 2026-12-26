@@ -653,21 +653,18 @@ mod tests {
 
     #[tokio::test]
     async fn read_schema_version_falls_back_to_zero_on_missing_table() {
-        // Drives the `.unwrap_or(0)` branch at line 282.
+        // Drives the `.unwrap_or(0)` fallback on `read_schema_version_sqlite`
+        // AND confirms `enumerate_sqlite` fails closed on an unmigrated/empty
+        // database via `db::open_existing_read_only` (#10830 STD2-P1-2).
         let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = rusqlite::Connection::open(tmp.path()).unwrap();
-        // No `schema_version` table — the helper's query errors and
-        // the caller substitutes 0.
-        // (We do not assert on the error directly since this helper is
-        // private; instead we observe the caller's substitution via a
-        // fresh enumerate_sqlite call against a freshly-opened-but-not-
-        // migrated path.)
+        assert_eq!(read_schema_version_sqlite(&conn).unwrap_or(0), 0);
         drop(conn);
-        // sqlite_master is empty here so list_* helpers return [].
-        // The schema_version read errors — the caller maps to 0.
         let url = format!("sqlite://{}", tmp.path().display());
-        let r = enumerate_sqlite(&url).expect("enumerate");
-        assert_eq!(r.schema_version, 0);
+        assert!(
+            enumerate_sqlite(&url).is_err(),
+            "STD2-P1-2: enumerate_sqlite must refuse an unmigrated schema-0 database"
+        );
     }
 }
 

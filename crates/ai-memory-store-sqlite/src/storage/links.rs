@@ -708,7 +708,8 @@ pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &
                 timestamp: crate::models::write_clock::WriteClock::now()?.canonical(),
                 ..crate::signed_events::SignedEvent::default()
             };
-            let anchor = crate::signed_events::append_signed_event_no_tx(conn, &event)?;
+            let anchor = crate::signed_events::append_signed_event_no_tx(conn, &event)
+                .context("failed to append memory_link.created audit row (inbound)")?;
             crate::storage::escalation_deferral::defer_audit_anchor(conn, anchor);
         }
         Ok(())

@@ -723,6 +723,6 @@ pub(super) fn row_to_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<SignedEv
         prev_hash: row.get::<_, Option<Vec<u8>>>(7)?.unwrap_or_default(),
         sequence: row.get(8)?,
         cause_hash: row.get::<_, Option<Vec<u8>>>(9)?,
-        key_id: None,
+        key_id: row.get::<_, Option<String>>(10)?,
     })
 }

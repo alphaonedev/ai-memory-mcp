@@ -506,7 +506,7 @@ async fn insert_fixture(
     namespace: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use ai_memory::models::{Memory, Tier};
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::{CallerContext, MemoryStoreCore};
 
     let ctx = CallerContext::for_agent("ai:j8-bench");
     let now = chrono::Utc::now().to_rfc3339();

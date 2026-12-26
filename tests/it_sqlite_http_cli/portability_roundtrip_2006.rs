@@ -173,10 +173,11 @@ fn full_envelope_round_trips_every_signed_class_byte_exact() {
     )
     .expect("import");
 
-    // Every class landed.
+    // Every class landed (1 `memory.stored` from `db::insert` under #10830
+    // S3-P1-2 + 4 explicit events = 5 signed_events).
     assert_eq!(report.memories, 1, "memories count");
     assert!(report.committed, "the fail-closed import committed");
-    assert_eq!(report.signed_events, 4, "signed_events count");
+    assert_eq!(report.signed_events, 5, "signed_events count");
     assert_eq!(report.memory_revisions, 1, "memory_revisions count");
     assert_eq!(report.forget_tombstones, 1, "forget_tombstones count");
     assert_eq!(report.model_attestations, 1, "model_attestations count");

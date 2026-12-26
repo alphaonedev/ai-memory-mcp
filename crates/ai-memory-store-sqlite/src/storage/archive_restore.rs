@@ -427,7 +427,12 @@ pub(super) fn restore_archived_impl(
                     -- #10830 (`DIST-P1-3`) — stamp node-local restore epoch so
                     -- `#2716` erasure-supersede checks can distinguish an
                     -- authorized local restore from a pre-erasure/skewed row.
-                    json_set(COALESCE(NULLIF({metadata}, ''), '{{}}'), '$.{local_restored_at}', ?1),
+                    -- Guard with `json_valid` so corrupt archived metadata
+                    -- resets cleanly instead of raising `malformed JSON`.
+                    CASE WHEN json_valid({metadata}) AND json_type({metadata}) = 'object'
+                         THEN json_set({metadata}, '$.{local_restored_at}', ?1)
+                         ELSE json_object('{local_restored_at}', ?1)
+                    END,
                     -- v1.0.0 #2167 (S8) restore/migrate HEAL: keep the
                     -- archived vector ONLY when its space matches the live
                     -- active space (?5). A foreign- or NULL-space vector has
@@ -696,7 +701,12 @@ pub fn restore_archived_for_caller(conn: &Connection, id: &str, caller: &str) ->
                     -- #10830 (`DIST-P1-3`) — stamp node-local restore epoch so
                     -- `#2716` erasure-supersede checks can distinguish an
                     -- authorized local restore from a pre-erasure/skewed row.
-                    json_set(COALESCE(NULLIF({metadata}, ''), '{{}}'), '$.{local_restored_at}', ?1),
+                    -- Guard with `json_valid` so corrupt archived metadata
+                    -- resets cleanly instead of raising `malformed JSON`.
+                    CASE WHEN json_valid({metadata}) AND json_type({metadata}) = 'object'
+                         THEN json_set({metadata}, '$.{local_restored_at}', ?1)
+                         ELSE json_object('{local_restored_at}', ?1)
+                    END,
                     -- v1.0.0 #2167 (S8) restore/migrate HEAL: keep the
                     -- archived vector ONLY when its space matches the live
                     -- active space (?5). A foreign- or NULL-space vector has

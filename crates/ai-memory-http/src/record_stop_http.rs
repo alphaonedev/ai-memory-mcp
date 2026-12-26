@@ -157,7 +157,7 @@ pub async fn refuse_if_reads_frozen(app: &AppState) -> Option<Response> {
                 };
                 Some(crate::handlers::errors::record_stopped_response(&err))
             }
-            Ok(_) => None,
+            Ok(_) | Err(crate::store::StoreError::UnsupportedCapability { .. }) => None,
             Err(e) => {
                 tracing::warn!("record_stop read-freeze status check failed on postgres: {e}");
                 let err = crate::storage::StorageError::RecordStopIndeterminate {

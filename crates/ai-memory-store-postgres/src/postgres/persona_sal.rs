@@ -208,12 +208,12 @@ impl PostgresStore {
                 id, tier, namespace, title, content, tags, priority, confidence,
                 source, access_count, created_at, updated_at, metadata,
                 reflection_depth, memory_kind, entity_id, persona_version,
-                confidence_source, lifecycle_state
+                confidence_source, lifecycle_state, kind_provenance
             ) VALUES (
                 $1, $2, $3, $4, $5, $6, $7, $8,
                 $9, 0, $10, $10, $11,
                 0, 'persona', $12, $13,
-                $14, 'open'
+                $14, 'open', $15
             ) RETURNING id",
         )
         .bind(&persona_mem.id)
@@ -230,6 +230,9 @@ impl PostgresStore {
         .bind(persona_mem.entity_id.as_deref())
         .bind(persona_mem.persona_version)
         .bind(persona_mem.confidence_source.as_str())
+        .bind(ai_memory_core::models::sal_pure::extract_kind_provenance(
+            persona_mem,
+        ))
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| to_store_err("persist_persona_atomic insert memory", e))?;

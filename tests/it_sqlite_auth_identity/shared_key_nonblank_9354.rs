@@ -133,8 +133,8 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
     ),
     (
         "crates/ai-memory-http/src/transport.rs",
-        "if auth.key.is_none() {",
-        "ApiKeyState: presence check, the unset-key early return",
+        "if auth.key.is_none() && auth.enrolled_agent_keys.is_known_empty() {",
+        "ApiKeyState: presence check, unset-key + known-empty-enrolled-keys early return (#10830 SEC-P1-2)",
     ),
     (
         "src/daemon_runtime/security_gates.rs",

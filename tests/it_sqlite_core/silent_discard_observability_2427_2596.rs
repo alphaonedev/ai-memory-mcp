@@ -93,7 +93,7 @@ fn pre_event_gate_does_not_fold_modified_allow_into_allow_2427() {
 fn link_dispatch_anchor_failure_is_warned_not_swallowed_2596() {
     let src = read_src("crates/ai-memory-http/src/links/create.rs");
     let start = src
-        .find("let (link_namespace, link_owner) = match app.store.get(&ctx, &source_id).await")
+        .find("match app.store.get(&ctx, &source_id).await")
         .expect("the link-dispatch anchor lookup must exist");
     let arm = &src[start..(start + 2400).min(src.len())];
     assert!(
@@ -109,23 +109,23 @@ fn link_dispatch_anchor_failure_is_warned_not_swallowed_2596() {
         "the WARN must be traceable to the finding it closes:\n{arm}"
     );
 
-    // Fable #3242 item 1 — the sqlite create_link arm used to invent
-    // DEFAULT_NAMESPACE on a failed `db::get`, dispatching the webhook
-    // into the wrong tenant. It must skip + WARN like the pg arm.
+    // Fable #3242 item 1 + #10830 PERF-P1-3 — the sqlite create_link arm
+    // fetches `source_mem` once inside the same `db_op` closure and returns
+    // 404/500 on missing/error instead of inventing DEFAULT_NAMESPACE.
     let sqlite_get = src
-        .find("let (link_namespace, link_owner) = match db::get(&lock.0, &source_id)")
-        .expect("the sqlite link-dispatch anchor lookup must exist");
+        .find("let source_mem = match source_mem {")
+        .expect("the sqlite source lookup must exist");
     let sqlite_arm = &src[sqlite_get..(sqlite_get + 2400).min(src.len())];
     assert!(
         !sqlite_arm.contains("DEFAULT_NAMESPACE"),
         "a failed sqlite source lookup must not invent DEFAULT_NAMESPACE:\n{sqlite_arm}"
     );
     assert!(
-        sqlite_arm.contains("tracing::warn!"),
-        "the sqlite skipped dispatch must be logged:\n{sqlite_arm}"
+        sqlite_arm.contains("tracing::error!"),
+        "a failed sqlite source lookup must be logged before refusing:\n{sqlite_arm}"
     );
     assert!(
-        sqlite_arm.contains("#2596"),
-        "the sqlite WARN must be traceable to #2596:\n{sqlite_arm}"
+        sqlite_arm.contains("INTERNAL_SERVER_ERROR"),
+        "a failed sqlite source lookup must fail closed instead of inventing a namespace:\n{sqlite_arm}"
     );
 }

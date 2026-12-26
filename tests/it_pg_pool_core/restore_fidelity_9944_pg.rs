@@ -1645,10 +1645,11 @@ async fn pg_router_import_keeps_carried_cids_dag_on_10386() {
 
 /// The one `memories` column an archive restore rewrites.
 const RESTAMPED_COLUMN: &str = "updated_at";
-/// Columns `archive_restore` rewrites on the restored row: `updated_at`
+/// Columns `archive_restore` rewrites on the restored row: `metadata`
+/// (`_local_restored_at` restore epoch, #10830 `DIST-P1-3`), `updated_at`
 /// (restore timestamp) and `sync_seq` (node-local monotonic sync cursor,
 /// #9082 v107, so federation peers pull the restored row).
-const ARCHIVE_RESTORE_RESTAMPED: &[&str] = &["sync_seq", RESTAMPED_COLUMN];
+const ARCHIVE_RESTORE_RESTAMPED: &[&str] = &["metadata", "sync_seq", RESTAMPED_COLUMN];
 
 /// The `memories` row and the `memory_links` rows touching `id`.
 fn row_image(s: &StoreSnapshot, id: &str) -> (Vec<Row>, Vec<Row>) {
@@ -1708,6 +1709,32 @@ async fn pg_archive_then_restore_reproduces_the_row_its_embedding_and_its_links_
         differing, ARCHIVE_RESTORE_RESTAMPED,
         "the restored row differs from its pre-archive image in {differing:?}\n before {:?}\n after  {:?}",
         before.0[0], after.0[0]
+    );
+    // #10830 (`DIST-P1-3`): `metadata` may differ ONLY by the server-stamped
+    // `_local_restored_at` RFC3339 key.
+    let meta_json = |rows: &[Row]| -> serde_json::Value {
+        let raw = rows[0]
+            .get("metadata")
+            .and_then(SqlValue::as_str)
+            .expect("metadata is JSON text");
+        serde_json::from_str(raw).expect("parse metadata JSON")
+    };
+    let before_meta = meta_json(&before.0);
+    let mut after_meta = meta_json(&after.0);
+    let restored_at = after_meta
+        .as_object_mut()
+        .expect("metadata object")
+        .remove(ai_memory::models::field_names::LOCAL_RESTORED_AT)
+        .expect("archive_restore must stamp _local_restored_at");
+    chrono::DateTime::parse_from_rfc3339(
+        restored_at
+            .as_str()
+            .expect("_local_restored_at must be a string"),
+    )
+    .expect("_local_restored_at must be RFC3339");
+    assert_eq!(
+        after_meta, before_meta,
+        "restored metadata must match pre-archive metadata after stripping _local_restored_at"
     );
     let stamp = |rows: &[Row]| match rows[0].get(RESTAMPED_COLUMN) {
         Some(v) if v.as_str().is_some() => v.as_str().unwrap_or_default().to_string(),

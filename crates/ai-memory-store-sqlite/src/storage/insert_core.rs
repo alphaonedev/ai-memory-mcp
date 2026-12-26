@@ -10,6 +10,21 @@ pub(super) fn insert_inner(
     conflict_arm: InsertConflictArm,
     viewer: Option<&str>,
 ) -> Result<String> {
+    // Remote-admission imports (`VvMode::RemoteKeepVerbatim`) replay the
+    // bundle's own `signed_events` spine; emitting a local `memory.stored`
+    // event during import would occupy sequence 1 and fork the imported chain.
+    let emit_store_audit = !matches!(vv_mode, VvMode::RemoteKeepVerbatim);
+    insert_inner_with_audit(conn, mem, vv_mode, conflict_arm, viewer, emit_store_audit)
+}
+
+pub(super) fn insert_inner_with_audit(
+    conn: &Connection,
+    mem: &Memory,
+    vv_mode: VvMode<'_>,
+    conflict_arm: InsertConflictArm,
+    viewer: Option<&str>,
+    emit_store_audit: bool,
+) -> Result<String> {
     // #1955 R45 — record-stop fence: outermost of the write funnel, so a
     // stopped record plane refuses even before governance evaluates.
     crate::storage::record_stop::gate_storage_conn(conn)?;
@@ -455,26 +470,31 @@ pub(super) fn insert_inner(
             crate::storage::cost_sqlite::record_write_sqlite(conn, mem, &actual_id);
         }
         // #10830 (`S3-P1-2`) — atomic in-tx `signed_events` audit row for
-        // every memory create/upsert (plus `agent.registered` for `_agents`).
-        let audit_actor = mem
-            .metadata
-            .get("agent_id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(crate::identity::sentinels::DAEMON_PRINCIPAL);
-        crate::storage::coordination_audit::emit_in_tx(
-            conn,
-            crate::signed_events::event_types::MEMORY_STORED,
-            audit_actor,
-            &[&actual_id, &mem.namespace, &mem.title],
-        )?;
-        if mem.namespace == crate::models::AGENTS_NAMESPACE {
+        // every local memory create/upsert (plus `agent.registered` for
+        // `_agents`). Skipped on remote-admission imports (which replay the
+        // bundle's own audit spine) and turn-capture (which emits its own
+        // `memory.capture_turn` event in the same transaction, matching PG).
+        if emit_store_audit {
+            let audit_actor = mem
+                .metadata
+                .get("agent_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(crate::identity::sentinels::DAEMON_PRINCIPAL);
             crate::storage::coordination_audit::emit_in_tx(
                 conn,
-                crate::signed_events::event_types::AGENT_REGISTERED,
+                crate::signed_events::event_types::MEMORY_STORED,
                 audit_actor,
-                &[audit_actor, &actual_id],
+                &[&actual_id, &mem.namespace, &mem.title],
             )?;
+            if mem.namespace == crate::models::AGENTS_NAMESPACE {
+                crate::storage::coordination_audit::emit_in_tx(
+                    conn,
+                    crate::signed_events::event_types::AGENT_REGISTERED,
+                    audit_actor,
+                    &[audit_actor, &actual_id],
+                )?;
+            }
         }
         Ok(actual_id)
     })();

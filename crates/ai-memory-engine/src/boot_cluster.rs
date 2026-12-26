@@ -101,9 +101,8 @@ pub fn stratify_boot_memories(
         let extra = limit.saturating_sub(clustered_anchors.len());
         clustered_anchors.extend(cluster_payload(unattested_long, extra, None));
     }
-    let mut out: Vec<ClusteredMemory> = Vec::with_capacity(limit);
-    let mut selected_ids: std::collections::HashSet<String> =
-        std::collections::HashSet::with_capacity(limit);
+    let mut out: Vec<ClusteredMemory> = Vec::new();
+    let mut selected_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     let mut overflow_anchors: Vec<ClusteredMemory> = Vec::new();
     for item in clustered_anchors {

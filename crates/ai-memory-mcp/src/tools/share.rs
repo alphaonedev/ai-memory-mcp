@@ -179,9 +179,10 @@ pub fn handle_share(
         },
     );
     // #10830 (`S3-P1-1`) — enforce `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` /
-    // `asi-hard` on `share` unless the stdio session signer covers the
-    // re-owned row's owner (`target_agent_id`).
-    if !crate::identity::session_signer::covers(target_agent_id) {
+    // `asi-hard` on `share` when no stdio session signer is installed. When a
+    // session signer IS installed, `#10012` handles sealing own-agent rows and
+    // refusing foreign-owner rows with its specific per-row refusal.
+    if crate::identity::session_signer::session_signer().is_none() {
         crate::identity::attest::gate_unsigned_surface_attestation(&mut metadata)
             .map_err(|e| e.to_string())?;
     }

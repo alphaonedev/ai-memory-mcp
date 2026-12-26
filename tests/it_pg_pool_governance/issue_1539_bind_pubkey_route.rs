@@ -45,15 +45,24 @@ const TARGET_AGENT: &str = "ai:attesting-client";
 /// #8494 — the bootstrap bind needs a KEY-AUTHENTICATED admin, so the admin's
 /// enrolled per-agent api key is presented as `X-API-Key` on every admin call.
 const ADMIN_TOKEN: &str = "1539-admin-per-agent-token-0123456789abcdef";
+const NON_ADMIN_TOKEN: &str = "1539-non-admin-per-agent-token-0123456789abcdef";
 
-/// #8494 — a live registry holding the admin's enrolled per-agent key.
+/// #8494 — a live registry holding the admin's enrolled per-agent key plus a
+/// non-admin enrolled key so non-admin callers pass `api_key_auth` (#10830
+/// SEC-P1-2) and exercise the admin gate.
 fn admin_enrolled_registry() -> Arc<ai_memory::handlers::identity_binding::EnrolledAgentKeys> {
     let registry = Arc::new(ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty());
     registry.mutate(|m| {
-        *m = std::collections::HashMap::from([(
-            ai_memory::handlers::identity_binding::api_key_sha256_hex(ADMIN_TOKEN),
-            ADMIN_CALLER.to_string(),
-        )]);
+        *m = std::collections::HashMap::from([
+            (
+                ai_memory::handlers::identity_binding::api_key_sha256_hex(ADMIN_TOKEN),
+                ADMIN_CALLER.to_string(),
+            ),
+            (
+                ai_memory::handlers::identity_binding::api_key_sha256_hex(NON_ADMIN_TOKEN),
+                "ai:not-an-admin".to_string(),
+            ),
+        ]);
     });
     registry
 }
@@ -566,6 +575,7 @@ async fn bind_pubkey_challenge_requires_admin_3464() {
         .uri(format!("/api/v1/agents/{TARGET_AGENT}/pubkey/challenge"))
         .header("content-type", "application/json")
         .header("x-agent-id", "ai:not-an-admin")
+        .header("x-api-key", NON_ADMIN_TOKEN)
         .body(Body::from(
             serde_json::to_vec(&serde_json::json!({ "pubkey_b64": valid_pubkey_b64() })).unwrap(),
         ))

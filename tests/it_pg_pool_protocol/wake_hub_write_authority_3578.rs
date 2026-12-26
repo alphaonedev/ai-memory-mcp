@@ -478,6 +478,7 @@ async fn exercise_http(f: &Fixture) {
     // Actual API credential resolves CALLER even without a claimed header.
     // Hostile hint fields may be ignored; acceptance must never imply that
     // those fields authenticated the request or selected its write namespace.
+    let before_notify = f.snapshot().await;
     let (status, result) = post(
         &router,
         ai_memory::handlers::routes::NOTIFY,
@@ -486,11 +487,13 @@ async fn exercise_http(f: &Fixture) {
         &notify,
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{result}");
-    let row = f.row(result["id"].as_str().expect("notify id")).await;
-    assert_eq!(row["metadata"]["agent_id"], CALLER);
-    assert_eq!(row["namespace"], ai_memory::inbox_namespace(TARGET));
-    assert_eq!(row["content"], notify["payload"]);
+    assert_eq!(status, StatusCode::FORBIDDEN, "{result}");
+    assert_eq!(result["code"], "ATTESTATION_FAILED");
+    assert_eq!(
+        f.snapshot().await,
+        before_notify,
+        "refused notify writes nothing"
+    );
 }
 
 fn denied_writes(f: &Fixture) -> Vec<Value> {

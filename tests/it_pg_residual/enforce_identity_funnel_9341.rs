@@ -765,6 +765,18 @@ async fn assert_named_unproven_refused(with_keys: bool, shared_key: Option<&str>
         None,
     )
     .await;
+    if with_keys && shared_key.is_none() {
+        // #10830 (`SEC-P1-2`): when per-agent keys are enrolled and no shared
+        // key is configured, `api_key_auth` refuses keyless requests fail-closed
+        // with 401 before `authority_layer`.
+        assert_eq!(
+            out.status,
+            StatusCode::UNAUTHORIZED,
+            "B-1 keys={with_keys} shared=false: {}",
+            out.body
+        );
+        return;
+    }
     assert_eq!(
         out.status,
         StatusCode::FORBIDDEN,

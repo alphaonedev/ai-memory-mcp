@@ -422,26 +422,32 @@ async fn recall_post_sqlite_populates_observations_ledger_1710() {
     );
     let (r, db_tmp) = sqlite_router_with_keys(enrolled);
 
-    // (1) Store a memory the recall will return. The `post_json` helper
-    // sends `x-agent-id: ai:cov3-tester` so the caller principal resolves.
-    let (store_status, store_body) = post_json(
-        &r,
-        "/api/v1/memories",
-        json!({
-            "title": "ledger-parity-1710",
-            "content": "the sqlite http recall branch must record observations",
-            "namespace": "ns-1710",
-            "tier": "long",
-            // `collective` scope so the recall (whose visibility caller
-            // principal is the X-Agent-Id `ai:cov3-tester`, a different
-            // namespace than `ns-1710`) actually returns the row — the
-            // ledger records the RECALLED set, so the recalled set must be
-            // non-empty. The caller agent_id is still stamped on the
-            // ledger row regardless of scope.
-            "scope": "collective"
-        }),
-    )
-    .await;
+    // (1) Store a memory the recall will return. Under #10830 (`SEC-P1-2`),
+    // a router with enrolled per-agent keys requires `X-API-Key` on every
+    // non-exempt request.
+    let store_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/memories")
+        .header("content-type", "application/json")
+        .header("x-agent-id", "ai:cov3-tester")
+        .header(ai_memory::HEADER_API_KEY, token)
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "title": "ledger-parity-1710",
+                "content": "the sqlite http recall branch must record observations",
+                "namespace": "ns-1710",
+                "tier": "long",
+                "scope": "collective"
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let store_resp = r.clone().oneshot(store_req).await.unwrap();
+    let store_status = store_resp.status();
+    let store_bytes = axum::body::to_bytes(store_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let store_body = String::from_utf8_lossy(&store_bytes).into_owned();
     assert!(
         store_status.is_success(),
         "store failed: {store_status} {store_body}"

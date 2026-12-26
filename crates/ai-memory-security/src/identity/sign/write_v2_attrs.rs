@@ -53,6 +53,7 @@ const SUBSTRATE_ENVELOPE_METADATA_KEYS: &[&str] = &[
     "contaminated_from",
     "peer_origin",
     "original_depth",
+    field_names::LOCAL_RESTORED_AT,
 ];
 
 /// Canonical IEEE-754 bit pattern for a memory `confidence` value: normalizes

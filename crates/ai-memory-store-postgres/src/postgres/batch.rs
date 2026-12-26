@@ -779,7 +779,40 @@ impl PostgresStore {
             .await?;
         }
 
-        tx.commit()
+        // #10830 (`S3-P1-2`) — atomic in-tx `memory.stored` (plus
+        // `agent.registered` for `_agents`) audit rows, matching SQLite
+        // `store_batch_impl` and PG `store()`.
+        let mut anchor = ai_memory_security::governance::audit::PendingAuditAnchor::default();
+        for (memory, id) in prepared.iter().zip(ids.iter()) {
+            let audit_actor = memory
+                .metadata
+                .get("agent_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(ctx.effective_principal());
+            let row_anchor = lease_audit_7098::append_op_audit_in_tx(
+                &mut tx,
+                ai_memory_security::signed_events::event_types::MEMORY_STORED,
+                audit_actor,
+                &[id, &memory.namespace, &memory.title],
+            )
+            .await
+            .map_err(|e| to_store_err("store_batch audit", e))?;
+            anchor = anchor.merge(row_anchor);
+            if memory.namespace == ai_memory_core::models::AGENTS_NAMESPACE {
+                let reg_anchor = lease_audit_7098::append_op_audit_in_tx(
+                    &mut tx,
+                    ai_memory_security::signed_events::event_types::AGENT_REGISTERED,
+                    audit_actor,
+                    &[audit_actor, id],
+                )
+                .await
+                .map_err(|e| to_store_err("store_batch agent_register audit", e))?;
+                anchor = anchor.merge(reg_anchor);
+            }
+        }
+
+        pg_commit_and_emit(tx, anchor)
             .await
             .map_err(|e| to_store_err("commit store_batch tx", e))?;
 
