@@ -173,6 +173,7 @@ fn store_url_flag_absent_uses_sqlite_smoke() {
     // sqlite `--db`. A fresh (empty) chain is trivially clean → exit 0.
     let tmp = TempDir::new().unwrap();
     let db = tmp.path().join("prb-sqlite.db");
+    drop(ai_memory::db::open(&db).expect("init sqlite db for read-only verify"));
 
     ai_memory(&db)
         .args(["verify-audit-trail"])

@@ -252,10 +252,15 @@ mod tests {
     // caller reproduces the pre-#2032 single-partition behaviour.
     const C: &str = "caller-a";
 
+    fn fresh_nonce() -> String {
+        uuid::Uuid::new_v4().to_string()
+    }
+
     #[test]
     fn first_seen_returns_fresh() {
         let cache = ReplayCache::new();
-        let d = cache.record_and_check(C, "link-a", b"sig", "nonce-1");
+        let nonce = fresh_nonce();
+        let d = cache.record_and_check(C, "link-a", b"sig", &nonce);
         assert_eq!(d, ReplayDecision::Fresh);
         assert_eq!(cache.len(), 1);
         assert_eq!(cache.len_for_caller(C), 1);
@@ -264,12 +269,13 @@ mod tests {
     #[test]
     fn exact_repeat_returns_replay() {
         let cache = ReplayCache::new();
+        let nonce = fresh_nonce();
         assert_eq!(
-            cache.record_and_check(C, "link-a", b"sig", "nonce-1"),
+            cache.record_and_check(C, "link-a", b"sig", &nonce),
             ReplayDecision::Fresh
         );
         assert_eq!(
-            cache.record_and_check(C, "link-a", b"sig", "nonce-1"),
+            cache.record_and_check(C, "link-a", b"sig", &nonce),
             ReplayDecision::Replay
         );
         // Replay doesn't grow the cache.
@@ -282,12 +288,14 @@ mod tests {
         // nonce on each call must always succeed — the nonce is a
         // per-request anti-replay token, not a per-link state.
         let cache = ReplayCache::new();
+        let nonce_a = fresh_nonce();
+        let nonce_b = fresh_nonce();
         assert_eq!(
-            cache.record_and_check(C, "link-a", b"sig", "nonce-1"),
+            cache.record_and_check(C, "link-a", b"sig", &nonce_a),
             ReplayDecision::Fresh
         );
         assert_eq!(
-            cache.record_and_check(C, "link-a", b"sig", "nonce-2"),
+            cache.record_and_check(C, "link-a", b"sig", &nonce_b),
             ReplayDecision::Fresh
         );
         assert_eq!(cache.len(), 2);
@@ -299,12 +307,13 @@ mod tests {
         // they hash to different fingerprints. (Operators are
         // advised to use UUID v4 nonces; we don't enforce.)
         let cache = ReplayCache::new();
+        let shared = fresh_nonce();
         assert_eq!(
-            cache.record_and_check(C, "link-a", b"sig", "nonce"),
+            cache.record_and_check(C, "link-a", b"sig", &shared),
             ReplayDecision::Fresh
         );
         assert_eq!(
-            cache.record_and_check(C, "link-b", b"sig", "nonce"),
+            cache.record_and_check(C, "link-b", b"sig", &shared),
             ReplayDecision::Fresh
         );
     }
@@ -312,24 +321,31 @@ mod tests {
     #[test]
     fn fifo_eviction_at_per_caller_capacity() {
         let cache = ReplayCache::new();
+        let first_nonce = fresh_nonce();
         // Fill one caller to its per-caller capacity.
         for i in 0..VERIFY_REPLAY_CAPACITY_PER_CALLER {
+            let n = if i == 0 {
+                first_nonce.clone()
+            } else {
+                fresh_nonce()
+            };
             assert_eq!(
-                cache.record_and_check(C, "link", b"sig", &format!("nonce-{i}")),
+                cache.record_and_check(C, "link", b"sig", &n),
                 ReplayDecision::Fresh
             );
         }
         assert_eq!(cache.len_for_caller(C), VERIFY_REPLAY_CAPACITY_PER_CALLER);
-        // One more push evicts the caller's oldest entry (nonce-0).
+        // One more push evicts the caller's oldest entry (first_nonce).
+        let extra = fresh_nonce();
         assert_eq!(
-            cache.record_and_check(C, "link", b"sig", "nonce-new"),
+            cache.record_and_check(C, "link", b"sig", &extra),
             ReplayDecision::Fresh
         );
         assert_eq!(cache.len_for_caller(C), VERIFY_REPLAY_CAPACITY_PER_CALLER);
-        // The evicted nonce-0 is now "unseen" again — replay
+        // The evicted first_nonce is now "unseen" again — replay
         // protection is best-effort, not unbounded.
         assert_eq!(
-            cache.record_and_check(C, "link", b"sig", "nonce-0"),
+            cache.record_and_check(C, "link", b"sig", &first_nonce),
             ReplayDecision::Fresh
         );
     }
@@ -338,8 +354,9 @@ mod tests {
     fn length_prefixed_fingerprint_avoids_concatenation_collision() {
         // ("ab", "c") and ("a", "bc") would have the same byte
         // concatenation if we didn't length-prefix each field.
-        let fp1 = ReplayCache::fingerprint("ab", b"c", "");
-        let fp2 = ReplayCache::fingerprint("a", b"bc", "");
+        let nonce = fresh_nonce();
+        let fp1 = ReplayCache::fingerprint("ab", b"c", &nonce);
+        let fp2 = ReplayCache::fingerprint("a", b"bc", &nonce);
         assert_ne!(fp1, fp2);
     }
 
@@ -347,7 +364,8 @@ mod tests {
     fn is_empty_starts_true() {
         let cache = ReplayCache::new();
         assert!(cache.is_empty());
-        let _ = cache.record_and_check(C, "a", b"b", "c");
+        let nonce = fresh_nonce();
+        let _ = cache.record_and_check(C, "a", b"b", &nonce);
         assert!(!cache.is_empty());
     }
 
@@ -362,8 +380,9 @@ mod tests {
         assert_eq!(cache.evictions_since_boot(), 0);
         assert_eq!(cache.caller_evictions_since_boot(), 0);
         // Insert below the ceiling — no eviction.
-        for i in 0..16 {
-            let _ = cache.record_and_check(C, "l", b"s", &format!("n{i}"));
+        for _ in 0..16 {
+            let n = fresh_nonce();
+            let _ = cache.record_and_check(C, "l", b"s", &n);
         }
         assert_eq!(cache.evictions_since_boot(), 0);
     }
@@ -377,9 +396,10 @@ mod tests {
         // eviction happens when `order.len() >= CAPACITY` AND a new
         // fingerprint arrives.
         let cache = ReplayCache::new();
-        for i in 0..VERIFY_REPLAY_CAPACITY_PER_CALLER {
+        for _ in 0..VERIFY_REPLAY_CAPACITY_PER_CALLER {
+            let n = fresh_nonce();
             assert_eq!(
-                cache.record_and_check(C, "l", b"s", &format!("n{i}")),
+                cache.record_and_check(C, "l", b"s", &n),
                 ReplayDecision::Fresh
             );
         }
@@ -389,8 +409,9 @@ mod tests {
             "no evictions at exactly capacity"
         );
         // One more push: the caller's oldest entry is evicted.
+        let n1 = fresh_nonce();
         assert_eq!(
-            cache.record_and_check(C, "l", b"s", "n-new-1"),
+            cache.record_and_check(C, "l", b"s", &n1),
             ReplayDecision::Fresh
         );
         assert_eq!(
@@ -399,8 +420,9 @@ mod tests {
             "exactly one eviction at capacity+1"
         );
         // Another push: another eviction.
+        let n2 = fresh_nonce();
         assert_eq!(
-            cache.record_and_check(C, "l", b"s", "n-new-2"),
+            cache.record_and_check(C, "l", b"s", &n2),
             ReplayDecision::Fresh
         );
         assert_eq!(
@@ -419,8 +441,9 @@ mod tests {
         // ceiling that would FAIL if the implementation regressed to O(N).
         let cache = ReplayCache::new();
         let start = std::time::Instant::now();
-        for i in 0..5_000 {
-            let _ = cache.record_and_check(C, "link", b"sig", &format!("n{i}"));
+        for _ in 0..5_000 {
+            let n = fresh_nonce();
+            let _ = cache.record_and_check(C, "link", b"sig", &n);
         }
         let elapsed = start.elapsed();
         assert!(
@@ -445,16 +468,19 @@ mod tests {
         let cache = ReplayCache::new();
         // Fill to exactly the caller ceiling.
         for i in 0..VERIFY_REPLAY_MAX_CALLERS {
-            let _ = cache.record_and_check(&format!("caller-{i}"), "l", b"s", "n");
+            let n = fresh_nonce();
+            let _ = cache.record_and_check(&format!("caller-{i}"), "l", b"s", &n);
         }
         assert_eq!(cache.caller_count(), VERIFY_REPLAY_MAX_CALLERS);
         assert_eq!(cache.caller_evictions_since_boot(), 0);
         // Touch caller-0 to make it most-recently-touched; caller-1 is
         // now the LRU candidate.
-        let _ = cache.record_and_check("caller-0", "l", b"s", "n2");
+        let touch_nonce = fresh_nonce();
+        let _ = cache.record_and_check("caller-0", "l", b"s", &touch_nonce);
         // Push a NEW caller past the ceiling — caller-1 (LRU) is evicted.
+        let new_caller_nonce = fresh_nonce();
         assert_eq!(
-            cache.record_and_check("caller-new", "l", b"s", "n"),
+            cache.record_and_check("caller-new", "l", b"s", &new_caller_nonce),
             ReplayDecision::Fresh
         );
         assert_eq!(
@@ -482,18 +508,20 @@ mod tests {
         // FIFO) caller-A's flood would have evicted caller-B's fingerprint,
         // re-opening caller-B's replay window (the eviction-flush attack).
         let cache = ReplayCache::new();
+        let victim_nonce = fresh_nonce();
 
         // Caller-B's victim fingerprint.
         assert_eq!(
-            cache.record_and_check("caller-b", "link-victim", b"sig", "nonce-victim"),
+            cache.record_and_check("caller-b", "link-victim", b"sig", &victim_nonce),
             ReplayDecision::Fresh
         );
 
         // Caller-A floods to per-caller capacity + 1 (one FIFO eviction
         // WITHIN caller-A's own slot).
-        for i in 0..=VERIFY_REPLAY_CAPACITY_PER_CALLER {
+        for _ in 0..=VERIFY_REPLAY_CAPACITY_PER_CALLER {
+            let n = fresh_nonce();
             assert_eq!(
-                cache.record_and_check("caller-a", "link-flood", b"sig", &format!("nonce-{i}")),
+                cache.record_and_check("caller-a", "link-flood", b"sig", &n),
                 ReplayDecision::Fresh
             );
         }
@@ -510,7 +538,7 @@ mod tests {
 
         // Caller-B re-presents its original tuple → STILL a Replay.
         assert_eq!(
-            cache.record_and_check("caller-b", "link-victim", b"sig", "nonce-victim"),
+            cache.record_and_check("caller-b", "link-victim", b"sig", &victim_nonce),
             ReplayDecision::Replay,
             "#2032 LM3: one caller MUST NOT be able to evict another caller's fingerprint"
         );

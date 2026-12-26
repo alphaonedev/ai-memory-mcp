@@ -138,6 +138,7 @@ pub(super) fn section_storage(conn: &rusqlite::Connection, db_path: &Path) -> Re
                  backup containing them. Set {env}=1 to \
                  make the migration refuse to stamp rather than warn.",
                 missing.len(),
+                stamped = stamped,
                 env = crate::config::ENV_MIGRATION_REQUIRE_CORE_TABLES,
             );
             // COMPOSE, never overwrite: the dim-violation branch above may

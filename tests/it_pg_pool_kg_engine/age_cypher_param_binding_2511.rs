@@ -129,21 +129,52 @@ fn no_inlined_agtype_literal_third_arg_in_the_postgres_adapter() {
          declares `text`). Bind `Agtype(..)` and write a bare `$1`."
     );
 
-    // 3. Structural scan: every real `cypher('memory_graph', $$ … $$` statement
-    //    must be followed by either `)` (the 2-arg form) or `, $1)`.
-    let needle = "cypher('memory_graph', $$";
+    // 3. Structural scan: every real `cypher('<graph>', $$ … $$` statement
+    //    (both literal `'memory_graph'` and `#10830` `DR-P2-2` schema-scoped
+    //    `'{graph_name}'` / `'{graph}'` / `'{}'`) must be followed by either
+    //    `)` (the 2-arg form) or `, $1)`.
+    let needle = "cypher('";
     let mut sites = 0usize;
     let mut cursor = 0usize;
     while let Some(rel) = src[cursor..].find(needle) {
         let open = cursor + rel;
-        let body_start = open + needle.len();
+        let after_quote = open + needle.len();
+        let Some(end_graph_rel) = src[after_quote..].find("',") else {
+            cursor = after_quote;
+            continue;
+        };
+        let graph_tok = &src[after_quote..after_quote + end_graph_rel];
+        if graph_tok.contains('\n') || graph_tok.len() > 32 {
+            cursor = after_quote;
+            continue;
+        }
+        let after_comma = after_quote + end_graph_rel + 2;
+        // Skip whitespace and Rust string line continuations (`\\\n`) before `$$`.
+        let rest_trimmed =
+            src[after_comma..].trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\\');
+        if !rest_trimmed.starts_with("$$") {
+            cursor = after_comma;
+            continue;
+        }
+        let body_start = src.len() - rest_trimmed.len() + 2;
         let close = body_start
             + src[body_start..]
                 .find("$$")
                 .unwrap_or_else(|| panic!("unterminated dollar-quoted cypher body at {open}"));
         let tail = &src[close + 2..];
+        let normalized_tail = if let Some(after_comma) = tail.strip_prefix(',') {
+            let arg =
+                after_comma.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\\');
+            if arg.starts_with("$1)") {
+                ", $1)"
+            } else {
+                tail
+            }
+        } else {
+            tail
+        };
         assert!(
-            tail.starts_with(')') || tail.starts_with(", $1)"),
+            normalized_tail.starts_with(')') || normalized_tail.starts_with(", $1)"),
             "#2511: the third argument to cypher() must be a bare `$1` bound \
              through the `Agtype` wrapper (or absent, for the 2-arg form). \
              Offending tail: {:?}",

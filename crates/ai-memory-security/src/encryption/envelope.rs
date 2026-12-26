@@ -28,10 +28,10 @@
 //! key material is zeroized immediately after the cipher is constructed.
 
 use anyhow::{Context, Result, anyhow};
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::aead::{Aead, AeadCore, KeyInit, OsRng as AeadOsRng, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use hkdf::Hkdf;
-use rand_core::{OsRng, RngCore};
+use rand_core::OsRng;
 use sha2::Sha256;
 use x25519_dalek::{PublicKey, SharedSecret, StaticSecret};
 use zeroize::Zeroize;
@@ -151,7 +151,7 @@ impl Envelope {
 /// been constructed.
 pub(super) fn derive_aead_key(shared: &SharedSecret) -> [u8; AEAD_KEY_LEN] {
     let hk = Hkdf::<Sha256>::new(None, shared.as_bytes());
-    let mut okm = [0u8; AEAD_KEY_LEN];
+    let mut okm: [u8; AEAD_KEY_LEN] = ChaCha20Poly1305::generate_key(&mut AeadOsRng).into();
     // `expand` only errors when the requested length exceeds 255*HashLen
     // (255*32 = 8160 bytes); AEAD_KEY_LEN is far below that bound, so this
     // is infallible by construction.
@@ -208,15 +208,14 @@ pub(crate) fn encrypt_bytes(plaintext: &[u8], recipient_pk: &PublicKey) -> Resul
     let cipher = ChaCha20Poly1305::new(Key::from_slice(&okm));
     okm.zeroize();
 
-    let mut nonce_bytes = [0u8; NONCE_LEN];
-    OsRng.fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = ChaCha20Poly1305::generate_nonce(&mut AeadOsRng);
+    let nonce_bytes: [u8; NONCE_LEN] = nonce.into();
 
     let ephemeral_pub = ephemeral_public.to_bytes();
     let aad = envelope_aad(&ephemeral_pub);
     let ciphertext = cipher
         .encrypt(
-            nonce,
+            &nonce,
             Payload {
                 msg: plaintext,
                 aad: &aad,

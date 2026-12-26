@@ -1279,7 +1279,7 @@ mod tests {
         // `db::open` with the write-seal funnel, which under strict mode
         // refuses foreign rows; run alone so no other lib test shares it.
         if crate::config::run_env_isolated_child_or_spawn(
-            "store::synthesis::tests::synthesis_update_reseals_or_refuses_and_rolls_back_10011",
+            "tool_store::synthesis::tests::synthesis_update_reseals_or_refuses_and_rolls_back_10011",
         ) {
             return;
         }

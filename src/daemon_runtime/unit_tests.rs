@@ -3,6 +3,7 @@
 
 //! Pure / env-isolated unit tests extracted from `src/daemon_runtime.rs`.
 
+#![allow(clippy::field_reassign_with_default, clippy::len_zero)]
 use super::*;
 use crate::cli::test_utils::TestEnv;
 use crate::config::{PermissionsMode, ResolvedTtl};

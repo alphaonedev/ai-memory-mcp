@@ -280,7 +280,7 @@ pub(crate) fn snapshot_before_repair(
         crate::storage::snapshot_file::seam::Point::Fill,
         &snapshot_path,
     );
-    crate::storage::cli_queries::vacuum_into_path(conn, stage.path()).with_context(|| {
+    crate::storage::snapshot_file::vacuum_into_staged(conn, &stage).with_context(|| {
         format!(
             "snapshot before schema-version restamp failed; refusing to touch the stamp \
                  without a recoverable backup at {}",

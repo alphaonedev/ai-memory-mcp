@@ -308,10 +308,17 @@ async fn age_preserves_configured_schema_and_public_rows() {
         DESTINATION
     );
     assert_healthy_lineage(&tenant, DESTINATION).await;
-    let projected: i64 = sqlx::query_scalar("SELECT count(*) FROM memory_graph.derived_from")
-        .fetch_one(&admin)
-        .await
-        .expect("real AGE projection exists");
+    // `#10830` (`DR-P2-2`): non-public schemas project into a schema-scoped
+    // AGE graph (`age_graph_name_for_schema("tenant_7101")`) rather than the
+    // shared `memory_graph`, preserving strict tenant graph isolation.
+    let tenant_graph =
+        ai_memory::store::postgres::perf_10730_10732::age_graph_name_for_schema("tenant_7101");
+    let projected: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM \"{tenant_graph}\".derived_from"
+    ))
+    .fetch_one(&admin)
+    .await
+    .expect("real AGE projection exists");
     assert_eq!(
         projected,
         i64::try_from(TEST_SOURCE_IDS_7101.len()).expect("source count fits")

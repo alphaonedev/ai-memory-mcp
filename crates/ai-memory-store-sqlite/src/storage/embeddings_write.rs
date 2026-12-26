@@ -482,6 +482,7 @@ fn unembedded_scan_sql(extra: &str) -> String {
          WHERE embedding IS NULL{skipped}{substrate} {extra}",
         skipped = crate::storage::embed_skip::SQL_AND_NOT_SKIPPED,
         substrate = *crate::visibility::SQL_AND_NOT_SUBSTRATE,
+        extra = extra,
     )
 }
 

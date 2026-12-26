@@ -3,6 +3,7 @@
 
 //! Public-key binding and subkey-certificate enrollment tests for `cli::agents`.
 
+#![allow(clippy::bool_assert_comparison)]
 use super::*;
 use crate::cli::test_utils::TestEnv;
 use crate::db;

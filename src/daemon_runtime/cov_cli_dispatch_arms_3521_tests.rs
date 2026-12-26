@@ -10,6 +10,7 @@
 //! a `--dry-run` rewind write would surface as a failure rather than as a
 //! plausible-looking report.
 
+#![allow(clippy::await_holding_lock)]
 use super::{Cli, run};
 use crate::cli::test_utils::TestEnv;
 use crate::config::AppConfig;

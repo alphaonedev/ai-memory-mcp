@@ -3,6 +3,7 @@
 
 //! Non-env-mutating, non-raw-connection unit tests for `ai-memory boot`.
 
+#![allow(clippy::manual_range_contains)]
 use super::query::fetch_boot_memories;
 use super::run;
 use super::tests::{default_args, default_config, override_schema_version, test_lock};

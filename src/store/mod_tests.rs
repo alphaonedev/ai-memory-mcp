@@ -3,6 +3,7 @@
 
 //! Unit tests for the SAL trait defaults, errors, caller context, and DTOs.
 
+#![allow(clippy::needless_pub_self)]
 use super::*;
 use crate::models::{AgentRegistration, Memory, MemoryLink, Tier};
 use async_trait::async_trait;

@@ -3,6 +3,7 @@
 
 //! Config, mTLS, and API-key posture unit tests extracted from `src/daemon_runtime.rs`.
 
+#![allow(clippy::await_holding_lock, clippy::field_reassign_with_default)]
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt as _;

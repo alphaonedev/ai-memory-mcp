@@ -51,7 +51,7 @@ use crate::cfg_test_modules;
 const FUNNEL_LEDGER: &[(&str, &str, &str)] = &[
     (
         "crates/ai-memory-engine/src/tools/store/mod.rs",
-        "pub(crate) fn handle_store(",
+        "pub fn handle_store(",
         "WIRED (synchronous + deferred). The MCP stdio store path, sqlite-only \
          by construction (#1675/n24). This is the ONLY surface where Batman \
          Form-2 `atoms before the response returns` holds at v1.0.0.",

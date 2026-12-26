@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #![allow(unused_imports, clippy::too_many_lines)]
-
+#![allow(clippy::await_holding_lock)]
 use crate::config::ResolvedTtl;
 use crate::db;
 use crate::handlers::test_harness::*;

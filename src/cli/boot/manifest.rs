@@ -285,6 +285,7 @@ impl BootManifest {
                 "db schema v{db_schema} unsupported by binary {bin_ver} \
                  (supports v{min}..v{max}); proceeding with degraded context. \
                  Run `ai-memory doctor` and consider upgrading.",
+                db_schema = db_schema,
                 bin_ver = crate::PKG_VERSION,
                 min = MIN_SUPPORTED_SCHEMA,
                 max = MAX_SUPPORTED_SCHEMA,
@@ -324,6 +325,8 @@ impl BootManifest {
                 "db schema v{observed} is behind this binary (v{supported}); \
                  this read-only verb will not migrate. {repair}. \
                  Run `ai-memory doctor`.",
+                observed = observed,
+                supported = supported,
                 repair = crate::storage::schema_guard::schema_behind_repair_clause(
                     crate::storage::schema_guard::BACKEND_SQLITE
                 ),

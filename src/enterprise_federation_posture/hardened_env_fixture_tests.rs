@@ -29,7 +29,7 @@
 //! out of `src/cli/doctor.rs`.
 
 #![cfg(test)]
-
+#![allow(clippy::needless_maybe_sized)]
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::OnceLock;

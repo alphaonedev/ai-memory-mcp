@@ -148,12 +148,15 @@ struct RawLink {
     signature: Option<Vec<u8>>,
     attest_level: Option<String>,
     observed_by: Option<String>,
+    source_cid: Option<String>,
+    target_cid: Option<String>,
 }
 
 fn read_raw_link(path: &std::path::Path, src: &str, dst: &str) -> RawLink {
     let conn = ai_memory::db::open(path).expect("reopen sqlite for raw read");
     conn.query_row(
-        "SELECT created_at, valid_from, valid_until, signature, attest_level, observed_by \
+        "SELECT created_at, valid_from, valid_until, signature, attest_level, observed_by, \
+                source_cid, target_cid \
          FROM memory_links WHERE source_id = ?1 AND target_id = ?2",
         rusqlite::params![src, dst],
         |r| {
@@ -164,6 +167,8 @@ fn read_raw_link(path: &std::path::Path, src: &str, dst: &str) -> RawLink {
                 signature: r.get(3)?,
                 attest_level: r.get(4)?,
                 observed_by: r.get(5)?,
+                source_cid: r.get(6)?,
+                target_cid: r.get(7)?,
             })
         },
     )
@@ -284,32 +289,41 @@ async fn sqlite_link_signature_commits_to_persisted_window_3178() {
     // federated) does. PRE-FIX this failed: the row said
     // `(VALID_FROM, VALID_UNTIL)` was never persisted at all and the signature
     // committed to `(now, None)`.
-    let from_row = ai_memory::identity::sign::SignableLink {
-        src_id: &src,
-        dst_id: &dst,
-        relation: MemoryLinkRelation::RelatedTo.as_str(),
-        observed_by: row.observed_by.as_deref(),
-        created_at: Some(row.created_at.as_str()),
-        valid_from: row.valid_from.as_deref(),
-        valid_until: row.valid_until.as_deref(),
+    let from_row = ai_memory::identity::sign::SignableLinkV2 {
+        v1: ai_memory::identity::sign::SignableLink {
+            src_id: &src,
+            dst_id: &dst,
+            relation: MemoryLinkRelation::RelatedTo.as_str(),
+            observed_by: row.observed_by.as_deref(),
+            created_at: Some(row.created_at.as_str()),
+            valid_from: row.valid_from.as_deref(),
+            valid_until: row.valid_until.as_deref(),
+        },
+        source_cid: row.source_cid.as_deref(),
+        target_cid: row.target_cid.as_deref(),
     };
-    let expected = ai_memory::identity::sign::sign(&kp, &from_row).expect("re-sign from row");
+    let expected =
+        ai_memory::identity::sign::sign_link_v2(&kp, &from_row).expect("re-sign from row");
     assert_eq!(
         sig, expected,
         "the persisted signature must be re-derivable from the persisted row"
     );
 
     // And the row-derived pre-image is NOT the legacy `(now, None)` one.
-    let legacy = ai_memory::identity::sign::SignableLink {
-        src_id: &src,
-        dst_id: &dst,
-        relation: MemoryLinkRelation::RelatedTo.as_str(),
-        observed_by: row.observed_by.as_deref(),
-        created_at: Some(row.created_at.as_str()),
-        valid_from: row.valid_from.as_deref(),
-        valid_until: None,
+    let legacy = ai_memory::identity::sign::SignableLinkV2 {
+        v1: ai_memory::identity::sign::SignableLink {
+            src_id: &src,
+            dst_id: &dst,
+            relation: MemoryLinkRelation::RelatedTo.as_str(),
+            observed_by: row.observed_by.as_deref(),
+            created_at: Some(row.created_at.as_str()),
+            valid_from: row.valid_from.as_deref(),
+            valid_until: None,
+        },
+        source_cid: row.source_cid.as_deref(),
+        target_cid: row.target_cid.as_deref(),
     };
-    let legacy_sig = ai_memory::identity::sign::sign(&kp, &legacy).expect("legacy sign");
+    let legacy_sig = ai_memory::identity::sign::sign_link_v2(&kp, &legacy).expect("legacy sign");
     assert_ne!(
         sig, legacy_sig,
         "control: the two pre-images must differ, else this cell proves nothing"

@@ -224,6 +224,7 @@ fn cmd_notify_with_stdin(
 }
 
 #[cfg(test)]
+#[allow(clippy::iter_cloned_collect)]
 mod tests {
     use super::*;
     use crate::cli::test_utils::TestEnv;

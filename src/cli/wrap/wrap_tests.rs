@@ -3,6 +3,7 @@
 
 //! Unit tests extracted from `src/cli/wrap.rs`.
 
+#![allow(clippy::drop_non_drop, clippy::redundant_closure)]
 use super::*;
 use crate::cli::test_utils::{TestEnv, materialize_empty_schema, seed_memory};
 

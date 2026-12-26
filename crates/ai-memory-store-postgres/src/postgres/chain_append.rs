@@ -383,6 +383,7 @@ pub(crate) fn exhausted_detail(chain: SequenceChain, attempts: u32) -> String {
          {SQLSTATE_UNIQUE_VIOLATION} class on {index}); refusing rather than writing an \
          unchained row",
         table = chain.table(),
+        attempts = attempts,
         index = chain.sequence_index(),
     )
 }

@@ -218,11 +218,7 @@ fn test_pem_iter_certs_chain() {
     )
     .expect("regenerate fixtures via tests/fixtures/tls/regenerate.sh");
     let certs = rustls_pki_pem_iter_certs(&pem).unwrap();
-    assert!(
-        certs.len() >= 2,
-        "expected leaf + intermediate, got {}",
-        certs.len()
-    );
+    assert!(certs.len() >= 2, "expected leaf + intermediate");
 }
 
 #[test]
@@ -330,7 +326,10 @@ fn test_verifier_accepts_allowlisted_fp() {
     let cert = rustls::pki_types::CertificateDer::from(valid_cert);
     let now = rustls::pki_types::UnixTime::now();
     let result = verifier.verify_client_cert(&cert, &[], now);
-    assert!(result.is_ok(), "expected accept, got: {result:?}");
+    assert!(
+        result.is_ok(),
+        "expected allowlisted client cert to be accepted"
+    );
 }
 
 #[test]
@@ -510,7 +509,7 @@ fn pin_verifier_accepts_matching_fingerprint() {
     let cert = rustls::pki_types::CertificateDer::from(cert_bytes);
     let now = rustls::pki_types::UnixTime::now();
     let res = verifier.verify_server_cert(&cert, &[], &server_name("peer.example"), &[], now);
-    assert!(res.is_ok(), "matching pinned fp must be accepted: {res:?}");
+    assert!(res.is_ok(), "matching pinned fp must be accepted");
 }
 
 #[test]
@@ -608,10 +607,7 @@ fn pin_verifier_acceptany_policy_passes_unpinned_host() {
     let cert = rustls::pki_types::CertificateDer::from(b"unpinned-host cert".to_vec());
     let now = rustls::pki_types::UnixTime::now();
     let res = verifier.verify_server_cert(&cert, &[], &server_name("other.example"), &[], now);
-    assert!(
-        res.is_ok(),
-        "AcceptAny fallthrough must pass unpinned host: {res:?}"
-    );
+    assert!(res.is_ok(), "AcceptAny fallthrough must pass unpinned host");
 }
 
 /// CRITICAL (#1678 5-agent vote 4d3ea1c5): the pin verifier MUST do REAL

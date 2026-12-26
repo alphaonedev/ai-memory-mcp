@@ -1574,17 +1574,21 @@ fn signed_row_verifies(
             ) else {
                 return false;
             };
-            let link = ai_memory::identity::sign::SignableLink {
-                src_id: src,
-                dst_id: dst,
-                relation,
-                observed_by: cell_opt(row, "observed_by"),
-                created_at: cell_opt(row, "created_at"),
-                valid_from: cell_opt(row, "valid_from"),
-                valid_until: cell_opt(row, "valid_until"),
+            let link = ai_memory::identity::sign::SignableLinkV2 {
+                v1: ai_memory::identity::sign::SignableLink {
+                    src_id: src,
+                    dst_id: dst,
+                    relation,
+                    observed_by: cell_opt(row, "observed_by"),
+                    created_at: cell_opt(row, "created_at"),
+                    valid_from: cell_opt(row, "valid_from"),
+                    valid_until: cell_opt(row, "valid_until"),
+                },
+                source_cid: cell_opt(row, "source_cid"),
+                target_cid: cell_opt(row, "target_cid"),
             };
             cell_opt(row, "observed_by") == Some(AGENT)
-                && ai_memory::identity::verify::verify(public, &link, &sig).is_ok()
+                && ai_memory::identity::verify::verify_link_v2_or_v1(public, &link, &sig).is_ok()
         }
         "signals" => ai_memory::signals::get(conn, id)
             .expect("signal read")

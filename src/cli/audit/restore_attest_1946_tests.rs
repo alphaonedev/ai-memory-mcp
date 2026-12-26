@@ -3,6 +3,7 @@
 
 //! Restore-attestation CLI tests (#1946).
 
+#![allow(clippy::drop_non_drop)]
 use super::types::*;
 // #1946 CLI-verb coverage: every arm of `run_restore_attest`.
 // Witness env vars are process-global → serialised on the crate's

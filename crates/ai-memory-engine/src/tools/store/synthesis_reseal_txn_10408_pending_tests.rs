@@ -43,7 +43,7 @@ fn install_approve_write_policy(conn: &Connection, ns: &str) {
 #[test]
 fn pending_store_approve_seals_scrubs_forged_and_rolls_back_10408() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "store::synthesis::reseal_txn_10408_tests::synthesis_reseal_txn_10408_pending_tests::pending_store_approve_seals_scrubs_forged_and_rolls_back_10408",
+        "tool_store::synthesis::reseal_txn_10408_tests::synthesis_reseal_txn_10408_pending_tests::pending_store_approve_seals_scrubs_forged_and_rolls_back_10408",
     ) {
         return;
     }

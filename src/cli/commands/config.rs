@@ -251,11 +251,14 @@ fn clean_claude_json_in(home: &Path, timestamp: &str) -> Result<Option<String>> 
 }
 
 #[cfg(test)]
+#[allow(clippy::needless_borrows_for_generic_args)]
 mod tests_helpers;
 #[cfg(test)]
+#[allow(clippy::needless_borrows_for_generic_args)]
 mod tests_migrate;
 
 #[cfg(test)]
+#[allow(clippy::needless_borrows_for_generic_args)]
 mod tests {
     use super::tests_helpers::{
         S_EMBEDDINGS, S_HMAC, S_LEGACY_TOP, S_LLM, S_RERANKER, S_WRONG_TYPED, legacy_body_maximal,
@@ -837,5 +840,6 @@ mod tests {
 }
 
 #[cfg(test)]
+#[allow(clippy::needless_borrows_for_generic_args)]
 #[path = "config_not_durable_10317_tests.rs"]
 mod not_durable_10317_tests;

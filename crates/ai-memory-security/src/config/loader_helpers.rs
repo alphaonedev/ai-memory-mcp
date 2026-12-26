@@ -173,7 +173,8 @@ pub(super) fn toml_parse_error_redacted_inner(
     match line {
         Some(n) => format!(
             "config parse error at {path}:{n} (offending source line omitted — may contain secrets; #3277)",
-            path = path.display()
+            path = path.display(),
+            n = n,
         ),
         None => format!(
             "config parse error at {path} (offending source omitted — may contain secrets; #3277)",

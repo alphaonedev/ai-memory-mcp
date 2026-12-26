@@ -918,7 +918,7 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
             # the LAST `.map(|..| body)` closure body as the value.
             mv = None
             for mm_ in re.finditer(r'\.map\s*\(\s*(?:move\s+)?\|[^|]*\|\s*', st):
-                e_ = find_matching(st, st.rfind('(', 0, mm_.end()), '(', ')') if False else find_matching(st, mm_.start() + st[mm_.start():].find('('), '(', ')')
+                e_ = find_matching(st, mm_.start() + st[mm_.start():].find('('), '(', ')')
                 if e_ > 0: mv = (mm_.end(), e_)
             if mv:
                 return taint_expr(st[mv[0]:mv[1]], f, at + expr.find(st[mv[0]:mv[1]]), depth + 1, trail + ['map-closure-value'], 'value')
@@ -1039,7 +1039,6 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
             if r: return r
         return CLEAN
 
-    ERR_TYPE_RE = re.compile(r'->\s*(?:std::)?(?:result::)?Result<(.*)>\s*$', re.S)
     FOREIGN_ERR_TYPE = re.compile(r'anyhow|rusqlite|sqlx|StoreError|StoreResult|Box<dyn|\bString\b|&str|io::Error|reqwest|BoxBackendError|ExecutorError|MemoryError')
     ENUM_DEFS = {}   # TypeName -> enum body text (crate-wide), to see what an own error type WRAPS
     for _p, _d in files.items():
@@ -1193,7 +1192,6 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
                     r = taint_expr(args[idx], f, at, depth + 1, trail + [f'arg#{idx}->{g.name}.{pn} (text->text helper is transparent)'], 'value')
                     if r: return r
         if CLEAN_RE.search(body) and not re.search(r'\{[a-z_]+[:}]', body): return CLEAN
-        rendered_any = False
         # #3760 — a filesystem PROBE consumes a path and yields a size / a flag, never the path's
         # text: `std::fs::metadata(db_path).len()` in `stats` does not render `db_path`.
         probe_body = re.sub(r'\b(?:std::fs::|fs::)?(?:metadata|symlink_metadata|exists|is_file|is_dir|read_dir|remove_file|create_dir_all|try_exists)\s*\(\s*&?\s*([a-z_][a-z0-9_]*)\s*\)', r'probe(\1_)', body)
@@ -1201,7 +1199,6 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
         for idx, (pn, pt) in enumerate(g.params):
             if idx >= len(args): break
             if re.search(r'\{' + re.escape(pn) + r'[:}]|\b' + re.escape(pn) + r'\.(to_string|display|as_str|clone|to_owned)\(\)|\b' + re.escape(pn) + r'\b\s*[,)]|\bformat!\([^;]*\b' + re.escape(pn) + r'\b', probe_body):
-                rendered_any = True
                 r = taint_expr(args[idx], f, at, depth + 1, trail + [f'arg#{idx}->{g.name}.{pn}'], 'value')
                 if r: return r
         # a callee that RETURNS TEXT may build it from what its body reads (a config value, a path)
@@ -1538,16 +1535,17 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
     counts['files_scanned'] = len(files)   # #3711 — surface the scan denominator so a file NOT in the tree (silently unscanned) cannot read as a pass
     allow = {}
     if ALLOWF and os.path.exists(ALLOWF):
-        for l in open(ALLOWF):
-            l = l.strip()
-            if not l or l.startswith('#'): continue
-            if '=' in l: k, v = l.split('=', 1); k, v = k.strip(), v.strip()
-            else: k, v = l, ''
-            # #3713 — `mapper=` is a SET, not a slot: the dict used to key every declaration on the
-            # bare word `mapper`, so only the LAST `mapper=` line survived and the ones above it
-            # were silently undeclared (a second funnel un-declared the first). Keyed per name.
-            if k == 'mapper': k = f'mapper={v}'
-            allow[k] = v
+        with open(ALLOWF) as _allow_fh:
+            for l in _allow_fh:
+                l = l.strip()
+                if not l or l.startswith('#'): continue
+                if '=' in l: k, v = l.split('=', 1); k, v = k.strip(), v.strip()
+                else: k, v = l, ''
+                # #3713 — `mapper=` is a SET, not a slot: the dict used to key every declaration on the
+                # bare word `mapper`, so only the LAST `mapper=` line survived and the ones above it
+                # were silently undeclared (a second funnel un-declared the first). Keyed per name.
+                if k == 'mapper': k = f'mapper={v}'
+                allow[k] = v
     EXTRA_MAPPERS = [v for k, v in allow.items() if k.startswith('mapper=')]
 
     def disposition(key):
@@ -2231,7 +2229,6 @@ def self_test(scratch):
     build_fixture(root)
     findings, counts = analyze(root, ALLOWF='/dev/null')
     fails = {x['key'] for x in findings if x['sev'] == 'FAIL'}
-    lines = {(x['file'], x['line']) for x in findings if x['sev'] == 'FAIL'}
     def has(file, sub):
         return any(k.startswith(file + ':') and sub in k for k in fails)
     ok = True

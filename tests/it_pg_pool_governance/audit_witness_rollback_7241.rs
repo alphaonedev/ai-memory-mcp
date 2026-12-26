@@ -157,27 +157,32 @@ fn sqlite_rolled_back_due_append_burns_the_witness_slot_7241() {
         "the witness checkpoint row rolls back with the transaction"
     );
     assert!(
-        !witness::witness_interval_reached(due_sequence),
-        "documented behaviour: the rollback burned the in-transaction witness slot"
+        witness::witness_interval_reached(due_sequence),
+        "#10830 (DATA-P2-15): a rolled-back due append must NOT burn the witness throttle slot"
     );
 
-    // The committed append that reuses the sequence is NOT witnessed, and no
-    // witness appears until a full interval past the burned slot.
+    // The committed append that reuses the sequence IS witnessed immediately
+    // because the rollback did not advance `LAST_WITNESSED_SEQ`.
     append_signed_event(&conn, &row_event("survivor")).expect("append after rollback");
     assert_eq!(head(&conn), due_sequence);
+    assert_eq!(
+        witness_count(&conn),
+        1,
+        "DATA-P2-15: the committed survivor at due_sequence must be witnessed immediately"
+    );
     while head(&conn) < due_sequence + witness::WATERMARK_INTERVAL - 1 {
         append_signed_event(&conn, &row_event("skipped")).expect("append in skipped interval");
     }
     assert_eq!(
         witness_count(&conn),
-        0,
-        "bounded under-emission: the interval after the burned slot is unwitnessed"
+        1,
+        "no additional witness fires before the next WATERMARK_INTERVAL"
     );
     append_signed_event(&conn, &row_event("next-interval")).expect("append at next interval");
     assert_eq!(
         witness_count(&conn),
-        1,
-        "the witness resumes one WATERMARK_INTERVAL after the burned slot"
+        2,
+        "the next witness fires one WATERMARK_INTERVAL after the committed witness"
     );
     clear_witness_env();
     witness::shutdown();
@@ -294,27 +299,32 @@ mod postgres_twin {
             "the witness checkpoint row rolls back with the transaction"
         );
         assert!(
-            !witness::witness_interval_reached(due_sequence),
-            "documented behaviour: the rollback burned the in-transaction witness slot"
+            witness::witness_interval_reached(due_sequence),
+            "#10830 (DATA-P2-15): a rolled-back due append must NOT burn the witness throttle slot"
         );
 
         append_row(&pg, 1).await;
         assert_eq!(pg_head(&pg).await, due_sequence);
+        assert_eq!(
+            pg_witness_count(&pg).await,
+            1,
+            "DATA-P2-15: the committed survivor at due_sequence must be witnessed immediately"
+        );
         while pg_head(&pg).await < due_sequence + witness::WATERMARK_INTERVAL - 1 {
             n += 1;
             append_row(&pg, n).await;
         }
         assert_eq!(
             pg_witness_count(&pg).await,
-            0,
-            "bounded under-emission: the interval after the burned slot is unwitnessed"
+            1,
+            "no additional witness fires before the next WATERMARK_INTERVAL"
         );
         n += 1;
         append_row(&pg, n).await;
         assert_eq!(
             pg_witness_count(&pg).await,
-            1,
-            "the witness resumes one WATERMARK_INTERVAL after the burned slot"
+            2,
+            "the next witness fires one WATERMARK_INTERVAL after the committed witness"
         );
         clear_witness_env();
         witness::shutdown();

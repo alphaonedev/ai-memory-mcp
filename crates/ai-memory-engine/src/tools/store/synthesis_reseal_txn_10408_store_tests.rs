@@ -59,7 +59,7 @@ fn install_deny_write_policy(conn: &Connection, ns: &str) {
 #[test]
 fn synthesis_update_post_reseal_delete_failure_rolls_back_ledger_rows_10408() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "store::synthesis::reseal_txn_10408_tests::synthesis_reseal_txn_10408_store_tests::synthesis_update_post_reseal_delete_failure_rolls_back_ledger_rows_10408",
+        "tool_store::synthesis::reseal_txn_10408_tests::synthesis_reseal_txn_10408_store_tests::synthesis_update_post_reseal_delete_failure_rolls_back_ledger_rows_10408",
     ) {
         return;
     }
@@ -171,7 +171,7 @@ fn synthesis_update_post_reseal_delete_failure_rolls_back_ledger_rows_10408() {
 #[test]
 fn mcp_store_post_seal_failures_and_merge_leave_zero_orphan_ledger_rows_10408() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "store::synthesis::reseal_txn_10408_tests::synthesis_reseal_txn_10408_store_tests::mcp_store_post_seal_failures_and_merge_leave_zero_orphan_ledger_rows_10408",
+        "tool_store::synthesis::reseal_txn_10408_tests::synthesis_reseal_txn_10408_store_tests::mcp_store_post_seal_failures_and_merge_leave_zero_orphan_ledger_rows_10408",
     ) {
         return;
     }
@@ -459,7 +459,7 @@ fn mcp_store_post_seal_failures_and_merge_leave_zero_orphan_ledger_rows_10408() 
 #[test]
 fn stage2_session_sealed_normalizes_nanosecond_created_at_for_synthesis_10408() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "store::synthesis::reseal_txn_10408_tests::synthesis_reseal_txn_10408_store_tests::stage2_session_sealed_normalizes_nanosecond_created_at_for_synthesis_10408",
+        "tool_store::synthesis::reseal_txn_10408_tests::synthesis_reseal_txn_10408_store_tests::stage2_session_sealed_normalizes_nanosecond_created_at_for_synthesis_10408",
     ) {
         return;
     }

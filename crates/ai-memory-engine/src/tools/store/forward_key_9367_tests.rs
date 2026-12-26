@@ -74,7 +74,7 @@ fn token_file(dir: &std::path::Path, contents: &[u8], mode: u32) -> std::path::P
 }
 
 /// This module's path inside the lib test binary.
-const MODULE: &str = "store::transport::forward_key_9367_tests";
+const MODULE: &str = "tool_store::transport::forward_key_9367_tests";
 /// Marks the clean child a cell spawns for itself; never set in a parent.
 const CHILD_ROLE_ENV: &str = "AI_MEMORY_TEST_FORWARD_KEY_CHILD_9367";
 /// The key file name inside a cell's scratch dir.

@@ -79,6 +79,22 @@ pub(super) fn sync_write(
     let verdict: Result<(SyncDisposition, bool)> = db::in_write_txn(dest, || {
         let disposition = sync_disposition(dest, mem)?;
         if disposition == SyncDisposition::Write {
+            // #8912 — an existing row with the SAME id in a DIFFERENT
+            // `(title, namespace)` slot is an id collision that the upsert
+            // key does not cover; refuse it so `sync` counts it under
+            // `refused` and exits incomplete instead of overwriting the slot.
+            if let Some(existing) = db::get_any(dest, &mem.id)?
+                && (existing.title != mem.title || existing.namespace != mem.namespace)
+            {
+                anyhow::bail!(
+                    "id collision for {} (destination slot ({:?}, {:?}) differs from incoming ({:?}, {:?}))",
+                    mem.id,
+                    existing.namespace,
+                    existing.title,
+                    mem.namespace,
+                    mem.title,
+                );
+            }
             let applied = matches!(
                 db::merge_inbound_authorized(dest, mem, receiver_verified, Some(&|_| true))?,
                 crate::storage::InboundMergeOutcome::Applied(_)

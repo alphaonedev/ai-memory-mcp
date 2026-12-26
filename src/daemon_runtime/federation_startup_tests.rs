@@ -3,6 +3,7 @@
 
 //! Federation startup and bootstrap unit tests extracted from `src/daemon_runtime.rs`.
 
+#![allow(clippy::await_holding_lock, clippy::field_reassign_with_default)]
 use super::unit_tests::args_with_db;
 use super::*;
 

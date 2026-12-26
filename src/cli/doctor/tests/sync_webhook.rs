@@ -3,6 +3,7 @@
 
 //! Sync and webhook diagnostic section unit tests for `ai-memory doctor`.
 
+#![allow(clippy::empty_line_after_doc_comments)]
 use super::*;
 
 /// #9996 (review #10026 C-F3): a push-DLQ cap refusal is a doctor row

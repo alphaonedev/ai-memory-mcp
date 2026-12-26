@@ -411,6 +411,16 @@ fn certified_pg_config_reaches_all_pass() {
             // #10021 check #22 — backup manifest signing requires an operator
             // public key on PostgreSQL under `--features sal,sal-postgres`.
             ("AI_MEMORY_OPERATOR_PUBKEY", &approver_pubkey),
+            // #10830 (`STD5-P2-12`) check #19 — append-only audit spine requires
+            // witness + stopper verifying keys enrolled.
+            (
+                ai_memory::governance::audit::WITNESS_PUBKEY_ENV,
+                &approver_pubkey,
+            ),
+            (
+                ai_memory::governance::audit::STOPPER_PUBKEY_ENV,
+                &approver_pubkey,
+            ),
             (REQUIRE_POSTURE_ENV, "1"),
         ],
     );

@@ -497,8 +497,7 @@ fn run_backup_with(
     // fails on any entry; size, hash and fsync come from the staged handle.
     snapshot_file::refuse_occupied(&manifest_path, "manifest")?;
     let stage = snapshot_file::stage_beside(&snapshot_path, "snapshot")?;
-    crate::storage::cli_queries::vacuum_into_path(&conn, stage.path())
-        .context("VACUUM INTO failed")?;
+    snapshot_file::vacuum_into_staged(&conn, &stage).context("VACUUM INTO failed")?;
     drop(conn);
     stage.verify_identity()?;
 
@@ -672,10 +671,12 @@ use selection::restore_seal_warning;
 use types::TARGET_APPEARED;
 
 #[cfg(test)]
+#[allow(clippy::needless_pub_self)]
 #[path = "backup/tests/cov_refusal_3521_tests.rs"]
 mod cov_backup_refusal_arms_3521;
 
 #[cfg(test)]
+#[allow(clippy::needless_pub_self)]
 mod tests {
     pub(super) use super::manifest;
     pub(super) use super::restore::*;

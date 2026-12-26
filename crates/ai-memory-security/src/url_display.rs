@@ -76,7 +76,7 @@ mod tests {
             .build()
             .expect("client");
         let err = client
-            .get("http://alice:s3cr3t@127.0.0.1:9/hooktoken?token=qpw")
+            .get("https://alice:s3cr3t@127.0.0.1:9/hooktoken?token=qpw")
             .send()
             .expect_err("closed port refuses");
         let raw = err.to_string();

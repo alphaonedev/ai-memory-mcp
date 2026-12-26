@@ -8,7 +8,6 @@
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
-use std::path::Path;
 
 use crate::models::{AGENTS_NAMESPACE, TITLE_SLOT_INDEX_PREDICATE};
 use crate::signed_events::{CHAIN_HEAD_SQL, event_types};
@@ -25,11 +24,6 @@ pub struct OutboundReflectsOnEdge {
     pub target_id: String,
     pub attest_level: String,
     pub created_at: String,
-}
-
-/// Snapshot `conn` into `dest_path` using a parameterized `VACUUM INTO ?1`.
-pub fn vacuum_into_path(conn: &Connection, dest_path: &Path) -> rusqlite::Result<usize> {
-    conn.execute("VACUUM INTO ?1", params![dest_path.to_string_lossy()])
 }
 
 /// Count rows in `memories` that have a non-NULL embedding.

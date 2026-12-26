@@ -7,6 +7,7 @@
 //! Tests that trigger the `#3517` `agent_id` reader ratchet or the `#8950`
 //! raw-write census remain directly in `src/cli/commands/skill.rs`.
 
+#![allow(clippy::drop_non_drop)]
 use std::path::PathBuf;
 
 use tempfile::TempDir;

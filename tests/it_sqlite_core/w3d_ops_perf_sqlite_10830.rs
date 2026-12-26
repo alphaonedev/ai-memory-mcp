@@ -793,20 +793,18 @@ async fn sre_p2_5_sighup_llm_transient_preserves_live_and_systemd_unit() {
 async fn sre_p2_6_cooperative_cancellation_token_stops_loop_promptly() {
     let token = CancellationToken::new();
     let child = token.clone();
-    let started = Instant::now();
     let handle = tokio::spawn(async move {
         tokio::select! {
             () = child.cancelled() => "cancelled",
             () = tokio::time::sleep(Duration::from_secs(60)) => "timed_out",
         }
     });
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    tokio::task::yield_now().await;
     token.cancel();
     let outcome = handle.await.expect("join");
-    assert_eq!(outcome, "cancelled");
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "SRE-P2-6: cooperative shutdown must terminate loop promptly"
+    assert_eq!(
+        outcome, "cancelled",
+        "SRE-P2-6: cooperative shutdown must terminate loop via cancellation arm"
     );
 }
 

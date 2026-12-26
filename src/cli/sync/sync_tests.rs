@@ -3,6 +3,7 @@
 
 //! Unit tests for `cli::sync`.
 
+#![allow(clippy::bool_assert_comparison)]
 use super::attest::*;
 use super::types::*;
 use super::*;

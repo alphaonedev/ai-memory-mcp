@@ -3,6 +3,7 @@
 
 //! Core backup, manifest, and store-guard unit tests for `cli::backup`.
 
+#![allow(clippy::drop_non_drop)]
 use super::*;
 use crate::cli::test_utils::{TestEnv, seed_memory};
 

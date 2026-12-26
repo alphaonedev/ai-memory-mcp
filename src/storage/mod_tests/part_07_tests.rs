@@ -52,17 +52,28 @@ fn create_link_signed_with_keypair_persists_valid_signature() {
     assert_eq!(level, "self_signed");
 
     // Read back the persisted row and confirm the signature shape.
-    let (sig, attest, created_at, valid_from): (
+    let (sig, attest, created_at, valid_from, source_cid, target_cid): (
         Option<Vec<u8>>,
+        Option<String>,
+        Option<String>,
         Option<String>,
         Option<String>,
         Option<String>,
     ) = conn
         .query_row(
-            "SELECT signature, attest_level, created_at, valid_from FROM memory_links \
-             WHERE source_id = ?1 AND target_id = ?2",
+            "SELECT signature, attest_level, created_at, valid_from, source_cid, target_cid \
+             FROM memory_links WHERE source_id = ?1 AND target_id = ?2",
             params![&src.id, &tgt.id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .unwrap();
     let sig_bytes = sig.expect("signature must be present when keypair is provided");
@@ -70,19 +81,22 @@ fn create_link_signed_with_keypair_persists_valid_signature() {
     assert_eq!(attest.as_deref(), Some("self_signed"));
     let valid_from = valid_from.expect("valid_from must be set on the insert path");
 
-    // Re-derive the canonical bytes the writer signed over and
-    // verify with the keypair's public key. This is what H3's
-    // inbound verifier will do on every received link.
-    let signable = link_sign::SignableLink {
-        src_id: &src.id,
-        dst_id: &tgt.id,
-        relation: "supersedes",
-        observed_by: Some(kp.agent_id.as_str()),
-        created_at: created_at.as_deref(),
-        valid_from: Some(valid_from.as_str()),
-        valid_until: None,
+    // Re-derive the canonical bytes the writer signed over (`SignableLinkV2`,
+    // #10830 S3-P2-4) and verify with the keypair's public key.
+    let signable = link_sign::SignableLinkV2 {
+        v1: link_sign::SignableLink {
+            src_id: &src.id,
+            dst_id: &tgt.id,
+            relation: "supersedes",
+            observed_by: Some(kp.agent_id.as_str()),
+            created_at: created_at.as_deref(),
+            valid_from: Some(valid_from.as_str()),
+            valid_until: None,
+        },
+        source_cid: source_cid.as_deref(),
+        target_cid: target_cid.as_deref(),
     };
-    let payload = link_sign::canonical_cbor(&signable).unwrap();
+    let payload = link_sign::canonical_cbor_link_v2(&signable).unwrap();
     let mut sig_arr = [0u8; 64];
     sig_arr.copy_from_slice(&sig_bytes);
     let sig_obj = ed25519_dalek::Signature::from_bytes(&sig_arr);
@@ -117,12 +131,18 @@ fn h6_create_link_signed_truncates_valid_from_to_microseconds() {
     let level = create_link_signed(&conn, &src.id, &tgt.id, "related_to", Some(&kp)).unwrap();
     assert_eq!(level, "self_signed");
 
-    let (sig, created_at, valid_from): (Option<Vec<u8>>, Option<String>, Option<String>) = conn
+    let (sig, created_at, valid_from, source_cid, target_cid): (
+        Option<Vec<u8>>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = conn
         .query_row(
-            "SELECT signature, created_at, valid_from FROM memory_links \
+            "SELECT signature, created_at, valid_from, source_cid, target_cid FROM memory_links \
              WHERE source_id = ?1 AND target_id = ?2",
             params![&src.id, &tgt.id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .unwrap();
     let valid_from = valid_from.expect("valid_from set on signed insert path");
@@ -147,16 +167,20 @@ fn h6_create_link_signed_truncates_valid_from_to_microseconds() {
     // which is exactly the postgres-G3 failure mode SQLite is now
     // immunised against.
     let sig_bytes = sig.expect("signature persisted");
-    let signable = link_sign::SignableLink {
-        src_id: &src.id,
-        dst_id: &tgt.id,
-        relation: "related_to",
-        observed_by: Some(kp.agent_id.as_str()),
-        created_at: created_at.as_deref(),
-        valid_from: Some(valid_from.as_str()),
-        valid_until: None,
+    let signable = link_sign::SignableLinkV2 {
+        v1: link_sign::SignableLink {
+            src_id: &src.id,
+            dst_id: &tgt.id,
+            relation: "related_to",
+            observed_by: Some(kp.agent_id.as_str()),
+            created_at: created_at.as_deref(),
+            valid_from: Some(valid_from.as_str()),
+            valid_until: None,
+        },
+        source_cid: source_cid.as_deref(),
+        target_cid: target_cid.as_deref(),
     };
-    let payload = link_sign::canonical_cbor(&signable).unwrap();
+    let payload = link_sign::canonical_cbor_link_v2(&signable).unwrap();
     let mut sig_arr = [0u8; 64];
     sig_arr.copy_from_slice(&sig_bytes);
     let sig_obj = ed25519_dalek::Signature::from_bytes(&sig_arr);

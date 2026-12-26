@@ -245,10 +245,11 @@ async fn unimplemented_default_arms_refuse_naming_their_capability() {
     refused(s.size_gc("ns", 1_024, false).await, "SIZE_GC");
     // #9140 / #9192 — an adapter that cannot make the nonce claim refuses, so
     // the caller fails closed (503 `nonce_store_unavailable`, never fresh).
+    let fresh_nonce = uuid::Uuid::new_v4().to_string();
     let nonce_key = ai_memory::identity::replay::NonceClaimKey::for_verifying_key(
         &[0_u8; 32],
         "ai:peer-9140",
-        "nonce-3521-0000000000000000",
+        &fresh_nonce,
     )
     .expect("nonce key in bounds");
     refused(

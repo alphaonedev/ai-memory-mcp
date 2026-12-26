@@ -579,6 +579,7 @@ pub(crate) fn loosening_refusal(knob: &KnobSpec, current: &str) -> anyhow::Error
          floor {hard:?}. Remove the {knob} override (asi-hard pins \
          it) or raise it to {hard:?}.",
         knob = knob.env,
+        current = current,
         hard = knob.hard_value,
     )
 }

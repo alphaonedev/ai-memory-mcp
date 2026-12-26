@@ -160,19 +160,40 @@ fn signed_edge_still_verifies_after_restore_3250() {
     assert_eq!(level, "self_signed");
     stamp_edge_cids(&conn, &a, &b, &a_cid, &b_cid);
 
-    let (sig, observed_by, valid_from, created_at): (
-        Vec<u8>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    ) = conn
-        .query_row(
-            "SELECT signature, observed_by, valid_from, created_at FROM memory_links \
+    let (observed_by, valid_from, created_at): (Option<String>, Option<String>, Option<String>) =
+        conn.query_row(
+            "SELECT observed_by, valid_from, created_at FROM memory_links \
              WHERE source_id = ?1 AND target_id = ?2",
             params![&a, &b],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-        .expect("read signature");
+        .expect("read link metadata");
+    // #10830 (`S3-P2-4`): `SignableLinkV2` commits `source_cid`/`target_cid`.
+    // Re-sign the stamped row (without mutating the process-global
+    // `lineage_dag` atomic) so the pre-archive row is a valid v2-signed edge
+    // carrying both endpoint CIDs.
+    let sig = link_sign::sign_link_v2(
+        &kp,
+        &link_sign::SignableLinkV2 {
+            v1: link_sign::SignableLink {
+                src_id: &a,
+                dst_id: &b,
+                relation: MemoryLinkRelation::DerivedFrom.as_str(),
+                observed_by: observed_by.as_deref(),
+                created_at: created_at.as_deref(),
+                valid_from: valid_from.as_deref(),
+                valid_until: None,
+            },
+            source_cid: Some(a_cid.as_str()),
+            target_cid: Some(b_cid.as_str()),
+        },
+    )
+    .expect("sign v2 link");
+    conn.execute(
+        "UPDATE memory_links SET signature = ?1 WHERE source_id = ?2 AND target_id = ?3",
+        params![&sig, &a, &b],
+    )
+    .expect("store v2 signature");
 
     assert!(db::archive_memory(&conn, &a, None).expect("archive A"));
     assert!(db::restore_archived(&conn, &a).expect("restore A"));
@@ -195,21 +216,25 @@ fn signed_edge_still_verifies_after_restore_3250() {
     assert_eq!(valid_from, valid_from2);
     assert_eq!(created_at, created_at2);
 
-    let signable = link_sign::SignableLink {
-        src_id: &a,
-        dst_id: &b,
-        relation: MemoryLinkRelation::DerivedFrom.as_str(),
-        observed_by: observed_by2.as_deref(),
-        created_at: created_at2.as_deref(),
-        valid_from: valid_from2.as_deref(),
-        valid_until: None,
-    };
-    link_verify::verify(&kp.public, &signable, &sig2)
-        .expect("restored signed edge must still verify (cids are not in the preimage)");
-
     let (got_src, got_tgt) = edge_cids(&conn, &a, &b);
     assert_eq!(got_src.as_deref(), Some(a_cid.as_str()));
     assert_eq!(got_tgt.as_deref(), Some(b_cid.as_str()));
+
+    let signable = link_sign::SignableLinkV2 {
+        v1: link_sign::SignableLink {
+            src_id: &a,
+            dst_id: &b,
+            relation: MemoryLinkRelation::DerivedFrom.as_str(),
+            observed_by: observed_by2.as_deref(),
+            created_at: created_at2.as_deref(),
+            valid_from: valid_from2.as_deref(),
+            valid_until: None,
+        },
+        source_cid: got_src.as_deref(),
+        target_cid: got_tgt.as_deref(),
+    };
+    link_verify::verify_link_v2(&kp.public, &signable, &sig2)
+        .expect("restored signed edge must still verify under SignableLinkV2 (#10830 S3-P2-4)");
 }
 
 /// Fresh bootstrap SCHEMA ships the v91 columns (no ladder required).

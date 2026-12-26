@@ -134,6 +134,7 @@ pub fn frontier_where_tail_with(ns_placeholder: &str) -> String {
              SELECT 1 FROM action_edges e JOIN actions b ON b.id = e.from_action \
              WHERE e.to_action = a.id AND e.edge_type = '{unlocks}' \
                AND b.state <> '{done}')",
+        ns_placeholder = ns_placeholder,
         pending = ActionState::Pending.as_str(),
         requires = EdgeType::Requires.as_str(),
         gated_by = EdgeType::GatedBy.as_str(),

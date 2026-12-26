@@ -471,7 +471,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("crates/ai-memory-security/src/governance/deferred_audit/spool_fs.rs", &[
         "705a28be98461bff822ab9101b77e233",
         "705a28be98461bff822ab9101b77e233",
-        "b67b97599e19b9937bac3e6979dfc961",
+        "7fb64b9ede4178846ad0c4aa807b0e7a",
         "705a28be98461bff822ab9101b77e233",
         "86de0e6915784a9289a467d84c0ddde4",
         "6c89a08d48e41b3ef2b9c1d11d787af1",

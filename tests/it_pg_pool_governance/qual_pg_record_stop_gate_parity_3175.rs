@@ -105,13 +105,23 @@ const INHERENT_PG_PARITY: &[&str] = &[
 ];
 
 /// `method name -> body` over the WHOLE Postgres adapter: `postgres.rs` plus
-/// every child module (#4023). A method present in several files keeps the
-/// first (root-first) definition, so a child can never shadow the root.
+/// every child module (#4023). Thin trait delegators in `memory_store_impl.rs`
+/// (`ARCH-05`) forward to inherent methods on `PostgresStore`; when both exist,
+/// keep the inherent gated body rather than letting alphabetical file order
+/// shadow `update.rs` with `memory_store_impl.rs`.
 fn pg_methods() -> BTreeMap<String, String> {
     let mut all: BTreeMap<String, String> = BTreeMap::new();
     for file in pg_sources::pg_adapter_sources() {
         for (name, body) in methods(&file.text) {
-            all.entry(name).or_insert(body);
+            match all.get(&name) {
+                None => {
+                    all.insert(name, body);
+                }
+                Some(existing) if !existing.contains(GATE_CALL) && body.contains(GATE_CALL) => {
+                    all.insert(name, body);
+                }
+                Some(_) => {}
+            }
         }
     }
     all

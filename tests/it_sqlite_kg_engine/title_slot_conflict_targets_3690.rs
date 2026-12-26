@@ -398,6 +398,13 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
         ),
         (
             (
+                "crates/ai-memory-http/src/coordination/leases.rs",
+                "lease_acquire",
+            ),
+            "HTTP handler mapping a `leases` action-contention `StoreError::Conflict` to 409, not a `memories` title collision",
+        ),
+        (
+            (
                 "crates/ai-memory-store-sqlite/src/sqlite/recall_notify.rs",
                 "notify_inner",
             ),

@@ -5,6 +5,7 @@
 //! `run` for `init --dry-run`, `init`, `init --json`, `status`, `status --json`,
 //! and `prune --dry-run`). Uses fresh `TempDir` sandboxes with zero env mutation.
 
+#![allow(clippy::useless_conversion)]
 use super::{KeysAction, KeysArgs, action_word, outcome_word, run, state_word};
 use crate::cli::CliOutput;
 use crate::config::AppConfig;

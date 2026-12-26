@@ -16,30 +16,6 @@
     clippy::too_many_arguments,
     clippy::type_complexity
 )]
-#![cfg_attr(
-    test,
-    allow(
-        clippy::await_holding_lock,
-        clippy::blocks_in_conditions,
-        clippy::bool_assert_comparison,
-        clippy::drop_non_drop,
-        clippy::empty_line_after_doc_comments,
-        clippy::expect_fun_call,
-        clippy::field_reassign_with_default,
-        clippy::iter_cloned_collect,
-        clippy::len_zero,
-        clippy::manual_range_contains,
-        clippy::needless_borrows_for_generic_args,
-        clippy::needless_maybe_sized,
-        clippy::needless_pub_self,
-        clippy::needless_return,
-        clippy::needless_update,
-        clippy::ptr_arg,
-        clippy::redundant_closure,
-        clippy::single_match,
-        clippy::useless_conversion
-    )
-)]
 #![deny(clippy::disallowed_methods)]
 
 // Library interface for ai-memory. Exposes public modules for testing and external use.

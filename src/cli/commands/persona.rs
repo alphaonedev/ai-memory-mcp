@@ -137,6 +137,7 @@ fn render_to_stdout(
 }
 
 #[cfg(test)]
+#[allow(clippy::drop_non_drop)]
 mod tests {
     use super::*;
     use crate::cli::CliOutput;

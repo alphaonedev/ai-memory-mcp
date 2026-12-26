@@ -36,8 +36,8 @@ impl Drop for EnvCleanup {
 #[test]
 fn asi_hard_pins_mtls_agent_binding_enforce_and_refuses_downgrade() {
     assert_eq!(
-        PINNED_KNOB_COUNT, 39,
-        "KNOBS must hold 39 entries after pinning the 7 STD5-P1-5 escape hatches (#10830)"
+        PINNED_KNOB_COUNT, 41,
+        "KNOBS must hold 41 entries after pinning the 7 STD5-P1-5 hatches + 2 STD5-P2-12 knobs (#10830)"
     );
     assert!(
         pinned_knobs()

@@ -1284,7 +1284,8 @@ mod tests {
                     & PERMISSION_BITS;
                 assert_eq!(
                     actual, expected,
-                    "#8663: {kind} must be private with umask 0"
+                    "#8663: {} must be private with umask 0",
+                    kind
                 );
             }
             return;

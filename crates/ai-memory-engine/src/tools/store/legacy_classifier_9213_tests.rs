@@ -482,7 +482,7 @@ fn degraded_9213_one_structured_warn_per_failure() {
     // #4088: the tracing callsite-interest cache is process-global; run the
     // capture alone in a re-exec'd child process.
     if crate::config::run_env_isolated_child_or_spawn(
-        "store::legacy_classifier::degraded_9213_tests::degraded_9213_one_structured_warn_per_failure",
+        "tool_store::legacy_classifier::degraded_9213_tests::degraded_9213_one_structured_warn_per_failure",
     ) {
         return;
     }
@@ -583,7 +583,7 @@ fn store_via_handler(params: &Value, llm: Option<&OllamaClient>) -> Value {
 #[test]
 fn degraded_9213_store_handler_marker_and_skip_reason() {
     if crate::test_support::run_env_isolated_child_or_spawn_scrubbing(
-        "store::legacy_classifier::degraded_9213_tests::degraded_9213_store_handler_marker_and_skip_reason",
+        "tool_store::legacy_classifier::degraded_9213_tests::degraded_9213_store_handler_marker_and_skip_reason",
         &[crate::identity::attest::ENV_REQUIRE_AGENT_ATTESTATION],
     ) {
         return;

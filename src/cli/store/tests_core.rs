@@ -3,6 +3,7 @@
 
 //! Pure unit tests for `cli::store` input validation, upsert, and output formatting.
 
+#![allow(clippy::drop_non_drop)]
 use super::tests_helpers::{default_args, locked_env};
 use super::{resolve_content, run};
 use crate::cli::test_utils::TestEnv;

@@ -252,6 +252,7 @@ pub fn run(
 }
 
 #[cfg(test)]
+#[allow(clippy::bool_assert_comparison)]
 mod tests {
     use super::*;
     use crate::cli::test_utils::{TestEnv, seed_memory};

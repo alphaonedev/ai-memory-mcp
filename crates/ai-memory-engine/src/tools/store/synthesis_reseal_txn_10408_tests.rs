@@ -126,7 +126,7 @@ fn assert_signature_verifies(conn: &Connection, mem: &Memory, what: &str) {
 fn pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408() {
     const CHILD_ROLE_ENV: &str = "AI_MEMORY_TEST_10408_PENDING_P3_CHILD";
     const CHILD_DB_ENV: &str = "AI_MEMORY_TEST_10408_PENDING_P3_DB";
-    const EXACT_PATH: &str = "store::synthesis::reseal_txn_10408_tests::pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408";
+    const EXACT_PATH: &str = "tool_store::synthesis::reseal_txn_10408_tests::pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408";
     let approver = "ai:approver-p3-10408";
     let unkeyed_strict_agent = "ai:unkeyed-strict-10408";
     if std::env::var(CHILD_ROLE_ENV).as_deref() != Ok("child") {

@@ -385,8 +385,8 @@ import tempfile
 import textwrap
 import unicodedata
 import unittest
+import unittest.mock as mock
 from pathlib import Path
-from unittest import mock
 
 REPO = Path(__file__).resolve().parents[3]
 RULES_REL = "scripts/ci/impact/rules.json"
@@ -2409,7 +2409,7 @@ NEXTEST_PINNED_OVERRIDES = (
 
 BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 # The characters TOML forbids inside a quoted key: C0 controls other than the tab, and DEL (a tab stays legal).
-KEY_CONTROL = re.compile("[\x00-\x08\x0a-\x1f\x7f]")
+KEY_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 
 
 def toml_segment(runs, where, text):

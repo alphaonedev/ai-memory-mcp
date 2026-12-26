@@ -109,6 +109,12 @@ fn arch_11_every_feature_flag_has_a_consumer_or_is_carve_out() {
             haystack.push('\n');
         }
     }
+    for path in walk(&pathpin::pin_rs_root(manifest.join("crates"), 1), "rs") {
+        if let Ok(s) = fs::read_to_string(&path) {
+            haystack.push_str(&s);
+            haystack.push('\n');
+        }
+    }
 
     let mut missing = Vec::new();
     for feature in &features {

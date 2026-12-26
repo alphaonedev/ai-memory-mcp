@@ -111,7 +111,7 @@
     "path": "crates/ai-memory-engine/src/wake_hub/startup.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
-    "sha256": "2e20bcc723655aedbae5ff0988f42ba7eaa8b89e523f928894d31101ec6348df"
+    "sha256": "d2a524f6d22d922076ec7518e119c074d4ee51c81da6c4b3fbc3122f54468b06"
   },
   {
     "path": "crates/ai-memory-engine/src/wake_client/bundle.rs",

@@ -3,6 +3,7 @@
 
 //! Unit tests for `cli::capability`.
 
+#![allow(clippy::ptr_arg)]
 use super::*;
 use crate::cli::test_utils::TestEnv;
 use crate::config::AppConfig;

@@ -94,6 +94,8 @@ fn asi_hard_refuses_every_pinned_knob_below_floor_with_exact_loosening_refusal()
         (ai_memory::config::ENV_ALLOW_LINEAGE_REGRESSION, "1"),
         (ai_memory::config::ENV_SSRF_GUARD_ALLOW_DNS_FAIL, "1"),
         ("AI_MEMORY_ALLOW_LOOPBACK_WEBHOOKS", "1"),
+        (ai_memory::config::ENV_REQUIRE_API_KEY, "0"),
+        (ai_memory::egress::ENV_INFERENCE_EGRESS, "allow"),
     ];
     assert_eq!(
         loosening_samples.len(),

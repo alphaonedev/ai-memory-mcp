@@ -3,6 +3,7 @@
 
 //! Curator daemon-mode shutdown, rollback, and prune tests.
 
+#![allow(clippy::field_reassign_with_default)]
 use super::reports::*;
 use super::sweep::*;
 use super::sweep_tests::*;

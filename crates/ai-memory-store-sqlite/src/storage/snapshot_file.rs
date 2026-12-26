@@ -31,6 +31,22 @@ const PERMISSION_BITS: u32 = 0o777;
 /// The `what` of the pre-migration snapshot in every refusal.
 const PRE_MIGRATION_WHAT: &str = "pre-migration snapshot";
 
+/// Run `VACUUM INTO ?1` targeting a privately staged [`NoFollowStage`] handle
+/// (`#8950` + `#10830` `ARCH-10`), keeping the single `VACUUM INTO` statement
+/// in `snapshot_file.rs` so no caller can pass an unstaged path.
+///
+/// # Errors
+/// Propagates SQLite `VACUUM INTO` failures.
+pub fn vacuum_into_staged(
+    conn: &rusqlite::Connection,
+    stage: &NoFollowStage,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "VACUUM INTO ?1",
+        rusqlite::params![stage.path().to_string_lossy()],
+    )
+}
+
 /// `VACUUM INTO` the database behind `conn` as a NEW snapshot at `dest`
 /// (#8679 mode, #8950 no-follow): staged privately beside `dest`, filled by
 /// name only inside the private staging directory, the staged name proven to
@@ -44,10 +60,7 @@ pub fn vacuum_into_private(conn: &rusqlite::Connection, dest: &Path, source: &Pa
     let stage = stage_beside(dest, PRE_MIGRATION_WHAT)?;
     #[cfg(any(test, feature = "test-support"))]
     seam::fire(seam::Point::Fill, dest);
-    // Single-quote-escape the target for the SQL string literal (the path is
-    // crate-derived, but doubling quotes is the correct hygiene).
-    let staged = stage.path().to_string_lossy().replace('\'', "''");
-    conn.execute(&format!("VACUUM INTO '{staged}'"), [])
+    vacuum_into_staged(conn, &stage)
         .with_context(|| format!("VACUUM INTO the staged {}", stage.path().display()))?;
     #[cfg(any(test, feature = "test-support"))]
     seam::fire(seam::Point::Filled, dest);

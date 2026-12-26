@@ -332,13 +332,10 @@ const RAW_WRITE_PRIMITIVES: [&str; 6] = [
 const VACUUM_INTO_STATEMENTS: [&str; 2] = ["\"VACUUM INTO ?", "\"VACUUM INTO '"];
 
 /// Every production file that runs a `VACUUM INTO` statement must fill a
-/// private stage (`stage_beside(`), and these are all of them (r1: the
-/// pre-migration snapshot runs inside `snapshot_file.rs`).
-const VACUUM_INTO_FILES: [&str; 3] = [
-    "src/cli/backup.rs",
-    "src/cli/doctor.rs",
-    "src/storage/snapshot_file.rs",
-];
+/// private stage (`stage_beside(`), and `#10830` (`ARCH-10` + `#8950`)
+/// consolidated ALL three (`backup`, `doctor`, and pre-migration) into
+/// `snapshot_file::vacuum_into_staged` / `vacuum_into_private`.
+const VACUUM_INTO_FILES: [&str; 1] = ["src/storage/snapshot_file.rs"];
 
 /// Census of raw write primitives (lines) per production file at #8950. A NEW
 /// file, or a higher count, fails the ratchet: route the new site through
@@ -376,7 +373,18 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("crates/ai-memory-security/src/config.rs", 2),
     ("src/daemon_runtime.rs", 8),
     ("crates/ai-memory-ml/src/embeddings.rs", 1),
-    ("crates/ai-memory-security/src/encryption/escrow.rs", 3),
+    // #10830 (`SEC-P2-6`): 3 -> 4 (`read_regular_file_bounded` opens READ-only
+    // with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, creating nothing).
+    ("crates/ai-memory-security/src/encryption/escrow.rs", 4),
+    // #10830 (`DR-P2-1`): `stage_and_link_new` uses `create_new(true)` +
+    // `O_NOFOLLOW | O_CLOEXEC` + `hard_link` atomic no-follow publish.
+    (
+        "crates/ai-memory-security/src/encryption/escrow/rotate.rs",
+        1,
+    ),
+    // #10830 (`SEC-P2-6`): `open_regular_file_nonblock` is READ-only
+    // (`.read(true)` + `O_NONBLOCK` + `is_file()` check), creating nothing.
+    ("crates/ai-memory-security/src/lib.rs", 1),
     ("crates/ai-memory-security/src/encryption/mod.rs", 8),
     ("crates/ai-memory-security/src/encryption/scope/store.rs", 3),
     (

@@ -3,6 +3,7 @@
 
 //! Per-agent HTTP API-key binding and revocation tests for `cli::agents`.
 
+#![allow(clippy::await_holding_lock)]
 use super::*;
 use crate::cli::test_utils::TestEnv;
 #[cfg(feature = "sal")]

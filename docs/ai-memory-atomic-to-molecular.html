@@ -1792,7 +1792,7 @@ function renderDag() {
 
   // Draw 14 crate nodes
   DATA.crates.forEach(c => {
-    const [lvl, name, path, files, loc, desc] = c;
+    const [, name, , files, loc] = c;
     const p = pos[name];
     const isSel = selectedCrate === name;
     const isUp = upstream.has(name);

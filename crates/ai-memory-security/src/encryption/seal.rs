@@ -21,9 +21,8 @@
 use super::envelope::{Envelope, NONCE_LEN, TAG_LEN, decrypt, decrypt_bytes, encrypt_bytes};
 use super::keypair::{get_or_create_keypair, key_absent_error, load_keypair};
 use anyhow::{Context, Result, anyhow};
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::aead::{Aead, AeadCore, KeyInit, OsRng as AeadOsRng, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
-use rand_core::{OsRng, RngCore};
 use std::sync::atomic::Ordering;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroize;
@@ -153,17 +152,16 @@ pub fn seal_content(content: &str, agent_id: &str) -> Result<Option<(Vec<u8>, St
 /// * Returns `Err` when the inner AEAD seal or the DEK-wrap fails.
 pub fn seal_content_per_record(content: &str, recipient_pk: &PublicKey) -> Result<Vec<u8>> {
     // 1. Fresh random per-record DEK.
-    let mut dek = [0u8; RECORD_DEK_LEN];
-    OsRng.fill_bytes(&mut dek);
+    let mut dek: [u8; RECORD_DEK_LEN] = ChaCha20Poly1305::generate_key(&mut AeadOsRng).into();
 
     // 2. Seal the content under the DEK (ChaCha20-Poly1305, random nonce,
     //    scheme-version AAD).
     let cipher = ChaCha20Poly1305::new(Key::from_slice(&dek));
-    let mut inner_nonce = [0u8; NONCE_LEN];
-    OsRng.fill_bytes(&mut inner_nonce);
+    let inner_nonce_val = ChaCha20Poly1305::generate_nonce(&mut AeadOsRng);
+    let inner_nonce: [u8; NONCE_LEN] = inner_nonce_val.into();
     let inner_ct = cipher
         .encrypt(
-            Nonce::from_slice(&inner_nonce),
+            &inner_nonce_val,
             Payload {
                 msg: content.as_bytes(),
                 aad: RECORD_INNER_AAD,

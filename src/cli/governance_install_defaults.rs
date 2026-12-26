@@ -491,9 +491,11 @@ fn confirm_proceed(out: &mut CliOutput<'_>) -> Result<bool> {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
+#[allow(clippy::drop_non_drop)]
 mod governance_install_defaults_tests;
 
 #[cfg(test)]
+#[allow(clippy::drop_non_drop)]
 mod tests {
     use super::governance_install_defaults_tests::{fresh_db, seed_rules_into, yes_args};
     use super::*;
