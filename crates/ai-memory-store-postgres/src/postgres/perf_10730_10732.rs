@@ -243,20 +243,27 @@ pub(super) async fn configure_connection_after_connect(
 ) -> Result<(), sqlx::Error> {
     use sqlx::Executor;
 
-    let (current, has_ag_catalog, preload_libs): (String, bool, String) = sqlx::query_as(
-        "SELECT current_setting('search_path'), \
-         EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'ag_catalog'), \
-         COALESCE(current_setting('shared_preload_libraries', true), '')",
-    )
-    .fetch_one(&mut *conn)
-    .await?;
+    let (current, has_ag_catalog, preload_libs, is_superuser): (String, bool, String, bool) =
+        sqlx::query_as(
+            "SELECT current_setting('search_path'), \
+             EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'ag_catalog'), \
+             COALESCE((SELECT setting FROM pg_settings WHERE name = 'shared_preload_libraries'), ''), \
+             current_setting('is_superuser') = 'on'",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
 
     let mut effective_path = normalize_app_search_path(&current).unwrap_or_else(|| current.clone());
     if has_ag_catalog {
-        // #10830 (`DATA-P2-11`) — skip redundant `LOAD 'age'` when
-        // `shared_preload_libraries` already preloads `age`, eliminating
-        // `42501` log noise on non-superuser roles.
-        if !shared_preload_includes_age(&preload_libs)
+        // #10830 (`DATA-P2-11`) — only superusers may execute `LOAD 'age'`,
+        // and even superusers skip it when `shared_preload_libraries` already
+        // preloads `age`. Reading `pg_settings` instead of
+        // `current_setting('shared_preload_libraries', true)` avoids SQLSTATE
+        // 42501 (`permission denied to examine "shared_preload_libraries"`)
+        // on non-superuser daemon roles, which would otherwise fail every
+        // `after_connect` callback.
+        if is_superuser
+            && !shared_preload_includes_age(&preload_libs)
             && let Err(err) = conn.execute(SQL_LOAD_AGE).await
         {
             tracing::debug!(
