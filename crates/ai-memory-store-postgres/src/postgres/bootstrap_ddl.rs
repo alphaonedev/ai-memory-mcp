@@ -369,8 +369,10 @@ pub(crate) async fn probe(
     relations: &[String],
     extensions: &[String],
 ) -> StoreResult<CatalogInventory> {
-    let mut inventory = CatalogInventory::default();
-    inventory.schema = effective_schema(pool).await?;
+    let mut inventory = CatalogInventory {
+        schema: effective_schema(pool).await?,
+        ..CatalogInventory::default()
+    };
     if !relations.is_empty() {
         // `current_schema()` is evaluated BY THE SERVER on THIS connection, so
         // the namespace filter is always the one an unqualified `CREATE` on

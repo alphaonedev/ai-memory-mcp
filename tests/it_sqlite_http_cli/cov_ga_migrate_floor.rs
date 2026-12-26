@@ -422,6 +422,7 @@ impl ai_memory::store::MemoryStoreCognition for FaultStore {}
 
 impl ai_memory::store::MemoryStoreFederation for FaultStore {}
 
+impl ai_memory::store::MemoryStoreOffload for FaultStore {}
 impl MemoryStore for FaultStore {}
 
 #[test]

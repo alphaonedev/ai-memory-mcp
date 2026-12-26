@@ -1604,6 +1604,9 @@ const ROWS: &[(&str, &str, Fed)] = &[
     ("post", "MEMORY_SUBSCRIPTION_DLQ_LIST", Fed::ReadOnly),
     ("post", "MEMORY_RULE_LIST", Fed::ReadOnly),
     ("post", "MEMORY_CHECK_AGENT_ACTION", Fed::ReadOnly),
+    ("post", "LEASES", Fed::Pending(9158)),
+    ("post", "LEASES_RENEW", Fed::Pending(9158)),
+    ("post", "LEASES_RELEASE", Fed::Pending(9158)),
 ];
 
 const MUTATING_METHODS: [&str; 4] = ["post", "put", "delete", "patch"];
@@ -1748,9 +1751,10 @@ fn mutating_registrations(lib_rs: &str) -> Vec<(String, String)> {
 #[test]
 fn every_mutating_route_has_a_fanout_row_8741() {
     let lib_rs = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates/ai-memory-http/src/router.rs"),
     )
-    .expect("read src/lib.rs");
+    .expect("read crates/ai-memory-http/src/router.rs");
     let live: BTreeSet<(String, String)> = mutating_registrations(&lib_rs).into_iter().collect();
     assert!(!live.is_empty(), "router scan found no mutating routes");
     let table: BTreeSet<(String, String)> = ROWS

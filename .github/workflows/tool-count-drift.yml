@@ -86,7 +86,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: 'registry-vs-profile parity (count derived from crates/ai-memory-mcp/src/registry.rs)'
+      - name: 'registry-vs-profile parity (count derived from crates/ai-memory-engine/src/registry.rs)'
         shell: bash
         run: |
           # v0.7.0 F-A2.1 fix (operator directive 4f1f258b — no defers):
@@ -96,7 +96,7 @@ jobs:
           # in `registered_tools()`; this gate asserts that the count
           # is internally consistent (registry.rs vs profile.rs +
           # daemon_runtime.rs + README + release-notes all agree).
-          count=$(grep -cE '^\s*RegisteredTool::of::' crates/ai-memory-mcp/src/registry.rs)
+          count=$(grep -cE '^\s*RegisteredTool::of::' crates/ai-memory-engine/src/registry.rs)
           echo "registry has $count RegisteredTool::of:: entries"
           # Derive the expected callable count from registry (each
           # RegisteredTool::of is one advertised entry). The "callable

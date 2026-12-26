@@ -148,13 +148,13 @@ impl MockOllamaClient {
         system: Option<&str>,
         tools: &[ToolDef],
     ) -> Result<ChatOutcome> {
-        if let Some(tool) = tools.iter().find(|t| prompt.contains(&t.name)) {
-            if self.should_fail().is_none() {
-                return Ok(ChatOutcome::ToolCalls(vec![ToolCall {
-                    name: tool.name.clone(),
-                    arguments: json!({}),
-                }]));
-            }
+        if let Some(tool) = tools.iter().find(|t| prompt.contains(&t.name))
+            && self.should_fail().is_none()
+        {
+            return Ok(ChatOutcome::ToolCalls(vec![ToolCall {
+                name: tool.name.clone(),
+                arguments: json!({}),
+            }]));
         }
         self.generate(prompt, system).map(ChatOutcome::Text)
     }

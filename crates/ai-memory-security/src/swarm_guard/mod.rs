@@ -594,6 +594,96 @@ impl SwarmGuard {
         None
     }
 
+    /// `#10830` (`PERF-P2-1`) — batched twin of [`Self::record_recall`]:
+    /// records a slice of `(namespace, memory_id, reader_id, tokens)` recall
+    /// events under a SINGLE lock acquisition of `self.inner` instead of N
+    /// mutex lock/unlock cycles per recall response.
+    #[must_use]
+    pub fn record_recall_batch(
+        &self,
+        items: &[(&str, &str, Option<&str>, u64)],
+    ) -> Vec<TripSnapshot> {
+        self.record_recall_batch_at(items, now_unix_secs())
+    }
+
+    /// Deterministic-clock twin of [`Self::record_recall_batch`].
+    #[must_use]
+    pub fn record_recall_batch_at(
+        &self,
+        items: &[(&str, &str, Option<&str>, u64)],
+        now: u64,
+    ) -> Vec<TripSnapshot> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.cfg.enabled {
+            return Vec::new();
+        }
+        let cutoff = now.saturating_sub(guard.cfg.window_secs);
+        let max_recalls = guard.cfg.max_recalls_per_memory_window;
+        let max_readers = guard.cfg.max_distinct_readers_burst;
+        let max_tokens = guard.cfg.max_tokens_per_window;
+        let mut trips = Vec::new();
+
+        for &(namespace, memory_id, reader_id, tokens) in items {
+            let (recalls, distinct_readers, token_sum) = {
+                let Some(win) = guard.get_or_insert_namespace(namespace, cutoff) else {
+                    let tracked = guard.namespaces.len();
+                    trips.push(guard.trip(
+                        namespace,
+                        TripReason::NamespaceCapacityExhausted {
+                            tracked,
+                            limit: MAX_TRACKED_NAMESPACES,
+                        },
+                        Some(memory_id.to_string()),
+                        now,
+                    ));
+                    continue;
+                };
+                win.prune(cutoff);
+                let tsum = win.record_tokens(now, tokens);
+                let (rec_cnt, reader_cnt) = win.push_recall(memory_id, now, reader_id);
+                (rec_cnt, reader_cnt, tsum)
+            };
+
+            if distinct_readers > max_readers {
+                trips.push(guard.trip(
+                    namespace,
+                    TripReason::MonocultureConvergence {
+                        memory_id: memory_id.to_string(),
+                        distinct_readers,
+                        limit: max_readers,
+                    },
+                    Some(memory_id.to_string()),
+                    now,
+                ));
+            } else if recalls > max_recalls {
+                trips.push(guard.trip(
+                    namespace,
+                    TripReason::RecallFanout {
+                        memory_id: memory_id.to_string(),
+                        recalls,
+                        limit: max_recalls,
+                    },
+                    Some(memory_id.to_string()),
+                    now,
+                ));
+            } else if token_sum > max_tokens {
+                trips.push(guard.trip(
+                    namespace,
+                    TripReason::TokenBurnVelocity {
+                        tokens: token_sum,
+                        limit: max_tokens,
+                    },
+                    Some(memory_id.to_string()),
+                    now,
+                ));
+            }
+        }
+        trips
+    }
+
     /// Record a recall of `memory_id` in `namespace` by `reader_id` with
     /// estimated token cost `tokens`. Returns `Some(TripSnapshot)` if recall
     /// fanout, monoculture convergence, or token-burn velocity tripped.

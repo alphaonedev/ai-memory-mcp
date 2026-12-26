@@ -158,13 +158,13 @@ pub fn require_role_separation_enabled() -> bool {
 /// non-empty, else `<config>/ai-memory/<subdir>/`. Shared by the three role
 /// triplets (mirrors [`witness_key_dir`]).
 pub(super) fn role_key_dir(dir_env: &str, subdir: &str) -> Result<PathBuf> {
-    if let Ok(v) = super::forensic_io::read_env_var(dir_env) {
-        if !v.is_empty() {
-            let p = PathBuf::from(v);
-            #[cfg(any(test, feature = "test-support"))]
-            crate::identity::test_key_dir::assert_witness_dir_not_host_default(&p, subdir);
-            return Ok(p);
-        }
+    if let Ok(v) = super::forensic_io::read_env_var(dir_env)
+        && !v.is_empty()
+    {
+        let p = PathBuf::from(v);
+        #[cfg(any(test, feature = "test-support"))]
+        crate::identity::test_key_dir::assert_witness_dir_not_host_default(&p, subdir);
+        return Ok(p);
     }
     // #10421 sibling — keep G9 governance role custody dirs off the live host
     // config directory during tests, matching `witness_key_dir`.

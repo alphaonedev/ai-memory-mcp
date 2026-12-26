@@ -442,10 +442,8 @@ pub fn check_agent_action_deferred_cached(
     // Chain-log every BLOCKING verdict (Refuse OR Escalate, §22
     // PE-5) to the deferred audit queue. `submit_refusal` enqueues
     // any blocking verdict; Allow / Warn are not chain-logged here.
-    if decision.is_blocking() {
-        if !queue.submit_refusal(agent_id, action, &decision) {
-            return Err(AuditAdmissionError.into());
-        }
+    if decision.is_blocking() && !queue.submit_refusal(agent_id, action, &decision) {
+        return Err(AuditAdmissionError.into());
     }
     Ok(decision)
 }

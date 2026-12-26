@@ -238,7 +238,7 @@ pub(super) fn prune_old_pg_backups(
         // and misclassify the genuine backup as `kept_unverified`.
         let mut matched: Vec<PgCandidate> = Vec::new();
         for cand in group {
-            let digest_ok = std::fs::File::open(&cand.2)
+            let digest_ok = nb::open_regular_nofollow(&cand.2)
                 .ok()
                 .and_then(|f| super::types::sha256_hex(&f).ok())
                 .is_some_and(|actual| actual == expected_sha256);
@@ -514,7 +514,7 @@ pub(super) fn run_pg_restore(
     let (data_path, manifest_path) = select_pg_pair(args)?;
     let manifest_bytes = nb::read_manifest_capped(&manifest_path)
         .with_context(|| format!("manifest {}", manifest_path.display()))?;
-    let data = std::fs::File::open(&data_path)
+    let data = nb::open_regular_nofollow(&data_path)
         .with_context(|| format!("opening {}", data_path.display()))?;
     // Signature and every digest, before any connection or write.
     let verified = nb::verify_pg_backup(&manifest_bytes, data, &anchor)

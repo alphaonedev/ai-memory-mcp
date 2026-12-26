@@ -279,21 +279,15 @@ async fn raw_exists_store(
     ctx: &crate::store::CallerContext,
     id: &str,
 ) -> Result<bool> {
-    if let Some(pg) = store
-        .as_any()
-        .downcast_ref::<crate::store::postgres::PostgresStore>()
-    {
-        return pg
-            .get_any(id)
+    match store.get_any(id).await {
+        Ok(row) => Ok(row.is_some()),
+        Err(crate::store::StoreError::UnsupportedCapability { .. }) => store
+            .namespace_by_id(ctx, id)
             .await
-            .map(|row| row.is_some())
-            .map_err(|e| anyhow::anyhow!("swarm-rewind: target probe: {e}"));
+            .map(|ns| ns.is_some())
+            .map_err(|e| anyhow::anyhow!("swarm-rewind: target probe: {e}")),
+        Err(e) => Err(anyhow::anyhow!("swarm-rewind: target probe: {e}")),
     }
-    store
-        .namespace_by_id(ctx, id)
-        .await
-        .map(|ns| ns.is_some())
-        .map_err(|e| anyhow::anyhow!("swarm-rewind: target probe: {e}"))
 }
 
 /// `ai-memory swarm-rewind` local SQLite dispatch entry.

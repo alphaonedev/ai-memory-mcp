@@ -115,7 +115,7 @@ pub(super) fn register_extended(
 
     // v1.0.0 #4199 — the forensic sink was unavailable at boot (no fork).
     let forensic_sink_unavailable = int_counter(
-        &registry,
+        registry,
         "ai_memory_forensic_sink_unavailable_total",
         "Monotonic count of forensic-log integrity events at process start: \
          the chain tail could not be established (an I/O error, or no parseable \
@@ -135,7 +135,7 @@ pub(super) fn register_extended(
     // per-quarantine WARN at the quarantine site make the black-hole
     // visible.
     let federation_quarantined_unattributed = int_counter(
-        &registry,
+        registry,
         "ai_memory_fed_quarantined_unattributed_total",
         "Monotonic count of inbound relayed memories quarantined by the \
          route-IN provenance gate (AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED): \
@@ -148,14 +148,14 @@ pub(super) fn register_extended(
     );
 
     let swarm_guard_trips_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_swarm_guard_trips_total",
         "Monotonic count of automated swarm circuit breaker trips (#10646 G-01).",
         err,
     );
 
     let swarm_guard_state = int_gauge(
-        &registry,
+        registry,
         "ai_memory_swarm_guard_state",
         "Highest current automated swarm circuit breaker state across namespaces \
          (0=closed, 1=half_open, 2=tripped; #10646 G-01).",
@@ -164,7 +164,7 @@ pub(super) fn register_extended(
 
     // #9147 C5 — receiver merge-barrier drops (closed `barrier` labels).
     let federation_merge_barrier_dropped = int_counter_vec(
-        &registry,
+        registry,
         "ai_memory_fed_merge_barrier_dropped_total",
         "Inbound federated upserts dropped by the receiver merge barrier \
          (the target id is tombstoned, archived with no live row, or held \
@@ -177,7 +177,7 @@ pub(super) fn register_extended(
 
     // #3699 (5-agent vote 4d3ea1c5) — cross-id title-merge observability.
     let federation_cross_id_title_merge = int_counter(
-        &registry,
+        registry,
         "ai_memory_fed_cross_id_title_merge_total",
         "Monotonic count of inbound federated memories folded into a local \
          row of a DIFFERENT id by the newer-wins (title, namespace) merge \
@@ -194,7 +194,7 @@ pub(super) fn register_extended(
     // there was nothing to count; now that the verb exists, releasing a
     // contained row must be as visible as containing one.
     let operator_dequarantined = int_counter(
-        &registry,
+        registry,
         "ai_memory_operator_dequarantined_total",
         "Monotonic count of quarantined memories released by an OPERATOR \
          through `ai-memory quarantine release` or \
@@ -214,7 +214,7 @@ pub(super) fn register_extended(
     // are surfaced at `/metrics` so the eviction signal is
     // scrape-visible without going through `memory_stats`.
     let hnsw_evictions_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_hnsw_evictions_total",
         "Cumulative HNSW oldest-eviction count since process start. \
          Non-zero indicates the in-memory vector index has hit \
@@ -225,7 +225,7 @@ pub(super) fn register_extended(
     );
 
     let hnsw_last_eviction_at_nanos = int_gauge(
-        &registry,
+        registry,
         "ai_memory_hnsw_last_eviction_at_nanos",
         "Wall-clock UNIX nanoseconds of the most recent HNSW \
          eviction (0 if none). Capabilities derives \
@@ -235,7 +235,7 @@ pub(super) fn register_extended(
 
     // #1253 (MED, 2026-05-25) — subscription DLQ overflow counter.
     let subscription_dlq_overflow_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_subscription_dlq_overflow_total",
         "Monotonic counter of subscription_dlq inserts refused \
          because the per-subscription DLQ depth had already hit \
@@ -249,7 +249,7 @@ pub(super) fn register_extended(
 
     // v1.0.0 #2592 — truncated subscription-dispatch scans.
     let subscription_dispatch_truncated_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_subscription_dispatch_truncated_total",
         "Monotonic counter of subscription-dispatch ticks whose \
          subscriber scan hit SUBSCRIPTION_DISPATCH_LIMIT (1000) and was \
@@ -264,7 +264,7 @@ pub(super) fn register_extended(
     // identity SLO surfaces: verify-failure-rate, signed-vs-unsigned
     // ratio, max cred age, renewal lag.
     let federation_cred_verify_total = int_counter_vec(
-        &registry,
+        registry,
         "ai_memory_federation_cred_verify_total",
         "Federation credential-verification outcomes on the \
              receiver path, labeled result (ok|fail). \
@@ -277,7 +277,7 @@ pub(super) fn register_extended(
     );
 
     let federation_inbound_cred_total = int_counter_vec(
-        &registry,
+        registry,
         "ai_memory_federation_inbound_cred_total",
         "Inbound federation requests bucketed by whether they \
              presented a signed credential, labeled presence \
@@ -289,7 +289,7 @@ pub(super) fn register_extended(
     );
 
     let federation_cred_max_age_seconds = int_gauge(
-        &registry,
+        registry,
         "ai_memory_federation_cred_max_age_seconds",
         "Age in seconds of the local outbound leaf credential \
          (now - issued_at), refreshed on every renewal tick. \
@@ -301,7 +301,7 @@ pub(super) fn register_extended(
     );
 
     let federation_renewal_lag_seconds = int_gauge(
-        &registry,
+        registry,
         "ai_memory_federation_renewal_lag_seconds",
         "Seconds since the last successful outbound-credential \
          renewal (now - last-renew wall clock), refreshed on every \
@@ -313,7 +313,7 @@ pub(super) fn register_extended(
     );
 
     let admission_shed_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_admission_shed_total",
         "Monotonic counter of HTTP requests shed by the admission-control \
          layer because the in-flight-request cap \
@@ -326,7 +326,7 @@ pub(super) fn register_extended(
     );
 
     let admission_inflight = int_gauge(
-        &registry,
+        registry,
         "ai_memory_admission_inflight",
         "Current number of in-flight HTTP requests holding an \
          admission-control semaphore permit (#8625). Returns to 0 when \
@@ -335,21 +335,21 @@ pub(super) fn register_extended(
     );
 
     let auth_failures_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_auth_failures_total",
         "Total HTTP transport-auth failures (missing or unknown API key) since boot, all sources, no per-source label.",
         err,
     );
 
     let auth_backoff_episodes_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_auth_backoff_episodes_total",
         "Backoff episodes begun since boot: times one source's auth failures crossed the threshold into 429 refusal (edge-triggered; a later success does not decrement).",
         err,
     );
 
     let recall_embed_degraded_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_recall_embed_degraded_total",
         "Monotonic counter of recalls that fell back to keyword/FTS because \
          the query-embedding call failed or exceeded \
@@ -363,7 +363,7 @@ pub(super) fn register_extended(
     );
 
     let rerank_budget_degraded_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_rerank_budget_degraded_total",
         "Monotonic counter of autonomous-tier recalls whose cross-encoder \
          rerank was SKIPPED because its estimated forward cost exceeded \
@@ -378,7 +378,7 @@ pub(super) fn register_extended(
     );
 
     let embed_task_failed_total = int_counter_vec(
-        &registry,
+        registry,
         "ai_memory_embed_task_failed_total",
         "HTTP-path embed/rerank tasks run on the blocking pool that did \
          not complete (panicked, or the runtime was shutting down), \
@@ -392,7 +392,7 @@ pub(super) fn register_extended(
     );
 
     let query_embed_cache_hits_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_query_embed_cache_hits_total",
         "Monotonic counter of recall query embeddings served from the \
          process-local bounded cache instead of a remote round trip \
@@ -402,7 +402,7 @@ pub(super) fn register_extended(
     );
 
     let autotag_enqueued_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_autotag_enqueued_total",
         "Monotonic counter of auto_tag jobs successfully enqueued onto \
          the bounded background worker after a durable HTTP create-memory \
@@ -412,7 +412,7 @@ pub(super) fn register_extended(
     );
 
     let autotag_dropped_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_autotag_dropped_total",
         "Monotonic counter of auto_tag jobs DROPPED because the bounded \
          queue (AI_MEMORY_AUTOTAG_QUEUE_CAPACITY) was full, or no worker \
@@ -424,7 +424,7 @@ pub(super) fn register_extended(
     );
 
     let autotag_applied_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_autotag_applied_total",
         "Monotonic counter of auto_tag jobs the background worker applied \
          successfully — tags merged onto the row, never a blind \
@@ -433,7 +433,7 @@ pub(super) fn register_extended(
     );
 
     let autotag_degraded_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_autotag_degraded_total",
         "Monotonic counter of auto_tag jobs the background worker gave up \
          on — LLM error, LLM call exceeded llm_call_timeout, \
@@ -445,7 +445,7 @@ pub(super) fn register_extended(
     );
 
     let atomise_enqueued_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_atomise_enqueued_total",
         "Monotonic counter of auto-atomise jobs enqueued onto the bounded \
          single-consumer background worker after a durable write (#2986).",
@@ -453,7 +453,7 @@ pub(super) fn register_extended(
     );
 
     let atomise_dropped_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_atomise_dropped_total",
         "Monotonic counter of auto-atomise jobs DROPPED because the bounded \
          queue (AI_MEMORY_ATOMISE_QUEUE_CAPACITY) was full or no worker was \
@@ -464,7 +464,7 @@ pub(super) fn register_extended(
     );
 
     let atomise_applied_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_atomise_applied_total",
         "Monotonic counter of auto-atomise passes that landed atoms — the \
          synchronous MCP path or a drained background job (#2986).",
@@ -472,7 +472,7 @@ pub(super) fn register_extended(
     );
 
     let atomise_degraded_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_atomise_degraded_total",
         "Monotonic counter of auto-atomise passes that FAILED (curator \
          error, db-open failure) (#2986). A DEGRADE, never data loss — the \
@@ -481,7 +481,7 @@ pub(super) fn register_extended(
     );
 
     let atomise_no_curator_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_atomise_no_curator_total",
         "Monotonic counter of writes whose namespace standard REQUESTED \
          auto_atomise on a daemon with NO curator — no LLM wired, or \
@@ -492,7 +492,7 @@ pub(super) fn register_extended(
     );
 
     let record_stop_gate_indeterminate_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_record_stop_gate_indeterminate_total",
         "Monotonic counter of record-stop gate FAIL-CLOSED refusals: the \
          audit chain could not be read, so the mutating write was \
@@ -502,7 +502,7 @@ pub(super) fn register_extended(
     );
 
     let governance_check_audit_suppressed_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_governance_check_audit_suppressed_total",
         "Monotonic counter of governance.check audit appends SUPPRESSED \
          under an engaged record-stop (#3818): the check still answers, \
@@ -511,7 +511,7 @@ pub(super) fn register_extended(
     );
 
     let capability_expansion_audit_suppressed_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_capability_expansion_audit_suppressed_total",
         "Monotonic counter of capability-expansion audit appends \
          SUPPRESSED under an engaged record-stop (#3818); the expansion \
@@ -520,7 +520,7 @@ pub(super) fn register_extended(
     );
 
     let age_projection_pending_depth = int_gauge(
-        &registry,
+        registry,
         "ai_memory_age_projection_pending_depth",
         "Current depth of the kg_projection_outbox (pending deferred AGE \
          projections, projected_at IS NULL), refreshed each cold-drainer \
@@ -533,7 +533,7 @@ pub(super) fn register_extended(
     );
 
     let age_projection_failed_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_age_projection_failed_total",
         "Monotonic count of deferred AGE-projection drain attempts that \
          errored (MERGE failed; row attempt_count bumped, retried until \
@@ -542,7 +542,7 @@ pub(super) fn register_extended(
     );
 
     let age_projection_quarantined_total = int_counter(
-        &registry,
+        registry,
         "ai_memory_age_projection_quarantined_total",
         "Monotonic count of kg_projection_outbox rows that hit the \
          drain attempt ceiling and were quarantined (relational edge \
@@ -551,7 +551,7 @@ pub(super) fn register_extended(
     );
 
     let cost_tokens_total = int_gauge(
-        &registry,
+        registry,
         "ai_memory_cost_tokens_total",
         "Total tracked tokens (written + recalled) across all metered \
          namespaces (#3323). Scalar gauge with no tenant labels.",
@@ -559,21 +559,21 @@ pub(super) fn register_extended(
     );
 
     let cost_rows_total = int_gauge(
-        &registry,
+        registry,
         "ai_memory_cost_rows_total",
         "Total counter rows present in token_cost_counters (#3323).",
         err,
     );
 
     let cost_namespaces_total = int_gauge(
-        &registry,
+        registry,
         "ai_memory_cost_namespaces_total",
         "Total metered namespaces with non-empty cost rollups (#3323).",
         err,
     );
 
     let cost_advisory_micro_usd_total = int_gauge(
-        &registry,
+        registry,
         "ai_memory_cost_advisory_micro_usd_total",
         "Total advisory cost in micro-USD ($1e-6) derived from \
          deterministic cl100k_base content-token metering (#3323).",
@@ -581,7 +581,7 @@ pub(super) fn register_extended(
     );
 
     let cost_estimated_usd_micros_total = int_gauge(
-        &registry,
+        registry,
         "ai_memory_cost_estimated_usd_micros_total",
         "Total caller-reported LLM spend in micro-USD ($1e-6) aggregated \
          from optional memory metadata.cost_attribution (#3323; 0 when \
@@ -590,7 +590,7 @@ pub(super) fn register_extended(
     );
 
     let cost_gauge_refreshed_at = int_gauge(
-        &registry,
+        registry,
         "ai_memory_cost_refreshed_at_seconds",
         "UNIX time at which the ai_memory_cost_* gauges were last \
          recomputed (0 = never; #3323).",

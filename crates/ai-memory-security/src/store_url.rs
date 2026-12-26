@@ -131,10 +131,10 @@ pub fn store_url_from_file(path: &Path) -> Result<String> {
 /// Returns `Ok(None)` when no channel supplies a URL (the caller then falls
 /// back to the local sqlite `--db` path).
 pub fn resolve_store_url(cli_arg: Option<&str>) -> Result<Option<String>> {
-    if let Ok(path) = std::env::var(STORE_URL_FILE_ENV) {
-        if !path.trim().is_empty() {
-            return Ok(Some(store_url_from_file(Path::new(path.trim()))?));
-        }
+    if let Ok(path) = std::env::var(STORE_URL_FILE_ENV)
+        && !path.trim().is_empty()
+    {
+        return Ok(Some(store_url_from_file(Path::new(path.trim()))?));
     }
     if let Ok(url) = std::env::var(STORE_URL_ENV) {
         let trimmed = url.trim();
@@ -193,7 +193,7 @@ pub fn refuse_postgres_store_url_without_feature(cli_arg: Option<&str>) -> Resul
     #[cfg(feature = "sal-postgres")]
     {
         let _ = url;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "sal-postgres"))]
     {

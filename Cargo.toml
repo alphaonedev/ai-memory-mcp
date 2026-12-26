@@ -39,8 +39,6 @@ include = [
 # and subject alternative names back from the artefact (x509-parser, pem) and
 # renews inside the window. Pinned exactly like the former dev-dependency.
 rcgen = { version = "=0.14.7", default-features = false, features = ["pem", "ring", "x509-parser"] }
-x509-parser = "0.18"
-pem = "3"
 time = "0.3"
 anyhow = "1"
 axum = { version = "0.8", features = ["json"] }
@@ -52,260 +50,44 @@ clap_mangen = "0.2"
 rusqlite = { version = "0.32", features = ["functions"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# v0.7.0 #972 D1.1 (#982) — schemars derives the MCP tool inputSchema
-# from Rust request structs instead of hand-coded `json!({...})` blocks
-# in `src/mcp/registry.rs`. Foundation for the #972 split (D1.1 PoC on
-# `memory_capabilities`; D1.3-D1.5 migrate the remaining 72 tools).
-# Pinned to the 0.8 stable line; 1.0-alpha exists but we don't need its
-# additional features yet and the API churn isn't worth pulling forward
-# in a release-gate cycle.
-schemars = "0.8"
 # #3745 / #3940 — floor at 1.52.1. tokio 1.52.0's sharded blocking pool
 # (tokio#7757) could leave a `spawn_blocking` task queued behind a running
 # one while it believed an idle thread would take it (tokio#8056, reverted in
 # 1.52.1 by tokio#8057); every webhook delivery runs on that pool. Pinned by
 # tests/spawn_blocking_no_starvation_3745.rs.
 tokio = { version = "1.52.1", features = ["full"] }
-# v0.7 K10 — Approval API SSE endpoint adapts a `tokio::sync::broadcast`
-# Receiver into the `futures_core::Stream` axum's `Sse` requires.
-# `tokio-stream`'s `BroadcastStream` wrapper does that bridging, and
-# `futures-core` exposes the `Stream` trait the wrapper implements.
-# Pure Rust, dep-light, both are in the tokio family.
-tokio-stream = { version = "0.1", features = ["sync"] }
-futures-core = "0.3"
-# #2271 — cross-process advisory lock for deferred-audit spool admission,
-# preventing concurrent daemon/MCP processes from overshooting byte/inode caps.
-# Pure-Rust facade over flock/LockFileEx; no native build script.
-fs2 = "0.4"
-# Cross-platform stable file identity (dev+ino on Unix, volume/file ID on
-# Windows) for detecting spool-directory and lock-path replacement races.
-same-file = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
-# v0.6.3.1 (PR-5 / issue #487) — rolling file appender for the
-# operational logging facility. Default-OFF; opt-in via
-# `[logging] enabled = true` in config.toml. Uses the non-blocking
-# writer so file I/O never stalls a tracing call site.
-tracing-appender = "0.2"
-# v0.6.3.1 (PR-5 / issue #487) — `ai-memory logs archive` compresses
-# rotated operational logs past their retention horizon. Pure-Rust
-# bindings via the `zstd` crate.
 zstd = { version = "0.14.3", default-features = false }
 uuid = { version = "1", features = ["v4", "v7"] }
-# #1579 B4 (operator-approved feature delta) — `compression-gzip`
-# adds the response CompressionLayer for the HTTP daemon (measured
-# 4.6× response-size win on recall payloads in the perf audit).
-# Gzip only — no brotli/zstd response coding, keeping the transitive
-# additions to the flate2/miniz_oxide family already vetted by
-# `cargo audit`.
-tower-http = { version = "0.6", features = ["cors", "trace", "compression-gzip"] }
-gethostname = "0.5"
 
-# Native TLS for `serve` (Layer 1 — issue to be filed). axum-server
-# + rustls. Accepts PEM cert + key from --tls-cert / --tls-key. No
-# OpenSSL dep; rustls matches reqwest's rustls-tls choice already in
-# use for the sync-daemon's outbound HTTPS.
+# Native TLS for `serve`. axum-server + rustls.
 axum-server = { version = "0.8", features = ["tls-rustls"] }
-# #2045 L6 — the mTLS cert↔X-Peer-Id peer-binding acceptor
-# (`tls::PeerBindingAcceptor`) hand-writes a per-connection
-# `tower_service::Service` wrapper (`CertExtensionService`) to inject the
-# operator-bound peer identity into request extensions after the TLS
-# handshake. We need ONLY the `Service` trait — `tower-service` is the
-# tiny trait-only crate axum / hyper / tower / tower-http already all
-# pull transitively, so this adds NO new crate to `Cargo.lock` (the full
-# `tower` toolkit stays a dev-dependency, for the test `ServiceExt`).
-tower-service = "0.3"
-# v1.0.0 #3467 (EPIC #3466) — `ai-memory wake-hub` framing. `tokio-util`'s
-# `LengthDelimitedCodec` is the `max_frame_length`-bounded framer on the hub's
-# Unix-socket wire, and `bytes::Bytes` is what makes a topic fan-out refcount
-# ONE encoded buffer across N recipients instead of copying it N times.
-# Both crates are ALREADY in `Cargo.lock` (tokio-util via the tokio family,
-# bytes via tokio/axum/hyper) with exactly the dependency set the `codec`
-# feature needs — bytes, futures-core, futures-sink, pin-project-lite, tokio —
-# so promoting them to direct dependencies adds ZERO new entries to the lock
-# file. Same "promote a transitive to a direct dep so the import is explicit"
-# precedent as `tower-service`, `subtle` and `hex` above. The wake-hub
-# transport decision (rust-a2a `2026-09-02-wake-hub-implementation-decision.md`)
-# is explicitly ZERO NEW THIRD-PARTY CRATES; Google's cargo-vet covers
-# tokio/tokio-util/bytes/ed25519-dalek and none of the broker alternatives.
-tokio-util = { version = "0.7", features = ["codec"] }
 bytes = "1"
-# rustls 0.23 requires an explicit CryptoProvider — `ring` matches
-# reqwest's default for the sync-daemon, keeping a single provider
-# across the process. PEM parsing is handled by
-# `RustlsConfig::from_pem` so no separate rustls-pemfile dep (which
-# is flagged unmaintained in the 2026 advisory DB).
 rustls = { version = "0.23", features = ["ring"] }
-# mTLS cert fingerprint allowlist (Layer 2) needs SHA-256 over the
-# client cert DER. RustCrypto sha2 — same family as the HKDF we'll use
-# for Layer 3 E2E encryption (#228).
 sha2 = "0.10"
-# v0.9.0 G10.1 (#1827) — HMAC-SHA256 is the macaroon capability-token caveat
-# chain (`governance::capability`): the `root_secret`-keyed initial tag plus
-# the keyless per-caveat attenuation fold. RustCrypto hmac, same family as
-# `sha2` above.
-hmac = "0.12"
-# v0.9.0 G8 (#1825) — BLAKE3 is the OUTER content-address hash for the
-# additive memory-genesis content-id (`identity::cid`, the `b3:<hex>`
-# form). Introduced ONLY as the cid address function; the inner content
-# digest + the whole audit spine stay on `sha2`.
-blake3 = "1.5"
-# v1.0.0 #2064 (TRACT-gap G16, #1830) — Reed-Solomon erasure coding for the
-# opt-in archive cold-tier redundancy layer (`src/erasure`). OPERATOR-
-# AUTHORIZED dependency (2026-07-18, sole-authority rule): the #1830 2x5
-# adversarial vote (4d3ea1c5) UNANIMOUSLY rejected hand-rolling a GF(2^8)
-# codec (a codec bug corrupts the cold tier irrecoverably), so the vetted
-# crate IS the design. Vetting evidence (recorded in the introducing PR):
-# crates.io since 2023-11, 1.77M downloads (670k recent), maintained
-# (3.1.0 2025-10-14), MIT AND BSD-3-Clause (Apache-2.0-compatible), zero
-# RustSec advisories, MSRV 1.82 <= our 1.98. O(n log n) Leopard-RS
-# (GF(2^16)) with SIMD on x86-64 + AArch64; the shard on-disk format is
-# this crate's codec format (resolves the vote's T4 freeze concern).
-reed-solomon-simd = "3.1"
-# v0.7.0 (issue #654 MVP attestation) — hex-encode the SHA-256 of model
-# weight files for `src/inference::AttestedWeights`. Already pulled in
-# transitively via several other crates; promoted to a direct dep so
-# the attestation surface is explicit.
 hex = "0.4"
-# v0.7.0 M1 — constant-time byte comparison for mTLS fingerprint
-# allowlist membership. `subtle` is the RustCrypto ecosystem default
-# (already pulled in transitively via ed25519-dalek / sha2 / etc); we
-# promote it to a direct dep so `src/tls.rs` can compare a 32-byte
-# fingerprint against every entry in the allowlist without leaking
-# matching timing through the HashSet's hash-and-probe shape.
-subtle = "2"
-
-# v0.7 Track H — per-agent Ed25519 attested identity (H1). `ed25519-dalek`
-# 2.x is the RustCrypto-maintained, pure-Rust, audit-friendly Ed25519
-# implementation; same crate Solana, Diem, and the IETF COSE crowd use.
-# Pulled in for the keypair lifecycle (`generate / save / load / list /
-# export-pub`) under `src/identity/keypair.rs`. `rand_core = "0.6"` is
-# its CSPRNG bound; we use its `OsRng` for keygen (matches the rest of
-# RustCrypto's expectations). `base64` (URL-safe, no-padding) is the
-# wire format for `export-pub` so an operator can paste a key into a
-# remote allowlist without binary copy hazards. Hardware-backed key
-# storage (TPM/HSM/Secure Enclave) is out of OSS scope per ROADMAP.md
-# and lives in the AgenticMem commercial layer.
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 rand_core = { version = "0.6", features = ["std"] }
 base64 = "0.22"
-# v0.7 Track H — H2 outbound link signing. `ciborium` 0.2 provides
-# RFC 8949 §4.2.1 deterministic CBOR encoding via `into_writer`
-# (canonical sort of map keys + smallest-int encoding), the byte
-# shape we sign over for Ed25519 attestation. Already pulled in
-# transitively via the candle stack — promoted to a direct dep here
-# so `src/identity/sign.rs` can rely on a stable version pin.
-ciborium = "0.2"
-# v0.7.0 (issue #228) — E2E memory-content encryption at rest. X25519
-# provides the per-agent ECDH keypair (recipient pubkey + sender
-# ephemeral); ChaCha20-Poly1305 is the AEAD that wraps the plaintext
-# content under the derived shared key. Both are RustCrypto crates
-# (pure-Rust, no C deps) so they coexist cleanly with the existing
-# Ed25519 / sha2 / hkdf stack already pulled in for the H-track
-# attestation work. The encryption is gated behind `[encryption]
-# at_rest = true` in config OR `AI_MEMORY_ENCRYPT_AT_REST=1`; default
-# off so single-node deployments see zero behaviour change.
 x25519-dalek = { version = "2", features = ["static_secrets"] }
-chacha20poly1305 = "0.10"
-# v0.7.0 H3 — HKDF-SHA256 over the raw X25519 ECDH output before it is
-# used as the ChaCha20-Poly1305 key. Raw DH output is not a uniformly
-# distributed symmetric key; HKDF-extract+expand with a domain-separation
-# label yields a clean 256-bit key and isolates this key space from any
-# other use of the same shared secret. Already in the dependency graph
-# (RustCrypto, depends on `hmac`); promoted to a direct dep so the
-# derivation is explicit at the encryption call site. Pairs with `sha2`.
-hkdf = "0.12"
-# v0.7.0 #1258 — explicit zeroize on secret-bearing types (DB passphrase,
-# ed25519 private-key buffers, LLM `api_key`, hooks HMAC secret, AppConfig
-# `api_key`). `zeroize` 1.x is already in the transitive graph via
-# ed25519-dalek / chacha20poly1305; promoted to a direct dep so the
-# `ZeroizeOnDrop` derive + `zeroize()` accessor can be used at production
-# call sites. Pure Rust, no C deps.
 zeroize = { version = "1", features = ["derive"] }
-# v0.7.0 L1-5 — SKILL.md YAML frontmatter parsing for the Agent Skills
-# substrate (+ federation inventory). #1791 — migrated off the archived,
-# unmaintained `serde_yaml` (RUSTSEC-2024-0320) to `serde_yaml_ng`, the
-# maintained drop-in serde-native YAML continuation (same `from_str`/`Value`
-# API; pure Rust, no C libyaml — preserves the zero-C-dep policy + the
-# SKILL.md agentskills.io YAML-frontmatter contract). 2-round 5-agent vote
-# (4d3ea1c5): serde_yml was disqualified (maintainer-conduct red flags);
-# drop-to-TOML infeasible (would break the public SKILL.md format).
 serde_yaml_ng = "0.10"
-
-# Semantic embedding support
-# Caret floor 0.11.1 (admits 0.11.x >= 0.11.1): 0.11.0 still resolves zip 8 (RUSTSEC-2026-0429, #8472), so the floor must not admit it.
-candle-core = "0.11.1"
-candle-nn = "0.11.1"
-candle-transformers = "0.11.1"
-# v0.7.0 #1070 (Agent QC follow-up) — `default-features = false`
-# strips the implicit `default-tls = [native-tls]` chain that pulled
-# openssl-sys into every build, breaking the mobile-runtime Android
-# x86_64 emulator CI job (Android NDK ships no libssl by default). We
-# explicitly enable `tokio` (async client used by the async paths) +
-# `ureq` (the sync `api::sync::Api` path used by `src/embeddings.rs` +
-# `src/reranker.rs`) + `rustls-tls` for reqwest. Result: zero
-# openssl-sys in the transitive graph; rustls everywhere.
-hf-hub = { version = "0.5", default-features = false, features = ["tokio", "ureq", "rustls-tls"] }
-tokenizers = { version = "0.22" }
-instant-distance = "0.6"
-# M5 — `native-tls` removed from reqwest features. Federation + Ollama
-# only need rustls; keeping the OpenSSL/SecureTransport-backed
-# `native-tls` provider in the binary is pure attack surface (and ships
-# the macOS keychain integration we never use). Pin rustls as the sole
-# TLS provider so a single audited stack handles all outbound HTTPS.
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 toml = "0.8"
-
-# v0.6.0.0 — Prometheus metrics endpoint at GET /metrics. Pure Rust, no
-# transitive C deps. `protobuf` feature stays off; we emit text format
-# only (which is what Prometheus scrapes by default via `Accept:
-# text/plain`). Per sprint authorization #260.
-prometheus = { version = "0.13", default-features = false }
-
-# v0.6.3.1 (P6 / R1) — deterministic context-budgeted recall. tiktoken-rs
-# exposes OpenAI's `cl100k_base` BPE which is also Anthropic's de-facto
-# context-window tokenizer for budgeting purposes. Used post-rank in
-# `memory_recall` when the caller supplies `budget_tokens`. Pure Rust,
-# no C deps; the BPE table is embedded in the crate (~1.7 MB) so the
-# tokenizer is offline-deterministic across all hosts. Per ROADMAP.md
-# R1 ("budget_tokens recall — Letta has it, we don't, we need it").
-tiktoken-rs = "0.7"
-
-# Issue #487 PR-6 — `ai-memory wrap` uses `tempfile::NamedTempFile`
-# for the cross-platform `MessageFile` strategy (write the system
-# message to a tempfile, hand the path to the wrapped agent CLI, and
-# guarantee cleanup on parent exit). Pure-Rust, used by the production
-# wrap subcommand so it's promoted from dev-dependencies into the main
-# dep table. Same version pin as the existing dev-dep below.
 tempfile = "3"
-
-# v0.7 — Storage Abstraction Layer (SAL) deps. Gated behind the `sal`
-# feature so default builds don't pull them. `async-trait` is the
-# standard bridge for async methods on traits until stable Rust native
-# AFIT is adopted across the codebase. `bitflags` is the ecosystem
-# standard for `Capabilities`-style bitmask types. `thiserror` gives
-# us the typed `StoreError` the red-team asked for on #222. All three
-# are small, pure-Rust, MIT/Apache dual-licensed.
-# #2678 — non-optional. The federation push-DLQ trait needs object-safe
-# async methods on the DEFAULT (sqlite-only) build; gating it under `sal`
-# compiled the sink out of every shipped binary while migrations still
-# created the table and metrics still advertised depth=0 as healthy.
 async-trait = "0.1"
-bitflags = { version = "2", optional = true }
-thiserror = { version = "2", optional = true }
 
 # v0.7 — PostgresStore adapter deps. Gated behind `sal-postgres` which
 # depends on the base `sal` feature. `sqlx` is the async Postgres driver
-# (native rustls, no OpenSSL). `pgvector` is the official binding for
-# the `vector` type used by the hybrid-recall path.
+# (native rustls, no OpenSSL).
 sqlx = { version = "0.8", optional = true, default-features = false, features = ["runtime-tokio-rustls", "postgres", "chrono", "uuid", "json", "macros"] }
-pgvector = { version = "0.4", optional = true, features = ["sqlx"] }
 notify = { version = "8.2.0", optional = true }
 # #10749 Phase 3C Wave 0 — pure A2A 1.0 protocol layer (`publish = false`
 # under Stage A).
-ai-memory-a2a = { path = "crates/ai-memory-a2a", version = "1.0.3" }
+ai-memory-a2a = { path = "crates/ai-memory-a2a", version = "1.0.4" }
 # #10749 Phase 3C Wave 1 — pure L0 domain core (`publish = false` under Stage A).
-ai-memory-core = { package = "ai-memory-mcp-core", path = "crates/ai-memory-core", version = "1.0.4", default-features = false }
+ai-memory-core = { package = "ai-memory-mcp-core", path = "crates/ai-memory-core", version = "1.0.4", default-features = false, features = ["axum"] }
 ai-memory-ml = { path = "crates/ai-memory-ml", version = "1.0.4", default-features = false }
 # #10749 Phase 3C Wave 3 — pure L3a SAL crate (`publish = false` under Stage A).
 ai-memory-sal = { path = "crates/ai-memory-sal", version = "1.0.4", default-features = false }
@@ -337,6 +119,9 @@ ai-memory-test-support = { path = "crates/ai-memory-test-support", version = "1.
 # Operators who want encryption at rest also supply
 # `--db-passphrase-file <path>` at daemon startup to unlock the DB.
 [features]
+# #10521 (PQC-P1-3) — opt-in hybrid post-quantum TLS 1.3 key exchange
+# (aws-lc-rs CryptoProvider with X25519MLKEM768 preferred).
+pqc-tls = ["ai-memory-security/pqc-tls", "rustls/aws_lc_rs", "rustls/prefer-post-quantum"]
 test-support = ["dep:ai-memory-test-support", "ai-memory-core/test-support", "ai-memory-ml/test-support", "ai-memory-sal/test-support", "ai-memory-security/test-support", "ai-memory-store-postgres?/test-support", "ai-memory-store-sqlite/test-support", "rusqlite/trace", "ai-memory-federation/test-support", "ai-memory-engine/test-support", "ai-memory-mcp/test-support", "ai-memory-http/test-support"]
 # ARCH-11 (FX-C4-batch2, 2026-05-26) — every flag listed below MUST
 # have at least one `cfg(feature = "<name>")` consumer in `src/` or
@@ -346,13 +131,18 @@ test-support = ["dep:ai-memory-test-support", "ai-memory-core/test-support", "ai
 # silently land. Adding a new flag is a Cargo.toml change + at
 # least one `cfg(feature = ...)` consumer + (if it's a meta or
 # Cargo-composition flag) a carve-out entry in the audit test.
-default = ["sqlite-bundled"]
+default = ["sqlite-bundled", "bench-cli"]
+# #10830 (`ARCH-10`) — opt-out feature gating the built-in CLI benchmark
+# harness (`src/bench*`, `ai-memory bench`). Included in `default` so standard
+# builds and `ai-memory bench` work unchanged; `--no-default-features` excludes
+# the benchmark harness from production binaries.
+bench-cli = []
 sqlite-bundled = ["rusqlite/bundled", "ai-memory-core/sqlite-bundled", "ai-memory-ml/sqlite-bundled", "ai-memory-sal/sqlite-bundled", "ai-memory-security/sqlite-bundled", "ai-memory-store-sqlite/sqlite-bundled", "ai-memory-federation/sqlite-bundled", "ai-memory-engine/sqlite-bundled", "ai-memory-mcp/sqlite-bundled", "ai-memory-http/sqlite-bundled"]
 sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl", "ai-memory-core/sqlcipher", "ai-memory-ml/sqlcipher", "ai-memory-sal/sqlcipher", "ai-memory-security/sqlcipher", "ai-memory-store-sqlite/sqlcipher", "ai-memory-federation/sqlcipher", "ai-memory-engine/sqlcipher", "ai-memory-mcp/sqlcipher", "ai-memory-http/sqlcipher"]
 # v0.7 — Storage Abstraction Layer. `sal` brings in the trait + SqliteStore
 # adapter. `sal-postgres` layers on the Postgres/pgvector backend.
-sal = ["dep:bitflags", "dep:thiserror", "ai-memory-core/sal", "ai-memory-ml/sal", "ai-memory-sal/sal", "ai-memory-security/sal", "ai-memory-store-sqlite/sal", "ai-memory-federation/sal", "ai-memory-engine/sal", "ai-memory-mcp/sal", "ai-memory-http/sal"]
-sal-postgres = ["sal", "dep:sqlx", "dep:pgvector", "dep:ai-memory-store-postgres", "ai-memory-test-support?/sal-postgres", "ai-memory-core/sal-postgres", "ai-memory-ml/sal-postgres", "ai-memory-sal/sal-postgres", "ai-memory-security/sal-postgres", "ai-memory-store-postgres/sal-postgres", "ai-memory-store-sqlite/sal-postgres", "ai-memory-federation/sal-postgres", "ai-memory-engine/sal-postgres", "ai-memory-mcp/sal-postgres", "ai-memory-http/sal-postgres"]
+sal = ["ai-memory-core/sal", "ai-memory-ml/sal", "ai-memory-sal/sal", "ai-memory-security/sal", "ai-memory-store-sqlite/sal", "ai-memory-federation/sal", "ai-memory-engine/sal", "ai-memory-mcp/sal", "ai-memory-http/sal"]
+sal-postgres = ["sal", "dep:sqlx", "dep:ai-memory-store-postgres", "ai-memory-test-support?/sal-postgres", "ai-memory-core/sal-postgres", "ai-memory-ml/sal-postgres", "ai-memory-sal/sal-postgres", "ai-memory-security/sal-postgres", "ai-memory-store-postgres/sal-postgres", "ai-memory-store-sqlite/sal-postgres", "ai-memory-federation/sal-postgres", "ai-memory-engine/sal-postgres", "ai-memory-mcp/sal-postgres", "ai-memory-http/sal-postgres"]
 # W11/S11b — opt-in feature for tests that pull large model weights at runtime
 # (BERT cross-encoder, MiniLM, etc.). Off by default so CI doesn't download
 # 80MB+ on every run.
@@ -405,6 +195,18 @@ ai-memory = { path = ".", features = ["test-support"] }
 ai-memory-security = { path = "crates/ai-memory-security", default-features = false, features = ["test-support"] }
 ai-memory-http = { path = "crates/ai-memory-http", default-features = false, features = ["test-support"] }
 ai-memory-test-support = { path = "crates/ai-memory-test-support", features = ["proptest"] }
+blake3 = "1.5"
+candle-core = "0.11.1"
+candle-nn = "0.11.1"
+candle-transformers = "0.11.1"
+ciborium = "0.2"
+fs2 = "0.4"
+futures-core = "0.3"
+hmac = "0.12"
+instant-distance = "0.6"
+pgvector = { version = "0.4", features = ["sqlx"] }
+schemars = "0.8"
+tokenizers = { version = "0.22" }
 proptest = "1"
 criterion = { version = "0.5", features = ["html_reports"] }
 uuid = { version = "1", features = ["v4", "v7"] }

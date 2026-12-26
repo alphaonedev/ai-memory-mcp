@@ -172,15 +172,19 @@ pub fn invalidate_link_resigned(
     // Pull the prior `valid_until` AND the signing surface so the
     // audit append can reflect the row's pre-mutation attest state.
     // A single round-trip keeps the SELECT cheap.
-    let prior_row: (
+    type PriorLinkRow = (
         Option<String>,
         Option<Vec<u8>>,
         Option<String>,
         Option<String>,
         Option<String>,
         Option<String>,
-    ) = match conn.query_row(
-        "SELECT valid_until, signature, attest_level, observed_by, valid_from, created_at \
+        Option<String>,
+        Option<String>,
+    );
+    let prior_row: PriorLinkRow = match conn.query_row(
+        "SELECT valid_until, signature, attest_level, observed_by, valid_from, created_at, \
+                source_cid, target_cid \
              FROM memory_links \
              WHERE source_id = ?1 AND target_id = ?2 AND relation = ?3",
         params![source_id, target_id, relation],
@@ -192,6 +196,8 @@ pub fn invalidate_link_resigned(
                 r.get::<_, Option<String>>(3)?,
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<String>>(7)?,
             ))
         },
     ) {
@@ -205,23 +211,37 @@ pub fn invalidate_link_resigned(
             return Err(e.into());
         }
     };
-    let (prior, prior_signature, _prior_attest, observed_by, valid_from, created_at) = prior_row;
+    let (
+        prior,
+        prior_signature,
+        _prior_attest,
+        observed_by,
+        valid_from,
+        created_at,
+        source_cid,
+        target_cid,
+    ) = prior_row;
     let was_signed = prior_signature.is_some();
-    // #10012 — under a session signer, decide on the link AS READ inside this
-    // transaction (no window between the check and the write): re-sign only
-    // the session's own link whose stored signature verifies; refuse a
-    // broken or foreign signature in both postures; leave an unsigned link
-    // unsigned (permissive) or refuse it (strict).
-    let reseal = crate::identity::session_signer::edge_invalidation_decision(
+    // #10012 + #10830 (`S3-P2-4`) — under a session signer, decide on the link
+    // AS READ inside this transaction (verifying both v2 CID-bound and legacy
+    // v1 signatures): re-sign only the session's own link whose stored
+    // signature verifies; refuse a broken or foreign signature in both
+    // postures; leave an unsigned link unsigned (permissive) or refuse it
+    // (strict).
+    let reseal = crate::identity::session_signer::edge_invalidation_decision_v2(
         resign,
-        &crate::identity::sign::SignableLink {
-            src_id: source_id,
-            dst_id: target_id,
-            relation,
-            observed_by: observed_by.as_deref(),
-            created_at: created_at.as_deref(),
-            valid_from: valid_from.as_deref(),
-            valid_until: prior.as_deref(),
+        &crate::identity::sign::SignableLinkV2 {
+            v1: crate::identity::sign::SignableLink {
+                src_id: source_id,
+                dst_id: target_id,
+                relation,
+                observed_by: observed_by.as_deref(),
+                created_at: created_at.as_deref(),
+                valid_from: valid_from.as_deref(),
+                valid_until: prior.as_deref(),
+            },
+            source_cid: source_cid.as_deref(),
+            target_cid: target_cid.as_deref(),
         },
         prior_signature.as_deref(),
         crate::identity::attest::require_agent_attestation_for(
@@ -344,21 +364,26 @@ pub fn invalidate_link_resigned(
         }
     }
 
-    // #10012 — the session signer re-seals its own superseded edge inside
-    // this transaction; a failure rolls the invalidation back.
+    // #10012 + #10830 (`S3-P2-4`) — the session signer re-seals its own
+    // superseded edge with `SignableLinkV2` (committing `source_cid`/`target_cid`)
+    // inside this transaction; a failure rolls the invalidation back.
     if let Some(kp) = resign
         && reseal == crate::identity::session_signer::EdgeReseal::Reseal
     {
-        let link = crate::identity::sign::SignableLink {
-            src_id: source_id,
-            dst_id: target_id,
-            relation,
-            observed_by: Some(kp.agent_id.as_str()),
-            created_at: created_at.as_deref(),
-            valid_from: valid_from.as_deref(),
-            valid_until: Some(stored.as_str()),
+        let link_v2 = crate::identity::sign::SignableLinkV2 {
+            v1: crate::identity::sign::SignableLink {
+                src_id: source_id,
+                dst_id: target_id,
+                relation,
+                observed_by: Some(kp.agent_id.as_str()),
+                created_at: created_at.as_deref(),
+                valid_from: valid_from.as_deref(),
+                valid_until: Some(stored.as_str()),
+            },
+            source_cid: source_cid.as_deref(),
+            target_cid: target_cid.as_deref(),
         };
-        let resealed = crate::identity::sign::sign(kp, &link).and_then(|sig| {
+        let resealed = crate::identity::sign::sign_link_v2(kp, &link_v2).and_then(|sig| {
             conn.execute(
                 "UPDATE memory_links SET signature = ?4, attest_level = ?5 \
                   WHERE source_id = ?1 AND target_id = ?2 AND relation = ?3",

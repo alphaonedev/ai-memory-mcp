@@ -92,6 +92,8 @@
 //! | `AI_MEMORY_ALLOW_LINEAGE_REGRESSION` | *(unset)* | PERMISSIVE-shaped: the `#3172` append-only lineage high-water regression bypass is refused under `asi-hard` (#10830 `STD5-P1-5`) |
 //! | `AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL` | *(unset)* | PERMISSIVE-shaped: the webhook/federation SSRF DNS fail-open hatch is refused under `asi-hard` (#10830 `STD5-P1-5`) |
 //! | `AI_MEMORY_ALLOW_LOOPBACK_WEBHOOKS` | *(unset)* | PERMISSIVE-shaped: the loopback webhook SSRF opt-in is refused under `asi-hard` (#10830 `STD5-P1-5`) |
+//! | `AI_MEMORY_REQUIRE_API_KEY` | `1` | HTTP daemon refuses keyless bind on every address including loopback (#10830 `STD5-P2-12`) |
+//! | `AI_MEMORY_INFERENCE_EGRESS` | `loopback-only` | outbound inference egress cannot be `allow`; must be `loopback-only`, `internal-only`, or `deny` (#10830 `STD5-P2-12`) |
 //!
 //! In addition, `asi-hard` forces the config-backed governance knob
 //! `[governance].require_operator_pubkey` to `true` (see
@@ -147,8 +149,8 @@ pub fn is_truthy_for_test(v: &str) -> bool {
 }
 use floors::{
     cert_peer_binding_meets_floor, exact_one_hatch_meets_floor,
-    governance_fail_open_hatch_meets_floor, lax_perms_hatch_meets_floor,
-    mtls_agent_binding_meets_floor, permissions_mode_meets_floor,
+    governance_fail_open_hatch_meets_floor, inference_egress_meets_floor,
+    lax_perms_hatch_meets_floor, mtls_agent_binding_meets_floor, permissions_mode_meets_floor,
     plaintext_peers_hatch_meets_floor, schema_ahead_hatch_meets_floor, secret_screen_meets_floor,
     synchronous_meets_floor, truthy_hatch_meets_floor, unenrolled_peers_hatch_meets_floor,
     unstamped_mutation_meets_floor,
@@ -444,6 +446,18 @@ pub(crate) const KNOBS: &[KnobSpec] = &[
         hard_value: "",
         meets_floor: truthy_hatch_meets_floor,
     },
+    // #10830 (`STD5-P2-12`) — bridge API-key strictness and non-allow
+    // inference egress directly into `asi-hard`.
+    KnobSpec {
+        env: crate::config::ENV_REQUIRE_API_KEY,
+        hard_value: "1",
+        meets_floor: is_truthy,
+    },
+    KnobSpec {
+        env: crate::egress::ENV_INFERENCE_EGRESS,
+        hard_value: crate::egress::MODE_LOOPBACK_ONLY,
+        meets_floor: inference_egress_meets_floor,
+    },
 ];
 
 /// The number of env knobs `asi-hard` pins — ONE named SSOT for a count that
@@ -475,7 +489,7 @@ pub fn pinned_knobs() -> Vec<(&'static str, &'static str)> {
 /// [`enforce_at_boot`], which may only run in the synchronous
 /// pre-runtime phase of `fn main()` (#2386), this is safe to call from
 /// any live process (e.g. `ai-memory doctor --posture
-/// enterprise-federation`, which reuses this as ONE SSOT for the 39
+/// enterprise-federation`, which reuses this as ONE SSOT for the 41
 /// `asi-hard` pinned knobs rather than re-deriving the KNOBS table).
 ///
 /// Returns `(env, current_value, hard_value)` triples.

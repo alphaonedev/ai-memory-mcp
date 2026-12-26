@@ -14,9 +14,23 @@
 //! `daemon_runtime`).
 
 #![deny(unsafe_code)]
-#![allow(dead_code)]
-#![allow(clippy::pedantic, clippy::all)]
+#![allow(clippy::pedantic)]
 #![deny(clippy::disallowed_methods)]
+// #10830 (`ARCH-06`) — narrow legacy allowances replacing blanket `clippy::all`.
+#![allow(
+    clippy::doc_lazy_continuation,
+    clippy::too_many_arguments,
+    clippy::type_complexity
+)]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::assertions_on_constants,
+        clippy::explicit_counter_loop,
+        clippy::field_reassign_with_default,
+        clippy::needless_borrows_for_generic_args
+    )
+)]
 
 // Shared L0/L1/L2/L3b constants re-exported for federation modules.
 #[cfg(test)]
@@ -36,10 +50,10 @@ pub(crate) use ai_memory_core::models;
 #[cfg(test)]
 pub(crate) use ai_memory_core::models::workspace_paths;
 pub(crate) use ai_memory_core::replication;
-pub(crate) use ai_memory_core::url_display;
 pub(crate) use ai_memory_core::validate;
 #[cfg(test)]
 pub(crate) use ai_memory_core::visibility;
+pub(crate) use ai_memory_security::url_display;
 
 // Internal L1 re-exports under `crate::`.
 pub(crate) use ai_memory_security::audit;
@@ -68,8 +82,6 @@ pub(crate) use ai_memory_store_sqlite::storage as db;
 // Internal L3a (+ optional L3b postgres) re-export under `crate::store`.
 pub(crate) mod store {
     pub use ai_memory_sal::*;
-    #[cfg(all(feature = "sal", feature = "sal-postgres"))]
-    pub use ai_memory_store_postgres::postgres;
 }
 
 /// v1.0.0 #3631 — the receive paths' "did this apply deliver a new inbox

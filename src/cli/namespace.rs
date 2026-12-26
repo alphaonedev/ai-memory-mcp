@@ -267,7 +267,7 @@ fn get_standard(
                     )?;
                 }
             }
-        } else if r.get(field_names::STANDARD_ID).map_or(true, Value::is_null) {
+        } else if r.get(field_names::STANDARD_ID).is_none_or(Value::is_null) {
             writeln!(o.stdout, "namespace '{}' has no standard set", namespace)?;
         } else {
             writeln!(

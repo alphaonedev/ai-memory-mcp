@@ -27,6 +27,7 @@ use super::*;
 /// constrains the format to a UUIDv4-style alphabet but this assert
 /// rejects anything outside `[A-Za-z0-9_-]` so a future code path
 /// that bypasses validation still can't SQL-inject through cypher.
+#[cfg(test)]
 pub(super) fn assert_age_id_safe(id: &str) -> Result<(), String> {
     if id.is_empty() || id.len() > 128 {
         return Err(format!(

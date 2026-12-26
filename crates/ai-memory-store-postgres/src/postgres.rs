@@ -118,6 +118,9 @@ mod federation_by_id_4447; // #9018 archive-first consolidate source (qual_10 bu
 mod merge_barrier_9147;
 // #8542 — v109 pending_actions at-rest decision signature (own module: qual_10 budget).
 mod pending_decision_sig_8542;
+// #10830 — ARCH-02/03/05 PG parity & offload helpers (own modules: qual_10 budget).
+mod arch_parity;
+mod offload_pg;
 // #10830 (NHI-P1-4) — PostgreSQL SAL persona lookup, reflection loader & atomic persist.
 mod persona_sal;
 // #10040 / #10830 (S3-P0-4) — PostgreSQL row_attestations write-guard triggers,
@@ -135,7 +138,7 @@ mod lifecycle_tx_3152; // #3152 single-tx lifecycle transition (qual_10 budget)
 mod lock_order_4329; // #4329/#4330 ascending-id row-lock step (qual_10 budget)
 mod pending_approve_execute_4025; // #4025 commit-after-effect approval (qual_10 budget)
 mod pending_replay_recheck_4419;
-mod perf_10730_10732; // #10730/#10732/#10733 PG 19.0 recall/AGE/consolidate/governance perf
+pub mod perf_10730_10732; // #10730/#10732/#10733 PG 19.0 recall/AGE/consolidate/governance perf
 mod reown_3124;
 mod swarm_rewind;
 // #4199 A1 — the postgres forensic-sink outage recorder (qual_10 budget).
@@ -904,10 +907,15 @@ pub struct PostgresStore {
     /// `#10732` — `true` when every pool connection ran `after_connect` AGE
     /// session setup (`LOAD 'age'` + trailing `ag_catalog` on `search_path`).
     age_session_ready: bool,
-    /// `#10732` — per-store flag tracking whether `memory_graph` has been
+    /// `#10732` — per-store flag tracking whether the AGE graph has been
     /// verified/created in `ag_catalog.ag_graph` (avoids 3 subtransaction
     /// rollbacks per `consolidate`; never a process-global static).
     age_graph_ensured: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// `#10830` (`DR-P2-2`) — resolved Apache AGE graph name scoped to this
+    /// store's active PostgreSQL schema (`"memory_graph"` for `"public"`,
+    /// `"memory_graph_<schema>"` for non-`public` schemas so multi-schema
+    /// restore and tests never collide on a single cluster-global graph).
+    age_graph_name: String,
     /// `#10733` — per-store cached `fsync` + `synchronous_commit` durability
     /// posture (eliminates `SHOW`/`current_setting` round-trip per write).
     write_durability_cache:

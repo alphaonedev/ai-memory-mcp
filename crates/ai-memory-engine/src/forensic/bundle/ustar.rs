@@ -17,7 +17,7 @@ pub fn pack_to_vec(files: &BundleFiles) -> Result<Vec<u8>> {
     for (name, body) in files {
         write_ustar_entry(&mut out, name, body)?;
     }
-    out.extend(std::iter::repeat(0u8).take(USTAR_BLOCK_SIZE * 2));
+    out.extend(std::iter::repeat_n(0u8, USTAR_BLOCK_SIZE * 2));
     Ok(out)
 }
 
@@ -70,7 +70,7 @@ pub(super) fn write_ustar_entry(out: &mut Vec<u8>, name: &str, body: &[u8]) -> R
     out.extend_from_slice(&header);
     out.extend_from_slice(body);
     let pad = (USTAR_BLOCK_SIZE - (body.len() % USTAR_BLOCK_SIZE)) % USTAR_BLOCK_SIZE;
-    out.extend(std::iter::repeat(0u8).take(pad));
+    out.extend(std::iter::repeat_n(0u8, pad));
     Ok(())
 }
 

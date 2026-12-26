@@ -712,8 +712,12 @@ pub fn conserve_contradiction(
     winner_id: &str,
     curator_keypair: Option<&crate::identity::keypair::AgentKeypair>,
 ) -> Result<()> {
+    // #10830 (`DATA-P2-9`) — gate contradiction conservation at entry (B7
+    // dominance) AND re-check inside `BEGIN IMMEDIATE` to eliminate pre-lock TOCTOU.
+    crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
     let write_txn = connection::WriteTxn::begin(conn)?;
     let tx_result = (|| -> Result<()> {
+        crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
         // (1) Resurrection-race guard: re-read under the write lock.
         let Some(current) = get(conn, &loser.id)? else {
             return Ok(());
@@ -807,8 +811,12 @@ pub fn reverse_conserve_contradiction(
     canonical_src: &str,
     canonical_tgt: &str,
 ) -> Result<()> {
+    // #10830 (`DATA-P2-9`) — gate contradiction reversal at entry (B7
+    // dominance) AND re-check inside `BEGIN IMMEDIATE` to eliminate pre-lock TOCTOU.
+    crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
     let write_txn = connection::WriteTxn::begin(conn)?;
     let tx_result = (|| -> Result<()> {
+        crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
         // Remove ONLY the canonical `contradicts` edge for this pair
         // (relation-scoped so we never disturb another relation the pair
         // may also carry).

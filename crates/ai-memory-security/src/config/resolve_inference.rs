@@ -210,10 +210,10 @@ pub(super) fn resolve_llm_auto_tag_inner(
 /// - `url`: `AI_MEMORY_EMBED_BASE_URL` env > `[embeddings].base_url`
 ///   > `[embeddings].url` > legacy `embed_url` > legacy `ollama_url`
 ///   > the backend alias's default base URL (API backends) > the
-///   localhost Ollama default.
+///   > localhost Ollama default.
 /// - `model`: `AI_MEMORY_EMBED_MODEL` env > `[embeddings].model`
 ///   > legacy `embedding_model` > compiled default
-///   (`nomic-embed-text-v1.5`); legacy aliases canonicalised.
+///   > (`nomic-embed-text-v1.5`); legacy aliases canonicalised.
 /// - `api_key`: [`resolve_embed_api_key`] ladder
 ///   (`AI_MEMORY_EMBED_API_KEY` > per-vendor alias env >
 ///   `[embeddings].api_key_env` > `[embeddings].api_key_file`).
@@ -550,14 +550,13 @@ pub(super) fn resolve_compaction_cosine_threshold_inner(curator: Option<&Curator
     fn valid(t: f32) -> bool {
         t > 0.0 && t <= 1.0
     }
-    if let Ok(v) = std::env::var(ENV_COMPACTION_COSINE_THRESHOLD) {
-        if let Ok(t) = v.trim().parse::<f32>() {
-            if valid(t) {
-                return t;
-            }
-        }
-        // Unparseable / out-of-range: fall through to config / default.
+    if let Ok(v) = std::env::var(ENV_COMPACTION_COSINE_THRESHOLD)
+        && let Ok(t) = v.trim().parse::<f32>()
+        && valid(t)
+    {
+        return t;
     }
+    // Unparseable / out-of-range: fall through to config / default.
     curator
         .as_ref()
         .and_then(|c| c.compaction.as_ref())

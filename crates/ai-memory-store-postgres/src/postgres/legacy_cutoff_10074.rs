@@ -23,9 +23,9 @@ use ai_memory_security::signed_events::{
 
 /// The full-row projection, in [`PgSignedEventWalkRow`] order.
 const PG_ROW_COLUMNS: &str = "id, agent_id, event_type, payload_hash, signature, attest_level, \
-     timestamp, prev_hash, sequence, cause_hash, key_id";
+     timestamp, prev_hash, sequence, cause_hash, key_id, suite_id";
 
-/// Map one walk row to a [`SignedEvent`], keeping `prev_hash` and `key_id`.
+/// Map one walk row to a [`SignedEvent`], keeping `prev_hash`, `key_id`, and `suite_id`.
 fn to_event(row: PgSignedEventWalkRow) -> SignedEvent {
     let (
         id,
@@ -39,6 +39,7 @@ fn to_event(row: PgSignedEventWalkRow) -> SignedEvent {
         seq,
         cause,
         key_id,
+        suite_id,
     ) = row;
     SignedEvent {
         id,
@@ -52,6 +53,7 @@ fn to_event(row: PgSignedEventWalkRow) -> SignedEvent {
         sequence: seq,
         cause_hash: cause,
         key_id,
+        suite_id,
     }
 }
 
@@ -186,10 +188,7 @@ async fn pg_existing_cutoff(
     // #10106 — the prefix below the existing cutoff row, one page at a time.
     let mut resolver = LegacyCutoffResolver::new(&row, Some(vk), Some(db_id));
     let mut pages = PrefixPages::below(row.sequence);
-    while let Some(page) = pages
-        .next(&mut **tx, "mint_legacy_cutoff.cutoff_prefix")
-        .await?
-    {
+    while let Some(page) = pages.next(tx, "mint_legacy_cutoff.cutoff_prefix").await? {
         for r in &page {
             resolver.feed(r);
         }
@@ -301,6 +300,7 @@ impl PostgresStore {
             sequence: head.saturating_add(1),
             cause_hash: None,
             key_id: None,
+            suite_id: 0,
         };
         let mut resolver = LegacyCutoffResolver::new(&row, Some(&vk), Some(&db_id));
         // The same structural check the sqlite mint runs through

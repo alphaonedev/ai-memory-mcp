@@ -342,7 +342,6 @@ pub struct LinkRowColumns {
 
 impl LinkRowColumns {
     /// Compare the restored row (`self`) with the stored row holding its key.
-    #[must_use]
     pub fn compare(&self, stored: &Self) -> LinkWrite {
         if self == stored {
             return LinkWrite::Identical;

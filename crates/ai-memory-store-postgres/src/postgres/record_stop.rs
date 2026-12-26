@@ -117,7 +117,7 @@ pub(super) async fn build_namespace_chain_in_tx(
     namespace: &str,
     governance: bool,
 ) -> StoreResult<Vec<String>> {
-    governance_chain_4477::build_chain_on(&mut **tx, namespace, governance).await
+    governance_chain_4477::build_chain_on(tx, namespace, governance).await
 }
 
 impl PostgresStore {

@@ -1372,6 +1372,7 @@ MODULE_SET = (
     ("keypair", 0, ";"),
     ("scope", 0, ";"),
     ("seal", 0, ";"),
+    ("pqc_prep_tests", 0, ";"),
     ("tests", 0, "{"),
     ("unit_tests", 1, ";"),
     ("docs_census_8350_tests", 1, ";"),
@@ -1382,6 +1383,7 @@ MODULE_HEADERS = (
     "modkeypair;",
     "pubmodscope;",
     "modseal;",
+    "#[cfg(test)]modpqc_prep_tests;",
     "#[cfg(test)]modtests{",
     "modunit_tests;",
     "moddocs_census_8350_tests;",
@@ -1910,7 +1912,12 @@ LIB_PINNED_MODS = {"encryption": "pubmodencryption;", "test_support": "#[cfg(tes
 # Exact pinned #[path] mod declarations in src/lib.rs (none after #10749 Phase 3C PR-A9).
 LIB_ALLOWED_PATH_MODS = {}
 # The inner attributes src/lib.rs carries today, compact: any other `#![...]` changes how the whole crate is read.
-LIB_INNER_ATTRIBUTES = ('recursion_limit="512"', "allow(clippy::pedantic,clippy::all)", "deny(clippy::disallowed_methods)")
+LIB_INNER_ATTRIBUTES = (
+    'recursion_limit="512"',
+    "allow(clippy::pedantic)",
+    "allow(clippy::doc_lazy_continuation,clippy::large_enum_variant,clippy::result_large_err,clippy::too_many_arguments,clippy::type_complexity)",
+    "deny(clippy::disallowed_methods)",
+)
 
 
 def reject_unicode_space(masked, rel):
@@ -2194,22 +2201,20 @@ PATCH_STRING = re.compile(r"\"([^\"\\\n]*)\"|'([^'\n]*)'")
 # [build-dependencies], 1 [target.'cfg(unix)'.dependencies], 1 [target.'cfg(unix)'.dev-dependencies].
 LIVE_DEPENDENCIES = {
     ("dependencies",): frozenset("""
-        ai-memory-a2a ai-memory-core ai-memory-engine ai-memory-federation ai-memory-ffi ai-memory-http ai-memory-mcp ai-memory-ml ai-memory-sal ai-memory-security ai-memory-store-postgres ai-memory-store-sqlite ai-memory-test-support anyhow async-trait axum axum-server base64 bitflags blake3 bytes candle-core
-        candle-nn candle-transformers chacha20poly1305 chrono ciborium clap clap_complete clap_mangen dirs
-        ed25519-dalek fs2 futures-core gethostname hex hf-hub hkdf hmac instant-distance notify pem pgvector
-        prometheus rand_core rcgen reed-solomon-simd reqwest rusqlite rustls same-file schemars serde serde_json
-        serde_yaml_ng sha2 sqlx subtle tempfile thiserror tiktoken-rs time tokenizers tokio tokio-stream tokio-util
-        toml tower-http tower-service tracing tracing-appender tracing-subscriber uuid x25519-dalek x509-parser
-        zeroize zstd
+        ai-memory-a2a ai-memory-core ai-memory-engine ai-memory-federation ai-memory-ffi ai-memory-http ai-memory-mcp ai-memory-ml ai-memory-sal ai-memory-security ai-memory-store-postgres ai-memory-store-sqlite ai-memory-test-support anyhow async-trait axum axum-server base64 bytes chrono clap clap_complete clap_mangen dirs ed25519-dalek hex notify rand_core rcgen reqwest rusqlite rustls serde serde_json serde_yaml_ng sha2 sqlx tempfile time tokio toml tracing tracing-subscriber uuid x25519-dalek zeroize zstd
     """.split()),
     ("dev-dependencies",): frozenset("""
-        ai-memory ai-memory-http ai-memory-security ai-memory-test-support assert_cmd criterion http-body-util predicates proptest rusqlite serde_json
-        sqlx tempfile tokio tower uuid wiremock
+        ai-memory ai-memory-http ai-memory-security ai-memory-test-support assert_cmd blake3 candle-core candle-nn candle-transformers ciborium criterion fs2 futures-core hmac http-body-util instant-distance pgvector predicates proptest rusqlite schemars serde_json sqlx tempfile tokenizers tokio tower uuid wiremock
     """.split()),
     ("build-dependencies",): frozenset(),
     ("target", "cfg(unix)", "dependencies"): frozenset({"libc"}),
     ("target", "cfg(unix)", "dev-dependencies"): frozenset({"libc"}),
 }
+# Exact pinned [dependencies] of crates/ai-memory-security/Cargo.toml (which owns ENCRYPTION_DIR
+# after #10749 Wave 2a / #10830 ARCH-13 removed unused transitive duplicates from root Cargo.toml).
+LIVE_SECURITY_DEPENDENCIES = frozenset("""
+    ai-memory-core ai-memory-test-support anyhow axum axum-server base64 blake3 chacha20poly1305 chrono ciborium dirs ed25519-dalek fs2 gethostname hex hkdf hmac pem prometheus rand_core rcgen reqwest rusqlite rustls same-file schemars serde serde_json serde_yaml_ng sha2 sqlx subtle tempfile time tokio tokio-util toml tower-service tracing tracing-appender tracing-subscriber uuid x25519-dalek x509-parser zeroize
+""".split())
 # The dependencies with a `path` source: the package itself and the internal workspace crates.
 LIVE_PATH_DEPENDENCIES = {
     ("dependencies", "ai-memory-a2a"): "crates/ai-memory-a2a",
@@ -3568,7 +3573,7 @@ def reject_crate_name_bindings(rel, masked, roots, where=None):
     matching name in scope: a local alias would win (r14, security LOW-4 #8439). Each external root must be a
     dependency name of the pinned set (no `package =` rename: reject_manifest) and bound nowhere in the file.
     """
-    declared = set()
+    declared = {dep.replace("-", "_") for dep in LIVE_SECURITY_DEPENDENCIES}
     for names in LIVE_DEPENDENCIES.values():
         declared |= {dep.replace("-", "_") for dep in names}
     for root in sorted(roots):
@@ -5732,7 +5737,10 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
             with self.subTest(extra=extra):
                 self.refused(r"Cargo\.toml renames the dependency", self.manifest_with(extra))
         for root in sorted(external_roots(mask_literals(strip_comments(read(SCOPE_SRC))), SCOPE_SRC)):
-            self.assertTrue(any(root == dep.replace("-", "_") for dep in LIVE_DEPENDENCIES[("dependencies",)]), root)
+            self.assertTrue(
+                any(root == dep.replace("-", "_") for dep in (LIVE_DEPENDENCIES[("dependencies",)] | LIVE_SECURITY_DEPENDENCIES)),
+                root,
+            )
 
     def test_missing_space_of_the_local_module_assignment_is_fixed(self):
         """security r13 INFO-2 #8441: the `rel` assignment lacked the space before the call (E225)."""

@@ -899,6 +899,7 @@ fn is_ollama_native_false_for_openai_compatible_1143() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::await_holding_lock)]
 async fn build_for_init_legacy_arm_when_env_unset_1143() {
     let _g = super::env_tests::lock_env_1143();
     super::env_tests::clear_llm_env_1143();

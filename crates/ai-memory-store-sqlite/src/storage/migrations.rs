@@ -27,7 +27,9 @@ use super::embed_skip::{self, TRIGGER_CLEAR_ON_CONTENT, TRIGGER_CLEAR_ON_EMBED};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 
+mod pqc_prep_upgrades;
 mod w2e_upgrades;
+pub(crate) use pqc_prep_upgrades::ensure_pqc_prep_schema_upgrades;
 pub(crate) use w2e_upgrades::ensure_w2e_schema_upgrades;
 
 /// Canonical schema-version probe — shared by both SAL adapters,
@@ -491,7 +493,7 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     super::schema_guard::assert_schema_not_poisoned(
         version,
         super::schema_guard::BACKEND_SQLITE,
-        &conn.path().unwrap_or("<in-memory>").to_string(),
+        conn.path().unwrap_or("<in-memory>"),
     )?;
 
     // v1.0.0 #2445 — DOWNGRADE guard, defense-in-depth behind the pre-bootstrap
@@ -502,7 +504,7 @@ pub fn migrate(conn: &Connection) -> Result<()> {
             version,
             CURRENT_SCHEMA_VERSION,
             super::schema_guard::BACKEND_SQLITE,
-            &conn.path().unwrap_or("<in-memory>").to_string(),
+            conn.path().unwrap_or("<in-memory>"),
         )?;
         // The hatch authorised this database: leave it EXACTLY as found. The
         // ladder must not run, and the bootstrap DDL must not be replayed.
@@ -554,15 +556,15 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     // the database with the longest ladder still to replay — precisely the one
     // that most needs a snapshot. Probe for durable rows so the snapshot can
     // never again be suppressed on a populated database.
-    if version > 0 || database_holds_durable_rows(conn)? {
-        if let Some(snapshot) = snapshot_before_migration(conn, version, CURRENT_SCHEMA_VERSION)? {
-            tracing::info!(
-                from_version = version,
-                to_version = CURRENT_SCHEMA_VERSION,
-                snapshot = %snapshot.display(),
-                "pre-migration database snapshot written"
-            );
-        }
+    if (version > 0 || database_holds_durable_rows(conn)?)
+        && let Some(snapshot) = snapshot_before_migration(conn, version, CURRENT_SCHEMA_VERSION)?
+    {
+        tracing::info!(
+            from_version = version,
+            to_version = CURRENT_SCHEMA_VERSION,
+            snapshot = %snapshot.display(),
+            "pre-migration database snapshot written"
+        );
     }
 
     let write_txn = super::connection::WriteTxn::begin_exclusive(conn)?;
@@ -785,31 +787,31 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         if version < 73 {
             rungs_v64_v89::apply_v73(conn)?;
         }
-        if version < CURRENT_SCHEMA_VERSION {
+        if version < 74 {
             // v74 = #1825 (additive BLAKE3 content-id)
             rungs_v64_v89::apply_const_arm_1(conn)?;
         }
-        if version < CURRENT_SCHEMA_VERSION {
+        if version < 75 {
             // v75 = #1859 (lineage-DAG memory_links CIDs)
             rungs_v64_v89::apply_const_arm_2(conn)?;
         }
-        if version < CURRENT_SCHEMA_VERSION {
+        if version < 76 {
             // v76 = #1828 (agent_lineage succession table)
             rungs_v64_v89::apply_const_arm_3(conn)?;
         }
-        if version < CURRENT_SCHEMA_VERSION {
+        if version < 77 {
             // v77 = #1869 (recall_observations folded column)
             rungs_v64_v89::apply_const_arm_4(conn)?;
         }
-        if version < CURRENT_SCHEMA_VERSION {
+        if version < 78 {
             // v78 = #1870 (model attestation substrate)
             rungs_v64_v89::apply_const_arm_5(conn)?;
         }
-        if version < CURRENT_SCHEMA_VERSION {
+        if version < 79 {
             // v79 = #1942/#1941/#1945/#1834 (crypto-core stage 2)
             rungs_v64_v89::apply_const_arm_6(conn)?;
         }
-        if version < CURRENT_SCHEMA_VERSION {
+        if version < 80 {
             // v80 = #1949 (custody-class + signed revocation)
             rungs_v64_v89::apply_const_arm_7(conn)?;
         }

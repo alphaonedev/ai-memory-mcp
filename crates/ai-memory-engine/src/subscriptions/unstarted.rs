@@ -41,7 +41,14 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 /// Tracing target for the shutdown sweep.
 const TRACE_TARGET: &str = "ai_memory::subscriptions::unstarted";
 
+/// `#10830` (`PERF/DIST-P2-4`) — hard upper bound on in-memory admitted but
+/// not-yet-started webhook deliveries in [`REGISTRY`] so a stalled webhook
+/// target cannot grow daemon RSS without bound. Excess admissions fail closed
+/// into direct DLQ persistence instead of bloating the in-memory map.
+pub const MAX_UNSTARTED_DELIVERIES: usize = 4_096;
+
 /// Everything the DLQ row needs, captured at admission.
+#[derive(Debug)]
 pub(super) struct UnstartedDelivery {
     /// The sqlite audit-mirror path the worker would have written to. On a
     /// postgres-backed daemon this is still the sqlite sidecar: both the
@@ -83,12 +90,27 @@ impl Registry {
         self.table.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn register(&self, delivery: UnstartedDelivery) -> Ticket {
+    fn register_with_cap(
+        &self,
+        delivery: UnstartedDelivery,
+        cap: usize,
+    ) -> std::result::Result<Ticket, UnstartedDelivery> {
+        let mut table = self.table();
+        if table.len() >= cap {
+            return Err(delivery);
+        }
         // Relaxed: the counter only has to hand out distinct values
         // (CONCURRENCY-07); the table's mutex orders the entries.
         let ticket = self.next_ticket.fetch_add(1, Ordering::Relaxed);
-        self.table().insert(ticket, delivery);
-        Ticket(ticket)
+        table.insert(ticket, delivery);
+        Ok(Ticket(ticket))
+    }
+
+    fn register(
+        &self,
+        delivery: UnstartedDelivery,
+    ) -> std::result::Result<Ticket, UnstartedDelivery> {
+        self.register_with_cap(delivery, MAX_UNSTARTED_DELIVERIES)
     }
 
     fn claim(&self, ticket: Ticket) -> bool {
@@ -98,8 +120,11 @@ impl Registry {
 
 /// Register an admitted delivery. Called on the dispatching thread before
 /// the worker is spawned, so no worker can look for an entry that is not
-/// there yet.
-pub(super) fn register(delivery: UnstartedDelivery) -> Ticket {
+/// there yet. Returns `Err(delivery)` if [`MAX_UNSTARTED_DELIVERIES`] is
+/// reached so the caller can shunt directly to the DLQ without growing RSS.
+pub(super) fn register(
+    delivery: UnstartedDelivery,
+) -> std::result::Result<Ticket, UnstartedDelivery> {
     REGISTRY.register(delivery)
 }
 
@@ -306,8 +331,8 @@ mod tests {
     fn sweep_records_only_unclaimed_and_a_swept_delivery_is_never_claimed_3979() {
         let (_keep, db) = fresh_db();
         let registry = Registry::new();
-        let started = registry.register(delivery(&db, 1));
-        let queued = registry.register(delivery(&db, 2));
+        let started = registry.register(delivery(&db, 1)).expect("register 1");
+        let queued = registry.register(delivery(&db, 2)).expect("register 2");
         assert!(
             registry.claim(started),
             "a registered delivery is claimable"
@@ -351,7 +376,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let unwritable = dir.path().join("no-such-dir").join("db.sqlite");
         let registry = Registry::new();
-        let queued = registry.register(delivery(&unwritable, 3));
+        let queued = registry
+            .register(delivery(&unwritable, 3))
+            .expect("register 3");
 
         let sweep = registry.sweep_to_dlq();
         assert_eq!(

@@ -189,8 +189,10 @@ async fn bare_drainer_stops_at_sink_error_without_processing_suffix() {
     // unresolved prefix occurrence.
     let (queue, rx) = DeferredAuditQueue::new();
     let metrics = queue.metrics();
-    let mut sink = MockSink::default();
-    sink.error_on = Some(1);
+    let sink = MockSink {
+        error_on: Some(1),
+        ..MockSink::default()
+    };
     let recorded = sink.recorded.clone();
     let handle = spawn_drainer_task(rx, sink, metrics.clone());
 
@@ -626,8 +628,7 @@ async fn drain_pending_does_not_count_unresolved_failure_as_complete() {
 async fn close_and_flush_works_with_zero_events() {
     let (queue, rx) = DeferredAuditQueue::new();
     let metrics = queue.metrics();
-    let supervisor =
-        spawn_supervised_drainer(rx, move || MockSink::default(), metrics.clone(), u32::MAX);
+    let supervisor = spawn_supervised_drainer(rx, MockSink::default, metrics.clone(), u32::MAX);
     close_and_flush(queue, supervisor).await.unwrap();
     assert_eq!(metrics.appended_count(), 0);
     assert_eq!(metrics.submitted_count(), 0);

@@ -11,7 +11,12 @@
 //! gating behavior, so the path strings live here exactly once.
 //! Param segments use the axum `{param}` capture syntax.
 
+pub const ACTIONS_FRONTIER: &str = "/api/v1/actions/frontier";
 pub const ACTIONS_ID_TRANSITION: &str = "/api/v1/actions/{id}/transition";
+pub const LEASES: &str = "/api/v1/leases";
+pub const LEASES_RENEW: &str = "/api/v1/leases/renew";
+pub const LEASES_RELEASE: &str = "/api/v1/leases/release";
+pub const LEASES_ID: &str = "/api/v1/leases/{action_id}";
 pub const SIGNALS: &str = "/api/v1/signals";
 pub const AGENTS: &str = "/api/v1/agents";
 /// #1539 — admin-gated attestation pubkey bind for a registered agent.

@@ -353,13 +353,14 @@ pub(super) fn validate_secret_handling_inner(
             );
         }
         // Rejection 3 — auto_tag env vs file mutex.
-        if let Some(auto_tag) = &llm.auto_tag {
-            if auto_tag.api_key_env.is_some() && auto_tag.api_key_file.is_some() {
-                anyhow::bail!(
-                    "[llm.auto_tag].api_key_env and \
+        if let Some(auto_tag) = &llm.auto_tag
+            && auto_tag.api_key_env.is_some()
+            && auto_tag.api_key_file.is_some()
+        {
+            anyhow::bail!(
+                "[llm.auto_tag].api_key_env and \
                      [llm.auto_tag].api_key_file are mutually exclusive."
-                );
-            }
+            );
         }
     }
     if let Some(embeddings) = &embeddings {
@@ -436,7 +437,7 @@ pub(super) fn effective_db_explicit_inner(db: Option<&str>, cli_db: Option<&Path
     }
     db.map_or_else(
         || PathBuf::from(crate::models::config_defaults::DEFAULT_DB),
-        |s| expand_tilde(s),
+        expand_tilde,
     )
 }
 

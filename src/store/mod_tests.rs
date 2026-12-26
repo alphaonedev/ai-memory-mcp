@@ -173,6 +173,7 @@ impl crate::store::MemoryStoreCognition for MinimalStore {}
 
 impl crate::store::MemoryStoreFederation for MinimalStore {}
 
+impl crate::store::MemoryStoreOffload for MinimalStore {}
 impl MemoryStore for MinimalStore {}
 
 /// Minimal adapter that implements only the required trait methods
@@ -297,6 +298,7 @@ impl crate::store::MemoryStoreCognition for DefaultImplProbeStore {}
 
 impl crate::store::MemoryStoreFederation for DefaultImplProbeStore {}
 
+impl crate::store::MemoryStoreOffload for DefaultImplProbeStore {}
 impl MemoryStore for DefaultImplProbeStore {}
 
 #[test]

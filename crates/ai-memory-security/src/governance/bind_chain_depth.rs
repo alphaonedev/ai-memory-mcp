@@ -99,8 +99,7 @@ impl<'a> Graph<'a> {
             index_of.insert(current, path.len());
             path.push(current);
             match self.parent.get(current) {
-                None => break (path.len(), 0),
-                Some(&p) if p == "*" => break (path.len(), 0),
+                None | Some(&"*") => break (path.len(), 0),
                 Some(&p) => {
                     if let Some(&at) = index_of.get(p) {
                         // A cycle `path[at..]`: each member walks the other

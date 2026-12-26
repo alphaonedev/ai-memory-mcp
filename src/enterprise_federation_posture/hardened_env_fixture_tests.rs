@@ -73,8 +73,13 @@ pub(super) const FED_ENV_VARS: &[&str] = &[
     ENV_PG_AT_REST_ATTESTED,
     // #2991 check #20 — the escalate-producer approver-key enrollment.
     crate::approvals::signed::APPROVER_PUBKEYS_ENV,
+    crate::approvals::signed::APPROVAL_THRESHOLD_ENV,
     // #3199 check #22 — the env channel of the operator public key.
     "AI_MEMORY_OPERATOR_PUBKEY",
+    // #10830 (`STD5-P2-12`) — witness/stopper custody & admission control cap.
+    crate::governance::audit::WITNESS_PUBKEY_ENV,
+    crate::governance::audit::STOPPER_PUBKEY_ENV,
+    crate::config::ENV_MAX_INFLIGHT_REQUESTS,
 ];
 
 /// File name of the operator public key restore verifies backups against.
@@ -252,7 +257,17 @@ impl<'lock> PostureEnv<'lock> {
             .to_str()
             .expect("utf-8 temp path")
             .to_owned();
-        let settings: [(&str, &std::ffi::OsStr); 12] = [
+        let witness_pubkey = {
+            use base64::Engine as _;
+            let sk = ed25519_dalek::SigningKey::from_bytes(&[11u8; 32]);
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sk.verifying_key().to_bytes())
+        };
+        let stopper_pubkey = {
+            use base64::Engine as _;
+            let sk = ed25519_dalek::SigningKey::from_bytes(&[12u8; 32]);
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sk.verifying_key().to_bytes())
+        };
+        let settings: [(&str, &std::ffi::OsStr); 14] = [
             (
                 crate::federation::identity::trust_bundle::TRUST_DOMAIN_ENV,
                 "test-fleet".as_ref(),
@@ -286,8 +301,16 @@ impl<'lock> PostureEnv<'lock> {
             (crate::encryption::ENV_ENCRYPT_AT_REST, "1".as_ref()),
             // #2911 check #17 — the boot-refusal env defaults OFF; unset FAILs.
             (ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE, "1".as_ref()),
-            // #2954 check #19 — arm the append-only audit spine.
+            // #2954 check #19 — arm the append-only audit spine + witness/stopper keys.
             (crate::config::ENV_APPEND_ONLY, "1".as_ref()),
+            (
+                crate::governance::audit::WITNESS_PUBKEY_ENV,
+                witness_pubkey.as_ref(),
+            ),
+            (
+                crate::governance::audit::STOPPER_PUBKEY_ENV,
+                stopper_pubkey.as_ref(),
+            ),
             // #2991 check #20 — a SATISFIABLE signed-approval gate.
             (
                 crate::approvals::signed::APPROVER_PUBKEYS_ENV,
@@ -540,13 +563,16 @@ mod tests {
             "AI_MEMORY_FED_REQUIRE_SERVER_VERIFY",
             Expect::Redundant(10131),
         ),
-        // #3705: the https-only row (16) is pinned green; the pins row is the
-        // one that holds this knob.
+        // #10830 (STD5-P2-9): check #16 also inspects the raw env token, so
+        // setting `1` fails both the aggregate pins row and check #16.
         (
             "AI_MEMORY_FED_ALLOW_PLAINTEXT_PEERS",
             Expect::DefaultStrict {
                 weak: "1",
-                rows: &[PINS_ROW],
+                rows: &[
+                    PINS_ROW,
+                    "AI_MEMORY_FED_ALLOW_PLAINTEXT_PEERS (https-only peers)",
+                ],
             },
         ),
         (
@@ -663,6 +689,30 @@ mod tests {
             "AI_MEMORY_ENCRYPT_AT_REST",
             Expect::NeedsSqlcipher("AI_MEMORY_ENCRYPT_AT_REST"),
         ),
+        // #10830 (STD5-P2-12) — newly pinned API-key + inference-egress knobs
+        // and Check #19 witness/stopper custody keys.
+        (
+            "AI_MEMORY_REQUIRE_API_KEY",
+            Expect::DefaultStrict {
+                weak: "0",
+                rows: &[PINS_ROW],
+            },
+        ),
+        (
+            "AI_MEMORY_INFERENCE_EGRESS",
+            Expect::DefaultStrict {
+                weak: "allow",
+                rows: &[PINS_ROW],
+            },
+        ),
+        (
+            "AI_MEMORY_WITNESS_PUBKEY",
+            Expect::Rows(&["append-only audit spine"]),
+        ),
+        (
+            "AI_MEMORY_STOPPER_PUBKEY",
+            Expect::Rows(&["append-only audit spine"]),
+        ),
     ];
 
     fn failing(checks: Vec<PostureCheck>) -> Vec<String> {
@@ -682,10 +732,10 @@ mod tests {
             .collect()
     }
 
-    /// Rows of [`KNOB_TABLE`], written out (11 load-bearing by removal, 12
+    /// Rows of [`KNOB_TABLE`], written out (14 load-bearing by removal, 14
     /// default-strict, 1 shadowed, 26 redundant, 1 sqlcipher): never computed
     /// from the fixture.
-    const KNOB_TABLE_ROWS: usize = 52;
+    const KNOB_TABLE_ROWS: usize = 56;
 
     fn table_names(table: &[(&'static str, Expect)]) -> Vec<&'static str> {
         table.iter().map(|(n, _)| *n).collect()
@@ -868,13 +918,14 @@ mod tests {
         }
         // Profile, key dir, synchronous, trust domain, quorum peers, outbound
         // scope (#9996), peer fingerprints, peer attestation, boot-refusal env,
-        // append-only, trust bundle dir (#10830 STD5-P1-6), and cert-peer
-        // binding map (#10830 STD5-P1-7) (12 by removal), the 12 default-strict
-        // knobs proven by a weak value (5 prior + 7 #10830 STD5-P1-5 escape
-        // hatches) and the approver keys proven with the operator key removed
-        // (13, N4 of #10124), plus encrypt-at-rest on a sqlcipher build: a knob
-        // that stops mattering must be noticed.
-        let expected_load_bearing = 12 + 13 + usize::from(sqlcipher);
+        // append-only, trust bundle dir (#10830 STD5-P1-6), cert-peer binding
+        // map (#10830 STD5-P1-7), and witness/stopper pubkeys (#10830
+        // STD5-P2-12) (14 by removal), the 14 default-strict knobs proven by a
+        // weak value (5 prior + 7 #10830 STD5-P1-5 escape hatches + 2 #10830
+        // STD5-P2-12 pins) and the approver keys proven with the operator key
+        // removed (15, N4 of #10124), plus encrypt-at-rest on a sqlcipher build:
+        // a knob that stops mattering must be noticed.
+        let expected_load_bearing = 14 + 15 + usize::from(sqlcipher);
         assert_eq!(load_bearing, expected_load_bearing);
     }
 

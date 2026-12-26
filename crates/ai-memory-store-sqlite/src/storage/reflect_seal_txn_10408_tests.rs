@@ -1084,7 +1084,7 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     );
 
     let synth_prod = prod_code_only(
-        &fs::read_to_string(root.join("crates/ai-memory-mcp/src/tools/store/synthesis.rs"))
+        &fs::read_to_string(root.join("crates/ai-memory-engine/src/tools/store/synthesis.rs"))
             .expect("synthesis.rs"),
     );
     let synth_fn = extract_fn_body(&synth_prod, "apply_synthesis_updates_and_deletes");

@@ -63,12 +63,13 @@ mod tests {
     }
 
     fn config_for(shape: DeploymentShape, at_rest: bool) -> AppConfig {
-        let mut cfg = AppConfig::default();
-        cfg.deployment = Some(DeploymentSection { shape: Some(shape) });
-        cfg.encryption = Some(crate::config::EncryptionSection {
-            at_rest: Some(at_rest),
-        });
-        cfg
+        AppConfig {
+            deployment: Some(DeploymentSection { shape: Some(shape) }),
+            encryption: Some(crate::config::EncryptionSection {
+                at_rest: Some(at_rest),
+            }),
+            ..AppConfig::default()
+        }
     }
 
     /// Every regular file under `dir` with its bytes.
@@ -389,7 +390,7 @@ mod tests {
             before,
             "F2: nothing written, .pub untouched"
         );
-        let err = res.err().expect("F2: a lost private half refuses");
+        let err = res.expect_err("F2: a lost private half refuses");
         assert!(format!("{err:#}").contains("at-rest-wrap"), "{err:#}");
         let role = p.role(RoleId::AtRestWrap);
         assert_eq!(role.state, RoleState::Partial(Partial::LostPrivate));
@@ -423,7 +424,7 @@ mod tests {
             "F4: the CA certificate every client trusts is never rewritten"
         );
         assert_eq!(snapshot(tmp.path()), before, "F4: nothing written");
-        let err = res.err().expect("F4: an offline CA key refuses");
+        let err = res.expect_err("F4: an offline CA key refuses");
         assert!(format!("{err:#}").contains("local-ca.key"), "{err:#}");
         assert_eq!(
             p.role(RoleId::Tls).state,

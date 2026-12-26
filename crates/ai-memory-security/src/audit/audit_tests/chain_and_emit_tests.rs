@@ -503,7 +503,7 @@ fn audit_init_seeds_sequence_from_existing_chain_tail() {
         super::super::emit(EventBuilder::new(
             AuditAction::Store,
             actor("ai:writer", "explicit", None),
-            target_memory(&format!("m{i}"), "ns", Some(format!("t{i}")), None, None),
+            target_memory(format!("m{i}"), "ns", Some(format!("t{i}")), None, None),
         ));
     }
 
@@ -594,7 +594,7 @@ fn audit_init_continues_past_a_corrupt_interior_line_4190() {
         target_memory("m", "ns", None, None, None),
     ));
     let body = std::fs::read_to_string(&path).unwrap();
-    let last = body.lines().filter(|l| !l.is_empty()).last().unwrap();
+    let last = body.lines().rfind(|l| !l.is_empty()).unwrap();
     let parsed: AuditEvent = serde_json::from_str(last).unwrap();
     assert_eq!(parsed.prev_hash, e1.self_hash);
     super::super::shutdown_for_test();

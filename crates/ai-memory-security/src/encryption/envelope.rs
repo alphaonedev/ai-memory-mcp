@@ -101,6 +101,13 @@ impl Envelope {
     /// * Returns `Err` when the leading version byte is not
     ///   [`ENVELOPE_VERSION`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        if let Some(&version) = bytes.first()
+            && super::is_reserved_pqc_envelope_version(version)
+        {
+            return Err(anyhow::Error::new(super::ReservedEnvelopeVersionError {
+                version,
+            }));
+        }
         let header_len = 1 + PUBKEY_LEN + NONCE_LEN;
         if bytes.len() < header_len + TAG_LEN {
             return Err(anyhow!(

@@ -346,10 +346,10 @@ pub(super) fn load_capability_config_inner(
         // custody exists on disk AND the operator did not already list an
         // explicit `owner` issuer (an explicit entry wins). Absent custody
         // ⇒ no owner issuer ⇒ byte-identical to a pre-R9 deployment.
-        if !issuers.contains_key(cap::OWNER_ISSUER) {
-            if let Some(owner) = load_owner_issuer_config(key_dir) {
-                issuers.insert(cap::OWNER_ISSUER.to_string(), owner);
-            }
+        if !issuers.contains_key(cap::OWNER_ISSUER)
+            && let Some(owner) = load_owner_issuer_config(key_dir)
+        {
+            issuers.insert(cap::OWNER_ISSUER.to_string(), owner);
         }
     }
 

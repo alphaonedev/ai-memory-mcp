@@ -160,7 +160,7 @@ impl PostgresStore {
         // incoming envelope, so an incoming-keyed seal left the durable row
         // unreadable. See `seal_content_for_upsert`. Runs on the same tx as
         // the upsert so the pre-read and the write are one atomic unit.
-        let store_seal = seal_content_for_upsert(&mut **tx, memory).await?;
+        let store_seal = seal_content_for_upsert(tx, memory).await?;
         let store_content_to_store = store_seal.content();
         let store_encrypted_envelope: Option<&Vec<u8>> = store_seal.envelope();
         // v0.9.0 G8 (#1825) — stamp the content-id from the PLAINTEXT
@@ -413,7 +413,7 @@ impl PostgresStore {
         // MUST open under the row's persisted `metadata.agent_id`. Same tx,
         // so a concurrent first-creation race is repaired before any reader
         // can observe it.
-        reconcile_envelope_owner(&mut **tx, &id, &memory.content, &store_seal).await?;
+        reconcile_envelope_owner(tx, &id, &memory.content, &store_seal).await?;
 
         // v1.0.0 #2948 — record the COW SUPERSEDE when the upsert overwrote an
         // existing row's durable content in place. Reached only on success; a

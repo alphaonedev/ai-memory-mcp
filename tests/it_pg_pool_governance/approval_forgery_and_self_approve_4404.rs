@@ -121,19 +121,18 @@ fn pubkey_b64(sk: &SigningKey) -> String {
 
 fn forged_approval_wrong_id(sk: &SigningKey) -> SignedApproval {
     let wrong = approval_signing_bytes("pa-forged-other-id-4404", Decision::Approve);
-    SignedApproval {
-        signer_pubkey_b64: pubkey_b64(sk),
-        signature_b64: base64::engine::general_purpose::STANDARD.encode(sk.sign(&wrong).to_bytes()),
-    }
+    SignedApproval::ed25519(
+        pubkey_b64(sk),
+        base64::engine::general_purpose::STANDARD.encode(sk.sign(&wrong).to_bytes()),
+    )
 }
 
 fn approval_by_untrusted_key(untrusted: &SigningKey, pending_id: &str) -> SignedApproval {
     let msg = approval_signing_bytes(pending_id, Decision::Approve);
-    SignedApproval {
-        signer_pubkey_b64: pubkey_b64(untrusted),
-        signature_b64: base64::engine::general_purpose::STANDARD
-            .encode(untrusted.sign(&msg).to_bytes()),
-    }
+    SignedApproval::ed25519(
+        pubkey_b64(untrusted),
+        base64::engine::general_purpose::STANDARD.encode(untrusted.sign(&msg).to_bytes()),
+    )
 }
 
 fn approvals_json(sigs: &[SignedApproval]) -> Value {

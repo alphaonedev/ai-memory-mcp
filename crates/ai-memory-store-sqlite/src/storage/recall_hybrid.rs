@@ -7,7 +7,6 @@ use super::*;
 /// Returns memories ranked by a blended score of keyword and semantic relevance.
 /// When an HNSW `vector_index` is provided, uses approximate nearest-neighbor
 /// search instead of scanning all embeddings linearly.
-#[allow(clippy::too_many_arguments)]
 /// v0.6.3.1 (P3): hybrid recall preserving the existing 2-tuple return
 /// shape for HTTP / CLI / bench callers. Delegates to
 /// [`recall_hybrid_with_telemetry`] and discards the telemetry. Kept so

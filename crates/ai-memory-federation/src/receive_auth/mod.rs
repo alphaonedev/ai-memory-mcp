@@ -31,7 +31,7 @@ pub use flags::*;
 pub use lanes::*;
 pub use namespace::*;
 #[cfg(test)]
-pub(self) use transition::apply_screened_inbound;
+use transition::apply_screened_inbound;
 pub use transition::*;
 
 #[cfg(test)]

@@ -163,12 +163,7 @@ pub(super) fn repair_schema_version_sqlite(
         return Ok(2);
     }
     let conn = db::open_unmigrated(resolved).context("open database for schema-version repair")?;
-    let observed: i64 = conn
-        .query_row(
-            crate::storage::migrations::SELECT_SCHEMA_VERSION_SQL,
-            [],
-            |r| r.get(0),
-        )
+    let observed: i64 = crate::storage::cli_queries::read_schema_version(&conn)
         .context("read current schema_version")?;
     let max_schema = crate::models::vocab::MAX_SCHEMA_VERSION;
     // STD2-P1-2 (#10830) — refuse downgrading a VALID schema-ahead stamp
@@ -188,18 +183,7 @@ pub(super) fn repair_schema_version_sqlite(
     }
     let snapshot = snapshot_fn(&conn, resolved, observed, target)
         .context("snapshot-first backup before restamping schema_version")?;
-    {
-        let tx = crate::storage::connection::WriteTxn::begin(&conn)
-            .context("begin schema-version restamp transaction")?;
-        conn.execute("DELETE FROM schema_version", [])
-            .context("clear schema_version")?;
-        conn.execute(
-            "INSERT INTO schema_version (version) VALUES (?1)",
-            rusqlite::params![target],
-        )
-        .context("write the repaired schema_version")?;
-        tx.commit().context("commit schema-version restamp")?;
-    }
+    crate::storage::cli_queries::restamp_schema_version(&conn, target)?;
     writeln!(
         out.stdout,
         "ai-memory {verb}: restamped {path}\n  observed schema_version: {observed}\n  \

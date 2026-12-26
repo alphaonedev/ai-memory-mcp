@@ -39,9 +39,11 @@ use crate::cli::wake_listen::WakeListenArgs;
 use crate::cli::watch::WatchArgs;
 use crate::cli::wrap::WrapArgs;
 
+#[cfg(feature = "bench-cli")]
+use super::cli_subargs::BenchArgs;
 #[cfg(feature = "sal")]
 use super::cli_subargs::MigrateArgs;
-use super::cli_subargs::{BenchArgs, CompletionsArgs, DoctorCliArgs, GovernanceCliArgs, ServeArgs};
+use super::cli_subargs::{CompletionsArgs, DoctorCliArgs, GovernanceCliArgs, ServeArgs};
 
 impl Command {
     /// v1.0.0 #3431 — true for the subcommands whose documented contract is
@@ -157,13 +159,13 @@ pub enum Command {
         /// Resolution order: this CLI flag > `AI_MEMORY_PROFILE` env >
         /// `[mcp].profile` in config.toml > `core`. Set `--profile full`
         /// to expose every family —
-        /// `Profile::full().expected_tool_count()` returns 104 (canonical
+        /// `Profile::full().expected_tool_count()` returns 106 (canonical
         /// SSOT; pinned by `profile_full_matches_registry_all` against
-        /// `crate::mcp::registry::tool_names::ALL.len()`). The 104
-        /// advertised entries decompose as 103 callable "memory tools"
+        /// `crate::mcp::registry::tool_names::ALL.len()`). The 106
+        /// advertised entries decompose as 105 callable "memory tools"
         /// plus the always-on `memory_capabilities` bootstrap; the
         /// `build_capabilities_summary` "{n} memory tools" phrasing
-        /// reports the 103 memory-tool count to reconcile with the
+        /// reports the 105 memory-tool count to reconcile with the
         /// user-facing summary (see issue #862 for the disambiguation).
         #[arg(long, env = "AI_MEMORY_PROFILE")]
         profile: Option<String>,
@@ -341,6 +343,7 @@ pub enum Command {
     /// `PERFORMANCE.md`. Each invocation seeds a disposable temp DB so
     /// the user's main DB is untouched. Exits non-zero when any p95
     /// exceeds its budget by more than the published 10% tolerance.
+    #[cfg(feature = "bench-cli")]
     Bench(BenchArgs),
     /// v0.7: migrate memories between SAL backends. Gated behind
     /// `--features sal`. Reads pages via `MemoryStore::list`, writes

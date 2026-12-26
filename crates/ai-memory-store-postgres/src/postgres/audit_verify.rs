@@ -210,15 +210,27 @@ impl PostgresStore {
         } else {
             let floor_row: Option<PgSignedEventWalkRow> = sqlx::query_as(
                 "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                        timestamp, prev_hash, sequence, cause_hash, key_id \
+                        timestamp, prev_hash, sequence, cause_hash, key_id, suite_id \
                  FROM signed_events WHERE sequence = $1",
             )
             .bind(floor)
             .fetch_optional(&mut *tx)
             .await
             .map_err(|e| to_store_err("verify_audit_trail.floor_row", e))?;
-            let Some((id, agent, etype, ph, sig, attest, ts, prev_hash, seq, cause, key_id)) =
-                floor_row
+            let Some((
+                id,
+                agent,
+                etype,
+                ph,
+                sig,
+                attest,
+                ts,
+                prev_hash,
+                seq,
+                cause,
+                key_id,
+                suite_id,
+            )) = floor_row
             else {
                 return Err(StoreError::IntegrityFailed {
                     detail: format!(
@@ -238,6 +250,7 @@ impl PostgresStore {
                 sequence: seq,
                 cause_hash: cause,
                 key_id,
+                suite_id,
             };
             if is_v2_daemon_sig(&ev) {
                 seen_v2_link = true;
@@ -245,15 +258,27 @@ impl PostgresStore {
             if !seen_v2_link && floor > 1 {
                 let pre_row: Option<PgSignedEventWalkRow> = sqlx::query_as(
                     "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                            timestamp, prev_hash, sequence, cause_hash, key_id \
+                            timestamp, prev_hash, sequence, cause_hash, key_id, suite_id \
                      FROM signed_events WHERE sequence = $1",
                 )
                 .bind(floor - 1)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(|e| to_store_err("verify_audit_trail.pre_floor_row", e))?;
-                if let Some((pid, pag, pet, pph, psig, pat, pts, pprev, pseq, pcause, pkid)) =
-                    pre_row
+                if let Some((
+                    pid,
+                    pag,
+                    pet,
+                    pph,
+                    psig,
+                    pat,
+                    pts,
+                    pprev,
+                    pseq,
+                    pcause,
+                    pkid,
+                    psuite,
+                )) = pre_row
                 {
                     let prev_ev = SignedEvent {
                         id: pid,
@@ -267,6 +292,7 @@ impl PostgresStore {
                         sequence: pseq,
                         cause_hash: pcause,
                         key_id: pkid,
+                        suite_id: psuite,
                     };
                     let mut ph2 = Sha256::new();
                     ph2.update(canonical_chain_bytes_v2(&prev_ev));
@@ -307,7 +333,7 @@ impl PostgresStore {
         while cursor_seq < head_sequence {
             let chunk: Vec<PgSignedEventWalkRow> = sqlx::query_as(
                 "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                        timestamp, prev_hash, sequence, cause_hash, key_id \
+                        timestamp, prev_hash, sequence, cause_hash, key_id, suite_id \
                  FROM signed_events \
                  WHERE sequence IS NOT NULL AND sequence > $1 AND sequence <= $2 \
                  ORDER BY sequence ASC \
@@ -323,7 +349,9 @@ impl PostgresStore {
             if chunk_len == 0 {
                 break;
             }
-            for (id, agent, etype, ph, sig, attest, ts, prev_hash, seq, cause, key_id) in chunk {
+            for (id, agent, etype, ph, sig, attest, ts, prev_hash, seq, cause, key_id, suite_id) in
+                chunk
+            {
                 cursor_seq = seq;
                 total_events += 1;
                 if seq != expected_seq {
@@ -363,6 +391,7 @@ impl PostgresStore {
                     sequence: seq,
                     cause_hash: cause,
                     key_id,
+                    suite_id,
                 };
                 let rv =
                     ai_memory_security::signed_events::classify_row_signature_with_keyring_tracking(

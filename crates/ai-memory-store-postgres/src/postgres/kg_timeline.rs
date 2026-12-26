@@ -154,14 +154,13 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err(CTX_BEGIN_AGE_TX, e))?;
 
-        // #1640 — tolerated LOAD (see load_age_tolerated): a role-level
-        // LOAD refusal must not fail the query on fleets where
-        // shared_preload_libraries provides the library.
-        load_age_tolerated(&mut tx).await?;
-        sqlx::query(SQL_SET_AGE_SEARCH_PATH)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| to_store_err(CTX_SET_SEARCH_PATH, e))?;
+        if !self.age_session_ready {
+            load_age_tolerated(&mut tx).await?;
+            sqlx::query(SQL_SET_AGE_SEARCH_PATH)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err(CTX_SET_SEARCH_PATH, e))?;
+        }
 
         // Build the WHERE predicate dynamically. `since`/`until` are
         // pre-validated RFC3339 strings at the upper layer (the MCP
@@ -234,10 +233,11 @@ impl PostgresStore {
         let cap_i64 = i64::try_from(cap).unwrap_or(i64::MAX);
         let src_lifecycle_vis = ai_memory_core::models::lifecycle_visible_clause("s");
         let tgt_lifecycle_vis = ai_memory_core::models::lifecycle_visible_clause("t");
+        let graph = &self.age_graph_name;
         let sql = format!(
             "SELECT c.target_id, c.relation, c.valid_from, c.valid_until, c.observed_by, \
                     ml.created_at AS link_created_at \
-             FROM cypher('memory_graph', $$ {cypher} $$, $1) AS \
+             FROM cypher('{graph}', $$ {cypher} $$, $1) AS \
              c(source_id agtype, target_id agtype, relation agtype, valid_from agtype, \
                valid_until agtype, observed_by agtype) \
              JOIN memories s \

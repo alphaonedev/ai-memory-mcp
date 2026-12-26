@@ -464,9 +464,10 @@ pub(super) async fn apply_checkpoints(env: &PushEnv<'_>, counters: &mut PushCoun
             },
             None => Vec::new(),
         };
-        let signable = crate::checkpoints::resolution_signable(cp);
-        match crate::federation::receive_auth::authorize_remote_checkpoint_resolution_any(
-            &signable,
+        let cond_hash = crate::identity::sign::checkpoint_condition_sha256(&cp.condition);
+        let signable_v2 = crate::checkpoints::resolution_signable_v2(cp, &cond_hash);
+        match crate::federation::receive_auth::authorize_remote_checkpoint_resolution_v2_any(
+            &signable_v2,
             &cp.signature,
             &enrolled,
             require_checkpoint_sig,

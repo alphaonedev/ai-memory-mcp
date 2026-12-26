@@ -483,4 +483,29 @@ pub trait MemoryStoreBatchEmbed: Send + Sync {
     ) -> StoreResult<Option<(Vec<f32>, Option<String>)>> {
         Ok(self.get_embedding(ctx, id).await?.map(|v| (v, None)))
     }
+
+    /// Read the stored `(title, content)` snapshot of row `id` for CAS embedding
+    /// updates (`#10830` `ARCH-05`).
+    async fn read_document_snapshot(
+        &self,
+        _id: &str,
+    ) -> StoreResult<Option<crate::sal_embed::DocumentSnapshot>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "READ_DOCUMENT_SNAPSHOT".to_string(),
+        })
+    }
+
+    /// Conditionally write `embedding` + `space` iff row `id` still matches
+    /// `expected` (`#10830` `ARCH-05`). Returns rows affected (`0` or `1`).
+    async fn update_embedding_if_document(
+        &self,
+        _id: &str,
+        _embedding: &[f32],
+        _space: &str,
+        _expected: &crate::sal_embed::DocumentSnapshot,
+    ) -> StoreResult<u64> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "UPDATE_EMBEDDING_IF_DOCUMENT".to_string(),
+        })
+    }
 }

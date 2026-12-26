@@ -303,20 +303,15 @@ fn collect_outbound_reflects_on(
     conn: &rusqlite::Connection,
     memory_id: &str,
 ) -> Result<Vec<ReflectsOnEdge>> {
-    let mut stmt = conn.prepare(
-        "SELECT target_id, COALESCE(attest_level, 'unsigned'), created_at \
-         FROM memory_links \
-         WHERE source_id = ?1 AND relation = 'reflects_on' \
-         ORDER BY created_at ASC",
-    )?;
-    let rows = stmt.query_map(rusqlite::params![memory_id], |row| {
-        Ok(ReflectsOnEdge {
-            target_id: row.get(0)?,
-            attest_level: row.get(1)?,
-            created_at: row.get(2)?,
+    let edges = crate::storage::cli_queries::collect_outbound_reflects_on_edges(conn, memory_id)?;
+    Ok(edges
+        .into_iter()
+        .map(|e| ReflectsOnEdge {
+            target_id: e.target_id,
+            attest_level: e.attest_level,
+            created_at: e.created_at,
         })
-    })?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        .collect())
 }
 
 #[cfg(test)]

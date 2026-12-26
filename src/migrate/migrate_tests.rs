@@ -229,10 +229,12 @@ pub(super) async fn count_ns(store: &dyn MemoryStore, ctx: &CallerContext, ns: &
 #[tokio::test]
 async fn migrate_paginates_past_list_max_limit() {
     const TOTAL_ROWS: usize = 2500;
-    assert!(
-        TOTAL_ROWS > crate::storage::LIST_MAX_LIMIT,
-        "test must exceed the per-page clamp to be meaningful"
-    );
+    const {
+        assert!(
+            TOTAL_ROWS > crate::storage::LIST_MAX_LIMIT,
+            "test must exceed the per-page clamp to be meaningful"
+        );
+    }
     let src_tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
     let dst_tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
     let src = SqliteStore::open(src_tmp.path()).unwrap();

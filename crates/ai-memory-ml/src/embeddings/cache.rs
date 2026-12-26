@@ -262,62 +262,159 @@ pub fn try_cached_query_embedding_shared(embedder: &dyn Embed, text: &str) -> Op
     None
 }
 
-/// #2577 / #10749 — zero-copy variant of [`recall_query_embedding`] returning
-/// a shared `Arc<[f32]>` directly from [`QueryEmbedCache`].
-///
-/// Cache hits perform a single O(1) atomic refcount increment (`Arc::clone`)
-/// with zero heap allocation or slice copy. Cache misses wrap the freshly
-/// embedded vector once into `Arc<[f32]>` and store a refcount clone in the
-/// cache, eliminating double indirection (`Arc<Vec<f32>>`) and per-hit deep
-/// clones.
-///
-/// Applies, in order: the bounded cache ([`ENV_QUERY_EMBED_CACHE_ENTRIES`])
-/// and the wall-clock budget ([`ENV_RECALL_EMBED_BUDGET_MS`]). Returns
-/// `None` when no vector could be produced within budget — the caller then
-/// runs keyword-only and reports `mode:keyword`, which is the #1593 degrade
-/// posture applied to slowness.
-///
-/// Callers MUST route through this (or [`recall_query_embedding`]) rather than
-/// calling [`Embed::embed_query`] directly on a read path; the funnel is
-/// pinned by `tests/embed_budget_funnel_ceiling_2577.rs`.
+/// `#10830` (`PERF/DIST-P2-2`) — singleflight state for one in-flight query
+/// embedding miss so N concurrent callers for the same `(text, space)` execute
+/// ONE `embed_query_bounded` call and share the resulting `Arc<[f32]>`.
+struct InFlightEmbed {
+    state: std::sync::Mutex<Option<Option<Arc<[f32]>>>>,
+    ready: std::sync::Condvar,
+}
+
+impl InFlightEmbed {
+    fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(None),
+            ready: std::sync::Condvar::new(),
+        }
+    }
+
+    fn complete(&self, value: Option<Arc<[f32]>>) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some(value);
+        self.ready.notify_all();
+    }
+
+    fn wait(&self) -> Option<Arc<[f32]>> {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if let Some(result) = guard.as_ref() {
+                return result.clone();
+            }
+            guard = self
+                .ready
+                .wait(guard)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+static INFLIGHT_QUERY_EMBEDS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<QueryEmbedKey, Arc<InFlightEmbed>>>,
+> = std::sync::OnceLock::new();
+
+fn inflight_query_embeds()
+-> &'static std::sync::Mutex<std::collections::HashMap<QueryEmbedKey, Arc<InFlightEmbed>>> {
+    INFLIGHT_QUERY_EMBEDS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// RAII cleanup guard for the leader of a singleflight query embed
+/// (OWNERSHIP-24 / CONCURRENCY-18): guarantees waiters wake and the in-flight
+/// entry is removed even if `embed_query_bounded` unwinds.
+struct SingleflightLeaderGuard {
+    cache_key: QueryEmbedKey,
+    slot: Arc<InFlightEmbed>,
+    completed: bool,
+}
+
+impl SingleflightLeaderGuard {
+    fn finish(mut self, value: Option<Arc<[f32]>>) {
+        self.completed = true;
+        let mut map = inflight_query_embeds()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.remove(&self.cache_key);
+        drop(map);
+        self.slot.complete(value);
+    }
+}
+
+impl Drop for SingleflightLeaderGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            let mut map = inflight_query_embeds()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.remove(&self.cache_key);
+            drop(map);
+            self.slot.complete(None);
+        }
+    }
+}
+
+/// #2577 / #10749 / #10830 (`PERF/DIST-P2-2`) — zero-copy, singleflight variant
+/// of [`recall_query_embedding`] returning a shared `Arc<[f32]>` directly from
+/// [`QueryEmbedCache`].
 #[must_use]
 pub fn recall_query_embedding_shared(embedder: &dyn Embed, text: &str) -> Option<Arc<[f32]>> {
     let capacity = query_embed_cache_capacity();
-    // #2577 — cache ONLY when the embedder declares a space that is a
-    // faithful identifier of its vectors. `None` (the trait default) opts
-    // out: see [`Embed::query_cache_space`] for why keying on
-    // `space_fingerprint` alone is unsound and how it produced a
-    // `mode:hybrid` response from an embedder that never ran.
     let key = embedder
         .query_cache_space()
         .filter(|_| capacity > 0)
         .map(|space| query_embed_key(text, &space));
 
-    if let Some(k) = key.as_ref()
-        && let Ok(mut cache) = query_embed_cache().lock()
-    {
-        cache.tick = cache.tick.wrapping_add(1);
-        let tick = cache.tick;
-        let ttl = std::time::Duration::from_secs(QUERY_EMBED_CACHE_TTL_SECS);
-        let fresh = cache
-            .entries
-            .get(k)
-            .is_some_and(|e| e.inserted.elapsed() < ttl);
-        if fresh {
-            if let Some(e) = cache.entries.get_mut(k) {
-                e.last_used = tick;
-                let hit = Arc::clone(&e.vector);
-                cache.hits = cache.hits.saturating_add(1);
-                drop(cache);
-                crate::metrics::inc_query_embed_cache_hit();
-                return Some(hit);
+    let mut leader_guard: Option<SingleflightLeaderGuard> = None;
+    if let Some(k) = key.as_ref() {
+        // Probe cache first; if missed, claim or join the singleflight slot
+        // atomically while checking the cache once more so a follower never
+        // misses a leader that just finished.
+        let waiter: Option<Arc<InFlightEmbed>> = {
+            let mut inflight = inflight_query_embeds()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Ok(mut cache) = query_embed_cache().lock() {
+                cache.tick = cache.tick.wrapping_add(1);
+                let tick = cache.tick;
+                let ttl = std::time::Duration::from_secs(QUERY_EMBED_CACHE_TTL_SECS);
+                let fresh = cache
+                    .entries
+                    .get(k)
+                    .is_some_and(|e| e.inserted.elapsed() < ttl);
+                if fresh {
+                    if let Some(e) = cache.entries.get_mut(k) {
+                        e.last_used = tick;
+                        let hit = Arc::clone(&e.vector);
+                        cache.hits = cache.hits.saturating_add(1);
+                        drop(cache);
+                        drop(inflight);
+                        crate::metrics::inc_query_embed_cache_hit();
+                        return Some(hit);
+                    }
+                } else {
+                    cache.entries.remove(k);
+                }
+                if let Some(existing) = inflight.get(k) {
+                    Some(Arc::clone(existing))
+                } else {
+                    cache.misses = cache.misses.saturating_add(1);
+                    let slot = Arc::new(InFlightEmbed::new());
+                    inflight.insert(k.clone(), Arc::clone(&slot));
+                    leader_guard = Some(SingleflightLeaderGuard {
+                        cache_key: k.clone(),
+                        slot,
+                        completed: false,
+                    });
+                    None
+                }
+            } else {
+                None
             }
-        } else {
-            // Expired entries are evicted on observation so a stale vector
-            // can never be served after the TTL window.
-            cache.entries.remove(k);
+        };
+        if let Some(slot) = waiter {
+            let shared = slot.wait();
+            if shared.is_some() {
+                if let Ok(mut cache) = query_embed_cache().lock() {
+                    cache.hits = cache.hits.saturating_add(1);
+                }
+                crate::metrics::inc_query_embed_cache_hit();
+            }
+            return shared;
         }
-        cache.misses = cache.misses.saturating_add(1);
     }
 
     let budget = recall_embed_budget();
@@ -325,8 +422,6 @@ pub fn recall_query_embedding_shared(embedder: &dyn Embed, text: &str) -> Option
     let vector = match embedder.embed_query_bounded(text, budget) {
         Ok(v) => v,
         Err(e) => {
-            // DEGRADE, never fail the read: the caller falls back to
-            // keyword/FTS and says so on the wire.
             tracing::warn!(
                 target: "recall.embed.degraded",
                 elapsed_ms = started.elapsed().as_millis() as u64,
@@ -337,6 +432,9 @@ pub fn recall_query_embedding_shared(embedder: &dyn Embed, text: &str) -> Option
                  response reports mode:keyword."
             );
             crate::metrics::inc_recall_embed_degraded();
+            if let Some(g) = leader_guard {
+                g.finish(None);
+            }
             return None;
         }
     };
@@ -366,6 +464,9 @@ pub fn recall_query_embedding_shared(embedder: &dyn Embed, text: &str) -> Option
                 last_used: tick,
             },
         );
+    }
+    if let Some(g) = leader_guard {
+        g.finish(Some(Arc::clone(&shared)));
     }
     Some(shared)
 }

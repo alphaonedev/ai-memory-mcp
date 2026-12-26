@@ -72,12 +72,12 @@ pub(super) async fn read_capped_bytes_inner(
     mut resp: reqwest::Response,
     cap: usize,
 ) -> Result<Vec<u8>> {
-    if let Some(len) = resp.content_length() {
-        if len > cap as u64 {
-            return Err(anyhow!(
-                "LLM response too large: Content-Length {len} exceeds cap of {cap} bytes"
-            ));
-        }
+    if let Some(len) = resp.content_length()
+        && len > cap as u64
+    {
+        return Err(anyhow!(
+            "LLM response too large: Content-Length {len} exceeds cap of {cap} bytes"
+        ));
     }
     let mut buf: Vec<u8> = Vec::new();
     while let Some(chunk) = resp

@@ -49,21 +49,12 @@ pub(super) fn sync_disposition(
     )?
     .instant()
     .timestamp_micros();
-    let epoch_fn = crate::storage::connection::SQL_FN_RFC3339_EPOCH_MICROS;
-    let dest_newer: bool = dest.query_row(
-        &format!(
-            "SELECT EXISTS(SELECT 1 FROM memories \
-             WHERE (id = ?1 OR (title = ?2 AND namespace = ?3 AND {})) \
-             AND ({epoch_fn}(updated_at) > ?4 OR ({epoch_fn}(updated_at) = ?4 AND id >= ?1)))",
-            models::TITLE_SLOT_INDEX_PREDICATE
-        ),
-        rusqlite::params![
-            incoming.id,
-            incoming.title,
-            incoming.namespace,
-            incoming_micros
-        ],
-        |r| r.get(0),
+    let dest_newer: bool = crate::storage::cli_queries::sync_destination_is_newer(
+        dest,
+        &incoming.id,
+        &incoming.title,
+        &incoming.namespace,
+        incoming_micros,
     )?;
     Ok(if dest_newer {
         SyncDisposition::KeptDestination
@@ -72,32 +63,27 @@ pub(super) fn sync_disposition(
     })
 }
 
-/// #8912 — which funnel a sync leg writes an admitted row through.
+/// #8912 + #10830 (`STD1-P2-1`) — route every admitted `ai-memory sync` write
+/// through `merge_inbound_authorized` inside ONE atomic `in_write_txn` covering
+/// both `sync_disposition` and the merge (preventing TOCTOU archive
+/// resurrection) while passing `receiver_verified` for reconciled pull/merge
+/// legs so verified `agent_attested` updates preserve `agent_attested`.
 pub(super) fn sync_write(
     dest: &rusqlite::Connection,
     mem: &models::Memory,
-    mode: SyncWrite,
+    _mode: SyncWrite,
+    receiver_verified: bool,
     tally: &mut SyncWriteTally,
     out: &mut CliOutput<'_>,
 ) -> Result<()> {
-    let verdict = db::in_write_txn(dest, || {
+    let verdict: Result<(SyncDisposition, bool)> = db::in_write_txn(dest, || {
         let disposition = sync_disposition(dest, mem)?;
         if disposition == SyncDisposition::Write {
-            match mode {
-                SyncWrite::Insert => {
-                    db::insert(dest, mem)?;
-                    return Ok((disposition, true));
-                }
-                SyncWrite::InsertIfNewer => {
-                    // #9147 C5 — a receiver merge-barrier drop wrote nothing,
-                    // so it is not counted as pulled/pushed.
-                    let applied = matches!(
-                        db::insert_if_newer_outcome(dest, mem)?,
-                        crate::storage::InboundMergeOutcome::Applied(_)
-                    );
-                    return Ok((disposition, applied));
-                }
-            }
+            let applied = matches!(
+                db::merge_inbound_authorized(dest, mem, receiver_verified, Some(&|_| true))?,
+                crate::storage::InboundMergeOutcome::Applied(_)
+            );
+            return Ok((disposition, applied));
         }
         Ok((disposition, false))
     });
@@ -227,7 +213,15 @@ pub(super) fn run_sqlite_sync(
                     tracing::warn!("sync: skipping invalid memory {}: {}", owned.id, e);
                     continue;
                 }
-                sync_write(&local_conn, &owned, SyncWrite::Insert, &mut writes, out)?;
+                let verified = crate::federation::inbound_attest::row_is_agent_attested(&owned);
+                sync_write(
+                    &local_conn,
+                    &owned,
+                    SyncWrite::Insert,
+                    verified,
+                    &mut writes,
+                    out,
+                )?;
             }
             let link_receipt = import_sync_links(&local_conn, &links, &caller_id)?;
             let n = writes.written;
@@ -265,7 +259,14 @@ pub(super) fn run_sqlite_sync(
                     tracing::warn!("sync: skipping invalid memory {}: {}", owned.id, e);
                     continue;
                 }
-                sync_write(&remote_conn, &owned, SyncWrite::Insert, &mut writes, out)?;
+                sync_write(
+                    &remote_conn,
+                    &owned,
+                    SyncWrite::Insert,
+                    false,
+                    &mut writes,
+                    out,
+                )?;
             }
             let link_receipt = import_sync_links(&remote_conn, &links, &caller_id)?;
             let n = writes.written;
@@ -334,10 +335,12 @@ pub(super) fn run_sqlite_sync(
                 if validate::validate_memory(&owned).is_err() {
                     continue;
                 }
+                let verified = crate::federation::inbound_attest::row_is_agent_attested(&owned);
                 sync_write(
                     &local_conn,
                     &owned,
                     SyncWrite::InsertIfNewer,
+                    verified,
                     &mut writes,
                     out,
                 )?;
@@ -353,6 +356,7 @@ pub(super) fn run_sqlite_sync(
                     &remote_conn,
                     &owned,
                     SyncWrite::InsertIfNewer,
+                    false,
                     &mut writes,
                     out,
                 )?;

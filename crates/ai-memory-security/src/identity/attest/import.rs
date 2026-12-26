@@ -161,10 +161,7 @@ pub fn presented_attestation_author_needing_bound_key<'a>(
         .metadata
         .get(crate::META_KEY_AGENT_ID)
         .and_then(serde_json::Value::as_str)
-        .filter(|author| !author.is_empty());
-    let Some(attributed) = attributed else {
-        return None;
-    };
+        .filter(|author| !author.is_empty())?;
     if original_claim.is_some_and(|claim| claim != attributed) {
         return None;
     }

@@ -45,6 +45,7 @@ fn rejected_wire(agent_id: &str) -> WireLineageRecord {
         guardian_set_id_hex: None,
         recovery_threshold: None,
         created_at: None,
+        suite_id: 0,
     }
 }
 

@@ -535,7 +535,7 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
 /// RFC 4648 base32 (no padding) of `bytes`. Matches the alphabet used
 /// in standard CLI output for short identifiers.
 fn base32_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity((bytes.len() * 8 + 4) / 5);
+    let mut out = String::with_capacity((bytes.len() * 8).div_ceil(5));
     let mut buffer: u32 = 0;
     let mut bits: u32 = 0;
     for byte in bytes {
@@ -578,7 +578,7 @@ fn hex_nibble(byte: u8) -> u8 {
 
 /// Legacy v1 CBOR over `{ ref_id, content_sha256, stored_at, namespace }`
 /// retained strictly for backward verification of pre-v1.0.5 offloaded rows.
-fn canonical_payload(
+pub(crate) fn canonical_payload(
     ref_id: &str,
     content_sha256: &str,
     stored_at: i64,

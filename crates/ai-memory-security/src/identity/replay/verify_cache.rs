@@ -116,22 +116,22 @@ impl ReplayCache {
         // When the incoming caller is a NEW entry AND the map is at the
         // ceiling, evict the least-recently-touched caller (LRU) before
         // inserting. Re-touch of an existing caller is free (no eviction).
-        if !guard.contains_key(caller_id) && guard.len() >= VERIFY_REPLAY_MAX_CALLERS {
-            if let Some((evict_id, _)) = guard
+        if !guard.contains_key(caller_id)
+            && guard.len() >= VERIFY_REPLAY_MAX_CALLERS
+            && let Some((evict_id, _)) = guard
                 .iter()
                 .min_by_key(|(_, s)| s.last_touch)
                 .map(|(k, s)| (k.clone(), s.last_touch))
-            {
-                guard.remove(&evict_id);
-                self.caller_evictions.fetch_add(1, Ordering::Relaxed);
-                tracing::warn!(
-                    target: REPLAY_LOG_TARGET,
-                    evicted_caller = %evict_id,
-                    "ReplayCache: at caller ceiling ({}); evicted LRU caller slot to make \
-                     room (#2032 LM3). Operator-visible via caller_evictions_since_boot().",
-                    VERIFY_REPLAY_MAX_CALLERS,
-                );
-            }
+        {
+            guard.remove(&evict_id);
+            self.caller_evictions.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(
+                target: REPLAY_LOG_TARGET,
+                evicted_caller = %evict_id,
+                "ReplayCache: at caller ceiling ({}); evicted LRU caller slot to make \
+                 room (#2032 LM3). Operator-visible via caller_evictions_since_boot().",
+                VERIFY_REPLAY_MAX_CALLERS,
+            );
         }
         let touch = self.touch_counter.fetch_add(1, Ordering::Relaxed);
         let slot = guard.entry(caller_id.to_string()).or_default();

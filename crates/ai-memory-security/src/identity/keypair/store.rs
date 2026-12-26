@@ -6,9 +6,10 @@
 
 use super::NotDurableReport;
 use super::fs_ops::{
-    PRIV_SUFFIX, PRIVATE_KEY_WHAT, PUB_SUFFIX, PUBLIC_KEY_WHAT, agent_priv_path, agent_pub_path,
-    archive_public_key_at, enforce_key_dir_secure, enforce_key_path_chain_secure, ensure_parent,
-    write_with_mode_durable, writing_public_key_context,
+    MAX_KEY_FILE_BYTES, PRIV_SUFFIX, PRIVATE_KEY_WHAT, PUB_SUFFIX, PUBLIC_KEY_WHAT,
+    agent_priv_path, agent_pub_path, archive_public_key_at, enforce_key_dir_secure,
+    enforce_key_path_chain_secure, ensure_parent, write_with_mode_durable,
+    writing_public_key_context,
 };
 use crate::validate;
 use anyhow::{Context, Result, anyhow, bail};
@@ -24,6 +25,27 @@ const PUBLIC_KEY_LEN: usize = ed25519_dalek::PUBLIC_KEY_LENGTH;
 
 /// Length of an Ed25519 private/signing key seed in bytes.
 pub(super) const SECRET_KEY_LEN: usize = ed25519_dalek::SECRET_KEY_LENGTH;
+
+/// `#10830` (`SEC-P2-1`/`SEC-P2-6`) — read a regular key file non-blocking up
+/// to `max_bytes`, failing closed on FIFOs/non-regular files or oversize reads
+/// and zeroizing the buffer on every exit path.
+fn read_key_file_capped(path: &Path, max_bytes: u64) -> io::Result<zeroize::Zeroizing<Vec<u8>>> {
+    use std::io::Read as _;
+    let f = crate::open_regular_file_nonblock(path)?;
+    let mut bytes = zeroize::Zeroizing::new(Vec::new());
+    f.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if (bytes.len() as u64) > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "key file {} exceeds maximum size ({max_bytes} bytes)",
+                path.display()
+            ),
+        ));
+    }
+    Ok(bytes)
+}
 
 /// Per-agent Ed25519 keypair.
 ///
@@ -168,8 +190,9 @@ pub(super) fn save_reporting(
     // no matching `.priv`) that also wedges the #3147 existence gate.
     // #10214: a `.priv` not confirmed durable is still written; the `.pub`
     // follows it so the pair is complete, and `report` carries the outcome.
+    let priv_bytes = zeroize::Zeroizing::new(private.to_bytes());
     report.note(
-        write_with_mode_durable(&priv_path, &private.to_bytes(), 0o600, PRIVATE_KEY_WHAT)
+        write_with_mode_durable(&priv_path, priv_bytes.as_slice(), 0o600, PRIVATE_KEY_WHAT)
             .with_context(|| format!("writing private key {}", priv_path.display()))?,
     );
     report.note(
@@ -270,7 +293,7 @@ pub fn rotate(agent_id: &str, dir: &Path) -> Result<RotateOutcome> {
     // Read the current public-key bytes (the verification anchor) and
     // archive them to a timestamped, PUBLIC-ONLY sibling BEFORE the new
     // key overwrites the live files.
-    let old_pub = fs::read(&pub_path)
+    let old_pub = read_key_file_capped(&pub_path, MAX_KEY_FILE_BYTES)
         .with_context(|| format!("reading current public key {}", pub_path.display()))?;
     // #3146 — `create_new` + a unique `-N` suffix on collision. The prior form
     // named the archive at 1-second granularity and wrote it with a
@@ -354,7 +377,7 @@ where
     // Succession persisted — now (and only now) touch the disk. Same
     // archive-then-overwrite discipline as `rotate` (#1679).
     let pub_path = agent_pub_path(dir, agent_id);
-    let old_pub = fs::read(&pub_path)
+    let old_pub = read_key_file_capped(&pub_path, MAX_KEY_FILE_BYTES)
         .with_context(|| format!("reading current public key {}", pub_path.display()))?;
     // #3146 — collision-safe archive naming, same rationale as `rotate`.
     let (archived_pub, archive_durability) =
@@ -391,7 +414,7 @@ pub fn load_public(agent_id: &str, dir: &Path) -> Result<VerifyingKey> {
     // The FILE's parent, not `dir`, because a slashed #1514 agent_id nests the
     // key files below `dir`; for a plain agent_id the two are the same.
     enforce_key_path_chain_secure(dir, &pub_path)?;
-    let pub_bytes = fs::read(&pub_path)
+    let pub_bytes = read_key_file_capped(&pub_path, MAX_KEY_FILE_BYTES)
         .with_context(|| format!("reading public key {}", pub_path.display()))?;
     if pub_bytes.len() != PUBLIC_KEY_LEN {
         bail!(
@@ -532,8 +555,8 @@ pub(super) fn read_private_key_file(priv_path: &Path) -> Result<Option<SigningKe
     // (perms-OK decoy → real key, or vice versa) in the window between the
     // check and the read (TOCTOU). Opening once closes that re-open window;
     // behaviour is otherwise unchanged.
-    match fs::File::open(priv_path) {
-        Ok(mut f) => {
+    match crate::open_regular_file_nonblock(priv_path) {
+        Ok(f) => {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -552,34 +575,27 @@ pub(super) fn read_private_key_file(priv_path: &Path) -> Result<Option<SigningKe
                 }
             }
             use std::io::Read;
-            let mut priv_bytes = Vec::new();
-            f.read_to_end(&mut priv_bytes)
+            let mut priv_bytes = zeroize::Zeroizing::new(Vec::new());
+            f.take(MAX_KEY_FILE_BYTES.saturating_add(1))
+                .read_to_end(&mut priv_bytes)
                 .with_context(|| format!("reading private key {}", priv_path.display()))?;
+            if (priv_bytes.len() as u64) > MAX_KEY_FILE_BYTES {
+                bail!(
+                    "private key {} exceeds maximum size ({MAX_KEY_FILE_BYTES} bytes)",
+                    priv_path.display()
+                );
+            }
             if priv_bytes.len() != SECRET_KEY_LEN {
                 let actual_len = priv_bytes.len();
-                // #1258 — zeroize the (wrong-length) buffer before the
-                // bail; even a partial private key is a secret.
-                use zeroize::Zeroize;
-                priv_bytes.zeroize();
                 bail!(
                     "private key {} has {} bytes, expected {SECRET_KEY_LEN}",
                     priv_path.display(),
                     actual_len
                 );
             }
-            let mut priv_arr = [0u8; SECRET_KEY_LEN];
+            let mut priv_arr = zeroize::Zeroizing::new([0u8; SECRET_KEY_LEN]);
             priv_arr.copy_from_slice(&priv_bytes);
             let signing = SigningKey::from_bytes(&priv_arr);
-            // #1258 — zeroize both copies of the raw private-key bytes
-            // before they fall out of scope. `SigningKey` owns its own
-            // internal `secret` field which `ed25519-dalek` zeroizes on
-            // Drop; the two intermediate buffers here are ours to
-            // wipe.
-            {
-                use zeroize::Zeroize;
-                priv_bytes.zeroize();
-                priv_arr.zeroize();
-            }
             Ok(Some(signing))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -635,7 +651,7 @@ pub fn list(dir: &Path) -> Result<Vec<AgentKeypair>> {
             continue;
         }
         let path = entry.path();
-        let pub_bytes = match fs::read(&path) {
+        let pub_bytes = match read_key_file_capped(&path, MAX_KEY_FILE_BYTES) {
             Ok(b) => b,
             Err(_) => continue,
         };
@@ -668,7 +684,8 @@ pub fn encode_public_base64(key: &VerifyingKey) -> String {
 /// `identity import` for `--pub <path> --priv <path>` when the operator
 /// hands us files instead of base64. Errors loudly on a length mismatch.
 pub fn read_raw_key_file(path: &Path) -> Result<[u8; SECRET_KEY_LEN]> {
-    let bytes = fs::read(path).with_context(|| format!("reading key file {}", path.display()))?;
+    let bytes = read_key_file_capped(path, MAX_KEY_FILE_BYTES)
+        .with_context(|| format!("reading key file {}", path.display()))?;
     if bytes.len() != SECRET_KEY_LEN {
         bail!(
             "key file {} has {} bytes, expected {SECRET_KEY_LEN}",

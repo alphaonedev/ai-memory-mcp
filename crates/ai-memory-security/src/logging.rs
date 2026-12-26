@@ -660,7 +660,7 @@ mod tests {
     /// No fields on any synthetic census event. A named empty array (not
     /// an inline `&[]`): the [`tracing::field::FieldSet`] stores a
     /// `&'static` name set, which a runtime temporary cannot satisfy.
-    static CENSUS_NO_FIELDS_3650: [&'static str; 0] = [];
+    static CENSUS_NO_FIELDS_3650: [&str; 0] = [];
 
     static CENSUS_DUMMY_METADATA_3650: tracing::Metadata<'static> = tracing::Metadata::new(
         "census_dummy_3650",

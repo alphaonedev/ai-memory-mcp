@@ -19,8 +19,7 @@ use super::forensic_io::{
     append_record, daily_path, date_code, open_for_append_line_aligned, open_forensic_file,
     writer_failure,
 };
-use super::payload::ForensicDecision;
-use super::tail::read_chain_tail_as_of;
+use super::{payload::ForensicDecision, tail::read_chain_tail_as_of};
 
 /// #9864 — whether a row reached its file.
 #[must_use]
@@ -210,15 +209,15 @@ fn tighten_lock_file_mode(f: &File, path: &Path) {
     if meta.permissions().mode() & 0o077 == 0 {
         return;
     }
-    if let Err(e) = f.set_permissions(std::fs::Permissions::from_mode(0o600)) {
-        if !LOCK_MODE_WARNED.swap(true, Ordering::Relaxed) {
-            tracing::warn!(
-                target: AUDIT_TRACE_TARGET,
-                "forensic: {} is readable by other users and could not be made owner-only: \
-                 {e}; another user can hold the lock and slow every append (#4352)",
-                path.display()
-            );
-        }
+    if let Err(e) = f.set_permissions(std::fs::Permissions::from_mode(0o600))
+        && !LOCK_MODE_WARNED.swap(true, Ordering::Relaxed)
+    {
+        tracing::warn!(
+            target: AUDIT_TRACE_TARGET,
+            "forensic: {} is readable by other users and could not be made owner-only: \
+             {e}; another user can hold the lock and slow every append (#4352)",
+            path.display()
+        );
     }
 }
 
@@ -304,10 +303,11 @@ impl ChainWriter {
     /// #9864 — drop the cached handle, keeping it for the next sync while it
     /// holds rows not yet synced.
     fn retire_file(&mut self) {
-        if let Some((_, file)) = self.file.take() {
-            if self.sync_tracked && self.unsynced {
-                self.retired.push(file);
-            }
+        let keep = self.sync_tracked && self.unsynced;
+        if let Some((_, file)) = self.file.take()
+            && keep
+        {
+            self.retired.push(file);
         }
         self.unsynced = false;
     }
@@ -322,10 +322,10 @@ impl ChainWriter {
             }
         }
         if self.unsynced {
-            if let Some((_, file)) = &self.file {
-                if let Err(e) = file.sync_data() {
-                    first_err.get_or_insert(e);
-                }
+            if let Some((_, file)) = &self.file
+                && let Err(e) = file.sync_data()
+            {
+                first_err.get_or_insert(e);
             }
             self.unsynced = false;
         }

@@ -120,6 +120,7 @@ static TX_RETRIES_TOTAL: AtomicU64 = AtomicU64::new(0);
 /// Reads the process-wide retry counter. Monotonic; a test takes a
 /// before/after delta rather than an absolute value so it composes with any
 /// other retry that happened in the same binary.
+#[cfg(test)]
 pub(crate) fn retries_total() -> u64 {
     TX_RETRIES_TOTAL.load(Ordering::Relaxed)
 }

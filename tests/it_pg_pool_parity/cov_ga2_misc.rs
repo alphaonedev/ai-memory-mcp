@@ -459,6 +459,7 @@ fn daemon_build_vector_index_present_and_absent() {
 /// in-memory corpus and prints a JSON report. We accept either `Ok`
 /// (budgets met) or the bench's own budget-exceeded error — both fully
 /// execute `cmd_bench`; only the verdict branch differs on a loaded host.
+#[cfg(feature = "bench-cli")]
 #[tokio::test]
 async fn daemon_cmd_bench_scale_path_runs() {
     use ai_memory::daemon_runtime::{Cli, run};

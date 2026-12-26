@@ -84,19 +84,19 @@ fn clear_operator() {
 /// A valid approval signature over `(pending_id, Approve)` by `sk`.
 fn sign_approval(sk: &SigningKey, pending_id: &str) -> SignedApproval {
     let msg = approval_signing_bytes(pending_id, Decision::Approve);
-    SignedApproval {
-        signer_pubkey_b64: pubkey_b64(sk),
-        signature_b64: base64::engine::general_purpose::STANDARD.encode(sk.sign(&msg).to_bytes()),
-    }
+    SignedApproval::ed25519(
+        pubkey_b64(sk),
+        base64::engine::general_purpose::STANDARD.encode(sk.sign(&msg).to_bytes()),
+    )
 }
 
 /// A FORGED signature: enrolled signer, valid length, but over DIFFERENT bytes.
 fn forged_approval(sk: &SigningKey) -> SignedApproval {
     let wrong = approval_signing_bytes("pa-DIFFERENT-BYTES", Decision::Approve);
-    SignedApproval {
-        signer_pubkey_b64: pubkey_b64(sk),
-        signature_b64: base64::engine::general_purpose::STANDARD.encode(sk.sign(&wrong).to_bytes()),
-    }
+    SignedApproval::ed25519(
+        pubkey_b64(sk),
+        base64::engine::general_purpose::STANDARD.encode(sk.sign(&wrong).to_bytes()),
+    )
 }
 
 fn approvals_json(sigs: &[SignedApproval]) -> Value {

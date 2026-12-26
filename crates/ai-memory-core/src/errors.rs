@@ -1,9 +1,11 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
+#[cfg(feature = "axum")]
 use axum::Json;
-use axum::http::StatusCode;
+#[cfg(feature = "axum")]
 use axum::response::{IntoResponse, Response};
+use http::StatusCode;
 use serde::Serialize;
 
 // ---------------------------------------------------------------------------
@@ -504,6 +506,7 @@ impl MemoryError {
     }
 }
 
+#[cfg(feature = "axum")]
 impl IntoResponse for MemoryError {
     fn into_response(self) -> Response {
         let body = ApiError {
@@ -589,26 +592,14 @@ impl std::fmt::Display for ReflectionNotFound {
 
 impl std::error::Error for ReflectionNotFound {}
 
-/// #10012 — the session write-seal funnel refuses inside a SQL trigger, so
-/// its refusal arrives as a driver error. Map it back to our own refusal.
-fn funnel_refusal_of(e: &rusqlite::Error) -> Option<String> {
-    match e {
-        rusqlite::Error::SqliteFailure(_, Some(text)) => {
-            session_signer_funnel::funnel_refusal(text)
-        }
-        rusqlite::Error::UserFunctionError(inner) => {
-            session_signer_funnel::funnel_refusal(&inner.to_string())
-        }
-        _ => None,
-    }
-}
-
 impl From<anyhow::Error> for MemoryError {
     fn from(e: anyhow::Error) -> Self {
+        // #10012 — the session write-seal funnel refuses inside a SQL trigger,
+        // so its refusal arrives as a driver error whose Display carries the
+        // closed-vocabulary refusal text. Map it back without coupling L0 to rusqlite.
         if let Some(refusal) = e
             .chain()
-            .find_map(|cause| cause.downcast_ref::<rusqlite::Error>())
-            .and_then(funnel_refusal_of)
+            .find_map(|cause| session_signer_funnel::funnel_refusal(&cause.to_string()))
         {
             return Self::Refused(refusal);
         }
@@ -729,15 +720,6 @@ impl From<anyhow::Error> for MemoryError {
                 // #5035 — the lifetime schema-ahead refusal: its own 503 variant.
                 SE::SchemaAheadOfBinary { .. } => Self::SchemaAheadOfBinary(se.to_string()),
             };
-        }
-        Self::DatabaseError(e.to_string())
-    }
-}
-
-impl From<rusqlite::Error> for MemoryError {
-    fn from(e: rusqlite::Error) -> Self {
-        if let Some(refusal) = funnel_refusal_of(&e) {
-            return Self::Refused(refusal);
         }
         Self::DatabaseError(e.to_string())
     }

@@ -70,10 +70,14 @@ pub fn merge_inbound_authorized(
     // (`handlers/federation_receive.rs`) calls this free-fn directly, so the
     // SAL `SqliteStore::merge_inbound` gate is not sufficient (ERRORS-09).
     crate::storage::record_stop::gate_storage_conn(conn)?;
-    // Take the write lock up front so the read-merge-write is atomic
-    // against a concurrent peer push (BEGIN IMMEDIATE — same idiom as
-    // `consolidate` / `size_gc`).
-    let write_txn = connection::WriteTxn::begin(conn)?;
+    // Take the write lock up front (joining an outer BEGIN IMMEDIATE tx when
+    // already inside one, e.g. `ai-memory sync` #10830 STD1-P2-1) so the
+    // read-merge-write is atomic against concurrent writes.
+    let owned_txn = if conn.is_autocommit() {
+        Some(connection::WriteTxn::begin(conn)?)
+    } else {
+        None
+    };
     let tx_result = (|| -> Result<Option<InboundMergeOutcome>> {
         // v1.0.0 #4029 / #9147 — the G30 resurrection guard, under this write
         // lock (postgres `merge_inbound` parity: the guard runs before any
@@ -218,17 +222,24 @@ pub fn merge_inbound_authorized(
 
     match tx_result {
         Ok(Some(outcome)) => {
-            write_txn.commit()?;
+            if let Some(write_txn) = owned_txn {
+                write_txn.commit()?;
+            }
             Ok(outcome)
         }
         Ok(None) => {
-            // Nothing was written in the merge transaction; close it
-            // cleanly and fall through to the unchanged LWW path
-            // (handles fresh insert + (title, namespace) dedup-upsert).
-            write_txn.commit()?;
+            // Nothing was written in the merge transaction; close our owned tx
+            // (or stay inside the caller's outer tx) and fall through to
+            // `insert_if_newer_outcome`, which also respects `is_autocommit()`.
+            if let Some(write_txn) = owned_txn {
+                write_txn.commit()?;
+            }
             insert_if_newer_outcome(conn, inbound)
         }
         // #4116 — settle deferred escalations, then report the REAL outcome.
-        Err(e) => Err(write_txn.rollback_resolving(e)),
+        Err(e) => Err(match owned_txn {
+            Some(write_txn) => write_txn.rollback_resolving(e),
+            None => e,
+        }),
     }
 }

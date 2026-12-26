@@ -75,8 +75,7 @@ pub fn get_many(conn: &Connection, ids: &[String]) -> Result<HashMap<String, Mem
     }
     const CHUNK: usize = 500;
     for chunk in ids.chunks(CHUNK) {
-        let placeholders = std::iter::repeat("?")
-            .take(chunk.len())
+        let placeholders = std::iter::repeat_n("?", chunk.len())
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!("SELECT * FROM memories WHERE id IN ({placeholders})");
@@ -133,6 +132,43 @@ pub fn resolve_id(conn: &Connection, id: &str) -> Result<Option<Memory>> {
         return Ok(Some(mem));
     }
     get_by_prefix(conn, id)
+}
+
+/// `#10830` (`SEC-P2-4`) — visibility-scoped twin of [`resolve_id`] for HTTP
+/// SQLite handlers: filters exact AND prefix candidates through
+/// `is_readable_on_query` before deciding `None` / `Some` / `AmbiguousIdPrefix`
+/// so probing an exact ID or short prefix of another agent's `scope=private`
+/// memories never produces a `400 AmbiguousIdPrefix` or `403` existence oracle.
+pub fn resolve_id_for_caller(conn: &Connection, id: &str, caller: &str) -> Result<Option<Memory>> {
+    let is_daemon = caller == crate::identity::sentinels::DAEMON_PRINCIPAL;
+    let visible = |m: &Memory| {
+        is_daemon || crate::visibility::is_readable_on_query(m, Some(caller), Some(&m.namespace))
+    };
+    if let Some(mem) = get(conn, id)?
+        && visible(&mem)
+    {
+        return Ok(Some(mem));
+    }
+    let escaped = id.replace('%', "\\%").replace('_', "\\_");
+    let pattern = format!("{escaped}%");
+    let mut stmt = conn.prepare("SELECT * FROM memories WHERE id LIKE ?1 ESCAPE '\\'")?;
+    let rows: Vec<Memory> = stmt
+        .query_map(params![pattern], row_to_memory)?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|m| m.lifecycle_state.is_recall_visible() && visible(m))
+        .collect();
+    match rows.len() {
+        0 => Ok(None),
+        1 => Ok(Some(rows.into_iter().next().expect("len checked"))),
+        _ => {
+            let ids: Vec<String> = rows.iter().map(|m| m.id.clone()).collect();
+            Err(anyhow::Error::new(StorageError::AmbiguousIdPrefix {
+                prefix: id.to_string(),
+                candidates: ids,
+            }))
+        }
+    }
 }
 
 /// Bump access count and extend the per-tier TTL floor — atomic via
@@ -308,7 +344,6 @@ pub fn touch_many(
 /// unbounded write burst on the sqlite writer mutex (vote condition 4).
 pub use crate::models::vocab::FOLD_CHUNK_MEMORIES;
 
-#[allow(clippy::too_many_arguments)]
 /// Update a memory by ID. Returns (found, `content_changed`) so callers can
 /// re-generate embeddings when the searchable text has changed.
 /// v0.7.0 Provenance Gap 1 (issue #884) — typed optimistic-concurrency

@@ -119,6 +119,7 @@ fn with_effective_policy_overrides_all_migrated_hot_path_readers_and_restores_on
         }),
         security: Some(SecurityConfig {
             secret_screen_mode: Some(SecretScreenMode::Redact),
+            ..SecurityConfig::default()
         }),
         permissions: Some(PermissionsConfig {
             mode: Some(PermissionsMode::Advisory),

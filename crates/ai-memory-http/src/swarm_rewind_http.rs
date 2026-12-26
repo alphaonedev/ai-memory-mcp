@@ -293,15 +293,10 @@ async fn record_outbound_rewind_durable(
     intent: &crate::federation::rewind_intent::SignedRewindIntent,
     root_namespace: Option<&str>,
 ) {
-    #[cfg(feature = "sal-postgres")]
-    if matches!(app.storage_backend, StorageBackend::Postgres)
-        && let Some(pg) = app
-            .store
-            .as_any()
-            .downcast_ref::<crate::store::postgres::PostgresStore>()
-    {
-        if let Err(e) = crate::federation::rewind_intent::record_outbound_rewind_intent_pg(
-            pg.pool(),
+    #[cfg(feature = "sal")]
+    if matches!(app.storage_backend, StorageBackend::Postgres) {
+        if let Err(e) = crate::federation::rewind_intent::record_outbound_rewind_intent_store(
+            app.store.as_ref(),
             intent,
             root_namespace,
         )
@@ -458,21 +453,14 @@ async fn raw_exists(
     ctx: &crate::store::CallerContext,
     id: &str,
 ) -> Result<bool, Response> {
-    #[cfg(feature = "sal-postgres")]
-    if let Some(pg) = app
-        .store
-        .as_any()
-        .downcast_ref::<crate::store::postgres::PostgresStore>()
-    {
-        return pg
-            .get_any(id)
+    match app.store.get_any(id).await {
+        Ok(row) => Ok(row.is_some()),
+        Err(crate::store::StoreError::UnsupportedCapability { .. }) => app
+            .store
+            .namespace_by_id(ctx, id)
             .await
-            .map(|row| row.is_some())
-            .map_err(super::store_err_to_response);
+            .map(|ns| ns.is_some())
+            .map_err(super::store_err_to_response),
+        Err(e) => Err(super::store_err_to_response(e)),
     }
-    app.store
-        .namespace_by_id(ctx, id)
-        .await
-        .map(|ns| ns.is_some())
-        .map_err(super::store_err_to_response)
 }

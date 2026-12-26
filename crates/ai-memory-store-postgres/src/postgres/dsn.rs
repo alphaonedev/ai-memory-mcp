@@ -87,7 +87,7 @@ mod tests {
                 "credential fixture #{fixture_idx} survived screening"
             );
         }
-        let url = reqwest::Url::parse(out).expect("screened DSN parses");
+        let url = url::Url::parse(out).expect("screened DSN parses");
         let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
         assert_eq!(
             pairs,

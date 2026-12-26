@@ -160,3 +160,17 @@ pub(super) fn exact_one_hatch_meets_floor(v: &str) -> bool {
 pub(super) fn truthy_hatch_meets_floor(v: &str) -> bool {
     !is_truthy(v)
 }
+
+/// `#10830` (`STD5-P2-12`) — floor for `AI_MEMORY_INFERENCE_EGRESS`: must not
+/// widen to `allow` / blank / unrecognised; accepts `loopback-only`,
+/// `internal-only`, or `deny`.
+pub(super) fn inference_egress_meets_floor(v: &str) -> bool {
+    matches!(
+        crate::egress::InferenceEgressMode::parse(v),
+        Some(
+            crate::egress::InferenceEgressMode::LoopbackOnly
+                | crate::egress::InferenceEgressMode::InternalOnly
+                | crate::egress::InferenceEgressMode::Deny
+        )
+    )
+}

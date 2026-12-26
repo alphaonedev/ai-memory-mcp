@@ -387,8 +387,10 @@ fn configured_default_namespace_seed_and_clear_1590() {
 #[test]
 fn resolve_reranker_1146_folds_legacy_cross_encoder() {
     let _g = env_var_lock();
-    let mut cfg = AppConfig::default();
-    cfg.cross_encoder = Some(true);
+    let cfg = AppConfig {
+        cross_encoder: Some(true),
+        ..AppConfig::default()
+    };
     let resolved = cfg.resolve_reranker();
     assert!(resolved.enabled);
     assert_eq!(resolved.model, "ms-marco-MiniLM-L-6-v2");
@@ -629,11 +631,13 @@ fn resolve_reranker_1604_max_seq_ladder() {
     );
 
     // Config layer wins over the compiled default.
-    let mut cfg = AppConfig::default();
-    cfg.reranker = Some(RerankerSection {
-        max_seq_tokens: Some(128),
-        ..RerankerSection::default()
-    });
+    let cfg = AppConfig {
+        reranker: Some(RerankerSection {
+            max_seq_tokens: Some(128),
+            ..RerankerSection::default()
+        }),
+        ..AppConfig::default()
+    };
     assert_eq!(cfg.resolve_reranker().max_seq_tokens, 128);
 
     // Env wins over config.
@@ -660,11 +664,13 @@ fn resolve_reranker_1604_max_seq_ladder() {
     // Above-ceiling CONFIG value falls through to the compiled
     // default (no admissible layer remains).
     unsafe { std::env::remove_var(ENV_RERANK_MAX_SEQ) };
-    let mut cfg = AppConfig::default();
-    cfg.reranker = Some(RerankerSection {
-        max_seq_tokens: Some(crate::models::config_defaults::CROSS_ENCODER_MAX_SEQ + 1),
-        ..RerankerSection::default()
-    });
+    let cfg = AppConfig {
+        reranker: Some(RerankerSection {
+            max_seq_tokens: Some(crate::models::config_defaults::CROSS_ENCODER_MAX_SEQ + 1),
+            ..RerankerSection::default()
+        }),
+        ..AppConfig::default()
+    };
     assert_eq!(
         cfg.resolve_reranker().max_seq_tokens,
         crate::models::config_defaults::RERANK_MAX_SEQ_DEFAULT

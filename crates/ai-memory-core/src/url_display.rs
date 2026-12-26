@@ -88,18 +88,18 @@ fn unparseable(url: &str) -> String {
 /// from such an input is safe to show, so every renderer sends it to
 /// [`unparseable`], which echoes only a `://`-delimited RFC 3986 scheme
 /// token and otherwise the fixed [`NO_SCHEME`] placeholder.
-fn is_opaque(parsed: &reqwest::Url) -> bool {
+fn is_opaque(parsed: &url::Url) -> bool {
     parsed.cannot_be_a_base()
 }
 
 /// The rendering of an ambiguous-authority URL (#6096 #6101): its scheme and
 /// [`REDACTED_AUTHORITY`], nothing parsed from the authority.
-fn redacted_authority(parsed: &reqwest::Url) -> String {
+fn redacted_authority(parsed: &url::Url) -> String {
     format!("{}://{REDACTED_AUTHORITY}", parsed.scheme())
 }
 
 /// `scheme://host[:port]` of an already-parsed URL that is NOT ambiguous.
-fn origin_of(parsed: &reqwest::Url) -> String {
+fn origin_of(parsed: &url::Url) -> String {
     let host = parsed.host_str().unwrap_or(NO_HOST);
     match parsed.port() {
         Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
@@ -122,7 +122,7 @@ fn origin_of(parsed: &reqwest::Url) -> String {
 /// components are a faithful witness. It errs on the side of refusal: a
 /// literal `@` in a query value also trips it (percent-encode it as `%40`),
 /// the cost being a less specific line (ERRORS-01, fail closed).
-fn at_after_authority(parsed: &reqwest::Url) -> bool {
+fn at_after_authority(parsed: &url::Url) -> bool {
     parsed.path().contains('@')
         || parsed.query().is_some_and(|q| q.contains('@'))
         || parsed.fragment().is_some_and(|f| f.contains('@'))
@@ -140,7 +140,7 @@ fn at_after_authority(parsed: &reqwest::Url) -> bool {
 #[must_use]
 pub fn url_origin(url: &str) -> String {
     let trimmed = url.trim();
-    match reqwest::Url::parse(trimmed) {
+    match url::Url::parse(trimmed) {
         Ok(parsed) if is_opaque(&parsed) => unparseable(trimmed),
         Ok(parsed) if at_after_authority(&parsed) => redacted_authority(&parsed),
         Ok(parsed) => origin_of(&parsed),
@@ -164,7 +164,7 @@ pub fn url_origin(url: &str) -> String {
 #[must_use]
 pub fn url_origin_and_path(url: &str) -> String {
     let trimmed = url.trim();
-    match reqwest::Url::parse(trimmed) {
+    match url::Url::parse(trimmed) {
         Ok(parsed) if is_opaque(&parsed) => unparseable(trimmed),
         Ok(parsed) if at_after_authority(&parsed) => redacted_authority(&parsed),
         Ok(parsed) => {
@@ -220,7 +220,7 @@ impl DurableKeyRefusal {
 /// the sync cycle refuses them instead.
 #[must_use]
 pub fn durable_key_refusal(url: &str) -> Option<DurableKeyRefusal> {
-    match reqwest::Url::parse(url.trim()) {
+    match url::Url::parse(url.trim()) {
         Err(_) => Some(DurableKeyRefusal::Unparseable),
         Ok(parsed) if at_after_authority(&parsed) => Some(DurableKeyRefusal::AmbiguousAuthority),
         Ok(_) => None,
@@ -277,7 +277,7 @@ fn is_agent_id_form(scheme: &str, userinfo: &str, host: &str) -> bool {
 /// also one the floor refuses before any connection or DNS lookup.
 #[must_use]
 pub fn store_url_is_ambiguous(url: &str) -> bool {
-    reqwest::Url::parse(url.trim()).is_ok_and(|parsed| at_after_authority(&parsed))
+    url::Url::parse(url.trim()).is_ok_and(|parsed| at_after_authority(&parsed))
 }
 
 /// The text after a `sqlite://` prefix, matched case-insensitively (RFC 3986
@@ -364,7 +364,7 @@ pub fn store_url_display(url: &str) -> String {
     if let Some(rest) = strip_sqlite_scheme(trimmed) {
         return sqlite_store_display(rest);
     }
-    match reqwest::Url::parse(trimmed) {
+    match url::Url::parse(trimmed) {
         Ok(parsed) if is_opaque(&parsed) => unparseable(trimmed),
         Ok(parsed) if at_after_authority(&parsed) => redacted_authority(&parsed),
         Ok(parsed) => {
@@ -385,7 +385,7 @@ pub fn store_url_display(url: &str) -> String {
     }
 }
 
-/// The closed vocabulary a `reqwest::Error` collapses to at the ORIGIN of
+/// The closed vocabulary a transport error collapses to at the ORIGIN of
 /// every transport failure (#3710). Nothing here carries the request URL,
 /// the redirect target or the response body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -409,29 +409,6 @@ pub enum TransportFailure {
 }
 
 impl TransportFailure {
-    /// Classify a `reqwest::Error` without retaining it — the error's
-    /// `Display` and its `source` chain both carry the full request URL.
-    #[must_use]
-    pub fn classify(e: &reqwest::Error) -> Self {
-        if e.is_builder() {
-            Self::Builder
-        } else if e.is_timeout() {
-            Self::Timeout
-        } else if e.is_connect() {
-            Self::Connect
-        } else if let Some(status) = e.status() {
-            Self::Status(status.as_u16())
-        } else if e.is_redirect() {
-            Self::Redirect
-        } else if e.is_decode() {
-            Self::Decode
-        } else if e.is_body() {
-            Self::Body
-        } else {
-            Self::Request
-        }
-    }
-
     /// The stable token (`timeout`, `connect`, `http_503`, …) — the shape
     /// a DLQ `last_error` classifier or a metric label can match on.
     #[must_use]
@@ -453,15 +430,6 @@ impl fmt::Display for TransportFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.token())
     }
-}
-
-/// `"network: <class>"` — the ONE rendering of a `reqwest::Error` for a
-/// log line, an `anyhow` context or a stored record. Replaces
-/// `errors::msg::network(e)` wherever `e` is a `reqwest::Error`: that
-/// helper takes any `Display` and so would carry the URL.
-#[must_use]
-pub fn network_failure(e: &reqwest::Error) -> String {
-    crate::errors::msg::network(TransportFailure::classify(e))
 }
 
 #[cfg(test)]
@@ -759,37 +727,6 @@ mod tests {
         assert_eq!(TransportFailure::Timeout.to_string(), "timeout");
         assert_eq!(TransportFailure::Connect.to_string(), "connect");
         assert_eq!(TransportFailure::Builder.to_string(), "client_build");
-    }
-
-    #[test]
-    fn network_failure_never_carries_the_request_url_3710() {
-        // A closed loopback port: the error is a connect failure whose
-        // Display names the full request URL, credential included.
-        let client = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(2))
-            .build()
-            .expect("client");
-        let err = client
-            .get("http://alice:s3cr3t@127.0.0.1:9/hooktoken?token=qpw")
-            .send()
-            .expect_err("closed port refuses");
-        let raw = err.to_string();
-        assert!(
-            raw.contains("127.0.0.1:9"),
-            "precondition: reqwest Display names the URL: {raw}"
-        );
-        let rendered = network_failure(&err);
-        assert_clean(&rendered);
-        assert!(!rendered.contains("127.0.0.1"), "{rendered}");
-        assert!(rendered.starts_with("network: "), "{rendered}");
-        assert!(
-            matches!(
-                TransportFailure::classify(&err),
-                TransportFailure::Connect | TransportFailure::Request
-            ),
-            "{:?}",
-            TransportFailure::classify(&err)
-        );
     }
 
     // ---- #8741 credential-display class: the funnel corpus (#6101 #6107) ----

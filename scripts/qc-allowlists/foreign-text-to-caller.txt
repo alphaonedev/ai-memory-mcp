@@ -109,13 +109,13 @@ crates/ai-memory-http/src/admin/import.rs:import_memories:http-body:db=pending:#
 # is #3766's — the #3767 receiver boundary made it visible. One key holds one issue; it is held under
 # #3766 because that is the instance that survives #3761 (a #3761-keyed count of 0 on the #3761 tree
 # is what proves its fix; this key is not part of that count).
-crates/ai-memory-mcp/src/tools/namespace.rs:handle_namespace_set_standard_inner:mcp-error:db=pending:#3766
+crates/ai-memory-engine/src/tools/namespace.rs:handle_namespace_set_standard_inner:mcp-error:db=pending:#3766
 #   #3766  driver text `.to_string()`d at an MCP sink from a CRATE fn whose error is the driver's —
 #          `crate::checkpoints::insert` (declared rusqlite::Result) and `db::insert` (a storage anyhow
 #          chain) — hidden from the gate until #3767 bounded the receiver at a preceding block statement
 #          (proved over real stdio: `no such table: checkpoints`)                                    3 keys
-crates/ai-memory-mcp/src/tools/checkpoint.rs:handle_checkpoint_create:mcp-error:db=pending:#3766
-crates/ai-memory-mcp/src/tools/share.rs:handle_share:mcp-error:db=pending:#3766
+crates/ai-memory-engine/src/tools/checkpoint.rs:handle_checkpoint_create:mcp-error:db=pending:#3766
+crates/ai-memory-engine/src/tools/share.rs:handle_share:mcp-error:db=pending:#3766
 #   #3762  CLOSED by 229f6d8ee + its amend (re-cut on 1bc8d454f): the resolved skills export / import root
 #          no longer reaches a caller on either surface (the three MCP keys and the HTTP path key are
 #          gone). The HTTP body of skill_register_route now shows the db taint the path taint MASKED

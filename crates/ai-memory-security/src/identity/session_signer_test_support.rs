@@ -57,7 +57,6 @@ pub fn side_row_decision(
     super::side_row_decision(installed, agent_id, strict)
 }
 
-#[must_use]
 pub const fn require_attested(
     level: AttestLevel,
     site: SealSiteForTest,

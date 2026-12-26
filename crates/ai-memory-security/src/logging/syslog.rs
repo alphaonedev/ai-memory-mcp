@@ -187,9 +187,9 @@ pub(super) fn host_from_address(address: &str) -> String {
 /// [`crate::tls::rustls_pki_pem_iter_certs`] helper. No client-auth, and —
 /// critically — NO cert-verification-skip escape hatch.
 pub(super) fn build_tls_client_config(ca_file: &Path) -> Result<rustls::ClientConfig> {
-    // rustls 0.23 needs an explicit CryptoProvider; install ring (idempotent —
-    // mirrors src/tls.rs + daemon_runtime.rs).
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // rustls 0.23 needs an explicit CryptoProvider; install via the central
+    // PQC-agile provider helper (#10521, PQC-P1-3).
+    crate::tls::install_default_tls_crypto_provider();
     let ca_pem = std::fs::read(ca_file)
         .with_context(|| format!("reading syslog TLS CA file {}", ca_file.display()))?;
     let cert_ders = crate::tls::rustls_pki_pem_iter_certs(&ca_pem)?;

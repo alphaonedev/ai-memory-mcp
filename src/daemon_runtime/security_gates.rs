@@ -44,8 +44,47 @@ pub fn require_tls_enabled() -> bool {
 /// `--network=host` container / `socat` forward — the loopback host
 /// string the daemon sees does not reflect off-host reachability, so the
 /// string-match loopback guard alone cannot protect them.
+/// `#10830` (`STD5-P2-12`) — resolve `[verify].require_nonce` with `asi-hard`
+/// bridging: under `asi-hard`, an omitted `[verify]` section defaults to
+/// `true`, and an explicit `[verify].require_nonce = false` refuses boot.
+/// Under `standard`, preserves the legacy `false` default.
+///
+/// # Errors
+/// Returns an error naming `ASI_HARD_REFUSAL_PREFIX` when `asi_hard` is `true`
+/// and `[verify].require_nonce = false` is explicitly configured.
+pub fn resolve_verify_require_nonce(
+    app_config: &crate::config::AppConfig,
+    asi_hard: bool,
+) -> anyhow::Result<bool> {
+    if asi_hard {
+        if app_config.verify.as_ref().is_some_and(|v| !v.require_nonce) {
+            anyhow::bail!(
+                "{}: [verify].require_nonce = false is refused under asi-hard; \
+                 set [verify].require_nonce = true or omit [verify]",
+                crate::security_profile::ASI_HARD_REFUSAL_PREFIX,
+            );
+        }
+        Ok(true)
+    } else {
+        Ok(app_config.verify.as_ref().is_some_and(|v| v.require_nonce))
+    }
+}
+
 pub(super) fn require_api_key_strict() -> bool {
-    require_api_key_strict_value(std::env::var("AI_MEMORY_REQUIRE_API_KEY").ok().as_deref())
+    if let Some(strict) = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        p.effective_env(crate::config::ENV_REQUIRE_API_KEY)
+            .is_some_and(crate::security_profile::is_truthy)
+    }) {
+        return strict;
+    }
+    if crate::security_profile::is_asi_hard() {
+        return true;
+    }
+    require_api_key_strict_value(
+        std::env::var(crate::config::ENV_REQUIRE_API_KEY)
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// #2032 M2 → #3705 — decide whether a bind may proceed. Since the

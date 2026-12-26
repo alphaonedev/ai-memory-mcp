@@ -47,34 +47,9 @@ CREATE TABLE IF NOT EXISTS fleet_control_ledger (
 CREATE INDEX IF NOT EXISTS idx_fleet_control_ledger_outbound
     ON fleet_control_ledger (entry_kind, direction, issued_at);";
 
-#[cfg(feature = "sal-postgres")]
-const PG_DDL_TABLE: &str = "\
-CREATE TABLE IF NOT EXISTS fleet_control_ledger (
-    entry_kind     TEXT NOT NULL,
-    entry_id       TEXT NOT NULL,
-    direction      TEXT NOT NULL,
-    issued_at      TEXT NOT NULL,
-    root_namespace TEXT,
-    envelope_json  TEXT NOT NULL,
-    recorded_at    TEXT NOT NULL,
-    PRIMARY KEY (entry_kind, entry_id, direction)
-)";
-
-#[cfg(feature = "sal-postgres")]
-const PG_DDL_INDEX: &str = "\
-CREATE INDEX IF NOT EXISTS idx_fleet_control_ledger_outbound
-    ON fleet_control_ledger (entry_kind, direction, issued_at)";
-
 fn is_sqlite_missing_table(err: &rusqlite::Error) -> bool {
     err.to_string()
         .contains(crate::models::field_names::SQLITE_NO_SUCH_TABLE)
-}
-
-#[cfg(feature = "sal-postgres")]
-fn is_pg_undefined_table(err: &sqlx::Error) -> bool {
-    err.as_database_error()
-        .and_then(|db| db.code())
-        .is_some_and(|code| code == "42P01")
 }
 
 fn catchup_cutoff_rfc3339() -> String {
@@ -419,399 +394,113 @@ pub fn recent_fleet_record_stops_sqlite(
 }
 
 // ---------------------------------------------------------------------------
-// PostgreSQL `fleet_control_ledger` helpers (`--features sal-postgres`)
+// SAL `fleet_control_ledger` helpers (`--features sal`) — zero downcasting
 // ---------------------------------------------------------------------------
 
-/// Ensure the `fleet_control_ledger` table exists on PostgreSQL.
+/// Record an outbound [`SignedRewindIntent`] through the SAL [`MemoryStore`].
 ///
 /// # Errors
 ///
-/// Returns an error if PostgreSQL DDL execution fails.
-#[cfg(feature = "sal-postgres")]
-pub async fn ensure_fleet_control_ledger_pg(pool: &sqlx::PgPool) -> Result<()> {
-    sqlx::query(PG_DDL_TABLE)
-        .execute(pool)
-        .await
-        .context("ensure postgres fleet_control_ledger table")?;
-    sqlx::query(PG_DDL_INDEX)
-        .execute(pool)
-        .await
-        .context("ensure postgres fleet_control_ledger index")?;
-    Ok(())
-}
-
-/// Acquire a transaction-scoped PostgreSQL advisory lock
-/// (`pg_advisory_xact_lock`) keyed on `(entry_kind, entry_id)` to serialize
-/// concurrent check-actuate-claim deliveries (`#10830` `SEC-P0-1`).
-///
-/// Cancel-safe: if the request is disconnected, aborted, or panicked before
-/// [`release_pg_control_lock`] runs, `sqlx::Transaction::drop` automatically
-/// rolls back the transaction and releases the lock before the connection is
-/// returned to the pool.
-///
-/// # Errors
-///
-/// Returns an error if starting the transaction or acquiring the advisory lock
-/// fails.
-#[cfg(feature = "sal-postgres")]
-pub async fn acquire_pg_control_lock(
-    pool: &sqlx::PgPool,
-    entry_kind: &str,
-    entry_id: &str,
-) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
-    let mut tx = pool
-        .begin()
-        .await
-        .context("begin pg transaction for fleet control advisory lock")?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
-        .bind(entry_kind)
-        .bind(entry_id)
-        .execute(&mut *tx)
-        .await
-        .context("acquire pg_advisory_xact_lock for fleet control")?;
-    Ok(tx)
-}
-
-/// Explicitly release a transaction-scoped PostgreSQL advisory lock previously
-/// acquired by [`acquire_pg_control_lock`].
-#[cfg(feature = "sal-postgres")]
-pub async fn release_pg_control_lock(tx: sqlx::Transaction<'static, sqlx::Postgres>) {
-    if let Err(e) = tx.rollback().await {
-        tracing::warn!(
-            error = %e,
-            "fleet_control_ledger: pg_advisory_xact_lock rollback failed"
-        );
-    }
-}
-
-/// Return `true` if `(entry_kind, entry_id)` was already durably applied on
-/// PostgreSQL. Pure `SELECT` with zero DDL on the hot path.
-///
-/// # Errors
-///
-/// Returns an error if PostgreSQL fails for a reason other than a missing
-/// ledger table (`42P01`).
-#[cfg(feature = "sal-postgres")]
-pub async fn is_control_applied_pg(
-    pool: &sqlx::PgPool,
-    entry_kind: &str,
-    entry_id: &str,
-) -> Result<bool> {
-    let res: std::result::Result<Option<(i32,)>, sqlx::Error> = sqlx::query_as(
-        "SELECT 1 FROM fleet_control_ledger \
-         WHERE entry_kind = $1 AND entry_id = $2 AND direction = $3",
-    )
-    .bind(entry_kind)
-    .bind(entry_id)
-    .bind(CONTROL_DIR_APPLIED)
-    .fetch_optional(pool)
-    .await;
-    match res {
-        Ok(row) => Ok(row.is_some()),
-        Err(ref e) if is_pg_undefined_table(e) => Ok(false),
-        Err(e) => Err(e).context("query postgres fleet_control_ledger applied"),
-    }
-}
-
-#[cfg(feature = "sal-postgres")]
-async fn insert_applied_pg_once(
-    pool: &sqlx::PgPool,
-    entry_kind: &str,
-    entry_id: &str,
-    issued_at: &str,
-    root_namespace: Option<&str>,
-    envelope_json: &str,
-    now: &str,
-) -> std::result::Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO fleet_control_ledger \
-         (entry_kind, entry_id, direction, issued_at, root_namespace, envelope_json, recorded_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7) \
-         ON CONFLICT (entry_kind, entry_id, direction) DO NOTHING",
-    )
-    .bind(entry_kind)
-    .bind(entry_id)
-    .bind(CONTROL_DIR_APPLIED)
-    .bind(issued_at)
-    .bind(root_namespace)
-    .bind(envelope_json)
-    .bind(now)
-    .execute(pool)
-    .await
-}
-
-/// Durably record `(entry_kind, entry_id)` as applied on PostgreSQL **after**
-/// successful actuation. Lazily creates the table ONLY if missing (`42P01`).
-///
-/// # Errors
-///
-/// Returns an error if the insert fails.
-#[cfg(feature = "sal-postgres")]
-pub async fn record_applied_control_pg(
-    pool: &sqlx::PgPool,
-    entry_kind: &str,
-    entry_id: &str,
-    issued_at: &str,
-    root_namespace: Option<&str>,
-    envelope_json: &str,
-) -> Result<bool> {
-    let now = chrono::Utc::now().to_rfc3339();
-    let res = match insert_applied_pg_once(
-        pool,
-        entry_kind,
-        entry_id,
-        issued_at,
-        root_namespace,
-        envelope_json,
-        &now,
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(ref e) if is_pg_undefined_table(e) => {
-            ensure_fleet_control_ledger_pg(pool).await?;
-            insert_applied_pg_once(
-                pool,
-                entry_kind,
-                entry_id,
-                issued_at,
-                root_namespace,
-                envelope_json,
-                &now,
-            )
-            .await
-            .context("insert postgres fleet_control_ledger applied")?
-        }
-        Err(e) => return Err(e).context("insert postgres fleet_control_ledger applied"),
-    };
-    Ok(res.rows_affected() == 1)
-}
-
-#[cfg(feature = "sal-postgres")]
-async fn insert_outbound_pg_once(
-    pool: &sqlx::PgPool,
-    entry_kind: &str,
-    entry_id: &str,
-    issued_at: &str,
-    root_namespace: Option<&str>,
-    envelope_json: &str,
-    now: &str,
-) -> std::result::Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO fleet_control_ledger \
-         (entry_kind, entry_id, direction, issued_at, root_namespace, envelope_json, recorded_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7) \
-         ON CONFLICT (entry_kind, entry_id, direction) DO NOTHING",
-    )
-    .bind(entry_kind)
-    .bind(entry_id)
-    .bind(CONTROL_DIR_OUTBOUND)
-    .bind(issued_at)
-    .bind(root_namespace)
-    .bind(envelope_json)
-    .bind(now)
-    .execute(pool)
-    .await
-}
-
-#[cfg(feature = "sal-postgres")]
-async fn record_outbound_pg(
-    pool: &sqlx::PgPool,
-    entry_kind: &str,
-    entry_id: &str,
-    issued_at: &str,
-    root_namespace: Option<&str>,
-    envelope_json: &str,
-) -> Result<()> {
-    let now = chrono::Utc::now().to_rfc3339();
-    match insert_outbound_pg_once(
-        pool,
-        entry_kind,
-        entry_id,
-        issued_at,
-        root_namespace,
-        envelope_json,
-        &now,
-    )
-    .await
-    {
-        Ok(_) => {}
-        Err(ref e) if is_pg_undefined_table(e) => {
-            ensure_fleet_control_ledger_pg(pool).await?;
-            insert_outbound_pg_once(
-                pool,
-                entry_kind,
-                entry_id,
-                issued_at,
-                root_namespace,
-                envelope_json,
-                &now,
-            )
-            .await
-            .context("insert postgres fleet_control_ledger outbound")?;
-        }
-        Err(e) => return Err(e).context("insert postgres fleet_control_ledger outbound"),
-    }
-    let cutoff = catchup_cutoff_rfc3339();
-    let cap = i64::try_from(MAX_CONTROL_LOG_ENTRIES).unwrap_or(256);
-    sqlx::query(
-        "DELETE FROM fleet_control_ledger \
-         WHERE entry_kind = $1 AND direction = $2 \
-           AND (issued_at < $3 OR entry_id NOT IN ( \
-             SELECT entry_id FROM fleet_control_ledger \
-             WHERE entry_kind = $1 AND direction = $2 \
-             ORDER BY issued_at DESC, entry_id DESC \
-             LIMIT $4 \
-           ))",
-    )
-    .bind(entry_kind)
-    .bind(CONTROL_DIR_OUTBOUND)
-    .bind(cutoff)
-    .bind(cap)
-    .execute(pool)
-    .await
-    .context("prune postgres fleet_control_ledger outbound")?;
-    Ok(())
-}
-
-/// Durably record an outbound [`SignedRewindIntent`] on PostgreSQL.
-///
-/// # Errors
-///
-/// Returns an error if serialization or persistence fails.
-#[cfg(feature = "sal-postgres")]
-pub async fn record_outbound_rewind_intent_pg(
-    pool: &sqlx::PgPool,
+/// Returns an error if serialization or store persistence fails.
+#[cfg(feature = "sal")]
+pub async fn record_outbound_rewind_intent_store(
+    store: &dyn crate::store::MemoryStore,
     intent: &SignedRewindIntent,
     root_namespace: Option<&str>,
 ) -> Result<()> {
-    let json = serde_json::to_string(intent).context("serialize SignedRewindIntent")?;
-    record_outbound_pg(
-        pool,
-        CONTROL_KIND_REWIND_INTENT,
-        &intent.intent_id,
-        &intent.issued_at,
-        root_namespace,
-        &json,
-    )
-    .await
+    let json = serde_json::to_string(intent).context("serialize rewind intent")?;
+    let cutoff = catchup_cutoff_rfc3339();
+    store
+        .fleet_control_record_outbound(
+            CONTROL_KIND_REWIND_INTENT,
+            &intent.intent_id,
+            &intent.issued_at,
+            root_namespace,
+            &json,
+            &cutoff,
+            MAX_CONTROL_LOG_ENTRIES,
+        )
+        .await
+        .map_err(anyhow::Error::from)
+        .context("fleet_control_ledger(sal): record outbound intent")
 }
 
-/// Durably record an outbound [`SignedFleetRecordStop`] on PostgreSQL.
+/// Record an outbound [`SignedFleetRecordStop`] through the SAL [`MemoryStore`].
 ///
 /// # Errors
 ///
-/// Returns an error if serialization or persistence fails.
-#[cfg(feature = "sal-postgres")]
-pub async fn record_outbound_fleet_record_stop_pg(
-    pool: &sqlx::PgPool,
+/// Returns an error if serialization or store persistence fails.
+#[cfg(feature = "sal")]
+pub async fn record_outbound_fleet_record_stop_store(
+    store: &dyn crate::store::MemoryStore,
     stop: &SignedFleetRecordStop,
 ) -> Result<()> {
-    let json = serde_json::to_string(stop).context("serialize SignedFleetRecordStop")?;
-    record_outbound_pg(
-        pool,
-        CONTROL_KIND_FLEET_RECORD_STOP,
-        &stop.stop_id,
-        &stop.issued_at,
-        None,
-        &json,
-    )
-    .await
+    let json = serde_json::to_string(stop).context("serialize fleet record stop")?;
+    let cutoff = catchup_cutoff_rfc3339();
+    store
+        .fleet_control_record_outbound(
+            CONTROL_KIND_FLEET_RECORD_STOP,
+            &stop.stop_id,
+            &stop.issued_at,
+            None,
+            &json,
+            &cutoff,
+            MAX_CONTROL_LOG_ENTRIES,
+        )
+        .await
+        .map_err(anyhow::Error::from)
+        .context("fleet_control_ledger(sal): record outbound stop")
 }
 
-/// Read recent outbound [`SignedRewindIntent`] rows from PostgreSQL within the
-/// 24h catch-up window (pure read, zero DDL).
-#[cfg(feature = "sal-postgres")]
-pub async fn recent_rewind_intents_pg(
-    pool: &sqlx::PgPool,
+/// Read recent outbound [`SignedRewindIntent`] rows through the SAL [`MemoryStore`].
+#[cfg(feature = "sal")]
+pub async fn recent_rewind_intents_store(
+    store: &dyn crate::store::MemoryStore,
     since: Option<&str>,
 ) -> Vec<(SignedRewindIntent, Option<String>)> {
     let cutoff = catchup_cutoff_rfc3339();
-    let res: std::result::Result<Vec<(String, Option<String>)>, sqlx::Error> =
-        match since.filter(|s| !s.is_empty()) {
-            Some(ts) => {
-                sqlx::query_as(
-                    "SELECT envelope_json, root_namespace FROM fleet_control_ledger \
-                     WHERE entry_kind = $1 AND direction = $2 AND issued_at >= $3 AND issued_at > $4 \
-                     ORDER BY issued_at ASC",
-                )
-                .bind(CONTROL_KIND_REWIND_INTENT)
-                .bind(CONTROL_DIR_OUTBOUND)
-                .bind(&cutoff)
-                .bind(ts)
-                .fetch_all(pool)
-                .await
-            }
-            None => {
-                sqlx::query_as(
-                    "SELECT envelope_json, root_namespace FROM fleet_control_ledger \
-                     WHERE entry_kind = $1 AND direction = $2 AND issued_at >= $3 \
-                     ORDER BY issued_at ASC",
-                )
-                .bind(CONTROL_KIND_REWIND_INTENT)
-                .bind(CONTROL_DIR_OUTBOUND)
-                .bind(&cutoff)
-                .fetch_all(pool)
-                .await
-            }
-        };
-    match res {
+    match store
+        .fleet_control_recent_outbound(
+            CONTROL_KIND_REWIND_INTENT,
+            since,
+            &cutoff,
+            MAX_CONTROL_LOG_ENTRIES,
+        )
+        .await
+    {
         Ok(rows) => rows
             .into_iter()
             .filter_map(|(raw, ns)| serde_json::from_str(&raw).ok().map(|i| (i, ns)))
             .collect(),
-        Err(ref e) if is_pg_undefined_table(e) => Vec::new(),
         Err(e) => {
-            tracing::warn!(error = %e, "fleet_control_ledger(pg): query recent_rewind_intents failed");
+            tracing::warn!(error = %e, "fleet_control_ledger(sal): query recent_rewind_intents failed");
             Vec::new()
         }
     }
 }
 
-/// Read recent outbound [`SignedFleetRecordStop`] rows from PostgreSQL within
-/// the 24h catch-up window (pure read, zero DDL).
-#[cfg(feature = "sal-postgres")]
-pub async fn recent_fleet_record_stops_pg(
-    pool: &sqlx::PgPool,
+/// Read recent outbound [`SignedFleetRecordStop`] rows through the SAL [`MemoryStore`].
+#[cfg(feature = "sal")]
+pub async fn recent_fleet_record_stops_store(
+    store: &dyn crate::store::MemoryStore,
     since: Option<&str>,
 ) -> Vec<SignedFleetRecordStop> {
     let cutoff = catchup_cutoff_rfc3339();
-    let res: std::result::Result<Vec<(String,)>, sqlx::Error> =
-        match since.filter(|s| !s.is_empty()) {
-            Some(ts) => {
-                sqlx::query_as(
-                    "SELECT envelope_json FROM fleet_control_ledger \
-                     WHERE entry_kind = $1 AND direction = $2 AND issued_at >= $3 AND issued_at > $4 \
-                     ORDER BY issued_at ASC",
-                )
-                .bind(CONTROL_KIND_FLEET_RECORD_STOP)
-                .bind(CONTROL_DIR_OUTBOUND)
-                .bind(&cutoff)
-                .bind(ts)
-                .fetch_all(pool)
-                .await
-            }
-            None => {
-                sqlx::query_as(
-                    "SELECT envelope_json FROM fleet_control_ledger \
-                     WHERE entry_kind = $1 AND direction = $2 AND issued_at >= $3 \
-                     ORDER BY issued_at ASC",
-                )
-                .bind(CONTROL_KIND_FLEET_RECORD_STOP)
-                .bind(CONTROL_DIR_OUTBOUND)
-                .bind(&cutoff)
-                .fetch_all(pool)
-                .await
-            }
-        };
-    match res {
+    match store
+        .fleet_control_recent_outbound(
+            CONTROL_KIND_FLEET_RECORD_STOP,
+            since,
+            &cutoff,
+            MAX_CONTROL_LOG_ENTRIES,
+        )
+        .await
+    {
         Ok(rows) => rows
             .into_iter()
-            .filter_map(|(raw,)| serde_json::from_str(&raw).ok())
+            .filter_map(|(raw, _)| serde_json::from_str(&raw).ok())
             .collect(),
-        Err(ref e) if is_pg_undefined_table(e) => Vec::new(),
         Err(e) => {
-            tracing::warn!(error = %e, "fleet_control_ledger(pg): query recent_fleet_record_stops failed");
+            tracing::warn!(error = %e, "fleet_control_ledger(sal): query recent_fleet_record_stops failed");
             Vec::new()
         }
     }
@@ -1036,7 +725,7 @@ pub fn apply_pulled_fleet_control_sqlite(
 }
 
 /// Apply verified pulled `fleet_record_stops` matching `action_filter` through
-/// a SAL `MemoryStore` with Postgres advisory-lock serialization (`#10830`).
+/// a SAL `MemoryStore` with backend-provided advisory-lock serialization (`#10830`).
 #[cfg(feature = "sal")]
 pub async fn apply_pulled_fleet_stops_store(
     store: &dyn crate::store::MemoryStore,
@@ -1048,14 +737,6 @@ pub async fn apply_pulled_fleet_stops_store(
     if stops.is_empty() {
         return 0;
     }
-    #[cfg(feature = "sal-postgres")]
-    let pg_pool = store
-        .as_any()
-        .downcast_ref::<crate::store::postgres::PostgresStore>()
-        .map(|pg| pg.pool().clone());
-    #[cfg(not(feature = "sal-postgres"))]
-    let pg_pool: Option<()> = None;
-
     let mut stops_applied = 0usize;
     for stop in stops {
         if action_filter.is_some_and(|want| stop.action != want) {
@@ -1066,50 +747,41 @@ pub async fn apply_pulled_fleet_stops_store(
             tracing::warn!(stop_id = %stop.stop_id, peer_id = %peer_id, error = %e, "{M_PS_REJ}");
             continue;
         }
-        #[cfg(feature = "sal-postgres")]
-        let pg_lock = if let Some(ref pool) = pg_pool {
-            match acquire_pg_control_lock(pool, CONTROL_KIND_FLEET_RECORD_STOP, &stop.stop_id).await
-            {
-                Ok(c) => Some(c),
-                Err(e) => {
-                    tracing::warn!(stop_id = %stop.stop_id, error = %e, "catchup (SAL): failed to acquire pg advisory lock for stop");
-                    continue;
-                }
+        let ctrl_lock = match store
+            .fleet_control_acquire_lock(CONTROL_KIND_FLEET_RECORD_STOP, &stop.stop_id)
+            .await
+        {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!(stop_id = %stop.stop_id, error = %e, "catchup (SAL): failed to acquire control lock for stop");
+                continue;
             }
-        } else {
-            None
         };
 
-        let check_res = {
-            #[cfg(feature = "sal-postgres")]
-            if let Some(ref pool) = pg_pool {
-                is_control_applied_pg(pool, CONTROL_KIND_FLEET_RECORD_STOP, &stop.stop_id).await
-            } else {
+        let check_res = match store
+            .fleet_control_is_applied(CONTROL_KIND_FLEET_RECORD_STOP, &stop.stop_id)
+            .await
+        {
+            Ok(v) => Ok(v),
+            Err(crate::store::StoreError::UnsupportedCapability { .. }) => {
                 let lock = db.lock().await;
                 is_control_applied_sqlite(&lock.0, CONTROL_KIND_FLEET_RECORD_STOP, &stop.stop_id)
             }
-            #[cfg(not(feature = "sal-postgres"))]
-            {
-                let _ = &pg_pool;
-                let lock = db.lock().await;
-                is_control_applied_sqlite(&lock.0, CONTROL_KIND_FLEET_RECORD_STOP, &stop.stop_id)
-            }
+            Err(e) => Err(anyhow::anyhow!(e)),
         };
         let already_applied = match check_res {
             Ok(v) => v,
             Err(e) => {
                 tracing::warn!(stop_id = %stop.stop_id, error = %e, "catchup (SAL): fleet_control_ledger check failed for stop");
-                #[cfg(feature = "sal-postgres")]
-                if let Some(tx) = pg_lock {
-                    release_pg_control_lock(tx).await;
+                if let Some(tx) = ctrl_lock {
+                    tx.release().await;
                 }
                 continue;
             }
         };
         if already_applied {
-            #[cfg(feature = "sal-postgres")]
-            if let Some(tx) = pg_lock {
-                release_pg_control_lock(tx).await;
+            if let Some(tx) = ctrl_lock {
+                tx.release().await;
             }
             continue;
         }
@@ -1130,10 +802,8 @@ pub async fn apply_pulled_fleet_stops_store(
             Ok(_) => {
                 match serde_json::to_string(stop) {
                     Ok(json) => {
-                        #[cfg(feature = "sal-postgres")]
-                        if let Some(ref pool) = pg_pool {
-                            if let Err(e) = record_applied_control_pg(
-                                pool,
+                        match store
+                            .fleet_control_record_applied(
                                 CONTROL_KIND_FLEET_RECORD_STOP,
                                 &stop.stop_id,
                                 &stop.issued_at,
@@ -1141,45 +811,42 @@ pub async fn apply_pulled_fleet_stops_store(
                                 &json,
                             )
                             .await
-                            {
-                                tracing::warn!(stop_id = %stop.stop_id, error = %e, "catchup (SAL): failed to persist applied stop claim on pg");
+                        {
+                            Ok(_) => {}
+                            Err(crate::store::StoreError::UnsupportedCapability { .. }) => {
+                                let lock = db.lock().await;
+                                if let Err(e) = record_applied_control_sqlite(
+                                    &lock.0,
+                                    CONTROL_KIND_FLEET_RECORD_STOP,
+                                    &stop.stop_id,
+                                    &stop.issued_at,
+                                    None,
+                                    &json,
+                                ) {
+                                    tracing::warn!(stop_id = %stop.stop_id, error = %e, "catchup (SAL): failed to persist applied stop claim on sqlite");
+                                }
                             }
-                            if let Err(e) = record_outbound_fleet_record_stop_pg(pool, stop).await {
-                                tracing::warn!(stop_id = %stop.stop_id, error = %e, "catchup (SAL): failed to record outbound stop on pg");
-                            }
-                        } else {
-                            let lock = db.lock().await;
-                            if let Err(e) = record_applied_control_sqlite(
-                                &lock.0,
-                                CONTROL_KIND_FLEET_RECORD_STOP,
-                                &stop.stop_id,
-                                &stop.issued_at,
-                                None,
-                                &json,
-                            ) {
-                                tracing::warn!(stop_id = %stop.stop_id, error = %e, "catchup (SAL): failed to persist applied stop claim on sqlite");
-                            }
-                            if let Err(e) = record_outbound_fleet_record_stop_sqlite(&lock.0, stop)
-                            {
-                                tracing::warn!(stop_id = %stop.stop_id, error = %e, "catchup (SAL): failed to record outbound stop on sqlite");
+                            Err(e) => {
+                                tracing::warn!(stop_id = %stop.stop_id, error = %e, "catchup (SAL): failed to persist applied stop claim");
                             }
                         }
-                        #[cfg(not(feature = "sal-postgres"))]
-                        {
-                            let lock = db.lock().await;
-                            if let Err(e) = record_applied_control_sqlite(
-                                &lock.0,
-                                CONTROL_KIND_FLEET_RECORD_STOP,
-                                &stop.stop_id,
-                                &stop.issued_at,
-                                None,
-                                &json,
-                            ) {
-                                tracing::warn!(stop_id = %stop.stop_id, error = %e, "catchup (SAL): failed to persist applied stop claim on sqlite");
-                            }
-                            if let Err(e) = record_outbound_fleet_record_stop_sqlite(&lock.0, stop)
+                        match record_outbound_fleet_record_stop_store(store, stop).await {
+                            Ok(()) => {}
+                            Err(e)
+                                if matches!(
+                                    e.downcast_ref::<crate::store::StoreError>(),
+                                    Some(crate::store::StoreError::UnsupportedCapability { .. })
+                                ) =>
                             {
-                                tracing::warn!(stop_id = %stop.stop_id, error = %e, "catchup (SAL): failed to record outbound stop on sqlite");
+                                let lock = db.lock().await;
+                                if let Err(sq_err) =
+                                    record_outbound_fleet_record_stop_sqlite(&lock.0, stop)
+                                {
+                                    tracing::warn!(stop_id = %stop.stop_id, error = %sq_err, "catchup (SAL): failed to record outbound stop on sqlite");
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!(stop_id = %stop.stop_id, error = %e, "catchup (SAL): failed to record outbound stop on SAL store");
                             }
                         }
                     }
@@ -1194,16 +861,15 @@ pub async fn apply_pulled_fleet_stops_store(
                 tracing::warn!(stop_id = %stop.stop_id, error = %e, "{M_PS_ACT}");
             }
         }
-        #[cfg(feature = "sal-postgres")]
-        if let Some(tx) = pg_lock {
-            release_pg_control_lock(tx).await;
+        if let Some(tx) = ctrl_lock {
+            tx.release().await;
         }
     }
     stops_applied
 }
 
 /// Apply verified pulled `rewind_intents` through a SAL `MemoryStore` using
-/// the caller's existing allowlisted `probe_ctx` (C8) and Postgres advisory
+/// the caller's existing allowlisted `probe_ctx` (C8) and backend advisory
 /// lock serialization (`#10830` `SEC-P0-1`).
 #[cfg(feature = "sal")]
 pub async fn apply_pulled_rewind_intents_store(
@@ -1218,14 +884,6 @@ pub async fn apply_pulled_rewind_intents_store(
     if intents.is_empty() {
         return 0;
     }
-    #[cfg(feature = "sal-postgres")]
-    let pg_pool = store
-        .as_any()
-        .downcast_ref::<crate::store::postgres::PostgresStore>()
-        .map(|pg| pg.pool().clone());
-    #[cfg(not(feature = "sal-postgres"))]
-    let pg_pool: Option<()> = None;
-
     let by_id_needs_stored =
         crate::receive_auth::peer_declares_namespace_scope(Some(peer_id), attest_cfg);
     let mut intents_applied = 0usize;
@@ -1235,59 +893,49 @@ pub async fn apply_pulled_rewind_intents_store(
             tracing::warn!(intent_id = %intent.intent_id, peer_id = %peer_id, error = %e, "{M_PI_REJ}");
             continue;
         }
-        #[cfg(feature = "sal-postgres")]
-        let pg_lock = if let Some(ref pool) = pg_pool {
-            match acquire_pg_control_lock(pool, CONTROL_KIND_REWIND_INTENT, &intent.intent_id).await
-            {
-                Ok(c) => Some(c),
-                Err(e) => {
-                    tracing::warn!(intent_id = %intent.intent_id, error = %e, "catchup (SAL): failed to acquire pg advisory lock for intent");
-                    continue;
-                }
+        let ctrl_lock = match store
+            .fleet_control_acquire_lock(CONTROL_KIND_REWIND_INTENT, &intent.intent_id)
+            .await
+        {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!(intent_id = %intent.intent_id, error = %e, "catchup (SAL): failed to acquire control lock for intent");
+                continue;
             }
-        } else {
-            None
         };
 
-        let check_res = {
-            #[cfg(feature = "sal-postgres")]
-            if let Some(ref pool) = pg_pool {
-                is_control_applied_pg(pool, CONTROL_KIND_REWIND_INTENT, &intent.intent_id).await
-            } else {
+        let check_res = match store
+            .fleet_control_is_applied(CONTROL_KIND_REWIND_INTENT, &intent.intent_id)
+            .await
+        {
+            Ok(v) => Ok(v),
+            Err(crate::store::StoreError::UnsupportedCapability { .. }) => {
                 let lock = db.lock().await;
                 is_control_applied_sqlite(&lock.0, CONTROL_KIND_REWIND_INTENT, &intent.intent_id)
             }
-            #[cfg(not(feature = "sal-postgres"))]
-            {
-                let _ = &pg_pool;
-                let lock = db.lock().await;
-                is_control_applied_sqlite(&lock.0, CONTROL_KIND_REWIND_INTENT, &intent.intent_id)
-            }
+            Err(e) => Err(anyhow::anyhow!(e)),
         };
         let already_applied = match check_res {
             Ok(v) => v,
             Err(e) => {
                 tracing::warn!(intent_id = %intent.intent_id, error = %e, "catchup (SAL): fleet_control_ledger check failed for intent");
-                #[cfg(feature = "sal-postgres")]
-                if let Some(tx) = pg_lock {
-                    release_pg_control_lock(tx).await;
+                if let Some(tx) = ctrl_lock {
+                    tx.release().await;
                 }
                 continue;
             }
         };
         if already_applied {
-            #[cfg(feature = "sal-postgres")]
-            if let Some(tx) = pg_lock {
-                release_pg_control_lock(tx).await;
+            if let Some(tx) = ctrl_lock {
+                tx.release().await;
             }
             continue;
         }
         let stored_ns = match store.namespace_by_id(probe_ctx, &intent.root_id).await {
             Ok(Some(ns)) => ns,
             Ok(None) => {
-                #[cfg(feature = "sal-postgres")]
-                if let Some(tx) = pg_lock {
-                    release_pg_control_lock(tx).await;
+                if let Some(tx) = ctrl_lock {
+                    tx.release().await;
                 }
                 continue;
             }
@@ -1295,9 +943,8 @@ pub async fn apply_pulled_rewind_intents_store(
                 const M_PI_NS: &str =
                     "catchup (SAL): root namespace lookup failed for pulled intent";
                 tracing::warn!(intent_id = %intent.intent_id, root_id = %intent.root_id, error = %e, "{M_PI_NS}");
-                #[cfg(feature = "sal-postgres")]
-                if let Some(tx) = pg_lock {
-                    release_pg_control_lock(tx).await;
+                if let Some(tx) = ctrl_lock {
+                    tx.release().await;
                 }
                 continue;
             }
@@ -1310,9 +957,8 @@ pub async fn apply_pulled_rewind_intents_store(
             Some(peer_id),
             require_push_ns_scope,
         ) {
-            #[cfg(feature = "sal-postgres")]
-            if let Some(tx) = pg_lock {
-                release_pg_control_lock(tx).await;
+            if let Some(tx) = ctrl_lock {
+                tx.release().await;
             }
             continue;
         }
@@ -1328,10 +974,8 @@ pub async fn apply_pulled_rewind_intents_store(
             Ok(_) => {
                 match serde_json::to_string(intent) {
                     Ok(json) => {
-                        #[cfg(feature = "sal-postgres")]
-                        if let Some(ref pool) = pg_pool {
-                            if let Err(e) = record_applied_control_pg(
-                                pool,
+                        match store
+                            .fleet_control_record_applied(
                                 CONTROL_KIND_REWIND_INTENT,
                                 &intent.intent_id,
                                 &intent.issued_at,
@@ -1339,54 +983,46 @@ pub async fn apply_pulled_rewind_intents_store(
                                 &json,
                             )
                             .await
-                            {
-                                tracing::warn!(intent_id = %intent.intent_id, error = %e, "catchup (SAL): failed to persist applied intent claim on pg");
+                        {
+                            Ok(_) => {}
+                            Err(crate::store::StoreError::UnsupportedCapability { .. }) => {
+                                let lock = db.lock().await;
+                                if let Err(e) = record_applied_control_sqlite(
+                                    &lock.0,
+                                    CONTROL_KIND_REWIND_INTENT,
+                                    &intent.intent_id,
+                                    &intent.issued_at,
+                                    Some(&stored_ns),
+                                    &json,
+                                ) {
+                                    tracing::warn!(intent_id = %intent.intent_id, error = %e, "catchup (SAL): failed to persist applied intent claim on sqlite");
+                                }
                             }
-                            if let Err(e) =
-                                record_outbound_rewind_intent_pg(pool, intent, Some(&stored_ns))
-                                    .await
-                            {
-                                tracing::warn!(intent_id = %intent.intent_id, error = %e, "catchup (SAL): failed to record outbound intent on pg");
-                            }
-                        } else {
-                            let lock = db.lock().await;
-                            if let Err(e) = record_applied_control_sqlite(
-                                &lock.0,
-                                CONTROL_KIND_REWIND_INTENT,
-                                &intent.intent_id,
-                                &intent.issued_at,
-                                Some(&stored_ns),
-                                &json,
-                            ) {
-                                tracing::warn!(intent_id = %intent.intent_id, error = %e, "catchup (SAL): failed to persist applied intent claim on sqlite");
-                            }
-                            if let Err(e) = record_outbound_rewind_intent_sqlite(
-                                &lock.0,
-                                intent,
-                                Some(&stored_ns),
-                            ) {
-                                tracing::warn!(intent_id = %intent.intent_id, error = %e, "catchup (SAL): failed to record outbound intent on sqlite");
+                            Err(e) => {
+                                tracing::warn!(intent_id = %intent.intent_id, error = %e, "catchup (SAL): failed to persist applied intent claim");
                             }
                         }
-                        #[cfg(not(feature = "sal-postgres"))]
+                        match record_outbound_rewind_intent_store(store, intent, Some(&stored_ns))
+                            .await
                         {
-                            let lock = db.lock().await;
-                            if let Err(e) = record_applied_control_sqlite(
-                                &lock.0,
-                                CONTROL_KIND_REWIND_INTENT,
-                                &intent.intent_id,
-                                &intent.issued_at,
-                                Some(&stored_ns),
-                                &json,
-                            ) {
-                                tracing::warn!(intent_id = %intent.intent_id, error = %e, "catchup (SAL): failed to persist applied intent claim on sqlite");
+                            Ok(()) => {}
+                            Err(e)
+                                if matches!(
+                                    e.downcast_ref::<crate::store::StoreError>(),
+                                    Some(crate::store::StoreError::UnsupportedCapability { .. })
+                                ) =>
+                            {
+                                let lock = db.lock().await;
+                                if let Err(sq_err) = record_outbound_rewind_intent_sqlite(
+                                    &lock.0,
+                                    intent,
+                                    Some(&stored_ns),
+                                ) {
+                                    tracing::warn!(intent_id = %intent.intent_id, error = %sq_err, "catchup (SAL): failed to record outbound intent on sqlite");
+                                }
                             }
-                            if let Err(e) = record_outbound_rewind_intent_sqlite(
-                                &lock.0,
-                                intent,
-                                Some(&stored_ns),
-                            ) {
-                                tracing::warn!(intent_id = %intent.intent_id, error = %e, "catchup (SAL): failed to record outbound intent on sqlite");
+                            Err(e) => {
+                                tracing::warn!(intent_id = %intent.intent_id, error = %e, "catchup (SAL): failed to record outbound intent on SAL store");
                             }
                         }
                     }
@@ -1402,9 +1038,8 @@ pub async fn apply_pulled_rewind_intents_store(
                 tracing::warn!(intent_id = %intent.intent_id, root_id = %intent.root_id, error = %e, "{M_PI_ACT}");
             }
         }
-        #[cfg(feature = "sal-postgres")]
-        if let Some(tx) = pg_lock {
-            release_pg_control_lock(tx).await;
+        if let Some(tx) = ctrl_lock {
+            tx.release().await;
         }
     }
     intents_applied

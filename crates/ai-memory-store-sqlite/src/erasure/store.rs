@@ -523,14 +523,14 @@ impl ErasureStore {
             }
         }
         ids.sort_unstable();
-        if let Ok(bytes) = serde_json::to_vec(&ids) {
-            if let Err(error) = persist_derived_file(&self.dir, BUNDLE_INVENTORY_FILE, &bytes) {
-                tracing::warn!(
-                    target: ERASURE_TRACE_TARGET,
-                    %error,
-                    "failed to persist derived bundle inventory"
-                );
-            }
+        if let Ok(bytes) = serde_json::to_vec(&ids)
+            && let Err(error) = persist_derived_file(&self.dir, BUNDLE_INVENTORY_FILE, &bytes)
+        {
+            tracing::warn!(
+                target: ERASURE_TRACE_TARGET,
+                %error,
+                "failed to persist derived bundle inventory"
+            );
         }
         (ids, temp_reaped)
     }

@@ -34,22 +34,20 @@ async fn store_forget_ids(
     body: &ForgetQuery,
     archive: bool,
 ) -> crate::store::StoreResult<(usize, Option<Vec<(String, String)>>)> {
-    #[cfg(feature = "sal-postgres")]
-    if let Some(pg) = app
+    match app
         .store
-        .as_any()
-        .downcast_ref::<crate::store::postgres::PostgresStore>()
+        .forget_returning_ids(
+            ctx,
+            body.namespace.as_deref(),
+            body.pattern.as_deref(),
+            body.tier.as_ref(),
+            archive,
+        )
+        .await
     {
-        let ids = pg
-            .forget_returning_ids(
-                ctx,
-                body.namespace.as_deref(),
-                body.pattern.as_deref(),
-                body.tier.as_ref(),
-                archive,
-            )
-            .await?;
-        return Ok((ids.len(), Some(ids)));
+        Ok(ids) => return Ok((ids.len(), Some(ids))),
+        Err(crate::store::StoreError::UnsupportedCapability { .. }) => {}
+        Err(e) => return Err(e),
     }
     let n = app
         .store

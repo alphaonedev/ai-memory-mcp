@@ -50,7 +50,7 @@ const CREDENTIAL_KEY_WORDS: [&[u8]; 3] = [b"password", b"passwd", b"pwd"];
 /// normalised-name match.
 const MAX_CREDENTIAL_WORD_LEN: usize = 8;
 /// Bytes a key name may hold that its normalised form drops.
-const KEY_SEPARATORS: [u8; 3] = [b'_', b'.', b'-'];
+const KEY_SEPARATORS: [u8; 3] = *b"_.-";
 /// A key led by this byte is a command-line flag (`--password VALUE`).
 const CLI_FLAG_SIGIL: u8 = b'-';
 /// An operator-less key (`machine h login u password VALUE`) masks the next

@@ -680,7 +680,13 @@ fn disk_free_gib_at_path(path: &std::path::Path) -> Option<u64> {
         return None;
     }
     // Free blocks for unprivileged users × fragment size = free bytes.
-    let free_bytes = u64::from(buf.f_bavail).saturating_mul(u64::from(buf.f_frsize));
+    // On Darwin (macOS/iOS), `f_bavail` is `u32` and `f_frsize` is `usize`,
+    // whereas on 64-bit Linux both are `u64`.
+    #[allow(clippy::useless_conversion)]
+    let bavail = u64::from(buf.f_bavail);
+    #[allow(clippy::useless_conversion)]
+    let frsize = u64::try_from(buf.f_frsize).unwrap_or(u64::MAX);
+    let free_bytes = bavail.saturating_mul(frsize);
     Some(free_bytes / (1024 * 1024 * 1024))
 }
 

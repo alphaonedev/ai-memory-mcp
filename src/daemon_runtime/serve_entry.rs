@@ -30,7 +30,7 @@ use super::security_gates::{
 use super::serve as serve_helpers;
 #[cfg(feature = "sal")]
 use super::store_factory::{
-    build_store_handle_with_vector_index, resolve_configured_embedding_dim,
+    build_store_handle_with_shared_sqlite, resolve_configured_embedding_dim,
 };
 use super::store_factory::{ensure_and_load_daemon_keypair, maybe_install_cross_encoder};
 
@@ -99,7 +99,7 @@ pub async fn bootstrap_serve(
     let configured_embedding_dim =
         resolve_configured_embedding_dim(app_config, &compute_ctx.tier_config);
     #[cfg(feature = "sal")]
-    let (storage_backend, store_handle) = build_store_handle_with_vector_index(
+    let built_store = build_store_handle_with_shared_sqlite(
         args.store_url.as_deref(),
         db_path,
         app_config.postgres_statement_timeout_secs,
@@ -107,9 +107,16 @@ pub async fn bootstrap_serve(
         compute_ctx.embedder_arc.is_some(),
         app_config.resolve_pg_pool(),
         Some(Arc::clone(&compute_ctx.vector_index_state)),
+        Some(Arc::clone(&compute_ctx.db_state)),
     )
     .await
     .context("build SAL store handle")?;
+    #[cfg(feature = "sal")]
+    let storage_backend = built_store.backend;
+    #[cfg(feature = "sal")]
+    let store_handle = built_store.store;
+    #[cfg(feature = "sal-postgres")]
+    let pg_store = built_store.postgres;
     #[cfg(not(feature = "sal"))]
     let storage_backend = crate::handlers::StorageBackend::Sqlite;
 
@@ -133,6 +140,8 @@ pub async fn bootstrap_serve(
         storage_backend,
         #[cfg(feature = "sal")]
         store_handle,
+        #[cfg(feature = "sal-postgres")]
+        pg_store,
         #[cfg(feature = "sal")]
         backfill_admin_ctx,
         #[cfg(feature = "sal")]
@@ -179,6 +188,7 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
 
     let _warm_handle = tokio::task::spawn_blocking(crate::storage::warm_token_counter);
     let addr = format!("{}:{}", args.host, args.port);
+    let tls_reload_slot: serve_helpers::TlsReloadSlot = Arc::new(std::sync::OnceLock::new());
     serve_helpers::init_banner_hooks_and_reload(
         &db_path,
         app_config,
@@ -186,6 +196,7 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
         args.tls_cert.is_some() && args.tls_key.is_some(),
         &addr,
         &mut bootstrap,
+        Arc::clone(&tls_reload_slot),
     );
 
     let checkpoint_state = bootstrap.db_state.clone();
@@ -219,6 +230,12 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
             &server_aux_tasks_for_run,
         )
         .await?;
+        let _ = tls_reload_slot.set(serve_helpers::TlsReloadTarget {
+            tls_config: prepared.tls_config.clone(),
+            cert_path: tls_material.cert_path.clone(),
+            key_path: tls_material.key_path.clone(),
+            mtls_allowlist: args.mtls_allowlist.clone(),
+        });
         let app = crate::build_router_with_timeout(api_key_state, app_state, request_timeout);
         let grace = std::time::Duration::from_secs(args.shutdown_grace_secs);
         let handle = axum_server::Handle::new();

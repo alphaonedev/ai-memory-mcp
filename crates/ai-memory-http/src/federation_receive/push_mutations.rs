@@ -440,17 +440,23 @@ pub(super) fn apply_inbound_mutations(
                     // a subsequent re-send.
                     crate::models::AttestLevel::Unsigned.as_str()
                 } else {
-                    let signable = crate::identity::sign::SignableLink {
-                        src_id: &link.source_id,
-                        dst_id: &link.target_id,
-                        relation: link.relation.as_str(),
-                        observed_by: Some(observed_by),
-                        created_at: Some(link.created_at.as_str()),
-                        valid_from: link.valid_from.as_deref(),
-                        valid_until: link.valid_until.as_deref(),
+                    let signable_v2 = crate::identity::sign::SignableLinkV2 {
+                        v1: crate::identity::sign::SignableLink {
+                            src_id: &link.source_id,
+                            dst_id: &link.target_id,
+                            relation: link.relation.as_str(),
+                            observed_by: Some(observed_by),
+                            created_at: Some(link.created_at.as_str()),
+                            valid_from: link.valid_from.as_deref(),
+                            valid_until: link.valid_until.as_deref(),
+                        },
+                        source_cid: link.source_cid.as_deref(),
+                        target_cid: link.target_cid.as_deref(),
                     };
-                    match crate::identity::verify::verify_link_with_any_key(
-                        &pubkeys, &signable, sig_bytes,
+                    match crate::identity::verify::verify_link_v2_with_any_key(
+                        &pubkeys,
+                        &signable_v2,
+                        sig_bytes,
                     ) {
                         Ok(_) => crate::models::AttestLevel::PeerAttested.as_str(),
                         Err(e) => {

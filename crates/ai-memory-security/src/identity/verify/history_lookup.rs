@@ -8,9 +8,9 @@
 use ed25519_dalek::{Signature, VerifyingKey};
 use std::path::Path;
 
-use super::{SIGNATURE_LEN, VerifyError, lookup_peer_public_key_in, verify};
+use super::{SIGNATURE_LEN, VerifyError, lookup_peer_public_key_in, verify, verify_link_v2_or_v1};
 use crate::identity::keypair;
-use crate::identity::sign::SignableLink;
+use crate::identity::sign::{SignableLink, SignableLinkV2};
 
 /// Parse an RFC3339 timestamp string into Unix seconds for historical key
 /// lookup. Returns `None` if parsing fails.
@@ -146,7 +146,7 @@ pub fn lookup_verifying_keys_at_with_history_and_revocations(
                     .filter(|row| row.revoked_at.is_none())
                     .collect()
             };
-        eligible.sort_by(|a, b| b.version.cmp(&a.version));
+        eligible.sort_by_key(|row| std::cmp::Reverse(row.version));
         for row in eligible {
             if let Ok(vk) = keypair::decode_public_base64(&row.pubkey_b64) {
                 push_unique(vk, &revoked_raw);
@@ -209,6 +209,33 @@ pub fn verify_link_with_any_key(
     }
     for key in keys {
         if verify(key, link, signature).is_ok() {
+            return Ok(*key);
+        }
+    }
+    Err(VerifyError::Tampered)
+}
+
+/// `#10830` (`S3-P2-4`) — verify a [`SignableLinkV2`] signature against a slice
+/// of candidate keys (accepting v2 first, falling back to legacy v1 for
+/// pre-v2 signatures), returning the key that verified.
+///
+/// # Errors
+/// - [`VerifyError::MalformedSignature`] if `signature.len() != 64`.
+/// - [`VerifyError::NoPublicKey`] if `keys` is empty.
+/// - [`VerifyError::Tampered`] if no key in `keys` verified `signature`.
+pub fn verify_link_v2_with_any_key(
+    keys: &[VerifyingKey],
+    link: &SignableLinkV2<'_>,
+    signature: &[u8],
+) -> Result<VerifyingKey, VerifyError> {
+    if signature.len() != SIGNATURE_LEN {
+        return Err(VerifyError::MalformedSignature);
+    }
+    if keys.is_empty() {
+        return Err(VerifyError::NoPublicKey);
+    }
+    for key in keys {
+        if verify_link_v2_or_v1(key, link, signature).is_ok() {
             return Ok(*key);
         }
     }

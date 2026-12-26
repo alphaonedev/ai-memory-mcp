@@ -365,7 +365,7 @@ fn mcp_and_cli_consolidation_remain_sqlite_only_3380() {
         .expect("next dispatch");
     assert!(dispatch.contains("ctx.conn"));
     assert!(!dispatch.contains("ctx.store"));
-    let handler = include_str!("../../crates/ai-memory-mcp/src/tools/consolidate.rs");
+    let handler = include_str!("../../crates/ai-memory-engine/src/tools/consolidate.rs");
     assert!(handler.contains("conn: &rusqlite::Connection"));
     assert!(!handler.contains("Postgres"));
     let cli = include_str!("../../src/cli/consolidate.rs");

@@ -8,51 +8,6 @@ use anyhow::{Context, Result};
 /// [`migrate`].
 pub const MIGRATE_BATCH_DEFAULT: usize = 1000;
 
-/// Arguments of `ai-memory migrate` (moved here from `daemon_runtime`, #4600).
-#[derive(clap::Args)]
-pub struct MigrateArgs {
-    /// Source URL. `sqlite:///path/to/file.db` or
-    /// `postgres://user:pass@host:port/dbname`. A password here is readable
-    /// through `ps`; prefer `--from-url-file`. Exactly one of `--from` /
-    /// `--from-url-file` is required.
-    #[arg(
-        long,
-        conflicts_with = "from_url_file",
-        required_unless_present = "from_url_file"
-    )]
-    pub from: Option<String>,
-    /// Read the source URL from this file (mode 0600, owner-only), keeping the
-    /// credential off argv (#4600). Same URL shape as `--from`.
-    #[arg(long)]
-    pub from_url_file: Option<std::path::PathBuf>,
-    /// Destination URL. Same URL shape as `--from`. Prefer `--to-url-file`.
-    /// Exactly one of `--to` / `--to-url-file` is required.
-    #[arg(
-        long,
-        conflicts_with = "to_url_file",
-        required_unless_present = "to_url_file"
-    )]
-    pub to: Option<String>,
-    /// Read the destination URL from this file (mode 0600, owner-only),
-    /// keeping the credential off argv (#4600). Same URL shape as `--to`.
-    #[arg(long)]
-    pub to_url_file: Option<std::path::PathBuf>,
-    /// Page-size hint. Default 1000. Retained for API compatibility —
-    /// the current migrator reads one page capped at `MAX_ROWS`
-    /// (1,000,000) and refuses loudly past it; see `src/migrate.rs`.
-    #[arg(long, default_value_t = MIGRATE_BATCH_DEFAULT)]
-    pub batch: usize,
-    /// Only migrate memories in this namespace.
-    #[arg(long)]
-    pub namespace: Option<String>,
-    /// Emit the report but do NOT write to the destination.
-    #[arg(long)]
-    pub dry_run: bool,
-    /// Emit the report as JSON rather than human-readable text.
-    #[arg(long)]
-    pub json: bool,
-}
-
 /// #4600 (CWE-214) — resolve one endpoint of `ai-memory migrate` from its
 /// plain URL flag or its `*-url-file` twin (5-agent vote (4d3ea1c5), memory
 /// 6ceaee9a).
@@ -307,7 +262,6 @@ pub fn render_report_text(
 ///
 /// Returns an error for unrecognised URL schemes or adapter-
 /// construction failures (bad path, unreachable Postgres, etc.).
-#[allow(clippy::unused_async)]
 // #1558 batch 5 collapsed four copies of the two-prefix scheme check into one
 // SSOT here; #2444 moved that SSOT out of this gated module so `backup` /
 // `restore` can fail closed on a postgres store in the DEFAULT build, and it

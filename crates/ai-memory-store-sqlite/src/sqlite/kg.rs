@@ -571,11 +571,13 @@ impl SqliteStore {
                 Option<String>,
                 Option<Vec<u8>>,
                 Option<String>,
+                Option<String>,
+                Option<String>,
             )> = match (target_id.as_deref(), relation_filter.as_deref()) {
                 (Some(t), Some(r)) => conn
                     .query_row(
                         "SELECT source_id, target_id, relation, created_at, valid_from, valid_until, \
-                                observed_by, signature, attest_level
+                                observed_by, signature, attest_level, source_cid, target_cid
                          FROM memory_links \
                          WHERE source_id = ?1 AND target_id = ?2 AND relation = ?3 \
                          LIMIT 1",
@@ -591,6 +593,8 @@ impl SqliteStore {
                                 r.get::<_, Option<String>>(6)?,
                                 r.get::<_, Option<Vec<u8>>>(7)?,
                                 r.get::<_, Option<String>>(8)?,
+                                r.get::<_, Option<String>>(9)?,
+                                r.get::<_, Option<String>>(10)?,
                             ))
                         },
                     )
@@ -599,7 +603,7 @@ impl SqliteStore {
                 (Some(t), None) => conn
                     .query_row(
                         "SELECT source_id, target_id, relation, created_at, valid_from, valid_until, \
-                                observed_by, signature, attest_level
+                                observed_by, signature, attest_level, source_cid, target_cid
                          FROM memory_links \
                          WHERE source_id = ?1 AND target_id = ?2 \
                          ORDER BY created_at ASC LIMIT 1",
@@ -615,6 +619,8 @@ impl SqliteStore {
                                 r.get::<_, Option<String>>(6)?,
                                 r.get::<_, Option<Vec<u8>>>(7)?,
                                 r.get::<_, Option<String>>(8)?,
+                                r.get::<_, Option<String>>(9)?,
+                                r.get::<_, Option<String>>(10)?,
                             ))
                         },
                     )
@@ -623,7 +629,7 @@ impl SqliteStore {
                 (None, _) => conn
                     .query_row(
                         "SELECT source_id, target_id, relation, created_at, valid_from, valid_until, \
-                                observed_by, signature, attest_level
+                                observed_by, signature, attest_level, source_cid, target_cid
                          FROM memory_links \
                          WHERE source_id = ?1 \
                          ORDER BY created_at ASC LIMIT 1",
@@ -639,6 +645,8 @@ impl SqliteStore {
                                 r.get::<_, Option<String>>(6)?,
                                 r.get::<_, Option<Vec<u8>>>(7)?,
                                 r.get::<_, Option<String>>(8)?,
+                                r.get::<_, Option<String>>(9)?,
+                                r.get::<_, Option<String>>(10)?,
                             ))
                         },
                     )
@@ -646,7 +654,7 @@ impl SqliteStore {
                     .map_err(box_err)?,
             };
 
-            let Some((src, tgt, rel, ca, vf, vu, obs, sig, attest)) = row else {
+            let Some((src, tgt, rel, ca, vf, vu, obs, sig, attest, src_cid, tgt_cid)) = row else {
                 return Err(StoreError::NotFound {
                     id: format!(
                         "link {source_id} -> {} {}",
@@ -672,7 +680,7 @@ impl SqliteStore {
                 let at_ts = ca
                     .as_deref()
                     .and_then(crate::identity::verify::parse_rfc3339_unix_secs);
-                let keys = crate::storage::lookup_verifying_keys_at_sqlite(&conn, observed, at_ts)
+                let keys = crate::storage::lookup_verifying_keys_at_sqlite(conn, observed, at_ts)
                     .map_err(|e| StoreError::IntegrityFailed {
                         detail: format!("verify_link: resolve verifying keys for {observed}: {e}"),
                     })?;
@@ -684,18 +692,24 @@ impl SqliteStore {
                     // here so callers don't treat the row as trusted.
                     false
                 } else {
-                    let signable = crate::identity::sign::SignableLink {
-                        src_id: &src,
-                        dst_id: &tgt,
-                        relation: &rel,
-                        observed_by: obs.as_deref(),
-                        created_at: ca.as_deref(),
-                        valid_from: vf.as_deref(),
-                        valid_until: vu.as_deref(),
+                    let signable_v2 = crate::identity::sign::SignableLinkV2 {
+                        v1: crate::identity::sign::SignableLink {
+                            src_id: &src,
+                            dst_id: &tgt,
+                            relation: &rel,
+                            observed_by: obs.as_deref(),
+                            created_at: ca.as_deref(),
+                            valid_from: vf.as_deref(),
+                            valid_until: vu.as_deref(),
+                        },
+                        source_cid: src_cid.as_deref(),
+                        target_cid: tgt_cid.as_deref(),
                     };
                     let sig_bytes = sig.as_deref().unwrap_or(&[]);
-                    match crate::identity::verify::verify_link_with_any_key(
-                        &keys, &signable, sig_bytes,
+                    match crate::identity::verify::verify_link_v2_with_any_key(
+                        &keys,
+                        &signable_v2,
+                        sig_bytes,
                     ) {
                         Ok(_) => true,
                         Err(e) => {

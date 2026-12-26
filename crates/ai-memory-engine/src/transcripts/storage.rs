@@ -325,6 +325,12 @@ pub fn sweep_transcript_lifecycle(
     cfg: &TranscriptsConfig,
 ) -> Result<SweepReport> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
+    // #10830 (`STD1-P2-2`) — fail-closed recall-access fold BEFORE scanning
+    // transcript eligibility so stale access counts / sliding TTL extensions
+    // can never cause live-referenced transcripts to be prematurely archived
+    // or pruned. If folding fails, refuse the sweep cleanly.
+    crate::storage::fold_recall_accesses(conn, crate::SECS_PER_HOUR, crate::SECS_PER_DAY)
+        .context("sweep_transcript_lifecycle: fold_recall_accesses failed (fail-closed)")?;
     let now = Utc::now();
     let mut report = SweepReport::default();
 
@@ -464,6 +470,7 @@ fn prune_phase(
     now: DateTime<Utc>,
     report: &mut SweepReport,
 ) -> Result<()> {
+    let now_str = now.to_rfc3339();
     let mut cursor = String::new();
     loop {
         let chunk: Vec<(String, String, String)> = {
@@ -511,7 +518,22 @@ fn prune_phase(
             if prune_at >= now {
                 continue;
             }
-            match conn.execute("DELETE FROM memory_transcripts WHERE id = ?1", params![id]) {
+            // #10830 (`STD1-P2-2`) — atomic live re-check inside DELETE so a
+            // transcript that was concurrently unarchived or linked to a live
+            // memory after the scan can never be destroyed.
+            match conn.execute(
+                "DELETE FROM memory_transcripts
+                  WHERE id = ?1
+                    AND archived_at IS NOT NULL
+                    AND NOT EXISTS (
+                        SELECT 1
+                          FROM memory_transcript_links l
+                          JOIN memories m ON m.id = l.memory_id
+                         WHERE l.transcript_id = memory_transcripts.id
+                           AND (m.expires_at IS NULL OR m.expires_at > ?2)
+                    )",
+                params![id, now_str],
+            ) {
                 Ok(n) => report.pruned += n,
                 Err(e) => {
                     tracing::warn!(

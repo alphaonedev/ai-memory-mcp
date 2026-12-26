@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 use std::io::{BufRead as _, BufReader};
 use std::process::{Command, Stdio};
 #[cfg(feature = "sal")]
-mod http;
+#[path = "http.rs"]
+mod http_cases;
 use crate::mcp_wait;
 
 const ALICE: &str = "ai:alice3551";

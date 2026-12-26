@@ -9,7 +9,6 @@
 //! the daily file directly (or through a second [`ChainWriter`]) between this
 //! process's rows.
 
-#![allow(unsafe_code)]
 use super::*;
 use tempfile::TempDir;
 
@@ -318,13 +317,7 @@ fn a_truncated_file_keeps_the_break_visible_4304() {
 fn a_held_lock_costs_at_most_the_budget_and_is_counted_4304() {
     let _g = lock();
     let tmp = TempDir::new().unwrap();
-    let holder = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .open(tmp.path().join(FORENSIC_LOCK_FILE))
-        .unwrap();
-    holder.lock().unwrap();
+    let holder = hold_lock(tmp.path());
     let before = crate::metrics::forensic_lock_unavailable_count();
     let mut w = writer_for(tmp.path());
     let t0 = std::time::Instant::now();
@@ -351,14 +344,7 @@ fn a_held_lock_costs_at_most_the_budget_and_is_counted_4304() {
 fn a_briefly_held_lock_is_waited_for_4304() {
     let _g = lock();
     let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join(FORENSIC_LOCK_FILE);
-    let holder = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .open(&path)
-        .unwrap();
-    holder.lock().unwrap();
+    let holder = hold_lock(tmp.path());
     let release = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(100));
         holder.unlock().unwrap();
@@ -456,6 +442,7 @@ fn an_existing_wide_lock_file_is_made_owner_only_4352() {
 fn hold_lock(dir: &Path) -> File {
     let holder = OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(dir.join(FORENSIC_LOCK_FILE))

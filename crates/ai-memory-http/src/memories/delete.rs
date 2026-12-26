@@ -279,8 +279,9 @@ pub async fn delete_memory(
     }
 
     let lock = state.lock().await;
-    // Resolve the target memory so governance has owner context.
-    let target = match db::resolve_id(&lock.0, &id) {
+    // Resolve the target memory scoped to rows visible to `caller_for_forensic`
+    // (`#10830` `SEC-P2-4`) so probing private IDs/prefixes never leaks existence.
+    let target = match db::resolve_id_for_caller(&lock.0, &id, &caller_for_forensic) {
         Ok(Some(m)) => m,
         Ok(None) => {
             return (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response();
@@ -468,16 +469,16 @@ pub async fn delete_memory(
     drop(lock);
     match delete_outcome {
         Ok(true) => {
-            // PR-5 (issue #487): security audit trail for HTTP delete.
-            let owner = target
-                .metadata
-                .get("agent_id")
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-                .unwrap_or_else(|| caller_for_forensic.clone());
+            // PR-5 (#487) + #10830 (`SEC-P2-4`): attribute the delete audit
+            // event to the authenticated caller who performed the delete
+            // (matching the PostgreSQL branch), never the victim row owner.
             crate::audit::emit(crate::audit::EventBuilder::new(
                 crate::audit::AuditAction::Delete,
-                crate::audit::actor(owner, crate::audit::synthesis_sources::HTTP_HEADER, None),
+                crate::audit::actor(
+                    &caller_for_forensic,
+                    crate::audit::synthesis_sources::HTTP_HEADER,
+                    None,
+                ),
                 crate::audit::target_memory(
                     target.id.clone(),
                     target.namespace.clone(),

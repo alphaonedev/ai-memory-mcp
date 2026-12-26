@@ -14,6 +14,7 @@ use tokio::sync::Mutex;
 
 use crate::db;
 
+mod arch_parity;
 mod archive_migrate_9946;
 mod coordination;
 mod crud;
@@ -89,13 +90,116 @@ fn run_read_op<T>(op: impl FnOnce() -> StoreResult<T>) -> StoreResult<T> {
     }
 }
 
-/// SAL adapter over the existing bundled-SQLite storage. Holds an
-/// `Arc<Mutex<Connection>>` for serialized writes plus a bounded WAL read-only
-/// connection pool (`read_pool`) for concurrent reads. All synchronous
-/// `rusqlite` work runs off Tokio worker threads via
+/// #10830 (`DATA-P2-13`) — shared daemon HTTP writer tuple (`AppState.db`
+/// shape) so `SqliteStore` and HTTP handlers serialize on ONE SQLite writer
+/// connection instead of opening two competing writer handles to the same DB.
+pub type SharedSqliteDb = Arc<
+    Mutex<(
+        rusqlite::Connection,
+        PathBuf,
+        crate::config::ResolvedTtl,
+        bool,
+    )>,
+>;
+
+enum SqliteWriter {
+    Owned(Arc<Mutex<rusqlite::Connection>>),
+    Shared(SharedSqliteDb),
+}
+
+enum OwnedWriterGuard {
+    Owned(tokio::sync::OwnedMutexGuard<rusqlite::Connection>),
+    Shared(
+        tokio::sync::OwnedMutexGuard<(
+            rusqlite::Connection,
+            PathBuf,
+            crate::config::ResolvedTtl,
+            bool,
+        )>,
+    ),
+}
+
+impl std::ops::Deref for OwnedWriterGuard {
+    type Target = rusqlite::Connection;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Owned(g) => g,
+            Self::Shared(g) => &g.0,
+        }
+    }
+}
+
+impl std::ops::DerefMut for OwnedWriterGuard {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Owned(g) => g,
+            Self::Shared(g) => &mut g.0,
+        }
+    }
+}
+
+#[cfg(test)]
+enum WriterGuard<'a> {
+    Owned(tokio::sync::MutexGuard<'a, rusqlite::Connection>),
+    Shared(
+        tokio::sync::MutexGuard<
+            'a,
+            (
+                rusqlite::Connection,
+                PathBuf,
+                crate::config::ResolvedTtl,
+                bool,
+            ),
+        >,
+    ),
+}
+
+#[cfg(test)]
+impl std::ops::Deref for WriterGuard<'_> {
+    type Target = rusqlite::Connection;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Owned(g) => g,
+            Self::Shared(g) => &g.0,
+        }
+    }
+}
+
+#[cfg(test)]
+impl std::ops::DerefMut for WriterGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Owned(g) => g,
+            Self::Shared(g) => &mut g.0,
+        }
+    }
+}
+
+impl SqliteWriter {
+    async fn lock_owned(&self) -> OwnedWriterGuard {
+        match self {
+            Self::Owned(m) => OwnedWriterGuard::Owned(Arc::clone(m).lock_owned().await),
+            Self::Shared(m) => OwnedWriterGuard::Shared(Arc::clone(m).lock_owned().await),
+        }
+    }
+
+    #[cfg(test)]
+    async fn lock(&self) -> WriterGuard<'_> {
+        match self {
+            Self::Owned(m) => WriterGuard::Owned(m.lock().await),
+            Self::Shared(m) => WriterGuard::Shared(m.lock().await),
+        }
+    }
+}
+
+/// SAL adapter over the existing bundled-SQLite storage. Holds a single
+/// serialized writer (`SqliteWriter` — either an owned `Arc<Mutex<Connection>>`
+/// or the daemon's shared `AppState.db` writer tuple per `#10830 DATA-P2-13`)
+/// plus a bounded WAL read-only connection pool (`read_pool`) for concurrent
+/// reads. All synchronous `rusqlite` work runs off Tokio worker threads via
 /// `tokio::task::spawn_blocking` ([`Self::with_write`] / [`Self::with_read`]).
 pub struct SqliteStore {
-    state: Arc<Mutex<rusqlite::Connection>>,
+    state: SqliteWriter,
     path: PathBuf,
     /// #1955 R45 — the record-stop registry key, derived ONCE at open from
     /// the live connection's own reported path (`conn.path()` via
@@ -165,13 +269,48 @@ impl SqliteStore {
         // always consistent with those touchpoints regardless of any
         // VFS-level symlink resolution.
         let record_stop_key = crate::storage::record_stop::conn_key(&conn);
-        let state = Arc::new(Mutex::new(conn));
+        let state = SqliteWriter::Owned(Arc::new(Mutex::new(conn)));
         // #3196 / #10749 — the writer's `db::open` above already brought the
         // on-disk schema to `CURRENT_SCHEMA_VERSION` and initialised WAL mode,
         // so opening the bounded read-only pool is safe.
         let read_pool = Self::open_read_pool(&path).map(Arc::new);
         Ok(Self {
             state,
+            path,
+            record_stop_key,
+            read_pool,
+            vector_index: None,
+            embed_skip_amort: Arc::new(crate::storage::embed_skip::EmbedSkipAmortisation::new()),
+        })
+    }
+
+    /// #10830 (`DATA-P2-13`) — construct a `SqliteStore` sharing the daemon's
+    /// single HTTP writer connection (`AppState.db`) instead of opening a
+    /// competing second writable SQLite connection to the same database file.
+    ///
+    /// # Errors
+    ///
+    /// Currently infallible once the caller supplies an open handle; returns
+    /// `StoreResult<Self>` for symmetry with [`Self::open`].
+    pub async fn from_shared_db(db: SharedSqliteDb) -> StoreResult<Self> {
+        let (path, record_stop_key) = {
+            let guard = db.lock().await;
+            // #1955 R45 + #10830 (`DATA-P2-13`) — seed the per-DB record-stop
+            // flag from the persisted audit chain on the shared connection so
+            // a persisted stop / freeze_reads cannot be bypassed across restarts.
+            if let Err(e) = crate::storage::record_stop::seed_from_conn(&guard.0) {
+                tracing::warn!(
+                    target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
+                    "record-stop open-seed read failed on shared db (the per-write gate re-probes fail-closed): {e}"
+                );
+            }
+            let p = guard.1.clone();
+            let k = crate::storage::record_stop::conn_key(&guard.0);
+            (p, k)
+        };
+        let read_pool = Self::open_read_pool(&path).map(Arc::new);
+        Ok(Self {
+            state: SqliteWriter::Shared(db),
             path,
             record_stop_key,
             read_pool,
@@ -211,7 +350,7 @@ impl SqliteStore {
             );
         }
         let record_stop_key = crate::storage::record_stop::conn_key(&conn);
-        let state = Arc::new(Mutex::new(conn));
+        let state = SqliteWriter::Owned(Arc::new(Mutex::new(conn)));
         Ok(Self {
             // ONE schema-guarded read-only connection serves both roles: there
             // is no writer to de-stall from, and `open_existing_read_only` must
@@ -286,7 +425,7 @@ impl SqliteStore {
         // #10749 / #9192 — acquire the writer mutex asynchronously BEFORE
         // spawning onto the blocking pool so dropping/cancelling the future
         // while waiting on the lock never spawns or commits a detached write.
-        let mut conn = Arc::clone(&self.state).lock_owned().await;
+        let mut conn = self.state.lock_owned().await;
         // #3426 / #7596 — propagate the caller's tracing dispatcher and active
         // span across the `spawn_blocking` thread boundary so scoped
         // subscribers (`tracing::subscriber::with_default`) observe events.
@@ -314,7 +453,7 @@ impl SqliteStore {
             })
             .await
         } else {
-            let conn = Arc::clone(&self.state).lock_owned().await;
+            let conn = self.state.lock_owned().await;
             crate::runtime_context::spawn_blocking_with_tracing(move || {
                 run_read_op(|| {
                     if let Err(e) = crate::storage::connection::ensure_autocommit(&conn) {
@@ -353,7 +492,7 @@ impl SqliteStore {
         // cancelling a queued future never spawns a detached writer that runs
         // later, and propagate the caller's tracing dispatch + span across
         // the `spawn_blocking` boundary.
-        let mut conn = Arc::clone(&self.state).lock_owned().await;
+        let mut conn = self.state.lock_owned().await;
         let handle = crate::runtime_context::spawn_blocking_with_tracing(move || {
             let auth = move |ns: &str| -> bool {
                 let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
@@ -394,7 +533,7 @@ impl SqliteStore {
             String,
             std::sync::mpsc::SyncSender<bool>,
         )>();
-        let mut conn = Arc::clone(&self.state).lock_owned().await;
+        let mut conn = self.state.lock_owned().await;
         let handle = crate::runtime_context::spawn_blocking_with_tracing(move || {
             let auth = move |id: &str, ns: &str| -> bool {
                 let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
