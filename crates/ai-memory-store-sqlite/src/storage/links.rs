@@ -635,7 +635,7 @@ pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &
                 role: Some(LinkEnd::Target),
             }));
         }
-        for (carried, endpoint_id, mismatch_code) in [
+        for (carried, mem_id, mismatch_code) in [
             (
                 link.source_cid.as_deref(),
                 link.source_id.as_str(),
@@ -648,12 +648,11 @@ pub fn create_link_inbound(conn: &Connection, link: &MemoryLink, attest_level: &
             ),
         ] {
             if let Some(cid) = carried
-                && let StoredMemoryCid::Present(stored) =
-                    read_memory_cid_presence(conn, endpoint_id)?
+                && let StoredMemoryCid::Present(stored) = read_memory_cid_presence(conn, mem_id)?
                 && stored.as_deref() != Some(cid)
             {
                 anyhow::bail!(
-                    "{mismatch_code}: endpoint {endpoint_id} local cid does not match inbound link cid"
+                    "{mismatch_code}: endpoint {mem_id} local cid does not match inbound link cid"
                 );
             }
         }

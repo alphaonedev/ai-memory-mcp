@@ -241,8 +241,10 @@ pub fn configure_fd_limit(configured_max_connections: usize) -> Result<FdBudget>
     if rc != 0 {
         return Err(io::Error::last_os_error()).context("wake-hub: could not read RLIMIT_NOFILE");
     }
-    let hard = rl.rlim_max;
-    let soft_before = rl.rlim_cur;
+    #[allow(clippy::useless_conversion)]
+    let hard = u64::from(rl.rlim_max);
+    #[allow(clippy::useless_conversion)]
+    let soft_before = u64::from(rl.rlim_cur);
     let target = DESIRED_NOFILE.min(hard).max(soft_before);
     let mut soft = soft_before;
     if target > soft_before {

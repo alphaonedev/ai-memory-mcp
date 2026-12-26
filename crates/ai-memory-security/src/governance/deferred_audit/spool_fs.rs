@@ -187,7 +187,10 @@ pub(super) fn spool_ancestor_permissions_trusted(
     if mode & 0o022 != 0 {
         // Sticky containment prevents unrelated users from renaming an entry
         // they do not own when the directory owner is root or the daemon.
-        return mode & libc::S_ISVTX != 0 && (owner_uid == 0 || owner_uid == effective_uid);
+        // On Darwin (macOS/iOS), `libc::S_ISVTX` is `u16` (`mode_t`); on Linux it is `u32`.
+        #[allow(clippy::useless_conversion)]
+        let sticky_bit = u32::from(libc::S_ISVTX);
+        return mode & sticky_bit != 0 && (owner_uid == 0 || owner_uid == effective_uid);
     }
     true
 }
