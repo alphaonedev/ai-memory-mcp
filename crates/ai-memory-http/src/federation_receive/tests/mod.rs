@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod attribution_tests;
+mod cap_and_control_cov_tests;
 mod helpers;
 
 use super::attestation::*;

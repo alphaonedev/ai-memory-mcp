@@ -310,4 +310,60 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
         assert_eq!(v["namespaces"].as_array().unwrap().len(), 0);
     }
+
+    #[test]
+    fn test_gc_fails_closed_when_fold_recall_accesses_errors() {
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        let conn = db::open(&db).unwrap();
+        crate::storage::record_stop::actuate_sqlite(
+            &conn,
+            true,
+            "test-gc-fold-fail",
+            crate::storage::record_stop::SCOPE_RECORD_PLANE,
+        )
+        .unwrap();
+        drop(conn);
+        let cfg = config::AppConfig::default();
+        let err = {
+            let mut out = env.output();
+            run_gc(&db, false, &cfg, &mut out).unwrap_err()
+        };
+        assert!(!err.to_string().is_empty());
+        assert!(
+            env.stderr_str()
+                .contains("recall-access fold failed (pre-gc); skipping eviction"),
+            "stderr={}",
+            env.stderr_str()
+        );
+    }
+
+    #[test]
+    fn test_namespaces_with_substrate_prints_withheld_notice() {
+        let mut env = TestEnv::fresh();
+        let db = env.db_path.clone();
+        seed_memory(&db, "alpha", "t1", "c1");
+        seed_memory(&db, "_curator/reports", "t2", "c2");
+        {
+            let mut out = env.output();
+            run_namespaces(&db, false, &mut out).unwrap();
+        }
+        let s = env.stdout_str();
+        assert!(s.contains("alpha"), "stdout={s}");
+        assert!(
+            s.contains("1 substrate namespace(s) withheld"),
+            "stdout={s}"
+        );
+
+        let mut env_json = TestEnv::fresh();
+        let db_json = env_json.db_path.clone();
+        seed_memory(&db_json, "_curator/reports", "t2", "c2");
+        {
+            let mut out = env_json.output();
+            run_namespaces(&db_json, true, &mut out).unwrap();
+        }
+        let v: serde_json::Value = serde_json::from_str(env_json.stdout_str().trim()).unwrap();
+        assert_eq!(v["substrate_namespaces_withheld"].as_u64(), Some(1));
+        assert_eq!(v["namespaces"].as_array().unwrap().len(), 0);
+    }
 }

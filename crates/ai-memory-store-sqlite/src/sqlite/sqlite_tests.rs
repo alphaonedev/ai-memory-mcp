@@ -11,6 +11,7 @@ mod core_crud_tests;
 mod federation_and_archive_tests;
 mod governance_and_kg_tests;
 mod pool_and_batch5_tests;
+mod quarantine_recall_cov_tests;
 
 pub(super) fn test_memory(title: &str, content: &str) -> Memory {
     let now = chrono::Utc::now().to_rfc3339();

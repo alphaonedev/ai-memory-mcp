@@ -569,3 +569,171 @@ fn compute_skill_version_increments_on_supersede_chain() {
     let id2 = v2["id"].as_str().unwrap();
     assert_eq!(compute_skill_version(&conn, id2), 2);
 }
+
+#[test]
+fn handle_skill_register_rejects_missing_inputs_and_missing_skill_md() {
+    let _agent_id = crate::identity::test_agent_id::AgentIdOverride::unset();
+    let (conn, dir) = open_db();
+    let principal = crate::identity::object_owner::MutationPrincipal::from_process_env();
+
+    let err_none = handle_skill_register(&conn, &json!({}), None, &principal).unwrap_err();
+    assert!(err_none.contains("requires either 'folder_path' or 'inline_skill'"));
+
+    let empty_folder = dir.path().join("empty-skill-folder");
+    std::fs::create_dir_all(&empty_folder).unwrap();
+    let err_md = handle_skill_register(
+        &conn,
+        &json!({"folder_path": empty_folder.to_str().unwrap()}),
+        None,
+        &principal,
+    )
+    .unwrap_err();
+    assert!(err_md.contains("cannot read SKILL.md"), "got: {err_md}");
+}
+
+#[test]
+fn handle_skill_register_rejects_malformed_frontmatter_parameters_schema() {
+    let _agent_id = crate::identity::test_agent_id::AgentIdOverride::unset();
+    let (conn, _dir) = open_db();
+    let inline = "---\nnamespace: testns\nname: bad-fm-schema\ndescription: Demo.\nparameters_schema: \"not-an-object\"\n---\n\nBody.\n";
+    let err = handle_skill_register(
+        &conn,
+        &json!({"inline_skill": inline}),
+        None,
+        &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("frontmatter parameters_schema rejected at register"),
+        "got: {err}"
+    );
+}
+
+#[test]
+fn resolve_import_root_rejects_file_missing_root_and_escape() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("not-a-dir.txt");
+    std::fs::write(&file, b"x").unwrap();
+    let err_file = resolve_import_root(file.to_str().unwrap(), None).unwrap_err();
+    assert!(err_file.contains("is not a directory"), "got: {err_file}");
+
+    let jail = dir.path().join("jail");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&jail).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    let missing_root = dir.path().join("no-such-jail");
+    let err_missing_root =
+        resolve_import_root(jail.to_str().unwrap(), Some(missing_root.to_str().unwrap()))
+            .unwrap_err();
+    assert!(
+        err_missing_root.contains(SKILLS_IMPORT_ROOT_ENV),
+        "got: {err_missing_root}"
+    );
+
+    let err_escape =
+        resolve_import_root(outside.to_str().unwrap(), Some(jail.to_str().unwrap())).unwrap_err();
+    assert!(
+        err_escape.contains("path-escape refused"),
+        "got: {err_escape}"
+    );
+}
+
+#[test]
+fn handle_skill_register_screens_frontmatter_and_resources_std2_p1_6() {
+    struct ScreenGuard(Option<crate::secret_screen::SecretScreenMode>);
+    impl Drop for ScreenGuard {
+        fn drop(&mut self) {
+            let _ = crate::validate::screen::swap_thread_screen_mode_override(self.0);
+        }
+    }
+
+    let _agent_id = crate::identity::test_agent_id::AgentIdOverride::unset();
+    let (conn, dir) = open_db();
+    let principal = crate::identity::object_owner::MutationPrincipal::from_process_env();
+    let token = ["ghp_", "9kLmN2pQrStUvWxYz0123456789AbCdEfGh"].concat();
+
+    // Refuse mode: cover license, compatibility, allowed-tools, description,
+    // body, metadata, resource path, UTF-8 resource, and binary resource.
+    let prev = crate::validate::screen::swap_thread_screen_mode_override(Some(
+        crate::secret_screen::SecretScreenMode::Refuse,
+    ));
+    let _guard = ScreenGuard(prev);
+
+    let clean = "---\nnamespace: testns\nname: full-fields\ndescription: Clean.\nlicense: Apache-2.0\ncompatibility: rust-1.98\nallowed-tools:\n  - memory_recall\n---\n\nClean body.\n";
+    assert!(
+        handle_skill_register(&conn, &json!({"inline_skill": clean}), None, &principal).is_ok()
+    );
+
+    let cases = [
+        format!("---\nnamespace: testns\nname: s1\ndescription: {token}\n---\n\nBody.\n"),
+        format!(
+            "---\nnamespace: testns\nname: s2\ndescription: d\nlicense: {token}\n---\n\nBody.\n"
+        ),
+        format!(
+            "---\nnamespace: testns\nname: s3\ndescription: d\ncompatibility: {token}\n---\n\nBody.\n"
+        ),
+        format!(
+            "---\nnamespace: testns\nname: s4\ndescription: d\nallowed-tools:\n  - {token}\n---\n\nBody.\n"
+        ),
+        format!("---\nnamespace: testns\nname: s5\ndescription: d\n---\n\n{token}\n"),
+        format!("---\nnamespace: testns\nname: s6\ndescription: d\nnote: {token}\n---\n\nBody.\n"),
+    ];
+    for inline in &cases {
+        let err = handle_skill_register(&conn, &json!({"inline_skill": inline}), None, &principal)
+            .unwrap_err();
+        assert!(err.contains("credential material"), "got: {err}");
+    }
+
+    // Folder resource screening: UTF-8 secret refused, binary non-UTF-8 secret refused.
+    let folder_utf8 = dir.path().join("res-utf8-refuse");
+    std::fs::create_dir_all(folder_utf8.join("resources")).unwrap();
+    std::fs::write(folder_utf8.join("SKILL.md"), minimal_skill_md("res-utf8")).unwrap();
+    std::fs::write(
+        folder_utf8.join("resources").join("notes.txt"),
+        format!("secret={token}"),
+    )
+    .unwrap();
+    let err_res_utf8 = handle_skill_register(
+        &conn,
+        &json!({"folder_path": folder_utf8.to_str().unwrap()}),
+        None,
+        &principal,
+    )
+    .unwrap_err();
+    assert!(
+        err_res_utf8.contains("credential material"),
+        "got: {err_res_utf8}"
+    );
+
+    let folder_bin = dir.path().join("res-bin-refuse");
+    std::fs::create_dir_all(folder_bin.join("resources")).unwrap();
+    std::fs::write(folder_bin.join("SKILL.md"), minimal_skill_md("res-bin")).unwrap();
+    let mut bin_bytes = vec![0xff, 0xfe, 0x00];
+    bin_bytes.extend_from_slice(token.as_bytes());
+    std::fs::write(folder_bin.join("resources").join("blob.bin"), &bin_bytes).unwrap();
+    let err_res_bin = handle_skill_register(
+        &conn,
+        &json!({"folder_path": folder_bin.to_str().unwrap()}),
+        None,
+        &principal,
+    )
+    .unwrap_err();
+    assert!(
+        err_res_bin.contains("credential material"),
+        "got: {err_res_bin}"
+    );
+
+    // Redact mode: UTF-8 resource gets redacted in-place and registers cleanly.
+    let _ = crate::validate::screen::swap_thread_screen_mode_override(Some(
+        crate::secret_screen::SecretScreenMode::Redact,
+    ));
+    let out = handle_skill_register(
+        &conn,
+        &json!({"folder_path": folder_utf8.to_str().unwrap()}),
+        None,
+        &principal,
+    )
+    .expect("redact mode must redact UTF-8 resource and register");
+    assert_eq!(out["registered"], json!(true));
+}

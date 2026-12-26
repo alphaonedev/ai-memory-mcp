@@ -56,8 +56,6 @@ use ai_memory::identity::replay::FEDERATION_NONCE_CAPACITY_PER_PEER;
 const ALICE: &str = "ai:peer-alice-9192";
 /// A second enrolment of ALICE's key (the "removed and re-added" peer).
 const ALICE_READDED: &str = "ai:peer-alice-readded-9192";
-/// A nonce far larger than any bound the receiver may accept (#9192 item 6).
-const OVERSIZE_NONCE_LEN: usize = 4096;
 /// The push route.
 const PUSH_PATH: &str = "/api/v1/sync/push";
 /// The signed catch-up route.
@@ -90,13 +88,15 @@ fn fresh_nonce() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-/// Oversize nonce built from fresh UUIDs (no hard-coded byte literal).
+/// Oversize nonce built from fresh UUIDs (no hard-coded byte literal or
+/// constant-length truncation flow). 128 x 32-byte simple UUIDs = 4096 bytes
+/// (`16 * FEDERATION_NONCE_MAX_BYTES`).
 fn oversize_nonce() -> String {
+    let target = ai_memory::identity::replay::FEDERATION_NONCE_MAX_BYTES * 16;
     let mut s = String::new();
-    while s.len() < OVERSIZE_NONCE_LEN {
+    while s.len() < target {
         s.push_str(&uuid::Uuid::new_v4().simple().to_string());
     }
-    s.truncate(OVERSIZE_NONCE_LEN);
     s
 }
 

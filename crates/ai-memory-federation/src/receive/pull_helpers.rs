@@ -221,3 +221,7 @@ pub(super) fn stamp_inbound_taint_or_warn_sqlite(
         );
     }
 }
+
+#[cfg(test)]
+#[path = "pull_helpers_tests.rs"]
+mod tests;

@@ -967,3 +967,66 @@ fn export_governance_refusal_and_error_logs_isolated() {
         );
     });
 }
+
+#[test]
+fn export_fails_closed_when_audit_append_errors() {
+    let (conn, dir) = open_db();
+    let root = dir.path().join("export-root");
+    std::fs::create_dir_all(&root).unwrap();
+    let skill_id = "audit-fail-0000-0000-000000000001";
+    insert_skill_full(&conn, skill_id, "ns", "audit-fail", "desc", "body");
+    conn.execute_batch(
+        "CREATE TRIGGER block_signed_events_export BEFORE INSERT ON signed_events \
+         BEGIN SELECT RAISE(ABORT, 'forced signed_events failure'); END;",
+    )
+    .unwrap();
+    let err = handle_skill_export_in_root(
+        &conn,
+        &json!({"skill_id": skill_id, "target_folder": "out"}),
+        None,
+        &root,
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err, crate::error_text::DB_ERROR_TEXT);
+}
+
+#[test]
+fn verify_post_create_target_rejects_missing_and_escaped_paths() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = std::fs::canonicalize(dir.path()).expect("canonical root");
+    let missing = root.join("never-created");
+    let err_missing = verify_post_create_target("never-created", &missing, &root).unwrap_err();
+    match err_missing {
+        SkillExportFailure::Refused(msg) => {
+            assert!(msg.contains("cannot resolve target_folder 'never-created' after creation"));
+        }
+        other => panic!("expected Refused, got {other:?}"),
+    }
+
+    let outside_dir = tempfile::tempdir().expect("outside tempdir");
+    let outside = std::fs::canonicalize(outside_dir.path()).expect("canonical outside");
+    let err_escape = verify_post_create_target("swapped-link", &outside, &root).unwrap_err();
+    match err_escape {
+        SkillExportFailure::Refused(msg) => {
+            assert!(msg.contains("path-escape refused"), "got: {msg}");
+        }
+        other => panic!("expected Refused, got {other:?}"),
+    }
+}
+
+#[test]
+fn export_in_root_rejects_file_as_root() {
+    let (conn, dir) = open_db();
+    let file_root = dir.path().join("not-a-directory");
+    std::fs::write(&file_root, b"not a dir").unwrap();
+    let err = handle_skill_export_in_root(
+        &conn,
+        &json!({"skill_id": "any", "target_folder": "sub"}),
+        None,
+        &file_root,
+        None,
+    )
+    .unwrap_err();
+    assert!(err.contains("is not a directory"), "got: {err}");
+}

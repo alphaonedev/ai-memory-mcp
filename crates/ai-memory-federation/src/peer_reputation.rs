@@ -1052,3 +1052,7 @@ mod std2_nhi_p1_7_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "peer_reputation_extra_tests.rs"]
+mod extra_tests;
