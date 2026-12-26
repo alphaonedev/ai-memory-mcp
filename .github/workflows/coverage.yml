@@ -121,7 +121,26 @@ jobs:
       docs_only: ${{ steps.cls.outputs.docs_only }}
       cargo_skip: ${{ steps.cls.outputs.cargo_skip }}
       cargo_skip_reason: ${{ steps.cls.outputs.cargo_skip_reason }}
+      is_dependabot: ${{ steps.actor.outputs.is_dependabot }}
     steps:
+      # #10845 Win #2 — keep Dependabot PRs off self-hosted f2 coverage runners
+      # without leaving required context `Per-Module Coverage Thresholds` pending
+      # (reports `skipped`, counted as satisfied; non-Dependabot PRs, pushes,
+      # merge_group, and workflow_dispatch are completely unaffected). Runs
+      # BEFORE checkout so it never touches PR code (taint boundary clean).
+      - id: actor
+        name: Dependabot self-hosted runner guard (#10845)
+        shell: bash
+        env:
+          COV_EVENT_NAME: ${{ github.event_name }}
+          COV_ACTOR: ${{ github.actor }}
+        run: |
+          if [ "$COV_EVENT_NAME" = "pull_request" ] && [ "$COV_ACTOR" = "dependabot[bot]" ]; then
+            echo "is_dependabot=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::coverage short-circuit (dependabot-pr-off-self-hosted) — Dependabot PR excluded from self-hosted f2 coverage runners (#10845)"
+          else
+            echo "is_dependabot=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false, fetch-depth: 2 }
       - id: cls
@@ -336,10 +355,11 @@ jobs:
     name: Coverage shard (${{ matrix.shard }}/3)
     runs-on: [self-hosted, Linux, X64, fed]
     needs: classify
-    if: needs.classify.outputs.cargo_skip != 'true'
+    if: needs.classify.outputs.cargo_skip != 'true' && needs.classify.outputs.is_dependabot != 'true'
     timeout-minutes: 330
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix:
         include:
           - shard: 1
@@ -620,7 +640,12 @@ jobs:
 
       - name: Bootstrap PgTestPool (N=6 slots, issue 10749)
         timeout-minutes: 5
-        run: python3 -I scripts/ci/pg_pool_bootstrap.py setup --run-id "cov_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_s${COV_SHARD}" --slots 6 --prefix "ai_memory" --env-file "$GITHUB_ENV"
+        run: python3 -I scripts/ci/pg_pool_bootstrap.py setup --run-id "cov_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_s${COV_SHARD}" --slots 6 --prefix "ai_memory" --cache-template --sync-off-db "$CI_COV_DB" --env-file "$GITHUB_ENV"
+
+      - name: Load gate (6795/10845 f2 contention guard)
+        if: runner.environment == 'self-hosted'
+        timeout-minutes: 20
+        run: python3 -I scripts/ci/load_gate.py --max-ratio 1.8 --max-wait-secs 900 --label "coverage-shard-${COV_SHARD}"
 
       - name: Run sharded llvm-cov nextest sweep (#10749)
         run: |
@@ -716,7 +741,7 @@ jobs:
     name: Per-Module Coverage Thresholds
     runs-on: [self-hosted, Linux, X64, fed]
     needs: [classify, coverage-shard]
-    if: needs.classify.outputs.cargo_skip != 'true'
+    if: needs.classify.outputs.cargo_skip != 'true' && needs.classify.outputs.is_dependabot != 'true'
     # #7070 — pinned at 330 min; actual runtime with Option A JSON merge is ~15s.
     timeout-minutes: 330
     # #3591 — `Post coverage to PR (sticky)` uses

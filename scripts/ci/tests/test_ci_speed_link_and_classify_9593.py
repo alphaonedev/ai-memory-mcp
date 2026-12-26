@@ -61,6 +61,9 @@ EXPECTED_CARGO_DEBUG: dict = {
     ("bench.yml", "bench", ""): (_H, "", ""),
     ("bench.yml", "regenerate-baseline", ""): (_H, "", ""),
     ("cert-postgres-age.yml", "cert-postgres-age", ""): (_S, "0", "0"),
+    ("ci-enterprise-fed-sharded.yml", "enterprise-fed-shard", "1"): (_H, "0", "0"),
+    ("ci-enterprise-fed-sharded.yml", "enterprise-fed-shard", "2"): (_H, "0", "0"),
+    ("ci-enterprise-fed-sharded.yml", "enterprise-fed-shard", "3"): (_H, "0", "0"),
     ("ci.yml", "lint", ""): (_H, _LTO, _LTO),
     ("ci.yml", "build-script-vetting", ""): (_H, _LTO, _LTO),
     ("ci.yml", "msrv", ""): (_H, _LTO, _LTO),
@@ -108,6 +111,8 @@ _LOWMEM = "- name: Low-mem hosted sqlite link (debuginfo=0, system ld — mold i
 ALLOWED_SETTING_SITES = (
     ("cert-postgres-age.yml", "", 2, _DD + ': "0"'),
     ("cert-postgres-age.yml", "", 2, _DT + ': "0"'),
+    ("ci-enterprise-fed-sharded.yml", "", 2, _DD + ': "0"'),
+    ("ci-enterprise-fed-sharded.yml", "", 2, _DT + ': "0"'),
     ("ci.yml", "", 2, _DD + ": line-tables-only"),
     ("ci.yml", "", 2, _DT + ": line-tables-only"),
     ("ci.yml", "check", 6, _DD + ": " + _MATRIX_EXPR),
@@ -152,6 +157,18 @@ ALLOWED_DYNAMIC_ENV_WRITERS = frozenset({
     ("ci.yml", "check", ('if ! python3 -I scripts/ci/pg_pool_bootstrap.py setup --cache-template '
                          '--sync-off-db "$CI_FED_DB" --run-id "$pg_pool_run_id" --slots "$pg_pool_slots" '
                          '--url-file "$url_file" --env-file "$GITHUB_ENV"; then')),
+    ("ci-enterprise-fed-sharded.yml", "enterprise-fed-shard", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
+                                                               '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
+    ("ci-enterprise-fed-sharded.yml", "enterprise-fed-shard", ('run: python3 -I scripts/ci/pg19_container_tier.py start --image-ref "$PG19_IMAGE_REF" '
+                                                               '--run-id "${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}" --shard "$SHARD_INDEX" '
+                                                               '--tls-dir "${GITHUB_WORKSPACE}/.ci/pg19-tls" --env-file "$GITHUB_ENV"')),
+    ("ci-enterprise-fed-sharded.yml", "enterprise-fed-shard", ('run: python3 -I scripts/ci/pg_pool_bootstrap.py setup '
+                                                               '--run-id "ef_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_s${SHARD_INDEX}" '
+                                                               '--slots 6 --prefix "ai_memory" --cache-template '
+                                                               '--sync-off-db "$CI_FED_DB" --env-file "$GITHUB_ENV"')),
+    ("ci.yml", "check", ('run: python3 -I scripts/ci/pg19_container_tier.py start --image-ref "$PG19_IMAGE_REF" '
+                         '--run-id "${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}" --shard "linux_fed" '
+                         '--tls-dir "${GITHUB_WORKSPACE}/.ci/pg19-tls" --env-file "$GITHUB_ENV"')),
     ("ci.yml", "check", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
                          '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
     ("ci.yml", "postgres-feature", _SETUP_MOLD_RUN),
@@ -162,7 +179,8 @@ ALLOWED_DYNAMIC_ENV_WRITERS = frozenset({
     ("ci.yml", "vectorlite-feature", _SETUP_MOLD_RUN),
     ("coverage.yml", "coverage-shard", ('run: python3 -I scripts/ci/pg_pool_bootstrap.py setup '
                                         '--run-id "cov_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_s${COV_SHARD}" '
-                                        '--slots 6 --prefix "ai_memory" --env-file "$GITHUB_ENV"')),
+                                        '--slots 6 --prefix "ai_memory" --cache-template --sync-off-db "$CI_COV_DB" '
+                                        '--env-file "$GITHUB_ENV"')),
     ("coverage.yml", "coverage-shard", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
                                         '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
     ("postgres-ignored.yml", "postgres-ignored", _SETUP_MOLD_RUN),

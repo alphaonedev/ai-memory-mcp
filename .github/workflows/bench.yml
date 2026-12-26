@@ -19,17 +19,27 @@ on:
   # rehearsal/audit-wip, the head of the promotion PR).
   pull_request:
     branches: [main, develop, "release/**", "rehearsal/**", "chain/**"]
-    # Bench is advisory (not in required-status-checks). Trigger-level
-    # paths-ignore is safe here and saves a full release build (~6-8 min)
-    # on every docs-only PR.
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
+    # Bench is advisory (not in required-status-checks). Path-filtering to
+    # Rust/bench inputs (#10845 Win #3) saves a full release build (~8-10 min)
+    # on pure docs, scripts, workflow, SDK, and Docker PRs.
+    paths:
+      - "src/**"
+      - "crates/**"
+      - "benches/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/bench/**"
+      - ".github/workflows/bench.yml"
   push:
     branches: [main, develop]
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
+    paths:
+      - "src/**"
+      - "crates/**"
+      - "benches/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/bench/**"
+      - ".github/workflows/bench.yml"
   workflow_dispatch:
 
 permissions:

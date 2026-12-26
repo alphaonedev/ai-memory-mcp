@@ -1,0 +1,204 @@
+# Copyright 2026 AlphaOne LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Build and publish the pre-baked CI PostgreSQL 19.0 + Apache AGE 1.7.0 +
+# pgvector 1.0.0 service image to GHCR (#10833):
+#   ghcr.io/alphaonedev/pg19-age17-pgvec10
+#
+# Triggers ONLY on `workflow_dispatch` and path-filtered `push` to `main` or
+# `release/**` (never `pull_request`), so it creates zero PR status contexts
+# and never enters the pull-request taint boundary.
+#
+# All stack versions come strictly from `deploy/docker-1461/provision/lib.sh`
+# (SSOT; PostgreSQL 19.0 + Apache AGE 1.7.0 built from upstream PG19 branch
+# commit c6b043d1c8f4909331b9080d6640b487782fc958 plus upstream fix commit
+# 06ce678d74210539705c77e2dc7c9fa861e2a331, apache/age#2581 + pgvector 1.0.0).
+# The certified triple and AGE commit label are asserted fail-closed on the
+# locally loaded image BEFORE pushing to GHCR.
+name: "Publish CI PG19 image (pg19.0-age1.7.0-pgv1.0.0)"
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main", "release/**"]
+    paths:
+      - "docker/ci-pg19/Dockerfile"
+      - ".github/workflows/ci-pg19-image.yml"
+      - "deploy/docker-1461/provision/lib.sh"
+      - "deploy/docker-1461/provision/apply_age_patch.py"
+      - "deploy/docker-1461/provision/patches/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-pg19-image-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  IMAGE_REPO: ghcr.io/${{ github.repository_owner }}/pg19-age17-pgvec10
+
+jobs:
+  publish-ci-pg19-image:
+    name: "Build + push pg19-age17-pgvec10 (#10833)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Resolve certified stack pins + image tag from deploy SSOT
+        run: |
+          set -euo pipefail
+          source deploy/docker-1461/provision/lib.sh
+          img_tag="pg${EXPECTED_PG_VERSION}-age${EXPECTED_AGE_VERSION}-pgv${PGVECTOR_APT_VERSION%%-*}"
+          {
+            echo "PG19_PG_BASE_IMAGE=${PG_BASE_IMAGE}"
+            echo "PG19_PG_MAJOR=${PG_MAJOR}"
+            echo "PG19_PG_APT_VERSION=${PG_APT_VERSION}"
+            echo "PG19_AGE_SOURCE_REPO=${AGE_SOURCE_REPO}"
+            echo "PG19_AGE_SOURCE_COMMIT=${AGE_SOURCE_COMMIT}"
+            echo "PG19_AGE_PATCH_UPSTREAM_COMMIT=${AGE_PATCH_UPSTREAM_COMMIT}"
+            echo "PG19_AGE_PATCH_FILE=${AGE_PATCH_FILE}"
+            echo "PG19_AGE_PATCH_SHA256=${AGE_PATCH_SHA256}"
+            echo "PG19_PGVECTOR_APT_VERSION=${PGVECTOR_APT_VERSION}"
+            echo "PG19_EXPECTED_PG_VERSION=${EXPECTED_PG_VERSION}"
+            echo "PG19_EXPECTED_AGE_VERSION=${EXPECTED_AGE_VERSION}"
+            echo "PG19_EXPECTED_PGVECTOR_VERSION=${PGVECTOR_APT_VERSION%%-*}"
+            echo "PG19_IMAGE_TAG=${img_tag}"
+          } >> "$GITHUB_ENV"
+          python3 -I scripts/ci/workflow_annotation.py notice \
+            --message "CI PG19 image tag resolved from SSOT: ${IMAGE_REPO}:${img_tag}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build pg19-age17-pgvec10 image (load locally for pre-push assertion)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: docker/ci-pg19
+          file: docker/ci-pg19/Dockerfile
+          build-contexts: |
+            age-provision=deploy/docker-1461/provision
+          load: true
+          tags: pg19-age17-pgvec10:verify
+          build-args: |
+            PG_BASE_IMAGE=${{ env.PG19_PG_BASE_IMAGE }}
+            PG_MAJOR=${{ env.PG19_PG_MAJOR }}
+            PG_APT_VERSION=${{ env.PG19_PG_APT_VERSION }}
+            AGE_SOURCE_REPO=${{ env.PG19_AGE_SOURCE_REPO }}
+            AGE_SOURCE_COMMIT=${{ env.PG19_AGE_SOURCE_COMMIT }}
+            PGVECTOR_APT_VERSION=${{ env.PG19_PGVECTOR_APT_VERSION }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Assert certified triple in the built image (fail-closed, pre-push)
+        run: |
+          set -euo pipefail
+          trap 'docker rm -f ci-pg19-verify >/dev/null 2>&1 || true' EXIT
+          docker run -d --name ci-pg19-verify \
+            -e POSTGRES_USER=ai_memory \
+            -e POSTGRES_PASSWORD=ci_verify \
+            -e POSTGRES_DB=ci_verify \
+            pg19-age17-pgvec10:verify
+          for i in $(seq 1 60); do
+            if docker exec ci-pg19-verify pg_isready -U ai_memory -d ci_verify >/dev/null 2>&1; then
+              python3 -I scripts/ci/workflow_annotation.py notice --message "postgres up after $((i * 2))s"
+              break
+            fi
+            sleep 2
+            if [ "$i" = "60" ]; then
+              echo "::error::postgres did not become ready"
+              docker logs ci-pg19-verify || true
+              exit 1
+            fi
+          done
+          PSQL() { docker exec -e PGPASSWORD=ci_verify ci-pg19-verify psql -U ai_memory -d ci_verify -tAX "$@"; }
+          PSQL -c "CREATE EXTENSION IF NOT EXISTS vector;" >/dev/null
+          PSQL -c "CREATE EXTENSION IF NOT EXISTS age;" >/dev/null
+          pg_ver=$(PSQL -c "SELECT split_part(current_setting('server_version'), ' ', 1);" | tr -d '[:space:]')
+          age_ver=$(PSQL -c "SELECT extversion FROM pg_extension WHERE extname='age';" | tr -d '[:space:]')
+          vec_ver=$(PSQL -c "SELECT extversion FROM pg_extension WHERE extname='vector';" | tr -d '[:space:]')
+          python3 -I scripts/ci/workflow_annotation.py notice \
+            --message "built pg19-age17-pgvec10 — PostgreSQL=${pg_ver} Apache AGE=${age_ver} pgvector=${vec_ver}"
+          case "$pg_ver" in
+            "$PG19_EXPECTED_PG_VERSION") : ;;
+            *) python3 -I scripts/ci/workflow_annotation.py error --message "PostgreSQL ${pg_ver} != certified ${PG19_EXPECTED_PG_VERSION} (SSOT) — refusing to publish"; exit 1 ;;
+          esac
+          case "$age_ver" in
+            "$PG19_EXPECTED_AGE_VERSION") : ;;
+            *) python3 -I scripts/ci/workflow_annotation.py error --message "Apache AGE ${age_ver} != certified ${PG19_EXPECTED_AGE_VERSION} (SSOT) — refusing to publish"; exit 1 ;;
+          esac
+          case "$vec_ver" in
+            "$PG19_EXPECTED_PGVECTOR_VERSION") : ;;
+            *) python3 -I scripts/ci/workflow_annotation.py error --message "pgvector ${vec_ver} != certified ${PG19_EXPECTED_PGVECTOR_VERSION} (SSOT) — refusing to publish"; exit 1 ;;
+          esac
+          age_rev=$(docker inspect --type=image --format '{{ index .Config.Labels "org.opencontainers.image.revision.age" }}' pg19-age17-pgvec10:verify)
+          case "$age_rev" in
+            "$PG19_AGE_SOURCE_COMMIT") : ;;
+            *) python3 -I scripts/ci/workflow_annotation.py error --message "Apache AGE source commit ${age_rev} != certified ${PG19_AGE_SOURCE_COMMIT} (SSOT) — refusing to publish"; exit 1 ;;
+          esac
+          echo "certified triple asserted — safe to push"
+
+      - name: Push pg19-age17-pgvec10 image (cache hit from verified build)
+        id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: docker/ci-pg19
+          file: docker/ci-pg19/Dockerfile
+          build-contexts: |
+            age-provision=deploy/docker-1461/provision
+          push: true
+          tags: |
+            ${{ env.IMAGE_REPO }}:${{ env.PG19_IMAGE_TAG }}
+            ${{ env.IMAGE_REPO }}:latest
+          build-args: |
+            PG_BASE_IMAGE=${{ env.PG19_PG_BASE_IMAGE }}
+            PG_MAJOR=${{ env.PG19_PG_MAJOR }}
+            PG_APT_VERSION=${{ env.PG19_PG_APT_VERSION }}
+            AGE_SOURCE_REPO=${{ env.PG19_AGE_SOURCE_REPO }}
+            AGE_SOURCE_COMMIT=${{ env.PG19_AGE_SOURCE_COMMIT }}
+            PGVECTOR_APT_VERSION=${{ env.PG19_PGVECTOR_APT_VERSION }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Record immutable digest pin in step summary (#10833)
+        env:
+          PUSH_DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Published CI PG19 service image (#10833)"
+            echo ""
+            echo "| component | certified (SSOT) |"
+            echo "| --- | --- |"
+            echo "| PostgreSQL | ${PG19_EXPECTED_PG_VERSION} |"
+            echo "| Apache AGE | ${PG19_EXPECTED_AGE_VERSION} |"
+            echo "| pgvector | ${PG19_EXPECTED_PGVECTOR_VERSION} |"
+            echo ""
+            echo "Immutable digest reference:"
+            echo ""
+            echo '```'
+            echo "${IMAGE_REPO}@${PUSH_DIGEST}"
+            echo '```'
+            echo ""
+            echo "Enable container-backed \`enterprise-fed\` CI legs with:"
+            echo ""
+            echo '```bash'
+            echo "gh variable set CI_PG19_IMAGE_REF --body '${IMAGE_REPO}@${PUSH_DIGEST}'"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

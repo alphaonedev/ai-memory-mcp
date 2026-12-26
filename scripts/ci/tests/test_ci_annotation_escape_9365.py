@@ -1144,6 +1144,9 @@ SIBLING_SCRIPTS = {
     "scripts/ci/prune_corrupt_profraw.py": (),
     "scripts/ci/check_migrated_doc_gates.py": (),  # #10749 migrated pure-doc gates
     "scripts/ci/check_docs_no_remote_origins.py": (),  # #10799 remote-origin docs gate
+    "scripts/ci/check_dockerfile_inputs.py": (),  # #10845 Win #3 dockerfile-validate path filter
+    "scripts/ci/pg19_container_tier.py": (),  # #10833 GHCR PG19 container tier driver
+    "scripts/ci/preflight_fast.py": (),  # #10845 Win #4 90-second local preflight runner
     "scripts/ci/prune_runner_artifacts.py": ("scripts/ci/shared_cargo_target.py",),
     "scripts/ci/sccache_env.py": ("scripts/ci/shared_cargo_target.py",),
     "scripts/ci/suite_budget.py": (),  # #9229 suite margin gate
@@ -1433,7 +1436,7 @@ class OsPlantNeverRuns(unittest.TestCase):
     def test_sibling_scripts_os_plant_table_9365(self):
         """Table over the 38 sibling scripts (31 on release/v1.0.0 + hf_home_private #9509 + prune_corrupt_profraw + check_migrated_doc_gates + 3 PgTestPool/cov-shard + layering_lint #10749/#7263): ``--help`` with an os.py plant equals the clean run."""
         scripts = (*SIBLING_SCRIPTS, "scripts/test/pg_isolated_binary.py")
-        self.assertEqual(len(scripts), 39)
+        self.assertEqual(len(scripts), 42)
         layout = SiblingLoadInvariant.layout
         for rel in scripts:
             for where in OS_PLANT_PLACES:
@@ -1632,6 +1635,9 @@ SIBLING_LOADER_EXIT_CODES = {
     "scripts/ci/prune_corrupt_profraw.py": 3,
     "scripts/ci/check_migrated_doc_gates.py": 3,
     "scripts/ci/check_docs_no_remote_origins.py": 3,
+    "scripts/ci/check_dockerfile_inputs.py": 3,
+    "scripts/ci/pg19_container_tier.py": 3,
+    "scripts/ci/preflight_fast.py": 3,
     # 0 ok, 2 usage. BASE; a missing attribute gave rc 1
     # "AttributeError: module 'workflow_annotation' has no attribute 'log_line'"
     "scripts/ci/prune_runner_artifacts.py": 3,
@@ -1708,6 +1714,9 @@ def sibling_work_argv(rel, fx):
         "scripts/ci/prune_corrupt_profraw.py": ["--dir", str(fx / "missing-profraw")],
         "scripts/ci/check_migrated_doc_gates.py": ["--root", str(fx / "missing-root")],
         "scripts/ci/check_docs_no_remote_origins.py": ["--docs-dir", str(fx / "missing-docs")],
+        "scripts/ci/check_dockerfile_inputs.py": ["--event-name", "push"],
+        "scripts/ci/pg19_container_tier.py": ["validate-ref", "--image-ref", ""],
+        "scripts/ci/preflight_fast.py": ["--jobs", "0"],
         "scripts/ci/prune_runner_artifacts.py": ["--work-root", str(work), "--workspace", str(work / "ws"),
                                                  "--protected-root", str(fx / "protected"), "--dry-run"],
         "scripts/test/pg_isolated_binary.py": ["setup", "--emit-env", "--db", "ai_memory_9365"],
@@ -2503,7 +2512,7 @@ STREAM_SCRIPTS = tuple(sorted(set(GATE_LOAD_EXIT_CODES) | set(NON_GATE_LOAD_EXIT
 STREAM_SHARED_CALLS = SHARED_FIELD_FUNCTIONS | {"safe_value", "render", "join", "end_group_line", "mask_line"}
 STREAM_NUMBER_CALLS = frozenset({"len", "int", "float", "round", "abs"})  # return a number for any argument
 STREAM_TRACE_DEPTH = 6
-STREAM_SCRIPT_COUNT = 60  # 46 on release/v1.0.0 + hf_home_private (#9509) + failure_injection (#7029) + prune_corrupt_profraw + setup_mold + check_migrated_doc_gates + 3 PgTestPool/cov-shard + consolidate_tests_codemod + layering_lint (#10749/#7263) + check_docs_no_remote_origins (#10799) + render-a2a-integration (#10798) + sync_release_docs + run_100_agent_soak (v1.0.4 Patch 4)
+STREAM_SCRIPT_COUNT = 63  # 60 prior + check_dockerfile_inputs + pg19_container_tier + preflight_fast (#10833/#10845)
 STREAM_MODULE_VARS = frozenset({"wa"})  # the name every script binds the loaded module to
 # Runs before the shared module exists, so it cannot use it; each output is fixed text pinned by its own test:
 # prune_runner_tmp's floor check (VERSION_REFUSAL_AT_0F1EC1B7 cells) and load refusal (SiblingLoadFailsClosed, P1).

@@ -2054,10 +2054,21 @@ jobs:
       # always() cleanup step below. The base `ai_memory_test` is used ONLY as
       # a maintenance connection to issue CREATE/DROP DATABASE. Fail-closed:
       # a missing URL file or a failed CREATE reds the leg.
+      # #10833 — opt-in pre-baked GHCR PG 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0
+      # container tier toggled by repository variable `CI_PG19_IMAGE_REF`
+      # (`ghcr.io/<owner>/pg19-age17-pgvec10@sha256:...`). When unset, falls back
+      # cleanly to the native `:5445` tier below with zero behaviour change.
+      - name: Start GHCR PG 19 + AGE 1.7 + pgvector 1.0 container tier (#10833)
+        timeout-minutes: 5
+        if: needs.classify.outputs.cargo_skip != 'true' && matrix.node == 'linux-fed' && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier) && vars.CI_PG19_IMAGE_REF != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          PG19_IMAGE_REF: ${{ vars.CI_PG19_IMAGE_REF }}
+        run: python3 -I scripts/ci/pg19_container_tier.py start --image-ref "$PG19_IMAGE_REF" --run-id "${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}" --shard "linux_fed" --tls-dir "${GITHUB_WORKSPACE}/.ci/pg19-tls" --env-file "$GITHUB_ENV"
+
       - name: Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)
         # #9852 - its own bound, so a hung database call names this step, not the job limit.
         timeout-minutes: 10
-        if: needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
+        if: needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier) && env.CI_PG19_CONTAINER == ''
         shell: bash
         env:
           # matrix.leg via env (never inlined into the script body) so the
@@ -3589,8 +3600,11 @@ jobs:
           # the environment ($GITHUB_ENV), never argv.
           iso_rc=0
           python3 -I scripts/ci/pg_isolate_serial_step.py cleanup || iso_rc=$?
-          if [ -n "${AI_MEMORY_PG_POOL_RUN_ID:-}" ] && [ -f "$HOME/.ai-memory-ci-fed-url" ]; then
+          if [ -n "${AI_MEMORY_PG_POOL_RUN_ID:-}" ] && [ -f "$HOME/.ai-memory-ci-fed-url" ] && [ -z "${CI_PG19_CONTAINER:-}" ]; then
             python3 -I scripts/ci/pg_pool_bootstrap.py teardown --force --url-file "$HOME/.ai-memory-ci-fed-url" || iso_rc=$?
+          fi
+          if [ -n "${CI_PG19_CONTAINER:-}" ]; then
+            exit "$iso_rc"
           fi
           if [ -z "${CI_FED_DB:-}" ]; then
             echo "::notice::no ephemeral db to drop (CI_FED_DB unset — sqlite leg or configure never ran)"
@@ -3614,6 +3628,10 @@ jobs:
             echo "::error::[#9592] isolation cleanup failed (rc=$iso_rc): a clone or template of this run may be left on $RUNNER_NAME"
             exit "$iso_rc"
           fi
+
+      - name: Stop GHCR PG 19 container tier (#10833)
+        if: always() && needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && env.CI_PG19_CONTAINER != '' && contains(needs.classify.outputs.check_tiers, matrix.tier)
+        run: python3 -I scripts/ci/pg19_container_tier.py stop --container "$CI_PG19_CONTAINER" --tls-dir "${GITHUB_WORKSPACE}/.ci/pg19-tls"
 
       # #7199 - hit rate of the CI sccache server, then stop that server (same
       # SCCACHE_SERVER_PORT) unless a sibling runner's in-use marker is fresh.
@@ -4289,11 +4307,22 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      - name: Check whether Dockerfile build inputs changed (#10845)
+        id: docker_inputs
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 -I scripts/ci/check_dockerfile_inputs.py --github-output "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
+        if: steps.docker_inputs.outputs.changed != 'false'
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Build Docker image (validation only)
+        if: steps.docker_inputs.outputs.changed != 'false'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
@@ -4304,6 +4333,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Smoke-test the built image
+        if: steps.docker_inputs.outputs.changed != 'false'
         run: |
           docker run --rm ai-memory:ci-validate --version
           docker run --rm ai-memory:ci-validate --help | head -20

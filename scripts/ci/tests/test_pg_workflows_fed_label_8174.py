@@ -329,7 +329,7 @@ EXPECTED_SKELETON_IGNORED = (
     '  postgres-ignored:',
     '    name: "Postgres ignored tests (sal-postgres --ignored)"',
     '    runs-on: [self-hosted, fed]',
-    "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository",
+    "    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')",
     '    timeout-minutes: 120',
     '    env:',
     '    steps:',
@@ -358,7 +358,7 @@ EXPECTED_SKELETON_CERT = (
     '  cert-postgres-age:',
     '    name: "Certified pg+AGE cells (live PG 18.6 + AGE 1.8.0 + pgvector 0.8.6)"',
     '    runs-on: [self-hosted, fed]',
-    "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository",
+    "    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')",
     '    timeout-minutes: 60',
     '    steps:',
 )
@@ -1909,8 +1909,8 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
     ASSERT_HEAD = "      - name: Assert rustup is provisioned (self-hosted; fail-closed #3128)\n"
     INSTALL_HEAD = "      - name: Install Rust 1.100.1 (matches rust-toolchain.toml pin)\n"
     JOB_IF = (
-        "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name"
-        " == github.repository\n"
+        "    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name"
+        " == github.repository && github.actor != 'dependabot[bot]')\n"
     )
 
     def _r12_each(self, old, new, prefix, fragment, yaml_check=None):

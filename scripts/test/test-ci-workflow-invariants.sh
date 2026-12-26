@@ -1150,7 +1150,7 @@ fi
 # reads `skipped`).
 if [ "$(grep -Fxc '    name: Coverage classify (docs-only short-circuit)' "$COVERAGE_YML" || true)" -eq 1 ] \
     && [ "$(grep -Fxc '    name: Per-Module Coverage Thresholds' "$COVERAGE_YML" || true)" -eq 1 ] \
-    && [ "$(grep -Fxc "    if: needs.classify.outputs.cargo_skip != 'true'" "$COVERAGE_YML" || true)" -eq 2 ]; then
+    && [ "$(grep -Fxc "    if: needs.classify.outputs.cargo_skip != 'true' && needs.classify.outputs.is_dependabot != 'true'" "$COVERAGE_YML" || true)" -eq 2 ]; then
     ok "I: coverage required context names unchanged; the job-level gate reads cargo_skip (#9263)"
 else
     bad "I: coverage required context names or the job-level gate drifted (#9263)" \
