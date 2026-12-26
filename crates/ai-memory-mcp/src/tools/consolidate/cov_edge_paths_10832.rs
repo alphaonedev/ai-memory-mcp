@@ -20,16 +20,10 @@ struct FailingEmbedder;
 
 impl Embed for FailingEmbedder {
     fn embed(&self, _text: &str) -> anyhow::Result<Vec<f32>> {
-        Err(anyhow::anyhow!("injected embedder failure"))
+        Err(anyhow::Error::new(std::io::Error::other(
+            "injected embedder failure",
+        )))
     }
-}
-
-fn with_sink_tracing<T>(f: impl FnOnce() -> T) -> T {
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
-        .with_writer(std::io::sink)
-        .finish();
-    tracing::subscriber::with_default(subscriber, f)
 }
 
 #[test]
@@ -135,24 +129,22 @@ fn storage_failure_with_quota_refund_failure_logs_and_errors_10832() {
     )
     .expect("install triggers");
 
-    let err = with_sink_tracing(|| {
-        handle_consolidate(
-            &conn,
-            tmp.path(),
-            &json!({
-                "ids": [a, b],
-                "title": "refund-fail-title",
-                "summary": TEST_SUMMARY,
-                "namespace": ns,
-                "agent_id": "ai:refund-fail-agent",
-            }),
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-    })
+    let err = handle_consolidate(
+        &conn,
+        tmp.path(),
+        &json!({
+            "ids": [a, b],
+            "title": "refund-fail-title",
+            "summary": TEST_SUMMARY,
+            "namespace": ns,
+            "agent_id": "ai:refund-fail-agent",
+        }),
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
     .expect_err("injected consolidate failure must return Err even if refund also fails");
     assert!(!err.is_empty());
 }
@@ -173,23 +165,21 @@ fn embedding_store_and_generate_failures_warn_and_succeed_10832() {
     )
     .expect("install embedding trigger");
     let mock_emb = MockEmbedder::new_local().expect("mock embedder");
-    let resp1 = with_sink_tracing(|| {
-        handle_consolidate(
-            &conn,
-            tmp.path(),
-            &json!({
-                "ids": [a1, b1],
-                "title": "emb-store-fail",
-                "summary": TEST_SUMMARY,
-                "namespace": ns_store,
-            }),
-            None,
-            Some(&mock_emb as &dyn Embed),
-            None,
-            None,
-            None,
-        )
-    })
+    let resp1 = handle_consolidate(
+        &conn,
+        tmp.path(),
+        &json!({
+            "ids": [a1, b1],
+            "title": "emb-store-fail",
+            "summary": TEST_SUMMARY,
+            "namespace": ns_store,
+        }),
+        None,
+        Some(&mock_emb as &dyn Embed),
+        None,
+        None,
+        None,
+    )
     .expect("embedding storage failure must not fail consolidation");
     assert!(resp1["id"].is_string());
 
@@ -198,23 +188,21 @@ fn embedding_store_and_generate_failures_warn_and_succeed_10832() {
     let a2 = seed_observation(&conn, ns_gen, "a2");
     let b2 = seed_observation(&conn, ns_gen, "b2");
     let failing = FailingEmbedder;
-    let resp2 = with_sink_tracing(|| {
-        handle_consolidate(
-            &conn,
-            tmp.path(),
-            &json!({
-                "ids": [a2, b2],
-                "title": "emb-gen-fail",
-                "summary": TEST_SUMMARY,
-                "namespace": ns_gen,
-            }),
-            None,
-            Some(&failing as &dyn Embed),
-            None,
-            None,
-            None,
-        )
-    })
+    let resp2 = handle_consolidate(
+        &conn,
+        tmp.path(),
+        &json!({
+            "ids": [a2, b2],
+            "title": "emb-gen-fail",
+            "summary": TEST_SUMMARY,
+            "namespace": ns_gen,
+        }),
+        None,
+        Some(&failing as &dyn Embed),
+        None,
+        None,
+        None,
+    )
     .expect("embedding generation failure must not fail consolidation");
     assert!(resp2["id"].is_string());
 }
