@@ -86,12 +86,20 @@ pub async fn promote_memory(
     let target_tier = if body.is_empty() {
         Tier::Long
     } else {
-        let parsed: serde_json::Value = match serde_json::from_slice(&body) {
-            Ok(v) => v,
+        const MAX_PROMOTE_BODY_BYTES: usize = 64 * 1024;
+        if body.len() > MAX_PROMOTE_BODY_BYTES {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({"error": "promote body exceeds size limit"})),
+            )
+                .into_response();
+        }
+        let parsed: serde_json::Value = match Json::<serde_json::Value>::from_bytes(&body) {
+            Ok(Json(v)) => v,
             Err(e) => {
                 return (
                     StatusCode::BAD_REQUEST,
-                    Json(json!({"error": format!("invalid promote body JSON: {e}")})),
+                    Json(json!({"error": format!("invalid promote body JSON: {}", e.body_text())})),
                 )
                     .into_response();
             }

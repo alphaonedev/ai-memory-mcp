@@ -377,12 +377,13 @@ pub fn refusal_required(conn: &Connection, missing: &[CoreTable]) -> Result<bool
 #[must_use]
 pub fn refusal_message(missing: &[CoreTable], effective_version: i64) -> String {
     format!(
-        "refusing to stamp schema v{effective_version}: {} core relation(s) absent — {}. \
+        "refusing to stamp schema v{ver}: {} core relation(s) absent — {}. \
          The database is UNCHANGED (the migration rolled back) and remains readable at its \
          current version. Restore from a backup that contains these relations, or unset \
          {env} to proceed with a warning instead.",
         missing.len(),
         describe(missing),
+        ver = effective_version,
         env = crate::config::ENV_MIGRATION_REQUIRE_CORE_TABLES,
     )
 }

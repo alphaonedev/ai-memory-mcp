@@ -48,6 +48,42 @@ pub fn insert_with_source_clock(conn: &Connection, mem: &Memory) -> Result<Strin
     )
 }
 
+/// #10402 / #10830 (`S3-P1-2`) — source-row import insert that skips local
+/// `signed_events` emission when the enclosing lineage import transaction is
+/// replaying the bundle's own `signed_events` audit spine.
+///
+/// # Errors
+///
+/// Identical to [`super::insert`].
+pub fn insert_with_source_clock_without_audit(conn: &Connection, mem: &Memory) -> Result<String> {
+    super::insert_core::insert_inner_with_audit(
+        conn,
+        mem,
+        VersionVectorStampMode::PreserveSourceAndStamp,
+        InsertConflictArm::Merge,
+        None,
+        false,
+    )
+}
+
+/// #10402 / #10830 (`S3-P1-2`) — local-clock import insert that skips local
+/// `signed_events` emission when the enclosing lineage import transaction is
+/// replaying the bundle's own `signed_events` audit spine.
+///
+/// # Errors
+///
+/// Identical to [`super::insert`].
+pub fn insert_without_audit(conn: &Connection, mem: &Memory) -> Result<String> {
+    super::insert_core::insert_inner_with_audit(
+        conn,
+        mem,
+        VersionVectorStampMode::LocalDerived,
+        InsertConflictArm::Merge,
+        None,
+        false,
+    )
+}
+
 /// v0.7.0 fix campaign R1-M3 (#690) — insert a memory under an
 /// explicit [`super::ConflictMode`].
 ///

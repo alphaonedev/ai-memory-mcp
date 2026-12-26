@@ -250,7 +250,7 @@ impl Fixture {
         let cache =
             AllowlistCache::load_from_file(&path).expect("load backend-derived public snapshot");
         let verifier = ScopedDelegationVerifier::new(cache);
-        let nonce = [3; 32];
+        let nonce: [u8; 32] = std::array::from_fn(|i| uuid::Uuid::new_v4().as_bytes()[i % 16]);
         let topics = vec![format!("#_inbox/{CALLER}")];
         let signature = self
             .delegate

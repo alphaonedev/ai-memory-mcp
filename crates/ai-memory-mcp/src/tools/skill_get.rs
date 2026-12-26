@@ -42,7 +42,7 @@ fn record_skill_invocation(
     namespace: &str,
     name: &str,
     caller: String,
-) -> Result<Value, String> {
+) -> anyhow::Result<Value> {
     let payload = json!({
         "skill_id": skill_id,
         "namespace": namespace,
@@ -65,8 +65,7 @@ fn record_skill_invocation(
     // CALL SITE: under record-stop, skip it so reads stay live while stopped.
     // Otherwise fail closed on audit append error (`#10830`, `S3-P1-2`).
     if crate::storage::record_stop::gate_storage_conn_rusqlite(conn).is_ok() {
-        crate::signed_events::append_signed_event(conn, &event)
-            .map_err(|e| crate::error_text::mcp_foreign_err("skill_invoked audit append", e))?;
+        crate::signed_events::append_signed_event(conn, &event)?;
     }
     Ok(json!({
         "event_id": event_id,
@@ -173,7 +172,8 @@ pub fn handle_skill_get(
     // v0.9.0 §11.5 B7-SKILL (#1865) / #10830 (`S3-P1-2`) — capture the
     // invocation record (fail-closed when not record-stopped).
     response[field_names::INVOCATION_RECORD] =
-        record_skill_invocation(conn, &skill.id, &skill.namespace, &skill.name, caller)?;
+        record_skill_invocation(conn, &skill.id, &skill.namespace, &skill.name, caller)
+            .map_err(|e| crate::error_text::mcp_foreign_err("skill_invoked audit append", e))?;
 
     // Resource list (paths only — content via memory_skill_resource), from
     // the verified rows, ordered by path.

@@ -715,6 +715,11 @@ impl PostgresStore {
             where_sql = where_parts.join(" AND "),
             soft_loser_factor = ai_memory_core::models::vocab::SOFT_LOSER_SCORE_FACTOR,
             cap = ai_memory_core::models::ACCESS_SCORE_CAP,
+            cte_prefix = cte_prefix,
+            rank_expr = rank_expr,
+            from_clause = from_clause,
+            lifecycle_vis = lifecycle_vis,
+            cols = cols,
         );
         bind_dyn_params(sqlx::query(&sql), params)
             .fetch_all(&self.pool)
@@ -936,6 +941,8 @@ impl PostgresStore {
              ORDER BY top.top_fts_score DESC",
             where_sql = where_parts.join(" AND "),
             cap = ai_memory_core::models::ACCESS_SCORE_CAP,
+            lifecycle_vis = lifecycle_vis,
+            cols = cols,
         );
         bind_dyn_params(sqlx::query(&sql), params)
             .fetch_all(&self.pool)

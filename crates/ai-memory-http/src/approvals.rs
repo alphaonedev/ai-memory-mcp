@@ -275,12 +275,12 @@ pub(crate) fn refuse_non_json_body(
     if body.trim_ascii().is_empty() {
         return None;
     }
-    let e = serde_json::from_slice::<serde::de::IgnoredAny>(body).err()?;
+    let e = Json::<serde::de::IgnoredAny>::from_bytes(body).err()?;
     audit_signature_refusal(headers, pending_id, endpoint, NON_JSON_BODY_REFUSAL);
     Some(
         (
             StatusCode::BAD_REQUEST,
-            Json(json!({"error": crate::errors::msg::invalid("body", e)})),
+            Json(json!({"error": crate::errors::msg::invalid("body", e.body_text())})),
         )
             .into_response(),
     )
@@ -473,12 +473,12 @@ pub async fn approval_decide(
     ) {
         return resp;
     }
-    let body: ApprovalRequestBody = match serde_json::from_slice(&body_bytes) {
-        Ok(b) => b,
+    let body: ApprovalRequestBody = match Json::<ApprovalRequestBody>::from_bytes(&body_bytes) {
+        Ok(Json(b)) => b,
         Err(e) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({"error": format!("invalid body: {e}")})),
+                Json(json!({"error": format!("invalid body: {}", e.body_text())})),
             )
                 .into_response();
         }

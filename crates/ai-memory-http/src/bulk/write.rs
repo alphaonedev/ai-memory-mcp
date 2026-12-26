@@ -295,7 +295,7 @@ async fn bulk_create_write_admitted(
     // `AppState::resolved_ttl` with zero SQLite mutex acquisition on either
     // backend.
     let resolved_ttl = std::sync::Arc::clone(&app.resolved_ttl);
-    let mut prepared: Vec<PreparedRow> = Vec::with_capacity(bodies.len());
+    let mut prepared: Vec<PreparedRow> = Vec::new();
     for (index, body) in bodies.iter().enumerate() {
         // #3071 — a row already refused by the pre-attestation secret screen
         // must not be revalidated: `validate_create` would re-run the same

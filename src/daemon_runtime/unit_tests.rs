@@ -214,7 +214,7 @@ fn admin_header_trust_boot_refusal_truth_table_9947() {
                 HttpIdentityMode::Enforce,
             ] {
                 for mtls_allowlist_len in [0usize, 1, 2, 16] {
-                    for agent_api_key_count in [0usize, 1, 100] {
+                    for enrolled_count in [0usize, 1, 100] {
                         let attested_identity_enforced = mode == HttpIdentityMode::Enforce;
                         let expected_refuse = posture_engaged
                             && header_trust_enabled
@@ -225,13 +225,13 @@ fn admin_header_trust_boot_refusal_truth_table_9947() {
                             header_trust_enabled,
                             mtls_allowlist_len,
                             attested_identity_enforced,
-                            agent_api_key_count,
+                            agent_api_key_count: enrolled_count,
                         });
                         assert_eq!(
                             verdict.is_some(),
                             expected_refuse,
                             "mismatch for posture={posture_engaged} trust={header_trust_enabled} \
-                             mode={mode:?} allowlist={mtls_allowlist_len} keys={agent_api_key_count}: {verdict:?}"
+                             mode={mode:?} allowlist={mtls_allowlist_len} enrolled={enrolled_count}: {verdict:?}"
                         );
                         if let Some(msg) = verdict {
                             assert!(

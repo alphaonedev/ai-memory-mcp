@@ -390,26 +390,47 @@ async fn pg_std5_p1_1_and_sre_p1_3_p1_4_startup_checks_drainer_witness_and_close
         .expect("PG force_emit_audit_head_witness must succeed");
 
     // 6. SRE-P1-3: live PG data-tier probe against real TLS PG URL.
-    let dsn_for_probe = env.url().to_string();
-    let live_obs = tokio::task::spawn_blocking(move || {
-        ai_memory::daemon_runtime::enterprise_posture::probe_live_pg_data_tier(&dsn_for_probe)
+    // Ephemeral CI databases set `ALTER DATABASE ... SET synchronous_commit = off`
+    // for speed, so explicitly probe with `synchronous_commit=on` (pass path)
+    // AND `synchronous_commit=off` (refusal path) to verify both halves of Check #25.
+    let base_url = env.url().to_string();
+    let sep = if base_url.contains('?') { '&' } else { '?' };
+    let dsn_sync_on = format!("{base_url}{sep}options=-c%20synchronous_commit%3Don");
+    let dsn_sync_off = format!("{base_url}{sep}options=-c%20synchronous_commit%3Doff");
+    let dsn_for_probe_on = dsn_sync_on.clone();
+    let live_obs_on = tokio::task::spawn_blocking(move || {
+        ai_memory::daemon_runtime::enterprise_posture::probe_live_pg_data_tier(&dsn_for_probe_on)
     })
     .await
     .expect("probe task join");
     assert!(
-        live_obs.probe_error.is_none(),
+        live_obs_on.probe_error.is_none(),
         "live PG probe failed: {:?}",
-        live_obs.probe_error
+        live_obs_on.probe_error
     );
-    assert!(live_obs.vector_version.is_some());
-    assert!(live_obs.age_version.is_some());
-    let chk = check_data_tier(Some(env.url()), Some(&live_obs));
-    if env.url().contains("sslmode=verify-full") && env.url().contains("sslrootcert=") {
+    assert!(live_obs_on.vector_version.is_some());
+    assert!(live_obs_on.age_version.is_some());
+    let chk_on = check_data_tier(Some(&dsn_sync_on), Some(&live_obs_on));
+    if dsn_sync_on.contains("sslmode=verify-full") && dsn_sync_on.contains("sslrootcert=") {
         assert!(
-            chk.pass,
-            "live PG Check #25 must pass with verify-full + sslrootcert"
+            chk_on.pass,
+            "live PG Check #25 must pass with verify-full + sslrootcert + synchronous_commit=on; actual={}",
+            chk_on.actual
         );
     }
+    let dsn_for_probe_off = dsn_sync_off.clone();
+    let live_obs_off = tokio::task::spawn_blocking(move || {
+        ai_memory::daemon_runtime::enterprise_posture::probe_live_pg_data_tier(&dsn_for_probe_off)
+    })
+    .await
+    .expect("probe task join");
+    assert!(live_obs_off.probe_error.is_none());
+    let chk_off = check_data_tier(Some(&dsn_sync_off), Some(&live_obs_off));
+    assert!(
+        !chk_off.pass,
+        "live PG Check #25 must fail when synchronous_commit=off; actual={}",
+        chk_off.actual
+    );
 
     // 7. SRE-P1-4: PostgresStore::close() cleanly closes the pool.
     store.close().await;

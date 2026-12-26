@@ -218,7 +218,7 @@ pub fn cluster_payload(
 
     let mut slots: Vec<Option<Memory>> = memories.into_iter().map(Some).collect();
     let mut used = vec![false; n];
-    let mut out = Vec::with_capacity(limit.min(n));
+    let mut out = Vec::new();
 
     for &i in &order {
         if used[i] {

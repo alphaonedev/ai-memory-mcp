@@ -300,13 +300,15 @@ fn parse_release_subtree_body(body: &Bytes) -> Result<ReleaseSubtreeRequest, Res
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(ReleaseSubtreeRequest::default());
     }
-    serde_json::from_slice::<ReleaseSubtreeRequest>(body).map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": format!("invalid release-subtree JSON body: {e}") })),
-        )
-            .into_response()
-    })
+    Json::<ReleaseSubtreeRequest>::from_bytes(body)
+        .map(|Json(v)| v)
+        .map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("invalid release-subtree JSON body: {}", e.body_text()) })),
+            )
+                .into_response()
+        })
 }
 
 /// `POST /api/v1/admin/quarantine/{id}/release-subtree` — Epic #10646 (`G-13b`):

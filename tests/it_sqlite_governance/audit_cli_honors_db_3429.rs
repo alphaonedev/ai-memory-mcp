@@ -242,10 +242,12 @@ fn audit_bootstrap_node_writes_the_resolved_db_not_the_config_store_3429() {
         let _ = ai_memory::db::open(&sb.decoy_db).expect("open + migrate decoy");
     }
     let decoy_before = bytes_of(&sb.decoy_db);
+    // #10830 (`S3-P1-2`): `register_agent` emits atomic in-tx `memory.stored`
+    // + `agent.registered` audit rows (2 rows) before `bootstrap-node` runs.
+    let events_before = signed_event_count(&sb.resolved_db);
     assert_eq!(
-        signed_event_count(&sb.resolved_db),
-        0,
-        "empty spine fixture"
+        events_before, 2,
+        "pre-bootstrap fixture holds only register_agent audit rows"
     );
 
     // `--recovery-pubkey=<value>`, never the two-token form: `recovery` is
@@ -283,7 +285,7 @@ fn audit_bootstrap_node_writes_the_resolved_db_not_the_config_store_3429() {
         "the ceremony must have minted the genesis in the resolved store: {stdout}"
     );
     assert!(
-        signed_event_count(&sb.resolved_db) > 0,
+        signed_event_count(&sb.resolved_db) > events_before,
         "#3429: the signed bring-up event must land in the resolved --db"
     );
     assert!(

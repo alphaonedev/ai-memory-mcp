@@ -382,7 +382,7 @@ pub(super) fn parse_body<T: serde::de::DeserializeOwned + Default>(
     if bytes.is_empty() {
         return Ok(T::default());
     }
-    serde_json::from_slice::<T>(bytes).map_err(|_| {
+    Json::<T>::from_bytes(bytes).map(|Json(v)| v).map_err(|_| {
         (
             StatusCode::BAD_REQUEST,
             Json(json!({"error": BODY_PARSE_REFUSAL})),

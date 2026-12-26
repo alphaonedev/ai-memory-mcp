@@ -96,8 +96,8 @@ const INVENTORY: &[(&str, &str, usize, &str)] = &[
     (
         pg_sub!("entities_ops.rs"),
         "gate_unsigned_surface_attestation(",
-        1,
-        "PostgresStore::entity_register (#3014).",
+        2,
+        "PostgresStore::entity_register (#3014) + PostgresStore::notify (#10830 S3-P1-1; 2026-12-26).",
     ),
     (
         pg_sub!("crud_queries.rs"),

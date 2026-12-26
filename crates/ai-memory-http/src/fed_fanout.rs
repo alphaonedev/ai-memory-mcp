@@ -110,6 +110,8 @@ pub(crate) enum FanoutEffect<'a> {
     ),
     /// #10646 (`G-02` Wave 2A) — signed fleet record-stop actuation.
     FleetRecordStop(&'a crate::federation::rewind_intent::SignedFleetRecordStop),
+    /// #10830 (`NHI-P1-6`) — signed `agent_lineage` key-succession records.
+    LineageRecords(&'a [crate::identity::lineage::WireLineageRecord]),
 }
 
 async fn broadcast(
@@ -152,6 +154,9 @@ async fn broadcast(
         }
         FanoutEffect::FleetRecordStop(stop) => {
             crate::federation::rewind_intent::broadcast_fleet_record_stop_quorum(fed, stop).await
+        }
+        FanoutEffect::LineageRecords(records) => {
+            crate::federation::broadcast_lineage_records_quorum(fed, records).await
         }
     }
 }
@@ -361,6 +366,8 @@ pub(crate) enum OwnedEffect {
     DeleteChunk(Vec<String>, ItemNamespaces),
     /// One archived id and its namespace (#9996).
     Archive(String, ItemNamespaces),
+    /// #10830 (`NHI-P1-6`) — signed `agent_lineage` key-succession records.
+    LineageRecords(Vec<crate::identity::lineage::WireLineageRecord>),
 }
 
 impl OwnedEffect {
@@ -370,6 +377,7 @@ impl OwnedEffect {
             Self::Link(link, ns) => FanoutEffect::Link(link, ns),
             Self::DeleteChunk(ids, ns) => FanoutEffect::DeleteBatch(ids, ns),
             Self::Archive(id, ns) => FanoutEffect::Archive(id, ns),
+            Self::LineageRecords(records) => FanoutEffect::LineageRecords(records),
         }
     }
 }

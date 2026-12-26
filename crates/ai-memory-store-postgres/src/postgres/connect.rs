@@ -111,6 +111,27 @@ impl PostgresStore {
         })
     }
 
+    /// Returns `true` iff the active schema holds zero regular or partitioned
+    /// user tables (a brand-new `CREATE DATABASE` target with no prior schema or
+    /// data). Used by `cli::backup::pg_native::run_pg_restore` (`#10830 DR-P1-3`)
+    /// to migrate ONLY a genuinely empty fresh database while never migrating or
+    /// mutating a populated, schema-mismatched, or schema-less (`#2564`) target.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::BackendUnavailable`] if the catalog probe fails.
+    pub async fn is_uninitialized_empty_schema(&self) -> StoreResult<bool> {
+        let table_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::int8 FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p')",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| to_store_err("native restore: probe empty target schema", e))?;
+        Ok(table_count == 0)
+    }
+
     /// Connect using a Postgres URL (e.g. `postgres://user:pass@host:5432/db`).
     /// Runs the bootstrap schema on the first connection acquired.
     ///

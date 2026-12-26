@@ -539,10 +539,27 @@ pub(super) fn run_pg_restore(
         }
     }
     // #10830 (DR-P1-3) — connect WITHOUT running migrations so a refused
-    // `TargetNotEmpty` or `SchemaMismatch` target is NEVER mutated or migrated
-    // before `native_restore` validates it.
+    // `TargetNotEmpty`, `SchemaMismatch`, or schema-less populated (`#2564`)
+    // target is NEVER mutated or migrated before `native_restore` validates it.
+    // Only when the target database is completely empty (zero user tables in
+    // the active schema, e.g. a brand-new `CREATE DATABASE`), bootstrap the
+    // schema first so `native_restore` can verify and load into the empty tables.
     let report = block_on(|| async move {
         let store = connect_unmigrated(url).await?;
+        let store = if store.is_uninitialized_empty_schema().await? {
+            drop(store);
+            crate::store::postgres::PostgresStore::connect(url)
+                .await
+                .with_context(|| {
+                    format!(
+                        "{} {}",
+                        crate::store::postgres::CTX_CONNECT_POSTGRES_ADAPTER,
+                        crate::url_display::store_url_display(url)
+                    )
+                })?
+        } else {
+            store
+        };
         store
             .native_restore(verified)
             .await

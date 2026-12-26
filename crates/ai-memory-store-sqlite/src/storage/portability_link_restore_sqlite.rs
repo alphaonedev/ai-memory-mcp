@@ -399,7 +399,7 @@ pub fn restore_links_on_conn(
     sanitize: fn(&str) -> &'static str,
 ) -> (LinkReceipt, Vec<MemoryLink>) {
     let mut receipt = LinkReceipt::default();
-    let mut landed = Vec::with_capacity(links.len());
+    let mut landed = Vec::new();
     for link in links {
         if !receipt.admit_triple(&link) {
             continue;

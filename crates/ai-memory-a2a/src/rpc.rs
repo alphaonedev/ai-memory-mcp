@@ -26,8 +26,22 @@ pub struct RpcRequest {
 /// `-32700` for malformed JSON and `-32600` for a body that is not a valid
 /// request object. The echoed id is `null` whenever it cannot be trusted.
 pub fn parse_rpc(body: &[u8]) -> Result<RpcRequest, (JsonRpcId, A2aError)> {
-    let value: Value =
-        serde_json::from_slice(body).map_err(|_| (JsonRpcId::Null, A2aError::parse_error()))?;
+    const MAX_RPC_BODY_BYTES: usize = 1024 * 1024;
+    if body.len() > MAX_RPC_BODY_BYTES {
+        return Err((
+            JsonRpcId::Null,
+            A2aError::invalid_request("request body exceeds maximum size"),
+        ));
+    }
+    let value: Value = {
+        use serde::Deserialize as _;
+        let mut de = serde_json::Deserializer::from_slice(body);
+        let parsed =
+            Value::deserialize(&mut de).map_err(|_| (JsonRpcId::Null, A2aError::parse_error()))?;
+        de.end()
+            .map_err(|_| (JsonRpcId::Null, A2aError::parse_error()))?;
+        parsed
+    };
     let Some(obj) = value.as_object() else {
         return Err((
             JsonRpcId::Null,

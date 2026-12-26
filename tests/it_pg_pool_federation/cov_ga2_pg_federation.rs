@@ -1188,7 +1188,7 @@ async fn pg_sync_push_enrolled_signed_nonce_drives_deep_body() {
         "memories": [memory_json(&uniq("ga2pg-signed-m"), &ns, &peer)]
     }))
     .unwrap();
-    let nonce = uniq("ga2pg-nonce");
+    let nonce = uuid::Uuid::new_v4().to_string();
     let sig = ai_memory::federation::signing::sign_body_with_nonce_header(&signing, &body, &nonce);
     let r = pg_router(&url).await;
     let (status, b) = decode(

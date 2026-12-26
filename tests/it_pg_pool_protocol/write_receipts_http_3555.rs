@@ -359,7 +359,10 @@ async fn exercise_quorum(mut app: AppState) {
             outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(
             ),
         }],
-        client: reqwest::Client::new(),
+        client: reqwest::Client::builder()
+            .pool_max_idle_per_host(0)
+            .build()
+            .expect("peer client"),
         sender_agent_id: "receipt-agent-3555".to_owned(),
         api_key: None,
         signing_key: None,

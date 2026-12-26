@@ -307,6 +307,7 @@ mod version_vector_10397;
 use version_vector_10397::VersionVectorStampMode as VvMode;
 pub use version_vector_10397::{
     insert_with_conflict, insert_with_conflict_source_clock, insert_with_source_clock,
+    insert_with_source_clock_without_audit, insert_without_audit,
 };
 /// L3 SQLite wiring for deferred governance-audit draining (#10749 Wave 5-2).
 pub mod deferred_audit;

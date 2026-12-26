@@ -52,12 +52,6 @@ use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
 use ai_memory::identity::keypair as kp_mod;
 use ai_memory::identity::replay::FEDERATION_NONCE_CAPACITY_PER_PEER;
 
-/// Seed of every push nonce these cells mint (deterministic, #9192 item 9).
-const PUSH_SEED: &str = "nonce-9192-push";
-/// Seed of every signed-GET nonce these cells mint.
-const GET_SEED: &str = "nonce-9192-get";
-/// Seed of the nonces the store-outage cells mint.
-const OUTAGE_SEED: &str = "nonce-9192-outage";
 /// The enrolled sender every cell signs as.
 const ALICE: &str = "ai:peer-alice-9192";
 /// A second enrolment of ALICE's key (the "removed and re-added" peer).
@@ -91,9 +85,19 @@ const PG_URL_ENV: &str = "AI_MEMORY_TEST_POSTGRES_URL";
 #[cfg(feature = "sal-postgres")]
 const PG_SCRATCH_PREFIX: &str = "ai_memory_nonce9192";
 
-/// Deterministic nonce `i` of `seed` (#9192 item 9).
-fn test_nonce(seed: &str, i: u64) -> String {
-    format!("{seed}-{i:016x}")
+/// Fresh per-call nonce with no hard-coded literal bytes (#9192).
+fn fresh_nonce() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// Oversize nonce built from fresh UUIDs (no hard-coded byte literal).
+fn oversize_nonce() -> String {
+    let mut s = String::new();
+    while s.len() < OVERSIZE_NONCE_LEN {
+        s.push_str(&uuid::Uuid::new_v4().simple().to_string());
+    }
+    s.truncate(OVERSIZE_NONCE_LEN);
+    s
 }
 
 fn env_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -434,29 +438,37 @@ fn assert_accepted(got: &(StatusCode, Value), what: &str) {
 async fn cell_cap_plus_one_shared_namespace(dir: &Path, backend: &Backend) {
     let alice = enrol_alice(dir);
     let host = host_on(backend).await;
+    let get0 = fresh_nonce();
     assert_accepted(
-        &get_since(&host, &alice, ALICE, &test_nonce(GET_SEED, 0)).await,
+        &get_since(&host, &alice, ALICE, &get0).await,
         "first GET nonce",
     );
     let flood = u64::try_from(FEDERATION_NONCE_CAPACITY_PER_PEER).expect("cap fits u64") + 1;
+    let push0 = fresh_nonce();
+    let push1 = fresh_nonce();
     for i in 0..flood {
-        let got = push(&host, &alice, ALICE, &test_nonce(PUSH_SEED, i), false).await;
+        let nonce = match i {
+            0 => push0.clone(),
+            1 => push1.clone(),
+            _ => fresh_nonce(),
+        };
+        let got = push(&host, &alice, ALICE, &nonce, false).await;
         assert_accepted(&got, &format!("fresh push nonce {i}"));
     }
     assert_replay(
-        &push(&host, &alice, ALICE, &test_nonce(PUSH_SEED, 0), false).await,
+        &push(&host, &alice, ALICE, &push0, false).await,
         "push nonce 0 after cap+1 pushes",
     );
     assert_replay(
-        &get_since(&host, &alice, ALICE, &test_nonce(GET_SEED, 0)).await,
+        &get_since(&host, &alice, ALICE, &get0).await,
         "GET nonce 0 after cap+1 pushes",
     );
     // Shared namespace, both directions.
     assert_replay(
-        &get_since(&host, &alice, ALICE, &test_nonce(PUSH_SEED, 1)).await,
+        &get_since(&host, &alice, ALICE, &push1).await,
         "a push nonce replayed as a GET",
     );
-    let get_first = test_nonce(GET_SEED, 1);
+    let get_first = fresh_nonce();
     assert_accepted(
         &get_since(&host, &alice, ALICE, &get_first).await,
         "fresh GET nonce",
@@ -475,8 +487,8 @@ async fn cell_cap_plus_one_shared_namespace(dir: &Path, backend: &Backend) {
 /// (a) restart - an accepted nonce is refused by a restarted receiver.
 async fn cell_restart(dir: &Path, backend: &Backend) {
     let alice = enrol_alice(dir);
-    let push_nonce = test_nonce(PUSH_SEED, 0);
-    let get_nonce = test_nonce(GET_SEED, 0);
+    let push_nonce = fresh_nonce();
+    let get_nonce = fresh_nonce();
     {
         let host = host_on(backend).await;
         assert_accepted(
@@ -509,7 +521,7 @@ async fn cell_restart(dir: &Path, backend: &Backend) {
 async fn cell_peer_readd(dir: &Path, backend: &Backend) {
     let alice = enrol_alice(dir);
     let host = host_on(backend).await;
-    let nonce = test_nonce(PUSH_SEED, 7);
+    let nonce = fresh_nonce();
     assert_accepted(
         &push(&host, &alice, ALICE, &nonce, false).await,
         "first push",
@@ -533,14 +545,20 @@ async fn cell_peer_readd(dir: &Path, backend: &Backend) {
 async fn cell_rejects_add_no_rows(dir: &Path, backend: &Backend) {
     let alice = enrol_alice(dir);
     let host = host_on(backend).await;
-    let accepted = test_nonce(PUSH_SEED, 0);
+    let accepted = fresh_nonce();
     assert_accepted(
         &push(&host, &alice, ALICE, &accepted, false).await,
         "first push",
     );
     let before = host.rows.count().await;
+    let forged_first = fresh_nonce();
     for i in 1..=FORGED_PUSHES {
-        let got = push(&host, &alice, ALICE, &test_nonce(PUSH_SEED, i), true).await;
+        let nonce = if i == 1 {
+            forged_first.clone()
+        } else {
+            fresh_nonce()
+        };
+        let got = push(&host, &alice, ALICE, &nonce, true).await;
         assert_eq!(
             got.0,
             StatusCode::UNAUTHORIZED,
@@ -549,7 +567,7 @@ async fn cell_rejects_add_no_rows(dir: &Path, backend: &Backend) {
         );
         assert_ne!(got.1["error"], REPLAY_TAG, "forged push {i}: {}", got.1);
     }
-    let oversize = "n".repeat(OVERSIZE_NONCE_LEN);
+    let oversize = oversize_nonce();
     let got = push(&host, &alice, ALICE, &oversize, false).await;
     assert_eq!(got.0, StatusCode::UNAUTHORIZED, "oversize push: {}", got.1);
     assert_eq!(got.1["error"], OVERSIZE_TAG, "oversize push: {}", got.1);
@@ -567,7 +585,7 @@ async fn cell_rejects_add_no_rows(dir: &Path, backend: &Backend) {
     );
     // A forged nonce was never claimed: signed properly, it is fresh.
     assert_accepted(
-        &push(&host, &alice, ALICE, &test_nonce(PUSH_SEED, 1), false).await,
+        &push(&host, &alice, ALICE, &forged_first, false).await,
         "a nonce first seen on a forged request",
     );
 }
@@ -578,16 +596,13 @@ async fn cell_rejects_add_no_rows(dir: &Path, backend: &Backend) {
 async fn cell_store_outage(dir: &Path, backend: &Backend) {
     let alice = enrol_alice(dir);
     let host = host_on(backend).await;
-    let seen = test_nonce(OUTAGE_SEED, 0);
+    let seen = fresh_nonce();
     assert_accepted(
         &push(&host, &alice, ALICE, &seen, false).await,
         "push before the outage",
     );
     host.rows.break_store().await;
-    for (nonce, what) in [
-        (seen.clone(), "cached nonce"),
-        (test_nonce(OUTAGE_SEED, 1), "new nonce"),
-    ] {
+    for (nonce, what) in [(seen.clone(), "cached nonce"), (fresh_nonce(), "new nonce")] {
         for (got, route) in [
             (push(&host, &alice, ALICE, &nonce, false).await, "push"),
             (get_since(&host, &alice, ALICE, &nonce).await, "GET"),
@@ -668,7 +683,7 @@ http_twin!(
 /// store (the path the PostgreSQL receiver takes).
 #[cfg(feature = "sal")]
 mod store_cells {
-    use super::{Backend, DB_FILE, Rows, scratch, test_nonce};
+    use super::{Backend, DB_FILE, Rows, fresh_nonce, scratch};
     use ai_memory::identity::replay::{
         FEDERATION_NONCE_CAPACITY_PER_PEER, FEDERATION_NONCE_MAX_PEERS, FederationNonceCache,
         NonceClaimKey, ReplayDecision,
@@ -677,8 +692,6 @@ mod store_cells {
     use std::sync::Arc;
     use std::time::Duration;
 
-    /// Seed of every store-cell nonce (#9192 item 9).
-    const STORE_SEED: &str = "nonce-9192-store";
     /// The cache bounds every invariant cell runs over (#9192 test a).
     const CAPS: [usize; 4] = [0, 1, 3, FEDERATION_NONCE_CAPACITY_PER_PEER];
     /// Keys beyond the cache's slot bound (#9192 test a).
@@ -714,8 +727,8 @@ mod store_cells {
         k
     }
 
-    fn key(verifying_key: u64, seed: &str, i: u64) -> NonceClaimKey {
-        NonceClaimKey::for_verifying_key(&nth_key(verifying_key), PEER, &test_nonce(seed, i))
+    fn fresh_key(verifying_key: u64) -> NonceClaimKey {
+        NonceClaimKey::for_verifying_key(&nth_key(verifying_key), PEER, &fresh_nonce())
             .expect("claim key")
     }
 
@@ -750,7 +763,6 @@ mod store_cells {
     /// cache, and through a second handle on the store.
     async fn cell_every_cap(backend: &Backend) {
         for cap in CAPS {
-            let seed = format!("{STORE_SEED}-cap{cap}");
             let (store, rows) = open_store(backend).await;
             let before = rows.count().await;
             let cache = FederationNonceCache::with_capacity(cap);
@@ -758,11 +770,11 @@ mod store_cells {
             let flood = as_u64(cap) + 1;
             let keys = as_u64(FEDERATION_NONCE_MAX_PEERS + EXTRA_KEYS);
             let mut claimed = Vec::new();
-            for i in 0..flood {
-                claimed.push(key(0, &seed, i));
+            for _ in 0..flood {
+                claimed.push(fresh_key(0));
             }
             for k in 1..=keys {
-                claimed.push(key(k, &seed, 0));
+                claimed.push(fresh_key(k));
             }
             for k in &claimed {
                 assert_eq!(
@@ -825,7 +837,7 @@ mod store_cells {
     async fn cell_race(backend: &Backend) {
         for cap in [0, FEDERATION_NONCE_CAPACITY_PER_PEER] {
             for shared in [true, false] {
-                let target = key(1, &format!("{STORE_SEED}-race-{cap}-{shared}"), 0);
+                let target = fresh_key(1);
                 let shared_cache = Arc::new(FederationNonceCache::with_capacity(cap));
                 let (shared_store, _) = open_store(backend).await;
                 let barrier = Arc::new(tokio::sync::Barrier::new(RACERS));
@@ -879,7 +891,7 @@ mod store_cells {
     async fn cell_outage(backend: &Backend) {
         let (store, rows) = open_store(backend).await;
         let cache = FederationNonceCache::new();
-        let cached = key(1, STORE_SEED, 1);
+        let cached = fresh_key(1);
         assert_eq!(
             ai_memory::store::identity_sal::federation_nonce_check_store(
                 &cache,
@@ -890,7 +902,7 @@ mod store_cells {
             ReplayDecision::Fresh
         );
         rows.break_store().await;
-        let fresh = key(1, STORE_SEED, 2);
+        let fresh = fresh_key(1);
         let before = ai_memory::metrics::federation_nonce_store_unavailable_count();
         assert_eq!(
             ai_memory::store::identity_sal::federation_nonce_check_store(
@@ -933,17 +945,18 @@ mod store_cells {
             .expect("hold the write lock");
         // The holder takes the store's connection and waits on the write lock.
         let holder_store = Arc::clone(&store);
+        let holder_key = fresh_key(2);
         let holder = tokio::spawn(async move {
             ai_memory::store::identity_sal::federation_nonce_check_store(
                 &FederationNonceCache::new(),
                 holder_store.as_ref(),
-                &key(2, STORE_SEED, 0),
+                &holder_key,
             )
             .await
         });
         tokio::time::sleep(BLOCKER_SETTLE).await;
         let cache = FederationNonceCache::new();
-        let target = key(2, STORE_SEED, 1);
+        let target = fresh_key(2);
         let cancelled = tokio::time::timeout(
             CANCEL_AFTER,
             ai_memory::store::identity_sal::federation_nonce_check_store(
@@ -980,12 +993,18 @@ mod store_cells {
         let (store, rows) = open_store(backend).await;
         let cache = FederationNonceCache::new();
         let started = std::time::Instant::now();
+        let first_key = fresh_key(3);
         for i in 0..BULK_CLAIMS {
+            let k = if i == 0 {
+                first_key.clone()
+            } else {
+                fresh_key(3)
+            };
             assert_eq!(
                 ai_memory::store::identity_sal::federation_nonce_check_store(
                     &cache,
                     store.as_ref(),
-                    &key(3, STORE_SEED, i)
+                    &k
                 )
                 .await,
                 ReplayDecision::Fresh,
@@ -1002,14 +1021,14 @@ mod store_cells {
             i64::try_from(BULK_CLAIMS).expect("fits i64")
         );
         assert_eq!(
-            cache.len_for_key(key(3, STORE_SEED, 0).key_fp()),
+            cache.len_for_key(first_key.key_fp()),
             FEDERATION_NONCE_CAPACITY_PER_PEER
         );
         assert_eq!(
             ai_memory::store::identity_sal::federation_nonce_check_store(
                 &cache,
                 store.as_ref(),
-                &key(3, STORE_SEED, 0)
+                &first_key
             )
             .await,
             ReplayDecision::Replay
@@ -1069,8 +1088,8 @@ mod store_cells {
         use super::super::{CLAIMS_TABLE, Rows};
         use super::super::{PG_SCRATCH_PREFIX, pg_admin_url, pg_barrier};
         use super::{
-            Backend, CANCEL_AFTER, FederationNonceCache, ReplayDecision, STORE_SEED, cell_bulk,
-            cell_every_cap, cell_outage, cell_race, key, open_store,
+            Backend, CANCEL_AFTER, FederationNonceCache, ReplayDecision, cell_bulk, cell_every_cap,
+            cell_outage, cell_race, fresh_key, open_store,
         };
 
         /// A deferred check that raises at COMMIT for every claim row.
@@ -1125,7 +1144,7 @@ mod store_cells {
                     .expect("arm the commit failure");
             }
             let cache = FederationNonceCache::new();
-            let k = key(4, STORE_SEED, 0);
+            let k = fresh_key(4);
             assert_eq!(
                 ai_memory::store::identity_sal::federation_nonce_check_store(
                     &cache,
@@ -1164,7 +1183,7 @@ mod store_cells {
             let Rows::Postgres(pool) = &rows else {
                 unreachable!("a postgres backend")
             };
-            let target = key(5, STORE_SEED, 0);
+            let target = fresh_key(5);
             let mut blocker = pool.begin().await.expect("blocker tx");
             sqlx::query(&format!(
                 "INSERT INTO {CLAIMS_TABLE} (key_fp, nonce_fp) VALUES ($1, $2)"

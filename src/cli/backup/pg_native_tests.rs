@@ -600,7 +600,7 @@ fn sre_p1_5_manifest_replay_copies_cannot_evict_genuine_backups() {
     );
     assert!(
         !report.kept_unverified.contains(&pair_names(id2).0),
-        "genuine id2 must remain verified and NOT be hijacked into kept_unverified: {report:?}"
+        "genuine id2 must remain verified and NOT be hijacked into kept_unverified"
     );
     assert!(dir.path().join(pair_names(id1).0).exists());
     assert!(dir.path().join(pair_names(id2).0).exists());

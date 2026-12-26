@@ -200,12 +200,12 @@ async fn sync_push_write(
     };
 
     // Deserialise the body now that the signature has been verified.
-    let mut body: SyncPushBody = match serde_json::from_slice(&body_bytes) {
-        Ok(b) => b,
+    let mut body: SyncPushBody = match Json::<SyncPushBody>::from_bytes(&body_bytes) {
+        Ok(Json(b)) => b,
         Err(e) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({"error": format!("malformed sync_push body: {e}")})),
+                Json(json!({"error": format!("malformed sync_push body: {}", e.body_text())})),
             )
                 .into_response();
         }

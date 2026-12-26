@@ -305,8 +305,8 @@ pub(super) async fn set_namespace_standard_pg(
         // drops unknown fields but the typed sub-set must still
         // parse + pass policy validation. Mirrors the SQLite path
         // at `mcp::tools::namespace`.
-        let policy: crate::models::GovernancePolicy = match serde_json::from_value(merged.clone()) {
-            Ok(p) => p,
+        let merged_bytes = match serde_json::to_vec(&merged) {
+            Ok(b) => b,
             Err(e) => {
                 return (
                     StatusCode::BAD_REQUEST,
@@ -315,6 +315,17 @@ pub(super) async fn set_namespace_standard_pg(
                     .into_response();
             }
         };
+        let policy: crate::models::GovernancePolicy =
+            match Json::<crate::models::GovernancePolicy>::from_bytes(&merged_bytes) {
+                Ok(Json(p)) => p,
+                Err(e) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error": crate::errors::msg::invalid(crate::META_KEY_GOVERNANCE, e.body_text())})),
+                    )
+                        .into_response();
+                }
+            };
         if let Err(e) = validate::validate_governance_policy(&policy) {
             return (
                 StatusCode::BAD_REQUEST,

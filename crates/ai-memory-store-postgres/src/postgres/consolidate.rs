@@ -524,18 +524,15 @@ impl PostgresStore {
         // #10830 (`STD1-P1-2`) — archive any colliding live destination row
         // BEFORE the upsert overwrites it in place so prior content remains
         // recoverable in `archived_memories` (`archive_reason = 'consolidate'`).
+        // Route through the shared #9178 snapshot helper (`pg_replace_archive_snapshot_in_tx`).
         if let Some((dest_id, _, _)) = colliding_dest.as_ref() {
-            sqlx::query(SQL_DELETE_ARCHIVED_MEMORY_BY_ID)
-                .bind(dest_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| to_store_err("consolidate clear prior dest snapshot", e))?;
-            sqlx::query(SQL_ARCHIVE_SNAPSHOT_LIVE_ROW)
-                .bind(dest_id)
-                .bind(ai_memory_core::models::field_names::ARCHIVE_REASON_CONSOLIDATE)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| to_store_err("consolidate pre-overwrite dest snapshot", e))?;
+            pg_replace_archive_snapshot_in_tx(
+                &mut tx,
+                dest_id,
+                ai_memory_core::models::field_names::ARCHIVE_REASON_CONSOLIDATE,
+                "consolidate pre-overwrite dest",
+            )
+            .await?;
         }
         let consolidate_seal = seal_content_for_upsert(&mut *tx, &candidate).await?;
         let (consolidate_content, consolidate_envelope) =

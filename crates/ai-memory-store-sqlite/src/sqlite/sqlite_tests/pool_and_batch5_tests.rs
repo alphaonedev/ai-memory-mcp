@@ -768,9 +768,9 @@ async fn phase2_sqlite_store_sal_read_and_write_wrappers() {
             .is_none()
     );
 
-    let nonce_key =
-        crate::identity::replay::NonceClaimKey::for_unverified_peer("peer-a", "nonce-10749")
-            .expect("nonce key");
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let nonce_key = crate::identity::replay::NonceClaimKey::for_unverified_peer("peer-a", &nonce)
+        .expect("nonce key");
     let first_claim = store
         .federation_nonce_claim(&nonce_key)
         .await

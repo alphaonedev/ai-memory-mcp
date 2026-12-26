@@ -2100,7 +2100,18 @@ async fn c7_unset_key_behaves_as_before_in_every_mode_9354() {
             for header in headers {
                 let (status, body) = send(&app, READ_ROUTE, header).await.expect("carried");
                 carried += 1;
-                if (status, &body) != (baseline.0, &baseline.1) {
+                if posture.enrolled {
+                    // #10830 (`SEC-P1-2`): when per-agent keys are enrolled, an
+                    // unset shared key NEVER bypasses `api_key_auth`; unauthenticated
+                    // / garbage requests must fail closed with 401 Unauthorized.
+                    if status != REFUSAL_STATUS || body != refusal_body() {
+                        off_contract.push(format!(
+                            "{entry:?} {posture:?} header={}: expected {REFUSAL_STATUS} {}, got {status} {body}",
+                            header.map_or(0, <[u8]>::len),
+                            refusal_body(),
+                        ));
+                    }
+                } else if (status, &body) != (baseline.0, &baseline.1) {
                     off_contract.push(format!(
                         "{entry:?} {posture:?} header={}: {status} {body}",
                         header.map_or(0, <[u8]>::len)

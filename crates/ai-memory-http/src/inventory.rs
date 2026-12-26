@@ -141,9 +141,7 @@ pub(crate) fn page_namespaces(
         .filter(|r| prefix.is_none_or(|p| matches_namespace_prefix(&r.namespace, p)))
         .collect();
     let total = filtered.len();
-    let page_len = total.saturating_sub(offset).min(limit);
-    let mut page = Vec::with_capacity(page_len);
-    page.extend(filtered.into_iter().skip(offset).take(limit));
+    let page: Vec<NamespaceCount> = filtered.into_iter().skip(offset).take(limit).collect();
     (page, total)
 }
 

@@ -42,7 +42,19 @@ pub fn strip_unproven_agent_pubkey_binding(mem: &mut Memory) -> bool {
     }
 
     let mut stripped = strip_pair(&mut mem.metadata);
-    let mut mirrored = serde_json::from_str::<serde_json::Value>(&mem.content).ok();
+    const MAX_MIRRORED_CONTENT_BYTES: usize = 256 * 1024;
+    let mut mirrored = if mem.content.len() <= MAX_MIRRORED_CONTENT_BYTES
+        && (mem.content.contains(field_names::AGENT_PUBKEY)
+            || mem.content.contains(field_names::PUBKEY_BOUND_AT))
+    {
+        use serde::Deserialize as _;
+        let mut de = serde_json::Deserializer::from_str(&mem.content);
+        serde_json::Value::deserialize(&mut de)
+            .ok()
+            .filter(|_| de.end().is_ok())
+    } else {
+        None
+    };
     if let Some(mirrored) = mirrored.as_mut()
         && strip_pair(mirrored)
     {

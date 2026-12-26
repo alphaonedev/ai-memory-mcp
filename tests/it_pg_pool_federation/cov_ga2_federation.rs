@@ -1000,8 +1000,8 @@ async fn sync_push_nonce_replay_refuses_401() {
         "memories": []
     }))
     .unwrap();
-    let nonce = "cov-ga2-nonce-001";
-    let sig = ai_memory::federation::signing::sign_body_with_nonce_header(&signing, &body, nonce);
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let sig = ai_memory::federation::signing::sign_body_with_nonce_header(&signing, &body, &nonce);
     let (r, _t) = sqlite_router();
     let (s1, _b1) = decode(
         &r,
@@ -1010,7 +1010,7 @@ async fn sync_push_nonce_replay_refuses_401() {
             &[
                 (PEER_HEADER, peer),
                 (SIG_HEADER, &sig),
-                (NONCE_HEADER, nonce),
+                (NONCE_HEADER, &nonce),
             ],
         ),
     )
@@ -1022,7 +1022,7 @@ async fn sync_push_nonce_replay_refuses_401() {
             &[
                 (PEER_HEADER, peer),
                 (SIG_HEADER, &sig),
-                (NONCE_HEADER, nonce),
+                (NONCE_HEADER, &nonce),
             ],
         ),
     )
