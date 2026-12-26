@@ -2880,6 +2880,7 @@ ruling, ratified under adversarial review.
 - path: crates/ai-memory-federation/src/lib.rs
 - path: crates/ai-memory-federation/src/outbound_scope/policy.rs
 - path: crates/ai-memory-federation/src/peer_reputation.rs
+- path: crates/ai-memory-federation/src/peer_reputation_extra_tests.rs
 - path: crates/ai-memory-federation/src/pull_cursor.rs
 - path: crates/ai-memory-federation/src/push_dlq/erased.rs
 - path: crates/ai-memory-federation/src/push_dlq/maintenance.rs
@@ -2891,6 +2892,7 @@ ruling, ratified under adversarial review.
 - path: crates/ai-memory-federation/src/receive/legacy.rs
 - path: crates/ai-memory-federation/src/receive/mod.rs
 - path: crates/ai-memory-federation/src/receive/pull_helpers.rs
+- path: crates/ai-memory-federation/src/receive/pull_helpers_tests.rs
 - path: crates/ai-memory-federation/src/receive/sal.rs
 - path: crates/ai-memory-federation/src/receive_auth/lanes.rs
 - path: crates/ai-memory-federation/src/rewind_intent.rs
@@ -2903,6 +2905,7 @@ ruling, ratified under adversarial review.
 - path: crates/ai-memory-http/src/federation_receive/push_memories.rs
 - path: crates/ai-memory-http/src/federation_receive/push_types.rs
 - path: crates/ai-memory-http/src/federation_receive/tests/attribution_tests.rs
+- path: crates/ai-memory-http/src/federation_receive/tests/cap_and_control_cov_tests.rs
 - path: crates/ai-memory-http/src/federation_receive/tests/mod.rs
 - path: crates/ai-memory-http/src/federation_receive/wire_types.rs
 - path: crates/ai-memory-http/src/federation_signing_check.rs
