@@ -777,19 +777,19 @@ mod tests {
                 .expect_err("short fp"),
             StoreError::IntegrityFailed { .. }
         ));
-        let write_digest = *uuid::Uuid::new_v4().as_bytes();
-        let mut digest32 = [0u8; 32];
-        digest32[..16].copy_from_slice(&write_digest);
-        digest32[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        let first_half = *uuid::Uuid::new_v4().as_bytes();
+        let mut write_digest = [0u8; 32];
+        write_digest[..16].copy_from_slice(&first_half);
+        write_digest[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
         assert!(
             store
-                .admit_attested_write(&digest32, agent, &now)
+                .admit_attested_write(&write_digest, agent, &now)
                 .await
                 .expect("admit fresh")
         );
         assert!(
             !store
-                .admit_attested_write(&digest32, agent, &now)
+                .admit_attested_write(&write_digest, agent, &now)
                 .await
                 .expect("admit replay")
         );
