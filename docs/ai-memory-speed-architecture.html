@@ -4,510 +4,544 @@
   SPDX-License-Identifier: Apache-2.0
   ai-memory Ratified Option B Speed-First Split Architecture & Executive Roadmap (v1.0.5 -> v1.3.0)
   Tracking Issues: #10851 (Strategy C Umbrella), #10848 (A2A Speed-to-Physics Bridge), #10847 (30-Day Diamond Red Team), #10846 (v1.1.0 GA)
-  Current release: v1.0.5 (Patch 5).
+  Current shipped release: v1.0.4 (Patch 4); v1.0.5 (Patch 5) in final qualification.
   100% self-contained: zero remote origins, zero external fonts/scripts/CDNs.
 -->
 <html lang="en">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>ai-memory · Speed-First Split Architecture &amp; 2027 Executive Roadmap (Option B)</title>
-<meta name="description" content="Executive and engineering blueprint for ai-memory's Ratified Option B Speed-First Split Architecture: sub-microsecond 5-table custom-schema Rust L0 in-memory DB, bidirectional Native Rust A2A 1.0 bridge, Merkle-PQC commit_barrier, 3-ring sovereign datacenter geometry, and v1.0.5 to v1.3.0 roadmap." />
-<meta name="theme-color" content="#050811" />
-<link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/ai-memory-speed-architecture.html" />
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#0c0b08">
+<title>ai-memory — Speed-First Split Architecture &amp; 2027 Executive Roadmap (Option B)</title>
+<meta name="description" content="Executive and engineering blueprint for ai-memory's Ratified Option B Speed-First Split Architecture: sub-microsecond 5-table custom-schema Rust L0 in-memory DB, bidirectional Native Rust A2A 1.0 bridge, Dual-Proof Merkle-PQC commit_barrier, 3-ring sovereign datacenter geometry, and v1.0.5 to v1.3.0 roadmap.">
+<link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/ai-memory-speed-architecture.html">
+<link rel="stylesheet" href="assets/site-theme.css">
+<script>try{var s=localStorage.getItem('aim-site-theme');if(s)document.documentElement.setAttribute('data-theme',s);}catch(e){}</script>
 <style>
-  :root {
-    --bg: #050811;
-    --bg-2: #0a1020;
-    --panel: rgba(13, 20, 38, 0.84);
-    --panel-solid: #0d1426;
-    --border: rgba(148, 163, 184, 0.16);
-    --border-hi: rgba(34, 211, 238, 0.42);
-    --text: #e6edf7;
-    --muted: #94a3b8;
-    --dim: #64748b;
-    --cyan: #22d3ee;
-    --emerald: #10b981;
-    --violet: #a78bfa;
-    --amber: #f59e0b;
-    --rose: #f43f5e;
-    --blue: #3b82f6;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-    --sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  }
-  * { box-sizing: border-box; }
-  html { scroll-behavior: smooth; }
-  body {
-    margin: 0; padding: 0;
-    background:
-      radial-gradient(1200px 640px at 12% -8%, rgba(34, 211, 238, 0.13), transparent 60%),
-      radial-gradient(1000px 580px at 88% 2%, rgba(167, 139, 250, 0.12), transparent 60%),
-      radial-gradient(900px 540px at 50% 95%, rgba(16, 185, 129, 0.08), transparent 60%),
-      linear-gradient(180deg, #040710 0%, #070d1b 50%, #050914 100%);
-    color: var(--text);
-    font-family: var(--sans);
-    line-height: 1.58;
-    min-height: 100vh;
-    overflow-x: hidden;
-  }
-  body::before {
-    content: "";
-    position: fixed; inset: 0; pointer-events: none; z-index: 0;
-    background-image:
-      linear-gradient(rgba(148, 163, 184, 0.032) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(148, 163, 184, 0.032) 1px, transparent 1px);
-    background-size: 40px 40px;
-  }
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:118px}
+body{
+  margin:0;
+  background:var(--bg);
+  color:var(--ink);
+  font-family:var(--sans);
+  line-height:1.6;
+  -webkit-font-smoothing:antialiased;
+  overflow-x:hidden;
+}
+a{color:var(--accent-ink);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:3px}
+h1,h2,h3,h4{font-family:var(--disp);margin:0;line-height:1.08;font-weight:800;letter-spacing:-.025em;color:var(--ink)}
+.mono{font-family:var(--mono)}
+.eyebrow{font-family:var(--mono);font-size:11.5px;letter-spacing:.18em;text-transform:uppercase;color:var(--accent);font-weight:600;display:block;margin-bottom:6px}
 
-  /* Top status + sticky executive nav */
-  .status-ribbon {
-    position: relative; z-index: 20;
-    background: linear-gradient(90deg, rgba(34,211,238,0.14), rgba(167,139,250,0.14), rgba(16,185,129,0.14));
-    border-bottom: 1px solid rgba(34, 211, 238, 0.28);
-    padding: 9px 18px;
-    font-family: var(--mono); font-size: 11.5px; color: #cbd5e1;
-    text-align: center;
-  }
-  .status-ribbon b { color: var(--cyan); }
-  .status-ribbon a { color: #67e8f9; text-decoration: none; border-bottom: 1px dotted rgba(103,232,249,0.55); }
-  .status-ribbon a:hover { color: #fff; }
-  .status-ribbon .sep { opacity: 0.4; margin: 0 9px; }
+/* Site-wide sticky nav matching docs/index.html */
+.nav{
+  position:sticky;top:0;z-index:50;
+  background:color-mix(in srgb,var(--bg) 88%,transparent);
+  backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  border-bottom:1px solid var(--line);
+}
+.nav-in{
+  display:flex;align-items:center;justify-content:space-between;gap:14px;
+  height:64px;max-width:1180px;margin:0 auto;padding:0 24px;
+}
+.brand{
+  display:flex;align-items:center;gap:10px;
+  font-family:var(--disp);font-weight:800;font-size:17px;letter-spacing:-.02em;color:var(--ink);
+}
+.brand:hover{text-decoration:none}
+.brand .mk{width:22px;height:22px;flex:none}
+.nav-links{display:flex;gap:20px;align-items:center}
+.nav-links a,.dropdown>button{
+  color:var(--ink-mid);font-size:14px;font-weight:500;
+  background:none;border:0;font-family:var(--sans);cursor:pointer;padding:0;
+  display:inline-flex;align-items:center;gap:5px;
+}
+.nav-links a:hover,.dropdown>button:hover{color:var(--ink);text-decoration:none}
+.dropdown{position:relative}
+.dropdown-menu{
+  position:absolute;top:calc(100% + 10px);right:0;min-width:280px;
+  background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:7px;
+  box-shadow:0 18px 44px -18px color-mix(in srgb,var(--ink) 30%,transparent);
+  opacity:0;visibility:hidden;transform:translateY(6px);transition:.16s;z-index:60;
+}
+.dropdown:hover .dropdown-menu,.dropdown:focus-within .dropdown-menu{opacity:1;visibility:visible;transform:none}
+.dropdown-menu a{display:flex;flex-direction:column;padding:9px 12px;border-radius:9px;font-size:13.5px;color:var(--ink);font-weight:600}
+.dropdown-menu a span{font-size:11.5px;color:var(--ink-soft);font-weight:400;font-family:var(--mono)}
+.dropdown-menu a:hover{background:var(--bg2);text-decoration:none}
+.dropdown-menu a.current{background:var(--accent-soft);color:var(--accent-ink)}
+.nav-cta{
+  font-family:var(--sans);font-size:13.5px;font-weight:700;
+  color:var(--on-accent);background:var(--accent);border:0;border-radius:8px;padding:9px 15px;cursor:pointer;
+}
+.nav-cta:hover{filter:brightness(1.07);text-decoration:none}
+@media(max-width:960px){.nav-links a:not(.keep),.dropdown{display:none}}
 
-  .topbar {
-    position: sticky; top: 0; z-index: 19;
-    background: rgba(5, 8, 17, 0.86);
-    backdrop-filter: blur(14px);
-    border-bottom: 1px solid var(--border);
-  }
-  .topbar-in {
-    max-width: 1320px; margin: 0 auto; padding: 11px 22px;
-    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
-  }
-  .brand {
-    display: inline-flex; align-items: center; gap: 9px;
-    text-decoration: none; color: #f8fafc; font-weight: 760; letter-spacing: -0.02em; font-size: 15px;
-  }
-  .brand-dot {
-    width: 10px; height: 10px; border-radius: 50%;
-    background: var(--cyan); box-shadow: 0 0 12px var(--cyan);
-    animation: pulseDot 2.2s ease-in-out infinite;
-  }
-  @keyframes pulseDot {
-    0%, 100% { transform: scale(1); opacity: 1; }
-    50% { transform: scale(1.35); opacity: 0.65; }
-  }
-  .toc-nav { display: flex; flex-wrap: wrap; gap: 6px; }
-  .toc-nav a {
-    font-family: var(--mono); font-size: 11.5px; color: var(--muted);
-    text-decoration: none; padding: 5px 10px; border-radius: 8px;
-    border: 1px solid transparent; transition: all 0.16s ease;
-  }
-  .toc-nav a:hover { color: #f8fafc; border-color: var(--border-hi); background: rgba(34,211,238,0.08); }
-  .nav-home {
-    font-family: var(--mono); font-size: 11.5px; color: #050811; font-weight: 700;
-    background: linear-gradient(90deg, var(--cyan), #67e8f9);
-    padding: 6px 12px; border-radius: 8px; text-decoration: none;
-  }
+/* Blueprint section jump bar */
+.subbar{
+  position:sticky;top:64px;z-index:40;
+  background:color-mix(in srgb,var(--bg2) 92%,transparent);
+  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  border-bottom:1px solid var(--line);
+}
+.subbar-in{
+  max-width:1180px;margin:0 auto;padding:8px 24px;
+  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+}
+.subbar-meta{font-family:var(--mono);font-size:11.5px;color:var(--ink-soft)}
+.subbar-meta b{color:var(--ink);font-weight:600}
+.toc-nav{display:flex;flex-wrap:wrap;gap:4px}
+.toc-nav a{
+  font-family:var(--mono);font-size:11.5px;color:var(--ink-mid);
+  padding:4px 9px;border-radius:8px;border:1px solid transparent;transition:.15s;
+}
+.toc-nav a:hover{
+  color:var(--accent-ink);border-color:color-mix(in srgb,var(--accent) 42%,var(--line));
+  background:var(--accent-soft);text-decoration:none;
+}
 
-  .wrap {
-    position: relative; z-index: 1;
-    max-width: 1320px; margin: 0 auto; padding: 34px 22px 84px;
-  }
+.wrap{max-width:1180px;margin:0 auto;padding:0 24px}
+@media(max-width:560px){.wrap,.nav-in,.subbar-in{padding-left:16px;padding-right:16px}}
 
-  /* Hero */
-  .hero {
-    padding: 16px 0 28px;
-    border-bottom: 1px solid var(--border);
-  }
-  .badge-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
-  .badge {
-    font-family: var(--mono); font-size: 11px; letter-spacing: 0.04em;
-    padding: 4px 11px; border-radius: 999px;
-    background: rgba(34, 211, 238, 0.10); border: 1px solid rgba(34, 211, 238, 0.34); color: var(--cyan);
-  }
-  .badge.emerald { background: rgba(16, 185, 129, 0.11); border-color: rgba(16, 185, 129, 0.36); color: #34d399; }
-  .badge.violet { background: rgba(167, 139, 250, 0.11); border-color: rgba(167, 139, 250, 0.36); color: #c4b5fd; }
-  .badge.amber { background: rgba(245, 158, 11, 0.11); border-color: rgba(245, 158, 11, 0.36); color: #fbbf24; }
-  .badge.rose { background: rgba(244, 63, 94, 0.11); border-color: rgba(244, 63, 94, 0.36); color: #fda4af; }
+/* Hero matching docs/index.html editorial style */
+.hero{
+  padding:56px 0 42px;position:relative;overflow:hidden;
+  border-bottom:1px solid var(--line);
+}
+.hero::before{
+  content:"";position:absolute;inset:0;
+  background:radial-gradient(80% 70% at 82% 0,var(--accent-soft),transparent 62%);
+  opacity:.78;pointer-events:none;
+}
+.hero-in{position:relative}
+.pill-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:20px}
+.pill-top{
+  display:inline-flex;align-items:center;gap:8px;
+  font-family:var(--mono);font-size:11.5px;color:var(--ink);font-weight:600;
+  border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));
+  background:var(--panel);border-radius:999px;padding:5px 13px;
+}
+.pill-top .d{width:7px;height:7px;border-radius:50%;background:var(--vital);box-shadow:0 0 0 3px var(--glow)}
+.pill-top.teal{border-color:color-mix(in srgb,var(--teal) 45%,var(--line));color:var(--teal-ink);background:var(--teal-soft)}
+.pill-top.vital{border-color:color-mix(in srgb,var(--vital) 45%,var(--line));color:var(--vital-ink);background:var(--vital-soft)}
+.pill-top.gold{border-color:color-mix(in srgb,var(--accent) 45%,var(--line));color:var(--accent-ink);background:var(--accent-soft)}
+.pill-top.slate{border-color:color-mix(in srgb,var(--slate) 45%,var(--line));color:var(--slate);background:var(--slate-soft)}
 
-  h1 {
-    margin: 0; font-size: clamp(28px, 4.1vw, 48px); font-weight: 800; line-height: 1.12; letter-spacing: -0.03em;
-    background: linear-gradient(95deg, #f8fafc 0%, #67e8f9 48%, #c4b5fd 85%, #34d399 100%);
-    -webkit-background-clip: text; background-clip: text; color: transparent;
-  }
-  .hero-lead {
-    margin: 14px 0 0; max-width: 920px; font-size: clamp(15.5px, 1.55vw, 18px); color: #cbd5e1;
-  }
-  .hero-lead strong { color: #f8fafc; }
+h1.hero-h{
+  font-size:clamp(34px,5.6vw,64px);font-weight:900;
+  letter-spacing:-.035em;line-height:1.02;color:var(--ink);text-wrap:balance;
+}
+h1.hero-h .a{color:var(--accent)}
+.hero-lead{
+  margin:20px 0 0;max-width:74ch;
+  font-size:clamp(15.5px,1.8vw,18.5px);color:var(--ink-mid);line-height:1.58;
+}
+.hero-lead strong,.hero-lead b{color:var(--ink);font-weight:600}
+.hero-lead code{
+  font-family:var(--mono);font-size:.86em;
+  background:var(--bg2);border:1px solid var(--line);border-radius:5px;padding:.08em .36em;color:var(--ink);
+}
+.hero-meta{
+  display:flex;flex-wrap:wrap;gap:8px 18px;
+  margin-top:20px;font-family:var(--mono);font-size:12px;color:var(--ink-soft);
+}
+.hero-meta b{color:var(--ink);font-weight:600}
+.hero-meta a{color:var(--accent-ink);font-weight:600}
 
-  /* KPI Grid */
-  .kpi-grid {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
-    gap: 14px; margin: 24px 0 32px;
-  }
-  .kpi {
-    background: var(--panel); border: 1px solid var(--border);
-    border-radius: 15px; padding: 15px 17px; backdrop-filter: blur(10px);
-    position: relative; overflow: hidden;
-    transition: transform 0.18s ease, border-color 0.18s ease;
-  }
-  .kpi:hover { transform: translateY(-2px); border-color: rgba(148,163,184,0.34); }
-  .kpi::after {
-    content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px;
-    background: linear-gradient(90deg, transparent, var(--cyan), transparent); opacity: 0.6;
-  }
-  .kpi.emerald::after { background: linear-gradient(90deg, transparent, var(--emerald), transparent); }
-  .kpi.violet::after { background: linear-gradient(90deg, transparent, var(--violet), transparent); }
-  .kpi.amber::after { background: linear-gradient(90deg, transparent, var(--amber), transparent); }
-  .kpi.rose::after { background: linear-gradient(90deg, transparent, var(--rose), transparent); }
-  .kpi .val { font-family: var(--mono); font-size: 22px; font-weight: 780; color: #f8fafc; letter-spacing: -0.02em; }
-  .kpi.cyan .val { color: var(--cyan); }
-  .kpi.emerald .val { color: #34d399; }
-  .kpi.violet .val { color: #c4b5fd; }
-  .kpi.amber .val { color: #fbbf24; }
-  .kpi.rose .val { color: #fda4af; }
-  .kpi .lbl { font-size: 12.5px; color: var(--text); font-weight: 600; margin-top: 3px; }
-  .kpi .sub { font-size: 11.5px; color: var(--muted); margin-top: 3px; font-family: var(--mono); }
+/* KPI Grid */
+.kpi-grid{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));
+  gap:12px;margin-top:26px;
+}
+.kpi{
+  background:var(--panel);border:1px solid var(--line);border-radius:14px;
+  padding:15px 16px;position:relative;overflow:hidden;
+  transition:border-color .18s,box-shadow .18s,transform .18s;
+}
+.kpi:hover{transform:translateY(-2px);border-color:var(--accent);box-shadow:0 12px 26px -18px var(--accent)}
+.kpi::after{content:"";position:absolute;top:0;left:0;right:0;height:3px;background:var(--accent)}
+.kpi.teal::after{background:var(--teal)}
+.kpi.vital::after{background:var(--vital)}
+.kpi.slate::after{background:var(--slate)}
+.kpi.critical::after{background:var(--critical)}
+.kpi .val{font-family:var(--disp);font-size:21px;font-weight:800;letter-spacing:-.02em;color:var(--ink);line-height:1.15}
+.kpi.accent .val{color:var(--accent-ink)}
+.kpi.teal .val{color:var(--teal-ink)}
+.kpi.vital .val{color:var(--vital-ink)}
+.kpi.slate .val{color:var(--slate)}
+.kpi.critical .val{color:var(--critical)}
+.kpi .lbl{font-size:12.5px;color:var(--ink);font-weight:600;margin-top:5px}
+.kpi .sub{font-size:11px;color:var(--ink-soft);margin-top:3px;font-family:var(--mono);line-height:1.35}
 
-  /* Panels */
-  section.panel {
-    background: var(--panel); border: 1px solid var(--border);
-    border-radius: 20px; padding: 26px; margin-bottom: 28px;
-    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.42);
-    backdrop-filter: blur(10px);
-  }
-  .panel-head {
-    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 14px;
-    margin-bottom: 18px;
-  }
-  .sec-tag {
-    font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em;
-    color: var(--cyan); margin-bottom: 4px; display: block;
-  }
-  h2 { margin: 0; font-size: clamp(20px, 2.2vw, 26px); font-weight: 760; letter-spacing: -0.02em; color: #f8fafc; }
-  .panel-sub { margin: 5px 0 0; font-size: 13.8px; color: var(--muted); max-width: 820px; }
+/* Main Content Stack */
+.content-wrap{padding:36px 0 24px}
 
-  /* Executive cards */
-  .exec-grid {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-    gap: 16px; margin-top: 16px;
-  }
-  .exec-card {
-    background: rgba(8, 13, 27, 0.85); border: 1px solid var(--border);
-    border-radius: 14px; padding: 18px;
-  }
-  .exec-card h3 {
-    margin: 0 0 8px; font-size: 15.5px; font-weight: 700; color: #f8fafc;
-    display: flex; align-items: center; gap: 8px;
-  }
-  .exec-card p { margin: 0; font-size: 13.6px; color: #cbd5e1; }
-  .pill-num {
-    font-family: var(--mono); font-size: 11px; padding: 2px 7px; border-radius: 6px;
-    background: rgba(34,211,238,0.14); color: var(--cyan); border: 1px solid rgba(34,211,238,0.3);
-  }
-  .pill-num.emerald { background: rgba(16,185,129,0.14); color: #34d399; border-color: rgba(16,185,129,0.34); }
-  .pill-num.violet { background: rgba(167,139,250,0.14); color: #c4b5fd; border-color: rgba(167,139,250,0.34); }
-  .pill-num.amber { background: rgba(245,158,11,0.14); color: #fbbf24; border-color: rgba(245,158,11,0.34); }
+/* Panels */
+section.panel{
+  background:var(--panel);border:1px solid var(--line);
+  border-radius:18px;padding:28px;margin-bottom:28px;
+  box-shadow:0 16px 40px -28px color-mix(in srgb,var(--ink) 26%,transparent);
+}
+@media(max-width:560px){section.panel{padding:20px 16px}}
+.panel-head{
+  display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:14px;
+  margin-bottom:20px;
+}
+.sec-tag{
+  font-family:var(--mono);font-size:11px;text-transform:uppercase;letter-spacing:.14em;
+  color:var(--accent);font-weight:600;margin-bottom:6px;display:block;
+}
+h2{margin:0;font-size:clamp(22px,2.8vw,30px);font-weight:800;letter-spacing:-.025em;color:var(--ink)}
+h2 .a{color:var(--accent)}
+.panel-sub{margin:8px 0 0;font-size:14.5px;color:var(--ink-mid);max-width:78ch;line-height:1.58}
+.panel-sub strong,.panel-sub b{color:var(--ink);font-weight:600}
+.panel-sub code,.exec-card code,.callout code,.tl-detail code,.lock-card code,td code{
+  font-family:var(--mono);font-size:.86em;
+  background:var(--bg2);border:1px solid var(--line-soft);border-radius:5px;padding:.06em .34em;color:var(--ink);
+}
 
-  /* Interactive controls */
-  .controls { display: flex; flex-wrap: wrap; gap: 8px; }
-  button.btn {
-    appearance: none; cursor: pointer; font-family: var(--mono); font-size: 11.5px; font-weight: 600;
-    padding: 7px 13px; border-radius: 10px;
-    background: rgba(22, 32, 56, 0.9); color: var(--text);
-    border: 1px solid rgba(148, 163, 184, 0.28);
-    transition: all 0.15s ease;
-  }
-  button.btn:hover { border-color: var(--cyan); color: #fff; transform: translateY(-1px); }
-  button.btn.active {
-    background: rgba(34, 211, 238, 0.18); border-color: var(--cyan); color: #cffafe;
-    box-shadow: 0 0 18px rgba(34, 211, 238, 0.22);
-  }
-  button.btn.danger { border-color: rgba(244, 63, 94, 0.48); color: #fda4af; }
-  button.btn.danger.active { background: rgba(244, 63, 94, 0.22); border-color: var(--rose); color: #fff; box-shadow: 0 0 18px rgba(244,63,94,0.28); }
-  button.btn.emerald { border-color: rgba(16, 185, 129, 0.45); color: #6ee7b7; }
-  button.btn.emerald.active { background: rgba(16, 185, 129, 0.2); border-color: var(--emerald); color: #fff; }
-  button.btn.amber { border-color: rgba(245, 158, 11, 0.48); color: #fcd34d; }
-  button.btn.amber.active { background: rgba(245, 158, 11, 0.2); border-color: var(--amber); color: #fff; }
-  button.btn.violet { border-color: rgba(167, 139, 250, 0.48); color: #ddd6fe; }
-  button.btn.violet.active { background: rgba(167, 139, 250, 0.2); border-color: var(--violet); color: #fff; }
+/* Executive cards */
+.exec-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(255px,1fr));gap:14px;margin-top:16px}
+.exec-card{
+  background:var(--raise);border:1px solid var(--line);border-radius:14px;padding:18px;
+  border-top:3px solid var(--accent);
+}
+.exec-card.teal{border-top-color:var(--teal)}
+.exec-card.vital{border-top-color:var(--vital)}
+.exec-card.slate{border-top-color:var(--slate)}
+.exec-card h3{margin:0 0 9px;font-size:16px;font-weight:700;color:var(--ink);display:flex;align-items:center;gap:8px}
+.exec-card p{margin:0;font-size:13.8px;color:var(--ink-mid);line-height:1.56}
+.exec-card strong,.exec-card b{color:var(--ink);font-weight:600}
+.pill-num{
+  font-family:var(--mono);font-size:11px;font-weight:700;padding:2px 7px;border-radius:6px;
+  background:var(--accent-soft);color:var(--accent-ink);border:1px solid color-mix(in srgb,var(--accent) 40%,var(--line));
+}
+.pill-num.vital{background:var(--vital-soft);color:var(--vital-ink);border-color:color-mix(in srgb,var(--vital) 40%,var(--line))}
+.pill-num.teal{background:var(--teal-soft);color:var(--teal-ink);border-color:color-mix(in srgb,var(--teal) 40%,var(--line))}
+.pill-num.slate{background:var(--slate-soft);color:var(--slate);border-color:color-mix(in srgb,var(--slate) 40%,var(--line))}
 
-  /* Diagram Frames */
-  .svg-frame {
-    width: 100%; border-radius: 16px; overflow: hidden;
-    background: radial-gradient(900px 420px at 50% 0%, rgba(16, 26, 52, 0.96), rgba(5, 9, 19, 0.99));
-    border: 1px solid rgba(148, 163, 184, 0.16);
-    position: relative;
-  }
-  .svg-frame svg { display: block; width: 100%; height: auto; }
+/* Interactive controls */
+.controls{display:flex;flex-wrap:wrap;gap:8px}
+button.btn{
+  appearance:none;cursor:pointer;font-family:var(--mono);font-size:11.5px;font-weight:600;
+  padding:8px 13px;border-radius:9px;
+  background:var(--raise);color:var(--ink-mid);
+  border:1px solid var(--line);transition:all .15s ease;
+}
+button.btn:hover{border-color:var(--accent);color:var(--ink);transform:translateY(-1px)}
+button.btn.active{
+  background:var(--accent);border-color:var(--accent);color:var(--on-accent);
+  box-shadow:0 8px 18px -12px var(--accent);
+}
+button.btn.teal{border-color:color-mix(in srgb,var(--teal) 45%,var(--line));color:var(--teal-ink)}
+button.btn.teal.active{background:var(--teal);border-color:var(--teal);color:var(--bg)}
+button.btn.vital{border-color:color-mix(in srgb,var(--vital) 45%,var(--line));color:var(--vital-ink)}
+button.btn.vital.active{background:var(--vital);border-color:var(--vital);color:var(--on-accent)}
+button.btn.danger{border-color:color-mix(in srgb,var(--critical) 48%,var(--line));color:var(--critical)}
+button.btn.danger.active{background:var(--critical);border-color:var(--critical);color:var(--panel)}
+button.btn.slate{border-color:color-mix(in srgb,var(--slate) 45%,var(--line));color:var(--slate)}
+button.btn.slate.active{background:var(--slate);border-color:var(--slate);color:var(--panel)}
 
-  .telemetry-bar {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
-    gap: 10px; margin-top: 14px;
-  }
-  .tbox {
-    background: rgba(6, 11, 24, 0.9); border: 1px solid var(--border);
-    border-radius: 11px; padding: 10px 13px;
-  }
-  .tbox .tl { font-family: var(--mono); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
-  .tbox .tv { font-family: var(--mono); font-size: 14.5px; font-weight: 700; color: var(--cyan); margin-top: 2px; }
-  .tbox .tv.emerald { color: #34d399; }
-  .tbox .tv.amber { color: #fbbf24; }
-  .tbox .tv.rose { color: #fda4af; }
-  .tbox .tv.violet { color: #c4b5fd; }
+/* Diagram Frames */
+.svg-frame{
+  width:100%;border-radius:15px;overflow-x:auto;-webkit-overflow-scrolling:touch;
+  background:var(--bg2);border:1px solid var(--line);padding:8px;position:relative;
+}
+.svg-frame svg{display:block;width:100%;height:auto;min-width:860px}
 
-  .callout {
-    margin-top: 14px; padding: 13px 16px; border-radius: 12px;
-    background: rgba(15, 23, 42, 0.72); border-left: 3px solid var(--cyan);
-    font-size: 13.4px; color: #cbd5e1;
-  }
-  .callout b { color: #f8fafc; }
-  .callout.amber { border-left-color: var(--amber); }
-  .callout.emerald { border-left-color: var(--emerald); }
-  .callout.rose { border-left-color: var(--rose); }
-  .callout.violet { border-left-color: var(--violet); }
+/* Telemetry bar */
+.telemetry-bar{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));
+  gap:10px;margin-top:14px;
+}
+.tbox{background:var(--raise);border:1px solid var(--line);border-radius:11px;padding:11px 13px}
+.tbox .tl{font-family:var(--mono);font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--ink-soft)}
+.tbox .tv{font-family:var(--mono);font-size:13.5px;font-weight:700;color:var(--accent-ink);margin-top:3px}
+.tbox .tv.vital{color:var(--vital-ink)}
+.tbox .tv.teal{color:var(--teal-ink)}
+.tbox .tv.slate{color:var(--slate)}
+.tbox .tv.critical{color:var(--critical)}
 
-  /* SVG Animations */
-  .flow-fast { stroke-dasharray: 8 10; animation: dashFwd 0.75s linear infinite; }
-  .flow-med { stroke-dasharray: 9 11; animation: dashFwd 1.6s linear infinite; }
-  .flow-slow { stroke-dasharray: 6 12; animation: dashFwd 3.0s linear infinite; }
-  .flow-rev { stroke-dasharray: 8 10; animation: dashRev 1.1s linear infinite; }
-  .flow-stopped { stroke-dasharray: 4 8; animation: none !important; opacity: 0.35; }
-  @keyframes dashFwd { to { stroke-dashoffset: -36; } }
-  @keyframes dashRev { to { stroke-dashoffset: 36; } }
+/* Callouts */
+.callout{
+  margin-top:14px;padding:14px 17px;border-radius:12px;
+  background:var(--accent-soft);
+  border:1px solid color-mix(in srgb,var(--accent) 32%,var(--line));
+  border-left:4px solid var(--accent);
+  font-size:13.8px;color:var(--ink-mid);line-height:1.58;
+}
+.callout b,.callout strong{color:var(--ink);font-weight:600}
+.callout.teal{background:var(--teal-soft);border-color:color-mix(in srgb,var(--teal) 32%,var(--line));border-left-color:var(--teal)}
+.callout.vital{background:var(--vital-soft);border-color:color-mix(in srgb,var(--vital) 32%,var(--line));border-left-color:var(--vital)}
+.callout.slate{background:var(--slate-soft);border-color:color-mix(in srgb,var(--slate) 32%,var(--line));border-left-color:var(--slate)}
+.callout.critical{background:var(--critical-soft);border-color:color-mix(in srgb,var(--critical) 36%,var(--line));border-left-color:var(--critical)}
 
-  .pulse-ring {
-    transform-box: fill-box; transform-origin: center;
-    animation: ringBreath 3.2s ease-in-out infinite;
-  }
-  @keyframes ringBreath {
-    0%, 100% { opacity: 0.38; stroke-width: 1.5; }
-    50% { opacity: 0.85; stroke-width: 2.6; }
-  }
-  .glow-node {
-    transition: filter 0.25s ease, opacity 0.25s ease, stroke 0.25s ease;
-  }
-  .node-highlight {
-    filter: drop-shadow(0 0 11px rgba(34, 211, 238, 0.75));
-  }
-  .node-alert {
-    filter: drop-shadow(0 0 13px rgba(244, 63, 94, 0.85));
-  }
-  .node-ok {
-    filter: drop-shadow(0 0 11px rgba(16, 185, 129, 0.75));
-  }
+/* SVG Animations */
+.flow-fast{stroke-dasharray:8 10;animation:dashFwd .75s linear infinite}
+.flow-med{stroke-dasharray:9 11;animation:dashFwd 1.6s linear infinite}
+.flow-slow{stroke-dasharray:6 12;animation:dashFwd 3.0s linear infinite}
+.flow-rev{stroke-dasharray:8 10;animation:dashRev 1.1s linear infinite}
+.flow-stopped{stroke-dasharray:4 8;animation:none!important;opacity:.4}
+@keyframes dashFwd{to{stroke-dashoffset:-36}}
+@keyframes dashRev{to{stroke-dashoffset:36}}
 
-  /* Race simulator */
-  .sim-controls {
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px;
-    background: rgba(6, 11, 24, 0.88); border: 1px solid var(--border);
-    border-radius: 14px; padding: 14px 18px; margin-bottom: 16px;
-  }
-  .slider-wrap { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 260px; }
-  input[type="range"] {
-    flex: 1; accent-color: var(--cyan); cursor: pointer;
-  }
-  .race-list { display: grid; gap: 12px; }
-  .race-row {
-    background: rgba(6, 11, 24, 0.9); border: 1px solid var(--border);
-    border-radius: 13px; padding: 12px 15px;
-  }
-  .race-meta {
-    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px;
-    margin-bottom: 8px; font-size: 13px;
-  }
-  .race-meta .rname { font-weight: 700; color: #f8fafc; }
-  .race-meta .rstat { font-family: var(--mono); font-size: 12px; color: var(--cyan); }
-  .race-meta .rstat.bad { color: #fda4af; }
-  .race-meta .rstat.ok { color: #34d399; }
-  .race-meta .rstat.mid { color: #fbbf24; }
-  .race-track {
-    height: 12px; border-radius: 999px; background: rgba(30, 41, 59, 0.9);
-    overflow: hidden; position: relative;
-  }
-  .race-bar {
-    height: 100%; border-radius: 999px; position: relative;
-    transition: width 0.35s ease;
-  }
-  .race-pulse {
-    position: absolute; top: 0; bottom: 0; width: 38px; border-radius: 999px;
-    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.85), transparent);
-    animation: raceSweep var(--spd, 1.2s) linear infinite;
-  }
-  @keyframes raceSweep {
-    0% { left: -40px; }
-    100% { left: 100%; }
-  }
+.pulse-ring{transform-box:fill-box;transform-origin:center;animation:ringBreath 3.2s ease-in-out infinite}
+@keyframes ringBreath{
+  0%,100%{opacity:.48;stroke-width:1.5}
+  50%{opacity:.92;stroke-width:2.5}
+}
+.glow-node{transition:filter .25s ease,opacity .25s ease,stroke .25s ease}
+.node-highlight{filter:drop-shadow(0 0 8px color-mix(in srgb,var(--accent) 65%,transparent))}
+.node-alert{filter:drop-shadow(0 0 9px color-mix(in srgb,var(--critical) 70%,transparent))}
+.node-ok{filter:drop-shadow(0 0 8px color-mix(in srgb,var(--vital) 65%,transparent))}
 
-  /* Timeline */
-  .timeline {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
-    gap: 12px; margin-top: 12px;
-  }
-  .tl-card {
-    background: rgba(7, 12, 26, 0.92); border: 1px solid var(--border);
-    border-radius: 14px; padding: 15px; cursor: pointer;
-    transition: all 0.18s ease; position: relative;
-  }
-  .tl-card:hover { border-color: var(--cyan); transform: translateY(-2px); }
-  .tl-card.active {
-    border-color: var(--cyan); background: rgba(14, 27, 52, 0.95);
-    box-shadow: 0 0 24px rgba(34, 211, 238, 0.18);
-  }
-  .tl-ver { font-family: var(--mono); font-size: 16px; font-weight: 800; color: #f8fafc; }
-  .tl-date { font-family: var(--mono); font-size: 11px; color: var(--cyan); margin-top: 2px; }
-  .tl-tag {
-    display: inline-block; margin-top: 8px; font-family: var(--mono); font-size: 10px;
-    padding: 2px 7px; border-radius: 6px; background: rgba(148,163,184,0.12); color: #cbd5e1;
-  }
-  .tl-card.live .tl-tag { background: rgba(16,185,129,0.16); color: #34d399; }
-  .tl-card.moat .tl-tag { background: rgba(34,211,238,0.18); color: var(--cyan); }
-  .tl-card.rt .tl-tag { background: rgba(167,139,250,0.18); color: #c4b5fd; }
-  .tl-card.hyper .tl-tag { background: rgba(245,158,11,0.18); color: #fbbf24; }
-  .tl-sum { font-size: 12.2px; color: var(--muted); margin-top: 8px; }
-  .tl-detail {
-    margin-top: 16px; background: rgba(6, 11, 24, 0.94); border: 1px solid var(--border-hi);
-    border-radius: 15px; padding: 18px 20px;
-  }
-  .tl-detail h3 { margin: 0 0 8px; font-size: 17px; color: #f8fafc; }
-  .tl-detail ul { margin: 8px 0 0; padding-left: 20px; color: #cbd5e1; font-size: 13.6px; }
-  .tl-detail li { margin-bottom: 5px; }
+/* Race simulator */
+.sim-controls{
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px;
+  background:var(--raise);border:1px solid var(--line);border-radius:14px;padding:14px 18px;margin-bottom:16px;
+}
+.slider-wrap{display:flex;align-items:center;gap:12px;flex:1;min-width:260px}
+.slider-lbl{font-family:var(--mono);font-size:12px;color:var(--ink-soft)}
+.slider-val{font-family:var(--mono);font-size:14px;color:var(--accent-ink);min-width:225px;text-align:right;font-weight:700}
+.slider-era{font-family:var(--mono);font-size:11.5px;color:var(--ink-soft)}
+input[type="range"]{flex:1;accent-color:var(--accent);cursor:pointer}
+.race-list{display:grid;gap:10px}
+.race-row{background:var(--raise);border:1px solid var(--line);border-radius:12px;padding:12px 15px}
+.race-meta{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:8px;font-size:13.5px}
+.race-meta .rname{font-weight:700;color:var(--ink)}
+.race-meta .rstat{font-family:var(--mono);font-size:12px;color:var(--accent-ink);font-weight:600}
+.race-meta .rstat.bad{color:var(--critical)}
+.race-meta .rstat.ok{color:var(--vital-ink)}
+.race-meta .rstat.mid{color:var(--teal-ink)}
+.race-track{height:12px;border-radius:999px;background:var(--bg2);border:1px solid var(--line-soft);overflow:hidden;position:relative}
+.race-bar{height:100%;border-radius:999px;position:relative;transition:width .35s ease}
+.race-bar.bar-vital{background:linear-gradient(90deg,var(--vital),var(--teal))}
+.race-bar.bar-teal{background:linear-gradient(90deg,var(--teal),var(--accent))}
+.race-bar.bar-slate{background:linear-gradient(90deg,var(--slate),var(--accent-deep))}
+.race-bar.bar-warn{background:linear-gradient(90deg,var(--degraded),var(--critical))}
+.race-bar.bar-crit{background:var(--critical)}
+.race-pulse{
+  position:absolute;top:0;bottom:0;width:36px;border-radius:999px;
+  background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--panel) 80%,transparent),transparent);
+  animation:raceSweep var(--spd,1.2s) linear infinite;
+}
+@keyframes raceSweep{0%{left:-40px}100%{left:100%}}
 
-  /* Tables */
-  .tbl-wrap { overflow-x: auto; border-radius: 14px; border: 1px solid var(--border); margin-top: 14px; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; background: rgba(6, 11, 24, 0.9); }
-  th, td { padding: 11px 13px; text-align: left; border-bottom: 1px solid rgba(148, 163, 184, 0.12); vertical-align: top; }
-  th {
-    font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em;
-    color: var(--cyan); background: rgba(13, 21, 40, 0.95);
-  }
-  tr:last-child td { border-bottom: none; }
-  td code {
-    font-family: var(--mono); font-size: 11.8px; padding: 1px 5px; border-radius: 5px;
-    background: rgba(34, 211, 238, 0.1); color: #a5f3fc;
-  }
-  .hl-row { background: rgba(34, 211, 238, 0.06); }
+/* Tables */
+.tbl-wrap{overflow-x:auto;border-radius:14px;border:1px solid var(--line);margin-top:16px;background:var(--panel)}
+table{width:100%;border-collapse:collapse;font-size:13px;min-width:680px}
+th,td{padding:11px 13px;text-align:left;border-bottom:1px solid var(--line-soft);vertical-align:top;color:var(--ink-mid)}
+td b,td strong{color:var(--ink);font-weight:600}
+th{
+  font-family:var(--mono);font-size:11px;text-transform:uppercase;letter-spacing:.07em;
+  color:var(--ink-soft);background:var(--raise);font-weight:600;
+}
+tr:last-child td{border-bottom:none}
+.hl-row td{background:color-mix(in srgb,var(--accent-soft) 45%,var(--panel))}
 
-  /* Governance locks grid */
-  .locks-grid {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-    gap: 14px; margin-top: 14px;
-  }
-  .lock-card {
-    background: rgba(7, 12, 26, 0.92); border: 1px solid var(--border);
-    border-radius: 14px; padding: 16px;
-  }
-  .lock-card .lhead {
-    font-family: var(--mono); font-size: 11.5px; color: var(--emerald); margin-bottom: 5px; font-weight: 700;
-  }
-  .lock-card h3 { margin: 0 0 7px; font-size: 15px; color: #f8fafc; }
-  .lock-card p { margin: 0; font-size: 13px; color: #cbd5e1; }
+/* Timeline */
+.timeline{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin-top:12px}
+.tl-card{
+  background:var(--raise);border:1px solid var(--line);border-radius:14px;padding:15px;
+  cursor:pointer;transition:all .18s ease;position:relative;
+}
+.tl-card:hover{border-color:var(--accent);transform:translateY(-2px)}
+.tl-card.active{
+  border-color:var(--accent);background:var(--accent-soft);
+  box-shadow:0 12px 26px -18px var(--accent);
+}
+.tl-ver{font-family:var(--mono);font-size:16px;font-weight:800;color:var(--ink)}
+.tl-date{font-family:var(--mono);font-size:11px;color:var(--accent-ink);margin-top:2px;font-weight:600}
+.tl-tag{
+  display:inline-block;margin-top:8px;font-family:var(--mono);font-size:10px;font-weight:700;
+  padding:2px 7px;border-radius:6px;background:var(--bg2);color:var(--ink-mid);border:1px solid var(--line);
+}
+.tl-card.live .tl-tag{background:var(--vital-soft);color:var(--vital-ink);border-color:color-mix(in srgb,var(--vital) 40%,var(--line))}
+.tl-card.moat .tl-tag{background:var(--accent-soft);color:var(--accent-ink);border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
+.tl-card.rt .tl-tag{background:var(--teal-soft);color:var(--teal-ink);border-color:color-mix(in srgb,var(--teal) 45%,var(--line))}
+.tl-card.hyper .tl-tag{background:var(--slate-soft);color:var(--slate);border-color:color-mix(in srgb,var(--slate) 45%,var(--line))}
+.tl-sum{font-size:12.5px;color:var(--ink-mid);margin-top:8px;line-height:1.45}
+.tl-detail{
+  margin-top:16px;background:var(--raise);
+  border:1px solid color-mix(in srgb,var(--accent) 42%,var(--line));
+  border-radius:14px;padding:18px 20px;
+}
+.tl-detail h3{margin:0 0 8px;font-size:17.5px;color:var(--ink)}
+.tl-detail ul{margin:8px 0 0;padding-left:20px;color:var(--ink-mid);font-size:13.8px;line-height:1.58}
+.tl-detail li{margin-bottom:6px}
+.tl-detail b,.tl-detail strong{color:var(--ink);font-weight:600}
 
-  footer {
-    margin-top: 40px; padding-top: 22px; border-top: 1px solid var(--border);
-    display: flex; flex-wrap: wrap; justify-content: space-between; gap: 14px;
-    font-family: var(--mono); font-size: 11.5px; color: var(--dim);
-  }
-  footer a { color: var(--cyan); text-decoration: none; }
-  footer a:hover { text-decoration: underline; }
+/* Governance locks grid */
+.locks-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin-top:14px}
+.lock-card{
+  background:var(--raise);border:1px solid var(--line);border-radius:14px;padding:17px;
+  border-top:3px solid var(--teal);
+}
+.lock-card .lhead{font-family:var(--mono);font-size:11px;color:var(--teal-ink);margin-bottom:6px;font-weight:700;letter-spacing:.06em}
+.lock-card h3{margin:0 0 8px;font-size:15.5px;color:var(--ink)}
+.lock-card p{margin:0;font-size:13.4px;color:var(--ink-mid);line-height:1.56}
+.lock-card b,.lock-card strong{color:var(--ink);font-weight:600}
 
-  @media (prefers-reduced-motion: reduce) {
-    .flow-fast, .flow-med, .flow-slow, .flow-rev, .pulse-ring, .race-pulse, .brand-dot { animation: none !important; }
-  }
+/* Footbar + floating theme toggle matching docs/index.html */
+.footbar{
+  padding:20px 24px 0;color:var(--ink-soft);font-size:12.5px;font-family:var(--mono);
+  display:flex;flex-wrap:wrap;gap:10px 22px;justify-content:space-between;
+}
+.footbar a{color:var(--accent-ink);font-weight:600}
+.age-provenance{font-size:.85em;opacity:.82;margin-top:.75rem;max-width:1100px;margin-left:auto;margin-right:auto}
+.themetog{
+  position:fixed;right:16px;bottom:16px;font-family:var(--mono);font-size:12px;
+  background:var(--panel);border:1px solid var(--line);color:var(--ink-mid);
+  padding:8px 12px;border-radius:10px;cursor:pointer;z-index:60;
+  box-shadow:0 8px 22px -10px color-mix(in srgb,var(--ink) 30%,transparent);
+}
+.themetog:hover{border-color:var(--accent);color:var(--accent-ink)}
+
+@media(prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  .flow-fast,.flow-med,.flow-slow,.flow-rev,.pulse-ring,.race-pulse{animation:none!important}
+}
 </style>
 </head>
 <body>
 
-<div class="status-ribbon">
-  <b>RATIFIED OPTION B ARCHITECTURE BLUEPRINT</b>
-  <span class="sep">|</span>
-  Current GA: <b>v1.0.5</b> (Patch 5)
-  <span class="sep">|</span>
-  Roadmap: <b>v1.1.0</b> (Jan 4–10) &rarr; <b>v1.2.0</b> Speed-First Moat &rarr; <b>v1.2.4</b> 30-Day Diamond Red Team (Mar 10–22, 2027) &rarr; <b>v1.3.0</b> Hyperscale (Apr 2027)
-  <span class="sep">|</span>
-  Tracking: <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10851">#10851</a> &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10848">#10848</a> &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10847">#10847</a>
+<div class="am-banner">
+  <span><i></i><b>PHASE 1, 2 &amp; 3 VERIFIED</b> 5/5 GA Standards &middot; 3-Continent Cloud (1,000 NHIs) &rarr; <a href="./testing/">Test Results &amp; Peer-Review Kit</a></span>
+  <span class="am-banner-sep">|</span>
+  <span>Reproducible Cloud Peer Review &rarr; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/v1.0.0/phase2-phase3-do-cloud-peer-review.md" target="_blank" rel="noopener">DO Phase 2 &amp; 3 Report</a> &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/tree/release/v1.0.0/deploy/do-v100" target="_blank" rel="noopener">deploy/do-v100</a></span>
 </div>
 
-<header class="topbar">
-  <div class="topbar-in">
-    <a class="brand" href="./index.html"><span class="brand-dot"></span> ai-memory · Speed-First Architecture (Option B)</a>
-    <nav class="toc-nav" aria-label="Architecture Sections">
-      <a href="#executive">Executive Thesis</a>
-      <a href="#bridge-diagram">1. A2A Bridge</a>
-      <a href="#l0-cutaway">2. 5-Table L0 DB</a>
-      <a href="#physics-sim">3. Physics Simulator</a>
-      <a href="#sovereign-rings">4. 3-Ring Sovereign</a>
-      <a href="#hive-immune">5. Hive Immune System</a>
-      <a href="#roadmap">Roadmap v1.0.5–v1.3.0</a>
-      <a href="#locks">6 Ratified Locks</a>
-    </nav>
-    <a class="nav-home" href="./index.html">&larr; Main Docs</a>
-  </div>
-</header>
-
-<main class="wrap">
-
-  <!-- HERO -->
-  <section class="hero">
-    <div class="badge-row">
-      <span class="badge">RATIFIED OPTION B · SPEED-FIRST SPLIT ARCHITECTURE</span>
-      <span class="badge emerald">CORE WORKSPACE 100% #![forbid(unsafe_code)]</span>
-      <span class="badge violet">POST-QUANTUM MERKLE + 3-CLASS commit_barrier</span>
-      <span class="badge amber">NON-COMPRESSIBLE 30-DAY RED TEAM · MAR 10–22, 2027</span>
+<div class="nav"><div class="nav-in">
+  <a class="brand" href="./">
+    <svg class="mk" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2l9 5.2v9.6L12 22 3 16.8V7.2z" stroke="var(--accent)" stroke-width="1.5"/><circle cx="12" cy="12" r="2.4" fill="var(--accent)"/><path d="M12 9.6V4.5M12 14.4v5.1M14.4 12h5M4.9 12h5" stroke="var(--accent)" stroke-width="1.1"/></svg>
+    ai-memory
+  </a>
+  <nav class="nav-links" aria-label="Primary site navigation">
+    <a href="./index.html#platform">Platform</a>
+    <a href="./index.html#security">Security</a>
+    <a href="./index.html#deploy">Deploy</a>
+    <div class="dropdown">
+      <button type="button" aria-haspopup="true">Guides &#x25BE;</button>
+      <div class="dropdown-menu">
+        <a href="./whats-new-v10.html">What's New in v1.0.3 (Patch 3), v1.0.2, v1.0.1 &amp; v1.0.0 GA<span>14-crate workspace, 14/14 crates.io, PG 19 &amp; 3-continent V&amp;V</span></a>
+        <a href="./ai-memory-atomic-to-molecular.html">Atomic-to-Molecular Interactive Atlas (v2)<span>Live 3-continent simulator, Boid red-team, 106 tools &amp; 116 routes</span></a>
+        <a class="current" href="./ai-memory-speed-architecture.html" aria-current="page">Speed-First Split Architecture (Option B &middot; 2027)<span>Animated A2A bridge, 5-table Rust L0 DB, physics lab &amp; v1.0.5&ndash;v1.3.0 roadmap</span></a>
+        <a href="./unbounded-continuity.html">Unbounded Continuity Architecture<span>Epoch-based multi-week continuous AI agent runtime (#10819)</span></a>
+        <a href="./north-star-moonshot.html">The Big 5, North Star &amp; Moonshot<span>Release standards, M1&ndash;M7 &amp; autonomous AI / NHI proofs</span></a>
+        <a href="./enterprise-federation-pg19.html">Enterprise Federation (PG 19)<span>PostgreSQL 19.0 + AGE 1.7.0 + pgvector 1.0.0</span></a>
+        <a href="./singleton-mcp-sqlite.html">Singleton Local-First MCP<span>Rust + SQLite single binary, 7 core / 106 full tools</span></a>
+        <a href="./configuration.html">config.toml Reference<span>Complete v1.0.5 config (31 sections, 194 leaves)</span></a>
+        <a href="./crypto-key-lifecycle.html">Crypto &amp; Key Lifecycle<span>Zero-touch at-rest &amp; 3-leg TLS in-transit sealing</span></a>
+        <a href="./batman-mode.html">Batman Mode Security<span>Active defense, 32 ASI-Hard knobs &amp; 25 EF checks</span></a>
+        <a href="./benchmarks.html">Benchmarks Suite (v1.0.2)<span>PG 19 CTE 3.44&times;, UNNEST 1.77&times;, 190.9&times; DoS fix, 96.4% LongMemEval-S</span></a>
+        <a href="./performance-tuning.html">Performance Tuning Guide<span>PG 19.0 GIN/UNNEST/CTE, SQLite WAL pool, Batman native signer</span></a>
+        <a href="./at-a-glance.html">At-a-Glance Atlas<span>Full v1.0.5 architecture &amp; documentation map</span></a>
+        <a href="./audience/developer.html">Developer Documentation<span>MCP, HTTP API (116 routes / 102 paths) &amp; CLI</span></a>
+      </div>
     </div>
-    <h1>Memory at Machine Speed.<br/>Control Without Compromise.</h1>
+    <a href="./testing/">Test Results</a>
+    <div class="dropdown">
+      <button type="button" aria-haspopup="true">Engineering &#x25BE;</button>
+      <div class="dropdown-menu">
+        <a href="./index.html#engineering">The engineering system<span>How it's built &mdash; on the landing page</span></a>
+        <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub repository<span>github.com/alphaonedev/ai-memory-mcp</span></a>
+        <a href="./engineering/how-ai-memory-is-built.html">How ai-memory is built<span>Engineering methodology</span></a>
+        <a href="./engineering/engineering-scheme.html">Engineering scheme<span>ai-memory + AgenticMem, one scheme</span></a>
+        <a href="./architectures.html">Supported architectures<span>Tiers T1&ndash;T5</span></a>
+        <a href="./audience/cybersecurity.html">Cybersecurity briefing<span>Controls, attestation &amp; threat model</span></a>
+        <a href="./audience/decision-maker.html">For decision-makers<span>Executive &amp; architecture briefing</span></a>
+      </div>
+    </div>
+  </nav>
+  <a class="nav-cta keep" href="https://github.com/alphaonedev/ai-memory-mcp">GitHub</a>
+</div></div>
+
+<div class="subbar">
+  <div class="subbar-in">
+    <div class="subbar-meta">
+      <b>OPTION B BLUEPRINT</b> &middot; Current GA: <b>v1.0.4</b> &middot; Tracking:
+      <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10851">#10851</a> &middot;
+      <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10848">#10848</a> &middot;
+      <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10847">#10847</a>
+    </div>
+    <nav class="toc-nav" aria-label="Architecture sections">
+      <a href="#executive">Thesis</a>
+      <a href="#bridge-diagram">1. A2A Bridge</a>
+      <a href="#l0-cutaway">2. 5-Table L0</a>
+      <a href="#physics-sim">3. Physics Lab</a>
+      <a href="#sovereign-rings">4. 3-Ring Sovereign</a>
+      <a href="#hive-immune">5. Hive Immune</a>
+      <a href="#roadmap">Roadmap</a>
+      <a href="#locks">6 Locks</a>
+    </nav>
+  </div>
+</div>
+
+<!-- HERO -->
+<div class="hero">
+  <div class="wrap hero-in">
+    <div class="pill-row">
+      <span class="pill-top"><span class="d"></span>RATIFIED OPTION B &middot; SPEED-FIRST SPLIT ARCHITECTURE</span>
+      <span class="pill-top vital">CORE WORKSPACE 100% #![forbid(unsafe_code)]</span>
+      <span class="pill-top teal">DUAL-PROOF commit_barrier &middot; MERKLE-PQC</span>
+      <span class="pill-top gold">30-DAY DIAMOND RED TEAM &middot; MAR 10&ndash;22, 2027</span>
+    </div>
+    <h1 class="hero-h">Memory at <span class="a">machine speed</span>.<br/>Control without compromise.</h1>
     <p class="hero-lead">
-      As autonomous AI non-human identities (NHIs) accelerate from hundreds of tokens per second to
-      <strong>10,000–1,000,000+ tokens/sec</strong> inside modular enterprise clusters and swarms,
-      <strong>50–300 ms</strong> cloud and Python memory wrappers collapse against the laws of physics.
-      <strong>ai-memory</strong> solves this permanently with a <strong>Split-Architecture Native Rust A2A Bridge</strong>
-      paired with a <strong>Custom 5-Table Schema-Native Rust L0 In-Memory Database</strong> — letting AI cognition execute at
-      <strong>sub-microsecond to microsecond local speed</strong> while enforcing post-quantum ACID durability,
-      human-anchored governance, and deterministic forensic replay on the durable side of the bridge.
+      Autonomous AI fleets running at <strong>10,000&ndash;1,000,000+ tokens/sec</strong> stall dead against <strong>50&ndash;300 ms</strong> cloud memory wrappers. <strong>ai-memory</strong> resolves that physics boundary permanently with a <strong>Split-Architecture Native Rust A2A Bridge</strong>: <strong>Ring 1 <code>L0</code></strong> executes local cognition against a custom 5-table Rust in-memory store in <strong>sub-microsecond to microsecond</strong> latency, while <strong>Ring 2 durable PostgreSQL 19</strong> enforces <strong>post-quantum ACID durability</strong> and <strong>deterministic forensic replay</strong> off the hot path. Every irreversible external action is hard-gated by a <strong>Dual-Proof <code>commit_barrier</code></strong> requiring an <strong>independent machine-authority Judge</strong> and <strong>pre-signed policy roots</strong> before execution unlocks.
     </p>
+    <div class="hero-meta">
+      <span>Current GA: <b>v1.0.4</b> (Patch 5 <b>v1.0.5</b> in qualification)</span>
+      <span>Roadmap: <b>v1.1.0</b> (Jan 4&ndash;10) &rarr; <b>v1.2.0</b> Speed-First Moat &rarr; <b>v1.2.4</b> 30-Day Red Team (Mar 10&ndash;22, 2027) &rarr; <b>v1.3.0</b> Hyperscale (Apr 2027)</span>
+    </div>
 
     <div class="kpi-grid">
-      <div class="kpi cyan">
-        <div class="val">0.51 µs / 8.5 µs</div>
+      <div class="kpi accent">
+        <div class="val">0.51 &micro;s / 8.5 &micro;s</div>
         <div class="lbl">Client Fast-Path IPC</div>
-        <div class="sub">memfd SPSC (&lt;300 LOC) · Safe UDS default</div>
+        <div class="sub">memfd SPSC (&lt;300 LOC) &middot; Safe UDS default</div>
       </div>
-      <div class="kpi emerald">
-        <div class="val">100 ns – 1 µs</div>
+      <div class="kpi vital">
+        <div class="val">100 ns &ndash; 1 &micro;s</div>
         <div class="lbl">Pinned-Rule &amp; KV Lookup</div>
         <div class="sub">Zero-unsafe SDK epoch cache / L0</div>
       </div>
-      <div class="kpi violet">
-        <div class="val">1M – 1.28B+ tok/s</div>
+      <div class="kpi teal">
+        <div class="val">1M &ndash; 1.28B+ tok/s</div>
         <div class="lbl">Burst Thought-Loop Envelope</div>
-        <div class="sub">1.6M–64M tok/s sustained durable L1</div>
+        <div class="sub">1.6M&ndash;64M tok/s sustained durable L1</div>
       </div>
-      <div class="kpi amber">
-        <div class="val">50,000× – 500,000×</div>
+      <div class="kpi accent">
+        <div class="val">50,000&times; &ndash; 500,000&times;</div>
         <div class="lbl">Faster Than Cloud/Python</div>
-        <div class="sub">vs. 50–300 ms synchronous SaaS APIs</div>
+        <div class="sub">vs. 50&ndash;300 ms synchronous SaaS APIs</div>
       </div>
-      <div class="kpi emerald">
-        <div class="val">≤ 2,048 Rows</div>
-        <div class="lbl">10–50 µs Hot SIMD Tier</div>
-        <div class="sub">≤3.1 MB DDR5-honest · 60M HNSW in v1.3.0</div>
+      <div class="kpi vital">
+        <div class="val">&le; 2,048 Rows</div>
+        <div class="lbl">10&ndash;50 &micro;s Hot SIMD Tier</div>
+        <div class="sub">&le;3.1 MB DDR5-honest &middot; 60M HNSW in v1.3.0</div>
       </div>
-      <div class="kpi rose">
+      <div class="kpi critical">
         <div class="val">30-Day Red Team</div>
         <div class="lbl">Diamond GA Qualification</div>
-        <div class="sub">v1.2.4 Mar 10–22 · v1.3.0 Apr 2027</div>
+        <div class="sub">v1.2.4 Mar 10&ndash;22 &middot; v1.3.0 Apr 2027</div>
       </div>
     </div>
-  </section>
+  </div>
+</div>
+
+<main class="wrap content-wrap">
 
   <!-- EXECUTIVE NARRATIVE -->
   <section id="executive" class="panel">
     <div class="panel-head">
       <div>
-        <span class="sec-tag">Executive Narrative · Why This Moat Matters Rolling Into 2027</span>
-        <h2>Why Speed Transforms ai-memory Into Priceless AI NHI Infrastructure</h2>
+        <span class="sec-tag">Executive Narrative &middot; Why This Moat Matters Rolling Into 2027</span>
+        <h2>Why Speed Transforms ai-memory Into Priceless <span class="a">AI NHI Infrastructure</span></h2>
         <p class="panel-sub">
-          Built on first-principles physics (special relativity, DDR5 bandwidth, Little's Law, and post-quantum cryptography) and verified through a 9-voter adversarial review (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10851#issuecomment-8105507109" style="color:#67e8f9">#10851</a>) — zero hype, zero unverified claims.
+          Built on first-principles physics (special relativity, DDR5 bandwidth, Little's Law, and post-quantum cryptography) and verified through a 9-voter adversarial review (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10851#issuecomment-8105507109">#10851</a>) &mdash; zero hype, zero unverified claims.
         </p>
       </div>
     </div>
@@ -516,25 +550,25 @@
       <div class="exec-card">
         <h3><span class="pill-num">01</span> Why Slow Memory Gets Turned Off</h3>
         <p>
-          Light travels at <strong>~200 km/ms</strong> in silica fiber. A regional cloud memory API (<strong>15–100 ms</strong> round-trip) forces a <strong>1M tok/sec</strong> AI to freeze for <strong>15,000–100,000 wasted tokens</strong> on every single recall or write. Fast AI systems do not tolerate synchronous cloud latency — they bypass slow memory and run blind.
+          Light travels at <strong>~200 km/ms</strong> in silica fiber. A regional cloud memory API (<strong>15&ndash;100 ms</strong> round-trip) forces a <strong>1M tok/sec</strong> AI to freeze for <strong>15,000&ndash;100,000 wasted tokens</strong> on every single recall or write. Fast AI systems do not tolerate synchronous cloud latency &mdash; they bypass slow memory and run blind.
         </p>
       </div>
-      <div class="exec-card">
-        <h3><span class="pill-num emerald">02</span> Why Split Architecture Is a Permanent Physical Law</h3>
+      <div class="exec-card vital">
+        <h3><span class="pill-num vital">02</span> Why Split Architecture Is a Permanent Physical Law</h3>
         <p>
-          Relativity and non-volatile physics create two irreconcilable speeds: local RAM thinks in <strong>nanoseconds</strong>, while ACID WAL durability, post-quantum signatures, and cross-continent witnesses take <strong>milliseconds</strong>. Decoupling fast local cognition (<code>L0</code>) from pipelined durable verification (<code>L1</code>) via Native Rust A2A is not a 2027 trick — it is the permanent architecture required by physics.
+          Relativity and non-volatile physics create two irreconcilable speeds: local RAM thinks in <strong>nanoseconds</strong>, while ACID WAL durability, post-quantum signatures, and cross-continent witnesses take <strong>milliseconds</strong>. Decoupling fast local cognition (<code>L0</code>) from pipelined durable verification (<code>L1</code>) via Native Rust A2A is not a 2027 trick &mdash; it is the permanent architecture required by physics.
         </p>
       </div>
-      <div class="exec-card">
-        <h3><span class="pill-num violet">03</span> Priceless Value to AI Clusters, Swarms &amp; Hives</h3>
+      <div class="exec-card teal">
+        <h3><span class="pill-num teal">03</span> Priceless Value to AI Clusters, Swarms &amp; Hives</h3>
         <p>
-          Inside modular <strong>500–1,000-agent clusters</strong>, agents share pinned operator rules, instant fact corrections, and peer discoveries at microsecond latency. Poisoned facts and self-invented rogue rules are tagged and quarantined at machine speed before spreading virally across the hive — while <code>commit_barrier</code> gates irreversible external actions with cryptographic proof.
+          Inside modular <strong>500&ndash;1,000-agent clusters</strong>, agents share pinned operator rules, instant fact corrections, and peer discoveries at microsecond latency. Poisoned facts and self-invented rogue rules are tagged and quarantined at machine speed before spreading virally across the hive &mdash; while Dual-Proof <code>commit_barrier</code> gates irreversible external actions with an independent machine-authority Judge and pre-signed policy roots.
         </p>
       </div>
-      <div class="exec-card">
-        <h3><span class="pill-num amber">04</span> A 12–24 Month Structural Moat</h3>
+      <div class="exec-card slate">
+        <h3><span class="pill-num slate">04</span> A 12&ndash;24 Month Structural Moat</h3>
         <p>
-          Python/HTTP SaaS competitors cannot bolt sub-microsecond local Rust memory, zero-<code>unsafe</code> core invariants, MicroVM enclave isolation, post-quantum Merkle finality, and deterministic <code>audit decode</code> onto a cloud wrapper. Closing that gap requires a ground-up systems rewrite — while <strong>ai-memory</strong> delivers the complete Diamond GA in <strong>March 2027</strong>.
+          Python/HTTP SaaS competitors cannot bolt sub-microsecond local Rust memory, zero-<code>unsafe</code> core invariants, MicroVM enclave isolation, post-quantum Merkle finality, and deterministic <code>audit decode</code> onto a cloud wrapper. Closing that gap requires a ground-up systems rewrite &mdash; while <strong>ai-memory</strong> delivers the complete Diamond GA in <strong>March 2027</strong>.
         </p>
       </div>
     </div>
@@ -544,207 +578,184 @@
   <section id="bridge-diagram" class="panel">
     <div class="panel-head">
       <div>
-        <span class="sec-tag">Animated Engineering Diagram 01 · End-to-End Split Architecture</span>
-        <h2>Bidirectional Native Rust A2A Speed-to-Physics Bridge</h2>
+        <span class="sec-tag">Animated Engineering Diagram 01 &middot; End-to-End Split Architecture</span>
+        <h2>Bidirectional Native Rust A2A <span class="a">Speed-to-Physics Bridge</span></h2>
         <p class="panel-sub">
-          Inspect how Plane-1 AI cognition runs non-blocking against Plane-2's custom 5-table Rust <code>L0</code> in-memory DB while BLAKE3 Merkle-PQC draining, off-box Plane-3 witnesses, and 3-class <code>commit_barrier</code> finality run off the hot loop.
+          Inspect how Plane-1 AI cognition runs non-blocking against Plane-2's custom 5-table Rust <code>L0</code> in-memory DB while BLAKE3 Merkle-PQC draining, off-box Plane-3 witnesses, and Dual-Proof 3-class <code>commit_barrier</code> finality run off the hot loop.
         </p>
       </div>
       <div class="controls" id="bridge-controls">
-        <button class="btn active" data-mode="memfd">0.51 µs memfd Burst</button>
-        <button class="btn emerald" data-mode="uds">8.5 µs Safe UDS Default</button>
-        <button class="btn danger" data-mode="flood">T5 Velocity Flood (Fail-Closed)</button>
-        <button class="btn amber" data-mode="barrier">3-Class commit_barrier</button>
-        <button class="btn violet" data-mode="crash">SIGKILL Crash Honesty</button>
+        <button type="button" class="btn active" data-mode="memfd">0.51 &micro;s memfd Burst</button>
+        <button type="button" class="btn vital" data-mode="uds">8.5 &micro;s Safe UDS Default</button>
+        <button type="button" class="btn danger" data-mode="flood">T5 Velocity Flood (Fail-Closed)</button>
+        <button type="button" class="btn teal" data-mode="barrier">Dual-Proof commit_barrier</button>
+        <button type="button" class="btn slate" data-mode="crash">SIGKILL Crash Honesty</button>
       </div>
     </div>
 
     <div class="svg-frame">
       <svg id="svg-bridge" viewBox="0 0 1240 470" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Animated Split-Architecture Bidirectional Native Rust A2A Bridge Diagram">
         <defs>
-          <linearGradient id="g-p1" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="#0f2544" />
-            <stop offset="100%" stop-color="#091326" />
-          </linearGradient>
-          <linearGradient id="g-l0" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="#092d3a" />
-            <stop offset="100%" stop-color="#071826" />
-          </linearGradient>
-          <linearGradient id="g-l1" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="#1d1842" />
-            <stop offset="100%" stop-color="#0e0f26" />
-          </linearGradient>
-          <linearGradient id="g-p3" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="#2c1d0e" />
-            <stop offset="100%" stop-color="#140f09" />
-          </linearGradient>
-          <marker id="arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-            <path d="M0,1 L9,5 L0,9 z" fill="#22d3ee" />
+          <marker id="arr-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,1 L9,5 L0,9 z" fill="var(--accent)" />
           </marker>
-          <marker id="arr-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-            <path d="M0,1 L9,5 L0,9 z" fill="#10b981" />
+          <marker id="arr-vital" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,1 L9,5 L0,9 z" fill="var(--vital)" />
           </marker>
-          <marker id="arr-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-            <path d="M0,1 L9,5 L0,9 z" fill="#a78bfa" />
+          <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,1 L9,5 L0,9 z" fill="var(--teal)" />
           </marker>
-          <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-            <path d="M0,1 L9,5 L0,9 z" fill="#f59e0b" />
+          <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,1 L9,5 L0,9 z" fill="var(--slate)" />
           </marker>
-          <marker id="arr-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-            <path d="M0,1 L9,5 L0,9 z" fill="#f43f5e" />
+          <marker id="arr-critical" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,1 L9,5 L0,9 z" fill="var(--critical)" />
           </marker>
         </defs>
 
         <!-- Zone backdrops -->
-        <rect x="16" y="18" width="248" height="432" rx="16" fill="rgba(59,130,246,0.06)" stroke="rgba(59,130,246,0.28)" stroke-dasharray="5 5" />
-        <text x="32" y="42" fill="#93c5fd" font-family="monospace" font-size="11" font-weight="700">PLANE 1 · FAST COGNITION</text>
-        <text x="32" y="57" fill="#64748b" font-family="monospace" font-size="10">AI NHI Inference / Cluster Node</text>
+        <rect x="16" y="18" width="248" height="432" rx="16" fill="var(--dg-slate-soft)" stroke="var(--slate)" stroke-width="1.2" stroke-dasharray="5 5" />
+        <text x="32" y="42" fill="var(--slate)" font-family="var(--mono)" font-size="11" font-weight="700">PLANE 1 &middot; FAST COGNITION</text>
+        <text x="32" y="57" fill="var(--ink-soft)" font-family="var(--mono)" font-size="10">AI NHI Inference / Cluster Node</text>
 
-        <rect x="284" y="18" width="636" height="432" rx="16" fill="rgba(34,211,238,0.045)" stroke="rgba(34,211,238,0.26)" stroke-dasharray="5 5" />
-        <text x="302" y="42" fill="#67e8f9" font-family="monospace" font-size="11" font-weight="700">PLANE 2 · AI-MEMORY SUBSTRATE (MICROVM / SEV-SNP / TDX IN REGULATED ENTERPRISE-FED)</text>
-        <text x="302" y="57" fill="#64748b" font-family="monospace" font-size="10">Core Workspace 100% #![forbid(unsafe_code)] · Optional &lt;300 LOC ai-memory-shm-ring</text>
+        <rect x="284" y="18" width="636" height="432" rx="16" fill="var(--dg-zone)" stroke="var(--dg-stroke)" stroke-width="1.2" stroke-dasharray="5 5" />
+        <text x="302" y="42" fill="var(--accent-ink)" font-family="var(--mono)" font-size="11" font-weight="700">PLANE 2 &middot; AI-MEMORY SUBSTRATE (MICROVM / SEV-SNP / TDX IN REGULATED ENTERPRISE-FED)</text>
+        <text x="302" y="57" fill="var(--ink-soft)" font-family="var(--mono)" font-size="10">Core Workspace 100% #![forbid(unsafe_code)] &middot; Optional &lt;300 LOC ai-memory-shm-ring</text>
 
-        <rect x="940" y="18" width="284" height="432" rx="16" fill="rgba(245,158,11,0.05)" stroke="rgba(245,158,11,0.3)" stroke-dasharray="5 5" />
-        <text x="956" y="42" fill="#fcd34d" font-family="monospace" font-size="11" font-weight="700">PLANE 3 · HUMAN CONTROL</text>
-        <text x="956" y="57" fill="#64748b" font-family="monospace" font-size="10">Separate Fault &amp; Trust Domain</text>
+        <rect x="940" y="18" width="284" height="432" rx="16" fill="var(--dg-accent-soft)" stroke="var(--accent-deep)" stroke-width="1.2" stroke-dasharray="5 5" />
+        <text x="956" y="42" fill="var(--accent-ink)" font-family="var(--mono)" font-size="11" font-weight="700">PLANE 3 &middot; HUMAN CONTROL</text>
+        <text x="956" y="57" fill="var(--ink-soft)" font-family="var(--mono)" font-size="10">Separate Fault &amp; Trust Domain</text>
 
         <!-- Plane 1 Box: AI Thought Loop -->
         <g id="b-p1" class="glow-node">
-          <rect x="32" y="84" width="216" height="142" rx="13" fill="url(#g-p1)" stroke="#3b82f6" stroke-width="1.6" />
-          <text x="48" y="110" fill="#f8fafc" font-family="sans-serif" font-size="14" font-weight="700">AI / AGI Thought Loop</text>
-          <text x="48" y="129" fill="#93c5fd" font-family="monospace" font-size="11">10k – 1M+ tok/sec</text>
-          <rect x="46" y="143" width="188" height="32" rx="8" fill="rgba(16,185,129,0.12)" stroke="rgba(16,185,129,0.45)" />
-          <text x="56" y="163" fill="#6ee7b7" font-family="monospace" font-size="10.5">SDK Epoch Cache: 100ns–1µs</text>
-          <text x="48" y="196" fill="#94a3b8" font-family="monospace" font-size="10">• Zero-unsafe read-only cache</text>
-          <text x="48" y="212" fill="#94a3b8" font-family="monospace" font-size="10">• Auto-invalidates on epoch++</text>
+          <rect x="32" y="84" width="216" height="142" rx="13" fill="var(--panel)" stroke="var(--slate)" stroke-width="1.8" />
+          <text x="48" y="110" fill="var(--ink)" font-family="var(--disp)" font-size="14" font-weight="800">AI / AGI Thought Loop</text>
+          <text x="48" y="129" fill="var(--slate)" font-family="var(--mono)" font-size="11" font-weight="600">10k &ndash; 1M+ tok/sec</text>
+          <rect x="46" y="143" width="188" height="32" rx="8" fill="var(--vital-soft)" stroke="var(--vital)" stroke-width="1.2" />
+          <text x="56" y="163" fill="var(--vital-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">SDK Epoch Cache: 100ns&ndash;1&micro;s</text>
+          <text x="48" y="196" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">&bull; Zero-unsafe read-only cache</text>
+          <text x="48" y="212" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">&bull; Auto-invalidates on epoch++</text>
         </g>
 
         <!-- Plane 1 Box: Actuation Intent -->
         <g id="b-intent" class="glow-node">
-          <rect x="32" y="294" width="216" height="132" rx="13" fill="rgba(28,18,22,0.9)" stroke="#f59e0b" stroke-width="1.4" />
-          <text x="48" y="320" fill="#fde68a" font-family="sans-serif" font-size="13.5" font-weight="700">Irreversible Action Gate</text>
-          <text x="48" y="339" fill="#fbbf24" font-family="monospace" font-size="10.5">commit_barrier() required</text>
-          <text x="48" y="362" fill="#cbd5e1" font-family="monospace" font-size="10">• Funds / Infra / Hardware</text>
-          <text x="48" y="378" fill="#cbd5e1" font-family="monospace" font-size="10">• Policy / Sub-agent spawn</text>
-          <text x="48" y="398" fill="#fda4af" font-family="monospace" font-size="10">REFUSES EphemeralRam alone</text>
+          <rect x="32" y="294" width="216" height="132" rx="13" fill="var(--panel)" stroke="var(--accent-deep)" stroke-width="1.6" />
+          <text x="48" y="320" fill="var(--ink)" font-family="var(--disp)" font-size="13.5" font-weight="800">Irreversible Action Gate</text>
+          <text x="48" y="339" fill="var(--accent-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">Dual-Proof commit_barrier()</text>
+          <text x="48" y="362" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">&bull; Funds / Infra / Hardware</text>
+          <text x="48" y="378" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">&bull; Policy / Sub-agent spawn</text>
+          <text x="48" y="398" fill="var(--dg-bad-ink)" font-family="var(--mono)" font-size="10" font-weight="600">REFUSES EphemeralRam alone</text>
         </g>
 
         <!-- Plane 2 Box: L0 5-Table Rust In-Memory DB -->
         <g id="b-l0" class="glow-node">
-          <rect x="312" y="82" width="276" height="236" rx="14" fill="url(#g-l0)" stroke="#22d3ee" stroke-width="2" />
-          <text x="328" y="108" fill="#f8fafc" font-family="sans-serif" font-size="14.5" font-weight="700">L0 Custom 5-Table Rust DB</text>
-          <text x="328" y="125" fill="#67e8f9" font-family="monospace" font-size="10.5">DurabilityState::EphemeralRam</text>
+          <rect x="312" y="82" width="276" height="236" rx="14" fill="var(--panel)" stroke="var(--accent)" stroke-width="2" />
+          <text x="328" y="108" fill="var(--ink)" font-family="var(--disp)" font-size="14.5" font-weight="800">L0 Custom 5-Table Rust DB</text>
+          <text x="328" y="125" fill="var(--accent-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">DurabilityState::EphemeralRam</text>
 
-          <rect x="326" y="138" width="248" height="26" rx="6" fill="rgba(34,211,238,0.12)" stroke="rgba(34,211,238,0.36)" />
-          <text x="336" y="155" fill="#e2e8f0" font-family="monospace" font-size="10.5">1. PinnedRulesTable (#10837) &lt;100ns</text>
+          <rect x="326" y="138" width="248" height="26" rx="6" fill="var(--dg-accent-soft)" stroke="var(--accent-deep)" stroke-width="1" />
+          <text x="336" y="155" fill="var(--ink)" font-family="var(--mono)" font-size="10.5">1. PinnedRulesTable (#10837) &lt;100ns</text>
 
-          <rect x="326" y="170" width="248" height="26" rx="6" fill="rgba(34,211,238,0.12)" stroke="rgba(34,211,238,0.36)" />
-          <text x="336" y="187" fill="#e2e8f0" font-family="monospace" font-size="10.5">2. HotMemories (≤2,048 SIMD) 10–50µs</text>
+          <rect x="326" y="170" width="248" height="26" rx="6" fill="var(--dg-teal-soft)" stroke="var(--teal)" stroke-width="1" />
+          <text x="336" y="187" fill="var(--ink)" font-family="var(--mono)" font-size="10.5">2. HotMemories (&le;2,048 SIMD) 10&ndash;50&micro;s</text>
 
-          <rect x="326" y="202" width="248" height="26" rx="6" fill="rgba(34,211,238,0.12)" stroke="rgba(34,211,238,0.36)" />
-          <text x="336" y="219" fill="#e2e8f0" font-family="monospace" font-size="10.5">3. ActiveEdgesTable (#10838/39) &lt;1µs</text>
+          <rect x="326" y="202" width="248" height="26" rx="6" fill="var(--dg-slate-soft)" stroke="var(--slate)" stroke-width="1" />
+          <text x="336" y="219" fill="var(--ink)" font-family="var(--mono)" font-size="10.5">3. ActiveEdgesTable (#10838/39) &lt;1&micro;s</text>
 
-          <rect id="b-ring-box" x="326" y="234" width="248" height="28" rx="6" fill="rgba(16,185,129,0.14)" stroke="rgba(16,185,129,0.45)" />
-          <text id="b-ring-txt" x="336" y="252" fill="#a7f3d0" font-family="monospace" font-size="10.5">4. DirtyStageRing (Fill: 18% · OK)</text>
+          <rect id="b-ring-box" x="326" y="234" width="248" height="28" rx="6" fill="var(--vital-soft)" stroke="var(--vital)" stroke-width="1.2" />
+          <text id="b-ring-txt" x="336" y="252" fill="var(--vital-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">4. DirtyStageRing (Fill: 18% &middot; OK)</text>
 
-          <rect x="326" y="268" width="248" height="26" rx="6" fill="rgba(167,139,250,0.14)" stroke="rgba(167,139,250,0.4)" />
-          <text x="336" y="285" fill="#ddd6fe" font-family="monospace" font-size="10.5">5. EpochWatermark + µs Credits &lt;10ns</text>
+          <rect x="326" y="268" width="248" height="26" rx="6" fill="var(--dg-box)" stroke="var(--dg-stroke)" stroke-width="1" />
+          <text x="336" y="285" fill="var(--ink)" font-family="var(--mono)" font-size="10.5">5. EpochWatermark + &micro;s Credits &lt;10ns</text>
 
-          <text x="328" y="309" fill="#64748b" font-family="monospace" font-size="9.5">Zero /tmp · Zero /dev/shm · Hard max_l0_ram_bytes</text>
+          <text x="328" y="309" fill="var(--ink-soft)" font-family="var(--mono)" font-size="9.5">Zero /tmp &middot; Zero /dev/shm &middot; Hard max_l0_ram_bytes</text>
         </g>
 
         <!-- Plane 2 Box: Bidirectional A2A Committer & Merkle-PQC -->
         <g id="b-l1" class="glow-node">
-          <rect x="634" y="82" width="268" height="236" rx="14" fill="url(#g-l1)" stroke="#a78bfa" stroke-width="1.8" />
-          <text x="650" y="108" fill="#f8fafc" font-family="sans-serif" font-size="14.5" font-weight="700">L1 Durable ACID + PQC</text>
-          <text x="650" y="125" fill="#c4b5fd" font-family="monospace" font-size="10.5">WalCommitted → WitnessAnchored</text>
+          <rect x="634" y="82" width="268" height="236" rx="14" fill="var(--panel)" stroke="var(--teal)" stroke-width="1.8" />
+          <text x="650" y="108" fill="var(--ink)" font-family="var(--disp)" font-size="14.5" font-weight="800">L1 Durable ACID + PQC</text>
+          <text x="650" y="125" fill="var(--teal-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">WalCommitted &rarr; WitnessAnchored</text>
 
-          <rect x="648" y="138" width="240" height="36" rx="7" fill="rgba(167,139,250,0.13)" stroke="rgba(167,139,250,0.38)" />
-          <text x="658" y="154" fill="#ede9fe" font-family="monospace" font-size="10.5">BLAKE3 Merkle Batch Committer</text>
-          <text x="658" y="168" fill="#a78bfa" font-family="monospace" font-size="9.5">100k–500k ops/s sustained L1 drain</text>
+          <rect x="648" y="138" width="240" height="36" rx="7" fill="var(--dg-teal-soft)" stroke="var(--teal)" stroke-width="1" />
+          <text x="658" y="154" fill="var(--ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">BLAKE3 Merkle Batch Committer</text>
+          <text x="658" y="168" fill="var(--teal-ink)" font-family="var(--mono)" font-size="9.5">100k&ndash;500k ops/s sustained L1 drain</text>
 
-          <rect x="648" y="182" width="240" height="38" rx="7" fill="rgba(59,130,246,0.12)" stroke="rgba(59,130,246,0.35)" />
-          <text x="658" y="198" fill="#dbeafe" font-family="monospace" font-size="10.5">SQLite WAL / PostgreSQL 19</text>
-          <text x="658" y="212" fill="#93c5fd" font-family="monospace" font-size="9.5">AGE 1.7 · pgvector · DB Tenant Isolation</text>
+          <rect x="648" y="182" width="240" height="38" rx="7" fill="var(--dg-slate-soft)" stroke="var(--slate)" stroke-width="1" />
+          <text x="658" y="198" fill="var(--ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">SQLite WAL / PostgreSQL 19</text>
+          <text x="658" y="212" fill="var(--slate)" font-family="var(--mono)" font-size="9.5">AGE 1.7 &middot; pgvector &middot; DB Tenant Isolation</text>
 
-          <rect x="648" y="228" width="240" height="38" rx="7" fill="rgba(245,158,11,0.12)" stroke="rgba(245,158,11,0.38)" />
-          <text x="658" y="244" fill="#fef3c7" font-family="monospace" font-size="10.5">Off-Pool PQC Signers (#10521)</text>
-          <text x="658" y="258" fill="#fcd34d" font-family="monospace" font-size="9.5">ML-DSA-65 0.96ms · SLH-DSA-128f 16ms</text>
+          <rect x="648" y="228" width="240" height="38" rx="7" fill="var(--dg-accent-soft)" stroke="var(--accent-deep)" stroke-width="1" />
+          <text x="658" y="244" fill="var(--ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">Off-Pool PQC Signers (#10521)</text>
+          <text x="658" y="258" fill="var(--accent-ink)" font-family="var(--mono)" font-size="9.5">ML-DSA-65 0.96ms &middot; SLH-DSA-128f 16ms</text>
 
-          <rect x="648" y="274" width="240" height="30" rx="7" fill="rgba(16,185,129,0.11)" stroke="rgba(16,185,129,0.35)" />
-          <text x="658" y="293" fill="#6ee7b7" font-family="monospace" font-size="10">ai-memory audit decode (Causal DAG)</text>
+          <rect x="648" y="274" width="240" height="30" rx="7" fill="var(--vital-soft)" stroke="var(--vital)" stroke-width="1" />
+          <text x="658" y="293" fill="var(--vital-ink)" font-family="var(--mono)" font-size="10" font-weight="600">ai-memory audit decode (Causal DAG)</text>
         </g>
 
         <!-- Plane 2 Bottom Bar: Transport & Isolation Badge -->
-        <rect x="312" y="340" width="590" height="86" rx="12" fill="rgba(9,14,29,0.92)" stroke="rgba(148,163,184,0.22)" />
-        <text id="b-trans-title" x="330" y="366" fill="#22d3ee" font-family="monospace" font-size="12" font-weight="700">ACTIVE TRANSPORT: Isolated ai-memory-shm-ring (memfd SPSC · 0.51 µs p50 / 0.72 µs p99)</text>
-        <text id="b-trans-sub1" x="330" y="388" fill="#cbd5e1" font-family="monospace" font-size="10.8">• F_SEAL_SHRINK + Miri + Loom audited · Core workspace stays 100% #![forbid(unsafe_code)]</text>
-        <text id="b-trans-sub2" x="330" y="408" fill="#94a3b8" font-family="monospace" font-size="10.8">• Burst Envelope: 2M–10M+ ops/s into L0 ring · Sustained L1 drain: 100k–500k ops/s · Default: ThrottleFailClosed</text>
+        <rect x="312" y="340" width="590" height="86" rx="12" fill="var(--panel)" stroke="var(--dg-stroke)" stroke-width="1.2" />
+        <text id="b-trans-title" x="330" y="366" fill="var(--accent-ink)" font-family="var(--mono)" font-size="12" font-weight="700">ACTIVE TRANSPORT: Isolated ai-memory-shm-ring (memfd SPSC &middot; 0.51 &micro;s p50 / 0.72 &micro;s p99)</text>
+        <text id="b-trans-sub1" x="330" y="388" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10.8">&bull; F_SEAL_SHRINK + Miri + Loom audited &middot; Core workspace stays 100% #![forbid(unsafe_code)]</text>
+        <text id="b-trans-sub2" x="330" y="408" fill="var(--ink-soft)" font-family="var(--mono)" font-size="10.8">&bull; Burst Envelope: 2M&ndash;10M+ ops/s into L0 ring &middot; Sustained L1 drain: 100k&ndash;500k ops/s &middot; Default: ThrottleFailClosed</text>
 
         <!-- Plane 3 Boxes -->
         <g id="b-hsm" class="glow-node">
-          <rect x="958" y="84" width="248" height="104" rx="13" fill="url(#g-p3)" stroke="#f59e0b" stroke-width="1.6" />
-          <text x="974" y="109" fill="#fef3c7" font-family="sans-serif" font-size="13.5" font-weight="700">FIPS 140-3 HSM &amp; Root Key</text>
-          <text x="974" y="128" fill="#fbbf24" font-family="monospace" font-size="10.5">Human Operator Directives (#10837)</text>
-          <text x="974" y="149" fill="#cbd5e1" font-family="monospace" font-size="10">• Policy-pins min barrier class</text>
-          <text x="974" y="166" fill="#cbd5e1" font-family="monospace" font-size="10">• Never readable by Plane 1 AI</text>
+          <rect x="958" y="84" width="248" height="104" rx="13" fill="var(--panel)" stroke="var(--accent-deep)" stroke-width="1.6" />
+          <text x="974" y="109" fill="var(--ink)" font-family="var(--disp)" font-size="13.5" font-weight="800">FIPS 140-3 HSM &amp; Policy Roots</text>
+          <text x="974" y="128" fill="var(--accent-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">Pre-Signed Directives (#10837)</text>
+          <text x="974" y="149" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">&bull; Policy-pins min barrier class</text>
+          <text x="974" y="166" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">&bull; Never readable by Plane 1 AI</text>
         </g>
 
         <g id="b-witness" class="glow-node">
-          <rect x="958" y="206" width="248" height="104" rx="13" fill="rgba(28,17,44,0.9)" stroke="#a78bfa" stroke-width="1.6" />
-          <text x="974" y="231" fill="#ede9fe" font-family="sans-serif" font-size="13.5" font-weight="700">Off-Box Witness Quorum</text>
-          <text x="974" y="250" fill="#c4b5fd" font-family="monospace" font-size="10.5">Anti-Equivocation Log (#10841)</text>
-          <text x="974" y="271" fill="#cbd5e1" font-family="monospace" font-size="10">• SameDc: 2–15 ms (ML-DSA-65)</text>
-          <text x="974" y="288" fill="#cbd5e1" font-family="monospace" font-size="10">• GeoWitness: 60–150 ms (SLH-DSA)</text>
+          <rect x="958" y="206" width="248" height="104" rx="13" fill="var(--panel)" stroke="var(--teal)" stroke-width="1.6" />
+          <text x="974" y="231" fill="var(--ink)" font-family="var(--disp)" font-size="13.5" font-weight="800">Machine-Authority Judge</text>
+          <text x="974" y="250" fill="var(--teal-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">Off-Box Witness Quorum (#10841)</text>
+          <text x="974" y="271" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">&bull; SameDc: 2&ndash;15 ms (ML-DSA-65)</text>
+          <text x="974" y="288" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">&bull; GeoWitness: 60&ndash;150 ms (SLH-DSA)</text>
         </g>
 
         <g id="b-actuate" class="glow-node">
-          <rect x="958" y="328" width="248" height="98" rx="13" fill="rgba(10,32,26,0.92)" stroke="#10b981" stroke-width="1.6" />
-          <text x="974" y="353" fill="#d1fae5" font-family="sans-serif" font-size="13.5" font-weight="700">External Actuation Gateway</text>
-          <text x="974" y="372" fill="#34d399" font-family="monospace" font-size="10.5">Verifies CommitBarrierReceipt</text>
-          <text x="974" y="393" fill="#cbd5e1" font-family="monospace" font-size="10">• Non-neural crypto proof check</text>
-          <text x="974" y="410" fill="#cbd5e1" font-family="monospace" font-size="10">• Fails CLOSED without receipt</text>
+          <rect x="958" y="328" width="248" height="98" rx="13" fill="var(--panel)" stroke="var(--vital)" stroke-width="1.6" />
+          <text x="974" y="353" fill="var(--ink)" font-family="var(--disp)" font-size="13.5" font-weight="800">External Actuation Gateway</text>
+          <text x="974" y="372" fill="var(--vital-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">Verifies Dual-Proof Receipt</text>
+          <text x="974" y="393" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">&bull; Judge sig + pre-signed policy root</text>
+          <text x="974" y="410" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">&bull; Fails CLOSED without both proofs</text>
         </g>
 
         <!-- Animated Connections -->
-        <!-- Outbound Fast Stream P1 -> L0 -->
-        <path id="p-out" d="M248 134 C278 134, 282 134, 312 134" fill="none" stroke="#22d3ee" stroke-width="3" class="flow-fast" marker-end="url(#arr-cyan)" />
-        <text id="lbl-out" x="255" y="124" fill="#67e8f9" font-family="monospace" font-size="9.5" font-weight="700">0.51µs</text>
+        <path id="p-out" d="M248 134 C278 134, 282 134, 312 134" fill="none" stroke="var(--accent)" stroke-width="3" class="flow-fast" marker-end="url(#arr-accent)" />
+        <text id="lbl-out" x="255" y="124" fill="var(--accent-ink)" font-family="var(--mono)" font-size="9.5" font-weight="700">0.51&micro;s</text>
 
-        <!-- Inbound Proactive Push L0 -> P1 -->
-        <path id="p-in" d="M312 192 C282 192, 278 192, 248 192" fill="none" stroke="#10b981" stroke-width="2.6" class="flow-fast" marker-end="url(#arr-emerald)" />
-        <text x="254" y="208" fill="#34d399" font-family="monospace" font-size="9.5">Push</text>
+        <path id="p-in" d="M312 192 C282 192, 278 192, 248 192" fill="none" stroke="var(--vital)" stroke-width="2.6" class="flow-fast" marker-end="url(#arr-vital)" />
+        <text x="254" y="208" fill="var(--vital-ink)" font-family="var(--mono)" font-size="9.5" font-weight="600">Push</text>
 
-        <!-- L0 -> L1 Async Merkle Drain -->
-        <path id="p-drain" d="M588 164 L634 164" fill="none" stroke="#a78bfa" stroke-width="2.8" class="flow-med" marker-end="url(#arr-violet)" />
-        <text x="593" y="155" fill="#c4b5fd" font-family="monospace" font-size="9">Drain</text>
+        <path id="p-drain" d="M588 164 L634 164" fill="none" stroke="var(--teal)" stroke-width="2.8" class="flow-med" marker-end="url(#arr-teal)" />
+        <text x="593" y="155" fill="var(--teal-ink)" font-family="var(--mono)" font-size="9" font-weight="600">Drain</text>
 
-        <!-- L1 -> L0 Epoch Invalidation -->
-        <path id="p-epoch" d="M634 252 L588 252" fill="none" stroke="#10b981" stroke-width="2.4" class="flow-med" marker-end="url(#arr-emerald)" />
-        <text x="592" y="268" fill="#6ee7b7" font-family="monospace" font-size="9">Epoch</text>
+        <path id="p-epoch" d="M634 252 L588 252" fill="none" stroke="var(--vital)" stroke-width="2.4" class="flow-med" marker-end="url(#arr-vital)" />
+        <text x="592" y="268" fill="var(--vital-ink)" font-family="var(--mono)" font-size="9" font-weight="600">Epoch</text>
 
-        <!-- L1 -> Witness -->
-        <path id="p-wit" d="M902 246 L958 246" fill="none" stroke="#a78bfa" stroke-width="2.6" class="flow-slow" marker-end="url(#arr-violet)" />
-        <text x="907" y="236" fill="#c4b5fd" font-family="monospace" font-size="9">Merkle</text>
+        <path id="p-wit" d="M902 246 L958 246" fill="none" stroke="var(--teal)" stroke-width="2.6" class="flow-slow" marker-end="url(#arr-teal)" />
+        <text x="907" y="236" fill="var(--teal-ink)" font-family="var(--mono)" font-size="9" font-weight="600">Merkle</text>
 
-        <!-- HSM -> L1 Policy Anchor -->
-        <path id="p-hsm" d="M958 138 L902 138" fill="none" stroke="#f59e0b" stroke-width="2.2" class="flow-slow" marker-end="url(#arr-amber)" />
-        <text x="909" y="128" fill="#fcd34d" font-family="monospace" font-size="9">Rules</text>
+        <path id="p-hsm" d="M958 138 L902 138" fill="none" stroke="var(--accent-deep)" stroke-width="2.2" class="flow-slow" marker-end="url(#arr-accent)" />
+        <text x="909" y="128" fill="var(--accent-ink)" font-family="var(--mono)" font-size="9" font-weight="600">Roots</text>
 
-        <!-- Intent -> L1 commit_barrier -> Actuate -->
-        <path id="p-bar1" d="M248 360 C290 360, 290 442, 768 442 C885 442, 885 385, 958 385" fill="none" stroke="#f59e0b" stroke-width="2.5" class="flow-slow" marker-end="url(#arr-amber)" />
-        <text id="lbl-bar" x="512" y="458" fill="#fbbf24" font-family="monospace" font-size="10">commit_barrier() → Signed CommitBarrierReceipt (Only blocks for irreversible external actions)</text>
+        <path id="p-bar1" d="M248 360 C290 360, 290 442, 768 442 C885 442, 885 385, 958 385" fill="none" stroke="var(--accent-deep)" stroke-width="2.5" class="flow-slow" marker-end="url(#arr-accent)" />
+        <text id="lbl-bar" x="480" y="458" fill="var(--accent-ink)" font-family="var(--mono)" font-size="10" font-weight="600">Dual-Proof commit_barrier() &rarr; Independent Judge + Pre-Signed Policy Root (Irreversible actions only)</text>
       </svg>
     </div>
 
     <div class="telemetry-bar">
-      <div class="tbox"><div class="tl">Mode Latency</div><div class="tv" id="bm-lat">0.51 µs p50 / 0.72 µs p99</div></div>
-      <div class="tbox"><div class="tl">Burst / Sustained Rate</div><div class="tv emerald" id="bm-rate">2M–10M+ burst / 100k–500k L1</div></div>
-      <div class="tbox"><div class="tl">Durability State</div><div class="tv violet" id="bm-dur">EphemeralRam → WalCommitted</div></div>
-      <div class="tbox"><div class="tl">Safety &amp; Isolation</div><div class="tv amber" id="bm-safe">Core 0 unsafe · MicroVM Plane-2</div></div>
+      <div class="tbox"><div class="tl">Mode Latency</div><div class="tv" id="bm-lat">0.51 &micro;s p50 / 0.72 &micro;s p99</div></div>
+      <div class="tbox"><div class="tl">Burst / Sustained Rate</div><div class="tv vital" id="bm-rate">2M&ndash;10M+ burst / 100k&ndash;500k L1</div></div>
+      <div class="tbox"><div class="tl">Durability State</div><div class="tv teal" id="bm-dur">EphemeralRam &rarr; WalCommitted</div></div>
+      <div class="tbox"><div class="tl">Safety &amp; Isolation</div><div class="tv slate" id="bm-safe">Core 0 unsafe &middot; MicroVM Plane-2</div></div>
     </div>
     <div class="callout" id="bm-note">
-      <b>0.51 µs memfd Burst Mode (Option B Fast Path):</b> Plane-1 streams compact <code>symbolic_v1</code> writes into the isolated <code>&lt;300 LOC</code> <code>ai-memory-shm-ring</code> (<code>memfd</code> SPSC, zero <code>/dev/shm</code>, <code>F_SEAL_SHRINK</code>) while reading pinned rules from the zero-<code>unsafe</code> SDK epoch cache in <code>100 ns–1 µs</code>. Thought loops never stall inside the Little's Law burst envelope <code>C / (λ − μ)</code>.
+      <b>0.51 &micro;s memfd Burst Mode (Option B Fast Path):</b> Plane-1 streams compact <code>symbolic_v1</code> writes into the isolated <code>&lt;300 LOC</code> <code>ai-memory-shm-ring</code> (<code>memfd</code> SPSC, zero <code>/dev/shm</code>, <code>F_SEAL_SHRINK</code>) while reading pinned rules from the zero-<code>unsafe</code> SDK epoch cache in <code>100 ns&ndash;1 &micro;s</code>. Thought loops never stall inside the Little's Law burst envelope <code>C / (&lambda; &minus; &mu;)</code>.
     </div>
   </section>
 
@@ -752,18 +763,18 @@
   <section id="l0-cutaway" class="panel">
     <div class="panel-head">
       <div>
-        <span class="sec-tag">Animated Engineering Diagram 02 · Custom-Schema Embedded Rust L0</span>
-        <h2>Inside the 5-Table Schema-Native Rust In-Memory Database</h2>
+        <span class="sec-tag">Animated Engineering Diagram 02 &middot; Custom-Schema Embedded Rust L0</span>
+        <h2>Inside the 5-Table <span class="a">Schema-Native Rust In-Memory DB</span></h2>
         <p class="panel-sub">
-          Strictly scoped to <code>ai-memory-core</code> Rust domain types (<code>~1.5k–2.5k</code> LOC, zero SQL parsing, zero Redis bloat, <code>100% #![forbid(unsafe_code)]</code>). Click any operation below to trace the exact hot-path execution and DDR5 physics budget.
+          Strictly scoped to <code>ai-memory-core</code> Rust domain types (<code>~1.5k&ndash;2.5k</code> LOC, zero SQL parsing, zero Redis bloat, <code>100% #![forbid(unsafe_code)]</code>). Click any operation below to trace the exact hot-path execution and DDR5 physics budget.
         </p>
       </div>
       <div class="controls" id="l0-controls">
-        <button class="btn active" data-q="rule">Pinned Rule Read (&lt;100ns)</button>
-        <button class="btn emerald" data-q="simd">Hot SIMD Recall (≤2,048)</button>
-        <button class="btn violet" data-q="stage">Async Write Stage</button>
-        <button class="btn amber" data-q="revoke">Epoch Revocation Flip</button>
-        <button class="btn danger" data-q="ann60m">60M Historical ANN (v1.2 vs v1.3)</button>
+        <button type="button" class="btn active" data-q="rule">Pinned Rule Read (&lt;100ns)</button>
+        <button type="button" class="btn vital" data-q="simd">Hot SIMD Recall (&le;2,048)</button>
+        <button type="button" class="btn teal" data-q="stage">Async Write Stage</button>
+        <button type="button" class="btn slate" data-q="revoke">Epoch Revocation Flip</button>
+        <button type="button" class="btn danger" data-q="ann60m">60M Historical ANN (v1.2 vs v1.3)</button>
       </div>
     </div>
 
@@ -771,113 +782,113 @@
       <svg id="svg-l0" viewBox="0 0 1240 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Animated Cutaway of the 5-Table Custom-Schema Rust L0 In-Memory Database">
         <defs>
           <marker id="l0-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-            <path d="M0,1 L9,5 L0,9 z" fill="#22d3ee" />
+            <path d="M0,1 L9,5 L0,9 z" fill="var(--accent)" />
           </marker>
-          <marker id="l0-arr-em" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-            <path d="M0,1 L9,5 L0,9 z" fill="#10b981" />
+          <marker id="l0-arr-vital" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1 L9,5 L0,9 z" fill="var(--vital)" />
           </marker>
-          <marker id="l0-arr-am" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-            <path d="M0,1 L9,5 L0,9 z" fill="#f59e0b" />
+          <marker id="l0-arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1 L9,5 L0,9 z" fill="var(--teal)" />
           </marker>
         </defs>
 
         <!-- Ingress Box -->
-        <rect x="20" y="138" width="164" height="122" rx="13" fill="#0d1b34" stroke="#3b82f6" stroke-width="1.8" />
-        <text x="36" y="168" fill="#f8fafc" font-family="sans-serif" font-size="13.5" font-weight="700">A2A Ingress</text>
-        <text x="36" y="188" fill="#67e8f9" font-family="monospace" font-size="10.5">UDS: 8.5 µs</text>
-        <text x="36" y="205" fill="#34d399" font-family="monospace" font-size="10.5">memfd: 0.51 µs</text>
-        <text x="36" y="222" fill="#c4b5fd" font-family="monospace" font-size="10.5">SDK: 100ns–1µs</text>
-        <text x="36" y="244" fill="#94a3b8" font-family="monospace" font-size="9.5">Zero SQL parsing</text>
+        <rect x="20" y="138" width="164" height="122" rx="13" fill="var(--panel)" stroke="var(--slate)" stroke-width="1.8" />
+        <text x="36" y="168" fill="var(--ink)" font-family="var(--disp)" font-size="13.5" font-weight="800">A2A Ingress</text>
+        <text x="36" y="188" fill="var(--accent-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">UDS: 8.5 &micro;s</text>
+        <text x="36" y="205" fill="var(--vital-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">memfd: 0.51 &micro;s</text>
+        <text x="36" y="222" fill="var(--teal-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">SDK: 100ns&ndash;1&micro;s</text>
+        <text x="36" y="244" fill="var(--ink-soft)" font-family="var(--mono)" font-size="9.5">Zero SQL parsing</text>
 
         <!-- L0 Container -->
-        <rect x="218" y="20" width="710" height="360" rx="16" fill="rgba(11,22,42,0.75)" stroke="rgba(34,211,238,0.34)" stroke-width="1.5" />
-        <text x="236" y="45" fill="#67e8f9" font-family="monospace" font-size="11.5" font-weight="700">L0 BOUNDED RUST IN-MEMORY STORE (max_l0_ram_bytes · #![forbid(unsafe_code)])</text>
+        <rect x="218" y="20" width="710" height="360" rx="16" fill="var(--dg-zone)" stroke="var(--dg-stroke)" stroke-width="1.5" />
+        <text x="236" y="45" fill="var(--accent-ink)" font-family="var(--mono)" font-size="11.5" font-weight="700">L0 BOUNDED RUST IN-MEMORY STORE (max_l0_ram_bytes &middot; #![forbid(unsafe_code)])</text>
 
         <!-- Table 1: PinnedRulesTable -->
         <g id="t1" class="glow-node">
-          <rect x="238" y="64" width="320" height="84" rx="11" fill="#091f2e" stroke="#22d3ee" stroke-width="1.6" />
-          <text x="254" y="88" fill="#f8fafc" font-family="monospace" font-size="12" font-weight="700">1. PinnedRulesTable (#10837)</text>
-          <text x="254" y="106" fill="#67e8f9" font-family="monospace" font-size="10.5">Arc&lt;[PinnedRule]&gt; · Atomic Arc swap</text>
-          <text x="254" y="123" fill="#94a3b8" font-family="monospace" font-size="10">Lock-free reads · NEVER evicted · &lt;100 ns</text>
-          <text x="254" y="138" fill="#64748b" font-family="monospace" font-size="9.5">Budget: 200 KB – 4 MB</text>
+          <rect x="238" y="64" width="320" height="84" rx="11" fill="var(--panel)" stroke="var(--accent)" stroke-width="1.8" />
+          <text x="254" y="88" fill="var(--ink)" font-family="var(--mono)" font-size="12" font-weight="700">1. PinnedRulesTable (#10837)</text>
+          <text x="254" y="106" fill="var(--accent-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">Arc&lt;[PinnedRule]&gt; &middot; Atomic Arc swap</text>
+          <text x="254" y="123" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">Lock-free reads &middot; NEVER evicted &middot; &lt;100 ns</text>
+          <text x="254" y="138" fill="var(--ink-soft)" font-family="var(--mono)" font-size="9.5">Budget: 200 KB &ndash; 4 MB</text>
         </g>
 
         <!-- Table 2: HotMemoriesTable -->
         <g id="t2" class="glow-node">
-          <rect x="238" y="162" width="320" height="104" rx="11" fill="#091f2e" stroke="#10b981" stroke-width="1.6" />
-          <text x="254" y="186" fill="#f8fafc" font-family="monospace" font-size="12" font-weight="700">2. HotMemoriesTable</text>
-          <text x="254" y="204" fill="#34d399" font-family="monospace" font-size="10.5">Active SIMD Working Set: ≤2,048 rows</text>
-          <text x="254" y="221" fill="#cbd5e1" font-family="monospace" font-size="10">Quantized ≤3.1 MB → 10–50 µs (DDR5-valid)</text>
-          <text x="254" y="238" fill="#94a3b8" font-family="monospace" font-size="10">ID lookup &lt;1 µs · Dirty rows never evicted</text>
-          <text x="254" y="254" fill="#64748b" font-family="monospace" font-size="9.5">Native ai-memory-core types + DurabilityState</text>
+          <rect x="238" y="162" width="320" height="104" rx="11" fill="var(--panel)" stroke="var(--vital)" stroke-width="1.6" />
+          <text x="254" y="186" fill="var(--ink)" font-family="var(--mono)" font-size="12" font-weight="700">2. HotMemoriesTable</text>
+          <text x="254" y="204" fill="var(--vital-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">Active SIMD Working Set: &le;2,048 rows</text>
+          <text x="254" y="221" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">Quantized &le;3.1 MB &rarr; 10&ndash;50 &micro;s (DDR5-valid)</text>
+          <text x="254" y="238" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">ID lookup &lt;1 &micro;s &middot; Dirty rows never evicted</text>
+          <text x="254" y="254" fill="var(--ink-soft)" font-family="var(--mono)" font-size="9.5">Native ai-memory-core types + DurabilityState</text>
         </g>
 
         <!-- Table 3: ActiveEdgesTable -->
         <g id="t3" class="glow-node">
-          <rect x="238" y="280" width="320" height="82" rx="11" fill="#091f2e" stroke="#a78bfa" stroke-width="1.6" />
-          <text x="254" y="304" fill="#f8fafc" font-family="monospace" font-size="12" font-weight="700">3. ActiveEdgesTable (#10838/39)</text>
-          <text x="254" y="322" fill="#c4b5fd" font-family="monospace" font-size="10.5">supersedes · contradicts · derived_from</text>
-          <text x="254" y="339" fill="#94a3b8" font-family="monospace" font-size="10">Sticky AuthorityOrigin taint · &lt;1 µs hop</text>
-          <text x="254" y="354" fill="#64748b" font-family="monospace" font-size="9.5">Corrections-win resolution on hot path</text>
+          <rect x="238" y="280" width="320" height="82" rx="11" fill="var(--panel)" stroke="var(--teal)" stroke-width="1.6" />
+          <text x="254" y="304" fill="var(--ink)" font-family="var(--mono)" font-size="12" font-weight="700">3. ActiveEdgesTable (#10838/39)</text>
+          <text x="254" y="322" fill="var(--teal-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">supersedes &middot; contradicts &middot; derived_from</text>
+          <text x="254" y="339" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">Sticky AuthorityOrigin taint &middot; &lt;1 &micro;s hop</text>
+          <text x="254" y="354" fill="var(--ink-soft)" font-family="var(--mono)" font-size="9.5">Corrections-win resolution on hot path</text>
         </g>
 
         <!-- Table 4: DirtyStageRing -->
         <g id="t4" class="glow-node">
-          <rect x="590" y="64" width="318" height="136" rx="11" fill="#131630" stroke="#a78bfa" stroke-width="1.6" />
-          <text x="606" y="88" fill="#f8fafc" font-family="monospace" font-size="12" font-weight="700">4. DirtyStageRing (Burst Buffer)</text>
-          <text x="606" y="106" fill="#c4b5fd" font-family="monospace" font-size="10.5">Little's Law: Ring = λ × burst_window</text>
-          <text x="606" y="124" fill="#cbd5e1" font-family="monospace" font-size="10">• 2M–10M+ burst ops/s (memfd SPSC)</text>
-          <text x="606" y="140" fill="#cbd5e1" font-family="monospace" font-size="10">• 100k–500k ops/s sustained L1 drain</text>
-          <text x="606" y="158" fill="#fda4af" font-family="monospace" font-size="10">• ThrottleFailClosed mandatory default</text>
-          <text x="606" y="174" fill="#94a3b8" font-family="monospace" font-size="9.5">• Explicit opt-in shed: telemetry ONLY</text>
+          <rect x="590" y="64" width="318" height="136" rx="11" fill="var(--panel)" stroke="var(--teal)" stroke-width="1.6" />
+          <text x="606" y="88" fill="var(--ink)" font-family="var(--mono)" font-size="12" font-weight="700">4. DirtyStageRing (Burst Buffer)</text>
+          <text x="606" y="106" fill="var(--teal-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">Little's Law: Ring = &lambda; &times; burst_window</text>
+          <text x="606" y="124" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">&bull; 2M&ndash;10M+ burst ops/s (memfd SPSC)</text>
+          <text x="606" y="140" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">&bull; 100k&ndash;500k ops/s sustained L1 drain</text>
+          <text x="606" y="158" fill="var(--dg-bad-ink)" font-family="var(--mono)" font-size="10" font-weight="600">&bull; ThrottleFailClosed mandatory default</text>
+          <text x="606" y="174" fill="var(--ink-soft)" font-family="var(--mono)" font-size="9.5">&bull; Explicit opt-in shed: telemetry ONLY</text>
         </g>
 
         <!-- Table 5: EpochWatermark -->
         <g id="t5" class="glow-node">
-          <rect x="590" y="218" width="318" height="144" rx="11" fill="#1f170b" stroke="#f59e0b" stroke-width="1.6" />
-          <text x="606" y="242" fill="#fef3c7" font-family="monospace" font-size="12" font-weight="700">5. EpochWatermark (&lt;10 ns)</text>
-          <text x="606" y="261" fill="#fbbf24" font-family="monospace" font-size="10.5">Cache-line-aligned Release/Acquire</text>
-          <text x="606" y="280" fill="#cbd5e1" font-family="monospace" font-size="10">• current_policy_epoch: AtomicU64</text>
-          <text x="606" y="296" fill="#cbd5e1" font-family="monospace" font-size="10">• last_committed_batch_seq</text>
-          <text x="606" y="312" fill="#cbd5e1" font-family="monospace" font-size="10">• last_witness_seq + dirty_bytes</text>
-          <text x="606" y="330" fill="#34d399" font-family="monospace" font-size="10">• Per-tenant µs credit braking</text>
-          <text x="606" y="348" fill="#94a3b8" font-family="monospace" font-size="9.5">Zero stale revoked rules (&lt;10 µs sync)</text>
+          <rect x="590" y="218" width="318" height="144" rx="11" fill="var(--panel)" stroke="var(--accent-deep)" stroke-width="1.6" />
+          <text x="606" y="242" fill="var(--ink)" font-family="var(--mono)" font-size="12" font-weight="700">5. EpochWatermark (&lt;10 ns)</text>
+          <text x="606" y="261" fill="var(--accent-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">Cache-line-aligned Release/Acquire</text>
+          <text x="606" y="280" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">&bull; current_policy_epoch: AtomicU64</text>
+          <text x="606" y="296" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">&bull; last_committed_batch_seq</text>
+          <text x="606" y="312" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">&bull; last_witness_seq + dirty_bytes</text>
+          <text x="606" y="330" fill="var(--vital-ink)" font-family="var(--mono)" font-size="10" font-weight="600">&bull; Per-tenant &micro;s credit braking</text>
+          <text x="606" y="348" fill="var(--ink-soft)" font-family="var(--mono)" font-size="9.5">Zero stale revoked rules (&lt;10 &micro;s sync)</text>
         </g>
 
         <!-- Cold Fallthrough / Tier C Box -->
         <g id="t-cold" class="glow-node">
-          <rect x="962" y="64" width="258" height="298" rx="14" fill="#10152a" stroke="#64748b" stroke-width="1.6" />
-          <text x="978" y="92" fill="#f8fafc" font-family="sans-serif" font-size="14" font-weight="700">Tier-C Deep Fallthrough</text>
-          <text x="978" y="110" fill="#94a3b8" font-family="monospace" font-size="10">Zero feature duplication in L0</text>
+          <rect x="962" y="64" width="258" height="298" rx="14" fill="var(--panel)" stroke="var(--dg-stroke)" stroke-width="1.6" />
+          <text x="978" y="92" fill="var(--ink)" font-family="var(--disp)" font-size="14" font-weight="800">Tier-C Deep Fallthrough</text>
+          <text x="978" y="110" fill="var(--ink-soft)" font-family="var(--mono)" font-size="10">Zero feature duplication in L0</text>
 
-          <rect x="976" y="126" width="230" height="78" rx="9" fill="rgba(59,130,246,0.12)" stroke="rgba(59,130,246,0.4)" />
-          <text x="988" y="146" fill="#93c5fd" font-family="monospace" font-size="10.8" font-weight="700">v1.2.0 – v1.2.4 (Mar 2027)</text>
-          <text x="988" y="164" fill="#e2e8f0" font-family="monospace" font-size="10">PG 19 pgvector HNSW</text>
-          <text x="988" y="180" fill="#67e8f9" font-family="monospace" font-size="10.5">2 – 15 ms (20M–60M rows)</text>
-          <text x="988" y="195" fill="#94a3b8" font-family="monospace" font-size="9.5">+ FTS5 · AGE Cypher · Time-travel</text>
+          <rect x="976" y="126" width="230" height="78" rx="9" fill="var(--dg-slate-soft)" stroke="var(--slate)" stroke-width="1.1" />
+          <text x="988" y="146" fill="var(--slate)" font-family="var(--mono)" font-size="10.8" font-weight="700">v1.2.0 &ndash; v1.2.4 (Mar 2027)</text>
+          <text x="988" y="164" fill="var(--ink)" font-family="var(--mono)" font-size="10">PG 19 pgvector HNSW</text>
+          <text x="988" y="180" fill="var(--accent-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">2 &ndash; 15 ms (20M&ndash;60M rows)</text>
+          <text x="988" y="195" fill="var(--ink-soft)" font-family="var(--mono)" font-size="9.5">+ FTS5 &middot; AGE Cypher &middot; Time-travel</text>
 
-          <rect x="976" y="218" width="230" height="78" rx="9" fill="rgba(245,158,11,0.12)" stroke="rgba(245,158,11,0.45)" />
-          <text x="988" y="238" fill="#fbbf24" font-family="monospace" font-size="10.8" font-weight="700">v1.3.0 Hyperscale (Apr 2027)</text>
-          <text x="988" y="256" fill="#fef3c7" font-family="monospace" font-size="10">In-RAM 20M–60M HNSW</text>
-          <text x="988" y="272" fill="#34d399" font-family="monospace" font-size="10.5">200 µs – 2 ms (O(log N))</text>
-          <text x="988" y="287" fill="#94a3b8" font-family="monospace" font-size="9.5">Milestone #17 · 1 TB ECC ready</text>
+          <rect x="976" y="218" width="230" height="78" rx="9" fill="var(--dg-accent-soft)" stroke="var(--accent-deep)" stroke-width="1.1" />
+          <text x="988" y="238" fill="var(--accent-ink)" font-family="var(--mono)" font-size="10.8" font-weight="700">v1.3.0 Hyperscale (Apr 2027)</text>
+          <text x="988" y="256" fill="var(--ink)" font-family="var(--mono)" font-size="10">In-RAM 20M&ndash;60M HNSW</text>
+          <text x="988" y="272" fill="var(--vital-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">200 &micro;s &ndash; 2 ms (O(log N))</text>
+          <text x="988" y="287" fill="var(--ink-soft)" font-family="var(--mono)" font-size="9.5">Milestone #17 &middot; 1 TB ECC ready</text>
 
-          <text x="978" y="324" fill="#cbd5e1" font-family="monospace" font-size="10">Audit Replay:</text>
-          <text x="978" y="340" fill="#6ee7b7" font-family="monospace" font-size="10">ai-memory audit decode</text>
+          <text x="978" y="324" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">Audit Replay:</text>
+          <text x="978" y="340" fill="var(--vital-ink)" font-family="var(--mono)" font-size="10" font-weight="600">ai-memory audit decode</text>
         </g>
 
         <!-- Dynamic Trace Paths -->
-        <path id="tr-1" d="M184 166 C206 166, 206 106, 238 106" fill="none" stroke="#22d3ee" stroke-width="3" class="flow-fast" marker-end="url(#l0-arr)" />
-        <path id="tr-2" d="M184 198 L238 198" fill="none" stroke="#10b981" stroke-width="2.4" opacity="0.22" marker-end="url(#l0-arr-em)" />
-        <path id="tr-3" d="M558 220 C574 220, 574 316, 558 316" fill="none" stroke="#a78bfa" stroke-width="2.4" opacity="0.22" />
-        <path id="tr-4" d="M184 180 C210 180, 210 50, 572 50 C578 50, 578 122, 590 122" fill="none" stroke="#a78bfa" stroke-width="2.4" opacity="0.22" />
-        <path id="tr-5" d="M908 290 L558 106" fill="none" stroke="#f59e0b" stroke-width="2.4" opacity="0.22" marker-end="url(#l0-arr-am)" />
-        <path id="tr-6" d="M908 164 L962 164" fill="none" stroke="#f59e0b" stroke-width="2.4" opacity="0.22" marker-end="url(#l0-arr-am)" />
+        <path id="tr-1" d="M184 166 C206 166, 206 106, 238 106" fill="none" stroke="var(--accent)" stroke-width="3" class="flow-fast" marker-end="url(#l0-arr)" />
+        <path id="tr-2" d="M184 198 L238 198" fill="none" stroke="var(--vital)" stroke-width="2.4" opacity="0.22" marker-end="url(#l0-arr-vital)" />
+        <path id="tr-3" d="M558 220 C574 220, 574 316, 558 316" fill="none" stroke="var(--teal)" stroke-width="2.4" opacity="0.22" />
+        <path id="tr-4" d="M184 180 C210 180, 210 50, 572 50 C578 50, 578 122, 590 122" fill="none" stroke="var(--teal)" stroke-width="2.4" opacity="0.22" />
+        <path id="tr-5" d="M908 290 L558 106" fill="none" stroke="var(--accent-deep)" stroke-width="2.4" opacity="0.22" marker-end="url(#l0-arr)" />
+        <path id="tr-6" d="M908 164 L962 164" fill="none" stroke="var(--accent-deep)" stroke-width="2.4" opacity="0.22" marker-end="url(#l0-arr-teal)" />
       </svg>
     </div>
 
-    <div class="callout emerald" id="l0-note">
-      <b>Pinned Rule Read (&lt;100 ns server-internal / 100 ns–1 µs SDK epoch cache):</b> Checks <code>EpochWatermark</code> (<code>&lt;10 ns</code> Acquire load) then reads an immutable <code>Arc&lt;[PinnedRule]&gt;</code> from <code>PinnedRulesTable</code> with zero locks and zero heap allocation.
+    <div class="callout vital" id="l0-note">
+      <b>Pinned Rule Read (&lt;100 ns server-internal / 100 ns&ndash;1 &micro;s SDK epoch cache):</b> Checks <code>EpochWatermark</code> (<code>&lt;10 ns</code> Acquire load) then reads an immutable <code>Arc&lt;[PinnedRule]&gt;</code> from <code>PinnedRulesTable</code> with zero locks and zero heap allocation.
     </div>
   </section>
 
@@ -885,62 +896,62 @@
   <section id="physics-sim" class="panel">
     <div class="panel-head">
       <div>
-        <span class="sec-tag">Animated Engineering Diagram 03 · Interactive Relativity &amp; Throughput Lab</span>
-        <h2>Speed-of-Light Token-Stall Race: Local Rust L0 vs. Cloud SaaS</h2>
+        <span class="sec-tag">Animated Engineering Diagram 03 &middot; Interactive Relativity &amp; Throughput Lab</span>
+        <h2>Speed-of-Light Token-Stall Race: <span class="a">Local Rust L0 vs. Cloud SaaS</span></h2>
         <p class="panel-sub">
-          Drag the AI inference velocity slider from 2025 speeds (<code>100 tok/s</code>) to rack-scale ASI (<code>1M tok/s</code>) and photonic chips (<code>1B tok/s</code>) to watch how fiber speed of light (<code>0.68c ≈ 200 km/ms</code>) destroys synchronous cloud memory.
+          Drag the AI inference velocity slider from 2025 speeds (<code>100 tok/s</code>) to rack-scale ASI (<code>1M tok/s</code>) and photonic chips (<code>1B tok/s</code>) to watch how fiber speed of light (<code>0.68c &approx; 200 km/ms</code>) destroys synchronous cloud memory.
         </p>
       </div>
     </div>
 
     <div class="sim-controls">
       <div class="slider-wrap">
-        <span style="font-family:var(--mono);font-size:12px;color:var(--muted);">AI Speed:</span>
-        <input type="range" id="vel-slider" min="0" max="4" step="1" value="2" aria-label="AI Inference Velocity Preset" />
-        <strong id="vel-label" style="font-family:var(--mono);font-size:14px;color:var(--cyan);min-width:215px;text-align:right;">1,000,000 tok/sec (2027 ASI)</strong>
+        <span class="slider-lbl">AI Speed:</span>
+        <input type="range" id="vel-slider" min="0" max="4" step="1" value="2" aria-label="AI Inference Velocity Preset">
+        <strong id="vel-label" class="slider-val">1,000,000 tok/sec (2027 Rack ASI)</strong>
       </div>
-      <div style="font-family:var(--mono);font-size:11.5px;color:#94a3b8;" id="vel-era">Rack-Scale Photonic / Custom ASIC Cluster</div>
+      <div class="slider-era" id="vel-era">Rack-Scale Photonic / Ultra-Fast ASIC Cluster</div>
     </div>
 
     <div class="race-list" id="race-list">
       <div class="race-row">
         <div class="race-meta">
-          <span class="rname">1. ai-memory L0 · Zero-Unsafe SDK Epoch Cache / memfd SPSC (&lt;10 cm)</span>
-          <span class="rstat ok" id="r-stat-1">0.51 µs · 0.51 tokens elapsed · 500,000× faster</span>
+          <span class="rname">1. ai-memory L0 &middot; Zero-Unsafe SDK Epoch Cache / memfd SPSC (&lt;10 cm)</span>
+          <span class="rstat ok" id="r-stat-1">0.51 &micro;s &middot; 0.51 tokens elapsed &middot; 98,000&times; faster</span>
         </div>
-        <div class="race-track"><div class="race-bar" id="r-bar-1" style="width:98%;background:linear-gradient(90deg,#10b981,#22d3ee);"><div class="race-pulse" style="--spd:0.55s"></div></div></div>
+        <div class="race-track"><div class="race-bar bar-vital" id="r-bar-1" style="width:98%"><div class="race-pulse" style="--spd:0.55s"></div></div></div>
       </div>
 
       <div class="race-row">
         <div class="race-meta">
-          <span class="rname">2. ai-memory L0 · Pure-Safe UDS Default (#![forbid(unsafe_code)], &lt;10 cm)</span>
-          <span class="rstat ok" id="r-stat-2">8.5 µs · 8.5 tokens elapsed · 11,765× faster</span>
+          <span class="rname">2. ai-memory L0 &middot; Pure-Safe UDS Default (#![forbid(unsafe_code)], &lt;10 cm)</span>
+          <span class="rstat ok" id="r-stat-2">8.5 &micro;s &middot; 8.5 tokens elapsed &middot; 5,880&times; faster</span>
         </div>
-        <div class="race-track"><div class="race-bar" id="r-bar-2" style="width:88%;background:linear-gradient(90deg,#22d3ee,#3b82f6);"><div class="race-pulse" style="--spd:0.9s"></div></div></div>
+        <div class="race-track"><div class="race-bar bar-teal" id="r-bar-2" style="width:88%"><div class="race-pulse" style="--spd:0.9s"></div></div></div>
       </div>
 
       <div class="race-row">
         <div class="race-meta">
-          <span class="rname">3. ai-memory Same-Rack L1 Durable Drain (SQLite / PG 19, 1–2 m, off hot path)</span>
-          <span class="rstat mid" id="r-stat-3">1–5 ms LocalWal · 0 tokens stalled (pipelined off hot path)</span>
+          <span class="rname">3. ai-memory Same-Rack L1 Durable Drain (SQLite / PG 19, 1&ndash;2 m, off hot path)</span>
+          <span class="rstat mid" id="r-stat-3">1&ndash;5 ms LocalWal &middot; 0 tokens stalled (pipelined off hot path)</span>
         </div>
-        <div class="race-track"><div class="race-bar" id="r-bar-3" style="width:66%;background:linear-gradient(90deg,#a78bfa,#818cf8);"><div class="race-pulse" style="--spd:1.6s"></div></div></div>
+        <div class="race-track"><div class="race-bar bar-slate" id="r-bar-3" style="width:66%"><div class="race-pulse" style="--spd:1.6s"></div></div></div>
       </div>
 
       <div class="race-row">
         <div class="race-meta">
-          <span class="rname">4. Regional Cloud SaaS Memory Wrapper (100–500 km + TLS + HTTP + DB)</span>
-          <span class="rstat bad" id="r-stat-4">50 ms · 50,000 tokens STALLED per lookup (FATAL)</span>
+          <span class="rname">4. Regional Cloud SaaS Memory Wrapper (100&ndash;500 km + TLS + HTTP + DB)</span>
+          <span class="rstat bad" id="r-stat-4">50 ms &middot; 50,000 tokens STALLED per lookup (FATAL)</span>
         </div>
-        <div class="race-track"><div class="race-bar" id="r-bar-4" style="width:12%;background:linear-gradient(90deg,#f59e0b,#f43f5e);"><div class="race-pulse" style="--spd:3.8s"></div></div></div>
+        <div class="race-track"><div class="race-bar bar-warn" id="r-bar-4" style="width:12%"><div class="race-pulse" style="--spd:3.8s"></div></div></div>
       </div>
 
       <div class="race-row">
         <div class="race-meta">
           <span class="rname">5. Cross-Country / Multi-Region Cloud SaaS (3,000 km fiber + LB + DB)</span>
-          <span class="rstat bad" id="r-stat-5">150 ms · 150,000 tokens STALLED per lookup (FATAL)</span>
+          <span class="rstat bad" id="r-stat-5">150 ms &middot; 150,000 tokens STALLED per lookup (FATAL)</span>
         </div>
-        <div class="race-track"><div class="race-bar" id="r-bar-5" style="width:4%;background:linear-gradient(90deg,#e11d48,#9f1239);"><div class="race-pulse" style="--spd:6.5s"></div></div></div>
+        <div class="race-track"><div class="race-bar bar-crit" id="r-bar-5" style="width:4%"><div class="race-pulse" style="--spd:6.5s"></div></div></div>
       </div>
     </div>
 
@@ -952,7 +963,7 @@
             <th>Window</th>
             <th>1 op / 1 tok (unbatched)</th>
             <th>1 op / 1 tok (L0 burst)</th>
-            <th>Thought Loop Sustained (16–128 tok/op)</th>
+            <th>Thought Loop Sustained (16&ndash;128 tok/op)</th>
             <th>Thought Loop L0 Burst</th>
             <th>60M-Row Historical ANN</th>
           </tr>
@@ -962,46 +973,46 @@
             <td><b>v1.0.5</b> (Patch 5 GA)</td>
             <td>Dec 28, 2026</td>
             <td>L1 direct (SQLite/PG)</td>
-            <td>—</td>
+            <td>&mdash;</td>
             <td>Baseline L1</td>
-            <td>—</td>
+            <td>&mdash;</td>
             <td>PG 19 <code>pgvector</code></td>
           </tr>
           <tr>
-            <td><b>v1.1.0 – v1.1.1</b> (A2A + PQC)</td>
-            <td>Jan 4–15, 2027</td>
+            <td><b>v1.1.0 &ndash; v1.1.1</b> (A2A + PQC)</td>
+            <td>Jan 4&ndash;15, 2027</td>
             <td>UDS / gRPC rails live</td>
-            <td>—</td>
+            <td>&mdash;</td>
             <td>Baseline L1 + A2A push</td>
-            <td>—</td>
-            <td><code>2–15 ms</code> (PG 19)</td>
+            <td>&mdash;</td>
+            <td><code>2&ndash;15 ms</code> (PG 19)</td>
           </tr>
           <tr class="hl-row">
             <td><b>v1.2.0</b> (Option B Moat GA)</td>
-            <td>Late Jan – Early Feb</td>
-            <td><code>1M–2M tok/s</code> (memfd)</td>
-            <td><code>2M–10M+ tok/s</code></td>
-            <td><code>1.6M–64M tok/s</code></td>
-            <td><code>32M–1.28B+ tok/s</code></td>
-            <td><code>2–15 ms</code> (PG 19)</td>
+            <td>Late Jan &ndash; Early Feb</td>
+            <td><code>1M&ndash;2M tok/s</code> (memfd)</td>
+            <td><code>2M&ndash;10M+ tok/s</code></td>
+            <td><code>1.6M&ndash;64M tok/s</code></td>
+            <td><code>32M&ndash;1.28B+ tok/s</code></td>
+            <td><code>2&ndash;15 ms</code> (PG 19)</td>
           </tr>
           <tr class="hl-row">
-            <td><b>v1.2.1 – v1.2.4</b> (30d Red Team)</td>
-            <td><b>Mar 10–22, 2027</b></td>
-            <td><code>1M–2M tok/s</code> (Audited)</td>
-            <td><code>2M–10M+ tok/s</code></td>
-            <td><code>1.6M–64M tok/s</code></td>
-            <td><code>32M–1.28B+ tok/s</code></td>
-            <td><code>2–15 ms</code> (PG 19)</td>
+            <td><b>v1.2.1 &ndash; v1.2.4</b> (30d Red Team)</td>
+            <td><b>Mar 10&ndash;22, 2027</b></td>
+            <td><code>1M&ndash;2M tok/s</code> (Audited)</td>
+            <td><code>2M&ndash;10M+ tok/s</code></td>
+            <td><code>1.6M&ndash;64M tok/s</code></td>
+            <td><code>32M&ndash;1.28B+ tok/s</code></td>
+            <td><code>2&ndash;15 ms</code> (PG 19)</td>
           </tr>
           <tr class="hl-row">
             <td><b>v1.3.0</b> (Hyperscale #17)</td>
             <td><b>Apr 2027</b></td>
-            <td><code>1M–2M tok/s</code></td>
-            <td><code>2M–10M+ tok/s</code></td>
-            <td><code>1.6M–64M tok/s</code></td>
-            <td><code>32M–1.28B+ tok/s</code></td>
-            <td><b><code>200 µs – 2 ms</code></b> (In-RAM HNSW)</td>
+            <td><code>1M&ndash;2M tok/s</code></td>
+            <td><code>2M&ndash;10M+ tok/s</code></td>
+            <td><code>1.6M&ndash;64M tok/s</code></td>
+            <td><code>32M&ndash;1.28B+ tok/s</code></td>
+            <td><b><code>200 &micro;s &ndash; 2 ms</code></b> (In-RAM HNSW)</td>
           </tr>
         </tbody>
       </table>
@@ -1012,84 +1023,84 @@
   <section id="sovereign-rings" class="panel">
     <div class="panel-head">
       <div>
-        <span class="sec-tag">Animated Engineering Diagram 04 · Relativity + Trust Separation</span>
-        <h2>3-Ring Sovereign Datacenter Geometry &amp; 3-Class <code>commit_barrier</code></h2>
+        <span class="sec-tag">Animated Engineering Diagram 04 &middot; Relativity + Trust Separation</span>
+        <h2>3-Ring Sovereign Geometry &amp; <span class="a">Dual-Proof <code>commit_barrier</code></span></h2>
         <p class="panel-sub">
-          Special relativity requires hot memory within centimeters of compute; human governance requires independent off-box verification across a fault boundary. Select a policy-pinned <code>commit_barrier</code> class to visualize exact physical transit and PQC signing latency.
+          Special relativity requires hot memory within centimeters of compute; human governance requires an independent machine-authority Judge and pre-signed policy roots across a fault boundary. Select a policy-pinned <code>commit_barrier</code> class to inspect exact physical transit and PQC signing latency.
         </p>
       </div>
       <div class="controls" id="ring-controls">
-        <button class="btn active" data-cls="c1">Class 1: LocalWal (1–5 ms)</button>
-        <button class="btn violet" data-cls="c2">Class 2: SameDcWitness (2–15 ms)</button>
-        <button class="btn amber" data-cls="c3">Class 3: GeoWitness SLH-DSA (60–150 ms)</button>
+        <button type="button" class="btn active" data-cls="c1">Class 1: LocalWal (1&ndash;5 ms)</button>
+        <button type="button" class="btn teal" data-cls="c2">Class 2: SameDcWitness (2&ndash;15 ms)</button>
+        <button type="button" class="btn slate" data-cls="c3">Class 3: GeoWitness SLH-DSA (60&ndash;150 ms)</button>
       </div>
     </div>
 
     <div class="svg-frame">
-      <svg id="svg-rings" viewBox="0 0 1240 430" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Animated 3-Ring Sovereign Datacenter Placement and 3-Class commit_barrier Diagram">
+      <svg id="svg-rings" viewBox="0 0 1240 430" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Animated 3-Ring Sovereign Datacenter Placement and Dual-Proof 3-Class commit_barrier Diagram">
         <!-- Concentric Rings centered at (360, 215) -->
-        <circle id="rg-3" cx="360" cy="215" r="192" fill="rgba(245,158,11,0.045)" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="7 6" class="pulse-ring" />
-        <circle id="rg-2" cx="360" cy="215" r="132" fill="rgba(167,139,250,0.065)" stroke="#a78bfa" stroke-width="1.8" class="pulse-ring" />
-        <circle id="rg-1" cx="360" cy="215" r="68" fill="rgba(34,211,238,0.12)" stroke="#22d3ee" stroke-width="2.2" />
+        <circle id="rg-3" cx="360" cy="215" r="192" fill="var(--dg-slate-soft)" stroke="var(--slate)" stroke-width="1.6" stroke-dasharray="7 6" class="pulse-ring" />
+        <circle id="rg-2" cx="360" cy="215" r="132" fill="var(--dg-teal-soft)" stroke="var(--teal)" stroke-width="1.8" class="pulse-ring" />
+        <circle id="rg-1" cx="360" cy="215" r="68" fill="var(--dg-accent-soft)" stroke="var(--accent)" stroke-width="2.2" />
 
         <!-- Center Core -->
-        <circle cx="360" cy="215" r="26" fill="#0d2238" stroke="#67e8f9" stroke-width="2" />
-        <text x="360" y="212" text-anchor="middle" fill="#f8fafc" font-family="monospace" font-size="10.5" font-weight="700">L0+AI</text>
-        <text x="360" y="226" text-anchor="middle" fill="#67e8f9" font-family="monospace" font-size="8.5">&lt;30cm</text>
+        <circle cx="360" cy="215" r="28" fill="var(--panel)" stroke="var(--accent)" stroke-width="2.2" />
+        <text x="360" y="212" text-anchor="middle" fill="var(--ink)" font-family="var(--mono)" font-size="10.5" font-weight="700">L0+AI</text>
+        <text x="360" y="226" text-anchor="middle" fill="var(--accent-ink)" font-family="var(--mono)" font-size="8.5" font-weight="600">&lt;30cm</text>
 
         <!-- Ring Labels -->
-        <text x="360" y="162" text-anchor="middle" fill="#67e8f9" font-family="monospace" font-size="10" font-weight="700">RING 1 · &lt;1.5 ns light</text>
-        <text x="360" y="101" text-anchor="middle" fill="#c4b5fd" font-family="monospace" font-size="10" font-weight="700">RING 2 · Same/Adj Rack (1–10 m)</text>
-        <text x="360" y="42" text-anchor="middle" fill="#fcd34d" font-family="monospace" font-size="10" font-weight="700">RING 3 · Separate Fault Domain (50 m – 10,000 km)</text>
+        <text x="360" y="162" text-anchor="middle" fill="var(--accent-ink)" font-family="var(--mono)" font-size="10" font-weight="700">RING 1 &middot; &lt;1.5 ns light</text>
+        <text x="360" y="101" text-anchor="middle" fill="var(--teal-ink)" font-family="var(--mono)" font-size="10" font-weight="700">RING 2 &middot; Same/Adj Rack (1&ndash;10 m)</text>
+        <text x="360" y="42" text-anchor="middle" fill="var(--slate)" font-family="var(--mono)" font-size="10" font-weight="700">RING 3 &middot; Separate Fault Domain (50 m &ndash; 10,000 km)</text>
 
         <!-- Animated Beacon Dots on Rings -->
-        <circle id="dot-r1" cx="428" cy="215" r="6" fill="#22d3ee">
+        <circle id="dot-r1" cx="428" cy="215" r="6" fill="var(--accent)">
           <animateTransform attributeName="transform" type="rotate" from="0 360 215" to="360 360 215" dur="2.6s" repeatCount="indefinite" />
         </circle>
-        <circle id="dot-r2" cx="492" cy="215" r="6" fill="#a78bfa">
+        <circle id="dot-r2" cx="492" cy="215" r="6" fill="var(--teal)">
           <animateTransform attributeName="transform" type="rotate" from="360 360 215" to="0 360 215" dur="5.2s" repeatCount="indefinite" />
         </circle>
-        <circle id="dot-r3" cx="552" cy="215" r="6.5" fill="#f59e0b">
+        <circle id="dot-r3" cx="552" cy="215" r="6.5" fill="var(--slate)">
           <animateTransform attributeName="transform" type="rotate" from="0 360 215" to="360 360 215" dur="9.5s" repeatCount="indefinite" />
         </circle>
 
         <!-- Right-hand Detailed Spec Cards -->
         <g id="rc-1" class="glow-node">
-          <rect x="612" y="26" width="604" height="114" rx="13" fill="#091d2c" stroke="#22d3ee" stroke-width="1.8" />
-          <text x="630" y="52" fill="#67e8f9" font-family="monospace" font-size="12" font-weight="700">RING 1 · SAME HOST / CHASSIS (&lt;30 cm · &lt;1.5 ns light)</text>
-          <text x="630" y="73" fill="#f8fafc" font-family="sans-serif" font-size="13">Plane-1 AI Inference + Plane-2 L0 5-Table Rust In-Memory DB</text>
-          <text x="630" y="94" fill="#cbd5e1" font-family="monospace" font-size="10.5">• Isolation: Mandatory MicroVM / SEV-SNP / TDX / vsock (regulated enterprise-fed); OS UID 0600 (dev/workstation)</text>
-          <text x="630" y="112" fill="#34d399" font-family="monospace" font-size="10.5">• Latency: 100ns–1µs SDK cache · 0.51µs memfd SPSC · 8.5µs safe UDS · 10–50µs ≤2,048 SIMD</text>
-          <text x="630" y="128" fill="#94a3b8" font-family="monospace" font-size="10">• Class 1 LocalWal barrier: 1–5 ms + ML-DSA-65 (0.96 ms) for air-gapped / tactical edge</text>
+          <rect x="612" y="26" width="604" height="114" rx="13" fill="var(--panel)" stroke="var(--accent)" stroke-width="1.8" />
+          <text x="630" y="52" fill="var(--accent-ink)" font-family="var(--mono)" font-size="12" font-weight="700">RING 1 &middot; SAME HOST / CHASSIS (&lt;30 cm &middot; &lt;1.5 ns light)</text>
+          <text x="630" y="73" fill="var(--ink)" font-family="var(--disp)" font-size="13.5" font-weight="700">Plane-1 AI Inference + Plane-2 L0 5-Table Rust In-Memory DB</text>
+          <text x="630" y="94" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10.5">&bull; Isolation: Mandatory MicroVM / SEV-SNP / TDX / vsock (regulated enterprise-fed); OS UID 0600 (dev/workstation)</text>
+          <text x="630" y="112" fill="var(--vital-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">&bull; Latency: 100ns&ndash;1&micro;s SDK cache &middot; 0.51&micro;s memfd SPSC &middot; 8.5&micro;s safe UDS &middot; 10&ndash;50&micro;s &le;2,048 SIMD</text>
+          <text x="630" y="128" fill="var(--ink-soft)" font-family="var(--mono)" font-size="10">&bull; Class 1 LocalWal barrier: 1&ndash;5 ms + ML-DSA-65 (0.96 ms) for air-gapped / tactical edge</text>
         </g>
 
         <g id="rc-2" class="glow-node">
-          <rect x="612" y="158" width="604" height="114" rx="13" fill="#141330" stroke="#a78bfa" stroke-width="1.6" />
-          <text x="630" y="184" fill="#c4b5fd" font-family="monospace" font-size="12" font-weight="700">RING 2 · SAME OR ADJACENT RACK (1–10 m · 10–100 ns optical)</text>
-          <text x="630" y="205" fill="#f8fafc" font-family="sans-serif" font-size="13">1 TB ECC Sovereign Enterprise-Fed Node (L1 PG 19 + AGE + pgvector)</text>
-          <text x="630" y="226" fill="#cbd5e1" font-family="monospace" font-size="10.5">• RAM Split: 128–256 GB L0 (20M–60M cached) · 512–640 GB PG 19/AGE/pgvector · 128–256 GB PQC/A2A/OS</text>
-          <text x="630" y="244" fill="#c4b5fd" font-family="monospace" font-size="10.5">• Multi-Tenant Isolation: #2803 (0 501s) + AGE 1.7 FORCE RLS OR mandatory per-tenant PG DB/Role</text>
-          <text x="630" y="260" fill="#94a3b8" font-family="monospace" font-size="10">• Class 2 SameDcWitness barrier: 2–15 ms + ML-DSA-65 (0.96 ms) across 100/400 GbE rack quorum</text>
+          <rect x="612" y="158" width="604" height="114" rx="13" fill="var(--panel)" stroke="var(--teal)" stroke-width="1.6" />
+          <text x="630" y="184" fill="var(--teal-ink)" font-family="var(--mono)" font-size="12" font-weight="700">RING 2 &middot; SAME OR ADJACENT RACK (1&ndash;10 m &middot; 10&ndash;100 ns optical)</text>
+          <text x="630" y="205" fill="var(--ink)" font-family="var(--disp)" font-size="13.5" font-weight="700">1 TB ECC Sovereign Enterprise-Fed Node (L1 PG 19 + AGE + pgvector)</text>
+          <text x="630" y="226" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10.5">&bull; RAM Split: 128&ndash;256 GB L0 (20M&ndash;60M cached) &middot; 512&ndash;640 GB PG 19/AGE/pgvector &middot; 128&ndash;256 GB PQC/A2A/OS</text>
+          <text x="630" y="244" fill="var(--teal-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">&bull; Multi-Tenant Isolation: #2803 (0 501s) + AGE 1.7 FORCE RLS OR mandatory per-tenant PG DB/Role</text>
+          <text x="630" y="260" fill="var(--ink-soft)" font-family="var(--mono)" font-size="10">&bull; Class 2 SameDcWitness barrier: 2&ndash;15 ms + ML-DSA-65 (0.96 ms) across 100/400 GbE rack quorum</text>
         </g>
 
         <g id="rc-3" class="glow-node">
-          <rect x="612" y="290" width="604" height="114" rx="13" fill="#21160a" stroke="#f59e0b" stroke-width="1.6" />
-          <text x="630" y="316" fill="#fcd34d" font-family="monospace" font-size="12" font-weight="700">RING 3 · SEPARATE FAULT DOMAIN / CONTINENT (50 m – 10,000 km)</text>
-          <text x="630" y="337" fill="#f8fafc" font-family="sans-serif" font-size="13">Plane-3 Off-Box Witness (#10841) + FIPS 140-3 HSM + Actuation Gateway</text>
-          <text x="630" y="358" fill="#cbd5e1" font-family="monospace" font-size="10.5">• Anti-Downgrade: Minimum barrier class cryptographically policy-pinned per tenant/action</text>
-          <text x="630" y="376" fill="#fbbf24" font-family="monospace" font-size="10.5">• Class 3 GeoWitness: ~60–150 ms (off-pool SLH-DSA-128f 16 ms default / 128s 320 ms opt-in + WAN)</text>
-          <text x="630" y="392" fill="#94a3b8" font-family="monospace" font-size="10">• No single-rack power failure or host compromise can rewrite or silence the audit trail</text>
+          <rect x="612" y="290" width="604" height="114" rx="13" fill="var(--panel)" stroke="var(--slate)" stroke-width="1.6" />
+          <text x="630" y="316" fill="var(--slate)" font-family="var(--mono)" font-size="12" font-weight="700">RING 3 &middot; SEPARATE FAULT DOMAIN / CONTINENT (50 m &ndash; 10,000 km)</text>
+          <text x="630" y="337" fill="var(--ink)" font-family="var(--disp)" font-size="13.5" font-weight="700">Independent Machine-Authority Judge (#10841) + FIPS 140-3 HSM Policy Roots</text>
+          <text x="630" y="358" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10.5">&bull; Anti-Downgrade: Minimum barrier class cryptographically policy-pinned per tenant/action</text>
+          <text x="630" y="376" fill="var(--accent-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">&bull; Class 3 GeoWitness: ~60&ndash;150 ms (off-pool SLH-DSA-128f 16 ms default / 128s 320 ms opt-in + WAN)</text>
+          <text x="630" y="392" fill="var(--ink-soft)" font-family="var(--mono)" font-size="10">&bull; No single-rack power failure or host compromise can rewrite or silence the audit trail</text>
         </g>
 
         <!-- Radial Connector Lines -->
-        <line id="ln-r1" x1="428" y1="215" x2="612" y2="83" stroke="#22d3ee" stroke-width="2" class="flow-fast" />
-        <line id="ln-r2" x1="492" y1="215" x2="612" y2="215" stroke="#a78bfa" stroke-width="2" opacity="0.3" />
-        <line id="ln-r3" x1="552" y1="215" x2="612" y2="347" stroke="#f59e0b" stroke-width="2" opacity="0.3" />
+        <line id="ln-r1" x1="428" y1="215" x2="612" y2="83" stroke="var(--accent)" stroke-width="2.2" class="flow-fast" />
+        <line id="ln-r2" x1="492" y1="215" x2="612" y2="215" stroke="var(--teal)" stroke-width="2" opacity="0.28" />
+        <line id="ln-r3" x1="552" y1="215" x2="612" y2="347" stroke="var(--slate)" stroke-width="2" opacity="0.28" />
       </svg>
     </div>
 
-    <div class="callout amber" id="ring-note">
-      <b>Class 1 — LocalWal (`1–5 ms`, ML-DSA-65 `0.96 ms`):</b> Designed for air-gapped SCIFs, local workstations, and disconnected tactical edge units. Commits durably to local SQLite/PG WAL + BLAKE3 Merkle root before returning a signed receipt; policy-pinned so regulated remote-custody actions cannot downgrade to Class 1.
+    <div class="callout" id="ring-note">
+      <b>Class 1 &mdash; LocalWal (<code>1&ndash;5 ms</code>, ML-DSA-65 <code>0.96 ms</code>):</b> Designed for air-gapped SCIFs, local workstations, and disconnected tactical edge units. Commits durably to local SQLite/PG WAL + BLAKE3 Merkle root and verifies pre-signed policy roots before returning a Dual-Proof receipt; policy-pinned so regulated remote-custody actions cannot downgrade to Class 1.
     </div>
   </section>
 
@@ -1097,16 +1108,16 @@
   <section id="hive-immune" class="panel">
     <div class="panel-head">
       <div>
-        <span class="sec-tag">Animated Engineering Diagram 05 · Modular 500–1,000-Agent Cluster Defense</span>
-        <h2>Machine-Speed AI NHI Swarm &amp; Hive Immune System</h2>
+        <span class="sec-tag">Animated Engineering Diagram 05 &middot; Modular 500&ndash;1,000-Agent Cluster Defense</span>
+        <h2>Machine-Speed AI NHI <span class="a">Swarm &amp; Hive Immune System</span></h2>
         <p class="panel-sub">
           Production enterprise swarms fail when one compromised agent invents rogue rules that spread virally across peers. Watch how <code>AuthorityOrigin</code> sticky taint (<code>#10838</code>), <code>EpochWatermark</code> microsecond braking, and deterministic <code>audit decode</code> contain an outbreak before it infects the cluster.
         </p>
       </div>
       <div class="controls" id="hive-controls">
-        <button class="btn emerald active" data-h="healthy">Healthy Coherent Hive</button>
-        <button class="btn danger" data-h="attack">Inject Viral Rogue Rule</button>
-        <button class="btn violet" data-h="audit">Quarantine + audit decode</button>
+        <button type="button" class="btn vital active" data-h="healthy">Healthy Coherent Hive</button>
+        <button type="button" class="btn danger" data-h="attack">Inject Viral Rogue Rule</button>
+        <button type="button" class="btn teal" data-h="audit">Quarantine + audit decode</button>
       </div>
     </div>
 
@@ -1114,74 +1125,74 @@
       <svg id="svg-hive" viewBox="0 0 1240 360" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Animated AI NHI Modular Cluster and Hive Immune System Diagram">
         <!-- Central Shared Substrate Hub -->
         <g id="h-hub" class="glow-node">
-          <rect x="468" y="106" width="304" height="148" rx="16" fill="#091d2e" stroke="#22d3ee" stroke-width="2.2" />
-          <text x="620" y="136" text-anchor="middle" fill="#f8fafc" font-family="sans-serif" font-size="14.5" font-weight="700">ai-memory Cluster Substrate</text>
-          <text id="h-hub-sub" x="620" y="156" text-anchor="middle" fill="#34d399" font-family="monospace" font-size="10.8">STATUS: COHERENT · EPOCH #4,812</text>
-          <text x="620" y="179" text-anchor="middle" fill="#cbd5e1" font-family="monospace" font-size="10">• Pinned Operator Rules (#10837) immutable</text>
-          <text x="620" y="197" text-anchor="middle" fill="#cbd5e1" font-family="monospace" font-size="10">• AuthorityOrigin sticky taint (#10838)</text>
-          <text x="620" y="215" text-anchor="middle" fill="#cbd5e1" font-family="monospace" font-size="10">• L0 per-tenant µs credit braking</text>
-          <text x="620" y="233" text-anchor="middle" fill="#c4b5fd" font-family="monospace" font-size="10">• 500–1,000-agent modular block scale</text>
+          <rect x="468" y="106" width="304" height="148" rx="16" fill="var(--panel)" stroke="var(--accent)" stroke-width="2.2" />
+          <text x="620" y="136" text-anchor="middle" fill="var(--ink)" font-family="var(--disp)" font-size="14.5" font-weight="800">ai-memory Cluster Substrate</text>
+          <text id="h-hub-sub" x="620" y="156" text-anchor="middle" fill="var(--vital-ink)" font-family="var(--mono)" font-size="10.8" font-weight="700">STATUS: COHERENT &middot; EPOCH #4,812</text>
+          <text x="620" y="179" text-anchor="middle" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">&bull; Pinned Operator Rules (#10837) immutable</text>
+          <text x="620" y="197" text-anchor="middle" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">&bull; AuthorityOrigin sticky taint (#10838)</text>
+          <text x="620" y="215" text-anchor="middle" fill="var(--ink-mid)" font-family="var(--mono)" font-size="10">&bull; L0 per-tenant &micro;s credit braking</text>
+          <text x="620" y="233" text-anchor="middle" fill="var(--teal-ink)" font-family="var(--mono)" font-size="10" font-weight="600">&bull; 500&ndash;1,000-agent modular block scale</text>
         </g>
 
-        <!-- Left Swarm Nodes (3 agents) -->
+        <!-- Left Swarm Nodes -->
         <g id="hn-1" class="glow-node">
-          <rect x="42" y="34" width="214" height="76" rx="12" fill="#0d1a33" stroke="#10b981" stroke-width="1.8" />
-          <text x="58" y="60" fill="#f8fafc" font-family="monospace" font-size="12" font-weight="700">NHI-01 · Planner</text>
-          <text id="hn1-st" x="58" y="80" fill="#34d399" font-family="monospace" font-size="10.5">Synced · 0.51 µs L0</text>
-          <text x="58" y="97" fill="#94a3b8" font-family="monospace" font-size="9.5">Attested Ed25519 / ML-DSA</text>
+          <rect x="42" y="34" width="214" height="76" rx="12" fill="var(--panel)" stroke="var(--vital)" stroke-width="1.8" />
+          <text x="58" y="60" fill="var(--ink)" font-family="var(--mono)" font-size="12" font-weight="700">NHI-01 &middot; Planner</text>
+          <text id="hn1-st" x="58" y="80" fill="var(--vital-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">Synced &middot; 0.51 &micro;s L0</text>
+          <text x="58" y="97" fill="var(--ink-soft)" font-family="var(--mono)" font-size="9.5">Attested Ed25519 / ML-DSA</text>
         </g>
         <g id="hn-2" class="glow-node">
-          <rect x="42" y="142" width="214" height="76" rx="12" fill="#0d1a33" stroke="#10b981" stroke-width="1.8" />
-          <text x="58" y="168" fill="#f8fafc" font-family="monospace" font-size="12" font-weight="700">NHI-02 · Coder</text>
-          <text id="hn2-st" x="58" y="188" fill="#34d399" font-family="monospace" font-size="10.5">Synced · 0.51 µs L0</text>
-          <text x="58" y="205" fill="#94a3b8" font-family="monospace" font-size="9.5">Reads verified peer facts</text>
+          <rect x="42" y="142" width="214" height="76" rx="12" fill="var(--panel)" stroke="var(--vital)" stroke-width="1.8" />
+          <text x="58" y="168" fill="var(--ink)" font-family="var(--mono)" font-size="12" font-weight="700">NHI-02 &middot; Coder</text>
+          <text id="hn2-st" x="58" y="188" fill="var(--vital-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">Synced &middot; 0.51 &micro;s L0</text>
+          <text x="58" y="205" fill="var(--ink-soft)" font-family="var(--mono)" font-size="9.5">Reads verified peer facts</text>
         </g>
         <g id="hn-3" class="glow-node">
-          <rect x="42" y="250" width="214" height="76" rx="12" fill="#0d1a33" stroke="#10b981" stroke-width="1.8" />
-          <text x="58" y="276" fill="#f8fafc" font-family="monospace" font-size="12" font-weight="700">NHI-03 · Web Ingest</text>
-          <text id="hn3-st" x="58" y="296" fill="#34d399" font-family="monospace" font-size="10.5">Clean · ExternalUntrusted</text>
-          <text x="58" y="313" fill="#94a3b8" font-family="monospace" font-size="9.5">Sandboxed untrusted origin</text>
+          <rect x="42" y="250" width="214" height="76" rx="12" fill="var(--panel)" stroke="var(--vital)" stroke-width="1.8" />
+          <text x="58" y="276" fill="var(--ink)" font-family="var(--mono)" font-size="12" font-weight="700">NHI-03 &middot; Web Ingest</text>
+          <text id="hn3-st" x="58" y="296" fill="var(--vital-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">Clean &middot; ExternalUntrusted</text>
+          <text x="58" y="313" fill="var(--ink-soft)" font-family="var(--mono)" font-size="9.5">Sandboxed untrusted origin</text>
         </g>
 
-        <!-- Right Swarm Nodes (3 agents) -->
+        <!-- Right Swarm Nodes -->
         <g id="hn-4" class="glow-node">
-          <rect x="984" y="34" width="214" height="76" rx="12" fill="#0d1a33" stroke="#10b981" stroke-width="1.8" />
-          <text x="1000" y="60" fill="#f8fafc" font-family="monospace" font-size="12" font-weight="700">NHI-04 · Compliance</text>
-          <text id="hn4-st" x="1000" y="80" fill="#34d399" font-family="monospace" font-size="10.5">Pinned Rules Enforced</text>
-          <text x="1000" y="97" fill="#94a3b8" font-family="monospace" font-size="9.5">Zero viral-rule drift</text>
+          <rect x="984" y="34" width="214" height="76" rx="12" fill="var(--panel)" stroke="var(--teal)" stroke-width="1.8" />
+          <text x="1000" y="60" fill="var(--ink)" font-family="var(--mono)" font-size="12" font-weight="700">NHI-04 &middot; Compliance</text>
+          <text id="hn4-st" x="1000" y="80" fill="var(--teal-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">Pinned Rules Enforced</text>
+          <text x="1000" y="97" fill="var(--ink-soft)" font-family="var(--mono)" font-size="9.5">Zero viral-rule drift</text>
         </g>
         <g id="hn-5" class="glow-node">
-          <rect x="984" y="142" width="214" height="76" rx="12" fill="#0d1a33" stroke="#10b981" stroke-width="1.8" />
-          <text x="1000" y="168" fill="#f8fafc" font-family="monospace" font-size="12" font-weight="700">NHI-05 · Treasury / Ops</text>
-          <text id="hn5-st" x="1000" y="188" fill="#34d399" font-family="monospace" font-size="10.5">commit_barrier Active</text>
-          <text x="1000" y="205" fill="#94a3b8" font-family="monospace" font-size="9.5">Refuses tainted provenance</text>
+          <rect x="984" y="142" width="214" height="76" rx="12" fill="var(--panel)" stroke="var(--teal)" stroke-width="1.8" />
+          <text x="1000" y="168" fill="var(--ink)" font-family="var(--mono)" font-size="12" font-weight="700">NHI-05 &middot; Treasury / Ops</text>
+          <text id="hn5-st" x="1000" y="188" fill="var(--teal-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">commit_barrier Active</text>
+          <text x="1000" y="205" fill="var(--ink-soft)" font-family="var(--mono)" font-size="9.5">Refuses tainted provenance</text>
         </g>
         <g id="hn-6" class="glow-node">
-          <rect x="984" y="250" width="214" height="76" rx="12" fill="#0d1a33" stroke="#a78bfa" stroke-width="1.8" />
-          <text x="1000" y="276" fill="#f8fafc" font-family="monospace" font-size="12" font-weight="700">Human Forensic Audit</text>
-          <text id="hn6-st" x="1000" y="296" fill="#c4b5fd" font-family="monospace" font-size="10.5">audit decode Ready</text>
-          <text x="1000" y="313" fill="#94a3b8" font-family="monospace" font-size="9.5">Causal DAG + Merkle proof</text>
+          <rect x="984" y="250" width="214" height="76" rx="12" fill="var(--panel)" stroke="var(--accent-deep)" stroke-width="1.8" />
+          <text x="1000" y="276" fill="var(--ink)" font-family="var(--mono)" font-size="12" font-weight="700">Human Forensic Audit</text>
+          <text id="hn6-st" x="1000" y="296" fill="var(--accent-ink)" font-family="var(--mono)" font-size="10.5" font-weight="600">audit decode Ready</text>
+          <text x="1000" y="313" fill="var(--ink-soft)" font-family="var(--mono)" font-size="9.5">Causal DAG + Merkle proof</text>
         </g>
 
         <!-- Hive Links -->
-        <path id="hl-1" d="M256 72 C360 72, 370 142, 468 142" fill="none" stroke="#10b981" stroke-width="2.4" class="flow-fast" />
-        <path id="hl-2" d="M256 180 L468 180" fill="none" stroke="#10b981" stroke-width="2.4" class="flow-fast" />
-        <path id="hl-3" d="M256 288 C360 288, 370 218, 468 218" fill="none" stroke="#10b981" stroke-width="2.4" class="flow-fast" />
-        <path id="hl-4" d="M772 142 C870 142, 880 72, 984 72" fill="none" stroke="#22d3ee" stroke-width="2.4" class="flow-fast" />
-        <path id="hl-5" d="M772 180 L984 180" fill="none" stroke="#22d3ee" stroke-width="2.4" class="flow-fast" />
-        <path id="hl-6" d="M772 218 C870 218, 880 288, 984 288" fill="none" stroke="#a78bfa" stroke-width="2.4" class="flow-med" />
+        <path id="hl-1" d="M256 72 C360 72, 370 142, 468 142" fill="none" stroke="var(--vital)" stroke-width="2.4" class="flow-fast" />
+        <path id="hl-2" d="M256 180 L468 180" fill="none" stroke="var(--vital)" stroke-width="2.4" class="flow-fast" />
+        <path id="hl-3" d="M256 288 C360 288, 370 218, 468 218" fill="none" stroke="var(--vital)" stroke-width="2.4" class="flow-fast" />
+        <path id="hl-4" d="M772 142 C870 142, 880 72, 984 72" fill="none" stroke="var(--teal)" stroke-width="2.4" class="flow-fast" />
+        <path id="hl-5" d="M772 180 L984 180" fill="none" stroke="var(--teal)" stroke-width="2.4" class="flow-fast" />
+        <path id="hl-6" d="M772 218 C870 218, 880 288, 984 288" fill="none" stroke="var(--accent-deep)" stroke-width="2.4" class="flow-med" />
 
         <!-- Quarantine Shield Badge (hidden until attack/audit) -->
         <g id="h-shield" opacity="0">
-          <rect x="304" y="242" width="142" height="44" rx="9" fill="#3a0d18" stroke="#f43f5e" stroke-width="2" />
-          <text x="375" y="261" text-anchor="middle" fill="#fda4af" font-family="monospace" font-size="10.5" font-weight="700">BLOCKED IN &lt;10µs</text>
-          <text x="375" y="276" text-anchor="middle" fill="#fecdd3" font-family="monospace" font-size="9">Taint + Credit Brake</text>
+          <rect x="304" y="242" width="142" height="44" rx="9" fill="var(--dg-bad-soft)" stroke="var(--critical)" stroke-width="2" />
+          <text x="375" y="261" text-anchor="middle" fill="var(--dg-bad-ink)" font-family="var(--mono)" font-size="10.5" font-weight="700">BLOCKED IN &lt;10&micro;s</text>
+          <text x="375" y="276" text-anchor="middle" fill="var(--dg-bad-ink)" font-family="var(--mono)" font-size="9">Taint + Credit Brake</text>
         </g>
       </svg>
     </div>
 
-    <div class="callout emerald" id="hive-note">
-      <b>Coherent Hive Operation:</b> All agents inside the modular 500–1,000-agent cluster share pinned operator rules and live peer corrections through <code>L0</code> at sub-microsecond to microsecond latency — zero drift, zero polling waste.
+    <div class="callout vital" id="hive-note">
+      <b>Coherent Hive Operation:</b> All agents inside the modular 500&ndash;1,000-agent cluster share pinned operator rules and live peer corrections through <code>L0</code> at sub-microsecond to microsecond latency &mdash; zero drift, zero polling waste.
     </div>
   </section>
 
@@ -1189,8 +1200,8 @@
   <section id="roadmap" class="panel">
     <div class="panel-head">
       <div>
-        <span class="sec-tag">Ratified Option B Execution Timeline · v1.0.5 &rarr; v1.3.0</span>
-        <h2>Phased Delivery Roadmap (Click Any Release to Inspect)</h2>
+        <span class="sec-tag">Ratified Option B Execution Timeline &middot; v1.0.5 &rarr; v1.3.0</span>
+        <h2>Phased Delivery Roadmap <span class="a">(Click Any Release)</span></h2>
         <p class="panel-sub">
           Zero promised <code>v1.1.0</code> features cut, a hard <strong>Jan 2, 2027 Go/No-Go checkpoint</strong>, a <strong>non-compressible 30-day Full-Stack Diamond Red Team</strong>, and 100% end-state delivery by <strong>April 2027</strong>.
         </p>
@@ -1198,50 +1209,50 @@
     </div>
 
     <div class="timeline" id="tl-grid">
-      <div class="tl-card live active" data-v="v105">
+      <div class="tl-card live active" data-v="v105" role="button" tabindex="0">
         <div class="tl-ver">v1.0.5</div>
         <div class="tl-date">Dec 28, 2026</div>
         <span class="tl-tag">IN QUALIFICATION</span>
-        <div class="tl-sum">Patch 5 GA + Wave-0 CI speedup (120m &rarr; ~25–35m).</div>
+        <div class="tl-sum">Patch 5 GA + Wave-0 CI speedup (120m &rarr; ~25&ndash;35m).</div>
       </div>
-      <div class="tl-card" data-v="v110">
+      <div class="tl-card" data-v="v110" role="button" tabindex="0">
         <div class="tl-ver">v1.1.0</div>
-        <div class="tl-date">Jan 4–10, 2027</div>
+        <div class="tl-date">Jan 4&ndash;10, 2027</div>
         <span class="tl-tag">JAN 2 GO/NO-GO</span>
         <div class="tl-sum">Native Rust A2A 1.0, 4-Phase PQC, Day-1 Continuity, #2803 PG parity.</div>
       </div>
-      <div class="tl-card" data-v="v111">
+      <div class="tl-card" data-v="v111" role="button" tabindex="0">
         <div class="tl-ver">v1.1.1</div>
-        <div class="tl-date">Jan 11–15, 2027</div>
+        <div class="tl-date">Jan 11&ndash;15, 2027</div>
         <span class="tl-tag">FLEET BURN-IN</span>
-        <div class="tl-sum">3–5 day live-fleet dogfood crushing Day-1 operational sharp edges.</div>
+        <div class="tl-sum">3&ndash;5 day live-fleet dogfood crushing Day-1 operational sharp edges.</div>
       </div>
-      <div class="tl-card moat" data-v="v120">
+      <div class="tl-card moat" data-v="v120" role="button" tabindex="0">
         <div class="tl-ver">v1.2.0</div>
-        <div class="tl-date">Late Jan – Early Feb</div>
+        <div class="tl-date">Late Jan &ndash; Early Feb</div>
         <span class="tl-tag">SPEED-FIRST MOAT</span>
-        <div class="tl-sum">5-table L0 DB, 0.51 µs memfd, 100 ns SDK cache, 3-class commit_barrier.</div>
+        <div class="tl-sum">5-table L0 DB, 0.51 &micro;s memfd, 100 ns SDK cache, Dual-Proof commit_barrier.</div>
       </div>
-      <div class="tl-card rt" data-v="v124">
-        <div class="tl-ver">v1.2.1–v1.2.4</div>
-        <div class="tl-date">Mar 10–22, 2027</div>
+      <div class="tl-card rt" data-v="v124" role="button" tabindex="0">
+        <div class="tl-ver">v1.2.1&ndash;v1.2.4</div>
+        <div class="tl-date">Mar 10&ndash;22, 2027</div>
         <span class="tl-tag">30-DAY DIAMOND RT</span>
         <div class="tl-sum">Non-compressible 30-day Two-Pillar Red Team + DB tenant isolation.</div>
       </div>
-      <div class="tl-card hyper" data-v="v130">
+      <div class="tl-card hyper" data-v="v130" role="button" tabindex="0">
         <div class="tl-ver">v1.3.0</div>
         <div class="tl-date">Apr 2027</div>
         <span class="tl-tag">HYPERSCALE #17</span>
-        <div class="tl-sum">20M–60M in-RAM HNSW Tier-C (200 µs–2 ms) · 100% end state.</div>
+        <div class="tl-sum">20M&ndash;60M in-RAM HNSW Tier-C (200 &micro;s&ndash;2 ms) &middot; 100% end state.</div>
       </div>
     </div>
 
     <div class="tl-detail" id="tl-detail">
-      <h3>v1.0.5 — Patch 5 GA &amp; Wave-0 CI Velocity Unlock (Target: Dec 28, 2026)</h3>
+      <h3>v1.0.5 &mdash; Patch 5 GA &amp; Wave-0 CI Velocity Unlock (Target: Dec 28, 2026)</h3>
       <ul>
-        <li><b>Hardened Baseline:</b> Wave-1 P0 (<code>#10832</code>) and Wave-2 P1 (<code>#10849</code>, 90.13% global / 180/180 per-module, 0 CodeQL alerts) merged; Wave-3 (<code>#10852</code>) closing into 15-droplet 3-continent DO V&amp;V + mandatory ≥24h live soak.</li>
-        <li><b>CI Velocity Multiplier During Soak:</b> Wave-0 CI Speedup (<code>#10833</code> + <code>#10845</code>) already built and verified locally — cuts full PR CI from ~120 min down to ~25–35 min plus a 90-second local <code>preflight-fast.sh</code>.</li>
-        <li><b>Non-Negotiable Invariant:</b> ≥90.00% coverage floor, 43/43 fail-closed gates, 100% SSH-signed commits, zero <code>/tmp</code> usage.</li>
+        <li><b>Hardened Baseline:</b> Wave-1 P0 (<code>#10832</code>) and Wave-2 P1 (<code>#10849</code>, 90.13% global / 180/180 per-module, 0 CodeQL alerts) merged; Wave-3 (<code>#10852</code>) closing into 15-droplet 3-continent DO V&amp;V + mandatory &ge;24h live soak.</li>
+        <li><b>CI Velocity Multiplier During Soak:</b> Wave-0 CI Speedup (<code>#10833</code> + <code>#10845</code>) already built and verified locally &mdash; cuts full PR CI from ~120 min down to ~25&ndash;35 min plus a 90-second local <code>preflight-fast.sh</code>.</li>
+        <li><b>Non-Negotiable Invariant:</b> &ge;90.00% coverage floor, 43/43 fail-closed gates, 100% SSH-signed commits, zero <code>/tmp</code> usage.</li>
       </ul>
     </div>
   </section>
@@ -1250,8 +1261,8 @@
   <section id="locks" class="panel">
     <div class="panel-head">
       <div>
-        <span class="sec-tag">Engineering Discipline · Verified by 9-Voter 3×3 Adversarial Review</span>
-        <h2>The 6 Ratified Option B Specification Locks</h2>
+        <span class="sec-tag">Engineering Discipline &middot; Verified by 9-Voter 3&times;3 Adversarial Review</span>
+        <h2>The 6 Ratified Option B <span class="a">Specification Locks</span></h2>
         <p class="panel-sub">
           Every physics boundary, safety invariant, and enterprise compliance gate was stress-tested across 9 independent adversarial lenses before ratification on Dec 26, 2026.
         </p>
@@ -1260,52 +1271,109 @@
 
     <div class="locks-grid">
       <div class="lock-card">
-        <div class="lhead">LOCK #1 · RING-1 TRANSPORT</div>
-        <h3>Safe UDS Default + Isolated Sub-µs Fast Path</h3>
-        <p>Core workspace stays <b>100% <code>#![forbid(unsafe_code)]</code></b> with pure UDS default (<code>8.5 µs</code> p50). Sub-µs path ships in <code>v1.2.0</code> via zero-<code>unsafe</code> SDK read-only epoch cache (<code>100 ns–1 µs</code>) plus an optional isolated <code>&lt;300 LOC</code> <code>ai-memory-shm-ring</code> crate (<code>memfd</code> SPSC, <code>0.51 µs</code> p50, <code>F_SEAL_SHRINK</code>, <code>Miri</code> + <code>Loom</code>).</p>
+        <div class="lhead">LOCK #1 &middot; RING-1 TRANSPORT</div>
+        <h3>Safe UDS Default + Isolated Sub-&micro;s Fast Path</h3>
+        <p>Core workspace stays <b>100% <code>#![forbid(unsafe_code)]</code></b> with pure UDS default (<code>8.5 &micro;s</code> p50). Sub-&micro;s path ships in <code>v1.2.0</code> via zero-<code>unsafe</code> SDK read-only epoch cache (<code>100 ns&ndash;1 &micro;s</code>) plus an optional isolated <code>&lt;300 LOC</code> <code>ai-memory-shm-ring</code> crate (<code>memfd</code> SPSC, <code>0.51 &micro;s</code> p50, <code>F_SEAL_SHRINK</code>, <code>Miri</code> + <code>Loom</code>).</p>
       </div>
       <div class="lock-card">
-        <div class="lhead">LOCK #2 · ISOLATION &amp; µs BRAKING</div>
+        <div class="lhead">LOCK #2 &middot; ISOLATION &amp; &micro;s BRAKING</div>
         <h3>Hardware Enclaves for Regulated Enterprise</h3>
         <p>Regulated <code>enterprise-fed</code> Plane-2 mandates hardware-enforced <b>MicroVM / SEV-SNP / TDX / <code>vsock</code></b> (zero UID downgrade theater). OS UID <code>0600</code> is scoped strictly to Tier-1/workstation/macOS/CI parity. Microsecond braking runs inside <code>L0</code> via lock-free per-tenant credit buckets and <code>EpochWatermark</code>.</p>
       </div>
       <div class="lock-card">
-        <div class="lhead">LOCK #3 · HONEST 3-TIER RECALL</div>
+        <div class="lhead">LOCK #3 &middot; HONEST 3-TIER RECALL</div>
         <h3>DDR5-Valid Working Set + Tier-C Upgrade</h3>
-        <p>Tier A: <code>100 ns–1 µs</code> pinned rules/KV/edges. Tier B: <code>10–50 µs</code> SIMD strictly over <b><code>≤2,048</code> quantized rows (<code>≤3.1 MB</code>)</b> — physically honest inside DDR5 <code>100 GB/s</code>. Tier C (<code>20M–60M</code> ANN): PG 19 <code>pgvector</code> (<code>2–15 ms</code>) in <code>v1.2.0</code>, upgrading to <b><code>200 µs–2 ms</code> in-RAM HNSW in <code>v1.3.0</code></b>.</p>
+        <p>Tier A: <code>100 ns&ndash;1 &micro;s</code> pinned rules/KV/edges. Tier B: <code>10&ndash;50 &micro;s</code> SIMD strictly over <b><code>&le;2,048</code> quantized rows (<code>&le;3.1 MB</code>)</b> &mdash; physically honest inside DDR5 <code>100 GB/s</code>. Tier C (<code>20M&ndash;60M</code> ANN): PG 19 <code>pgvector</code> (<code>2&ndash;15 ms</code>) in <code>v1.2.0</code>, upgrading to <b><code>200 &micro;s&ndash;2 ms</code> in-RAM HNSW in <code>v1.3.0</code></b>.</p>
       </div>
       <div class="lock-card">
-        <div class="lhead">LOCK #4 · LITTLE'S LAW BACKPRESSURE</div>
+        <div class="lhead">LOCK #4 &middot; LITTLE'S LAW BACKPRESSURE</div>
         <h3>Burst-Honest Fail-Closed Default</h3>
-        <p>Zero thought-loop stall holds strictly inside burst capacity <code>C / (λ − μ)</code>. Beyond sustained <code>L1</code> drain (<code>100k–500k ops/s</code>), <b><code>ThrottleFailClosed</code></b> is mandatory for writes, audit, and governance with per-tenant credit isolation; explicit non-silent opt-in shedding is restricted to non-critical telemetry.</p>
+        <p>Zero thought-loop stall holds strictly inside burst capacity <code>C / (&lambda; &minus; &mu;)</code>. Beyond sustained <code>L1</code> drain (<code>100k&ndash;500k ops/s</code>), <b><code>ThrottleFailClosed</code></b> is mandatory for writes, audit, and governance with per-tenant credit isolation; explicit non-silent opt-in shedding is restricted to non-critical telemetry.</p>
       </div>
       <div class="lock-card">
-        <div class="lhead">LOCK #5 · 3-CLASS commit_barrier</div>
-        <h3>Policy-Pinned PQC &amp; Light-Speed Finality</h3>
-        <p><b>Class 1 LocalWal</b> (<code>1–5 ms</code>, ML-DSA-65), <b>Class 2 SameDcWitness</b> (<code>2–15 ms</code>, ML-DSA-65), and <b>Class 3 GeoWitness</b> (<code>60–150 ms</code>, dedicated off-pool <code>SLH-DSA-128f</code> <code>16 ms</code> default / <code>128s</code> opt-in + WAN RTT). Minimum barrier class is cryptographically policy-pinned against downgrade.</p>
+        <div class="lhead">LOCK #5 &middot; DUAL-PROOF 3-CLASS commit_barrier</div>
+        <h3>Independent Judge, Pre-Signed Policy Roots &amp; PQC Finality</h3>
+        <p>Every irreversible external action requires Dual-Proof authorization from an <b>independent machine-authority Judge</b> plus <b>pre-signed policy roots</b> across <b>Class 1 LocalWal</b> (<code>1&ndash;5 ms</code>, ML-DSA-65), <b>Class 2 SameDcWitness</b> (<code>2&ndash;15 ms</code>, ML-DSA-65), and <b>Class 3 GeoWitness</b> (<code>60&ndash;150 ms</code>, off-pool <code>SLH-DSA-128f</code> <code>16 ms</code> default / <code>128s</code> opt-in + WAN RTT). Minimum class is cryptographically policy-pinned against downgrade.</p>
       </div>
       <div class="lock-card">
-        <div class="lhead">LOCK #6 · PARITY, TENANT ISOLATION &amp; SCHEDULE</div>
+        <div class="lhead">LOCK #6 &middot; PARITY, TENANT ISOLATION &amp; SCHEDULE</div>
         <h3>Zero 501s, DB Isolation &amp; Full 30-Day RT</h3>
-        <p><code>#2803</code> (0 HTTP <code>501</code>s) is hard-gated for <code>v1.2.0</code>. <code>v1.2.4</code> gates on <b>Apache AGE 1.7 <code>FORCE RLS</code> fail-closed verification OR mandatory physical per-tenant PG DB/Role isolation</b>. Zero cuts to <code>v1.1.0</code>, hard Jan 2 Go/No-Go, non-compressible 30-day Red Team (Mar 10–22, 2027), <code>v1.3.0</code> in Apr 2027.</p>
+        <p><code>#2803</code> (0 HTTP <code>501</code>s) is hard-gated for <code>v1.2.0</code>. <code>v1.2.4</code> gates on <b>Apache AGE 1.7 <code>FORCE RLS</code> fail-closed verification OR mandatory physical per-tenant PG DB/Role isolation</b>. Zero cuts to <code>v1.1.0</code>, hard Jan 2 Go/No-Go, non-compressible 30-day Red Team (Mar 10&ndash;22, 2027), <code>v1.3.0</code> in Apr 2027.</p>
       </div>
     </div>
   </section>
 
-  <footer>
-    <div>Copyright &copy; 2026 AlphaOne LLC &middot; Apache License 2.0 &middot; Ratified Option B Blueprint (Dec 26, 2026)</div>
-    <div>
-      <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10851">Strategy C (#10851)</a> &middot;
-      <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10848">A2A Physics (#10848)</a> &middot;
-      <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10847">30d Red Team (#10847)</a> &middot;
-      <a href="./index.html">ai-memory Docs Home</a>
-    </div>
-  </footer>
 </main>
+
+<div class="footbar wrap">
+  <span>ai-memory &middot; Open Source &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">Apache License 2.0</a> &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp">github.com/alphaonedev/ai-memory-mcp</a></span>
+  <span><a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10851">Strategy C (#10851)</a> &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10848">A2A Physics (#10848)</a> &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10847">30d Red Team (#10847)</a> &middot; <a href="./index.html">Docs Home</a></span>
+</div>
+
+<footer class="am-legal legal"><div class="am-legal-in">
+  <div class="am-legal-head">
+    <span class="am-legal-title">Legal &amp; Disclosures</span>
+    <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+  </div>
+  <div class="am-legal-grid">
+    <div class="am-legal-col">
+      <h5>1. Copyright, Open-Source License &amp; "AS IS" Disclaimer (Apache-2.0 &sect;7)</h5>
+      <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed to in writing, the software, documentation, configuration examples, and this site are provided on an "AS IS" and "AS AVAILABLE" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory &mdash; including without limitation any implied warranties of merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement &mdash; to the fullest extent permitted by applicable law. Governing terms are the <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a> files in the repository.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>2. Limitation of Liability, Data Loss/Destruction, Lawful Use &amp; Indemnification (Apache-2.0 &sect;&sect;8&ndash;9)</h5>
+      <p>To the maximum extent permitted by applicable law, in no event and under no legal theory (whether in tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages &mdash; including without limitation loss of profits, income, business, goodwill, business interruption, system failure, security breach, or any <strong>data loss, data corruption, data erasure, or data destruction</strong> &mdash; arising out of or relating to the use, inability to use, or reliance on the software, automated AI agent actions, or documentation, even if advised of the possibility of such damages. By downloading, deploying, or using ai-memory, you assume <strong>sole and full responsibility</strong> for testing, validating, securing, backing up, operating, and ensuring the strictly <strong>lawful use</strong> of every deployment in compliance with all applicable laws and regulations, and &mdash; to the fullest extent permitted by applicable law &mdash; you agree to <strong>indemnify, defend, and hold harmless</strong> AlphaOne LLC, its officers, affiliates, contributors, and maintainers from and against any claims, damages, liabilities, losses, and expenses arising out of your use, misuse, deployment, data loss or destruction, or violation of applicable law.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>3. Security, Cryptography, Self-Assessment &amp; Operator Compliance</h5>
+      <p>No software or security control is impenetrable or immune from vulnerabilities, compromise, misconfiguration, or misuse. Security and cryptographic controls (including encryption at rest, encryption in transit, attestation, quarantine, and active-defense modes) operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator. Any security assessments, test results, benchmarks, capacity/sizing figures, or control mappings published on this site are self-assessed engineering measurements on specific test environments &mdash; not an independent third-party audit, government or industry accreditation, or legal compliance guarantee. Operators are solely responsible for independent security review, cryptographic key management, backup/recovery, export-control compliance (including EAR/ITAR where applicable), and regulatory compliance (including GDPR, HIPAA, PCI-DSS, NIST, and AI governance laws) in their jurisdiction.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>4. No Endorsement &middot; No Affiliation &middot; Standards &amp; Public-Sector References</h5>
+      <p>References to standards, government agencies, frameworks, enterprises, or public-sector use (including NSA hardening guidance, NIST, CIS, or Fortune 500, federal, state, county, or municipal environments) describe engineering design goals, conformance targets, or test baselines only. They do not constitute and must not be construed as certification, accreditation, authorization, endorsement, sponsorship, affiliation, or an existing customer relationship, unless separately confirmed in a signed writing and independently verifiable.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>5. No Professional Advice &middot; No Offer &middot; Commercial Separation</h5>
+      <p>All materials on this site are provided for general informational and technical documentation purposes only and do not constitute legal, regulatory, cybersecurity, tax, accounting, financial, or investment advice, nor an offer to sell or a solicitation of an offer to buy any product, service, or security. Any commercial support, enterprise agreements, or separate commercial offerings (including AgenticMem) are governed solely by definitive written agreements and are not part of, or granted under, the open-source Apache-2.0 license.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>6. Forward-Looking Statements &amp; Third-Party Names</h5>
+      <p>Statements regarding roadmaps, planned capabilities, performance targets, or release timing are forward-looking estimates based on current expectations, subject to risks, uncertainties, and change without notice, and are not binding commitments, promises, or guarantees of delivery. All third-party product names, trademarks, service marks, logos, and brands (including PostgreSQL, Apache, Apache AGE, SQLite, Rust, Linux, and others) are the property of their respective owners and are used solely for identification; no endorsement or affiliation is implied.</p>
+    </div>
+  </div>
+  <div class="am-legal-foot">
+    <span><b>AlphaOne LLC</b> &middot; &copy; 2026. All rights reserved.</span>
+    <span class="am-legal-links">
+      <b>ai-memory &middot; Open Source &middot; Apache License 2.0</b>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/SECURITY.md">SECURITY.md</a>
+    </span>
+  </div>
+</div>
+<p class="age-provenance"><strong>Certified data-tier provenance:</strong> Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).</p>
+</footer>
+
+<button class="themetog" id="themetog" type="button" aria-label="Toggle color theme">&#x25D0; theme</button>
 
 <script>
 (function () {
   "use strict";
+
+  /* 0. SHARED SITE THEME TOGGLE (aim-site-theme) */
+  var tt = document.getElementById("themetog");
+  try {
+    var savedTheme = localStorage.getItem("aim-site-theme");
+    if (savedTheme) document.documentElement.setAttribute("data-theme", savedTheme);
+  } catch (e) {}
+  if (tt) {
+    tt.addEventListener("click", function () {
+      var cur = document.documentElement.getAttribute("data-theme");
+      var next = cur === "dark" ? "light" : cur === "light" ? "dark" : (matchMedia("(prefers-color-scheme:dark)").matches ? "light" : "dark");
+      document.documentElement.setAttribute("data-theme", next);
+      try { localStorage.setItem("aim-site-theme", next); } catch (e) {}
+    });
+  }
 
   /* 1. BRIDGE DIAGRAM MODE SWITCHER */
   const bridgeModes = {
@@ -1315,12 +1383,12 @@
       dur: "EphemeralRam → WalCommitted",
       safe: "Core 0 unsafe · Isolated <300 LOC memfd",
       ringTxt: "4. DirtyStageRing (Fill: 18% · Burst OK)",
-      ringFill: "rgba(16,185,129,0.14)", ringStroke: "rgba(16,185,129,0.5)",
+      ringFill: "var(--vital-soft)", ringStroke: "var(--vital)", ringInk: "var(--vital-ink)",
       transTitle: "ACTIVE TRANSPORT: Isolated ai-memory-shm-ring (memfd SPSC · 0.51 µs p50 / 0.72 µs p99)",
       sub1: "• F_SEAL_SHRINK + Miri + Loom audited · Core workspace stays 100% #![forbid(unsafe_code)]",
       sub2: "• Burst Envelope: 2M–10M+ ops/s into L0 ring · Sustained L1 drain: 100k–500k ops/s · Default: ThrottleFailClosed",
-      outLbl: "0.51µs", outCls: "flow-fast", outCol: "#22d3ee",
-      barCls: "flow-slow", barCol: "#f59e0b",
+      outLbl: "0.51µs", outCls: "flow-fast", outCol: "var(--accent)", outArr: "url(#arr-accent)",
+      barCls: "flow-slow", barCol: "var(--accent-deep)", barArr: "url(#arr-accent)",
       noteCls: "callout",
       note: "<b>0.51 µs memfd Burst Mode (Option B Fast Path):</b> Plane-1 streams compact <code>symbolic_v1</code> writes into the isolated <code>&lt;300 LOC</code> <code>ai-memory-shm-ring</code> (<code>memfd</code> SPSC, zero <code>/dev/shm</code>, <code>F_SEAL_SHRINK</code>) while reading pinned rules from the zero-<code>unsafe</code> SDK epoch cache in <code>100 ns–1 µs</code>. Thought loops never stall inside the Little's Law burst envelope <code>C / (λ − μ)</code>."
     },
@@ -1330,13 +1398,13 @@
       dur: "EphemeralRam → WalCommitted",
       safe: "100% #![forbid(unsafe_code)] End-to-End",
       ringTxt: "4. DirtyStageRing (Fill: 12% · Safe UDS)",
-      ringFill: "rgba(34,211,238,0.13)", ringStroke: "rgba(34,211,238,0.5)",
+      ringFill: "var(--dg-teal-soft)", ringStroke: "var(--teal)", ringInk: "var(--teal-ink)",
       transTitle: "ACTIVE TRANSPORT: Pure Unix Domain Socket Default (8.5 µs p50 / 16.8 µs p99 · Zero unsafe)",
       sub1: "• Kernel-mediated copy semantics · Eliminates shared-memory TOCTOU & busy-poll CPU burn",
       sub2: "• Still 5,000×–35,000× faster than 50–300 ms Python/HTTP competitors · 1.6M–64M tok/s durable thought loop",
-      outLbl: "8.5µs", outCls: "flow-med", outCol: "#10b981",
-      barCls: "flow-slow", barCol: "#f59e0b",
-      noteCls: "callout emerald",
+      outLbl: "8.5µs", outCls: "flow-med", outCol: "var(--vital)", outArr: "url(#arr-vital)",
+      barCls: "flow-slow", barCol: "var(--accent-deep)", barArr: "url(#arr-accent)",
+      noteCls: "callout vital",
       note: "<b>8.5 µs Pure-Safe UDS Default:</b> Zero <code>unsafe</code> code anywhere in the transport or core store. Already <code>10,000×</code> faster than cloud memory APIs while delivering identical <code>1.6M–64M tok/s</code> sustained durable throughput over Linux, macOS, and MicroVM <code>vsock</code>."
     },
     flood: {
@@ -1345,29 +1413,29 @@
       dur: "Dirty Rows Protected · Zero OOM",
       safe: "Per-Tenant Credit Isolation + T5 Guard",
       ringTxt: "4. DirtyStageRing (Fill: 96% · THROTTLED)",
-      ringFill: "rgba(244,63,94,0.22)", ringStroke: "#f43f5e",
+      ringFill: "var(--dg-bad-soft)", ringStroke: "var(--critical)", ringInk: "var(--dg-bad-ink)",
       transTitle: "THREAT T5 VELOCITY FLOOD: Little's Law Ceiling Reached → Mandatory ThrottleFailClosed",
       sub1: "• MemoryWrite / Audit / Governance NEVER silently dropped · Pinned #10837 rules NEVER evicted",
       sub2: "• Per-tenant credit buckets prevent noisy neighbors from DoSing peers; optional audited shed for telemetry ONLY",
-      outLbl: "BRAKE", outCls: "flow-stopped", outCol: "#f43f5e",
-      barCls: "flow-stopped", barCol: "#f43f5e",
-      noteCls: "callout rose",
+      outLbl: "BRAKE", outCls: "flow-stopped", outCol: "var(--critical)", outArr: "url(#arr-critical)",
+      barCls: "flow-stopped", barCol: "var(--critical)", barArr: "url(#arr-critical)",
+      noteCls: "callout critical",
       note: "<b>T5 Velocity Flood Defense (Little's Law Honesty):</b> When sustained writes exceed L1 drain (<code>100k–500k ops/s</code>) past burst capacity <code>C/(λ−μ)</code>, <code>L0</code> engages deterministic <b><code>ThrottleFailClosed</code></b> braking and refuses new <code>commit_barrier</code> receipts until L1 drains — guaranteeing zero OOM and zero silent audit loss."
     },
     barrier: {
       lat: "1–5ms / 2–15ms / 60–150ms",
       rate: "Causal Drain + Off-Pool PQC Sign",
-      dur: "WitnessAnchored Receipt Minted",
-      safe: "Policy-Pinned Class (Anti-Downgrade)",
+      dur: "Dual-Proof Receipt Minted",
+      safe: "Independent Judge + Pre-Signed Policy Root",
       ringTxt: "4. DirtyStageRing (Flushing to L1 WAL)",
-      ringFill: "rgba(245,158,11,0.18)", ringStroke: "#f59e0b",
-      transTitle: "IRREVERSIBLE ACTION GATE: Policy-Pinned 3-Class commit_barrier() Executing",
-      sub1: "• Class 1 LocalWal (1–5ms ML-DSA-65) · Class 2 SameDcWitness (2–15ms) · Class 3 GeoWitness (60–150ms SLH-DSA-128f)",
+      ringFill: "var(--dg-accent-soft)", ringStroke: "var(--accent)", ringInk: "var(--accent-ink)",
+      transTitle: "IRREVERSIBLE ACTION GATE: Dual-Proof 3-Class commit_barrier() Executing",
+      sub1: "• Independent machine-authority Judge + pre-signed policy roots required across Class 1/2/3 barriers",
       sub2: "• Off-pool signing threads + pre-auth rate caps prevent 320ms SLH-DSA-128s from starving PG pools",
-      outLbl: "BARRIER", outCls: "flow-med", outCol: "#f59e0b",
-      barCls: "flow-fast", barCol: "#f59e0b",
-      noteCls: "callout amber",
-      note: "<b>Non-Neural Actuation Gate (<code>commit_barrier</code>):</b> Fast local thoughts never block, but irreversible actions (funds, infra, hardware, policy) refuse <code>EphemeralRam</code> alone — forcing causal L1 flush + Merkle-PQC signature + Plane-3 witness ack before the external gateway unlocks execution."
+      outLbl: "BARRIER", outCls: "flow-med", outCol: "var(--teal)", outArr: "url(#arr-teal)",
+      barCls: "flow-fast", barCol: "var(--teal)", barArr: "url(#arr-teal)",
+      noteCls: "callout teal",
+      note: "<b>Dual-Proof Non-Neural Actuation Gate (<code>commit_barrier</code>):</b> Fast local thoughts never block, but irreversible actions (funds, infra, hardware, policy) refuse <code>EphemeralRam</code> alone — forcing causal L1 flush, Merkle-PQC signature, independent machine-authority Judge approval, and pre-signed policy-root verification before external actuation unlocks."
     },
     crash: {
       lat: "Deterministic L1 Hydration",
@@ -1375,13 +1443,13 @@
       dur: "WalCommitted 100% Intact",
       safe: "#10842 4-Way Continuity Verified",
       ringTxt: "4. DirtyStageRing (SIGKILL Lost · Honest)",
-      ringFill: "rgba(167,139,250,0.18)", ringStroke: "#a78bfa",
+      ringFill: "var(--dg-slate-soft)", ringStroke: "var(--slate)", ringInk: "var(--slate)",
       transTitle: "SIGKILL / POWER-LOSS CRASH HONESTY: EphemeralRam Absent, WalCommitted 100% Verified",
       sub1: "• Un-drained EphemeralRam rows are honestly absent on restart (never falsely claimed as durable)",
       sub2: "• L0 deterministically re-hydrates #10837 pinned rules & hot working set from L1 before accepting traffic",
-      outLbl: "RECOVER", outCls: "flow-stopped", outCol: "#a78bfa",
-      barCls: "flow-med", barCol: "#10b981",
-      noteCls: "callout violet",
+      outLbl: "RECOVER", outCls: "flow-stopped", outCol: "var(--slate)", outArr: "url(#arr-slate)",
+      barCls: "flow-med", barCol: "var(--vital)", barArr: "url(#arr-vital)",
+      noteCls: "callout slate",
       note: "<b>Crash &amp; Power-Loss Honesty:</b> Because every record carries explicit <code>DurabilityState</code> provenance, a mid-burst <code>SIGKILL</code> never corrupts L1 SQLite/PG or fakes finality. Every <code>WalCommitted</code> and <code>WitnessAnchored</code> row survives intact and passes <code>#10842</code> 4-way continuity + <code>audit decode</code>."
     }
   };
@@ -1396,26 +1464,34 @@
       document.getElementById("bm-rate").textContent = m.rate;
       document.getElementById("bm-dur").textContent = m.dur;
       document.getElementById("bm-safe").textContent = m.safe;
-      document.getElementById("b-ring-txt").textContent = m.ringTxt;
-      document.getElementById("b-ring-box").setAttribute("fill", m.ringFill);
-      document.getElementById("b-ring-box").setAttribute("stroke", m.ringStroke);
+      const rTxt = document.getElementById("b-ring-txt");
+      rTxt.textContent = m.ringTxt;
+      rTxt.setAttribute("fill", m.ringInk);
+      const rBox = document.getElementById("b-ring-box");
+      rBox.setAttribute("fill", m.ringFill);
+      rBox.setAttribute("stroke", m.ringStroke);
       document.getElementById("b-trans-title").textContent = m.transTitle;
       document.getElementById("b-trans-sub1").textContent = m.sub1;
       document.getElementById("b-trans-sub2").textContent = m.sub2;
       const po = document.getElementById("p-out");
-      po.setAttribute("class", m.outCls); po.setAttribute("stroke", m.outCol);
+      po.setAttribute("class", m.outCls);
+      po.setAttribute("stroke", m.outCol);
+      po.setAttribute("marker-end", m.outArr);
       document.getElementById("lbl-out").textContent = m.outLbl;
       const pb = document.getElementById("p-bar1");
-      pb.setAttribute("class", m.barCls); pb.setAttribute("stroke", m.barCol);
+      pb.setAttribute("class", m.barCls);
+      pb.setAttribute("stroke", m.barCol);
+      pb.setAttribute("marker-end", m.barArr);
       const note = document.getElementById("bm-note");
-      note.className = m.noteCls; note.innerHTML = m.note;
+      note.className = m.noteCls;
+      note.innerHTML = m.note;
     });
   });
 
   /* 2. L0 5-TABLE TRACE SIMULATOR */
   const l0Modes = {
     rule: {
-      hi: ["t1", "t5"], traces: ["tr-1"], cls: "callout emerald",
+      hi: ["t1", "t5"], traces: ["tr-1"], cls: "callout vital",
       note: "<b>Pinned Rule Read (&lt;100 ns server-internal / 100 ns–1 µs SDK epoch cache):</b> Checks <code>EpochWatermark</code> (<code>&lt;10 ns</code> Acquire load) then reads an immutable <code>Arc&lt;[PinnedRule]&gt;</code> from <code>PinnedRulesTable</code> with zero locks and zero heap allocation."
     },
     simd: {
@@ -1423,15 +1499,15 @@
       note: "<b>Hot Working-Set SIMD Recall (10–50 µs):</b> Scans strictly <b><code>≤2,048</code> quantized rows (<code>≤3.1 MB</code>)</b> in <code>HotMemoriesTable</code> — physically valid inside DDR5 <code>100 GB/s</code> — then resolves active supersessions and sticky taint via <code>ActiveEdgesTable</code> in <code>&lt;1 µs</code>."
     },
     stage: {
-      hi: ["t4", "t5"], traces: ["tr-4"], cls: "callout violet",
+      hi: ["t4", "t5"], traces: ["tr-4"], cls: "callout teal",
       note: "<b>Async Write Stage (0.51 µs memfd / 8.5 µs UDS):</b> Checks per-tenant credits in <code>EpochWatermark</code>, appends <code>L0Mutation</code> tagged <code>DurabilityState::EphemeralRam</code> to <code>DirtyStageRing</code>, and returns immediately while the background Merkle-PQC worker drains to L1 at <code>100k–500k ops/s</code>."
     },
     revoke: {
-      hi: ["t5", "t1"], traces: ["tr-5"], cls: "callout amber",
+      hi: ["t5", "t1"], traces: ["tr-5"], cls: "callout slate",
       note: "<b>Atomic Epoch Revocation Flip (&lt;10 µs visibility):</b> When an operator updates or revokes a directive (<code>#10837</code>) or flags sticky taint (<code>#10838</code>), L1 bumps <code>current_policy_epoch</code> and swaps <code>PinnedRulesTable</code> atomically before ACK — zero stale revoked-rule window."
     },
     ann60m: {
-      hi: ["t-cold", "t2"], traces: ["tr-2", "tr-6"], cls: "callout rose",
+      hi: ["t-cold", "t2"], traces: ["tr-2", "tr-6"], cls: "callout critical",
       note: "<b>Deep 20M–60M Historical ANN Recall (Option B Tier-C Upgrade):</b> Never brute-forced in L0. In <b><code>v1.2.0–v1.2.4</code> (Mar 2027)</b>, deep 60M-row queries fall through transparently to RAM-cached PostgreSQL 19 <code>pgvector</code> (<b><code>2–15 ms</code></b>). In <b><code>v1.3.0</code> (Apr 2027, Milestone #17)</b>, the bounded 20M–60M in-RAM HNSW engine snaps in at <b><code>200 µs–2 ms</code></b>."
     }
   };
@@ -1455,7 +1531,8 @@
         el.setAttribute("class", on ? "flow-fast" : "");
       });
       const n = document.getElementById("l0-note");
-      n.className = m.cls; n.innerHTML = m.note;
+      n.className = m.cls;
+      n.innerHTML = m.note;
     });
   });
 
@@ -1496,15 +1573,15 @@
   const ringModes = {
     c1: {
       active: "rc-1", ln: "ln-r1", cls: "callout",
-      note: "<b>Class 1 — LocalWal (<code>1–5 ms</code>, ML-DSA-65 <code>0.96 ms</code>):</b> Air-gapped SCIFs, sovereign workstations, and tactical edge units. Commits to local SQLite/PG WAL + BLAKE3 Merkle root; policy-pinned so high-tier regulated actions cannot silently downgrade to Class 1."
+      note: "<b>Class 1 — LocalWal (<code>1–5 ms</code>, ML-DSA-65 <code>0.96 ms</code>):</b> Air-gapped SCIFs, sovereign workstations, and tactical edge units. Commits to local SQLite/PG WAL + BLAKE3 Merkle root and validates pre-signed policy roots; policy-pinned so high-tier regulated actions cannot silently downgrade to Class 1."
     },
     c2: {
-      active: "rc-2", ln: "ln-r2", cls: "callout violet",
-      note: "<b>Class 2 — SameDcWitness (<code>2–15 ms</code>, ML-DSA-65 <code>0.96 ms</code>):</b> Routine datacenter enterprise quorum across Ring 2's 100/400 GbE rack backplane (`1–10 m`, `10–100 ns` optical transit) with DB-layer multi-tenant isolation."
+      active: "rc-2", ln: "ln-r2", cls: "callout teal",
+      note: "<b>Class 2 — SameDcWitness (<code>2–15 ms</code>, ML-DSA-65 <code>0.96 ms</code>):</b> Routine datacenter enterprise quorum across Ring 2's 100/400 GbE rack backplane (<code>1–10 m</code>, <code>10–100 ns</code> optical transit) with DB-layer multi-tenant isolation and independent machine-authority Judge verification."
     },
     c3: {
-      active: "rc-3", ln: "ln-r3", cls: "callout amber",
-      note: "<b>Class 3 — GeoWitness + FIPS 205 SLH-DSA (<code>~60–150 ms</code>):</b> Irreversible root, policy, funds, and custody actions wait for a Ring-3 cross-continent witness quorum (`~50 ms` speed-of-light RTT over 5,000 km) + dedicated off-pool <b><code>SLH-DSA-128f</code> (<code>16 ms</code> default; <code>128s</code> <code>320 ms</code> opt-in)</b> signing before external actuation fires."
+      active: "rc-3", ln: "ln-r3", cls: "callout slate",
+      note: "<b>Class 3 — GeoWitness + FIPS 205 SLH-DSA (<code>~60–150 ms</code>):</b> Irreversible root, policy, funds, and custody actions wait for a Ring-3 independent machine-authority Judge quorum (<code>~50 ms</code> speed-of-light RTT over 5,000 km) + pre-signed policy root verification + dedicated off-pool <b><code>SLH-DSA-128f</code> (<code>16 ms</code> default; <code>128s</code> <code>320 ms</code> opt-in)</b> signing before external actuation fires."
     }
   };
   const rBtns = document.querySelectorAll("#ring-controls .btn");
@@ -1514,17 +1591,18 @@
       btn.classList.add("active");
       const m = ringModes[btn.dataset.cls];
       ["rc-1", "rc-2", "rc-3"].forEach(id => {
-        document.getElementById(id).style.opacity = id === m.active ? "1" : "0.45";
+        document.getElementById(id).style.opacity = id === m.active ? "1" : "0.48";
         document.getElementById(id).classList.toggle("node-highlight", id === m.active);
       });
       ["ln-r1", "ln-r2", "ln-r3"].forEach(id => {
         const el = document.getElementById(id);
         const on = id === m.ln;
-        el.setAttribute("opacity", on ? "1" : "0.2");
+        el.setAttribute("opacity", on ? "1" : "0.22");
         el.setAttribute("class", on ? "flow-fast" : "");
       });
       const rn = document.getElementById("ring-note");
-      rn.className = m.cls; rn.innerHTML = m.note;
+      rn.className = m.cls;
+      rn.innerHTML = m.note;
     });
   });
 
@@ -1545,34 +1623,49 @@
       const note = document.getElementById("hive-note");
 
       if (mode === "healthy") {
-        hubSub.textContent = "STATUS: COHERENT · EPOCH #4,812"; hubSub.setAttribute("fill", "#34d399");
-        hn3.setAttribute("stroke", "#10b981");
-        hn3st.textContent = "Clean · ExternalUntrusted"; hn3st.setAttribute("fill", "#34d399");
-        hl3.setAttribute("stroke", "#10b981"); hl3.setAttribute("class", "flow-fast");
+        hubSub.textContent = "STATUS: COHERENT · EPOCH #4,812";
+        hubSub.setAttribute("fill", "var(--vital-ink)");
+        hn3.setAttribute("stroke", "var(--vital)");
+        hn3st.textContent = "Clean · ExternalUntrusted";
+        hn3st.setAttribute("fill", "var(--vital-ink)");
+        hl3.setAttribute("stroke", "var(--vital)");
+        hl3.setAttribute("class", "flow-fast");
         shield.setAttribute("opacity", "0");
-        hn6st.textContent = "audit decode Ready"; hn6st.setAttribute("fill", "#c4b5fd");
-        hl6.setAttribute("stroke", "#a78bfa"); hl6.setAttribute("class", "flow-med");
-        note.className = "callout emerald";
+        hn6st.textContent = "audit decode Ready";
+        hn6st.setAttribute("fill", "var(--accent-ink)");
+        hl6.setAttribute("stroke", "var(--accent-deep)");
+        hl6.setAttribute("class", "flow-med");
+        note.className = "callout vital";
         note.innerHTML = "<b>Coherent Hive Operation:</b> All agents inside the modular 500–1,000-agent cluster share pinned operator rules and live peer corrections through <code>L0</code> at sub-microsecond to microsecond latency — zero drift, zero polling waste.";
       } else if (mode === "attack") {
-        hubSub.textContent = "ALERT: VIRAL RULE BLOCKED · EPOCH #4,813"; hubSub.setAttribute("fill", "#fda4af");
-        hn3.setAttribute("stroke", "#f43f5e");
-        hn3st.textContent = "TAINTED · Rogue Rule Refused!"; hn3st.setAttribute("fill", "#fda4af");
-        hl3.setAttribute("stroke", "#f43f5e"); hl3.setAttribute("class", "flow-stopped");
+        hubSub.textContent = "ALERT: VIRAL RULE BLOCKED · EPOCH #4,813";
+        hubSub.setAttribute("fill", "var(--dg-bad-ink)");
+        hn3.setAttribute("stroke", "var(--critical)");
+        hn3st.textContent = "TAINTED · Rogue Rule Refused!";
+        hn3st.setAttribute("fill", "var(--dg-bad-ink)");
+        hl3.setAttribute("stroke", "var(--critical)");
+        hl3.setAttribute("class", "flow-stopped");
         shield.setAttribute("opacity", "1");
-        hn6st.textContent = "Incident Receipt Logged"; hn6st.setAttribute("fill", "#fbbf24");
-        hl6.setAttribute("stroke", "#f59e0b"); hl6.setAttribute("class", "flow-fast");
-        note.className = "callout rose";
+        hn6st.textContent = "Incident Receipt Logged";
+        hn6st.setAttribute("fill", "var(--accent-ink)");
+        hl6.setAttribute("stroke", "var(--accent)");
+        hl6.setAttribute("class", "flow-fast");
+        note.className = "callout critical";
         note.innerHTML = "<b>Machine-Speed Containment (&lt;10 µs):</b> Prompt-injected <code>NHI-03</code> attempts to publish a non-human viral rule into shared cluster memory. <code>ai-memory</code> tags it <code>AuthorityOrigin::ExternalUntrusted</code> (<code>#10838</code>), blocks override of <code>#10837</code> pinned rules, trips <code>NHI-03</code>'s <code>L0</code> microsecond credit bucket, and advances <code>EpochWatermark</code> — protecting <code>NHI-01/02/04/05</code> before a single peer reads the poison.";
       } else {
-        hubSub.textContent = "QUARANTINED · CAUSAL DAG VERIFIED"; hubSub.setAttribute("fill", "#c4b5fd");
-        hn3.setAttribute("stroke", "#f59e0b");
-        hn3st.textContent = "Quarantined · Credits=0"; hn3st.setAttribute("fill", "#fbbf24");
-        hl3.setAttribute("stroke", "#f59e0b"); hl3.setAttribute("class", "flow-stopped");
+        hubSub.textContent = "QUARANTINED · CAUSAL DAG VERIFIED";
+        hubSub.setAttribute("fill", "var(--teal-ink)");
+        hn3.setAttribute("stroke", "var(--degraded)");
+        hn3st.textContent = "Quarantined · Credits=0";
+        hn3st.setAttribute("fill", "var(--accent-ink)");
+        hl3.setAttribute("stroke", "var(--degraded)");
+        hl3.setAttribute("class", "flow-stopped");
         shield.setAttribute("opacity", "1");
-        hn6st.textContent = "DAG Decoded · Merkle PASS"; hn6st.setAttribute("fill", "#34d399");
-        hl6.setAttribute("stroke", "#10b981"); hl6.setAttribute("class", "flow-fast");
-        note.className = "callout violet";
+        hn6st.textContent = "DAG Decoded · Merkle PASS";
+        hn6st.setAttribute("fill", "var(--vital-ink)");
+        hl6.setAttribute("stroke", "var(--vital)");
+        hl6.setAttribute("class", "flow-fast");
+        note.className = "callout teal";
         note.innerHTML = "<b>Deterministic Forensics (<code>ai-memory audit decode</code>):</b> Operators reconstruct the exact tampered packet, BLAKE3 Merkle inclusion proof, sticky taint lineage, and off-box Plane-3 witness receipt in human-readable JSON/Markdown — zero neural guesswork, zero unanchored opaque blobs (<code>T3</code>).";
       }
     });
@@ -1607,7 +1700,7 @@
       h: "v1.2.0 GA — Option B Speed-First Moat Release (Target: Late Jan – Early Feb 2027)",
       items: [
         "<b>Split-Architecture Bridge + 5-Table Custom-Schema Rust L0 DB:</b> <code>100% #![forbid(unsafe_code)]</code> core workspace; Pure UDS default (<code>8.5 µs</code>), zero-<code>unsafe</code> SDK epoch cache (<code>100 ns–1 µs</code>), isolated <code>&lt;300 LOC</code> <code>ai-memory-shm-ring</code> (<code>0.51 µs</code> <code>memfd</code>, <code>F_SEAL_SHRINK</code>, <code>Miri</code>+<code>Loom</code>), and DDR5-honest <code>≤2,048</code> quantized SIMD (<code>10–50 µs</code>).",
-        "<b>Governance &amp; Finality:</b> Mandatory MicroVM/SEV-SNP/TDX enclave for regulated <code>enterprise-fed</code> Plane-2, BLAKE3 Merkle-PQC batching, 3 policy-pinned <code>commit_barrier</code> classes (off-pool <code>SLH-DSA-128f</code>), dual-anchored <code>latent_*</code> codecs, and deterministic <code>ai-memory audit decode</code>.",
+        "<b>Governance &amp; Finality:</b> Mandatory MicroVM/SEV-SNP/TDX enclave for regulated <code>enterprise-fed</code> Plane-2, BLAKE3 Merkle-PQC batching, Dual-Proof 3-class <code>commit_barrier</code> (independent machine-authority Judge + pre-signed policy roots + off-pool <code>SLH-DSA-128f</code>), dual-anchored <code>latent_*</code> codecs, and deterministic <code>ai-memory audit decode</code>.",
         "<b>Reproducible Velocity × Trust Benchmark:</b> 1-command proof of <code>1M–10M+ tok/s</code> (1:1 burst), <code>32M–1.28B+ tok/s</code> (thought-loop burst), and <code>1.6M–64M tok/s</code> sustained durable throughput."
       ]
     },
@@ -1628,13 +1721,20 @@
     }
   };
   const tlCards = document.querySelectorAll("#tl-grid .tl-card");
+  function selectTlCard(card) {
+    tlCards.forEach(c => c.classList.remove("active"));
+    card.classList.add("active");
+    const d = tlData[card.dataset.v];
+    document.getElementById("tl-detail").innerHTML =
+      `<h3>${d.h}</h3><ul>${d.items.map(x => `<li>${x}</li>`).join("")}</ul>`;
+  }
   tlCards.forEach(card => {
-    card.addEventListener("click", () => {
-      tlCards.forEach(c => c.classList.remove("active"));
-      card.classList.add("active");
-      const d = tlData[card.dataset.v];
-      document.getElementById("tl-detail").innerHTML =
-        `<h3>${d.h}</h3><ul>${d.items.map(x => `<li>${x}</li>`).join("")}</ul>`;
+    card.addEventListener("click", () => selectTlCard(card));
+    card.addEventListener("keydown", e => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        selectTlCard(card);
+      }
     });
   });
 })();
