@@ -531,44 +531,63 @@ fn catchup_fanout_empty_multipeer_and_multipage_drain() {
                 signing_key: None,
                 dlq_sink: None,
             };
-            assert!(catchup_pass_for_tests(&empty_cfg, &db).await.is_empty());
+            let empty_outcomes = catchup_pass_for_tests(&empty_cfg, &db).await;
+            assert_eq!(empty_outcomes, Vec::new());
 
-            // 2. Concurrent multi-peer fanout + multi-page drain (peer A serves 2 full
-            //    advancing pages then an empty page; peer B serves 1 single page).
-            let earlier = (chrono::Utc::now() - chrono::Duration::seconds(20)).to_rfc3339();
-            let later = (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
-            let first_page = serde_json::json!({
+            // 2. Concurrent multi-peer fanout + multi-page drain:
+            //    - peer A uses the sequence walk (2 full advancing pages then an empty page),
+            //      covering multi-page merge + `advanced_seq`.
+            //    - peer B uses the timestamp walk (2-row full page with distinct timestamps so
+            //      the tie-safe cursor advances, then a short page), covering `advanced_to`.
+            let t1 = (chrono::Utc::now() - chrono::Duration::seconds(30)).to_rfc3339();
+            let t2 = (chrono::Utc::now() - chrono::Duration::seconds(20)).to_rfc3339();
+            let t3 = (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
+            let peer_a_page1 = serde_json::json!({
                 "limit": 1,
-                "memories": [valid_mem("fanout-a-first", &earlier, 1)],
-                "next_since": earlier,
-                "next_seq": 10,
+                "after_seq": 0,
+                "next_seq": 1,
+                "seq_epoch": "fanoutEpoch1",
+                "memories": [valid_mem("fanout-a-first", &t1, 1)],
+                "next_since": t1,
             })
             .to_string();
-            let second_page = serde_json::json!({
+            let peer_a_page2 = serde_json::json!({
                 "limit": 1,
-                "memories": [valid_mem("fanout-a-second", &later, 1)],
-                "next_since": later,
-                "next_seq": 20,
+                "after_seq": 1,
+                "next_seq": 2,
+                "seq_epoch": "fanoutEpoch1",
+                "memories": [valid_mem("fanout-a-second", &t2, 1)],
+                "next_since": t2,
             })
             .to_string();
-            let final_empty_page = serde_json::json!({
+            let peer_a_empty = serde_json::json!({
                 "limit": 1,
+                "after_seq": 2,
+                "next_seq": 2,
+                "seq_epoch": "fanoutEpoch1",
                 "memories": [],
-                "next_since": later,
-                "next_seq": 20,
+                "next_since": t2,
             })
             .to_string();
-            let peer_b_page = serde_json::json!({
-                "limit": 5,
-                "memories": [valid_mem("fanout-b-only", &later, 1)],
-                "next_since": later,
-                "next_seq": 5,
+            let peer_b_page1 = serde_json::json!({
+                "limit": 2,
+                "memories": [
+                    valid_mem("fanout-b-first", &t1, 1),
+                    valid_mem("fanout-b-second", &t2, 1),
+                ],
+                "next_since": t2,
+            })
+            .to_string();
+            let peer_b_page2 = serde_json::json!({
+                "limit": 2,
+                "memories": [valid_mem("fanout-b-third", &t3, 1)],
+                "next_since": t3,
             })
             .to_string();
 
             let addr_a =
-                spawn_multi_page_peer(vec![first_page, second_page, final_empty_page]).await;
-            let addr_b = spawn_multi_page_peer(vec![peer_b_page]).await;
+                spawn_multi_page_peer(vec![peer_a_page1, peer_a_page2, peer_a_empty]).await;
+            let addr_b = spawn_multi_page_peer(vec![peer_b_page1, peer_b_page2]).await;
 
             let multi_cfg = FederationConfig {
                 policy: QuorumPolicy::new(2, 1, Duration::from_secs(5), Duration::from_secs(30))
@@ -593,18 +612,20 @@ fn catchup_fanout_empty_multipeer_and_multipage_drain() {
             };
 
             let outcomes = catchup_pass_for_tests(&multi_cfg, &db).await;
-            let peer_a_out = outcomes
+            let alpha_outcome = outcomes
                 .iter()
                 .find(|(id, _)| id == "peer-fanout-a")
                 .map(|(_, o)| o)
                 .expect("peer-fanout-a outcome");
-            let peer_b_out = outcomes
+            let beta_outcome = outcomes
                 .iter()
                 .find(|(id, _)| id == "peer-fanout-b")
                 .map(|(_, o)| o)
                 .expect("peer-fanout-b outcome");
-            assert_eq!(peer_a_out.applied, 2);
-            assert_eq!(peer_b_out.applied, 1);
+            assert_eq!(alpha_outcome.applied, 2);
+            assert_eq!(alpha_outcome.advanced_seq, Some(2));
+            assert_eq!(beta_outcome.applied, 3);
+            assert!(beta_outcome.advanced_to.is_some());
         });
     });
 }
