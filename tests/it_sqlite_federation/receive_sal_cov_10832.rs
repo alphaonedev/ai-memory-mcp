@@ -539,55 +539,54 @@ fn catchup_fanout_empty_multipeer_and_multipage_drain() {
             //      covering multi-page merge + `advanced_seq`.
             //    - peer B uses the timestamp walk (2-row full page with distinct timestamps so
             //      the tie-safe cursor advances, then a short page), covering `advanced_to`.
-            let t1 = (chrono::Utc::now() - chrono::Duration::seconds(30)).to_rfc3339();
-            let t2 = (chrono::Utc::now() - chrono::Duration::seconds(20)).to_rfc3339();
-            let t3 = (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
-            let peer_a_page1 = serde_json::json!({
+            let ts_early = (chrono::Utc::now() - chrono::Duration::seconds(30)).to_rfc3339();
+            let ts_mid = (chrono::Utc::now() - chrono::Duration::seconds(20)).to_rfc3339();
+            let ts_late = (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
+            let seq_first = serde_json::json!({
                 "limit": 1,
                 "after_seq": 0,
                 "next_seq": 1,
                 "seq_epoch": "fanoutEpoch1",
-                "memories": [valid_mem("fanout-a-first", &t1, 1)],
-                "next_since": t1,
+                "memories": [valid_mem("fanout-a-first", &ts_early, 1)],
+                "next_since": ts_early,
             })
             .to_string();
-            let peer_a_page2 = serde_json::json!({
+            let seq_second = serde_json::json!({
                 "limit": 1,
                 "after_seq": 1,
                 "next_seq": 2,
                 "seq_epoch": "fanoutEpoch1",
-                "memories": [valid_mem("fanout-a-second", &t2, 1)],
-                "next_since": t2,
+                "memories": [valid_mem("fanout-a-second", &ts_mid, 1)],
+                "next_since": ts_mid,
             })
             .to_string();
-            let peer_a_empty = serde_json::json!({
+            let seq_done = serde_json::json!({
                 "limit": 1,
                 "after_seq": 2,
                 "next_seq": 2,
                 "seq_epoch": "fanoutEpoch1",
                 "memories": [],
-                "next_since": t2,
+                "next_since": ts_mid,
             })
             .to_string();
-            let peer_b_page1 = serde_json::json!({
+            let ts_initial = serde_json::json!({
                 "limit": 2,
                 "memories": [
-                    valid_mem("fanout-b-first", &t1, 1),
-                    valid_mem("fanout-b-second", &t2, 1),
+                    valid_mem("fanout-b-first", &ts_early, 1),
+                    valid_mem("fanout-b-second", &ts_mid, 1),
                 ],
-                "next_since": t2,
+                "next_since": ts_mid,
             })
             .to_string();
-            let peer_b_page2 = serde_json::json!({
+            let ts_tail = serde_json::json!({
                 "limit": 2,
-                "memories": [valid_mem("fanout-b-third", &t3, 1)],
-                "next_since": t3,
+                "memories": [valid_mem("fanout-b-third", &ts_late, 1)],
+                "next_since": ts_late,
             })
             .to_string();
 
-            let addr_a =
-                spawn_multi_page_peer(vec![peer_a_page1, peer_a_page2, peer_a_empty]).await;
-            let addr_b = spawn_multi_page_peer(vec![peer_b_page1, peer_b_page2]).await;
+            let alpha_addr = spawn_multi_page_peer(vec![seq_first, seq_second, seq_done]).await;
+            let beta_addr = spawn_multi_page_peer(vec![ts_initial, ts_tail]).await;
 
             let multi_cfg = FederationConfig {
                 policy: QuorumPolicy::new(2, 1, Duration::from_secs(5), Duration::from_secs(30))
@@ -595,12 +594,12 @@ fn catchup_fanout_empty_multipeer_and_multipage_drain() {
                 peers: vec![
                     PeerEndpoint {
                         id: "peer-fanout-a".to_string(),
-                        sync_push_url: format!("http://{addr_a}/api/v1/sync/push"),
+                        sync_push_url: format!("http://{alpha_addr}/api/v1/sync/push"),
                         outbound_scope: PeerOutboundScope::all_explicit(),
                     },
                     PeerEndpoint {
                         id: "peer-fanout-b".to_string(),
-                        sync_push_url: format!("http://{addr_b}/api/v1/sync/push"),
+                        sync_push_url: format!("http://{beta_addr}/api/v1/sync/push"),
                         outbound_scope: PeerOutboundScope::all_explicit(),
                     },
                 ],
