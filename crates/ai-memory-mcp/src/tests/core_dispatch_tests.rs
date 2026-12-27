@@ -679,7 +679,20 @@ fn every_registered_dispatch_wrapper_is_reachable_via_handle_request() {
 
 #[test]
 fn server_keypair_corrupt_and_handler_builders_cover_all_branches() {
-    let dir = crate::identity::test_key_dir::private_tempdir();
+    let base = std::env::var_os("TMPDIR")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = tempfile::Builder::new()
+        .prefix("mcp-srv-cov-")
+        .tempdir_in(base)
+        .expect("private tempdir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod 0700");
+    }
 
     // Corrupt agent key + corrupt daemon key -> logs and returns None.
     let corrupt_agent_priv = crate::identity::keypair::agent_priv_path(dir.path(), "ai:corrupt");

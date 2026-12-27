@@ -777,24 +777,29 @@ mod tests {
                 .expect_err("short fp"),
             StoreError::IntegrityFailed { .. }
         ));
+        let write_digest = *uuid::Uuid::new_v4().as_bytes();
+        let mut digest32 = [0u8; 32];
+        digest32[..16].copy_from_slice(&write_digest);
+        digest32[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
         assert!(
             store
-                .admit_attested_write(&[9u8; 32], agent, &now)
+                .admit_attested_write(&digest32, agent, &now)
                 .await
                 .expect("admit fresh")
         );
         assert!(
             !store
-                .admit_attested_write(&[9u8; 32], agent, &now)
+                .admit_attested_write(&digest32, agent, &now)
                 .await
                 .expect("admit replay")
         );
 
         // federation_nonce_claim
+        let fresh_nonce = uuid::Uuid::new_v4().to_string();
         let nonce_key = crate::identity::replay::NonceClaimKey::for_verifying_key(
             &kp.public.to_bytes(),
             "peer-1",
-            "nonce-1",
+            &fresh_nonce,
         )
         .expect("nonce key");
         let _ = store
