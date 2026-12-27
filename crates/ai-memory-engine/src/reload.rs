@@ -481,3 +481,270 @@ pub async fn reload_http_llm_with_config(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{AppConfig, FeatureTier, LlmSection};
+
+    fn dummy_client(base_url: &str) -> OllamaClient {
+        let base = std::env::var_os("TMPDIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let dir = tempfile::tempdir_in(base).expect("disk-backed tempdir");
+        let key_file = dir.path().join("dummy_llm.key");
+        std::fs::write(&key_file, "test-api-key\n").expect("write key file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))
+                .expect("chmod 0600");
+        }
+        let cfg = AppConfig {
+            llm: Some(LlmSection {
+                backend: Some("openai-compatible".to_string()),
+                base_url: Some(base_url.to_string()),
+                model: Some("test-model".to_string()),
+                api_key_file: Some(key_file.to_string_lossy().into_owned()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let resolved = cfg.resolve_llm(None, None, None);
+        OllamaClient::build_from_resolved_pinned(&resolved, None)
+            .expect("build")
+            .expect("some client")
+    }
+
+    struct StubBuilder {
+        mode: &'static str,
+    }
+
+    impl LlmClientBuilder for StubBuilder {
+        fn build<'a>(
+            &'a self,
+            _feature_tier: FeatureTier,
+            _cfg: &'a AppConfig,
+            _db_path: &'a Path,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<OllamaClient>> + Send + 'a>>
+        {
+            let mode = self.mode;
+            Box::pin(async move {
+                if mode == "ready" {
+                    Some(dummy_client("http://127.0.0.1:9/v1"))
+                } else {
+                    None
+                }
+            })
+        }
+
+        fn build_with_outcome<'a>(
+            &'a self,
+            feature_tier: FeatureTier,
+            cfg: &'a AppConfig,
+            db_path: &'a Path,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = LlmBuildOutcome> + Send + 'a>>
+        {
+            if self.mode == "transient" {
+                Box::pin(async { LlmBuildOutcome::TransientFailure("upstream down".to_string()) })
+            } else {
+                Box::pin(async move {
+                    match self.build(feature_tier, cfg, db_path).await {
+                        Some(c) => LlmBuildOutcome::Ready(c),
+                        None => LlmBuildOutcome::IntentionallyDisabled,
+                    }
+                })
+            }
+        }
+    }
+
+    struct DefaultOutcomeBuilder(bool);
+    impl LlmClientBuilder for DefaultOutcomeBuilder {
+        fn build<'a>(
+            &'a self,
+            _feature_tier: FeatureTier,
+            _cfg: &'a AppConfig,
+            _db_path: &'a Path,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<OllamaClient>> + Send + 'a>>
+        {
+            let ready = self.0;
+            Box::pin(async move { ready.then(|| dummy_client("http://127.0.0.1:9/v1")) })
+        }
+    }
+
+    #[test]
+    fn swappable_and_swappable_llm_cover_none_and_store_paths() {
+        let s = Swappable::new(42u32);
+        assert_eq!(*s.current(), 42);
+        s.store(99);
+        assert_eq!(*s.current(), 99);
+
+        let llm = SwappableLlm::new(None);
+        assert!(llm.is_none());
+        assert!(llm.auto_tag("t", "c").expect("auto_tag none").is_empty());
+        assert!(
+            !llm.detect_contradiction("a", "b")
+                .expect("contradiction none")
+        );
+        assert!(llm.summarize_memories(&[("t".into(), "c".into())]).is_err());
+        assert!(
+            llm.summarize_memories_grounded(Some("ai:alice"), &[("t".into(), "c".into())])
+                .is_err()
+        );
+        assert!(
+            llm.classify_kind("t", "c")
+                .expect("classify none")
+                .is_none()
+        );
+
+        llm.store(Some(dummy_client("http://127.0.0.1:1/v1")));
+        assert!(!llm.is_none());
+        // With unreachable local port, all AutonomyLlm forwarding arms execute and return Err.
+        let _ = llm.auto_tag("t", "c");
+        let _ = llm.detect_contradiction("a", "b");
+        let _ = llm.summarize_memories(&[("t".into(), "c".into())]);
+        let _ = llm.summarize_memories_grounded(Some("ai:alice"), &[("t".into(), "c".into())]);
+        let _ = llm.classify_kind("t", "c");
+    }
+
+    #[test]
+    fn resolve_and_build_mcp_llm_and_refresh_surface_cover_branches() {
+        let base = std::env::var_os("TMPDIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let dir = tempfile::tempdir_in(base).expect("tempdir");
+        let db_path = dir.path().join("reload.db");
+        let _ = crate::db::open(&db_path).expect("open db");
+
+        let default_cfg = AppConfig::default();
+        let kw_tier = FeatureTier::Keyword.config();
+        assert!(resolve_and_build_mcp_llm(&default_cfg, &kw_tier, &db_path, false).is_none());
+
+        // Non-ollama loopback openai-compatible backend with api_key_file succeeds for both verbose/quiet;
+        // missing api_key_file exercises the Err(e) init-failed branch for both verbose/quiet.
+        let key_file = dir.path().join("llm.key");
+        std::fs::write(&key_file, "test-api-key\n").expect("write key file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))
+                .expect("chmod 0600");
+        }
+        let openai_cfg = AppConfig {
+            llm: Some(LlmSection {
+                backend: Some("openai-compatible".to_string()),
+                base_url: Some("http://127.0.0.1:9/v1".to_string()),
+                model: Some("local-gpt".to_string()),
+                api_key_file: Some(key_file.to_string_lossy().into_owned()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(resolve_and_build_mcp_llm(&openai_cfg, &kw_tier, &db_path, true).is_some());
+        assert!(resolve_and_build_mcp_llm(&openai_cfg, &kw_tier, &db_path, false).is_some());
+
+        let openai_nokey = AppConfig {
+            llm: Some(LlmSection {
+                backend: Some("openai-compatible".to_string()),
+                base_url: Some("http://127.0.0.1:9/v1".to_string()),
+                model: Some("local-gpt".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(resolve_and_build_mcp_llm(&openai_nokey, &kw_tier, &db_path, true).is_none());
+        assert!(resolve_and_build_mcp_llm(&openai_nokey, &kw_tier, &db_path, false).is_none());
+
+        // Ollama backend with unreachable port exercises ensure_model failure in both verbose/quiet modes.
+        let ollama_cfg = AppConfig {
+            llm: Some(LlmSection {
+                backend: Some("ollama".to_string()),
+                base_url: Some("http://127.0.0.1:1".to_string()),
+                model: Some("tiny".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(resolve_and_build_mcp_llm(&ollama_cfg, &kw_tier, &db_path, true).is_none());
+        assert!(resolve_and_build_mcp_llm(&ollama_cfg, &kw_tier, &db_path, false).is_none());
+
+        // refresh_llm_model_surface updates only `.llm`.
+        let cur = default_cfg.resolve_models();
+        let refreshed = refresh_llm_model_surface(&cur, &openai_cfg);
+        assert_eq!(refreshed.llm.model, "local-gpt");
+    }
+
+    #[tokio::test]
+    async fn reload_http_llm_with_config_and_default_outcome_builder_cover_all_arms() {
+        let cfg = AppConfig::default();
+        let models = Swappable::new(cfg.resolve_models());
+        let llm = SwappableLlm::new(None);
+        let path = Path::new(":memory:");
+
+        // Default trait build_with_outcome: Ready and IntentionallyDisabled
+        let b_ready = DefaultOutcomeBuilder(true);
+        assert!(matches!(
+            b_ready
+                .build_with_outcome(FeatureTier::Smart, &cfg, path)
+                .await,
+            LlmBuildOutcome::Ready(_)
+        ));
+        let b_none = DefaultOutcomeBuilder(false);
+        assert!(matches!(
+            b_none
+                .build_with_outcome(FeatureTier::Smart, &cfg, path)
+                .await,
+            LlmBuildOutcome::IntentionallyDisabled
+        ));
+
+        // 1. TransientFailure when already None -> stays None
+        reload_http_llm_with_config(
+            &cfg,
+            &llm,
+            &models,
+            FeatureTier::Smart,
+            path,
+            &StubBuilder { mode: "transient" },
+        )
+        .await;
+        assert!(llm.is_none());
+
+        // 2. Ready -> swaps in client
+        reload_http_llm_with_config(
+            &cfg,
+            &llm,
+            &models,
+            FeatureTier::Smart,
+            path,
+            &StubBuilder { mode: "ready" },
+        )
+        .await;
+        assert!(!llm.is_none());
+
+        // 3. TransientFailure while live -> keeps live client
+        reload_http_llm_with_config(
+            &cfg,
+            &llm,
+            &models,
+            FeatureTier::Smart,
+            path,
+            &StubBuilder { mode: "transient" },
+        )
+        .await;
+        assert!(!llm.is_none());
+
+        // 4. IntentionallyDisabled -> swaps to None
+        reload_http_llm_with_config(
+            &cfg,
+            &llm,
+            &models,
+            FeatureTier::Smart,
+            path,
+            &StubBuilder { mode: "disabled" },
+        )
+        .await;
+        assert!(llm.is_none());
+    }
+}

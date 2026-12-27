@@ -1081,3 +1081,776 @@ impl SqliteStore {
         .await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{
+        ConfidenceSource, LifecycleState, MemoryKind, MemoryLink, MemoryLinkRelation, Tier,
+    };
+    use crate::store::{
+        MemoryStoreCore, MemoryStoreFederation, MemoryStoreGovernance, MemoryStoreIdentity,
+        MemoryStoreIntrospectionKg, MemoryStoreOffload,
+    };
+    use base64::Engine as _;
+    use ed25519_dalek::Signer as _;
+    use serde_json::json;
+    use sha2::Digest as _;
+
+    fn temp_store() -> (tempfile::TempDir, std::path::PathBuf, SqliteStore) {
+        let base = std::env::var_os("TMPDIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let dir = tempfile::tempdir_in(base).expect("disk-backed tempdir");
+        let path = dir.path().join("arch_parity.db");
+        let store = SqliteStore::open(&path).expect("open sqlite store");
+        (dir, path, store)
+    }
+
+    fn make_memory(id: &str, ns: &str, title: &str, content: &str, owner: &str) -> Memory {
+        let now = chrono::Utc::now().to_rfc3339();
+        Memory {
+            cid: None,
+            valid_from: None,
+            valid_until: None,
+            id: id.to_string(),
+            tier: Tier::Long,
+            namespace: ns.to_string(),
+            title: title.to_string(),
+            content: content.to_string(),
+            tags: vec!["tag1".to_string()],
+            priority: 5,
+            confidence: 0.9,
+            source: "test".to_string(),
+            access_count: 0,
+            created_at: now.clone(),
+            updated_at: now,
+            last_accessed_at: None,
+            expires_at: None,
+            metadata: json!({"agent_id": owner}),
+            reflection_depth: 0,
+            memory_kind: MemoryKind::Observation,
+            entity_id: None,
+            persona_version: None,
+            citations: Vec::new(),
+            source_uri: None,
+            source_span: None,
+            confidence_source: ConfidenceSource::CallerProvided,
+            confidence_signals: None,
+            confidence_decayed_at: None,
+            version: 1,
+            lifecycle_state: LifecycleState::Open,
+        }
+    }
+
+    #[tokio::test]
+    async fn core_arch_parity_get_any_update_version_forget_taxonomy_contradiction() {
+        let (_dir, _path, store) = temp_store();
+        let admin = CallerContext::for_admin("ai:admin");
+        let alice = CallerContext::for_agent("ai:alice");
+        let bob = CallerContext::for_agent("ai:bob");
+
+        let m1_id = uuid::Uuid::new_v4().to_string();
+        let m2_id = uuid::Uuid::new_v4().to_string();
+        let m3_id = uuid::Uuid::new_v4().to_string();
+        store
+            .store(
+                &alice,
+                &make_memory(&m1_id, "proj/a", "t1", "body one", "ai:alice"),
+            )
+            .await
+            .expect("store m1");
+        store
+            .store(
+                &alice,
+                &make_memory(&m2_id, "proj/b", "t2", "body two", "ai:alice"),
+            )
+            .await
+            .expect("store m2");
+        store
+            .store(
+                &bob,
+                &make_memory(&m3_id, "other/c", "t3", "body three", "ai:bob"),
+            )
+            .await
+            .expect("store m3");
+
+        // get_any
+        assert!(store.get_any(&m1_id).await.expect("get_any").is_some());
+        assert!(
+            store
+                .get_any("00000000-0000-0000-0000-000000000000")
+                .await
+                .expect("get_any missing")
+                .is_none()
+        );
+
+        // update_with_expected_version: happy path + lifecycle_state transition
+        let patch = UpdatePatch {
+            title: Some("t1-updated".to_string()),
+            lifecycle_state: Some(LifecycleState::Active),
+            ..Default::default()
+        };
+        let ver = store
+            .update_with_expected_version(&alice, &m1_id, patch, Some(1))
+            .await
+            .expect("update version 1");
+        assert!(ver >= 2);
+
+        // Transition to terminal Done, then invalid transition back to Open -> InvalidTransition
+        let done_patch = UpdatePatch {
+            lifecycle_state: Some(LifecycleState::Done),
+            ..Default::default()
+        };
+        let _ = store
+            .update_with_expected_version(&alice, &m1_id, done_patch, None)
+            .await
+            .expect("mark done");
+        let bad_trans = UpdatePatch {
+            lifecycle_state: Some(LifecycleState::Open),
+            ..Default::default()
+        };
+        let trans_err = store
+            .update_with_expected_version(&alice, &m1_id, bad_trans, None)
+            .await
+            .expect_err("terminal Done -> Open must fail");
+        assert!(matches!(trans_err, StoreError::InvalidTransition { .. }));
+
+        // invalid lifecycle transition (Closed -> Archived? or check NotFound)
+        let missing_err = store
+            .update_with_expected_version(
+                &admin,
+                "00000000-0000-0000-0000-000000000000",
+                UpdatePatch::default(),
+                None,
+            )
+            .await
+            .expect_err("missing id must error");
+        assert!(matches!(missing_err, StoreError::NotFound { .. }));
+
+        // taxonomy_namespaces: with and without prefix
+        let all_ns = store.taxonomy_namespaces(None).await.expect("all ns");
+        assert!(all_ns.len() >= 3);
+        let proj_ns = store
+            .taxonomy_namespaces(Some("proj/"))
+            .await
+            .expect("proj ns");
+        assert_eq!(proj_ns.len(), 2);
+
+        // conserve_contradiction: missing loser -> false; existing loser -> true
+        assert!(
+            !store
+                .conserve_contradiction("00000000-0000-0000-0000-000000000000", &m1_id, None)
+                .await
+                .expect("missing loser")
+        );
+        assert!(
+            store
+                .conserve_contradiction(&m2_id, &m1_id, Some(0.9))
+                .await
+                .expect("conserve contradiction")
+        );
+
+        // forget_returning_ids: non-admin (bypass_visibility = false)
+        let forgotten_alice = store
+            .forget_returning_ids(&alice, Some("proj/b"), None, None, true)
+            .await
+            .expect("forget alice");
+        assert_eq!(forgotten_alice.len(), 1);
+        assert_eq!(forgotten_alice[0].0, m2_id);
+
+        // forget_returning_ids: admin (bypass_visibility = true)
+        let forgotten_admin = store
+            .forget_returning_ids(&admin, Some("other/c"), None, None, false)
+            .await
+            .expect("forget admin");
+        assert_eq!(forgotten_admin.len(), 1);
+        assert_eq!(forgotten_admin[0].0, m3_id);
+    }
+
+    #[tokio::test]
+    async fn cost_governance_and_namespace_arch_parity() {
+        let (_dir, _path, store) = temp_store();
+        let admin = CallerContext::for_admin("ai:admin");
+
+        let root_id = uuid::Uuid::new_v4().to_string();
+        let child_id = uuid::Uuid::new_v4().to_string();
+        store
+            .store(
+                &admin,
+                &make_memory(&root_id, "cost-ns", "root", "root body", "ai:admin"),
+            )
+            .await
+            .expect("store root");
+        store
+            .store(
+                &admin,
+                &make_memory(&child_id, "cost-ns", "child", "child body", "ai:admin"),
+            )
+            .await
+            .expect("store child");
+        store
+            .link(
+                &admin,
+                &MemoryLink {
+                    source_id: child_id.clone(),
+                    target_id: root_id.clone(),
+                    relation: MemoryLinkRelation::DerivedFrom,
+                    created_at: chrono::Utc::now().to_rfc3339(),
+                    valid_from: None,
+                    valid_until: None,
+                    observed_by: None,
+                    signature: None,
+                    attest_level: None,
+                    source_cid: None,
+                    target_cid: None,
+                },
+            )
+            .await
+            .expect("link derived_from");
+
+        // cost queries & lineage rollups & metrics
+        let report = store
+            .cost_execute_query(&crate::cost::CostQuery::AllNamespaces)
+            .await
+            .expect("cost_execute_query");
+        assert_eq!(report.mode, "all_namespaces");
+
+        let rollup = store
+            .cost_lineage_rollup(&root_id, 4)
+            .await
+            .expect("cost_lineage_rollup");
+        assert_eq!(rollup.scope_key, root_id);
+
+        let desc = store
+            .cost_lineage_descendant_ids(&root_id, 4)
+            .await
+            .expect("cost_lineage_descendant_ids");
+        assert!(desc.contains(&root_id));
+
+        let nodes_rollup = store
+            .cost_lineage_nodes_rollup(&root_id, &[root_id.as_str(), child_id.as_str()])
+            .await
+            .expect("cost_lineage_nodes_rollup");
+        assert_eq!(nodes_rollup.scope_key, root_id);
+
+        let metrics = crate::metrics::Metrics::try_new_for_test().expect("metrics");
+        store
+            .refresh_cost_metrics(&metrics, chrono::Utc::now().timestamp())
+            .await
+            .expect("refresh_cost_metrics");
+
+        // pending actions filtered
+        let pending = store
+            .list_pending_actions_filtered(Some("pending"), Some("cost-ns"), 10)
+            .await
+            .expect("list_pending_actions_filtered");
+        assert!(pending.is_empty());
+
+        // namespace meta entry + set_namespace_standard_federated (refused & allowed)
+        assert!(
+            store
+                .get_namespace_meta_entry("fed-ns")
+                .await
+                .expect("meta none")
+                .is_none()
+        );
+        let refused = store
+            .set_namespace_standard_federated(&|_| None, "fed-ns", &root_id, None)
+            .await
+            .expect_err("actor_for None must refuse");
+        assert!(matches!(refused, StoreError::PermissionDenied { .. }));
+
+        store
+            .set_namespace_standard_federated(
+                &|_| Some("ai:admin".to_string()),
+                "fed-ns",
+                &root_id,
+                Some("root-parent"),
+            )
+            .await
+            .expect("set_namespace_standard_federated");
+        let meta = store
+            .get_namespace_meta_entry("fed-ns")
+            .await
+            .expect("meta some");
+        assert!(meta.is_some());
+
+        // governance rules & check_agent_action
+        let rules_all = store
+            .list_governance_rules(None, false)
+            .await
+            .expect("rules all");
+        let rules_filtered = store
+            .list_governance_rules(Some("custom"), true)
+            .await
+            .expect("rules filtered");
+        assert!(rules_filtered.len() <= rules_all.len());
+
+        let decision = store
+            .check_agent_action(
+                "ai:admin",
+                &crate::governance::agent_action::AgentAction::Custom {
+                    custom_kind: "memory_write".to_string(),
+                    payload: json!({"namespace": "cost-ns"}),
+                },
+            )
+            .await
+            .expect("check_agent_action");
+        assert!(matches!(
+            decision,
+            crate::governance::agent_action::Decision::Allow
+        ));
+
+        // maintenance sweeps
+        let _ = store
+            .prune_confidence_shadow(30)
+            .await
+            .expect("prune_confidence_shadow");
+        let _ = store
+            .reset_daily_agent_quotas()
+            .await
+            .expect("reset_daily_agent_quotas");
+    }
+
+    #[tokio::test]
+    async fn subscriptions_transcripts_and_fleet_control_arch_parity() {
+        let (_dir, path, store) = temp_store();
+        let now = chrono::Utc::now().to_rfc3339();
+        let old = (chrono::Utc::now() - chrono::Duration::days(60)).to_rfc3339();
+        {
+            let conn = db::open(&path).expect("open raw conn");
+            conn.execute(
+                "INSERT INTO subscriptions (id, url, events, namespace_filter, created_by, created_at) \
+                 VALUES ('sub-alice', 'https://example.invalid/cb', 'store', 'ns/*', 'ai:alice', ?1)",
+                rusqlite::params![&now],
+            )
+            .expect("insert sub");
+            conn.execute(
+                "INSERT INTO subscription_dlq \
+                 (subscription_id, correlation_id, event_type, payload, retry_count, last_error, first_failed_at, last_failed_at) \
+                 VALUES ('sub-alice', 'corr-1', 'store', '{}', 2, 'timeout', ?1, ?1)",
+                rusqlite::params![&now],
+            )
+            .expect("insert dlq");
+            conn.execute(
+                "INSERT INTO subscription_events \
+                 (subscription_id, correlation_id, event_type, payload, delivered_at, delivery_status) \
+                 VALUES ('sub-alice', 'corr-2', 'store', '{\"ok\":true}', ?1, 'delivered')",
+                rusqlite::params![&now],
+            )
+            .expect("insert sub event");
+
+            // Transcript rows for lifecycle sweep: one expired live row, one old archived row, two zero-ttl ns rows
+            let t_live = crate::storage::sqlite_transcripts::store(
+                &conn,
+                "ns-sweep",
+                "hello transcript live",
+                None,
+            )
+            .expect("store live transcript");
+            let t_arch = crate::storage::sqlite_transcripts::store(
+                &conn,
+                "ns-sweep",
+                "hello transcript arch",
+                None,
+            )
+            .expect("store arch transcript");
+            let t_zero = crate::storage::sqlite_transcripts::store(
+                &conn,
+                "ns-zero",
+                "hello transcript zero",
+                None,
+            )
+            .expect("store zero transcript");
+            let t_zero_arch = crate::storage::sqlite_transcripts::store(
+                &conn,
+                "ns-zero",
+                "hello transcript zero arch",
+                None,
+            )
+            .expect("store zero arch transcript");
+            conn.execute(
+                "UPDATE memory_transcripts SET created_at = ?1 WHERE id IN (?2, ?3, ?4, ?5)",
+                rusqlite::params![&old, &t_live.id, &t_arch.id, &t_zero.id, &t_zero_arch.id],
+            )
+            .expect("backdate transcripts");
+            conn.execute(
+                "UPDATE memory_transcripts SET archived_at = ?1 WHERE id IN (?2, ?3)",
+                rusqlite::params![&old, &t_arch.id, &t_zero_arch.id],
+            )
+            .expect("mark archived transcripts");
+        }
+
+        // list_subscription_dlq: non-owner denied, owner ok, admin all, non-admin all
+        let denied = store
+            .list_subscription_dlq(Some("sub-alice"), 10, "ai:bob", false)
+            .await
+            .expect_err("bob must be denied");
+        assert!(matches!(denied, StoreError::PermissionDenied { .. }));
+
+        let by_sub = store
+            .list_subscription_dlq(Some("sub-alice"), 10, "ai:alice", false)
+            .await
+            .expect("alice dlq");
+        assert_eq!(by_sub.len(), 1);
+        assert_eq!(by_sub[0].correlation_id, "corr-1");
+
+        let admin_all = store
+            .list_subscription_dlq(None, 10, "ai:admin", true)
+            .await
+            .expect("admin all dlq");
+        assert_eq!(admin_all.len(), 1);
+
+        let alice_all = store
+            .list_subscription_dlq(None, 10, "ai:alice", false)
+            .await
+            .expect("alice all dlq");
+        assert_eq!(alice_all.len(), 1);
+
+        let bob_all = store
+            .list_subscription_dlq(None, 10, "ai:bob", false)
+            .await
+            .expect("bob all dlq");
+        assert!(bob_all.is_empty());
+
+        // list_subscription_events_for_replay: NotFound, Forbidden, Events
+        assert!(matches!(
+            store
+                .list_subscription_events_for_replay("sub-missing", &old, 10, "ai:alice")
+                .await
+                .expect("replay missing"),
+            SalSubscriptionReplayResult::NotFound
+        ));
+        assert!(matches!(
+            store
+                .list_subscription_events_for_replay("sub-alice", &old, 10, "ai:bob")
+                .await
+                .expect("replay forbidden"),
+            SalSubscriptionReplayResult::Forbidden
+        ));
+        match store
+            .list_subscription_events_for_replay("sub-alice", &old, 10, "ai:alice")
+            .await
+            .expect("replay events")
+        {
+            SalSubscriptionReplayResult::Events(ev) => {
+                assert_eq!(ev.len(), 1);
+                assert_eq!(ev[0].correlation_id, "corr-2");
+            }
+            other => panic!("expected Events, got {other:?}"),
+        }
+
+        // sweep_transcript_lifecycle: archives tr-live, prunes tr-arch, skips zero-ttl ns-zero
+        let mut ns_map = std::collections::HashMap::new();
+        ns_map.insert(
+            "ns-zero".to_string(),
+            crate::config::TranscriptNamespaceConfig {
+                default_ttl_secs: Some(0),
+                archive_grace_secs: Some(0),
+                auto_extract: None,
+            },
+        );
+        let cfg = crate::config::TranscriptsConfig {
+            default_ttl_secs: Some(3600),
+            archive_grace_secs: Some(3600),
+            namespaces: Some(ns_map),
+            max_decompressed_bytes: None,
+        };
+        let sweep = store
+            .sweep_transcript_lifecycle(&cfg)
+            .await
+            .expect("sweep_transcript_lifecycle");
+        assert_eq!(sweep.archived, 2);
+        assert_eq!(sweep.pruned, 2);
+
+        // fleet_control_*: applied, outbound, recent_outbound (with and without since)
+        assert!(
+            !store
+                .fleet_control_is_applied("rewind", "entry-1")
+                .await
+                .expect("is_applied false")
+        );
+        assert!(
+            store
+                .fleet_control_record_applied("rewind", "entry-1", &now, Some("ns-a"), "{\"a\":1}")
+                .await
+                .expect("record_applied first")
+        );
+        assert!(
+            !store
+                .fleet_control_record_applied("rewind", "entry-1", &now, Some("ns-a"), "{\"a\":1}")
+                .await
+                .expect("record_applied dup")
+        );
+        assert!(
+            store
+                .fleet_control_is_applied("rewind", "entry-1")
+                .await
+                .expect("is_applied true")
+        );
+
+        let cutoff = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+        store
+            .fleet_control_record_outbound(
+                "rewind",
+                "out-1",
+                &now,
+                Some("ns-a"),
+                "{\"out\":1}",
+                &cutoff,
+                5,
+            )
+            .await
+            .expect("record_outbound 1");
+        store
+            .fleet_control_record_outbound("rewind", "out-2", &now, None, "{\"out\":2}", &cutoff, 5)
+            .await
+            .expect("record_outbound 2");
+
+        let recent_all = store
+            .fleet_control_recent_outbound("rewind", None, &cutoff, 10)
+            .await
+            .expect("recent_outbound None");
+        assert_eq!(recent_all.len(), 2);
+
+        let recent_since = store
+            .fleet_control_recent_outbound("rewind", Some(&old), &cutoff, 10)
+            .await
+            .expect("recent_outbound Some");
+        assert_eq!(recent_since.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn offload_put_deref_and_sweep_arch_parity() {
+        let (_dir, path, store) = temp_store();
+        let admin = CallerContext::for_admin("ai:admin");
+        let kp = crate::identity::keypair::generate("ai:offload-agent").expect("kp");
+        let other_kp = crate::identity::keypair::generate("ai:other-agent").expect("other kp");
+        let signing = kp.private.as_ref().expect("private key");
+
+        let content = "offloaded payload body".to_string();
+        let content_zstd = zstd::bulk::compress(content.as_bytes(), 1).expect("zstd");
+        let sha = hex::encode(sha2::Sha256::digest(content.as_bytes()));
+        let stored_at = chrono::Utc::now().timestamp();
+        let payload_v2 = crate::offload::canonical_payload_v2(
+            "ref-signed",
+            &sha,
+            stored_at,
+            "ns-off",
+            "ai:offload-agent",
+            Some(3600),
+        )
+        .expect("payload v2");
+        let sig_v2 = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(signing.sign(&payload_v2).to_bytes());
+
+        // 1. Validation errors: content > max_blob_bytes, ttl > i64::MAX
+        let mut too_big = OffloadPutRequest {
+            namespace: "ns-off".to_string(),
+            content: content.clone(),
+            agent_id: "ai:offload-agent".to_string(),
+            ttl_seconds: Some(3600),
+            max_blob_bytes: 4,
+            signature_b64: String::new(),
+            stored_at,
+            ref_id: "ref-big".to_string(),
+            content_sha256: sha.clone(),
+            content_zstd: content_zstd.clone(),
+            audit_payload: payload_v2.clone(),
+        };
+        assert!(matches!(
+            store.offload_put(&too_big).await.expect_err("too big"),
+            StoreError::InvalidInput { .. }
+        ));
+        too_big.max_blob_bytes = 4096;
+        too_big.ttl_seconds = Some(u64::MAX);
+        assert!(matches!(
+            store.offload_put(&too_big).await.expect_err("ttl overflow"),
+            StoreError::InvalidInput { .. }
+        ));
+
+        // 2. Signed v2 put + deref with valid key, wrong key, and unsigned check
+        let signed_req = OffloadPutRequest {
+            namespace: "ns-off".to_string(),
+            content: content.clone(),
+            agent_id: "ai:offload-agent".to_string(),
+            ttl_seconds: Some(3600),
+            max_blob_bytes: 4096,
+            signature_b64: sig_v2.clone(),
+            stored_at,
+            ref_id: "ref-signed".to_string(),
+            content_sha256: sha.clone(),
+            content_zstd: content_zstd.clone(),
+            audit_payload: payload_v2,
+        };
+        let put_res = store
+            .offload_put(&signed_req)
+            .await
+            .expect("put signed blob");
+        assert_eq!(put_res.ref_id, "ref-signed");
+
+        let deref_ok = store
+            .offload_deref("ref-signed", "ns-off", "ai:offload-agent", &[kp.public])
+            .await
+            .expect("deref signed v2");
+        assert_eq!(deref_ok.content, content);
+
+        let wrong_key = store
+            .offload_deref(
+                "ref-signed",
+                "ns-off",
+                "ai:offload-agent",
+                &[other_kp.public],
+            )
+            .await
+            .expect_err("wrong verify key must fail");
+        assert!(matches!(wrong_key, StoreError::IntegrityFailed { .. }));
+
+        // 3. v1 fallback signature verification
+        let payload_v1 =
+            crate::offload::canonical_payload("ref-v1", &sha, stored_at, "ns-off").expect("v1");
+        let sig_v1 = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(signing.sign(&payload_v1).to_bytes());
+        let v1_req = OffloadPutRequest {
+            ref_id: "ref-v1".to_string(),
+            ttl_seconds: None,
+            signature_b64: sig_v1,
+            audit_payload: payload_v1,
+            ..signed_req.clone()
+        };
+        store.offload_put(&v1_req).await.expect("put v1");
+        let deref_v1 = store
+            .offload_deref("ref-v1", "ns-off", "ai:offload-agent", &[kp.public])
+            .await
+            .expect("deref v1 fallback");
+        assert_eq!(deref_v1.content, content);
+
+        // 4. NotFound, missing signature, malformed signature, bad zstd, invalid utf8, sha256 mismatch
+        assert!(matches!(
+            store
+                .offload_deref("ref-missing", "ns-off", "ai:offload-agent", &[])
+                .await
+                .expect_err("missing"),
+            StoreError::NotFound { .. }
+        ));
+
+        let unsigned_req = OffloadPutRequest {
+            ref_id: "ref-unsigned".to_string(),
+            signature_b64: String::new(),
+            ..signed_req.clone()
+        };
+        store
+            .offload_put(&unsigned_req)
+            .await
+            .expect("put unsigned");
+        assert!(matches!(
+            store
+                .offload_deref("ref-unsigned", "ns-off", "ai:offload-agent", &[kp.public])
+                .await
+                .expect_err("missing sig"),
+            StoreError::IntegrityFailed { .. }
+        ));
+
+        let bad_sig_req = OffloadPutRequest {
+            ref_id: "ref-badsig".to_string(),
+            signature_b64: "!!!not-base64!!!".to_string(),
+            ..signed_req.clone()
+        };
+        store.offload_put(&bad_sig_req).await.expect("put badsig");
+        assert!(matches!(
+            store
+                .offload_deref("ref-badsig", "ns-off", "ai:offload-agent", &[kp.public])
+                .await
+                .expect_err("malformed sig"),
+            StoreError::IntegrityFailed { .. }
+        ));
+
+        let bad_zstd_req = OffloadPutRequest {
+            ref_id: "ref-badzstd".to_string(),
+            signature_b64: String::new(),
+            content_zstd: vec![0xde, 0xad, 0xbe, 0xef],
+            ..signed_req.clone()
+        };
+        store.offload_put(&bad_zstd_req).await.expect("put badzstd");
+        assert!(matches!(
+            store
+                .offload_deref("ref-badzstd", "ns-off", "ai:offload-agent", &[])
+                .await
+                .expect_err("bad zstd"),
+            StoreError::IntegrityFailed { .. }
+        ));
+
+        let bad_utf8_zstd = zstd::bulk::compress(&[0xff, 0xfe, 0xfd], 1).expect("zstd");
+        let bad_utf8_req = OffloadPutRequest {
+            ref_id: "ref-badutf8".to_string(),
+            signature_b64: String::new(),
+            content_zstd: bad_utf8_zstd,
+            ..signed_req.clone()
+        };
+        store.offload_put(&bad_utf8_req).await.expect("put badutf8");
+        assert!(matches!(
+            store
+                .offload_deref("ref-badutf8", "ns-off", "ai:offload-agent", &[])
+                .await
+                .expect_err("bad utf8"),
+            StoreError::IntegrityFailed { .. }
+        ));
+
+        let bad_sha_req = OffloadPutRequest {
+            ref_id: "ref-badsha".to_string(),
+            signature_b64: String::new(),
+            content_sha256: "0".repeat(64),
+            ..signed_req.clone()
+        };
+        store.offload_put(&bad_sha_req).await.expect("put badsha");
+        assert!(matches!(
+            store
+                .offload_deref("ref-badsha", "ns-off", "ai:offload-agent", &[])
+                .await
+                .expect_err("bad sha"),
+            StoreError::IntegrityFailed { .. }
+        ));
+
+        // 5. Deref stays live under record_stop (and skips audit row write)
+        store
+            .record_stop(
+                &admin,
+                true,
+                "ai:admin",
+                crate::storage::record_stop::SCOPE_RECORD_PLANE,
+            )
+            .await
+            .expect("engage record_stop");
+        let deref_stopped = store
+            .offload_deref("ref-unsigned", "ns-off", "ai:offload-agent", &[])
+            .await
+            .expect("deref stays live under record_stop");
+        assert_eq!(deref_stopped.content, content);
+        store
+            .record_stop(
+                &admin,
+                false,
+                "ai:admin",
+                crate::storage::record_stop::SCOPE_RECORD_PLANE,
+            )
+            .await
+            .expect("resume record_stop");
+
+        // 6. offload_sweep_expired sweeps expired rows
+        {
+            let conn = db::open(&path).expect("raw conn");
+            conn.execute(
+                "UPDATE offloaded_blobs SET stored_at = 1, ttl_seconds = 10 WHERE ref_id = 'ref-badsha'",
+                [],
+            )
+            .expect("backdate blob");
+        }
+        let swept = store
+            .offload_sweep_expired(stored_at + 1000, 86_400)
+            .await
+            .expect("offload_sweep_expired");
+        assert!(swept >= 1);
+    }
+}

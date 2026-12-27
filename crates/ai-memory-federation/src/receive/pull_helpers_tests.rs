@@ -98,15 +98,41 @@ fn apply_pulled_lineage_sqlite_covers_applied_noop_deferred_rejected_and_error()
     assert!(deferred2.is_empty());
 
     // 3. Error arm (record-stop engaged causes apply_inbound_lineage_record to return Err).
+    // Use a unique disk-backed DB (never `:memory:`) and always resume on exit
+    // so `SQLITE_FLAGS` cannot leak across tests reusing stack addresses.
+    let scratch_root = std::env::var_os("TMPDIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let stop_dir = tempfile::tempdir_in(scratch_root).expect("disk-backed tempdir");
+    let stop_db = stop_dir.path().join("pull_lineage_stop.db");
+    let conn_stop = crate::db::open(&stop_db).expect("open stop db");
+    crate::db::register_agent(&conn_stop, agent, "ai:test", &[]).expect("register agent");
+    crate::db::bind_agent_pubkey_with_keypair(&conn_stop, agent, &kp).expect("bind pubkey");
+    struct PullStopReset<'a>(&'a rusqlite::Connection);
+    impl Drop for PullStopReset<'_> {
+        fn drop(&mut self) {
+            let _ = crate::storage::record_stop::actuate_sqlite(
+                self.0,
+                false,
+                "test-pull-lineage-err",
+                crate::storage::record_stop::SCOPE_RECORD_PLANE,
+            );
+        }
+    }
     crate::storage::record_stop::actuate_sqlite(
-        &conn,
+        &conn_stop,
         true,
         "test-pull-lineage-err",
         crate::storage::record_stop::SCOPE_RECORD_PLANE,
     )
     .expect("engage record-stop");
-    let deferred_err = apply_pulled_lineage_sqlite(&conn, "peer-pull-sqlite-cov", &[&valid], true);
+    let _reset_stop = PullStopReset(&conn_stop);
+    let deferred_err =
+        apply_pulled_lineage_sqlite(&conn_stop, "peer-pull-sqlite-cov", &[&valid], true);
     assert!(deferred_err.is_empty());
+    drop(_reset_stop);
+    drop(conn_stop);
 
     // Clean up global peer reputation entry for our unique test peer id.
     crate::peer_reputation::global_peer_reputation().clear_peer("peer-pull-sqlite-cov");

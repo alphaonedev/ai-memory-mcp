@@ -361,7 +361,27 @@ fn gc_sweep_fold_error_dry_run_db_error_and_unreadable_policy_4043() {
     let _envg = crate::identity::agent_id_env_test_lock();
 
     // 1. Fold failure (record-stop engaged) fails closed on memory_gc.
-    let conn_stop = open_conn();
+    // Use a unique disk-backed DB (never `:memory:`) and always release the
+    // stop on exit so `SQLITE_FLAGS` keyed by `conn_key` cannot leak across
+    // parallel or sequential tests reusing stack addresses.
+    let scratch_root = std::env::var_os("TMPDIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let stop_dir = tempfile::tempdir_in(scratch_root).expect("disk-backed tempdir");
+    let stop_db = stop_dir.path().join("gc_fold_stop.db");
+    let conn_stop = crate::db::open(&stop_db).expect("open stop db");
+    struct RecordStopReset<'a>(&'a rusqlite::Connection);
+    impl Drop for RecordStopReset<'_> {
+        fn drop(&mut self) {
+            let _ = crate::storage::record_stop::actuate_sqlite(
+                self.0,
+                false,
+                "test-mcp-gc-fold-fail",
+                crate::storage::record_stop::SCOPE_RECORD_PLANE,
+            );
+        }
+    }
     crate::storage::record_stop::actuate_sqlite(
         &conn_stop,
         true,
@@ -369,11 +389,14 @@ fn gc_sweep_fold_error_dry_run_db_error_and_unreadable_policy_4043() {
         crate::storage::record_stop::SCOPE_RECORD_PLANE,
     )
     .expect("engage record-stop");
+    let _reset_stop = RecordStopReset(&conn_stop);
     let fold_err = handle_gc(&conn_stop, &json!({"dry_run": true}), true).unwrap_err();
     assert!(
         fold_err.contains("record plane stopped"),
         "expected record-stop fold refusal, got: {fold_err}"
     );
+    drop(_reset_stop);
+    drop(conn_stop);
 
     // 2. Dropped memories table fails closed on dry_run count and destructive gate probe.
     let conn_drop = open_conn();

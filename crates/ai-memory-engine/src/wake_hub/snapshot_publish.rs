@@ -649,4 +649,159 @@ mod tests {
             "nothing published"
         );
     }
+
+    #[test]
+    fn publish_snapshot_refuses_every_path_mode_link_size_json_and_same_uid_invariant() {
+        let base = std::env::var_os("TMPDIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let tmp = tempfile::tempdir_in(base).expect("disk-backed tempdir");
+        let root = std::fs::canonicalize(tmp.path()).expect("canon");
+
+        let src_dir = root.join("src");
+        let dst_dir = root.join("dst");
+        std::fs::create_dir(&src_dir).expect("mkdir src");
+        std::fs::create_dir(&dst_dir).expect("mkdir dst");
+        std::fs::set_permissions(&src_dir, std::fs::Permissions::from_mode(0o700)).expect("0700");
+        std::fs::set_permissions(&dst_dir, std::fs::Permissions::from_mode(0o700)).expect("0700");
+
+        let dst_file = dst_dir.join("hub-allow.json");
+
+        // 1. Relative and parent-traversal paths
+        assert!(
+            super::publish_snapshot(Path::new("rel/src.json"), &dst_file)
+                .unwrap_err()
+                .to_string()
+                .contains("absolute path")
+        );
+        assert!(
+            super::publish_snapshot(&src_dir.join("../src/a.json"), &dst_file)
+                .unwrap_err()
+                .to_string()
+                .contains("parent traversal")
+        );
+        assert!(
+            super::publish_snapshot(Path::new("/"), &dst_file)
+                .unwrap_err()
+                .to_string()
+                .contains("names no file")
+        );
+
+        // 2. Missing dir and symlinked dir
+        assert!(
+            super::publish_snapshot(&root.join("no-such-dir/a.json"), &dst_file)
+                .unwrap_err()
+                .to_string()
+                .contains("cannot open directory")
+        );
+        let sym_dir = root.join("sym-src");
+        std::os::unix::fs::symlink(&src_dir, &sym_dir).expect("symlink dir");
+        assert!(
+            super::publish_snapshot(&sym_dir.join("a.json"), &dst_file)
+                .unwrap_err()
+                .to_string()
+                .contains("reached through a symlink")
+        );
+
+        // 3. Group-writable source dir
+        std::fs::set_permissions(&src_dir, std::fs::Permissions::from_mode(0o770)).expect("0770");
+        assert!(
+            super::publish_snapshot(&src_dir.join("a.json"), &dst_file)
+                .unwrap_err()
+                .to_string()
+                .contains("group- or world-writable")
+        );
+        std::fs::set_permissions(&src_dir, std::fs::Permissions::from_mode(0o700)).expect("0700");
+
+        // 4. Missing source, symlink source, directory source
+        assert!(
+            super::publish_snapshot(&src_dir.join("missing.json"), &dst_file)
+                .unwrap_err()
+                .to_string()
+                .contains("cannot open source")
+        );
+        let real_src = src_dir.join("real.json");
+        std::fs::write(&real_src, snapshot_json()).expect("write real");
+        std::fs::set_permissions(&real_src, std::fs::Permissions::from_mode(0o600)).expect("0600");
+        let sym_src = src_dir.join("sym.json");
+        std::os::unix::fs::symlink(&real_src, &sym_src).expect("symlink file");
+        assert!(
+            super::publish_snapshot(&sym_src, &dst_file)
+                .unwrap_err()
+                .to_string()
+                .contains("is a symlink")
+        );
+        let dir_as_src = src_dir.join("sub");
+        std::fs::create_dir(&dir_as_src).expect("sub dir");
+        assert!(
+            super::publish_snapshot(&dir_as_src, &dst_file)
+                .unwrap_err()
+                .to_string()
+                .contains("not a regular file")
+        );
+
+        // 5. Hard link count > 1
+        let hard_src = src_dir.join("hard.json");
+        std::fs::hard_link(&real_src, &hard_src).expect("hard link");
+        assert!(
+            super::publish_snapshot(&real_src, &dst_file)
+                .unwrap_err()
+                .to_string()
+                .contains("hard links")
+        );
+        std::fs::remove_file(&hard_src).expect("unlink hard");
+
+        // 6. Wrong mode (0o644)
+        std::fs::set_permissions(&real_src, std::fs::Permissions::from_mode(0o644)).expect("0644");
+        assert!(
+            super::publish_snapshot(&real_src, &dst_file)
+                .unwrap_err()
+                .to_string()
+                .contains("must be mode 0600")
+        );
+        std::fs::set_permissions(&real_src, std::fs::Permissions::from_mode(0o600)).expect("0600");
+
+        // 7. Oversized file (> MAX_ALLOWLIST_BYTES)
+        let big_src = src_dir.join("big.json");
+        let big_bytes =
+            vec![b' '; (crate::wake_hub::delegation_verifier::MAX_ALLOWLIST_BYTES + 16) as usize];
+        std::fs::write(&big_src, big_bytes).expect("write big");
+        std::fs::set_permissions(&big_src, std::fs::Permissions::from_mode(0o600)).expect("0600");
+        assert!(
+            super::publish_snapshot(&big_src, &dst_file)
+                .unwrap_err()
+                .to_string()
+                .contains("byte ceiling")
+        );
+
+        // 8. Invalid snapshot JSON
+        let bad_json = src_dir.join("bad.json");
+        std::fs::write(&bad_json, b"{not valid json").expect("write bad json");
+        std::fs::set_permissions(&bad_json, std::fs::Permissions::from_mode(0o600)).expect("0600");
+        assert!(
+            super::publish_snapshot(&bad_json, &dst_file)
+                .unwrap_err()
+                .to_string()
+                .contains("failed validation")
+        );
+
+        // 9. Valid source -> group-writable dst refused, then same-uid dst refused
+        std::fs::set_permissions(&dst_dir, std::fs::Permissions::from_mode(0o770)).expect("0770");
+        assert!(
+            super::publish_snapshot(&real_src, &dst_file)
+                .unwrap_err()
+                .to_string()
+                .contains("destination directory")
+        );
+        std::fs::set_permissions(&dst_dir, std::fs::Permissions::from_mode(0o700)).expect("0700");
+        if me().0 != 0 {
+            assert!(
+                super::publish_snapshot(&real_src, &dst_file)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("same owner")
+            );
+        }
+    }
 }

@@ -957,3 +957,428 @@ fn reseal_with_stamp<C: SessionResealStore + ?Sized>(
 #[doc(hidden)]
 #[path = "session_signer_test_support.rs"]
 pub mod test_support;
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use crate::identity::attest::{SyncAttestedWriteLedger, SyncPubkeyLookup};
+    use crate::identity::keypair;
+    use crate::models::{ConfidenceSource, LifecycleState, MemoryKind, Tier};
+    use serde_json::json;
+    use std::cell::RefCell;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn scratch_dir() -> tempfile::TempDir {
+        let base = std::env::var_os("TMPDIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        tempfile::tempdir_in(base).expect("disk-backed tempdir")
+    }
+
+    fn sample_mem(id: &str, owner: &str, created_at: &str) -> Memory {
+        Memory {
+            cid: None,
+            valid_from: None,
+            valid_until: None,
+            id: id.to_string(),
+            tier: Tier::Long,
+            namespace: "ns-ss".to_string(),
+            title: "title".to_string(),
+            content: "clean body".to_string(),
+            tags: vec!["t1".to_string()],
+            priority: 5,
+            confidence: 0.9,
+            source: "test".to_string(),
+            access_count: 0,
+            created_at: created_at.to_string(),
+            updated_at: created_at.to_string(),
+            last_accessed_at: None,
+            expires_at: None,
+            metadata: json!({"agent_id": owner}),
+            reflection_depth: 0,
+            memory_kind: MemoryKind::Observation,
+            entity_id: None,
+            persona_version: None,
+            citations: Vec::new(),
+            source_uri: None,
+            source_span: None,
+            confidence_source: ConfidenceSource::CallerProvided,
+            confidence_signals: None,
+            confidence_decayed_at: None,
+            version: 1,
+            lifecycle_state: LifecycleState::Open,
+        }
+    }
+
+    struct MockResealStore {
+        pubkey: std::result::Result<Option<String>, String>,
+        admit: std::result::Result<bool, String>,
+        row: RefCell<std::result::Result<Option<Memory>, String>>,
+        persist_err: Option<String>,
+        persisted: RefCell<Vec<(String, String, String)>>,
+    }
+
+    impl SyncPubkeyLookup for MockResealStore {
+        fn lookup_agent_pubkey(&self, _agent_id: &str) -> anyhow::Result<Option<String>> {
+            self.pubkey.clone().map_err(|e| anyhow::anyhow!(e))
+        }
+    }
+
+    impl SyncAttestedWriteLedger for MockResealStore {
+        fn admit_attested_write_row(
+            &self,
+            _fingerprint: &[u8; 32],
+            _agent_id: &str,
+            _created_at: &str,
+        ) -> anyhow::Result<bool> {
+            self.admit.clone().map_err(|e| anyhow::anyhow!(e))
+        }
+    }
+
+    impl SessionResealStore for MockResealStore {
+        fn get_any_memory(&self, _id: &str) -> Result<Option<Memory>> {
+            self.row.borrow().clone().map_err(|e| anyhow::anyhow!(e))
+        }
+
+        fn set_memory_row_attestation(
+            &self,
+            id: &str,
+            attest_level: &str,
+            write_signature_b64: &str,
+        ) -> Result<()> {
+            if let Some(ref e) = self.persist_err {
+                anyhow::bail!("{e}");
+            }
+            self.persisted.borrow_mut().push((
+                id.to_string(),
+                attest_level.to_string(),
+                write_signature_b64.to_string(),
+            ));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn read_session_key_and_open_refusal_cover_every_custody_check() {
+        let dir = scratch_dir();
+
+        // Missing
+        assert_eq!(
+            read_session_key(&dir.path().join("missing.key")).unwrap_err(),
+            REFUSE_MISSING
+        );
+
+        // Directory (NotRegular)
+        let sub = dir.path().join("subdir");
+        std::fs::create_dir(&sub).expect("mkdir");
+        assert_eq!(read_session_key(&sub).unwrap_err(), REFUSE_NOT_REGULAR);
+
+        // Valid 32-byte key file (0600)
+        let key_path = dir.path().join("valid.key");
+        let raw_bytes = [7u8; SECRET_KEY_BYTES];
+        std::fs::write(&key_path, raw_bytes).expect("write valid key");
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).expect("0600");
+        let sk = read_session_key(&key_path).expect("valid key ok");
+        assert_eq!(sk.to_bytes(), raw_bytes);
+
+        // Symlink
+        let sym = dir.path().join("sym.key");
+        std::os::unix::fs::symlink(&key_path, &sym).expect("symlink");
+        assert_eq!(read_session_key(&sym).unwrap_err(), REFUSE_SYMLINK);
+
+        // Broad mode (0644)
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o644)).expect("0644");
+        assert_eq!(read_session_key(&key_path).unwrap_err(), REFUSE_MODE);
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).expect("0600");
+
+        // Short & overlong lengths
+        let short = dir.path().join("short.key");
+        std::fs::write(&short, [1u8; 16]).expect("write short");
+        std::fs::set_permissions(&short, std::fs::Permissions::from_mode(0o600)).expect("0600");
+        assert_eq!(read_session_key(&short).unwrap_err(), REFUSE_LENGTH);
+
+        let long = dir.path().join("long.key");
+        std::fs::write(&long, [2u8; 33]).expect("write long");
+        std::fs::set_permissions(&long, std::fs::Permissions::from_mode(0o600)).expect("0600");
+        assert_eq!(read_session_key(&long).unwrap_err(), REFUSE_LENGTH);
+
+        // open_refusal direct arms
+        assert_eq!(
+            open_refusal(&std::io::Error::from_raw_os_error(libc::ELOOP)),
+            REFUSE_SYMLINK
+        );
+        assert_eq!(
+            open_refusal(&std::io::Error::new(std::io::ErrorKind::NotFound, "nope")),
+            REFUSE_MISSING
+        );
+        assert_eq!(
+            open_refusal(&std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "denied"
+            )),
+            REFUSE_OPEN
+        );
+    }
+
+    #[test]
+    fn side_row_edge_invalidation_require_attested_and_binding_cover_all_arms() {
+        let kp = keypair::generate("ai:ss-owner").expect("kp");
+        let other = keypair::generate("ai:ss-other").expect("other");
+        let signer = SessionSigner {
+            agent_id: "ai:ss-owner".to_string(),
+            keypair: kp.clone(),
+        };
+        assert_eq!(signer.agent_id(), "ai:ss-owner");
+        assert!(signer.covers("ai:ss-owner"));
+        assert!(!signer.covers("ai:ss-other"));
+        let dbg = format!("{signer:?}");
+        assert!(dbg.contains("ai:ss-owner"));
+
+        // side_row_decision all 4 arms
+        assert!(matches!(
+            side_row_decision(None, "ai:ss-owner", true).unwrap(),
+            SideRowSigner::NoSession
+        ));
+        assert!(matches!(
+            side_row_decision(Some(&signer), "ai:ss-owner", true).unwrap(),
+            SideRowSigner::Session(_)
+        ));
+        assert!(matches!(
+            side_row_decision(Some(&signer), "ai:ss-other", false).unwrap(),
+            SideRowSigner::NotCoveredPermissive
+        ));
+        assert_eq!(
+            side_row_decision(Some(&signer), "ai:ss-other", true).unwrap_err(),
+            SIDE_ROW_STRICT_REFUSAL
+        );
+
+        // edge_invalidation_decision & v2 all arms
+        let link = crate::identity::sign::SignableLink {
+            src_id: "s1",
+            dst_id: "d1",
+            relation: "related_to",
+            observed_by: Some("ai:ss-owner"),
+            created_at: Some("2026-06-01T00:00:00Z"),
+            valid_from: Some("2026-06-01T00:00:00Z"),
+            valid_until: None,
+        };
+        assert_eq!(
+            edge_invalidation_decision(None, &link, None, true).unwrap(),
+            EdgeReseal::NoSession
+        );
+        let link_v2 = crate::identity::sign::SignableLinkV2 {
+            v1: crate::identity::sign::SignableLink {
+                src_id: link.src_id,
+                dst_id: link.dst_id,
+                relation: link.relation,
+                observed_by: link.observed_by,
+                created_at: link.created_at,
+                valid_from: link.valid_from,
+                valid_until: link.valid_until,
+            },
+            source_cid: None,
+            target_cid: None,
+        };
+        let sig = crate::identity::sign::sign_link_v2(&kp, &link_v2).expect("sign link");
+        assert_eq!(
+            edge_invalidation_decision(Some(&kp), &link, Some(&sig), true).unwrap(),
+            EdgeReseal::Reseal
+        );
+        assert_eq!(
+            edge_invalidation_decision(Some(&kp), &link, Some(&[0u8; 64]), true).unwrap_err(),
+            EDGE_TAMPERED_REFUSAL
+        );
+        assert_eq!(
+            edge_invalidation_decision(Some(&other), &link, Some(&sig), false).unwrap_err(),
+            EDGE_FOREIGN_SEAL_REFUSAL
+        );
+        assert_eq!(
+            edge_invalidation_decision(Some(&kp), &link, None, false).unwrap(),
+            EdgeReseal::LeaveUnsigned
+        );
+        assert_eq!(
+            edge_invalidation_decision(Some(&kp), &link, None, true).unwrap_err(),
+            EDGE_UNSIGNED_STRICT_REFUSAL
+        );
+        assert_eq!(
+            edge_invalidation_decision(Some(&other), &link, None, true).unwrap_err(),
+            SIDE_ROW_STRICT_REFUSAL
+        );
+        let no_obs_link = crate::identity::sign::SignableLink {
+            observed_by: None,
+            ..link
+        };
+        assert_eq!(
+            edge_invalidation_decision(Some(&kp), &no_obs_link, None, true).unwrap_err(),
+            EDGE_NO_OBSERVER_STRICT_REFUSAL
+        );
+
+        // require_attested all arms
+        assert!(require_attested(AttestLevel::AgentAttested, SealSite::Seal).is_ok());
+        assert_eq!(
+            require_attested(AttestLevel::Claimed, SealSite::Seal).unwrap_err(),
+            SEAL_NOT_ATTESTED
+        );
+        assert_eq!(
+            require_attested(AttestLevel::Claimed, SealSite::Reseal).unwrap_err(),
+            RESEAL_NOT_ATTESTED
+        );
+
+        // verify_session_key_binding error arms
+        let sk = kp.private.as_ref().expect("priv");
+        assert!(
+            verify_session_key_binding("ai:ss-owner", sk, None)
+                .unwrap_err()
+                .to_string()
+                .contains("no bound public key")
+        );
+        assert!(
+            verify_session_key_binding("ai:ss-owner", sk, Some("!!!not-b64!!!".to_string()))
+                .unwrap_err()
+                .to_string()
+                .contains("could not be read")
+        );
+        assert!(
+            verify_session_key_binding("ai:ss-owner", sk, Some(other.public_base64()))
+                .unwrap_err()
+                .to_string()
+                .contains("does not match")
+        );
+    }
+
+    #[test]
+    fn seal_with_stamp_and_reseal_with_stamp_cover_happy_and_failure_arms() {
+        let kp = keypair::generate("ai:ss-seal").expect("kp");
+        let signer = SessionSigner {
+            agent_id: "ai:ss-seal".to_string(),
+            keypair: kp.clone(),
+        };
+        let stable_ts = crate::identity::attest::now_attestable_rfc3339();
+        let pub_b64 = kp.public_base64();
+
+        // 1. seal_with_stamp happy path (unstable created_at restamped + caller write_signature dropped)
+        let store_ok = MockResealStore {
+            pubkey: Ok(Some(pub_b64.clone())),
+            admit: Ok(true),
+            row: RefCell::new(Ok(None)),
+            persist_err: None,
+            persisted: RefCell::new(Vec::new()),
+        };
+        let mut mem = sample_mem("m-1", "ai:ss-seal", "not-a-stable-ts");
+        mem.metadata.as_object_mut().unwrap().insert(
+            crate::models::field_names::WRITE_SIGNATURE.to_string(),
+            json!("stale"),
+        );
+        assert!(seal_with(&store_ok, &mut mem, &signer).is_ok());
+
+        // 2. seal_with_stamp replay, lookup error, and non-attested stamp
+        let store_replay = MockResealStore {
+            pubkey: Ok(Some(pub_b64.clone())),
+            admit: Ok(false),
+            row: RefCell::new(Ok(None)),
+            persist_err: None,
+            persisted: RefCell::new(Vec::new()),
+        };
+        let mut mem2 = sample_mem("m-2", "ai:ss-seal", &stable_ts);
+        assert_eq!(
+            seal_with(&store_replay, &mut mem2, &signer)
+                .err()
+                .expect("replay err"),
+            crate::identity::attest::ATTESTED_WRITE_REPLAY_REFUSAL
+        );
+
+        let store_err = MockResealStore {
+            pubkey: Err("db down".to_string()),
+            admit: Ok(true),
+            row: RefCell::new(Ok(None)),
+            persist_err: None,
+            persisted: RefCell::new(Vec::new()),
+        };
+        let mut mem3 = sample_mem("m-3", "ai:ss-seal", &stable_ts);
+        assert_eq!(
+            seal_with(&store_err, &mut mem3, &signer)
+                .err()
+                .expect("lookup err"),
+            REFUSE_SEAL_BOUND_LOOKUP
+        );
+
+        fn stamp_claimed(
+            _m: &mut Memory,
+            _a: &str,
+            _b: Option<&str>,
+            _s: Option<&[u8]>,
+            _r: bool,
+        ) -> anyhow::Result<AttestLevel> {
+            Ok(AttestLevel::Claimed)
+        }
+        let mut mem4 = sample_mem("m-4", "ai:ss-seal", &stable_ts);
+        assert_eq!(
+            seal_with_stamp(&store_ok, &mut mem4, &signer, stamp_claimed)
+                .err()
+                .expect("claimed err"),
+            SEAL_NOT_ATTESTED
+        );
+
+        // 3. reseal_with_stamp happy path + every failure arm
+        let row_ok = sample_mem("m-r1", "ai:ss-seal", &stable_ts);
+        let reseal_store = MockResealStore {
+            pubkey: Ok(Some(pub_b64.clone())),
+            admit: Ok(true),
+            row: RefCell::new(Ok(Some(row_ok))),
+            persist_err: None,
+            persisted: RefCell::new(Vec::new()),
+        };
+        assert_eq!(
+            reseal_with(&reseal_store, "m-r1", &signer, SessionAuthored(())).unwrap(),
+            Resealed
+        );
+        assert_eq!(reseal_store.persisted.borrow().len(), 1);
+
+        // Row read error & missing row
+        *reseal_store.row.borrow_mut() = Err("io".to_string());
+        assert_eq!(
+            reseal_with(&reseal_store, "m-r1", &signer, SessionAuthored(())).unwrap_err(),
+            REFUSE_RESEAL_ROW_READ
+        );
+        *reseal_store.row.borrow_mut() = Ok(None);
+        assert!(
+            reseal_with(&reseal_store, "m-r1", &signer, SessionAuthored(()))
+                .unwrap_err()
+                .contains("gone")
+        );
+
+        // Wrong owner & unstable created_at
+        *reseal_store.row.borrow_mut() =
+            Ok(Some(sample_mem("m-r2", "ai:someone-else", &stable_ts)));
+        assert!(
+            reseal_with(&reseal_store, "m-r2", &signer, SessionAuthored(()))
+                .unwrap_err()
+                .contains("not owned")
+        );
+        *reseal_store.row.borrow_mut() = Ok(Some(sample_mem("m-r3", "ai:ss-seal", "bad-ts")));
+        assert!(
+            reseal_with(&reseal_store, "m-r3", &signer, SessionAuthored(()))
+                .unwrap_err()
+                .contains("storage-stable")
+        );
+
+        // Non-attested stamp & persist failure
+        *reseal_store.row.borrow_mut() = Ok(Some(sample_mem("m-r4", "ai:ss-seal", &stable_ts)));
+        assert_eq!(
+            reseal_with_stamp(&reseal_store, "m-r4", &signer, stamp_claimed).unwrap_err(),
+            RESEAL_NOT_ATTESTED
+        );
+        let reseal_persist_fail = MockResealStore {
+            pubkey: Ok(Some(pub_b64)),
+            admit: Ok(false),
+            row: RefCell::new(Ok(Some(sample_mem("m-r5", "ai:ss-seal", &stable_ts)))),
+            persist_err: Some("disk full".to_string()),
+            persisted: RefCell::new(Vec::new()),
+        };
+        assert_eq!(
+            reseal_with(&reseal_persist_fail, "m-r5", &signer, SessionAuthored(())).unwrap_err(),
+            REFUSE_RESEAL_PERSIST
+        );
+    }
+}

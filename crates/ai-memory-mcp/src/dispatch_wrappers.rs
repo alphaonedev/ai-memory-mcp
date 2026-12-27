@@ -794,3 +794,59 @@ pub(crate) fn lookup_dispatch(tool_name: &str) -> Option<DispatchFn> {
     });
     map.get(tool_name).copied()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn every_registered_dispatch_wrapper_is_reachable_via_lookup_dispatch() {
+        let _envg = crate::identity::agent_id_env_test_lock();
+        let conn = crate::db::open(Path::new(":memory:")).expect("open mem db");
+        let tier_config = crate::config::FeatureTier::Keyword.config();
+        let app_cfg = crate::config::AppConfig::default();
+        let resolved_models = app_cfg.resolve_models();
+        let resolved_ttl = crate::config::ResolvedTtl::default();
+        let resolved_scoring = crate::config::ResolvedScoring::default();
+        let profile = crate::profile::Profile::full();
+        let authority = crate::identity::authority::Authority::resolve_mcp(Some("dispatch-smoke"))
+            .expect("resolve mcp authority");
+        let empty_args = json!({});
+
+        assert!(lookup_dispatch("nonexistent_tool_xyz").is_none());
+        assert!(!TOOL_DISPATCH_TABLE.is_empty());
+
+        for &(tool_name, _) in TOOL_DISPATCH_TABLE {
+            let dispatch_fn = lookup_dispatch(tool_name).expect("registered tool must resolve");
+            let ctx = ToolDispatchCtx {
+                conn: &conn,
+                db_path: Path::new(":memory:"),
+                arguments: &empty_args,
+                embedder: None,
+                llm: None,
+                reranker: None,
+                tier_config: &tier_config,
+                resolved_models: &resolved_models,
+                vector_index: None,
+                resolved_ttl: &resolved_ttl,
+                resolved_scoring: &resolved_scoring,
+                archive_on_gc: true,
+                autonomous_hooks: false,
+                mcp_client: Some("test-client"),
+                profile: &profile,
+                mcp_config: None,
+                active_keypair: None,
+                harness: None,
+                federation_forward_url: None,
+                recall_scope: None,
+                atomise_handler: None,
+                atomise_queue: None,
+                ingest_multistep_handler: None,
+                authority: &authority,
+            };
+            // Every wrapper must cleanly return either Ok or a typed Err (never panic).
+            let _ = dispatch_fn(&ctx);
+        }
+    }
+}

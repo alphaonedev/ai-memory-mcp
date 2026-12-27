@@ -685,3 +685,231 @@ impl SqliteStore {
         .await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{AgentRegistration, ConfidenceSource, LifecycleState, MemoryKind, Tier};
+    use crate::store::{MemoryStoreCore, MemoryStoreIdentity};
+    use serde_json::json;
+
+    fn temp_store() -> (tempfile::TempDir, SqliteStore) {
+        let base = std::env::var_os("TMPDIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let dir = tempfile::tempdir_in(base).expect("disk-backed tempdir");
+        let path = dir.path().join("id_fed_sal.db");
+        let store = SqliteStore::open(&path).expect("open sqlite store");
+        (dir, store)
+    }
+
+    #[tokio::test]
+    async fn identity_and_federation_sal_methods_cover_keys_api_keys_lineage_and_archive() {
+        let (_dir, store) = temp_store();
+        let admin = CallerContext::for_admin("ai:admin");
+        let agent = "ai:id-fed-agent";
+        let kp = crate::identity::keypair::generate(agent).expect("kp");
+        let pub_b64 = kp.public_base64();
+        let now = chrono::Utc::now().to_rfc3339();
+
+        // Register agent + pubkey bind challenge/consume + bind + queries
+        store
+            .register_agent(
+                &admin,
+                &AgentRegistration {
+                    agent_id: agent.to_string(),
+                    agent_type: "worker".to_string(),
+                    capabilities: vec!["read".to_string()],
+                    registered_at: now.clone(),
+                    last_seen_at: now.clone(),
+                },
+            )
+            .await
+            .expect("register_agent");
+
+        let chal = store
+            .issue_pubkey_bind_challenge(&admin, agent, &pub_b64, "daemon-1")
+            .await
+            .expect("issue challenge");
+        let sig_b64 = crate::identity::pubkey_bind::sign_bind_challenge(
+            kp.private.as_ref().expect("priv"),
+            &chal,
+        );
+        let consumed = store
+            .consume_pubkey_bind_challenge(&admin, agent, &chal.nonce_b64)
+            .await
+            .expect("consume challenge")
+            .expect("consumed challenge");
+
+        let proof = crate::identity::pubkey_bind::PossessionProof::verify_challenge_response(
+            consumed, agent, &pub_b64, &sig_b64,
+        )
+        .expect("proof");
+        store
+            .bind_agent_pubkey(&admin, agent, &pub_b64, proof)
+            .await
+            .expect("bind pubkey");
+        assert!(
+            store
+                .agent_pubkey(agent)
+                .await
+                .expect("agent_pubkey")
+                .is_some()
+        );
+        assert!(
+            !store
+                .agent_pubkey_versions(agent)
+                .await
+                .expect("versions")
+                .is_empty()
+        );
+        let _ = store
+            .agent_pubkey_for_attestation_at(agent, &now)
+            .await
+            .expect("pubkey at");
+
+        // admit_attested_write: bad len error, then fresh & replay
+        assert!(matches!(
+            store
+                .admit_attested_write(&[1u8; 4], agent, &now)
+                .await
+                .expect_err("short fp"),
+            StoreError::IntegrityFailed { .. }
+        ));
+        assert!(
+            store
+                .admit_attested_write(&[9u8; 32], agent, &now)
+                .await
+                .expect("admit fresh")
+        );
+        assert!(
+            !store
+                .admit_attested_write(&[9u8; 32], agent, &now)
+                .await
+                .expect("admit replay")
+        );
+
+        // federation_nonce_claim
+        let nonce_key = crate::identity::replay::NonceClaimKey::for_verifying_key(
+            &kp.public.to_bytes(),
+            "peer-1",
+            "nonce-1",
+        )
+        .expect("nonce key");
+        let _ = store
+            .federation_nonce_claim(&nonce_key)
+            .await
+            .expect("nonce claim");
+
+        // API key lifecycle
+        let tok_hash = "a".repeat(64);
+        let _ = store
+            .bind_agent_api_key(&admin, agent, &tok_hash)
+            .await
+            .expect("bind api key");
+        assert_eq!(
+            store
+                .agent_id_for_api_key(&tok_hash)
+                .await
+                .expect("lookup api key")
+                .as_deref(),
+            Some(agent)
+        );
+        assert!(
+            !store
+                .list_agent_api_keys()
+                .await
+                .expect("list api keys")
+                .is_empty()
+        );
+        let _ = store
+            .revoke_agent_api_key_unless_last(&admin, agent)
+            .await
+            .expect("revoke unless last");
+        let _ = store
+            .revoke_agent_api_key(&admin, agent)
+            .await
+            .expect("revoke api key");
+
+        // Lineage append, read, witness hashes, authoritative key, revoke pubkey
+        let genesis = crate::identity::lineage::LineageRecord::genesis(agent, &pub_b64, None, &now);
+        let sig = crate::identity::sign::sign_succession(&kp, &genesis.to_signable())
+            .expect("sign genesis");
+        store
+            .append_lineage_record(&admin, agent, &genesis, &sig)
+            .await
+            .expect("append lineage");
+        assert_eq!(
+            store.read_lineage(agent).await.expect("read lineage").len(),
+            1
+        );
+        assert_eq!(
+            store
+                .lineage_witness_hashes(agent)
+                .await
+                .expect("witness hashes")
+                .len(),
+            1
+        );
+        assert!(
+            store
+                .current_authoritative_key(agent)
+                .await
+                .expect("authoritative key")
+                .is_some()
+        );
+        store
+            .revoke_agent_pubkey(&admin, agent)
+            .await
+            .expect("revoke pubkey");
+
+        // apply_remote_archive + apply_remote_restore
+        let mem_id = uuid::Uuid::new_v4().to_string();
+        let mem = Memory {
+            cid: None,
+            valid_from: None,
+            valid_until: None,
+            id: mem_id.clone(),
+            tier: Tier::Long,
+            namespace: "fed-arch-ns".to_string(),
+            title: "remote-arch".to_string(),
+            content: "body".to_string(),
+            tags: vec![],
+            priority: 5,
+            confidence: 0.9,
+            source: "test".to_string(),
+            access_count: 0,
+            created_at: now.clone(),
+            updated_at: now,
+            last_accessed_at: None,
+            expires_at: None,
+            metadata: json!({"agent_id": agent}),
+            reflection_depth: 0,
+            memory_kind: MemoryKind::Observation,
+            entity_id: None,
+            persona_version: None,
+            citations: Vec::new(),
+            source_uri: None,
+            source_span: None,
+            confidence_source: ConfidenceSource::CallerProvided,
+            confidence_signals: None,
+            confidence_decayed_at: None,
+            version: 1,
+            lifecycle_state: LifecycleState::Open,
+        };
+        store.store(&admin, &mem).await.expect("store");
+        assert!(
+            store
+                .apply_remote_archive(&admin, &mem_id)
+                .await
+                .expect("remote archive")
+        );
+        assert!(
+            store
+                .apply_remote_restore(&admin, &mem_id)
+                .await
+                .expect("remote restore")
+        );
+    }
+}

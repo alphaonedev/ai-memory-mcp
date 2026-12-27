@@ -706,3 +706,201 @@ impl SqliteStore {
         .await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{Action, ActionState, EdgeType};
+    use crate::store::MemoryStoreCoordination;
+    use serde_json::json;
+
+    fn temp_store() -> (tempfile::TempDir, SqliteStore) {
+        let base = std::env::var_os("TMPDIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let dir = tempfile::tempdir_in(base).expect("disk-backed tempdir");
+        let path = dir.path().join("coord_sal.db");
+        let store = SqliteStore::open(&path).expect("open sqlite store");
+        (dir, store)
+    }
+
+    fn make_action(id: &str, ns: &str, title: &str, owner: &str, now: i64) -> Action {
+        Action {
+            id: id.to_string(),
+            namespace: ns.to_string(),
+            kind: "task".to_string(),
+            state: ActionState::Pending,
+            title: title.to_string(),
+            payload: json!({}),
+            priority: 5,
+            agent_id: Some(owner.to_string()),
+            claimed_by: None,
+            vector_clock: json!({}),
+            metadata: json!({}),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[tokio::test]
+    async fn coordination_sal_actions_edges_frontier_and_leases_cover_all_paths() {
+        let (_dir, store) = temp_store();
+        let alice = CallerContext::for_agent("ai:alice");
+        let now = chrono::Utc::now().timestamp();
+
+        let a1 = uuid::Uuid::new_v4().to_string();
+        let a2 = uuid::Uuid::new_v4().to_string();
+        store
+            .action_create(
+                &alice,
+                &make_action(&a1, "coord-ns", "step-1", "ai:alice", now),
+            )
+            .await
+            .expect("create a1");
+        store
+            .action_create(
+                &alice,
+                &make_action(&a2, "coord-ns", "step-2", "ai:alice", now),
+            )
+            .await
+            .expect("create a2");
+
+        // get, list, frontier, next
+        assert!(
+            store
+                .action_get(&alice, &a1)
+                .await
+                .expect("get a1")
+                .is_some()
+        );
+        assert_eq!(
+            store
+                .action_list(&alice, Some("coord-ns"), Some(ActionState::Pending), 10)
+                .await
+                .expect("list")
+                .len(),
+            2
+        );
+        assert!(
+            !store
+                .action_frontier(&alice, "coord-ns", 10)
+                .await
+                .expect("frontier")
+                .is_empty()
+        );
+        assert!(
+            store
+                .action_next(&alice, "coord-ns", Some("ai:alice"))
+                .await
+                .expect("next")
+                .is_some()
+        );
+
+        // edges: valid, self-edge, cycle, edges_for
+        store
+            .action_add_edge(&alice, &a1, &a2, EdgeType::Requires, now)
+            .await
+            .expect("add edge a1->a2");
+        assert!(matches!(
+            store
+                .action_add_edge(&alice, &a1, &a1, EdgeType::Requires, now)
+                .await
+                .expect_err("self edge"),
+            StoreError::IntegrityFailed { .. }
+        ));
+        assert!(matches!(
+            store
+                .action_add_edge(&alice, &a2, &a1, EdgeType::Requires, now)
+                .await
+                .expect_err("cycle edge"),
+            StoreError::IntegrityFailed { .. }
+        ));
+        assert_eq!(
+            store
+                .action_edges_for(&alice, &a1)
+                .await
+                .expect("edges_for")
+                .len(),
+            1
+        );
+
+        // transitions: NotFound, Illegal, Updated, CAS
+        assert!(matches!(
+            store
+                .action_transition(
+                    &alice,
+                    "missing-act",
+                    ActionState::Claimed,
+                    Some("ai:alice"),
+                    now
+                )
+                .await
+                .expect_err("not found"),
+            StoreError::NotFound { .. }
+        ));
+        assert!(matches!(
+            store
+                .action_transition(&alice, &a1, ActionState::Done, Some("ai:alice"), now)
+                .await
+                .expect_err("illegal pending->done"),
+            StoreError::InvalidInput { .. }
+        ));
+        let claimed = store
+            .action_transition(&alice, &a1, ActionState::Claimed, Some("ai:alice"), now)
+            .await
+            .expect("claim a1");
+        assert_eq!(claimed.state, ActionState::Claimed);
+
+        let _cas = store
+            .action_transition_cas(
+                &alice,
+                &a1,
+                ActionState::Claimed,
+                ActionState::InProgress,
+                Some("ai:alice"),
+                now + 1,
+            )
+            .await
+            .expect("cas");
+
+        // leases: acquire, conflict, get, renew (ok + not found), release
+        let lease = store
+            .lease_acquire(&alice, &a1, "ai:alice", now, now + 60)
+            .await
+            .expect("acquire lease");
+        assert_eq!(lease.holder, "ai:alice");
+        assert!(matches!(
+            store
+                .lease_acquire(&alice, &a1, "ai:bob", now + 1, now + 60)
+                .await
+                .expect_err("lease conflict"),
+            StoreError::Conflict { .. }
+        ));
+        assert!(
+            store
+                .lease_get(&alice, &a1)
+                .await
+                .expect("lease_get")
+                .is_some()
+        );
+        let renewed = store
+            .lease_renew(&alice, &a1, "ai:alice", now + 5, now + 120)
+            .await
+            .expect("lease_renew");
+        assert_eq!(renewed.expires_at, now + 120);
+        assert!(matches!(
+            store
+                .lease_renew(&alice, &a1, "ai:bob", now + 5, now + 120)
+                .await
+                .expect_err("renew wrong holder"),
+            StoreError::NotFound { .. }
+        ));
+        assert!(
+            store
+                .lease_release(&alice, &a1, "ai:alice")
+                .await
+                .expect("lease_release")
+        );
+    }
+}

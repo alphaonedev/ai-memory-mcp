@@ -1087,3 +1087,186 @@ pub async fn apply_pulled_fleet_control_store(
     .await;
     (lifted + engaged, intents_applied)
 }
+
+#[cfg(test)]
+mod ledger_unit_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sample_stop(stop_id: &str, issued_at: &str) -> SignedFleetRecordStop {
+        SignedFleetRecordStop {
+            stop_id: stop_id.to_string(),
+            origin_node_id: "node-a".to_string(),
+            action: FleetRecordStopAction::Engage,
+            freeze_reads: false,
+            reason: "test-stop".to_string(),
+            issued_at: issued_at.to_string(),
+            signer_key_id: "ai:op".to_string(),
+            ed25519_sig: String::new(),
+        }
+    }
+
+    fn sample_intent(intent_id: &str, root_id: &str, issued_at: &str) -> SignedRewindIntent {
+        SignedRewindIntent {
+            intent_id: intent_id.to_string(),
+            origin_node_id: "node-a".to_string(),
+            root_id: root_id.to_string(),
+            max_depth: 4,
+            include_recall_consumers: false,
+            reason: "test-rewind".to_string(),
+            issued_at: issued_at.to_string(),
+            signer_key_id: "ai:op".to_string(),
+            ed25519_sig: String::new(),
+        }
+    }
+
+    #[test]
+    fn sqlite_fleet_control_ledger_lazy_ddl_since_filters_and_extract() {
+        let conn = Connection::open_in_memory().expect("mem conn");
+        let now = chrono::Utc::now().to_rfc3339();
+        let earlier = (chrono::Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
+
+        // Pure reads on fresh DB without table return empty/false (zero DDL).
+        assert!(!is_control_applied_sqlite(&conn, CONTROL_KIND_REWIND_INTENT, "i1").unwrap());
+        assert!(recent_rewind_intents_sqlite(&conn, None).is_empty());
+        assert!(recent_rewind_intents_sqlite(&conn, Some(&earlier)).is_empty());
+        assert!(recent_fleet_record_stops_sqlite(&conn, None).is_empty());
+        assert!(recent_fleet_record_stops_sqlite(&conn, Some(&earlier)).is_empty());
+
+        // Lazy-create on write (applied + duplicate)
+        assert!(
+            record_applied_control_sqlite(
+                &conn,
+                CONTROL_KIND_REWIND_INTENT,
+                "i1",
+                &now,
+                Some("ns-a"),
+                "{}"
+            )
+            .unwrap()
+        );
+        assert!(
+            !record_applied_control_sqlite(
+                &conn,
+                CONTROL_KIND_REWIND_INTENT,
+                "i1",
+                &now,
+                Some("ns-a"),
+                "{}"
+            )
+            .unwrap()
+        );
+        assert!(is_control_applied_sqlite(&conn, CONTROL_KIND_REWIND_INTENT, "i1").unwrap());
+
+        // Outbound rewind intents + fleet record stops + since filtering
+        let conn2 = Connection::open_in_memory().expect("mem conn2");
+        let intent = sample_intent("intent-1", "root-1", &now);
+        let stop = sample_stop("stop-1", &now);
+        record_outbound_rewind_intent_sqlite(&conn2, &intent, Some("ns-a")).unwrap();
+        record_outbound_fleet_record_stop_sqlite(&conn2, &stop).unwrap();
+
+        assert_eq!(recent_rewind_intents_sqlite(&conn2, None).len(), 1);
+        assert_eq!(
+            recent_rewind_intents_sqlite(&conn2, Some(&earlier)).len(),
+            1
+        );
+        assert_eq!(recent_fleet_record_stops_sqlite(&conn2, None).len(), 1);
+        assert_eq!(
+            recent_fleet_record_stops_sqlite(&conn2, Some(&earlier)).len(),
+            1
+        );
+
+        // extract_pulled_fleet_control handles empty + populated envelopes
+        let (empty_s, empty_i) = extract_pulled_fleet_control(&json!({}));
+        assert!(empty_s.is_empty() && empty_i.is_empty());
+        let body = json!({
+            (crate::receive_auth::LANE_FLEET_RECORD_STOPS): [stop, {"bad": 1}],
+            (crate::receive_auth::LANE_REWIND_INTENTS): [intent, {"bad": 2}],
+        });
+        let (stops, intents) = extract_pulled_fleet_control(&body);
+        assert_eq!(stops.len(), 1);
+        assert_eq!(intents.len(), 1);
+
+        // Unsigned pulled envelopes are rejected fail-closed (0 applied)
+        let db_conn = crate::db::open(std::path::Path::new(":memory:")).expect("open db");
+        assert_eq!(
+            apply_pulled_fleet_stops_sqlite(
+                &db_conn,
+                &stops,
+                "peer-x",
+                Some(FleetRecordStopAction::Lift)
+            ),
+            0
+        );
+        assert_eq!(
+            apply_pulled_fleet_stops_sqlite(&db_conn, &stops, "peer-x", None),
+            0
+        );
+        let attest_cfg = crate::peer_attestation::PeerAttestationConfig::default();
+        assert_eq!(
+            apply_pulled_rewind_intents_sqlite(&db_conn, &intents, "peer-x", &attest_cfg, false),
+            0
+        );
+    }
+
+    #[cfg(feature = "sal")]
+    #[tokio::test]
+    async fn sal_fleet_control_ledger_round_trip_and_rejected_envelopes() {
+        let base = std::env::var_os("TMPDIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let dir = tempfile::tempdir_in(base).expect("disk-backed tempdir");
+        let path = dir.path().join("sal_ledger.db");
+        let store = ai_memory_store_sqlite::sqlite::SqliteStore::open(&path).expect("open store");
+        let now = chrono::Utc::now().to_rfc3339();
+        let earlier = (chrono::Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
+
+        let intent = sample_intent("sal-intent-1", "root-sal", &now);
+        let stop = sample_stop("sal-stop-1", &now);
+
+        record_outbound_rewind_intent_store(&store, &intent, Some("ns-sal"))
+            .await
+            .expect("record outbound intent");
+        record_outbound_fleet_record_stop_store(&store, &stop)
+            .await
+            .expect("record outbound stop");
+
+        assert_eq!(recent_rewind_intents_store(&store, None).await.len(), 1);
+        assert_eq!(
+            recent_rewind_intents_store(&store, Some(&earlier))
+                .await
+                .len(),
+            1
+        );
+        assert_eq!(recent_fleet_record_stops_store(&store, None).await.len(), 1);
+        assert_eq!(
+            recent_fleet_record_stops_store(&store, Some(&earlier))
+                .await
+                .len(),
+            1
+        );
+
+        let raw_conn = crate::db::open(&path).expect("open raw");
+        let db_handle: crate::db_handle::Db = std::sync::Arc::new(tokio::sync::Mutex::new((
+            raw_conn,
+            path,
+            crate::config::ResolvedTtl::default(),
+            true,
+        )));
+        let ctx = crate::store::CallerContext::for_admin("ai:admin");
+        let attest_cfg = crate::peer_attestation::PeerAttestationConfig::default();
+        let (s_cnt, i_cnt) = apply_pulled_fleet_control_store(
+            &store,
+            &db_handle,
+            &ctx,
+            &[stop],
+            &[intent],
+            "peer-sal",
+            &attest_cfg,
+            false,
+        )
+        .await;
+        assert_eq!((s_cnt, i_cnt), (0, 0));
+    }
+}
