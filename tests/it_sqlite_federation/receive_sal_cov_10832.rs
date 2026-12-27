@@ -468,3 +468,143 @@ fn catchup_sal_and_sqlite_error_branches_and_unreachable_peer() {
         });
     });
 }
+
+async fn spawn_multi_page_peer(bodies: Vec<String>) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    tokio::spawn(async move {
+        for body in bodies {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.flush().await;
+        }
+    });
+    addr
+}
+
+#[test]
+fn catchup_fanout_empty_multipeer_and_multipage_drain() {
+    let full_name = "receive_sal_cov_10832::catchup_fanout_empty_multipeer_and_multipage_drain";
+    let scope_multi = r#"{"peer-fanout-a":{"allowed_namespaces":["cov"]},"peer-fanout-b":{"allowed_namespaces":["cov"]}}"#;
+    if run_in_child(
+        full_name,
+        &[
+            (PEER_ATTESTATION_ENV, scope_multi),
+            (REQUIRE_PUSH_NAMESPACE_SCOPE_ENV, "1"),
+        ],
+    ) {
+        return;
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+
+    with_sink_tracing(|| {
+        rt.block_on(async {
+            let scratch_base = std::env::var_os("TMPDIR")
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(std::env::temp_dir);
+            let dir = tempfile::tempdir_in(scratch_base).expect("tempdir");
+            let db = build_db(&dir, "fanout-db.db");
+
+            // 1. Empty peers list short-circuits immediately.
+            let empty_cfg = FederationConfig {
+                policy: QuorumPolicy::new(2, 1, Duration::from_secs(5), Duration::from_secs(30))
+                    .expect("quorum policy"),
+                peers: Vec::new(),
+                client: test_client(),
+                sender_agent_id: "ai:local-fanout".to_string(),
+                api_key: None,
+                signing_key: None,
+                dlq_sink: None,
+            };
+            assert!(catchup_pass_for_tests(&empty_cfg, &db).await.is_empty());
+
+            // 2. Concurrent multi-peer fanout + multi-page drain (peer A serves 2 full
+            //    advancing pages then an empty page; peer B serves 1 single page).
+            let earlier = (chrono::Utc::now() - chrono::Duration::seconds(20)).to_rfc3339();
+            let later = (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
+            let first_page = serde_json::json!({
+                "limit": 1,
+                "memories": [valid_mem("fanout-a-first", &earlier, 1)],
+                "next_since": earlier,
+                "next_seq": 10,
+            })
+            .to_string();
+            let second_page = serde_json::json!({
+                "limit": 1,
+                "memories": [valid_mem("fanout-a-second", &later, 1)],
+                "next_since": later,
+                "next_seq": 20,
+            })
+            .to_string();
+            let final_empty_page = serde_json::json!({
+                "limit": 1,
+                "memories": [],
+                "next_since": later,
+                "next_seq": 20,
+            })
+            .to_string();
+            let peer_b_page = serde_json::json!({
+                "limit": 5,
+                "memories": [valid_mem("fanout-b-only", &later, 1)],
+                "next_since": later,
+                "next_seq": 5,
+            })
+            .to_string();
+
+            let addr_a =
+                spawn_multi_page_peer(vec![first_page, second_page, final_empty_page]).await;
+            let addr_b = spawn_multi_page_peer(vec![peer_b_page]).await;
+
+            let multi_cfg = FederationConfig {
+                policy: QuorumPolicy::new(2, 1, Duration::from_secs(5), Duration::from_secs(30))
+                    .expect("quorum policy"),
+                peers: vec![
+                    PeerEndpoint {
+                        id: "peer-fanout-a".to_string(),
+                        sync_push_url: format!("http://{addr_a}/api/v1/sync/push"),
+                        outbound_scope: PeerOutboundScope::all_explicit(),
+                    },
+                    PeerEndpoint {
+                        id: "peer-fanout-b".to_string(),
+                        sync_push_url: format!("http://{addr_b}/api/v1/sync/push"),
+                        outbound_scope: PeerOutboundScope::all_explicit(),
+                    },
+                ],
+                client: test_client(),
+                sender_agent_id: "ai:local-fanout".to_string(),
+                api_key: None,
+                signing_key: None,
+                dlq_sink: None,
+            };
+
+            let outcomes = catchup_pass_for_tests(&multi_cfg, &db).await;
+            let peer_a_out = outcomes
+                .iter()
+                .find(|(id, _)| id == "peer-fanout-a")
+                .map(|(_, o)| o)
+                .expect("peer-fanout-a outcome");
+            let peer_b_out = outcomes
+                .iter()
+                .find(|(id, _)| id == "peer-fanout-b")
+                .map(|(_, o)| o)
+                .expect("peer-fanout-b outcome");
+            assert_eq!(peer_a_out.applied, 2);
+            assert_eq!(peer_b_out.applied, 1);
+        });
+    });
+}
