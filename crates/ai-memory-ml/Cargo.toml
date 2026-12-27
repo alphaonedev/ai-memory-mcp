@@ -1,6 +1,6 @@
 [package]
 name = "ai-memory-ml"
-version = "1.0.4"
+version = "1.0.5"
 edition = "2024"
 rust-version = "1.98"
 authors = ["AlphaOne LLC"]
@@ -23,8 +23,8 @@ test-with-models = ["ai-memory-core/test-with-models", "ai-memory-security/test-
 vectorlite = ["dep:rusqlite", "rusqlite/bundled", "rusqlite/load_extension", "ai-memory-core/vectorlite", "ai-memory-security/vectorlite"]
 
 [dependencies]
-ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", version = "1.0.4", default-features = false }
-ai-memory-security = { path = "../ai-memory-security", version = "1.0.4", default-features = false }
+ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", version = "1.0.5", default-features = false }
+ai-memory-security = { path = "../ai-memory-security", version = "1.0.5", default-features = false }
 anyhow = "1"
 base64 = "0.22"
 candle-core = "0.11.1"

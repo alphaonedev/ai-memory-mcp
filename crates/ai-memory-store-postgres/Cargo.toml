@@ -1,6 +1,6 @@
 [package]
 name = "ai-memory-store-postgres"
-version = "1.0.4"
+version = "1.0.5"
 edition = "2024"
 rust-version = "1.98"
 authors = ["AlphaOne LLC"]
@@ -34,10 +34,10 @@ test-with-models = ["ai-memory-core/test-with-models", "ai-memory-security/test-
 vectorlite = ["ai-memory-core/vectorlite", "ai-memory-security/vectorlite", "ai-memory-sal/vectorlite"]
 
 [dependencies]
-ai-memory-a2a = { path = "../ai-memory-a2a", version = "1.0.4" }
-ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", version = "1.0.4", default-features = false }
-ai-memory-sal = { path = "../ai-memory-sal", version = "1.0.4", default-features = false }
-ai-memory-security = { path = "../ai-memory-security", version = "1.0.4", default-features = false }
+ai-memory-a2a = { path = "../ai-memory-a2a", version = "1.0.5" }
+ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", version = "1.0.5", default-features = false }
+ai-memory-sal = { path = "../ai-memory-sal", version = "1.0.5", default-features = false }
+ai-memory-security = { path = "../ai-memory-security", version = "1.0.5", default-features = false }
 anyhow = "1"
 async-trait = "0.1"
 base64 = "0.22"
