@@ -1,5 +1,5 @@
 Name:           ai-memory
-Version:        1.0.4
+Version:        1.0.5
 Release:        1%{?dist}
 Summary:        AI-agnostic persistent memory system — MCP server, HTTP API, and CLI
 ExclusiveArch:  x86_64 aarch64
@@ -37,6 +37,19 @@ install -m 0755 ai-memory %{buildroot}%{_bindir}/ai-memory
 %{_bindir}/ai-memory
 
 %changelog
+* Sun Dec 27 2026 AlphaOne LLC <alphaonedev@users.noreply.github.com> - 1.0.5-1
+- v1.0.5 (Patch 5) release on schema v109 (zero schema migrations):
+  Wave 1 (#10832): all 22 P0 blockers + STD1-P1-5 (SignableWrite v2, crypto
+  chains, federation hardening, PG/SQLite ACID & DR, ML/HNSW/decay, corroboration);
+  Wave 2 (#10849): all 56 P1 audit & 5-standards items (record-stop read-freeze,
+  PG parity, atomic in-tx signed_events + key_id rotation, durable peer_reputation);
+  Wave 3 (#10852, #10521, #10836): ARCH-01..13 (L0->L5 crate purity, PG SAL loops,
+  116 HTTP routes / 102 paths, ai-memory-http decoupled from ai-memory-mcp),
+  PQC-P1-1..4 (suite_id, SuiteVerifier, additive pqc-tls X25519MLKEM768), PG 19
+  non-superuser pg_settings fix, 41 asi-hard knobs, SIGHUP hot-reload, and
+  [security].require_agent_attestation config.toml backing; plus #10834 PG CI speedup
+- See CHANGELOG.md for the full v1.0.5 entry
+
 * Thu Dec 24 2026 AlphaOne LLC <alphaonedev@users.noreply.github.com> - 1.0.4-1
 - v1.0.4 (Patch 4) release on schema v109 (zero schema migrations):
   Hardening Wave 1 (WriteClock unification across SQLite/PG links & gc_stats,

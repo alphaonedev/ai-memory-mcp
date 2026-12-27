@@ -565,7 +565,7 @@
       <button class="btn primary" id="tour-start-btn">&#9654; 5-Min Guided Tour</button>
       <button class="btn" id="theme-toggle-btn" title="Switch Dark / Light presentation theme">&#9728; Light Mode</button>
       <button class="btn" onclick="window.print()" title="Print executive handout">&#128424; Print / PDF</button>
-      <span class="pill-ver">v1.0.4 &middot; schema v109</span>
+      <span class="pill-ver">v1.0.5 &middot; schema v109</span>
     </div>
   </div>
 </header>
@@ -1116,7 +1116,7 @@
       <div class="wrap">
         <div class="provenance">
           <strong>Certified Data-Tier Provenance (#9927):</strong> Enterprise Federation runs native PostgreSQL 19.0, pgvector 1.0.0, and Apache AGE 1.7.0, built from upstream PG19 branch commit <code>c6b043d</code> plus upstream fix commit <code>06ce678d</code> (<code>apache/age#2581</code>) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).<br>
-          <strong>SSOT Verification Anchor:</strong> Generated directly from live <code>ai-memory v1.0.4</code> (<code>CURRENT_SCHEMA_VERSION = 109</code>, 14 workspace crates, 70 DAG edges / 0 cycles, 106 MCP tools, 7 core tools + <code>memory_capabilities</code> bootstrap, 116 HTTP routes / 102 paths, 30 <code>Memory</code> fields, 9 link relations, 5 scopes, 22 hook events, 41 <code>asi-hard</code> knobs, 25 enterprise-federation posture checks).
+          <strong>SSOT Verification Anchor:</strong> Generated directly from live <code>ai-memory v1.0.5</code> (<code>CURRENT_SCHEMA_VERSION = 109</code>, 14 workspace crates, 70 DAG edges / 0 cycles, 106 MCP tools, 7 core tools + <code>memory_capabilities</code> bootstrap, 116 HTTP routes / 102 paths, 30 <code>Memory</code> fields, 9 link relations, 5 scopes, 22 hook events, 41 <code>asi-hard</code> knobs, 25 enterprise-federation posture checks).
         </div>
         <div>Copyright 2026 AlphaOne LLC &middot; Apache-2.0 &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp">github.com/alphaonedev/ai-memory-mcp</a></div>
       </div>
@@ -1969,7 +1969,7 @@ document.getElementById("doctor-tbody").innerHTML = DATA.doctor_checks.map((c, i
     {
       id: "bp-dag",
       title: "Blueprint 01 — 14-Crate Workspace Architecture (L0 → L5 Acyclic Dependency Graph)",
-      desc: "Exact Cargo workspace compilation hierarchy verified against v1.0.4 manifests (2,112 .rs files, 0 circular dependencies). Lower layers never import higher layers; every runtime surface (MCP, HTTP, CLI, FFI) converges onto L4 Engine/Federation and L3 SAL.",
+      desc: "Exact Cargo workspace compilation hierarchy verified against v1.0.5 manifests (2,112 .rs files, 0 circular dependencies). Lower layers never import higher layers; every runtime surface (MCP, HTTP, CLI, FFI) converges onto L4 Engine/Federation and L3 SAL.",
       viewBox: "0 0 1160 490",
       bands: [
         { y: 12,  h: 72, label: "L5 · PROTOCOL & BINARY SURFACES" },

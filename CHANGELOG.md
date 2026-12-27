@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.5] — 2026-12-27
+
+Zero-migration drop-in security, architecture, PQC-readiness, and Enterprise Federation hardening release on the `v1.0.0` GA schema `v109` baseline (all 14 workspace crates published at `1.0.5`, `#10830`).
+
+### Security, Integrity & Reliability (Patch 5 Waves 1–3)
+- **Wave 1 P0 Blockers (`#10832`, `#10830`):** Closed all 22 P0 critical blockers plus `STD1-P1-5` across cryptographic chains (`SignableWrite` v2 + opt-in `AI_MEMORY_REQUIRE_WRITE_V2`, single-pass v2 audit chain verification), federation hardening, PostgreSQL ACID/DR, SQLite DR/WAL, ML/HNSW/decay, and corroboration/CTE security.
+- **Wave 2 P1 Audit & 5-Standards Rollup (`#10849`, `#10830`):** Landed all 56 P1 audit and 5-standards items including lock-free `record_stop_read_freeze_layer` middleware + SAL/MCP read freeze, PostgreSQL startup/rollback/drainer/witness parity, atomic action-DAG cycle checking and checkpoint commutativity, durable `peer_reputation.json` ledger + pull-path enforcement, verified `lineage_records[]` federation lane, and atomic in-transaction `signed_events` across SQLite and PostgreSQL with multi-epoch `key_id` rotation.
+- **Wave 3 Architecture, PQC Prep, Security, Ops/Perf/DR & Doc/Config Accuracy (`#10852`, `#10830`, `#10521`, `#10836`):**
+  - **Workspace & SAL Architecture (`ARCH-01..13`):** Enforced L0–L5 crate purity (`0` upward edges), added PG SAL maintenance loops (`shadow_gc`, `offload_ttl_sweep`, `transcript_lifecycle_sweep`, `agent_quota_reset`, `pending_action_timeouts`), introduced `MemoryStoreOffload` + 5 HTTP coordination routes (`116` HTTP routes / `102` paths, `94/102` PG-supported), decoupled `ai-memory-http` from `ai-memory-mcp`, moved the Axum router into `ai-memory-http/src/router.rs`, encapsulated CLI SQL in `cli_queries.rs`, and enforced crate-local migration SQL byte-identity.
+  - **PQC Phase-1 Readiness (`PQC-P1-1..4`, `#10521`):** Added `suite_id` and suite-aware canonical base64url length constraints across SQLite and PostgreSQL migrations, `SuiteVerifier` + `Ed25519SuiteVerifier`, opt-in additive `pqc-tls` (hybrid `X25519MLKEM768`), reserved `0x06`/`0x07` envelope gating, and `ai-memory keys rotate-recovery`.
+  - **Security, PG 19 Non-Superuser Fix, Ops/Perf/DR & Config Accuracy (`#10836`):** Fixed PostgreSQL 19 non-superuser `pg_settings` (`shared_preload_includes_age`) detection, expanded `asi-hard` to `41` pinned fail-closed knobs, added `Zeroizing` secrets + HMAC-SHA256 `constant_time_secret_eq` + macaroon `ExpiresAt` enforcement + `SignableEpochManifest` v2 `_dst`, added `SIGHUP` mTLS/TLS/hooks hot-reload, concurrent federation catchup, async `ReadPool`, `CancellationToken` graceful shutdown, `[security].require_agent_attestation` `config.toml` backing (`#10836`), and Atomic-to-Molecular Atlas SSOT accuracy updates.
+- **CI Velocity & Architecture Blueprint (`#10834`, `#10853`):** Accelerated Enterprise-Federation PostgreSQL CI via ephemeral per-DB `synchronous_commit = off`, migration-hash cached template DBs, and parallel non-PG residual test splitting (`#10834`), and published the Option B Speed-First Split Architecture interactive blueprint (`docs/ai-memory-speed-architecture.html`, `#10853`).
+
 ## [1.0.4] — 2026-12-24
 
 Zero-migration drop-in hardening & soak release on the `v1.0.0` GA schema `v109` baseline (all 14 workspace crates published at `1.0.4`).

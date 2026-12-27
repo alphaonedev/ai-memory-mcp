@@ -107,10 +107,10 @@ tr:last-child td{border-bottom:none}
 
 <nav class="topnav">
   <div class="inner">
-    <a class="home-link" href="./">ai-memory <span style="opacity:.5">&#x25B8; What's New in v1.0.4 (Patch 4), v1.0.3, v1.0.2, v1.0.1 &amp; v1.0.0 GA</span></a>
+    <a class="home-link" href="./">ai-memory <span style="opacity:.5">&#x25B8; What's New in v1.0.5 (Patch 5), v1.0.4, v1.0.3, v1.0.2, v1.0.1 &amp; v1.0.0 GA</span></a>
     <div class="links">
       <a href="./">Home</a>
-      <a href="whats-new-v10.html" class="active">What's New (v1.0.4)</a>
+      <a href="whats-new-v10.html" class="active">What's New (v1.0.5)</a>
       <a href="north-star-moonshot.html">North Star &amp; Moonshot</a>
       <a href="at-a-glance.html">Atlas</a>
       <a href="configuration.html">config.toml</a>
@@ -125,23 +125,23 @@ tr:last-child td{border-bottom:none}
 
 <header class="hero">
   <div class="container">
-    <span class="eyebrow">Current Release &middot; v1.0.4 (Patch 4) &middot; Released 2026-12-24</span>
-    <h1>What's New in <span class="a">ai-memory v1.0.4 (Patch 4)</span>, v1.0.3, v1.0.2, v1.0.1 &amp; v1.0.0 GA</h1>
-    <p class="tagline"><strong>v1.0.4 (Patch 4, <code>6a0a0addd</code>)</strong> ships as a zero-migration drop-in over <strong>v1.0.3</strong>, <strong>v1.0.2</strong>, <strong>v1.0.1</strong> &amp; <strong>v1.0.0 GA</strong> (schema <code>v109</code>) — eliminating the cold-start <code>ReadPool</code> POSIX-lock FD leak (<code>+308 &rarr; +19</code> FDs under 100-agent burst), landing <code>WriteClock</code> determinism Wave 1, atomic SQLite <code>resolve</code> + bare-<code>supersedes</code> advisory warning (<code>#10816</code>), repeatable <code>sync_release_docs.py</code>, resumable <code>L0 &rarr; L5</code> per-crate publishing (<strong>14/14 crates on crates.io</strong>), <strong>5/5 GA Trust Standards + AI NHI Existence-Bet CERTIFIED YES</strong>, and reproducible <strong>9-peer, 3-continent, 1,000-NHI cloud V&amp;V + 15-minute continuous soak (`13,377/13,377` ops, `0.00%` err)</strong>.</p>
+    <span class="eyebrow">Current Release &middot; v1.0.5 (Patch 5) &middot; Released 2026-12-27</span>
+    <h1>What's New in <span class="a">ai-memory v1.0.5 (Patch 5)</span>, v1.0.4, v1.0.3, v1.0.2, v1.0.1 &amp; v1.0.0 GA</h1>
+    <p class="tagline"><strong>v1.0.5 (Patch 5, <code>#10830</code>)</strong> ships as a zero-migration drop-in over <strong>v1.0.4</strong>, <strong>v1.0.3</strong>, <strong>v1.0.2</strong>, <strong>v1.0.1</strong> &amp; <strong>v1.0.0 GA</strong> (schema <code>v109</code>) — closing all 22 Wave-1 P0 blockers (<code>#10832</code>), all 56 Wave-2 P1 audit &amp; 5-standards items (<code>#10849</code>), and Wave-3 <code>ARCH-01..13</code>, <code>PQC-P1-1..4</code> (<code>#10521</code>), PostgreSQL 19 non-superuser <code>pg_settings</code> detection, <strong>41/41 <code>asi-hard</code> knobs</strong>, <code>116</code> HTTP routes / <code>102</code> paths (<code>94/102</code> PG-supported), <code>[security].require_agent_attestation</code> <code>config.toml</code> backing (<code>#10836</code>), and <code>#10834</code> Enterprise-Federation CI acceleration.</p>
     <div class="pills">
       <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
-      <a class="pill hi" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.4">v1.0.4 (Patch 4) RELEASED &middot; 6a0a0addd</a>
+      <a class="pill hi" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.5">v1.0.5 (Patch 5) &middot; #10830</a>
       <span class="pill hi">14-Crate Acyclic Workspace (14/14 crates.io) &middot; 0 Upward Edges</span>
       <span class="pill hi">5/5 GA Trust Standards &middot; AI NHI Existence-Bet Certified YES</span>
       <span class="pill">9-Peer 3-Continent Cloud V&amp;V: 1,000 NHIs &middot; 13,377/13,377 Ops (0.00% Err) &middot; 15m Soak</span>
-      <span class="pill">32/32 asi-hard Knobs &middot; 25 EF Checks &middot; 43/43 CI Gates</span>
+      <span class="pill">41/41 asi-hard Knobs &middot; 25 EF Checks &middot; 43/43 CI Gates</span>
       <span class="pill">106 Full / 7 Core MCP Tools</span>
-      <span class="pill">111 HTTP Routes / 97 Paths (84/97 PG)</span>
+      <span class="pill">116 HTTP Routes / 102 Paths (94/102 PG)</span>
       <span class="pill">99 Default / 101 sal CLI</span>
       <span class="pill">Rust 1.100.1 (MSRV 1.98)</span>
     </div>
     <div class="cta-row">
-      <a class="btn primary" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.4">Download v1.0.4 (Patch 4)</a>
+      <a class="btn primary" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.5">Download v1.0.5 (Patch 5)</a>
       <a class="btn teal" href="ai-memory-atomic-to-molecular.html">Atomic-to-Molecular Atlas</a>
       <a class="btn" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/benchmarks/v1.0.4-cloud-3continent-1000nhi-vv.md">1,000-NHI Cloud V&amp;V Report</a>
       <a class="btn" href="benchmarks.html">Bare-Metal Benchmarks</a>
@@ -150,6 +150,28 @@ tr:last-child td{border-bottom:none}
     </div>
   </div>
 </header>
+
+<section id="v105-patch5">
+  <div class="container">
+    <span class="eyebrow">Patch 5 Release &middot; 2026-12-27 &middot; Umbrella #10830</span>
+    <h2>v1.0.5 (Patch 5) Highlights &mdash; Waves 1&ndash;3 Security, Architecture, PQC Prep &amp; PG 19 Hardening</h2>
+    <p class="lede">Zero-migration drop-in release on schema <code>v109</code> across all 14 workspace crates (<code>L0 &rarr; L5</code>), landing all three Patch 5 audit/hardening waves (<code>#10832</code>, <code>#10849</code>, <code>#10852</code>) plus <code>#10834</code> PostgreSQL CI acceleration.</p>
+    <div class="grid-3">
+      <div class="card vital">
+        <h3>Wave 1 P0 Blockers &amp; Wave 2 P1 Audit (<code>#10832</code>, <code>#10849</code>)</h3>
+        <p>Closed all 22 P0 blockers + 56 P1 5-standards items: <code>SignableWrite</code> v2 + <code>AI_MEMORY_REQUIRE_WRITE_V2</code>, single-pass v2 audit verification, lock-free <code>record_stop_read_freeze_layer</code>, PG startup/rollback/drainer/witness parity, durable <code>peer_reputation.json</code>, and atomic in-tx <code>signed_events</code> with multi-epoch <code>key_id</code> rotation.</p>
+      </div>
+      <div class="card accent">
+        <h3><code>ARCH-01..13</code> &amp; <code>PQC-P1-1..4</code> (<code>#10852</code>, <code>#10521</code>)</h3>
+        <p>Enforced L0&ndash;L5 crate purity (<code>ai-memory-http</code> decoupled from <code>ai-memory-mcp</code>), added PG SAL maintenance loops &amp; <code>MemoryStoreOffload</code> (<code>116</code> HTTP routes / <code>102</code> paths, <code>94/102</code> PG), added <code>suite_id</code> / <code>SuiteVerifier</code> / opt-in hybrid <code>pqc-tls</code> (<code>X25519MLKEM768</code>) / <code>keys rotate-recovery</code>.</p>
+      </div>
+      <div class="card teal">
+        <h3>PG 19 Non-Superuser Fix, 41 <code>asi-hard</code> Knobs &amp; Config (<code>#10836</code>)</h3>
+        <p>Fixed PG 19 non-superuser <code>pg_settings</code> (<code>shared_preload_includes_age</code>) detection, raised <code>asi-hard</code> to <strong>41/41</strong> pinned knobs, added <code>SIGHUP</code> mTLS/TLS/hooks hot-reload, concurrent federation catchup, async <code>ReadPool</code>, <code>[security].require_agent_attestation</code> <code>config.toml</code> backing, and <code>#10834</code> PG CI speedup.</p>
+      </div>
+    </div>
+  </div>
+</section>
 
 <section id="v104-patch4" class="alt">
   <div class="container">
