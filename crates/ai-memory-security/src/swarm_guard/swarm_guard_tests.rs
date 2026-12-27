@@ -336,7 +336,7 @@ async fn batch_recalls_contradictions_half_open_batch_refusal_capacity_and_audit
     assert!(!payload_bytes.is_empty());
     emit_trip_audit_pg(&snap);
 
-    let conn = rusqlite::Connection::open_in_memory().expect("mem conn");
+    let conn = crate::identity::owner_stamp::tests::open_test_in_memory_db();
     let mut actuated = false;
     // Without signed_events table, append logs warn; actuate_stop Ok and Err arms both covered
     emit_trip_audit_sqlite_with(&conn, &snap, |_| -> Result<(), &'static str> {

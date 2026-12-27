@@ -494,13 +494,12 @@ mod tests {
             .unwrap_or_else(|| std::path::PathBuf::from("."));
         let dir = tempfile::tempdir_in(base).expect("disk-backed tempdir");
         let key_file = dir.path().join("dummy_llm.key");
-        std::fs::write(&key_file, "test-api-key\n").expect("write key file");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))
-                .expect("chmod 0600");
-        }
+        let _ = crate::storage::snapshot_file::write_replacing(
+            &key_file,
+            "test dummy llm key",
+            b"test-api-key\n",
+        )
+        .expect("write key file");
         let cfg = AppConfig {
             llm: Some(LlmSection {
                 backend: Some("openai-compatible".to_string()),
@@ -625,13 +624,12 @@ mod tests {
         // Non-ollama loopback openai-compatible backend with api_key_file succeeds for both verbose/quiet;
         // missing api_key_file exercises the Err(e) init-failed branch for both verbose/quiet.
         let key_file = dir.path().join("llm.key");
-        std::fs::write(&key_file, "test-api-key\n").expect("write key file");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))
-                .expect("chmod 0600");
-        }
+        let _ = crate::storage::snapshot_file::write_replacing(
+            &key_file,
+            "test llm key",
+            b"test-api-key\n",
+        )
+        .expect("write key file");
         let openai_cfg = AppConfig {
             llm: Some(LlmSection {
                 backend: Some("openai-compatible".to_string()),

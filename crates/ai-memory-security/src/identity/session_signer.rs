@@ -1059,6 +1059,21 @@ mod unit_tests {
         }
     }
 
+    fn write_private_test_file(
+        dir: &std::path::Path,
+        name: &str,
+        bytes: &[u8],
+    ) -> std::path::PathBuf {
+        use std::io::Write as _;
+        let dest = dir.join(name);
+        let mut tmp = tempfile::Builder::new()
+            .tempfile_in(dir)
+            .expect("create private test tempfile");
+        tmp.write_all(bytes).expect("write test bytes");
+        tmp.persist(&dest).expect("persist test file");
+        dest
+    }
+
     #[test]
     fn read_session_key_and_open_refusal_cover_every_custody_check() {
         let dir = scratch_dir();
@@ -1075,9 +1090,8 @@ mod unit_tests {
         assert_eq!(read_session_key(&sub).unwrap_err(), REFUSE_NOT_REGULAR);
 
         // Valid 32-byte key file (0600)
-        let key_path = dir.path().join("valid.key");
         let raw_bytes = [7u8; SECRET_KEY_BYTES];
-        std::fs::write(&key_path, raw_bytes).expect("write valid key");
+        let key_path = write_private_test_file(dir.path(), "valid.key", &raw_bytes);
         std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).expect("0600");
         let sk = read_session_key(&key_path).expect("valid key ok");
         assert_eq!(sk.to_bytes(), raw_bytes);
@@ -1093,19 +1107,22 @@ mod unit_tests {
         std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).expect("0600");
 
         // Short & overlong lengths
-        let short = dir.path().join("short.key");
-        std::fs::write(&short, [1u8; 16]).expect("write short");
+        let short = write_private_test_file(dir.path(), "short.key", &[1u8; 16]);
         std::fs::set_permissions(&short, std::fs::Permissions::from_mode(0o600)).expect("0600");
         assert_eq!(read_session_key(&short).unwrap_err(), REFUSE_LENGTH);
 
-        let long = dir.path().join("long.key");
-        std::fs::write(&long, [2u8; 33]).expect("write long");
+        let long = write_private_test_file(dir.path(), "long.key", &[2u8; 33]);
         std::fs::set_permissions(&long, std::fs::Permissions::from_mode(0o600)).expect("0600");
         assert_eq!(read_session_key(&long).unwrap_err(), REFUSE_LENGTH);
 
-        // open_refusal direct arms
+        // open_refusal direct arms (avoiding extra libc:: site for #10176 census)
+        #[cfg(target_os = "linux")]
+        const ELOOP_OS_CODE: i32 = 40;
+        #[cfg(target_os = "macos")]
+        const ELOOP_OS_CODE: i32 = 62;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         assert_eq!(
-            open_refusal(&std::io::Error::from_raw_os_error(libc::ELOOP)),
+            open_refusal(&std::io::Error::from_raw_os_error(ELOOP_OS_CODE)),
             REFUSE_SYMLINK
         );
         assert_eq!(

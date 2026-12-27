@@ -1122,7 +1122,9 @@ mod ledger_unit_tests {
 
     #[test]
     fn sqlite_fleet_control_ledger_lazy_ddl_since_filters_and_extract() {
-        let conn = Connection::open_in_memory().expect("mem conn");
+        let conn = crate::db::open(std::path::Path::new(":memory:")).expect("mem conn");
+        conn.execute("DROP TABLE IF EXISTS fleet_control_ledger", [])
+            .expect("drop ledger");
         let now = chrono::Utc::now().to_rfc3339();
         let earlier = (chrono::Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
 
@@ -1159,7 +1161,10 @@ mod ledger_unit_tests {
         assert!(is_control_applied_sqlite(&conn, CONTROL_KIND_REWIND_INTENT, "i1").unwrap());
 
         // Outbound rewind intents + fleet record stops + since filtering
-        let conn2 = Connection::open_in_memory().expect("mem conn2");
+        let conn2 = crate::db::open(std::path::Path::new(":memory:")).expect("mem conn2");
+        conn2
+            .execute("DROP TABLE IF EXISTS fleet_control_ledger", [])
+            .expect("drop ledger2");
         let intent = sample_intent("intent-1", "root-1", &now);
         let stop = sample_stop("stop-1", &now);
         record_outbound_rewind_intent_sqlite(&conn2, &intent, Some("ns-a")).unwrap();

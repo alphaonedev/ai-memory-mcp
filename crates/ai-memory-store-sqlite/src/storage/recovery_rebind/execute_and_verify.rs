@@ -776,7 +776,12 @@ mod execute_verify_tests {
 
         // Regular .recover-*.tmp file should be removed alongside staged key files.
         let leftover = anchor_dir.join(".recover-12345.tmp");
-        fs::write(&leftover, b"leftover").expect("write leftover");
+        let _ = crate::storage::snapshot_file::write_replacing(
+            &leftover,
+            "test leftover temp",
+            b"leftover",
+        )
+        .expect("write leftover");
 
         cleanup_staged_and_temps(&anchor_dir, "ai:rec-agent", Some("ai:staged-agent"))
             .expect("cleanup ok");
@@ -786,7 +791,9 @@ mod execute_verify_tests {
 
         // Symlink named .recover-link.tmp must be refused fail-closed.
         let target = anchor_dir.join("real-target");
-        fs::write(&target, b"keep").expect("write target");
+        let _ =
+            crate::storage::snapshot_file::write_replacing(&target, "test real target", b"keep")
+                .expect("write target");
         let sym = anchor_dir.join(".recover-link.tmp");
         std::os::unix::fs::symlink(&target, &sym).expect("symlink");
         let err = cleanup_staged_and_temps(&anchor_dir, "ai:rec-agent", None)
@@ -944,9 +951,9 @@ mod execute_verify_tests {
         assert!(!store_defects2.is_empty());
 
         // Minimal synthetic DB without namespace column -> memories_has_agent_registry false.
-        let minimal = Connection::open_in_memory().expect("mem");
+        let minimal = db::open(Path::new(":memory:")).expect("mem");
         minimal
-            .execute("CREATE TABLE memories (id TEXT PRIMARY KEY)", [])
+            .execute_batch("DROP TABLE memories; CREATE TABLE memories (id TEXT PRIMARY KEY);")
             .expect("create minimal memories");
         assert!(!memories_has_agent_registry(&minimal));
         assert!(memories_has_agent_registry(&conn));

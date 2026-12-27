@@ -722,8 +722,12 @@ mod tests {
                 .contains("cannot open source")
         );
         let real_src = src_dir.join("real.json");
-        std::fs::write(&real_src, snapshot_json()).expect("write real");
-        std::fs::set_permissions(&real_src, std::fs::Permissions::from_mode(0o600)).expect("0600");
+        let _ = crate::storage::snapshot_file::write_replacing(
+            &real_src,
+            "test real snapshot",
+            &snapshot_json(),
+        )
+        .expect("write real");
         let sym_src = src_dir.join("sym.json");
         std::os::unix::fs::symlink(&real_src, &sym_src).expect("symlink file");
         assert!(
@@ -766,8 +770,12 @@ mod tests {
         let big_src = src_dir.join("big.json");
         let big_bytes =
             vec![b' '; (crate::wake_hub::delegation_verifier::MAX_ALLOWLIST_BYTES + 16) as usize];
-        std::fs::write(&big_src, big_bytes).expect("write big");
-        std::fs::set_permissions(&big_src, std::fs::Permissions::from_mode(0o600)).expect("0600");
+        let _ = crate::storage::snapshot_file::write_replacing(
+            &big_src,
+            "test big snapshot",
+            &big_bytes,
+        )
+        .expect("write big");
         assert!(
             super::publish_snapshot(&big_src, &dst_file)
                 .unwrap_err()
@@ -777,8 +785,12 @@ mod tests {
 
         // 8. Invalid snapshot JSON
         let bad_json = src_dir.join("bad.json");
-        std::fs::write(&bad_json, b"{not valid json").expect("write bad json");
-        std::fs::set_permissions(&bad_json, std::fs::Permissions::from_mode(0o600)).expect("0600");
+        let _ = crate::storage::snapshot_file::write_replacing(
+            &bad_json,
+            "test bad snapshot",
+            b"{not valid json",
+        )
+        .expect("write bad json");
         assert!(
             super::publish_snapshot(&bad_json, &dst_file)
                 .unwrap_err()
