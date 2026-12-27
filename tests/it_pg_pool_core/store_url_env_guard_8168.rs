@@ -1830,7 +1830,7 @@ const MIN_REASON_CHARS: usize = 10;
 
 /// #10251: the number of rows of [`STATICS_TABLE`], pinned exactly, so a
 /// row cannot be swapped or added without a change to this file.
-const STATICS_TABLE_ROWS: usize = 771;
+const STATICS_TABLE_ROWS: usize = 774;
 
 /// #10251: the closed vocabulary a row's reason starts with, as
 /// `<category>: <reason>`.
@@ -4910,13 +4910,6 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "a boxed dyn Fn hook installed once by serve; the closures read config, they hold no lock",
     ),
     (
-        "crates/ai-memory-http/src/federation_signing_check.rs",
-        "BUNDLE",
-        "type=948eda2d",
-        r#"Foreign { root: "ai_memory_federation", name: "TrustBundle" }"#,
-        "a TrustBundle from ai_memory_federation whose only foreign leaf is an ed25519 VerifyingKey (key bytes)",
-    ),
-    (
         "crates/ai-memory-security/src/identity/session_signer.rs",
         "SESSION_SIGNER",
         "type=ee355834 crates/ai-memory-security/src::identity::keypair::store::AgentKeypair=e5642726 crates/ai-memory-security/src::identity::session_signer::SessionSigner=7c8667f6",
@@ -4973,14 +4966,14 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "a thread-local RefCell of Arc<EffectivePolicy>; SecretScreenMode moved to ai_memory_core (pure L0 enum)",
     ),
     (
-        "crates/ai-memory-mcp/src/tool_sizes.rs",
+        "crates/ai-memory-engine/src/tool_sizes.rs",
         "VERBOSE_TABLE",
         "type=5b41614d",
         r#"Foreign { root: "ai_memory_core", name: "ToolSize" }"#,
         "a OnceLock cache of pure L0 ToolSize data from ai_memory_core; holds no lock after init",
     ),
     (
-        "crates/ai-memory-mcp/src/tool_sizes.rs",
+        "crates/ai-memory-engine/src/tool_sizes.rs",
         "TRIMMED_TABLE",
         "type=5b41614d",
         r#"Foreign { root: "ai_memory_core", name: "ToolSize" }"#,
@@ -7152,6 +7145,10 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("crates/ai-memory-ml/src/embeddings.rs", "CACHE_TEST_LOCK"),
     ("crates/ai-memory-ml/src/embeddings.rs", "QUERY_EMBED_CACHE"),
     (
+        "crates/ai-memory-ml/src/embeddings/cache.rs",
+        "INFLIGHT_QUERY_EMBEDS",
+    ),
+    (
         "crates/ai-memory-ml/src/embeddings/test_hold_hook.rs",
         "HOLDS",
     ),
@@ -7175,6 +7172,10 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "GLOBAL",
     ),
     ("crates/ai-memory-federation/src/identity/resolver.rs", "M"),
+    (
+        "crates/ai-memory-federation/src/identity/trust_bundle.rs",
+        "GLOBAL",
+    ),
     (
         "crates/ai-memory-federation/src/outbound_scope/policy.rs",
         "BOOT_SCOPE_ROWS",
@@ -7204,10 +7205,7 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "HOLD_STALLS",
     ),
     ("crates/ai-memory-federation/src/push_dlq/tests.rs", "LOCK"),
-    (
-        "crates/ai-memory-federation/src/push_dlq_cap.rs",
-        "CAP_REFUSALS",
-    ),
+    ("crates/ai-memory-sal/src/federation_dlq.rs", "CAP_REFUSALS"),
     ("crates/ai-memory-federation/src/signing.rs", "M"),
     (
         "crates/ai-memory-federation/src/sync/fanout_control.rs",
@@ -7266,6 +7264,14 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("crates/ai-memory-http/src/lib.rs", "LOCK"),
     ("crates/ai-memory-http/src/read_pool.rs", "REGISTRY"),
     (
+        "crates/ai-memory-http/src/transport.rs",
+        "COST_COLD_PRIME_LOCK",
+    ),
+    (
+        "crates/ai-memory-http/src/transport.rs",
+        "MEMORIES_COLD_PRIME_LOCK",
+    ),
+    (
         "crates/ai-memory-http/src/tests/harness.rs",
         "APPROVE_HMAC_TEST_LOCK",
     ),
@@ -7298,21 +7304,21 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "MCP_EMBED_SKIP_AMORT",
     ),
     (
-        "crates/ai-memory-mcp/src/governance_gates.rs",
+        "crates/ai-memory-engine/src/governance_gates.rs",
         "PRE_EVENT_ENFORCE_GATE",
     ),
     (
-        "crates/ai-memory-mcp/src/lib.rs",
+        "crates/ai-memory-engine/src/lib.rs",
         "SHARED_PERMISSION_RULES_GUARD",
     ),
-    ("crates/ai-memory-mcp/src/registry_wire.rs", "CACHE"),
+    ("crates/ai-memory-engine/src/registry_wire.rs", "CACHE"),
     (
         "crates/ai-memory-mcp/src/signal_hooks.rs",
         "PRE_SIGNAL_SEND_GATE",
     ),
-    ("crates/ai-memory-mcp/src/tools/capture_turn.rs", "LOCK"),
-    ("crates/ai-memory-mcp/src/tools/recall_tests.rs", "M"),
-    ("crates/ai-memory-mcp/src/tools/rule_list.rs", "ENV_LOCK"),
+    ("crates/ai-memory-engine/src/tools/capture_turn.rs", "LOCK"),
+    ("crates/ai-memory-engine/src/tools/recall_tests.rs", "M"),
+    ("crates/ai-memory-engine/src/tools/rule_list.rs", "ENV_LOCK"),
     (
         "crates/ai-memory-engine/src/portability/import.rs",
         "IMPORT_TRACE_GUARD",
@@ -8390,7 +8396,7 @@ fn lock_rows_are_the_hand_written_set_10251() {
         .map(|r| (r.path.as_str(), r.name.as_str()))
         .collect();
     let want: BTreeSet<(&str, &str)> = LOCK_ROWS.iter().copied().collect();
-    assert_eq!(want.len(), 379, "LOCK_ROWS holds a duplicate");
+    assert_eq!(want.len(), 383, "LOCK_ROWS holds a duplicate");
     let extra: Vec<_> = got.difference(&want).collect();
     let lost: Vec<_> = want.difference(&got).collect();
     assert_eq!((extra, lost), (Vec::new(), Vec::new()));

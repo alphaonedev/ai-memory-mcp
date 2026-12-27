@@ -392,8 +392,7 @@ pub fn get_embeddings_many(
     }
     const CHUNK: usize = 500;
     for chunk in ids.chunks(CHUNK) {
-        let placeholders = std::iter::repeat("?")
-            .take(chunk.len())
+        let placeholders = std::iter::repeat_n("?", chunk.len())
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(
@@ -483,6 +482,7 @@ fn unembedded_scan_sql(extra: &str) -> String {
          WHERE embedding IS NULL{skipped}{substrate} {extra}",
         skipped = crate::storage::embed_skip::SQL_AND_NOT_SKIPPED,
         substrate = *crate::visibility::SQL_AND_NOT_SUBSTRATE,
+        extra = extra,
     )
 }
 

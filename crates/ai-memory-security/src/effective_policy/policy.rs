@@ -42,7 +42,8 @@ use crate::governance::audit::{
     REQUIRE_ROLLBACK_CHECK_ENV, REQUIRE_WITNESS_ENV,
 };
 use crate::identity::attest::{
-    ENV_REQUIRE_AGENT_ATTESTATION, WriteSurface, resolve_require_agent_attestation,
+    ENV_REQUIRE_AGENT_ATTESTATION, WriteSurface, resolve_global_strict_attestation_with_config,
+    resolve_require_agent_attestation_with_config,
 };
 use crate::identity::lineage::REQUIRE_IDENTITY_LINEAGE_ENV;
 use crate::identity::owner_stamp::{ENV_UNSTAMPED_MUTATION, UnstampedMutationMode};
@@ -138,6 +139,11 @@ const RETAINED_POLICY_ENV_KEYS: &[&str] = &[
     crate::swarm_guard::ENV_MAX_TOKENS,
     crate::swarm_guard::ENV_COOLDOWN_SECS,
     crate::swarm_guard::ENV_AUTO_RECORD_STOP,
+    // `#10830` (`STD5-P2-10`, `STD5-P2-12`)
+    crate::approvals::signed::APPROVAL_THRESHOLD_ENV,
+    crate::config::ENV_REQUIRE_API_KEY,
+    crate::egress::ENV_INFERENCE_EGRESS,
+    crate::config::ENV_MAX_INFLIGHT_REQUESTS,
 ];
 
 /// Three-way lookup outcome distinguishing an explicitly retained policy key
@@ -476,13 +482,27 @@ impl EffectivePolicy {
         let unstamped_mutation_mode = UnstampedMutationMode::parse(eff(ENV_UNSTAMPED_MUTATION));
 
         let attest_raw = eff(ENV_REQUIRE_AGENT_ATTESTATION);
-        let require_agent_attestation_http_direct =
-            resolve_require_agent_attestation(attest_raw, WriteSurface::HttpDirect);
-        let require_agent_attestation_mcp =
-            resolve_require_agent_attestation(attest_raw, WriteSurface::Mcp);
-        let require_agent_attestation_cli =
-            resolve_require_agent_attestation(attest_raw, WriteSurface::Cli);
-        let global_strict_attestation = attest_raw.is_some_and(is_truthy);
+        let cfg_require_attest = app_config
+            .security
+            .as_ref()
+            .and_then(|s| s.require_agent_attestation);
+        let require_agent_attestation_http_direct = resolve_require_agent_attestation_with_config(
+            attest_raw,
+            cfg_require_attest,
+            WriteSurface::HttpDirect,
+        );
+        let require_agent_attestation_mcp = resolve_require_agent_attestation_with_config(
+            attest_raw,
+            cfg_require_attest,
+            WriteSurface::Mcp,
+        );
+        let require_agent_attestation_cli = resolve_require_agent_attestation_with_config(
+            attest_raw,
+            cfg_require_attest,
+            WriteSurface::Cli,
+        );
+        let global_strict_attestation =
+            resolve_global_strict_attestation_with_config(attest_raw, cfg_require_attest);
 
         let cid_enforce = eff(ENV_CID_ENFORCE).is_some_and(is_truthy);
 

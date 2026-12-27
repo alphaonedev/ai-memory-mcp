@@ -61,9 +61,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Mutex, RwLock};
 
 use anyhow::{Context as _, Result};
-use x25519_dalek::PublicKey;
-#[cfg(test)]
-use x25519_dalek::StaticSecret;
+use x25519_dalek::{PublicKey, StaticSecret};
 
 #[cfg(test)]
 use super::ScopeKeyId;
@@ -78,7 +76,7 @@ use layout::{SlugFiles, load_slug_files, require_readers, scan_scope_dir};
 use ledger::{Change, NamespaceLedger};
 use record::{
     add_recipient_stanza, build_mint_record, build_supersede_records, namespace_slug, now_rfc3339,
-    remove_recipient_stanza,
+    remove_recipient_stanza, rewrap_record_escrow,
 };
 #[cfg(test)]
 use record::{build_record, parse_stanza_plaintext, stanza_plaintext};
@@ -593,6 +591,126 @@ impl FileScopeKeyStore {
                 key: format!("epoch{epoch}"),
             })),
         }
+    }
+
+    /// #10521 (`PQC-P1-4`) — verify and re-wrap every scope-key record's escrow
+    /// stanza across all namespaces under `new_recovery_pub` using
+    /// `old_recovery_secret`.
+    ///
+    /// `#10521` (`PQC-P1-4`) — strictly read-only dry-run validation of every
+    /// scope-key record escrow under `key_dir/scope-keys/`.
+    ///
+    /// NEVER creates or opens `scope-keys/.lock` for writing and performs zero
+    /// filesystem mutations (works even when `scope-keys/` is read-only).
+    ///
+    /// # Errors
+    /// Propagates directory-security, corruption, or recovery-key mismatch errors.
+    pub fn preview_rewrap_all_escrows_readonly(
+        key_dir: &Path,
+        old_recovery_secret: &StaticSecret,
+        new_recovery_pub: &PublicKey,
+    ) -> Result<Vec<(String, u32)>> {
+        let scope_dir = layout::scope_dir(key_dir);
+        let meta = match std::fs::symlink_metadata(&scope_dir) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!("inspecting scope-key directory {}", scope_dir.display())
+                });
+            }
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            anyhow::bail!(
+                "scope-key directory {} is not a real directory",
+                scope_dir.display()
+            );
+        }
+        crate::identity::keypair::enforce_key_dir_secure(&scope_dir)?;
+        let reader = Self {
+            key_dir: key_dir.to_path_buf(),
+            actor: String::new(),
+            cache: RwLock::new(HashMap::new()),
+            marker_warned: Mutex::new(HashSet::new()),
+            marker_warned_full_logged: AtomicBool::new(false),
+        };
+        let scanned = reader.scan(None)?;
+        let mut summary: Vec<(String, u32)> = Vec::new();
+        for (slug, files) in scanned {
+            let ledger = reader.load_slug(&slug, &files).map_err(refuse)?;
+            let Some(namespace) = ledger.namespace().map(str::to_string) else {
+                continue;
+            };
+            for rec in &ledger.records {
+                let mut cloned = rec.clone();
+                rewrap_record_escrow(&mut cloned, old_recovery_secret, new_recovery_pub)?;
+                summary.push((namespace.clone(), cloned.epoch));
+            }
+        }
+        Ok(summary)
+    }
+
+    /// All records across all namespaces are unwrapped and validated in memory
+    /// BEFORE any file is written, so a wrong recovery key or corrupt record
+    /// fails closed with zero partial writes. When `dry_run` is `true`, returns
+    /// every `(namespace, epoch)` that would be re-wrapped without modifying
+    /// disk or creating `.lock`.
+    ///
+    /// # Errors
+    /// Propagates lock, corruption, recovery-key mismatch, or write errors.
+    pub fn rewrap_all_escrows(
+        &self,
+        old_recovery_secret: &StaticSecret,
+        new_recovery_pub: &PublicKey,
+        dry_run: bool,
+    ) -> Result<Vec<(String, u32)>> {
+        if dry_run {
+            return Self::preview_rewrap_all_escrows_readonly(
+                &self.key_dir,
+                old_recovery_secret,
+                new_recovery_pub,
+            );
+        }
+        let _lock = self.lock()?;
+        let scanned = self.scan(None)?;
+        // Phase 1: load every namespace and re-wrap all records in memory BEFORE
+        // writing a single byte to disk (all-or-nothing validation).
+        let mut planned: Vec<(String, NamespaceLedger, Vec<ScopeKeyRecord>)> = Vec::new();
+        let mut summary: Vec<(String, u32)> = Vec::new();
+        for (slug, files) in scanned {
+            let ledger = self.load_slug(&slug, &files).map_err(refuse)?;
+            let Some(namespace) = ledger.namespace().map(str::to_string) else {
+                continue;
+            };
+            let mut updated_records = Vec::with_capacity(ledger.records.len());
+            for rec in &ledger.records {
+                let mut cloned = rec.clone();
+                rewrap_record_escrow(&mut cloned, old_recovery_secret, new_recovery_pub)?;
+                summary.push((namespace.clone(), cloned.epoch));
+                updated_records.push(cloned);
+            }
+            planned.push((namespace, ledger, updated_records));
+        }
+        if dry_run {
+            return Ok(summary);
+        }
+        // Phase 2: commit each re-wrapped record with a hash-chained
+        // `AuditAction::RotateRecovery` entry so the audit log agrees with the
+        // new `recovery_fingerprint` for every epoch.
+        for (namespace, mut ledger, updated_records) in planned {
+            for rec in updated_records {
+                let change = Change {
+                    action: AuditAction::RotateRecovery,
+                    actor: &self.actor,
+                    record: &rec,
+                    subject: Some(rec.escrow.recovery_fingerprint.clone()),
+                    at: now_rfc3339(),
+                };
+                self.commit(&namespace, ledger, &change, &[&rec])?;
+                ledger = self.load_namespace_locked(&namespace)?;
+            }
+        }
+        Ok(summary)
     }
 }
 

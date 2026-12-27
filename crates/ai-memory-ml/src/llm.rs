@@ -656,6 +656,7 @@ mod env_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    #[allow(clippy::await_holding_lock)]
     async fn build_for_init_env_arm_routes_to_from_env_1143() {
         let _g = lock_env_1143();
         clear_llm_env_1143();
@@ -704,6 +705,7 @@ mod env_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    #[allow(clippy::await_holding_lock)]
     async fn build_for_init_env_arm_unknown_alias_errors_1143() {
         let _g = lock_env_1143();
         clear_llm_env_1143();
@@ -724,6 +726,7 @@ mod env_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    #[allow(clippy::await_holding_lock)]
     async fn build_for_init_env_arm_empty_string_falls_back_to_legacy_1143() {
         let _g = lock_env_1143();
         clear_llm_env_1143();

@@ -54,6 +54,9 @@ pub enum AuditAction {
     RemoveRecipient,
     /// The next epoch was minted and the previous one closed.
     Supersede,
+    /// #10521 (`PQC-P1-4`) — the escrow stanza was re-wrapped under a rotated
+    /// deployment recovery key (`keys rotate-recovery`).
+    RotateRecovery,
 }
 
 /// One append-only audit entry of a namespace's scope-key ledger.
@@ -154,7 +157,9 @@ impl NamespaceLedger {
     pub(super) fn entry_for(&self, change: &Change<'_>) -> AuditEntry {
         let new_epoch = match change.action {
             AuditAction::Mint | AuditAction::Supersede => change.record.epoch,
-            AuditAction::AddRecipient | AuditAction::RemoveRecipient => self.chain_epoch,
+            AuditAction::AddRecipient
+            | AuditAction::RemoveRecipient
+            | AuditAction::RotateRecovery => self.chain_epoch,
         };
         AuditEntry {
             seq: self.head().0.saturating_add(1),
@@ -240,6 +245,11 @@ impl NamespaceLedger {
                     && entry.epoch >= 1
                     && entry.epoch <= self.chain_epoch
                     && entry.subject.is_some()
+            }
+            AuditAction::RotateRecovery => {
+                entry.new_epoch == self.chain_epoch
+                    && entry.epoch >= 1
+                    && entry.epoch <= self.chain_epoch
             }
         };
         if !transition_ok {

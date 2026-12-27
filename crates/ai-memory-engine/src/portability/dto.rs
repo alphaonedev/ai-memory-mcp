@@ -484,6 +484,7 @@ mod tests {
             sequence: 7,
             cause_hash: None,
             key_id: None,
+            suite_id: 0,
         };
         let dto = SignedEventDto::from(&ev);
         let json = serde_json::to_string(&dto).unwrap();
@@ -561,6 +562,7 @@ mod tests {
                 suspected_compromise_from_seq: None,
                 guardian_set_id: None,
                 recovery_threshold: None,
+                suite_id: 0,
             },
             signature: vec![0x44; 64],
         };

@@ -10,40 +10,34 @@ homepage = "https://alphaonedev.github.io/ai-memory-mcp/"
 description = "L3b PostgreSQL + Apache AGE + pgvector Storage Abstraction Layer adapter for ai-memory"
 
 [features]
-default = ["sqlite-bundled"]
-e2e = ["ai-memory-core/e2e", "ai-memory-security/e2e", "ai-memory-ml/e2e", "ai-memory-sal/e2e"]
-fs-notify = ["ai-memory-core/fs-notify", "ai-memory-security/fs-notify", "ai-memory-ml/fs-notify", "ai-memory-sal/fs-notify"]
-sal = ["ai-memory-core/sal", "ai-memory-security/sal", "ai-memory-ml/sal", "ai-memory-sal/sal"]
+default = ["sal-postgres"]
+e2e = ["ai-memory-core/e2e", "ai-memory-security/e2e", "ai-memory-sal/e2e"]
+fs-notify = ["ai-memory-core/fs-notify", "ai-memory-security/fs-notify", "ai-memory-sal/fs-notify"]
+sal = ["ai-memory-core/sal", "ai-memory-security/sal", "ai-memory-sal/sal"]
 sal-postgres = [
     "sal",
     "dep:sqlx",
     "dep:pgvector",
     "ai-memory-core/sal-postgres",
     "ai-memory-security/sal-postgres",
-    "ai-memory-ml/sal-postgres",
     "ai-memory-sal/sal-postgres",
-    "ai-memory-test-support?/sal-postgres",
 ]
-sqlcipher = ["ai-memory-core/sqlcipher", "ai-memory-security/sqlcipher", "ai-memory-ml/sqlcipher", "ai-memory-sal/sqlcipher"]
-sqlite-bundled = ["ai-memory-core/sqlite-bundled", "ai-memory-security/sqlite-bundled", "ai-memory-ml/sqlite-bundled", "ai-memory-sal/sqlite-bundled"]
-syslog = ["ai-memory-core/syslog", "ai-memory-security/syslog", "ai-memory-ml/syslog", "ai-memory-sal/syslog"]
+sqlcipher = ["ai-memory-core/sqlcipher", "ai-memory-security/sqlcipher", "ai-memory-sal/sqlcipher"]
+sqlite-bundled = ["ai-memory-core/sqlite-bundled", "ai-memory-security/sqlite-bundled", "ai-memory-sal/sqlite-bundled"]
+syslog = ["ai-memory-core/syslog", "ai-memory-security/syslog", "ai-memory-sal/syslog"]
 test-support = [
-    "dep:ai-memory-test-support",
     "ai-memory-core/test-support",
     "ai-memory-security/test-support",
-    "ai-memory-ml/test-support",
     "ai-memory-sal/test-support",
 ]
-test-with-models = ["ai-memory-core/test-with-models", "ai-memory-security/test-with-models", "ai-memory-ml/test-with-models", "ai-memory-sal/test-with-models"]
-vectorlite = ["ai-memory-core/vectorlite", "ai-memory-security/vectorlite", "ai-memory-ml/vectorlite", "ai-memory-sal/vectorlite"]
+test-with-models = ["ai-memory-core/test-with-models", "ai-memory-security/test-with-models", "ai-memory-sal/test-with-models"]
+vectorlite = ["ai-memory-core/vectorlite", "ai-memory-security/vectorlite", "ai-memory-sal/vectorlite"]
 
 [dependencies]
-ai-memory-a2a = { path = "../ai-memory-a2a", version = "1.0.3" }
+ai-memory-a2a = { path = "../ai-memory-a2a", version = "1.0.4" }
 ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", version = "1.0.4", default-features = false }
-ai-memory-ml = { path = "../ai-memory-ml", version = "1.0.4", default-features = false }
 ai-memory-sal = { path = "../ai-memory-sal", version = "1.0.4", default-features = false }
 ai-memory-security = { path = "../ai-memory-security", version = "1.0.4", default-features = false }
-ai-memory-test-support = { path = "../ai-memory-test-support", version = "1.0.4", optional = true }
 anyhow = "1"
 async-trait = "0.1"
 base64 = "0.22"
@@ -53,7 +47,6 @@ ed25519-dalek = { version = "2", features = ["rand_core"] }
 hex = "0.4"
 pgvector = { version = "0.4", optional = true, features = ["sqlx"] }
 rand_core = { version = "0.6", features = ["std"] }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -61,11 +54,12 @@ sqlx = { version = "0.8", optional = true, default-features = false, features = 
 time = "0.3"
 tokio = { version = "1.52.1", features = ["full"] }
 tracing = "0.1"
+url = "2"
 uuid = { version = "1", features = ["v4", "v7"] }
+zstd = { version = "0.14.3", default-features = false }
 
 [dev-dependencies]
 ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", default-features = false, features = ["test-support"] }
-ai-memory-ml = { path = "../ai-memory-ml", default-features = false, features = ["test-support"] }
 ai-memory-sal = { path = "../ai-memory-sal", default-features = false, features = ["test-support"] }
 ai-memory-security = { path = "../ai-memory-security", default-features = false, features = ["test-support"] }
 ai-memory-test-support = { path = "../ai-memory-test-support", features = ["proptest", "sal-postgres"] }

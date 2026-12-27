@@ -49,7 +49,9 @@ use crate::models::{
 // `MemoryError::from(anyhow::Error)` to map each variant to its
 // canonical HTTP status. The error-prefix constants live alongside the
 // typed enum so the Display impl and the prefix tokens stay in lockstep.
+pub mod cli_queries;
 pub mod cost_sqlite;
+pub mod cycle_check;
 pub mod egress_audit;
 mod error;
 pub mod execute_owner_8577;
@@ -106,13 +108,9 @@ pub use crate::models::vocab::{
 };
 pub use crate::store::sal_types::require_why_trace_enabled;
 
-/// #2104 — emit the covenant clause-1 signal on a why_trace miss: an
-/// always-on WARN (`covenant.why_trace` target) PLUS a durable forensic
-/// [`crate::governance::audit::record_decision`] row. Both fire BEFORE the
-/// caller's enforce short-circuit so an operator sees the miss server-side
-/// even when the write is refused (#2104 item 1) AND can query it after the
-/// fact (#2104 item 2). `refused` distinguishes the enforce refusal from
-/// the advisory-only disposition in both surfaces.
+// #2104 — emit the covenant clause-1 signal on a why_trace miss: an
+// always-on WARN (`covenant.why_trace` target) PLUS a durable forensic
+// `crate::governance::audit::record_decision` row.
 
 // v0.7.0 L0.5-3 — flat `src/db.rs` decomposed into `src/storage/`.
 // Sub-modules stay private to this module per the L0.5-1 pattern;
@@ -589,7 +587,7 @@ pub use contradiction_candidates::{find_contradictions, find_synthesis_candidate
 pub use crud_read::{
     FOLD_CHUNK_MEMORIES, InvalidTransition, VersionConflict, consolidate_source_hidden, get,
     get_any, get_by_prefix, get_many, list_quarantined, list_quarantined_by_state,
-    operator_dequarantine, resolve_id, touch, touch_many,
+    operator_dequarantine, resolve_id, resolve_id_for_caller, touch, touch_many,
 };
 pub use embeddings_space::{
     REOWN_ALL_NAMESPACES_TOKEN, REOWN_REPORT_MAX_CHANGES, ReownChange, ReownReport, ReownSelect,

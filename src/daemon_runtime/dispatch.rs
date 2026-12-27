@@ -81,6 +81,18 @@ pub(super) fn seed_runtime_security_and_compliance(
     app_config: &AppConfig,
     resolved_storage: &ResolvedStorage,
 ) -> Result<()> {
+    // `#10830` (`STD5-P2-12`) — refuse `asi-hard` boot when HTTP admission
+    // control is disabled (`max_inflight_requests == 0`).
+    if crate::security_profile::is_asi_hard()
+        && app_config.resolve_limits().max_inflight_requests == 0
+    {
+        anyhow::bail!(
+            "{}: [limits].max_inflight_requests / AI_MEMORY_MAX_INFLIGHT_REQUESTS = 0 \
+             (admission control disabled) is refused under asi-hard; set a positive cap \
+             or unset to use the CPU-scaled default",
+            crate::security_profile::ASI_HARD_REFUSAL_PREFIX,
+        );
+    }
     crate::secret_screen::set_screen_mode(app_config.resolve_secret_screen_mode());
     crate::config::set_active_capability_config(app_config.load_capability_config());
     #[cfg(not(test))]

@@ -368,16 +368,8 @@ pub(super) fn checkpoint_before_sidecar_removal(
     conn: &rusqlite::Connection,
     target_db: &Path,
 ) -> Result<()> {
-    // The checkpoint fsyncs the database file before it truncates the WAL
-    // only at `synchronous >= NORMAL`; ask for FULL rather than inherit.
-    conn.pragma_update(None, crate::storage::connection::PRAGMA_SYNCHRONOUS, "FULL")
-        .with_context(|| format!("setting synchronous=FULL on {}", target_db.display()))?;
-    // (busy, frames in the WAL, frames checkpointed); -1 when not in WAL mode.
-    let (busy, log, checkpointed): (i64, i64, i64) = conn
-        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
-        .with_context(|| {
+    let (busy, log, checkpointed): (i64, i64, i64) =
+        crate::storage::cli_queries::wal_checkpoint_truncate_full(conn).with_context(|| {
             format!(
                 "checkpointing {} before the restore replaces it — refusing to \
                  remove a WAL that may hold frames the database file lacks (#3550)",
@@ -706,19 +698,18 @@ pub(super) fn unambiguous_store_url(
     // `--store-url` that DISAGREES with an exported AI_MEMORY_STORE_URL would
     // otherwise capture a store the operator did not name — on a durability
     // command "which store did I actually snapshot?" must never be a guess.
-    if let Some(arg) = store_url_arg {
-        if let Some(env_url) = resolve_store_url(None)? {
-            if env_url.trim() != arg.trim() {
-                anyhow::bail!(
-                    "ambiguous store: --store-url names {} but the environment \
+    if let Some(arg) = store_url_arg
+        && let Some(env_url) = resolve_store_url(None)?
+        && env_url.trim() != arg.trim()
+    {
+        anyhow::bail!(
+            "ambiguous store: --store-url names {} but the environment \
                      (AI_MEMORY_STORE_URL / AI_MEMORY_STORE_URL_FILE) names {}. \
                      Refusing to guess which store `{verb}` should act on — \
                      unset one of them (#2444).",
-                    store_url_display(arg),
-                    store_url_display(&env_url),
-                );
-            }
-        }
+            store_url_display(arg),
+            store_url_display(&env_url),
+        );
     }
     resolve_store_url(store_url_arg)
 }

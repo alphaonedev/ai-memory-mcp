@@ -206,7 +206,6 @@ pub fn clear_permissions_mode_override_for_test() {
 /// returned guard poisons-OK so one panicking scenario does not
 /// chain-fail the rest.
 #[doc(hidden)]
-#[must_use]
 pub fn lock_permissions_mode_for_test() -> std::sync::MutexGuard<'static, ()> {
     use std::sync::Mutex;
     static GATE_LOCK: Mutex<()> = Mutex::new(());
@@ -342,7 +341,6 @@ pub fn clear_capability_config_for_test() {
 /// hold this guard for their duration so parallel tests cannot race the
 /// process-wide slot — mirrors [`lock_permissions_mode_for_test`].
 #[doc(hidden)]
-#[must_use]
 pub fn lock_capability_config_for_test() -> std::sync::MutexGuard<'static, ()> {
     use std::sync::Mutex;
     static CAP_LOCK: Mutex<()> = Mutex::new(());

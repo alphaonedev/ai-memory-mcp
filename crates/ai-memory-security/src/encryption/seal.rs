@@ -21,9 +21,8 @@
 use super::envelope::{Envelope, NONCE_LEN, TAG_LEN, decrypt, decrypt_bytes, encrypt_bytes};
 use super::keypair::{get_or_create_keypair, key_absent_error, load_keypair};
 use anyhow::{Context, Result, anyhow};
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::aead::{Aead, AeadCore, KeyInit, OsRng as AeadOsRng, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
-use rand_core::{OsRng, RngCore};
 use std::sync::atomic::Ordering;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroize;
@@ -153,17 +152,16 @@ pub fn seal_content(content: &str, agent_id: &str) -> Result<Option<(Vec<u8>, St
 /// * Returns `Err` when the inner AEAD seal or the DEK-wrap fails.
 pub fn seal_content_per_record(content: &str, recipient_pk: &PublicKey) -> Result<Vec<u8>> {
     // 1. Fresh random per-record DEK.
-    let mut dek = [0u8; RECORD_DEK_LEN];
-    OsRng.fill_bytes(&mut dek);
+    let mut dek: [u8; RECORD_DEK_LEN] = ChaCha20Poly1305::generate_key(&mut AeadOsRng).into();
 
     // 2. Seal the content under the DEK (ChaCha20-Poly1305, random nonce,
     //    scheme-version AAD).
     let cipher = ChaCha20Poly1305::new(Key::from_slice(&dek));
-    let mut inner_nonce = [0u8; NONCE_LEN];
-    OsRng.fill_bytes(&mut inner_nonce);
+    let inner_nonce_val = ChaCha20Poly1305::generate_nonce(&mut AeadOsRng);
+    let inner_nonce: [u8; NONCE_LEN] = inner_nonce_val.into();
     let inner_ct = cipher
         .encrypt(
-            Nonce::from_slice(&inner_nonce),
+            &inner_nonce_val,
             Payload {
                 msg: content.as_bytes(),
                 aad: RECORD_INNER_AAD,
@@ -228,6 +226,13 @@ pub fn open_content(envelope_bytes: &[u8], agent_id: &str) -> Result<String> {
             "record has been crypto-erased (envelope key destroyed); content is unrecoverable"
         )),
         Some(&super::RECORD_ENVELOPE_VERSION) => open_content_per_record(envelope_bytes, agent_id),
+        // #10521 (PQC-P1-4) — fail closed with typed upgrade guidance on
+        // reserved v1.1.0 hybrid PQC envelopes (0x06 / 0x07).
+        Some(&version) if super::is_reserved_pqc_envelope_version(version) => {
+            Err(anyhow::Error::new(super::ReservedEnvelopeVersionError {
+                version,
+            }))
+        }
         // #8278 — a 0x05 row is bound to its memory id + namespace, which this
         // signature does not carry: refuse typed (the row stays sealed) and
         // let the caller use `open_content_bound`.

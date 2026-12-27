@@ -293,8 +293,10 @@ fn counterpart_survival_uses_the_export_screen() {
     assert!(!counterpart_survives(None));
     let clean = Memory::default();
     assert!(counterpart_survives(Some(&clean)));
-    let mut pem = Memory::default();
-    pem.content =
-        "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----".to_string();
+    let pem = Memory {
+        content: "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----"
+            .to_string(),
+        ..Memory::default()
+    };
     assert!(!counterpart_survives(Some(&pem)));
 }

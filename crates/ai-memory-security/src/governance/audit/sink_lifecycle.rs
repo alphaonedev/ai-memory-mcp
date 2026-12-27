@@ -42,10 +42,10 @@ pub fn init_audit_signers(signing_key: Option<&SigningKey>) {
     // key-file I/O path (mirrors the daemon key). Opt-in: absent recorder key
     // → RECORDER_KEY stays empty → try_sign_recorder_payload returns None →
     // emit falls back to the daemon signer (byte-identical legacy).
-    if let Ok(Some(kp)) = load_recorder_signing_key() {
-        if let Some(sk) = kp.private {
-            let _ = RECORDER_KEY.set(sk);
-        }
+    if let Ok(Some(kp)) = load_recorder_signing_key()
+        && let Some(sk) = kp.private
+    {
+        let _ = RECORDER_KEY.set(sk);
     }
 }
 

@@ -20,7 +20,7 @@ is consumed single-use to defeat replay within that window.
   the agent api-key approval route, #8550),
   [`src/handlers/routes.rs`](../src/handlers/routes.rs)
   (`APPROVALS_STREAM = "/api/v1/approvals/stream"`),
-  [`build_router_with_timeout`](../src/lib.rs) (route registration).
+  [`build_router_with_timeout`](../crates/ai-memory-http/src/router.rs) (route registration).
 - **Schema:** [`migrations/sqlite/0015_v07_pending_action_timeouts.sql`](../migrations/sqlite/0015_v07_pending_action_timeouts.sql)
   + [`migrations/sqlite/0021_v07_a2a_correlation.sql`](../migrations/sqlite/0021_v07_a2a_correlation.sql).
 - **Reconciliation security-sweep commits:**

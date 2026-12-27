@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use clap::Args;
 use clap_complete::Shell;
 
+#[cfg(feature = "bench-cli")]
 use crate::{bench, bench_relevance};
 
 use super::constants::DEFAULT_PORT;
@@ -139,6 +140,7 @@ pub struct DoctorCliArgs {
     pub store_url: Option<String>,
 }
 
+#[cfg(feature = "bench-cli")]
 #[derive(Args)]
 // Four independent on/off switches (`--json`, `--verified`, `--relevance`,
 // `--report-only`) that clap maps 1:1 onto CLI flags; collapsing them into an
@@ -230,10 +232,52 @@ pub struct BenchArgs {
     pub report_only: bool,
 }
 
-// #4600 — `MigrateArgs` (and its `--from-url-file` / `--to-url-file` pair)
-// lives beside its resolver in `src/migrate.rs`.
+/// Arguments of `ai-memory migrate` (#4600; CLI `clap::Args` lives in L6
+/// `daemon_runtime` so L3b `ai-memory-store-sqlite` stays free of `clap`).
 #[cfg(feature = "sal")]
-pub use crate::migrate::MigrateArgs;
+#[derive(Args)]
+pub struct MigrateArgs {
+    /// Source URL. `sqlite:///path/to/file.db` or
+    /// `postgres://user:pass@host:port/dbname`. A password here is readable
+    /// through `ps`; prefer `--from-url-file`. Exactly one of `--from` /
+    /// `--from-url-file` is required.
+    #[arg(
+        long,
+        conflicts_with = "from_url_file",
+        required_unless_present = "from_url_file"
+    )]
+    pub from: Option<String>,
+    /// Read the source URL from this file (mode 0600, owner-only), keeping the
+    /// credential off argv (#4600). Same URL shape as `--from`.
+    #[arg(long)]
+    pub from_url_file: Option<PathBuf>,
+    /// Destination URL. Same URL shape as `--from`. Prefer `--to-url-file`.
+    /// Exactly one of `--to` / `--to-url-file` is required.
+    #[arg(
+        long,
+        conflicts_with = "to_url_file",
+        required_unless_present = "to_url_file"
+    )]
+    pub to: Option<String>,
+    /// Read the destination URL from this file (mode 0600, owner-only),
+    /// keeping the credential off argv (#4600). Same URL shape as `--to`.
+    #[arg(long)]
+    pub to_url_file: Option<PathBuf>,
+    /// Page-size hint. Default 1000. Retained for API compatibility —
+    /// the current migrator reads one page capped at `MAX_ROWS`
+    /// (1,000,000) and refuses loudly past it; see `src/migrate.rs`.
+    #[arg(long, default_value_t = crate::migrate::MIGRATE_BATCH_DEFAULT)]
+    pub batch: usize,
+    /// Only migrate memories in this namespace.
+    #[arg(long)]
+    pub namespace: Option<String>,
+    /// Emit the report but do NOT write to the destination.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Emit the report as JSON rather than human-readable text.
+    #[arg(long)]
+    pub json: bool,
+}
 
 #[derive(Args)]
 pub struct ServeArgs {

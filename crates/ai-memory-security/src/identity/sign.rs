@@ -83,8 +83,13 @@ pub struct SignableLink<'a> {
 }
 
 mod envelopes;
+mod envelopes_v2;
 mod primitives;
 mod write_v2_attrs;
+
+pub(super) const KEY_SRC_ID: &str = "src_id";
+pub(super) const KEY_DST_ID: &str = "dst_id";
+pub(super) const KEY_RELATION: &str = "relation";
 
 pub use envelopes::{
     SignableCheckpointResolution, SignableEpochManifest, SignablePersona, SignableRoutineFreeze,
@@ -93,6 +98,12 @@ pub use envelopes::{
     canonical_cbor_signal, canonical_cbor_transition, canonical_cbor_write,
     sign_checkpoint_resolution, sign_epoch, sign_persona, sign_routine_freeze, sign_signal,
     sign_transition, sign_write, verify_epoch,
+};
+pub use envelopes_v2::{
+    SignableCheckpointResolutionV2, SignableLinkV2, SignableSignalV2,
+    canonical_cbor_checkpoint_resolution_v2, canonical_cbor_link_v2, canonical_cbor_signal_v2,
+    checkpoint_condition_sha256, sign_checkpoint_resolution_v2, sign_link_v2, sign_signal_v2,
+    signal_reference_ids_sha256,
 };
 use primitives::{canonical_cbor_map, domain_separation_pair, domain_tags, text_or_null};
 pub use write_v2_attrs::{
@@ -128,9 +139,12 @@ pub use write_v2_attrs::{
 pub fn canonical_cbor(link: &SignableLink<'_>) -> Result<Vec<u8>> {
     let value = canonical_cbor_map(vec![
         domain_separation_pair(domain_tags::LINK),
-        ("src_id", ciborium::Value::Text(link.src_id.to_string())),
-        ("dst_id", ciborium::Value::Text(link.dst_id.to_string())),
-        ("relation", ciborium::Value::Text(link.relation.to_string())),
+        (KEY_SRC_ID, ciborium::Value::Text(link.src_id.to_string())),
+        (KEY_DST_ID, ciborium::Value::Text(link.dst_id.to_string())),
+        (
+            KEY_RELATION,
+            ciborium::Value::Text(link.relation.to_string()),
+        ),
         (field_names::OBSERVED_BY, text_or_null(link.observed_by)),
         (field_names::CREATED_AT, text_or_null(link.created_at)),
         (field_names::VALID_FROM, text_or_null(link.valid_from)),

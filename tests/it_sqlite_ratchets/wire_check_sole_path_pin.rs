@@ -24,7 +24,7 @@
 //!      POST (daemon-only `NetworkRequest`).
 //!   5. `src/llm.rs` calls `wire_check::check_anyhow(...)` before the
 //!      Ollama HTTP request.
-//!   6. `crates/ai-memory-mcp/src/tools/skill_export.rs` calls `wire_check::check(...)`
+//!   6. `crates/ai-memory-engine/src/tools/skill_export.rs` calls `wire_check::check(...)`
 //!      before each filesystem write.
 //!
 //! A future refactor that REMOVES a wire-point call without
@@ -374,14 +374,14 @@ fn llm_generate_with_model_override_invokes_wire_check_before_post_1237() {
 
 #[test]
 fn skill_export_invokes_wire_check_before_each_filesystem_write() {
-    let body = src("crates/ai-memory-mcp/src/tools/skill_export.rs");
+    let body = src("crates/ai-memory-engine/src/tools/skill_export.rs");
     assert!(
         body.contains("wire_check::check(&skill_md_action)"),
-        "crates/ai-memory-mcp/src/tools/skill_export.rs must call wire_check::check(&skill_md_action) before SKILL.md write"
+        "crates/ai-memory-engine/src/tools/skill_export.rs must call wire_check::check(&skill_md_action) before SKILL.md write"
     );
     assert!(
         body.contains("wire_check::check(&res_action)"),
-        "crates/ai-memory-mcp/src/tools/skill_export.rs must call wire_check::check(&res_action) before each resource write"
+        "crates/ai-memory-engine/src/tools/skill_export.rs must call wire_check::check(&res_action) before each resource write"
     );
     // Ordering: SKILL.md gate precedes the SKILL.md write
     let skill_gate_idx = body

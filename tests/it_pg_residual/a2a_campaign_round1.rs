@@ -879,6 +879,7 @@ fn a2a_8_signature_chain_triangle_integrity() {
             sequence: 0,
             cause_hash: None,
             key_id: None,
+            suite_id: 0,
         };
         append_signed_event(conn, &event).expect("append");
     }

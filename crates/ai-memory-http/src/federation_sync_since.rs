@@ -388,18 +388,18 @@ async fn load_scoped_fleet_control(
     Vec<crate::federation::rewind_intent::SignedFleetRecordStop>,
 ) {
     let (raw_intents, stops) = {
-        #[cfg(feature = "sal-postgres")]
-        if matches!(app.storage_backend, StorageBackend::Postgres)
-            && let Some(pg) = app
-                .store
-                .as_any()
-                .downcast_ref::<crate::store::postgres::PostgresStore>()
-        {
-            let intents =
-                crate::federation::rewind_intent::recent_rewind_intents_pg(pg.pool(), since).await;
-            let stops =
-                crate::federation::rewind_intent::recent_fleet_record_stops_pg(pg.pool(), since)
-                    .await;
+        #[cfg(feature = "sal")]
+        if matches!(app.storage_backend, StorageBackend::Postgres) {
+            let intents = crate::federation::rewind_intent::recent_rewind_intents_store(
+                app.store.as_ref(),
+                since,
+            )
+            .await;
+            let stops = crate::federation::rewind_intent::recent_fleet_record_stops_store(
+                app.store.as_ref(),
+                since,
+            )
+            .await;
             (intents, stops)
         } else {
             let lock = app.db.lock().await;
@@ -409,7 +409,7 @@ async fn load_scoped_fleet_control(
                 crate::federation::rewind_intent::recent_fleet_record_stops_sqlite(&lock.0, since);
             (intents, stops)
         }
-        #[cfg(not(feature = "sal-postgres"))]
+        #[cfg(not(feature = "sal"))]
         {
             let lock = app.db.lock().await;
             let intents =

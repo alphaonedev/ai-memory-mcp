@@ -14,6 +14,59 @@
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
+/// `#10830` (`DR-P2-1`) — upper bound (16 MiB) on backup/restore metadata and
+/// manifest reads across both PostgreSQL and SQLite DR paths.
+pub const BACKUP_METADATA_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+/// `#10830` (`DR-P2-1`) — open `path` read-only without following symlinks
+/// (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` on Unix) and verify via `fstat` on
+/// the open descriptor that it is a regular file (refusing symlinks, FIFOs,
+/// sockets, devices, and directories).
+///
+/// # Errors
+///
+/// Returns `io::Error` when the path does not exist, is a symlink (`ELOOP`),
+/// is not a regular file (`InvalidInput`), or cannot be opened/stat'ed.
+pub fn open_regular_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    #[cfg(not(unix))]
+    {
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("refusing non-regular or symlink file {}", path.display()),
+            ));
+        }
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing non-regular file {}", path.display()),
+        ));
+    }
+    Ok(file)
+}
+
+/// `#10830` (`DR-P2-1`) — UTF-8 string twin of [`read_regular_nofollow_capped`].
+///
+/// # Errors
+///
+/// Propagates [`read_regular_nofollow_capped`] errors or returns `InvalidData`
+/// if the bytes are not valid UTF-8.
+pub fn read_regular_nofollow_string_capped(path: &Path, max_bytes: u64) -> std::io::Result<String> {
+    let bytes = read_regular_nofollow_capped(path, max_bytes)?;
+    String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 /// Owner read/write only: the mode of a snapshot whose source mode is unknown.
 #[cfg(unix)]
 pub(crate) const OWNER_ONLY_MODE: u32 = 0o600;
@@ -296,25 +349,12 @@ pub fn open_new_private_io(path: &Path) -> std::io::Result<std::fs::File> {
 pub fn read_regular_nofollow_capped(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
     use std::io::Read as _;
 
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-    }
-    let file = options.open(path)?;
-    let meta = file.metadata()?;
-    if !meta.file_type().is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("refusing non-regular file at {}", path.display()),
-        ));
-    }
+    let file = open_regular_nofollow(path)?;
     let mut buf = Vec::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut buf)?;
-    if (buf.len() as u64) > max_bytes {
+    let len = u64::try_from(buf.len()).unwrap_or(u64::MAX);
+    if len > max_bytes {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!("{} exceeds maximum size {max_bytes} bytes", path.display()),

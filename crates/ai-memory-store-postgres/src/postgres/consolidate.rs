@@ -385,18 +385,12 @@ impl PostgresStore {
         }
 
         let new_id = uuid::Uuid::new_v4().to_string();
-        let now = chrono::Utc::now();
-
-        // FX-C5 — substrate governance pre-write hook parity. Consolidate
-        // mints a fresh memory via a raw INSERT inside this transaction
-        // that bypasses `PostgresStore::store(..)` (which is where
-        // ARCH-1 wired in the `consult_governance_pre_write_pg` adapter
-        // at line 7001). Compose the candidate memory shape the way the
-        // INSERT below will persist it and fire the hook BEFORE the
-        // INSERT. A refusal short-circuits the transaction (the tx is
-        // implicitly dropped on the early-return without commit, leaving
-        // the substrate clean — source rows untouched).
-        let now_rfc = now.to_rfc3339();
+        // #10830 (`DATA-P2-14`) — route consolidation write clock through
+        // `PgWriteClock::now()?` for microsecond-truncated parity with every
+        // other PG write funnel.
+        let now_clock = PgWriteClock::now()?;
+        let now = now_clock.instant();
+        let now_rfc = now_clock.0.canonical();
         let candidate = Memory {
             id: new_id.clone(),
             tier: tier.clone(),
@@ -534,7 +528,7 @@ impl PostgresStore {
             )
             .await?;
         }
-        let consolidate_seal = seal_content_for_upsert(&mut *tx, &candidate).await?;
+        let consolidate_seal = seal_content_for_upsert(&mut tx, &candidate).await?;
         let (consolidate_content, consolidate_envelope) =
             (consolidate_seal.content(), consolidate_seal.envelope());
         let (inserted_id, new_row_cid): (String, Option<String>) = sqlx::query_as(
@@ -610,7 +604,7 @@ impl PostgresStore {
         .bind(namespace)
         .bind(title)
         // #2292 — sealed placeholder ("" under an enabled gate, else summary).
-        .bind(&consolidate_content)
+        .bind(consolidate_content)
         .bind(&tags_value)
         .bind(max_priority)
         .bind(source)
@@ -647,13 +641,8 @@ impl PostgresStore {
         // `encrypted_envelope` MUST open under the row's persisted
         // `metadata.agent_id`. Repairs the concurrent-first-creation race the
         // pre-read cannot close under READ COMMITTED.
-        reconcile_envelope_owner(
-            &mut *tx,
-            &inserted_id,
-            &candidate.content,
-            &consolidate_seal,
-        )
-        .await?;
+        reconcile_envelope_owner(&mut tx, &inserted_id, &candidate.content, &consolidate_seal)
+            .await?;
         let new_id = inserted_id;
 
         // v1.0.0 #2948 — the destination in-place content overwrite is a COW
@@ -697,13 +686,14 @@ impl PostgresStore {
             } else {
                 for src in &non_self_sources {
                     if ai_memory_security::revisions::consolidate_leaf_enabled() {
+                        let leaf_ts = PgWriteClock::now()?.0.canonical();
                         pg_emit_consolidate_leaf_if_enabled(
                             &mut tx,
                             &src.id,
                             Some(src.version),
                             &src.namespace,
                             Some(consolidator_agent_id),
-                            &chrono::Utc::now().to_rfc3339(),
+                            &leaf_ts,
                         )
                         .await
                         .map_err(|e| to_store_err("append consolidate revision leaf", e))?;

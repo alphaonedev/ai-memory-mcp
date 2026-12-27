@@ -10,6 +10,8 @@ mod legacy;
 mod pull_helpers;
 #[cfg(feature = "sal")]
 pub mod sal;
+#[cfg(feature = "sal")]
+mod sal_fanout;
 // (receive/tests.rs relocated to tests/it_sqlite_federation/federation_receive_tests.rs.)
 
 #[cfg(any(test, feature = "test-support"))]

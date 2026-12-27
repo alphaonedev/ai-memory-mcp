@@ -138,13 +138,13 @@ impl PostgresStore {
             }
             None => None,
         };
-        if let Some(d) = dedup.as_ref() {
-            if let notify_dedup::Resolved::Hit(id) = self.notify_dedup_preflight(d).await? {
-                return Ok(ai_memory_sal::NotifyOutcome {
-                    id,
-                    dedup_hit: true,
-                });
-            }
+        if let Some(d) = dedup.as_ref()
+            && let notify_dedup::Resolved::Hit(id) = self.notify_dedup_preflight(d).await?
+        {
+            return Ok(ai_memory_sal::NotifyOutcome {
+                id,
+                dedup_hit: true,
+            });
         }
         // #3639 — refuse-on-conflict: a delivery never merges into a row that
         // already holds the key (the minted title makes that unreachable; a
@@ -426,13 +426,12 @@ impl PostgresStore {
         // Detect a colliding non-entity row at (title, namespace).
         // The list-then-filter above only finds entity rows; a
         // non-entity collision lives in `find_by_title_namespace`.
-        if prior.is_none() {
-            if let Some(existing_id) = self
+        if prior.is_none()
+            && let Some(existing_id) = self
                 .find_by_title_namespace(canonical_name, namespace, None)
                 .await?
-            {
-                return Err(StoreError::Conflict { id: existing_id });
-            }
+        {
+            return Err(StoreError::Conflict { id: existing_id });
         }
 
         // Union the alias sets: prior aliases first, then new

@@ -47,8 +47,8 @@ pub use ai_memory_sal::identity_sal;
 #[cfg(feature = "sal")]
 pub use ai_memory_store_sqlite::sqlite;
 
-/// v1.0.0 #8907 — compare-and-set vector write dispatcher lives in
-/// `ai_memory_http::store_embed_cas` (its sole callers are in `ai-memory-http`).
+// v1.0.0 #8907 — compare-and-set vector write dispatcher lives in
+// `ai_memory_http::store_embed_cas` (its sole callers are in `ai-memory-http`).
 
 /// v1.0.0 #10021 — the PostgreSQL-native backup artifact: signed manifest,
 /// verifier, and 0600 artifact file helper.
@@ -123,15 +123,18 @@ pub use ai_memory_sal::{
     LineageImportOutcome, LineageImportRequest, LinkAdmission, LinkEndpoint, LinkRestoreGates,
     LinkRestoreOutcome, MemoryStore, MemoryStoreArchivePortability, MemoryStoreBatchEmbed,
     MemoryStoreCognition, MemoryStoreCoordination, MemoryStoreCore, MemoryStoreFederation,
-    MemoryStoreGovernance, MemoryStoreIdentity, MemoryStoreIntrospectionKg, MemoryStoreSafety,
-    MetadataEq, NamespaceStandardBinding, NamespaceStandardOp, NotifyOutcome, OP_READ_ATOM_COLUMNS,
+    MemoryStoreGovernance, MemoryStoreIdentity, MemoryStoreIntrospectionKg, MemoryStoreOffload,
+    MemoryStoreSafety, MetadataEq, NamespaceStandardBinding, NamespaceStandardOp, NotifyOutcome,
+    OP_READ_ATOM_COLUMNS, OffloadDerefResult, OffloadPutRequest, OffloadPutResult,
     OutboundReflectsOn, PoolConfig, PruneReport, REASON_CLEAR_STANDARD_UNRESOLVABLE,
-    ReflectionExportBundle, ReflectionOrigin, RejectOutcome, ReplayTranscriptEntry, StoreError,
-    StoreResult, Transaction, Transcript, UNDO_IN_PLACE_EDIT_ACTION, UndoOutcome, UpdatePatch,
-    VerifyFilter, VerifyLinkReport, VerifyReport, atom_columns_store_err,
-    authorize_clear_namespace_standard, authorize_namespace_standard_mutation,
-    authorize_namespace_standard_mutation_for, cid_verify_fields, consolidation_version_conflict,
-    delete_link_gate, delete_link_gate_with_mode, integrity_findings, prove_possession_via_store,
+    ReflectionExportBundle, ReflectionOrigin, RejectOutcome, ReplayTranscriptEntry,
+    SalSubscriptionDlqEntry, SalSubscriptionEventEntry, SalSubscriptionReplayResult,
+    SalTranscriptSweepReport, StoreError, StoreResult, Transaction, Transcript,
+    UNDO_IN_PLACE_EDIT_ACTION, UndoOutcome, UpdatePatch, VerifyFilter, VerifyLinkReport,
+    VerifyReport, atom_columns_store_err, authorize_clear_namespace_standard,
+    authorize_namespace_standard_mutation, authorize_namespace_standard_mutation_for,
+    cid_verify_fields, consolidation_version_conflict, delete_link_gate,
+    delete_link_gate_with_mode, integrity_findings, prove_possession_via_store,
     reason_clear_standard_not_owner, reject_unattributed_space, require_atom_columns_admin,
     restamp_imported_agent_id, run_embedding_backfill_on_store, set_refusal_to_store_err,
     validate_consolidation_input,

@@ -5,7 +5,9 @@ use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 
 use super::canonical::{SignedEvent, ZERO_HASH, canonical_chain_bytes, canonical_chain_bytes_v2};
-use super::key_ring::{AuditKeyRing, KeyLookup, signed_events_has_key_id};
+use super::key_ring::{
+    AuditKeyRing, KeyLookup, signed_events_has_key_id, signed_events_has_suite_id,
+};
 use super::row_signature::{
     RowSignatureVerdict, SignatureFailure, resolve_sqlite_legacy_cutoff_with_keyring,
 };
@@ -119,18 +121,36 @@ pub fn verify_chain_with_keyring(
         .context("verify_chain: check for NULL or non-positive sequence rows")?;
 
     let has_key_id = signed_events_has_key_id(conn);
-    let select_sql = if has_key_id {
-        "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                timestamp, prev_hash, sequence, cause_hash, key_id \
-         FROM signed_events \
-         WHERE sequence IS NOT NULL AND sequence > ?1 \
-         ORDER BY sequence ASC"
-    } else {
-        "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                timestamp, prev_hash, sequence, cause_hash \
-         FROM signed_events \
-         WHERE sequence IS NOT NULL AND sequence > ?1 \
-         ORDER BY sequence ASC"
+    let has_suite_id = signed_events_has_suite_id(conn);
+    let select_sql = match (has_key_id, has_suite_id) {
+        (true, true) => {
+            "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
+                    timestamp, prev_hash, sequence, cause_hash, key_id, suite_id \
+             FROM signed_events \
+             WHERE sequence IS NOT NULL AND sequence > ?1 \
+             ORDER BY sequence ASC"
+        }
+        (true, false) => {
+            "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
+                    timestamp, prev_hash, sequence, cause_hash, key_id, 0 \
+             FROM signed_events \
+             WHERE sequence IS NOT NULL AND sequence > ?1 \
+             ORDER BY sequence ASC"
+        }
+        (false, true) => {
+            "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
+                    timestamp, prev_hash, sequence, cause_hash, NULL, suite_id \
+             FROM signed_events \
+             WHERE sequence IS NOT NULL AND sequence > ?1 \
+             ORDER BY sequence ASC"
+        }
+        (false, false) => {
+            "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
+                    timestamp, prev_hash, sequence, cause_hash, NULL, 0 \
+             FROM signed_events \
+             WHERE sequence IS NOT NULL AND sequence > ?1 \
+             ORDER BY sequence ASC"
+        }
     };
     let mut stmt = conn.prepare(select_sql).context("verify_chain: prepare")?;
     let mut rows = stmt.query(params![lower]).context("verify_chain: query")?;
@@ -190,6 +210,7 @@ pub fn verify_chain_with_keyring(
                     cause_hash: row.get::<_, Option<Vec<u8>>>(8)?,
                     prev_hash: row.get::<_, Option<Vec<u8>>>(9)?.unwrap_or_default(),
                     key_id: if has_key_id { row.get(10)? } else { None },
+                    suite_id: 0,
                 })
             })
             .context("verify_chain: head query")?
@@ -228,6 +249,7 @@ pub fn verify_chain_with_keyring(
                         cause_hash: row.get::<_, Option<Vec<u8>>>(8)?,
                         prev_hash: row.get::<_, Option<Vec<u8>>>(9)?.unwrap_or_default(),
                         key_id: if has_key_id { row.get(10)? } else { None },
+                        suite_id: 0,
                     })
                 })
                 .context("verify_chain: pre-boundary query")?
@@ -261,11 +283,8 @@ pub fn verify_chain_with_keyring(
             cause_hash: row
                 .get::<_, Option<Vec<u8>>>(9)
                 .context("verify_chain: cause_hash")?,
-            key_id: if has_key_id {
-                row.get(10).context("verify_chain: key_id")?
-            } else {
-                None
-            },
+            key_id: row.get(10).context("verify_chain: key_id")?,
+            suite_id: row.get(11).context("verify_chain: suite_id")?,
         };
 
         // (1) Sequence contiguity.

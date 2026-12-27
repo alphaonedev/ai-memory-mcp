@@ -477,13 +477,12 @@ impl PullCursorTracker {
                     .is_some_and(|m| temporal_cmp(candidate, m).is_ge());
             const M_PULL_05: &str =
                 "pull: refusing peer-advertised next_since cursor (#2718/#8743)";
-            match self.accept(candidate).and_then(|()| {
-                if page_cut {
-                    Err("full page: at or past the newest delivered row (tie group may continue)")
-                } else {
-                    Ok(())
-                }
-            }) {
+            let page_check = if page_cut {
+                Err("full page: at or past the newest delivered row (tie group may continue)")
+            } else {
+                Ok(())
+            };
+            match self.accept(candidate).and(page_check) {
                 Ok(()) => advance = Some(candidate.to_string()),
                 Err(reason) => {
                     tracing::warn!(target: crate::constants::SCOPE_TRACE_TARGET, peer = %peer, candidate = ?candidate, reason, "{M_PULL_05}")

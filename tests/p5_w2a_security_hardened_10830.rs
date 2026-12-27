@@ -783,11 +783,11 @@ fn sec_p1_7_quarantined_row_preserves_contamination_through_dequarantine_sqlite(
     );
 }
 
-/// STD5-P1-4 + STD5-P1-5: `resolve_for_doctor` never fails on invalid profile
-/// or below-floor knobs; `asi-hard` pins all 39 knobs incl. the 7 escape hatches.
+/// STD5-P1-4 + STD5-P1-5 + STD5-P2-12: `resolve_for_doctor` never fails on invalid profile
+/// or below-floor knobs; `asi-hard` pins all 41 knobs incl. the 7 hatches + 2 STD5-P2-12 pins.
 #[test]
 fn std5_p1_4_and_p1_5_doctor_non_failing_and_39_asi_hard_pins() {
-    assert_eq!(PINNED_KNOB_COUNT, 39);
+    assert_eq!(PINNED_KNOB_COUNT, 41);
 
     let new_hatches = [
         "AI_MEMORY_FED_TRUST_BODY_AGENT_ID",

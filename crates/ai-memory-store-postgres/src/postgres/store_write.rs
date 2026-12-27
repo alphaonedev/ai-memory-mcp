@@ -77,7 +77,7 @@ impl PostgresStore {
         // statement as the vector (the §2 same-statement rule). Stamp
         // `space` ONLY when a vector is actually written, so a NULL
         // embedding never lands a lying `embedding_space`.
-        let emb_space: Option<&str> = embedding.and_then(|_| space);
+        let emb_space: Option<&str> = embedding.and(space);
         // #1608 — Form-4 / Form-5 / QW-2 column parity with `store()`
         // and `apply_remote_memory`. Pre-#1608 this INSERT listed only
         // 19 columns, so the embed-before-store hot path (the HTTP
@@ -197,7 +197,7 @@ impl PostgresStore {
         // `agent_id` (#1784) while taking the incoming envelope, so an
         // incoming-keyed seal left the durable row unreadable. Same tx as the
         // upsert, so the pre-read + write are one atomic unit.
-        let embed_seal = seal_content_for_upsert(&mut *tx, memory).await?;
+        let embed_seal = seal_content_for_upsert(&mut tx, memory).await?;
         let (embed_content, embed_envelope) = (embed_seal.content(), embed_seal.envelope());
 
         let embed_upsert_sql: String = format!(
@@ -454,7 +454,7 @@ impl PostgresStore {
             .bind(&memory.namespace)
             .bind(&memory.title)
             // #2292 — sealed placeholder ("" under an enabled gate, else verbatim).
-            .bind(&embed_content)
+            .bind(embed_content)
             .bind(&tags_json)
             .bind(memory.priority)
             .bind(memory.confidence)
@@ -537,7 +537,7 @@ impl PostgresStore {
         // `encrypted_envelope` MUST open under the row's persisted
         // `metadata.agent_id`. Repairs the concurrent-first-creation race the
         // pre-read cannot close under READ COMMITTED.
-        reconcile_envelope_owner(&mut *tx, &id, &memory.content, &embed_seal).await?;
+        reconcile_envelope_owner(&mut tx, &id, &memory.content, &embed_seal).await?;
 
         // #8487 — the sender idempotency key row, atomic with the inbox row and
         // the quota records below. A unique violation here is a concurrent retry

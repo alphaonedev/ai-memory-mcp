@@ -56,7 +56,7 @@ pub use allowlist::{MIGRATE_COPIED_TABLES, MIGRATE_OMITTED_TABLES_ALLOWLIST};
 #[allow(unused_imports)] // Preserve pre-move pub(crate) visibility on migrate root
 pub use allowlist::{TABLE_ATTESTED_WRITE_LEDGER, TABLE_PENDING_ACTIONS};
 pub use types::{
-    MIGRATE_BATCH_DEFAULT, MigrateArgs, MigrationReport, POSTGRES_URL_SCHEMES, SQLITE_URL_SCHEME,
+    MIGRATE_BATCH_DEFAULT, MigrationReport, POSTGRES_URL_SCHEMES, SQLITE_URL_SCHEME,
     is_postgres_url, render_report_json, render_report_text, resolve_endpoint,
 };
 

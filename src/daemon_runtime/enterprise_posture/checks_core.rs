@@ -135,12 +135,26 @@ pub(super) fn evaluate_core_checks<S: CheckEnv>(
         |k| source.env_var(k),
     )
     .enabled;
-    let pins_at_floor = asi_hard && below_floor.is_empty() && swarm_guard_enabled;
+    // `#10830` (`STD5-P2-12`) — gate `max_inflight_requests > 0` in `asi-hard` /
+    // `enterprise-federation` posture (`env > TOML > CPU-scaled default`).
+    let max_inflight = source
+        .env_var(crate::config::ENV_MAX_INFLIGHT_REQUESTS)
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .or_else(|| {
+            app_config
+                .limits
+                .as_ref()
+                .and_then(|l| l.max_inflight_requests)
+        })
+        .unwrap_or_else(crate::config::resolve_default_max_inflight_requests);
+    let max_inflight_ok = max_inflight > 0;
+    let pins_at_floor =
+        asi_hard && below_floor.is_empty() && swarm_guard_enabled && max_inflight_ok;
     rows_1_to_9.push(row(
         "asi-hard pinned knobs",
         &format!(
             "asi-hard engaged, all {knob_count} at hard floor (security_profile::KNOBS), \
-             and swarm_guard enabled"
+             swarm_guard enabled, and max_inflight_requests > 0"
         ),
         if !asi_hard {
             format!(
@@ -159,6 +173,11 @@ pub(super) fn evaluate_core_checks<S: CheckEnv>(
                 "{knob_count}/{knob_count} at floor; swarm_guard=disabled \
                  (AI_MEMORY_SWARM_GUARD_ENABLED=0 or [swarm_guard].enabled = false)"
             )
+        } else if !max_inflight_ok {
+            format!(
+                "{knob_count}/{knob_count} at floor; max_inflight_requests=0 \
+                 (HTTP admission control disabled)"
+            )
         } else {
             format!("{knob_count}/{knob_count} at floor")
         },
@@ -169,9 +188,12 @@ pub(super) fn evaluate_core_checks<S: CheckEnv>(
         } else if !below_floor.is_empty() {
             "remove the override(s) named in `actual` (asi-hard pins them) or raise each to its \
              hard floor; see `src/security_profile.rs::KNOBS`"
-        } else {
+        } else if !swarm_guard_enabled {
             "enable SwarmGuard (set AI_MEMORY_SWARM_GUARD_ENABLED=1 or remove `[swarm_guard] enabled = false`; \
              asi-hard defaults SwarmGuard ON via enterprise_defaults())"
+        } else {
+            "set AI_MEMORY_MAX_INFLIGHT_REQUESTS / [limits].max_inflight_requests to a positive \
+             value (or unset to use the CPU-scaled default)"
         },
     ));
 
@@ -242,18 +264,24 @@ pub(super) fn evaluate_core_checks<S: CheckEnv>(
 
     // ---- 5. AI_MEMORY_FED_REQUIRE_NONCE -----------------------------
     // NB1 fix — same real-reader substitution as check #4.
-    let (nonce_ok, nonce_actual) = (
-        source.require_nonce(),
-        source
-            .env_var(crate::federation::signing::REQUIRE_NONCE_ENV)
-            .unwrap_or_else(|| msg_unset_defaults_strict.to_string()),
-    );
+    // `#10830` (`STD5-P2-12`) — also fail when `[verify].require_nonce = false`
+    // is explicitly configured in TOML.
+    let verify_nonce_disabled = app_config.verify.as_ref().is_some_and(|v| !v.require_nonce);
+    let nonce_ok = source.require_nonce() && !verify_nonce_disabled;
+    let fed_nonce_actual = source
+        .env_var(crate::federation::signing::REQUIRE_NONCE_ENV)
+        .unwrap_or_else(|| msg_unset_defaults_strict.to_string());
+    let nonce_actual = if verify_nonce_disabled {
+        format!("{fed_nonce_actual}; [verify].require_nonce=false")
+    } else {
+        fed_nonce_actual
+    };
     rows_1_to_9.push(row(
         crate::federation::signing::REQUIRE_NONCE_ENV,
-        "not explicitly disabled (per-message nonce freshness required)",
+        "not explicitly disabled (per-message nonce freshness required AND [verify].require_nonce not false)",
         nonce_actual,
         nonce_ok,
-        "unset AI_MEMORY_FED_REQUIRE_NONCE or set it to 1",
+        "unset AI_MEMORY_FED_REQUIRE_NONCE (or set it to 1) and remove `[verify] require_nonce = false`",
     ));
 
     // ---- 6. AI_MEMORY_FED_REQUIRE_PUSH_NAMESPACE_SCOPE -------------

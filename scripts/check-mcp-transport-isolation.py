@@ -51,12 +51,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MCP_DIR = "crates/ai-memory-mcp/src"
+ENGINE_TOOLS_DIR = "crates/ai-memory-engine/src/tools"
 
 # The ONE allowlisted network-CLIENT file: the documented MCP→HTTP
 # federation-forward bridge (#881/#318). A client to the HTTP daemon, never a
 # server. Repo-root-relative.
 CLIENT_ALLOWLIST = {
-    "crates/ai-memory-mcp/src/tools/store/transport.rs",
+    "crates/ai-memory-engine/src/tools/store/transport.rs",
 }
 
 # Server-socket construction. Type-qualified only — NEVER bare `.bind(`, which
@@ -132,29 +133,31 @@ def _is_test_file(rel: str) -> bool:
 
 def scan(root: Path) -> list[str]:
     violations: list[str] = []
-    mcp = root / MCP_DIR
-    if not mcp.is_dir():
-        return [f"{MCP_DIR}/ not found under {root} — cannot verify MCP transport isolation"]
-    for path in sorted(mcp.rglob("*.rs")):
-        rel = path.relative_to(root).as_posix()
-        if _is_test_file(rel):
-            continue
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            violations.append(f"{rel}: unreadable ({exc})")
-            continue
-        for lineno, line in _production_lines(text):
-            if SERVER_SOCKET.search(line):
-                violations.append(
-                    f"{rel}:{lineno}: MCP binds/serves a SOCKET — MCP serves stdio only.\n"
-                    f"    {line.strip()}"
-                )
-            if NET_CLIENT.search(line) and rel not in CLIENT_ALLOWLIST:
-                violations.append(
-                    f"{rel}:{lineno}: MCP constructs a NETWORK CLIENT outside the allowlist.\n"
-                    f"    {line.strip()}"
-                )
+    scan_dirs = [MCP_DIR, ENGINE_TOOLS_DIR]
+    for rel_dir in scan_dirs:
+        mcp = root / rel_dir
+        if not mcp.is_dir():
+            return [f"{rel_dir}/ not found under {root} — cannot verify MCP transport isolation"]
+        for path in sorted(mcp.rglob("*.rs")):
+            rel = path.relative_to(root).as_posix()
+            if _is_test_file(rel):
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                violations.append(f"{rel}: unreadable ({exc})")
+                continue
+            for lineno, line in _production_lines(text):
+                if SERVER_SOCKET.search(line):
+                    violations.append(
+                        f"{rel}:{lineno}: MCP binds/serves a SOCKET — MCP serves stdio only.\n"
+                        f"    {line.strip()}"
+                    )
+                if NET_CLIENT.search(line) and rel not in CLIENT_ALLOWLIST:
+                    violations.append(
+                        f"{rel}:{lineno}: MCP constructs a NETWORK CLIENT outside the allowlist.\n"
+                        f"    {line.strip()}"
+                    )
     return violations
 
 
@@ -182,16 +185,21 @@ def main() -> int:
 # --self-test (rule m): a gate that cannot fail gates nothing.
 # --------------------------------------------------------------------------
 def _run_in_copy(planted: dict[str, str]) -> list[str]:
-    """Copy src/mcp into a scratch tree, apply `planted` edits, scan it."""
+    """Copy MCP + engine tools into a scratch tree, apply `planted` edits, scan it."""
     with tempfile.TemporaryDirectory(dir=str(ROOT / ".local-runs"), prefix="mcp-iso-selftest-") as td:
         sandbox = Path(td)
         import shutil
 
-        dst_mcp = sandbox / MCP_DIR
-        dst_mcp.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(ROOT / MCP_DIR, dst_mcp)
-        for rel_under_mcp, contents in planted.items():
-            target = dst_mcp / rel_under_mcp
+        for rel_dir in (MCP_DIR, ENGINE_TOOLS_DIR):
+            dst = sandbox / rel_dir
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(ROOT / rel_dir, dst)
+        for rel_path, contents in planted.items():
+            target = (
+                sandbox / rel_path
+                if rel_path.startswith("crates/")
+                else sandbox / MCP_DIR / rel_path
+            )
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(contents, encoding="utf-8")
         return scan(sandbox)
@@ -227,7 +235,11 @@ def self_test() -> int:
 
     # Negative control: the allowlisted forward file may hold a reqwest client.
     ok_client = _run_in_copy(
-        {"tools/store/transport.rs": "fn ok() {\n    let _c = reqwest::blocking::Client::new();\n}\n"}
+        {
+            "crates/ai-memory-engine/src/tools/store/transport.rs": (
+                "fn ok() {\n    let _c = reqwest::blocking::Client::new();\n}\n"
+            )
+        }
     )
     if any("NETWORK CLIENT" in v for v in ok_client):
         print("  [FAIL] allowlisted transport.rs client must NOT red", file=sys.stderr)

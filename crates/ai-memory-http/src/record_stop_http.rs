@@ -363,16 +363,13 @@ pub async fn handle_record_stop_http(
 }
 
 async fn record_outbound_fleet_stop_durable(app: &AppState, stop: &SignedFleetRecordStop) {
-    #[cfg(feature = "sal-postgres")]
-    if matches!(app.storage_backend, StorageBackend::Postgres)
-        && let Some(pg) = app
-            .store
-            .as_any()
-            .downcast_ref::<crate::store::postgres::PostgresStore>()
-    {
-        if let Err(e) =
-            crate::federation::rewind_intent::record_outbound_fleet_record_stop_pg(pg.pool(), stop)
-                .await
+    #[cfg(feature = "sal")]
+    if matches!(app.storage_backend, StorageBackend::Postgres) {
+        if let Err(e) = crate::federation::rewind_intent::record_outbound_fleet_record_stop_store(
+            app.store.as_ref(),
+            stop,
+        )
+        .await
         {
             const M_PG_REC: &str = "record-stop: failed to record outbound stop in pg ledger";
             tracing::warn!(stop_id = %stop.stop_id, error = %e, "{M_PG_REC}");

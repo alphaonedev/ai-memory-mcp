@@ -182,7 +182,7 @@ fn compositional_context_is_funnelled_not_allowlisted_4059() {
          exempted from the #3549 read funnel"
     );
     let handler = std::fs::read_to_string(
-        root.join("crates/ai-memory-mcp/src/tools/skill_compositional_context.rs"),
+        root.join("crates/ai-memory-engine/src/tools/skill_compositional_context.rs"),
     )
     .expect("read handler");
     let production = cfg_test_modules::strip_cfg_test_inline_mods(&handler)

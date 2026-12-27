@@ -434,6 +434,15 @@ mod tests {
         let cfg = fast_cfg();
 
         insert_test_memory(&conn, "mem-cascade");
+        // #10830 (`STD1-P2-2`): prune_phase refuses to delete a transcript
+        // still linked to a live memory; expire the linked memory so phase 2
+        // prunes the archived transcript and exercises ON DELETE CASCADE.
+        let expired = (chrono::Utc::now() - chrono::Duration::seconds(7200)).to_rfc3339();
+        conn.execute(
+            "UPDATE memories SET expires_at = ?1 WHERE id = 'mem-cascade'",
+            params![expired],
+        )
+        .unwrap();
         let t = store(&conn, "team/eng", "to be pruned", None).unwrap();
         link_transcript(&conn, "mem-cascade", &t.id, None, None).unwrap();
 

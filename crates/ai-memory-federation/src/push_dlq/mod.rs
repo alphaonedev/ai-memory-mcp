@@ -56,12 +56,12 @@
 mod classify;
 mod erased;
 mod maintenance;
-#[cfg(feature = "sal-postgres")]
-mod postgres;
 mod replay;
 pub(crate) mod sink;
 mod sqlite;
 
+#[cfg(feature = "sal-postgres")]
+pub use ai_memory_store_postgres::push_dlq::PostgresDlqSink;
 pub use classify::{
     CAUSE_OUTBOUND_SCOPE, DEFAULT_REPLAY_MAX_BATCH, ENV_FED_DLQ_REPLAY_MAX_BATCH,
     MAX_PENDING_DLQ_ROWS_PER_PEER, MAX_REPLAY_ATTEMPTS, REASON_DLQ_PEER_CAP, REPLAY_BATCH_SIZE,
@@ -71,8 +71,6 @@ pub use classify::{
 pub use erased::ERASED_STORE_ROW_REASON;
 #[cfg(test)]
 pub(crate) use erased::{ErasedStrip, restore_supersedes, strip_erased_memories};
-#[cfg(feature = "sal-postgres")]
-pub use postgres::PostgresDlqSink;
 pub use replay::{
     PeerBackoffTracker, ReplayPassStats, redrive_out_of_scope_once, replay_once,
     replay_once_with_backoff, spawn_replay_federation_push_dlq,

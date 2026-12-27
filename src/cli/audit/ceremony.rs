@@ -257,8 +257,7 @@ fn read_sqlite_chain_head_and_db_id(db_path: &Path) -> Result<(i64, Option<Strin
             db_path.display()
         )
     })?;
-    let db_head: i64 = conn
-        .query_row(crate::signed_events::CHAIN_HEAD_SQL, [], |row| row.get(0))
+    let db_head: i64 = crate::storage::cli_queries::read_chain_head(&conn)
         .context("audit restore-attest: read signed_events chain head")?;
     // #2370 — this database's genesis-derived identity: scopes BOTH the
     // anchor high-water read below AND the signed sanction record, so the

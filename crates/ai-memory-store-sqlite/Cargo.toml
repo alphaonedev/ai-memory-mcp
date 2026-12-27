@@ -23,7 +23,7 @@ test-with-models = ["ai-memory-core/test-with-models", "ai-memory-security/test-
 vectorlite = ["ai-memory-core/vectorlite", "ai-memory-security/vectorlite", "ai-memory-ml/vectorlite", "ai-memory-sal/vectorlite"]
 
 [dependencies]
-ai-memory-a2a = { path = "../ai-memory-a2a", version = "1.0.3" }
+ai-memory-a2a = { path = "../ai-memory-a2a", version = "1.0.4" }
 ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", version = "1.0.4", default-features = false }
 ai-memory-ml = { path = "../ai-memory-ml", version = "1.0.4", default-features = false }
 ai-memory-sal = { path = "../ai-memory-sal", version = "1.0.4", default-features = false }
@@ -35,7 +35,6 @@ base64 = "0.22"
 blake3 = "1.5"
 chrono = { version = "0.4", features = ["clock", "serde"] }
 ciborium = "0.2"
-clap = { version = "4", features = ["derive", "env"] }
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 fs2 = "0.4"
 hex = "0.4"

@@ -491,4 +491,162 @@ pub trait MemoryStoreGovernance: Send + Sync {
     ) -> StoreResult<bool> {
         self.pending_decide(ctx, id, approve, decided_by).await
     }
+
+    /// List pending governance actions filtered by optional status/namespace
+    /// (`#10830` `ARCH-05`).
+    async fn list_pending_actions_filtered(
+        &self,
+        _status: Option<&str>,
+        _namespace: Option<&str>,
+        _limit: usize,
+    ) -> StoreResult<Vec<serde_json::Value>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "LIST_PENDING_ACTIONS".to_string(),
+        })
+    }
+
+    /// Read full `namespace_meta` entry for `namespace` (`#10830` `ARCH-05`).
+    async fn get_namespace_meta_entry(
+        &self,
+        _namespace: &str,
+    ) -> StoreResult<Option<crate::models::NamespaceMetaEntry>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "GET_NAMESPACE_META_ENTRY".to_string(),
+        })
+    }
+
+    /// Apply a federated `namespace_meta` bind with the caller-supplied owner->actor
+    /// authorizer (`#10830` `ARCH-05`).
+    async fn set_namespace_standard_federated(
+        &self,
+        _actor_for: &(dyn for<'a> Fn(Option<&'a str>) -> Option<String> + Send + Sync),
+        _namespace: &str,
+        _standard_id: &str,
+        _parent: Option<&str>,
+    ) -> StoreResult<()> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "SET_NAMESPACE_STANDARD_FEDERATED".to_string(),
+        })
+    }
+
+    /// List agent-action governance rules (`#10830` `ARCH-03` PG parity for `RULE_LIST`).
+    async fn list_governance_rules(
+        &self,
+        _kind: Option<&str>,
+        _enabled_only: bool,
+    ) -> StoreResult<Vec<crate::governance::rules_store::Rule>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "LIST_GOVERNANCE_RULES".to_string(),
+        })
+    }
+
+    /// Dry-run an [`crate::governance::agent_action::AgentAction`] against
+    /// `governance_rules` and append its `governance.check` audit row
+    /// (`#10830` `ARCH-03` PG parity for `CHECK_AGENT_ACTION`).
+    async fn check_agent_action(
+        &self,
+        _agent_id: &str,
+        _action: &crate::governance::agent_action::AgentAction,
+    ) -> StoreResult<crate::governance::agent_action::Decision> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "CHECK_AGENT_ACTION".to_string(),
+        })
+    }
+
+    /// List dead-lettered webhook subscription deliveries (`#10830` `ARCH-03`
+    /// PG parity for `SUBSCRIPTION_DLQ_LIST`).
+    async fn list_subscription_dlq(
+        &self,
+        _sub_id: Option<&str>,
+        _limit: usize,
+        _caller: &str,
+        _is_admin: bool,
+    ) -> StoreResult<Vec<SalSubscriptionDlqEntry>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "LIST_SUBSCRIPTION_DLQ".to_string(),
+        })
+    }
+
+    /// Query recorded webhook delivery events for replay (`#10830` `ARCH-03`
+    /// PG parity for `SUBSCRIPTION_REPLAY`).
+    async fn list_subscription_events_for_replay(
+        &self,
+        _sub_id: &str,
+        _since_rfc3339: &str,
+        _limit: usize,
+        _caller: &str,
+    ) -> StoreResult<SalSubscriptionReplayResult> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "LIST_SUBSCRIPTION_EVENTS_FOR_REPLAY".to_string(),
+        })
+    }
+
+    /// Prune `confidence_shadow_observations` older than `retention_days`
+    /// (`#10830` `ARCH-02` PG parity for `shadow_gc`).
+    async fn prune_confidence_shadow(&self, _retention_days: i64) -> StoreResult<usize> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "PRUNE_CONFIDENCE_SHADOW".to_string(),
+        })
+    }
+
+    /// Reset stale daily counters in `agent_quotas` (`#10830` `ARCH-02` PG
+    /// parity for `agent_quota_reset`).
+    async fn reset_daily_agent_quotas(&self) -> StoreResult<usize> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "RESET_DAILY_AGENT_QUOTAS".to_string(),
+        })
+    }
+
+    /// Archive/prune stale `memory_transcripts` according to `cfg`
+    /// (`#10830` `ARCH-02` PG parity for `transcript_lifecycle_sweep`).
+    async fn sweep_transcript_lifecycle(
+        &self,
+        _cfg: &crate::config::TranscriptsConfig,
+    ) -> StoreResult<SalTranscriptSweepReport> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "SWEEP_TRANSCRIPT_LIFECYCLE".to_string(),
+        })
+    }
+}
+
+/// Backend-agnostic projection of a `subscription_dlq` row (`#10830` `ARCH-03`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SalSubscriptionDlqEntry {
+    pub id: i64,
+    pub subscription_id: String,
+    pub correlation_id: String,
+    pub event_type: String,
+    pub payload: String,
+    pub retry_count: i64,
+    pub last_error: String,
+    pub first_failed_at: String,
+    pub last_failed_at: String,
+}
+
+/// Backend-agnostic projection of a `subscription_events` row (`#10830` `ARCH-03`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SalSubscriptionEventEntry {
+    pub id: i64,
+    pub subscription_id: String,
+    pub correlation_id: String,
+    pub event_type: String,
+    pub payload: String,
+    pub delivered_at: String,
+    pub delivery_status: String,
+}
+
+/// Outcome of [`MemoryStoreGovernance::list_subscription_events_for_replay`].
+#[derive(Debug, Clone)]
+pub enum SalSubscriptionReplayResult {
+    NotFound,
+    Forbidden,
+    Events(Vec<SalSubscriptionEventEntry>),
+}
+
+/// Outcome of [`MemoryStoreGovernance::sweep_transcript_lifecycle`] (`#10830` `ARCH-02`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SalTranscriptSweepReport {
+    pub archived: usize,
+    pub pruned: usize,
+    pub errors: usize,
 }

@@ -43,7 +43,7 @@ impl PostgresStore {
         // them quarantined (the probe returns false). Best-effort — a probe or
         // reset failure must NOT abort the drain. One cheap catalog count per
         // pass; the UPDATE matches nothing in steady state.
-        if age_graph_registry_present_pool(&self.pool)
+        if age_graph_registry_present_pool_for(&self.pool, &self.age_graph_name)
             .await
             .unwrap_or(false)
         {
@@ -146,7 +146,13 @@ impl PostgresStore {
                 // attempt-bump / quarantine ladder, exactly as the projection
                 // arm below does with `project_link_into_age`. The `Err` arm
                 // rolls this tx back, so an aborted tx is not a problem.
-                unproject_memory_from_age_inner(&mut tx, &source_id).await
+                unproject_memory_from_age_inner_for(
+                    &mut tx,
+                    &source_id,
+                    &self.age_graph_name,
+                    self.age_session_ready,
+                )
+                .await
             } else {
                 let existing: Option<(Option<DateTime<Utc>>, Option<DateTime<Utc>>)> =
                     sqlx::query_as(
@@ -172,8 +178,9 @@ impl PostgresStore {
                         .map_err(|e| to_store_err("commit drop deleted-link outbox row", e))?;
                     continue;
                 };
-                perf_10730_10732::project_link_into_age_cached(
+                perf_10730_10732::project_link_into_age_cached_for(
                     &mut tx,
+                    &self.age_graph_name,
                     &source_id,
                     &target_id,
                     &relation,
@@ -335,7 +342,14 @@ impl PostgresStore {
         };
         let mut failed: Vec<&str> = Vec::new();
         for id in ids {
-            if let Err(e) = unproject_memory_from_age(&mut tx, id).await {
+            if let Err(e) = unproject_memory_from_age_for(
+                &mut tx,
+                id,
+                &self.age_graph_name,
+                self.age_session_ready,
+            )
+            .await
+            {
                 const M_KG_05: &str =
                     "AGE unprojection error on hard-delete (recording for reconciliation)";
                 tracing::warn!(target: TRACE_TARGET_KG, memory_id = %id, err = %e, "{M_KG_05}");

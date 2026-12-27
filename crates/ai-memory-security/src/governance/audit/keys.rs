@@ -402,13 +402,13 @@ pub fn witness_key_dir() -> Result<PathBuf> {
     if let Some(dir) = TEST_WITNESS_KEY_DIR.get() {
         return Ok(dir.clone());
     }
-    if let Ok(v) = super::forensic_io::read_witness_key_dir_env() {
-        if !v.is_empty() {
-            let p = PathBuf::from(v);
-            #[cfg(any(test, feature = "test-support"))]
-            crate::identity::test_key_dir::assert_witness_dir_not_host_default(&p, "witness-keys");
-            return Ok(p);
-        }
+    if let Ok(v) = super::forensic_io::read_witness_key_dir_env()
+        && !v.is_empty()
+    {
+        let p = PathBuf::from(v);
+        #[cfg(any(test, feature = "test-support"))]
+        crate::identity::test_key_dir::assert_witness_dir_not_host_default(&p, "witness-keys");
+        return Ok(p);
     }
     // #10421 — tests (`cfg(test)`, integration test binaries, and guarded test
     // children carrying `TEST_KEY_GUARD_ENV` or `TEST_WITNESS_GUARD_ENV`) must

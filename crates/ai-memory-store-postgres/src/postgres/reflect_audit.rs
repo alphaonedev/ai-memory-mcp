@@ -161,10 +161,10 @@ impl PostgresStore {
 
         let mut corpus_attested: Vec<String> = Vec::new();
         for (meta,) in &rows {
-            if let Some(fam) = ai_memory_sal::sal_reflect::attested_family_candidate(meta) {
-                if self.pg_model_family_row_exists(&fam).await? {
-                    corpus_attested.push(fam);
-                }
+            if let Some(fam) = ai_memory_sal::sal_reflect::attested_family_candidate(meta)
+                && self.pg_model_family_row_exists(&fam).await?
+            {
+                corpus_attested.push(fam);
             }
         }
 

@@ -248,6 +248,7 @@ impl ai_memory::store::MemoryStoreCognition for ProbeStore {}
 
 impl ai_memory::store::MemoryStoreFederation for ProbeStore {}
 
+impl ai_memory::store::MemoryStoreOffload for ProbeStore {}
 impl MemoryStore for ProbeStore {}
 
 fn build_pg_router(store: Arc<dyn MemoryStore>) -> (axum::Router, SidecarTempFile) {

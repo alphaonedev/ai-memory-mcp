@@ -46,8 +46,7 @@ pub(super) fn issued_by(leaf_der: &[u8], ca_der: &[u8]) -> bool {
     let ca_key: &[u8] = &ca.public_key().subject_public_key.data;
     let tbs: &[u8] = leaf.tbs_certificate.as_ref();
     let signature: &[u8] = &leaf.signature_value.data;
-    rustls::crypto::ring::default_provider()
-        .signature_verification_algorithms
+    crate::tls::tls_signature_verification_algorithms()
         .all
         .iter()
         .any(|alg| alg.verify_signature(ca_key, tbs, signature).is_ok())

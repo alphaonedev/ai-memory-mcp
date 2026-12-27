@@ -452,7 +452,7 @@ fn warn_attestation_reserved_once(cadence_minutes: u32) {
 /// Resolve the audit log file path from the config, honouring the
 /// user-mandated precedence ladder: CLI > env (`AI_MEMORY_AUDIT_DIR`)
 /// > `[audit] path` in config > platform default. Appends `audit.log`
-/// when the resolved path looks like a directory.
+/// > when the resolved path looks like a directory.
 ///
 /// Backwards-compatible wrapper that doesn't take a CLI override —
 /// subcommand wiring uses [`resolve_audit_path_with_override`].
@@ -676,7 +676,6 @@ pub(super) fn verify_after_snapshot() {
 
 /// #4298 — test seam: when set, each crash point copies the trail and its
 /// high-water mark into `<dir>/<point>/`, i.e. exactly what a process killed
-
 #[cfg(test)]
 static CRASH_SNAPSHOT_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 

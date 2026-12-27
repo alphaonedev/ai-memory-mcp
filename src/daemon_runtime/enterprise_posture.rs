@@ -226,17 +226,23 @@ fn evaluate_with_source(
     let backend_is_postgres = core.backend_is_postgres;
 
     // ---- 16. peer URLs https-only ------------------------------------
+    // `#10830` (`STD5-P2-9`) — check BOTH `plaintext_peers_allowed()` and the
+    // raw env token so setting `AI_MEMORY_FED_ALLOW_PLAINTEXT_PEERS=1` FAILS
+    // check #16 even though `#3705` hard-coded `plaintext_peers_allowed()` to
+    // `false`.
     let plaintext_allowed = source.plaintext_peers_allowed();
+    let plaintext_raw = source.env_var(crate::tls::FED_ALLOW_PLAINTEXT_PEERS_ENV);
+    let plaintext_env_truthy = plaintext_raw
+        .as_deref()
+        .is_some_and(crate::security_profile::is_truthy);
     out.push(check(
         &format!(
             "{} (https-only peers)",
             crate::tls::FED_ALLOW_PLAINTEXT_PEERS_ENV
         ),
         "not truthy (the plaintext-peer refusal stays in force)",
-        source
-            .env_var(crate::tls::FED_ALLOW_PLAINTEXT_PEERS_ENV)
-            .unwrap_or_else(|| "(unset)".to_string()),
-        !plaintext_allowed,
+        plaintext_raw.unwrap_or_else(|| "(unset)".to_string()),
+        !plaintext_allowed && !plaintext_env_truthy,
         "unset AI_MEMORY_FED_ALLOW_PLAINTEXT_PEERS — same knob as the asi-hard pin above; \
          every non-loopback peer URL must be https://",
     ));
@@ -276,7 +282,7 @@ fn evaluate_with_source(
         "unset AI_MEMORY_FED_REQUIRE_POLICY_CURRENT or set it to 1",
     ));
 
-    // ---- 19. append-only audit spine armed (#2954) -----------------
+    // ---- 19. append-only audit spine armed (#2954 + #10830 STD5-P2-12) ---
     let append_only_resolved = source.append_only(app_config);
     let audit_signer_armed = crate::governance::audit::audit_key_is_installed() || {
         let agent_id = crate::identity::resolve_agent_id(None, None)
@@ -286,34 +292,65 @@ fn evaluate_with_source(
             .flatten()
             .is_some()
     };
+    let witness_key_enrolled = crate::governance::audit::load_enrolled_witness_pubkey()
+        .ok()
+        .flatten()
+        .is_some();
+    let stopper_key_enrolled = crate::governance::audit::load_enrolled_stopper_pubkey()
+        .ok()
+        .flatten()
+        .is_some();
     out.push(check(
         "append-only audit spine",
-        "AI_MEMORY_APPEND_ONLY resolved true AND daemon audit signing key installed or \
-         loadable (so federation newer-wins supersede leaves are signed)",
+        "AI_MEMORY_APPEND_ONLY resolved true, daemon audit signing key installed or \
+         loadable, AND witness + stopper verifying keys enrolled",
         format!(
-            "append_only={append_only_resolved}; audit_signing_key={}",
+            "append_only={append_only_resolved}; audit_signing_key={}; witness_key={}; stopper_key={}",
             if audit_signer_armed {
                 "armed"
             } else {
                 "absent"
+            },
+            if witness_key_enrolled {
+                "enrolled"
+            } else {
+                "absent"
+            },
+            if stopper_key_enrolled {
+                "enrolled"
+            } else {
+                "absent"
             }
         ),
-        append_only_resolved && audit_signer_armed,
-        "set AI_MEMORY_APPEND_ONLY=1 (or [storage].append_only = true) AND provision the daemon \
-         audit signing key (run `ai-memory init` / ensure <key-dir>/<agent_id>.key exists)",
+        append_only_resolved && audit_signer_armed && witness_key_enrolled && stopper_key_enrolled,
+        "set AI_MEMORY_APPEND_ONLY=1 (or [storage].append_only = true), provision the daemon \
+         audit signing key (`ai-memory init`), AND enroll witness + stopper verifying keys \
+         (AI_MEMORY_WITNESS_PUBKEY / witness.pub and AI_MEMORY_STOPPER_PUBKEY / stopper.pub)",
     ));
 
-    // ---- 20. R40 escalate producer armable (#2991) -----------------
+    // ---- 20. R40 escalate producer armable (#2991 + #10830 STD5-P2-10) ---
     let enrolled_key_count = crate::approvals::signed::enrolled_approver_keys().len();
+    let threshold_raw = source.env_var(crate::approvals::signed::APPROVAL_THRESHOLD_ENV);
+    let (quorum_pass, quorum_actual) =
+        match crate::approvals::signed::parse_approval_threshold(threshold_raw.as_deref()) {
+            Ok(threshold) => (
+                enrolled_key_count >= threshold,
+                format!("{enrolled_key_count} approver key(s) enrolled (threshold={threshold})"),
+            ),
+            Err(err) => (
+                false,
+                format!("{enrolled_key_count} approver key(s) enrolled; {err}"),
+            ),
+        };
     out.push(check(
         "R40 escalate producer",
-        "approver keys enrolled so the wired L1-6 escalate producer routes to a SATISFIABLE \
-         signed-approval gate (AI_MEMORY_OPERATOR_PUBKEY / AI_MEMORY_APPROVER_PUBKEYS)",
-        format!("{enrolled_key_count} approver key(s) enrolled"),
-        enrolled_key_count > 0,
-        "enroll at least one approver key (set AI_MEMORY_OPERATOR_PUBKEY or provision the \
-         on-disk operator.key.pub, and/or AI_MEMORY_APPROVER_PUBKEYS) so an escalated write \
-         can be approved rather than blocked by the keyless fail-closed guardrail",
+        "enrolled approver key count >= AI_MEMORY_APPROVAL_THRESHOLD (valid >= 1) so the \
+         wired L1-6 escalate producer routes to a SATISFIABLE signed-approval gate",
+        quorum_actual,
+        quorum_pass,
+        "enroll at least AI_MEMORY_APPROVAL_THRESHOLD distinct approver keys (set \
+         AI_MEMORY_OPERATOR_PUBKEY / operator.key.pub and/or AI_MEMORY_APPROVER_PUBKEYS) \
+         and ensure AI_MEMORY_APPROVAL_THRESHOLD is unset or a valid integer >= 1",
     ));
 
     // ---- 21. PRAGMA synchronous durability posture (#3553) ------------

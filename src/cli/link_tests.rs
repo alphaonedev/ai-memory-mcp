@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #![cfg(test)]
-
+#![allow(clippy::bool_assert_comparison)]
 use super::*;
 use crate::cli::test_utils::{TestEnv, seed_memory};
 

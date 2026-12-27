@@ -264,16 +264,46 @@ pub fn dispatch_event_to_subs(
         let db_path = db_path.to_path_buf();
         let secret_hash_owned = sub_secret_hash.clone();
         let server_wide_secret_owned = server_wide_secret.clone();
-        // #3979 — registered BEFORE the worker is spawned; the worker's
-        // first act is to claim it. Until then the shutdown drain can
-        // record it to the DLQ instead of dropping it with the runtime.
-        let ticket = unstarted::register(unstarted::UnstartedDelivery {
+        // #3979 + #10830 (`PERF/DIST-P2-4`) — bounded registration BEFORE the
+        // worker is spawned. If the unstarted registry is at capacity, shunt
+        // directly to the DLQ instead of growing process RSS unboundedly.
+        let ticket = match unstarted::register(unstarted::UnstartedDelivery {
             db_path: db_path.clone(),
             sub_id: sub_id.clone(),
             correlation_id: correlation_id.clone(),
             event: event_owned.clone(),
             body: body.clone(),
-        });
+        }) {
+            Ok(ticket) => ticket,
+            Err(rejected) => {
+                let now = chrono::Utc::now().to_rfc3339();
+                tracing::warn!(
+                    subscription_id = %rejected.sub_id,
+                    correlation_id = %rejected.correlation_id,
+                    cap = unstarted::MAX_UNSTARTED_DELIVERIES,
+                    "webhook unstarted registry at cap; recording delivery directly to DLQ (#10830)"
+                );
+                if let Err(err) = super::record_dlq(
+                    &rejected.db_path,
+                    &rejected.sub_id,
+                    &rejected.correlation_id,
+                    &rejected.event,
+                    &rejected.body,
+                    0,
+                    "unstarted_queue_full",
+                    &now,
+                    &now,
+                ) {
+                    tracing::error!(
+                        subscription_id = %rejected.sub_id,
+                        correlation_id = %rejected.correlation_id,
+                        error = %err,
+                        "failed to persist overflowed webhook delivery to DLQ (#10830)"
+                    );
+                }
+                continue;
+            }
+        };
 
         // PERF-3 (FX-10) — the entire per-subscriber delivery body
         // is captured by a `FnOnce()` closure so it can run either

@@ -187,9 +187,11 @@ fn resolve_llm_1146_alias_fallback_key_for_xai() {
 fn resolve_llm_1146_legacy_llm_model_feeds_resolver() {
     let _g = env_var_lock();
     scrub_llm_env();
-    let mut cfg = AppConfig::default();
-    cfg.llm_model = Some("gemma4:e4b".into());
-    cfg.ollama_url = Some("http://localhost:11434".into());
+    let cfg = AppConfig {
+        llm_model: Some("gemma4:e4b".into()),
+        ollama_url: Some("http://localhost:11434".into()),
+        ..AppConfig::default()
+    };
     let resolved = cfg.resolve_llm(None, None, None);
     assert_eq!(resolved.backend, "ollama");
     assert_eq!(resolved.model, "gemma4:e4b");
@@ -349,8 +351,10 @@ fn resolve_llm_1146_api_key_file_accepts_0400() {
 fn resolve_embeddings_1146_legacy_alias_canonicalised() {
     let _g = env_var_lock();
     scrub_llm_env();
-    let mut cfg = AppConfig::default();
-    cfg.embedding_model = Some("nomic_embed_v15".into());
+    let cfg = AppConfig {
+        embedding_model: Some("nomic_embed_v15".into()),
+        ..AppConfig::default()
+    };
     let resolved = cfg.resolve_embeddings();
     assert_eq!(
         resolved.model, "nomic-embed-text-v1.5",

@@ -8,9 +8,24 @@
 //! `store-sqlite` or `rusqlite`.
 
 #![deny(unsafe_code)]
-#![allow(dead_code)]
-#![allow(clippy::pedantic, clippy::all)]
+#![allow(clippy::pedantic)]
 #![deny(clippy::disallowed_methods)]
+// #10830 (`ARCH-06`) — narrow legacy allowances replacing blanket `clippy::all`.
+#![allow(
+    clippy::doc_lazy_continuation,
+    clippy::too_many_arguments,
+    clippy::type_complexity
+)]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::assertions_on_constants,
+        clippy::bind_instead_of_map,
+        clippy::cloned_ref_to_slice_refs,
+        clippy::field_reassign_with_default,
+        clippy::needless_borrows_for_generic_args
+    )
+)]
 
 pub use ai_memory_core::durability;
 
@@ -20,7 +35,7 @@ pub use ai_memory_core::durability;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_hooks;
 
-#[cfg(not(any(test, feature = "test-support")))]
+#[cfg(all(feature = "sal-postgres", not(any(test, feature = "test-support"))))]
 pub(crate) mod test_hooks {
     use chrono::{DateTime, Utc};
 
@@ -49,6 +64,10 @@ pub mod postgres_export_page;
 /// #10034 — postgres half of the `memory_atom_columns[]` restore sidecar.
 #[cfg(feature = "sal-postgres")]
 pub mod postgres_atom_columns;
+
+/// #10830 (`ARCH-05`) — PostgreSQL implementation of `FederationDlqSink`.
+#[cfg(feature = "sal-postgres")]
+pub mod push_dlq;
 
 #[cfg(feature = "sal-postgres")]
 pub use postgres::PostgresStore;

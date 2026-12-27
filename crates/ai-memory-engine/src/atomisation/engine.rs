@@ -337,19 +337,17 @@ impl Atomiser {
         admit_atomise_source(&source, read_caller)?;
 
         // Step 2 — idempotency check.
-        if !force {
-            if let Some(atomised_into) = read_atomised_into(conn, source_id)
+        if !force
+            && let Some(atomised_into) = read_atomised_into(conn, source_id)
                 .map_err(|e| AtomiseError::DbError(e.to_string()))?
-            {
-                if atomised_into > 0 {
-                    let existing = list_atoms_of(conn, source_id)
-                        .map_err(|e| AtomiseError::DbError(e.to_string()))?;
-                    return Err(AtomiseError::AlreadyAtomised {
-                        source_id: source_id.to_string(),
-                        existing_atom_ids: existing,
-                    });
-                }
-            }
+            && atomised_into > 0
+        {
+            let existing =
+                list_atoms_of(conn, source_id).map_err(|e| AtomiseError::DbError(e.to_string()))?;
+            return Err(AtomiseError::AlreadyAtomised {
+                source_id: source_id.to_string(),
+                existing_atom_ids: existing,
+            });
         }
 
         // Step 4 — pre-flight token count. Sources at or under the

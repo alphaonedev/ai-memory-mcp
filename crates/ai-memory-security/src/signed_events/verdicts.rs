@@ -470,12 +470,12 @@ pub fn compute_role_separation_verdict(
         (enrolled_judge, enrolled_stopper, "judge == stopper"),
     ];
     for (a, b, label) in pairs {
-        if let (Some(a), Some(b)) = (a, b) {
-            if a.to_bytes() == b.to_bytes() {
-                return RoleSeparationCheck::Misconfigured {
-                    detail: format!("enrolled role pubkeys are not pairwise-distinct ({label})"),
-                };
-            }
+        if let (Some(a), Some(b)) = (a, b)
+            && a.to_bytes() == b.to_bytes()
+        {
+            return RoleSeparationCheck::Misconfigured {
+                detail: format!("enrolled role pubkeys are not pairwise-distinct ({label})"),
+            };
         }
     }
     // Recorder-row forgery / daemon-demotion (from the per-row verify walk).
@@ -501,12 +501,11 @@ pub fn compute_role_separation_verdict(
     }
     // STOPPER enforcement anchor — K1 pin FIRST. Absence is NORMAL (enforcement
     // anchors are emitted only on a deny), so a missing one is never Missing.
-    if let Some(stopper_pk) = enrolled_stopper {
-        if let Some(cp) = latest_enforcement {
-            if let Some(f) = pin_and_verify_role_checkpoint(cp, stopper_pk, "stopper enforcement") {
-                return f;
-            }
-        }
+    if let Some(stopper_pk) = enrolled_stopper
+        && let Some(cp) = latest_enforcement
+        && let Some(f) = pin_and_verify_role_checkpoint(cp, stopper_pk, "stopper enforcement")
+    {
+        return f;
     }
     RoleSeparationCheck::NotDetected
 }
@@ -566,14 +565,14 @@ pub fn compute_witness_verdict(
     };
     // K1 pin FIRST — assert the resolver pubkey equals the out-of-band
     // enrolled witness pubkey BEFORE trusting the checkpoint signature.
-    if let Some(expected) = enrolled_pubkey {
-        if cp.resolver_pubkey.as_slice() != expected.to_bytes().as_slice() {
-            return WitnessCheck::Forged {
-                detail: "witness resolver_pubkey does not match the enrolled out-of-band \
+    if let Some(expected) = enrolled_pubkey
+        && cp.resolver_pubkey.as_slice() != expected.to_bytes().as_slice()
+    {
+        return WitnessCheck::Forged {
+            detail: "witness resolver_pubkey does not match the enrolled out-of-band \
                          witness pubkey (K1 pin) — anchor rejected"
-                    .to_string(),
-            };
-        }
+                .to_string(),
+        };
     }
     // Signature self-consistency over the canonical resolution.
     if !crate::identity::checkpoint_attest::verify(cp) {

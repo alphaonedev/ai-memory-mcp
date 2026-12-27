@@ -326,8 +326,7 @@ mod sal {
 
     fn open_store() -> (crate::store::sqlite::SqliteStore, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let store =
-            crate::store::sqlite::SqliteStore::open(&dir.path().join("t.db")).expect("open");
+        let store = crate::store::sqlite::SqliteStore::open(dir.path().join("t.db")).expect("open");
         (store, dir)
     }
 

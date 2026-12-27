@@ -171,10 +171,8 @@ pub(super) fn lineage_would_close_cycle(
     source_id: &str,
     target_id: &str,
 ) -> bool {
-    match lineage_ancestor_reachable(conn, target_id, source_id, LINEAGE_CYCLE_CHECK_MAX_DEPTH) {
-        Ok(refuse) => refuse,
-        Err(_) => true,
-    }
+    lineage_ancestor_reachable(conn, target_id, source_id, LINEAGE_CYCLE_CHECK_MAX_DEPTH)
+        .unwrap_or(true)
 }
 
 /// #3041 completeness + #10830 (`STD2-P0-2`) — is `needle_id` reachable as a

@@ -62,9 +62,12 @@ mod forensic_io;
 mod integrity;
 mod keys;
 mod payload;
+mod pending_anchor;
 mod reanchor;
+mod reanchor_suite;
 mod roles;
 mod rollback;
+mod rollback_sanctions;
 mod shared_key;
 mod sink_lifecycle;
 mod tail;
@@ -94,9 +97,9 @@ pub use self::constants::{
 pub(crate) use self::forensic_io::align_to_line_end;
 pub use self::forensic_io::env_flag_enabled;
 use self::forensic_io::{list_forensic_files, open_forensic_file_for_read};
-pub use self::integrity::IntegrityRow;
 pub use self::integrity::{
-    LEGACY_CUTOFF_ANCHOR_KIND, LegacyCutoffAnchor, LegacyCutoffAnchorDefect, legacy_cutoff_anchor,
+    IntegrityRow, LEGACY_CUTOFF_ANCHOR_KIND, LegacyCutoffAnchor, LegacyCutoffAnchorDefect,
+    legacy_cutoff_anchor,
 };
 pub use self::keys::{
     BootSigningKey, LedgerSigningStatus, UNSIGNED_LEDGER_ISSUE, WitnessCustody,
@@ -112,9 +115,13 @@ pub use self::payload::{
     FORENSIC_CONTENT_KEY, ForensicDecision, ForensicPayload, escape_claimed_ident,
     forensic_commitment,
 };
+pub use self::pending_anchor::{PendingAuditAnchor, witness_record_committed_slot};
 pub use self::reanchor::{
     REANCHOR_CHECKPOINT_NAMESPACE, REANCHOR_RESOLVED_BY, ReAnchorCheckpointError,
-    build_signed_reanchor_checkpoint, verify_reanchor_checkpoint,
+    build_signed_reanchor_checkpoint, build_signed_reanchor_checkpoint_for_suite,
+    build_signed_reanchor_checkpoint_with_signer, build_signed_reanchor_checkpoint_with_suite,
+    verify_reanchor_checkpoint, verify_reanchor_checkpoint_with_detached_verifier,
+    verify_reanchor_checkpoint_with_suite, verify_reanchor_checkpoint_with_verifier,
 };
 pub(crate) use self::roles::recorder_signing_preimage;
 pub use self::roles::{
@@ -126,19 +133,12 @@ pub use self::roles::{
     require_role_separation_enabled, resolve_audit_pubkey, try_sign_recorder_payload,
     witness_claim_slot, witness_interval_reached,
 };
-pub use self::rollback::{
-    HEAD_ANCHOR_LOG_MAX_SCAN_BYTES, HEAD_ANCHOR_LOG_MAX_SCAN_LINES, append_head_anchor,
-    append_head_anchor_durable, append_restore_sanction, apply_rollback_disposition_at_open,
-    compute_rollback_verdict_for_report, enforce_rollback_check_at_open,
-    read_head_anchor_high_water, require_rollback_check_enabled, rollback_counter_for,
-    rollback_refuse_reason, sign_restore_sanction,
-};
+pub use self::rollback::*;
 pub use self::shared_key::{AUDIT_SIGNING_KEY_FILE_ENV, load_shared_audit_signing_key};
 pub use self::sink_lifecycle::{
-    init, init_audit_signers, init_keyless, is_enabled, record_decision, shutdown,
-    try_record_decision,
+    init, init_audit_signers, init_keyless, is_enabled, record_decision, record_integrity,
+    shutdown, try_record_decision, try_record_integrity,
 };
-pub use self::sink_lifecycle::{record_integrity, try_record_integrity};
 pub use self::tail::{
     ForensicTailReport, ForensicTailUnreadable, OutageRecord, REQUIRE_FORENSIC_SINK_ENV,
     boot_refusal_message, defer_forensic_outage, degraded_boot_message,
@@ -265,158 +265,6 @@ pub fn maybe_record_audit_watermark(head_sequence: i64, head_canonical_hash: &st
         return;
     }
     record_audit_watermark(head_sequence, head_canonical_hash, Some(db_id));
-}
-
-/// #7241 - one off-table audit watermark that a signed-events append computed
-/// in its transaction, waiting for that transaction to commit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PendingWatermark {
-    head_sequence: i64,
-    head_canonical_hash: String,
-    db_id: String,
-}
-
-/// #7241 - the OFF-TABLE audit anchors a signed-events append produced, held
-/// until the appending transaction COMMITS.
-///
-/// Both append chokepoints (the sqlite `append_signed_event_no_tx` and the
-/// postgres `pg_append_signed_event_with_chain_in_tx`) run inside a caller's
-/// transaction they do not commit. Writing the #1850 forensic watermark (and
-/// claiming its process-wide throttle) or the #1946 head-anchor mirror there
-/// recorded a head that a later ROLLBACK discards: the verifier then saw an
-/// anchor above the surviving head (a false truncation verdict), and the next
-/// append reused the sequence with a different row whose anchor the burned
-/// throttle suppressed (a false head-hash mismatch). The chokepoints therefore
-/// RETURN this value and the committing owner calls
-/// [`emit_after_commit`](Self::emit_after_commit) only once `COMMIT` succeeded,
-/// mirroring the `run_bulk_post_commit` (#2724) post-commit side-effect pattern.
-///
-/// `#[must_use]`: dropping it silently leaves that write path un-anchored (fail
-/// open), so every commit site either emits it after commit, folds it into an
-/// outer pending anchor with [`merge`](Self::merge), or states a rollback with
-/// [`discard`](Self::discard).
-#[must_use = "emit the pending audit anchor after the appending transaction commits (#7241)"]
-#[derive(Debug, Clone, Default)]
-pub struct PendingAuditAnchor {
-    watermark: Option<PendingWatermark>,
-    head_anchors: Vec<ai_memory_core::models::checkpoint::Checkpoint>,
-    /// #7746 - genesis-read skips this transaction hit, applied after commit.
-    genesis_skip: Option<PendingGenesisSkip>,
-}
-
-/// #7746 - the genesis-read skips of one transaction: how many there were and
-/// the highest head sequence that hit one (the retry backoff anchor).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PendingGenesisSkip {
-    count: u64,
-    head_sequence: i64,
-}
-
-impl PendingAuditAnchor {
-    /// No anchor is due (the common 63-of-64 append).
-    pub fn none() -> Self {
-        Self::default()
-    }
-
-    /// A watermark for `head_sequence` / `head_canonical_hash` of the database
-    /// identified by `db_id`, to be recorded after commit.
-    pub fn watermark(head_sequence: i64, head_canonical_hash: &str, db_id: &str) -> Self {
-        Self {
-            watermark: Some(PendingWatermark {
-                head_sequence,
-                head_canonical_hash: head_canonical_hash.to_string(),
-                db_id: db_id.to_string(),
-            }),
-            head_anchors: Vec::new(),
-            genesis_skip: None,
-        }
-    }
-
-    /// #7746 - the append at `head_sequence` skipped its watermark because the
-    /// genesis db-id could not be read. The counter, the exported metric and
-    /// the retry backoff are applied by
-    /// [`emit_after_commit`](Self::emit_after_commit) only, so a rolled-back
-    /// skip neither counts nor claims the backoff (the #7241 discipline).
-    pub fn genesis_skip(head_sequence: i64) -> Self {
-        Self {
-            genesis_skip: Some(PendingGenesisSkip {
-                count: 1,
-                head_sequence,
-            }),
-            ..Self::default()
-        }
-    }
-
-    /// Add a signed witness checkpoint whose OFF-TABLE head-anchor mirror
-    /// (#1946 B) is written after commit. The checkpoint row itself is
-    /// inserted in the transaction, so a rollback discards both.
-    pub fn with_head_anchor(mut self, cp: crate::models::Checkpoint) -> Self {
-        self.head_anchors.push(cp);
-        self
-    }
-
-    /// Fold the anchor of a LATER append in the same transaction into this one.
-    /// The watermark keeps the highest head (the latest committed state); the
-    /// head-anchor mirrors keep their emission order.
-    pub fn merge(mut self, later: Self) -> Self {
-        self.watermark = match (self.watermark.take(), later.watermark) {
-            (Some(a), Some(b)) => Some(if b.head_sequence >= a.head_sequence {
-                b
-            } else {
-                a
-            }),
-            (a, b) => b.or(a),
-        };
-        self.head_anchors.extend(later.head_anchors);
-        self.genesis_skip = match (self.genesis_skip.take(), later.genesis_skip) {
-            (Some(a), Some(b)) => Some(PendingGenesisSkip {
-                count: a.count.saturating_add(b.count),
-                head_sequence: a.head_sequence.max(b.head_sequence),
-            }),
-            (a, b) => b.or(a),
-        };
-        self
-    }
-
-    /// `true` when nothing is pending.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.watermark.is_none() && self.head_anchors.is_empty() && self.genesis_skip.is_none()
-    }
-
-    /// Head sequence of the pending watermark, if one is pending.
-    #[must_use]
-    pub fn watermark_head(&self) -> Option<i64> {
-        self.watermark.as_ref().map(|w| w.head_sequence)
-    }
-
-    /// Record the pending anchors. Call ONLY after the appending transaction
-    /// committed: the watermark claims the throttle here (never in the
-    /// transaction), so a rolled-back append neither anchors nor burns it.
-    pub fn emit_after_commit(self) {
-        // #7746 - a committed genesis-read skip counts and claims its backoff
-        // here, never in the transaction. `fetch_max` so a concurrent lower
-        // sequence cannot regress the backoff.
-        if let Some(skip) = self.genesis_skip {
-            WATERMARK_GENESIS_READ_SKIPS.fetch_add(skip.count, Ordering::Relaxed);
-            for _ in 0..skip.count {
-                crate::metrics::inc_audit_watermark_genesis_read_skips();
-            }
-            GENESIS_SKIP_BACKOFF_SEQ.fetch_max(skip.head_sequence, Ordering::Relaxed);
-        }
-        if let Some(w) = self.watermark {
-            maybe_record_audit_watermark(w.head_sequence, &w.head_canonical_hash, &w.db_id);
-        }
-        for cp in &self.head_anchors {
-            append_head_anchor(cp);
-        }
-    }
-
-    /// The appending transaction rolled back (or never committed): the anchors
-    /// describe rows that do not exist, so they are dropped unrecorded.
-    pub fn discard(self) {
-        drop(self);
-    }
 }
 
 /// Set once the "no genesis row, watermark skipped" warning has been logged.

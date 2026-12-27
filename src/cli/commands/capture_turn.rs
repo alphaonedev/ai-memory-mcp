@@ -249,13 +249,7 @@ fn run_capture_turn(
             params.insert(PARAM_HOST_TURN_INDEX.to_string(), json!(n));
             false
         }
-        None => {
-            if params.get(PARAM_HOST_TURN_INDEX).is_some() {
-                false
-            } else {
-                true
-            }
-        }
+        None => !params.get(PARAM_HOST_TURN_INDEX).is_some(),
     };
     if auto_index {
         // Placeholder only: the real index is derived in-transaction.

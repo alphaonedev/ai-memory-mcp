@@ -35,16 +35,16 @@ use super::cli_command::Command;
 /// still refusing before `effective_db` / any `db::open`. A non-UTF-8
 /// path (`to_str() == None`) cannot be a URL, so it passes through.
 pub(super) fn reject_url_shaped_db_path(db: &Path) -> Result<()> {
-    if let Some(raw) = db.to_str() {
-        if raw.contains("://") {
-            anyhow::bail!(
-                "--db expects a filesystem path, not a URL (got `{}`). To use \
+    if let Some(raw) = db.to_str()
+        && raw.contains("://")
+    {
+        anyhow::bail!(
+            "--db expects a filesystem path, not a URL (got `{}`). To use \
                  Postgres, pass it via --store-url (or AI_MEMORY_STORE_URL / \
                  AI_MEMORY_STORE_URL_FILE); --db / AI_MEMORY_DB is a SQLite file \
                  path only.",
-                crate::url_display::store_url_display(raw)
-            );
-        }
+            crate::url_display::store_url_display(raw)
+        );
     }
     Ok(())
 }
@@ -96,17 +96,17 @@ pub(super) fn resolve_store_binding(
         return Ok(db_path);
     }
     let cli_store_url = command.store_url_arg();
-    if let Some(url) = cli_store_url {
-        if db_was_explicit {
-            // #1579 A3 (SECURITY) — redact the URL credential before it
-            // lands in the error output.
-            anyhow::bail!(
-                "--db and --store-url are mutually exclusive. \
+    if let Some(url) = cli_store_url
+        && db_was_explicit
+    {
+        // #1579 A3 (SECURITY) — redact the URL credential before it
+        // lands in the error output.
+        anyhow::bail!(
+            "--db and --store-url are mutually exclusive. \
                  Pass exactly one. Got --db={} and --store-url={}",
-                db_path_display(&db_path),
-                crate::url_display::store_url_display(url),
-            );
-        }
+            db_path_display(&db_path),
+            crate::url_display::store_url_display(url),
+        );
     }
     // The FULL channel ladder (`AI_MEMORY_STORE_URL_FILE` > `AI_MEMORY_STORE_URL`
     // > argv), identical to the one `build_store_handle` binds the SAL handle

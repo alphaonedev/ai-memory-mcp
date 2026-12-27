@@ -610,11 +610,18 @@ fn pg_append_chokepoint_references_witness_and_watermark_emitters() {
         commit_at < emit_at,
         "the watermark anchor must be recorded only after the COMMIT (#7241)"
     );
-    let audit_src = std::fs::read_to_string(concat!(
+    let mut audit_src = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/crates/ai-memory-security/src/governance/audit.rs"
     ))
     .expect("read audit.rs");
+    audit_src.push_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/crates/ai-memory-security/src/governance/audit/pending_anchor.rs"
+        ))
+        .expect("read audit/pending_anchor.rs"),
+    );
     assert!(
         audit_src.contains("maybe_record_audit_watermark(w.head_sequence"),
         "the post-commit emit must reach maybe_record_audit_watermark (item 7 parity)"
@@ -1037,6 +1044,7 @@ fn relink_prev_hash(conn: &Connection, seq: i64) {
                     cause_hash: row.get::<_, Option<Vec<u8>>>(8)?,
                     prev_hash: row.get::<_, Vec<u8>>(9)?,
                     key_id: None,
+                    suite_id: 0,
                 };
                 let mut h = Sha256::new();
                 h.update(ai_memory::signed_events::canonical_chain_bytes_v2(&ev));

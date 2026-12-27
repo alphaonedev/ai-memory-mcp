@@ -526,6 +526,7 @@ mod sal {
 
     impl ai_memory::store::MemoryStoreFederation for AcceptsButDoesNotApply {}
 
+    impl ai_memory::store::MemoryStoreOffload for AcceptsButDoesNotApply {}
     impl MemoryStore for AcceptsButDoesNotApply {}
 
     #[tokio::test]

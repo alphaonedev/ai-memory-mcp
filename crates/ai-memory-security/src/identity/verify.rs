@@ -42,10 +42,12 @@ use ed25519_dalek::{Signature, VerifyingKey};
 
 use crate::identity::keypair;
 use crate::identity::sign::{
-    SignableCheckpointResolution, SignableLink, SignableRoutineFreeze, SignableSignal,
-    SignableTransition, SignableWrite, SignableWriteV2Attrs, canonical_cbor,
-    canonical_cbor_checkpoint_resolution, canonical_cbor_routine_freeze, canonical_cbor_signal,
-    canonical_cbor_transition, canonical_cbor_write, canonical_cbor_write_v2_attrs,
+    SignableCheckpointResolution, SignableCheckpointResolutionV2, SignableLink, SignableLinkV2,
+    SignableRoutineFreeze, SignableSignal, SignableSignalV2, SignableTransition, SignableWrite,
+    SignableWriteV2Attrs, canonical_cbor, canonical_cbor_checkpoint_resolution,
+    canonical_cbor_checkpoint_resolution_v2, canonical_cbor_link_v2, canonical_cbor_routine_freeze,
+    canonical_cbor_signal, canonical_cbor_signal_v2, canonical_cbor_transition,
+    canonical_cbor_write, canonical_cbor_write_v2_attrs,
 };
 
 /// Length of an Ed25519 signature in bytes. Mirrors the constant
@@ -137,6 +139,40 @@ pub fn verify(
     public
         .verify_strict(&payload, &sig)
         .map_err(|_| VerifyError::Tampered)
+}
+
+/// `#10830` (`S3-P2-4`) — verify a [`SignableLinkV2`] signature strictly over
+/// `_dst = "ai-memory/link/v2"` (binding `source_cid` and `target_cid`).
+pub fn verify_link_v2(
+    public: &VerifyingKey,
+    link: &SignableLinkV2<'_>,
+    signature: &[u8],
+) -> Result<(), VerifyError> {
+    if signature.len() != SIGNATURE_LEN {
+        return Err(VerifyError::MalformedSignature);
+    }
+    let mut sig_arr = [0u8; SIGNATURE_LEN];
+    sig_arr.copy_from_slice(signature);
+    let sig = Signature::from_bytes(&sig_arr);
+    let payload = canonical_cbor_link_v2(link).map_err(|_| VerifyError::Tampered)?;
+    public
+        .verify_strict(&payload, &sig)
+        .map_err(|_| VerifyError::Tampered)
+}
+
+/// `#10830` (`S3-P2-4`) — verify a link signature accepting v2 first
+/// (binding `source_cid`/`target_cid`), falling back to legacy v1 only for
+/// pre-v2 signatures (a tampered v2-signed link fails both because `_dst` differs).
+pub fn verify_link_v2_or_v1(
+    public: &VerifyingKey,
+    link: &SignableLinkV2<'_>,
+    signature: &[u8],
+) -> Result<(), VerifyError> {
+    match verify_link_v2(public, link, signature) {
+        Ok(()) => Ok(()),
+        Err(VerifyError::MalformedSignature) => Err(VerifyError::MalformedSignature),
+        Err(_) => verify(public, &link.v1, signature),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -495,6 +531,43 @@ pub fn verify_signal(
     public.verify_strict(&payload, &sig).is_ok()
 }
 
+/// `#10830` (`S3-P2-2`) — verify a [`SignableSignalV2`] signature strictly over
+/// `_dst = "ai-memory/signal/v2"` (binding `reference_ids_sha256` & `expires_at`).
+#[must_use]
+pub fn verify_signal_v2(
+    signable: &SignableSignalV2<'_>,
+    signature: &[u8],
+    sender_pubkey: &[u8],
+) -> bool {
+    let Ok(pk_arr): Result<[u8; ed25519_dalek::PUBLIC_KEY_LENGTH], _> = sender_pubkey.try_into()
+    else {
+        return false;
+    };
+    let Ok(public) = VerifyingKey::from_bytes(&pk_arr) else {
+        return false;
+    };
+    let Ok(sig_arr): Result<[u8; SIGNATURE_LEN], _> = signature.try_into() else {
+        return false;
+    };
+    let sig = Signature::from_bytes(&sig_arr);
+    let Ok(payload) = canonical_cbor_signal_v2(signable) else {
+        return false;
+    };
+    public.verify_strict(&payload, &sig).is_ok()
+}
+
+/// `#10830` (`S3-P2-2`) — verify a signal signature accepting v2 first,
+/// falling back to legacy v1 for pre-v2 signatures.
+#[must_use]
+pub fn verify_signal_v2_or_v1(
+    signable: &SignableSignalV2<'_>,
+    signature: &[u8],
+    sender_pubkey: &[u8],
+) -> bool {
+    verify_signal_v2(signable, signature, sender_pubkey)
+        || verify_signal(&signable.v1, signature, sender_pubkey)
+}
+
 /// Verify a federated action-state transition's Ed25519 signature (#1718 H2).
 ///
 /// Mirror of [`verify_signal`]: rebuilds the [`VerifyingKey`] from the 32-byte
@@ -574,6 +647,44 @@ pub fn verify_checkpoint_resolution(
         return false;
     };
     public.verify_strict(&payload, &sig).is_ok()
+}
+
+/// `#10830` (`S3-P2-2`) — verify a [`SignableCheckpointResolutionV2`] signature
+/// strictly over `_dst = "ai-memory/checkpoint-resolution/v2"` (binding
+/// `condition_sha256` and `resolution_note`).
+#[must_use]
+pub fn verify_checkpoint_resolution_v2(
+    signable: &SignableCheckpointResolutionV2<'_>,
+    signature: &[u8],
+    resolver_pubkey: &[u8],
+) -> bool {
+    let Ok(pk_arr): Result<[u8; ed25519_dalek::PUBLIC_KEY_LENGTH], _> = resolver_pubkey.try_into()
+    else {
+        return false;
+    };
+    let Ok(public) = VerifyingKey::from_bytes(&pk_arr) else {
+        return false;
+    };
+    let Ok(sig_arr): Result<[u8; SIGNATURE_LEN], _> = signature.try_into() else {
+        return false;
+    };
+    let sig = Signature::from_bytes(&sig_arr);
+    let Ok(payload) = canonical_cbor_checkpoint_resolution_v2(signable) else {
+        return false;
+    };
+    public.verify_strict(&payload, &sig).is_ok()
+}
+
+/// `#10830` (`S3-P2-2`) — verify a checkpoint resolution signature accepting v2
+/// first, falling back to legacy v1 for pre-v2 signatures.
+#[must_use]
+pub fn verify_checkpoint_resolution_v2_or_v1(
+    signable: &SignableCheckpointResolutionV2<'_>,
+    signature: &[u8],
+    resolver_pubkey: &[u8],
+) -> bool {
+    verify_checkpoint_resolution_v2(signable, signature, resolver_pubkey)
+        || verify_checkpoint_resolution(&signable.v1, signature, resolver_pubkey)
 }
 
 /// Verify a routine's Ed25519 FREEZE-ATTESTATION signature against its raw
@@ -685,7 +796,7 @@ mod history_lookup;
 pub use history_lookup::{
     lookup_verifying_keys_at, lookup_verifying_keys_at_in, lookup_verifying_keys_at_with_history,
     lookup_verifying_keys_at_with_history_and_revocations, parse_rfc3339_unix_secs,
-    verify_link_with_any_key, verify_strict_with_any_key,
+    verify_link_v2_with_any_key, verify_link_with_any_key, verify_strict_with_any_key,
 };
 
 #[cfg(test)]

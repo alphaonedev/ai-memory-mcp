@@ -44,7 +44,12 @@ pub const PG_BACKUP_BACKEND: &str = "postgres";
 /// The one artifact layout this binary writes and reads.
 pub const PG_BACKUP_LAYOUT_VERSION: u32 = 1;
 /// Upper bound on a manifest file read into memory (16 MiB).
-pub const PG_BACKUP_MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+pub const PG_BACKUP_MAX_MANIFEST_BYTES: u64 =
+    ai_memory_security::models::fs_durability::BACKUP_METADATA_MAX_BYTES;
+pub use ai_memory_security::models::fs_durability::{
+    BACKUP_METADATA_MAX_BYTES, open_regular_nofollow, read_regular_nofollow_capped,
+    read_regular_nofollow_string_capped,
+};
 /// File-name suffix of the data file.
 pub const PG_BACKUP_DATA_SUFFIX: &str = "pgdata";
 /// File-name suffix of the manifest file.
@@ -566,7 +571,7 @@ pub fn verify_pg_backup(
 /// # Errors
 /// [`NativeBackupError::ManifestTooLarge`] or [`NativeBackupError::Io`].
 pub fn read_manifest_capped(path: &std::path::Path) -> Result<Vec<u8>, NativeBackupError> {
-    let f = std::fs::File::open(path).map_err(|e| io_err("opening the manifest", &e))?;
+    let f = open_regular_nofollow(path).map_err(|e| io_err("opening the manifest", &e))?;
     let mut out = Vec::new();
     f.take(PG_BACKUP_MAX_MANIFEST_BYTES.saturating_add(1))
         .read_to_end(&mut out)

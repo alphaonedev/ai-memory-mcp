@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// HTTP did. Seeded once at daemon/mcp/CLI boot from
 /// `AppConfig::resolve_limits().max_page_size` (env > `[limits].max_page_size`
 /// > compiled `MAX_BULK_SIZE`). The pre-boot / raw-library default is the
-/// compiled `MAX_BULK_SIZE` so the unseeded lib-test read is byte-identical to
-/// the historical behavior.
+/// > compiled `MAX_BULK_SIZE` so the unseeded lib-test read is byte-identical to
+/// > the historical behavior.
 static MAX_PAGE_SIZE: AtomicUsize = AtomicUsize::new(crate::models::config_defaults::MAX_BULK_SIZE);
 
 /// Seed the process-wide list/bulk page-size cap (#3040). Called once at boot

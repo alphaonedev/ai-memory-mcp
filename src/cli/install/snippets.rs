@@ -94,7 +94,7 @@ pub(super) fn snippet_base_dir() -> Result<PathBuf> {
     }
     #[cfg(test)]
     {
-        return Ok(test_default_snippet_dir());
+        Ok(test_default_snippet_dir())
     }
     #[cfg(not(test))]
     {

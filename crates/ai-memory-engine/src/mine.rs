@@ -449,7 +449,7 @@ pub fn conversation_to_memory(conv: &Conversation, format: Format) -> Option<Min
                 .or(conv.messages.first());
             match first_user {
                 Some(m) => truncate(&m.content, 100).to_string(),
-                None => format!("Conversation {}", &conv.id),
+                None => format!("Conversation {}", conv.id),
             }
         },
         |t| truncate(t, 100).to_string(),

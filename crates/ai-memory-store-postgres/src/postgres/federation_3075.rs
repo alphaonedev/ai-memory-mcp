@@ -162,16 +162,30 @@ impl PostgresStore {
 /// and the row being overwritten is a separation-of-duties freeze anchor.
 const SQL_APPLY_INBOUND_RESOLUTION_CAS: &str = "UPDATE checkpoints SET state = $1, resolved_by = $2, resolution = $3, \
         resolution_note = $4, resolved_at = $5, signature = $6, resolver_pubkey = $7 \
-     WHERE id = $8 AND state = $9";
+     WHERE id = $8 AND state = $9 AND condition = $10";
 
-/// `#10830` (`DIST-P1-4`) — guarded compare-and-swap for commutative conflict
-/// convergence when `incoming` strictly beats an already-resolved `local` row.
+/// `#10830` (`DIST-P1-4` + `S3-P2-2`) — guarded compare-and-swap for commutative
+/// conflict convergence when `incoming` strictly beats an already-resolved
+/// `local` row, preserving the stored `condition` guard.
 const SQL_APPLY_INBOUND_RESOLUTION_COMMUTATIVE_CAS: &str = "UPDATE checkpoints SET state = $1, resolved_by = $2, resolution = $3, \
         resolution_note = $4, resolved_at = $5, signature = $6, resolver_pubkey = $7 \
      WHERE id = $8 AND state = $9 \
        AND resolved_at IS NOT DISTINCT FROM $10 \
        AND resolved_by IS NOT DISTINCT FROM $11 \
-       AND resolution IS NOT DISTINCT FROM $12";
+       AND resolution IS NOT DISTINCT FROM $12 \
+       AND condition = $13";
+
+/// `#10830` (`S3-P2-2`) — fetch the raw stored `condition` JSON string for a
+/// checkpoint id so inbound resolution verifies canonical condition equality
+/// and guards the CAS `WHERE` clause.
+const SQL_CHECKPOINT_RAW_CONDITION_BY_ID: &str = "SELECT condition FROM checkpoints WHERE id = $1";
+
+fn pg_checkpoint_raw_condition_matches(raw_cond: &str, incoming: &serde_json::Value) -> bool {
+    serde_json::from_str::<serde_json::Value>(raw_cond).is_ok_and(|stored| {
+        ai_memory_security::identity::sign::checkpoint_condition_sha256(&stored)
+            == ai_memory_security::identity::sign::checkpoint_condition_sha256(incoming)
+    })
+}
 
 /// The by-id STORED `(condition_type, namespace)` probe feeding the L5
 /// reserved-anchor gate. Scalar-ish (two columns, no JSON/attestation mapping)
@@ -221,23 +235,42 @@ impl PostgresStore {
             return Ok(InboundResolutionOutcome::RefusedReservedKind);
         }
 
-        // Step 1 — CAS the locally-PENDING row.
-        let updated = sqlx::query(SQL_APPLY_INBOUND_RESOLUTION_CAS)
-            .bind(incoming.state.as_str())
-            .bind(&incoming.resolved_by)
-            .bind(&incoming.resolution)
-            .bind(&incoming.resolution_note)
-            .bind(incoming.resolved_at)
-            .bind(&incoming.signature)
-            .bind(&incoming.resolver_pubkey)
-            .bind(&incoming.id)
-            .bind(ai_memory_core::models::CheckpointState::Pending.as_str())
-            .execute(&self.pool)
-            .await
-            .map_err(|e| to_store_err("apply_remote_checkpoint_resolution cas", e))?
-            .rows_affected();
-        if updated > 0 {
-            return Ok(InboundResolutionOutcome::Applied);
+        // Step 0.5 — `#10830` (`S3-P2-2`): verify canonical `condition` equality
+        // against any existing local row and bind the raw stored `condition` in
+        // the CAS `WHERE` clause so a valid v2 signature over a swapped
+        // `condition` can never resolve a local checkpoint.
+        let stored_raw_cond: Option<String> =
+            sqlx::query_scalar(SQL_CHECKPOINT_RAW_CONDITION_BY_ID)
+                .bind(&incoming.id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| {
+                    to_store_err("apply_remote_checkpoint_resolution read condition", e)
+                })?;
+        if let Some(ref raw_cond) = stored_raw_cond {
+            if !pg_checkpoint_raw_condition_matches(raw_cond, &incoming.condition) {
+                return Ok(InboundResolutionOutcome::Conflict);
+            }
+
+            // Step 1 — CAS the locally-PENDING row.
+            let updated = sqlx::query(SQL_APPLY_INBOUND_RESOLUTION_CAS)
+                .bind(incoming.state.as_str())
+                .bind(&incoming.resolved_by)
+                .bind(&incoming.resolution)
+                .bind(&incoming.resolution_note)
+                .bind(incoming.resolved_at)
+                .bind(&incoming.signature)
+                .bind(&incoming.resolver_pubkey)
+                .bind(&incoming.id)
+                .bind(ai_memory_core::models::CheckpointState::Pending.as_str())
+                .bind(raw_cond)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| to_store_err("apply_remote_checkpoint_resolution cas", e))?
+                .rows_affected();
+            if updated > 0 {
+                return Ok(InboundResolutionOutcome::Applied);
+            }
         }
 
         // Step 2 — no local row, or already resolved (possibly by a racer).
@@ -259,30 +292,73 @@ impl PostgresStore {
         };
         const MAX_COMMUTATIVE_CAS_RETRIES: usize = 16;
         for _ in 0..MAX_COMMUTATIVE_CAS_RETRIES {
-            if !ai_memory_sal::sal_workflows::checkpoint_resolution_beats(incoming, &local) {
-                return Ok(ai_memory_sal::sal_workflows::classify_against_local(
-                    &local, incoming,
-                ));
+            let Some(raw_cond): Option<String> =
+                sqlx::query_scalar(SQL_CHECKPOINT_RAW_CONDITION_BY_ID)
+                    .bind(&incoming.id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(|e| {
+                        to_store_err("apply_remote_checkpoint_resolution reread condition", e)
+                    })?
+            else {
+                return Ok(InboundResolutionOutcome::Conflict);
+            };
+            if !pg_checkpoint_raw_condition_matches(&raw_cond, &incoming.condition)
+                || ai_memory_security::identity::sign::checkpoint_condition_sha256(&local.condition)
+                    != ai_memory_security::identity::sign::checkpoint_condition_sha256(
+                        &incoming.condition,
+                    )
+            {
+                return Ok(InboundResolutionOutcome::Conflict);
             }
-            let swapped = sqlx::query(SQL_APPLY_INBOUND_RESOLUTION_COMMUTATIVE_CAS)
-                .bind(incoming.state.as_str())
-                .bind(&incoming.resolved_by)
-                .bind(&incoming.resolution)
-                .bind(&incoming.resolution_note)
-                .bind(incoming.resolved_at)
-                .bind(&incoming.signature)
-                .bind(&incoming.resolver_pubkey)
-                .bind(&incoming.id)
-                .bind(local.state.as_str())
-                .bind(local.resolved_at)
-                .bind(&local.resolved_by)
-                .bind(&local.resolution)
-                .execute(&self.pool)
-                .await
-                .map_err(|e| to_store_err("apply_remote_checkpoint_resolution commutative cas", e))?
-                .rows_affected();
-            if swapped > 0 {
-                return Ok(InboundResolutionOutcome::Applied);
+            if local.state == ai_memory_core::models::CheckpointState::Pending {
+                let updated = sqlx::query(SQL_APPLY_INBOUND_RESOLUTION_CAS)
+                    .bind(incoming.state.as_str())
+                    .bind(&incoming.resolved_by)
+                    .bind(&incoming.resolution)
+                    .bind(&incoming.resolution_note)
+                    .bind(incoming.resolved_at)
+                    .bind(&incoming.signature)
+                    .bind(&incoming.resolver_pubkey)
+                    .bind(&incoming.id)
+                    .bind(ai_memory_core::models::CheckpointState::Pending.as_str())
+                    .bind(&raw_cond)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(|e| to_store_err("apply_remote_checkpoint_resolution retry cas", e))?
+                    .rows_affected();
+                if updated > 0 {
+                    return Ok(InboundResolutionOutcome::Applied);
+                }
+            } else {
+                if !ai_memory_sal::sal_workflows::checkpoint_resolution_beats(incoming, &local) {
+                    return Ok(ai_memory_sal::sal_workflows::classify_against_local(
+                        &local, incoming,
+                    ));
+                }
+                let swapped = sqlx::query(SQL_APPLY_INBOUND_RESOLUTION_COMMUTATIVE_CAS)
+                    .bind(incoming.state.as_str())
+                    .bind(&incoming.resolved_by)
+                    .bind(&incoming.resolution)
+                    .bind(&incoming.resolution_note)
+                    .bind(incoming.resolved_at)
+                    .bind(&incoming.signature)
+                    .bind(&incoming.resolver_pubkey)
+                    .bind(&incoming.id)
+                    .bind(local.state.as_str())
+                    .bind(local.resolved_at)
+                    .bind(&local.resolved_by)
+                    .bind(&local.resolution)
+                    .bind(&raw_cond)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(|e| {
+                        to_store_err("apply_remote_checkpoint_resolution commutative cas", e)
+                    })?
+                    .rows_affected();
+                if swapped > 0 {
+                    return Ok(InboundResolutionOutcome::Applied);
+                }
             }
             match self.checkpoint_row_by_id_pg(&incoming.id).await? {
                 Some(reloaded) => local = reloaded,

@@ -3,6 +3,7 @@
 
 //! Identity lineage, succession, and recovery-rebind tests for `cli::identity`.
 
+#![allow(clippy::field_reassign_with_default)]
 use super::keystore_tests::*;
 use super::types::*;
 use super::*;

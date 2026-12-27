@@ -893,6 +893,7 @@ async fn refused_storage_insert_signs_signed_events_row_when_daemon_keyed_1035()
                     sequence: r.get(8)?,
                     cause_hash: r.get::<_, Option<Vec<u8>>>(9)?,
                     key_id: None,
+                    suite_id: 0,
                 })
             },
         )

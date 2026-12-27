@@ -1,19 +1,13 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-//! v1.0.0 #8907 — the compare-and-set vector write of a re-embed, reached
-//! through the concrete adapter (`as_any` downcast, the
-//! [`ai_memory_store_sqlite::sqlite::SqliteStore::get_any`] precedent) so the `MemoryStore`
-//! trait surface does not change.
-//!
-//! A store that is neither adapter has no conditional write: the dispatch
-//! refuses with a typed error, and the caller reports the write as failed
-//! (degrade; never an unconditional vector write).
+//! v1.0.0 #8907 / `#10830` (`ARCH-05`) — compare-and-set vector write of a
+//! re-embed, dispatched directly through [`MemoryStoreBatchEmbed`] without
+//! backend downcasting.
 
 use ai_memory_sal::sal_embed::DocumentSnapshot;
 use ai_memory_sal::{MemoryStore, StoreError, StoreResult};
 
-/// The refusal for a store with no compare-and-set vector write.
 /// Operation label for [`update_embedding_if_document`].
 pub(crate) use ai_memory_sal::sal_embed::OP_UPDATE_EMBEDDING_IF_DOCUMENT;
 
@@ -27,20 +21,15 @@ fn unsupported(op: &str) -> StoreError {
 ///
 /// # Errors
 /// The adapter's read error, or [`StoreError::InvalidInput`] for a store
-/// that is neither adapter.
+/// without conditional vector write support.
 pub async fn read_document_snapshot(
     store: &dyn MemoryStore,
     id: &str,
 ) -> StoreResult<Option<DocumentSnapshot>> {
-    let any = store.as_any();
-    if let Some(sqlite) = any.downcast_ref::<ai_memory_store_sqlite::sqlite::SqliteStore>() {
-        return sqlite.read_document_snapshot(id).await;
+    match store.read_document_snapshot(id).await {
+        Err(StoreError::UnsupportedCapability { .. }) => Err(unsupported("read_document_snapshot")),
+        other => other,
     }
-    #[cfg(feature = "sal-postgres")]
-    if let Some(pg) = any.downcast_ref::<ai_memory_store_postgres::postgres::PostgresStore>() {
-        return pg.read_document_snapshot(id).await;
-    }
-    Err(unsupported("read_document_snapshot"))
 }
 
 /// ONE conditional statement: the vector lands only while row `id` still
@@ -49,7 +38,7 @@ pub async fn read_document_snapshot(
 ///
 /// # Errors
 /// The adapter's write error, or [`StoreError::InvalidInput`] for a store
-/// that is neither adapter.
+/// without conditional vector write support.
 pub async fn update_embedding_if_document(
     store: &dyn MemoryStore,
     id: &str,
@@ -57,17 +46,13 @@ pub async fn update_embedding_if_document(
     space: &str,
     expected: &DocumentSnapshot,
 ) -> StoreResult<u64> {
-    let any = store.as_any();
-    if let Some(sqlite) = any.downcast_ref::<ai_memory_store_sqlite::sqlite::SqliteStore>() {
-        return sqlite
-            .update_embedding_if_document(id, embedding, space, expected)
-            .await;
+    match store
+        .update_embedding_if_document(id, embedding, space, expected)
+        .await
+    {
+        Err(StoreError::UnsupportedCapability { .. }) => {
+            Err(unsupported(OP_UPDATE_EMBEDDING_IF_DOCUMENT))
+        }
+        other => other,
     }
-    #[cfg(feature = "sal-postgres")]
-    if let Some(pg) = any.downcast_ref::<ai_memory_store_postgres::postgres::PostgresStore>() {
-        return pg
-            .update_embedding_if_document(id, embedding, space, expected)
-            .await;
-    }
-    Err(unsupported(OP_UPDATE_EMBEDDING_IF_DOCUMENT))
 }

@@ -3,6 +3,7 @@
 
 //! Keystore (`generate`, `import`, `list`, `export-pub`) tests for `cli::identity`.
 
+#![allow(clippy::len_zero, clippy::single_match)]
 use super::types::*;
 use super::*;
 

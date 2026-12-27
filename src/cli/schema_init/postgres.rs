@@ -173,6 +173,19 @@ async fn bootstrap_memory_graph(pool: &sqlx::PgPool) -> bool {
         }
     };
 
+    // #10830 (`DR-P2-2`) — resolve the active store schema BEFORE prepending
+    // `ag_catalog` to `search_path` so non-`public` schemas bootstrap their
+    // schema-scoped AGE graph (`memory_graph_<schema>`) instead of colliding
+    // on the cluster-global `memory_graph`.
+    let active_schema = sqlx::query_scalar::<_, Option<String>>("SELECT current_schema()")
+        .fetch_one(&mut *conn)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "public".to_string());
+    let graph_name =
+        crate::store::postgres::perf_10730_10732::age_graph_name_for_schema(&active_schema);
+
     if let Err(e) = sqlx::query("SET search_path = ag_catalog, \"$user\", public")
         .execute(&mut *conn)
         .await
@@ -185,7 +198,8 @@ async fn bootstrap_memory_graph(pool: &sqlx::PgPool) -> bool {
         return false;
     }
 
-    match sqlx::query(crate::store::postgres::SQL_CREATE_AGE_GRAPH)
+    match sqlx::query("SELECT ag_catalog.create_graph($1)")
+        .bind(&graph_name)
         .execute(&mut *conn)
         .await
     {
@@ -202,8 +216,9 @@ async fn bootstrap_memory_graph(pool: &sqlx::PgPool) -> bool {
             } else {
                 tracing::warn!(
                     target: TRACE_TARGET,
+                    graph = %graph_name,
                     error = %e,
-                    "create_graph('memory_graph') failed (continuing without AGE projection)"
+                    "create_graph failed (continuing without AGE projection)"
                 );
                 false
             }

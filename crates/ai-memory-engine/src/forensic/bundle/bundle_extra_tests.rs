@@ -538,6 +538,8 @@ fn verify_edge_envelope_unsigned_is_ok() {
         valid_until: None,
         attest_level: "unsigned".into(),
         signature_hex: None,
+        source_cid: None,
+        target_cid: None,
     };
     assert!(verify_edge_envelope(&edge));
 }
@@ -555,6 +557,8 @@ fn verify_edge_envelope_signed_without_agent_is_false() {
         valid_until: None,
         attest_level: "signed".into(),
         signature_hex: Some("deadbeef".into()),
+        source_cid: None,
+        target_cid: None,
     };
     assert!(!verify_edge_envelope(&edge));
 }
@@ -573,6 +577,8 @@ fn verify_edge_envelope_unknown_signer_is_false() {
         valid_until: None,
         attest_level: "signed".into(),
         signature_hex: Some("deadbeef".into()),
+        source_cid: None,
+        target_cid: None,
     };
     assert!(!verify_edge_envelope(&edge));
 }

@@ -45,7 +45,9 @@
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 use crate::identity::cbor_array::{CborItem, RE_ANCHOR_V1_DOMAIN, encode};
-use crate::identity::suite::{SuiteError, SuiteId, verify_suite_binding};
+use crate::identity::suite::{
+    SuiteError, SuiteId, SuiteVerifier, SuiteVerifyError, verifier_for_suite,
+};
 
 /// The number of positional elements in a `re-anchor/v1` array (spec §5.3).
 ///
@@ -203,28 +205,47 @@ impl std::error::Error for ReAnchorError {}
 /// - [`ReAnchorError::MalformedSignature`] — signature not 64 bytes.
 /// - [`ReAnchorError::SignatureInvalid`] — signature does not validate
 ///   under `new_suite_verifying_key` over the canonical bytes.
+/// Verify a re-anchor ceremony countersignature through an algorithm-agile
+/// [`SuiteVerifier`] (#10521, `PQC-P1-3`).
+///
+/// The `verifier` is selected from the ENROLLED suite (never from wire bytes);
+/// `verifier.verify` cross-checks `r.new_suite_tag` against `verifier.suite_id()`
+/// FIRST before checking key/signature lengths or cryptographic validity.
+///
+/// # Errors
+/// - [`ReAnchorError::Suite`] — unknown or mismatching `new_suite_tag`.
+/// - [`ReAnchorError::MalformedSignature`] — malformed signature length.
+/// - [`ReAnchorError::SignatureInvalid`] — malformed public key or invalid signature.
+pub fn verify_re_anchor_with_verifier(
+    new_suite_pubkey_bytes: &[u8],
+    verifier: &dyn SuiteVerifier,
+    r: &SignableReAnchorV1<'_>,
+    signature: &[u8],
+) -> Result<(), ReAnchorError> {
+    let bytes = canonical_cbor_re_anchor_v1(r);
+    verifier
+        .verify(r.new_suite_tag, new_suite_pubkey_bytes, &bytes, signature)
+        .map_err(|err| match err {
+            SuiteVerifyError::Suite(e) => ReAnchorError::Suite(e),
+            SuiteVerifyError::MalformedSignature => ReAnchorError::MalformedSignature,
+            SuiteVerifyError::MalformedPublicKey | SuiteVerifyError::SignatureInvalid => {
+                ReAnchorError::SignatureInvalid
+            }
+        })
+}
+
 pub fn verify_re_anchor(
     new_suite_verifying_key: &VerifyingKey,
     enrolled: SuiteId,
     r: &SignableReAnchorV1<'_>,
     signature: &[u8],
 ) -> Result<(), ReAnchorError> {
-    // (1) Suite cross-check FIRST — fail-closed on an unknown / mismatching
-    // wire tag. The enrolled suite is authoritative; the wire tag is only
-    // cross-checked, never used to select the verify path.
-    verify_suite_binding(enrolled, r.new_suite_tag)?;
-
-    // (2) Signature over the re-derived canonical pre-image.
-    if signature.len() != SIGNATURE_LEN {
-        return Err(ReAnchorError::MalformedSignature);
-    }
-    let mut arr = [0u8; SIGNATURE_LEN];
-    arr.copy_from_slice(signature);
-    let sig = Signature::from_bytes(&arr);
-    let bytes = canonical_cbor_re_anchor_v1(r);
-    new_suite_verifying_key
-        .verify_strict(&bytes, &sig)
-        .map_err(|_| ReAnchorError::SignatureInvalid)
+    verify_re_anchor_with_verifier(
+        &new_suite_verifying_key.to_bytes(),
+        verifier_for_suite(enrolled),
+        r,
+        signature,
+    )
 }
 
 // ---------------------------------------------------------------------------

@@ -299,7 +299,7 @@ pub fn peer_label(peer_id: &str) -> String {
 #[must_use]
 pub fn is_escalation_point(failures: u64) -> bool {
     failures >= ESCALATE_AFTER_CONSECUTIVE_FAILURES
-        && failures % ESCALATE_AFTER_CONSECUTIVE_FAILURES == 0
+        && failures.is_multiple_of(ESCALATE_AFTER_CONSECUTIVE_FAILURES)
         && (failures / ESCALATE_AFTER_CONSECUTIVE_FAILURES).is_power_of_two()
 }
 

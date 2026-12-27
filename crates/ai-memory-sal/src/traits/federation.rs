@@ -755,4 +755,84 @@ pub trait MemoryStoreFederation: MemoryStoreCore + MemoryStoreCoordination {
             crate::models::AttestLevel::Unsigned
         }))
     }
+
+    /// Acquire a per-`(entry_kind, entry_id)` serialization lock for fleet
+    /// control-plane actuation (`#10830` `ARCH-05`). PostgreSQL holds a
+    /// transaction-scoped `pg_advisory_xact_lock`; SQLite returns `Ok(None)`.
+    async fn fleet_control_acquire_lock(
+        &self,
+        _entry_kind: &str,
+        _entry_id: &str,
+    ) -> StoreResult<Option<Box<dyn FleetControlLock>>> {
+        Ok(None)
+    }
+
+    /// Check whether `(entry_kind, entry_id)` was already durably applied in
+    /// `fleet_control_ledger` (`#10830` `ARCH-05`).
+    async fn fleet_control_is_applied(
+        &self,
+        _entry_kind: &str,
+        _entry_id: &str,
+    ) -> StoreResult<bool> {
+        Err(StoreError::UnsupportedCapability {
+            capability: CAP_FLEET_CONTROL_LEDGER.to_string(),
+        })
+    }
+
+    /// Durably record `(entry_kind, entry_id)` as applied in `fleet_control_ledger`.
+    /// Returns `Ok(true)` if newly inserted, `Ok(false)` if already recorded.
+    async fn fleet_control_record_applied(
+        &self,
+        _entry_kind: &str,
+        _entry_id: &str,
+        _issued_at: &str,
+        _root_namespace: Option<&str>,
+        _envelope_json: &str,
+    ) -> StoreResult<bool> {
+        Err(StoreError::UnsupportedCapability {
+            capability: CAP_FLEET_CONTROL_LEDGER.to_string(),
+        })
+    }
+
+    /// Durably record an outbound control-plane envelope in `fleet_control_ledger`
+    /// and prune entries older than `cutoff_rfc3339` or beyond `max_entries`.
+    async fn fleet_control_record_outbound(
+        &self,
+        _entry_kind: &str,
+        _entry_id: &str,
+        _issued_at: &str,
+        _root_namespace: Option<&str>,
+        _envelope_json: &str,
+        _cutoff_rfc3339: &str,
+        _max_entries: usize,
+    ) -> StoreResult<()> {
+        Err(StoreError::UnsupportedCapability {
+            capability: CAP_FLEET_CONTROL_LEDGER.to_string(),
+        })
+    }
+
+    /// Return recent outbound `(envelope_json, root_namespace)` rows of
+    /// `entry_kind` recorded at or after `cutoff_rfc3339` (and optionally
+    /// strictly after `since`), capped at `max_entries`.
+    async fn fleet_control_recent_outbound(
+        &self,
+        _entry_kind: &str,
+        _since: Option<&str>,
+        _cutoff_rfc3339: &str,
+        _max_entries: usize,
+    ) -> StoreResult<Vec<(String, Option<String>)>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: CAP_FLEET_CONTROL_LEDGER.to_string(),
+        })
+    }
+}
+
+const CAP_FLEET_CONTROL_LEDGER: &str = "FLEET_CONTROL_LEDGER";
+
+/// Opaque cancel-safe lock guard returned by
+/// [`MemoryStoreFederation::fleet_control_acquire_lock`].
+#[async_trait::async_trait]
+pub trait FleetControlLock: Send {
+    /// Explicitly release the lock (dropping the guard also releases it safely).
+    async fn release(self: Box<Self>);
 }

@@ -238,32 +238,52 @@ impl PostgresStore {
         .map_err(|e| to_store_err("persist_persona_atomic insert memory", e))?;
 
         let rel = MemoryLinkRelation::DerivedFrom.as_str();
-        let created_at_str = ai_memory_core::models::sal_pure::format_utc_micros(created_dt);
+        let edge_created_dt = super::truncate_to_microseconds(created_dt);
+        let created_at_str =
+            ai_memory_security::identity::attest::canonical_created_at_stamp(edge_created_dt);
+        let lineage_on = ai_memory_security::config::lineage_dag_enabled();
+        let source_cid: Option<String> = if lineage_on {
+            sqlx::query_scalar::<_, Option<String>>(super::SQL_SELECT_CID_BY_ID)
+                .bind(&persona_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("persist_persona_atomic read source cid", e))?
+                .flatten()
+        } else {
+            None
+        };
         for src_id in source_ids {
+            let target_cid: Option<String> = if lineage_on {
+                sqlx::query_scalar::<_, Option<String>>(super::SQL_SELECT_CID_BY_ID)
+                    .bind(src_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| to_store_err("persist_persona_atomic read target cid", e))?
+                    .flatten()
+            } else {
+                None
+            };
             let (link_sig, link_attest, link_obs): (Option<Vec<u8>>, &str, Option<&str>) =
                 match signer {
                     Some(kp) if kp.can_sign() => {
-                        let signable = ai_memory_security::identity::sign::SignableLink {
-                            src_id: &persona_id,
-                            dst_id: src_id,
-                            relation: rel,
-                            observed_by: Some(&kp.agent_id),
-                            created_at: Some(&created_at_str),
-                            valid_from: Some(&created_at_str),
-                            valid_until: None,
+                        let signable_v2 = ai_memory_security::identity::sign::SignableLinkV2 {
+                            v1: ai_memory_security::identity::sign::SignableLink {
+                                src_id: &persona_id,
+                                dst_id: src_id,
+                                relation: rel,
+                                observed_by: Some(&kp.agent_id),
+                                created_at: Some(&created_at_str),
+                                valid_from: Some(&created_at_str),
+                                valid_until: None,
+                            },
+                            source_cid: source_cid.as_deref(),
+                            target_cid: target_cid.as_deref(),
                         };
-                        let cbor = ai_memory_security::identity::sign::canonical_cbor(&signable)
-                            .map_err(|e| StoreError::IntegrityFailed {
-                                detail: format!("cbor persona derived_from link: {e}"),
-                            })?;
-                        let signing =
-                            kp.private
-                                .as_ref()
-                                .ok_or_else(|| StoreError::IntegrityFailed {
-                                    detail: "persona link signer missing private key".to_string(),
+                        let sig =
+                            ai_memory_security::identity::sign::sign_link_v2(kp, &signable_v2)
+                                .map_err(|e| StoreError::IntegrityFailed {
+                                    detail: format!("sign persona derived_from link v2: {e}"),
                                 })?;
-                        use ed25519_dalek::Signer as _;
-                        let sig = signing.sign(&cbor).to_bytes().to_vec();
                         (
                             Some(sig),
                             ai_memory_core::models::AttestLevel::SelfSigned.as_str(),
@@ -279,17 +299,19 @@ impl PostgresStore {
             sqlx::query(
                 "INSERT INTO memory_links
                     (source_id, target_id, relation, created_at, valid_from,
-                     observed_by, signature, attest_level)
-                 VALUES ($1, $2, $3, $4, $4, $5, $6, $7)
+                     observed_by, signature, attest_level, source_cid, target_cid)
+                 VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, $9)
                  ON CONFLICT (source_id, target_id, relation) DO NOTHING",
             )
             .bind(&persona_id)
             .bind(src_id)
             .bind(rel)
-            .bind(created_dt)
+            .bind(edge_created_dt)
             .bind(link_obs)
             .bind(link_sig.as_deref())
             .bind(link_attest)
+            .bind(source_cid.as_deref())
+            .bind(target_cid.as_deref())
             .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err("persist_persona_atomic insert link", e))?;

@@ -276,15 +276,11 @@ pub fn decide_pending_action(
     // landed and the decision is a deny. Approve emits later (after
     // execution) so the audit row captures the post-execute state — see
     // `execute_pending_action`.
-    if updated > 0 && !approve {
-        if let Ok(Some(pa)) = get_pending_action(conn, id) {
-            emit_pending_action_event_checked(
-                conn,
-                &pa,
-                "pending_action.denied",
-                Some(decided_by),
-            )?;
-        }
+    if updated > 0
+        && !approve
+        && let Ok(Some(pa)) = get_pending_action(conn, id)
+    {
+        emit_pending_action_event_checked(conn, &pa, "pending_action.denied", Some(decided_by))?;
     }
     Ok(updated > 0)
 }

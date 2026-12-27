@@ -112,7 +112,6 @@ pub fn json_support(command: &Command) -> JsonSupport {
         | Command::Offload(..)
         | Command::Deref(..)
         | Command::Curator(..)
-        | Command::Bench(..)
         | Command::Doctor(..)
         | Command::Boot(..)
         | Command::Logs(..)
@@ -178,6 +177,8 @@ pub fn json_support(command: &Command) -> JsonSupport {
         Command::Migrate(..) => JsonSupport::Local,
         #[cfg(feature = "sal")]
         Command::SchemaInit(..) => JsonSupport::Local,
+        #[cfg(feature = "bench-cli")]
+        Command::Bench(..) => JsonSupport::Local,
 
         // No JSON form: daemons, generators/passthroughs, and human reports.
         Command::Serve(..)

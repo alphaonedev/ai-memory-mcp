@@ -214,7 +214,7 @@ pub fn recover_deferred_audit_with_opener(
     if unresolved {
         const M_DAU_03: &str =
             "recover_deferred_audit: one or more records remain unresolved; journal retained";
-        tracing::warn!(path = %shown(&journal_path), "{M_DAU_03}");
+        tracing::warn!(path = %shown(journal_path), "{M_DAU_03}");
     } else {
         journal.truncate()?;
     }

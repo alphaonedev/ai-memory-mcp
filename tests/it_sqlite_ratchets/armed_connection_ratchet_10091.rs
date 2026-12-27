@@ -175,25 +175,25 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         WHY_TEST_FIXTURE,
     ),
     (
-        "crates/ai-memory-mcp/src/tools/calibrate_confidence.rs",
+        "crates/ai-memory-engine/src/tools/calibrate_confidence.rs",
         0,
         1,
         WHY_TEST_FIXTURE,
     ),
     (
-        "crates/ai-memory-mcp/src/tools/check_agent_action.rs",
+        "crates/ai-memory-engine/src/tools/check_agent_action.rs",
         0,
         1,
         WHY_TEST_FIXTURE,
     ),
     (
-        "crates/ai-memory-mcp/src/tools/notify.rs",
+        "crates/ai-memory-engine/src/tools/notify.rs",
         0,
         1,
         WHY_TEST_FIXTURE,
     ),
     (
-        "crates/ai-memory-mcp/src/tools/rule_list.rs",
+        "crates/ai-memory-engine/src/tools/rule_list.rs",
         0,
         1,
         WHY_TEST_FIXTURE,
@@ -356,7 +356,7 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         WHY_VECTORLITE,
     ),
     (
-        "crates/ai-memory-core/src/visibility.rs",
+        "crates/ai-memory-store-sqlite/src/storage/cycle_check.rs",
         0,
         2,
         WHY_TEST_FIXTURE,

@@ -351,12 +351,11 @@ pub(super) async fn execute_sqlite_recall(
             {
                 let sg = crate::swarm_guard::global_guard();
                 let ns_fallback = namespace.unwrap_or("default");
-                let mut trips: Vec<crate::swarm_guard::TripSnapshot> = Vec::new();
-                for (m, _) in &r {
-                    if let Some(snap) = sg.record_recall(ns_fallback, &m.id, ledger_reader, 1) {
-                        trips.push(snap);
-                    }
-                }
+                let batch_items: Vec<(&str, &str, Option<&str>, u64)> = r
+                    .iter()
+                    .map(|(m, _)| (ns_fallback, m.id.as_str(), ledger_reader, 1))
+                    .collect();
+                let trips = sg.record_recall_batch(&batch_items);
                 if let Some(ref queue) = app.recall_obs_queue {
                     #[allow(clippy::cast_possible_wrap)]
                     let candidates: Vec<(String, String, i64, f64)> = r

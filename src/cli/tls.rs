@@ -377,6 +377,7 @@ fn run_status(
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
     use crate::cli::test_utils::TestEnv;
@@ -674,5 +675,6 @@ mod tests {
 // closed: a stderr note names the kept files and the durability report is
 // the error.
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 #[path = "tls_not_durable_10309_tests.rs"]
 mod not_durable_10309_tests;

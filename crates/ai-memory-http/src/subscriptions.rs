@@ -548,13 +548,76 @@ async fn postgres_lookup_failed(
         lock.1.clone()
     };
     let owned = sf::OwnedFailure::new(event, memory_id, namespace, agent_id, details);
+    // `#10830` (`PERF/DIST-P2-4`) — mirror settled scan failures to the SAL
+    // `subscription_dlq` surface ONLY when the failure actually settles (no
+    // retry slot, shutdown, or retry ladder exhaustion), avoiding stale PG DLQ
+    // rows whenever a transient lookup recovers on retry.
+    let mirror_sal_dlq = |store: std::sync::Arc<dyn crate::store::MemoryStore>,
+                          ev: String,
+                          mid: String,
+                          ns: String,
+                          aid: Option<String>,
+                          err_class: String,
+                          retries: i32| async move {
+        let now_ts = chrono::Utc::now().to_rfc3339();
+        let sal_ctx = crate::store::CallerContext::for_admin(
+            crate::identity::sentinels::SUBSCRIPTION_DISPATCH,
+        );
+        let payload_json = serde_json::json!({
+            "event": ev,
+            "memory_id": mid,
+            "namespace": ns,
+            "agent_id": aid,
+        })
+        .to_string();
+        let corr_id = uuid::Uuid::now_v7().to_string();
+        if let Err(err) = store
+            .record_subscription_dlq(
+                &sal_ctx,
+                crate::subscriptions::scan_failure::DISPATCH_SCAN_FAILED_SUB_ID,
+                &corr_id,
+                &ev,
+                &payload_json,
+                retries,
+                &err_class,
+                &now_ts,
+                &now_ts,
+            )
+            .await
+        {
+            tracing::warn!(
+                error = %err,
+                "failed to mirror settled subscription scan failure to SAL subscription_dlq (#10830)"
+            );
+        }
+    };
     let row = postgres::record_scan_failure_first_async(&db_path, &owned, &class).await;
     let Some(slot) = sf::take_slot() else {
         postgres::settle_postgres(&db_path, &owned, &class, row, 1).await;
+        mirror_sal_dlq(
+            std::sync::Arc::clone(&app.store),
+            event.to_string(),
+            memory_id.to_string(),
+            namespace.to_string(),
+            agent_id.map(str::to_string),
+            class.clone(),
+            1,
+        )
+        .await;
         return;
     };
     if app.runtime.shutdown_token.is_cancelled() {
         postgres::settle_postgres(&db_path, &owned, &class, row, 1).await;
+        mirror_sal_dlq(
+            std::sync::Arc::clone(&app.store),
+            event.to_string(),
+            memory_id.to_string(),
+            namespace.to_string(),
+            agent_id.map(str::to_string),
+            class.clone(),
+            1,
+        )
+        .await;
         return;
     }
     let app_for_task = app.clone();
@@ -596,8 +659,19 @@ async fn postgres_lookup_failed(
                 }
             }
             Err(_) => {
-                postgres::settle_postgres(&db_path, &owned, &class, row, sf::lookup_attempts())
-                    .await;
+                let attempts = sf::lookup_attempts();
+                postgres::settle_postgres(&db_path, &owned, &class, row, attempts).await;
+                let f = owned.borrowed();
+                mirror_sal_dlq(
+                    std::sync::Arc::clone(&app.store),
+                    f.event.to_string(),
+                    f.memory_id.to_string(),
+                    f.namespace.to_string(),
+                    f.agent_id.map(str::to_string),
+                    class,
+                    i32::try_from(attempts).unwrap_or(i32::MAX),
+                )
+                .await;
             }
         }
     });

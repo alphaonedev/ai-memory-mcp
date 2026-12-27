@@ -14,6 +14,8 @@ use crate::handlers::AppState;
 use crate::handlers::StorageBackend;
 #[cfg(feature = "sal")]
 use crate::models::field_names;
+#[cfg(feature = "sal")]
+const FIELD_CORRELATION_ID: &str = "correlation_id";
 
 use super::helpers::err_response;
 
@@ -245,12 +247,86 @@ pub async fn handle_subscription_replay_http(
         Ok(id) => id,
         Err(e) => return err_response(e),
     };
+    #[cfg(feature = "sal")]
+    if matches!(app.storage_backend, StorageBackend::Postgres) {
+        return subscription_replay_http_via_store(&app, &body, &caller).await;
+    }
     let lock = app.db.lock().await;
     let result = crate::mcp::handle_subscription_replay(&lock.0, &body, Some(&caller));
     drop(lock);
     match result {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => err_response(e),
+    }
+}
+
+/// PostgreSQL SAL path for `POST /api/v1/memory_subscription_replay` (`#10830` `ARCH-03`).
+#[cfg(feature = "sal")]
+async fn subscription_replay_http_via_store(
+    app: &AppState,
+    params: &Value,
+    caller: &str,
+) -> axum::response::Response {
+    let Some(subscription_id) = params
+        .get(crate::mcp::param_names::SUBSCRIPTION_ID)
+        .and_then(Value::as_str)
+    else {
+        return err_response("subscription_id is required".to_string());
+    };
+    let Some(since_raw) = params.get("since").and_then(Value::as_str) else {
+        return err_response("since is required (RFC3339)".to_string());
+    };
+    if let Err(e) = crate::validate::validate_rfc3339_timestamp("since", since_raw) {
+        return err_response(e.to_string());
+    }
+    let since = crate::validate::canonical_rfc3339(since_raw);
+    match app
+        .store
+        .list_subscription_events_for_replay(subscription_id, &since, 1000, caller)
+        .await
+    {
+        Ok(
+            crate::store::SalSubscriptionReplayResult::NotFound
+            | crate::store::SalSubscriptionReplayResult::Forbidden,
+        ) => (
+            StatusCode::OK,
+            Json(json!({
+                (field_names::SUBSCRIPTION_ID): subscription_id,
+                "since": since,
+                "count": 0,
+                "events": Vec::<Value>::new(),
+            })),
+        )
+            .into_response(),
+        Ok(crate::store::SalSubscriptionReplayResult::Events(events)) => {
+            let rendered: Vec<Value> = events
+                .into_iter()
+                .map(|e| {
+                    let payload_val: Value =
+                        serde_json::from_str(&e.payload).unwrap_or(Value::String(e.payload));
+                    json!({
+                        "id": e.id,
+                        (field_names::SUBSCRIPTION_ID): e.subscription_id,
+                        (FIELD_CORRELATION_ID): e.correlation_id,
+                        (field_names::EVENT_TYPE): e.event_type,
+                        "payload": payload_val,
+                        "delivered_at": e.delivered_at,
+                        "delivery_status": e.delivery_status,
+                    })
+                })
+                .collect();
+            (
+                StatusCode::OK,
+                Json(json!({
+                    (field_names::SUBSCRIPTION_ID): subscription_id,
+                    "since": since,
+                    "count": rendered.len(),
+                    "events": rendered,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => crate::handlers::store_err_to_response(e),
     }
 }
 
@@ -283,22 +359,91 @@ pub async fn handle_subscription_dlq_list_http(
         Ok(id) => id,
         Err(e) => return err_response(e),
     };
+    let is_admin = crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &caller);
+    #[cfg(feature = "sal")]
+    if matches!(app.storage_backend, StorageBackend::Postgres) {
+        return subscription_dlq_list_http_via_store(&app, &body, &caller, is_admin).await;
+    }
     let lock = app.db.lock().await;
     // #7501 / #7542: admins see every failed-lookup row, everyone else their
     // own. The widening is a privilege grant, so it needs the TRUSTED admin
     // predicate (allowlisted name AND request authn or explicit header trust
     // AND key attestation under `enforce`), never the bare allowlist match: the
     // X-Agent-Id header is self-asserted on a keyless daemon (#1582).
-    let admin_ids: Vec<String> =
-        if crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &caller) {
-            vec![caller.clone()]
-        } else {
-            Vec::new()
-        };
+    let admin_ids: Vec<String> = if is_admin {
+        vec![caller.clone()]
+    } else {
+        Vec::new()
+    };
     let result = crate::mcp::handle_subscription_dlq_list_for(&lock.0, &body, &caller, &admin_ids);
     drop(lock);
     match result {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => err_response(String::from(e)),
+    }
+}
+
+/// PostgreSQL SAL path for `POST /api/v1/memory_subscription_dlq_list` (`#10830` `ARCH-03`).
+#[cfg(feature = "sal")]
+async fn subscription_dlq_list_http_via_store(
+    app: &AppState,
+    params: &Value,
+    caller: &str,
+    is_admin: bool,
+) -> axum::response::Response {
+    let subscription_id = params
+        .get(crate::mcp::param_names::SUBSCRIPTION_ID)
+        .and_then(Value::as_str);
+    let limit = params
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map_or(100usize, |n| usize::try_from(n).unwrap_or(1000))
+        .clamp(1, 1000);
+    match app
+        .store
+        .list_subscription_dlq(subscription_id, limit, caller, is_admin)
+        .await
+    {
+        Ok(rows) => {
+            let entries: Vec<Value> = rows
+                .into_iter()
+                .map(|r| {
+                    let payload_val: Value =
+                        serde_json::from_str(&r.payload).unwrap_or(Value::String(r.payload));
+                    json!({
+                        "id": r.id,
+                        (field_names::SUBSCRIPTION_ID): r.subscription_id,
+                        (FIELD_CORRELATION_ID): r.correlation_id,
+                        (field_names::EVENT_TYPE): r.event_type,
+                        "payload": payload_val,
+                        "retry_count": r.retry_count,
+                        "last_error": r.last_error,
+                        "first_failed_at": r.first_failed_at,
+                        "last_failed_at": r.last_failed_at,
+                    })
+                })
+                .collect();
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "count": entries.len(),
+                    (field_names::SUBSCRIPTION_ID): subscription_id,
+                    "limit": limit,
+                    "entries": entries,
+                })),
+            )
+                .into_response()
+        }
+        Err(crate::store::StoreError::PermissionDenied { .. }) => (
+            StatusCode::OK,
+            Json(json!({
+                "count": 0,
+                (field_names::SUBSCRIPTION_ID): subscription_id,
+                "limit": limit,
+                "entries": Vec::<Value>::new(),
+            })),
+        )
+            .into_response(),
+        Err(e) => crate::handlers::store_err_to_response(e),
     }
 }

@@ -629,3 +629,139 @@ fn observe_capture_nag_keys_on_caller_not_body_claimed_agent_id_3393() {
 
     crate::audit::shutdown_for_test();
 }
+
+#[test]
+fn every_registered_dispatch_wrapper_is_reachable_via_handle_request() {
+    let _envg = crate::identity::agent_id_env_test_lock();
+    let conn = db::open(std::path::Path::new(":memory:")).expect("open mem db");
+    let tier_config = FeatureTier::Keyword.config();
+    let app_cfg = crate::config::AppConfig::default();
+    let resolved_models = app_cfg.resolve_models();
+    let resolved_ttl = crate::config::ResolvedTtl::default();
+    let resolved_scoring = crate::config::ResolvedScoring::default();
+    let profile = crate::profile::Profile::full();
+
+    assert!(crate::dispatch_wrappers::lookup_dispatch("nonexistent_tool_xyz").is_none());
+    assert!(!crate::dispatch_wrappers::TOOL_DISPATCH_TABLE.is_empty());
+
+    for &(tool_name, _) in crate::dispatch_wrappers::TOOL_DISPATCH_TABLE {
+        assert!(crate::dispatch_wrappers::lookup_dispatch(tool_name).is_some());
+        let req = make_tools_call(tool_name, json!({}));
+        let _resp = crate::dispatch::handle_request(
+            &conn,
+            std::path::Path::new(":memory:"),
+            &req,
+            None,
+            None,
+            None,
+            &tier_config,
+            &resolved_models,
+            None,
+            &resolved_ttl,
+            &resolved_scoring,
+            true,
+            false,
+            Some("dispatch-smoke"),
+            &profile,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            "dispatch-smoke-sess",
+        );
+    }
+}
+
+#[test]
+fn server_keypair_corrupt_and_handler_builders_cover_all_branches() {
+    let base = std::env::var_os("TMPDIR")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = tempfile::Builder::new()
+        .prefix("mcp-srv-cov-")
+        .tempdir_in(base)
+        .expect("private tempdir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod 0700");
+    }
+
+    // Corrupt agent key + corrupt daemon key -> logs and returns None.
+    let corrupt_agent_priv = crate::identity::keypair::agent_priv_path(dir.path(), "ai:corrupt");
+    let corrupt_agent_pub = crate::identity::keypair::agent_pub_path(dir.path(), "ai:corrupt");
+    if let Some(p) = corrupt_agent_priv.parent() {
+        std::fs::create_dir_all(p).expect("mkdir");
+    }
+    let _ = crate::storage::snapshot_file::write_replacing(
+        &corrupt_agent_priv,
+        "test bad priv",
+        b"bad",
+    )
+    .expect("write bad priv");
+    let _ =
+        crate::storage::snapshot_file::write_replacing(&corrupt_agent_pub, "test bad pub", b"bad")
+            .expect("write bad pub");
+    let corrupt_daemon_priv = crate::identity::keypair::agent_priv_path(
+        dir.path(),
+        crate::identity::keypair::DAEMON_KEYPAIR_LABEL,
+    );
+    let corrupt_daemon_pub = crate::identity::keypair::agent_pub_path(
+        dir.path(),
+        crate::identity::keypair::DAEMON_KEYPAIR_LABEL,
+    );
+    let _ = crate::storage::snapshot_file::write_replacing(
+        &corrupt_daemon_priv,
+        "test bad daemon priv",
+        b"bad",
+    )
+    .expect("write bad daemon priv");
+    let _ = crate::storage::snapshot_file::write_replacing(
+        &corrupt_daemon_pub,
+        "test bad daemon pub",
+        b"bad",
+    )
+    .expect("write bad daemon pub");
+    assert!(
+        crate::server::load_active_keypair_for_mcp_in(dir.path(), Some("ai:corrupt")).is_none()
+    );
+
+    // Handler builders: None and Some paths.
+    let tier_cfg = FeatureTier::Smart.config();
+    assert!(crate::server::build_atomise_handler(None, &tier_cfg, None).is_none());
+    assert!(crate::server::build_ingest_multistep_handler(None, &tier_cfg).is_none());
+
+    let key_file = dir.path().join("mcp_llm.key");
+    let _ = crate::storage::snapshot_file::write_replacing(
+        &key_file,
+        "test mcp llm key",
+        b"test-api-key\n",
+    )
+    .expect("write key file");
+    let cfg = crate::config::AppConfig {
+        llm: Some(crate::config::LlmSection {
+            backend: Some("openai-compatible".to_string()),
+            base_url: Some("http://127.0.0.1:9/v1".to_string()),
+            model: Some("test-model".to_string()),
+            api_key_file: Some(key_file.to_string_lossy().into_owned()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let resolved = cfg.resolve_llm(None, None, None);
+    let client = std::sync::Arc::new(
+        crate::llm::OllamaClient::build_from_resolved_pinned(&resolved, None)
+            .expect("build")
+            .expect("some client"),
+    );
+    let kp = crate::identity::keypair::generate("ai:atomise-test").expect("kp");
+    assert!(crate::server::build_atomise_handler(Some(&client), &tier_cfg, Some(&kp)).is_some());
+    assert!(crate::server::build_ingest_multistep_handler(Some(&client), &tier_cfg).is_some());
+}

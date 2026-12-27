@@ -287,19 +287,17 @@ impl PostgresStore {
         .await
         .map_err(|e| to_store_err(CTX, e))?;
         let won = result.rows_affected() == 1;
-        if won {
-            if let Some(entry) = &update.history_append {
-                // Linked only when the memory still exists (see the sqlite twin).
-                sqlx::query(
-                    "INSERT INTO a2a_task_memories (task_id, memory_id) \
+        if won && let Some(entry) = &update.history_append {
+            // Linked only when the memory still exists (see the sqlite twin).
+            sqlx::query(
+                "INSERT INTO a2a_task_memories (task_id, memory_id) \
                      SELECT $1, id FROM memories WHERE id = $2 ON CONFLICT DO NOTHING",
-                )
-                .bind(id)
-                .bind(&entry.memory_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| to_store_err(CTX, e))?;
-            }
+            )
+            .bind(id)
+            .bind(&entry.memory_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err(CTX, e))?;
         }
         tx.commit().await.map_err(|e| to_store_err(CTX, e))?;
         Ok(won)

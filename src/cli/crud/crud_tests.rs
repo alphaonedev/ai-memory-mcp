@@ -1,6 +1,7 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
+#![allow(clippy::bool_assert_comparison)]
 use super::*;
 use crate::cli::test_utils::{TestEnv, seed_memory};
 

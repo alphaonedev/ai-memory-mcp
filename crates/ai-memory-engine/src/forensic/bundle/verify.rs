@@ -73,7 +73,7 @@ pub fn verify(bundle_path: &Path) -> Result<VerificationReport> {
             None => report.extra_files.push(path.clone()),
         }
     }
-    for (path, _) in manifest_index.iter() {
+    for path in manifest_index.keys() {
         if !files.contains_key(*path) {
             report.missing_files.push((*path).to_string());
         }
@@ -169,16 +169,20 @@ pub(super) fn verify_edge_envelope(edge: &EdgeEnvelope) -> bool {
     let Ok(sig_bytes) = hex_to_bytes(sig_hex) else {
         return false;
     };
-    let link = SignableLink {
-        src_id: &edge.source_id,
-        dst_id: &edge.target_id,
-        relation: &edge.relation,
-        observed_by: Some(observed_by),
-        created_at: Some(edge.created_at.as_str()),
-        valid_from: edge.valid_from.as_deref(),
-        valid_until: edge.valid_until.as_deref(),
+    let link_v2 = crate::identity::sign::SignableLinkV2 {
+        v1: SignableLink {
+            src_id: &edge.source_id,
+            dst_id: &edge.target_id,
+            relation: &edge.relation,
+            observed_by: Some(observed_by),
+            created_at: Some(edge.created_at.as_str()),
+            valid_from: edge.valid_from.as_deref(),
+            valid_until: edge.valid_until.as_deref(),
+        },
+        source_cid: edge.source_cid.as_deref(),
+        target_cid: edge.target_cid.as_deref(),
     };
-    crate::identity::verify::verify_link_with_any_key(&keys, &link, &sig_bytes).is_ok()
+    crate::identity::verify::verify_link_v2_with_any_key(&keys, &link_v2, &sig_bytes).is_ok()
 }
 
 // ─────────────────────────────────────────────────────────────────────

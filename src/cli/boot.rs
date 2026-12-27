@@ -247,11 +247,14 @@ fn emit_toon(
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests_core;
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests_formats;
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::types::{DEFAULT_BUDGET_TOKENS, REDACTED_TITLE};
     use super::*;

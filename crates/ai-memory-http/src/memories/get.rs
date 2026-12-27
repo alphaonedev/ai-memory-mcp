@@ -138,7 +138,7 @@ pub async fn get_memory(
         anyhow::Error,
     > = crate::handlers::transport::flatten_db_op(
         crate::handlers::read_pool::db_read_op(app.db.clone(), move |conn| {
-            match db::resolve_id(conn, &id_clone) {
+            match db::resolve_id_for_caller(conn, &id_clone, &caller_for_edges) {
                 Ok(Some(mem)) => {
                     // #869 audit (Category B — safe default): a substrate
                     // failure on `get_links` is non-fatal — the memory

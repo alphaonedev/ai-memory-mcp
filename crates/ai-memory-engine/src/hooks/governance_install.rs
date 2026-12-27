@@ -512,3 +512,136 @@ pub fn governance_consultation_unavailable_inner(
         outcome
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::governance::agent_action::AgentAction;
+    use crate::models::{ConfidenceSource, LifecycleState, Memory, MemoryKind, Tier};
+    use serde_json::json;
+
+    fn sample_mem() -> Memory {
+        let now = chrono::Utc::now().to_rfc3339();
+        Memory {
+            cid: None,
+            valid_from: None,
+            valid_until: None,
+            id: uuid::Uuid::new_v4().to_string(),
+            tier: Tier::Long,
+            namespace: "gov-install-ns".to_string(),
+            title: "t".to_string(),
+            content: "body".to_string(),
+            tags: vec![],
+            priority: 5,
+            confidence: 0.9,
+            source: "test".to_string(),
+            access_count: 0,
+            created_at: now.clone(),
+            updated_at: now,
+            last_accessed_at: None,
+            expires_at: None,
+            metadata: json!({"agent_id": "ai:gov-test"}),
+            reflection_depth: 0,
+            memory_kind: MemoryKind::Observation,
+            entity_id: None,
+            persona_version: None,
+            citations: Vec::new(),
+            source_uri: None,
+            source_span: None,
+            confidence_source: ConfidenceSource::CallerProvided,
+            confidence_signals: None,
+            confidence_decayed_at: None,
+            version: 1,
+            lifecycle_state: LifecycleState::Open,
+        }
+    }
+
+    #[test]
+    fn consultation_refusal_reason_and_unavailable_inner_cover_all_arms() {
+        assert_eq!(
+            governance_consultation_refusal_reason(true, false, "r").as_deref(),
+            Some(crate::governance::deferred_audit::AUDIT_ADMISSION_FAILED)
+        );
+        assert_eq!(
+            governance_consultation_refusal_reason(false, false, "r").as_deref(),
+            Some(crate::governance::deferred_audit::AUDIT_ADMISSION_FAILED)
+        );
+        assert!(governance_consultation_refusal_reason(true, true, "r").is_none());
+        assert_eq!(
+            governance_consultation_refusal_reason(false, true, "r").as_deref(),
+            Some("r")
+        );
+
+        let (queue, _rx) = crate::governance::deferred_audit::DeferredAuditQueue::new();
+        let action = AgentAction::Custom {
+            custom_kind: "memory_write".to_string(),
+            payload: json!({}),
+        };
+        let p = Path::new(":memory:");
+
+        // fail_open = false -> Err
+        let err = governance_consultation_unavailable_inner(
+            &queue,
+            "ai:gov-test",
+            &action,
+            p,
+            "test_surface",
+            false,
+        )
+        .expect_err("fail-closed default must err");
+        assert!(err.contains("governance:consultation_unavailable"));
+
+        // fail_open = true with admitted audit -> Ok
+        governance_consultation_unavailable_inner(
+            &queue,
+            "ai:gov-test",
+            &action,
+            p,
+            "test_surface",
+            true,
+        )
+        .expect("fail-open with admitted audit must succeed");
+
+        // Closed receiver -> audit_admitted = false -> Err even with fail_open = true
+        let (closed_q, rx) = crate::governance::deferred_audit::DeferredAuditQueue::new();
+        drop(rx);
+        let err_closed = governance_consultation_unavailable_inner(
+            &closed_q,
+            "ai:gov-test",
+            &action,
+            p,
+            "test_surface",
+            true,
+        )
+        .expect_err("unadmitted audit must fail closed even when fail_open=true");
+        assert_eq!(
+            err_closed,
+            crate::governance::deferred_audit::AUDIT_ADMISSION_FAILED
+        );
+    }
+
+    #[test]
+    fn route_or_block_escalated_write_covers_exemption_and_keyless_guardrail() {
+        let conn = crate::db::open(Path::new(":memory:")).expect("mem db");
+        let mem = sample_mem();
+
+        // 1. Keyless fail-closed guardrail (when no approver keys are enrolled)
+        if crate::approvals::signed::enrolled_approver_keys().is_empty() {
+            let err = route_or_block_escalated_write(
+                &conn,
+                &mem,
+                "ai:gov-test",
+                "rule-1",
+                "needs human review",
+            )
+            .expect_err("keyless escalation must block");
+            assert_eq!(err, "needs human review");
+        }
+
+        // 2. Post-quorum replay exemption allows once, then blocks again
+        let cid = crate::approvals::signed::execution_exemption_cid(&mem);
+        let _guard = crate::approvals::signed::register_execution_exemption("pa-test-1", &cid);
+        route_or_block_escalated_write(&conn, &mem, "ai:gov-test", "rule-1", "needs human review")
+            .expect("exempted CID must proceed once");
+    }
+}

@@ -2082,12 +2082,12 @@ This is the write-side twin of the `AI_MEMORY_SKILLS_IMPORT_ROOT` register jail
 (#1923). The process working directory is deliberately NOT the fallback root: a
 daemon's CWD is arbitrary — frequently `/` or `$HOME` — which is not a jail.
 
-> **Total HTTP surface at v1.0.0: 97 unique URL paths across 111
+> **Total HTTP surface at v1.0.5: 102 unique URL paths across 116
 > production route registrations** (several paths carry more than one
 > method), on the sqlite-backed daemon and on the postgres-backed daemon
 > under `--features sal-postgres`. Both numbers are pinned in
-> `src/lib.rs` as `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT = 97` and
-> `EXPECTED_PRODUCTION_ROUTES_COUNT = 111`, asserted by
+> `src/lib.rs` as `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT = 102` and
+> `EXPECTED_PRODUCTION_ROUTES_COUNT = 116`, asserted by
 > `tests/route_count_invariant.rs`. Three further routes are
 > `#[cfg(test)]`-gated and never registered in a production build
 > (`EXPECTED_TEST_ROUTES_COUNT = 3`).
@@ -2098,26 +2098,24 @@ daemon's CWD is arbitrary — frequently `/` or `$HOME` — which is not a jail.
 > grep -oE '"/[^"]*"' src/handlers/routes.rs | sort -u | wc -l
 > ```
 >
-> That count is `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT` (97): the
+> That count is `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT` (102): the
 > `/api/v1/*` paths plus the bare `/metrics`. Do not count `.route(`
-> occurrences in `src/lib.rs` to get the registration total — the
+> occurrences in `crates/ai-memory-http/src/router.rs` to get the registration total — the
 > router also registers test-only routes under `#[cfg(test)]`, so a
 > raw grep overcounts; the pinned const is the answer.
 >
 > **Postgres caveat.** Not every registered route is served on the
 > Postgres backend. `postgres_endpoint_supported()`
 > (`src/handlers/postgres_gate/route_allowlist.rs`) is an explicit allowlist covering
-> **84 of the 97 unique production URL paths** (`97` of `111` route
-> registrations); the remaining **13 paths** outside it answer a uniform
+> **94 of the 102 unique production URL paths** (`107` of `116` route
+> registrations); the remaining **8 paths** (the Agent Skills surface) outside it answer a uniform
 > **501 NOT IMPLEMENTED** on a Postgres-backed daemon. Check the gate
 > before assuming parity.
 
-### v0.8.0 net-new endpoints
+### v0.8.0 + v1.0.5 coordination endpoints
 
-The #1718 Pillar-1 distributed-coordination write surfaces. Only these
-two coordination paths are exposed over HTTP; the rest of the
-coordination toolset (action CRUD, leases, checkpoints, routines) is
-MCP-only.
+The #1718 Pillar-1 and `#10830` (`ARCH-03`) distributed-coordination HTTP
+surfaces (available on both SQLite and PostgreSQL backends).
 
 `memory_routine_run` admits only the routine owner when a caller identity is
 enforced (#3506). An owner mismatch refuses before run, audit, action, edge or
@@ -2130,13 +2128,18 @@ caller. Delegated routine execution is deferred to #3576.
 
 | Method | Path | Purpose |
 |---|---|---|
+| `GET` | `/api/v1/actions/frontier` | List ready/unblocked coordination actions in a namespace (`handlers::coordination::leases::action_frontier`, `#10830` `ARCH-03`). Supported on SQLite and PostgreSQL. MCP: `memory_action_frontier`. |
 | `POST` | `/api/v1/actions/{id}/transition` | Coordination action-state transition (`handlers::transition_action`) — local CAS write + W-of-N federation fanout. MCP: `memory_action_transition`. |
+| `POST` | `/api/v1/leases` | Acquire an exclusive time-bounded lease on a coordination action (`handlers::coordination::leases::lease_acquire`, `#10830` `ARCH-03`). Returns `409 Conflict` when held by another caller and `503 RECORD_STOPPED` under record-stop on both SQLite and PostgreSQL. MCP: `memory_lease_acquire`. |
+| `POST` | `/api/v1/leases/renew` | Extend an active lease held by the authenticated caller (`handlers::coordination::leases::lease_renew`, `#10830` `ARCH-03`). Returns `503 RECORD_STOPPED` under record-stop on both SQLite and PostgreSQL. MCP: `memory_lease_renew`. |
+| `POST` | `/api/v1/leases/release` | Voluntarily release an active lease held by the authenticated caller (`handlers::coordination::leases::lease_release`, `#10830` `ARCH-03`). Returns `503 RECORD_STOPPED` under record-stop on both SQLite and PostgreSQL. MCP: `memory_lease_release`. |
+| `GET` | `/api/v1/leases/{action_id}` | Inspect the current active lease on a coordination action (`handlers::coordination::leases::lease_get`, `#10830` `ARCH-03`). Supported on SQLite and PostgreSQL. MCP: `memory_lease_get`. |
 | `POST` | `/api/v1/signals` | Signed inter-agent signal send (`handlers::send_signal`) — local write + W-of-N fanout. The sender is always the authenticated caller (`X-Agent-Id`), never a body `from_agent`. MCP: `memory_signal_send`; in forward mode a `from_agent` that differs from the enforced caller (`AI_MEMORY_AGENT_ID`) is refused with `agent_id mismatch` before any network I/O (#8496). |
 
 ### v0.9.0 + v1.0.0 net-new endpoints
 
 The paths below complete the unique-path inventory. Each is
-registered in `src/lib.rs` against the corresponding
+registered in `crates/ai-memory-http/src/router.rs` against the corresponding
 `src/handlers/routes.rs` const, so the path string here is the SSOT
 value, not a transcription.
 

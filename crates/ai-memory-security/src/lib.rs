@@ -14,8 +14,17 @@
 #![deny(unsafe_code)]
 // Match root `src/lib.rs` while L1 modules carry pre-existing pedantic/all
 // backlog; the later attribute re-denies `clippy::disallowed_methods` (#10176).
-#![allow(clippy::pedantic, clippy::all)]
+#![allow(clippy::pedantic)]
 #![deny(clippy::disallowed_methods)]
+// #10830 (`ARCH-06`) — narrow legacy allowances replacing blanket `clippy::all`.
+#![allow(
+    clippy::doc_lazy_continuation,
+    clippy::large_enum_variant,
+    clippy::result_large_err,
+    clippy::should_implement_trait,
+    clippy::too_many_arguments,
+    clippy::type_complexity
+)]
 
 // Shared L0 constants re-exported for L1 modules.
 pub use ai_memory_core::{
@@ -52,7 +61,7 @@ pub use ai_memory_core::retention;
 pub use ai_memory_core::sizes;
 pub use ai_memory_core::stop_signal;
 pub use ai_memory_core::toon;
-pub use ai_memory_core::url_display;
+pub mod url_display;
 pub use ai_memory_core::validate;
 pub use ai_memory_core::visibility;
 pub use ai_memory_core::write_receipt;
@@ -61,6 +70,61 @@ pub use ai_memory_core::yaml_frontmatter;
 // Re-export `zeroize` so downstream storage crates can zeroize local secret
 // buffers without adding duplicate Cargo dependencies (#10830 STD1-P1-5).
 pub use zeroize;
+
+/// `#10830` (`SEC-P2-2`) — constant-time byte-slice equality for secrets using
+/// a per-call random-keyed HMAC-SHA256 + `subtle::ConstantTimeEq`.
+///
+/// Keying both inputs through a fresh per-call CSPRNG HMAC-SHA256 key produces
+/// two fixed-32-byte digests (eliminating both length-dependent branch leaks and
+/// LLVM constant-time loop optimizations) and compares them via `subtle::ct_eq`.
+#[must_use]
+pub fn constant_time_secret_eq(a: &[u8], b: &[u8]) -> bool {
+    use hmac::{Hmac, Mac as _};
+    use rand_core::RngCore as _;
+    use sha2::Sha256;
+    use subtle::ConstantTimeEq as _;
+    use zeroize::Zeroizing;
+
+    let mut key = Zeroizing::new([0u8; 32]);
+    rand_core::OsRng.fill_bytes(&mut *key);
+
+    type HmacSha256 = Hmac<Sha256>;
+    let mut mac_a =
+        <HmacSha256 as hmac::Mac>::new_from_slice(&*key).expect("HMAC-SHA256 accepts 32-byte key");
+    mac_a.update(a);
+    let tag_a = mac_a.finalize().into_bytes();
+
+    let mut mac_b =
+        <HmacSha256 as hmac::Mac>::new_from_slice(&*key).expect("HMAC-SHA256 accepts 32-byte key");
+    mac_b.update(b);
+    let tag_b = mac_b.finalize().into_bytes();
+
+    bool::from(tag_a.as_slice().ct_eq(tag_b.as_slice()))
+}
+
+/// `#10830` (`SEC-P2-6`) — open `path` read-only with `O_NONBLOCK` on Unix and
+/// reject non-regular files (FIFOs, directories, devices, sockets) on the opened
+/// descriptor before any read.
+pub(crate) fn open_regular_file_nonblock(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // A FIFO with no writer would block `open` forever; O_NONBLOCK makes
+        // the open return so the regular-file check below refuses it.
+        opts.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = opts.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing non-regular file: {}", path.display()),
+        ));
+    }
+    Ok(file)
+}
 
 // Shared L1 leaf constants re-exported at the root of `ai_memory`.
 pub const HEADER_AGENT_ID: &str = "x-agent-id";

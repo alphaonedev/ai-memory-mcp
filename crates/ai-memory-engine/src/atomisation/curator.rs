@@ -211,10 +211,10 @@ pub fn parse_response(body: &str) -> Result<CuratorResponse, String> {
     }
     // Third attempt — extract the first balanced JSON object from
     // the body. Tolerates "Here are the atoms:\n{ ... }" preambles.
-    if let Some(extracted) = extract_first_json_object(&stripped) {
-        if let Ok(resp) = serde_json::from_str::<CuratorResponse>(&extracted) {
-            return Ok(resp);
-        }
+    if let Some(extracted) = extract_first_json_object(&stripped)
+        && let Ok(resp) = serde_json::from_str::<CuratorResponse>(&extracted)
+    {
+        return Ok(resp);
     }
     // All three strategies failed; return the diagnostic from the
     // most informative (first) attempt.
@@ -267,10 +267,10 @@ fn extract_first_json_object(s: &str) -> Option<String> {
             }
             b'}' => {
                 depth -= 1;
-                if depth == 0 {
-                    if let Some(s0) = start {
-                        return Some(s[s0..=i].to_string());
-                    }
+                if depth == 0
+                    && let Some(s0) = start
+                {
+                    return Some(s[s0..=i].to_string());
                 }
             }
             _ => {}

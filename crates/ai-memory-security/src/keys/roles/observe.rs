@@ -353,10 +353,9 @@ pub fn observe(
         } else {
             (
                 RoleState::Partial(Partial::Recoverable),
-                format!(
-                    "the local CA is present and the server certificate is not — re-issued \
+                "the local CA is present and the server certificate is not — re-issued \
                      from the CA by `keys init` (the CA is never rewritten)"
-                ),
+                    .to_string(),
                 SINGLETON_TLS_WHY.to_string(),
                 Some(KEYS_INIT.to_string()),
             )

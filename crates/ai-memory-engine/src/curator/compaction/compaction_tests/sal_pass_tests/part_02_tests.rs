@@ -253,6 +253,7 @@ impl crate::store::MemoryStoreCognition for FaultStore<'_> {
 
 impl crate::store::MemoryStoreFederation for FaultStore<'_> {}
 
+impl crate::store::MemoryStoreOffload for FaultStore<'_> {}
 impl MemoryStore for FaultStore<'_> {}
 
 /// Run one pass over a fresh pair under the given faults. Returns

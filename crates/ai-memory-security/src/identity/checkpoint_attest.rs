@@ -8,11 +8,14 @@
 //! `src/checkpoints/mod.rs` retains `pub use` / `pub(crate) use` shims.
 
 use crate::identity::keypair::AgentKeypair;
-use crate::identity::sign::{SignableCheckpointResolution, sign_checkpoint_resolution};
-use crate::identity::verify::verify_checkpoint_resolution;
+use crate::identity::sign::{
+    SignableCheckpointResolution, SignableCheckpointResolutionV2, checkpoint_condition_sha256,
+    sign_checkpoint_resolution_v2,
+};
+use crate::identity::verify::verify_checkpoint_resolution_v2_or_v1;
 use crate::models::Checkpoint;
 
-/// Build the [`SignableCheckpointResolution`] view of a [`Checkpoint`].
+/// Build the [`SignableCheckpointResolution`] v1 view of a [`Checkpoint`].
 ///
 /// FED-RQ-01 (#1936) — also consumed by the federation receive funnel to
 /// re-derive canonical bytes for inbound resolution verification.
@@ -28,19 +31,36 @@ pub fn resolution_signable(cp: &Checkpoint) -> SignableCheckpointResolution<'_> 
     }
 }
 
-/// Sign `cp`'s resolution in place with `keypair`'s private key.
+/// `#10830` (`S3-P2-2`) — build the [`SignableCheckpointResolutionV2`] view of
+/// `cp`, committing `condition_sha256` and `resolution_note` alongside v1.
+#[must_use]
+pub fn resolution_signable_v2<'a>(
+    cp: &'a Checkpoint,
+    condition_sha256: &'a [u8; 32],
+) -> SignableCheckpointResolutionV2<'a> {
+    SignableCheckpointResolutionV2 {
+        v1: resolution_signable(cp),
+        condition_sha256,
+        resolution_note: cp.resolution_note.as_deref(),
+    }
+}
+
+/// Sign `cp`'s resolution in place with `keypair`'s private key using
+/// `SignableCheckpointResolutionV2` (`_dst = "ai-memory/checkpoint-resolution/v2"`).
 ///
 /// # Errors
-/// Returns the [`sign_checkpoint_resolution`] error when `keypair` is
+/// Returns the [`sign_checkpoint_resolution_v2`] error when `keypair` is
 /// public-only (`can_sign() == false`) or the CBOR encode fails.
 pub fn sign_resolution_into(cp: &mut Checkpoint, keypair: &AgentKeypair) -> anyhow::Result<()> {
-    let sig = sign_checkpoint_resolution(keypair, &resolution_signable(cp))?;
+    let cond_hash = checkpoint_condition_sha256(&cp.condition);
+    let sig = sign_checkpoint_resolution_v2(keypair, &resolution_signable_v2(cp, &cond_hash))?;
     cp.signature = sig;
     cp.resolver_pubkey = keypair.public.to_bytes().to_vec();
     Ok(())
 }
 
-/// Verify `cp`'s resolution attestation against its embedded `resolver_pubkey`.
+/// Verify `cp`'s resolution attestation against its embedded `resolver_pubkey`
+/// (accepts v2 first, with legacy v1 fallback).
 ///
 /// Returns `false` for unattested checkpoints or invalid signatures. Never panics.
 #[must_use]
@@ -48,5 +68,10 @@ pub fn verify(cp: &Checkpoint) -> bool {
     if cp.signature.is_empty() || cp.resolver_pubkey.is_empty() {
         return false;
     }
-    verify_checkpoint_resolution(&resolution_signable(cp), &cp.signature, &cp.resolver_pubkey)
+    let cond_hash = checkpoint_condition_sha256(&cp.condition);
+    verify_checkpoint_resolution_v2_or_v1(
+        &resolution_signable_v2(cp, &cond_hash),
+        &cp.signature,
+        &cp.resolver_pubkey,
+    )
 }

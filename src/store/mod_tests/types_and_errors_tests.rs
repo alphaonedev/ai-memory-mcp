@@ -157,20 +157,6 @@ fn default_as_any_is_unit() {
 }
 
 #[test]
-fn arch_15_as_any_for_postgres_alias_delegates_to_as_any() {
-    // FX-C4-batch2 ARCH-15: the legacy `as_any_for_postgres` shim
-    // must delegate to `as_any` so existing callers keep working
-    // until v0.8.0 removes the alias.
-    let s: Box<dyn MemoryStore> = Box::new(MinimalStore);
-    #[allow(deprecated)]
-    let any_legacy = s.as_any_for_postgres();
-    let any_new = s.as_any();
-    // Both surfaces return the same default unit reference.
-    assert!(any_legacy.downcast_ref::<()>().is_some());
-    assert!(any_new.downcast_ref::<()>().is_some());
-}
-
-#[test]
 fn governed_action_string_round_trip() {
     // Trait surface uses GovernedAction::as_str for log lines + the
     // pending_actions.action_type column. Drift is caught here.

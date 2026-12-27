@@ -56,10 +56,10 @@ from that server's `/proc/<pid>/limits`, not the client's limit.
 | Store without embeddings p99 | <50 ms target | `PERFORMANCE.md:69` |
 | Hot recall, depth=1 p99 | <150 ms target | `PERFORMANCE.md:65` |
 | Subscription registration p99 | <150 ms target | `PERFORMANCE.md` Campaign P Overload Budgets ([#8626](https://github.com/alphaonedev/ai-memory-mcp/issues/8626)) |
-| HTTP timeout | 60 seconds; 504 | `src/config/app_config.rs:272`; `src/lib.rs:1249-1261` |
-| HTTP request body | 2 MiB; 413 | `src/lib.rs:87,1695` |
+| HTTP timeout | 60 seconds; 504 | `src/config/app_config.rs:272`; `crates/ai-memory-http/src/router.rs:74-90` |
+| HTTP request body | 2 MiB; 413 | `crates/ai-memory-http/src/router.rs:476` |
 | Admission cap | CPU-scaled default; optional explicit positive override | `docs/ADMIN_GUIDE.md:364` |
-| Excess request | 503, code OVERLOADED, cap, Retry-After 1 | `src/lib.rs:1788-1835` |
+| Excess request | 503, code OVERLOADED, cap, Retry-After 1 | `crates/ai-memory-http/src/router.rs:555-580` |
 | Open fd ceiling | Owned server's RLIMIT_NOFILE soft limit | `/proc/<pid>/limits` |
 | RSS ceiling | <512 MiB (`524,288 KiB`) overload `VmRSS` ceiling | `PERFORMANCE.md` Campaign P Overload Budgets ([#8626](https://github.com/alphaonedev/ai-memory-mcp/issues/8626)) |
 | Permit drain | `ai_memory_admission_inflight == 0` + stable shed counter + non-exempt probe | `src/metrics.rs` ([#8625](https://github.com/alphaonedev/ai-memory-mcp/issues/8625)) |

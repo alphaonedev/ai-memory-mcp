@@ -77,7 +77,7 @@ pub const TRACE_TARGET: &str = "ai_memory::storage::schema_integrity";
 /// Existence probe against `sqlite_master`. Bound parameter, never
 /// interpolated — the table name still comes from the [`CORE_TABLES`]
 /// compile-time SSOT, never from caller input.
-const SQL_TABLE_PRESENT: &str =
+pub(crate) const SQL_TABLE_PRESENT: &str =
     "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)";
 
 /// Live-corpus size. `Ok(0)` is the documented no-brick empty-fixture path;

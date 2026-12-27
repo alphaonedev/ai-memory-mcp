@@ -15,7 +15,7 @@ fn a_future_dated_file_is_never_the_chain_tail_4203() {
     .unwrap();
     let future = tmp.path().join("forensic-2099-01-01.jsonl");
     std::fs::write(&future, format!("{b}\n")).unwrap();
-    let today = 2026_07_31;
+    let today = 20_260_731;
     assert_eq!(
         read_chain_tail_as_of(tmp.path(), today).unwrap(),
         Some(tail_row("a").self_hash()),
@@ -35,7 +35,7 @@ fn only_future_dated_rows_are_an_error_never_genesis_4203() {
     let future = tmp.path().join("forensic-2099-01-01.jsonl");
     let b = serde_json::to_string(&tail_row("b")).unwrap();
     std::fs::write(&future, format!("{b}\n")).unwrap();
-    let err = read_chain_tail_as_of(tmp.path(), 2026_07_31)
+    let err = read_chain_tail_as_of(tmp.path(), 20_260_731)
         .expect_err("rows exist only in a future-dated file: not genesis");
     let typed = err
         .downcast_ref::<ForensicTailUnreadable>()
@@ -47,7 +47,7 @@ fn only_future_dated_rows_are_an_error_never_genesis_4203() {
     let blank = TempDir::new().unwrap();
     std::fs::write(blank.path().join("forensic-2099-01-01.jsonl"), b" \n").unwrap();
     assert_eq!(
-        read_chain_tail_as_of(blank.path(), 2026_07_31).unwrap(),
+        read_chain_tail_as_of(blank.path(), 20_260_731).unwrap(),
         None
     );
 }

@@ -37,7 +37,6 @@ use super::{CONNECT_TIMEOUT, GENERATE_TIMEOUT};
 /// `Allow` returns the builder untouched (legacy); every other posture
 /// disables redirects and proxies (explicit `.proxy(..)` entries and the
 /// system / environment proxies alike).
-#[must_use]
 pub(super) fn apply_inference_egress_policy(
     builder: reqwest::ClientBuilder,
     mode: InferenceEgressMode,
@@ -55,7 +54,6 @@ pub(super) fn apply_inference_egress_policy(
 /// The reqwest builder every inference client starts from: the F6 timeouts
 /// plus the #4193 policy for the CURRENTLY resolved posture. Callers add
 /// per-constructor extras (the `internal-only` address pin) on top.
-#[must_use]
 pub(super) fn inference_client_builder() -> reqwest::ClientBuilder {
     apply_inference_egress_policy(
         reqwest::Client::builder()

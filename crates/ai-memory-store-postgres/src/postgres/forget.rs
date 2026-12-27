@@ -273,7 +273,13 @@ impl PostgresStore {
 
                 if matches!(self.kg_backend, KgBackend::Age) {
                     for (id, _, _) in &deleted {
-                        unproject_memory_from_age(&mut tx, id).await?;
+                        unproject_memory_from_age_for(
+                    &mut tx,
+                    id,
+                    &self.age_graph_name,
+                    self.age_session_ready,
+                )
+                .await?;
                     }
                 }
 

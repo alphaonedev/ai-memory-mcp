@@ -12,8 +12,11 @@
 /// structural difference between the CBOR shapes. Versioned so a future shape
 /// change is a distinct domain rather than a silent collision.
 pub(super) mod domain_tags {
-    /// `memory_link` attestation (link `attest_level`).
+    /// `memory_link` attestation (link `attest_level`, legacy v1 7-field map).
     pub const LINK: &str = "ai-memory/link/v1";
+    /// `#10830` (`S3-P2-4`) — `memory_link` attestation v2 committing
+    /// `source_cid` and `target_cid` alongside the 7 v1 fields.
+    pub const LINK_V2: &str = "ai-memory/link/v2";
     /// Signed-write attestation (write `attest_level`, legacy v1 6-field map).
     pub const WRITE: &str = "ai-memory/write/v1";
     /// S3-P0-3 (#10830) — signed-write attestation v2 covering all
@@ -23,13 +26,19 @@ pub(super) mod domain_tags {
     pub const WRITE_V2: &str = "ai-memory/write/v2";
     /// Persona-provenance attestation.
     pub const PERSONA: &str = "ai-memory/persona/v1";
-    /// #3204 item 2 — signed inter-agent signal (`signals.signature`). Added
-    /// after #1931 shipped without it: the Pillar-1 signal lane signed a bare
-    /// map, so #1931's guarantee did not hold for that context.
+    /// #3204 item 2 — signed inter-agent signal (`signals.signature`, v1).
     pub const SIGNAL: &str = "ai-memory/signal/v1";
-    /// #3204 item 2 — attested checkpoint resolution (`checkpoints.signature`),
-    /// the separation-of-duties freeze anchor. Same gap as [`SIGNAL`].
+    /// `#10830` (`S3-P2-2`) — signed inter-agent signal v2 committing
+    /// `reference_ids_sha256` and `expires_at` alongside the v1 fields.
+    pub const SIGNAL_V2: &str = "ai-memory/signal/v2";
+    /// #3204 item 2 — attested checkpoint resolution (`checkpoints.signature`, v1).
     pub const CHECKPOINT_RESOLUTION: &str = "ai-memory/checkpoint-resolution/v1";
+    /// `#10830` (`S3-P2-2`) — attested checkpoint resolution v2 committing
+    /// `condition_sha256` and `resolution_note` alongside the v1 fields.
+    pub const CHECKPOINT_RESOLUTION_V2: &str = "ai-memory/checkpoint-resolution/v2";
+    /// `#10830` (`S3-P2-1`) — domain-separated epoch attestation v2 (short
+    /// identifier stays clean under `check-l3-boundary.sh`).
+    pub const EPOCH_V2: &str = "ai-memory/epoch-manifest/v2";
     /// #3616 — federated action-state transition attestation.
     pub const TRANSITION: &str = "ai-memory/transition/v1";
     /// #3616 — persisted, re-signable routine freeze attestation.

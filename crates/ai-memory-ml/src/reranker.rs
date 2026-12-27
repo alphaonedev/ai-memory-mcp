@@ -204,9 +204,9 @@ fn finite_or_floor(score: f64) -> f64 {
 /// sort; NaN sorts into the head, is cross-encoded, and then sinks via
 /// [`finite_or_floor`] exactly as pre-#1597) and split after the cap,
 /// so both halves come back internally sorted descending.
-fn split_rerank_pool(
-    mut candidates: Vec<(Memory, f64)>,
-) -> (Vec<(Memory, f64)>, Vec<(Memory, f64)>) {
+type ScoredMemories = Vec<(Memory, f64)>;
+
+fn split_rerank_pool(mut candidates: ScoredMemories) -> (ScoredMemories, ScoredMemories) {
     let tail = if candidates.len() > RERANK_POOL_MAX {
         candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
         candidates.split_off(RERANK_POOL_MAX)
@@ -279,12 +279,11 @@ fn reranker_pool_size_from(env_override: Option<&str>, detected: Option<usize>) 
     // A positive, parseable env override wins; zero / negative /
     // unparseable falls through to the detected default (mirrors the
     // fall-through posture of the other `AI_MEMORY_RERANK_*` knobs).
-    if let Some(raw) = env_override {
-        if let Ok(n) = raw.trim().parse::<usize>() {
-            if n >= 1 {
-                return n.clamp(1, RERANK_POOL_MAX);
-            }
-        }
+    if let Some(raw) = env_override
+        && let Ok(n) = raw.trim().parse::<usize>()
+        && n >= 1
+    {
+        return n.clamp(1, RERANK_POOL_MAX);
     }
     // `available_parallelism` failure (rare) falls back to a single
     // worker — the pre-#1867 behaviour — never zero.

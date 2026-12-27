@@ -53,6 +53,12 @@ const OPERATOR_KEYGEN_PUB_FILE: &str = crate::governance::rules_store::OPERATOR_
 /// Stem suffix of an X25519 (encryption, escrow) public key such as
 /// `recovery.x25519.pub` (A-5): never an Ed25519 row signer.
 const X25519_STEM_SUFFIX: &str = ".x25519";
+/// #10521 (`PQC-P1-2`) — reserved post-quantum / hybrid key suffixes allowed
+/// in the key directory so `v1.0.5 -> v1.1.0` rolling upgrades never trip
+/// [`Unanchored::Malformed`]. Both stem-suffix (`<agent>.mldsa65.pub[.ts]`)
+/// and trailing-suffix (`<agent>.pub.mldsa65[.ts]`) forms are skipped by the
+/// Ed25519-only v1.0.5 row-attestation trust anchor.
+pub const RESERVED_PQC_KEY_SUFFIXES: [&str; 4] = [".mldsa65", ".mlkem768", ".hybrid", ".pqc"];
 /// Ed25519 public key length in bytes.
 const PUBLIC_KEY_LEN: usize = ed25519_dalek::PUBLIC_KEY_LENGTH;
 /// Directory entries the loader reads before it refuses the anchor as
@@ -264,7 +270,57 @@ impl KeyName {
     }
 }
 
+fn is_archive_timestamp_suffix(suffix: &str) -> bool {
+    let (ts, n) = match suffix.split_once('-') {
+        Some((ts, n)) => (ts, Some(n)),
+        None => (suffix, None),
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    digits(ts)
+        && n.is_none_or(digits)
+        && ts.parse::<i64>().is_ok()
+        && n.is_none_or(|v| v.parse::<u32>().is_ok())
+}
+
+/// True iff `stem` carries a non-empty agent prefix followed by one of
+/// [`RESERVED_PQC_KEY_SUFFIXES`].
+fn has_reserved_pqc_stem_suffix(stem: &str) -> bool {
+    RESERVED_PQC_KEY_SUFFIXES.iter().any(|sfx| {
+        stem.strip_suffix(sfx)
+            .is_some_and(|prefix| !prefix.is_empty())
+    })
+}
+
+/// True iff `name` is a trailing-suffix reserved PQC key file:
+/// `<agent>.pub<pqc_suffix>` or `<agent>.pub<pqc_suffix>.<unix_ts>[-N]`
+/// with a non-empty `<agent>` prefix and valid archive timestamp when present.
+fn is_trailing_reserved_pqc_pub(name: &str) -> bool {
+    let Some(at) = name.rfind(ARCHIVE_INFIX) else {
+        return false;
+    };
+    let agent = &name[..at];
+    if agent.is_empty() {
+        return false;
+    }
+    let after_pub = &name[at + PUB_SUFFIX.len()..]; // starts with '.'
+    for sfx in RESERVED_PQC_KEY_SUFFIXES {
+        if after_pub == sfx {
+            return true;
+        }
+        if let Some(rest) = after_pub.strip_prefix(sfx)
+            && let Some(ts_part) = rest.strip_prefix('.')
+            && is_archive_timestamp_suffix(ts_part)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn parse_key_name(name: &str) -> Result<Option<KeyName>, String> {
+    if is_trailing_reserved_pqc_pub(name) {
+        return Ok(None);
+    }
     if let Some(agent) = name.strip_suffix(PUB_SUFFIX) {
         if agent.is_empty() {
             return Err("public key file has no agent name".to_string());
@@ -372,7 +428,9 @@ fn scan(
             path: path.clone(),
             why,
         })?;
-        let parsed = parsed.filter(|k| !k.agent().ends_with(X25519_STEM_SUFFIX));
+        let parsed = parsed.filter(|k| {
+            !k.agent().ends_with(X25519_STEM_SUFFIX) && !has_reserved_pqc_stem_suffix(k.agent())
+        });
         match parsed {
             None => {}
             Some(KeyName::Current(agent)) => {
@@ -669,3 +727,7 @@ impl TrustAnchor {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "row_attest_anchor_pqc_tests.rs"]
+mod pqc_tests;

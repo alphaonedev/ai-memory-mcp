@@ -114,6 +114,13 @@ pub fn generated_value(table: &str, column: &str, decl: &str, k: usize) -> Value
     let decl = decl.to_ascii_uppercase();
     let k_i64 = i64::try_from(k).expect("row index fits i64");
     let k_u8 = u8::try_from(k).expect("row index fits u8");
+    // #10521 (PQC-P1-4): `agent_pubkey_history.suite_id` and
+    // `agent_pubkey_challenges.suite_id` CHECK couple `suite_id` to
+    // `length(pubkey_b64)`; the Ed25519 overrides above are 43-char
+    // base64url (suite_id = 0).
+    if matches!(table, "agent_pubkey_history" | "agent_pubkey_challenges") && column == "suite_id" {
+        return Value::Integer(0);
+    }
     if decl.contains("INT") {
         return Value::Integer(k_i64);
     }

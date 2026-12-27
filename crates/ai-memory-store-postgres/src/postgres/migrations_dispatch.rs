@@ -12,6 +12,7 @@ impl PostgresStore {
     /// # Errors
     ///
     /// Returns `StoreError::BackendUnavailable` if migration fails.
+    #[cfg(test)]
     pub(super) async fn migrate(&self) -> StoreResult<()> {
         // v0.7.0 ship-hardening: serialize concurrent migrate() applies
         // across processes (and across in-process parallel connect()
@@ -288,6 +289,7 @@ impl PostgresStore {
         }
         if current_version == CURRENT_SCHEMA_VERSION {
             self.ensure_w2e_schema_upgrades().await?;
+            self.ensure_pqc_prep_schema_upgrades().await?;
             return Ok(());
         }
 
@@ -596,6 +598,7 @@ impl PostgresStore {
         }
 
         self.ensure_w2e_schema_upgrades().await?;
+        self.ensure_pqc_prep_schema_upgrades().await?;
         Ok(())
     }
 
@@ -676,6 +679,183 @@ impl PostgresStore {
                     .await
                     .map_err(|e| to_store_err("commit offloaded_blobs pk upgrade", e))?;
             }
+        }
+        Ok(())
+    }
+
+    /// `#10521` (`PQC-P1-1` + `PQC-P1-3`) — idempotent post-ladder schema
+    /// upgrades adding `suite_id INTEGER NOT NULL DEFAULT 0` and lifting the
+    /// fixed 43-char Ed25519 CHECK constraint on `agent_pubkey_history` and
+    /// `agent_pubkey_challenges` to suite-aware canonical length checks, plus
+    /// additive `suite_id` on `signed_events` and `agent_lineage`.
+    async fn ensure_pqc_prep_schema_upgrades(&self) -> StoreResult<()> {
+        let missing_pkh_suite: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM information_schema.tables \
+                 WHERE table_schema = current_schema() AND table_name = 'agent_pubkey_history' \
+             ) AND NOT EXISTS ( \
+                 SELECT 1 FROM information_schema.columns \
+                 WHERE table_schema = current_schema() \
+                   AND table_name = 'agent_pubkey_history' \
+                   AND column_name = 'suite_id' \
+             )",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| to_store_err("probe agent_pubkey_history.suite_id", e))?;
+        if missing_pkh_suite {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("begin agent_pubkey_history pqc upgrade", e))?;
+            sqlx::query(
+                "ALTER TABLE agent_pubkey_history \
+                 ADD COLUMN IF NOT EXISTS suite_id INTEGER NOT NULL DEFAULT 0 \
+                 CHECK (suite_id >= 0)",
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("add agent_pubkey_history.suite_id", e))?;
+            sqlx::query(
+                "ALTER TABLE agent_pubkey_history \
+                 DROP CONSTRAINT IF EXISTS agent_pubkey_history_pubkey_canonical",
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("drop old agent_pubkey_history check", e))?;
+            sqlx::query(
+                "ALTER TABLE agent_pubkey_history \
+                 ADD CONSTRAINT agent_pubkey_history_pubkey_canonical CHECK ( \
+                     pubkey_b64 ~ '^[A-Za-z0-9_-]+$' \
+                     AND ( \
+                         (suite_id = 0 AND length(pubkey_b64) = 43 AND right(pubkey_b64, 1) IN \
+                             ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8')) \
+                         OR (suite_id = 1 AND length(pubkey_b64) = 2603 AND right(pubkey_b64, 1) IN \
+                             ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8')) \
+                         OR (suite_id = 2 AND length(pubkey_b64) = 2646 AND right(pubkey_b64, 1) IN \
+                             ('A', 'Q', 'g', 'w')) \
+                         OR (suite_id > 2 AND length(pubkey_b64) BETWEEN 43 AND 8192) \
+                     ) \
+                 )",
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("add suite-aware agent_pubkey_history check", e))?;
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("commit agent_pubkey_history pqc upgrade", e))?;
+        }
+
+        let missing_pkc_suite: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM information_schema.tables \
+                 WHERE table_schema = current_schema() AND table_name = 'agent_pubkey_challenges' \
+             ) AND NOT EXISTS ( \
+                 SELECT 1 FROM information_schema.columns \
+                 WHERE table_schema = current_schema() \
+                   AND table_name = 'agent_pubkey_challenges' \
+                   AND column_name = 'suite_id' \
+             )",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| to_store_err("probe agent_pubkey_challenges.suite_id", e))?;
+        if missing_pkc_suite {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("begin agent_pubkey_challenges pqc upgrade", e))?;
+            sqlx::query(
+                "ALTER TABLE agent_pubkey_challenges \
+                 ADD COLUMN IF NOT EXISTS suite_id INTEGER NOT NULL DEFAULT 0 \
+                 CHECK (suite_id >= 0)",
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("add agent_pubkey_challenges.suite_id", e))?;
+            sqlx::query(
+                "ALTER TABLE agent_pubkey_challenges \
+                 DROP CONSTRAINT IF EXISTS agent_pubkey_challenges_pubkey_b64_check",
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("drop legacy agent_pubkey_challenges check", e))?;
+            sqlx::query(
+                "ALTER TABLE agent_pubkey_challenges \
+                 DROP CONSTRAINT IF EXISTS agent_pubkey_challenges_pubkey_canonical",
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("drop agent_pubkey_challenges canonical check", e))?;
+            sqlx::query(
+                "ALTER TABLE agent_pubkey_challenges \
+                 ADD CONSTRAINT agent_pubkey_challenges_pubkey_canonical CHECK ( \
+                     pubkey_b64 ~ '^[A-Za-z0-9_-]+$' \
+                     AND ( \
+                         (suite_id = 0 AND length(pubkey_b64) = 43 AND right(pubkey_b64, 1) IN \
+                             ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8')) \
+                         OR (suite_id = 1 AND length(pubkey_b64) = 2603 AND right(pubkey_b64, 1) IN \
+                             ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8')) \
+                         OR (suite_id = 2 AND length(pubkey_b64) = 2646 AND right(pubkey_b64, 1) IN \
+                             ('A', 'Q', 'g', 'w')) \
+                         OR (suite_id > 2 AND length(pubkey_b64) BETWEEN 43 AND 8192) \
+                     ) \
+                 )",
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("add suite-aware agent_pubkey_challenges check", e))?;
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("commit agent_pubkey_challenges pqc upgrade", e))?;
+        }
+
+        let missing_se_suite: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM information_schema.tables \
+                 WHERE table_schema = current_schema() AND table_name = 'signed_events' \
+             ) AND NOT EXISTS ( \
+                 SELECT 1 FROM information_schema.columns \
+                 WHERE table_schema = current_schema() \
+                   AND table_name = 'signed_events' \
+                   AND column_name = 'suite_id' \
+             )",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| to_store_err("probe signed_events.suite_id", e))?;
+        if missing_se_suite {
+            sqlx::query(
+                "ALTER TABLE signed_events ADD COLUMN IF NOT EXISTS suite_id INTEGER NOT NULL DEFAULT 0",
+            )
+            .execute(&self.pool)
+            .await
+            .map_err(|e| to_store_err("add signed_events.suite_id", e))?;
+        }
+
+        let missing_lin_suite: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM information_schema.tables \
+                 WHERE table_schema = current_schema() AND table_name = 'agent_lineage' \
+             ) AND NOT EXISTS ( \
+                 SELECT 1 FROM information_schema.columns \
+                 WHERE table_schema = current_schema() \
+                   AND table_name = 'agent_lineage' \
+                   AND column_name = 'suite_id' \
+             )",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| to_store_err("probe agent_lineage.suite_id", e))?;
+        if missing_lin_suite {
+            sqlx::query(
+                "ALTER TABLE agent_lineage ADD COLUMN IF NOT EXISTS suite_id INTEGER NOT NULL DEFAULT 0",
+            )
+            .execute(&self.pool)
+            .await
+            .map_err(|e| to_store_err("add agent_lineage.suite_id", e))?;
         }
         Ok(())
     }

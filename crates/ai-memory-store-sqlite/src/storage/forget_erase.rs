@@ -248,14 +248,14 @@ pub fn crypto_erase_record_envelope(conn: &Connection, id: &str) -> Result<bool>
         )
         .optional()?
         .flatten();
-    if let Some(bytes) = env {
-        if crate::encryption::envelope_is_crypto_erasable(&bytes) {
-            conn.execute(
-                "UPDATE memories SET encrypted_envelope = ?2 WHERE id = ?1",
-                params![id, crate::encryption::crypto_erase_marker()],
-            )?;
-            return Ok(true);
-        }
+    if let Some(bytes) = env
+        && crate::encryption::envelope_is_crypto_erasable(&bytes)
+    {
+        conn.execute(
+            "UPDATE memories SET encrypted_envelope = ?2 WHERE id = ?1",
+            params![id, crate::encryption::crypto_erase_marker()],
+        )?;
+        return Ok(true);
     }
     Ok(false)
 }

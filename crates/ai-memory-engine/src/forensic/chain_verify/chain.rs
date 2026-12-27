@@ -51,17 +51,17 @@ struct EdgeRow {
     created_at: Option<String>,
     valid_from: Option<String>,
     valid_until: Option<String>,
+    source_cid: Option<String>,
+    target_cid: Option<String>,
 }
 
 /// Fetch all `reflects_on` edges whose `source_id = memory_id`,
-/// including the temporal-validity columns that are part of the
-/// signed bundle (H2 signs `created_at` + `valid_from` + `valid_until`
-/// alongside the other link fields — verification must re-derive the
-/// same canonical CBOR, so these must round-trip from the DB).
+/// including the temporal-validity and CID columns that are part of the
+/// signed bundle (`SignableLinkV2`).
 fn fetch_reflects_on_edges(conn: &Connection, source_id: &str) -> Result<Vec<EdgeRow>> {
     let mut stmt = conn.prepare(
         "SELECT target_id, signature, observed_by, attest_level, created_at, \
-                valid_from, valid_until \
+                valid_from, valid_until, source_cid, target_cid \
          FROM memory_links \
          WHERE source_id = ?1 AND relation = 'reflects_on'",
     )?;
@@ -74,6 +74,8 @@ fn fetch_reflects_on_edges(conn: &Connection, source_id: &str) -> Result<Vec<Edg
             created_at: row.get::<_, Option<String>>(4)?,
             valid_from: row.get::<_, Option<String>>(5)?,
             valid_until: row.get::<_, Option<String>>(6)?,
+            source_cid: row.get::<_, Option<String>>(7)?,
+            target_cid: row.get::<_, Option<String>>(8)?,
         })
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -227,7 +229,7 @@ pub fn build_chain_report_at(
                 .clone()
                 .unwrap_or_else(|| crate::models::AttestLevel::Unsigned.as_str().to_string());
 
-            let (verified, failure_reason, signature_hex) = verify_edge(
+            let (verified, failure_reason, signature_hex) = verify_edge_with_cids(
                 &current_id,
                 &row.target_id,
                 row.signature.as_deref(),
@@ -236,6 +238,8 @@ pub fn build_chain_report_at(
                 row.valid_until.as_deref(),
                 row.created_at.as_deref(),
                 &attest_level,
+                row.source_cid.as_deref(),
+                row.target_cid.as_deref(),
             );
 
             let target_id = row.target_id.clone();
@@ -321,6 +325,33 @@ pub fn verify_edge(
     created_at: Option<&str>,
     attest_level: &str,
 ) -> (bool, Option<String>, Option<String>) {
+    verify_edge_with_cids(
+        source_id,
+        target_id,
+        sig_blob,
+        observed_by,
+        valid_from,
+        valid_until,
+        created_at,
+        attest_level,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_edge_with_cids(
+    source_id: &str,
+    target_id: &str,
+    sig_blob: Option<&[u8]>,
+    observed_by: Option<&str>,
+    valid_from: Option<&str>,
+    valid_until: Option<&str>,
+    created_at: Option<&str>,
+    attest_level: &str,
+    source_cid: Option<&str>,
+    target_cid: Option<&str>,
+) -> (bool, Option<String>, Option<String>) {
     let signature_hex = sig_blob.map(bytes_to_hex);
 
     // Unsigned edge — presence-confirmed; no signature to verify.
@@ -361,17 +392,21 @@ pub fn verify_edge(
         );
     }
 
-    let link = SignableLink {
-        src_id: source_id,
-        dst_id: target_id,
-        relation: crate::models::MemoryLinkRelation::ReflectsOn.as_str(),
-        observed_by: Some(agent_id),
-        created_at,
-        valid_from,
-        valid_until,
+    let link_v2 = crate::identity::sign::SignableLinkV2 {
+        v1: SignableLink {
+            src_id: source_id,
+            dst_id: target_id,
+            relation: crate::models::MemoryLinkRelation::ReflectsOn.as_str(),
+            observed_by: Some(agent_id),
+            created_at,
+            valid_from,
+            valid_until,
+        },
+        source_cid,
+        target_cid,
     };
 
-    match crate::identity::verify::verify_link_with_any_key(&keys, &link, sig) {
+    match crate::identity::verify::verify_link_v2_with_any_key(&keys, &link_v2, sig) {
         Ok(_) => (true, None, signature_hex),
         Err(e) => (false, Some(e.to_string()), signature_hex),
     }

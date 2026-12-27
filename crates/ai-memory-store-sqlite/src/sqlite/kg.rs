@@ -571,11 +571,13 @@ impl SqliteStore {
                 Option<String>,
                 Option<Vec<u8>>,
                 Option<String>,
+                Option<String>,
+                Option<String>,
             )> = match (target_id.as_deref(), relation_filter.as_deref()) {
                 (Some(t), Some(r)) => conn
                     .query_row(
                         "SELECT source_id, target_id, relation, created_at, valid_from, valid_until, \
-                                observed_by, signature, attest_level
+                                observed_by, signature, attest_level, source_cid, target_cid
                          FROM memory_links \
                          WHERE source_id = ?1 AND target_id = ?2 AND relation = ?3 \
                          LIMIT 1",
@@ -591,6 +593,8 @@ impl SqliteStore {
                                 r.get::<_, Option<String>>(6)?,
                                 r.get::<_, Option<Vec<u8>>>(7)?,
                                 r.get::<_, Option<String>>(8)?,
+                                r.get::<_, Option<String>>(9)?,
+                                r.get::<_, Option<String>>(10)?,
                             ))
                         },
                     )
@@ -599,7 +603,7 @@ impl SqliteStore {
                 (Some(t), None) => conn
                     .query_row(
                         "SELECT source_id, target_id, relation, created_at, valid_from, valid_until, \
-                                observed_by, signature, attest_level
+                                observed_by, signature, attest_level, source_cid, target_cid
                          FROM memory_links \
                          WHERE source_id = ?1 AND target_id = ?2 \
                          ORDER BY created_at ASC LIMIT 1",
@@ -615,6 +619,8 @@ impl SqliteStore {
                                 r.get::<_, Option<String>>(6)?,
                                 r.get::<_, Option<Vec<u8>>>(7)?,
                                 r.get::<_, Option<String>>(8)?,
+                                r.get::<_, Option<String>>(9)?,
+                                r.get::<_, Option<String>>(10)?,
                             ))
                         },
                     )
@@ -623,7 +629,7 @@ impl SqliteStore {
                 (None, _) => conn
                     .query_row(
                         "SELECT source_id, target_id, relation, created_at, valid_from, valid_until, \
-                                observed_by, signature, attest_level
+                                observed_by, signature, attest_level, source_cid, target_cid
                          FROM memory_links \
                          WHERE source_id = ?1 \
                          ORDER BY created_at ASC LIMIT 1",
@@ -639,6 +645,8 @@ impl SqliteStore {
                                 r.get::<_, Option<String>>(6)?,
                                 r.get::<_, Option<Vec<u8>>>(7)?,
                                 r.get::<_, Option<String>>(8)?,
+                                r.get::<_, Option<String>>(9)?,
+                                r.get::<_, Option<String>>(10)?,
                             ))
                         },
                     )
@@ -646,7 +654,7 @@ impl SqliteStore {
                     .map_err(box_err)?,
             };
 
-            let Some((src, tgt, rel, ca, vf, vu, obs, sig, attest)) = row else {
+            let Some((src, tgt, rel, ca, vf, vu, obs, sig, attest, src_cid, tgt_cid)) = row else {
                 return Err(StoreError::NotFound {
                     id: format!(
                         "link {source_id} -> {} {}",
@@ -672,7 +680,7 @@ impl SqliteStore {
                 let at_ts = ca
                     .as_deref()
                     .and_then(crate::identity::verify::parse_rfc3339_unix_secs);
-                let keys = crate::storage::lookup_verifying_keys_at_sqlite(&conn, observed, at_ts)
+                let keys = crate::storage::lookup_verifying_keys_at_sqlite(conn, observed, at_ts)
                     .map_err(|e| StoreError::IntegrityFailed {
                         detail: format!("verify_link: resolve verifying keys for {observed}: {e}"),
                     })?;
@@ -684,18 +692,24 @@ impl SqliteStore {
                     // here so callers don't treat the row as trusted.
                     false
                 } else {
-                    let signable = crate::identity::sign::SignableLink {
-                        src_id: &src,
-                        dst_id: &tgt,
-                        relation: &rel,
-                        observed_by: obs.as_deref(),
-                        created_at: ca.as_deref(),
-                        valid_from: vf.as_deref(),
-                        valid_until: vu.as_deref(),
+                    let signable_v2 = crate::identity::sign::SignableLinkV2 {
+                        v1: crate::identity::sign::SignableLink {
+                            src_id: &src,
+                            dst_id: &tgt,
+                            relation: &rel,
+                            observed_by: obs.as_deref(),
+                            created_at: ca.as_deref(),
+                            valid_from: vf.as_deref(),
+                            valid_until: vu.as_deref(),
+                        },
+                        source_cid: src_cid.as_deref(),
+                        target_cid: tgt_cid.as_deref(),
                     };
                     let sig_bytes = sig.as_deref().unwrap_or(&[]);
-                    match crate::identity::verify::verify_link_with_any_key(
-                        &keys, &signable, sig_bytes,
+                    match crate::identity::verify::verify_link_v2_with_any_key(
+                        &keys,
+                        &signable_v2,
+                        sig_bytes,
                     ) {
                         Ok(_) => true,
                         Err(e) => {
@@ -977,5 +991,407 @@ impl SqliteStore {
             .map_err(|e| owner_refusal_or_backend(&e, namespace))
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{
+        ConfidenceSource, LifecycleState, Memory, MemoryKind, MemoryLinkRelation, Tier,
+    };
+    use crate::store::{MemoryStoreCognition, MemoryStoreCore, MemoryStoreIntrospectionKg};
+    use serde_json::json;
+
+    fn temp_store() -> (tempfile::TempDir, std::path::PathBuf, SqliteStore) {
+        let base = std::env::var_os("TMPDIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let dir = tempfile::tempdir_in(base).expect("disk-backed tempdir");
+        let path = dir.path().join("kg_parity.db");
+        let store = SqliteStore::open(&path).expect("open sqlite store");
+        (dir, path, store)
+    }
+
+    fn make_mem(id: &str, ns: &str, title: &str, owner: &str, kind: MemoryKind) -> Memory {
+        let now = chrono::Utc::now().to_rfc3339();
+        Memory {
+            cid: None,
+            valid_from: None,
+            valid_until: None,
+            id: id.to_string(),
+            tier: Tier::Long,
+            namespace: ns.to_string(),
+            title: title.to_string(),
+            content: format!("content for {title}"),
+            tags: vec![],
+            priority: 5,
+            confidence: 0.9,
+            source: "test".to_string(),
+            access_count: 0,
+            created_at: now.clone(),
+            updated_at: now,
+            last_accessed_at: None,
+            expires_at: None,
+            metadata: json!({"agent_id": owner}),
+            reflection_depth: i32::from(kind == MemoryKind::Reflection),
+            memory_kind: kind,
+            entity_id: None,
+            persona_version: None,
+            citations: Vec::new(),
+            source_uri: None,
+            source_span: None,
+            confidence_source: ConfidenceSource::CallerProvided,
+            confidence_signals: None,
+            confidence_decayed_at: None,
+            version: 1,
+            lifecycle_state: LifecycleState::Open,
+        }
+    }
+
+    #[tokio::test]
+    async fn kg_sal_verify_link_invalidate_query_timeline_transcripts_and_entities() {
+        let (_dir, path, store) = temp_store();
+        let admin = CallerContext::for_admin("ai:admin");
+        let alice = CallerContext::for_agent("ai:alice");
+        let bob = CallerContext::for_agent("ai:bob");
+
+        let a_id = uuid::Uuid::new_v4().to_string();
+        let b_id = uuid::Uuid::new_v4().to_string();
+        let refl_id = uuid::Uuid::new_v4().to_string();
+        store
+            .store(
+                &alice,
+                &make_mem(
+                    &a_id,
+                    "kg-ns",
+                    "node-a",
+                    "ai:alice",
+                    MemoryKind::Observation,
+                ),
+            )
+            .await
+            .expect("store a");
+        store
+            .store(
+                &alice,
+                &make_mem(
+                    &b_id,
+                    "kg-ns",
+                    "node-b",
+                    "ai:alice",
+                    MemoryKind::Observation,
+                ),
+            )
+            .await
+            .expect("store b");
+        store
+            .store(
+                &alice,
+                &make_mem(
+                    &refl_id,
+                    "kg-ns",
+                    "refl-1",
+                    "ai:alice",
+                    MemoryKind::Reflection,
+                ),
+            )
+            .await
+            .expect("store refl");
+
+        // Unsigned link + reflects_on link + signed link
+        let now = chrono::Utc::now().to_rfc3339();
+        let unsigned_link = MemoryLink {
+            source_id: a_id.clone(),
+            target_id: b_id.clone(),
+            relation: MemoryLinkRelation::RelatedTo,
+            created_at: now.clone(),
+            valid_from: Some(now.clone()),
+            valid_until: None,
+            observed_by: None,
+            signature: None,
+            attest_level: None,
+            source_cid: None,
+            target_cid: None,
+        };
+        store.link(&alice, &unsigned_link).await.expect("link a->b");
+
+        let refl_link = MemoryLink {
+            source_id: refl_id.clone(),
+            target_id: a_id.clone(),
+            relation: MemoryLinkRelation::ReflectsOn,
+            created_at: now.clone(),
+            valid_from: None,
+            valid_until: None,
+            observed_by: None,
+            signature: None,
+            attest_level: None,
+            source_cid: None,
+            target_cid: None,
+        };
+        store.link(&alice, &refl_link).await.expect("link refl->a");
+
+        // Signed link: first without enrolled pubkey, then enroll pubkey, then corrupt sig
+        let kp = crate::identity::keypair::generate("ai:alice").expect("kp");
+        let signed_link = MemoryLink {
+            source_id: b_id.clone(),
+            target_id: a_id.clone(),
+            relation: MemoryLinkRelation::Supersedes,
+            created_at: now.clone(),
+            valid_from: Some(now.clone()),
+            valid_until: None,
+            observed_by: Some("ai:alice".to_string()),
+            signature: None,
+            attest_level: None,
+            source_cid: None,
+            target_cid: None,
+        };
+        let attest = store
+            .link_signed(&alice, &signed_link, Some(&kp))
+            .await
+            .expect("link_signed");
+        assert!(!attest.is_empty());
+
+        // verify_link: error paths (missing args, malformed link_id, not found)
+        assert!(matches!(
+            store
+                .verify_link(VerifyFilter {
+                    source_id: None,
+                    target_id: None,
+                    link_id: None,
+                })
+                .await
+                .expect_err("empty filter"),
+            StoreError::InvalidInput { .. }
+        ));
+        assert!(matches!(
+            store
+                .verify_link(VerifyFilter {
+                    source_id: None,
+                    target_id: None,
+                    link_id: Some("bad-triple".to_string()),
+                })
+                .await
+                .expect_err("bad triple"),
+            StoreError::InvalidInput { .. }
+        ));
+        assert!(matches!(
+            store
+                .verify_link(VerifyFilter {
+                    source_id: Some("00000000-0000-0000-0000-000000000000".to_string()),
+                    target_id: None,
+                    link_id: None,
+                })
+                .await
+                .expect_err("not found"),
+            StoreError::NotFound { .. }
+        ));
+
+        // verify_link: (Some(t), Some(r)) via link_id, (Some(t), None), (None, _)
+        let rep_unsigned = store
+            .verify_link(VerifyFilter {
+                source_id: None,
+                target_id: None,
+                link_id: Some(format!("{a_id}|{b_id}|related_to")),
+            })
+            .await
+            .expect("verify unsigned by link_id");
+        assert!(rep_unsigned.verified);
+        assert!(!rep_unsigned.signature_present);
+
+        let rep_by_pair = store
+            .verify_link(VerifyFilter {
+                source_id: Some(a_id.clone()),
+                target_id: Some(b_id.clone()),
+                link_id: None,
+            })
+            .await
+            .expect("verify by source+target");
+        assert!(rep_by_pair.verified);
+
+        let rep_by_src = store
+            .verify_link(VerifyFilter {
+                source_id: Some(a_id.clone()),
+                target_id: None,
+                link_id: None,
+            })
+            .await
+            .expect("verify by source only");
+        assert!(rep_by_src.verified);
+
+        // verify_link on signed link BEFORE key is enrolled -> verified = false + finding
+        let rep_no_key = store
+            .verify_link(VerifyFilter {
+                source_id: None,
+                target_id: None,
+                link_id: Some(format!("{b_id}|{a_id}|supersedes")),
+            })
+            .await
+            .expect("verify signed without enrolled key");
+        assert!(!rep_no_key.verified);
+        assert!(rep_no_key.signature_present);
+        assert!(!rep_no_key.findings.is_empty());
+
+        // Enroll pubkey and re-verify -> verified = true
+        {
+            let conn = db::open(&path).expect("raw conn");
+            db::register_agent(&conn, "ai:alice", "ai:admin", &[]).expect("reg alice");
+            db::bind_agent_pubkey_with_keypair(&conn, "ai:alice", &kp).expect("bind alice");
+        }
+        let rep_ok = store
+            .verify_link(VerifyFilter {
+                source_id: None,
+                target_id: None,
+                link_id: Some(format!("{b_id}|{a_id}|supersedes")),
+            })
+            .await
+            .expect("verify signed with enrolled key");
+        assert!(rep_ok.verified);
+        assert!(rep_ok.signed_at.is_some());
+
+        // Corrupt signature -> verified = false + finding
+        {
+            let conn = db::open(&path).expect("raw conn");
+            conn.execute(
+                "UPDATE memory_links SET signature = ?1 WHERE source_id = ?2 AND target_id = ?3 AND relation = 'supersedes'",
+                rusqlite::params![vec![0u8; 64], &b_id, &a_id],
+            )
+            .expect("corrupt sig");
+        }
+        let rep_bad = store
+            .verify_link(VerifyFilter {
+                source_id: None,
+                target_id: None,
+                link_id: Some(format!("{b_id}|{a_id}|supersedes")),
+            })
+            .await
+            .expect("verify corrupt sig");
+        assert!(!rep_bad.verified);
+        assert!(!rep_bad.findings.is_empty());
+
+        // Lineage, dependents, outbound reflects_on, reflection export (ok + NotFound)
+        let _ = store
+            .lineage_ancestors(&refl_id, 4)
+            .await
+            .expect("ancestors");
+        let _ = store
+            .lineage_descendants(&a_id, 4)
+            .await
+            .expect("descendants");
+        let _ = store
+            .list_dependents_of_invalidated(&a_id)
+            .await
+            .expect("dependents");
+        let outbound = store
+            .list_outbound_reflects_on(&refl_id)
+            .await
+            .expect("outbound reflects_on");
+        assert_eq!(outbound.len(), 1);
+        assert_eq!(outbound[0].target_id, a_id);
+
+        let bundle = store
+            .load_reflection_for_export(&admin, &refl_id)
+            .await
+            .expect("load_reflection_for_export");
+        assert_eq!(bundle.reflection.id, refl_id);
+        assert!(matches!(
+            store
+                .load_reflection_for_export(&admin, "00000000-0000-0000-0000-000000000000")
+                .await
+                .expect_err("missing reflection"),
+            StoreError::NotFound { .. }
+        ));
+
+        // Transcripts: store, link, fetch, replay_transcript_union
+        let tr = store
+            .store_transcript("kg-ns", "transcript payload text")
+            .await
+            .expect("store_transcript");
+        store
+            .link_memory_transcript(&a_id, &tr.id, Some(0), Some(10))
+            .await
+            .expect("link_memory_transcript");
+        let fetched = store
+            .fetch_transcript_content(&tr.id)
+            .await
+            .expect("fetch_transcript_content");
+        assert_eq!(fetched.as_deref(), Some("transcript payload text"));
+        let union = store
+            .replay_transcript_union(&a_id, Some(2))
+            .await
+            .expect("replay_transcript_union");
+        assert_eq!(union.len(), 1);
+
+        // list_links, get_links_for_anchor, latest_link_attest_levels, find_paths
+        let links_ns = store.list_links(Some("kg-ns")).await.expect("list_links");
+        assert!(links_ns.len() >= 2);
+        let anchor_links = store
+            .get_links_for_anchor(&a_id)
+            .await
+            .expect("get_links_for_anchor");
+        assert!(!anchor_links.is_empty());
+        let levels = store
+            .latest_link_attest_levels(&[a_id.as_str(), b_id.as_str()])
+            .await
+            .expect("latest_link_attest_levels");
+        assert!(!levels.is_empty());
+        let paths = store
+            .find_paths(&alice, &a_id, &b_id, Some(3), Some(5))
+            .await
+            .expect("find_paths");
+        assert!(!paths.is_empty());
+
+        // kg_query, kg_timeline, invalidate_link (found & not found)
+        let q_rows = store.kg_query(&a_id, 2, true).await.expect("kg_query");
+        assert!(!q_rows.is_empty());
+        let tl_rows = store
+            .kg_timeline(&a_id, None, None, Some(10))
+            .await
+            .expect("kg_timeline");
+        assert!(!tl_rows.is_empty());
+        let inv_ok = store
+            .invalidate_link(&a_id, &b_id, "related_to", None, Some("ai:alice"))
+            .await
+            .expect("invalidate found");
+        assert!(inv_ok.found);
+        let inv_miss = store
+            .invalidate_link(&a_id, &b_id, "contradicts", None, Some("ai:alice"))
+            .await
+            .expect("invalidate miss");
+        assert!(!inv_miss.found);
+
+        // entity_register & entity_get_by_alias
+        let reg = store
+            .entity_register(
+                &alice,
+                "Alpha Service",
+                "kg-ns",
+                &["alpha-svc".to_string()],
+                &json!({}),
+                Some("ai:alice"),
+            )
+            .await
+            .expect("entity_register");
+        assert_eq!(reg.canonical_name, "Alpha Service");
+        let alias_hit = store
+            .entity_get_by_alias("alpha-svc", Some("kg-ns"))
+            .await
+            .expect("entity_get_by_alias");
+        assert!(alias_hit.is_some());
+
+        // delete_link: non-owner gets Ok(false), owner gets Ok(true)
+        assert!(
+            !store
+                .delete_link(&bob, &a_id, &b_id)
+                .await
+                .expect("bob delete_link refused silently")
+        );
+        assert!(
+            store
+                .delete_link(&alice, &a_id, &b_id)
+                .await
+                .expect("alice delete_link")
+        );
     }
 }

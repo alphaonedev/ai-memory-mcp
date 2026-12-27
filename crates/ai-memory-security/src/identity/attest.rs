@@ -50,9 +50,14 @@ use crate::models::Memory;
 use anyhow::Result;
 
 mod admission;
+mod config_attest;
 mod import;
 mod timestamp;
 mod write_sign;
+
+pub(crate) use config_attest::{
+    resolve_global_strict_attestation_with_config, resolve_require_agent_attestation_with_config,
+};
 
 pub use admission::{
     ATTESTED_WRITE_LEDGER_UNAVAILABLE, ATTESTED_WRITE_REPLAY_CODE, ATTESTED_WRITE_REPLAY_REFUSAL,
@@ -439,21 +444,11 @@ pub fn reset_for_reowned_row(
 }
 
 /// I/O-free parse core for [`require_agent_attestation_for`] (#1985).
-///
-/// Explicit falsy (`0`/`false`, case-insensitive) → permissive on every
-/// surface; explicit truthy (`1`/`true`, case-insensitive) → required on
-/// every surface; unset or any unrecognized value → the surface-scoped
-/// compiled default (HTTP-direct fails CLOSED, MCP/CLI operator-as-actor stay
-/// permissive) so a typo fails closed on the network surface.
 pub(crate) fn resolve_require_agent_attestation(
     value: Option<&str>,
     surface: WriteSurface,
 ) -> bool {
-    match value {
-        Some(v) if v == "0" || v.eq_ignore_ascii_case("false") => false,
-        Some(v) if crate::security_profile::is_truthy(v) => true,
-        _ => matches!(surface, WriteSurface::HttpDirect),
-    }
+    resolve_require_agent_attestation_with_config(value, None, surface)
 }
 
 /// CLI / direct-connection wrapper: resolve the bound key via
@@ -713,6 +708,10 @@ pub struct ImportedLinkClaim<'a> {
     pub signature: Option<&'a [u8]>,
     /// The canonical pre-image the signature must cover.
     pub signable: crate::identity::sign::SignableLink<'a>,
+    /// `#10830` (`S3-P2-4`) — endpoint CID mirrors committed in `SignableLinkV2`.
+    pub source_cid: Option<&'a str>,
+    /// `#10830` (`S3-P2-4`) — endpoint CID mirrors committed in `SignableLinkV2`.
+    pub target_cid: Option<&'a str>,
 }
 
 impl<'a> ImportedLinkClaim<'a> {
@@ -732,6 +731,8 @@ impl<'a> ImportedLinkClaim<'a> {
                 valid_from: link.valid_from.as_deref(),
                 valid_until: link.valid_until.as_deref(),
             },
+            source_cid: link.source_cid.as_deref(),
+            target_cid: link.target_cid.as_deref(),
         }
     }
 }
@@ -841,7 +842,14 @@ pub fn reconcile_imported_link_claim_with(
     if let Some(signature) = signature
         && let Some(dest) = link.signable.observed_by.and_then(lookup)
     {
-        if crate::identity::verify::verify(&dest.key, &link.signable, signature).is_err() {
+        let signable_v2 = crate::identity::sign::SignableLinkV2 {
+            v1: link.signable.clone(),
+            source_cid: link.source_cid,
+            target_cid: link.target_cid,
+        };
+        if crate::identity::verify::verify_link_v2_or_v1(&dest.key, &signable_v2, signature)
+            .is_err()
+        {
             return LinkAttestDisposition::Forged;
         }
         verified = Some(dest.custody);

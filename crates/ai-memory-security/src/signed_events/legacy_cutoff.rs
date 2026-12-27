@@ -563,6 +563,7 @@ mod tests {
             sequence,
             cause_hash: None,
             key_id: None,
+            suite_id: 0,
         }
     }
 

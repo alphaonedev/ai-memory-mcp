@@ -11,6 +11,7 @@
 //! file, refusing symlinks at the final name and reporting `NotDurable` when
 //! the directory fsync fails without printing a success line.
 
+#![allow(clippy::expect_fun_call)]
 use super::*;
 use crate::storage::snapshot_file::{NotDurable, SYMLINK_REFUSAL_TAIL, seam, symlink_refusal};
 use std::path::{Path, PathBuf};

@@ -468,3 +468,163 @@ fn catchup_sal_and_sqlite_error_branches_and_unreachable_peer() {
         });
     });
 }
+
+async fn spawn_multi_page_peer(bodies: Vec<String>) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    tokio::spawn(async move {
+        for body in bodies {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.flush().await;
+        }
+    });
+    addr
+}
+
+#[test]
+fn catchup_fanout_empty_multipeer_and_multipage_drain() {
+    let full_name = "receive_sal_cov_10832::catchup_fanout_empty_multipeer_and_multipage_drain";
+    let scope_multi = r#"{"peer-fanout-a":{"allowed_namespaces":["cov"]},"peer-fanout-b":{"allowed_namespaces":["cov"]}}"#;
+    if run_in_child(
+        full_name,
+        &[
+            (PEER_ATTESTATION_ENV, scope_multi),
+            (REQUIRE_PUSH_NAMESPACE_SCOPE_ENV, "1"),
+        ],
+    ) {
+        return;
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+
+    with_sink_tracing(|| {
+        rt.block_on(async {
+            let scratch_base = std::env::var_os("TMPDIR")
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(std::env::temp_dir);
+            let dir = tempfile::tempdir_in(scratch_base).expect("tempdir");
+            let db = build_db(&dir, "fanout-db.db");
+
+            // 1. Empty peers list short-circuits immediately.
+            let empty_cfg = FederationConfig {
+                policy: QuorumPolicy::new(2, 1, Duration::from_secs(5), Duration::from_secs(30))
+                    .expect("quorum policy"),
+                peers: Vec::new(),
+                client: test_client(),
+                sender_agent_id: "ai:local-fanout".to_string(),
+                api_key: None,
+                signing_key: None,
+                dlq_sink: None,
+            };
+            let empty_outcomes = catchup_pass_for_tests(&empty_cfg, &db).await;
+            assert_eq!(empty_outcomes, Vec::new());
+
+            // 2. Concurrent multi-peer fanout + multi-page drain:
+            //    - peer A uses the sequence walk (2 full advancing pages then an empty page),
+            //      covering multi-page merge + `advanced_seq`.
+            //    - peer B uses the timestamp walk (2-row full page with distinct timestamps so
+            //      the tie-safe cursor advances, then a short page), covering `advanced_to`.
+            let ts_early = (chrono::Utc::now() - chrono::Duration::seconds(30)).to_rfc3339();
+            let ts_mid = (chrono::Utc::now() - chrono::Duration::seconds(20)).to_rfc3339();
+            let ts_late = (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
+            let seq_first = serde_json::json!({
+                "limit": 1,
+                "after_seq": 0,
+                "next_seq": 1,
+                "seq_epoch": "fanoutEpoch1",
+                "memories": [valid_mem("fanout-a-first", &ts_early, 1)],
+                "next_since": ts_early,
+            })
+            .to_string();
+            let seq_second = serde_json::json!({
+                "limit": 1,
+                "after_seq": 1,
+                "next_seq": 2,
+                "seq_epoch": "fanoutEpoch1",
+                "memories": [valid_mem("fanout-a-second", &ts_mid, 1)],
+                "next_since": ts_mid,
+            })
+            .to_string();
+            let seq_done = serde_json::json!({
+                "limit": 1,
+                "after_seq": 2,
+                "next_seq": 2,
+                "seq_epoch": "fanoutEpoch1",
+                "memories": [],
+                "next_since": ts_mid,
+            })
+            .to_string();
+            let ts_initial = serde_json::json!({
+                "limit": 2,
+                "memories": [
+                    valid_mem("fanout-b-first", &ts_early, 1),
+                    valid_mem("fanout-b-second", &ts_mid, 1),
+                ],
+                "next_since": ts_mid,
+            })
+            .to_string();
+            let ts_tail = serde_json::json!({
+                "limit": 2,
+                "memories": [valid_mem("fanout-b-third", &ts_late, 1)],
+                "next_since": ts_late,
+            })
+            .to_string();
+
+            let alpha_addr = spawn_multi_page_peer(vec![seq_first, seq_second, seq_done]).await;
+            let beta_addr = spawn_multi_page_peer(vec![ts_initial, ts_tail]).await;
+
+            let multi_cfg = FederationConfig {
+                policy: QuorumPolicy::new(2, 1, Duration::from_secs(5), Duration::from_secs(30))
+                    .expect("quorum policy"),
+                peers: vec![
+                    PeerEndpoint {
+                        id: "peer-fanout-a".to_string(),
+                        sync_push_url: format!("http://{alpha_addr}/api/v1/sync/push"),
+                        outbound_scope: PeerOutboundScope::all_explicit(),
+                    },
+                    PeerEndpoint {
+                        id: "peer-fanout-b".to_string(),
+                        sync_push_url: format!("http://{beta_addr}/api/v1/sync/push"),
+                        outbound_scope: PeerOutboundScope::all_explicit(),
+                    },
+                ],
+                client: test_client(),
+                sender_agent_id: "ai:local-fanout".to_string(),
+                api_key: None,
+                signing_key: None,
+                dlq_sink: None,
+            };
+
+            let outcomes = catchup_pass_for_tests(&multi_cfg, &db).await;
+            let alpha_outcome = outcomes
+                .iter()
+                .find(|(id, _)| id == "peer-fanout-a")
+                .map(|(_, o)| o)
+                .expect("peer-fanout-a outcome");
+            let beta_outcome = outcomes
+                .iter()
+                .find(|(id, _)| id == "peer-fanout-b")
+                .map(|(_, o)| o)
+                .expect("peer-fanout-b outcome");
+            assert_eq!(alpha_outcome.applied, 2);
+            assert_eq!(alpha_outcome.advanced_seq, Some(2));
+            assert_eq!(beta_outcome.applied, 3);
+            assert!(beta_outcome.advanced_to.is_some());
+        });
+    });
+}

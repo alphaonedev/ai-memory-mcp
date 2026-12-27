@@ -198,6 +198,7 @@ impl PostgresStore {
         standard_id: &str,
         parent: Option<&str>,
     ) -> StoreResult<()> {
+        self.gate_record_stop().await?;
         set_namespace_standard_gated(
             self,
             BindGate::Federated(actor_for),

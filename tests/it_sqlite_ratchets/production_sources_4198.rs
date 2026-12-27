@@ -112,10 +112,10 @@ fn every_parent_declared_test_module_in_src_is_test_only_4198() {
     for rel in [
         // #[cfg(test)] + #[path]
         "crates/ai-memory-http/src/tests.rs",
-        "crates/ai-memory-mcp/src/tools/store/tests.rs",
+        "crates/ai-memory-engine/src/tools/store/tests.rs",
         "src/daemon_runtime_shutdown_tests.rs",
-        "crates/ai-memory-mcp/src/tools/d1_4_985_helpers.rs",
-        "crates/ai-memory-mcp/src/tools/routine/freeze_3616.rs",
+        "crates/ai-memory-engine/src/tools/d1_4_985_helpers.rs",
+        "crates/ai-memory-engine/src/tools/routine/freeze_3616.rs",
         // declared inside an inline #[cfg(test)] mod tests
         "src/cli/backup/tests/publish_3550.rs",
         "src/cli/backup/tests/signed_manifest_3199.rs",
@@ -133,7 +133,7 @@ fn every_parent_declared_test_module_in_src_is_test_only_4198() {
     }
     // A production #[path] module is still production (crates/ai-memory-mcp/src/lib.rs loads
     // the tool modules through #[path]).
-    assert!(prod.contains("crates/ai-memory-mcp/src/tools/action.rs"));
+    assert!(prod.contains("crates/ai-memory-engine/src/tools/action.rs"));
 }
 
 /// The module graph on synthetic trees: #[path] under cfg(test), children

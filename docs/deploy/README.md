@@ -112,10 +112,12 @@ floor (the "no-disable" contract). SSOT: `src/security_profile.rs::KNOBS`.
   `AI_MEMORY_ALLOW_LINEAGE_REGRESSION`, `AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL`,
   and `AI_MEMORY_ALLOW_LOOPBACK_WEBHOOKS` **must be non-truthy** (#10830
   `STD5-P1-5` — permissive escape hatches refused under `asi-hard`)
-- plus `[governance].require_operator_pubkey=true` (bridged at the
-  governance boot check).
+- `AI_MEMORY_REQUIRE_API_KEY=1` and `AI_MEMORY_INFERENCE_EGRESS=loopback-only`
+  (non-`allow`: `loopback-only`, `internal-only`, or `deny`) (#10830 `STD5-P2-12`)
+- plus `[governance].require_operator_pubkey=true`, `[verify].require_nonce=true`,
+  and `max_inflight_requests > 0` (bridged at boot).
 
-(That list is all **39** `KNOBS` entries. It has drifted from its own
+(That list is all **41** `KNOBS` entries. It has drifted from its own
 declared SSOT twice: it enumerated only 15 of the then-17 through v1.0.0,
 silently omitting the two permissive-shaped pins above — the ones whose
 violation REFUSES BOOT — and it then sat at 17 after #3033 raised the table

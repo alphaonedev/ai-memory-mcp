@@ -267,6 +267,10 @@ pub struct LineageRecord {
     /// env value). `None` for every non-recovery record (omitted → legacy
     /// byte-compat).
     pub recovery_threshold: Option<u64>,
+    /// #10521 (`PQC-P1-3`) — algorithm-suite tag (`0` = Ed25519-SHA256).
+    /// Cross-checked against the enrolled [`crate::identity::suite::SuiteVerifier`]
+    /// during lineage verification; defaults to `0` for legacy v76..v109 rows.
+    pub suite_id: u64,
 }
 
 impl LineageRecord {
@@ -293,6 +297,7 @@ impl LineageRecord {
             suspected_compromise_from_seq: None,
             guardian_set_id: None,
             recovery_threshold: None,
+            suite_id: crate::identity::suite::SUITE_TAG_ED25519_SHA256,
         }
     }
 
@@ -331,6 +336,7 @@ impl LineageRecord {
             suspected_compromise_from_seq: None,
             guardian_set_id: None,
             recovery_threshold: None,
+            suite_id: crate::identity::suite::SUITE_TAG_ED25519_SHA256,
         })
     }
 
@@ -378,6 +384,7 @@ impl LineageRecord {
             suspected_compromise_from_seq: Some(suspected_compromise_from_seq),
             guardian_set_id: None,
             recovery_threshold: None,
+            suite_id: crate::identity::suite::SUITE_TAG_ED25519_SHA256,
         })
     }
 
@@ -443,6 +450,7 @@ impl LineageRecord {
             suspected_compromise_from_seq,
             guardian_set_id: Some(guardian_set_id),
             recovery_threshold: Some(recovery_threshold),
+            suite_id: crate::identity::suite::SUITE_TAG_ED25519_SHA256,
         })
     }
 
@@ -598,6 +606,14 @@ pub enum LineageError {
         /// The M-of-N threshold in force.
         threshold: usize,
     },
+    /// #10521 (`PQC-P1-3`) — the record declared an unsupported or mismatched
+    /// algorithm suite tag.
+    UnsupportedSuite {
+        /// Epoch of the offending record.
+        epoch: u64,
+        /// Offending suite tag.
+        suite_id: u64,
+    },
 }
 
 impl std::fmt::Display for LineageError {
@@ -656,6 +672,10 @@ impl std::fmt::Display for LineageError {
                 f,
                 "recovery record at epoch {epoch} met only {distinct} of {threshold} distinct \
                  enrolled recovery guardians"
+            ),
+            Self::UnsupportedSuite { epoch, suite_id } => write!(
+                f,
+                "record at epoch {epoch} uses unsupported algorithm suite {suite_id}"
             ),
         }
     }
@@ -764,6 +784,12 @@ pub fn verify_succession(
     signature: &[u8],
     predecessor: &VerifyingKey,
 ) -> Result<(), LineageError> {
+    if record.suite_id != crate::identity::cbor_array::SUITE_ED25519_SHA256 {
+        return Err(LineageError::UnsupportedSuite {
+            epoch: record.epoch,
+            suite_id: record.suite_id,
+        });
+    }
     let invalid = || LineageError::SignatureInvalid {
         epoch: record.epoch,
     };

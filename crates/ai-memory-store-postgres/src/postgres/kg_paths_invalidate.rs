@@ -299,14 +299,13 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err(CTX_BEGIN_AGE_TX, e))?;
 
-        // #1640 — tolerated LOAD (see load_age_tolerated): a role-level
-        // LOAD refusal must not fail the query on fleets where
-        // shared_preload_libraries provides the library.
-        load_age_tolerated(&mut tx).await?;
-        sqlx::query(SQL_SET_AGE_SEARCH_PATH)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| to_store_err(CTX_SET_SEARCH_PATH, e))?;
+        if !self.age_session_ready {
+            load_age_tolerated(&mut tx).await?;
+            sqlx::query(SQL_SET_AGE_SEARCH_PATH)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err(CTX_SET_SEARCH_PATH, e))?;
+        }
 
         // Step 1: capture the prior `valid_until` so the wire-shape
         // can surface it. We bind the ids + relation through AGE's
@@ -335,7 +334,8 @@ impl PostgresStore {
         let read_params =
             age_params_jsonb(&[("src", source_id), ("dst", target_id), ("rel", relation)]);
         let read_sql = format!(
-            "SELECT prior FROM cypher('memory_graph', $$ {read_cypher} $$, $1) AS (prior agtype)"
+            "SELECT prior FROM cypher('{}', $$ {read_cypher} $$, $1) AS (prior agtype)",
+            self.age_graph_name
         );
         let prior_rows = sqlx::query(&read_sql)
             .bind(Agtype(read_params))
@@ -419,8 +419,9 @@ impl PostgresStore {
             ("now", &age_now),
         ]);
         let write_sql = format!(
-            "SELECT affected FROM cypher('memory_graph', $$ {write_cypher} $$, $1) AS \
-             (affected agtype)"
+            "SELECT affected FROM cypher('{}', $$ {write_cypher} $$, $1) AS \
+             (affected agtype)",
+            self.age_graph_name
         );
         let _ = sqlx::query(&write_sql)
             .bind(Agtype(write_params))

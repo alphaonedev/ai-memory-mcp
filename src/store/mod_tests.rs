@@ -3,6 +3,7 @@
 
 //! Unit tests for the SAL trait defaults, errors, caller context, and DTOs.
 
+#![allow(clippy::needless_pub_self)]
 use super::*;
 use crate::models::{AgentRegistration, Memory, MemoryLink, Tier};
 use async_trait::async_trait;
@@ -173,6 +174,7 @@ impl crate::store::MemoryStoreCognition for MinimalStore {}
 
 impl crate::store::MemoryStoreFederation for MinimalStore {}
 
+impl crate::store::MemoryStoreOffload for MinimalStore {}
 impl MemoryStore for MinimalStore {}
 
 /// Minimal adapter that implements only the required trait methods
@@ -297,6 +299,7 @@ impl crate::store::MemoryStoreCognition for DefaultImplProbeStore {}
 
 impl crate::store::MemoryStoreFederation for DefaultImplProbeStore {}
 
+impl crate::store::MemoryStoreOffload for DefaultImplProbeStore {}
 impl MemoryStore for DefaultImplProbeStore {}
 
 #[test]

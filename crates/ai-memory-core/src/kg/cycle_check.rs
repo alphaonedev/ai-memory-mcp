@@ -8,13 +8,11 @@
 //! logical contradiction (A derived from B which was derived from A) and must
 //! be refused before the edge is persisted.
 //!
-//! [`would_create_reflection_cycle`] performs a bounded backward walk from
+//! [`would_create_reflection_cycle_with`] performs a bounded forward walk from
 //! `target_id` following `reflects_on` edges, returning `true` when `source_id`
 //! is reachable (cycle detected) or `false` otherwise. The walk is bounded by
 //! `max_depth` to prevent runaway traversal in deep reflection graphs;
-//! [`cycle_path`] carries the walk log for the refusal audit row.
-
-use rusqlite::{Connection, params};
+//! `cycle_path` carries the walk log for the refusal audit row.
 
 /// Safety ceiling applied when a caller passes `max_depth = 0` (i.e. no
 /// explicit cap). The policy default for reflection depth lives elsewhere —
@@ -45,66 +43,6 @@ const CYCLE_DEPTH_SAFETY_FACTOR: u32 = 2;
 pub struct CycleCheckResult {
     pub would_cycle: bool,
     pub cycle_path: Vec<String>,
-}
-
-/// Walk `reflects_on` edges **forward** from `target_id`, bounded by
-/// `max_depth` hops.  Returns `true` when `source_id` is reachable from
-/// `target_id` by following existing edges (i.e. adding edge
-/// `source_id → target_id` would close a cycle).
-///
-/// The forward walk direction: a `reflects_on` edge `(source=A, target=B)`
-/// means "A reflects on B".  In graph terms the directed arc goes A → B.
-/// To detect if adding `source → target` creates a cycle we walk forward from
-/// `target` via existing edges and check whether we can reach `source`.  If
-/// yes, the proposed edge would close the loop.
-///
-/// Example: existing edges A→B and B→C.  Proposed: C→A.  Walk forward from A:
-///   hop 1: {B}  hop 2: {C}  — found A is not in the visited set.  But wait,
-///   we walk from `target` (A in the proposed C→A), forward, and check if
-///   we find `source` (C).  Hop 1 from A: B.  Hop 2 from B: C.  C == source!
-///   Cycle detected.
-///
-/// Returns a [`CycleCheckResult`] with `would_cycle = true` and the full path
-/// when a cycle is found, or `would_cycle = false` with an empty path
-/// otherwise.
-///
-/// # Errors
-///
-/// v0.7.0 #1090 (SR-2 #5, MEDIUM): SQL failures during the walk now
-/// propagate as `Err` (fail-CLOSED) to match the #1053 / #1054
-/// policy. Pre-#1090 a transient `SQLITE_BUSY` during the walk was
-/// silently treated as "no cycle, continue" — letting the substrate
-/// land a `reflects_on` edge that closes a cycle when the DB was
-/// briefly stressed. The cycle check is a substrate-level governance
-/// gate; under load it MUST fail-CLOSED so an adversary cannot ride
-/// transient DB pressure to slip a logically-invalid edge past the
-/// gate. Callers wrap the err in a refusal envelope (`db::create_link`
-/// surfaces it directly via `?`).
-///
-/// # Depth-bound (fail-CLOSED on truncation)
-///
-/// v0.7.0 SR — the walk is bounded at
-/// `max_depth * `[`CYCLE_DEPTH_SAFETY_FACTOR`] hops. Pre-fix, reaching
-/// the bound with unexplored nodes still in the frontier returned
-/// `would_cycle = false` — a **false negative** that let a cycle which
-/// closes beyond the bound slip past the gate. A legal `reflects_on`
-/// DAG can never have a path longer than `max_depth`, and the safety
-/// factor gives a legitimate deep chain room to resolve fully before
-/// the ceiling, so a still-non-empty frontier at the ceiling means the
-/// existing graph is already over-deep (corrupt) — the walk now fails
-/// CLOSED (`would_cycle = true`) rather than silently allowing the
-/// edge. This trades a possible conservative refusal on an
-/// already-corrupt graph for the elimination of the silent-cycle
-/// false negative, matching the gate's fail-CLOSED posture.
-pub fn would_create_reflection_cycle(
-    conn: &Connection,
-    source_id: &str,
-    target_id: &str,
-    max_depth: u32,
-) -> rusqlite::Result<CycleCheckResult> {
-    would_create_reflection_cycle_with(source_id, target_id, max_depth, &mut |node| {
-        forward_neighbors(conn, node)
-    })
 }
 
 /// #1568 (H1 residual) — derive the walk's hard hop ceiling from the
@@ -212,18 +150,6 @@ pub fn would_create_reflection_cycle_with<E>(
         would_cycle: false,
         cycle_path: vec![],
     })
-}
-
-/// Return the set of nodes reachable from `node` via `reflects_on` edges
-/// (i.e. the "targets" in rows where `source_id = node` and
-/// `relation = 'reflects_on'`).
-fn forward_neighbors(conn: &Connection, node: &str) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT target_id FROM memory_links \
-         WHERE source_id = ?1 AND relation = 'reflects_on'",
-    )?;
-    let rows = stmt.query_map(params![node], |row| row.get(0))?;
-    rows.collect()
 }
 
 /// Reconstruct the cycle path given the predecessor map.

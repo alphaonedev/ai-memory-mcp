@@ -98,10 +98,10 @@ pub fn inbound_checkpoint_kind_authorized(
     if checkpoint_kind_is_reserved(claimed_kind, claimed_namespace) {
         return false;
     }
-    if let Some((stored_kind, stored_namespace)) = stored {
-        if checkpoint_kind_is_reserved(stored_kind, stored_namespace) {
-            return false;
-        }
+    if let Some((stored_kind, stored_namespace)) = stored
+        && checkpoint_kind_is_reserved(stored_kind, stored_namespace)
+    {
+        return false;
     }
     true
 }

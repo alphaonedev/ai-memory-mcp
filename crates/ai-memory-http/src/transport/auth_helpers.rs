@@ -10,41 +10,12 @@ use axum::{
 use serde_json::json;
 use std::net::{IpAddr, SocketAddr};
 
-/// Constant-time byte-slice equality. Doesn't short-circuit on the
-/// first mismatched byte, preventing timing-oracle leaks of secret
-/// material. Used for API-key comparison (#301 hardening item 3).
-///
-/// v0.7.0 #1060 (Agent-2 #7) — the length-mismatch early-return at
-/// the top of this function leaks `len(a) == len(b)` via timing,
-/// which an attacker timing many requests with varying-length
-/// `X-API-Key` headers can use to learn the configured key's exact
-/// byte length, reducing the brute-force search space.
-///
-/// We close the leak by running the constant-time compare over
-/// `max(a.len(), b.len())` bytes regardless of length match.
-/// The shorter side is XORed against zero (effectively
-/// `b[i] ^ 0 != 0` whenever `b[i] != 0`), and a separate
-/// `len_mismatch` flag is OR'd into the diff accumulator so the
-/// final `diff == 0` test fires only when both the lengths match
-/// AND every byte matches. The runtime is dominated by the longer
-/// of the two slices, so an attacker can't distinguish "length
-/// mismatch" from "byte mismatch on the same length" via timing.
+/// Constant-time byte-slice equality for API keys and secrets (`#10830`
+/// `SEC-P2-2`), backed by per-process random-keyed HMAC-SHA256 +
+/// `subtle::ConstantTimeEq` in `ai_memory_security::constant_time_secret_eq`.
 #[inline]
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    let len_a = a.len();
-    let len_b = b.len();
-    let max_len = len_a.max(len_b);
-    let mut diff: u8 = 0;
-    // OR a length-mismatch flag into the diff so a final-byte XOR
-    // can't accidentally produce diff=0 when the lengths differ.
-    // Cast is safe: `(len_a ^ len_b) != 0` collapses to a bool.
-    diff |= u8::from(len_a != len_b);
-    for i in 0..max_len {
-        let x = a.get(i).copied().unwrap_or(0);
-        let y = b.get(i).copied().unwrap_or(0);
-        diff |= x ^ y;
-    }
-    diff == 0
+    ai_memory_security::constant_time_secret_eq(a, b)
 }
 
 /// #9354 — a configured shared key, non-empty after `str::trim` by

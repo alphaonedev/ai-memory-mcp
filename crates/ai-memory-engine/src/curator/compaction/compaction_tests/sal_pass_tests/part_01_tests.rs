@@ -710,6 +710,7 @@ async fn compaction_helpers_and_fault_paths() {
         }
     }
     impl crate::store::MemoryStoreFederation for FaultyStore {}
+    impl crate::store::MemoryStoreOffload for FaultyStore {}
     impl MemoryStore for FaultyStore {}
 
     struct FailingSummarizeLlm;

@@ -365,6 +365,7 @@ async fn default_apply_remote_deletion_true_on_ok_false_on_notfound() {
 
     impl crate::store::MemoryStoreFederation for NotFoundDeleter {}
 
+    impl crate::store::MemoryStoreOffload for NotFoundDeleter {}
     impl MemoryStore for NotFoundDeleter {}
     let n = NotFoundDeleter;
     let still = n

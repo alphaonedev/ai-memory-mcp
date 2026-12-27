@@ -72,6 +72,7 @@ fn fixture(agent: &str, event_type: &str) -> SignedEvent {
         sequence: 0,
         cause_hash: None,
         key_id: None,
+        suite_id: 0,
     }
 }
 
@@ -134,6 +135,7 @@ fn issue_1930_length_prefix_defeats_separator_collision() {
         sequence: 1,
         cause_hash: None,
         key_id: None,
+        suite_id: 0,
     };
     // Old encoding: `..payload.. 0x1F(sep) ..sig..`.
     //   A: payload=[0xAA,0x1F], sig=[0xBB] -> AA 1F 1F BB
@@ -171,6 +173,7 @@ fn issue_1925_identity_tamper_fails_per_row_signature() {
         sequence: 1,
         cause_hash: None,
         key_id: None,
+        suite_id: 0,
     };
     // Sign the EventRow-tagged identity-bound input, as
     // `append_signed_event` does since #10074.
@@ -215,6 +218,7 @@ fn issue_1925_payload_only_signature_refused_without_cutoff_10074() {
         sequence: 1,
         cause_hash: None,
         key_id: None,
+        suite_id: 0,
     };
     let pay = signing_input_bytes(&ev.payload_hash, None);
     ev.signature = Some(sk.sign(&pay).to_bytes().to_vec());
@@ -617,4 +621,87 @@ fn list_signed_events_with_agent_filter_row_decode_error_propagates() {
     .unwrap();
     let res = list_signed_events(&conn, Some("alice"), 10, 0);
     assert!(res.is_err(), "row decode must fail when event_type is NULL");
+}
+
+#[test]
+fn append_key_id_only_schema_and_dirty_chain_summary_cover_all_arms() {
+    // 1. Pre-v108 schema: `key_id` column present, `suite_id` absent -> exercises
+    //    the `else if has_key_id` INSERT arm in `append_signed_event_no_tx`.
+    let conn = fresh_db();
+    conn.execute_batch("ALTER TABLE signed_events ADD COLUMN key_id TEXT;")
+        .expect("add key_id column");
+    let ev = fixture("alice", "memory_link.created");
+    append_signed_event(&conn, &ev).expect("append on key_id-only schema");
+    let listed = list_signed_events(&conn, Some("alice"), 10, 0).expect("list key_id-only");
+    assert!(listed.iter().any(|row| row.id == ev.id));
+
+    // 2. Full schema (`key_id` + `suite_id`) + `list_signed_events(None, ...)`.
+    conn.execute_batch("ALTER TABLE signed_events ADD COLUMN suite_id INTEGER NOT NULL DEFAULT 0;")
+        .expect("add suite_id column");
+    let next_ev = fixture("bob", "memory_link.created");
+    append_signed_event(&conn, &next_ev).expect("append on full schema");
+    let all_listed = list_signed_events(&conn, None, 10, 0).expect("list all");
+    assert!(all_listed.iter().any(|row| row.id == next_ev.id));
+
+    // 3. `ReAnchorOutcome::reason_tag` across all non-Anchored arms.
+    assert_eq!(
+        ReAnchorOutcome::SkippedNoCustody.reason_tag(),
+        Some("witness_custody_absent")
+    );
+    assert_eq!(
+        ReAnchorOutcome::SkippedEmptyChain.reason_tag(),
+        Some("empty_chain")
+    );
+    assert_eq!(
+        ReAnchorOutcome::KeyUnloadable("bad".to_string()).reason_tag(),
+        Some("witness_key_unloadable")
+    );
+    assert_eq!(
+        ReAnchorOutcome::RefusedChainDirty("dirty".to_string()).reason_tag(),
+        Some("chain_verification_failed")
+    );
+
+    // 4. `dirty_chain_summary` across every dirty verdict arm + empty fallback.
+    let base_report = verify_audit_trail(&conn, None, None).expect("base report");
+    let fallback_summary = dirty_chain_summary(&base_report);
+    assert!(fallback_summary.contains("audit trail dirty"));
+
+    let mut dirty_no_break = base_report.clone();
+    dirty_no_break.chain_intact = false;
+    dirty_no_break.first_break_sequence = None;
+    dirty_no_break.sequence_gaps = vec![(2, 3)];
+    dirty_no_break.signature_failures = vec![4];
+    dirty_no_break.revisions_chain.chain_intact = false;
+    dirty_no_break.truncation = TruncationCheck::Detected {
+        anchored_head: 5,
+        db_head: 2,
+    };
+    dirty_no_break.witness = WitnessCheck::Missing;
+    dirty_no_break.cause_binding = CauseBinding::Detected {
+        rows_without_cause: 1,
+    };
+    dirty_no_break.role_separation = RoleSeparationCheck::Missing;
+    dirty_no_break.lineage = crate::identity::lineage::LineageCheck::Missing;
+    dirty_no_break.rollback = RollbackCheck::Missing;
+    dirty_no_break.head_hash = HeadHashCheck::Mismatch {
+        chain: CHAIN_SIGNED_EVENTS.to_string(),
+        detail: "mismatch".to_string(),
+    };
+    let full_summary = dirty_chain_summary(&dirty_no_break);
+    assert!(full_summary.contains("hash-chain break"));
+    assert!(full_summary.contains("sequence gaps"));
+    assert!(full_summary.contains("signature failures"));
+    assert!(full_summary.contains("memory_revisions chain dirty"));
+    assert!(full_summary.contains("tail truncation"));
+    assert!(full_summary.contains("witness anchor"));
+    assert!(full_summary.contains("cause binding"));
+    assert!(full_summary.contains("role separation"));
+    assert!(full_summary.contains("identity lineage"));
+    assert!(full_summary.contains("rollback evidence"));
+    assert!(full_summary.contains("head-hash anchor"));
+
+    let mut dirty_with_break = base_report;
+    dirty_with_break.chain_intact = false;
+    dirty_with_break.first_break_sequence = Some(2);
+    assert!(dirty_chain_summary(&dirty_with_break).contains("hash-chain break at sequence 2"));
 }

@@ -659,34 +659,28 @@ fn disk_free_gib_at_root() -> Option<u64> {
     disk_free_gib_at_path(std::path::Path::new("/"))
 }
 
-/// Probe free disk space at `path` in GiB. Pulled out as a function
-/// so tests can exercise the conversion logic against a known path
-/// without depending on the root filesystem layout.
+/// Probe free disk space at `path` in GiB.
 #[cfg(unix)]
 fn disk_free_gib_at_path(path: &std::path::Path) -> Option<u64> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
     let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
-    // SAFETY: `statvfs` reads through the C-string pointer and
-    // writes to the libc::statvfs struct passed by mutable reference.
-    // The struct is zeroed first; the pointer outlives the call.
+    // SAFETY: `statvfs` writes to `buf` through a valid NUL-terminated C string.
     let mut buf: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: `c_path.as_ptr()` is a valid NUL-terminated C string
-    // for the duration of the call; `&mut buf` is a valid mutable
-    // reference. The call writes to `buf` and returns 0 on success.
-    let rc = unsafe { libc::statvfs(c_path.as_ptr(), &raw mut buf) };
-    if rc != 0 {
+    // SAFETY: `c_path` outlives the call and `&raw mut buf` is writable.
+    if unsafe { libc::statvfs(c_path.as_ptr(), &raw mut buf) } != 0 {
         return None;
     }
-    // Free blocks for unprivileged users × fragment size = free bytes.
-    let free_bytes = u64::from(buf.f_bavail).saturating_mul(u64::from(buf.f_frsize));
-    Some(free_bytes / (1024 * 1024 * 1024))
+    // Darwin `f_bavail` is `u32` and `f_frsize` is `usize`; 64-bit Linux uses `u64`.
+    #[allow(clippy::useless_conversion)]
+    let bavail = u64::from(buf.f_bavail);
+    #[allow(clippy::useless_conversion)]
+    let frsize = u64::try_from(buf.f_frsize).unwrap_or(u64::MAX);
+    Some(bavail.saturating_mul(frsize) / (1024 * 1024 * 1024))
 }
 
-/// Windows / wasm / other-target stub. The seed rule R004 is a
-/// no-op on these targets (the `cargo` refusal is a unix-host
-/// concern; CI on Windows has its own disk discipline).
+/// Windows / wasm stub.
 #[cfg(not(unix))]
 fn disk_free_gib_at_path(_path: &std::path::Path) -> Option<u64> {
     None

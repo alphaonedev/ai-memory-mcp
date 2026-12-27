@@ -234,15 +234,8 @@ pub fn gate_live_sqlite_write(
     })
 }
 
-/// v1.0.0 #2555 — the typed refusal for a POISONED `schema_version` ledger: a
-/// stamp ABOVE [`crate::storage::migrations::MAX_SCHEMA_VERSION`], the absolute
-/// ceiling no real migration ladder can reach.
-///
-/// Deliberately a SEPARATE type from [`SchemaAheadOfBinary`] (the plausible
-/// newer-schema downgrade the #2445 guard handles) for the same reason
-/// [`SchemaStampZeroed`] is: the two failures need DIFFERENT operator actions.
-/// `impl SchemaVersionPoisoned` and its renderer now live in
-/// `ai_memory_sal::sal_schema` (`#10749` Wave 3).
+// v1.0.0 #2555 — `SchemaVersionPoisoned` and its renderer live in
+// `ai_memory_sal::sal_schema` (`#10749` Wave 3).
 
 /// v1.0.0 #2555 — recover the poisoned-ledger verdict from an `anyhow` chain,
 /// the [`schema_ahead_of`] / [`schema_stamp_zeroed`] twin, so `boot` / `doctor`

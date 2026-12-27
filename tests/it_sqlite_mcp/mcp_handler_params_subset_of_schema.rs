@@ -25,7 +25,7 @@
 //!
 //! ## What this test does
 //!
-//! It parses the handler sources under `crates/ai-memory-mcp/src/tools/` for every literal
+//! It parses the handler sources under `crates/ai-memory-engine/src/tools/` for every literal
 //! and `param_names::`-const key read out of a `params` / `arguments`
 //! JSON bag, resolves the const names against the `param_names` SSOT, and
 //! asserts that set is a SUBSET of the properties declared by the tools
@@ -72,7 +72,7 @@ const ALLOWED_READS: &[(&str, &str, &str)] = &[
     // Unit-scoped on purpose: a global `"id"` exception would hide the
     // exact undeclared-id class #3171 exists to catch. The original
     // speculative `"*"` entries (`governance`/`scope`/`name`) were never
-    // undeclared reads under `crates/ai-memory-mcp/src/tools/` — nested metadata keys
+    // undeclared reads under `crates/ai-memory-engine/src/tools/` — nested metadata keys
     // don't match the `params["k"]` receiver, and `name` lives in the
     // dispatcher (`crates/ai-memory-mcp/src/lib.rs`), which this test does not scan.
     (
@@ -338,7 +338,7 @@ fn handler_param_reads_are_declared_in_the_tool_schema_3171() {
         props.len()
     );
 
-    let tools_root = pathpin::pin_rs_root(manifest.join("crates/ai-memory-mcp/src/tools"), 10);
+    let tools_root = pathpin::pin_rs_root(manifest.join("crates/ai-memory-engine/src/tools"), 10);
     let allowed_star: BTreeSet<&str> = ALLOWED_READS
         .iter()
         .filter(|(unit, _, _)| *unit == "*")
@@ -377,17 +377,18 @@ fn handler_param_reads_are_declared_in_the_tool_schema_3171() {
     // #3171 Fable MED (5) — dispatcher-owned handlers and parameter readers
     // (previously in monolithic mod.rs) span the extracted core MCP modules.
     let mcp_dir = pathpin::pin_dir(manifest.join("crates/ai-memory-mcp/src"));
+    let engine_dir = pathpin::pin_dir(manifest.join("crates/ai-memory-engine/src"));
     let mut dispatcher_src = String::new();
-    for file_name in [
-        "dispatch_wrappers.rs",
-        "dispatch.rs",
-        "server.rs",
-        "protocol.rs",
-        "audit_bridge.rs",
-        "governance_gates.rs",
-        "lib.rs",
+    for (dir, file_name) in [
+        (&mcp_dir, "dispatch_wrappers.rs"),
+        (&mcp_dir, "dispatch.rs"),
+        (&mcp_dir, "server.rs"),
+        (&mcp_dir, "protocol.rs"),
+        (&engine_dir, "audit_bridge.rs"),
+        (&engine_dir, "governance_gates.rs"),
+        (&mcp_dir, "lib.rs"),
     ] {
-        let pinned = pathpin::pin_file(mcp_dir.join(file_name));
+        let pinned = pathpin::pin_file(dir.join(file_name));
         let text = std::fs::read_to_string(&pinned)
             .unwrap_or_else(|e| panic!("mcp/{file_name} readable: {e}"));
         dispatcher_src.push_str(&text);

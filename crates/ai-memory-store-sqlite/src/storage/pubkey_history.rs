@@ -614,15 +614,19 @@ pub fn bind_agent_pubkey_with_keypair(
 
 pub use crate::store::sal_types::{AgentPubkeyVersion, AttestationPubkeyAt};
 
+const PRAGMA_PUBKEY_HISTORY_COLS: &str = "PRAGMA table_info(agent_pubkey_history)";
+const COL_REVOKED_AT: &str = "revoked_at";
+const COL_COMPROMISED_FROM: &str = "compromised_from";
+
 fn has_revocation_columns(conn: &Connection) -> Result<bool> {
     let mut stmt = conn
-        .prepare("PRAGMA table_info(agent_pubkey_history)")
+        .prepare(PRAGMA_PUBKEY_HISTORY_COLS)
         .context("inspecting agent_pubkey_history columns")?;
     let cols: Vec<String> = stmt
         .query_map([], |r| r.get::<_, String>(1))?
         .collect::<rusqlite::Result<Vec<_>>>()
         .context("reading agent_pubkey_history columns")?;
-    Ok(cols.iter().any(|c| c == "revoked_at") && cols.iter().any(|c| c == "compromised_from"))
+    Ok(cols.iter().any(|c| c == COL_REVOKED_AT) && cols.iter().any(|c| c == COL_COMPROMISED_FROM))
 }
 
 /// NHI-P0-2 (#10830) — idempotently ensure `revoked_at` and `compromised_from`
@@ -632,17 +636,17 @@ fn has_revocation_columns(conn: &Connection) -> Result<bool> {
 /// # Errors
 /// Propagates SQLite `ALTER TABLE` failures.
 pub fn ensure_pubkey_history_revocation_columns(conn: &Connection) -> Result<()> {
-    let mut stmt = conn.prepare("PRAGMA table_info(agent_pubkey_history)")?;
+    let mut stmt = conn.prepare(PRAGMA_PUBKEY_HISTORY_COLS)?;
     let cols: Vec<String> = stmt
         .query_map([], |r| r.get::<_, String>(1))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    if !cols.iter().any(|c| c == "revoked_at") {
+    if !cols.iter().any(|c| c == COL_REVOKED_AT) {
         conn.execute(
             "ALTER TABLE agent_pubkey_history ADD COLUMN revoked_at TEXT",
             [],
         )?;
     }
-    if !cols.iter().any(|c| c == "compromised_from") {
+    if !cols.iter().any(|c| c == COL_COMPROMISED_FROM) {
         conn.execute(
             "ALTER TABLE agent_pubkey_history ADD COLUMN compromised_from TEXT",
             [],
@@ -716,6 +720,17 @@ fn lineage_revoked_keys_sqlite(conn: &Connection, agent_id: &str) -> Result<Vec<
     Ok(out)
 }
 
+fn has_suite_id_column(conn: &Connection) -> Result<bool> {
+    let mut stmt = conn
+        .prepare(PRAGMA_PUBKEY_HISTORY_COLS)
+        .context("inspecting agent_pubkey_history suite_id column")?;
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .context("reading agent_pubkey_history columns")?;
+    Ok(cols.iter().any(|c| c == "suite_id"))
+}
+
 fn map_agent_pubkey_version(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentPubkeyVersion> {
     Ok(AgentPubkeyVersion {
         agent_id: row.get(0)?,
@@ -727,6 +742,7 @@ fn map_agent_pubkey_version(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentPu
         superseded_at: row.get(6)?,
         revoked_at: None,
         compromised_from: None,
+        suite_id: 0,
     })
 }
 
@@ -743,6 +759,7 @@ fn map_agent_pubkey_version_with_rev(
         superseded_at: row.get(6)?,
         revoked_at: row.get(7)?,
         compromised_from: row.get(8)?,
+        suite_id: row.get(9)?,
     })
 }
 
@@ -752,7 +769,12 @@ const SQL_SELECT_AGENT_PUBKEY_HISTORY: &str =
 
 const SQL_SELECT_AGENT_PUBKEY_HISTORY_WITH_REV: &str =
     "SELECT agent_id, version, pubkey_b64, bind_authority, proof_nonce, bound_at, superseded_at,
-            revoked_at, compromised_from
+            revoked_at, compromised_from, 0
+     FROM agent_pubkey_history WHERE agent_id = ?1 ORDER BY version";
+
+const SQL_SELECT_AGENT_PUBKEY_HISTORY_WITH_REV_AND_SUITE: &str =
+    "SELECT agent_id, version, pubkey_b64, bind_authority, proof_nonce, bound_at, superseded_at,
+            revoked_at, compromised_from, suite_id
      FROM agent_pubkey_history WHERE agent_id = ?1 ORDER BY version";
 
 /// #10231 — insert the single version-1 backfill row into `agent_pubkey_history`
@@ -891,9 +913,15 @@ fn append_agent_pubkey_version(
 /// (the #3145 lesson on [`agent_pubkey`]).
 pub fn agent_pubkey_versions(conn: &Connection, agent_id: &str) -> Result<Vec<AgentPubkeyVersion>> {
     let with_rev = has_revocation_columns(conn)?;
+    let with_suite = has_suite_id_column(conn)?;
     let mut out = Vec::new();
     if with_rev {
-        let mut stmt = conn.prepare(SQL_SELECT_AGENT_PUBKEY_HISTORY_WITH_REV)?;
+        let sql = if with_suite {
+            SQL_SELECT_AGENT_PUBKEY_HISTORY_WITH_REV_AND_SUITE
+        } else {
+            SQL_SELECT_AGENT_PUBKEY_HISTORY_WITH_REV
+        };
+        let mut stmt = conn.prepare(sql)?;
         let rows = stmt.query_map(params![agent_id], map_agent_pubkey_version_with_rev)?;
         for r in rows {
             out.push(r.with_context(|| format!("reading pubkey history for {agent_id}"))?);
@@ -1011,26 +1039,44 @@ pub fn agent_pubkey_for_attestation_at(
 ) -> Result<AttestationPubkeyAt> {
     let title = crate::models::agent_registration_title(agent_id);
     let with_rev = has_revocation_columns(conn)?;
-    let sql = if with_rev {
-        "SELECT history.agent_id, history.version, history.pubkey_b64,
-                history.bind_authority, history.proof_nonce,
-                history.bound_at, history.superseded_at,
-                history.revoked_at, history.compromised_from,
-                (SELECT json_extract(metadata, '$.agent_pubkey')
-                 FROM memories WHERE namespace = ?2 AND title = ?3 LIMIT 1)
-         FROM (SELECT 1) AS snapshot
-         LEFT JOIN agent_pubkey_history AS history ON history.agent_id = ?1
-         ORDER BY history.version"
-    } else {
-        "SELECT history.agent_id, history.version, history.pubkey_b64,
-                history.bind_authority, history.proof_nonce,
-                history.bound_at, history.superseded_at,
-                NULL, NULL,
-                (SELECT json_extract(metadata, '$.agent_pubkey')
-                 FROM memories WHERE namespace = ?2 AND title = ?3 LIMIT 1)
-         FROM (SELECT 1) AS snapshot
-         LEFT JOIN agent_pubkey_history AS history ON history.agent_id = ?1
-         ORDER BY history.version"
+    let with_suite = has_suite_id_column(conn)?;
+    let sql = match (with_rev, with_suite) {
+        (true, true) => {
+            "SELECT history.agent_id, history.version, history.pubkey_b64,
+                    history.bind_authority, history.proof_nonce,
+                    history.bound_at, history.superseded_at,
+                    history.revoked_at, history.compromised_from,
+                    (SELECT json_extract(metadata, '$.agent_pubkey')
+                     FROM memories WHERE namespace = ?2 AND title = ?3 LIMIT 1),
+                    COALESCE(history.suite_id, 0)
+             FROM (SELECT 1) AS snapshot
+             LEFT JOIN agent_pubkey_history AS history ON history.agent_id = ?1
+             ORDER BY history.version"
+        }
+        (true, false) => {
+            "SELECT history.agent_id, history.version, history.pubkey_b64,
+                    history.bind_authority, history.proof_nonce,
+                    history.bound_at, history.superseded_at,
+                    history.revoked_at, history.compromised_from,
+                    (SELECT json_extract(metadata, '$.agent_pubkey')
+                     FROM memories WHERE namespace = ?2 AND title = ?3 LIMIT 1),
+                    0
+             FROM (SELECT 1) AS snapshot
+             LEFT JOIN agent_pubkey_history AS history ON history.agent_id = ?1
+             ORDER BY history.version"
+        }
+        (false, _) => {
+            "SELECT history.agent_id, history.version, history.pubkey_b64,
+                    history.bind_authority, history.proof_nonce,
+                    history.bound_at, history.superseded_at,
+                    NULL, NULL,
+                    (SELECT json_extract(metadata, '$.agent_pubkey')
+                     FROM memories WHERE namespace = ?2 AND title = ?3 LIMIT 1),
+                    0
+             FROM (SELECT 1) AS snapshot
+             LEFT JOIN agent_pubkey_history AS history ON history.agent_id = ?1
+             ORDER BY history.version"
+        }
     };
     let mut statement = conn.prepare(sql)?;
     let rows = statement.query_map(params![agent_id, AGENTS_NAMESPACE, title], |row| {
@@ -1046,6 +1092,7 @@ pub fn agent_pubkey_for_attestation_at(
                 superseded_at: row.get(6)?,
                 revoked_at: row.get(7)?,
                 compromised_from: row.get(8)?,
+                suite_id: row.get(10)?,
             }),
             None => None,
         };

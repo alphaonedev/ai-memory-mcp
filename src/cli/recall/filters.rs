@@ -107,6 +107,6 @@ pub(super) fn apply_recall_post_filters(
 
     // v1.0.1 #10741 — drop trailing low-score filler rows below `--min-score`
     // BEFORE recording recall observations or rendering output.
-    let results = apply_min_score_filter(results, args.min_score);
-    results
+
+    apply_min_score_filter(results, args.min_score)
 }

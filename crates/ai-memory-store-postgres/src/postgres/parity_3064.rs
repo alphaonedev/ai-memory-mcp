@@ -378,7 +378,7 @@ impl PostgresStore {
 
         let mut buckets = [0_u64; BUCKET_COUNT];
         let mid = usize::try_from(count / 2).unwrap_or(usize::MAX);
-        let even_count = count % 2 == 0;
+        let even_count = count.is_multiple_of(2);
         let mut lower_mid_value: Option<f64> = None;
         let mut mid_value: Option<f64> = None;
         for (row_idx, (value,)) in values.into_iter().enumerate() {

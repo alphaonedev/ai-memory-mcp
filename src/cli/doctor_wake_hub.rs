@@ -234,6 +234,7 @@ fn read_nofile() -> (u64, u64) {
     // takes no pointer of ours. Same call shape as `wake_hub::startup`.
     let rc = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut rl) };
     if rc == 0 {
+        #[allow(clippy::useless_conversion)]
         (u64::from(rl.rlim_cur), u64::from(rl.rlim_max))
     } else {
         (0, 0)
@@ -260,6 +261,7 @@ fn installed_unit() -> Option<String> {
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
     use crate::config::WakeHubConfig;

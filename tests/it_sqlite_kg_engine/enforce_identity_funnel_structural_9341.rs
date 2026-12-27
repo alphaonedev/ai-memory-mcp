@@ -157,7 +157,7 @@ fn call_args(s: &str, open: usize) -> &str {
 
 /// Every `(route constant, method)` pair the production router registers.
 fn router_pairs() -> BTreeSet<(String, String)> {
-    let lib = read("src/lib.rs");
+    let lib = read("crates/ai-memory-http/src/router.rs");
     let start = lib.find(ROUTER_FN).expect("build_router_with_timeout");
     let body = &lib[start..];
     let end = body.find("\n}\n").map_or(body.len(), |i| i + 1);
@@ -557,6 +557,12 @@ const CLAIM_READ_SITES: &[(&str, &str, ClaimClass, &str)] = &[
         "share_memory",
         ClaimClass::Data,
         "target_agent_id is the share recipient",
+    ),
+    (
+        "crates/ai-memory-http/src/share.rs",
+        "share_memory_via_store",
+        ClaimClass::Data,
+        "target_agent_id is the share recipient (#10830 ARCH-03 PG SAL helper)",
     ),
     (
         "crates/ai-memory-http/src/federation_receive.rs",

@@ -443,18 +443,18 @@ pub(crate) fn decide_pretool_event(
     // signature are a strictly-additive, best-effort side effect that NEVER
     // suppresses the deny. Both are gated on stopper enrollment, so the wire
     // JSON is byte-identical to legacy when no stopper key is enrolled.
-    if let Some(d) = mapped.as_mut() {
-        if d.permission == "deny" {
-            d.stopper_sig = emit_stopper_enforcement(
-                conn,
-                agent_id,
-                kind,
-                &action,
-                rule_id,
-                reason,
-                &evaluated_policy,
-            );
-        }
+    if let Some(d) = mapped.as_mut()
+        && d.permission == "deny"
+    {
+        d.stopper_sig = emit_stopper_enforcement(
+            conn,
+            agent_id,
+            kind,
+            &action,
+            rule_id,
+            reason,
+            &evaluated_policy,
+        );
     }
     Ok(mapped)
 }

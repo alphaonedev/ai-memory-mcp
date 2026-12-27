@@ -251,8 +251,7 @@ fn pub_failure_keeps_priv_claim_report_10310() {
     seam::reset();
     seam::inject_step_errno_at(seam::Step::DirSync, seam::ERRNO_EIO, 1);
     let err = ensure_generate(agent, dir.path(), pub_path.clone())
-        .err()
-        .expect("a .pub name that is a directory fails the generate");
+        .expect_err("a .pub name that is a directory fails the generate");
     seam::reset();
     let priv_path = agent_priv_path(dir.path(), agent);
     let mut report = NotDurableReport::new();
@@ -301,9 +300,8 @@ fn failed_priv_claim_is_an_error_not_not_durable_10333() {
     let outcome = ensure_keypair_reported(agent, dir.path(), false);
     let links = seam::take_link_calls();
     seam::reset();
-    let err = outcome
-        .err()
-        .expect("a failed .priv claim must be an error, never a not-durable success");
+    let err =
+        outcome.expect_err("a failed .priv claim must be an error, never a not-durable success");
     assert_eq!(
         links,
         vec![priv_path.clone()],

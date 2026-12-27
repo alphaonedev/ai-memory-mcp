@@ -3,6 +3,7 @@
 
 //! #10110 — `identity import` refusal tests (extracted to `*_tests.rs` for #8950).
 
+#![allow(clippy::blocks_in_conditions)]
 use super::tests::{fresh_env, run_nodb};
 use super::*;
 

@@ -165,8 +165,8 @@ pub struct RestoreAttestArgs {
     /// Store URL (`postgres://...` or `sqlite:///path`), matching `serve` and
     /// `verify-audit-trail` (`AI_MEMORY_STORE_URL_FILE` > `AI_MEMORY_STORE_URL`
     /// > this flag). Enables running `restore-attest` against a PostgreSQL
-    /// store (unmigrated read-only connect) or an explicit SQLite URL without
-    /// opening a throwaway local SQLite file (#10830 DR-P0-1).
+    /// > store (unmigrated read-only connect) or an explicit SQLite URL without
+    /// > opening a throwaway local SQLite file (#10830 DR-P0-1).
     #[arg(long, value_name = "URL")]
     pub store_url: Option<String>,
     /// Emit a JSON summary instead of the human-readable line.

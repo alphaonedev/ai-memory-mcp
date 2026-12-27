@@ -149,11 +149,12 @@ fn redact_in(value: &mut toml::Value, under_secret_key: bool) {
                 // #6102 — a `db` value is a database PATH or store URL, with
                 // or without `://`: it renders through the db-path funnel,
                 // never verbatim.
-                if !secret && is_db_path_key(key) {
-                    if let toml::Value::String(s) = child {
-                        *s = display_db_value(s);
-                        continue;
-                    }
+                if !secret
+                    && is_db_path_key(key)
+                    && let toml::Value::String(s) = child
+                {
+                    *s = display_db_value(s);
+                    continue;
                 }
                 redact_in(child, secret);
             }

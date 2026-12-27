@@ -295,7 +295,11 @@ pub(super) fn prune_old_snapshots(
             .and_then(|s| s.to_str())
             .unwrap_or_default()
             .to_owned();
-        let signed_at = std::fs::read_to_string(dir.join(manifest_file_name(&id)))
+        let signed_at =
+            ai_memory_security::models::fs_durability::read_regular_nofollow_string_capped(
+                &dir.join(manifest_file_name(&id)),
+                ai_memory_security::models::fs_durability::BACKUP_METADATA_MAX_BYTES,
+            )
             .ok()
             .and_then(|text| manifest::verify(&text, anchor).ok())
             .and_then(|verdict| match verdict {
@@ -437,7 +441,12 @@ pub(super) fn select_latest_signed(
             .and_then(|s| s.to_str())
             .unwrap_or_default()
             .to_owned();
-        let Ok(text) = std::fs::read_to_string(from.join(manifest_file_name(&id))) else {
+        let Ok(text) =
+            ai_memory_security::models::fs_durability::read_regular_nofollow_string_capped(
+                &from.join(manifest_file_name(&id)),
+                ai_memory_security::models::fs_durability::BACKUP_METADATA_MAX_BYTES,
+            )
+        else {
             skipped.push(format!("{name} (no manifest)"));
             continue;
         };

@@ -237,6 +237,7 @@ impl PostgresStore {
                     // v73: v33 backfill predates the cause_hash column.
                     cause_hash: None,
                     key_id: None,
+                    suite_id: 0,
                 };
                 sqlx::query("UPDATE signed_events SET prev_hash = $1, sequence = $2 WHERE id = $3")
                     .bind(prev_hash.to_vec())

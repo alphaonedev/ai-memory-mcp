@@ -58,7 +58,7 @@ pub const MAX_SUPPORTED_SCHEMA: u32 = crate::storage::migrations::current_schema
 /// #72).
 #[must_use]
 pub fn schema_in_supported_range(v: u32) -> bool {
-    v >= MIN_SUPPORTED_SCHEMA && v <= MAX_SUPPORTED_SCHEMA
+    (MIN_SUPPORTED_SCHEMA..=MAX_SUPPORTED_SCHEMA).contains(&v)
 }
 
 /// Default budget — large enough for ~10 toon-compact rows, small enough that

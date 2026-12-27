@@ -993,10 +993,13 @@ async fn via_store_dispatcher_rejects_non_postgres_store() {
     let db_path = sqlite_dir.join(format!("ga2-nonpg-{}.db", uuid::Uuid::new_v4()));
     let sqlite = ai_memory::store::sqlite::SqliteStore::open(&db_path).expect("open sqlite store");
     let store: Arc<dyn MemoryStore> = Arc::new(sqlite);
-    let err = taxonomy_namespaces_via_store(&store, None).await;
+    // `#10830` (`ARCH-05`): `taxonomy_namespaces_via_store` now dispatches
+    // cleanly through the `MemoryStoreIntrospectionKg` SAL trait on every
+    // backend rather than downcasting to `PostgresStore`.
+    let res = taxonomy_namespaces_via_store(&store, None).await;
     assert!(
-        matches!(err, Err(StoreError::BackendUnavailable { .. })),
-        "non-postgres store must be refused by the downcast dispatcher"
+        res.is_ok(),
+        "ARCH-05: SAL taxonomy_namespaces_via_store dispatches cleanly on SqliteStore: {res:?}"
     );
     let _ = std::fs::remove_file(&db_path);
 }

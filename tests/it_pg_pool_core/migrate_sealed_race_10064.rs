@@ -408,6 +408,7 @@ impl ai_memory::store::MemoryStoreCognition for RacingSource {}
 
 impl ai_memory::store::MemoryStoreFederation for RacingSource {}
 
+impl ai_memory::store::MemoryStoreOffload for RacingSource {}
 impl MemoryStore for RacingSource {}
 
 async fn admin_rows(store: &dyn MemoryStore) -> Vec<Memory> {

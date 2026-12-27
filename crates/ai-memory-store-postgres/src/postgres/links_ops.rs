@@ -323,7 +323,15 @@ impl PostgresStore {
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| to_store_err("savepoint age_link_unprojection", e))?;
-            match unproject_link_from_age(&mut tx, source_id, target_id).await {
+            match unproject_link_from_age_for(
+                &mut tx,
+                source_id,
+                target_id,
+                &self.age_graph_name,
+                self.age_session_ready,
+            )
+            .await
+            {
                 Ok(()) => {
                     sqlx::query("RELEASE SAVEPOINT age_link_unprojection")
                         .execute(&mut *tx)
@@ -468,7 +476,7 @@ impl PostgresStore {
         let row_opt = match (target_id.as_deref(), relation_filter.as_deref()) {
             (Some(t), Some(r)) => sqlx::query(
                 "SELECT source_id, target_id, relation, created_at, valid_from, valid_until, \
-                        observed_by, signature, attest_level
+                        observed_by, signature, attest_level, source_cid, target_cid
                  FROM memory_links \
                  WHERE source_id = $1 AND target_id = $2 AND relation = $3 \
                  LIMIT 1",
@@ -481,7 +489,7 @@ impl PostgresStore {
             .map_err(|e| to_store_err(CTX_VERIFY_LINK_SELECT, e))?,
             (Some(t), None) => sqlx::query(
                 "SELECT source_id, target_id, relation, created_at, valid_from, valid_until, \
-                        observed_by, signature, attest_level
+                        observed_by, signature, attest_level, source_cid, target_cid
                  FROM memory_links \
                  WHERE source_id = $1 AND target_id = $2 \
                  ORDER BY created_at ASC LIMIT 1",
@@ -493,7 +501,7 @@ impl PostgresStore {
             .map_err(|e| to_store_err(CTX_VERIFY_LINK_SELECT, e))?,
             (None, _) => sqlx::query(
                 "SELECT source_id, target_id, relation, created_at, valid_from, valid_until, \
-                        observed_by, signature, attest_level
+                        observed_by, signature, attest_level, source_cid, target_cid
                  FROM memory_links \
                  WHERE source_id = $1 \
                  ORDER BY created_at ASC LIMIT 1",
@@ -541,6 +549,8 @@ impl PostgresStore {
         let attest: Option<String> = row
             .try_get(field_names::ATTEST_LEVEL)
             .map_err(|e| to_store_err(READ_ATTEST_LEVEL, e))?;
+        let source_cid: Option<String> = row.try_get(field_names::SOURCE_CID).ok().flatten();
+        let target_cid: Option<String> = row.try_get(field_names::TARGET_CID).ok().flatten();
 
         let attest_level = attest.unwrap_or_else(|| {
             ai_memory_core::models::AttestLevel::Unsigned
@@ -574,18 +584,24 @@ impl PostgresStore {
                 ));
                 false
             } else {
-                let signable = ai_memory_security::identity::sign::SignableLink {
-                    src_id: &src,
-                    dst_id: &tgt,
-                    relation: &rel,
-                    observed_by: obs.as_deref(),
-                    created_at: Some(ca_str.as_str()),
-                    valid_from: vf_str.as_deref(),
-                    valid_until: vu_str.as_deref(),
+                let signable_v2 = ai_memory_security::identity::sign::SignableLinkV2 {
+                    v1: ai_memory_security::identity::sign::SignableLink {
+                        src_id: &src,
+                        dst_id: &tgt,
+                        relation: &rel,
+                        observed_by: obs.as_deref(),
+                        created_at: Some(ca_str.as_str()),
+                        valid_from: vf_str.as_deref(),
+                        valid_until: vu_str.as_deref(),
+                    },
+                    source_cid: source_cid.as_deref(),
+                    target_cid: target_cid.as_deref(),
                 };
                 let sig_bytes = sig.as_deref().unwrap_or(&[]);
-                match ai_memory_security::identity::verify::verify_link_with_any_key(
-                    &keys, &signable, sig_bytes,
+                match ai_memory_security::identity::verify::verify_link_v2_with_any_key(
+                    &keys,
+                    &signable_v2,
+                    sig_bytes,
                 ) {
                     Ok(_) => true,
                     Err(e) => {

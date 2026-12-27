@@ -12,7 +12,7 @@ use std::path::Path;
 /// each entry when that PR lands on the chain.
 const FIXED_BY_PR_7775: [(&str, usize); 2] = [
     ("src/cli/recall.rs", 1),
-    ("crates/ai-memory-mcp/src/tools/recall.rs", 1),
+    ("crates/ai-memory-engine/src/tools/recall.rs", 1),
 ];
 
 const CALL: &str = "gc_if_needed(";

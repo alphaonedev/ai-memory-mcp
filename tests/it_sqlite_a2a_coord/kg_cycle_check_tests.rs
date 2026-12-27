@@ -1,7 +1,7 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-use ai_memory::kg::cycle_check::would_create_reflection_cycle;
+use ai_memory::storage::cycle_check::would_create_reflection_cycle;
 use rusqlite::Connection;
 
 fn open_db() -> Connection {

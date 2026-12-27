@@ -418,22 +418,54 @@ fn fold_screened_signal_clean_is_none_3049() {
     assert!(!sig.signature.is_empty(), "fixture itself stays signed");
 }
 
-/// #3278 — a hit confined to `reference_ids` (NOT a `SignableSignal` field)
-/// updates the field but PRESERVES the still-valid attestation.
+/// #3278 + #10830 (`S3-P2-2`) — `SignableSignalV2` commits `reference_ids`
+/// (`reference_ids_sha256`), so redacting `reference_ids` mutates the signed
+/// surface and MUST clear the presented attestation.
 #[test]
-fn fold_screened_signal_reference_ids_only_hit_preserves_attestation_3278() {
+fn fold_screened_signal_reference_ids_hit_clears_attestation_s3_p2_2() {
     let sig = sample_signal("clean subject");
     let redacted_refs = serde_json::json!([REDACTION_PLACEHOLDER]);
     let out = fold_screened_signal(&sig, None, None, Some(redacted_refs.clone()))
         .expect("reference_ids hit must clone");
     assert_eq!(out.reference_ids, redacted_refs);
-    assert_eq!(
-        out.signature, sig.signature,
-        "a reference_ids-only hit is outside the signed surface and MUST keep the signature"
+    assert!(
+        out.signature.is_empty() && out.sender_pubkey.is_empty(),
+        "a reference_ids hit mutates SignableSignalV2 and MUST clear signature/pubkey"
     );
-    assert_eq!(out.sender_pubkey, sig.sender_pubkey);
     assert_eq!(out.subject, sig.subject, "un-hit subject preserved");
     assert_eq!(out.body, sig.body, "un-hit body preserved");
+}
+
+#[test]
+fn fold_screened_checkpoint_condition_and_note_hits_clear_attestation_s3_p2_2() {
+    let cp = sample_checkpoint();
+    let cond_out = fold_screened_checkpoint(
+        &cp,
+        None,
+        Some(serde_json::json!({"redacted": REDACTION_PLACEHOLDER})),
+        None,
+        None,
+        None,
+    )
+    .expect("condition hit must clone");
+    assert!(
+        cond_out.signature.is_empty() && cond_out.resolver_pubkey.is_empty(),
+        "redacting SignableCheckpointResolutionV2 `condition` MUST clear signature/pubkey"
+    );
+
+    let note_out = fold_screened_checkpoint(
+        &cp,
+        None,
+        None,
+        None,
+        Some(REDACTION_PLACEHOLDER.to_string()),
+        None,
+    )
+    .expect("resolution_note hit must clone");
+    assert!(
+        note_out.signature.is_empty() && note_out.resolver_pubkey.is_empty(),
+        "redacting SignableCheckpointResolutionV2 `resolution_note` MUST clear signature/pubkey"
+    );
 }
 
 #[test]

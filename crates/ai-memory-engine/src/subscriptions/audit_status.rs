@@ -476,8 +476,8 @@ mod tests {
         let before_no_row = failures(AuditStage::StatusNoRow);
         assert!(persist_event_status(&conn, "sub-g", "cid-g", true));
         assert!(!persist_event_status(&conn, "sub-g", "cid-g-missing", true));
-        assert!(delivery_at(0).status_persisted_total >= before_ok + 1);
-        assert!(failures(AuditStage::StatusNoRow) >= before_no_row + 1);
+        assert!(delivery_at(0).status_persisted_total > before_ok);
+        assert!(failures(AuditStage::StatusNoRow) > before_no_row);
         assert!(delivery_at(0).last_persisted_at_seconds.is_some());
     }
 

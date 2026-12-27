@@ -3,6 +3,7 @@
 
 //! `ai-memory mine` and link-import tests for `cli::io`.
 
+#![allow(clippy::bool_assert_comparison)]
 use super::types::*;
 use super::*;
 use crate::cli::test_utils::{TestEnv, seed_memory};

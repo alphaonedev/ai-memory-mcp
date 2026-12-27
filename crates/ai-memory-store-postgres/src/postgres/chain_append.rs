@@ -169,11 +169,13 @@ static CHAIN_APPEND_LOCK_ESCALATIONS_TOTAL: AtomicU64 = AtomicU64::new(0);
 /// Reads the process-wide re-derivation counter. Monotonic; a test takes a
 /// before/after delta rather than an absolute value so it composes with any
 /// other append that ran in the same binary.
+#[cfg(test)]
 pub(crate) fn retries_total() -> u64 {
     CHAIN_APPEND_RETRIES_TOTAL.load(Ordering::Relaxed)
 }
 
 /// Reads the process-wide advisory-lock escalation counter (`DATA-P0-1`).
+#[cfg(test)]
 pub(crate) fn lock_escalations_total() -> u64 {
     CHAIN_APPEND_LOCK_ESCALATIONS_TOTAL.load(Ordering::Relaxed)
 }
@@ -381,6 +383,7 @@ pub(crate) fn exhausted_detail(chain: SequenceChain, attempts: u32) -> String {
          {SQLSTATE_UNIQUE_VIOLATION} class on {index}); refusing rather than writing an \
          unchained row",
         table = chain.table(),
+        attempts = attempts,
         index = chain.sequence_index(),
     )
 }
@@ -496,6 +499,7 @@ pub(super) async fn append_signed_event_row(
                     sequence: seq,
                     cause_hash: h_cause,
                     key_id: None,
+                    suite_id: 0,
                 };
                 let canon = if use_v2 {
                     canonical_chain_bytes_v2(&event)
@@ -526,6 +530,7 @@ pub(super) async fn append_signed_event_row(
                 sequence: next_seq,
                 cause_hash: cause_hash.map(<[u8]>::to_vec),
                 key_id: None,
+                suite_id: 0,
             };
             let input = if use_v2 {
                 daemon_row_signing_input_v2(&row_view)
@@ -945,6 +950,7 @@ mod tests {
                 sequence: prev_row.7.unwrap_or(0),
                 cause_hash: prev_row.8,
                 key_id: None,
+                suite_id: 0,
             };
             let mut h = Sha256::new();
             h.update(ai_memory_security::signed_events::canonical_chain_bytes_v2(

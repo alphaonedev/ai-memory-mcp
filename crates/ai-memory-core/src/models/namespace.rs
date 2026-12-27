@@ -44,9 +44,11 @@ pub const VALID_SCOPES: &[&str] = &["private", "team", "unit", "org", "collectiv
 /// v0.6.x / v0.7.x writer already emits (`"private"`, `"team"`, etc.).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum MemoryScope {
     /// Memory is visible only to its owning agent within its own
     /// namespace. The default for unmarked rows (per the query layer).
+    #[default]
     Private,
     /// Memory is visible to every agent whose namespace falls within
     /// the same team subtree. Subtree matching honours
@@ -127,12 +129,6 @@ impl MemoryScope {
 impl std::fmt::Display for MemoryScope {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
-    }
-}
-
-impl Default for MemoryScope {
-    fn default() -> Self {
-        Self::Private
     }
 }
 

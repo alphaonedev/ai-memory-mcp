@@ -61,4 +61,8 @@ pub struct SignedEvent {
     /// and operator key rotation without breaking verification of historical
     /// rows. `None` for legacy pre-v1.0.5 rows or unsigned rows.
     pub key_id: Option<String>,
+    /// #10521 (`PQC-P1-3`) — algorithm-suite identifier for this row's
+    /// signature (`0` = Ed25519-SHA256, `1` = reserved ML-DSA-65, `2` =
+    /// reserved Hybrid Ed25519+ML-DSA-65). Defaults to `0` for legacy rows.
+    pub suite_id: i32,
 }

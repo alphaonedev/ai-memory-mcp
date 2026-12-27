@@ -170,7 +170,7 @@ fn direct_entry_points_and_shared_capabilities_keep_the_gate_3582() {
                 .starts_with("crate::federation::peer_posture::enforce_at_boot(")
         );
     }
-    let caps = include_str!("../../crates/ai-memory-mcp/src/tools/capabilities.rs");
+    let caps = include_str!("../../crates/ai-memory-engine/src/tools/capabilities.rs");
     assert!(
         caps.contains("caps.federation_security = crate::federation::peer_posture::boot_report()")
     );

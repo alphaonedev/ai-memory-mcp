@@ -65,7 +65,9 @@ const KIND_PROVENANCE_BIND: &str = "extract_kind_provenance(";
 
 /// The #1783 AGE `DETACH DELETE` helper every postgres hard-delete path must
 /// call so the `memory_graph` projection never serves a deleted memory.
+/// `#10830` (`DR-P2-2`) added the schema-scoped twin `unproject_memory_from_age_for(`.
 const AGE_UNPROJECT_CALL: &str = "unproject_memory_from_age(";
+const AGE_UNPROJECT_CALL_FOR: &str = "unproject_memory_from_age_for(";
 
 /// #9018 — the archive-first consolidate-source helper. It is itself an
 /// `AGE_UNPROJECT_FUNNELS` entry (so its own span must call
@@ -812,7 +814,10 @@ fn unprojects_or_delegates(src: &str, span: &str, hops: usize) -> bool {
     // `delete` / `apply_remote_deletion` run pool-direct (no surrounding
     // tx) and route through the `unproject_memory_ids_best_effort`
     // wrapper, which calls the helper on their behalf.
-    if span.contains(AGE_UNPROJECT_CALL) || span.contains("unproject_memory_ids_best_effort(") {
+    if span.contains(AGE_UNPROJECT_CALL)
+        || span.contains(AGE_UNPROJECT_CALL_FOR)
+        || span.contains("unproject_memory_ids_best_effort(")
+    {
         return true;
     }
     if hops == 0 || span.contains("DELETE FROM memories") {
@@ -1052,7 +1057,8 @@ fn delete_ops(span: &str) -> DeleteOps {
     DeleteOps {
         bare_deletes: count_sql(&code, "DELETE FROM memories")
             + count_ident(&code, "SQL_DELETE_MEMORY_BY_ID"),
-        in_tx_unprojects: code.matches(AGE_UNPROJECT_CALL).count(),
+        in_tx_unprojects: code.matches(AGE_UNPROJECT_CALL).count()
+            + code.matches(AGE_UNPROJECT_CALL_FOR).count(),
         best_effort_unprojects: code.matches("unproject_memory_ids_best_effort(").count(),
         archive_routes: code.matches(ARCHIVE_CONSOLIDATE_ROUTE).count(),
     }

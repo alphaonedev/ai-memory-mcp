@@ -948,4 +948,239 @@ mod tests {
         .expect("spawn_blocking must not panic Tokio");
         assert!(res.is_err(), "non-http scheme must be refused fail-closed");
     }
+
+    fn spawn_one_shot_http(status_line: &str, body: Vec<u8>) -> String {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local_addr");
+        let status = status_line.to_string();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut req_buf = [0u8; 4096];
+                let _ = stream.read(&mut req_buf);
+                let header = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn provider_kind_config_factory_and_parser_cover_all_branches() {
+        assert_eq!(
+            DecisionProviderKind::parse("ollama"),
+            DecisionProviderKind::Ollama
+        );
+        assert_eq!(
+            DecisionProviderKind::parse(" HTTP "),
+            DecisionProviderKind::Http
+        );
+        assert_eq!(
+            DecisionProviderKind::parse("other"),
+            DecisionProviderKind::Heuristic
+        );
+        assert_eq!(DecisionProviderKind::Heuristic.as_str(), "heuristic");
+        assert_eq!(DecisionProviderKind::Ollama.as_str(), "ollama");
+        assert_eq!(DecisionProviderKind::Http.as_str(), "http");
+
+        let sec_all = DecisionSection {
+            provider: Some("http".to_string()),
+            abstain_threshold: Some(1.5),
+            timeout_ms: Some(10),
+            endpoint: Some("  http://127.0.0.1:9999/decide  ".to_string()),
+            model: Some("  judge-v1  ".to_string()),
+        };
+        let cfg_http = DecisionConfig::resolve(Some(&sec_all));
+        assert_eq!(cfg_http.provider, DecisionProviderKind::Http);
+        assert!((cfg_http.abstain_threshold - 1.0).abs() < 1e-9);
+        assert_eq!(cfg_http.timeout_ms, MIN_TIMEOUT_MS);
+        assert_eq!(
+            cfg_http.endpoint.as_deref(),
+            Some("http://127.0.0.1:9999/decide")
+        );
+        assert_eq!(cfg_http.model.as_deref(), Some("judge-v1"));
+        assert_eq!(build_provider(&cfg_http).name(), "http");
+
+        let cfg_http_no_ep = DecisionConfig {
+            endpoint: None,
+            ..cfg_http.clone()
+        };
+        assert_eq!(build_provider(&cfg_http_no_ep).name(), "heuristic");
+
+        let cfg_ollama_ep = DecisionConfig {
+            provider: DecisionProviderKind::Ollama,
+            endpoint: Some("http://127.0.0.1:11434/".to_string()),
+            model: None,
+            ..DecisionConfig::default()
+        };
+        assert_eq!(build_provider(&cfg_ollama_ep).name(), "ollama");
+
+        let _ = DecisionConfig::from_env();
+
+        // Heuristic edge branches: ambiguous overlap, empty choice options, zero-overlap choice
+        let h = HeuristicDecisionProvider;
+        let amb = h
+            .judge_contradiction(
+                "alpha beta gamma delta epsilon",
+                "alpha zeta eta theta iota",
+                DEFAULT_ABSTAIN_THRESHOLD,
+            )
+            .expect("ambiguous");
+        assert!(amb.abstained);
+
+        let empty_opts = h
+            .decide(
+                &DecisionTask::Choice {
+                    prompt: "pick".to_string(),
+                    options: vec![],
+                },
+                DEFAULT_ABSTAIN_THRESHOLD,
+            )
+            .expect("empty opts");
+        assert!(empty_opts.abstained);
+
+        let zero_opt = h
+            .decide(
+                &DecisionTask::Choice {
+                    prompt: "quantum gravity".to_string(),
+                    options: vec!["banana smoothie".to_string()],
+                },
+                DEFAULT_ABSTAIN_THRESHOLD,
+            )
+            .expect("zero opt");
+        assert!(zero_opt.abstained);
+
+        // parse_calibrated_json_response edge arms
+        assert!(parse_calibrated_json_response("no braces here", 0.65, "http").abstained);
+        assert!(parse_calibrated_json_response("{not valid json}", 0.65, "http").abstained);
+        assert!(parse_calibrated_json_response(r#"{"confidence":0.9}"#, 0.65, "http").abstained);
+        assert!(
+            parse_calibrated_json_response(r#"{"verdict":"consistent"}"#, 0.65, "http").abstained
+        );
+        assert!(
+            parse_calibrated_json_response(r#"{"verdict":"  ","confidence":0.9}"#, 0.65, "http")
+                .abstained
+        );
+        let cons = parse_calibrated_json_response(
+            "```\n{\"verdict\":\"no_contradiction\",\"confidence\":0.88}\n```",
+            0.65,
+            "http",
+        );
+        assert_eq!(cons.verdict, VERDICT_CONSISTENT);
+        assert!(!cons.abstained);
+        let abst = parse_calibrated_json_response(
+            r#"{"verdict":"uncertain","confidence":0.9,"rationale":"unsure"}"#,
+            0.65,
+            "http",
+        );
+        assert_eq!(abst.verdict, VERDICT_ABSTAIN);
+        let custom = parse_calibrated_json_response(
+            r#"{"verdict":"option_a","confidence":0.92,"rationale":"matched"}"#,
+            0.65,
+            "http",
+        );
+        assert_eq!(custom.verdict, "option_a");
+        assert!(!custom.abstained);
+
+        // build_task_prompt all 3 variants + validate_decision_target_with_mode error arms
+        assert!(
+            build_task_prompt(&DecisionTask::Judge {
+                claim_a: "a".to_string(),
+                claim_b: "b".to_string(),
+            })
+            .contains("Claim A")
+        );
+        assert!(
+            build_task_prompt(&DecisionTask::Choice {
+                prompt: "p".to_string(),
+                options: vec!["x".to_string()],
+            })
+            .contains("Choose one option")
+        );
+        assert!(
+            build_task_prompt(&DecisionTask::Score {
+                prompt: "p".to_string(),
+                text: "t".to_string(),
+            })
+            .contains("Score relevance")
+        );
+
+        assert!(
+            validate_decision_target_with_mode(
+                "not-a-url",
+                crate::egress::InferenceEgressMode::Allow
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn ollama_and_http_decision_providers_exercise_loopback_success_malformed_oversized_and_error()
+    {
+        let task = DecisionTask::Judge {
+            claim_a: "port is 5445".to_string(),
+            claim_b: "port is 5432".to_string(),
+        };
+
+        // 1. Ollama success
+        let ollama_body = serde_json::json!({
+            "message": {
+                "content": r#"{"verdict":"contradicts","confidence":0.93,"rationale":"ports differ"}"#
+            }
+        })
+        .to_string()
+        .into_bytes();
+        let ep_ok = spawn_one_shot_http("200 OK", ollama_body);
+        let ollama_ok = OllamaDecisionProvider::new(ep_ok, "m1".to_string(), 3_000);
+        assert_eq!(ollama_ok.name(), "ollama");
+        let out_ok = ollama_ok.decide(&task, 0.65).expect("ollama ok");
+        assert!(out_ok.is_contradiction());
+
+        // 2. Ollama malformed JSON envelope -> abstain
+        let ep_bad = spawn_one_shot_http("200 OK", b"not-json".to_vec());
+        let out_bad = OllamaDecisionProvider::new(ep_bad, "m1".to_string(), 3_000)
+            .decide(&task, 0.65)
+            .expect("ollama bad envelope");
+        assert!(out_bad.abstained);
+
+        // 3. Ollama oversized body -> abstain
+        let ep_big = spawn_one_shot_http("200 OK", vec![b'x'; MAX_DECISION_RESPONSE_BYTES + 32]);
+        let out_big = OllamaDecisionProvider::new(ep_big, "m1".to_string(), 3_000)
+            .decide(&task, 0.65)
+            .expect("ollama big body");
+        assert!(out_big.abstained);
+
+        // 4. Http success
+        let http_ok_ep = spawn_one_shot_http(
+            "200 OK",
+            br#"{"verdict":"consistent","confidence":0.87,"rationale":"aligned"}"#.to_vec(),
+        );
+        let http_prov = HttpDecisionProvider::new(http_ok_ep, Some("m2".to_string()), 3_000);
+        assert_eq!(http_prov.name(), "http");
+        let http_out = http_prov.decide(&task, 0.65).expect("http ok");
+        assert_eq!(http_out.verdict, VERDICT_CONSISTENT);
+        assert!(!http_out.abstained);
+
+        // 5. Http oversized body -> abstain
+        let http_big_ep =
+            spawn_one_shot_http("200 OK", vec![b'y'; MAX_DECISION_RESPONSE_BYTES + 32]);
+        let http_big = HttpDecisionProvider::new(http_big_ep, None, 3_000)
+            .decide(&task, 0.65)
+            .expect("http big");
+        assert!(http_big.abstained);
+
+        // 6. Http 500 error -> Err
+        let http_err_ep = spawn_one_shot_http("500 Internal Server Error", b"{}".to_vec());
+        assert!(
+            HttpDecisionProvider::new(http_err_ep, None, 3_000)
+                .decide(&task, 0.65)
+                .is_err()
+        );
+    }
 }

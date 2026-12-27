@@ -120,7 +120,9 @@ fn rerank_estimate_is_zero_for_empty_and_grows_with_work() {
     );
     assert!(est > 0);
     // Coefficient is a real, non-zero named const (calibratable knob).
-    assert!(RERANK_FORWARD_NANOS_PER_PAIR_TOKEN > 0);
+    const {
+        assert!(RERANK_FORWARD_NANOS_PER_PAIR_TOKEN > 0);
+    }
 }
 
 #[test]
@@ -465,7 +467,7 @@ fn perf_p0_3_cancelled_and_expired_jobs_are_skipped_without_scoring() {
     let worker_live = br.rerank_coalesced("live", vec![(mem("ok", "live body"), 0.8)]);
     assert_eq!(worker_live.len(), 1);
     assert!(
-        matches!(w_cancel_rx.recv(), Err(_)),
+        w_cancel_rx.recv().is_err(),
         "worker loop must drop cancelled job without scoring"
     );
 }

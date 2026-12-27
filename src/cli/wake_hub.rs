@@ -363,6 +363,7 @@ fn fd_budget_facts(_cfg: &HubConfig) -> FdLimitFacts {
     // reads no pointer of ours. Same call shape as `startup::configure_fd_limit`.
     let rc = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut rl) };
     if rc == 0 {
+        #[allow(clippy::useless_conversion)]
         FdLimitFacts {
             soft: u64::from(rl.rlim_cur),
             hard: u64::from(rl.rlim_max),

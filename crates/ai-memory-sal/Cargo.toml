@@ -10,7 +10,7 @@ homepage = "https://alphaonedev.github.io/ai-memory-mcp/"
 description = "L3a backend-agnostic Storage Abstraction Layer (SAL) traits, types, errors, and reports for ai-memory"
 
 [features]
-default = ["sqlite-bundled"]
+default = []
 e2e = ["ai-memory-core/e2e", "ai-memory-security/e2e"]
 fs-notify = ["ai-memory-core/fs-notify", "ai-memory-security/fs-notify"]
 sal = ["dep:bitflags", "dep:thiserror", "ai-memory-core/sal", "ai-memory-security/sal"]
@@ -23,18 +23,18 @@ test-with-models = ["ai-memory-core/test-with-models", "ai-memory-security/test-
 vectorlite = ["ai-memory-core/vectorlite", "ai-memory-security/vectorlite"]
 
 [dependencies]
-ai-memory-a2a = { path = "../ai-memory-a2a", version = "1.0.3" }
+ai-memory-a2a = { path = "../ai-memory-a2a", version = "1.0.4" }
 ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", version = "1.0.4", default-features = false }
 ai-memory-security = { path = "../ai-memory-security", version = "1.0.4", default-features = false }
 anyhow = "1"
 async-trait = "0.1"
-axum = { version = "0.8", features = ["json"] }
 base64 = "0.22"
 bitflags = { version = "2", optional = true }
 chrono = { version = "0.4", features = ["clock", "serde"] }
 ciborium = "0.2"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 hex = "0.4"
+http = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

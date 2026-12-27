@@ -241,6 +241,17 @@ pub fn derive_event_key_id(attest_level: &str, explicit: Option<&str>) -> Option
 /// continue functioning while every `db::open` database persists `key_id`.
 #[must_use]
 pub fn signed_events_has_key_id(conn: &Connection) -> bool {
+    signed_events_has_column(conn, "key_id")
+}
+
+/// Probe whether `signed_events` on `conn` carries the additive `suite_id`
+/// column (#10521, `PQC-P1-3`).
+#[must_use]
+pub fn signed_events_has_suite_id(conn: &Connection) -> bool {
+    signed_events_has_column(conn, "suite_id")
+}
+
+fn signed_events_has_column(conn: &Connection, col: &str) -> bool {
     let Ok(mut stmt) = conn.prepare("PRAGMA table_info(signed_events)") else {
         return false;
     };
@@ -249,7 +260,7 @@ pub fn signed_events_has_key_id(conn: &Connection) -> bool {
     };
     while let Ok(Some(row)) = rows.next() {
         if let Ok(name) = row.get::<_, String>(1)
-            && name == "key_id"
+            && name == col
         {
             return true;
         }

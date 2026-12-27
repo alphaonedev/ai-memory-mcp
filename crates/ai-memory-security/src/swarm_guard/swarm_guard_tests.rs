@@ -201,3 +201,150 @@ fn half_open_probe_guard_releases_on_failed_write_and_lease_timeout() {
     assert!(g.record_write_at(ns, 5, 200).is_none());
     assert!(g.check_write_allowed_at(ns, 201).is_ok());
 }
+
+#[tokio::test]
+async fn batch_recalls_contradictions_half_open_batch_refusal_capacity_and_audit_helpers() {
+    let g = SwarmGuard::new(active_cfg());
+    {
+        let _lock = g.lock_for_test().await;
+    }
+
+    // 1. Batch recall: empty, disabled, monoculture, recall_fanout, token_burn_velocity
+    assert!(g.record_recall_batch_at(&[], 100).is_empty());
+    let disabled = SwarmGuard::new(SwarmGuardConfig::default());
+    assert!(
+        disabled
+            .record_recall_batch_at(&[("ns/d", "m1", Some("r1"), 5000)], 100)
+            .is_empty()
+    );
+    let batch_trips = g.record_recall_batch_at(
+        &[
+            ("ns/bm", "m1", Some("r1"), 10),
+            ("ns/bm", "m1", Some("r2"), 10),
+            ("ns/bm", "m1", Some("r3"), 10),
+            ("ns/bf", "m2", Some("r1"), 10),
+            ("ns/bf", "m2", Some("r1"), 10),
+            ("ns/bf", "m2", Some("r1"), 10),
+            ("ns/bf", "m2", Some("r1"), 10),
+            ("ns/bt", "m3", Some("r1"), 600),
+            ("ns/bt", "m3", Some("r1"), 600),
+        ],
+        100,
+    );
+    assert!(
+        batch_trips
+            .iter()
+            .any(|t| t.reason.tag() == "monoculture_convergence")
+    );
+    assert!(
+        batch_trips
+            .iter()
+            .any(|t| t.reason.tag() == "recall_fanout")
+    );
+    assert!(
+        batch_trips
+            .iter()
+            .any(|t| t.reason.tag() == "token_burn_velocity")
+    );
+
+    // Single recall token_burn_velocity
+    let tok_trip = g
+        .record_recall_at("ns/rtok", "m9", Some("r1"), 1500, 100)
+        .expect("recall token burn");
+    assert_eq!(tok_trip.reason.tag(), "token_burn_velocity");
+
+    // 2. Contradiction storm
+    assert!(
+        g.record_contradiction_at("ns/c", Some("root1"), 100)
+            .is_none()
+    );
+    assert!(
+        g.record_contradiction_at("ns/c", Some("root1"), 101)
+            .is_none()
+    );
+    let c_trip = g
+        .record_contradiction_at("ns/c", Some("root1"), 102)
+        .expect("3rd contradiction trips");
+    assert_eq!(c_trip.reason.tag(), "contradiction_storm");
+
+    // 3. Batch probe refusal (batch_count > 1) on Tripped-past-cooldown AND HalfOpen
+    let ns_b = "ns/batch-half-open";
+    for i in 0..4_u64 {
+        let _ = g.record_write_at(ns_b, 5, 100 + i);
+    }
+    // Past cooldown (113), batch_count > 1 is refused without consuming HalfOpen slot
+    assert!(g.acquire_write_probe_for_batch_at(ns_b, 2, 120).is_err());
+    // Single probe enters HalfOpen
+    let mut p = g
+        .acquire_write_probe_for_batch_at(ns_b, 1, 120)
+        .expect("single probe enters half-open");
+    p.disarm();
+    // While HalfOpen (even after lease expires), batch_count > 1 is refused
+    assert!(
+        g.acquire_write_probe_for_batch_at(ns_b, 2, 120 + DEFAULT_PROBE_LEASE_SECS + 1)
+            .is_err()
+    );
+
+    // 4. Wall-clock wrappers + reset(None) + reconfigure
+    assert!(g.check_write_allowed("ns/wc").is_ok());
+    let _ = g.acquire_write_probe("ns/wc").expect("probe");
+    let _ = g
+        .acquire_write_probe_for_batch("ns/wc", 2)
+        .expect("batch probe");
+    let _ = g.record_write("ns/wc", 10);
+    let _ = g.record_recall("ns/wc", "m-wc", Some("r1"), 10);
+    let _ = g.record_recall_batch(&[("ns/wc", "m-wc", Some("r1"), 5)]);
+    let _ = g.record_contradiction("ns/wc", None);
+
+    let reset_all = g.reset(None);
+    assert!(reset_all > 0);
+    assert_eq!(g.reset(None), 0);
+
+    // 5. Capacity saturation when all MAX_TRACKED_NAMESPACES are tripped -> NamespaceCapacityExhausted
+    let mut sat_cfg = active_cfg();
+    sat_cfg.max_writes_per_window = 0;
+    g.reconfigure(sat_cfg);
+    for i in 0..MAX_TRACKED_NAMESPACES {
+        let ns = format!("ns/sat-{i}");
+        assert!(g.record_write_at(&ns, 1, 500).is_some());
+    }
+    let cap_probe = g
+        .acquire_write_probe_at("ns/overflow-probe", 501)
+        .err()
+        .expect("saturated table must refuse probe");
+    assert_eq!(cap_probe.reason.tag(), "namespace_capacity_exhausted");
+    let cap_write = g
+        .record_write_at("ns/overflow-write", 1, 501)
+        .expect("saturated write trips");
+    assert_eq!(cap_write.reason.tag(), "namespace_capacity_exhausted");
+    let cap_recall = g
+        .record_recall_at("ns/overflow-recall", "m1", Some("r1"), 1, 501)
+        .expect("saturated recall trips");
+    assert_eq!(cap_recall.reason.tag(), "namespace_capacity_exhausted");
+    let cap_batch = g.record_recall_batch_at(&[("ns/overflow-batch", "m1", Some("r1"), 1)], 501);
+    assert_eq!(cap_batch.len(), 1);
+    assert_eq!(cap_batch[0].reason.tag(), "namespace_capacity_exhausted");
+    let cap_contra = g
+        .record_contradiction_at("ns/overflow-contra", Some("r"), 501)
+        .expect("saturated contradiction trips");
+    assert_eq!(cap_contra.reason.tag(), "namespace_capacity_exhausted");
+
+    // 6. Audit helpers: trip_audit_payload_bytes, emit_trip_audit_pg, emit_trip_audit_sqlite_with
+    let mut snap = c_trip;
+    snap.auto_record_stop = true;
+    let payload_bytes = trip_audit_payload_bytes(&snap).expect("payload bytes");
+    assert!(!payload_bytes.is_empty());
+    emit_trip_audit_pg(&snap);
+
+    let conn = crate::identity::owner_stamp::tests::open_test_in_memory_db();
+    let mut actuated = false;
+    // Without signed_events table, append logs warn; actuate_stop Ok and Err arms both covered
+    emit_trip_audit_sqlite_with(&conn, &snap, |_| -> Result<(), &'static str> {
+        actuated = true;
+        Ok(())
+    });
+    assert!(actuated);
+    emit_trip_audit_sqlite_with(&conn, &snap, |_| -> Result<(), &'static str> {
+        Err("simulated stop failure")
+    });
+}

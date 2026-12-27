@@ -84,7 +84,7 @@ mod tests {
             clock.entries.get(RENDERED).map(String::as_str),
             Some("2026-09-01T00:00:00Z")
         );
-        assert!(clock.entries.get(RAW).is_none(), "raw row must be gone");
+        assert!(!clock.entries.contains_key(RAW), "raw row must be gone");
         assert_eq!(
             super::super::sync_state_last_pushed(&conn, "me", RENDERED).as_deref(),
             Some("2026-09-02T00:00:00Z")

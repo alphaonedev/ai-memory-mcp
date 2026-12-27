@@ -708,3 +708,254 @@ pub(super) fn execute_recovery_rebind_with_fault(
         resumed_from_committed_db,
     })
 }
+
+#[cfg(test)]
+mod execute_verify_tests {
+    use super::*;
+    use crate::db;
+    use crate::identity::keypair;
+    use crate::identity::lineage::LineageRecord;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn scratch_dir() -> tempfile::TempDir {
+        let base = std::env::var_os("TMPDIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        tempfile::tempdir_in(base).expect("disk-backed tempdir")
+    }
+
+    fn make_anchor_dir(root: &Path) -> std::path::PathBuf {
+        let dir = root.join("anchor");
+        fs::create_dir_all(&dir).expect("mkdir anchor");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
+        dir
+    }
+
+    fn load_anchor(dir: &Path) -> TrustAnchor {
+        match crate::storage::row_attest::anchor::TrustAnchor::load_dir(dir) {
+            crate::storage::row_attest::anchor::AnchorLoad::Anchored(a) => a,
+            crate::storage::row_attest::anchor::AnchorLoad::Unanchored(why) => {
+                panic!("expected anchored dir, got unanchored: {why}")
+            }
+        }
+    }
+
+    #[test]
+    fn merge_commit_and_restore_covers_all_four_arms() {
+        assert!(merge_commit_and_restore(Ok(()), Ok(())).is_ok());
+        assert!(
+            merge_commit_and_restore(Ok(()), Err(anyhow::anyhow!("restore fail")))
+                .unwrap_err()
+                .to_string()
+                .contains("restore fail")
+        );
+        assert!(
+            merge_commit_and_restore(Err(anyhow::anyhow!("commit fail")), Ok(()))
+                .unwrap_err()
+                .to_string()
+                .contains("commit fail")
+        );
+        let both = merge_commit_and_restore(
+            Err(anyhow::anyhow!("commit fail")),
+            Err(anyhow::anyhow!("restore fail")),
+        )
+        .unwrap_err();
+        assert!(format!("{both:#}").contains("restore fail"));
+        assert!(format!("{both:#}").contains("commit fail"));
+    }
+
+    #[test]
+    fn cleanup_staged_and_temps_removes_staged_and_tmp_and_refuses_symlink() {
+        let tmp = scratch_dir();
+        let anchor_dir = make_anchor_dir(tmp.path());
+        let kp = keypair::generate("ai:rec-agent").expect("kp");
+        keypair::save(&kp, &anchor_dir).expect("save kp");
+        let staged = keypair::generate("ai:staged-agent").expect("staged");
+        keypair::save(&staged, &anchor_dir).expect("save staged");
+
+        // Regular .recover-*.tmp file should be removed alongside staged key files.
+        let leftover = anchor_dir.join(".recover-12345.tmp");
+        let _ = crate::storage::snapshot_file::write_replacing(
+            &leftover,
+            "test leftover temp",
+            b"leftover",
+        )
+        .expect("write leftover");
+
+        cleanup_staged_and_temps(&anchor_dir, "ai:rec-agent", Some("ai:staged-agent"))
+            .expect("cleanup ok");
+        assert!(!leftover.exists());
+        assert!(!agent_pub_path(&anchor_dir, "ai:staged-agent").exists());
+        assert!(!agent_priv_path(&anchor_dir, "ai:staged-agent").exists());
+
+        // Symlink named .recover-link.tmp must be refused fail-closed.
+        let target = anchor_dir.join("real-target");
+        let _ =
+            crate::storage::snapshot_file::write_replacing(&target, "test real target", b"keep")
+                .expect("write target");
+        let sym = anchor_dir.join(".recover-link.tmp");
+        std::os::unix::fs::symlink(&target, &sym).expect("symlink");
+        let err = cleanup_staged_and_temps(&anchor_dir, "ai:rec-agent", None)
+            .expect_err("symlink temp must be refused");
+        assert!(err.to_string().contains("non-regular temp entry"));
+        assert!(target.exists());
+    }
+
+    #[test]
+    fn verify_anchor_and_snapshot_signers_cover_enrolled_unenrolled_and_defects() {
+        let tmp = scratch_dir();
+        let db_path = tmp.path().join("verify.db");
+        let anchor_dir = make_anchor_dir(tmp.path());
+        let conn = db::open(&db_path).expect("open db");
+
+        // 1. Agent with bound key, no lineage -> matching anchor passes; swapped anchor defects.
+        let agent_a = "ai:bound-only";
+        let kp_a = keypair::generate(agent_a).expect("kp_a");
+        let kp_swap = keypair::generate(agent_a).expect("kp_swap");
+        keypair::save(&kp_a, &anchor_dir).expect("save kp_a");
+        db::register_agent(&conn, agent_a, "ai:admin", &[]).expect("reg a");
+        db::bind_agent_pubkey_with_keypair(&conn, agent_a, &kp_a).expect("bind a");
+
+        let anchor_ok = load_anchor(&anchor_dir);
+        assert!(
+            verify_anchor_against_lineage(&conn, &anchor_ok, agent_a)
+                .unwrap_err()
+                .to_string()
+                .contains("no lineage enrolled")
+        );
+        verify_anchor_against_lineage_for_store(&conn, &anchor_ok).expect("bound match ok");
+
+        // Snapshot signers with bound key: matching key_id -> no defects; mismatched -> defect.
+        let kid_a = key_id_of(&kp_a.public);
+        let kid_swap = key_id_of(&kp_swap.public);
+        conn.execute(
+            "INSERT INTO row_attestations (table_name, row_key, seq, op, row_digest, prior_digest, \
+             agent_id, key_id, attested_at, format_version, covered_columns, store_id, table_seq, \
+             table_acc, signature, attestation_digest) \
+             VALUES ('memories', X'01', 1, 'insert', X'01', X'', ?1, ?2, '2026-06-01T00:00:00Z', 1, '', 's', 1, X'', X'01', X'')",
+            rusqlite::params![agent_a, &kid_a],
+        )
+        .expect("insert attest ok");
+        assert!(
+            verify_snapshot_signers_against_lineage(&conn, &anchor_ok)
+                .expect("snap ok")
+                .is_empty()
+        );
+        conn.execute(
+            "INSERT INTO row_attestations (table_name, row_key, seq, op, row_digest, prior_digest, \
+             agent_id, key_id, attested_at, format_version, covered_columns, store_id, table_seq, \
+             table_acc, signature, attestation_digest) \
+             VALUES ('memories', X'02', 2, 'insert', X'02', X'', ?1, ?2, '2026-06-01T00:00:00Z', 1, '', 's', 2, X'', X'01', X'')",
+            rusqlite::params![agent_a, &kid_swap],
+        )
+        .expect("insert attest bad");
+        let snap_defects =
+            verify_snapshot_signers_against_lineage(&conn, &anchor_ok).expect("snap defects");
+        assert!(!snap_defects.is_empty());
+
+        // Overwrite anchor pubkey with swapped key -> store defect.
+        keypair::save(&kp_swap, &anchor_dir).expect("overwrite with swapped");
+        let anchor_swapped = load_anchor(&anchor_dir);
+        let store_err = verify_anchor_against_lineage_for_store(&conn, &anchor_swapped)
+            .expect_err("swapped key must fail");
+        assert!(store_err.to_string().contains("disagrees with bound key"));
+
+        // Archive a retired key for an unenrolled agent -> bare retired-key swap defect.
+        let _ = archive_public_key_idempotent_at(
+            &anchor_dir,
+            agent_a,
+            &kp_a.public.to_bytes(),
+            1_700_000_000,
+        )
+        .expect("archive retired");
+        let anchor_retired = load_anchor(&anchor_dir);
+        let retired_defects =
+            verify_anchor_against_lineage_for_store_defects(&conn, &anchor_retired)
+                .expect("retired defects");
+        assert!(retired_defects.iter().any(|d| d.contains("retired key(s)")));
+
+        // 2. Enrolled agent with valid genesis lineage -> verified ok, then retired-unknown defect,
+        //    then snapshot signer checks with enrolled lineage.
+        let anchor_dir2 = make_anchor_dir(&tmp.path().join("sub2"));
+        let agent_b = "ai:lineage-agent";
+        let kp_b = keypair::generate(agent_b).expect("kp_b");
+        let kp_rogue = keypair::generate(agent_b).expect("kp_rogue");
+        keypair::save(&kp_b, &anchor_dir2).expect("save kp_b");
+        db::register_agent(&conn, agent_b, "ai:admin", &[]).expect("reg b");
+        db::bind_agent_pubkey_with_keypair(&conn, agent_b, &kp_b).expect("bind b");
+        let genesis = LineageRecord::genesis(
+            agent_b,
+            &kp_b.public_base64(),
+            None,
+            "2026-06-01T00:00:00+00:00",
+        );
+        let genesis_sig = crate::identity::sign::sign_succession(&kp_b, &genesis.to_signable())
+            .expect("sign genesis");
+        db::append_lineage_record(&conn, agent_b, &genesis, &genesis_sig)
+            .expect("append genesis with witness");
+
+        let anchor2_ok = load_anchor(&anchor_dir2);
+        verify_anchor_against_lineage(&conn, &anchor2_ok, agent_b).expect("lineage matches anchor");
+        verify_anchor_against_lineage_for_store(&conn, &anchor2_ok).expect("store lineage ok");
+
+        // Snapshot signer check with enrolled lineage: valid key ok, rogue key defect.
+        let kid_b = key_id_of(&kp_b.public);
+        let kid_rogue = key_id_of(&kp_rogue.public);
+        conn.execute("DELETE FROM row_attestations", [])
+            .expect("clear row_attestations");
+        conn.execute(
+            "INSERT INTO row_attestations (table_name, row_key, seq, op, row_digest, prior_digest, \
+             agent_id, key_id, attested_at, format_version, covered_columns, store_id, table_seq, \
+             table_acc, signature, attestation_digest) \
+             VALUES ('memories', X'03', 3, 'insert', X'03', X'', ?1, ?2, '2026-06-01T00:00:00Z', 1, '', 's', 3, X'', X'01', X'')",
+            rusqlite::params![agent_b, &kid_b],
+        )
+        .expect("insert b1");
+        assert!(
+            verify_snapshot_signers_against_lineage(&conn, &anchor2_ok)
+                .expect("b1 ok")
+                .is_empty()
+        );
+        conn.execute(
+            "INSERT INTO row_attestations (table_name, row_key, seq, op, row_digest, prior_digest, \
+             agent_id, key_id, attested_at, format_version, covered_columns, store_id, table_seq, \
+             table_acc, signature, attestation_digest) \
+             VALUES ('memories', X'04', 4, 'insert', X'04', X'', ?1, ?2, '2026-06-01T00:00:00Z', 1, '', 's', 4, X'', X'01', X'')",
+            rusqlite::params![agent_b, &kid_rogue],
+        )
+        .expect("insert b2");
+        let b_defects =
+            verify_snapshot_signers_against_lineage(&conn, &anchor2_ok).expect("b2 defect");
+        assert!(
+            b_defects
+                .iter()
+                .any(|d| d.contains("not in verified lineage"))
+        );
+
+        // Add an unattested retired key into anchor_dir2 -> fails verify_anchor_against_lineage
+        let _ = archive_public_key_idempotent_at(
+            &anchor_dir2,
+            agent_b,
+            &kp_rogue.public.to_bytes(),
+            1_700_000_001,
+        )
+        .expect("archive rogue");
+        let anchor2_rogue_retired = load_anchor(&anchor_dir2);
+        let err_retired = verify_anchor_against_lineage(&conn, &anchor2_rogue_retired, agent_b)
+            .expect_err("rogue retired key must fail");
+        assert!(err_retired.to_string().contains("not in verified lineage"));
+        let store_defects2 =
+            verify_anchor_against_lineage_for_store_defects(&conn, &anchor2_rogue_retired)
+                .expect("store defects 2");
+        assert!(!store_defects2.is_empty());
+
+        // Minimal synthetic DB without namespace column -> memories_has_agent_registry false.
+        let minimal = db::open(Path::new(":memory:")).expect("mem");
+        minimal
+            .execute_batch("DROP TABLE memories; CREATE TABLE memories (id TEXT PRIMARY KEY);")
+            .expect("create minimal memories");
+        assert!(!memories_has_agent_registry(&minimal));
+        assert!(memories_has_agent_registry(&conn));
+    }
+}

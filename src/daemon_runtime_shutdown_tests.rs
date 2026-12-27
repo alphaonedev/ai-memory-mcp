@@ -1,3 +1,4 @@
+#![allow(clippy::field_reassign_with_default)]
 use super::*;
 
 fn bind_failure_args() -> ServeArgs {

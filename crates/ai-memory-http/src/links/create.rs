@@ -308,9 +308,15 @@ pub async fn create_link(
         {
             Ok(attest_level) => {
                 if crate::audit::is_enabled() {
+                    // #10830 (`SEC-P2-4`) — attribute link audit event to the
+                    // authenticated HTTP caller, never the hardcoded `ai:http` sentinel.
                     crate::audit::emit(crate::audit::EventBuilder::new(
                         crate::audit::AuditAction::Link,
-                        crate::audit::actor(sentinels::AI_HTTP, "http_body", None),
+                        crate::audit::actor(
+                            &caller,
+                            crate::audit::synthesis_sources::HTTP_HEADER,
+                            None,
+                        ),
                         crate::audit::target_memory(
                             source_id.clone(),
                             String::new(),

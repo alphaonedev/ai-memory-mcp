@@ -348,9 +348,10 @@ impl PostgresStore {
                 .unwrap_or(i64::MAX);
         let sql = format!(
             "SELECT target_id, path_nodes, path_edges \
-             FROM cypher('memory_graph', $$ {cypher} $$, $1) AS \
+             FROM cypher('{}', $$ {cypher} $$, $1) AS \
              (target_id agtype, path_nodes agtype, path_edges agtype) \
-             LIMIT $2"
+             LIMIT $2",
+            self.age_graph_name
         );
 
         // #10732 — `after_connect` already ran tolerated `LOAD 'age'` and

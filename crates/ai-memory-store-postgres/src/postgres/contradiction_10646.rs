@@ -52,6 +52,12 @@ impl PostgresStore {
         winner_id: &str,
         score: Option<f64>,
     ) -> StoreResult<bool> {
+        if loser_id == winner_id {
+            return Err(ai_memory_sal::StoreError::InvalidInput {
+                detail: "conserve_contradiction_pg: loser_id and winner_id must be distinct"
+                    .to_string(),
+            });
+        }
         self.gate_record_stop().await?;
         let (canonical_src, canonical_tgt) = if loser_id <= winner_id {
             (loser_id, winner_id)
@@ -65,29 +71,129 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("conserve_contradiction_pg begin", e))?;
 
-        // Lock loser row first to confirm existence before creating the edge.
-        let exists: Option<(String,)> =
-            sqlx::query_as("SELECT id FROM memories WHERE id = $1 FOR UPDATE")
-                .bind(loser_id)
-                .fetch_optional(&mut *tx)
+        // #10830 (`DATA-P2-10`) — lock BOTH endpoints in deterministic byte
+        // (`COLLATE "C"`, matching `lock_order_4329.rs`) order and enforce
+        // lifecycle visibility so quarantined/archived/tombstoned rows can
+        // never be conserved into a contradiction edge.
+        let (first_id, second_id) = (canonical_src, canonical_tgt);
+        let endpoint_rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id, lifecycle_state FROM memories \
+              WHERE id IN ($1, $2) ORDER BY id COLLATE \"C\" ASC FOR UPDATE",
+        )
+        .bind(first_id)
+        .bind(second_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("conserve_contradiction_pg lock endpoints", e))?;
+        let mut loser_visible = false;
+        let mut winner_visible = false;
+        for (row_id, ls_raw) in &endpoint_rows {
+            let visible = ai_memory_core::models::LifecycleState::from_str(ls_raw)
+                .is_some_and(ai_memory_core::models::LifecycleState::is_recall_visible);
+            if row_id == loser_id {
+                loser_visible = visible;
+            }
+            if row_id == winner_id {
+                winner_visible = visible;
+            }
+        }
+        if !loser_visible || !winner_visible {
+            tx.rollback()
                 .await
-                .map_err(|e| to_store_err("conserve_contradiction_pg lock loser", e))?;
-        if exists.is_none() {
+                .map_err(|e| to_store_err("conserve_contradiction_pg rollback", e))?;
             return Ok(false);
         }
 
         // 1. Canonical `contradicts` edge (idempotent).
-        sqlx::query(
-            "INSERT INTO memory_links (source_id, target_id, relation, created_at) \
-             VALUES ($1, $2, $3, NOW()) \
+        let now = super::PgWriteClock::now()?.instant();
+        let link_inserted = sqlx::query(
+            "INSERT INTO memory_links (source_id, target_id, relation, created_at, valid_from) \
+             VALUES ($1, $2, $3, $4, $4) \
              ON CONFLICT (source_id, target_id, relation) DO NOTHING",
         )
         .bind(canonical_src)
         .bind(canonical_tgt)
         .bind(MemoryLinkRelation::Contradicts.as_str())
+        .bind(now)
         .execute(&mut *tx)
         .await
-        .map_err(|e| to_store_err("conserve_contradiction_pg insert link", e))?;
+        .map_err(|e| to_store_err("conserve_contradiction_pg insert link", e))?
+        .rows_affected();
+
+        // #10830 (`DATA-P2-10`) — project newly-inserted `contradicts` edge
+        // into Apache AGE (with SAVEPOINT + durable outbox fallback on AGE
+        // runtime failure, matching `PostgresStore::link_internal`).
+        if link_inserted > 0 && matches!(self.kg_backend, super::KgBackend::Age) {
+            let rel = MemoryLinkRelation::Contradicts.as_str();
+            if matches!(
+                ai_memory_security::config::age_projection_mode(),
+                ai_memory_security::config::AgeProjectionMode::Deferred
+            ) {
+                sqlx::query(
+                    "INSERT INTO kg_projection_outbox (source_id, target_id, relation) \
+                     VALUES ($1, $2, $3)",
+                )
+                .bind(canonical_src)
+                .bind(canonical_tgt)
+                .bind(rel)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("conserve_contradiction_pg enqueue outbox", e))?;
+            } else {
+                sqlx::query("SAVEPOINT age_contradiction_projection")
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| to_store_err("savepoint age_contradiction_projection", e))?;
+                match super::perf_10730_10732::project_link_into_age_cached_for(
+                    &mut tx,
+                    &self.age_graph_name,
+                    canonical_src,
+                    canonical_tgt,
+                    rel,
+                    Some(now),
+                    None,
+                    self.age_session_ready,
+                    Some(&self.age_graph_ensured),
+                )
+                .await
+                {
+                    Ok(()) => {
+                        sqlx::query("RELEASE SAVEPOINT age_contradiction_projection")
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(|e| {
+                                to_store_err("release savepoint age_contradiction_projection", e)
+                            })?;
+                    }
+                    Err(e) if super::is_age_runtime_failure(&e) => {
+                        sqlx::query("ROLLBACK TO SAVEPOINT age_contradiction_projection")
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(|e2| {
+                                to_store_err("rollback savepoint age_contradiction_projection", e2)
+                            })?;
+                        super::age_graph::record_failed_age_projection(
+                            &mut tx,
+                            "conserve_contradiction_pg",
+                            canonical_src,
+                            canonical_tgt,
+                            rel,
+                            &e,
+                        )
+                        .await?;
+                    }
+                    Err(e) => {
+                        sqlx::query("ROLLBACK TO SAVEPOINT age_contradiction_projection")
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(|e2| {
+                                to_store_err("rollback savepoint age_contradiction_projection", e2)
+                            })?;
+                        return Err(e);
+                    }
+                }
+            }
+        }
 
         // 2. Atomic jsonb merge of soft-loser markers (preserving updated_at).
         let mut patch = serde_json::Map::new();
@@ -156,7 +262,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("reverse_conserve_contradiction_pg begin", e))?;
 
-        sqlx::query(
+        let deleted = sqlx::query(
             "DELETE FROM memory_links \
               WHERE source_id = $1 AND target_id = $2 AND relation = $3",
         )
@@ -165,7 +271,77 @@ impl PostgresStore {
         .bind(MemoryLinkRelation::Contradicts.as_str())
         .execute(&mut *tx)
         .await
-        .map_err(|e| to_store_err("reverse_conserve_contradiction_pg delete link", e))?;
+        .map_err(|e| to_store_err("reverse_conserve_contradiction_pg delete link", e))?
+        .rows_affected();
+
+        // #10830 (`DATA-P2-10`) — remove only the `contradicts` edge from AGE
+        // inside a savepoint so other relations between the pair stay intact.
+        if deleted > 0 && matches!(self.kg_backend, super::KgBackend::Age) {
+            sqlx::query("SAVEPOINT age_contradiction_unproject")
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("savepoint age_contradiction_unproject", e))?;
+            let unproj_res: StoreResult<()> = async {
+                if !self.age_session_ready {
+                    super::load_age_tolerated(&mut tx).await?;
+                    sqlx::query(super::SQL_SET_AGE_SEARCH_PATH)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(|e| {
+                            to_store_err("set search_path (unproject_contradiction)", e)
+                        })?;
+                }
+                let cypher_sql = format!(
+                    "SELECT r FROM cypher('{}', \
+                     $$ MATCH (s:Memory {{id: $src}})-[r:contradicts]->(t:Memory {{id: $dst}}) \
+                        DELETE r RETURN r $$, $1) AS (r agtype)",
+                    self.age_graph_name
+                );
+                let params =
+                    super::age_params_jsonb(&[("src", canonical_src), ("dst", canonical_tgt)]);
+                sqlx::query(&cypher_sql)
+                    .bind(super::Agtype(params))
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(|e| to_store_err("unproject contradicts edge from AGE", e))?;
+                Ok(())
+            }
+            .await;
+            match unproj_res {
+                Ok(()) => {
+                    sqlx::query("RELEASE SAVEPOINT age_contradiction_unproject")
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(|e| {
+                            to_store_err("release savepoint age_contradiction_unproject", e)
+                        })?;
+                }
+                Err(e) if super::is_age_runtime_failure(&e) => {
+                    sqlx::query("ROLLBACK TO SAVEPOINT age_contradiction_unproject")
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(|e2| {
+                            to_store_err("rollback savepoint age_contradiction_unproject", e2)
+                        })?;
+                    tracing::warn!(
+                        target: super::TRACE_TARGET_KG,
+                        source_id = %canonical_src,
+                        target_id = %canonical_tgt,
+                        err = %e,
+                        "AGE contradicts edge unprojection skipped on reverse_conserve_contradiction_pg"
+                    );
+                }
+                Err(e) => {
+                    sqlx::query("ROLLBACK TO SAVEPOINT age_contradiction_unproject")
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(|e2| {
+                            to_store_err("rollback savepoint age_contradiction_unproject", e2)
+                        })?;
+                    return Err(e);
+                }
+            }
+        }
 
         sqlx::query(
             "UPDATE memories \

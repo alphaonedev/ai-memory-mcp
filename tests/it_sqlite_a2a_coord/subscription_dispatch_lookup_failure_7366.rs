@@ -548,6 +548,7 @@ mod postgres_funnel {
 
     impl ai_memory::store::MemoryStoreFederation for LookupFaultStore {}
 
+    impl ai_memory::store::MemoryStoreOffload for LookupFaultStore {}
     impl MemoryStore for LookupFaultStore {}
 
     fn make_state(store: Arc<dyn MemoryStore>) -> (AppState, std::path::PathBuf) {

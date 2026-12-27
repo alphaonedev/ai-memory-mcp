@@ -1,78 +1,15 @@
-//! #9996 (review #10026 C-F3) — the per-peer count of push-DLQ enqueues
-//! refused by [`super::push_dlq::MAX_PENDING_DLQ_ROWS_PER_PEER`].
-//!
-//! A refused enqueue is a write the peer will only see through its
-//! `/sync/since` catch-up, so the operator must see how many there were. The
-//! counter is process-local and bounded: at most [`MAX_CAP_SERIES`] peer
-//! labels, each cut to [`MAX_CAP_LABEL_BYTES`] at a char boundary; a new peer
-//! past the bound is counted under [`CAP_OVERFLOW_LABEL`].
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
 
-use std::collections::BTreeMap;
+//! #9996 (review #10026 C-F3) — re-exports the single process-local push-DLQ
+//! cap refusal counter owned by L3a [`ai_memory_sal::federation_dlq::cap`]
+//! (`#10830` `ARCH-05`) so both SQLite and PostgreSQL DLQ sinks share one
+//! series with zero duplicate statics.
 
-/// The most peer labels the counter keeps.
-pub const MAX_CAP_SERIES: usize = 1024;
-
-/// The longest peer label kept, in bytes.
-pub const MAX_CAP_LABEL_BYTES: usize = 128;
-
-/// The label a new peer past [`MAX_CAP_SERIES`] is counted under.
-pub const CAP_OVERFLOW_LABEL: &str = "_overflow";
-
-/// Refusals per peer label.
-static CAP_REFUSALS: std::sync::Mutex<BTreeMap<String, u64>> =
-    std::sync::Mutex::new(BTreeMap::new());
-
-/// `peer_id` cut to [`MAX_CAP_LABEL_BYTES`] at a char boundary.
-fn label_of(peer_id: &str) -> &str {
-    if peer_id.len() <= MAX_CAP_LABEL_BYTES {
-        return peer_id;
-    }
-    let mut end = MAX_CAP_LABEL_BYTES;
-    while !peer_id.is_char_boundary(end) {
-        end -= 1;
-    }
-    &peer_id[..end]
-}
-
-/// Count one enqueue refused by the per-peer cap.
-pub fn record_cap_refusal(peer_id: &str) {
-    let mut series = CAP_REFUSALS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut key = label_of(peer_id).to_string();
-    if !series.contains_key(&key) && series.len() >= MAX_CAP_SERIES {
-        key = CAP_OVERFLOW_LABEL.to_string();
-    }
-    let total = series.entry(key).or_insert(0);
-    *total = total.saturating_add(1);
-}
-
-pub use crate::models::peer_posture::CapRefusals;
-
-/// Snapshot of the refusal counter, in peer-label order.
-#[must_use]
-pub fn cap_refusals() -> Vec<CapRefusals> {
-    CAP_REFUSALS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .map(|(peer_id, count)| CapRefusals {
-            peer_id: peer_id.clone(),
-            count: *count,
-        })
-        .collect()
-}
-
-/// The refusal count of one peer label, 0 when it has none.
-#[must_use]
-pub fn cap_refusals_for(peer_id: &str) -> u64 {
-    CAP_REFUSALS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(label_of(peer_id))
-        .copied()
-        .unwrap_or(0)
-}
+pub use ai_memory_sal::federation_dlq::cap::{
+    CAP_OVERFLOW_LABEL, CapRefusals, MAX_CAP_LABEL_BYTES, MAX_CAP_SERIES, cap_refusals,
+    cap_refusals_for, label_of, record_cap_refusal,
+};
 
 #[cfg(test)]
 mod tests {

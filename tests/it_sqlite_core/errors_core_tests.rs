@@ -187,7 +187,9 @@ fn error_message_database_and_conflict() {
 #[test]
 fn from_rusqlite_error_maps_to_database() {
     let rusqlite_err = rusqlite::Error::InvalidQuery;
-    let err: MemoryError = rusqlite_err.into();
+    // #10830 (`ARCH-01`): L0 `ai-memory-core` has zero `rusqlite` dependency;
+    // rusqlite errors enter `MemoryError` via `anyhow::Error`.
+    let err: MemoryError = anyhow::Error::from(rusqlite_err).into();
     assert_eq!(err.code(), "DATABASE_ERROR");
 }
 

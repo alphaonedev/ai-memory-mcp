@@ -165,7 +165,7 @@ impl HookChain {
             .cloned()
             .collect();
         // Stable sort: ties preserve original (hooks.toml) ordering.
-        hooks.sort_by(|a, b| b.priority.cmp(&a.priority));
+        hooks.sort_by_key(|h| std::cmp::Reverse(h.priority));
         Self { hooks }
     }
 
@@ -174,7 +174,7 @@ impl HookChain {
     /// want to bypass the `enabled` / `event` filter.
     #[must_use]
     pub fn new(mut hooks: Vec<HookConfig>) -> Self {
-        hooks.sort_by(|a, b| b.priority.cmp(&a.priority));
+        hooks.sort_by_key(|h| std::cmp::Reverse(h.priority));
         Self { hooks }
     }
 
@@ -608,7 +608,7 @@ pub async fn fire_on_index_eviction(
     registry: &mut ExecutorRegistry,
     payload: EvictionEvent,
 ) -> ChainResult {
-    let value = serde_json::to_value(&payload).unwrap_or_else(|_| Value::Null);
+    let value = serde_json::to_value(&payload).unwrap_or(Value::Null);
     chain
         .fire(HookEvent::OnIndexEviction, value, registry)
         .await

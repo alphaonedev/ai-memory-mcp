@@ -75,13 +75,14 @@ pub fn features_report(json: bool) -> String {
 /// True when `name` is among the compiled features (exact match).
 #[must_use]
 pub fn has_feature(name: &str) -> bool {
-    compiled_features().iter().any(|f| *f == name)
+    compiled_features().contains(&name)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(feature = "sqlite-bundled")]
     #[test]
     fn default_build_reports_sqlite_bundled_2676() {
         // Default features = ["sqlite-bundled"]. Gate 3 / provision must

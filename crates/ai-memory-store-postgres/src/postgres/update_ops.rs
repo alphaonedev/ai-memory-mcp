@@ -490,8 +490,7 @@ impl PostgresStore {
         let upd_agent_id = retained_seal_agent_id
             .as_deref()
             .unwrap_or_else(|| metadata_agent_id_slot(&governed.metadata).unwrap_or_default());
-        let upd_sealed =
-            seal_content_guarded(&mut *tx, upd_effective_content, upd_agent_id).await?;
+        let upd_sealed = seal_content_guarded(&mut tx, upd_effective_content, upd_agent_id).await?;
         // When sealing, write the placeholder into `content` (Some); when not
         // sealing, bind None so the SQL COALESCE keeps the patch-or-stored
         // plaintext. `or_else(patch.content)` preserves an off-gate content

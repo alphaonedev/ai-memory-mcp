@@ -316,6 +316,7 @@ pub const CORPUS: &[(&str, &[&[Cell]])] = &[
                 Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE"),
                 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE",
             ),
+            ("suite_id", Some("0"), "0"),
             ("suspected_compromise_from_seq", Some("3"), "3"),
         ]],
     ),
@@ -346,6 +347,7 @@ pub const CORPUS: &[(&str, &[&[Cell]])] = &[
                 Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE"),
                 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE",
             ),
+            ("suite_id", Some("0"), "0"),
         ]],
     ),
     (
@@ -374,6 +376,7 @@ pub const CORPUS: &[(&str, &[&[Cell]])] = &[
                 Some("2026-01-03T00:00:00Z"),
                 "2026-01-03T00:00:00Z",
             ),
+            ("suite_id", Some("0"), "0"),
             (
                 "superseded_at",
                 Some("2026-01-03T00:00:00Z"),
@@ -1078,6 +1081,7 @@ pub const CORPUS: &[(&str, &[&[Cell]])] = &[
                 ),
                 "\\x04040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404",
             ),
+            ("suite_id", Some("0"), "0"),
             (
                 "timestamp",
                 Some("2026-01-02 03:04:05.123456+00"),

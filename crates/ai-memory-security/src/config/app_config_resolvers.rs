@@ -460,10 +460,10 @@ impl AppConfig {
     /// - `url`: `AI_MEMORY_EMBED_BASE_URL` env > `[embeddings].base_url`
     ///   > `[embeddings].url` > legacy `embed_url` > legacy `ollama_url`
     ///   > the backend alias's default base URL (API backends) > the
-    ///   localhost Ollama default.
+    ///   > localhost Ollama default.
     /// - `model`: `AI_MEMORY_EMBED_MODEL` env > `[embeddings].model`
     ///   > legacy `embedding_model` > compiled default
-    ///   (`nomic-embed-text-v1.5`); legacy aliases canonicalised.
+    ///   > (`nomic-embed-text-v1.5`); legacy aliases canonicalised.
     /// - `api_key`: uses the `resolve_embed_api_key` ladder
     ///   (`AI_MEMORY_EMBED_API_KEY` > per-vendor alias env >
     ///   `[embeddings].api_key_env` > `[embeddings].api_key_file`).

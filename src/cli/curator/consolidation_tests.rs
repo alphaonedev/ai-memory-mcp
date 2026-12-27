@@ -3,6 +3,7 @@
 
 //! Curator consolidation sweep and store-backed daemon-loop tests.
 
+#![allow(clippy::field_reassign_with_default)]
 use super::daemon_tests::*;
 use super::reports::*;
 use super::sweep::*;

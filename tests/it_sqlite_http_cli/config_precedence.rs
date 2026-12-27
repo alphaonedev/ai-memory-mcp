@@ -1342,6 +1342,7 @@ fn test_secret_screen_mode_precedence() {
         let cfg = AppConfig {
             security: Some(SecurityConfig {
                 secret_screen_mode: Some(SecretScreenMode::Redact),
+                ..SecurityConfig::default()
             }),
             ..AppConfig::default()
         };
@@ -1358,6 +1359,7 @@ fn test_secret_screen_mode_precedence() {
         let cfg = AppConfig {
             security: Some(SecurityConfig {
                 secret_screen_mode: Some(SecretScreenMode::Redact),
+                ..SecurityConfig::default()
             }),
             ..AppConfig::default()
         };
@@ -1388,6 +1390,7 @@ fn test_secret_screen_mode_precedence() {
         let cfg = AppConfig {
             security: Some(SecurityConfig {
                 secret_screen_mode: Some(SecretScreenMode::Redact),
+                ..SecurityConfig::default()
             }),
             ..AppConfig::default()
         };

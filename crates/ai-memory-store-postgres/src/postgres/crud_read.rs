@@ -26,36 +26,30 @@ pub async fn list_archived_via_store(
     limit: usize,
     offset: usize,
 ) -> StoreResult<Vec<serde_json::Value>> {
-    let pg = downcast_postgres(store)?;
-    pg.list_archived_pg(namespace, limit, offset).await
+    store.list_archived(namespace, limit, offset).await
 }
 
-/// Outbound multi-hop knowledge-graph traversal for postgres-backed
-/// daemons. Dispatches to [`PostgresStore::kg_query`] which itself
-/// resolves Apache AGE vs the CTE fallback at adapter connect time.
+/// Outbound multi-hop knowledge-graph traversal via the SAL trait (`#10830` `ARCH-05`).
 ///
 /// # Errors
 ///
-/// See [`PostgresStore::kg_query`].
+/// Propagates [`MemoryStoreIntrospectionKg::kg_query`] errors.
 pub async fn kg_query_via_store(
     store: &std::sync::Arc<dyn MemoryStore>,
     source_id: &str,
     max_depth: usize,
     include_invalidated: bool,
 ) -> StoreResult<Vec<ai_memory_sal::KgQueryRow>> {
-    let pg = downcast_postgres(store)?;
-    pg.kg_query_with_history(source_id, max_depth, include_invalidated)
+    store
+        .kg_query(source_id, max_depth, include_invalidated)
         .await
 }
 
-/// Knowledge-graph timeline scan for postgres-backed daemons.
-/// Mirrors the SQLite `db::kg_timeline` wire envelope so the HTTP
-/// handler can stay backend-blind. `since` / `until` / `limit` are
-/// passed through.
+/// Knowledge-graph timeline scan via the SAL trait (`#10830` `ARCH-05`).
 ///
 /// # Errors
 ///
-/// See [`PostgresStore::kg_timeline`].
+/// Propagates [`MemoryStoreIntrospectionKg::kg_timeline`] errors.
 pub async fn kg_timeline_via_store(
     store: &std::sync::Arc<dyn MemoryStore>,
     source_id: &str,
@@ -63,18 +57,14 @@ pub async fn kg_timeline_via_store(
     until: Option<&str>,
     limit: Option<usize>,
 ) -> StoreResult<Vec<ai_memory_sal::KgTimelineRow>> {
-    let pg = downcast_postgres(store)?;
-    pg.kg_timeline(source_id, since, until, limit).await
+    store.kg_timeline(source_id, since, until, limit).await
 }
 
-/// Knowledge-graph link supersession for postgres-backed daemons.
-/// Mirrors the SQLite `db::invalidate_link` contract — returns a
-/// [`KgInvalidateRow`] whose `found` flag distinguishes "matched and
-/// updated" from "no triple matched the predicate".
+/// Knowledge-graph link supersession via the SAL trait (`#10830` `ARCH-05`).
 ///
 /// # Errors
 ///
-/// See [`PostgresStore::kg_invalidate`].
+/// Propagates [`MemoryStoreIntrospectionKg::invalidate_link`] errors.
 pub async fn kg_invalidate_via_store(
     store: &std::sync::Arc<dyn MemoryStore>,
     source_id: &str,
@@ -83,80 +73,48 @@ pub async fn kg_invalidate_via_store(
     valid_until: Option<&str>,
     actor: Option<&str>,
 ) -> StoreResult<ai_memory_sal::KgInvalidateRow> {
-    let pg = downcast_postgres(store)?;
-    pg.kg_invalidate(source_id, target_id, relation, valid_until, actor)
+    store
+        .invalidate_link(source_id, target_id, relation, valid_until, actor)
         .await
 }
 
-/// Project the Postgres `archived_memories` aggregate stats into the
-/// same JSON wire shape produced by SQLite's `db::archive_stats`.
+/// Project `archived_memories` aggregate stats via the SAL trait (`#10830` `ARCH-05`).
 ///
 /// # Errors
 ///
-/// Same surface as [`list_archived_via_store`].
+/// Propagates [`MemoryStoreArchivePortability::archive_stats`] errors.
 pub async fn archive_stats_via_store(
     store: &std::sync::Arc<dyn MemoryStore>,
 ) -> StoreResult<serde_json::Value> {
-    let pg = downcast_postgres(store)?;
-    pg.archive_stats_pg().await
+    store.archive_stats().await
 }
 
-/// v0.7.0 Wave-3 Continuation 4 (Bucket E / S44) — postgres taxonomy walk.
-///
-/// Returns `(namespace, count)` pairs (densest first) under an optional
-/// prefix subtree. The HTTP `GET /api/v1/taxonomy` handler shapes these
-/// into the hierarchical tree wire envelope (per-node `count` +
-/// transitive `subtree_count` + an honest `total_count` /
-/// `truncated` flag).
+/// Taxonomy namespace counts via the SAL trait (`#10830` `ARCH-05`).
 ///
 /// # Errors
 ///
-/// Surfaces [`StoreError::BackendUnavailable`] when the active store is
-/// not a [`PostgresStore`]; storage errors propagate from
-/// [`PostgresStore::taxonomy_namespaces`].
+/// Propagates [`MemoryStoreIntrospectionKg::taxonomy_namespaces`] errors.
 pub async fn taxonomy_namespaces_via_store(
     store: &std::sync::Arc<dyn MemoryStore>,
     prefix: Option<&str>,
 ) -> StoreResult<Vec<(String, i64)>> {
-    let pg = downcast_postgres(store)?;
-    pg.taxonomy_namespaces(prefix).await
+    store.taxonomy_namespaces(prefix).await
 }
 
-/// List pending governance actions for postgres-backed daemons.
-///
-/// Surfaces rows from the `pending_actions` table filtered by
-/// optional `status` (`pending` / `approved` / `rejected`) and
-/// optional `namespace` (S34's per-namespace queue view).
+/// List pending governance actions via the SAL trait (`#10830` `ARCH-05`).
 ///
 /// # Errors
 ///
-/// Returns [`StoreError::BackendUnavailable`] when the underlying
-/// adapter is not a [`PostgresStore`] or when the SQL query fails.
+/// Propagates [`MemoryStoreGovernance::list_pending_actions_filtered`] errors.
 pub async fn list_pending_actions_via_store(
     store: &std::sync::Arc<dyn MemoryStore>,
     status: Option<&str>,
     namespace: Option<&str>,
     limit: usize,
 ) -> StoreResult<Vec<serde_json::Value>> {
-    let pg = downcast_postgres(store)?;
-    pg.list_pending_actions(status, namespace, limit).await
-}
-
-pub(super) fn downcast_postgres(
-    store: &std::sync::Arc<dyn MemoryStore>,
-) -> StoreResult<&PostgresStore> {
-    // Trait objects don't expose downcast directly; we rely on the fact
-    // that the daemon only constructs a `PostgresStore` when the
-    // operator passes `--store-url postgres://...` so the storage_backend
-    // flag is the load-bearing discriminator. Use `Any` projection via
-    // a private hatch.
-    let any = store.as_any();
-    any.downcast_ref::<PostgresStore>()
-        .ok_or_else(|| StoreError::BackendUnavailable {
-            backend: "postgres".to_string(),
-            sqlstate: None,
-            detail: "active store is not a PostgresStore".to_string(),
-        })
+    store
+        .list_pending_actions_filtered(status, namespace, limit)
+        .await
 }
 
 impl PostgresStore {

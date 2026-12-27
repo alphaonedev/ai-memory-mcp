@@ -597,6 +597,7 @@ pub(super) fn read_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
                 // transitively to the full history.
                 prev_hash: row.get::<_, Option<Vec<u8>>>(9)?.unwrap_or_default(),
                 key_id: None,
+                suite_id: 0,
             })
         })
         .context("read_chain_head: query_map")?
@@ -651,6 +652,7 @@ pub(super) fn recompute_signed_row_hashes_at(
                     cause_hash: row.get::<_, Option<Vec<u8>>>(8)?,
                     prev_hash: row.get::<_, Option<Vec<u8>>>(9)?.unwrap_or_default(),
                     key_id: None,
+                    suite_id: 0,
                 })
             },
         )
@@ -686,6 +688,7 @@ pub(super) fn read_signed_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result
         sequence: row.get(8)?,
         cause_hash: row.get::<_, Option<Vec<u8>>>(9)?,
         key_id: None,
+        suite_id: 0,
     })
 }
 
@@ -724,5 +727,6 @@ pub(super) fn row_to_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<SignedEv
         sequence: row.get(8)?,
         cause_hash: row.get::<_, Option<Vec<u8>>>(9)?,
         key_id: row.get::<_, Option<String>>(10)?,
+        suite_id: 0,
     })
 }

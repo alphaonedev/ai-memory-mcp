@@ -129,7 +129,7 @@ fn run_with_resolved(
 
     let report = match resolved {
         None => {
-            let conn = crate::db::open(db_path)?;
+            let conn = crate::db::open_existing_read_only(db_path)?;
             crate::storage::row_attest::sqlite::verify_sqlite(&conn)?
         }
         Some(url) if crate::store_url::is_postgres_url(&url) => match verify_postgres_cli(&url) {
@@ -148,7 +148,7 @@ fn run_with_resolved(
                     out,
                 );
             };
-            let conn = crate::db::open(&path)?;
+            let conn = crate::db::open_existing_read_only(&path)?;
             crate::storage::row_attest::sqlite::verify_sqlite(&conn)?
         }
         Some(url) => {

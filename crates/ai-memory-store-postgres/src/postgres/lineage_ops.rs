@@ -214,13 +214,15 @@ impl PostgresStore {
         let recovery_threshold_i64 = record
             .recovery_threshold
             .map(|m| i64::try_from(m).unwrap_or(i64::MAX));
+        let suite_i32 = i32::try_from(record.suite_id)
+            .map_err(|_| invalid("lineage suite_id exceeds i32".to_string()))?;
         sqlx::query(
             "INSERT INTO agent_lineage \
                 (agent_id, epoch, reason, predecessor_pubkey, successor_pubkey, \
                  recovery_pubkey, not_before, prev_record_hash, signature, \
                  record_bytes, created_at, custody_class, suspected_compromise_from_seq, \
-                 guardian_set_id, recovery_threshold) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+                 guardian_set_id, recovery_threshold, suite_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
         )
         .bind(&record.agent_id)
         .bind(epoch_i64)
@@ -237,6 +239,7 @@ impl PostgresStore {
         .bind(from_seq_i64)
         .bind(&record.guardian_set_id)
         .bind(recovery_threshold_i64)
+        .bind(suite_i32)
         .execute(&mut *tx)
         .await
         .map_err(|e| {
@@ -406,11 +409,12 @@ impl PostgresStore {
             Option<Vec<u8>>,
             Option<i64>,
             Option<String>,
+            i32,
         )> = sqlx::query_as(
             "SELECT agent_id, epoch, reason, predecessor_pubkey, successor_pubkey, \
                     recovery_pubkey, not_before, prev_record_hash, signature, \
                     custody_class, suspected_compromise_from_seq, \
-                    guardian_set_id, recovery_threshold, created_at \
+                    guardian_set_id, recovery_threshold, created_at, COALESCE(suite_id, 0) \
              FROM agent_lineage \
              WHERE ($1::text IS NULL OR created_at >= $1) \
              ORDER BY agent_id ASC, epoch ASC \
@@ -438,6 +442,7 @@ impl PostgresStore {
             guardian_set_id,
             recovery_threshold,
             created_at,
+            suite_id,
         ) in rows
         {
             let reason =
@@ -446,6 +451,9 @@ impl PostgresStore {
                 })?;
             let epoch = u64::try_from(epoch).map_err(|_| StoreError::IntegrityFailed {
                 detail: format!("negative lineage epoch for '{aid}'"),
+            })?;
+            let suite_id = u64::try_from(suite_id).map_err(|_| StoreError::IntegrityFailed {
+                detail: format!("negative lineage suite_id for '{aid}'"),
             })?;
             let custody_class = CustodyClass::from_stored(custody.as_deref()).ok_or_else(|| {
                 StoreError::IntegrityFailed {
@@ -468,6 +476,7 @@ impl PostgresStore {
                 suspected_compromise_from_seq: from_seq.map(|s| u64::try_from(s).unwrap_or(0)),
                 guardian_set_id,
                 recovery_threshold: recovery_threshold.map(|m| u64::try_from(m).unwrap_or(0)),
+                suite_id,
             };
             out.push(WireLineageRecord::from_record(&record, &sig, created_at));
         }

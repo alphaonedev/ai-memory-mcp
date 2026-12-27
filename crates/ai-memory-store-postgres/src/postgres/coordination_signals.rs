@@ -400,27 +400,28 @@ impl PostgresStore {
         // of the sqlite `resolve` gate: a daemon/node-signed epoch anchor is
         // caller-mintable authority, so it degrades to Unsigned (verify:false)
         // here too rather than being auto-signed and quorum-broadcast.
-        if let Some(kp) = keypair {
-            if kp.can_sign() && !ai_memory_sal::sal_workflows::withhold_daemon_signature(&cp) {
-                ai_memory_sal::sal_workflows::sign_resolution_into(&mut cp, kp).map_err(|e| {
-                    // Returning here drops `tx` before `commit` -> the CAS
-                    // state-flip ROLLS BACK, so the checkpoint stays PENDING and
-                    // a retry can succeed (never a stranded resolved-but-unsigned
-                    // row).
-                    StoreError::IntegrityFailed {
-                        detail: format!("checkpoint resolution sign failed: {e:#}"),
-                    }
-                })?;
-                sqlx::query(
-                    "UPDATE checkpoints SET signature = $1, resolver_pubkey = $2 WHERE id = $3",
-                )
-                .bind(&cp.signature)
-                .bind(&cp.resolver_pubkey)
-                .bind(id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| to_store_err("checkpoint_resolve sign-persist", e))?;
-            }
+        if let Some(kp) = keypair
+            && kp.can_sign()
+            && !ai_memory_sal::sal_workflows::withhold_daemon_signature(&cp)
+        {
+            ai_memory_sal::sal_workflows::sign_resolution_into(&mut cp, kp).map_err(|e| {
+                // Returning here drops `tx` before `commit` -> the CAS
+                // state-flip ROLLS BACK, so the checkpoint stays PENDING and
+                // a retry can succeed (never a stranded resolved-but-unsigned
+                // row).
+                StoreError::IntegrityFailed {
+                    detail: format!("checkpoint resolution sign failed: {e:#}"),
+                }
+            })?;
+            sqlx::query(
+                "UPDATE checkpoints SET signature = $1, resolver_pubkey = $2 WHERE id = $3",
+            )
+            .bind(&cp.signature)
+            .bind(&cp.resolver_pubkey)
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("checkpoint_resolve sign-persist", e))?;
         }
         // #10830 (`S3-P1-2`) — atomic in-tx `coordination.checkpoint_resolve`
         // written directly to PostgreSQL's `signed_events` chain (closing the
@@ -591,21 +592,21 @@ impl PostgresStore {
         // UPDATE so the signable view reads the final frozen surface. Mirrors the
         // sqlite free-fn (`crate::routines::routine_freeze`) signed path.
         let mut frozen = frozen;
-        if let Some(kp) = keypair {
-            if kp.can_sign() {
-                ai_memory_sal::sal_workflows::sign_freeze_into(&mut frozen, kp).map_err(|e| {
-                    StoreError::IntegrityFailed {
-                        detail: format!("routine freeze sign failed: {e:#}"),
-                    }
-                })?;
-                sqlx::query("UPDATE routines SET signature = $1, signer_pubkey = $2 WHERE id = $3")
-                    .bind(&frozen.signature)
-                    .bind(&frozen.signer_pubkey)
-                    .bind(id)
-                    .execute(&self.pool)
-                    .await
-                    .map_err(|e| to_store_err("routine_freeze sign-persist", e))?;
-            }
+        if let Some(kp) = keypair
+            && kp.can_sign()
+        {
+            ai_memory_sal::sal_workflows::sign_freeze_into(&mut frozen, kp).map_err(|e| {
+                StoreError::IntegrityFailed {
+                    detail: format!("routine freeze sign failed: {e:#}"),
+                }
+            })?;
+            sqlx::query("UPDATE routines SET signature = $1, signer_pubkey = $2 WHERE id = $3")
+                .bind(&frozen.signature)
+                .bind(&frozen.signer_pubkey)
+                .bind(id)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| to_store_err("routine_freeze sign-persist", e))?;
         }
         Ok(Some(frozen))
     }

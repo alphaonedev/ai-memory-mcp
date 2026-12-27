@@ -219,17 +219,15 @@ pub fn extract_llm_spend_attribution(metadata: &serde_json::Value) -> Option<Llm
             .get(METADATA_ESTIMATED_USD_MICROS_KEY)
             .and_then(serde_json::Value::as_u64);
         (model, estimated)
-    } else if let Some(estimated) = obj
-        .get(METADATA_ESTIMATED_USD_MICROS_KEY)
-        .and_then(serde_json::Value::as_u64)
-    {
+    } else {
+        let estimated = obj
+            .get(METADATA_ESTIMATED_USD_MICROS_KEY)
+            .and_then(serde_json::Value::as_u64)?;
         let model = obj
             .get(METADATA_MODEL_KEY)
             .and_then(serde_json::Value::as_str)
             .and_then(parse_model_name);
         (model, Some(estimated))
-    } else {
-        return None;
     };
 
     if model.is_none() && estimated_usd_micros.is_none() {

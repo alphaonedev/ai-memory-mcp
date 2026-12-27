@@ -175,14 +175,14 @@ pub(super) fn hex_to_bytes(s: &str) -> Result<Vec<u8>> {
     if !s.is_ascii() || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         bail!("hex string contains non-hex characters");
     }
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         bail!("hex string has odd length");
     }
     // Operate on bytes in chunks of 2 — slicing can never cross a char
     // boundary because every byte is guaranteed ASCII above.
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for chunk in bytes.chunks_exact(2) {
+    for chunk in bytes.as_chunks::<2>().0 {
         let pair = std::str::from_utf8(chunk).expect("ascii hex digits");
         let byte =
             u8::from_str_radix(pair, 16).with_context(|| format!("invalid hex pair '{pair}'"))?;

@@ -33,15 +33,13 @@ pub(super) fn is_unique_constraint_race(err: &anyhow::Error) -> bool {
     for cause in err.chain() {
         if let Some(rusqlite::Error::SqliteFailure(code, message)) =
             cause.downcast_ref::<rusqlite::Error>()
+            && code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+            && message.as_deref().is_some_and(|message| {
+                message.contains("signed_events.sequence")
+                    || message.contains("idx_signed_events_sequence")
+            })
         {
-            if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
-                && message.as_deref().is_some_and(|message| {
-                    message.contains("signed_events.sequence")
-                        || message.contains("idx_signed_events_sequence")
-                })
-            {
-                return true;
-            }
+            return true;
         }
     }
     false
@@ -52,13 +50,12 @@ pub(super) fn is_sqlite_busy_or_locked(err: &anyhow::Error) -> bool {
     for cause in err.chain() {
         if let Some(rusqlite::Error::SqliteFailure(code, _)) =
             cause.downcast_ref::<rusqlite::Error>()
-        {
-            if matches!(
+            && matches!(
                 code.code,
                 rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-            ) {
-                return true;
-            }
+            )
+        {
+            return true;
         }
     }
     false

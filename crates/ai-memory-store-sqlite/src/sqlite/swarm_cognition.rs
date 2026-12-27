@@ -472,7 +472,7 @@ impl SqliteStore {
         let root_id = root_id.to_string();
         let target_kind = target_kind.to_string();
         let freeze_routine_ids = freeze_routine_ids.to_vec();
-        let options = options.clone();
+        let options = *options;
         self.with_write(move |conn| {
             let ctx = &ctx;
             let root_id = root_id.as_str();

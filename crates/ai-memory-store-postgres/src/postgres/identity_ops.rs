@@ -384,6 +384,17 @@ impl PostgresStore {
         .await
         .map_err(|e| to_store_err("agent_pubkey_versions.check_rev_cols", e))?;
 
+        let has_suite_col: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM information_schema.columns \
+                 WHERE table_schema = current_schema() AND table_name = 'agent_pubkey_history' \
+                   AND column_name = 'suite_id' \
+             )",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| to_store_err("agent_pubkey_versions.check_suite_col", e))?;
+
         let mut versions: Vec<ai_memory_sal::sal_types::AgentPubkeyVersion> = if has_rev_cols {
             type PgVersionRow = (
                 String,
@@ -395,16 +406,22 @@ impl PostgresStore {
                 Option<String>,
                 Option<String>,
                 Option<String>,
+                i32,
             );
-            let rows: Vec<PgVersionRow> = sqlx::query_as(
+            let sql = if has_suite_col {
                 "SELECT agent_id, version, pubkey_b64, bind_authority, proof_nonce, bound_at, \
-                        superseded_at, revoked_at, compromised_from \
-                 FROM agent_pubkey_history WHERE agent_id = $1 ORDER BY version",
-            )
-            .bind(agent_id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| to_store_err("agent_pubkey_versions", e))?;
+                        superseded_at, revoked_at, compromised_from, suite_id \
+                 FROM agent_pubkey_history WHERE agent_id = $1 ORDER BY version"
+            } else {
+                "SELECT agent_id, version, pubkey_b64, bind_authority, proof_nonce, bound_at, \
+                        superseded_at, revoked_at, compromised_from, 0::INT \
+                 FROM agent_pubkey_history WHERE agent_id = $1 ORDER BY version"
+            };
+            let rows: Vec<PgVersionRow> = sqlx::query_as(sql)
+                .bind(agent_id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| to_store_err("agent_pubkey_versions", e))?;
             rows.into_iter()
                 .map(
                     |(
@@ -417,6 +434,7 @@ impl PostgresStore {
                         superseded_at,
                         revoked_at,
                         compromised_from,
+                        suite_id,
                     )| {
                         ai_memory_sal::sal_types::AgentPubkeyVersion {
                             agent_id,
@@ -428,6 +446,7 @@ impl PostgresStore {
                             superseded_at,
                             revoked_at,
                             compromised_from,
+                            suite_id,
                         }
                     },
                 )
@@ -470,6 +489,7 @@ impl PostgresStore {
                             superseded_at,
                             revoked_at: None,
                             compromised_from: None,
+                            suite_id: 0,
                         }
                     },
                 )
@@ -589,6 +609,7 @@ impl PostgresStore {
             Option<String>,
             Option<String>,
             Option<String>,
+            Option<i32>,
         );
         let title = ai_memory_core::models::agent_registration_title(agent_id);
         let sql = if has_rev_cols {
@@ -597,13 +618,14 @@ impl PostgresStore {
                  FROM memories WHERE namespace = $2 AND title = $3 LIMIT 1
              ), history AS (
                  SELECT agent_id, version, pubkey_b64, bind_authority,
-                        proof_nonce, bound_at, superseded_at, revoked_at, compromised_from
+                        proof_nonce, bound_at, superseded_at, revoked_at, compromised_from, suite_id
                  FROM agent_pubkey_history WHERE agent_id = $1
              )
              SELECT history.agent_id, history.version, history.pubkey_b64,
                     history.bind_authority, history.proof_nonce,
                     history.bound_at, history.superseded_at,
-                    history.revoked_at, history.compromised_from, flat.pubkey_b64
+                    history.revoked_at, history.compromised_from, flat.pubkey_b64,
+                    COALESCE(history.suite_id, 0)
              FROM history FULL OUTER JOIN flat ON TRUE
              ORDER BY history.version NULLS LAST"
         } else {
@@ -618,7 +640,7 @@ impl PostgresStore {
              SELECT history.agent_id, history.version, history.pubkey_b64,
                     history.bind_authority, history.proof_nonce,
                     history.bound_at, history.superseded_at,
-                    NULL::TEXT, NULL::TEXT, flat.pubkey_b64
+                    NULL::TEXT, NULL::TEXT, flat.pubkey_b64, 0::INTEGER
              FROM history FULL OUTER JOIN flat ON TRUE
              ORDER BY history.version NULLS LAST"
         };
@@ -655,6 +677,7 @@ impl PostgresStore {
                 superseded_at: row.6,
                 revoked_at: row.7,
                 compromised_from: row.8,
+                suite_id: row.10.unwrap_or(0),
             });
         }
 

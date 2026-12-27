@@ -532,12 +532,11 @@ pub(super) fn semantic_phase(
             // here, mirroring the FTS/linear-scan SQL predicate. Exclude a row
             // whose validity has not started (`valid_from > as-of`) or has
             // already ended (`valid_until <= as-of`); NULL bounds = unbounded.
-            if let Some(v) = valid_at {
-                if mem.valid_from.as_deref().is_some_and(|f| f > v)
-                    || mem.valid_until.as_deref().is_some_and(|u| u <= v)
-                {
-                    continue;
-                }
+            if let Some(v) = valid_at
+                && (mem.valid_from.as_deref().is_some_and(|f| f > v)
+                    || mem.valid_until.as_deref().is_some_and(|u| u <= v))
+            {
+                continue;
             }
             if !is_visible(mem, &prep.prefixes, prep.caller.as_deref()) {
                 continue;

@@ -65,10 +65,7 @@ fn pubkey_b64(sk: &SigningKey) -> String {
 
 fn sign_approval(sk: &SigningKey, pending_id: &str) -> SignedApproval {
     let msg = approval_signing_bytes(pending_id, Decision::Approve);
-    SignedApproval {
-        signer_pubkey_b64: pubkey_b64(sk),
-        signature_b64: b64(&sk.sign(&msg).to_bytes()),
-    }
+    SignedApproval::ed25519(pubkey_b64(sk), b64(&sk.sign(&msg).to_bytes()))
 }
 
 /// Clear every env knob this suite touches so tests don't bleed into each

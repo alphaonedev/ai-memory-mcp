@@ -375,44 +375,29 @@ async fn apply_tags_postgres<R: AutoTagRuntime>(
         ..crate::store::UpdatePatch::default()
     };
 
-    // #1628 downcast hatch (mirrors `src/handlers/memories.rs`'s If-Match
-    // branch verbatim): the CAS-capable inherent method lives on the
-    // concrete `PostgresStore`, not the generic `MemoryStore` trait
-    // object `app.store` holds. Only compiled when `sal-postgres` is
-    // (the feature that actually brings `store::postgres` into the
-    // build); a `sal`-only build (trait + SqliteStore, no postgres
-    // adapter compiled) cannot select `StorageBackend::Postgres` in
-    // practice, but the fallback below keeps this function correct —
-    // never a compile-time or a runtime dead end — under that
-    // configuration too.
-    #[cfg(feature = "sal-postgres")]
+    // `#10830` (`ARCH-05`) — dispatch directly through the SAL trait's
+    // version-checked CAS update method with zero backend downcasting.
+    match app
+        .store()
+        .update_with_expected_version(&ctx, &job.id, patch.clone(), Some(current.version))
+        .await
     {
-        if let Some(pg) = app
-            .store()
-            .as_any()
-            .downcast_ref::<crate::store::postgres::PostgresStore>()
-        {
-            return match pg
-                .update_with_expected_version(&ctx, &job.id, patch, Some(current.version))
-                .await
-            {
-                Ok(_new_version) => true,
+        Ok(_new_version) => true,
+        Err(crate::store::StoreError::UnsupportedCapability { .. }) => {
+            match app.store().update(&ctx, &job.id, patch).await {
+                Ok(()) => true,
                 Err(e) => {
                     tracing::warn!(
-                        "autotag.worker.version_conflict_or_update_failed: {} update failed: {e}",
+                        "autotag.worker.update_failed: {} update failed: {e}",
                         job.id
                     );
                     false
                 }
-            };
+            }
         }
-    }
-
-    match app.store().update(&ctx, &job.id, patch).await {
-        Ok(()) => true,
         Err(e) => {
             tracing::warn!(
-                "autotag.worker.update_failed: {} update failed: {e}",
+                "autotag.worker.version_conflict_or_update_failed: {} update failed: {e}",
                 job.id
             );
             false

@@ -113,9 +113,9 @@ const ALLOWLIST: &[(&str, usize, &str)] = &[
         "#[cfg(any(test, debug_assertions))] test-hold synchronization marker `entered`, compiled to no-op in release builds (crates/ai-memory-mcp/src/shutdown.rs:557)",
     ),
     (
-        "crates/ai-memory-mcp/src/tools/skill_export.rs",
+        "crates/ai-memory-engine/src/tools/skill_export.rs",
         2,
-        "operator/caller-requested skill export writing SKILL.md and resource files inside jailed export directory (crates/ai-memory-mcp/src/tools/skill_export.rs:650,754)",
+        "operator/caller-requested skill export writing SKILL.md and resource files inside jailed export directory (crates/ai-memory-engine/src/tools/skill_export.rs:650,754)",
     ),
 ];
 

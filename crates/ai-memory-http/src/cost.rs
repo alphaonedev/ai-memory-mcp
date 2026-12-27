@@ -190,22 +190,16 @@ async fn run_lineage_query_sqlite(
 
 #[cfg(feature = "sal-postgres")]
 async fn run_admin_query_pg(app: &AppState, query: &CostQuery) -> Response {
-    let Some(pg) = app
-        .store
-        .as_any()
-        .downcast_ref::<crate::store::postgres::PostgresStore>()
-    else {
-        return crate::handlers::errors::handler_error_500(
-            &"postgres storage backend missing PostgresStore instance",
-        );
-    };
-    let report = match crate::cost::postgres::execute_query_pg(pg.pool(), query).await {
+    let report = match app.store.cost_execute_query(query).await {
         Ok(r) => r,
         Err(e) => return crate::handlers::errors::handler_error_500(&e),
     };
     if matches!(query, CostQuery::AllNamespaces) {
         let now = chrono::Utc::now().timestamp();
-        let _ = crate::cost::postgres::refresh_metrics_pg(pg.pool(), now).await;
+        let _ = app
+            .store
+            .refresh_cost_metrics(crate::metrics::registry(), now)
+            .await;
     }
     Json(report).into_response()
 }
@@ -218,17 +212,8 @@ async fn run_lineage_query_pg(
     root_id: &str,
     max_depth: usize,
 ) -> Response {
-    let Some(pg) = app
-        .store
-        .as_any()
-        .downcast_ref::<crate::store::postgres::PostgresStore>()
-    else {
-        return crate::handlers::errors::handler_error_500(
-            &"postgres storage backend missing PostgresStore instance",
-        );
-    };
     if caller_is_admin {
-        return match crate::cost::postgres::lineage_rollup_pg(pg.pool(), root_id, max_depth).await {
+        return match app.store.cost_lineage_rollup(root_id, max_depth).await {
             Ok(rollup) => {
                 Json(CostReport::from_lineage(root_id, max_depth, &rollup)).into_response()
             }
@@ -253,12 +238,14 @@ async fn run_lineage_query_pg(
         Err(e) => return super::store_err_to_response(e),
     }
 
-    let candidate_ids =
-        match crate::cost::postgres::lineage_descendant_ids_pg(pg.pool(), root_id, max_depth).await
-        {
-            Ok(ids) => ids,
-            Err(e) => return crate::handlers::errors::handler_error_500(&e),
-        };
+    let candidate_ids = match app
+        .store
+        .cost_lineage_descendant_ids(root_id, max_depth)
+        .await
+    {
+        Ok(ids) => ids,
+        Err(e) => return crate::handlers::errors::handler_error_500(&e),
+    };
     let mut visible_ids: Vec<String> = Vec::with_capacity(candidate_ids.len());
     for id in candidate_ids {
         if id == root_id {
@@ -280,7 +267,11 @@ async fn run_lineage_query_pg(
         }
     }
     let visible_refs: Vec<&str> = visible_ids.iter().map(String::as_str).collect();
-    match crate::cost::postgres::lineage_nodes_rollup_pg(pg.pool(), root_id, &visible_refs).await {
+    match app
+        .store
+        .cost_lineage_nodes_rollup(root_id, &visible_refs)
+        .await
+    {
         Ok(rollup) => Json(CostReport::from_lineage(root_id, max_depth, &rollup)).into_response(),
         Err(e) => crate::handlers::errors::handler_error_500(&e),
     }

@@ -306,16 +306,16 @@ pub fn a2a_task_transition(
     }
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     let changed = tx.execute(&sql, args.as_slice())?;
-    if changed == 1 {
-        if let Some(entry) = &update.history_append {
-            // Linked only when the memory still exists: an already-erased
-            // memory simply never appears in the rendered history.
-            tx.execute(
-                "INSERT OR IGNORE INTO a2a_task_memories (task_id, memory_id) \
+    if changed == 1
+        && let Some(entry) = &update.history_append
+    {
+        // Linked only when the memory still exists: an already-erased
+        // memory simply never appears in the rendered history.
+        tx.execute(
+            "INSERT OR IGNORE INTO a2a_task_memories (task_id, memory_id) \
                  SELECT ?1, id FROM memories WHERE id = ?2",
-                params![id, entry.memory_id],
-            )?;
-        }
+            params![id, entry.memory_id],
+        )?;
     }
     tx.commit()?;
     Ok(changed == 1)

@@ -202,6 +202,9 @@ pub mod object_owner;
 pub mod pubkey_version;
 pub mod row_attest_anchor;
 
+#[cfg(test)]
+mod pqc_prep_tests;
+
 /// Environment variable override for `agent_id` (used by CLI via clap's
 /// `env = "AI_MEMORY_AGENT_ID"`; read directly for MCP fallback).
 pub const ENV_AGENT_ID: &str = "AI_MEMORY_AGENT_ID";
@@ -658,7 +661,6 @@ pub fn resolve_governance_subject(
 /// count tests (`src/mcp/mod.rs`) can never observe each other's mutation.
 /// Acquire it before any env mutation OR any env-sensitive assertion.
 #[cfg(any(test, feature = "test-support"))]
-#[must_use]
 pub fn agent_id_env_test_lock() -> std::sync::MutexGuard<'static, ()> {
     use std::sync::{Mutex, OnceLock};
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();

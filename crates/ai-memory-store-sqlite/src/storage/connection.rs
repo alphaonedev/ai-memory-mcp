@@ -539,6 +539,18 @@ fn apply_writer_pragmas(conn: &Connection) -> Result<()> {
 ///
 /// Propagates connection-open failures, the SQLCipher unlock failure, any
 /// PRAGMA failure, or a failure to install the refusal triggers.
+/// #10830 (`DATA-P2-12`) — non-mutating connection-local pragmas for
+/// [`open_unmigrated`]. Deliberately omits `PRAGMA journal_mode = WAL` so
+/// opening a rollback-journal or read-only-posture database for `VACUUM INTO`
+/// backup or diagnostics (`#4207`) NEVER writes the database header or creates
+/// `-wal`/`-shm` sidecars.
+fn apply_unmigrated_pragmas(conn: &Connection) -> Result<()> {
+    crate::storage::record_stop::ensure_live_schema_gate_registered();
+    conn.pragma_update(None, "mmap_size", db_mmap_size())?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    Ok(())
+}
+
 pub fn open_unmigrated(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)
         .map_err(|e| scrub_open_error(e, path))
@@ -546,7 +558,7 @@ pub fn open_unmigrated(path: &Path) -> Result<Connection> {
     apply_sqlcipher_key(&conn)?;
     register_valid_time_functions(&conn).context(MSG_REGISTER_VALID_TIME_FNS)?;
     apply_pre_guard_pragmas(&conn)?;
-    apply_writer_pragmas(&conn)?;
+    apply_unmigrated_pragmas(&conn)?;
     crate::storage::row_attest::sqlite::refuse_attested_writes(&conn)
         .context("row attestation refusal funnel (#10091)")?;
     Ok(test_trace_on_open(conn))
@@ -690,6 +702,8 @@ fn open_with_rollback_policy(path: &Path, run_rollback_check: bool) -> Result<Co
         .context("failed to apply R1-M2 CHECK-constraint triggers")?;
     crate::storage::migrations::ensure_w2e_schema_upgrades(&conn)
         .context("failed to apply Patch 5 W2E schema upgrades")?;
+    crate::storage::migrations::ensure_pqc_prep_schema_upgrades(&conn)
+        .context("failed to apply #10521 PQC prep schema upgrades")?;
     // v1.0.0 #1946 (A1) — OPEN-TIME rollback-evidence head check. `db::open`
     // is the funnel every interface BOOT (CLI per-command, HTTP daemon, MCP
     // stdio) crosses — but NOT every write: #2445 catalogued the production

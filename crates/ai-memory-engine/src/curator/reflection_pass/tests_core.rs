@@ -454,6 +454,7 @@ async fn run_reflection_pass_covers_error_and_dry_run_arms() {
         }
     }
     impl crate::store::MemoryStoreFederation for FaultyStore {}
+    impl crate::store::MemoryStoreOffload for FaultyStore {}
     impl MemoryStore for FaultyStore {}
 
     struct FailingLlm;

@@ -656,6 +656,7 @@ pub const fn backstop_max() -> Duration {
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
     use crate::config::WakeHubConfig;
@@ -802,6 +803,7 @@ mod tests {
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests_3642 {
     use super::*;
     use crate::wake_client::{WakeClientConfig, WakeReason, WakeSignal};
@@ -885,6 +887,7 @@ mod tests_3642 {
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests_9641 {
     use super::*;
 

@@ -250,13 +250,15 @@ impl PostgresStore {
                 .recovery_threshold
                 .map(|m| i64::try_from(m).unwrap_or(i64::MAX));
 
+            let suite_i32 = i32::try_from(record.suite_id)
+                .map_err(|_| lineage_integrity_err("agent_lineage suite_id exceeds i32"))?;
             let res = sqlx::query(
                 "INSERT INTO agent_lineage \
                     (agent_id, epoch, reason, predecessor_pubkey, successor_pubkey, \
                      recovery_pubkey, not_before, prev_record_hash, signature, \
                      record_bytes, created_at, custody_class, suspected_compromise_from_seq, \
-                     guardian_set_id, recovery_threshold) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
+                     guardian_set_id, recovery_threshold, suite_id) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) \
                  ON CONFLICT (agent_id, epoch) DO NOTHING",
             )
             .bind(&record.agent_id)
@@ -274,6 +276,7 @@ impl PostgresStore {
             .bind(from_seq_i64)
             .bind(record.guardian_set_id.as_deref())
             .bind(threshold_i64)
+            .bind(suite_i32)
             .execute(&mut **tx)
             .await
             .map_err(|e| to_store_err("import_lineage insert agent_lineage", e))?;

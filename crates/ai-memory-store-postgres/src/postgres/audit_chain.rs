@@ -146,6 +146,7 @@ pub(crate) async fn pg_append_signed_event_with_chain_in_tx(
         sequence: next_seq,
         cause_hash: cause_hash.map(<[u8]>::to_vec),
         key_id: None,
+        suite_id: 0,
     };
     let mut head_hasher = Sha256::new();
     if ai_memory_security::signed_events::chain_hash_v2_enabled() {
@@ -228,7 +229,7 @@ pub(crate) async fn pg_append_signed_event_with_chain_in_tx(
     // inserted here (atomic with the head); its OFF-TABLE head-anchor mirror
     // rides the pending anchor and is written after commit.
     if let Some(cp) = pg_emit_audit_head_witness_in_tx(tx, next_seq, &head_hash_hex, false).await? {
-        anchor = anchor.with_head_anchor(cp);
+        anchor = anchor.with_head_anchor_for_seq(cp, next_seq, false);
     }
 
     Ok(anchor)
@@ -262,7 +263,10 @@ pub(super) async fn pg_emit_audit_head_witness_in_tx(
             return Ok(None);
         }
     };
-    if !witness::witness_claim_slot(signed_head_seq, force) {
+    // #10830 (`DATA-P2-15`) — defer `LAST_WITNESSED_SEQ` advancement to
+    // post-commit (`PendingAuditAnchor::emit_after_commit`) so a PG rollback
+    // or `23505` retry never burns the witness emission slot.
+    if signed_head_seq <= 0 {
         return Ok(None);
     }
     let (mem_seq, mem_hash_hex) = pg_read_revision_head_in_tx(tx).await?;
@@ -352,7 +356,7 @@ impl PostgresStore {
             .map_err(|e| to_store_err("force witness begin", e))?;
         let head: Option<PgSignedEventWalkRow> = sqlx::query_as(
             "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                    timestamp, prev_hash, sequence, cause_hash, key_id \
+                    timestamp, prev_hash, sequence, cause_hash, key_id, suite_id \
              FROM signed_events WHERE sequence IS NOT NULL \
              ORDER BY sequence DESC LIMIT 1",
         )
@@ -360,8 +364,20 @@ impl PostgresStore {
         .await
         .map_err(|e| to_store_err("force witness read signed_events head", e))?;
 
-        let Some((id, agent, etype, ph, sig, attest, ts, prev_hash, head_seq, cause, key_id)) =
-            head
+        let Some((
+            id,
+            agent,
+            etype,
+            ph,
+            sig,
+            attest,
+            ts,
+            prev_hash,
+            head_seq,
+            cause,
+            key_id,
+            suite_id,
+        )) = head
         else {
             tx.rollback().await.ok();
             return Ok(());
@@ -403,6 +419,7 @@ impl PostgresStore {
             sequence: head_seq,
             cause_hash: cause,
             key_id,
+            suite_id,
         };
         let mut h = Sha256::new();
         if chain_hash_v2_enabled() {
@@ -422,6 +439,7 @@ impl PostgresStore {
             witness::append_head_anchor_durable(&cp).map_err(|e| StoreError::IntegrityFailed {
                 detail: format!("audit-witness durable anchor (pg): {e:#}"),
             })?;
+            witness::witness_record_committed_slot(head_seq, true);
         }
         Ok(())
     }
@@ -506,12 +524,12 @@ impl PostgresStore {
                     .bind(&event_id)
                     .fetch_optional(&pool)
                     .await;
-                    if let Ok(Some(prev_hash)) = existing {
-                        if prev_hash == hash {
-                            metrics.appended.fetch_add(1, Ordering::Relaxed);
-                            metrics.completed.fetch_add(1, Ordering::Relaxed);
-                            break;
-                        }
+                    if let Ok(Some(prev_hash)) = existing
+                        && prev_hash == hash
+                    {
+                        metrics.appended.fetch_add(1, Ordering::Relaxed);
+                        metrics.completed.fetch_add(1, Ordering::Relaxed);
+                        break;
                     }
                     let res = pg_append_signed_event_with_chain(
                         &pool,
@@ -647,6 +665,7 @@ pub(super) type PgSignedEventWalkRow = (
     i64,
     Option<Vec<u8>>,
     Option<String>,
+    i32,
 );
 
 /// S3-P0-1 (#10830) — postgres twin of `signed_events::recompute_signed_row_hashes_at`.
@@ -662,7 +681,7 @@ pub(super) async fn pg_recompute_signed_row_hashes_at(
     use sha2::{Digest, Sha256};
     let row: Option<PgSignedEventWalkRow> = sqlx::query_as(
         "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
-                timestamp, prev_hash, sequence, cause_hash, key_id \
+                timestamp, prev_hash, sequence, cause_hash, key_id, suite_id \
          FROM signed_events WHERE sequence = $1 LIMIT 1",
     )
     .bind(sequence)
@@ -671,7 +690,7 @@ pub(super) async fn pg_recompute_signed_row_hashes_at(
     .ok()
     .flatten();
     row.map(
-        |(id, agent, etype, ph, sig, attest, ts, prev_hash, seq, cause, key_id)| {
+        |(id, agent, etype, ph, sig, attest, ts, prev_hash, seq, cause, key_id, suite_id)| {
             let event = SignedEvent {
                 id,
                 agent_id: agent,
@@ -684,6 +703,7 @@ pub(super) async fn pg_recompute_signed_row_hashes_at(
                 sequence: seq,
                 cause_hash: cause,
                 key_id,
+                suite_id,
             };
             let mut h2 = Sha256::new();
             h2.update(canonical_chain_bytes_v2(&event));

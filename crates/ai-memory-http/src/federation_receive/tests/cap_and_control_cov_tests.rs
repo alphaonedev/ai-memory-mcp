@@ -191,6 +191,7 @@ async fn sync_push_enforces_max_page_size_across_every_lane() {
         guardian_set_id_hex: None,
         recovery_threshold: None,
         created_at: None,
+        suite_id: 0,
     })
     .unwrap();
 

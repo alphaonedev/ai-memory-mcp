@@ -184,7 +184,6 @@ pub(super) async fn pg_probe_upsert_prior_version(
 /// tombstone".
 pub(super) struct PgTitleSlotHolder {
     pub(super) id: String,
-    pub(super) version: i64,
     pub(super) admission: ai_memory_core::models::TitleSlotAdmission,
     pub(super) content: String,
     pub(super) tier: Tier,
@@ -209,7 +208,7 @@ where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
     let row = sqlx::query(&format!(
-        "SELECT id, version, lifecycle_state, namespace, metadata, content, tier, \
+        "SELECT id, lifecycle_state, namespace, metadata, content, tier, \
                 priority, confidence, valid_from, valid_until FROM memories \
          WHERE title = $1 AND namespace = $2 AND {} LIMIT 1",
         ai_memory_core::models::TITLE_SLOT_INDEX_PREDICATE
@@ -235,7 +234,6 @@ where
         let tier_raw: String = r.try_get("tier")?;
         Ok(PgTitleSlotHolder {
             id,
-            version: r.try_get("version")?,
             admission,
             content: r.try_get("content")?,
             tier: Tier::from_str(&tier_raw).unwrap_or(Tier::Mid),

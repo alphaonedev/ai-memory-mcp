@@ -177,12 +177,6 @@ const ALLOW: &[Allow] = &[
         "HEADER_AGENT_ID re-export from ai_memory_security (#10749 Wave 6b)",
     ),
     allow(
-        "crates/ai-memory-mcp/src/lib.rs",
-        HeaderName,
-        Exactly(1),
-        "HEADER_AGENT_ID re-export from ai_memory_security (#10749 Wave 6a)",
-    ),
-    allow(
         "crates/ai-memory-sal/src/lib.rs",
         HeaderName,
         Exactly(1),
@@ -250,31 +244,31 @@ const ALLOW: &[Allow] = &[
         "CLI audit actor from the env/host resolver; no HTTP request, no header",
     ),
     allow(
-        "crates/ai-memory-mcp/src/tools/archive.rs",
+        "crates/ai-memory-engine/src/tools/archive.rs",
         Sentinel,
         Exactly(1),
         "MCP audit actor on a refusal path; MCP has no HTTP header",
     ),
     allow(
-        "crates/ai-memory-mcp/src/tools/pending.rs",
+        "crates/ai-memory-engine/src/tools/pending.rs",
         Sentinel,
         Exactly(2),
         "MCP audit actors on two refusal paths; MCP has no HTTP header",
     ),
     allow(
-        "crates/ai-memory-mcp/src/tools/namespace.rs",
+        "crates/ai-memory-engine/src/tools/namespace.rs",
         Sentinel,
         Exactly(4),
         "MCP wire-claim fallback refused by the ownership gate, and three cfg(test) rows",
     ),
     allow(
-        "crates/ai-memory-mcp/src/tools/namespace.rs",
+        "crates/ai-memory-engine/src/tools/namespace.rs",
         Resolver,
         Exactly(1),
         "cfg(test) row proving a wire daemon claim is not honoured",
     ),
     allow(
-        "crates/ai-memory-mcp/src/tools/skill_integrity.rs",
+        "crates/ai-memory-engine/src/tools/skill_integrity.rs",
         Sentinel,
         Exactly(1),
         "cfg(test) row naming the sentinel among anonymous owners",
@@ -393,13 +387,13 @@ const ALLOW: &[Allow] = &[
         "outbound federation request header write (legacy catchup)",
     ),
     allow(
-        "crates/ai-memory-mcp/src/tools/store/transport.rs",
+        "crates/ai-memory-engine/src/tools/store/transport.rs",
         HeaderName,
         Exactly(3),
         "outbound header writes on the forwarded request",
     ),
     allow(
-        "crates/ai-memory-mcp/src/tools/store/forward_key_9367_tests.rs",
+        "crates/ai-memory-engine/src/tools/store/forward_key_9367_tests.rs",
         HeaderName,
         Exactly(4),
         "cfg(test): asserts the header line of the request the forward sites sent; reads no \

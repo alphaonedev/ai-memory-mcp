@@ -207,6 +207,7 @@ impl ai_memory::store::MemoryStoreCognition for RefusingStore {}
 
 impl ai_memory::store::MemoryStoreFederation for RefusingStore {}
 
+impl ai_memory::store::MemoryStoreOffload for RefusingStore {}
 impl MemoryStore for RefusingStore {}
 
 fn build_sal_router(stop: StopProbe) -> (axum::Router, crate::tmp_retain::SidecarTempFile) {

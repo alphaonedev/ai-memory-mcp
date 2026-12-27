@@ -628,6 +628,7 @@ pub(super) const MIGRATION_LOCK_SITE_BOOTSTRAP: &str = "bootstrap advisory lock"
 /// v1.0.0 #3519 — `site` label for [`PostgresStore::migrate`]'s acquisition
 /// of [`MIGRATION_ADVISORY_LOCK_KEY`] (the `ai-memory migrate` CLI path,
 /// which runs the ladder WITHOUT the bootstrap around it).
+#[cfg(test)]
 pub(super) const MIGRATION_LOCK_SITE_MIGRATE: &str = "migrate advisory lock";
 
 /// v1.0.0 #3519 — how often (ms) a waiter re-states, at WARN, that it is

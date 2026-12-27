@@ -387,20 +387,27 @@ FROZEN = re.compile(
     r"^docs/(v0\.|internal/|audit/|rfc/|adr|BASELINE|"
     r"v1\.0\.0/perfect-endpoint-assessment/)")
 
-MCP_DIR = "crates/ai-memory-mcp/src"
-if not os.path.isdir(os.path.join(root, MCP_DIR)):
-    MCP_DIR = "src" + "/mcp"
-tn_src = read(os.path.join("src", "models", "tool_names.rs"))
+MCP_DIRS = ("crates/ai-memory-engine/src", "crates/ai-memory-mcp/src", "src" + "/mcp")
+tn_src = (
+    read(os.path.join("crates", "ai-memory-core", "src", "models", "tool_names.rs"))
+    or read(os.path.join("src", "models", "tool_names.rs"))
+)
 tools = []
 if tn_src:
     tools = re.findall(r'pub const [A-Z0-9_]+: &str = "([a-z_][a-z0-9_]*)"', tn_src)
 else:
-    reg = read(f"{MCP_DIR}/tool_schema.rs") or read(f"{MCP_DIR}/registry.rs")
+    reg = None
+    for mcp_dir in MCP_DIRS:
+        reg = read(f"{mcp_dir}/tool_schema.rs") or read(f"{mcp_dir}/registry.rs")
+        if reg:
+            break
     if reg:
         tnb = re.search(r"pub mod tool_names\s*\{(.*?)\n\}", reg, re.S)
         if tnb:
             tools = re.findall(r'pub const [A-Z0-9_]+: &str = "([a-z_][a-z0-9_]*)"', tnb.group(1))
-if tools:
+if not tools:
+    print("SETUP\t-\tRULE TOOL parsed 0 tool names; refusing to leave tool completeness blinded")
+else:
     # LIVE doc corpus: top-level + docs/**/*.md minus frozen + CHANGELOG.
     docs = ["README.md", "ROADMAP.md", "CLAUDE.md", "PERFORMANCE.md"]
     docs += [d[len(root) + 1:] for d in glob.glob(os.path.join(root, "docs/**/*.md"), recursive=True)]

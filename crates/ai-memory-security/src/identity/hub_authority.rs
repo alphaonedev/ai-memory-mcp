@@ -69,6 +69,7 @@ mod tests {
             superseded_at: None,
             revoked_at: None,
             compromised_from: None,
+            suite_id: 0,
         }
     }
 

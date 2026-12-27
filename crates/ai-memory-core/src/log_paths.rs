@@ -41,7 +41,6 @@
 //! See `docs/security/audit-trail.md` §"Log directory resolution" for
 //! the operator guide.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
@@ -196,7 +195,7 @@ pub fn platform_default(kind: DirKind) -> ResolvedDir {
     //           in the production CI matrix.
     if std::env::var_os("INVOCATION_ID").is_some() {
         let p = PathBuf::from("/var/log/ai-memory").join(kind.suffix());
-        if is_writable_dir(&p.parent().unwrap_or(&p)) {
+        if is_writable_dir(p.parent().unwrap_or(&p)) {
             return ResolvedDir {
                 path: p,
                 source: PathSource::SystemdLogsDir,
@@ -447,7 +446,7 @@ pub fn expand_tilde(raw: &str) -> String {
     if let Some(rest) = raw.strip_prefix("~/")
         && let Some(home) = std::env::var_os("HOME")
     {
-        let mut buf = OsString::from(home);
+        let mut buf = home;
         buf.push("/");
         buf.push(rest);
         return buf.to_string_lossy().into_owned();

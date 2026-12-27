@@ -890,7 +890,7 @@ pub fn apply_default_statement_cache_capacity(
     url: &str,
     options: PgConnectOptions,
 ) -> PgConnectOptions {
-    let has_explicit_capacity = reqwest::Url::parse(url).ok().is_some_and(|parsed| {
+    let has_explicit_capacity = url::Url::parse(url).ok().is_some_and(|parsed| {
         parsed
             .query_pairs()
             .any(|(k, _)| k == "statement-cache-capacity")

@@ -120,6 +120,9 @@ pub fn resolved_default_key_dir_path_for_test() -> Result<PathBuf> {
     resolved_default_key_dir_path()
 }
 pub use archive::{REVOKED_MARKER_SUFFIX, is_active_pubkey_revoked_in, load_archived_public_keys};
+pub(crate) use fs_ops::MAX_KEY_FILE_BYTES;
+#[cfg(unix)]
+pub(crate) use fs_ops::current_euid;
 use fs_ops::{
     KEYPAIR_TRACE_TARGET, PUBLIC_KEY_WHAT, claim_new_with_mode, writing_public_key_context,
 };
@@ -647,7 +650,8 @@ fn ensure_generate(
         .private
         .as_ref()
         .ok_or_else(|| anyhow!("generated keypair for {agent_id} has no private key"))?;
-    match claim_new_with_mode(&priv_path, &private.to_bytes(), 0o600) {
+    let priv_bytes = zeroize::Zeroizing::new(private.to_bytes());
+    match claim_new_with_mode(&priv_path, priv_bytes.as_slice(), 0o600) {
         Ok(claim_durability) => {
             // Won the claim. `.pub` is a deterministic function of the `.priv`
             // just committed, so even a concurrent self-heal writing `.pub`

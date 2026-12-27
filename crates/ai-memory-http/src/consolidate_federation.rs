@@ -246,30 +246,21 @@ fn require_tombstoned(id: &str, read: Option<Memory>) -> Result<Memory, String> 
     }
 }
 
-/// #9057 — the unfiltered by-id read through the concrete SAL adapter
-/// (`as_any().downcast_ref`, the #2587 precedent). The `MemoryStore`
-/// trait has no unfiltered read and its `get` hides tombstoned rows.
+/// #9057 / `#10830` (`ARCH-05`) — unfiltered by-id read dispatched through
+/// [`MemoryStoreCore::get_any`] without backend downcasting.
 #[cfg(feature = "sal")]
 pub(crate) async fn store_get_any(
     store: &dyn crate::store::MemoryStore,
     id: &str,
 ) -> crate::store::StoreResult<Option<Memory>> {
-    #[cfg(feature = "sal-postgres")]
-    if let Some(pg) = store
-        .as_any()
-        .downcast_ref::<crate::store::postgres::PostgresStore>()
-    {
-        return pg.get_any(id).await;
+    match store.get_any(id).await {
+        Err(crate::store::StoreError::UnsupportedCapability { .. }) => {
+            Err(crate::store::StoreError::IntegrityFailed {
+                detail: CONSOLIDATE_TOMBSTONE_READ_UNSUPPORTED.to_string(),
+            })
+        }
+        other => other,
     }
-    if let Some(lite) = store
-        .as_any()
-        .downcast_ref::<crate::store::sqlite::SqliteStore>()
-    {
-        return lite.get_any(id).await;
-    }
-    Err(crate::store::StoreError::IntegrityFailed {
-        detail: CONSOLIDATE_TOMBSTONE_READ_UNSUPPORTED.to_string(),
-    })
 }
 
 /// The broadcast disposition for a federated consolidation: the source ids to

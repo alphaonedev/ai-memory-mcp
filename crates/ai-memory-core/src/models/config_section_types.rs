@@ -540,7 +540,7 @@ impl Default for PoolConfig {
 /// at the time the pass runs, and (b) it writes new (typed) memories
 /// to the namespace, which operators may want to gate by namespace
 /// rather than enable globally.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema, Default)]
 pub struct ReflectionPassConfig {
     /// When `false` (default), the pass skips this namespace entirely.
     #[serde(default)]
@@ -554,15 +554,6 @@ pub struct ReflectionPassConfig {
     /// override).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_depth: Option<u32>,
-}
-
-impl Default for ReflectionPassConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            max_depth: None,
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -589,10 +580,11 @@ impl Default for ReflectionPassConfig {
 /// Both variants compare the **final blended score** (after the L2-8
 /// reflection boost), not the raw cross-encoder logit, so the floor
 /// is comparable to the values an operator reads off `recall.memories[].score`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum RerankerScoreFloor {
     /// No floor — pre-#1319 behavior. Every blended candidate is kept,
     /// regardless of score. Default.
+    #[default]
     Off,
     /// Drop every candidate whose final blended score falls strictly
     /// below the supplied absolute value. Clamped at runtime to
@@ -604,12 +596,6 @@ pub enum RerankerScoreFloor {
     /// row itself is never dropped — operators get at least one
     /// result even when the entire ranked set is in the noise band.
     RelativeToTop(f64),
-}
-
-impl Default for RerankerScoreFloor {
-    fn default() -> Self {
-        Self::Off
-    }
 }
 
 impl RerankerScoreFloor {

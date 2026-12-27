@@ -144,14 +144,16 @@ mod tests {
             MIGRATION_LOCK_POLL_MIN_MS,
             "the first re-probe is the floor"
         );
-        assert!(
-            MIGRATION_LOCK_POLL_MIN_MS > 0,
-            "a zero gap is a busy-spin on pg_try_advisory_lock"
-        );
-        assert!(
-            MIGRATION_LOCK_POLL_MIN_MS < MIGRATION_LOCK_POLL_MAX_MS,
-            "the schedule widens from the floor toward the cap"
-        );
+        const {
+            assert!(
+                MIGRATION_LOCK_POLL_MIN_MS > 0,
+                "a zero gap is a busy-spin on pg_try_advisory_lock"
+            );
+            assert!(
+                MIGRATION_LOCK_POLL_MIN_MS < MIGRATION_LOCK_POLL_MAX_MS,
+                "the schedule widens from the floor toward the cap"
+            );
+        }
     }
 
     /// The property that #3519's doubling ladder did NOT have, and the whole

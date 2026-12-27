@@ -200,7 +200,7 @@ impl PostgresStore {
         // `agent_id` (#1784) while taking the incoming envelope, so an
         // incoming-keyed seal left the durable row unreadable. Same tx as the
         // upsert, so the pre-read + write are one atomic unit.
-        let capture_seal = seal_content_for_upsert(&mut *tx, memory).await?;
+        let capture_seal = seal_content_for_upsert(&mut tx, memory).await?;
         let (capture_content, capture_envelope) = (capture_seal.content(), capture_seal.envelope());
         let capture_stamped_metadata =
             pg_local_stamped_for_upsert(&mut tx, memory, write_clock).await?;
@@ -340,7 +340,7 @@ impl PostgresStore {
         .bind(&memory.namespace)
         .bind(&memory.title)
         // #2292 — sealed placeholder ("" under an enabled gate, else verbatim).
-        .bind(&capture_content)
+        .bind(capture_content)
         .bind(&tags_json)
         .bind(memory.priority)
         .bind(memory.confidence)
@@ -382,7 +382,7 @@ impl PostgresStore {
         // `encrypted_envelope` MUST open under the row's persisted
         // `metadata.agent_id`. Repairs the concurrent-first-creation race the
         // pre-read cannot close under READ COMMITTED.
-        reconcile_envelope_owner(&mut *tx, &inserted_id, &memory.content, &capture_seal).await?;
+        reconcile_envelope_owner(&mut tx, &inserted_id, &memory.content, &capture_seal).await?;
 
         // v1.0.0 #2948 — record the COW SUPERSEDE when the L4 upsert overwrote an
         // existing row's durable content in place. `None` on a fresh capture (no
@@ -635,7 +635,7 @@ impl PostgresStore {
         // `agent_id` (#1784) while taking the incoming envelope, so an
         // incoming-keyed seal left the durable row unreadable. Same tx as the
         // upsert, so the pre-read + write are one atomic unit.
-        let recover_seal = seal_content_for_upsert(&mut *tx, memory).await?;
+        let recover_seal = seal_content_for_upsert(&mut tx, memory).await?;
         let (recover_content, recover_envelope) = (recover_seal.content(), recover_seal.envelope());
         let recover_stamped_metadata =
             pg_local_stamped_for_upsert(&mut tx, memory, write_clock).await?;
@@ -771,7 +771,7 @@ impl PostgresStore {
         .bind(&memory.namespace)
         .bind(&memory.title)
         // #2292 — sealed placeholder ("" under an enabled gate, else verbatim).
-        .bind(&recover_content)
+        .bind(recover_content)
         .bind(&tags_json)
         .bind(memory.priority)
         .bind(memory.confidence)
@@ -835,7 +835,7 @@ impl PostgresStore {
         // `encrypted_envelope` MUST open under the row's persisted
         // `metadata.agent_id`. Repairs the concurrent-first-creation race the
         // pre-read cannot close under READ COMMITTED.
-        reconcile_envelope_owner(&mut *tx, &inserted_id, &memory.content, &recover_seal).await?;
+        reconcile_envelope_owner(&mut tx, &inserted_id, &memory.content, &recover_seal).await?;
 
         // v1.0.0 #2948 — record the COW SUPERSEDE when the L2 recovery upsert
         // overwrote an existing row's durable content in place. `None` on a fresh

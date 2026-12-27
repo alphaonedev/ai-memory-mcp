@@ -48,10 +48,10 @@ impl TranscriptParser for ClaudeCodeJsonlParser {
             let Some(parsed) = parse_one_turn(&v, &line) else {
                 continue;
             };
-            if let Some(filter) = since_iso {
-                if parsed.timestamp_iso.as_str() < filter {
-                    continue;
-                }
+            if let Some(filter) = since_iso
+                && parsed.timestamp_iso.as_str() < filter
+            {
+                continue;
             }
             turns.push(parsed);
         }
@@ -118,10 +118,10 @@ fn parse_one_turn(v: &Value, raw_line: &str) -> Option<ParsedTurn> {
 
     // Some line shapes (esp. user-side wrapper events for
     // tool_result) carry text directly under top-level `content`.
-    if content_text.is_empty() {
-        if let Some(s) = v.get("content").and_then(Value::as_str) {
-            content_text.push_str(s);
-        }
+    if content_text.is_empty()
+        && let Some(s) = v.get("content").and_then(Value::as_str)
+    {
+        content_text.push_str(s);
     }
 
     // If we have neither text nor tool calls, the line is not

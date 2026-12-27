@@ -314,6 +314,11 @@ const HTTP_CELLS: &[(&str, &str, Expect)] = &[
     ("POST", r::MEMORY_SUBSCRIPTION_DLQ_LIST, Answers),
     ("POST", r::MEMORY_RULE_LIST, Answers),
     ("POST", r::MEMORY_CHECK_AGENT_ACTION, Answers),
+    ("GET", r::ACTIONS_FRONTIER, Answers),
+    ("POST", r::LEASES, NotDurable),
+    ("POST", r::LEASES_RENEW, NotDurable),
+    ("POST", r::LEASES_RELEASE, NotDurable),
+    ("GET", r::LEASES_ID, Answers),
 ];
 
 fn sandbox() -> tempfile::TempDir {

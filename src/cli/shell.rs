@@ -502,7 +502,6 @@ pub fn run(db_path: &Path) -> Result<()> {
         let mut se = std::io::stderr();
         let mut out = CliOutput::from_std(&mut so, &mut se);
         let action = handle_command(&parts, &conn, &mut out);
-        drop(out);
         if action == ShellAction::Quit {
             break;
         }

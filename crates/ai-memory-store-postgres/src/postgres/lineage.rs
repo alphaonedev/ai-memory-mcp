@@ -164,24 +164,10 @@ impl PostgresStore {
     /// single-node acyclicity invariant, whereas refusing merely reduces
     /// function (North Star: degrade, never corrupt). The walk is purely
     /// STRUCTURAL (follows edge ids, never re-compares `created_at`).
-    pub(super) async fn lineage_would_close_cycle_pg(
-        &self,
-        source_id: &str,
-        target_id: &str,
-    ) -> bool {
-        let Ok(mut conn) = self.pool.acquire().await else {
-            tracing::warn!(
-                "lineage cycle-check acquire failed; refusing edge {source_id} -> {target_id}"
-            );
-            return true;
-        };
-        Self::lineage_would_close_cycle_pg_on(&mut conn, source_id, target_id).await
-    }
-
-    /// Transaction-bound twin of [`Self::lineage_would_close_cycle_pg`]
-    /// (`DATA-P0-3` / `#10830`): runs the cycle walk on the caller's held
-    /// connection `&mut *conn` so `validate_link_pre_create_pg` never borrows
-    /// a second connection from `self.pool` while holding a transaction.
+    /// Transaction-bound lineage cycle check (`DATA-P0-3` / `#10830`): runs
+    /// the cycle walk on the caller's held connection `&mut *conn` so
+    /// `validate_link_pre_create_pg` never borrows a second connection from
+    /// `self.pool` while holding a transaction.
     pub(super) async fn lineage_would_close_cycle_pg_on(
         conn: &mut sqlx::PgConnection,
         source_id: &str,
@@ -281,11 +267,13 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err(CTX_BEGIN_AGE_TX, e))?;
-        load_age_tolerated(&mut tx).await?;
-        sqlx::query(SQL_SET_AGE_SEARCH_PATH)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| to_store_err(CTX_SET_SEARCH_PATH, e))?;
+        if !self.age_session_ready {
+            load_age_tolerated(&mut tx).await?;
+            sqlx::query(SQL_SET_AGE_SEARCH_PATH)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err(CTX_SET_SEARCH_PATH, e))?;
+        }
 
         // #2511 — the pattern is UNTYPED (`-[r*1..N]->`) and the
         // provenance-subset P filter is applied Rust-side per edge.
@@ -323,8 +311,9 @@ impl PostgresStore {
         // [`Agtype`].
         let params = age_params_jsonb(&[("start_id", root_id)]);
         let sql = format!(
-            "SELECT node_id, path_edges FROM cypher('memory_graph', $$ {cypher} $$, \
-             $1) AS (node_id agtype, path_edges agtype)"
+            "SELECT node_id, path_edges FROM cypher('{}', $$ {cypher} $$, \
+             $1) AS (node_id agtype, path_edges agtype)",
+            self.age_graph_name
         );
 
         // #1482 — per-call-unique cypher text (label alternation +
@@ -706,10 +695,6 @@ impl PostgresStore {
         Ok(armed.is_some_and(|(b,)| b))
     }
 
-    pub(super) async fn pg_row_attestations_armed(&self) -> StoreResult<bool> {
-        self.pg_row_attestations_armed_on(&self.pool).await
-    }
-
     /// #10141 — Read `agent_lineage` rows on the supplied executor (allows
     /// running the chain-consistency head check inside an active `FOR UPDATE`
     /// transaction).
@@ -740,11 +725,12 @@ impl PostgresStore {
             Option<i64>,
             Option<Vec<u8>>,
             Option<i64>,
+            i32,
         )> = sqlx::query_as(
             "SELECT agent_id, epoch, reason, predecessor_pubkey, successor_pubkey, \
                     recovery_pubkey, not_before, prev_record_hash, signature, \
                     custody_class, suspected_compromise_from_seq, \
-                    guardian_set_id, recovery_threshold \
+                    guardian_set_id, recovery_threshold, suite_id \
              FROM agent_lineage WHERE agent_id = $1 ORDER BY epoch ASC",
         )
         .bind(agent_id)
@@ -767,6 +753,7 @@ impl PostgresStore {
             from_seq,
             guardian_set_id,
             recovery_threshold,
+            suite_id,
         ) in rows
         {
             let reason =
@@ -775,6 +762,9 @@ impl PostgresStore {
                 })?;
             let epoch = u64::try_from(epoch).map_err(|_| StoreError::IntegrityFailed {
                 detail: format!("negative lineage epoch for '{aid}'"),
+            })?;
+            let suite_id = u64::try_from(suite_id).map_err(|_| StoreError::IntegrityFailed {
+                detail: format!("negative lineage suite_id for '{aid}'"),
             })?;
             let custody_class = ai_memory_security::identity::lineage::CustodyClass::from_stored(
                 custody.as_deref(),
@@ -799,6 +789,7 @@ impl PostgresStore {
                     suspected_compromise_from_seq: from_seq.map(|s| u64::try_from(s).unwrap_or(0)),
                     guardian_set_id,
                     recovery_threshold: recovery_threshold.map(|m| u64::try_from(m).unwrap_or(0)),
+                    suite_id,
                 },
                 sig,
             ));

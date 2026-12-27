@@ -156,7 +156,7 @@ fn h2_drop_terminates_worker_within_500ms() {
     let pool_size = r.pool_size();
     assert!(pool_size >= 1, "pool must have at least one worker");
     let stop = std::sync::Arc::clone(&r.stop);
-    let workers: Vec<_> = r.workers.drain(..).collect();
+    let workers = std::mem::take(&mut r.workers);
     // Drop the work-channel sender first to mimic the same
     // disconnect semantics the production Drop sequence produces.
     r.sender.take();

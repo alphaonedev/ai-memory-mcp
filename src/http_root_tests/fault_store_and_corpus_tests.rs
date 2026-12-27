@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #![allow(unused_imports, clippy::too_many_lines)]
-
+#![allow(clippy::await_holding_lock)]
 use crate::config::ResolvedTtl;
 use crate::db;
 use crate::handlers::test_harness::*;
@@ -262,6 +262,9 @@ impl crate::store::MemoryStoreCognition for B17B2FaultStore {
 
 #[cfg(feature = "sal")]
 impl crate::store::MemoryStoreFederation for B17B2FaultStore {}
+
+#[cfg(feature = "sal")]
+impl crate::store::MemoryStoreOffload for B17B2FaultStore {}
 
 #[cfg(feature = "sal")]
 impl crate::store::MemoryStore for B17B2FaultStore {}

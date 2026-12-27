@@ -41,7 +41,7 @@ use ai_memory::mcp::handle_skill_register;
 use ai_memory::storage::record_stop::{SCOPE_RECORD_PLANE, actuate_sqlite};
 use serde_json::{Value, json};
 
-const READ_ONLY_SRC: &str = include_str!("../../crates/ai-memory-mcp/src/read_only_tools.rs");
+const READ_ONLY_SRC: &str = include_str!("../../crates/ai-memory-engine/src/read_only_tools.rs");
 
 /// PRIMARY enumeration — the predicate the dispatch fence itself uses.
 fn read_only_inventory() -> BTreeSet<String> {

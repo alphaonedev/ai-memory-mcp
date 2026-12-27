@@ -782,7 +782,11 @@ fn is_key_provisioning_verb(cmd: &daemon_runtime::Command) -> bool {
         // depend on that), so the boot-time ensure of the resolved id's key
         // stays out of their way. They write no ledger row.
         | daemon_runtime::Command::Keys(ai_memory::cli::keys::KeysArgs {
-            action: KeysAction::Init { .. } | KeysAction::Status | KeysAction::Recover { .. },
+            action:
+                KeysAction::Init { .. }
+                | KeysAction::Status
+                | KeysAction::Recover { .. }
+                | KeysAction::RotateRecovery { .. },
             ..
         })
     )

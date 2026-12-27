@@ -38,9 +38,16 @@ pub fn parse_presented_approvals(approvals: &serde_json::Value) -> Vec<SignedApp
         .filter_map(|entry| {
             let pubkey = entry.get("pubkey").and_then(serde_json::Value::as_str)?;
             let signature = entry.get("signature").and_then(serde_json::Value::as_str)?;
+            let suite_id = match entry.get("suite_id") {
+                None | Some(serde_json::Value::Null) => {
+                    crate::identity::suite::SUITE_TAG_ED25519_SHA256
+                }
+                Some(v) => v.as_u64()?,
+            };
             Some(SignedApproval {
                 signer_pubkey_b64: pubkey.to_string(),
                 signature_b64: signature.to_string(),
+                suite_id,
             })
         })
         .collect()

@@ -405,6 +405,9 @@ impl PossessionProof {
                 StorageAuthRefusal::BindingNotAuthorized,
             ));
         }
+        // #10830 (`SEC-P2-3`) — compare stored canonical keys against the
+        // canonicalized candidate key (never the raw caller-supplied spelling).
+        let pubkey_b64 = canonical_pubkey.as_str();
         for stored in flat_pubkey_b64
             .into_iter()
             .chain(latest_history.map(|(key, _)| key))

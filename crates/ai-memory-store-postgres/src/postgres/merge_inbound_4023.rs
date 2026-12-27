@@ -339,7 +339,7 @@ impl PostgresStore {
                 .await
                 .map_err(|e| to_store_err("merge_inbound pre-merge snapshot", e))?;
         }
-        let (merge_content, merge_envelope) = seal_content_for_insert(&mut *tx, &merged).await?;
+        let (merge_content, merge_envelope) = seal_content_for_insert(&mut tx, &merged).await?;
         sqlx::query(&SQL_MERGE_INBOUND_FULL_ROW_UPDATE)
             .bind(&merged.id)
             .bind(merged.tier.as_str())

@@ -84,7 +84,8 @@ pub(super) fn restore_links_for_memory(conn: &Connection, id: &str) -> Result<us
 pub fn archive_memory_no_tx(conn: &Connection, id: &str, reason: Option<&str>) -> Result<bool> {
     let now = crate::models::write_clock::WriteClock::now()?.canonical();
     let reason = reason.unwrap_or(crate::models::field_names::ARCHIVE_REASON_DEFAULT);
-    let result = (|| -> Result<bool> {
+
+    (|| -> Result<bool> {
         let exists: bool = conn
             .query_row(SQL_MEMORY_EXISTS_COUNT, params![id], |r| r.get(0))
             .unwrap_or(false);
@@ -161,8 +162,7 @@ pub fn archive_memory_no_tx(conn: &Connection, id: &str, reason: Option<&str>) -
             )?;
         }
         Ok(removed > 0)
-    })();
-    result
+    })()
 }
 
 /// #3012 — ARCHIVE-FIRST delete: the targeted single-row destructive verb.

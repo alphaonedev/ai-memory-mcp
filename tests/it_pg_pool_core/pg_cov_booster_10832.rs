@@ -19,10 +19,8 @@ use ai_memory::federation::FederationConfig;
 use ai_memory::federation::peer_attestation::{PeerAttestationConfig, PeerScope};
 use ai_memory::federation::rewind_intent::{
     CONTROL_KIND_REWIND_INTENT, FleetRecordStopAction, SignedFleetRecordStop, SignedRewindIntent,
-    acquire_pg_control_lock, apply_pulled_fleet_control_store, ensure_fleet_control_ledger_pg,
-    is_control_applied_pg, recent_fleet_record_stops_pg, recent_rewind_intents_pg,
-    record_applied_control_pg, record_outbound_fleet_record_stop_pg,
-    record_outbound_rewind_intent_pg, release_pg_control_lock,
+    apply_pulled_fleet_control_store, recent_fleet_record_stops_store, recent_rewind_intents_store,
+    record_outbound_fleet_record_stop_store, record_outbound_rewind_intent_store,
 };
 use ai_memory::handlers::identity_binding::EnrolledAgentKeys;
 use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
@@ -30,7 +28,9 @@ use ai_memory::identity::row_attest_anchor::TrustAnchor;
 use ai_memory::models::{Checkpoint, CheckpointState, ConditionType, Memory, MemoryKind, Tier};
 use ai_memory::replication::QuorumPolicy;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore, MemoryStoreCoordination, MemoryStoreCore};
+use ai_memory::store::{
+    CallerContext, MemoryStore, MemoryStoreCoordination, MemoryStoreCore, MemoryStoreFederation,
+};
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use base64::Engine as _;
@@ -97,54 +97,59 @@ async fn pg_rewind_intent_ledger_and_sal_puller_cover_all_pg_branches() {
         .expect("drop ledger");
 
     assert!(
-        !is_control_applied_pg(&pool, CONTROL_KIND_REWIND_INTENT, "missing-pg")
+        !store
+            .fleet_control_is_applied(CONTROL_KIND_REWIND_INTENT, "missing-pg")
             .await
             .expect("missing table ok(false)")
     );
-    assert_eq!(recent_rewind_intents_pg(&pool, None).await, Vec::new());
+    assert_eq!(recent_rewind_intents_store(&store, None).await, Vec::new());
     assert_eq!(
-        recent_rewind_intents_pg(&pool, Some("2026-01-01T00:00:00Z")).await,
+        recent_rewind_intents_store(&store, Some("2026-01-01T00:00:00Z")).await,
         Vec::new()
     );
-    assert_eq!(recent_fleet_record_stops_pg(&pool, None).await, Vec::new());
     assert_eq!(
-        recent_fleet_record_stops_pg(&pool, Some("2026-01-01T00:00:00Z")).await,
+        recent_fleet_record_stops_store(&store, None).await,
+        Vec::new()
+    );
+    assert_eq!(
+        recent_fleet_record_stops_store(&store, Some("2026-01-01T00:00:00Z")).await,
         Vec::new()
     );
 
-    // Lazy DDL via record_applied_control_pg + duplicate returns false.
+    // Lazy DDL via fleet_control_record_applied + duplicate returns false.
     let now = chrono::Utc::now().to_rfc3339();
     assert!(
-        record_applied_control_pg(
-            &pool,
-            CONTROL_KIND_REWIND_INTENT,
-            "pg-int-1",
-            &now,
-            Some("pg/ok"),
-            "{}",
-        )
-        .await
-        .expect("lazy applied")
+        store
+            .fleet_control_record_applied(
+                CONTROL_KIND_REWIND_INTENT,
+                "pg-int-1",
+                &now,
+                Some("pg/ok"),
+                "{}",
+            )
+            .await
+            .expect("lazy applied")
     );
     assert!(
-        is_control_applied_pg(&pool, CONTROL_KIND_REWIND_INTENT, "pg-int-1")
+        store
+            .fleet_control_is_applied(CONTROL_KIND_REWIND_INTENT, "pg-int-1")
             .await
             .unwrap()
     );
     assert!(
-        !record_applied_control_pg(
-            &pool,
-            CONTROL_KIND_REWIND_INTENT,
-            "pg-int-1",
-            &now,
-            Some("pg/ok"),
-            "{}",
-        )
-        .await
-        .expect("dup applied")
+        !store
+            .fleet_control_record_applied(
+                CONTROL_KIND_REWIND_INTENT,
+                "pg-int-1",
+                &now,
+                Some("pg/ok"),
+                "{}",
+            )
+            .await
+            .expect("dup applied")
     );
 
-    // Drop again to exercise lazy DDL inside record_outbound_pg too!
+    // Drop again to exercise lazy DDL inside record_outbound_rewind_intent_store too!
     sqlx::query("DROP TABLE IF EXISTS fleet_control_ledger")
         .execute(&pool)
         .await
@@ -167,40 +172,44 @@ async fn pg_rewind_intent_ledger_and_sal_puller_cover_all_pg_branches() {
         "pg-stop".to_string(),
         "operator".to_string(),
     );
-    record_outbound_rewind_intent_pg(&pool, &intent_out, Some("pg/ok"))
+    record_outbound_rewind_intent_store(&store, &intent_out, Some("pg/ok"))
         .await
         .expect("lazy outbound intent");
-    record_outbound_fleet_record_stop_pg(&pool, &stop_out)
+    record_outbound_fleet_record_stop_store(&store, &stop_out)
         .await
         .expect("outbound stop");
-    ensure_fleet_control_ledger_pg(&pool)
-        .await
-        .expect("ensure ddl idempotent");
 
     let past = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
     let future = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
-    assert_eq!(recent_rewind_intents_pg(&pool, None).await.len(), 1);
-    assert_eq!(recent_rewind_intents_pg(&pool, Some("")).await.len(), 1);
-    assert_eq!(recent_rewind_intents_pg(&pool, Some(&past)).await.len(), 1);
+    assert_eq!(recent_rewind_intents_store(&store, None).await.len(), 1);
+    assert_eq!(recent_rewind_intents_store(&store, Some("")).await.len(), 1);
     assert_eq!(
-        recent_rewind_intents_pg(&pool, Some(&future)).await,
-        Vec::new()
-    );
-    assert_eq!(recent_fleet_record_stops_pg(&pool, None).await.len(), 1);
-    assert_eq!(
-        recent_fleet_record_stops_pg(&pool, Some(&past)).await.len(),
+        recent_rewind_intents_store(&store, Some(&past)).await.len(),
         1
     );
     assert_eq!(
-        recent_fleet_record_stops_pg(&pool, Some(&future)).await,
+        recent_rewind_intents_store(&store, Some(&future)).await,
+        Vec::new()
+    );
+    assert_eq!(recent_fleet_record_stops_store(&store, None).await.len(), 1);
+    assert_eq!(
+        recent_fleet_record_stops_store(&store, Some(&past))
+            .await
+            .len(),
+        1
+    );
+    assert_eq!(
+        recent_fleet_record_stops_store(&store, Some(&future)).await,
         Vec::new()
     );
 
     // Advisory lock acquire + release.
-    let tx = acquire_pg_control_lock(&pool, CONTROL_KIND_REWIND_INTENT, "lock-id")
+    let lock = store
+        .fleet_control_acquire_lock(CONTROL_KIND_REWIND_INTENT, "lock-id")
         .await
-        .expect("acquire advisory lock");
-    release_pg_control_lock(tx).await;
+        .expect("acquire advisory lock")
+        .expect("pg returns Some(FleetControlLock)");
+    lock.release().await;
 
     // SAL PostgresStore puller (`apply_pulled_fleet_control_store`).
     let probe_ctx = CallerContext::for_admin_checked(ADMIN.to_string(), true);
@@ -671,7 +680,7 @@ async fn pg_probe_swarm_rewind_http_and_pg_native_backup_restore_cover_live_pg()
     assert_eq!(st_prop, StatusCode::OK, "pg propagate: {resp_prop}");
     assert_eq!(resp_prop["propagated"], json!(true));
     assert_ne!(
-        recent_rewind_intents_pg(store.pool(), None).await,
+        recent_rewind_intents_store(store.as_ref(), None).await,
         Vec::new()
     );
 

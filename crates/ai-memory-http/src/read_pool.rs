@@ -99,6 +99,10 @@ impl Drop for AutocommitSweepGuard<'_> {
 pub struct ReadPool {
     slots: Vec<Mutex<rusqlite::Connection>>,
     rr: AtomicUsize,
+    /// `#10830` (`PERF/DIST-P2-2`) — async permit limiter matching `slots.len()`
+    /// so >N concurrent HTTP readers queue cheaply on the Tokio runtime instead
+    /// of saturating blocking-pool OS threads waiting on `Mutex::lock()`.
+    permits: Arc<tokio::sync::Semaphore>,
 }
 
 impl ReadPool {
@@ -123,7 +127,13 @@ impl ReadPool {
         Ok(Self {
             slots,
             rr: AtomicUsize::new(0),
+            permits: Arc::new(tokio::sync::Semaphore::new(size)),
         })
+    }
+
+    /// Acquire an async read-slot permit before hopping onto `spawn_blocking`.
+    pub async fn acquire_permit(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        Arc::clone(&self.permits).acquire_owned().await.ok()
     }
 
     /// Run `op` against an available read-only connection.
@@ -413,15 +423,41 @@ pub fn evict_pools_for_path(path: &Path) -> usize {
 ///
 /// The writer-connection FALLBACK arm additionally runs the #3163 sweep,
 /// because that arm — and only that arm — touches the shared writer.
+/// Fast non-blocking lookup of an already-cached [`ReadPool`] for `db` (no
+/// `init_lock` and no writer lock). Used by [`db_read_op`] to acquire an async
+/// semaphore permit before calling `spawn_blocking`.
+fn cached_pool_for(db: &Db) -> Option<Arc<ReadPool>> {
+    let key = Arc::as_ptr(db) as usize;
+    let map = registry()
+        .map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    map.get(&key)
+        .and_then(|(weak, _, pool)| (weak.strong_count() > 0).then(|| Arc::clone(pool)))
+}
+
 pub async fn db_read_op<T, F>(db: Db, op: F) -> Result<T, DbOpError>
 where
     T: Send + 'static,
     F: FnOnce(&rusqlite::Connection) -> T + Send + 'static,
 {
+    // #10830 (`PERF/DIST-P2-2`) — acquire an async semaphore permit BEFORE
+    // entering `spawn_blocking` whenever the pool is warm so excess concurrent
+    // readers queue asynchronously rather than exhausting blocking OS threads.
+    let pre_pool = cached_pool_for(&db);
+    let _permit = match pre_pool.as_ref() {
+        Some(pool) => pool.acquire_permit().await,
+        None => None,
+    };
     crate::runtime_context::spawn_blocking_with_tracing(move || {
+        let _permit = _permit;
         let outcome =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<T, DbOpError> {
-                match pool_for(&db) {
+                let pool_res = match pre_pool {
+                    Some(pool) => Ok(pool),
+                    None => pool_for(&db),
+                };
+                match pool_res {
                     Ok(pool) => Ok(pool.with_conn(op)),
                     Err(e) => {
                         tracing::warn!(
@@ -430,12 +466,6 @@ where
                             "read-pool unavailable; falling back to the writer connection"
                         );
                         let guard = db.blocking_lock();
-                        // #3163 — this arm borrows the SHARED writer. A read
-                        // issued inside a foreign, unowned transaction would
-                        // observe that transaction's uncommitted rows, so sweep
-                        // first and fail the read closed if it cannot be
-                        // cleared. Wrong results are never an acceptable
-                        // degradation; fewer results are.
                         if let Err(sweep) = crate::storage::connection::ensure_autocommit(&guard.0)
                         {
                             return Err(DbOpError::WriterTransactionUnclearable(sweep.to_string()));

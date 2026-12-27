@@ -414,6 +414,10 @@ def analyse(root):
                 mcp_rel = m.group(2)[len(src_pfx):]
                 alias = mcp_pfx + ("mod.rs" if mcp_rel == "lib.rs" else mcp_rel)
                 crate_by_src_rel.setdefault(alias, []).append(rel)
+            elif m.group(1) == "ai-memory-engine":
+                eng_rel = m.group(2)[len(src_pfx):]
+                if eng_rel != "lib.rs":
+                    crate_by_src_rel.setdefault(mcp_pfx + eng_rel, []).append(rel)
     for src_rel, matches in crate_by_src_rel.items():
         if len(matches) != 1:
             continue
@@ -543,6 +547,9 @@ def analyse(root):
                             mcp_rel = target[len(mcp_pfx):]
                             mcp_target = "crates/ai-memory-mcp/" + src_pfx + ("lib.rs" if mcp_rel == "mod.rs" else mcp_rel)
                             if cited_file_exists(root, mcp_target):
+                                continue
+                            eng_target = "crates/ai-memory-engine/" + src_pfx + mcp_rel
+                            if cited_file_exists(root, eng_target):
                                 continue
                         mapped = resolve_consolidated_test_path(target, test_exact_map, test_stem_to_bin)
                         if mapped is not None and cited_file_exists(root, mapped):

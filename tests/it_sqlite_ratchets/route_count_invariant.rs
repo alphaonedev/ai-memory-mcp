@@ -34,8 +34,8 @@ fn arch_14_route_count_invariant() {
     // and `.find(...)` returns None. Issue #1374 documents the
     // failure on the windows-latest Check job. Stripping `\r` makes
     // the test hermetic across every checkout configuration.
-    let src = fs::read_to_string("src/lib.rs")
-        .expect("read src/lib.rs")
+    let src = fs::read_to_string("crates/ai-memory-http/src/router.rs")
+        .expect("read crates/ai-memory-http/src/router.rs")
         .replace("\r\n", "\n");
 
     // Locate the build_router_with_timeout fn — its body contains

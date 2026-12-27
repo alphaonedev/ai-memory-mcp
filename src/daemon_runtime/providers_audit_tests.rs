@@ -3,6 +3,11 @@
 
 //! LLM/embedder provider and audit-trail unit tests extracted from `src/daemon_runtime.rs`.
 
+#![allow(
+    clippy::await_holding_lock,
+    clippy::field_reassign_with_default,
+    clippy::needless_update
+)]
 use super::unit_tests::prb_args;
 use super::*;
 
@@ -649,6 +654,7 @@ async fn prb_run_verify_audit_trail_sqlite_paths() {
         std::env::remove_var(STORE_URL_FILE_ENV);
     }
     let env = TestEnv::fresh();
+    drop(crate::db::open(&env.db_path).expect("init sqlite db for read-only verify"));
     let cfg = crate::config::AppConfig::default();
     // No `--store-url` → the local `--db` sqlite branch.
     let code = run_verify_audit_trail(&env.db_path, &prb_args(None), &cfg, None)
@@ -673,6 +679,7 @@ async fn prb_run_verify_audit_trail_unrecognised_scheme_errs() {
         std::env::remove_var(STORE_URL_FILE_ENV);
     }
     let env = TestEnv::fresh();
+    drop(crate::db::open(&env.db_path).expect("init sqlite db for read-only verify"));
     let cfg = crate::config::AppConfig::default();
     let res =
         run_verify_audit_trail(&env.db_path, &prb_args(Some("mysql://h/db")), &cfg, None).await;
@@ -700,6 +707,7 @@ async fn prb_run_verify_audit_trail_postgres_dispatch_errs() {
         std::env::remove_var(STORE_URL_FILE_ENV);
     }
     let env = TestEnv::fresh();
+    drop(crate::db::open(&env.db_path).expect("init sqlite db for read-only verify"));
     let cfg = crate::config::AppConfig::default();
     let res = run_verify_audit_trail(
         &env.db_path,

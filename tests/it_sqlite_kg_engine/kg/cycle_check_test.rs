@@ -21,12 +21,12 @@
 #![allow(clippy::too_many_lines)]
 
 use ai_memory::db;
-use ai_memory::kg::cycle_check::would_create_reflection_cycle;
 use ai_memory::models::ConfidenceSource;
 use ai_memory::models::{Memory, Tier};
 use ai_memory::signed_events::{
     SignedEvent, append_signed_event, list_signed_events, payload_hash,
 };
+use ai_memory::storage::cycle_check::would_create_reflection_cycle;
 use chrono::Utc;
 use rusqlite::Connection;
 

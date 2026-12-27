@@ -214,22 +214,22 @@ pub fn get_aggregate_status(conn: &Connection, agent_id: &str) -> Result<QuotaSt
         .optional()
         .context("failed to read aggregate quota row")?;
     drop(stmt);
-    if let Some((mm, ms, ml, cm, cs, cl, day, created, updated)) = row {
-        if !created.is_empty() {
-            return Ok(QuotaStatus {
-                agent_id: agent_id.to_string(),
-                namespace: GLOBAL_NAMESPACE.to_string(),
-                max_memories_per_day: mm,
-                max_storage_bytes: ms,
-                max_links_per_day: ml,
-                current_memories_today: cm,
-                current_storage_bytes: cs,
-                current_links_today: cl,
-                day_started_at: day,
-                created_at: created,
-                updated_at: updated,
-            });
-        }
+    if let Some((mm, ms, ml, cm, cs, cl, day, created, updated)) = row
+        && !created.is_empty()
+    {
+        return Ok(QuotaStatus {
+            agent_id: agent_id.to_string(),
+            namespace: GLOBAL_NAMESPACE.to_string(),
+            max_memories_per_day: mm,
+            max_storage_bytes: ms,
+            max_links_per_day: ml,
+            current_memories_today: cm,
+            current_storage_bytes: cs,
+            current_links_today: cl,
+            day_started_at: day,
+            created_at: created,
+            updated_at: updated,
+        });
     }
     // No rows at all: fall back to ensure_row at the global sentinel.
     ensure_row(conn, agent_id, GLOBAL_NAMESPACE)

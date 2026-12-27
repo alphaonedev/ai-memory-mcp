@@ -17,7 +17,8 @@
 //! free-functions above store / read those byte vectors verbatim — a signal
 //! written with empty `signature` / `sender_pubkey` is simply unsigned.
 
-use crate::identity::verify::verify_signal;
+use crate::identity::sign::signal_reference_ids_sha256;
+use crate::identity::verify::verify_signal_v2_or_v1;
 use crate::models::{Signal, SignalType};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -28,27 +29,25 @@ use rusqlite::{Connection, OptionalExtension, params};
 /// reference `crate::signals::SIGNAL_SEND_EVENT_TYPE` keep compiling.
 pub use crate::coordination_audit::SIGNAL_SEND as SIGNAL_SEND_EVENT_TYPE;
 pub use crate::store::sal_workflows::{sign_into, verify_signal_embedded as verify};
-use crate::store::sal_workflows::{signal_body_sha256 as body_sha256, signal_signable as signable};
+use crate::store::sal_workflows::{
+    signal_body_sha256 as body_sha256, signal_signable_v2 as signable_v2,
+};
 
 /// Verify a signal's Ed25519 signature against an EXPLICITLY supplied public
 /// key — the locally-**enrolled** key of `signal.from_agent` — rather than the
-/// wire-embedded `sender_pubkey`.
-///
-/// #1843 (v0.8.1) — the federation receive path's strict-mode author binding.
-/// [`verify`] proves the holder of the wire `sender_pubkey` signed the signal,
-/// but a relaying peer controls that field, so it does not bind `from_agent` to
-/// an attested identity. This re-derives the exact canonical bytes [`sign_into`]
-/// signed and checks the signature against the caller-supplied enrolled key
-/// (binds `from_agent → enrolled key`, the same gate the transition lane applies
-/// to `claimed_by`). Returns `false` — never panics — for an unsigned signal
-/// (empty `signature`) and for any key/signature that does not validate.
+/// wire-embedded `sender_pubkey` (accepts v2 first, with legacy v1 fallback).
 #[must_use]
 pub fn verify_with_key(signal: &Signal, pubkey: &[u8]) -> bool {
     if signal.signature.is_empty() {
         return false;
     }
     let body_hash = body_sha256(signal);
-    verify_signal(&signable(signal, &body_hash), &signal.signature, pubkey)
+    let refs_hash = signal_reference_ids_sha256(&signal.reference_ids);
+    verify_signal_v2_or_v1(
+        &signable_v2(signal, &body_hash, &refs_hash),
+        &signal.signature,
+        pubkey,
+    )
 }
 
 /// SELECT column list for the `signals` table, in the canonical order

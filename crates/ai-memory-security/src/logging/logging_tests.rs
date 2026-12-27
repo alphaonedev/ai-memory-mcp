@@ -182,9 +182,7 @@ fn build_log_pipeline_syslog_branch_executes() {
     };
     // Without `--features syslog` this fails closed; with `--features syslog`
     // without a target host it also fails closed cleanly.
-    let err = build_log_pipeline(&cfg)
-        .err()
-        .expect("bare syslog config must fail closed");
+    let err = build_log_pipeline(&cfg).expect_err("bare syslog config must fail closed");
     assert!(err.to_string().contains("syslog"), "{err:#}");
 }
 
@@ -226,9 +224,7 @@ fn init_file_logging_installs_reports_active_and_refuses_second_install() {
         rotation: Some("never".to_string()),
         ..Default::default()
     };
-    let bad_err = init_file_logging(&bad_cfg)
-        .err()
-        .expect("non-dir log path must fail closed");
+    let bad_err = init_file_logging(&bad_cfg).expect_err("non-dir log path must fail closed");
     assert!(
         bad_err.to_string().contains("creating log dir"),
         "{bad_err:#}"

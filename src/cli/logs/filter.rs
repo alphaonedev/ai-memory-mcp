@@ -70,10 +70,10 @@ pub(super) fn extract_timestamp(line: &str) -> Option<DateTime<Utc>> {
     // JSON form.
     if let Some(idx) = line.find("\"timestamp\":\"") {
         let rest = &line[idx + 13..];
-        if let Some(end) = rest.find('"') {
-            if let Ok(dt) = DateTime::parse_from_rfc3339(&rest[..end]) {
-                return Some(dt.with_timezone(&Utc));
-            }
+        if let Some(end) = rest.find('"')
+            && let Ok(dt) = DateTime::parse_from_rfc3339(&rest[..end])
+        {
+            return Some(dt.with_timezone(&Utc));
         }
     }
     None

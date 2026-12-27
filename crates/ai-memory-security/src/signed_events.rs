@@ -223,7 +223,7 @@ pub use cutoff_mint::{
 };
 pub use key_ring::{
     AUDIT_HISTORICAL_PUBKEYS_ENV, AuditKeyRing, KeyLookup, MAX_HISTORICAL_KEYS,
-    derive_event_key_id, signed_events_has_key_id,
+    derive_event_key_id, signed_events_has_key_id, signed_events_has_suite_id,
 };
 pub use legacy_cutoff::{
     LEGACY_CUTOFF_EVENT_TYPE, LegacyCutoff, LegacyCutoffResolver, daemon_row_signing_preimage,
@@ -399,7 +399,32 @@ pub fn append_signed_event_no_tx(
     };
 
     let effective_key_id = derive_event_key_id(&event.attest_level, event.key_id.as_deref());
-    if signed_events_has_key_id(conn) {
+    let has_key_id = signed_events_has_key_id(conn);
+    let has_suite_id = signed_events_has_suite_id(conn);
+    const APPEND_SIGNED_EVENT_CTX: &str = "append signed_event";
+    if has_key_id && has_suite_id {
+        conn.execute(
+            "INSERT INTO signed_events \
+                (id, agent_id, event_type, payload_hash, signature, attest_level, timestamp, \
+                 prev_hash, sequence, cause_hash, key_id, suite_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                event.id,
+                event.agent_id,
+                event.event_type,
+                event.payload_hash,
+                signature,
+                event.attest_level,
+                event.timestamp,
+                prev_hash.to_vec(),
+                next_seq,
+                event.cause_hash,
+                effective_key_id,
+                event.suite_id,
+            ],
+        )
+        .context(APPEND_SIGNED_EVENT_CTX)?;
+    } else if has_key_id {
         conn.execute(
             "INSERT INTO signed_events \
                 (id, agent_id, event_type, payload_hash, signature, attest_level, timestamp, \
@@ -419,7 +444,7 @@ pub fn append_signed_event_no_tx(
                 effective_key_id,
             ],
         )
-        .context("append signed_event")?;
+        .context(APPEND_SIGNED_EVENT_CTX)?;
     } else {
         conn.execute(
             "INSERT INTO signed_events \
@@ -439,7 +464,7 @@ pub fn append_signed_event_no_tx(
                 event.cause_hash,
             ],
         )
-        .context("append signed_event")?;
+        .context(APPEND_SIGNED_EVENT_CTX)?;
     }
 
     // v0.8.1 #1850 (CWE-354) — stamp the just-written chain head into the
@@ -541,7 +566,7 @@ pub fn append_signed_event_no_tx(
     // and is written after commit, so a rollback cannot leave a mirror of a
     // checkpoint the rollback discarded.
     if let Some(cp) = maybe_emit_audit_head_witness(conn, next_seq, &head_hash_hex) {
-        anchor = anchor.with_head_anchor(cp);
+        anchor = anchor.with_head_anchor_for_seq(cp, next_seq, false);
     }
 
     Ok(anchor)

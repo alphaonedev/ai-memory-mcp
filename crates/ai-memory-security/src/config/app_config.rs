@@ -206,11 +206,12 @@ pub struct AppConfig {
     /// When unset, only per-subscription secrets are used (legacy
     /// pre-K7 behaviour).
     pub hooks: Option<HooksConfig>,
-    /// v0.8.1 W1 (#1821 / gap G29) — `[security]` block. Carries the
-    /// `secret_screen_mode` knob (`off` / `redact` / `refuse`) gating the
-    /// pre-write credential screen. Env override: `AI_MEMORY_SECRET_SCREEN_MODE`
-    /// (see [`crate::config::ENV_SECRET_SCREEN_MODE`]). `None` / omitted → compiled default
-    /// `refuse` (the secure default for caller-origin writes).
+    /// v0.8.1 W1 (#1821 / gap G29) + #10836 — `[security]` block. Carries the
+    /// `secret_screen_mode` knob (`off` / `redact` / `refuse`, env override
+    /// `AI_MEMORY_SECRET_SCREEN_MODE`) and `require_agent_attestation`
+    /// (`bool`, env override `AI_MEMORY_REQUIRE_AGENT_ATTESTATION` / `asi-hard`
+    /// pin, default surface-scoped: `true` on `HttpDirect`, `false` on
+    /// `Mcp`/`Cli`).
     pub security: Option<SecurityConfig>,
     /// v0.7.0 H11 (#628 blocker) — `[subscriptions]` block. Carries
     /// the `allow_loopback_webhooks` opt-in that re-enables loopback

@@ -149,6 +149,14 @@ pub(super) type ConfiguredEmbeddingDim =
     Option<crate::store::embedding_dim_policy::EmbeddingDimIntent>;
 
 #[cfg(feature = "sal")]
+pub(super) struct BuiltStoreHandle {
+    pub(super) backend: crate::handlers::StorageBackend,
+    pub(super) store: Arc<dyn crate::store::MemoryStore>,
+    #[cfg(feature = "sal-postgres")]
+    pub(super) postgres: Option<Arc<crate::store::postgres::PostgresStore>>,
+}
+
+#[cfg(feature = "sal")]
 pub(super) async fn build_store_handle(
     store_url: Option<&str>,
     db_path: &Path,
@@ -160,7 +168,7 @@ pub(super) async fn build_store_handle(
     crate::handlers::StorageBackend,
     Arc<dyn crate::store::MemoryStore>,
 )> {
-    build_store_handle_with_vector_index(
+    let built = build_store_handle_for_serve(
         store_url,
         db_path,
         postgres_statement_timeout_secs,
@@ -169,12 +177,41 @@ pub(super) async fn build_store_handle(
         pool,
         None,
     )
-    .await
+    .await?;
+    Ok((built.backend, built.store))
 }
 
 #[cfg(feature = "sal")]
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn build_store_handle_with_vector_index(
+pub(super) async fn build_store_handle_for_serve(
+    store_url: Option<&str>,
+    db_path: &Path,
+    postgres_statement_timeout_secs: Option<u64>,
+    configured_embedding_dim: ConfiguredEmbeddingDim,
+    embedder_available: bool,
+    pool: crate::store::PoolConfig,
+    vector_index: Option<crate::store::sqlite::SharedVectorIndex>,
+) -> Result<BuiltStoreHandle> {
+    build_store_handle_with_shared_sqlite(
+        store_url,
+        db_path,
+        postgres_statement_timeout_secs,
+        configured_embedding_dim,
+        embedder_available,
+        pool,
+        vector_index,
+        None,
+    )
+    .await
+}
+
+/// #10830 (`DATA-P2-13`) — same as [`build_store_handle_with_vector_index`]
+/// while optionally reusing the daemon's single HTTP SQLite writer handle
+/// (`shared_sqlite_db`) when the resolved backend targets the same SQLite DB
+/// file, eliminating dual SQLite writer contention in `ai-memory serve`.
+#[cfg(feature = "sal")]
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn build_store_handle_with_shared_sqlite(
     store_url: Option<&str>,
     db_path: &Path,
     postgres_statement_timeout_secs: Option<u64>,
@@ -203,10 +240,9 @@ pub(super) async fn build_store_handle_with_vector_index(
     // #10749 — shared daemon vector index handle wired into `SqliteStore` so
     // `SqliteStore::recall_hybrid` uses the ANN index instead of linear scan.
     vector_index: Option<crate::store::sqlite::SharedVectorIndex>,
-) -> Result<(
-    crate::handlers::StorageBackend,
-    Arc<dyn crate::store::MemoryStore>,
-)> {
+    // #10830 (`DATA-P2-13`) — unified daemon HTTP SQLite writer handle.
+    shared_sqlite_db: Option<crate::handlers::Db>,
+) -> Result<BuiltStoreHandle> {
     use crate::handlers::StorageBackend;
 
     // #1927 (CWE-214) — prefer a non-argv credential channel
@@ -276,7 +312,12 @@ pub(super) async fn build_store_handle_with_vector_index(
                         .arm_row_attestations_from_env(pg_session_agent.as_deref())
                         .await
                         .context("arm PostgreSQL row_attestations (S3-P0-4)")?;
-                    Ok((StorageBackend::Postgres, Arc::new(store)))
+                    let pg_arc = Arc::new(store);
+                    Ok(BuiltStoreHandle {
+                        backend: StorageBackend::Postgres,
+                        store: Arc::clone(&pg_arc) as Arc<dyn crate::store::MemoryStore>,
+                        postgres: Some(pg_arc),
+                    })
                 }
                 #[cfg(not(feature = "sal-postgres"))]
                 {
@@ -298,12 +339,30 @@ pub(super) async fn build_store_handle_with_vector_index(
                     .strip_prefix('/')
                     .map_or(path, |p| if p.starts_with('/') { p } else { path });
                 tracing::info!("Wave-3: opening SQLite SAL store at {clean} (--store-url)");
-                let mut store = crate::store::sqlite::SqliteStore::open(clean)
-                    .map_err(|e| anyhow::anyhow!("open sqlite adapter: {e}"))?;
+                let clean_path = Path::new(clean);
+                let same_as_db = std::fs::canonicalize(clean_path)
+                    .ok()
+                    .zip(std::fs::canonicalize(db_path).ok())
+                    .is_some_and(|(a, b)| a == b)
+                    || clean_path == db_path;
+                let mut store = match (same_as_db, shared_sqlite_db) {
+                    (true, Some(shared_db)) => {
+                        crate::store::sqlite::SqliteStore::from_shared_db(shared_db)
+                            .await
+                            .map_err(|e| anyhow::anyhow!("bind shared sqlite adapter: {e}"))?
+                    }
+                    _ => crate::store::sqlite::SqliteStore::open(clean)
+                        .map_err(|e| anyhow::anyhow!("open sqlite adapter: {e}"))?,
+                };
                 if let Some(vi) = vector_index {
                     store = store.with_vector_index(vi);
                 }
-                Ok((StorageBackend::Sqlite, Arc::new(store)))
+                Ok(BuiltStoreHandle {
+                    backend: StorageBackend::Sqlite,
+                    store: Arc::new(store),
+                    #[cfg(feature = "sal-postgres")]
+                    postgres: None,
+                })
             } else {
                 // #1579 A3 (SECURITY) — a mistyped scheme can still
                 // carry credentials; redact before echoing.
@@ -319,12 +378,23 @@ pub(super) async fn build_store_handle_with_vector_index(
             let _ = embedder_available;
             let _ = pool;
             tracing::debug!("Wave-3: --store-url absent; opening SQLite SAL store at --db path");
-            let mut store = crate::store::sqlite::SqliteStore::open(db_path)
-                .map_err(|e| anyhow::anyhow!("open sqlite adapter: {e}"))?;
+            let mut store = if let Some(shared_db) = shared_sqlite_db {
+                crate::store::sqlite::SqliteStore::from_shared_db(shared_db)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("bind shared sqlite adapter: {e}"))?
+            } else {
+                crate::store::sqlite::SqliteStore::open(db_path)
+                    .map_err(|e| anyhow::anyhow!("open sqlite adapter: {e}"))?
+            };
             if let Some(vi) = vector_index {
                 store = store.with_vector_index(vi);
             }
-            Ok((StorageBackend::Sqlite, Arc::new(store)))
+            Ok(BuiltStoreHandle {
+                backend: StorageBackend::Sqlite,
+                store: Arc::new(store),
+                #[cfg(feature = "sal-postgres")]
+                postgres: None,
+            })
         }
     }
 }

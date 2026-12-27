@@ -58,7 +58,7 @@ fn lf(source: &str) -> String {
 #[test]
 fn sr3_1077_tool_definitions_has_oncelock_cache() {
     let source = lf(include_str!(
-        "../../crates/ai-memory-mcp/src/registry_wire.rs"
+        "../../crates/ai-memory-engine/src/registry_wire.rs"
     ));
     // The bare `tool_definitions()` function must memoize the catalog.
     assert!(

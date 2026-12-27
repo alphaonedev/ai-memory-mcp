@@ -211,7 +211,7 @@ pub(crate) use crate::config::admin_ids::resolve_admin_agent_ids_from_raw;
 /// `serve_bootstrap_failure_returns_typed_fatal_shutdown`.
 pub(super) fn require_api_key_strict_value(value: Option<&str>) -> bool {
     value
-        .map(|v| crate::security_profile::is_truthy(v))
+        .map(crate::security_profile::is_truthy)
         .unwrap_or(false)
 }
 

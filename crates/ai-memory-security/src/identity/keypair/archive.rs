@@ -129,7 +129,7 @@ pub fn load_archived_public_keys(agent_id: &str, dir: &Path) -> Result<Vec<(i64,
     }
 
     // Sort newest-first, then deduplicate by raw 32-byte key keeping newest ts.
-    entries.sort_by(|a, b| b.0.cmp(&a.0));
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.0));
     let mut seen: Vec<[u8; PUBLIC_KEY_LEN]> = Vec::with_capacity(entries.len());
     entries.retain(|(_, vk)| {
         let raw = vk.to_bytes();

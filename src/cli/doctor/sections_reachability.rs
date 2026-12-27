@@ -276,8 +276,11 @@ pub(super) fn section_llm_reachability_from_resolved(
             // request URL — userinfo stripped, query VERBATIM — so the fact
             // carries the failure CLASS, and the note names the probe from
             // the allowlist (origin + path), never the raw URL.
-            let failure = crate::url_display::TransportFailure::classify(&e);
-            facts.push(("error".into(), crate::url_display::network_failure(&e)));
+            let failure = ai_memory_security::url_display::classify_reqwest_error(&e);
+            facts.push((
+                "error".into(),
+                ai_memory_security::url_display::network_failure(&e),
+            ));
             (
                 Severity::Critical,
                 Some(format!(
@@ -511,8 +514,11 @@ pub(super) fn section_embeddings_reachability_1598(
             // request URL — userinfo stripped, query VERBATIM — so the fact
             // carries the failure CLASS, and the note names the probe from
             // the allowlist (origin + path), never the raw URL.
-            let failure = crate::url_display::TransportFailure::classify(&e);
-            facts.push(("error".into(), crate::url_display::network_failure(&e)));
+            let failure = ai_memory_security::url_display::classify_reqwest_error(&e);
+            facts.push((
+                "error".into(),
+                ai_memory_security::url_display::network_failure(&e),
+            ));
             (
                 Severity::Critical,
                 Some(format!(

@@ -340,8 +340,8 @@ pub(super) fn jwt_shape(start: usize, end: usize, dots: &[usize]) -> bool {
     match dots {
         [first, second] => {
             first - start >= JWT_MIN_SEGMENT_LEN
-                && second - first - 1 >= JWT_MIN_SEGMENT_LEN
-                && end - second - 1 >= JWT_MIN_SEGMENT_LEN
+                && second - first > JWT_MIN_SEGMENT_LEN
+                && end - second > JWT_MIN_SEGMENT_LEN
         }
         _ => false,
     }

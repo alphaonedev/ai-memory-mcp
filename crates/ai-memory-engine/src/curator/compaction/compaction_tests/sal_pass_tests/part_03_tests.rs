@@ -747,6 +747,7 @@ impl crate::store::MemoryStoreCognition for RollbackFailStore {
 
 impl crate::store::MemoryStoreFederation for RollbackFailStore {}
 
+impl crate::store::MemoryStoreOffload for RollbackFailStore {}
 impl MemoryStore for RollbackFailStore {}
 
 #[tokio::test]

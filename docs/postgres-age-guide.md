@@ -10,12 +10,12 @@ layout: doc
 > is the supported deployment shape.
 >
 > **It is not a parity backend, and this guide does not claim it is.** At
-> v1.0.0 postgres serves **84 of the 97** unique production HTTP paths
-> (`97` of `111` route registrations);
-> the other **13 return `501 NOT IMPLEMENTED`**, and the **stdio MCP path
+> v1.0.5 postgres serves **94 of the 102** unique production HTTP paths
+> (`107` of `116` route registrations);
+> the other **8 return `501 NOT IMPLEMENTED`**, and the **stdio MCP path
 > is SQLite-only** (`ai-memory mcp` always opens a local rusqlite
 > connection, so a postgres deployment serves MCP clients through the
-> HTTP daemon instead). Read "The 13 fully-501 paths" and
+> HTTP daemon instead). Read "The 8 fully-501 paths" and
 > "Tools unavailable on the PostgreSQL backend (v1.0.0)" below and
 > [Backend parity](../README.md#backend-parity) before committing to
 > postgres.
@@ -59,9 +59,9 @@ ladder ends at `migrate_v109()`).
 **Schema parity is NOT feature parity.** Some postgres ladder arms are
 version-stamp no-ops rather than real DDL, so a matching version number
 does not mean a matching set of tables: postgres ships no `skills` table
-(`migrate_v82` is a no-op) and no `governance_rules` table. Concretely,
-**84 of the 97 unique production HTTP paths (97 of 111 route registrations)
-are served on postgres and 13 paths return a uniform `501 NOT IMPLEMENTED`**
+(`migrate_v82` is a no-op). Concretely,
+**94 of the 102 unique production HTTP paths (107 of 116 route registrations)
+are served on postgres and 8 paths return a uniform `501 NOT IMPLEMENTED`**
 (fail-closed — never a silent read/write against the wrong database), and
 the **stdio MCP path is SQLite-only**. All 5 `#10646` Boid Poisoning routes
 (`GET /api/v1/cost`, `POST /api/v1/memories/detect-contradiction`,
@@ -69,7 +69,7 @@ the **stdio MCP path is SQLite-only**. All 5 `#10646` Boid Poisoning routes
 `POST /api/v1/admin/quarantine/{id}/release-subtree`, and
 `GET`/`POST /api/v1/admin/record-stop`) plus CLI `--store-url` parity for
 `cost`, `swarm-rewind`, `quarantine`, and `stop` are **PG-supported**.
-See "The 13 fully-501 paths" below for the exact inventory, which is
+See "The 8 fully-501 paths" below for the exact inventory, which is
 frozen against regression by
 `tests/pg_supported_route_inventory_gate_2799.rs`.
 
@@ -712,15 +712,15 @@ The eight remaining sqlite-only surfaces land here.
 > on a postgres-backed daemon, with "no residual 501 envelope on
 > standard endpoints" — the 501 being merely a safety net for unknown
 > or future routes. That OVERSTATED the delivered surface and is
-> **RETRACTED**. The measured, gate-pinned inventory is **84
-> pg-supported unique paths, 13 fully-501 paths, 97 unique paths
-> total** (`EXPECTED_PG_SUPPORTED_UNIQUE_PATHS = 84` /
-> `EXPECTED_FULLY_501_PATHS = 13` / `EXPECTED_TOTAL_UNIQUE_PATHS = 97`,
+> **RETRACTED**. The measured, gate-pinned inventory is **94
+> pg-supported unique paths, 8 fully-501 paths, 102 unique paths
+> total** (`EXPECTED_PG_SUPPORTED_UNIQUE_PATHS = 94` /
+> `EXPECTED_FULLY_501_PATHS = 8` / `EXPECTED_TOTAL_UNIQUE_PATHS = 102`,
 > `tests/pg_supported_route_inventory_gate_2799.rs`), and the
 > same gate freezes the allow-list membership so a silent match-arm
 > add or remove fails until the SSOT is updated in a reviewed edit. The
-> 501 envelope is therefore a LIVE, load-bearing refusal on 13 standard
-> paths on a postgres-backed daemon — fail-closed, never a silent
+> 501 envelope is therefore a LIVE, load-bearing refusal on 8 standard
+> paths (the Agent Skills surface) on a postgres-backed daemon — fail-closed, never a silent
 > wrong-answer. Closing the remainder is tracked by
 > [#2803](https://github.com/alphaonedev/ai-memory-mcp/issues/2803).
 > The tables below list what Continuation 3 DID land.
@@ -877,10 +877,10 @@ tool names is unaffected. On sqlite nothing changes.
 
 ### What still returns 501 on postgres
 
-Of the **97 unique production URL paths** (over **111 `.route(...)`
-registrations in `src/lib.rs`**, surfaced through
-`/api/v1/capabilities`), **84 are served on a postgres-backed daemon
-and 13 are fully fail-closed** — every HTTP method on those 13 paths
+Of the **102 unique production URL paths** (over **116 `.route(...)`
+registrations in `crates/ai-memory-http/src/router.rs`**, surfaced through
+`/api/v1/capabilities`), **94 are served on a postgres-backed daemon
+and 8 are fully fail-closed** — every HTTP method on those 8 paths
 returns a uniform `501 NOT IMPLEMENTED`. The gate FAILS CLOSED by
 design: an un-migrated handler can never fall through to the empty
 in-memory scratch SQLite database that `bootstrap_serve` opens against
@@ -888,7 +888,7 @@ in-memory scratch SQLite database that `bootstrap_serve` opens against
 read/write against the wrong database (data-integrity North Star:
 degrade, never corrupt). This inventory is pinned against regression by
 `tests/pg_supported_route_inventory_gate_2799.rs`, which freezes the
-exact 84-supported / 13-fully-501 partition and fails CI if the router
+exact 94-supported / 8-fully-501 partition and fails CI if the router
 and the `postgres_endpoint_supported()` allow-list ever drift.
 
 > **v1.0.0 update ([#3064](https://github.com/alphaonedev/ai-memory-mcp/issues/3064)).**
@@ -899,7 +899,7 @@ and the `postgres_endpoint_supported()` allow-list ever drift.
 > (`/api/v1/memory_export_reflection`), and `memory_replay`
 > (`/api/v1/memory_replay`). This moved the partition from 61/21 to 65/17.
 > Lane L-PGP (2026-09-05) then opened the bare `/api/v1/find_paths` alias,
-> which `src/lib.rs` routes to the SAME already-supported
+> which `crates/ai-memory-http/src/router.rs` routes to the SAME already-supported
 > `handlers::kg_find_paths` handler — an allow-list omission, not a
 > missing SAL method. Partition 66/17 -> 67/16. `memory_smart_load`
 > followed (67/16 -> 68/15): its family PICK is a pure function of the
@@ -925,9 +925,14 @@ and the `postgres_endpoint_supported()` allow-list ever drift.
 > advisory envelope before touching a database, identically on both
 > backends. A 501 there was the LESS truthful answer, since it implied the
 > route works on a sqlite daemon.
-> The remaining 13 fully-501 paths below are the accepted v1.0.0 gaps.
+> `#10830` (`ARCH-03`) ported the final 5 non-skill 501 routes (`POST /api/v1/share`,
+> `POST /api/v1/memory_rule_list`, `POST /api/v1/memory_check_agent_action`,
+> `POST /api/v1/memory_subscription_dlq_list`, `POST /api/v1/memory_subscription_replay`)
+> onto PostgreSQL SAL and added 5 PG-supported coordination routes (`/api/v1/actions/frontier`,
+> `/api/v1/leases*`), moving the partition to **94 supported / 8 fully-501**.
+> The remaining 8 fully-501 paths below are the accepted Agent Skills gaps.
 
-**The 13 fully-501 paths (honest v1.0 gaps — do NOT expect these to
+**The 8 fully-501 paths (honest v1.0.x Agent Skills gaps — do NOT expect these to
 work on Postgres; closing them is tracked under the v1.x Postgres
 surface-parity EPIC [#2803](https://github.com/alphaonedev/ai-memory-mcp/issues/2803)
 and [#3064](https://github.com/alphaonedev/ai-memory-mcp/issues/3064)):**
@@ -951,32 +956,18 @@ and [#3064](https://github.com/alphaonedev/ai-memory-mcp/issues/3064)):**
   | `/api/v1/skill/{id}/compose` | `POST` | `memory_skill_compositional_context` |
   | `/api/v1/skill/{id}/retire` | `POST` | `memory_skill_retire` |
 
-  Operators running postgres MUST NOT plan on the skills plane in v1.0:
+  Operators running postgres MUST NOT plan on the skills plane in v1.0.x:
   it is a hard 501, not a degraded mode. Use a sqlite-backed daemon for
   skills, or wait for the v1.x postgres skills storage.
-- **`/api/v1/share`** — blocked on
-  [#3379](https://github.com/alphaonedev/ai-memory-mcp/issues/3379), not on a
-  missing pg SAL method. `mcp::tools::share::handle_share` applies **no
-  caller-owns-source gate at all**, so a postgres port must choose a
-  `CallerContext` for the source read: `for_admin` would faithfully
-  reproduce that hole as a cross-tenant read primitive, and the
-  header-derived caller would close it while making postgres deliberately
-  stricter than sqlite on a data-plane write. The sqlite gate is fixed
-  first (#3379); the route then opens on BOTH backends together, so they
-  converge on the safe semantics instead of diverging. *(v1.x.)*
-- **`memory_*` MCP-parity routes with no pg SAL method / app.db binding**
-  (4 paths): `memory_subscription_replay`,
-  `memory_subscription_dlq_list`, and `memory_rule_list` +
-  `memory_check_agent_action` — the last two 501 only the governance
-  **INSPECTION / read** API because postgres ships no `governance_rules`
-  table (governance **enforcement** itself works on Postgres).
-  *(v1.x: pg SAL methods + governance_rules table.)* Note `memory_verify`,
-  `memory_replay`, `memory_export_reflection`, and
-  `memory_dependents_of_invalidated` are **no longer** in this set — they
-  SAL-dispatch on Postgres as of #3064 (compact link-verify rides
-  `MemoryStore::verify_link`; `/api/v1/links/verify` is also supported).
+  Note that `/api/v1/share`, `memory_rule_list`, `memory_check_agent_action`,
+  `memory_subscription_dlq_list`, and `memory_subscription_replay` are
+  **no longer** in the 501 set — `#10830` (`ARCH-03`) ported all five onto
+  PostgreSQL SAL alongside the five new PG-supported coordination routes
+  (`/api/v1/actions/frontier`, `/api/v1/leases*`), just as `#3064` earlier
+  ported `memory_verify`, `memory_replay`, `memory_export_reflection`, and
+  `memory_dependents_of_invalidated`.
 
-### Tools unavailable on the PostgreSQL backend (v1.0.0)
+### Tools unavailable on the PostgreSQL backend (v1.0.5)
 
 The path table above is REST-centric. The same gaps expressed as **MCP
 tools** are listed here, because that is how most callers reach
@@ -990,18 +981,15 @@ any interface**:
   deployment serves MCP clients through the HTTP daemon, where the 501
   applies).
 
-This is an **accepted v1.0.0 limitation** — a loud, safe 501, never a
+This is an **accepted v1.0.x limitation** — a loud, safe 501, never a
 silent write to the wrong database (data-integrity North Star: degrade,
-never corrupt). SAL migration for the remaining tools is tracked for a
-future release under
-[#3064](https://github.com/alphaonedev/ai-memory-mcp/issues/3064) (the
-v1.x Postgres surface-parity EPIC is
-[#2803](https://github.com/alphaonedev/ai-memory-mcp/issues/2803);
-postgres skills storage specifically is
-[#2804](https://github.com/alphaonedev/ai-memory-mcp/issues/2804)).
+never corrupt). Postgres skills storage is tracked under
+[#2804](https://github.com/alphaonedev/ai-memory-mcp/issues/2804)
+(under the v1.x Postgres surface-parity EPIC
+[#2803](https://github.com/alphaonedev/ai-memory-mcp/issues/2803)).
 
-**14 MCP tools are unavailable on a postgres-backed daemon** — the 9
-`memory_skill_*` tools plus 5 others:
+**9 MCP tools are unavailable on a postgres-backed daemon** — the 9
+`memory_skill_*` tools:
 
 | MCP tool | REST mirror (501 on postgres) | Notes |
 |---|---|---|
@@ -1014,11 +1002,6 @@ postgres skills storage specifically is
 | `memory_skill_promote_from_reflection` | `POST /api/v1/skill/{id}/promote` | Skills plane. |
 | `memory_skill_compositional_context` | `POST /api/v1/skill/{id}/compose` | Skills plane. |
 | `memory_skill_retire` | `POST /api/v1/skill/{id}/retire` | Skills plane. |
-| `memory_share` | `POST /api/v1/share` | Blocked on [#3379](https://github.com/alphaonedev/ai-memory-mcp/issues/3379) (sqlite has no caller-owns-source gate), not on a missing pg SAL method — see the path list above. |
-| `memory_subscription_replay` | `POST /api/v1/memory_subscription_replay` | No pg SAL method — `app.db`-bound. |
-| `memory_subscription_dlq_list` | `POST /api/v1/memory_subscription_dlq_list` | No pg SAL method — `app.db`-bound. |
-| `memory_rule_list` | `POST /api/v1/memory_rule_list` | Governance **inspection/read** only (no `governance_rules` table); enforcement itself works on postgres. |
-| `memory_check_agent_action` | `POST /api/v1/memory_check_agent_action` | Governance **inspection/read** only; enforcement itself works on postgres. |
 
 The 9 `memory_skill_*` tools map onto **8** `/api/v1/skill/*` paths
 (`/api/v1/skill/{id}` serves both `memory_skill_get` via `GET` and
@@ -1033,9 +1016,9 @@ L-PGP it is allow-listed alongside its canonical twin
 `/api/v1/kg/find_paths` (both paths are wired to the same
 `handlers::kg_find_paths` handler, which dispatches through
 `MemoryStore::find_paths` on postgres), and the arithmetic that
-reconciles **14 unavailable tools** with **13 fully-501 paths** is the
+reconciles **9 unavailable tools** with **8 fully-501 paths** is the
 skills mapping noted above: 9 `memory_skill_*` tools ride 8
-`/api/v1/skill/*` paths, so 9 + 5 tools correspond to 8 + 5 paths.
+`/api/v1/skill/*` paths (9 registrations total).
 
 ### SQLite-only substrate planes on a postgres daemon
 

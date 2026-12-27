@@ -847,7 +847,9 @@ CREATE TABLE IF NOT EXISTS signed_events (
     -- #10830 (NHI-P1-5) — optional Ed25519 verifying-key identifier
     -- (`key_id_of(&vk)`) for multi-year daemon / recorder / operator key
     -- rotation continuity. NULL for pre-v1.0.5 or unsigned rows.
-    key_id       TEXT
+    key_id       TEXT,
+    -- #10521 (PQC-P1-3) — algorithm-suite tag (`0` = Ed25519-SHA256).
+    suite_id     INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_signed_events_agent     ON signed_events (agent_id);
@@ -888,6 +890,7 @@ CREATE TABLE IF NOT EXISTS agent_lineage (
     created_at          TEXT    NOT NULL,
     custody_class       TEXT,
     suspected_compromise_from_seq BIGINT,
+    suite_id            INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (agent_id, epoch)
 );
 
@@ -985,19 +988,29 @@ CREATE INDEX IF NOT EXISTS idx_agent_subkey_certs_instance
 -- at all and the `CREATE TABLE IF NOT EXISTS` creates it columns-and-all.
 -- ─────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS agent_pubkey_history (
-    agent_id       TEXT   NOT NULL,
-    version        BIGINT NOT NULL,
-    pubkey_b64     TEXT   NOT NULL CONSTRAINT agent_pubkey_history_pubkey_canonical
-        CHECK (length(pubkey_b64) = 43 AND pubkey_b64 ~ '^[A-Za-z0-9_-]{43}$'
-               AND right(pubkey_b64, 1) IN
-                   ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8')),
-    bind_authority TEXT   NOT NULL,
+    agent_id       TEXT    NOT NULL,
+    version        BIGINT  NOT NULL,
+    suite_id       INTEGER NOT NULL DEFAULT 0 CHECK (suite_id >= 0),
+    pubkey_b64     TEXT    NOT NULL,
+    bind_authority TEXT    NOT NULL,
     proof_nonce    TEXT,
-    bound_at       TEXT   NOT NULL,
+    bound_at       TEXT    NOT NULL,
     superseded_at  TEXT,
     revoked_at     TEXT,
     compromised_from TEXT,
-    PRIMARY KEY (agent_id, version)
+    PRIMARY KEY (agent_id, version),
+    CONSTRAINT agent_pubkey_history_pubkey_canonical CHECK (
+        pubkey_b64 ~ '^[A-Za-z0-9_-]+$'
+        AND (
+            (suite_id = 0 AND length(pubkey_b64) = 43 AND right(pubkey_b64, 1) IN
+                ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8'))
+            OR (suite_id = 1 AND length(pubkey_b64) = 2603 AND right(pubkey_b64, 1) IN
+                ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8'))
+            OR (suite_id = 2 AND length(pubkey_b64) = 2646 AND right(pubkey_b64, 1) IN
+                ('A', 'Q', 'g', 'w'))
+            OR (suite_id > 2 AND length(pubkey_b64) BETWEEN 43 AND 8192)
+        )
+    )
 );
 DO $$
 BEGIN
@@ -1038,18 +1051,27 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_pubkey_history_key_once
 -- consuming `UPDATE ... RETURNING`. Expired rows are reaped by `gc`.
 -- ─────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS agent_pubkey_challenges (
-    challenge_id     TEXT NOT NULL PRIMARY KEY,
-    agent_id         TEXT NOT NULL,
-    pubkey_b64       TEXT NOT NULL CHECK (
-        length(pubkey_b64) = 43 AND pubkey_b64 ~ '^[A-Za-z0-9_-]{43}$'
-        AND right(pubkey_b64, 1) IN
-            ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8')
-    ),
-    nonce            TEXT NOT NULL UNIQUE,
-    issued_at        TEXT NOT NULL,
-    expires_at       TEXT NOT NULL,
+    challenge_id     TEXT    NOT NULL PRIMARY KEY,
+    agent_id         TEXT    NOT NULL,
+    suite_id         INTEGER NOT NULL DEFAULT 0 CHECK (suite_id >= 0),
+    pubkey_b64       TEXT    NOT NULL,
+    nonce            TEXT    NOT NULL UNIQUE,
+    issued_at        TEXT    NOT NULL,
+    expires_at       TEXT    NOT NULL,
     consumed_at      TEXT,
-    issuer_daemon_id TEXT NOT NULL
+    issuer_daemon_id TEXT    NOT NULL,
+    CONSTRAINT agent_pubkey_challenges_pubkey_canonical CHECK (
+        pubkey_b64 ~ '^[A-Za-z0-9_-]+$'
+        AND (
+            (suite_id = 0 AND length(pubkey_b64) = 43 AND right(pubkey_b64, 1) IN
+                ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8'))
+            OR (suite_id = 1 AND length(pubkey_b64) = 2603 AND right(pubkey_b64, 1) IN
+                ('A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8'))
+            OR (suite_id = 2 AND length(pubkey_b64) = 2646 AND right(pubkey_b64, 1) IN
+                ('A', 'Q', 'g', 'w'))
+            OR (suite_id > 2 AND length(pubkey_b64) BETWEEN 43 AND 8192)
+        )
+    )
 );
 CREATE INDEX IF NOT EXISTS idx_agent_pubkey_challenges_expires
     ON agent_pubkey_challenges(expires_at);

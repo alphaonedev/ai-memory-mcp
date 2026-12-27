@@ -17,6 +17,8 @@ use crate::handlers::AppState;
 use crate::handlers::StorageBackend;
 #[cfg(feature = "sal")]
 use crate::models::field_names;
+#[cfg(feature = "sal")]
+const FIELD_ENFORCEMENT_STATE: &str = "enforcement_state";
 
 #[cfg(feature = "sal")]
 use super::helpers::pg_row_readable;
@@ -411,6 +413,10 @@ pub async fn handle_rule_list_http(
     _headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
+    #[cfg(feature = "sal")]
+    if matches!(app.storage_backend, StorageBackend::Postgres) {
+        return rule_list_http_via_store(&app, &body).await;
+    }
     let lock = app.db.lock().await;
     let result = crate::mcp::handle_rule_list(&lock.0, &body);
     drop(lock);
@@ -418,6 +424,66 @@ pub async fn handle_rule_list_http(
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => err_response(e),
     }
+}
+
+/// PostgreSQL SAL path for `POST /api/v1/memory_rule_list` (`#10830` `ARCH-03`).
+#[cfg(feature = "sal")]
+async fn rule_list_http_via_store(app: &AppState, body: &Value) -> axum::response::Response {
+    use base64::Engine as _;
+    let kind_filter: Option<String> =
+        match crate::param_guard::optional_enum(body, crate::mcp::param_names::KIND, |s| {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        }) {
+            Ok(v) => v,
+            Err(e) => return err_response(e),
+        };
+    let enabled_only = match crate::param_guard::optional_bool(body, "enabled_only") {
+        Ok(v) => v.unwrap_or(false),
+        Err(e) => return err_response(e),
+    };
+    let rules = match app
+        .store
+        .list_governance_rules(kind_filter.as_deref(), enabled_only)
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return crate::handlers::store_err_to_response(e),
+    };
+    let operator_pubkey = crate::governance::rules_store::resolve_operator_pubkey();
+    let mut out = Vec::with_capacity(rules.len());
+    for r in &rules {
+        let sig_b64 = r
+            .signature
+            .as_ref()
+            .map(|b| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b));
+        let enforcement =
+            crate::governance::rules_store::enforcement_state(r, operator_pubkey.as_ref());
+        out.push(json!({
+            "id": r.id,
+            "kind": r.kind,
+            "matcher": r.matcher,
+            "severity": r.severity,
+            "reason": r.reason,
+            "namespace": r.namespace,
+            (field_names::CREATED_BY): r.created_by,
+            (field_names::CREATED_AT): r.created_at,
+            "enabled": r.enabled,
+            (field_names::SIGNATURE_B64): sig_b64,
+            (field_names::ATTEST_LEVEL): r.attest_level,
+            "inert": crate::governance::agent_action::rule_matcher_is_inert(r),
+            "enforced": enforcement.is_enforced(),
+            (FIELD_ENFORCEMENT_STATE): enforcement.as_str(),
+        }));
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "count": out.len(),
+            "rules": out,
+        })),
+    )
+        .into_response()
 }
 
 /// `POST /api/v1/memory_check_agent_action` — dry-run an agent
@@ -467,6 +533,26 @@ pub async fn handle_check_agent_action_http(
         Ok(action) => action,
         Err(e) => return err_response(e),
     };
+    #[cfg(feature = "sal")]
+    if matches!(app.storage_backend, StorageBackend::Postgres) {
+        if let Err(e) = crate::mcp::governance_gates::consult_pre_governance_decision_gate(
+            "", kind, &caller, None,
+        ) {
+            return err_response(e);
+        }
+        return match app.store.check_agent_action(&caller, &action).await {
+            Ok(decision) => (
+                StatusCode::OK,
+                Json(json!({
+                    "decision": decision,
+                    "kind": kind,
+                    "agent_id": caller,
+                })),
+            )
+                .into_response(),
+            Err(e) => crate::handlers::store_err_to_response(e),
+        };
+    }
     let lock = app.db.lock().await;
     let result = crate::mcp::tools::check_agent_action::run_check(&lock.0, &caller, kind, &action);
     drop(lock);

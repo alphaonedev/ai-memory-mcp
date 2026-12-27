@@ -721,10 +721,10 @@ impl Drop for DaemonExecutor {
         // `kill_on_drop` knob but we can't reach it from here
         // without the conn lock; this Drop is the belt to that
         // suspenders.
-        if let Ok(mut guard) = self.conn.try_lock() {
-            if let Some(conn) = guard.as_mut() {
-                let _ = conn.child.start_kill();
-            }
+        if let Ok(mut guard) = self.conn.try_lock()
+            && let Some(conn) = guard.as_mut()
+        {
+            let _ = conn.child.start_kill();
         }
     }
 }

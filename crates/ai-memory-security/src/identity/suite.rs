@@ -35,6 +35,22 @@
 
 use crate::identity::cbor_array::SUITE_ED25519_SHA256;
 
+/// Canonical wire/storage tag for Ed25519 + SHA-256 (`0`).
+pub const SUITE_TAG_ED25519_SHA256: u64 = SUITE_ED25519_SHA256;
+/// #10521 (`PQC-P1-1`/`PQC-P1-3`) — reserved wire/storage tag for FIPS 204
+/// ML-DSA-65 + SHA-256 (1,952-byte pubkey -> 2,603 base64url chars; v1.1.0).
+pub const SUITE_TAG_MLDSA65_SHA256_RESERVED: u64 = 1;
+/// #10521 (`PQC-P1-1`/`PQC-P1-3`) — reserved wire/storage tag for Hybrid
+/// Ed25519 + ML-DSA-65 + SHA-256 (1,984-byte pubkey -> 2,646 base64url chars; v1.1.0).
+pub const SUITE_TAG_HYBRID_ED25519_MLDSA65_SHA256_RESERVED: u64 = 2;
+
+/// Canonical base64url-no-pad length of a 32-byte Ed25519 public key.
+pub const PUBKEY_B64_LEN_ED25519: usize = 43;
+/// Canonical base64url-no-pad length of a 1,952-byte ML-DSA-65 public key.
+pub const PUBKEY_B64_LEN_MLDSA65: usize = 2603;
+/// Canonical base64url-no-pad length of a 1,984-byte Hybrid Ed25519+ML-DSA-65 public key.
+pub const PUBKEY_B64_LEN_HYBRID_ED25519_MLDSA65: usize = 2646;
+
 /// The enrolled algorithm suite — the SOLE authority on the acceptable
 /// verify path for a key/epoch (spec §2.4).
 ///
@@ -76,6 +92,42 @@ impl SuiteId {
     #[must_use]
     pub fn all() -> &'static [Self] {
         &[Self::Ed25519Sha256]
+    }
+
+    /// Parse a stored SQL `INTEGER` `suite_id` into an active [`SuiteId`],
+    /// failing closed on negative values or unknown/unactivated suite tags.
+    ///
+    /// # Errors
+    /// [`SuiteError::UnknownTag`] on negative or unrecognised suite tags.
+    pub fn from_stored_i32(raw: i32) -> Result<Self, SuiteError> {
+        let Ok(tag) = u64::try_from(raw) else {
+            return Err(SuiteError::UnknownTag { tag: u64::MAX });
+        };
+        Self::from_tag(tag).ok_or(SuiteError::UnknownTag { tag })
+    }
+
+    /// True iff `tag` is one of the reserved `v1.1.0` post-quantum / hybrid
+    /// suite tags (`1` = ML-DSA-65, `2` = Hybrid Ed25519+ML-DSA-65).
+    #[must_use]
+    pub const fn is_reserved_pqc_tag(tag: u64) -> bool {
+        matches!(
+            tag,
+            SUITE_TAG_MLDSA65_SHA256_RESERVED | SUITE_TAG_HYBRID_ED25519_MLDSA65_SHA256_RESERVED
+        )
+    }
+
+    /// Expected canonical base64url-no-pad public-key length for known and
+    /// reserved suite tags (`0` -> 43, `1` -> 2603, `2` -> 2646).
+    #[must_use]
+    pub const fn expected_pubkey_b64_len(tag: u64) -> Option<usize> {
+        match tag {
+            SUITE_TAG_ED25519_SHA256 => Some(PUBKEY_B64_LEN_ED25519),
+            SUITE_TAG_MLDSA65_SHA256_RESERVED => Some(PUBKEY_B64_LEN_MLDSA65),
+            SUITE_TAG_HYBRID_ED25519_MLDSA65_SHA256_RESERVED => {
+                Some(PUBKEY_B64_LEN_HYBRID_ED25519_MLDSA65)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -159,6 +211,120 @@ pub fn verify_suite_binding(enrolled: SuiteId, wire_tag: u64) -> Result<(), Suit
         });
     }
     Ok(())
+}
+
+/// Typed verification failure returned by [`SuiteVerifier::verify`] (#10521, PQC-P1-3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuiteVerifyError {
+    /// Wire/row `suite_id` failed the §2.4 enrolled-suite binding check.
+    Suite(SuiteError),
+    /// Public key bytes are malformed or wrong length for the enrolled suite.
+    MalformedPublicKey,
+    /// Signature bytes are malformed or wrong length for the enrolled suite.
+    MalformedSignature,
+    /// Signature did not cryptographically verify under the public key.
+    SignatureInvalid,
+}
+
+impl SuiteVerifyError {
+    /// Stable machine-readable tag for logs and audit envelopes.
+    #[must_use]
+    pub fn tag(&self) -> &'static str {
+        match self {
+            Self::Suite(e) => e.tag(),
+            Self::MalformedPublicKey => "suite_malformed_public_key",
+            Self::MalformedSignature => "suite_malformed_signature",
+            Self::SignatureInvalid => "suite_signature_invalid",
+        }
+    }
+}
+
+impl From<SuiteError> for SuiteVerifyError {
+    fn from(e: SuiteError) -> Self {
+        Self::Suite(e)
+    }
+}
+
+impl std::fmt::Display for SuiteVerifyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Suite(e) => write!(f, "{e}"),
+            other => f.write_str(other.tag()),
+        }
+    }
+}
+
+impl std::error::Error for SuiteVerifyError {}
+
+/// Algorithm-agile signature verifier bound to an ENROLLED [`SuiteId`]
+/// (#10521, `PQC-P1-3`).
+///
+/// The verifier is selected exclusively from the enrolled [`SuiteId`], never
+/// from attacker-controlled wire bytes; [`SuiteVerifier::verify`] always
+/// cross-checks `wire_suite_tag` against `self.suite_id()` FIRST via
+/// [`verify_suite_binding`] before decoding keys or checking signatures.
+pub trait SuiteVerifier: Send + Sync {
+    /// The enrolled algorithm suite this verifier enforces.
+    fn suite_id(&self) -> SuiteId;
+
+    /// Cross-check `wire_suite_tag` against `self.suite_id()` and verify
+    /// `signature` over `message` under `pubkey_bytes`.
+    ///
+    /// # Errors
+    /// Returns [`SuiteVerifyError`] fail-closed on suite mismatch, unknown
+    /// suite, malformed key/signature length, or cryptographic verification
+    /// failure.
+    fn verify(
+        &self,
+        wire_suite_tag: u64,
+        pubkey_bytes: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<(), SuiteVerifyError>;
+}
+
+/// [`SuiteVerifier`] implementation for [`SuiteId::Ed25519Sha256`] using strict
+/// Ed25519 verification (`verify_strict`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Ed25519SuiteVerifier;
+
+impl SuiteVerifier for Ed25519SuiteVerifier {
+    fn suite_id(&self) -> SuiteId {
+        SuiteId::Ed25519Sha256
+    }
+
+    fn verify(
+        &self,
+        wire_suite_tag: u64,
+        pubkey_bytes: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<(), SuiteVerifyError> {
+        verify_suite_binding(self.suite_id(), wire_suite_tag)?;
+        let pk_arr: [u8; ed25519_dalek::PUBLIC_KEY_LENGTH] = pubkey_bytes
+            .try_into()
+            .map_err(|_| SuiteVerifyError::MalformedPublicKey)?;
+        let vk = ed25519_dalek::VerifyingKey::from_bytes(&pk_arr)
+            .map_err(|_| SuiteVerifyError::MalformedPublicKey)?;
+        let sig_arr: [u8; ed25519_dalek::SIGNATURE_LENGTH] = signature
+            .try_into()
+            .map_err(|_| SuiteVerifyError::MalformedSignature)?;
+        let sig = ed25519_dalek::Signature::from_bytes(&sig_arr);
+        vk.verify_strict(message, &sig)
+            .map_err(|_| SuiteVerifyError::SignatureInvalid)
+    }
+}
+
+/// Constant singleton [`Ed25519SuiteVerifier`] (zero-sized `const`, promoted to
+/// `'static` on borrow without registering a process-global `static`).
+pub const ED25519_SUITE_VERIFIER: Ed25519SuiteVerifier = Ed25519SuiteVerifier;
+
+/// Resolve the static [`SuiteVerifier`] for an ENROLLED [`SuiteId`].
+#[must_use]
+pub fn verifier_for_suite(enrolled: SuiteId) -> &'static dyn SuiteVerifier {
+    match enrolled {
+        SuiteId::Ed25519Sha256 => &ED25519_SUITE_VERIFIER,
+    }
 }
 
 #[cfg(test)]

@@ -154,7 +154,7 @@ mod tests {
 
     /// A listener config loaded from the local leaf under `key_dir`.
     async fn local_listener(key_dir: &Path) -> axum_server::tls_rustls::RustlsConfig {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::tls::install_default_tls_crypto_provider();
         let tls = ensure_local_tls(key_dir, "127.0.0.1").expect("first boot");
         crate::tls::load_rustls_config(&tls.cert_path, &tls.key_path)
             .await

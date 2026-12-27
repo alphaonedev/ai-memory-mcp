@@ -35,7 +35,7 @@
 //! * `ListTasks` `pageSize` is capped at [`MAX_PAGE_SIZE`] regardless of the
 //!   caller's value; the response reports the effective size.
 
-#![allow(clippy::pedantic, clippy::all)]
+#![allow(clippy::pedantic)]
 #![deny(clippy::disallowed_methods)]
 #![forbid(unsafe_code)]
 

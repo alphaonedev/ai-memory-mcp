@@ -196,12 +196,15 @@ pub async fn load_rustls_config(
     key_path: &Path,
 ) -> Result<axum_server::tls_rustls::RustlsConfig> {
     warn_if_key_perms_loose(key_path);
-    let cert_pem = tokio::fs::read(cert_path)
-        .await
-        .with_context(|| format!("failed to read TLS cert from {}", cert_path.display()))?;
-    let key_pem = tokio::fs::read(key_path)
-        .await
-        .with_context(|| format!("failed to read TLS key from {}", key_path.display()))?;
+    let cert_p = cert_path.to_path_buf();
+    let key_p = key_path.to_path_buf();
+    let (cert_pem, key_pem) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let cert_pem = super::pins::read_tls_pem_capped(&cert_p, "TLS cert")?;
+        let key_pem = super::pins::read_tls_pem_capped(&key_p, "TLS key")?;
+        Ok((cert_pem, key_pem))
+    })
+    .await
+    .context("join TLS PEM read")??;
 
     // v0.7.0 H3 — `RustlsConfig::from_pem` doesn't expose protocol-
     // version pinning. We build a `rustls::ServerConfig` directly with
@@ -242,12 +245,15 @@ pub async fn load_mtls_rustls_config(
     }
 
     warn_if_key_perms_loose(key_path);
-    let cert_pem = tokio::fs::read(cert_path)
-        .await
-        .with_context(|| format!("failed to read TLS cert from {}", cert_path.display()))?;
-    let key_pem = tokio::fs::read(key_path)
-        .await
-        .with_context(|| format!("failed to read TLS key from {}", key_path.display()))?;
+    let cert_p = cert_path.to_path_buf();
+    let key_p = key_path.to_path_buf();
+    let (cert_pem, key_pem) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let cert_pem = super::pins::read_tls_pem_capped(&cert_p, "TLS cert")?;
+        let key_pem = super::pins::read_tls_pem_capped(&key_p, "TLS key")?;
+        Ok((cert_pem, key_pem))
+    })
+    .await
+    .context("join mTLS PEM read")??;
 
     let certs: Vec<rustls::pki_types::CertificateDer<'static>> =
         rustls_pki_pem_iter_certs(&cert_pem)?;

@@ -3,6 +3,7 @@
 
 //! Federation startup and bootstrap unit tests extracted from `src/daemon_runtime.rs`.
 
+#![allow(clippy::await_holding_lock, clippy::field_reassign_with_default)]
 use super::unit_tests::args_with_db;
 use super::*;
 
@@ -542,6 +543,7 @@ async fn test_run_dispatch_promote_triggers_write_checkpoint() {
 
 // ----- run() dispatch for bench (cmd_bench end-to-end) --------------
 
+#[cfg(feature = "bench-cli")]
 #[tokio::test]
 async fn test_run_dispatch_bench_smoke_runs_one_iteration() {
     // iterations=1, warmup=0 keeps the workload tiny. The bench
@@ -567,6 +569,7 @@ async fn test_run_dispatch_bench_smoke_runs_one_iteration() {
     let _ = run(cli, &cfg, None).await;
 }
 
+#[cfg(feature = "bench-cli")]
 #[tokio::test]
 async fn test_run_dispatch_bench_json_with_history() {
     // Covers --json branch + --history append branch of cmd_bench.

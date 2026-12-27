@@ -76,7 +76,12 @@ use ai_memory::handlers::{path_is_registered_route, postgres_endpoint_supported}
 /// pins; keep it in lockstep with `src/handlers/routes.rs`.
 fn all_registered_paths() -> Vec<&'static str> {
     vec![
+        routes::ACTIONS_FRONTIER,
         routes::ACTIONS_ID_TRANSITION,
+        routes::LEASES,
+        routes::LEASES_ID,
+        routes::LEASES_RELEASE,
+        routes::LEASES_RENEW,
         // v1.0.0 #8444 - the Agent2Agent standard binding pair (served on postgres).
         routes::A2A,
         routes::AGENT_CARD,
@@ -245,12 +250,11 @@ const METHODS: [Method; 4] = [Method::GET, Method::POST, Method::PUT, Method::DE
 /// Opening ANY of these requires proving SAL dispatch first (see the
 /// module doc) and updating this list with justification.
 fn expected_fully_501_paths() -> BTreeSet<&'static str> {
+    // `#10830` (`ARCH-03`) — all 5 remaining non-skill routes (`SHARE`,
+    // `MEMORY_CHECK_AGENT_ACTION`, `MEMORY_RULE_LIST`,
+    // `MEMORY_SUBSCRIPTION_DLQ_LIST`, `MEMORY_SUBSCRIPTION_REPLAY`) are now
+    // SAL-backed on PostgreSQL; only the 8 skill routes remain 501.
     [
-        routes::SHARE,
-        routes::MEMORY_CHECK_AGENT_ACTION,
-        routes::MEMORY_RULE_LIST,
-        routes::MEMORY_SUBSCRIPTION_DLQ_LIST,
-        routes::MEMORY_SUBSCRIPTION_REPLAY,
         routes::SKILL_ID,
         routes::SKILL_ID_COMPOSE,
         routes::SKILL_ID_EXPORT,
@@ -408,15 +412,22 @@ fn expected_fully_501_paths() -> BTreeSet<&'static str> {
 // through `app.store.corroborate_memory` (`PostgresStore` impl in
 // `store::postgres::corroboration`), never `app.db.lock()`.
 // Proof: `tests/boid_w2b_corroboration_gate_10646.rs`.
-const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 84;
-const EXPECTED_FULLY_501_PATHS: usize = 13;
-const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 97;
+// 2026-12-25 (#10830 ARCH-03) — +10 pg-supported (5 ported from 501:
+// SHARE, MEMORY_RULE_LIST, MEMORY_CHECK_AGENT_ACTION,
+// MEMORY_SUBSCRIPTION_DLQ_LIST, MEMORY_SUBSCRIPTION_REPLAY; +5 newly exposed
+// HTTP coordination surfaces: ACTIONS_FRONTIER, LEASES, LEASES_RENEW,
+// LEASES_RELEASE, LEASES_ID). Fully-501 drops 13 -> 8 (skills only);
+// total unique paths rises 97 -> 102.
+const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 94;
+const EXPECTED_FULLY_501_PATHS: usize = 8;
+const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 102;
 
 /// Source-level membership freeze: the exact route-const + path-matcher
 /// names the allow-list body references. A silent match-arm add/remove
 /// (the drift class that produced the audit's count disagreement) fails
 /// here until this SSOT is updated — forcing a reviewed edit.
 const EXPECTED_ALLOWLIST_CONSTS: &[&str] = &[
+    "ACTIONS_FRONTIER",
     // v1.0.0 #2402 — operator quarantine inspect (the release half is a
     // path-parameter route, frozen as a helper below).
     "ADMIN_QUARANTINE",
@@ -458,6 +469,9 @@ const EXPECTED_ALLOWLIST_CONSTS: &[&str] = &[
     "KG_INVALIDATE",
     "KG_QUERY",
     "KG_TIMELINE",
+    "LEASES",
+    "LEASES_RELEASE",
+    "LEASES_RENEW",
     "LINKS",
     "LINKS_RAISE_ATTEST",
     "LINKS_VERIFY",
@@ -468,6 +482,7 @@ const EXPECTED_ALLOWLIST_CONSTS: &[&str] = &[
     // #3064 family F5 — storage-free tier-locked envelope on both backends.
     "MEMORY_ATOMISE",
     "MEMORY_CALIBRATE_CONFIDENCE",
+    "MEMORY_CHECK_AGENT_ACTION",
     "MEMORY_DEPENDENTS_OF_INVALIDATED",
     "MEMORY_EXPORT_REFLECTION",
     "MEMORY_LOAD_FAMILY",
@@ -475,9 +490,12 @@ const EXPECTED_ALLOWLIST_CONSTS: &[&str] = &[
     "MEMORY_REFLECT",
     "MEMORY_REFLECTION_ORIGIN",
     "MEMORY_REPLAY",
+    "MEMORY_RULE_LIST",
     // #3064 family F2 — smart_load wraps the already-frozen
     // `MEMORY_LOAD_FAMILY` read through the shared SAL helper.
     "MEMORY_SMART_LOAD",
+    "MEMORY_SUBSCRIPTION_DLQ_LIST",
+    "MEMORY_SUBSCRIPTION_REPLAY",
     // Boids item 3 (#3266) — admin cascade rewind; PG dispatch via the SAL.
     "MEMORY_SWARM_REWIND",
     "MEMORY_VERIFY",
@@ -490,6 +508,7 @@ const EXPECTED_ALLOWLIST_CONSTS: &[&str] = &[
     "RECALL",
     "SEARCH",
     "SESSION_START",
+    "SHARE",
     "SIGNALS",
     "STATS",
     "SUBSCRIPTIONS",
@@ -514,6 +533,7 @@ const EXPECTED_ALLOWLIST_HELPERS: &[&str] = &[
     "approvals_decide_path",
     "archive_restore_path",
     "checkpoints_resolve_path",
+    "leases_id_path",
     "links_id_path",
     "memory_corroborate_path",
     "memory_id_path",
@@ -718,16 +738,44 @@ fn already_open_sal_route_1111_routes_stay_supported() {
         &Method::POST,
         routes::MEMORY_REPLAY
     ));
-    // Conversely, the verified app.db-bound / SAL-less siblings must stay
-    // fail-closed (opening them would convert a safe 501 into a silent
-    // scratch-sqlite read/write on a pg daemon).
-    assert!(!postgres_endpoint_supported(
+    // `#10830` (`ARCH-03`) — all 5 remaining non-skill routes now SAL-dispatch on PG.
+    assert!(postgres_endpoint_supported(
         &Method::POST,
         routes::MEMORY_RULE_LIST
     ));
-    assert!(!postgres_endpoint_supported(
+    assert!(postgres_endpoint_supported(
         &Method::POST,
         routes::MEMORY_CHECK_AGENT_ACTION
     ));
-    assert!(!postgres_endpoint_supported(&Method::POST, routes::SHARE));
+    assert!(postgres_endpoint_supported(
+        &Method::POST,
+        routes::MEMORY_SUBSCRIPTION_DLQ_LIST
+    ));
+    assert!(postgres_endpoint_supported(
+        &Method::POST,
+        routes::MEMORY_SUBSCRIPTION_REPLAY
+    ));
+    assert!(postgres_endpoint_supported(&Method::POST, routes::SHARE));
+    assert!(postgres_endpoint_supported(
+        &Method::GET,
+        routes::ACTIONS_FRONTIER
+    ));
+    assert!(postgres_endpoint_supported(&Method::POST, routes::LEASES));
+    assert!(postgres_endpoint_supported(
+        &Method::POST,
+        routes::LEASES_RENEW
+    ));
+    assert!(postgres_endpoint_supported(
+        &Method::POST,
+        routes::LEASES_RELEASE
+    ));
+    assert!(postgres_endpoint_supported(
+        &Method::GET,
+        "/api/v1/leases/act-1"
+    ));
+    // Skill routes remain fail-closed (no PG skills table).
+    assert!(!postgres_endpoint_supported(
+        &Method::GET,
+        routes::SKILL_LIST
+    ));
 }

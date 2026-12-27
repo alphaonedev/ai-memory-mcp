@@ -3,6 +3,7 @@
 
 //! Registration, list, and `ai-memory pending` CLI tests.
 
+#![allow(clippy::bool_assert_comparison)]
 use super::manage_tests::seed_memory_local;
 use super::*;
 use crate::cli::test_utils::TestEnv;

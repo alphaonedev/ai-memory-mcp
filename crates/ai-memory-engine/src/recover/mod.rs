@@ -254,16 +254,15 @@ pub fn recover_from_transcript(
     // would silently strand a `pending_drain` tail once a same-agent
     // wall-clock write pushed `MAX(created_at)` past the static file's
     // mtime (issue #2126). See [`RecoverOpts::bypass_fast_path`].
-    if !opts.bypass_fast_path {
-        if let (Some(mtime), Some(watermark_iso)) = (mtime, watermark.as_deref()) {
-            if let Ok(watermark_dt) = chrono::DateTime::parse_from_rfc3339(watermark_iso) {
-                let mtime_dt: chrono::DateTime<chrono::Utc> = mtime.into();
-                if mtime_dt <= watermark_dt.with_timezone(&chrono::Utc) {
-                    report.fast_path_hit = true;
-                    report.elapsed_ms = timer.overall_ms();
-                    return Ok(report);
-                }
-            }
+    if !opts.bypass_fast_path
+        && let (Some(mtime), Some(watermark_iso)) = (mtime, watermark.as_deref())
+        && let Ok(watermark_dt) = chrono::DateTime::parse_from_rfc3339(watermark_iso)
+    {
+        let mtime_dt: chrono::DateTime<chrono::Utc> = mtime.into();
+        if mtime_dt <= watermark_dt.with_timezone(&chrono::Utc) {
+            report.fast_path_hit = true;
+            report.elapsed_ms = timer.overall_ms();
+            return Ok(report);
         }
     }
 
@@ -447,16 +446,15 @@ pub async fn recover_from_transcript_store(
     // guard the SAL/pg twin still fast-path-skips under `bypass_fast_path = true`, re-opening
     // the #2126 tail-loss on the postgres path (cross-backend parity). See
     // [`RecoverOpts::bypass_fast_path`].
-    if !opts.bypass_fast_path {
-        if let (Some(mtime), Some(w)) = (mtime, watermark.as_deref()) {
-            if let Ok(wdt) = chrono::DateTime::parse_from_rfc3339(w) {
-                let mtime_dt: chrono::DateTime<chrono::Utc> = mtime.into();
-                if mtime_dt <= wdt.with_timezone(&chrono::Utc) {
-                    report.fast_path_hit = true;
-                    report.elapsed_ms = timer.overall_ms();
-                    return Ok(report);
-                }
-            }
+    if !opts.bypass_fast_path
+        && let (Some(mtime), Some(w)) = (mtime, watermark.as_deref())
+        && let Ok(wdt) = chrono::DateTime::parse_from_rfc3339(w)
+    {
+        let mtime_dt: chrono::DateTime<chrono::Utc> = mtime.into();
+        if mtime_dt <= wdt.with_timezone(&chrono::Utc) {
+            report.fast_path_hit = true;
+            report.elapsed_ms = timer.overall_ms();
+            return Ok(report);
         }
     }
 

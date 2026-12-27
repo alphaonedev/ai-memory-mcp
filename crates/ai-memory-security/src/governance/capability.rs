@@ -192,6 +192,13 @@ pub struct IssuerConfig {
     pub namespace_prefix: Option<String>,
 }
 
+impl Drop for IssuerConfig {
+    fn drop(&mut self) {
+        use zeroize::Zeroize as _;
+        self.root_secret.zeroize();
+    }
+}
+
 impl std::fmt::Debug for IssuerConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Never render `root_secret`.
@@ -371,7 +378,7 @@ pub const CAPABILITY_FILE_ALLOW_LAX_PERMS_ENV: &str = "AI_MEMORY_CAPABILITY_FILE
 ///   [`CAPABILITY_FILE_ALLOW_LAX_PERMS_ENV`] is not set;
 /// - the file is empty after trimming.
 pub fn capability_from_file(path: &std::path::Path) -> Result<String> {
-    let mut f = std::fs::File::open(path)
+    let f = crate::open_regular_file_nonblock(path)
         .with_context(|| format!("reading capability file {}", path.display()))?;
     #[cfg(unix)]
     {
@@ -407,11 +414,19 @@ pub fn capability_from_file(path: &std::path::Path) -> Result<String> {
             }
         }
     }
-    let mut raw = String::new();
+    let mut raw = zeroize::Zeroizing::new(String::new());
+    let cap = (MAX_TOKEN_B64_LEN as u64).saturating_add(64);
     {
         use std::io::Read as _;
-        f.read_to_string(&mut raw)
+        f.take(cap.saturating_add(1))
+            .read_to_string(&mut raw)
             .with_context(|| format!("reading capability file {}", path.display()))?;
+    }
+    if (raw.len() as u64) > cap {
+        anyhow::bail!(
+            "capability file {} exceeds maximum size ({cap} bytes)",
+            path.display()
+        );
     }
     let token = raw.trim().to_string();
     if token.is_empty() {
@@ -549,7 +564,7 @@ fn create_caproot_dir_secure(dir: &std::path::Path) -> std::io::Result<()> {
 fn enforce_caproot_dir_secure(dir: &std::path::Path) -> Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
         if !dir.exists() {
             return Ok(());
         }
@@ -568,12 +583,41 @@ fn enforce_caproot_dir_secure(dir: &std::path::Path) -> Result<()> {
                 dir.display(),
             );
         }
+        // #10830 (`SEC-P2-1`) — enforce directory UID owner check matching
+        // `identity::keypair::enforce_key_dir_secure` (#3198): another UID
+        // owning a 0755 caproot directory can replace `<issuer>.caproot`.
+        let euid = crate::identity::keypair::current_euid();
+        if !crate::identity::keypair::key_dir_owner_ok(md.uid(), euid) {
+            anyhow::bail!(
+                "caproot directory {} is owned by uid {}, not this process (euid {euid}) or \
+                 root; refusing to use it. Restore with: chown {euid} {} && chmod 0700 {}",
+                dir.display(),
+                md.uid(),
+                dir.display(),
+                dir.display(),
+            );
+        }
     }
     #[cfg(not(unix))]
     {
         let _ = dir;
     }
     Ok(())
+}
+
+/// `#10830` (`SEC-P2-1`) — enforce [`enforce_caproot_dir_secure`] across the
+/// full ancestor chain from `file.parent()` up to `base` (inclusive), matching
+/// `identity::keypair::enforce_key_path_chain_secure` for slashed SPIFFE issuers.
+fn enforce_caproot_path_chain_secure(base: &std::path::Path, file: &std::path::Path) -> Result<()> {
+    let mut cur = file.parent();
+    while let Some(d) = cur {
+        enforce_caproot_dir_secure(d)?;
+        if d == base {
+            break;
+        }
+        cur = d.parent();
+    }
+    enforce_caproot_dir_secure(base)
 }
 
 /// Generate and persist a fresh 32-byte `root_secret` for `issuer` at
@@ -588,12 +632,13 @@ fn enforce_caproot_dir_secure(dir: &std::path::Path) -> Result<()> {
 pub fn write_root_secret(dir: &std::path::Path, issuer: &str) -> Result<std::path::PathBuf> {
     use rand_core::RngCore;
     let path = caproot_path(dir, issuer)?;
-    enforce_caproot_dir_secure(dir)?;
-    create_caproot_dir_secure(dir)
-        .with_context(|| format!("creating key dir {}", dir.display()))?;
-    enforce_caproot_dir_secure(dir)?;
-    let mut secret = [0u8; ROOT_SECRET_LEN];
-    rand_core::OsRng.fill_bytes(&mut secret);
+    enforce_caproot_path_chain_secure(dir, &path)?;
+    let target_dir = path.parent().unwrap_or(dir);
+    create_caproot_dir_secure(target_dir)
+        .with_context(|| format!("creating key dir {}", target_dir.display()))?;
+    enforce_caproot_path_chain_secure(dir, &path)?;
+    let mut secret = zeroize::Zeroizing::new([0u8; ROOT_SECRET_LEN]);
+    rand_core::OsRng.fill_bytes(&mut *secret);
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -608,10 +653,8 @@ pub fn write_root_secret(dir: &std::path::Path, issuer: &str) -> Result<std::pat
         )
     })?;
     use std::io::Write;
-    f.write_all(&secret)
+    f.write_all(&*secret)
         .with_context(|| format!("writing root secret {}", path.display()))?;
-    use zeroize::Zeroize;
-    secret.zeroize();
     Ok(path)
 }
 
@@ -627,12 +670,12 @@ pub fn write_root_secret(dir: &std::path::Path, issuer: &str) -> Result<std::pat
 /// - wrong length (must be exactly [`ROOT_SECRET_LEN`] bytes).
 pub fn read_root_secret(dir: &std::path::Path, issuer: &str) -> Result<Vec<u8>> {
     let path = caproot_path(dir, issuer)?;
-    enforce_caproot_dir_secure(dir)?;
-    let mut f = std::fs::File::open(&path)
+    enforce_caproot_path_chain_secure(dir, &path)?;
+    let f = crate::open_regular_file_nonblock(&path)
         .with_context(|| format!("reading root secret {}", path.display()))?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
         let meta = f
             .metadata()
             .with_context(|| format!("stat root secret {}", path.display()))?;
@@ -646,21 +689,38 @@ pub fn read_root_secret(dir: &std::path::Path, issuer: &str) -> Result<Vec<u8>> 
                 path.display()
             );
         }
+        // #10830 (`SEC-P2-1`) — verify `.caproot` file UID owner (current euid or root).
+        let euid = crate::identity::keypair::current_euid();
+        if !crate::identity::keypair::key_dir_owner_ok(meta.uid(), euid) {
+            anyhow::bail!(
+                "root secret {} is owned by uid {}, not this process (euid {euid}) or root; \
+                 refusing to load. Restore with: chown {euid} {}",
+                path.display(),
+                meta.uid(),
+                path.display()
+            );
+        }
     }
     use std::io::Read;
-    let mut secret = Vec::with_capacity(ROOT_SECRET_LEN);
-    f.read_to_end(&mut secret)
+    let mut secret = zeroize::Zeroizing::new(Vec::with_capacity(ROOT_SECRET_LEN));
+    let cap = crate::identity::keypair::MAX_KEY_FILE_BYTES;
+    f.take(cap.saturating_add(1))
+        .read_to_end(&mut secret)
         .with_context(|| format!("reading root secret {}", path.display()))?;
+    if (secret.len() as u64) > cap {
+        anyhow::bail!(
+            "root secret {} exceeds maximum size ({cap} bytes)",
+            path.display()
+        );
+    }
     if secret.len() != ROOT_SECRET_LEN {
         let actual = secret.len();
-        use zeroize::Zeroize;
-        secret.zeroize();
         anyhow::bail!(
             "root secret {} has {actual} bytes, expected {ROOT_SECRET_LEN}",
             path.display()
         );
     }
-    Ok(secret)
+    Ok(std::mem::take(&mut *secret))
 }
 
 #[cfg(test)]
@@ -669,7 +729,13 @@ mod tests {
 
     #[test]
     fn root_secret_round_trip_and_guards() {
-        let tmp = tempfile::tempdir().unwrap();
+        let mut b = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            b.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let tmp = b.tempdir().expect("allocate private temp dir");
         let dir = tmp.path();
         let path = write_root_secret(dir, "ai:iss").unwrap();
         assert!(path.ends_with("ai:iss.caproot"));

@@ -3,6 +3,7 @@
 
 //! Pure / env-isolated unit tests extracted from `src/daemon_runtime.rs`.
 
+#![allow(clippy::field_reassign_with_default, clippy::len_zero)]
 use super::*;
 use crate::cli::test_utils::TestEnv;
 use crate::config::{PermissionsMode, ResolvedTtl};
@@ -2045,6 +2046,7 @@ fn resolve_configured_embedding_dim_returns_none_for_keyword_tier() {
 /// `Ok` for BOTH the table and `--json` render arms. Only an
 /// in-module test can reach these private fns, so this pins the
 /// `if args.relevance` branch + the whole `cmd_bench_relevance` body.
+#[cfg(feature = "bench-cli")]
 #[test]
 fn cmd_bench_relevance_dispatch_both_render_arms_ok() {
     let base = BenchArgs {

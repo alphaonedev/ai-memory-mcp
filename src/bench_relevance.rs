@@ -412,14 +412,14 @@ fn seed_scenario_corpus(
         .collect();
 
     // Relevant rows: the ground-truth answers (fixed count per cluster).
-    for c in 0..NUM_PROBE_CLUSTERS {
+    for (c, truth) in truths.iter_mut().enumerate().take(NUM_PROBE_CLUSTERS) {
         for n in 0..SIGNAL_ROWS_PER_CLUSTER {
             let id = format!("l10-rel-{c:03}-{n:03}");
             let title = format!("l10-rel-{c:03}-{n:03}");
             let content = relevant_content(scenario, c, n);
             let mem = make_row(id, namespace, title, content, rel_priority, rel_access);
             let stored = db::insert(conn, &mem).context("l10 bench: insert relevant row")?;
-            truths[c].relevant.insert(stored);
+            truth.relevant.insert(stored);
         }
     }
 

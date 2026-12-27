@@ -10,7 +10,9 @@ use anyhow::Result;
 use crate::cli;
 use crate::config::AppConfig;
 
-use super::bench_cmd::{cmd_bench, dispatch_recover_previous_session};
+#[cfg(feature = "bench-cli")]
+use super::bench_cmd::cmd_bench;
+use super::bench_cmd::dispatch_recover_previous_session;
 use super::boot_env::init_tracing;
 use super::builders::run_verify_audit_trail;
 use super::cli_command::Command;
@@ -34,6 +36,7 @@ pub(super) async fn dispatch_ops_command(
     cli_agent_id: Option<String>,
 ) -> Result<()> {
     match cmd {
+        #[cfg(feature = "bench-cli")]
         Command::Bench(a) => cmd_bench(&a),
         #[cfg(feature = "sal")]
         Command::Migrate(a) => cmd_migrate(&a).await,
@@ -187,11 +190,6 @@ pub(super) async fn dispatch_ops_command(
             let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             let code = cli::wrap::run(&db_path, &a, app_config, &mut out)?;
-            // Drop the locks/output before exit so any pending writes
-            // get flushed by the OS on process teardown.
-            drop(out);
-            drop(so);
-            drop(se);
             if code == 0 {
                 Ok(())
             } else {

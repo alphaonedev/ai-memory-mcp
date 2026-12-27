@@ -172,11 +172,46 @@ impl PostgresStore {
             }
         }
 
+        // #10830 (`S3-P2-4`) — validate carried `source_cid`/`target_cid`
+        // against locked local endpoint `memories.cid` before persisting them.
+        for (carried, endpoint_id, mismatch_code) in [
+            (
+                link.source_cid.as_deref(),
+                link.source_id.as_str(),
+                ai_memory_sal::sal_portability::link_restore_pure::LINK_SOURCE_CID_MISMATCH,
+            ),
+            (
+                link.target_cid.as_deref(),
+                link.target_id.as_str(),
+                ai_memory_sal::sal_portability::link_restore_pure::LINK_TARGET_CID_MISMATCH,
+            ),
+        ] {
+            if let Some(cid) = carried {
+                let stored: Option<Option<String>> =
+                    sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
+                        .bind(endpoint_id)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(|e| to_store_err("apply_remote_link cid lookup", e))?;
+                if let Some(stored_cid) = stored
+                    && stored_cid.as_deref() != Some(cid)
+                {
+                    drop(tx);
+                    return Err(StoreError::IntegrityFailed {
+                        detail: format!(
+                            "{mismatch_code}: endpoint {endpoint_id} local cid does not match inbound link cid"
+                        ),
+                    });
+                }
+            }
+        }
+
         sqlx::query(
             "INSERT INTO memory_links (
                 source_id, target_id, relation, created_at,
-                valid_from, valid_until, observed_by, signature, attest_level
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                valid_from, valid_until, observed_by, signature, attest_level,
+                source_cid, target_cid
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             ON CONFLICT (source_id, target_id, relation) DO NOTHING",
         )
         .bind(&link.source_id)
@@ -188,6 +223,8 @@ impl PostgresStore {
         .bind(link.observed_by.as_ref())
         .bind(link.signature.as_ref())
         .bind(attest_level)
+        .bind(link.source_cid.as_deref())
+        .bind(link.target_cid.as_deref())
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("apply_remote_link", e))?;
@@ -210,13 +247,16 @@ impl PostgresStore {
             // edge carries `valid_until`; project it onto the AGE edge so the
             // receiver's current-view Cypher reads exclude it exactly as the
             // relational reads do (else the relayed retraction is lost graph-side).
-            match project_link_into_age(
+            match perf_10730_10732::project_link_into_age_cached_for(
                 &mut tx,
+                &self.age_graph_name,
                 &link.source_id,
                 &link.target_id,
                 link.relation.as_str(),
                 valid_from,
                 valid_until,
+                self.age_session_ready,
+                Some(&self.age_graph_ensured),
             )
             .await
             {
@@ -607,7 +647,13 @@ impl PostgresStore {
                     // kg_query kept returning — a live-looking edge to a non-live
                     // memory. Same-tx DETACH DELETE, mirroring the forget() shape.
                     if matches!(self.kg_backend, KgBackend::Age) {
-                        unproject_memory_from_age(&mut tx, id).await?;
+                        unproject_memory_from_age_for(
+                &mut tx,
+                id,
+                &self.age_graph_name,
+                self.age_session_ready,
+            )
+            .await?;
                     }
                     // #10830 (`S3-P1-2`) — atomic in-tx `memory.archived` audit row.
                     let arch_anchor = lease_audit_7098::append_op_audit_in_tx(
@@ -807,7 +853,7 @@ impl PostgresStore {
                 // namespace)` would otherwise be refused on a direct write.
                 // Load the archived row shaped as a `Memory` and fire the hook
                 // BEFORE the INSERT lands.
-                let candidate = Self::load_archived_as_memory_pg(&mut *tx, id).await?;
+                let candidate = Self::load_archived_as_memory_pg(&mut tx, id).await?;
                 // #3124 — an UNSTAMPED row the owner probe above already admitted
                 // (and reported) is not re-decided here: re-running the policy would
                 // WARN + count the same restore twice. Every other row is re-checked
@@ -1082,13 +1128,16 @@ impl PostgresStore {
                                 .await
                                 .map_err(|e| to_store_err("savepoint age_restore_projection", e))?;
                             // #2377 (FIX #9) — carry the restored edge's validity.
-                            match project_link_into_age(
+                            match perf_10730_10732::project_link_into_age_cached_for(
                                 &mut tx,
+                                &self.age_graph_name,
                                 src,
                                 dst,
                                 rel,
                                 *valid_from,
                                 *valid_until,
+                                self.age_session_ready,
+                                Some(&self.age_graph_ensured),
                             )
                             .await
                             {

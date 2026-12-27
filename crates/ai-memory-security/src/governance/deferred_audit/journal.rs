@@ -478,10 +478,9 @@ impl DeferredAuditJournal {
             } else if path
                 .extension()
                 .is_some_and(|extension| extension == "pending")
+                && let Some(sequence) = parse_pending_admission_sequence(&path)?
             {
-                if let Some(sequence) = parse_pending_admission_sequence(&path)? {
-                    maximum = maximum.max(sequence);
-                }
+                maximum = maximum.max(sequence);
             }
         }
         maximum

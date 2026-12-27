@@ -236,6 +236,7 @@ impl crate::store::MemoryStoreCognition for FailingListStore {}
 
 impl crate::store::MemoryStoreFederation for FailingListStore {}
 
+impl crate::store::MemoryStoreOffload for FailingListStore {}
 impl MemoryStore for FailingListStore {}
 
 #[tokio::test]
@@ -805,6 +806,7 @@ async fn migrate_archive_noop_writer_fails_completeness_guard_9946() {
 
     impl crate::store::MemoryStoreFederation for NoopArchiveWriterStore {}
 
+    impl crate::store::MemoryStoreOffload for NoopArchiveWriterStore {}
     impl MemoryStore for NoopArchiveWriterStore {}
 
     let src_tmp = tempfile::NamedTempFile::new().unwrap();

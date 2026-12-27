@@ -426,7 +426,7 @@ impl PostgresStore {
             PgLinkWrite::Sign(keypair) => keypair,
             PgLinkWrite::Restore(..) => None,
         };
-        self.gate_record_stop_on(&mut **tx).await?;
+        self.gate_record_stop_on(tx).await?;
         // #4210 — both endpoints in ascending id order BEFORE the gate's source
         // `FOR UPDATE` and the INSERT's FK key-share on the target.
         let ends = lock_order_4209::link_endpoint_locks(&link.source_id, &link.target_id);
@@ -442,7 +442,7 @@ impl PostgresStore {
                 _,
                 ai_memory_sal::sal_portability::link_restore_pure::LinkRestoreGates::Import,
             ) => {
-                self.validate_link_pre_create_pg(&mut **tx, ctx, link, keypair)
+                self.validate_link_pre_create_pg(tx, ctx, link, keypair)
                     .await?;
             }
             PgLinkWrite::Restore(
@@ -566,68 +566,8 @@ impl PostgresStore {
         let valid_until_str =
             valid_until_clock.map(ai_memory_core::models::write_clock::WriteClock::canonical);
 
-        // Branch on the keypair: signed vs. unsigned. The signed path
-        // computes the canonical CBOR + Ed25519 signature BEFORE the
-        // INSERT so a CBOR/sign failure surfaces as a clean error
-        // rather than a half-written row. This is the same ordering
-        // SQLite uses (see `db::create_link_signed`).
-        let (signature, attest_level, observed_by_col): (
-            Option<Vec<u8>>,
-            &'static str,
-            Option<String>,
-        ) = match (write, keypair) {
-            // #10388 — the restored bytes, at the level this destination
-            // proved (`reconcile_imported_link_attestation`), never re-signed.
-            (PgLinkWrite::Restore(level, _), _) => (
-                link.signature.clone(),
-                level.as_str(),
-                link.observed_by.clone(),
-            ),
-            (PgLinkWrite::Sign(_), Some(kp)) if kp.can_sign() => {
-                let signable = ai_memory_security::identity::sign::SignableLink {
-                    src_id: &link.source_id,
-                    dst_id: &link.target_id,
-                    relation: link.relation.as_str(),
-                    observed_by: Some(kp.agent_id.as_str()),
-                    created_at: Some(created_at_str.as_str()),
-                    valid_from: valid_from_str.as_deref(),
-                    valid_until: valid_until_str.as_deref(),
-                };
-                let sig = ai_memory_security::identity::sign::sign(kp, &signable).map_err(|e| {
-                    StoreError::IntegrityFailed {
-                        detail: format!("sign link: {e}"),
-                    }
-                })?;
-                (
-                    Some(sig),
-                    ai_memory_core::models::AttestLevel::SelfSigned.as_str(),
-                    Some(kp.agent_id.clone()),
-                )
-            }
-            _ => (
-                None,
-                ai_memory_core::models::AttestLevel::Unsigned.as_str(),
-                None,
-            ),
-        };
-
-        // v0.9.0 G13-mem (#1859) — populate the lineage-DAG cid mirror
-        // columns with each endpoint's schema-v74 `memories.cid` at
-        // link-creation time (postgres twin of the `db::create_link_signed`
-        // stamp). Gated on `lineage_dag_enabled()`: when OFF the pair binds
-        // NULL, byte-identical to the legacy row shape. The cids are NOT in
-        // the Ed25519 `SignableLink` preimage (COND 2 — advisory columns,
-        // not attested claims).
-        // #10386 + #8890 + #9487 — `link_internal_in_tx` writes exclusively to
-        // live `memory_links` after the `memories` FK pre-flight above (which
-        // already refuses absent/archived endpoints with `InvalidInput`). When
-        // a restored link carries a `source_cid` or `target_cid`, verify it
-        // against the live endpoint's stored `memories.cid` on `tx`: a mismatch
-        // (or a live row with NULL `cid`) refuses the link fail-closed rather
-        // than storing an unchecked unsigned mirror over local truth. A
-        // matching carried cid is kept whatever `lineage_dag_enabled()` says;
-        // an uncarried cid backfills from `memories.cid` on `tx` when the DAG
-        // is on, else NULL.
+        // #10830 (`S3-P2-4`) — resolve `source_cid`/`target_cid` BEFORE signing
+        // so `SignableLinkV2` cryptographically commits both endpoint CIDs.
         let (carried_source_cid, carried_target_cid) = match write {
             PgLinkWrite::Restore(..) => (link.source_cid.clone(), link.target_cid.clone()),
             PgLinkWrite::Sign(_) => (None, None),
@@ -695,6 +635,54 @@ impl PostgresStore {
                     .flatten()
             }
             None => None,
+        };
+
+        // Branch on the keypair: signed vs. unsigned. The signed path
+        // computes the canonical CBOR + Ed25519 signature BEFORE the
+        // INSERT so a CBOR/sign failure surfaces as a clean error
+        // rather than a half-written row.
+        let (signature, attest_level, observed_by_col): (
+            Option<Vec<u8>>,
+            &'static str,
+            Option<String>,
+        ) = match (write, keypair) {
+            // #10388 — the restored bytes, at the level this destination
+            // proved (`reconcile_imported_link_attestation`), never re-signed.
+            (PgLinkWrite::Restore(level, _), _) => (
+                link.signature.clone(),
+                level.as_str(),
+                link.observed_by.clone(),
+            ),
+            (PgLinkWrite::Sign(_), Some(kp)) if kp.can_sign() => {
+                let signable = ai_memory_security::identity::sign::SignableLink {
+                    src_id: &link.source_id,
+                    dst_id: &link.target_id,
+                    relation: link.relation.as_str(),
+                    observed_by: Some(kp.agent_id.as_str()),
+                    created_at: Some(created_at_str.as_str()),
+                    valid_from: valid_from_str.as_deref(),
+                    valid_until: valid_until_str.as_deref(),
+                };
+                let signable_v2 = ai_memory_security::identity::sign::SignableLinkV2 {
+                    v1: signable,
+                    source_cid: source_cid.as_deref(),
+                    target_cid: target_cid.as_deref(),
+                };
+                let sig = ai_memory_security::identity::sign::sign_link_v2(kp, &signable_v2)
+                    .map_err(|e| StoreError::IntegrityFailed {
+                        detail: format!("sign link: {e}"),
+                    })?;
+                (
+                    Some(sig),
+                    ai_memory_core::models::AttestLevel::SelfSigned.as_str(),
+                    Some(kp.agent_id.clone()),
+                )
+            }
+            _ => (
+                None,
+                ai_memory_core::models::AttestLevel::Unsigned.as_str(),
+                None,
+            ),
         };
 
         // v0.7.0.1 G4 — wrap the SQL `INSERT INTO memory_links` write
@@ -892,8 +880,9 @@ impl PostgresStore {
                     .execute(&mut **tx)
                     .await
                     .map_err(|e| to_store_err("savepoint age_link_projection", e))?;
-                match perf_10730_10732::project_link_into_age_cached(
+                match perf_10730_10732::project_link_into_age_cached_for(
                     tx,
+                    &self.age_graph_name,
                     &link.source_id,
                     &link.target_id,
                     link.relation.as_str(),
@@ -1018,26 +1007,6 @@ impl PostgresStore {
                 archived_at: None,
             },
         ))
-    }
-
-    /// The lineage-DAG cid of one link endpoint, or `None` when the DAG is
-    /// off (the legacy row shape) or the endpoint carries none.
-    pub(super) async fn derive_link_cid_pg(
-        &self,
-        id: &str,
-        end: &str,
-    ) -> StoreResult<Option<String>> {
-        if !ai_memory_security::config::lineage_dag_enabled() {
-            return Ok(None);
-        }
-        Ok(
-            sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| to_store_err(&format!("read {end} cid"), e))?
-                .flatten(),
-        )
     }
 }
 

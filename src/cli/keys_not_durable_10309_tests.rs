@@ -16,6 +16,7 @@
 //! stays a success with its stdout intact, a not-durable run keeps the
 //! report as its error.
 
+#![allow(clippy::field_reassign_with_default)]
 use super::*;
 use crate::cli::test_utils::TestEnv;
 use crate::config::AppConfig;

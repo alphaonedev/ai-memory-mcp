@@ -1729,28 +1729,41 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // lockstep, never lower). Pinned-constructor family is the new inference-egress
     // pin surface and cannot live elsewhere (it wraps the LlmClient builders).
     ("crates/ai-memory-ml/src/llm.rs", 7_200),
+    // #10830 (`ARCH-05`) — moved from `crates/ai-memory-federation/src/push_dlq/postgres.rs`
+    // into L3b `ai-memory-store-postgres` so federation stays sqlx-free.
+    ("crates/ai-memory-store-postgres/src/push_dlq.rs", 620),
+    // #10830 (`ARCH-10`) — Axum router extracted from root `src/lib.rs` into L5 `ai-memory-http`.
+    ("crates/ai-memory-http/src/router.rs", 900),
 ];
 
 /// Root directory for MCP submodule ceilings (pinned via `pathpin::pin_dir`).
 const MCP_ROOT: &str = "crates/ai-memory-mcp/src";
+/// Root directory for transport-agnostic tool-service ceilings moved from L5 MCP
+/// to L4 engine (`#10830` `ARCH-04`).
+const ENGINE_TOOL_ROOT: &str = "crates/ai-memory-engine/src";
 
 /// Per-file ceilings under `MCP_ROOT`, pinned via `pathpin::pin_dir` +
 /// `pathpin::pin_file` so every Phase 3B extracted submodule stays bounded.
 const MCP_MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
-    // #10749 Wave 6a: `src/mcp/mod.rs` moved to `crates/ai-memory-mcp/src/lib.rs` (+7 LOC crate-root re-exports).
-    ("lib.rs", 1_160),
-    ("tool_schema.rs", 520),
-    ("registry.rs", 220),
-    ("registry_wire.rs", 980),
+    // #10830 (`ARCH-04`): ratcheted down 1_160 -> 520 after moving tool services to L4 engine.
+    ("lib.rs", 520),
     ("protocol.rs", 220),
-    ("audit_bridge.rs", 250),
-    ("namespace_standard.rs", 260),
-    ("governance_gates.rs", 420),
     ("signal_hooks.rs", 230),
     ("backfill.rs", 520),
     ("dispatch_wrappers.rs", 1_620),
     ("dispatch.rs", 600),
     ("server.rs", 1_250),
+];
+
+/// Per-file ceilings under `ENGINE_TOOL_ROOT` for transport-agnostic tool services
+/// moved out of `ai-memory-mcp` (`#10830` `ARCH-04`).
+const ENGINE_TOOL_MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
+    ("tool_schema.rs", 520),
+    ("registry.rs", 220),
+    ("registry_wire.rs", 980),
+    ("audit_bridge.rs", 250),
+    ("namespace_standard.rs", 260),
+    ("governance_gates.rs", 420),
     ("tools/recall.rs", 1_120),
     ("tools/recall_decorate.rs", 580),
     ("tools/store/types.rs", 75),
@@ -1776,7 +1789,6 @@ const FEDERATION_MODULE_CEILINGS: &[(&str, usize)] = &[
     ("push_dlq/classify.rs", 380),
     ("push_dlq/replay.rs", 980),
     ("push_dlq/sqlite.rs", 620),
-    ("push_dlq/postgres.rs", 550),
     ("receive/mod.rs", 260),
     ("receive/helpers.rs", 600),
     ("receive/sal.rs", 680),
@@ -1854,6 +1866,14 @@ fn all_ceiling_entries() -> Vec<(String, std::path::PathBuf, usize)> {
         entries.push((
             format!("{MCP_ROOT}/{rel}"),
             pathpin::pin_file(mcp_dir.join(rel)),
+            *ceiling,
+        ));
+    }
+    let engine_dir = pathpin::pin_dir(manifest_path(ENGINE_TOOL_ROOT));
+    for (rel, ceiling) in ENGINE_TOOL_MODULE_SIZE_CEILINGS {
+        entries.push((
+            format!("{ENGINE_TOOL_ROOT}/{rel}"),
+            pathpin::pin_file(engine_dir.join(rel)),
             *ceiling,
         ));
     }

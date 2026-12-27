@@ -195,6 +195,43 @@ impl TrustBundle {
         Ok(bundle)
     }
 
+    /// `#10830` (`DIST/SRE-P2-3`) — strict reload loader: refuses a missing
+    /// directory (`NotFound`), any unreadable `.pub` file, or any malformed
+    /// `.pub` file so a transient mount disappearance or partial write during
+    /// `SIGHUP` / periodic reload NEVER wipes an active valid `TrustBundle` to
+    /// empty.
+    ///
+    /// # Errors
+    /// Returns `io::Error` if `dir` does not exist, cannot be read, or contains
+    /// any unreadable/malformed `.pub` file.
+    pub fn from_dir_strict(dir: &Path) -> std::io::Result<Self> {
+        let mut bundle = Self::new();
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let Some(issuer_id) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(ISSUER_PUB_SUFFIX))
+            else {
+                continue;
+            };
+            let bytes = fs::read(&path)?;
+            let Some(key) = verifying_key_from_bytes(&bytes) else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "malformed issuer key {} (expected 32-byte Ed25519 point, got {} bytes)",
+                        path.display(),
+                        bytes.len()
+                    ),
+                ));
+            };
+            bundle.insert(issuer_id.to_string(), key);
+        }
+        Ok(bundle)
+    }
+
     /// Build the bundle a daemon trusts at boot from the environment: the
     /// directory named by [`TRUST_BUNDLE_DIR_ENV`], scoped to the domain
     /// named by [`TRUST_DOMAIN_ENV`]. Both unset ⇒ an empty, unscoped
@@ -222,6 +259,136 @@ impl TrustBundle {
 fn verifying_key_from_bytes(bytes: &[u8]) -> Option<VerifyingKey> {
     let arr: [u8; VERIFYING_KEY_LEN] = bytes.try_into().ok()?;
     VerifyingKey::from_bytes(&arr).ok()
+}
+
+/// `#10830` (`DIST/SRE-P2-3`) — reloadable holder over [`TrustBundle`] backed
+/// by `RwLock<Arc<TrustBundle>>` so operators can rotate or revoke federation
+/// issuer CA keys (via `SIGHUP` or periodic refresh) without restarting the
+/// daemon.
+#[derive(Debug)]
+pub struct ReloadableTrustBundle {
+    inner: std::sync::RwLock<std::sync::Arc<TrustBundle>>,
+}
+
+impl ReloadableTrustBundle {
+    /// Wrap an initial [`TrustBundle`].
+    #[must_use]
+    pub fn new(initial: TrustBundle) -> Self {
+        Self {
+            inner: std::sync::RwLock::new(std::sync::Arc::new(initial)),
+        }
+    }
+
+    /// Cheap `Arc` snapshot of the current bundle (never holds the lock across
+    /// verification or network I/O).
+    #[must_use]
+    pub fn current(&self) -> std::sync::Arc<TrustBundle> {
+        self.inner
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Atomically replace the current bundle.
+    pub fn store(&self, next: TrustBundle) {
+        *self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = std::sync::Arc::new(next);
+    }
+
+    /// Reload from `dir` (strict, fail-closed) and swap atomically on success.
+    /// Retains the previously-loaded bundle if `dir` is missing, unreadable,
+    /// contains any corrupt `.pub` file, or yields 0 issuers while a non-empty
+    /// bundle is currently active (`#10830 DIST/SRE-P2-3`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an `io::Error` when `dir` cannot be read cleanly or would wipe
+    /// an active non-empty bundle to empty.
+    pub fn reload_from_dir(
+        &self,
+        dir: &Path,
+        trust_domain: Option<String>,
+    ) -> std::io::Result<usize> {
+        let mut next = TrustBundle::from_dir_strict(dir)?;
+        if let Some(domain) = trust_domain
+            && !domain.is_empty()
+        {
+            next.trust_domain = Some(domain);
+        }
+        if next.is_empty() && !self.current().is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "refusing to replace active federation trust bundle with empty directory {}",
+                    dir.display()
+                ),
+            ));
+        }
+        let count = next.len();
+        self.store(next);
+        Ok(count)
+    }
+
+    /// Reload from `AI_MEMORY_FED_TRUST_BUNDLE_DIR` / `AI_MEMORY_FED_TRUST_DOMAIN`
+    /// and swap atomically on success. When `AI_MEMORY_FED_TRUST_BUNDLE_DIR` is
+    /// set, uses strict fail-closed loading ([`Self::reload_from_dir`]) so a
+    /// transiently missing directory or corrupt `.pub` file NEVER wipes an
+    /// active valid bundle.
+    ///
+    /// # Errors
+    ///
+    /// Propagates strict directory/key read/parse errors while keeping the
+    /// existing bundle intact.
+    pub fn reload_from_env(&self) -> std::io::Result<usize> {
+        let domain = std::env::var(TRUST_DOMAIN_ENV)
+            .ok()
+            .filter(|d| !d.is_empty());
+        match std::env::var(TRUST_BUNDLE_DIR_ENV) {
+            Ok(dir) if !dir.is_empty() => self.reload_from_dir(Path::new(&dir), domain),
+            _ => {
+                let mut next = TrustBundle::new();
+                next.trust_domain = domain;
+                self.store(next);
+                Ok(0)
+            }
+        }
+    }
+}
+
+/// Process-wide reloadable [`TrustBundle`], seeded from the environment on
+/// first access.
+#[must_use]
+pub fn shared_trust_bundle() -> &'static ReloadableTrustBundle {
+    static GLOBAL: std::sync::OnceLock<ReloadableTrustBundle> = std::sync::OnceLock::new();
+    GLOBAL.get_or_init(|| {
+        let initial = TrustBundle::load_from_env().unwrap_or_else(|e| {
+            tracing::warn!(
+                target: crate::constants::SIGNING_TRACE_TARGET,
+                error = %e,
+                "failed to load federation trust bundle; continuing with legacy per-peer verify"
+            );
+            TrustBundle::new()
+        });
+        ReloadableTrustBundle::new(initial)
+    })
+}
+
+/// Snapshot the process-wide reloadable [`TrustBundle`].
+#[must_use]
+pub fn current_trust_bundle() -> std::sync::Arc<TrustBundle> {
+    shared_trust_bundle().current()
+}
+
+/// Reload the process-wide [`TrustBundle`] from the environment on `SIGHUP` or
+/// periodic refresh, preserving the previous bundle on error.
+///
+/// # Errors
+///
+/// Propagates [`ReloadableTrustBundle::reload_from_env`].
+pub fn reload_trust_bundle_from_env() -> std::io::Result<usize> {
+    shared_trust_bundle().reload_from_env()
 }
 
 #[cfg(test)]

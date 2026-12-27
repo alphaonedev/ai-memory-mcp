@@ -37,7 +37,7 @@ fn first_literal(rest: &str) -> Option<&str> {
 
 #[test]
 fn no_foreign_err_label_is_a_codemod_method_name_6894() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/ai-memory-mcp/src/tools");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/ai-memory-engine/src/tools");
     let mut files = Vec::new();
     rs_files(&root, &mut files);
     files.sort();

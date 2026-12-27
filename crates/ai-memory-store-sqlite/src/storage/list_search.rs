@@ -437,7 +437,8 @@ pub fn search_with_source_uri(
     let since = crate::validate::canonical_valid_time_opt(since);
     let until = crate::validate::canonical_valid_time_opt(until);
     let mut stmt = conn.prepare(&sql)?;
-    let rows = if let Some(uri) = source_uri {
+
+    if let Some(uri) = source_uri {
         stmt.query_map(
             params![
                 fts_query,
@@ -486,8 +487,7 @@ pub fn search_with_source_uri(
         .collect::<rusqlite::Result<Vec<_>>>()
         .map(|rows| rows.into_iter().flatten().collect())
         .map_err(Into::into)
-    };
-    rows
+    }
 }
 
 /// v0.7.0 Provenance Gap 6 (issue #889) — list every memory carrying

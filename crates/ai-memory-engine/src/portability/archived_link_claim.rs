@@ -23,5 +23,7 @@ pub fn imported_link_claim_of_archived(link: &ArchivedMemoryLinkDto) -> Imported
             valid_from: link.valid_from.as_deref(),
             valid_until: link.valid_until.as_deref(),
         },
+        source_cid: link.source_cid.as_deref(),
+        target_cid: link.target_cid.as_deref(),
     }
 }

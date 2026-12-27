@@ -245,10 +245,10 @@ pub(super) fn strip_ai_memory_env_blocks(value: &mut serde_json::Value) -> bool 
             if !is_ai_memory {
                 continue;
             }
-            if let Some(obj) = entry.as_object_mut() {
-                if obj.remove("env").is_some() {
-                    changed = true;
-                }
+            if let Some(obj) = entry.as_object_mut()
+                && obj.remove("env").is_some()
+            {
+                changed = true;
             }
         }
     }

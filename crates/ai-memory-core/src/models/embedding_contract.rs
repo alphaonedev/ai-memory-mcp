@@ -230,7 +230,9 @@ pub fn decode_embedding_blob(bytes: &[u8]) -> Result<Vec<f32>, EmbeddingFormatEr
             EMBEDDING_HEADER_LE_F32 => {
                 let payload = &bytes[1..];
                 Ok(payload
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                     .collect())
             }
@@ -240,9 +242,11 @@ pub fn decode_embedding_blob(bytes: &[u8]) -> Result<Vec<f32>, EmbeddingFormatEr
     }
 
     // Legacy unheaded case: raw LE f32, length must be a multiple of 4.
-    if bytes.len() % 4 == 0 {
+    if bytes.len().is_multiple_of(4) {
         return Ok(bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect());
     }

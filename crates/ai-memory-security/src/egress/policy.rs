@@ -5,6 +5,8 @@
 
 /// Env var selecting the inference-plane egress posture.
 pub const ENV_INFERENCE_EGRESS: &str = "AI_MEMORY_INFERENCE_EGRESS";
+/// Canonical wire token for [`InferenceEgressMode::LoopbackOnly`].
+pub const MODE_LOOPBACK_ONLY: &str = "loopback-only";
 
 /// D14 egress-class taxonomy — the lanes through which the substrate can
 /// ship bytes off-host. #1963 newly gates the two inference variants; the
@@ -74,7 +76,7 @@ impl InferenceEgressMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Allow => "allow",
-            Self::LoopbackOnly => "loopback-only",
+            Self::LoopbackOnly => MODE_LOOPBACK_ONLY,
             Self::Deny => "deny",
             Self::InternalOnly => "internal-only",
         }
@@ -90,7 +92,7 @@ impl InferenceEgressMode {
     pub fn parse(token: &str) -> Option<Self> {
         match token.trim().to_ascii_lowercase().as_str() {
             "" | "allow" | "any" | "off" => Some(Self::Allow),
-            "loopback-only" | "loopback_only" | "loopback" | "local" | "localhost" => {
+            MODE_LOOPBACK_ONLY | "loopback_only" | "loopback" | "local" | "localhost" => {
                 Some(Self::LoopbackOnly)
             }
             "deny" | "refuse" | "none" => Some(Self::Deny),
@@ -130,6 +132,17 @@ impl InferenceEgressMode {
 /// SET-but-unrecognised value is treated as fail-closed.
 #[must_use]
 pub fn resolve_inference_egress_mode() -> InferenceEgressMode {
+    if let Some(mode) = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        match p.effective_env(ENV_INFERENCE_EGRESS) {
+            Some(v) => InferenceEgressMode::parse(v).unwrap_or(InferenceEgressMode::Deny),
+            None if p.posture == crate::security_profile::SecurityPosture::AsiHard => {
+                InferenceEgressMode::LoopbackOnly
+            }
+            None => InferenceEgressMode::Allow,
+        }
+    }) {
+        return mode;
+    }
     match std::env::var(ENV_INFERENCE_EGRESS) {
         Ok(v) => InferenceEgressMode::parse(&v).unwrap_or_else(|| {
             tracing::warn!(
@@ -140,6 +153,7 @@ pub fn resolve_inference_egress_mode() -> InferenceEgressMode {
             );
             InferenceEgressMode::Deny
         }),
+        Err(_) if crate::security_profile::is_asi_hard() => InferenceEgressMode::LoopbackOnly,
         Err(_) => InferenceEgressMode::Allow,
     }
 }

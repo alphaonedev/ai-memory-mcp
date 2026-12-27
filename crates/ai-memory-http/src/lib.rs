@@ -49,8 +49,6 @@
 
 #![recursion_limit = "512"]
 #![deny(unsafe_code)]
-#![allow(clippy::pedantic, clippy::all)]
-#![allow(unused_imports, dead_code)]
 #![deny(clippy::disallowed_methods)]
 // #10749 Wave 6b — narrow legacy lint allowances inherited from `src/lib.rs`
 // prior to crate extraction (do NOT re-introduce blanket `clippy::all`).
@@ -79,13 +77,16 @@
 // Shared L0/L1/L2/L3 constants re-exported under crate::.
 pub(crate) const HEADER_API_KEY: &str = "x-api-key";
 pub(crate) const SCORE_DISPLAY_ROUND_FACTOR: f64 = 1000.0;
+#[cfg(any(test, feature = "sal"))]
 pub(crate) const META_KEY_FAMILY: &str = "family";
 #[cfg(test)]
 pub(crate) use ai_memory_core::SECS_PER_HOUR;
 pub(crate) use ai_memory_core::{
     DEFAULT_NAMESPACE, HEADER_AI_MEMORY_SIGNATURE, HEADER_AI_MEMORY_TIMESTAMP, META_KEY_AGENT_ID,
-    META_KEY_GOVERNANCE, OP_CLEAR_NAMESPACE_STANDARD, OP_KG_TIMELINE, inbox_namespace,
+    OP_CLEAR_NAMESPACE_STANDARD, OP_KG_TIMELINE,
 };
+#[cfg(any(test, feature = "sal"))]
+pub(crate) use ai_memory_core::{META_KEY_GOVERNANCE, inbox_namespace};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use ai_memory_ml::HEADER_CONTENT_TYPE;
 pub(crate) use ai_memory_ml::MIME_JSON;
@@ -110,7 +111,6 @@ pub(crate) use ai_memory_core::META_KEY_TARGET_AGENT_ID;
 pub(crate) use ai_memory_security::approvals;
 pub(crate) use ai_memory_security::audit;
 pub(crate) use ai_memory_security::config;
-pub(crate) use ai_memory_security::coordination_audit;
 pub(crate) use ai_memory_security::coordination_guard;
 pub(crate) use ai_memory_security::cost;
 pub(crate) use ai_memory_security::export_paging;
@@ -135,7 +135,7 @@ pub(crate) use ai_memory_security::tls;
 pub(crate) const TEST_BODY_READ_CAP: usize = 2 * 1024 * 1024;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use ai_memory_security::test_support;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, all(feature = "sal", feature = "test-support")))]
 pub(crate) use ai_memory_test_support::tmp_retain as test_tmp_retain;
 
 // Re-export L2 modules under crate::.
@@ -143,8 +143,6 @@ pub(crate) use ai_memory_ml::embeddings;
 pub(crate) use ai_memory_ml::hnsw;
 pub(crate) use ai_memory_ml::llm;
 pub(crate) use ai_memory_ml::reranker;
-#[cfg(feature = "vectorlite")]
-pub(crate) use ai_memory_ml::vectorlite;
 
 // Re-export L3a + L3b modules under crate::.
 pub(crate) use ai_memory_store_sqlite::actions;
@@ -186,6 +184,7 @@ pub(crate) mod a2a {
     pub use ai_memory_a2a::*;
 }
 pub(crate) use ai_memory_engine::background;
+#[cfg(any(test, feature = "sal"))]
 pub(crate) use ai_memory_engine::boot_cluster;
 pub(crate) use ai_memory_engine::decision;
 pub(crate) use ai_memory_engine::hooks;
@@ -193,16 +192,24 @@ pub(crate) use ai_memory_engine::inbox_wake;
 pub(crate) use ai_memory_engine::portability;
 pub(crate) use ai_memory_engine::reload;
 pub(crate) use ai_memory_engine::subscriptions;
+#[cfg(any(test, feature = "sal"))]
 pub(crate) use ai_memory_engine::transcripts;
 pub(crate) use ai_memory_engine::write_events;
 pub(crate) mod federation {
     pub use ai_memory_federation::identity_fed as identity;
     pub use ai_memory_federation::*;
 }
-pub(crate) use ai_memory_mcp as mcp;
+#[cfg(any(test, feature = "sal"))]
+pub(crate) use ai_memory_engine::param_guard;
+pub(crate) use ai_memory_engine::tool_services as mcp;
 
+pub mod router;
 #[cfg(feature = "sal")]
 pub mod store_embed_cas;
+pub use router::{
+    HTTP_BODY_LIMIT_BYTES, HTTP_SPAN_TARGET, HTTP_SPAN_UNMATCHED_ROUTE, build_router,
+    build_router_with_timeout, max_inflight_requests, set_max_inflight_requests,
+};
 
 pub(crate) mod store {
     #[cfg(feature = "sal")]
@@ -210,7 +217,7 @@ pub(crate) mod store {
     pub use ai_memory_sal::*;
     #[cfg(all(feature = "sal", feature = "sal-postgres"))]
     pub use ai_memory_store_postgres::postgres;
-    #[cfg(feature = "sal")]
+    #[cfg(all(feature = "sal", any(test, feature = "test-support")))]
     pub use ai_memory_store_sqlite::sqlite;
 }
 
@@ -631,7 +638,10 @@ pub(crate) mod handlers {
     pub use crate::links::*;
     #[cfg(feature = "sal")]
     pub use crate::postgres_gate::*;
+    #[cfg(any(test, feature = "sal"))]
     pub use crate::subscriptions_http as subscriptions;
+    #[cfg(any(test, feature = "sal"))]
+    pub use crate::subscriptions_http::*;
     #[cfg(test)]
     pub(crate) use crate::tests;
     pub use crate::write_receipt_http as write_receipt;
@@ -640,9 +650,8 @@ pub(crate) mod handlers {
         MERGE_BARRIER_DROPPED_FIELD, QUOTA_REFUSED_FIELD, SKIPPED_FIELD,
         UNSUPPORTED_ON_POSTGRES_FIELD, accept_provenance, admin_role, agent_api_key, authority,
         caller_identity, capability_from_headers, consolidate_federation, create, embed_offload,
-        fed_fanout, federation_receive, federation_signing_check, federation_wire_notes, http,
-        identity_binding, inventory, monitoring, parity, postgres_gate, power, power_consolidation,
-        read_pool, record_stop_http, routes, transport, wire_format,
+        fed_fanout, federation_signing_check, federation_wire_notes, identity_binding, inventory,
+        monitoring, parity, power, read_pool, record_stop_http, routes, transport, wire_format,
     };
     #[cfg(test)]
     pub use crate::{
@@ -650,7 +659,7 @@ pub(crate) mod handlers {
         governance_http::*, hook_subscribers::*, kg_http::*, memories::*, memories_query::*,
         power::*, power_consolidation::*, recall::*, route_1111::*, system::*,
     };
-    pub use crate::{
-        approvals_http::*, errors_http::*, http::*, parity::*, subscriptions_http::*, transport::*,
-    };
+    pub use crate::{approvals_http::*, errors_http::*, http::*, parity::*, transport::*};
+    #[cfg(any(test, feature = "sal"))]
+    pub use crate::{federation_receive, http, postgres_gate, power_consolidation};
 }

@@ -217,8 +217,8 @@ fn federation_cred_verify_labels_outcome() {
     let before_fail = federation_cred_verify_count("fail");
     record_federation_cred_verify(true);
     record_federation_cred_verify(false);
-    assert!(federation_cred_verify_count("ok") >= before_ok + 1);
-    assert!(federation_cred_verify_count("fail") >= before_fail + 1);
+    assert!(federation_cred_verify_count("ok") > before_ok);
+    assert!(federation_cred_verify_count("fail") > before_fail);
     let text = render();
     assert!(text.contains("ai_memory_federation_cred_verify_total{result=\"ok\"}"));
     assert!(text.contains("ai_memory_federation_cred_verify_total{result=\"fail\"}"));
@@ -230,8 +230,8 @@ fn federation_inbound_cred_labels_presence() {
     let before_unsigned = federation_inbound_cred_count("unsigned");
     record_federation_inbound_cred(true);
     record_federation_inbound_cred(false);
-    assert!(federation_inbound_cred_count("signed") >= before_signed + 1);
-    assert!(federation_inbound_cred_count("unsigned") >= before_unsigned + 1);
+    assert!(federation_inbound_cred_count("signed") > before_signed);
+    assert!(federation_inbound_cred_count("unsigned") > before_unsigned);
 }
 
 #[test]
@@ -260,7 +260,7 @@ fn curator_cycle_completed_increments_total() {
     curator_cycle_completed(0, 0, 0, 0);
     let after = registry().curator_cycles_total.get();
     assert!(
-        after >= before + 1,
+        after > before,
         "curator_cycles_total did not advance (before={before}, after={after})"
     );
 }
@@ -298,7 +298,7 @@ fn curator_cycle_completed_with_zero_args_is_safe() {
     curator_cycle_completed(0, 0, 0, 0);
     let after = registry().curator_cycles_total.get();
     // Same race-tolerant assertion as above.
-    assert!(after >= before + 1);
+    assert!(after > before);
 }
 
 // -----------------------------------------------------------------
@@ -483,7 +483,7 @@ fn record_auto_export_spawn_failed_increments_singleton() {
     record_auto_export_spawn_failed();
     let after = auto_export_spawn_failed_count();
     assert!(
-        after >= before + 1,
+        after > before,
         "auto_export_spawn_failed_total did not advance \
          (before={before}, after={after})"
     );
@@ -505,5 +505,5 @@ fn curator_cycle_completed_no_progress_branch_skips_err_increment() {
     let before = registry().curator_cycles_total.get();
     curator_cycle_completed(0, 0, 0, 0);
     let after = registry().curator_cycles_total.get();
-    assert!(after >= before + 1);
+    assert!(after > before);
 }
