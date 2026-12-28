@@ -461,6 +461,11 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
         "if spec.key.len() != pk_vals.len() {",
         "unrelated: postgres row-attestation pk column count check",
     ),
+    (
+        "crates/ai-memory-store-postgres/src/postgres/row_attest_pg.rs",
+        "spec.key",
+        "unrelated: postgres row-attestation pk columns helper (#10830)",
+    ),
 ];
 /// Source type whose `key` field the ratchet guards (destructuring check).
 const KEY_STATE_TYPE: &str = "ApiKeyState";
