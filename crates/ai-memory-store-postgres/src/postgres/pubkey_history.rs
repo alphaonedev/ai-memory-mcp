@@ -29,6 +29,10 @@ impl PostgresStore {
         bound_at: &ai_memory_security::identity::pubkey_bind::BackfillBoundAt,
     ) -> StoreResult<ai_memory_security::identity::pubkey_bind::LineageKeySync> {
         use ai_memory_security::identity::pubkey_bind::{KeyUnchangedSource, LineageKeySync};
+        let pg_ra_rt = self.row_attest_runtime();
+        if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(tx).await?;
+        }
         sqlx::query(
             "INSERT INTO agent_pubkey_history
                 (agent_id, version, pubkey_b64, bind_authority, proof_nonce, bound_at, superseded_at)
@@ -42,6 +46,24 @@ impl PostgresStore {
         .execute(&mut **tx)
         .await
         .map_err(|e| to_store_err("backfill flat-only agent pubkey version", e))?;
+        if let Some(ref rt) = pg_ra_rt
+            && let Some(new_row) = super::row_attest_pg_helpers::read_pg_row_by_text_int_pk_in_tx(
+                tx,
+                super::row_attest_pg_helpers::TABLE_AGENT_PUBKEY_HISTORY,
+                agent_id,
+                1,
+            )
+            .await?
+        {
+            Self::attest_pg_row_upsert_in_tx(
+                rt,
+                tx,
+                super::row_attest_pg_helpers::TABLE_AGENT_PUBKEY_HISTORY,
+                None,
+                &new_row,
+            )
+            .await?;
+        }
         Ok(LineageKeySync::KeyUnchanged(
             KeyUnchangedSource::FlatOnlyBackfill,
         ))
@@ -156,6 +178,19 @@ impl PostgresStore {
                 detail: format!("refusing non-monotonic pubkey history transition: {error}"),
             })?;
         }
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_pkh = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(tx).await?;
+            super::row_attest_pg_helpers::read_pg_rows_by_col_eq_in_tx(
+                tx,
+                super::row_attest_pg_helpers::TABLE_AGENT_PUBKEY_HISTORY,
+                "agent_id",
+                agent_id,
+            )
+            .await?
+        } else {
+            Vec::new()
+        };
         if latest
             .as_ref()
             .is_some_and(|(_, _, _, superseded)| superseded.is_none())
@@ -191,6 +226,23 @@ impl PostgresStore {
         .execute(&mut **tx)
         .await
         .map_err(|e| to_store_err("append agent pubkey version", e))?;
+        if let Some(ref rt) = pg_ra_rt {
+            let new_pkh = super::row_attest_pg_helpers::read_pg_rows_by_col_eq_in_tx(
+                tx,
+                super::row_attest_pg_helpers::TABLE_AGENT_PUBKEY_HISTORY,
+                "agent_id",
+                agent_id,
+            )
+            .await?;
+            super::row_attest_pg_helpers::attest_pg_diff_in_tx(
+                rt,
+                tx,
+                super::row_attest_pg_helpers::TABLE_AGENT_PUBKEY_HISTORY,
+                ra_old_pkh,
+                new_pkh,
+            )
+            .await?;
+        }
         Ok(LineageKeySync::KeyWritten(write_cap))
     }
 }

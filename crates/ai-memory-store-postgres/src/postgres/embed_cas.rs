@@ -74,6 +74,33 @@ impl PostgresStore {
         // APPEND-ONLY-SANCTIONED (#1823 G6): #8907 CAS re-embed updates derived
         // vector columns (embedding, embedding_space) only when title, content,
         // and encrypted_envelope still match the snapshot that was embedded.
+        if self.row_attest_runtime().is_some() {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("update_embedding_if_document begin", e))?;
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let done = sqlx::query(
+                "UPDATE memories SET embedding = $2, embedding_space = $3 WHERE id = $1 \
+                 AND title = $4 AND content = $5 AND encrypted_envelope IS NOT DISTINCT FROM $6",
+            )
+            .bind(id)
+            .bind(pgvector::Vector::from(embedding.to_vec()))
+            .bind(space)
+            .bind(&expected.title)
+            .bind(&expected.content)
+            .bind(expected.envelope.as_deref())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| {
+                to_store_err(ai_memory_sal::sal_embed::OP_UPDATE_EMBEDDING_IF_DOCUMENT, e)
+            })?;
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("update_embedding_if_document commit", e))?;
+            return Ok(done.rows_affected());
+        }
         let done = sqlx::query(
             "UPDATE memories SET embedding = $2, embedding_space = $3 WHERE id = $1 \
              AND title = $4 AND content = $5 AND encrypted_envelope IS NOT DISTINCT FROM $6",

@@ -617,6 +617,45 @@ impl PostgresStore {
         run: &ai_memory_core::models::RoutineRun,
     ) -> StoreResult<String> {
         self.gate_record_stop().await?;
+        if let Some(rt) = self.row_attest_runtime() {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("routine_run_create begin", e))?;
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            sqlx::query(
+                "INSERT INTO routine_runs \
+                    (id, routine_id, namespace, arguments, state, created_action_ids, \
+                     started_at, finished_at, error, metadata) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+            )
+            .bind(&run.id)
+            .bind(&run.routine_id)
+            .bind(&run.namespace)
+            .bind(run.arguments.to_string())
+            .bind(run.state.as_str())
+            .bind(run.created_action_ids.to_string())
+            .bind(run.started_at)
+            .bind(run.finished_at)
+            .bind(&run.error)
+            .bind(run.metadata.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("routine_run_create", e))?;
+            row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                &rt,
+                &mut tx,
+                row_attest_pg_helpers::TABLE_ROUTINE_RUNS,
+                None,
+                &[&run.id],
+            )
+            .await?;
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("routine_run_create commit", e))?;
+            return Ok(run.id.clone());
+        }
         sqlx::query(
             "INSERT INTO routine_runs \
                 (id, routine_id, namespace, arguments, state, created_action_ids, \
@@ -692,6 +731,52 @@ impl PostgresStore {
         // advance never clobbers a previously-set column. RETURNING yields the
         // updated row, or no row when the id is absent (→ None).
         let action_ids_json = created_action_ids.map(std::string::ToString::to_string);
+        if let Some(rt) = self.row_attest_runtime() {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("routine_run_set_state begin", e))?;
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let old_rr = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                row_attest_pg_helpers::TABLE_ROUTINE_RUNS,
+                &[run_id],
+            )
+            .await?;
+            let row = sqlx::query(
+                "UPDATE routine_runs SET \
+                    state = $1, \
+                    finished_at = COALESCE($2, finished_at), \
+                    created_action_ids = COALESCE($3, created_action_ids), \
+                    error = COALESCE($4, error) \
+                 WHERE id = $5 \
+                 RETURNING id, routine_id, namespace, arguments, state, created_action_ids, \
+                           started_at, finished_at, error, metadata",
+            )
+            .bind(state.as_str())
+            .bind(finished_at)
+            .bind(action_ids_json)
+            .bind(error)
+            .bind(run_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("routine_run_set_state", e))?;
+            if row.is_some() {
+                row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    &rt,
+                    &mut tx,
+                    row_attest_pg_helpers::TABLE_ROUTINE_RUNS,
+                    old_rr,
+                    &[run_id],
+                )
+                .await?;
+            }
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("routine_run_set_state commit", e))?;
+            return row.as_ref().map(pg_row_to_routine_run).transpose();
+        }
         let row = sqlx::query(
             "UPDATE routine_runs SET \
                 state = $1, \

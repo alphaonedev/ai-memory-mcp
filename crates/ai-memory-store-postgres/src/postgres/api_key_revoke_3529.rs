@@ -102,11 +102,36 @@ impl PostgresStore {
             tx.rollback().await.map_err(|e| to_store_err(CTX, e))?;
             return Ok(RevokeUnlessLastOutcome::WouldEmptyRegistry);
         }
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_keys = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            super::row_attest_pg_helpers::read_pg_rows_by_col_eq_in_tx(
+                &mut tx,
+                super::row_attest_pg_helpers::TABLE_AGENT_API_KEYS,
+                "agent_id",
+                agent_id,
+            )
+            .await?
+        } else {
+            Vec::new()
+        };
         let res = sqlx::query("DELETE FROM agent_api_keys WHERE agent_id = $1")
             .bind(agent_id)
             .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err(CTX, e))?;
+        if let Some(ref rt) = pg_ra_rt
+            && res.rows_affected() > 0
+        {
+            super::row_attest_pg_helpers::attest_pg_diff_in_tx(
+                rt,
+                &mut tx,
+                super::row_attest_pg_helpers::TABLE_AGENT_API_KEYS,
+                ra_old_keys,
+                Vec::new(),
+            )
+            .await?;
+        }
         tx.commit().await.map_err(|e| to_store_err(CTX, e))?;
         Ok(RevokeUnlessLastOutcome::Revoked {
             // PERF-07 — a narrowing `as` would silently truncate; the

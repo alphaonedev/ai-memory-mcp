@@ -118,6 +118,18 @@ impl PostgresStore {
             return Ok(FederatedApproveOutcome::Refused(reason));
         }
 
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_pa = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                super::row_attest_pg_helpers::TABLE_PENDING_ACTIONS,
+                &[pending_id],
+            )
+            .await?
+        } else {
+            None
+        };
         let (decider, approvals) = match approver {
             ApproverType::Human | ApproverType::Agent(_) => {
                 (approver_agent_id.to_string(), pa.approvals.clone())
@@ -159,6 +171,16 @@ impl PostgresStore {
                     .execute(&mut *tx)
                     .await
                     .map_err(|e| to_store_err("approve_execute_pending record vote", e))?;
+                    if let Some(ref rt) = pg_ra_rt {
+                        super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                            rt,
+                            &mut tx,
+                            super::row_attest_pg_helpers::TABLE_PENDING_ACTIONS,
+                            ra_old_pa,
+                            &[pending_id],
+                        )
+                        .await?;
+                    }
                     tx.commit()
                         .await
                         .map_err(|e| to_store_err("approve_execute_pending commit vote", e))?;
@@ -224,6 +246,16 @@ impl PostgresStore {
                 ),
             });
         }
+        if let Some(ref rt) = pg_ra_rt {
+            super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                super::row_attest_pg_helpers::TABLE_PENDING_ACTIONS,
+                ra_old_pa,
+                &[pending_id],
+            )
+            .await?;
+        }
         tx.commit()
             .await
             .map_err(|e| to_store_err("approve_execute_pending commit", e))?;
@@ -258,6 +290,48 @@ impl PostgresStore {
     /// approve-then-execute landed its effect. Best-effort: the effect already
     /// committed, so a failure is logged, never returned.
     pub(super) async fn pg_mark_effect_applied(&self, pending_id: &str) {
+        if let Some(rt) = self.row_attest_runtime() {
+            let res: StoreResult<()> = async {
+                let mut tx = self
+                    .pool
+                    .begin()
+                    .await
+                    .map_err(|e| to_store_err("pg_mark_effect_applied begin", e))?;
+                Self::mark_tx_row_attest_armed(&mut tx).await?;
+                let old_pa = super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                    &mut tx,
+                    super::row_attest_pg_helpers::TABLE_PENDING_ACTIONS,
+                    &[pending_id],
+                )
+                .await?;
+                let n = sqlx::query(SQL_STAMP_MARKER)
+                    .bind(chrono::Utc::now().to_rfc3339())
+                    .bind(pending_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| to_store_err("pg_mark_effect_applied update", e))?
+                    .rows_affected();
+                if n > 0 {
+                    super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                        &rt,
+                        &mut tx,
+                        super::row_attest_pg_helpers::TABLE_PENDING_ACTIONS,
+                        old_pa,
+                        &[pending_id],
+                    )
+                    .await?;
+                }
+                tx.commit()
+                    .await
+                    .map_err(|e| to_store_err("pg_mark_effect_applied commit", e))?;
+                Ok(())
+            }
+            .await;
+            if let Err(e) = res {
+                tracing::warn!("execution marker not stamped for {pending_id}: {e}");
+            }
+            return;
+        }
         if let Err(e) = sqlx::query(SQL_STAMP_MARKER)
             .bind(chrono::Utc::now().to_rfc3339())
             .bind(pending_id)

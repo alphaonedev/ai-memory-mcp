@@ -128,6 +128,7 @@ mod persona_sal;
 #[cfg(test)]
 mod native_backup_10830_tests;
 pub mod row_attest_pg;
+pub(crate) mod row_attest_pg_helpers;
 #[cfg(test)]
 mod row_attest_pg_tests;
 // v1.0.0 #3124 R4 — audited `reown` sweep (own module: qual_10 budget).

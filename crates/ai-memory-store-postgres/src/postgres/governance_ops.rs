@@ -54,6 +54,18 @@ impl PostgresStore {
             Some(&now_str),
             &approvals,
         );
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_pa = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                row_attest_pg_helpers::TABLE_PENDING_ACTIONS,
+                &[id],
+            )
+            .await?
+        } else {
+            None
+        };
         let rows_affected = sqlx::query(concat!(
             // #4345 — a REFUSAL never lands over an applied effect: a pending
             // row carrying the execution marker only moves forward.
@@ -74,6 +86,18 @@ impl PostgresStore {
         .await
         .map_err(|e| to_store_err("pending_decide", e))?
         .rows_affected();
+        if rows_affected > 0
+            && let Some(ref rt) = pg_ra_rt
+        {
+            row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                row_attest_pg_helpers::TABLE_PENDING_ACTIONS,
+                ra_old_pa,
+                &[id],
+            )
+            .await?;
+        }
         // S5-M2 parity: emit ONLY on a landed DENY transition. An APPROVE emits
         // later, from `execute_pending_action`, so its audit row captures the
         // POST-execute state — the sqlite ordering, preserved exactly.
@@ -121,6 +145,41 @@ impl PostgresStore {
         let mut payload = payload.clone();
         ai_memory_core::models::sal_pure::strip_reserved_payload_keys(&mut payload);
         let payload = &payload;
+        if let Some(rt) = self.row_attest_runtime() {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("queue_pending_action begin", e))?;
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            sqlx::query(
+                "INSERT INTO pending_actions \
+                 (id, action_type, memory_id, namespace, payload, requested_by, requested_at, status) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending')",
+            )
+            .bind(&pending_id)
+            .bind(action.as_str())
+            .bind(memory_id)
+            .bind(namespace)
+            .bind(payload)
+            .bind(requested_by)
+            .bind(chrono::Utc::now())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("queue_pending_action", e))?;
+            row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                &rt,
+                &mut tx,
+                row_attest_pg_helpers::TABLE_PENDING_ACTIONS,
+                None,
+                &[&pending_id],
+            )
+            .await?;
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("queue_pending_action commit", e))?;
+            return Ok(pending_id);
+        }
         sqlx::query(
             "INSERT INTO pending_actions \
              (id, action_type, memory_id, namespace, payload, requested_by, requested_at, status) \
@@ -157,22 +216,82 @@ impl PostgresStore {
         if default_secs <= 0 {
             return Ok(Vec::new());
         }
-        let rows = sqlx::query(concat!(
-            "UPDATE pending_actions
-                SET status = 'expired', expired_at = NOW()
-              WHERE status = 'pending'
-                AND ",
-            ai_memory_sal::sal_sql_consts::marker_absent_pg!("payload"),
-            "
-                AND requested_at
-                    + make_interval(secs => COALESCE(default_timeout_seconds, $1)::double precision)
-                    < NOW()
-            RETURNING id, namespace"
-        ))
-        .bind(default_secs)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| to_store_err("sweep_pending_action_timeouts", e))?;
+        let rows = if let Some(rt) = self.row_attest_runtime() {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("sweep_pending_action_timeouts begin", e))?;
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let before = row_attest_pg_helpers::read_pg_rows_by_col_eq_in_tx(
+                &mut tx,
+                row_attest_pg_helpers::TABLE_PENDING_ACTIONS,
+                "status",
+                "pending",
+            )
+            .await?;
+            let rows = sqlx::query(concat!(
+                "UPDATE pending_actions
+                    SET status = 'expired', expired_at = NOW()
+                  WHERE status = 'pending'
+                    AND ",
+                ai_memory_sal::sal_sql_consts::marker_absent_pg!("payload"),
+                "
+                    AND requested_at
+                        + make_interval(secs => COALESCE(default_timeout_seconds, $1)::double precision)
+                        < NOW()
+                RETURNING id, namespace"
+            ))
+            .bind(default_secs)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("sweep_pending_action_timeouts", e))?;
+            if !rows.is_empty() {
+                let before_ids: Vec<String> = before
+                    .iter()
+                    .filter_map(|r| match r.first() {
+                        Some(ai_memory_sal::row_attest::Cell::Text(s)) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let after = row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                    &mut tx,
+                    row_attest_pg_helpers::TABLE_PENDING_ACTIONS,
+                    "id",
+                    &before_ids,
+                )
+                .await?;
+                row_attest_pg_helpers::attest_pg_diff_in_tx(
+                    &rt,
+                    &mut tx,
+                    row_attest_pg_helpers::TABLE_PENDING_ACTIONS,
+                    before,
+                    after,
+                )
+                .await?;
+            }
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("sweep_pending_action_timeouts commit", e))?;
+            rows
+        } else {
+            sqlx::query(concat!(
+                "UPDATE pending_actions
+                    SET status = 'expired', expired_at = NOW()
+                  WHERE status = 'pending'
+                    AND ",
+                ai_memory_sal::sal_sql_consts::marker_absent_pg!("payload"),
+                "
+                    AND requested_at
+                        + make_interval(secs => COALESCE(default_timeout_seconds, $1)::double precision)
+                        < NOW()
+                RETURNING id, namespace"
+            ))
+            .bind(default_secs)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| to_store_err("sweep_pending_action_timeouts", e))?
+        };
         let mut expired: Vec<(String, String)> = Vec::with_capacity(rows.len());
         for r in &rows {
             let id: String = r
@@ -668,6 +787,10 @@ impl PostgresStore {
                 // v0.7.0 L1-8: Reflect action type for pending_actions row.
                 ai_memory_sal::GovernedAction::Reflect => "reflect",
             };
+            let pg_ra_rt = self.row_attest_runtime();
+            if pg_ra_rt.is_some() {
+                Self::mark_tx_row_attest_armed(tx).await?;
+            }
             sqlx::query(
                 "INSERT INTO pending_actions \
                  (id, action_type, memory_id, namespace, payload, requested_by, requested_at, status) \
@@ -683,6 +806,16 @@ impl PostgresStore {
             .execute(&mut **tx)
             .await
             .map_err(|e| to_store_err("queue_pending_action (tx)", e))?;
+            if let Some(ref rt) = pg_ra_rt {
+                row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    rt,
+                    tx,
+                    row_attest_pg_helpers::TABLE_PENDING_ACTIONS,
+                    None,
+                    &[&pending_id],
+                )
+                .await?;
+            }
             return Ok(GovernanceDecision::Pending(pending_id));
         }
         Ok(decision)

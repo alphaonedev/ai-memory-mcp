@@ -462,12 +462,36 @@ impl PostgresStore {
             let binding = pg_namespace_standard_binding(&mut tx, namespace).await?;
             ai_memory_sal::authorize_clear_namespace_standard(ctx, namespace, &binding)?;
         }
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_ns = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_NAMESPACE_META,
+                &[namespace],
+            )
+            .await?
+        } else {
+            None
+        };
         let rows_affected = sqlx::query("DELETE FROM namespace_meta WHERE namespace = $1")
             .bind(namespace)
             .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err(ai_memory_core::OP_CLEAR_NAMESPACE_STANDARD, e))?
             .rows_affected();
+        if rows_affected > 0
+            && let Some(ref rt) = pg_ra_rt
+            && let Some(ref old_ns) = ra_old_ns
+        {
+            Self::attest_pg_row_delete_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_NAMESPACE_META,
+                old_ns,
+            )
+            .await?;
+        }
         let anchor = if rows_affected > 0 {
             // #10830 (`S3-P1-2`) — atomic in-tx `namespace_meta.standard_cleared` audit row.
             lease_audit_7098::append_op_audit_in_tx(

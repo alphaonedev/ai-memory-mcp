@@ -628,6 +628,24 @@ impl PostgresStore {
             ));
         }
 
+        let pg_ra_rt = self.row_attest_runtime();
+        let mut ra_before_mems: Vec<Vec<ai_memory_sal::row_attest::Cell>> = Vec::new();
+        if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            for idx in keep.iter().copied() {
+                let memory = &prepared[idx];
+                if let Some(old_m) = row_attest_pg::read_pg_memory_pre_image_in_tx(
+                    &mut tx,
+                    &memory.id,
+                    &memory.title,
+                    &memory.namespace,
+                )
+                .await?
+                {
+                    ra_before_mems.push(old_m);
+                }
+            }
+        }
         let rows = sqlx::query(STORE_BATCH_INSERT_SQL.as_str())
             .bind(&col_id)
             .bind(&col_tier)
@@ -765,6 +783,16 @@ impl PostgresStore {
             entry.1 = entry.1.saturating_add(memory_storage_bytes(memory));
         }
         for ((agent_id, namespace), (count, bytes)) in &quota_groups {
+            let ra_old_q = if pg_ra_rt.is_some() {
+                row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                    &[agent_id.as_str(), namespace.as_str()],
+                )
+                .await?
+            } else {
+                None
+            };
             // #2311 — tenant bulk callers get the atomic in-tx ceiling
             // guard; a tripped ceiling rolls the whole batch back
             // (trait-contract atomicity). Admin contexts stay record-only.
@@ -775,6 +803,34 @@ impl PostgresStore {
                 *count,
                 *bytes,
                 !ctx.bypass_visibility,
+            )
+            .await?;
+            if let Some(ref rt) = pg_ra_rt {
+                row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                    ra_old_q,
+                    &[agent_id.as_str(), namespace.as_str()],
+                )
+                .await?;
+            }
+        }
+        if let Some(ref rt) = pg_ra_rt {
+            let unique_ids: Vec<String> = id_by_key.values().cloned().collect();
+            let ra_after_mems = row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                "id",
+                &unique_ids,
+            )
+            .await?;
+            row_attest_pg_helpers::attest_pg_diff_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                ra_before_mems,
+                ra_after_mems,
             )
             .await?;
         }

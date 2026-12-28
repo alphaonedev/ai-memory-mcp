@@ -79,6 +79,23 @@ impl PostgresStore {
                 })?;
 
         let eval = evaluate_link_raise_candidate(&stored.snapshot, req).map_err(map_raise_err)?;
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_table = if req.archived {
+            super::row_attest_pg_helpers::TABLE_ARCHIVED_MEMORY_LINKS
+        } else {
+            ai_memory_sal::row_attest::TABLE_MEMORY_LINKS
+        };
+        let ra_old_link = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ra_table,
+                &[&req.source_id, &req.target_id, &req.relation],
+            )
+            .await?
+        } else {
+            None
+        };
 
         if fault == RaiseLinkTestFault::MutateBeforeCas {
             let mutate_sql = if req.archived {
@@ -167,6 +184,16 @@ impl PostgresStore {
             return Err(StoreError::Conflict {
                 id: "concurrent modification detected: CAS guard matched 0 rows".to_string(),
             });
+        }
+        if let Some(ref rt) = pg_ra_rt {
+            super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                ra_table,
+                ra_old_link,
+                &[&req.source_id, &req.target_id, &req.relation],
+            )
+            .await?;
         }
 
         // R-4: append `signed_events` (`link.attest_raised`) inside the SAME tx.

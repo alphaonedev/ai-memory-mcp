@@ -824,6 +824,7 @@ pub(crate) async fn store_transcript(
     pool: &PgPool,
     namespace: &str,
     content: &str,
+    ra_rt: Option<&crate::postgres::row_attest_pg::PgRowAttestRuntime>,
 ) -> StoreResult<Transcript> {
     let id = uuid::Uuid::new_v4().to_string();
     let now = Utc::now();
@@ -836,22 +837,57 @@ pub(crate) async fn store_transcript(
     let compressed_size = i64::try_from(blob.len()).map_err(|e| StoreError::InvalidInput {
         detail: format!("compressed transcript length overflows i64: {e}"),
     })?;
-    sqlx::query(
-        "INSERT INTO memory_transcripts (
-            id, namespace, created_at, expires_at,
-            compressed_size, original_size, zstd_level, content_blob
-         ) VALUES ($1, $2, $3, NULL, $4, $5, $6, $7)",
-    )
-    .bind(&id)
-    .bind(namespace)
-    .bind(now)
-    .bind(compressed_size)
-    .bind(original_size)
-    .bind(ZSTD_LEVEL)
-    .bind(&blob)
-    .execute(pool)
-    .await
-    .map_err(|e| to_store_err("insert memory_transcripts", e))?;
+    if let Some(rt) = ra_rt {
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("insert memory_transcripts begin", e))?;
+        crate::postgres::PostgresStore::mark_tx_row_attest_armed(&mut tx).await?;
+        sqlx::query(
+            "INSERT INTO memory_transcripts (
+                id, namespace, created_at, expires_at,
+                compressed_size, original_size, zstd_level, content_blob
+             ) VALUES ($1, $2, $3, NULL, $4, $5, $6, $7)",
+        )
+        .bind(&id)
+        .bind(namespace)
+        .bind(now)
+        .bind(compressed_size)
+        .bind(original_size)
+        .bind(ZSTD_LEVEL)
+        .bind(&blob)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("insert memory_transcripts", e))?;
+        crate::postgres::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+            rt,
+            &mut tx,
+            crate::postgres::row_attest_pg_helpers::TABLE_MEMORY_TRANSCRIPTS,
+            None,
+            &[&id],
+        )
+        .await?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("insert memory_transcripts commit", e))?;
+    } else {
+        sqlx::query(
+            "INSERT INTO memory_transcripts (
+                id, namespace, created_at, expires_at,
+                compressed_size, original_size, zstd_level, content_blob
+             ) VALUES ($1, $2, $3, NULL, $4, $5, $6, $7)",
+        )
+        .bind(&id)
+        .bind(namespace)
+        .bind(now)
+        .bind(compressed_size)
+        .bind(original_size)
+        .bind(ZSTD_LEVEL)
+        .bind(&blob)
+        .execute(pool)
+        .await
+        .map_err(|e| to_store_err("insert memory_transcripts", e))?;
+    }
     Ok(Transcript {
         id,
         namespace: namespace.to_string(),
@@ -869,22 +905,63 @@ pub(crate) async fn link_memory_transcript(
     transcript_id: &str,
     span_start: Option<i64>,
     span_end: Option<i64>,
+    ra_rt: Option<&crate::postgres::row_attest_pg::PgRowAttestRuntime>,
 ) -> StoreResult<()> {
-    sqlx::query(
-        "INSERT INTO memory_transcript_links (
-            memory_id, transcript_id, span_start, span_end
-         ) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (memory_id, transcript_id) DO UPDATE SET
-            span_start = EXCLUDED.span_start,
-            span_end = EXCLUDED.span_end",
-    )
-    .bind(memory_id)
-    .bind(transcript_id)
-    .bind(span_start)
-    .bind(span_end)
-    .execute(pool)
-    .await
-    .map_err(|e| to_store_err("insert memory_transcript_links", e))?;
+    if let Some(rt) = ra_rt {
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("insert memory_transcript_links begin", e))?;
+        crate::postgres::PostgresStore::mark_tx_row_attest_armed(&mut tx).await?;
+        let old_row = crate::postgres::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+            &mut tx,
+            ai_memory_sal::row_attest::TABLE_MEMORY_TRANSCRIPT_LINKS,
+            &[memory_id, transcript_id],
+        )
+        .await?;
+        sqlx::query(
+            "INSERT INTO memory_transcript_links (
+                memory_id, transcript_id, span_start, span_end
+             ) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (memory_id, transcript_id) DO UPDATE SET
+                span_start = EXCLUDED.span_start,
+                span_end = EXCLUDED.span_end",
+        )
+        .bind(memory_id)
+        .bind(transcript_id)
+        .bind(span_start)
+        .bind(span_end)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("insert memory_transcript_links", e))?;
+        crate::postgres::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+            rt,
+            &mut tx,
+            ai_memory_sal::row_attest::TABLE_MEMORY_TRANSCRIPT_LINKS,
+            old_row,
+            &[memory_id, transcript_id],
+        )
+        .await?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("insert memory_transcript_links commit", e))?;
+    } else {
+        sqlx::query(
+            "INSERT INTO memory_transcript_links (
+                memory_id, transcript_id, span_start, span_end
+             ) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (memory_id, transcript_id) DO UPDATE SET
+                span_start = EXCLUDED.span_start,
+                span_end = EXCLUDED.span_end",
+        )
+        .bind(memory_id)
+        .bind(transcript_id)
+        .bind(span_start)
+        .bind(span_end)
+        .execute(pool)
+        .await
+        .map_err(|e| to_store_err("insert memory_transcript_links", e))?;
+    }
     Ok(())
 }
 

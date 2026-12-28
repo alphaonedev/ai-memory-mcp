@@ -184,6 +184,7 @@ pub(crate) async fn apply_in_tx(
 pub(crate) async fn apply(
     pool: &PgPool,
     entries: &[AtomColumnsDto],
+    ra_rt: Option<&crate::postgres::row_attest_pg::PgRowAttestRuntime>,
 ) -> StoreResult<AtomColumnsApplied> {
     if entries.is_empty() {
         return Ok(AtomColumnsApplied::default());
@@ -192,7 +193,37 @@ pub(crate) async fn apply(
         .begin()
         .await
         .map_err(|e| to_store_err("apply_atom_columns begin", e))?;
+    let ids: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
+    let ra_before = if ra_rt.is_some() {
+        crate::postgres::PostgresStore::mark_tx_row_attest_armed(&mut tx).await?;
+        crate::postgres::row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+            &mut tx,
+            ai_memory_sal::row_attest::TABLE_MEMORIES,
+            "id",
+            &ids,
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
     let out = apply_in_tx(&mut tx, entries).await?;
+    if let Some(rt) = ra_rt {
+        let ra_after = crate::postgres::row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+            &mut tx,
+            ai_memory_sal::row_attest::TABLE_MEMORIES,
+            "id",
+            &ids,
+        )
+        .await?;
+        crate::postgres::row_attest_pg_helpers::attest_pg_diff_in_tx(
+            rt,
+            &mut tx,
+            ai_memory_sal::row_attest::TABLE_MEMORIES,
+            ra_before,
+            ra_after,
+        )
+        .await?;
+    }
     tx.commit()
         .await
         .map_err(|e| to_store_err("apply_atom_columns commit", e))?;

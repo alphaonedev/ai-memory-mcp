@@ -94,6 +94,18 @@ fn uid(prefix: &str) -> String {
 )]
 fn ai_memory(db: &Path) -> Command {
     let audit_dir = db.parent().expect("db has a parent dir");
+    // #10830 (S3-P0-2): isolate `AI_MEMORY_KEY_DIR` to an empty private
+    // directory so `verify-audit-trail` (a read-only verb) does not load the
+    // host's ambient daemon key and reject `memory_revisions` rows signed by
+    // ephemeral test keys installed earlier in the shared PG suite.
+    let key_dir = audit_dir.join("isolated-keys");
+    std::fs::create_dir_all(&key_dir).expect("create isolated key dir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&key_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod 0700 isolated key dir");
+    }
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
     cmd.env(
         ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
@@ -101,6 +113,9 @@ fn ai_memory(db: &Path) -> Command {
     );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_AUDIT_DIR", audit_dir)
+        .env("AI_MEMORY_KEY_DIR", &key_dir)
+        .env_remove("AI_MEMORY_AUDIT_SIGNING_KEY_FILE")
+        .env_remove("AI_MEMORY_AUDIT_PUBKEY")
         .env_remove("AI_MEMORY_STORE_URL")
         .env_remove("AI_MEMORY_STORE_URL_FILE")
         .args(["--db", db.to_str().unwrap()]);

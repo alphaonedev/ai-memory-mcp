@@ -578,8 +578,12 @@ impl PostgresStore {
                 )
             }))
             .collect();
+        let pg_ra_rt = self.row_attest_runtime();
+        if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+        }
         for stored in &alias_rows {
-            sqlx::query(
+            let ins = sqlx::query(
                 "INSERT INTO entity_aliases (entity_id, alias) VALUES ($1, $2)
                  ON CONFLICT (entity_id, alias) DO NOTHING",
             )
@@ -588,6 +592,18 @@ impl PostgresStore {
             .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err("entity_register populate entity_aliases", e))?;
+            if ins.rows_affected() > 0
+                && let Some(ref rt) = pg_ra_rt
+            {
+                row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    rt,
+                    &mut tx,
+                    row_attest_pg_helpers::TABLE_ENTITY_ALIASES,
+                    None,
+                    &[&written_id, stored],
+                )
+                .await?;
+            }
         }
 
         // v1.0.0 #3174 — return the JOIN TABLE's own rows, the sqlite twin's

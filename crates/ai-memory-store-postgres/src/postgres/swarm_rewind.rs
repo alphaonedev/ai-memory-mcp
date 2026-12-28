@@ -125,6 +125,18 @@ impl PostgresStore {
         } else {
             LifecycleState::Open
         };
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_mem = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                &[id],
+            )
+            .await?
+        } else {
+            None
+        };
         let changed = sqlx::query(
             "UPDATE memories SET lifecycle_state = $1, updated_at = NOW(), \
              version = version + 1 WHERE id = $2 AND lifecycle_state = $3",
@@ -138,6 +150,16 @@ impl PostgresStore {
         .rows_affected();
         if changed == 0 {
             return Ok(false);
+        }
+        if let Some(ref rt) = pg_ra_rt {
+            super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                ra_old_mem,
+                &[id],
+            )
+            .await?;
         }
         let now = chrono::Utc::now();
         let action_kind = ai_memory_security::signed_events::event_types::MEMORY_DEQUARANTINED;
@@ -203,6 +225,18 @@ impl PostgresStore {
         let plan = plan_release(metadata.as_ref());
         let now_dt = release_now();
         let now = now_dt.to_rfc3339();
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_mem = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                &[id],
+            )
+            .await?
+        } else {
+            None
+        };
         let n = sqlx::query(DECONTAMINATE_PG_UPDATE_SQL)
             .bind(plan.target.as_str())
             .bind(CONTAMINATION_METADATA_KEY)
@@ -215,6 +249,16 @@ impl PostgresStore {
             .rows_affected();
         if n == 0 {
             return Ok(false);
+        }
+        if let Some(ref rt) = pg_ra_rt {
+            super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                ra_old_mem,
+                &[id],
+            )
+            .await?;
         }
         let kind = ai_memory_security::signed_events::event_types::SWARM_DECONTAMINATE;
         let payload =
@@ -676,6 +720,18 @@ impl PostgresStore {
             now,
             extra,
         );
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_mem = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(tx).await?;
+            super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                &[id],
+            )
+            .await?
+        } else {
+            None
+        };
         let n = sqlx::query(
             "UPDATE memories SET lifecycle_state = $1, metadata = (CASE WHEN \
              jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) \
@@ -691,6 +747,18 @@ impl PostgresStore {
         .await
         .map_err(|e| to_store_err("swarm_rewind stamp row", e))?
         .rows_affected();
+        if n == 1
+            && let Some(ref rt) = pg_ra_rt
+        {
+            super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                ra_old_mem,
+                &[id],
+            )
+            .await?;
+        }
         Ok(if n == 1 {
             Stamp::Stamped
         } else {
@@ -1159,6 +1227,18 @@ impl PostgresStore {
                 "via": via.clone(),
                 (ai_memory_core::models::vocab::REWOUND_AT_KEY): now,
             });
+            let pg_ra_rt = self.row_attest_runtime();
+            let ra_old_root = if pg_ra_rt.is_some() {
+                Self::mark_tx_row_attest_armed(&mut tx).await?;
+                super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORIES,
+                    &[root_id],
+                )
+                .await?
+            } else {
+                None
+            };
             let n = sqlx::query(
                 "UPDATE memories SET metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' \
                  THEN metadata ELSE '{}'::jsonb END) || jsonb_build_object($1::text, \
@@ -1183,6 +1263,16 @@ impl PostgresStore {
                          marker CAS matched no row); transaction rolled back"
                     ),
                 });
+            }
+            if let Some(ref rt) = pg_ra_rt {
+                super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORIES,
+                    ra_old_root,
+                    &[root_id],
+                )
+                .await?;
             }
             report.root_contaminated = false;
         } else {
@@ -1363,6 +1453,18 @@ impl PostgresStore {
                 &now,
                 &extra,
             );
+            let pg_ra_rt = self.row_attest_runtime();
+            let ra_old_mem = if pg_ra_rt.is_some() {
+                Self::mark_tx_row_attest_armed(&mut tx).await?;
+                super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORIES,
+                    &[memory_id],
+                )
+                .await?
+            } else {
+                None
+            };
             let n = sqlx::query(
                 "UPDATE memories SET metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' \
                  THEN metadata ELSE '{}'::jsonb END) || jsonb_build_object($1::text, $2::jsonb), \
@@ -1379,6 +1481,18 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("inbound_taint stamp quarantined row", e))?
             .rows_affected();
+            if n == 1
+                && let Some(ref rt) = pg_ra_rt
+            {
+                super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORIES,
+                    ra_old_mem,
+                    &[memory_id],
+                )
+                .await?;
+            }
             n == 1
         } else {
             false

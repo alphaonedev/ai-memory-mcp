@@ -62,6 +62,17 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("archive_purge begin", e))?;
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_before_arch = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            super::row_attest_pg_helpers::read_pg_all_rows_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+            )
+            .await?
+        } else {
+            Vec::new()
+        };
         let res = match (cutoff, ctx.bypass_visibility) {
             // Admin path — owner-blind. The route's role gate ensures only
             // admin callers reach these arms.
@@ -106,6 +117,23 @@ impl PostgresStore {
         // PERF-07: a DELETE count past usize is unreachable on a 64-bit host;
         // saturate rather than report zero.
         let deleted = usize::try_from(res.rows_affected()).unwrap_or(usize::MAX);
+        if deleted > 0
+            && let Some(ref rt) = pg_ra_rt
+        {
+            let ra_after_arch = super::row_attest_pg_helpers::read_pg_all_rows_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+            )
+            .await?;
+            super::row_attest_pg_helpers::attest_pg_diff_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+                ra_before_arch,
+                ra_after_arch,
+            )
+            .await?;
+        }
         let anchor = if deleted > 0 {
             let count_s = deleted.to_string();
             let scope = if ctx.bypass_visibility {

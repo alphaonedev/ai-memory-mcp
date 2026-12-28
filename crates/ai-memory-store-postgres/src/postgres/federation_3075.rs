@@ -519,6 +519,45 @@ impl PostgresStore {
         // #4416 — the wire never carries the server-only execution marker.
         let mut payload = pa.payload.clone();
         ai_memory_core::models::sal_pure::strip_reserved_payload_keys(&mut payload);
+        if let Some(rt) = self.row_attest_runtime() {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("apply_remote_pending_action begin", e))?;
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let old_pa = super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                super::row_attest_pg_helpers::TABLE_PENDING_ACTIONS,
+                &[&pa.id],
+            )
+            .await?;
+            let res = sqlx::query(SQL_UPSERT_REMOTE_PENDING_ACTION)
+                .bind(&pa.id)
+                .bind(&pa.action_type)
+                .bind(&pa.memory_id)
+                .bind(&pa.namespace)
+                .bind(&payload)
+                .bind(&pa.requested_by)
+                .bind(requested_at)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("apply_remote_pending_action", e))?;
+            if res.rows_affected() > 0 {
+                super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    &rt,
+                    &mut tx,
+                    super::row_attest_pg_helpers::TABLE_PENDING_ACTIONS,
+                    old_pa,
+                    &[&pa.id],
+                )
+                .await?;
+            }
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("apply_remote_pending_action commit", e))?;
+            return Ok(());
+        }
         sqlx::query(SQL_UPSERT_REMOTE_PENDING_ACTION)
             .bind(&pa.id)
             .bind(&pa.action_type)

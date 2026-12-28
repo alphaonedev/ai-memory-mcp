@@ -129,6 +129,18 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("offload_put begin", e))?;
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_blob = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                row_attest_pg_helpers::TABLE_OFFLOADED_BLOBS,
+                &[&req.ref_id],
+            )
+            .await?
+        } else {
+            None
+        };
         sqlx::query(
             "INSERT INTO offloaded_blobs \
              (ref_id, namespace, content_zstd, content_sha256, stored_at, ttl_seconds, agent_id, signature_b64) \
@@ -151,6 +163,16 @@ impl PostgresStore {
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("offload_put insert", e))?;
+        if let Some(ref rt) = pg_ra_rt {
+            row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                row_attest_pg_helpers::TABLE_OFFLOADED_BLOBS,
+                ra_old_blob,
+                &[&req.ref_id],
+            )
+            .await?;
+        }
 
         let now = chrono::Utc::now();
         let now_str = now.to_rfc3339();
@@ -354,6 +376,48 @@ impl PostgresStore {
     ) -> StoreResult<usize> {
         self.gate_record_stop().await?;
         let orphan_cutoff = now.saturating_sub(orphan_max_age_secs.max(0));
+        if let Some(rt) = self.row_attest_runtime() {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("offload_sweep_expired begin", e))?;
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let before = row_attest_pg_helpers::read_pg_all_rows_in_tx(
+                &mut tx,
+                row_attest_pg_helpers::TABLE_OFFLOADED_BLOBS,
+            )
+            .await?;
+            let res = sqlx::query(
+                "DELETE FROM offloaded_blobs \
+                 WHERE (ttl_seconds IS NOT NULL AND (stored_at::numeric + ttl_seconds::numeric) <= $1::numeric) \
+                    OR (ttl_seconds IS NULL AND stored_at <= $2)",
+            )
+            .bind(now)
+            .bind(orphan_cutoff)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("offload_sweep_expired", e))?;
+            if res.rows_affected() > 0 {
+                let after = row_attest_pg_helpers::read_pg_all_rows_in_tx(
+                    &mut tx,
+                    row_attest_pg_helpers::TABLE_OFFLOADED_BLOBS,
+                )
+                .await?;
+                row_attest_pg_helpers::attest_pg_diff_in_tx(
+                    &rt,
+                    &mut tx,
+                    row_attest_pg_helpers::TABLE_OFFLOADED_BLOBS,
+                    before,
+                    after,
+                )
+                .await?;
+            }
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("offload_sweep_expired commit", e))?;
+            return Ok(usize::try_from(res.rows_affected()).unwrap_or(usize::MAX));
+        }
         let res = sqlx::query(
             "DELETE FROM offloaded_blobs \
              WHERE (ttl_seconds IS NOT NULL AND (stored_at::numeric + ttl_seconds::numeric) <= $1::numeric) \

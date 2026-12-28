@@ -179,6 +179,55 @@ impl PostgresStore {
             return;
         }
         let now = Utc::now();
+        if let Some(rt) = self.row_attest_runtime() {
+            let res: StoreResult<()> = async {
+                let mut tx = self
+                    .pool
+                    .begin()
+                    .await
+                    .map_err(|e| to_store_err("refund_update_growth begin", e))?;
+                Self::mark_tx_row_attest_armed(&mut tx).await?;
+                let old_q = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                    &[owner, ns],
+                )
+                .await?;
+                let updated = sqlx::query(
+                    "UPDATE agent_quotas
+                        SET current_storage_bytes = GREATEST(current_storage_bytes - $1, 0),
+                            updated_at = $2
+                      WHERE agent_id = $3 AND namespace = $4",
+                )
+                .bind(delta)
+                .bind(now)
+                .bind(owner)
+                .bind(ns)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("refund_update_growth", e))?
+                .rows_affected();
+                if updated > 0 {
+                    row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                        &rt,
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                        old_q,
+                        &[owner, ns],
+                    )
+                    .await?;
+                }
+                tx.commit()
+                    .await
+                    .map_err(|e| to_store_err("refund_update_growth commit", e))?;
+                Ok(())
+            }
+            .await;
+            if let Err(e) = res {
+                tracing::warn!("charge_update_growth refund failed for agent {owner}: {e}");
+            }
+            return;
+        }
         if let Err(e) = sqlx::query(
             "UPDATE agent_quotas
                 SET current_storage_bytes = GREATEST(current_storage_bytes - $1, 0),
@@ -210,24 +259,64 @@ impl PostgresStore {
         // gate fences the side-effect.
         self.gate_record_stop().await?;
         let now = Utc::now();
-        sqlx::query(
-            "INSERT INTO agent_quotas (
-                agent_id, namespace,
-                max_memories_per_day, max_storage_bytes, max_links_per_day,
-                current_memories_today, current_storage_bytes, current_links_today,
-                day_started_at, created_at, updated_at
-            ) VALUES ($1, $2, $3, $4, $5, 0, 0, 0, $6, $6, $6)
-            ON CONFLICT (agent_id, namespace) DO NOTHING",
-        )
-        .bind(agent_id)
-        .bind(ai_memory_security::quotas::GLOBAL_NAMESPACE)
-        .bind(quota_defaults().max_memories_per_day)
-        .bind(quota_defaults().max_storage_bytes)
-        .bind(quota_defaults().max_links_per_day)
-        .bind(now)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| to_store_err("ensure aggregate _global agent_quotas row", e))?;
+        if let Some(rt) = self.row_attest_runtime() {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("quota_status begin", e))?;
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let ins = sqlx::query(
+                "INSERT INTO agent_quotas (
+                    agent_id, namespace,
+                    max_memories_per_day, max_storage_bytes, max_links_per_day,
+                    current_memories_today, current_storage_bytes, current_links_today,
+                    day_started_at, created_at, updated_at
+                ) VALUES ($1, $2, $3, $4, $5, 0, 0, 0, $6, $6, $6)
+                ON CONFLICT (agent_id, namespace) DO NOTHING",
+            )
+            .bind(agent_id)
+            .bind(ai_memory_security::quotas::GLOBAL_NAMESPACE)
+            .bind(quota_defaults().max_memories_per_day)
+            .bind(quota_defaults().max_storage_bytes)
+            .bind(quota_defaults().max_links_per_day)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("ensure aggregate _global agent_quotas row", e))?;
+            if ins.rows_affected() > 0 {
+                row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    &rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                    None,
+                    &[agent_id, ai_memory_security::quotas::GLOBAL_NAMESPACE],
+                )
+                .await?;
+            }
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("quota_status commit", e))?;
+        } else {
+            sqlx::query(
+                "INSERT INTO agent_quotas (
+                    agent_id, namespace,
+                    max_memories_per_day, max_storage_bytes, max_links_per_day,
+                    current_memories_today, current_storage_bytes, current_links_today,
+                    day_started_at, created_at, updated_at
+                ) VALUES ($1, $2, $3, $4, $5, 0, 0, 0, $6, $6, $6)
+                ON CONFLICT (agent_id, namespace) DO NOTHING",
+            )
+            .bind(agent_id)
+            .bind(ai_memory_security::quotas::GLOBAL_NAMESPACE)
+            .bind(quota_defaults().max_memories_per_day)
+            .bind(quota_defaults().max_storage_bytes)
+            .bind(quota_defaults().max_links_per_day)
+            .bind(now)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| to_store_err("ensure aggregate _global agent_quotas row", e))?;
+        }
 
         // Aggregate rollup: sum counters across every namespace.
         let row = sqlx::query(
@@ -265,24 +354,64 @@ impl PostgresStore {
         // Wave-2 B7 — lazy INSERT is a record-plane write (ERRORS-09).
         self.gate_record_stop().await?;
         let now = Utc::now();
-        sqlx::query(
-            "INSERT INTO agent_quotas (
-                agent_id, namespace,
-                max_memories_per_day, max_storage_bytes, max_links_per_day,
-                current_memories_today, current_storage_bytes, current_links_today,
-                day_started_at, created_at, updated_at
-            ) VALUES ($1, $2, $3, $4, $5, 0, 0, 0, $6, $6, $6)
-            ON CONFLICT (agent_id, namespace) DO NOTHING",
-        )
-        .bind(agent_id)
-        .bind(namespace)
-        .bind(quota_defaults().max_memories_per_day)
-        .bind(quota_defaults().max_storage_bytes)
-        .bind(quota_defaults().max_links_per_day)
-        .bind(now)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| to_store_err("ensure (agent, namespace) agent_quotas row", e))?;
+        if let Some(rt) = self.row_attest_runtime() {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("quota_status_ns begin", e))?;
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let ins = sqlx::query(
+                "INSERT INTO agent_quotas (
+                    agent_id, namespace,
+                    max_memories_per_day, max_storage_bytes, max_links_per_day,
+                    current_memories_today, current_storage_bytes, current_links_today,
+                    day_started_at, created_at, updated_at
+                ) VALUES ($1, $2, $3, $4, $5, 0, 0, 0, $6, $6, $6)
+                ON CONFLICT (agent_id, namespace) DO NOTHING",
+            )
+            .bind(agent_id)
+            .bind(namespace)
+            .bind(quota_defaults().max_memories_per_day)
+            .bind(quota_defaults().max_storage_bytes)
+            .bind(quota_defaults().max_links_per_day)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("ensure (agent, namespace) agent_quotas row", e))?;
+            if ins.rows_affected() > 0 {
+                row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    &rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                    None,
+                    &[agent_id, namespace],
+                )
+                .await?;
+            }
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("quota_status_ns commit", e))?;
+        } else {
+            sqlx::query(
+                "INSERT INTO agent_quotas (
+                    agent_id, namespace,
+                    max_memories_per_day, max_storage_bytes, max_links_per_day,
+                    current_memories_today, current_storage_bytes, current_links_today,
+                    day_started_at, created_at, updated_at
+                ) VALUES ($1, $2, $3, $4, $5, 0, 0, 0, $6, $6, $6)
+                ON CONFLICT (agent_id, namespace) DO NOTHING",
+            )
+            .bind(agent_id)
+            .bind(namespace)
+            .bind(quota_defaults().max_memories_per_day)
+            .bind(quota_defaults().max_storage_bytes)
+            .bind(quota_defaults().max_links_per_day)
+            .bind(now)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| to_store_err("ensure (agent, namespace) agent_quotas row", e))?;
+        }
 
         let row = sqlx::query(
             "SELECT agent_id, namespace,

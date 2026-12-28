@@ -432,6 +432,15 @@ impl PostgresStore {
         // launder the new write past the gate).
         consult_why_trace_gate_pg(&candidate)?;
 
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_ids = [id.to_string()];
+        let ra_snap = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            Some(row_attest_pg_helpers::PgMemoryReapSnapshot::capture(&mut tx, &ra_old_ids).await?)
+        } else {
+            None
+        };
+
         // Step 1: archive the OLD row with archive_reason='superseded'.
         // #1025 (CRITICAL, 2026-05-21) — full v0.7.0 column carry.
         // #2221 — LAST-WINS re-archive parity with the sqlite supersede
@@ -640,6 +649,18 @@ impl PostgresStore {
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("insert new on supersede", e))?;
+
+        if let (Some(rt), Some(snap)) = (pg_ra_rt.as_ref(), ra_snap) {
+            snap.attest_after(rt, &mut tx, &ra_old_ids).await?;
+            row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                None,
+                &[&new_id],
+            )
+            .await?;
+        }
 
         // Step 4 — v1.0.0 #2397 (N17): AGE unprojection parity on the append-
         // and-archive SUPERSEDE funnel. Step 2's relational cascade reaps the

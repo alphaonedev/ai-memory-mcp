@@ -31,7 +31,7 @@ use std::process::Command;
 
 use ai_memory::signed_events::{
     SignatureCheck, SignedEvent, ZERO_HASH, canonical_chain_bytes, daemon_row_signing_preimage,
-    payload_hash, verify_audit_trail,
+    daemon_row_signing_preimage_v2, payload_hash, verify_audit_trail,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use rusqlite::params;
@@ -48,6 +48,7 @@ type SignedEventRow = (
     Option<Vec<u8>>,
     String,
     chrono::DateTime<chrono::Utc>,
+    Vec<u8>,
     i64,
     Option<Vec<u8>>,
 );
@@ -346,11 +347,12 @@ async fn pg_daemon_row_signed_over_truncated_timestamp_verifies_l4() {
     // value by the L4 fix).
     store.emit_spawn_audit("argv0-test", "caller-test").await;
 
-    // Read the row back exactly as a verifier would.
-    let (id, agent_id, event_type, ph, sig, attest, ts, seq, cause): SignedEventRow =
+    // Read the row back exactly as a verifier would (including `prev_hash`
+    // committed by the S3-P0-1 transitive v2 daemon row signature).
+    let (id, agent_id, event_type, ph, sig, attest, ts, prev_hash, seq, cause): SignedEventRow =
         sqlx::query_as(
             "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, timestamp, \
-                sequence, cause_hash \
+                prev_hash, sequence, cause_hash \
          FROM signed_events ORDER BY sequence DESC LIMIT 1",
         )
         .fetch_one(store.pool())
@@ -365,7 +367,7 @@ async fn pg_daemon_row_signed_over_truncated_timestamp_verifies_l4() {
         signature: sig,
         attest_level: attest,
         timestamp: ts.to_rfc3339(),
-        prev_hash: Vec::new(),
+        prev_hash,
         sequence: seq,
         cause_hash: cause,
         key_id: None,
@@ -376,21 +378,19 @@ async fn pg_daemon_row_signed_over_truncated_timestamp_verifies_l4() {
         "row must be daemon-signed"
     );
 
-    // THE load-bearing assertion for defect (e): the stored signature MUST verify
-    // against the IDENTITY-BOUND pre-image (`daemon_row_signing_input`, which
-    // commits to the timestamp) recomputed from the row READ BACK from the
+    // THE load-bearing assertion for defect (e) + S3-P0-1 (#10830): the stored
+    // signature MUST verify against the IDENTITY-BOUND transitive v2 pre-image
+    // (`daemon_row_signing_preimage_v2`, which commits to the truncated
+    // timestamp AND `prev_hash`) recomputed from the row READ BACK from the
     // TIMESTAMPTZ column (microsecond precision). This is a DIRECT `verify_strict`
     // — NOT `classify_row_signature`, whose payload-only fallback would ALSO
-    // accept a pre-fix payload-only pg signature and thus mask the bug. Before the
-    // L4 fix the pg append signed either payload-only OR the NANOSECOND
-    // `Utc::now()`; either way this identity-bound check over the microsecond
-    // read-back would FAIL.
+    // accept a pre-fix payload-only pg signature and thus mask the bug.
     let sig_bytes = ev.signature.as_deref().expect("daemon row has a signature");
     let sig_arr: [u8; 64] = sig_bytes.try_into().expect("64-byte ed25519 signature");
     let sig = ed25519_dalek::Signature::from_bytes(&sig_arr);
-    pin.verify_strict(&daemon_row_signing_preimage(&ev), &sig)
+    pin.verify_strict(&daemon_row_signing_preimage_v2(&ev), &sig)
         .expect(
-            "pg daemon row must verify under the pin over the IDENTITY-BOUND, \
+            "pg daemon row must verify under the pin over the IDENTITY-BOUND v2, \
              truncated-timestamp pre-image (signed bytes == stored bytes)",
         );
 

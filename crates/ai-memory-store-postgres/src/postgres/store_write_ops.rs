@@ -592,25 +592,47 @@ impl PostgresStore {
         space: &str,
     ) -> StoreResult<()> {
         self.gate_record_stop().await?;
+        const SQL_SET_EMBEDDING: &str =
+            "UPDATE memories SET embedding = $2, embedding_space = $3 WHERE id = $1";
+        const CTX_UPDATE_EMBEDDING: &str = "update_embedding";
         // #8907 I-3 — an empty vector is "no vector": SQL NULL, never an
         // empty value.
         let embedding = embedding.filter(|v| !v.is_empty());
         // #3085 — a REAL vector must carry a REAL space stamp; refuse an
         // empty (unattributed) stamp before the write.
         if embedding.is_some() {
-            ai_memory_sal::reject_unattributed_space("update_embedding", space)?;
+            ai_memory_sal::reject_unattributed_space(CTX_UPDATE_EMBEDDING, space)?;
         }
         let emb_pgvec = embedding.map(|v| pgvector::Vector::from(v.to_vec()));
         // #2167 — vector + space travel together; a None (cleared) embedding
         // NULLs the space stamp too (no vector, no provenance).
         let space_val: Option<&str> = embedding.map(|_| space);
-        sqlx::query("UPDATE memories SET embedding = $2, embedding_space = $3 WHERE id = $1")
+        if self.row_attest_runtime().is_some() {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("update_embedding begin", e))?;
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            sqlx::query(SQL_SET_EMBEDDING)
+                .bind(id)
+                .bind(emb_pgvec)
+                .bind(space_val)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err(CTX_UPDATE_EMBEDDING, e))?;
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("update_embedding commit", e))?;
+            return Ok(());
+        }
+        sqlx::query(SQL_SET_EMBEDDING)
             .bind(id)
             .bind(emb_pgvec)
             .bind(space_val)
             .execute(&self.pool)
             .await
-            .map_err(|e| to_store_err("update_embedding", e))?;
+            .map_err(|e| to_store_err(CTX_UPDATE_EMBEDDING, e))?;
         Ok(())
     }
 
@@ -822,6 +844,9 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin set_embeddings_batch tx", e))?;
+        if self.row_attest_runtime().is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+        }
         let mut written = 0usize;
         // #2167 — one space stamps the whole batch (live-minted in one process).
         let space_str = space;

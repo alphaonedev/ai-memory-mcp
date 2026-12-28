@@ -64,6 +64,18 @@ impl PostgresStore {
         } else {
             LifecycleState::Open
         };
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_mem = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                &[id],
+            )
+            .await?
+        } else {
+            None
+        };
         let released = sqlx::query(
             "UPDATE memories SET lifecycle_state = $1, updated_at = NOW(), version = version + 1 \
              WHERE id = $2 AND lifecycle_state = $3",
@@ -76,6 +88,16 @@ impl PostgresStore {
         .map_err(|e| to_store_err("dequarantine_verified", e))?
         .rows_affected()
             > 0;
+        if released && let Some(ref rt) = pg_ra_rt {
+            super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                ra_old_mem,
+                &[id],
+            )
+            .await?;
+        }
         tx.commit()
             .await
             .map_err(|e| to_store_err("dequarantine_verified commit", e))?;

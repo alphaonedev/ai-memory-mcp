@@ -91,6 +91,18 @@ impl PostgresStore {
         } else {
             claimed_by
         };
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_action = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                row_attest_pg_helpers::TABLE_ACTIONS,
+                &[id],
+            )
+            .await?
+        } else {
+            None
+        };
         let changed = sqlx::query(
             "UPDATE actions SET state = $1, claimed_by = $2, updated_at = $3 \
              WHERE id = $4 AND state = $5",
@@ -111,6 +123,16 @@ impl PostgresStore {
                     from.as_str()
                 ),
             });
+        }
+        if let Some(ref rt) = pg_ra_rt {
+            row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                row_attest_pg_helpers::TABLE_ACTIONS,
+                ra_old_action,
+                &[id],
+            )
+            .await?;
         }
         let row = sqlx::query(PG_ACTION_SELECT_BY_ID)
             .bind(id)
@@ -178,6 +200,18 @@ impl PostgresStore {
         } else {
             claimed_by
         };
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_action = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                row_attest_pg_helpers::TABLE_ACTIONS,
+                &[id],
+            )
+            .await?
+        } else {
+            None
+        };
         sqlx::query(
             "UPDATE actions SET state = $1, claimed_by = $2, updated_at = $3 WHERE id = $4",
         )
@@ -188,6 +222,16 @@ impl PostgresStore {
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("action_transition_cas update", e))?;
+        if let Some(ref rt) = pg_ra_rt {
+            row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                row_attest_pg_helpers::TABLE_ACTIONS,
+                ra_old_action,
+                &[id],
+            )
+            .await?;
+        }
         let row = sqlx::query(PG_ACTION_SELECT_BY_ID)
             .bind(id)
             .fetch_one(&mut *tx)
@@ -276,6 +320,18 @@ impl PostgresStore {
         } else {
             claimed_by
         };
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_action = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                row_attest_pg_helpers::TABLE_ACTIONS,
+                &[action_id],
+            )
+            .await?
+        } else {
+            None
+        };
         sqlx::query(
             "UPDATE actions SET state = $1, claimed_by = $2, updated_at = $3 \
              WHERE id = $4 AND state = $5",
@@ -288,6 +344,16 @@ impl PostgresStore {
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("action_transition_leased update", e))?;
+        if let Some(ref rt) = pg_ra_rt {
+            row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                row_attest_pg_helpers::TABLE_ACTIONS,
+                ra_old_action,
+                &[action_id],
+            )
+            .await?;
+        }
         let row = sqlx::query(PG_ACTION_SELECT_BY_ID)
             .bind(action_id)
             .fetch_one(&mut *tx)
@@ -524,6 +590,18 @@ impl PostgresStore {
         // the surviving row is ours or expired (the same predicate the
         // pre-read evaluates), and `rows_affected() == 0` maps to the typed
         // Conflict the doc contract promises.
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_lease = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                row_attest_pg_helpers::TABLE_LEASES,
+                &[action_id],
+            )
+            .await?
+        } else {
+            None
+        };
         let upsert = sqlx::query(
             "INSERT INTO leases (action_id, holder, acquired_at, expires_at, heartbeat_at) \
              VALUES ($1, $2, $3, $4, $3) \
@@ -544,6 +622,16 @@ impl PostgresStore {
             return Err(StoreError::Conflict {
                 id: action_id.to_string(),
             });
+        }
+        if let Some(ref rt) = pg_ra_rt {
+            row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                row_attest_pg_helpers::TABLE_LEASES,
+                ra_old_lease,
+                &[action_id],
+            )
+            .await?;
         }
         let row = sqlx::query(PG_LEASE_SELECT_BY_ID)
             .bind(action_id)
@@ -583,6 +671,18 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin lease_renew tx", e))?;
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_lease = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                row_attest_pg_helpers::TABLE_LEASES,
+                &[action_id],
+            )
+            .await?
+        } else {
+            None
+        };
         // #10830 (`DIST-P1-4`) — guard `AND expires_at > $2` so an already-expired
         // lease awaiting sweep cannot be zombie-renewed by its stale holder.
         let n = sqlx::query(
@@ -601,6 +701,16 @@ impl PostgresStore {
             return Err(StoreError::NotFound {
                 id: action_id.to_string(),
             });
+        }
+        if let Some(ref rt) = pg_ra_rt {
+            row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                row_attest_pg_helpers::TABLE_LEASES,
+                ra_old_lease,
+                &[action_id],
+            )
+            .await?;
         }
         let row = sqlx::query(PG_LEASE_SELECT_BY_ID)
             .bind(action_id)
@@ -638,6 +748,18 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin lease_release tx", e))?;
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_lease = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                row_attest_pg_helpers::TABLE_LEASES,
+                &[action_id],
+            )
+            .await?
+        } else {
+            None
+        };
         let n = sqlx::query("DELETE FROM leases WHERE action_id = $1 AND holder = $2")
             .bind(action_id)
             .bind(holder)
@@ -647,6 +769,17 @@ impl PostgresStore {
             .rows_affected();
         if n == 0 {
             return Ok(false);
+        }
+        if let Some(ref rt) = pg_ra_rt
+            && let Some(ref old_l) = ra_old_lease
+        {
+            Self::attest_pg_row_delete_in_tx(
+                rt,
+                &mut tx,
+                row_attest_pg_helpers::TABLE_LEASES,
+                old_l,
+            )
+            .await?;
         }
         let anchor = lease_audit_7098::append_lease_audit_in_tx(
             &mut tx,
@@ -698,6 +831,19 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("lease_sweep_expired.begin", e))?;
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_leases = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            row_attest_pg_helpers::read_pg_rows_by_col_le_int_in_tx(
+                &mut tx,
+                row_attest_pg_helpers::TABLE_LEASES,
+                ai_memory_core::models::field_names::EXPIRES_AT,
+                now,
+            )
+            .await?
+        } else {
+            Vec::new()
+        };
         let rows =
             sqlx::query("DELETE FROM leases WHERE expires_at <= $1 RETURNING action_id, holder")
                 .bind(now)
@@ -717,6 +863,34 @@ impl PostgresStore {
         let mut requeued: Vec<ai_memory_sal::sal_workflows::RequeuedLeaseAction> = Vec::new();
         if !reclaimed.is_empty() {
             let ids: Vec<String> = reclaimed.iter().map(|(id, _)| id.clone()).collect();
+            if let Some(ref rt) = pg_ra_rt {
+                let after_leases = row_attest_pg_helpers::read_pg_rows_by_col_le_int_in_tx(
+                    &mut tx,
+                    row_attest_pg_helpers::TABLE_LEASES,
+                    ai_memory_core::models::field_names::EXPIRES_AT,
+                    now,
+                )
+                .await?;
+                row_attest_pg_helpers::attest_pg_diff_in_tx(
+                    rt,
+                    &mut tx,
+                    row_attest_pg_helpers::TABLE_LEASES,
+                    ra_old_leases,
+                    after_leases,
+                )
+                .await?;
+            }
+            let ra_old_actions = if pg_ra_rt.is_some() {
+                row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                    &mut tx,
+                    row_attest_pg_helpers::TABLE_ACTIONS,
+                    "id",
+                    &ids,
+                )
+                .await?
+            } else {
+                Vec::new()
+            };
             let sql = format!(
                 "UPDATE actions a SET state = '{pending}', claimed_by = NULL, updated_at = $1 \
                   WHERE a.id = ANY($2) AND a.state = '{claimed}' RETURNING a.id, a.namespace",
@@ -729,6 +903,25 @@ impl PostgresStore {
                 .fetch_all(&mut *tx)
                 .await
                 .map_err(|e| to_store_err("lease_sweep_expired.requeue", e))?;
+            if !updated.is_empty()
+                && let Some(ref rt) = pg_ra_rt
+            {
+                let after_actions = row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                    &mut tx,
+                    row_attest_pg_helpers::TABLE_ACTIONS,
+                    "id",
+                    &ids,
+                )
+                .await?;
+                row_attest_pg_helpers::attest_pg_diff_in_tx(
+                    rt,
+                    &mut tx,
+                    row_attest_pg_helpers::TABLE_ACTIONS,
+                    ra_old_actions,
+                    after_actions,
+                )
+                .await?;
+            }
             for r in &updated {
                 requeued.push(ai_memory_sal::sal_workflows::RequeuedLeaseAction {
                     action_id: r

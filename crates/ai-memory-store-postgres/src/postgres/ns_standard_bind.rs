@@ -128,6 +128,18 @@ pub(crate) async fn set_namespace_standard_gated(
     // #4492 — the bind-time chain-depth admission, for every gate (the
     // federated apply included), under the same lock and in the same tx.
     governance_chain_4477::admit_bind_in_tx(&mut tx, namespace, resolved_parent.as_deref()).await?;
+    let pg_ra_rt = store.row_attest_runtime();
+    let ra_old_ns = if pg_ra_rt.is_some() {
+        PostgresStore::mark_tx_row_attest_armed(&mut tx).await?;
+        super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+            &mut tx,
+            ai_memory_sal::row_attest::TABLE_NAMESPACE_META,
+            &[namespace],
+        )
+        .await?
+    } else {
+        None
+    };
     sqlx::query(
         "INSERT INTO namespace_meta (namespace, standard_id, updated_at, parent_namespace)
          VALUES ($1, $2, NOW(), $3)
@@ -142,6 +154,16 @@ pub(crate) async fn set_namespace_standard_gated(
     .execute(&mut *tx)
     .await
     .map_err(|e| to_store_err("set_namespace_standard", e))?;
+    if let Some(ref rt) = pg_ra_rt {
+        super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+            rt,
+            &mut tx,
+            ai_memory_sal::row_attest::TABLE_NAMESPACE_META,
+            ra_old_ns,
+            &[namespace],
+        )
+        .await?;
+    }
     // #4495 — a federated re-parent must not have detached the target from a
     // governing ancestor the actor does not own (read after the write, in the
     // same tx; a refusal drops the tx, rolling the write back).

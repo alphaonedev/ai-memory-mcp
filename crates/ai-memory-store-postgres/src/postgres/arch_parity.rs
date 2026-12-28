@@ -629,6 +629,51 @@ impl PostgresStore {
             .date_naive()
             .and_hms_opt(0, 0, 0)
             .map_or(now, |dt| dt.and_utc());
+        if let Some(rt) = self.row_attest_runtime() {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("reset_daily_agent_quotas begin", e))?;
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let before = row_attest_pg_helpers::read_pg_all_rows_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+            )
+            .await?;
+            let res = sqlx::query(
+                "UPDATE agent_quotas \
+                 SET current_memories_today = 0, \
+                     current_links_today = 0, \
+                     day_started_at = $1, \
+                     updated_at = $2 \
+                 WHERE day_started_at < $1",
+            )
+            .bind(today_start)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("reset_daily_agent_quotas", e))?;
+            if res.rows_affected() > 0 {
+                let after = row_attest_pg_helpers::read_pg_all_rows_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                )
+                .await?;
+                row_attest_pg_helpers::attest_pg_diff_in_tx(
+                    &rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                    before,
+                    after,
+                )
+                .await?;
+            }
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("reset_daily_agent_quotas commit", e))?;
+            return Ok(usize::try_from(res.rows_affected()).unwrap_or(usize::MAX));
+        }
         let res = sqlx::query(
             "UPDATE agent_quotas \
              SET current_memories_today = 0, \
@@ -661,32 +706,89 @@ impl PostgresStore {
         .fetch_all(&self.pool)
         .await
         .map_err(|e| to_store_err("sweep_transcript_lifecycle namespaces", e))?;
+        let pg_ra_rt = self.row_attest_runtime();
         for (ns,) in live_namespaces {
             let resolved = cfg.resolve(&ns);
             if resolved.default_ttl_secs <= 0 {
                 continue;
             }
             let cutoff = now - chrono::Duration::seconds(resolved.default_ttl_secs);
-            let res = sqlx::query(
-                "UPDATE memory_transcripts t \
-                 SET archived_at = $1 \
-                 WHERE t.namespace = $2 \
-                   AND t.archived_at IS NULL \
-                   AND t.created_at < $3 \
-                   AND NOT EXISTS ( \
-                     SELECT 1 FROM memory_transcript_links l \
-                     INNER JOIN memories m ON m.id = l.memory_id \
-                     WHERE l.transcript_id = t.id \
-                       AND (m.expires_at IS NULL OR m.expires_at > $1) \
-                   )",
-            )
-            .bind(now)
-            .bind(&ns)
-            .bind(cutoff)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| to_store_err("sweep_transcript_lifecycle archive", e))?;
-            report.archived += usize::try_from(res.rows_affected()).unwrap_or(0);
+            if let Some(ref rt) = pg_ra_rt {
+                let mut tx = self
+                    .pool
+                    .begin()
+                    .await
+                    .map_err(|e| to_store_err("sweep_transcript_lifecycle archive begin", e))?;
+                Self::mark_tx_row_attest_armed(&mut tx).await?;
+                let before = row_attest_pg_helpers::read_pg_rows_by_col_eq_in_tx(
+                    &mut tx,
+                    row_attest_pg_helpers::TABLE_MEMORY_TRANSCRIPTS,
+                    "namespace",
+                    &ns,
+                )
+                .await?;
+                let res = sqlx::query(
+                    "UPDATE memory_transcripts t \
+                     SET archived_at = $1 \
+                     WHERE t.namespace = $2 \
+                       AND t.archived_at IS NULL \
+                       AND t.created_at < $3 \
+                       AND NOT EXISTS ( \
+                         SELECT 1 FROM memory_transcript_links l \
+                         INNER JOIN memories m ON m.id = l.memory_id \
+                         WHERE l.transcript_id = t.id \
+                           AND (m.expires_at IS NULL OR m.expires_at > $1) \
+                       )",
+                )
+                .bind(now)
+                .bind(&ns)
+                .bind(cutoff)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("sweep_transcript_lifecycle archive", e))?;
+                if res.rows_affected() > 0 {
+                    let after = row_attest_pg_helpers::read_pg_rows_by_col_eq_in_tx(
+                        &mut tx,
+                        row_attest_pg_helpers::TABLE_MEMORY_TRANSCRIPTS,
+                        "namespace",
+                        &ns,
+                    )
+                    .await?;
+                    row_attest_pg_helpers::attest_pg_diff_in_tx(
+                        rt,
+                        &mut tx,
+                        row_attest_pg_helpers::TABLE_MEMORY_TRANSCRIPTS,
+                        before,
+                        after,
+                    )
+                    .await?;
+                }
+                tx.commit()
+                    .await
+                    .map_err(|e| to_store_err("sweep_transcript_lifecycle archive commit", e))?;
+                report.archived += usize::try_from(res.rows_affected()).unwrap_or(0);
+            } else {
+                let res = sqlx::query(
+                    "UPDATE memory_transcripts t \
+                     SET archived_at = $1 \
+                     WHERE t.namespace = $2 \
+                       AND t.archived_at IS NULL \
+                       AND t.created_at < $3 \
+                       AND NOT EXISTS ( \
+                         SELECT 1 FROM memory_transcript_links l \
+                         INNER JOIN memories m ON m.id = l.memory_id \
+                         WHERE l.transcript_id = t.id \
+                           AND (m.expires_at IS NULL OR m.expires_at > $1) \
+                       )",
+                )
+                .bind(now)
+                .bind(&ns)
+                .bind(cutoff)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| to_store_err("sweep_transcript_lifecycle archive", e))?;
+                report.archived += usize::try_from(res.rows_affected()).unwrap_or(0);
+            }
         }
 
         // Phase 2: prune archived transcripts past their namespace grace window.
@@ -702,18 +804,95 @@ impl PostgresStore {
                 continue;
             }
             let cutoff = now - chrono::Duration::seconds(resolved.archive_grace_secs);
-            let res = sqlx::query(
-                "DELETE FROM memory_transcripts \
-                 WHERE namespace = $1 \
-                   AND archived_at IS NOT NULL \
-                   AND archived_at < $2",
-            )
-            .bind(&ns)
-            .bind(cutoff)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| to_store_err("sweep_transcript_lifecycle prune", e))?;
-            report.pruned += usize::try_from(res.rows_affected()).unwrap_or(0);
+            if let Some(ref rt) = pg_ra_rt {
+                let mut tx = self
+                    .pool
+                    .begin()
+                    .await
+                    .map_err(|e| to_store_err("sweep_transcript_lifecycle prune begin", e))?;
+                Self::mark_tx_row_attest_armed(&mut tx).await?;
+                let before_t = row_attest_pg_helpers::read_pg_rows_by_col_eq_in_tx(
+                    &mut tx,
+                    row_attest_pg_helpers::TABLE_MEMORY_TRANSCRIPTS,
+                    "namespace",
+                    &ns,
+                )
+                .await?;
+                let t_ids: Vec<String> = before_t
+                    .iter()
+                    .filter_map(|r| match r.first() {
+                        Some(ai_memory_sal::row_attest::Cell::Text(s)) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let before_tl = row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORY_TRANSCRIPT_LINKS,
+                    "transcript_id",
+                    &t_ids,
+                )
+                .await?;
+                let res = sqlx::query(
+                    "DELETE FROM memory_transcripts \
+                     WHERE namespace = $1 \
+                       AND archived_at IS NOT NULL \
+                       AND archived_at < $2",
+                )
+                .bind(&ns)
+                .bind(cutoff)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("sweep_transcript_lifecycle prune", e))?;
+                if res.rows_affected() > 0 {
+                    let after_t = row_attest_pg_helpers::read_pg_rows_by_col_eq_in_tx(
+                        &mut tx,
+                        row_attest_pg_helpers::TABLE_MEMORY_TRANSCRIPTS,
+                        "namespace",
+                        &ns,
+                    )
+                    .await?;
+                    row_attest_pg_helpers::attest_pg_diff_in_tx(
+                        rt,
+                        &mut tx,
+                        row_attest_pg_helpers::TABLE_MEMORY_TRANSCRIPTS,
+                        before_t,
+                        after_t,
+                    )
+                    .await?;
+                    let after_tl = row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORY_TRANSCRIPT_LINKS,
+                        "transcript_id",
+                        &t_ids,
+                    )
+                    .await?;
+                    row_attest_pg_helpers::attest_pg_diff_in_tx(
+                        rt,
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORY_TRANSCRIPT_LINKS,
+                        before_tl,
+                        after_tl,
+                    )
+                    .await?;
+                }
+                tx.commit()
+                    .await
+                    .map_err(|e| to_store_err("sweep_transcript_lifecycle prune commit", e))?;
+                report.pruned += usize::try_from(res.rows_affected()).unwrap_or(0);
+            } else {
+                let res = sqlx::query(
+                    "DELETE FROM memory_transcripts \
+                     WHERE namespace = $1 \
+                       AND archived_at IS NOT NULL \
+                       AND archived_at < $2",
+                )
+                .bind(&ns)
+                .bind(cutoff)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| to_store_err("sweep_transcript_lifecycle prune", e))?;
+                report.pruned += usize::try_from(res.rows_affected()).unwrap_or(0);
+            }
         }
 
         Ok(report)

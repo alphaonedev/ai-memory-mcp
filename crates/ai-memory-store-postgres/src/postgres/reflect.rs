@@ -470,6 +470,22 @@ impl PostgresStore {
             .await
             .map_err(|e| ReflectError::Database(e.to_string()))?;
         let (reflect_content, reflect_envelope) = (reflect_seal.content(), reflect_seal.envelope());
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_mem = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx)
+                .await
+                .map_err(|e| ReflectError::Database(e.to_string()))?;
+            row_attest_pg::read_pg_memory_pre_image_in_tx(
+                &mut tx,
+                &candidate.id,
+                &candidate.title,
+                &candidate.namespace,
+            )
+            .await
+            .map_err(|e| ReflectError::Database(e.to_string()))?
+        } else {
+            None
+        };
 
         // Insert the reflection memory inside the tx.
         let actual_id: String = sqlx::query(
@@ -722,7 +738,7 @@ impl PostgresStore {
             // `db::create_link` which uses the same connection; we
             // mirror that here with a `&mut tx` binding so a link
             // failure rolls back the memory insert.
-            sqlx::query(
+            let link_ins = sqlx::query(
                 "INSERT INTO memory_links \
                     (source_id, target_id, relation, created_at, valid_from, signature, \
                      attest_level, observed_by, source_cid, target_cid) \
@@ -741,6 +757,34 @@ impl PostgresStore {
             .execute(&mut *tx)
             .await
             .map_err(|e| ReflectError::Database(format!("insert reflects_on link: {e}")))?;
+            if link_ins.rows_affected() > 0
+                && let Some(ref rt) = pg_ra_rt
+            {
+                row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+                    None,
+                    &[
+                        &actual_id,
+                        src_id.as_str(),
+                        ai_memory_core::models::MemoryLinkRelation::ReflectsOn.as_str(),
+                    ],
+                )
+                .await
+                .map_err(|e| ReflectError::Database(e.to_string()))?;
+            }
+        }
+        if let Some(ref rt) = pg_ra_rt {
+            row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                ra_old_mem,
+                &[&actual_id],
+            )
+            .await
+            .map_err(|e| ReflectError::Database(e.to_string()))?;
         }
 
         tx.commit()

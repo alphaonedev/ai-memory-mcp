@@ -78,31 +78,72 @@ impl PostgresStore {
         let dim_i32 = i32::try_from(active_dim).unwrap_or(i32::MAX);
         // Stamp NULL→fp for dim-matching embedded rows on BOTH tables. The
         // archived twin keeps archive→restore round-trips in-space lossless.
-        let stamped = sqlx::query(&format!(
-            "UPDATE memories SET embedding_space = $1 \
-                 WHERE embedding IS NOT NULL \
-                   AND {} \
-                   AND vector_dims(embedding) = $2",
-            ai_memory_sal::sal_sql_consts::SQL_FRAGMENT_EMBEDDING_SPACE_UNATTRIBUTED
-        ))
-        .bind(active_fp)
-        .bind(dim_i32)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| to_store_err("adopt_legacy_embedding_space memories", e))?
-        .rows_affected();
-        let _archived = sqlx::query(&format!(
-            "UPDATE archived_memories SET embedding_space = $1 \
-                 WHERE embedding IS NOT NULL \
-                   AND {} \
-                   AND vector_dims(embedding) = $2",
-            ai_memory_sal::sal_sql_consts::SQL_FRAGMENT_EMBEDDING_SPACE_UNATTRIBUTED
-        ))
-        .bind(active_fp)
-        .bind(dim_i32)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| to_store_err("adopt_legacy_embedding_space archived", e))?;
+        // (`embedding_space` is not an attested column, so arming the tx GUC
+        // lets the per-row guard pass cleanly without altering row digests.)
+        let stamped = if self.row_attest_runtime().is_some() {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("adopt_legacy_embedding_space begin", e))?;
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let n = sqlx::query(&format!(
+                "UPDATE memories SET embedding_space = $1 \
+                     WHERE embedding IS NOT NULL \
+                       AND {} \
+                       AND vector_dims(embedding) = $2",
+                ai_memory_sal::sal_sql_consts::SQL_FRAGMENT_EMBEDDING_SPACE_UNATTRIBUTED
+            ))
+            .bind(active_fp)
+            .bind(dim_i32)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("adopt_legacy_embedding_space memories", e))?
+            .rows_affected();
+            let _archived = sqlx::query(&format!(
+                "UPDATE archived_memories SET embedding_space = $1 \
+                     WHERE embedding IS NOT NULL \
+                       AND {} \
+                       AND vector_dims(embedding) = $2",
+                ai_memory_sal::sal_sql_consts::SQL_FRAGMENT_EMBEDDING_SPACE_UNATTRIBUTED
+            ))
+            .bind(active_fp)
+            .bind(dim_i32)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("adopt_legacy_embedding_space archived", e))?;
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("adopt_legacy_embedding_space commit", e))?;
+            n
+        } else {
+            let n = sqlx::query(&format!(
+                "UPDATE memories SET embedding_space = $1 \
+                     WHERE embedding IS NOT NULL \
+                       AND {} \
+                       AND vector_dims(embedding) = $2",
+                ai_memory_sal::sal_sql_consts::SQL_FRAGMENT_EMBEDDING_SPACE_UNATTRIBUTED
+            ))
+            .bind(active_fp)
+            .bind(dim_i32)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| to_store_err("adopt_legacy_embedding_space memories", e))?
+            .rows_affected();
+            let _archived = sqlx::query(&format!(
+                "UPDATE archived_memories SET embedding_space = $1 \
+                     WHERE embedding IS NOT NULL \
+                       AND {} \
+                       AND vector_dims(embedding) = $2",
+                ai_memory_sal::sal_sql_consts::SQL_FRAGMENT_EMBEDDING_SPACE_UNATTRIBUTED
+            ))
+            .bind(active_fp)
+            .bind(dim_i32)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| to_store_err("adopt_legacy_embedding_space archived", e))?;
+            n
+        };
         let stamped = usize::try_from(stamped).unwrap_or(usize::MAX);
         if stamped > 0 {
             tracing::warn!(

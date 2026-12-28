@@ -206,7 +206,11 @@ impl PostgresStore {
             }
         }
 
-        sqlx::query(
+        let pg_ra_rt = self.row_attest_runtime();
+        if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+        }
+        let link_ins = sqlx::query(
             "INSERT INTO memory_links (
                 source_id, target_id, relation, created_at,
                 valid_from, valid_until, observed_by, signature, attest_level,
@@ -228,6 +232,18 @@ impl PostgresStore {
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("apply_remote_link", e))?;
+        if link_ins.rows_affected() > 0
+            && let Some(ref rt) = pg_ra_rt
+        {
+            super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+                None,
+                &[&link.source_id, &link.target_id, link.relation.as_str()],
+            )
+            .await?;
+        }
 
         if matches!(self.kg_backend, KgBackend::Age) {
             // #1542 — same SAVEPOINT isolation + warn-on-runtime-failure
@@ -377,6 +393,17 @@ impl PostgresStore {
                 ),
             });
         }
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_ids = [id.to_string()];
+        let ra_snap = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            Some(
+                super::row_attest_pg_helpers::PgMemoryReapSnapshot::capture(&mut tx, &ra_ids)
+                    .await?,
+            )
+        } else {
+            None
+        };
         let (rows, anchor) = pg_hard_delete_in_tx(&mut tx, id)
             .await
             .map_err(|e| to_store_err("apply_remote_deletion", e))?;
@@ -392,6 +419,9 @@ impl PostgresStore {
             pg_record_unheld_delete_in_tx(&mut tx, id)
                 .await
                 .map_err(|e| to_store_err("apply_remote_deletion unheld tombstone", e))?;
+        }
+        if let (Some(rt), Some(snap)) = (pg_ra_rt.as_ref(), ra_snap) {
+            snap.attest_after(rt, &mut tx, &ra_ids).await?;
         }
         crate::postgres::pg_commit_and_emit(tx, anchor)
             .await
@@ -514,6 +544,19 @@ impl PostgresStore {
                             });
                         }
                     }
+                    let pg_ra_rt = self.row_attest_runtime();
+                    let ra_ids = [(*id).to_string()];
+                    let ra_snap = if pg_ra_rt.is_some() {
+                        Self::mark_tx_row_attest_armed(&mut tx).await?;
+                        Some(
+                            super::row_attest_pg_helpers::PgMemoryReapSnapshot::capture(
+                                &mut tx, &ra_ids,
+                            )
+                            .await?,
+                        )
+                    } else {
+                        None
+                    };
                     let insert_result = sqlx::query(&format!(
                         "INSERT INTO archived_memories (
                             id, tier, namespace, title, content, tags, priority, confidence,
@@ -639,6 +682,9 @@ impl PostgresStore {
                     .execute(&mut *tx)
                     .await
                     .map_err(|e| to_store_err("archive_by_ids delete", e))?;
+                    if let (Some(rt), Some(snap)) = (pg_ra_rt.as_ref(), ra_snap) {
+                        snap.attest_after(rt, &mut tx, &ra_ids).await?;
+                    }
                     // #2315 — AGE unprojection parity. This was the ONLY hard-delete
                     // path that skipped `unproject_memory_from_age` (delete / forget /
                     // apply_remote_deletion / consolidate / run_gc / size_gc all call
@@ -919,6 +965,18 @@ impl PostgresStore {
                 };
 
                 let now = chrono::Utc::now();
+                let pg_ra_rt = self.row_attest_runtime();
+                let ra_old_arch = if pg_ra_rt.is_some() {
+                    Self::mark_tx_row_attest_armed(&mut tx).await?;
+                    super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+                        &[id],
+                    )
+                    .await?
+                } else {
+                    None
+                };
                 // #1025 (CRITICAL, 2026-05-21) — full v0.7.0 column carry on
                 // archive→restore. Pre-#1025 the SELECT pulled only 17 columns
                 // from archived_memories, so the restored row landed in
@@ -1089,6 +1147,26 @@ impl PostgresStore {
                 .fetch_all(&mut *tx)
                 .await
                 .map_err(|e| to_store_err("archive_restore restore links", e))?;
+                if let Some(ref rt) = pg_ra_rt {
+                    super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                        rt,
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORIES,
+                        None,
+                        &[id],
+                    )
+                    .await?;
+                    for (src, dst, rel, _, _) in &restored_edges {
+                        super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                            rt,
+                            &mut tx,
+                            ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+                            None,
+                            &[src.as_str(), dst.as_str(), rel.as_str()],
+                        )
+                        .await?;
+                    }
+                }
 
                 // #2315 — re-PROJECT the restored edges into the AGE `memory_graph`.
                 // Every delete path unprojects (forget / delete / consolidate / gc /
@@ -1179,11 +1257,23 @@ impl PostgresStore {
                     }
                 }
 
-                sqlx::query(SQL_DELETE_ARCHIVED_MEMORY_BY_ID)
+                let del_arch = sqlx::query(SQL_DELETE_ARCHIVED_MEMORY_BY_ID)
                     .bind(id)
                     .execute(&mut *tx)
                     .await
                     .map_err(|e| to_store_err("archive_restore delete", e))?;
+                if del_arch.rows_affected() > 0
+                    && let Some(ref rt) = pg_ra_rt
+                    && let Some(ref old_a) = ra_old_arch
+                {
+                    Self::attest_pg_row_delete_in_tx(
+                        rt,
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+                        old_a,
+                    )
+                    .await?;
+                }
                 // #10830 (`S3-P1-2`) — atomic in-tx `memory.restored` audit row.
                 let anchor = lease_audit_7098::append_op_audit_in_tx(
                     &mut tx,
