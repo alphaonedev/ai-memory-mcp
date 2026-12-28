@@ -445,12 +445,26 @@ impl PostgresStore {
             dry_run: false,
             ..SubtreeDecontaminateReport::default()
         };
+        let pg_ra_rt = self.row_attest_runtime();
+        if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+        }
         let mut released_entries: Vec<(String, ReleasePlan)> = Vec::new();
         for (id, state_str, meta) in locked_rows {
             report.candidates_inspected += 1;
             match LifecycleState::from_str(&state_str) {
                 Some(LifecycleState::Contaminated) => {
                     let plan = plan_release(meta.as_ref());
+                    let ra_old_mem = if pg_ra_rt.is_some() {
+                        super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                            &mut tx,
+                            ai_memory_sal::row_attest::TABLE_MEMORIES,
+                            &[&id],
+                        )
+                        .await?
+                    } else {
+                        None
+                    };
                     let n = sqlx::query(DECONTAMINATE_PG_UPDATE_SQL)
                         .bind(plan.target.as_str())
                         .bind(CONTAMINATION_METADATA_KEY)
@@ -462,6 +476,16 @@ impl PostgresStore {
                         .map_err(|e| to_store_err("decontaminate subtree update", e))?
                         .rows_affected();
                     if n == 1 {
+                        if let Some(ref rt) = pg_ra_rt {
+                            super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                                rt,
+                                &mut tx,
+                                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                                ra_old_mem,
+                                &[&id],
+                            )
+                            .await?;
+                        }
                         report.released_count += 1;
                         report.released_ids.push(id.clone());
                         report
