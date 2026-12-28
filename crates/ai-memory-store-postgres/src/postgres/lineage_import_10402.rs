@@ -475,6 +475,18 @@ impl PostgresStore {
                 .map_err(|e| lineage_integrity_err(format!("serialize _agents metadata: {e}")))?,
         };
 
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_mem = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(tx).await?;
+            super::row_attest_pg_helpers::read_pg_memory_by_ns_title_in_tx(
+                tx,
+                AGENTS_NAMESPACE,
+                &title,
+            )
+            .await?
+        } else {
+            None
+        };
         // APPEND-ONLY-SANCTIONED (#1823 G6) — RESTORE PROJECTION: the restored
         // registration row's binding is written from the open ledger row inside
         // the import transaction, matching SQLite `restore_lineage_bindings_no_tx`.
@@ -494,6 +506,22 @@ impl PostgresStore {
             return Err(StoreError::NotFound {
                 id: ai_memory_core::errors::msg::pubkey_bind_agent_not_registered(agent_id),
             });
+        }
+        if let Some(ref rt) = pg_ra_rt {
+            let new_mem = super::row_attest_pg_helpers::read_pg_memory_by_ns_title_in_tx(
+                tx,
+                AGENTS_NAMESPACE,
+                &title,
+            )
+            .await?;
+            super::row_attest_pg_helpers::attest_pg_diff_in_tx(
+                rt,
+                tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                ra_old_mem.into_iter().collect(),
+                new_mem.into_iter().collect(),
+            )
+            .await?;
         }
         Ok(())
     }

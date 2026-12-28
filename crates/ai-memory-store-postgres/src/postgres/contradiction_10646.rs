@@ -106,6 +106,18 @@ impl PostgresStore {
 
         // 1. Canonical `contradicts` edge (idempotent).
         let now = super::PgWriteClock::now()?.instant();
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_loser = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                &[loser_id],
+            )
+            .await?
+        } else {
+            None
+        };
         let link_inserted = sqlx::query(
             "INSERT INTO memory_links (source_id, target_id, relation, created_at, valid_from) \
              VALUES ($1, $2, $3, $4, $4) \
@@ -119,6 +131,22 @@ impl PostgresStore {
         .await
         .map_err(|e| to_store_err("conserve_contradiction_pg insert link", e))?
         .rows_affected();
+        if link_inserted > 0
+            && let Some(ref rt) = pg_ra_rt
+        {
+            super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+                None,
+                &[
+                    canonical_src,
+                    canonical_tgt,
+                    MemoryLinkRelation::Contradicts.as_str(),
+                ],
+            )
+            .await?;
+        }
 
         // #10830 (`DATA-P2-10`) — project newly-inserted `contradicts` edge
         // into Apache AGE (with SAVEPOINT + durable outbox fallback on AGE
@@ -230,6 +258,18 @@ impl PostgresStore {
         .await
         .map_err(|e| to_store_err("conserve_contradiction_pg stamp loser", e))?
         .rows_affected();
+        if updated > 0
+            && let Some(ref rt) = pg_ra_rt
+        {
+            super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                ra_old_loser,
+                &[loser_id],
+            )
+            .await?;
+        }
 
         tx.commit()
             .await
@@ -261,6 +301,29 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("reverse_conserve_contradiction_pg begin", e))?;
+        let pg_ra_rt = self.row_attest_runtime();
+        let (ra_old_link, ra_old_loser) = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let old_l = super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+                &[
+                    canonical_src,
+                    canonical_tgt,
+                    MemoryLinkRelation::Contradicts.as_str(),
+                ],
+            )
+            .await?;
+            let old_m = super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                &[loser_id],
+            )
+            .await?;
+            (old_l, old_m)
+        } else {
+            (None, None)
+        };
 
         let deleted = sqlx::query(
             "DELETE FROM memory_links \
@@ -273,6 +336,18 @@ impl PostgresStore {
         .await
         .map_err(|e| to_store_err("reverse_conserve_contradiction_pg delete link", e))?
         .rows_affected();
+        if deleted > 0
+            && let Some(ref rt) = pg_ra_rt
+            && let Some(ref old_l) = ra_old_link
+        {
+            Self::attest_pg_row_delete_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+                old_l,
+            )
+            .await?;
+        }
 
         // #10830 (`DATA-P2-10`) — remove only the `contradicts` edge from AGE
         // inside a savepoint so other relations between the pair stay intact.
@@ -343,7 +418,7 @@ impl PostgresStore {
             }
         }
 
-        sqlx::query(
+        let cleared = sqlx::query(
             "UPDATE memories \
                 SET metadata = CASE WHEN jsonb_typeof(metadata) = 'object' \
                                     THEN metadata - $1::text - $2::text - $3::text - $4::text \
@@ -358,7 +433,20 @@ impl PostgresStore {
         .bind(loser_id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| to_store_err("reverse_conserve_contradiction_pg clear loser", e))?;
+        .map_err(|e| to_store_err("reverse_conserve_contradiction_pg clear loser", e))?
+        .rows_affected();
+        if cleared > 0
+            && let Some(ref rt) = pg_ra_rt
+        {
+            super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                ra_old_loser,
+                &[loser_id],
+            )
+            .await?;
+        }
 
         tx.commit()
             .await

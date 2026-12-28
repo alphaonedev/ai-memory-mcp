@@ -217,6 +217,41 @@ impl PostgresStore {
         metadata_json: &str,
     ) -> StoreResult<()> {
         self.gate_record_stop().await?;
+        if let Some(rt) = self.row_attest_runtime() {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("set_row_metadata begin", e))?;
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let old_mem = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                &[id],
+            )
+            .await?;
+            let n = sqlx::query("UPDATE memories SET metadata = $1::jsonb WHERE id = $2")
+                .bind(metadata_json)
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("set_row_metadata", e))?
+                .rows_affected();
+            if n > 0 {
+                row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    &rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORIES,
+                    old_mem,
+                    &[id],
+                )
+                .await?;
+            }
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("set_row_metadata commit", e))?;
+            return Ok(());
+        }
         sqlx::query("UPDATE memories SET metadata = $1::jsonb WHERE id = $2")
             .bind(metadata_json)
             .bind(id)

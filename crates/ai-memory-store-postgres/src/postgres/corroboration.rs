@@ -272,6 +272,21 @@ impl PostgresStore {
         let record_val = serde_json::to_value(&record)
             .map_err(|e| CorroborationError::Storage(e.to_string()))?;
 
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_mem = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx)
+                .await
+                .map_err(|e| CorroborationError::Storage(e.to_string()))?;
+            super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                &[&input.memory_id],
+            )
+            .await
+            .map_err(|e| CorroborationError::Storage(e.to_string()))?
+        } else {
+            None
+        };
         let updated = sqlx::query(
             "UPDATE memories SET \
              metadata = jsonb_set(\
@@ -294,9 +309,20 @@ impl PostgresStore {
         if updated == 0 {
             return Err(CorroborationError::MemoryNotFound);
         }
+        if let Some(ref rt) = pg_ra_rt {
+            super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                ra_old_mem,
+                &[&input.memory_id],
+            )
+            .await
+            .map_err(|e| CorroborationError::Storage(e.to_string()))?;
+        }
 
         if let Some(ref src_id) = source_memory_id {
-            sqlx::query(
+            let link_ins = sqlx::query(
                 "INSERT INTO memory_links \
                  (source_id, target_id, relation, created_at, observed_by, attest_level, valid_from) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7) \
@@ -311,7 +337,25 @@ impl PostgresStore {
             .bind(now_dt)
             .execute(&mut *tx)
             .await
-            .map_err(|e| CorroborationError::Storage(e.to_string()))?;
+            .map_err(|e| CorroborationError::Storage(e.to_string()))?
+            .rows_affected();
+            if link_ins > 0
+                && let Some(ref rt) = pg_ra_rt
+            {
+                super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+                    None,
+                    &[
+                        src_id.as_str(),
+                        input.memory_id.as_str(),
+                        MemoryLinkRelation::RelatedTo.as_str(),
+                    ],
+                )
+                .await
+                .map_err(|e| CorroborationError::Storage(e.to_string()))?;
+            }
         }
 
         let payload = corroboration_audit_payload(

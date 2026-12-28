@@ -1233,6 +1233,20 @@ impl PostgresStore {
         //    `WITH ORDINALITY`.
         let edge_now = truncate_to_microseconds(batch.now);
         let target_ids: Vec<&str> = batch.sources.iter().map(|s| s.id.as_str()).collect();
+        let target_id_strings: Vec<String> = batch.sources.iter().map(|s| s.id.clone()).collect();
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_sources = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(tx).await?;
+            super::row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                "id",
+                &target_id_strings,
+            )
+            .await?
+        } else {
+            Vec::new()
+        };
         let target_cids: Vec<Option<&str>> =
             batch.sources.iter().map(|s| s.cid.as_deref()).collect();
         let rel = ai_memory_core::models::MemoryLinkRelation::DerivedFrom.as_str();
@@ -1258,6 +1272,20 @@ impl PostgresStore {
         .map_err(|e| to_store_err("consolidate insert derived_from edges", e))?
         .into_iter()
         .collect();
+        if let Some(ref rt) = pg_ra_rt {
+            for src in batch.sources {
+                if inserted_targets.contains(src.id.as_str()) {
+                    super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                        rt,
+                        tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+                        None,
+                        &[batch.new_id, src.id.as_str(), rel],
+                    )
+                    .await?;
+                }
+            }
+        }
 
         // 3. `#7092` — append one `memory_link.created` signed event per NEW edge
         //    in caller order, inside the same tx (`.remove` guarantees at-most-once
@@ -1318,6 +1346,23 @@ impl PostgresStore {
                         .to_string(),
                 });
             }
+        }
+        if let Some(ref rt) = pg_ra_rt {
+            let after_sources = super::row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                "id",
+                &target_id_strings,
+            )
+            .await?;
+            super::row_attest_pg_helpers::attest_pg_diff_in_tx(
+                rt,
+                tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                ra_old_sources,
+                after_sources,
+            )
+            .await?;
         }
 
         // 5. Project lineage edges into AGE (deferred batch outbox or sync batch).

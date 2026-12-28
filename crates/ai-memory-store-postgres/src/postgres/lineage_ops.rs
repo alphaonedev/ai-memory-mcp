@@ -252,7 +252,20 @@ impl PostgresStore {
         // NHI-P0-2 (#10830) — stamp `revoked_at` + `compromised_from` on the
         // predecessor's `agent_pubkey_history` row in the same atomic tx
         // (columns are ensured at connect time under the bootstrap advisory lock).
+        let pg_ra_rt = self.row_attest_runtime();
         if record.reason == LineageReason::Revocation {
+            let ra_old_pkh = if pg_ra_rt.is_some() {
+                Self::mark_tx_row_attest_armed(&mut tx).await?;
+                row_attest_pg_helpers::read_pg_rows_by_col_eq_in_tx(
+                    &mut tx,
+                    row_attest_pg_helpers::TABLE_AGENT_PUBKEY_HISTORY,
+                    "agent_id",
+                    agent_id,
+                )
+                .await?
+            } else {
+                Vec::new()
+            };
             let pred_canon = ai_memory_security::identity::keypair::canonical_public_base64(
                 &record.predecessor_pubkey_b64,
             )
@@ -273,6 +286,23 @@ impl PostgresStore {
             .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err("stamp revoked_at on agent_pubkey_history", e))?;
+            if let Some(ref rt) = pg_ra_rt {
+                let new_pkh = row_attest_pg_helpers::read_pg_rows_by_col_eq_in_tx(
+                    &mut tx,
+                    row_attest_pg_helpers::TABLE_AGENT_PUBKEY_HISTORY,
+                    "agent_id",
+                    agent_id,
+                )
+                .await?;
+                row_attest_pg_helpers::attest_pg_diff_in_tx(
+                    rt,
+                    &mut tx,
+                    row_attest_pg_helpers::TABLE_AGENT_PUBKEY_HISTORY,
+                    ra_old_pkh,
+                    new_pkh,
+                )
+                .await?;
+            }
         }
 
         // #10196/#10197: update the flat `_agents` row ONLY when the key
@@ -298,6 +328,17 @@ impl PostgresStore {
                         detail: format!("serialize agent metadata for lineage append: {e}"),
                     })?;
 
+                let ra_old_mem = if pg_ra_rt.is_some() {
+                    Self::mark_tx_row_attest_armed(&mut tx).await?;
+                    row_attest_pg_helpers::read_pg_memory_by_ns_title_in_tx(
+                        &mut tx,
+                        AGENTS_NAMESPACE,
+                        &title,
+                    )
+                    .await?
+                } else {
+                    None
+                };
                 // APPEND-ONLY-SANCTIONED (#1823 G6) — COW SUPERSEDE: the flat
                 // agent_pubkey sync rewrites the registration row's content in
                 // the SAME tx as the lineage body + witness (C4/C6 — the
@@ -317,6 +358,22 @@ impl PostgresStore {
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| to_store_err(ai_memory_core::models::layer_consts::BIND_AGENT_PUBKEY_ACTION, e))?;
+                if let Some(ref rt) = pg_ra_rt {
+                    let new_mem = row_attest_pg_helpers::read_pg_memory_by_ns_title_in_tx(
+                        &mut tx,
+                        AGENTS_NAMESPACE,
+                        &title,
+                    )
+                    .await?;
+                    row_attest_pg_helpers::attest_pg_diff_in_tx(
+                        rt,
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORIES,
+                        ra_old_mem.into_iter().collect(),
+                        new_mem.into_iter().collect(),
+                    )
+                    .await?;
+                }
                 if ai_memory_security::config::append_only_enabled() {
                     let (mid,): (String,) = sqlx::query_as(SQL_SELECT_ID_BY_NS_TITLE)
                         .bind(AGENTS_NAMESPACE)

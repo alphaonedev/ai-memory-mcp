@@ -10,6 +10,7 @@ pub(super) async fn pg_invalidate_link_relational_in_tx(
     relation: &str,
     stamp: &str,
     actor: Option<&str>,
+    ra_rt: Option<&row_attest_pg::PgRowAttestRuntime>,
 ) -> StoreResult<Option<PgLinkInvalidation>> {
     let prior_row: Option<(
         Option<DateTime<Utc>>,
@@ -34,6 +35,17 @@ pub(super) async fn pg_invalidate_link_relational_in_tx(
     else {
         return Ok(None);
     };
+    let ra_old_link = if ra_rt.is_some() {
+        PostgresStore::mark_tx_row_attest_armed(tx).await?;
+        row_attest_pg::read_pg_row_by_text_pk_in_tx(
+            tx,
+            ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+            &[source_id, target_id, relation],
+        )
+        .await?
+    } else {
+        None
+    };
     let was_signed = prior_signature.is_some();
 
     let update_sql = if was_signed {
@@ -54,6 +66,16 @@ pub(super) async fn pg_invalidate_link_relational_in_tx(
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| to_store_err("cte kg_invalidate", e))?;
+    if let Some(rt) = ra_rt {
+        row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+            rt,
+            tx,
+            ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+            ra_old_link,
+            &[source_id, target_id, relation],
+        )
+        .await?;
+    }
 
     let anchor = if was_signed {
         let valid_from_str = prior_valid_from.map(|t| t.to_rfc3339());
@@ -457,8 +479,15 @@ impl PostgresStore {
         // keeps its OWN `previous_valid_until` (read from the graph above), so
         // only the helper's audit anchor is kept here (#7241: emitted after
         // the COMMIT).
+        let ra_rt = self.row_attest_runtime();
         let anchor = pg_invalidate_link_relational_in_tx(
-            &mut tx, source_id, target_id, relation, &stamp, actor,
+            &mut tx,
+            source_id,
+            target_id,
+            relation,
+            &stamp,
+            actor,
+            ra_rt.as_ref(),
         )
         .await?
         .map(|(_, _, anchor)| anchor)
@@ -511,8 +540,15 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin kg_invalidate tx", e))?;
+        let ra_rt = self.row_attest_runtime();
         let Some((prior, _, anchor)) = pg_invalidate_link_relational_in_tx(
-            &mut tx, source_id, target_id, relation, &stamp, actor,
+            &mut tx,
+            source_id,
+            target_id,
+            relation,
+            &stamp,
+            actor,
+            ra_rt.as_ref(),
         )
         .await?
         else {

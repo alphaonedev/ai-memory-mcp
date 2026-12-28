@@ -103,6 +103,10 @@ impl PostgresStore {
                 BindApiKeyOutcome::DigestBoundToAnotherAgent
             });
         }
+        let pg_ra_rt = self.row_attest_runtime();
+        if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+        }
         sqlx::query(
             "INSERT INTO agent_api_keys (token_sha256, agent_id, bound_at)
              VALUES ($1, $2, $3)",
@@ -113,6 +117,16 @@ impl PostgresStore {
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err(CTX, e))?;
+        if let Some(ref rt) = pg_ra_rt {
+            super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                super::row_attest_pg_helpers::TABLE_AGENT_API_KEYS,
+                None,
+                &[token_sha256],
+            )
+            .await?;
+        }
         // #10830 (`S3-P1-2`) — atomic in-tx `agent.api_key_bound` audit row.
         let anchor = super::lease_audit_7098::append_op_audit_in_tx(
             &mut tx,

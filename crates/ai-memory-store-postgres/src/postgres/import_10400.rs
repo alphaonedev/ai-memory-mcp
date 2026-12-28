@@ -483,7 +483,38 @@ impl PostgresStore {
             if to_apply.is_empty() {
                 atoms_absent = Some(atom_columns::AtomParentsAbsent::default());
             } else {
+                let pg_ra_rt = self.row_attest_runtime();
+                let atom_ids: Vec<String> = to_apply.iter().map(|e| e.id.clone()).collect();
+                let ra_before = if pg_ra_rt.is_some() {
+                    Self::mark_tx_row_attest_armed(&mut tx).await?;
+                    super::row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORIES,
+                        "id",
+                        &atom_ids,
+                    )
+                    .await?
+                } else {
+                    Vec::new()
+                };
                 let applied = crate::postgres_atom_columns::apply_in_tx(&mut tx, &to_apply).await?;
+                if let Some(ref rt) = pg_ra_rt {
+                    let ra_after = super::row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORIES,
+                        "id",
+                        &atom_ids,
+                    )
+                    .await?;
+                    super::row_attest_pg_helpers::attest_pg_diff_in_tx(
+                        rt,
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORIES,
+                        ra_before,
+                        ra_after,
+                    )
+                    .await?;
+                }
                 atoms_absent = Some(applied.parents_absent);
             }
         }

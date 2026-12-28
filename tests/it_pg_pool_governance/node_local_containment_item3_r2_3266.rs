@@ -1293,7 +1293,10 @@ mod pg_race {
         )
         .await;
         assert!(released, "the locked read sees quarantined and releases it");
-        assert_eq!(row(&pg, &id).await.0, "open");
+        // #10830 (SEC-P1-7): releasing a quarantined row that still carries
+        // the rewind-contamination marker transitions to `contaminated` (never
+        // silently back to `open` without explicit decontamination).
+        assert_eq!(row(&pg, &id).await.0, "contaminated");
         assert_eq!(event_kinds(&pg, &operator).await, ["memory.dequarantined"]);
     }
 }

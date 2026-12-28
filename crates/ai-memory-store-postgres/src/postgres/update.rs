@@ -110,6 +110,51 @@ impl PostgresStore {
         // level is `agent_attested` (sqlite twin: `crate::storage::dequarantine`),
         // and transition `Quarantined -> Contaminated` whenever
         // `metadata.contamination` is stamped.
+        if let Some(rt) = self.row_attest_runtime() {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("dequarantine begin", e))?;
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let old_mem = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                &[id],
+            )
+            .await?;
+            let res = sqlx::query(
+                "UPDATE memories SET lifecycle_state = CASE \
+                 WHEN jsonb_typeof(metadata) = 'object' AND metadata ? $6 \
+                      AND metadata->$6 IS DISTINCT FROM 'null'::jsonb THEN $7 \
+                 ELSE $1 END, updated_at = NOW(), version = version + 1 \
+                 WHERE id = $2 AND lifecycle_state = $3 AND metadata->>$4 = $5",
+            )
+            .bind(ai_memory_core::models::LifecycleState::Open.as_str())
+            .bind(id)
+            .bind(ai_memory_core::models::LifecycleState::Quarantined.as_str())
+            .bind(ai_memory_core::models::field_names::ATTEST_LEVEL)
+            .bind(ai_memory_security::identity::verify::AttestLevel::AgentAttested.as_str())
+            .bind(ai_memory_core::models::vocab::CONTAMINATION_METADATA_KEY)
+            .bind(ai_memory_core::models::LifecycleState::Contaminated.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("dequarantine", e))?;
+            if res.rows_affected() > 0 {
+                row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    &rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORIES,
+                    old_mem,
+                    &[id],
+                )
+                .await?;
+            }
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("dequarantine commit", e))?;
+            return Ok(res.rows_affected() > 0);
+        }
         let res = sqlx::query(
             "UPDATE memories SET lifecycle_state = CASE \
              WHEN jsonb_typeof(metadata) = 'object' AND metadata ? $6 \

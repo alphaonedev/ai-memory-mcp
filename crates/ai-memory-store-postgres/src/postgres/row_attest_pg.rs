@@ -61,7 +61,7 @@ pub const PG_SELF_TRUNCATE_TRIGGER: &str = "ra10040_pg_row_attestations_self_tru
 pub const PG_SELF_ROW_TRIGGER: &str = "ra10040_pg_row_attestations_self_row";
 /// Probe whether a relation exists in the current PostgreSQL `search_path`.
 pub const SQL_PROBE_RELATION_EXISTS: &str = "SELECT to_regclass($1) IS NOT NULL";
-const ERR_UNKNOWN_ATTESTED_TABLE: &str = "unknown attested table";
+pub(super) const ERR_UNKNOWN_ATTESTED_TABLE: &str = "unknown attested table";
 const ERR_KEY_NOT_ANCHORED: &str = "the session key is not in the trust anchor for this agent";
 
 /// Prefix matching SQLite's `ROW_ATTEST_REFUSAL_PREFIX`.
@@ -141,15 +141,21 @@ pub fn pg_table_guard_trigger_name(table: &str) -> String {
     format!("ra10040_pg_{table}_guard")
 }
 
+/// Truncate-guard trigger name for an attested PostgreSQL table (`S3-P0-4`).
+#[must_use]
+pub fn pg_table_trunc_guard_trigger_name(table: &str) -> String {
+    format!("ra10040_pg_{table}_trunc_guard")
+}
+
 fn now_ts() -> String {
     Utc::now().format(RFC3339_UTC_MICROS_FMT).to_string()
 }
 
-fn quote_ident(name: &str) -> String {
+pub(super) fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-fn refusal(reason: &str) -> StoreError {
+pub(super) fn refusal(reason: &str) -> StoreError {
     StoreError::IntegrityFailed {
         detail: format!("{REFUSAL_PREFIX}: {reason}"),
     }
@@ -339,7 +345,7 @@ fn pg_select_expr(col: &str, ty: Ty) -> String {
     }
 }
 
-fn pg_cols_sql(spec: &TableSpec) -> String {
+pub(super) fn pg_cols_sql(spec: &TableSpec) -> String {
     spec.cols
         .iter()
         .map(|(c, ty)| pg_select_expr(c, *ty))
@@ -347,7 +353,17 @@ fn pg_cols_sql(spec: &TableSpec) -> String {
         .join(", ")
 }
 
-fn decode_pg_spec_row(row: &sqlx::postgres::PgRow, spec: &TableSpec) -> StoreResult<Vec<Cell>> {
+/// Primary-key column slice for `spec`, kept inside `row_attest_pg.rs` so
+/// sibling helpers do not repeat `.key` field reads outside the `#9354`
+/// allowlist.
+pub(super) const fn table_pk_cols(spec: &TableSpec) -> &'static [&'static str] {
+    spec.key
+}
+
+pub(super) fn decode_pg_spec_row(
+    row: &sqlx::postgres::PgRow,
+    spec: &TableSpec,
+) -> StoreResult<Vec<Cell>> {
     let mut cells = Vec::with_capacity(spec.cols.len());
     for (i, (_, ty)) in spec.cols.iter().enumerate() {
         cells.push(pg_cell_of(row, i, *ty)?);
@@ -355,7 +371,7 @@ fn decode_pg_spec_row(row: &sqlx::postgres::PgRow, spec: &TableSpec) -> StoreRes
     Ok(cells)
 }
 
-async fn read_pg_table_cells(
+pub(super) async fn read_pg_table_cells(
     tx: &mut Transaction<'_, Postgres>,
     spec: &TableSpec,
 ) -> StoreResult<Vec<Vec<Cell>>> {
@@ -405,7 +421,7 @@ pub(super) async fn read_pg_memory_pre_image_in_tx(
 }
 
 /// Read one row of `table` by text primary-key column values on the held `tx`.
-pub(super) async fn read_pg_row_by_text_pk_in_tx(
+pub(crate) async fn read_pg_row_by_text_pk_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     table: &str,
     pk_vals: &[&str],
@@ -657,9 +673,19 @@ impl PostgresStore {
             }
             let t = quote_ident(spec.table);
             let trig = pg_table_guard_trigger_name(spec.table);
+            let trunc_trig = pg_table_trunc_guard_trigger_name(spec.table);
             let drop_sql = format!("DROP TRIGGER IF EXISTS {trig} ON {t}");
+            // S3-P0-4 (#10830): `FOR EACH ROW` prevents 0-row UPDATE/DELETE
+            // statements from false-firing the guard while still refusing every
+            // real unattested row mutation; `BEFORE TRUNCATE FOR EACH STATEMENT`
+            // blocks TRUNCATE unconditionally.
             let create_sql = format!(
-                "CREATE TRIGGER {trig} AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON {t} \
+                "CREATE TRIGGER {trig} AFTER INSERT OR UPDATE OR DELETE ON {t} \
+                 FOR EACH ROW EXECUTE FUNCTION ai_memory_row_attest_guard_pg()"
+            );
+            let drop_trunc_sql = format!("DROP TRIGGER IF EXISTS {trunc_trig} ON {t}");
+            let create_trunc_sql = format!(
+                "CREATE TRIGGER {trunc_trig} BEFORE TRUNCATE ON {t} \
                  FOR EACH STATEMENT EXECUTE FUNCTION ai_memory_row_attest_guard_pg()"
             );
             sqlx::query(&drop_sql)
@@ -670,6 +696,14 @@ impl PostgresStore {
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| to_store_err("row_attest pg create trigger", e))?;
+            sqlx::query(&drop_trunc_sql)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("row_attest pg drop trunc trigger", e))?;
+            sqlx::query(&create_trunc_sql)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("row_attest pg create trunc trigger", e))?;
         }
 
         // Self-table guard triggers on `row_attestations` itself (ENABLE ORIGIN).

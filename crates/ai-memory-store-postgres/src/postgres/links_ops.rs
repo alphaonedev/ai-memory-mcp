@@ -401,12 +401,14 @@ impl PostgresStore {
         span_start: Option<i64>,
         span_end: Option<i64>,
     ) -> StoreResult<()> {
+        let ra_rt = self.row_attest_runtime();
         crate::postgres_parity::link_memory_transcript(
             &self.pool,
             memory_id,
             transcript_id,
             span_start,
             span_end,
+            ra_rt.as_ref(),
         )
         .await
     }

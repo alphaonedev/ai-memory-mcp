@@ -446,17 +446,57 @@ impl PostgresStore {
                 let (sig, sig_ver) = ai_memory_sal::sal_signing::sign_decision(
                     pending_id, "pending", None, None, &approvals,
                 );
-                sqlx::query(
-                    "UPDATE pending_actions SET approvals = $1, decision_sig = $2, decision_sig_version = $3 \
-                     WHERE id = $4 AND status = 'pending'",
-                )
-                .bind(&approvals_json)
-                .bind(&sig)
-                .bind(sig_ver)
-                .bind(pending_id)
-                .execute(&self.pool)
-                .await
-                .map_err(|e| to_store_err("update consensus approvals", e))?;
+                if let Some(rt) = self.row_attest_runtime() {
+                    let mut tx = self
+                        .pool
+                        .begin()
+                        .await
+                        .map_err(|e| to_store_err("update consensus approvals begin", e))?;
+                    Self::mark_tx_row_attest_armed(&mut tx).await?;
+                    let old_pa = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                        &mut tx,
+                        row_attest_pg_helpers::TABLE_PENDING_ACTIONS,
+                        &[pending_id],
+                    )
+                    .await?;
+                    let n = sqlx::query(
+                        "UPDATE pending_actions SET approvals = $1, decision_sig = $2, decision_sig_version = $3 \
+                         WHERE id = $4 AND status = 'pending'",
+                    )
+                    .bind(&approvals_json)
+                    .bind(&sig)
+                    .bind(sig_ver)
+                    .bind(pending_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| to_store_err("update consensus approvals", e))?
+                    .rows_affected();
+                    if n > 0 {
+                        row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                            &rt,
+                            &mut tx,
+                            row_attest_pg_helpers::TABLE_PENDING_ACTIONS,
+                            old_pa,
+                            &[pending_id],
+                        )
+                        .await?;
+                    }
+                    tx.commit()
+                        .await
+                        .map_err(|e| to_store_err("update consensus approvals commit", e))?;
+                } else {
+                    sqlx::query(
+                        "UPDATE pending_actions SET approvals = $1, decision_sig = $2, decision_sig_version = $3 \
+                         WHERE id = $4 AND status = 'pending'",
+                    )
+                    .bind(&approvals_json)
+                    .bind(&sig)
+                    .bind(sig_ver)
+                    .bind(pending_id)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(|e| to_store_err("update consensus approvals", e))?;
+                }
                 let votes = approvals.len();
                 if u32::try_from(votes).unwrap_or(u32::MAX) >= quorum {
                     let ok = self

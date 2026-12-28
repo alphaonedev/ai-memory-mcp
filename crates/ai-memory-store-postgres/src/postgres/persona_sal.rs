@@ -202,6 +202,10 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("persist_persona_atomic begin", e))?;
+        let pg_ra_rt = self.row_attest_runtime();
+        if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+        }
 
         let persona_id: String = sqlx::query_scalar(
             "INSERT INTO memories (
@@ -236,6 +240,16 @@ impl PostgresStore {
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| to_store_err("persist_persona_atomic insert memory", e))?;
+        if let Some(ref rt) = pg_ra_rt {
+            super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                None,
+                &[&persona_id],
+            )
+            .await?;
+        }
 
         let rel = MemoryLinkRelation::DerivedFrom.as_str();
         let edge_created_dt = super::truncate_to_microseconds(created_dt);
@@ -296,7 +310,7 @@ impl PostgresStore {
                         None,
                     ),
                 };
-            sqlx::query(
+            let link_ins = sqlx::query(
                 "INSERT INTO memory_links
                     (source_id, target_id, relation, created_at, valid_from,
                      observed_by, signature, attest_level, source_cid, target_cid)
@@ -315,6 +329,18 @@ impl PostgresStore {
             .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err("persist_persona_atomic insert link", e))?;
+            if link_ins.rows_affected() > 0
+                && let Some(ref rt) = pg_ra_rt
+            {
+                super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORY_LINKS,
+                    None,
+                    &[&persona_id, src_id.as_str(), rel],
+                )
+                .await?;
+            }
         }
 
         let mut hasher = Sha256::new();

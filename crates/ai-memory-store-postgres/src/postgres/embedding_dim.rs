@@ -498,6 +498,18 @@ impl PostgresStore {
                     continue;
                 };
                 let stamp = ai_memory_security::identity::cid::stamp_memory_cid(&mem);
+                let pg_ra_rt = self.row_attest_runtime();
+                let ra_old_mem = if pg_ra_rt.is_some() {
+                    Self::mark_tx_row_attest_armed(&mut tx).await?;
+                    row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORIES,
+                        &[id.as_str()],
+                    )
+                    .await?
+                } else {
+                    None
+                };
                 sqlx::query(
                     "UPDATE memories SET cid = $1, cid_genesis = $2 \
                      WHERE id = $3 AND cid IS NULL",
@@ -508,6 +520,16 @@ impl PostgresStore {
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| to_store_err("backfill_memory_cids update", e))?;
+                if let Some(ref rt) = pg_ra_rt {
+                    row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                        rt,
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORIES,
+                        ra_old_mem,
+                        &[id.as_str()],
+                    )
+                    .await?;
+                }
                 stamped += 1;
             }
             tx.commit()
@@ -680,6 +702,9 @@ impl PostgresStore {
         // a dim migration never leaves an orphan stamp on a NULL-embedding
         // row (an orphan stamp would falsely trip the §5 [G2] adoption
         // guard and block the whole legacy corpus from being adopted).
+        if self.row_attest_runtime().is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+        }
         sqlx::query(
             "UPDATE memories SET embedding = NULL, embedding_space = NULL \
              WHERE embedding IS NOT NULL",

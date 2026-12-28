@@ -222,6 +222,18 @@ impl PostgresStore {
             detail: format!("serialize agent metadata for pubkey bind: {e}"),
         })?;
 
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_mem = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            row_attest_pg_helpers::read_pg_memory_by_ns_title_in_tx(
+                &mut tx,
+                AGENTS_NAMESPACE,
+                &title,
+            )
+            .await?
+        } else {
+            None
+        };
         // APPEND-ONLY-SANCTIONED (#1823 G6) — COW SUPERSEDE: the pubkey-bind
         // UPDATE rewrites the registration row's content in the same tx as
         // the history append and identity-only SUPERSEDE leaf.
@@ -240,6 +252,22 @@ impl PostgresStore {
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err(ai_memory_core::models::layer_consts::BIND_AGENT_PUBKEY_ACTION, e))?;
+        if let Some(ref rt) = pg_ra_rt {
+            let new_mem = row_attest_pg_helpers::read_pg_memory_by_ns_title_in_tx(
+                &mut tx,
+                AGENTS_NAMESPACE,
+                &title,
+            )
+            .await?;
+            row_attest_pg_helpers::attest_pg_diff_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                ra_old_mem.into_iter().collect(),
+                new_mem.into_iter().collect(),
+            )
+            .await?;
+        }
         if ai_memory_security::config::append_only_enabled() {
             let (mid,): (String,) = sqlx::query_as(SQL_SELECT_ID_BY_NS_TITLE)
                 .bind(AGENTS_NAMESPACE)
@@ -883,6 +911,26 @@ impl PostgresStore {
             detail: format!("serialize agent metadata for pubkey revoke: {e}"),
         })?;
 
+        let pg_ra_rt = self.row_attest_runtime();
+        let (ra_old_pkh, ra_old_mem) = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let old_pkh = row_attest_pg_helpers::read_pg_rows_by_col_eq_in_tx(
+                &mut tx,
+                row_attest_pg_helpers::TABLE_AGENT_PUBKEY_HISTORY,
+                "agent_id",
+                agent_id,
+            )
+            .await?;
+            let old_mem = row_attest_pg_helpers::read_pg_memory_by_ns_title_in_tx(
+                &mut tx,
+                AGENTS_NAMESPACE,
+                &title,
+            )
+            .await?;
+            (old_pkh, old_mem)
+        } else {
+            (Vec::new(), None)
+        };
         // Close history and stamp `revoked_at` (NHI-P0-2) before removing the
         // flat projection; otherwise the authoritative trigger restores the
         // still-open key.
@@ -916,6 +964,37 @@ impl PostgresStore {
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("revoke_agent_pubkey", e))?;
+        if let Some(ref rt) = pg_ra_rt {
+            let new_pkh = row_attest_pg_helpers::read_pg_rows_by_col_eq_in_tx(
+                &mut tx,
+                row_attest_pg_helpers::TABLE_AGENT_PUBKEY_HISTORY,
+                "agent_id",
+                agent_id,
+            )
+            .await?;
+            row_attest_pg_helpers::attest_pg_diff_in_tx(
+                rt,
+                &mut tx,
+                row_attest_pg_helpers::TABLE_AGENT_PUBKEY_HISTORY,
+                ra_old_pkh,
+                new_pkh,
+            )
+            .await?;
+            let new_mem = row_attest_pg_helpers::read_pg_memory_by_ns_title_in_tx(
+                &mut tx,
+                AGENTS_NAMESPACE,
+                &title,
+            )
+            .await?;
+            row_attest_pg_helpers::attest_pg_diff_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                ra_old_mem.into_iter().collect(),
+                new_mem.into_iter().collect(),
+            )
+            .await?;
+        }
         if ai_memory_security::config::append_only_enabled() {
             let (mid,): (String,) = sqlx::query_as(SQL_SELECT_ID_BY_NS_TITLE)
                 .bind(AGENTS_NAMESPACE)
@@ -969,7 +1048,42 @@ impl PostgresStore {
         agent_id: &str,
     ) -> StoreResult<usize> {
         self.gate_record_stop().await?;
-        let res = sqlx::query("DELETE FROM agent_api_keys WHERE agent_id = $1")
+        const SQL_DELETE_KEYS: &str = "DELETE FROM agent_api_keys WHERE agent_id = $1";
+        if let Some(rt) = self.row_attest_runtime() {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("revoke_agent_api_key begin", e))?;
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let old_keys = row_attest_pg_helpers::read_pg_rows_by_col_eq_in_tx(
+                &mut tx,
+                row_attest_pg_helpers::TABLE_AGENT_API_KEYS,
+                "agent_id",
+                agent_id,
+            )
+            .await?;
+            let res = sqlx::query(SQL_DELETE_KEYS)
+                .bind(agent_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("revoke_agent_api_key", e))?;
+            if res.rows_affected() > 0 {
+                row_attest_pg_helpers::attest_pg_diff_in_tx(
+                    &rt,
+                    &mut tx,
+                    row_attest_pg_helpers::TABLE_AGENT_API_KEYS,
+                    old_keys,
+                    Vec::new(),
+                )
+                .await?;
+            }
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("revoke_agent_api_key commit", e))?;
+            return Ok(usize::try_from(res.rows_affected()).unwrap_or(usize::MAX));
+        }
+        let res = sqlx::query(SQL_DELETE_KEYS)
             .bind(agent_id)
             .execute(&self.pool)
             .await

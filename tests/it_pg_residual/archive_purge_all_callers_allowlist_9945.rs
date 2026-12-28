@@ -1171,6 +1171,12 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "test drops its own scratch schema (#10830)",
     ),
     (
+        "crates/ai-memory-store-postgres/src/postgres/row_attest_pg_tests.rs",
+        "pg_row_attestations_all_tables_and_zero_row_guard_10830",
+        1,
+        "test drops its own scratch schema (#10830)",
+    ),
+    (
         "tests/it_pg_pool_kg_engine/pg_promote_atomic_8890_4034.rs",
         "drop",
         1,

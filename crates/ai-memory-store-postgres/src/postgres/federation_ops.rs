@@ -399,6 +399,31 @@ impl PostgresStore {
         // a no-change replay leaves the earlier snapshot in place; an envelope
         // that cannot be opened counts as changed. DELETE + INSERT keeps the
         // most-recent snapshot (the sqlite `INSERT OR REPLACE` semantics).
+        let pg_ra_rt = self.row_attest_runtime();
+        let (ra_old_mem, ra_old_arch) = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let old_m = row_attest_pg::read_pg_memory_pre_image_in_tx(
+                &mut tx,
+                &memory.id,
+                &memory.title,
+                &memory.namespace,
+            )
+            .await?;
+            let old_a = if let Some(pre) = merge_preimage.as_ref() {
+                row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+                    &[&pre.id],
+                )
+                .await?
+            } else {
+                None
+            };
+            (old_m, old_a)
+        } else {
+            (None, None)
+        };
+        let mut ra_archived_pre_id: Option<String> = None;
         if let Some(pre) = merge_preimage.as_ref()
             && pg_inbound_wins(pre, updated_at, &memory.id)
             && ai_memory_sal::sal_types::preimage_plaintext(
@@ -420,6 +445,7 @@ impl PostgresStore {
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| to_store_err("apply_remote_memory pre-merge snapshot", e))?;
+            ra_archived_pre_id = Some(pre.id.clone());
         }
         // Sealed to the identity the SURVIVING row RETAINS: the newer-wins arm
         // takes the INBOUND envelope while the metadata overlay keeps the LOCAL
@@ -783,6 +809,26 @@ impl PostgresStore {
         reconcile_envelope_owner(&mut tx, &applied_id, &memory.content, &remote_seal).await?;
         merge_version_4216::bump_if_user_data_changed(&mut tx, slot_pre.as_ref(), &applied_id)
             .await?;
+        if let Some(ref rt) = pg_ra_rt {
+            if let Some(ref pre_id) = ra_archived_pre_id {
+                row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+                    ra_old_arch,
+                    &[pre_id.as_str()],
+                )
+                .await?;
+            }
+            row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                ra_old_mem,
+                &[&applied_id],
+            )
+            .await?;
+        }
         // APPEND-ONLY-SANCTIONED (#1823 G6 / #2954) — COW SUPERSEDE: the
         // federation newer-wins upsert above rewrote an existing `(title,
         // namespace)` row's durable `content` in place ONLY when the inbound

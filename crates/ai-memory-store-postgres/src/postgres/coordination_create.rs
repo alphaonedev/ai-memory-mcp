@@ -24,6 +24,10 @@ impl PostgresStore {
             bytes,
         )
         .await?;
+        let pg_ra_rt = self.row_attest_runtime();
+        if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(tx).await?;
+        }
         // #1709 Pillar 1 — JSON columns stored as TEXT (parity with sqlite).
         sqlx::query(
             "INSERT INTO actions \
@@ -47,6 +51,16 @@ impl PostgresStore {
         .execute(&mut **tx)
         .await
         .map_err(|e| to_store_err("action_create", e))?;
+        if let Some(ref rt) = pg_ra_rt {
+            super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                tx,
+                super::row_attest_pg_helpers::TABLE_ACTIONS,
+                None,
+                &[&action.id],
+            )
+            .await?;
+        }
         Ok(action.id)
     }
 
@@ -64,6 +78,18 @@ impl PostgresStore {
             return Ok(0);
         }
         let now = Utc::now();
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_quota = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(tx).await?;
+            super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                tx,
+                ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                &[owner, ns],
+            )
+            .await?
+        } else {
+            None
+        };
         // Ensure the quota row exists (contention-free; INSERT always
         // reports success or a benign conflict). Storage bytes are
         // cumulative (never daily-reset), so day-roll logic is irrelevant
@@ -128,6 +154,16 @@ impl PostgresStore {
                 max,
             });
         }
+        if let Some(ref rt) = pg_ra_rt {
+            super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                tx,
+                ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                ra_old_quota,
+                &[owner, ns],
+            )
+            .await?;
+        }
         Ok(delta)
     }
 
@@ -188,7 +224,11 @@ impl PostgresStore {
                 });
             }
         }
-        sqlx::query(
+        let pg_ra_rt = self.row_attest_runtime();
+        if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(tx).await?;
+        }
+        let ins = sqlx::query(
             "INSERT INTO action_edges (from_action, to_action, edge_type, created_at) \
              VALUES ($1, $2, $3, $4) ON CONFLICT (from_action, to_action, edge_type) DO NOTHING",
         )
@@ -199,6 +239,18 @@ impl PostgresStore {
         .execute(&mut **tx)
         .await
         .map_err(|e| to_store_err("action_add_edge", e))?;
+        if ins.rows_affected() > 0
+            && let Some(ref rt) = pg_ra_rt
+        {
+            super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                tx,
+                super::row_attest_pg_helpers::TABLE_ACTION_EDGES,
+                None,
+                &[from_action, to_action, edge_type.as_str()],
+            )
+            .await?;
+        }
         Ok(())
     }
 

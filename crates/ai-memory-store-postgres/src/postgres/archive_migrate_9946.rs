@@ -139,6 +139,10 @@ pub(super) async fn import_archived_pg(
         .begin()
         .await
         .map_err(|e| to_store_err("begin import_archived tx", e))?;
+    let pg_ra_rt = store.row_attest_runtime();
+    if pg_ra_rt.is_some() {
+        PostgresStore::mark_tx_row_attest_armed(&mut tx).await?;
+    }
     let mut written = 0usize;
     let mut skipped = 0usize;
 
@@ -288,6 +292,16 @@ pub(super) async fn import_archived_pg(
         if affected == 0 {
             skipped += 1;
         } else {
+            if let Some(ref rt) = pg_ra_rt {
+                super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+                    None,
+                    &[&mem.id],
+                )
+                .await?;
+            }
             written += affected;
         }
     }

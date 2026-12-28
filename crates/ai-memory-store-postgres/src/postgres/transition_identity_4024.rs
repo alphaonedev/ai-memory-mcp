@@ -93,6 +93,18 @@ impl PostgresStore {
         } else {
             t.claimed_by
         };
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_action = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                super::row_attest_pg_helpers::TABLE_ACTIONS,
+                &[t.action_id],
+            )
+            .await?
+        } else {
+            None
+        };
         sqlx::query(
             "UPDATE actions SET state = $1, claimed_by = $2, updated_at = $3 WHERE id = $4",
         )
@@ -103,6 +115,16 @@ impl PostgresStore {
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("action_transition_cas_once update", e))?;
+        if let Some(ref rt) = pg_ra_rt {
+            super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                super::row_attest_pg_helpers::TABLE_ACTIONS,
+                ra_old_action,
+                &[t.action_id],
+            )
+            .await?;
+        }
         sqlx::query(
             "INSERT INTO action_transition_nonces \
              (action_id, nonce, from_state, to_state, recorded_at, op_digest, claimed_by) \

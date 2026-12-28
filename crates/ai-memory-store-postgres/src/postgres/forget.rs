@@ -105,6 +105,13 @@ impl PostgresStore {
                     pattern,
                 )
                 .await?;
+                let pg_ra_rt = self.row_attest_runtime();
+                let ra_snap = if pg_ra_rt.is_some() {
+                    Self::mark_tx_row_attest_armed(&mut tx).await?;
+                    Some(row_attest_pg_helpers::PgMemoryReapSnapshot::capture(&mut tx, &locked).await?)
+                } else {
+                    None
+                };
 
                 if archive {
                     // Insert matching rows into archived_memories before deletion.
@@ -403,6 +410,9 @@ impl PostgresStore {
                     }
                 }
 
+                if let (Some(rt), Some(snap)) = (pg_ra_rt.as_ref(), ra_snap) {
+                    snap.attest_after(rt, &mut tx, &locked).await?;
+                }
                 pg_commit_and_emit(tx, anchor)
                     .await
                     .map_err(|e| to_store_err("forget commit tx", e))?;

@@ -204,6 +204,19 @@ impl PostgresStore {
         let (capture_content, capture_envelope) = (capture_seal.content(), capture_seal.envelope());
         let capture_stamped_metadata =
             pg_local_stamped_for_upsert(&mut tx, memory, write_clock).await?;
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_mem = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            row_attest_pg::read_pg_memory_pre_image_in_tx(
+                &mut tx,
+                &memory.id,
+                &memory.title,
+                &memory.namespace,
+            )
+            .await?
+        } else {
+            None
+        };
 
         let inserted_id: String = sqlx::query(
             &format!(
@@ -383,6 +396,16 @@ impl PostgresStore {
         // `metadata.agent_id`. Repairs the concurrent-first-creation race the
         // pre-read cannot close under READ COMMITTED.
         reconcile_envelope_owner(&mut tx, &inserted_id, &memory.content, &capture_seal).await?;
+        if let Some(ref rt) = pg_ra_rt {
+            row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                ra_old_mem,
+                &[&inserted_id],
+            )
+            .await?;
+        }
 
         // v1.0.0 #2948 — record the COW SUPERSEDE when the L4 upsert overwrote an
         // existing row's durable content in place. `None` on a fresh capture (no
@@ -639,6 +662,19 @@ impl PostgresStore {
         let (recover_content, recover_envelope) = (recover_seal.content(), recover_seal.envelope());
         let recover_stamped_metadata =
             pg_local_stamped_for_upsert(&mut tx, memory, write_clock).await?;
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_old_mem = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            row_attest_pg::read_pg_memory_pre_image_in_tx(
+                &mut tx,
+                &memory.id,
+                &memory.title,
+                &memory.namespace,
+            )
+            .await?
+        } else {
+            None
+        };
 
         let inserted_id: String = sqlx::query(
             &format!(
@@ -836,6 +872,16 @@ impl PostgresStore {
         // `metadata.agent_id`. Repairs the concurrent-first-creation race the
         // pre-read cannot close under READ COMMITTED.
         reconcile_envelope_owner(&mut tx, &inserted_id, &memory.content, &recover_seal).await?;
+        if let Some(ref rt) = pg_ra_rt {
+            row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                ra_old_mem,
+                &[&inserted_id],
+            )
+            .await?;
+        }
 
         // v1.0.0 #2948 — record the COW SUPERSEDE when the L2 recovery upsert
         // overwrote an existing row's durable content in place. `None` on a fresh

@@ -37,6 +37,14 @@ impl PostgresStore {
         // but this helper writes `archived_memories` + `memories` itself, so
         // it refuses on its own rather than trusting every future caller.
         self.gate_record_stop_in_transaction()?;
+        let pg_ra_rt = self.row_attest_runtime();
+        let ra_ids = [id.to_string()];
+        let ra_snap = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(tx).await?;
+            Some(row_attest_pg_helpers::PgMemoryReapSnapshot::capture(tx, &ra_ids).await?)
+        } else {
+            None
+        };
         // #9178 D: the one shared snapshot statement (#8169, #9218).
         pg_replace_archive_snapshot_in_tx(
             tx,
@@ -73,6 +81,9 @@ impl PostgresStore {
             .execute(&mut **tx)
             .await
             .map_err(|e| to_store_err("consolidate delete source", e))?;
+        if let (Some(rt), Some(snap)) = (pg_ra_rt.as_ref(), ra_snap) {
+            snap.attest_after(rt, tx, &ra_ids).await?;
+        }
         // #1783 — remove the merged-away source's AGE projection in this tx
         // so kg_query/find_paths don't keep a ghost edge to it.
         if matches!(self.kg_backend, KgBackend::Age) {

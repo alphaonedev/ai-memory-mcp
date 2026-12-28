@@ -141,31 +141,109 @@ impl PostgresStore {
                 // lengthens the life of a row the store was already going to
                 // reap. Rewriting the tier in the same statement is what makes
                 // the pass idempotent: the marker moves with the retention.
-                let stamped = sqlx::query(
-                    "UPDATE memories \
-                        SET tier = $5, \
-                            expires_at = LEAST( \
-                                COALESCE(expires_at, \
-                                         created_at + make_interval(hours => $2)), \
-                                created_at + make_interval(hours => $2)) \
-                      WHERE id IN (SELECT id FROM memories \
-                                    WHERE namespace = $1 AND tier <> $5 \
-                                      AND to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') \
-                                          = $4 \
-                                    ORDER BY id LIMIT $3)",
-                )
-                .bind(ns)
-                .bind(
-                    i32::try_from(ai_memory_sal::sal_curator_reports::CURATOR_REPORT_TTL_HOURS)
-                        .unwrap_or(i32::MAX),
-                )
-                .bind(i64::try_from(PRUNE_CHUNK_ROWS).unwrap_or(i64::MAX))
-                .bind(&day)
-                .bind(short)
-                .execute(&self.pool)
-                .await
-                .map_err(|e| to_store_err("prune_curator_reports stamp", e))?
-                .rows_affected();
+                let stamped = if let Some(rt) = self.row_attest_runtime() {
+                    let mut tx = self
+                        .pool
+                        .begin()
+                        .await
+                        .map_err(|e| to_store_err("prune_curator_reports stamp begin", e))?;
+                    Self::mark_tx_row_attest_armed(&mut tx).await?;
+                    let target_ids: Vec<String> = sqlx::query_scalar(
+                        "SELECT id FROM memories \
+                         WHERE namespace = $1 AND tier <> $3 \
+                           AND to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') = $2 \
+                         ORDER BY id LIMIT $4 FOR UPDATE",
+                    )
+                    .bind(ns)
+                    .bind(&day)
+                    .bind(short)
+                    .bind(i64::try_from(PRUNE_CHUNK_ROWS).unwrap_or(i64::MAX))
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(|e| to_store_err("prune_curator_reports select ids", e))?;
+                    if target_ids.is_empty() {
+                        tx.commit()
+                            .await
+                            .map_err(|e| to_store_err("prune_curator_reports commit", e))?;
+                        0
+                    } else {
+                        let before = row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                            &mut tx,
+                            ai_memory_sal::row_attest::TABLE_MEMORIES,
+                            "id",
+                            &target_ids,
+                        )
+                        .await?;
+                        let n = sqlx::query(
+                            "UPDATE memories \
+                                SET tier = $3, \
+                                    expires_at = LEAST( \
+                                        COALESCE(expires_at, \
+                                                 created_at + make_interval(hours => $2)), \
+                                        created_at + make_interval(hours => $2)) \
+                              WHERE id = ANY($1)",
+                        )
+                        .bind(&target_ids)
+                        .bind(
+                            i32::try_from(
+                                ai_memory_sal::sal_curator_reports::CURATOR_REPORT_TTL_HOURS,
+                            )
+                            .unwrap_or(i32::MAX),
+                        )
+                        .bind(short)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(|e| to_store_err("prune_curator_reports stamp", e))?
+                        .rows_affected();
+                        if n > 0 {
+                            let after = row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                                &mut tx,
+                                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                                "id",
+                                &target_ids,
+                            )
+                            .await?;
+                            row_attest_pg_helpers::attest_pg_diff_in_tx(
+                                &rt,
+                                &mut tx,
+                                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                                before,
+                                after,
+                            )
+                            .await?;
+                        }
+                        tx.commit()
+                            .await
+                            .map_err(|e| to_store_err("prune_curator_reports commit", e))?;
+                        n
+                    }
+                } else {
+                    sqlx::query(
+                        "UPDATE memories \
+                            SET tier = $5, \
+                                expires_at = LEAST( \
+                                    COALESCE(expires_at, \
+                                             created_at + make_interval(hours => $2)), \
+                                    created_at + make_interval(hours => $2)) \
+                          WHERE id IN (SELECT id FROM memories \
+                                        WHERE namespace = $1 AND tier <> $5 \
+                                          AND to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') \
+                                              = $4 \
+                                        ORDER BY id LIMIT $3)",
+                    )
+                    .bind(ns)
+                    .bind(
+                        i32::try_from(ai_memory_sal::sal_curator_reports::CURATOR_REPORT_TTL_HOURS)
+                            .unwrap_or(i32::MAX),
+                    )
+                    .bind(i64::try_from(PRUNE_CHUNK_ROWS).unwrap_or(i64::MAX))
+                    .bind(&day)
+                    .bind(short)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(|e| to_store_err("prune_curator_reports stamp", e))?
+                    .rows_affected()
+                };
                 if stamped == 0 {
                     break;
                 }
@@ -213,6 +291,13 @@ impl PostgresStore {
                 // hard-delete path.
                 let victims = lock_order_4329::lock_expired_set(&mut tx, cutoff).await?;
                 let locked: Vec<String> = victims.iter().map(|(id, _, _)| id.clone()).collect();
+                let pg_ra_rt = self.row_attest_runtime();
+                let ra_snap = if pg_ra_rt.is_some() {
+                    Self::mark_tx_row_attest_armed(&mut tx).await?;
+                    Some(row_attest_pg_helpers::PgMemoryReapSnapshot::capture(&mut tx, &locked).await?)
+                } else {
+                    None
+                };
 
                 if archive {
                     sqlx::query(&format!(
@@ -348,6 +433,10 @@ impl PostgresStore {
                 .await
                 .map_err(|e| to_store_err("gc delete", e))?;
 
+                if let (Some(rt), Some(snap)) = (pg_ra_rt.as_ref(), ra_snap) {
+                    snap.attest_after(rt, &mut tx, &locked).await?;
+                }
+
                 if matches!(self.kg_backend, KgBackend::Age) {
                     for (id, _) in &evicted {
                         unproject_memory_from_age_for(
@@ -399,9 +488,50 @@ impl PostgresStore {
         // deliberately preserved would be erased on the next gc tick, silently
         // restoring allow-on-silence. It now performs the SAME sever, so a
         // dangle always becomes SEVERED, never ABSENT, on both backends.
-        let _ = sqlx::query(SQL_HEAL_DANGLING_NAMESPACE_META)
-            .execute(&self.pool)
+        if let Some(rt) = self.row_attest_runtime() {
+            let _: StoreResult<()> = async {
+                let mut tx = self
+                    .pool
+                    .begin()
+                    .await
+                    .map_err(|e| to_store_err("gc heal namespace_meta begin", e))?;
+                Self::mark_tx_row_attest_armed(&mut tx).await?;
+                let before = row_attest_pg_helpers::read_pg_all_rows_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_NAMESPACE_META,
+                )
+                .await?;
+                let n = sqlx::query(SQL_HEAL_DANGLING_NAMESPACE_META)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| to_store_err("gc heal namespace_meta", e))?
+                    .rows_affected();
+                if n > 0 {
+                    let after = row_attest_pg_helpers::read_pg_all_rows_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_NAMESPACE_META,
+                    )
+                    .await?;
+                    row_attest_pg_helpers::attest_pg_diff_in_tx(
+                        &rt,
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_NAMESPACE_META,
+                        before,
+                        after,
+                    )
+                    .await?;
+                }
+                tx.commit()
+                    .await
+                    .map_err(|e| to_store_err("gc heal namespace_meta commit", e))?;
+                Ok(())
+            }
             .await;
+        } else {
+            let _ = sqlx::query(SQL_HEAL_DANGLING_NAMESPACE_META)
+                .execute(&self.pool)
+                .await;
+        }
 
         // #3011 parity (v1.0.0 batch-2) — reap caller-declared-ephemeral
         // (expired) coordination signals, the postgres twin of the sqlite gc
@@ -529,6 +659,17 @@ impl PostgresStore {
                         .begin()
                         .await
                         .map_err(|e| to_store_err("size_gc begin tx", e))?;
+                    let pg_ra_rt = self.row_attest_runtime();
+                    let ra_ids = [id.clone()];
+                    let ra_snap = if pg_ra_rt.is_some() {
+                        Self::mark_tx_row_attest_armed(&mut tx).await?;
+                        Some(
+                            row_attest_pg_helpers::PgMemoryReapSnapshot::capture(&mut tx, &ra_ids)
+                                .await?,
+                        )
+                    } else {
+                        None
+                    };
 
                     // #7241 - the audit anchor is emitted only after the COMMIT below.
                     let mut anchor = ai_memory_security::governance::audit::PendingAuditAnchor::none();
@@ -617,6 +758,10 @@ impl PostgresStore {
                         .await
                         .map_err(|e| to_store_err("size_gc delete victim", e))?;
 
+                    if let (Some(rt), Some(snap)) = (pg_ra_rt.as_ref(), ra_snap) {
+                        snap.attest_after(rt, &mut tx, &ra_ids).await?;
+                    }
+
                     // #1783 — remove the evicted victim's AGE projection in this tx.
                     if matches!(self.kg_backend, KgBackend::Age) {
                         unproject_memory_from_age_for(
@@ -646,9 +791,50 @@ impl PostgresStore {
 
         // #2503 — best-effort HEAL of namespace_meta dangling references, same
         // shape as run_gc's trailing sweep (sever, never delete).
-        let _ = sqlx::query(SQL_HEAL_DANGLING_NAMESPACE_META)
-            .execute(&self.pool)
+        if let Some(rt) = self.row_attest_runtime() {
+            let _: StoreResult<()> = async {
+                let mut tx = self
+                    .pool
+                    .begin()
+                    .await
+                    .map_err(|e| to_store_err("gc heal namespace_meta begin", e))?;
+                Self::mark_tx_row_attest_armed(&mut tx).await?;
+                let before = row_attest_pg_helpers::read_pg_all_rows_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_NAMESPACE_META,
+                )
+                .await?;
+                let n = sqlx::query(SQL_HEAL_DANGLING_NAMESPACE_META)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| to_store_err("gc heal namespace_meta", e))?
+                    .rows_affected();
+                if n > 0 {
+                    let after = row_attest_pg_helpers::read_pg_all_rows_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_NAMESPACE_META,
+                    )
+                    .await?;
+                    row_attest_pg_helpers::attest_pg_diff_in_tx(
+                        &rt,
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_NAMESPACE_META,
+                        before,
+                        after,
+                    )
+                    .await?;
+                }
+                tx.commit()
+                    .await
+                    .map_err(|e| to_store_err("gc heal namespace_meta commit", e))?;
+                Ok(())
+            }
             .await;
+        } else {
+            let _ = sqlx::query(SQL_HEAL_DANGLING_NAMESPACE_META)
+                .execute(&self.pool)
+                .await;
+        }
 
         Ok(evicted)
     }

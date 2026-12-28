@@ -1170,6 +1170,55 @@ impl ai_memory_sal::MemoryStoreCoordination for PostgresStore {
         let last_dt = chrono::DateTime::parse_from_rfc3339(last_failed_at)
             .map(|dt| dt.with_timezone(&chrono::Utc))
             .unwrap_or_else(|_| chrono::Utc::now());
+        if let Some(rt) = self.row_attest_runtime() {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("record_subscription_dlq begin", e))?;
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let inserted_id: Option<i64> = sqlx::query_scalar(
+                "INSERT INTO subscription_dlq \
+                    (subscription_id, correlation_id, event_type, payload, \
+                     retry_count, last_error, first_failed_at, last_failed_at) \
+                 SELECT $1, $2, $3, $4, $5, $6, $7, $8 \
+                  WHERE (SELECT COUNT(*) FROM subscription_dlq WHERE subscription_id = $1) < $9 \
+                 RETURNING id",
+            )
+            .bind(subscription_id)
+            .bind(correlation_id)
+            .bind(event_type)
+            .bind(&payload_val)
+            .bind(retry_count)
+            .bind(last_error)
+            .bind(first_dt)
+            .bind(last_dt)
+            .bind(DLQ_CAP)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("record_subscription_dlq", e))?;
+            if let Some(id) = inserted_id
+                && let Some(new_row) = row_attest_pg_helpers::read_pg_row_by_int_pk_in_tx(
+                    &mut tx,
+                    row_attest_pg_helpers::TABLE_SUBSCRIPTION_DLQ,
+                    id,
+                )
+                .await?
+            {
+                Self::attest_pg_row_upsert_in_tx(
+                    &rt,
+                    &mut tx,
+                    row_attest_pg_helpers::TABLE_SUBSCRIPTION_DLQ,
+                    None,
+                    &new_row,
+                )
+                .await?;
+            }
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("record_subscription_dlq commit", e))?;
+            return Ok(inserted_id.is_some());
+        }
         let inserted = sqlx::query(
             "INSERT INTO subscription_dlq \
                 (subscription_id, correlation_id, event_type, payload, \
@@ -1584,7 +1633,8 @@ impl ai_memory_sal::MemoryStoreArchivePortability for PostgresStore {
         entries: &[ai_memory_sal::sal_portability_dto::AtomColumnsDto],
     ) -> StoreResult<ai_memory_sal::sal_portability_dto::AtomColumnsApplied> {
         ai_memory_sal::require_atom_columns_admin(ctx, "apply_atom_columns")?;
-        crate::postgres_atom_columns::apply(&self.pool, entries).await
+        let ra_rt = self.row_attest_runtime();
+        crate::postgres_atom_columns::apply(&self.pool, entries, ra_rt.as_ref()).await
     }
 
     async fn import_rows(
@@ -2052,7 +2102,9 @@ impl ai_memory_sal::MemoryStoreCognition for PostgresStore {
         namespace: &str,
         content: &str,
     ) -> StoreResult<ai_memory_sal::sal_transcript::Transcript> {
-        crate::postgres_parity::store_transcript(&self.pool, namespace, content).await
+        let ra_rt = self.row_attest_runtime();
+        crate::postgres_parity::store_transcript(&self.pool, namespace, content, ra_rt.as_ref())
+            .await
     }
 
     async fn link_memory_transcript(

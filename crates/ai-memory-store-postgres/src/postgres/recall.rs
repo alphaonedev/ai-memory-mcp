@@ -140,6 +140,62 @@ impl PostgresStore {
         // wrong. `rank` is also a reserved-ish window-function name, so the
         // UNNEST alias calls it `rnk` and the INSERT column list names the
         // real column — no bare ambiguous `rank` in a table alias.
+        if let Some(rt) = self.row_attest_runtime() {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("insert recall_observation begin", e))?;
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let before = row_attest_pg_helpers::read_pg_rows_by_col_eq_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_RECALL_OBSERVATIONS,
+                "recall_id",
+                recall_id,
+            )
+            .await?;
+            let written = sqlx::query(
+                "INSERT INTO recall_observations
+                    (recall_id, memory_id, retriever, rank, score, agent_id, namespace, folded)
+                 SELECT $1, u.memory_id, u.retriever, u.rnk, u.score, $6, $7, $8
+                   FROM UNNEST($2::text[], $3::text[], $4::bigint[], $5::float8[])
+                        AS u(memory_id, retriever, rnk, score)
+                 ON CONFLICT (recall_id, memory_id) DO NOTHING",
+            )
+            .bind(recall_id)
+            .bind(&memory_ids)
+            .bind(&retrievers)
+            .bind(&ranks)
+            .bind(&scores)
+            .bind(agent_id)
+            .bind(namespace)
+            .bind(folded)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("insert recall_observation", e))?
+            .rows_affected();
+            if written > 0 {
+                let after = row_attest_pg_helpers::read_pg_rows_by_col_eq_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_RECALL_OBSERVATIONS,
+                    "recall_id",
+                    recall_id,
+                )
+                .await?;
+                row_attest_pg_helpers::attest_pg_diff_in_tx(
+                    &rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_RECALL_OBSERVATIONS,
+                    before,
+                    after,
+                )
+                .await?;
+            }
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("insert recall_observation commit", e))?;
+            return Ok(usize::try_from(written).unwrap_or(0));
+        }
         let written = sqlx::query(
             "INSERT INTO recall_observations
                 (recall_id, memory_id, retriever, rank, score, agent_id, namespace, folded)
@@ -194,22 +250,85 @@ impl PostgresStore {
         chunk_limit: i64,
     ) -> StoreResult<usize> {
         let limit = chunk_limit.max(1);
+        let pg_ra_rt = self.row_attest_runtime();
         let mut folded: u64 = 0;
         loop {
-            let deleted = sqlx::query(
-                "DELETE FROM recall_observations \
-                 WHERE ctid IN ( \
-                     SELECT ctid FROM recall_observations \
-                     WHERE observed_at < $1 AND folded \
-                     LIMIT $2 \
-                 )",
-            )
-            .bind(cutoff)
-            .bind(limit)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| to_store_err("recall_observation_gc (folded)", e))?
-            .rows_affected();
+            let deleted = if let Some(ref rt) = pg_ra_rt {
+                let mut tx = self
+                    .pool
+                    .begin()
+                    .await
+                    .map_err(|e| to_store_err("recall_observation_gc (folded) begin", e))?;
+                Self::mark_tx_row_attest_armed(&mut tx).await?;
+                let keys: Vec<(String, String)> = sqlx::query_as(
+                    "SELECT recall_id, memory_id FROM recall_observations \
+                     WHERE observed_at < $1 AND folded LIMIT $2 FOR UPDATE",
+                )
+                .bind(cutoff)
+                .bind(limit)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("recall_observation_gc (folded) select", e))?;
+                if keys.is_empty() {
+                    tx.commit()
+                        .await
+                        .map_err(|e| to_store_err("recall_observation_gc (folded) commit", e))?;
+                    0
+                } else {
+                    let mut before = Vec::with_capacity(keys.len());
+                    for (rid, mid) in &keys {
+                        if let Some(row) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                            &mut tx,
+                            ai_memory_sal::row_attest::TABLE_RECALL_OBSERVATIONS,
+                            &[rid.as_str(), mid.as_str()],
+                        )
+                        .await?
+                        {
+                            before.push(row);
+                        }
+                    }
+                    let rids: Vec<&str> = keys.iter().map(|(r, _)| r.as_str()).collect();
+                    let mids: Vec<&str> = keys.iter().map(|(_, m)| m.as_str()).collect();
+                    let n = sqlx::query(
+                        "DELETE FROM recall_observations ro \
+                         USING UNNEST($1::text[], $2::text[]) AS k(recall_id, memory_id) \
+                         WHERE ro.recall_id = k.recall_id AND ro.memory_id = k.memory_id",
+                    )
+                    .bind(&rids)
+                    .bind(&mids)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| to_store_err("recall_observation_gc (folded)", e))?
+                    .rows_affected();
+                    row_attest_pg_helpers::attest_pg_diff_in_tx(
+                        rt,
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_RECALL_OBSERVATIONS,
+                        before,
+                        Vec::new(),
+                    )
+                    .await?;
+                    tx.commit()
+                        .await
+                        .map_err(|e| to_store_err("recall_observation_gc (folded) commit", e))?;
+                    n
+                }
+            } else {
+                sqlx::query(
+                    "DELETE FROM recall_observations \
+                     WHERE ctid IN ( \
+                         SELECT ctid FROM recall_observations \
+                         WHERE observed_at < $1 AND folded \
+                         LIMIT $2 \
+                     )",
+                )
+                .bind(cutoff)
+                .bind(limit)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| to_store_err("recall_observation_gc (folded)", e))?
+                .rows_affected()
+            };
             if deleted == 0 {
                 break;
             }
@@ -229,23 +348,92 @@ impl PostgresStore {
         };
         let mut unfolded: u64 = 0;
         loop {
-            let deleted = match sqlx::query(
-                "DELETE FROM recall_observations \
-                 WHERE ctid IN ( \
-                     SELECT ctid FROM recall_observations \
-                     WHERE observed_at < $1 AND NOT folded \
-                     LIMIT $2 \
-                 )",
-            )
-            .bind(cutoff)
-            .bind(limit)
-            .execute(&self.pool)
-            .await
-            {
-                Ok(res) => res.rows_affected(),
-                Err(e) => {
-                    warn_unfolded(unfolded);
-                    return Err(to_store_err("recall_observation_gc (unfolded valve)", e));
+            let deleted = if let Some(ref rt) = pg_ra_rt {
+                let res: StoreResult<u64> = async {
+                    let mut tx = self.pool.begin().await.map_err(|e| {
+                        to_store_err("recall_observation_gc (unfolded valve) begin", e)
+                    })?;
+                    Self::mark_tx_row_attest_armed(&mut tx).await?;
+                    let keys: Vec<(String, String)> = sqlx::query_as(
+                        "SELECT recall_id, memory_id FROM recall_observations \
+                         WHERE observed_at < $1 AND NOT folded LIMIT $2 FOR UPDATE",
+                    )
+                    .bind(cutoff)
+                    .bind(limit)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(|e| to_store_err("recall_observation_gc (unfolded) select", e))?;
+                    if keys.is_empty() {
+                        tx.commit().await.map_err(|e| {
+                            to_store_err("recall_observation_gc (unfolded) commit", e)
+                        })?;
+                        return Ok(0);
+                    }
+                    let mut before = Vec::with_capacity(keys.len());
+                    for (rid, mid) in &keys {
+                        if let Some(row) = row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                            &mut tx,
+                            ai_memory_sal::row_attest::TABLE_RECALL_OBSERVATIONS,
+                            &[rid.as_str(), mid.as_str()],
+                        )
+                        .await?
+                        {
+                            before.push(row);
+                        }
+                    }
+                    let rids: Vec<&str> = keys.iter().map(|(r, _)| r.as_str()).collect();
+                    let mids: Vec<&str> = keys.iter().map(|(_, m)| m.as_str()).collect();
+                    let n = sqlx::query(
+                        "DELETE FROM recall_observations ro \
+                         USING UNNEST($1::text[], $2::text[]) AS k(recall_id, memory_id) \
+                         WHERE ro.recall_id = k.recall_id AND ro.memory_id = k.memory_id",
+                    )
+                    .bind(&rids)
+                    .bind(&mids)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| to_store_err("recall_observation_gc (unfolded valve)", e))?
+                    .rows_affected();
+                    row_attest_pg_helpers::attest_pg_diff_in_tx(
+                        rt,
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_RECALL_OBSERVATIONS,
+                        before,
+                        Vec::new(),
+                    )
+                    .await?;
+                    tx.commit()
+                        .await
+                        .map_err(|e| to_store_err("recall_observation_gc (unfolded) commit", e))?;
+                    Ok(n)
+                }
+                .await;
+                match res {
+                    Ok(n) => n,
+                    Err(e) => {
+                        warn_unfolded(unfolded);
+                        return Err(e);
+                    }
+                }
+            } else {
+                match sqlx::query(
+                    "DELETE FROM recall_observations \
+                     WHERE ctid IN ( \
+                         SELECT ctid FROM recall_observations \
+                         WHERE observed_at < $1 AND NOT folded \
+                         LIMIT $2 \
+                     )",
+                )
+                .bind(cutoff)
+                .bind(limit)
+                .execute(&self.pool)
+                .await
+                {
+                    Ok(res) => res.rows_affected(),
+                    Err(e) => {
+                        warn_unfolded(unfolded);
+                        return Err(to_store_err("recall_observation_gc (unfolded valve)", e));
+                    }
                 }
             };
             if deleted == 0 {
@@ -295,8 +483,121 @@ impl PostgresStore {
         // The common case (no overrides) keeps the original simple
         // single-half-life UPDATE. QueryBuilder makes the dynamic
         // CASE injection-safe (every namespace + half-life is a bind).
-        let result =
-            if let Some(overrides) = ai_memory_sal::sal_signals::namespace_half_life_overrides() {
+        const CTX_CONFIDENCE_DECAY_UPDATE: &str = "confidence decay update";
+        let pg_ra_rt = self.row_attest_runtime();
+        let result: StoreResult<()> = if let Some(ref rt) = pg_ra_rt {
+            async {
+                let mut tx = self
+                    .pool
+                    .begin()
+                    .await
+                    .map_err(|e| to_store_err("confidence decay begin", e))?;
+                Self::mark_tx_row_attest_armed(&mut tx).await?;
+                let before = row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORIES,
+                    "id",
+                    ids,
+                )
+                .await?;
+                let affected = if let Some(overrides) =
+                    ai_memory_sal::sal_signals::namespace_half_life_overrides()
+                {
+                    let mut qb = sqlx::QueryBuilder::new(
+                        "UPDATE memories SET confidence = LEAST(GREATEST(confidence * POWER(2.0, -(\
+                     GREATEST(EXTRACT(EPOCH FROM (NOW() - COALESCE(confidence_decayed_at::timestamptz, \
+                     created_at))), 0.0) / ",
+                    );
+                    qb.push_bind(secs_per_day);
+                    qb.push(") / (CASE namespace");
+                    for (ns, hl) in overrides {
+                        qb.push(" WHEN ");
+                        qb.push_bind(ns.clone());
+                        qb.push(" THEN ");
+                        qb.push_bind(*hl);
+                    }
+                    qb.push(" ELSE ");
+                    qb.push_bind(ai_memory_core::models::vocab::DEFAULT_HALF_LIFE_DAYS);
+                    qb.push(" END))), 0.0), 1.0), confidence_source = ");
+                    qb.push_bind(source);
+                    qb.push(", confidence_decayed_at = ");
+                    qb.push_bind(now_stamp.clone());
+                    qb.push(" WHERE id = ANY(");
+                    qb.push_bind(ids);
+                    qb.push(") AND COALESCE(tier, '') <> ");
+                    qb.push_bind(exempt_tier);
+                    qb.push(" AND COALESCE(memory_kind, '') NOT IN (");
+                    qb.push_bind(exempt_kind_persona);
+                    qb.push(", ");
+                    qb.push_bind(exempt_kind_reflection);
+                    qb.push(") AND COALESCE(metadata->");
+                    qb.push_bind(corroboration_key);
+                    qb.push("->>'status', '') <> ");
+                    qb.push_bind(established_status);
+                    qb.build()
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(|e| to_store_err(CTX_CONFIDENCE_DECAY_UPDATE, e))?
+                        .rows_affected()
+                } else {
+                    sqlx::query(
+                        "UPDATE memories SET
+                        confidence = LEAST(GREATEST(
+                            confidence * POWER(2.0, -(
+                                GREATEST(EXTRACT(EPOCH FROM
+                                    (NOW() - COALESCE(confidence_decayed_at::timestamptz,
+                                                      created_at))), 0.0)
+                                / $2) / $3),
+                            0.0), 1.0),
+                        confidence_source = $4,
+                        confidence_decayed_at = $5
+                     WHERE id = ANY($1)
+                       AND COALESCE(tier, '') <> $6
+                       AND COALESCE(memory_kind, '') NOT IN ($7, $8)
+                       AND COALESCE(metadata->$9->>'status', '') <> $10",
+                    )
+                    .bind(ids)
+                    .bind(secs_per_day)
+                    .bind(ai_memory_core::models::vocab::DEFAULT_HALF_LIFE_DAYS)
+                    .bind(source)
+                    .bind(now_stamp)
+                    .bind(exempt_tier)
+                    .bind(exempt_kind_persona)
+                    .bind(exempt_kind_reflection)
+                    .bind(corroboration_key)
+                    .bind(established_status)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| to_store_err(CTX_CONFIDENCE_DECAY_UPDATE, e))?
+                    .rows_affected()
+                };
+                if affected > 0 {
+                    let after = row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORIES,
+                        "id",
+                        ids,
+                    )
+                    .await?;
+                    row_attest_pg_helpers::attest_pg_diff_in_tx(
+                        rt,
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORIES,
+                        before,
+                        after,
+                    )
+                    .await?;
+                }
+                tx.commit()
+                    .await
+                    .map_err(|e| to_store_err("confidence decay commit", e))?;
+                Ok(())
+            }
+            .await
+        } else {
+            let res = if let Some(overrides) =
+                ai_memory_sal::sal_signals::namespace_half_life_overrides()
+            {
                 let mut qb = sqlx::QueryBuilder::new(
                     "UPDATE memories SET confidence = LEAST(GREATEST(confidence * POWER(2.0, -(\
                  GREATEST(EXTRACT(EPOCH FROM (NOW() - COALESCE(confidence_decayed_at::timestamptz, \
@@ -359,6 +660,9 @@ impl PostgresStore {
                 .execute(&self.pool)
                 .await
             };
+            res.map(|_| ())
+                .map_err(|e| to_store_err(CTX_CONFIDENCE_DECAY_UPDATE, e))
+        };
         if let Err(e) = result {
             tracing::warn!(
                 target: TRACE_TARGET,
@@ -734,24 +1038,79 @@ impl PostgresStore {
         // SQL standard (RHS of SET evaluates against the OLD row),
         // so the `access_count + 1` / `LEAST(...)` arithmetic
         // mirrors what the original ordered sequence saw.
-        sqlx::query(
-            "UPDATE memories SET
-                access_count = LEAST(LEAST(access_count, 1000000) + 1, 1000000),
-                last_accessed_at = NOW(),
-                expires_at = CASE
-                    WHEN tier = 'long' THEN expires_at
-                    WHEN tier = 'short' AND expires_at IS NOT NULL
-                        THEN GREATEST(expires_at, NOW() + INTERVAL '1 hour')
-                    WHEN tier = 'mid' AND expires_at IS NOT NULL
-                        THEN GREATEST(expires_at, NOW() + INTERVAL '1 day')
-                    ELSE expires_at
-                END
-             WHERE id = ANY($1)",
-        )
-        .bind(ids)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| to_store_err("touch_after_recall", e))?;
+        if let Some(rt) = self.row_attest_runtime() {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| to_store_err("touch_after_recall begin", e))?;
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let before = row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                "id",
+                ids,
+            )
+            .await?;
+            let affected = sqlx::query(
+                "UPDATE memories SET
+                    access_count = LEAST(LEAST(access_count, 1000000) + 1, 1000000),
+                    last_accessed_at = NOW(),
+                    expires_at = CASE
+                        WHEN tier = 'long' THEN expires_at
+                        WHEN tier = 'short' AND expires_at IS NOT NULL
+                            THEN GREATEST(expires_at, NOW() + INTERVAL '1 hour')
+                        WHEN tier = 'mid' AND expires_at IS NOT NULL
+                            THEN GREATEST(expires_at, NOW() + INTERVAL '1 day')
+                        ELSE expires_at
+                    END
+                 WHERE id = ANY($1)",
+            )
+            .bind(ids)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("touch_after_recall", e))?
+            .rows_affected();
+            if affected > 0 {
+                let after = row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORIES,
+                    "id",
+                    ids,
+                )
+                .await?;
+                row_attest_pg_helpers::attest_pg_diff_in_tx(
+                    &rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_MEMORIES,
+                    before,
+                    after,
+                )
+                .await?;
+            }
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("touch_after_recall commit", e))?;
+        } else {
+            sqlx::query(
+                "UPDATE memories SET
+                    access_count = LEAST(LEAST(access_count, 1000000) + 1, 1000000),
+                    last_accessed_at = NOW(),
+                    expires_at = CASE
+                        WHEN tier = 'long' THEN expires_at
+                        WHEN tier = 'short' AND expires_at IS NOT NULL
+                            THEN GREATEST(expires_at, NOW() + INTERVAL '1 hour')
+                        WHEN tier = 'mid' AND expires_at IS NOT NULL
+                            THEN GREATEST(expires_at, NOW() + INTERVAL '1 day')
+                        ELSE expires_at
+                    END
+                 WHERE id = ANY($1)",
+            )
+            .bind(ids)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| to_store_err("touch_after_recall", e))?;
+        }
 
         // #1572 (M1 residual) — postgres parity for the sqlite
         // recall-path confidence-decay touch. #1869 hoisted the block
@@ -890,8 +1249,22 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin mark_recall_consumed tx", e))?;
+        let pg_ra_rt = self.row_attest_runtime();
+        if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+        }
         let mut flipped: usize = 0;
         for mid in cited_memory_ids {
+            let ra_old_obs = if pg_ra_rt.is_some() {
+                row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_RECALL_OBSERVATIONS,
+                    &[recall_id, mid.as_str()],
+                )
+                .await?
+            } else {
+                None
+            };
             let n = sqlx::query(
                 "UPDATE recall_observations
                     SET consumed = TRUE, consumed_at = $1, consumed_by_memory_id = $2
@@ -907,6 +1280,18 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("mark recall_observation consumed", e))?
             .rows_affected();
+            if n > 0
+                && let Some(ref rt) = pg_ra_rt
+            {
+                row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_RECALL_OBSERVATIONS,
+                    ra_old_obs,
+                    &[recall_id, mid.as_str()],
+                )
+                .await?;
+            }
             flipped += usize::try_from(n).unwrap_or(0);
         }
         tx.commit()
@@ -954,12 +1339,96 @@ impl PostgresStore {
             // verb applying metadata-only access bookkeeping (the same
             // sanction class as the legacy touch); it never rewrites
             // memory content.
-            let folded_ids: Vec<String> =
+            const CTX_FOLD_RECALL_ACCESSES: &str = "fold_recall_accesses";
+            let folded_ids: Vec<String> = if let Some(rt) = self.row_attest_runtime() {
+                let mut tx = self
+                    .pool
+                    .begin()
+                    .await
+                    .map_err(|e| to_store_err("fold_recall_accesses begin", e))?;
+                Self::mark_tx_row_attest_armed(&mut tx).await?;
+                let batch_ids: Vec<String> = sqlx::query_scalar(
+                    "SELECT memory_id FROM recall_observations \
+                     WHERE NOT folded GROUP BY memory_id ORDER BY memory_id LIMIT $1",
+                )
+                .bind(chunk_limit)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("fold_recall_accesses batch ids", e))?;
+                if batch_ids.is_empty() {
+                    tx.commit()
+                        .await
+                        .map_err(|e| to_store_err("fold_recall_accesses empty commit", e))?;
+                    Vec::new()
+                } else {
+                    let before_obs = row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_RECALL_OBSERVATIONS,
+                        "memory_id",
+                        &batch_ids,
+                    )
+                    .await?;
+                    let before_mem = row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORIES,
+                        "id",
+                        &batch_ids,
+                    )
+                    .await?;
+                    let ids: Vec<String> =
+                        sqlx::query_scalar(fold_accesses::FOLD_RECALL_ACCESSES_PG_SQL)
+                            .bind(chunk_limit)
+                            .fetch_all(&mut *tx)
+                            .await
+                            .map_err(|e| to_store_err(CTX_FOLD_RECALL_ACCESSES, e))?;
+                    let mut all_ids = batch_ids;
+                    for id in &ids {
+                        if !all_ids.contains(id) {
+                            all_ids.push(id.clone());
+                        }
+                    }
+                    let after_obs = row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_RECALL_OBSERVATIONS,
+                        "memory_id",
+                        &all_ids,
+                    )
+                    .await?;
+                    row_attest_pg_helpers::attest_pg_diff_in_tx(
+                        &rt,
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_RECALL_OBSERVATIONS,
+                        before_obs,
+                        after_obs,
+                    )
+                    .await?;
+                    let after_mem = row_attest_pg_helpers::read_pg_rows_by_col_in_text_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORIES,
+                        "id",
+                        &all_ids,
+                    )
+                    .await?;
+                    row_attest_pg_helpers::attest_pg_diff_in_tx(
+                        &rt,
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORIES,
+                        before_mem,
+                        after_mem,
+                    )
+                    .await?;
+                    tx.commit()
+                        .await
+                        .map_err(|e| to_store_err("fold_recall_accesses commit", e))?;
+                    ids
+                }
+            } else {
                 sqlx::query_scalar(fold_accesses::FOLD_RECALL_ACCESSES_PG_SQL)
                     .bind(chunk_limit)
                     .fetch_all(&self.pool)
                     .await
-                    .map_err(|e| to_store_err("fold_recall_accesses", e))?;
+                    .map_err(|e| to_store_err(CTX_FOLD_RECALL_ACCESSES, e))?
+            };
 
             if folded_ids.is_empty() {
                 // Unfolded rows existed at the probe but a concurrent

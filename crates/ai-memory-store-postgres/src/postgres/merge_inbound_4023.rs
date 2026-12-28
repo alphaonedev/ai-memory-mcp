@@ -326,6 +326,29 @@ impl PostgresStore {
         // the merge actually replaced `existing.content`, so no-op replays and
         // losing pushes never overwrite recoverable pre-merge history.
         let content_changed = merged.content != existing.content;
+        let pg_ra_rt = self.row_attest_runtime();
+        let (ra_old_mem, ra_old_arch) = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let old_m = super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                &[&merged.id],
+            )
+            .await?;
+            let old_a = if content_changed {
+                super::row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+                    &[&merged.id],
+                )
+                .await?
+            } else {
+                None
+            };
+            (old_m, old_a)
+        } else {
+            (None, None)
+        };
         if content_changed {
             sqlx::query(SQL_DELETE_ARCHIVED_MEMORY_BY_ID)
                 .bind(&merged.id)
@@ -408,6 +431,26 @@ impl PostgresStore {
             )
             .await
             .map_err(|e| to_store_err(CTX_APPEND_SUPERSEDE_LEAF, e))?;
+        }
+        if let Some(ref rt) = pg_ra_rt {
+            if content_changed {
+                super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+                    ra_old_arch,
+                    &[&merged.id],
+                )
+                .await?;
+            }
+            super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                ra_old_mem,
+                &[&merged.id],
+            )
+            .await?;
         }
         tx.commit()
             .await

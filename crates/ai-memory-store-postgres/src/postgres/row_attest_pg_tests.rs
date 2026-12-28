@@ -581,3 +581,386 @@ fn pg_seal_advance_locks_checks_chain_and_refuses_symlink_10830() {
     // Restore 0700 so TempDir cleanup is tidy.
     let _ = std::fs::set_permissions(anchor_dir.path(), std::fs::Permissions::from_mode(0o700));
 }
+
+/// #10830 (`S3-P0-4`) — live PostgreSQL full-surface regression test proving:
+/// 1. Zero-row `UPDATE`/`DELETE` statements on armed tables do NOT false-fire
+///    the `FOR EACH ROW` trigger (including `revoke_agent_api_key` on an agent
+///    with 0 keys, 0-row `UPDATE archived_memories`, 0-row `DELETE FROM leases`).
+/// 2. Production writes across ALL remaining attested PostgreSQL tables
+///    (`agent_api_keys`, `memories`, `recall_observations`, `actions`,
+///    `action_edges`, `leases`, `offloaded_blobs`, `entity_aliases`,
+///    `agent_quotas`, `pending_actions`, `subscription_dlq`, `namespace_meta`,
+///    `memory_transcripts`, `memory_transcript_links`, `archived_memories`,
+///    `forget_tombstones`) all succeed on an armed store AND verify
+///    `Outcome::Clean`.
+/// 3. Raw unattested SQL `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` on armed
+///    tables ALL still fail closed with `row attestation refused`.
+#[tokio::test]
+async fn pg_row_attestations_all_tables_and_zero_row_guard_10830() {
+    use ai_memory_core::models::{Action, ActionState, EdgeType};
+    use ai_memory_sal::{
+        GovernedAction, MemoryStoreCognition, MemoryStoreCoordination, MemoryStoreGovernance,
+        MemoryStoreIdentity, MemoryStoreIntrospectionKg, MemoryStoreOffload, OffloadPutRequest,
+    };
+
+    let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+        return;
+    };
+    let schema = format!("ra10830_full_{}", uuid::Uuid::new_v4().simple());
+    let admin_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(dsn::floored_connect_options(&url).expect("parse admin url"))
+        .await
+        .expect("admin rw pool");
+    sqlx::query(&format!("CREATE SCHEMA \"{schema}\""))
+        .execute(&admin_pool)
+        .await
+        .expect("create isolated schema");
+    let sep = if url.contains('?') { "&" } else { "?" };
+    let scoped_url = format!("{url}{sep}options=-c%20search_path%3D{schema}%2Cpublic");
+    let store = PostgresStore::connect(&scoped_url)
+        .await
+        .expect("connect scoped schema");
+
+    let scratch_base = std::env::var_os("TMPDIR").map_or_else(
+        || {
+            let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.local-runs/ra-pg-10830");
+            let _ = std::fs::create_dir_all(&p);
+            p
+        },
+        std::path::PathBuf::from,
+    );
+    let key_dir = tempfile::Builder::new()
+        .prefix("pg-ra-full-keys-")
+        .tempdir_in(&scratch_base)
+        .expect("key dir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(key_dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod 0700");
+    }
+    let signing = SigningKey::from_bytes(&[99_u8; 32]);
+    let agent_id = "ai:pg-attester-full-10830";
+    std::fs::write(
+        key_dir.path().join(format!("{agent_id}.pub")),
+        signing.verifying_key().to_bytes(),
+    )
+    .expect("write pubkey");
+    let anchor_load = TrustAnchor::load_dir(key_dir.path());
+    let AnchorLoad::Anchored(ref anchor) = anchor_load else {
+        panic!("expected anchored test key dir: {anchor_load:?}");
+    };
+
+    store
+        .arm_row_attestations(agent_id, &signing, anchor)
+        .await
+        .expect("arm PG row attestations");
+
+    let ctx = CallerContext::for_admin(agent_id);
+    let now_dt = Utc::now();
+    let now = now_dt.to_rfc3339();
+    let now_ts = now_dt.timestamp();
+
+    // 1. Zero-row UPDATE / DELETE on armed tables MUST NOT false-fire!
+    let zero_upd =
+        sqlx::query("UPDATE archived_memories SET archive_reason = 'noop' WHERE id = 'missing-id'")
+            .execute(store.pool())
+            .await
+            .expect("0-row UPDATE on armed table must not false-fire");
+    assert_eq!(zero_upd.rows_affected(), 0);
+    let zero_del = sqlx::query("DELETE FROM leases WHERE expires_at <= 0")
+        .execute(store.pool())
+        .await
+        .expect("0-row DELETE on armed table must not false-fire");
+    assert_eq!(zero_del.rows_affected(), 0);
+    let zero_revoke = store
+        .revoke_agent_api_key(&ctx, "ai:no-such-key-holder")
+        .await
+        .expect("revoke_agent_api_key with 0 keys must succeed on armed store");
+    assert_eq!(zero_revoke, 0);
+
+    // 2. Exercise production writes across all remaining attested PG tables.
+    let tok_hash = "a".repeat(64);
+    let bound = store
+        .bind_agent_api_key(&ctx, agent_id, &tok_hash)
+        .await
+        .expect("armed bind_agent_api_key");
+    assert_eq!(bound, ai_memory_sal::sal_types::BindApiKeyOutcome::Bound);
+    let revoked = store
+        .revoke_agent_api_key(&ctx, agent_id)
+        .await
+        .expect("armed revoke_agent_api_key");
+    assert_eq!(revoked, 1);
+
+    // Store two memories (one for standard binding + recall/transcript, one for forget).
+    let mut m_std = Memory::default();
+    m_std.id = "pg-ra-full-std".to_string();
+    m_std.namespace = "ns-pg-full".to_string();
+    m_std.title = "pg-ra-full-standard".to_string();
+    m_std.content = "standard policy memory".to_string();
+    m_std.created_at = now.clone();
+    m_std.updated_at = now.clone();
+    store.store(&ctx, &m_std).await.expect("store m_std");
+
+    let mut m_forget = Memory::default();
+    m_forget.id = "pg-ra-full-forget".to_string();
+    m_forget.namespace = "ns-pg-forget".to_string();
+    m_forget.title = "pg-ra-full-forget-title".to_string();
+    m_forget.content = "forgettable memory body".to_string();
+    m_forget.created_at = now.clone();
+    m_forget.updated_at = now.clone();
+    store.store(&ctx, &m_forget).await.expect("store m_forget");
+
+    // Recall observations + fold.
+    let rec_n = store
+        .record_recall_observation(
+            "rec-full-1",
+            &[(m_std.id.clone(), "fts".to_string(), 1, 0.95)],
+            Some(agent_id),
+            Some("ns-pg-full"),
+        )
+        .await
+        .expect("armed record_recall_observation");
+    assert_eq!(rec_n, 1);
+    let _ = store
+        .fold_recall_accesses()
+        .await
+        .expect("armed fold_recall_accesses");
+
+    // Actions + edges + leases (acquire, renew, release).
+    let act1 = Action {
+        id: "act-full-1".to_string(),
+        namespace: "ns-pg-full".to_string(),
+        kind: "task".to_string(),
+        state: ActionState::Pending,
+        title: "action one".to_string(),
+        payload: serde_json::json!({"step": 1}),
+        priority: 5,
+        agent_id: Some(agent_id.to_string()),
+        claimed_by: None,
+        vector_clock: serde_json::json!({}),
+        metadata: serde_json::json!({}),
+        created_at: now_ts,
+        updated_at: now_ts,
+    };
+    let act2 = Action {
+        id: "act-full-2".to_string(),
+        title: "action two".to_string(),
+        ..act1.clone()
+    };
+    store
+        .action_create(&ctx, &act1)
+        .await
+        .expect("armed action_create 1");
+    store
+        .action_create(&ctx, &act2)
+        .await
+        .expect("armed action_create 2");
+    store
+        .action_add_edge(&ctx, &act2.id, &act1.id, EdgeType::Requires, now_ts)
+        .await
+        .expect("armed action_add_edge");
+    let _lease = store
+        .lease_acquire(&ctx, &act1.id, agent_id, now_ts, now_ts + 300)
+        .await
+        .expect("armed lease_acquire");
+    let _renewed = store
+        .lease_renew(&ctx, &act1.id, agent_id, now_ts + 10, now_ts + 600)
+        .await
+        .expect("armed lease_renew");
+    assert!(
+        store
+            .lease_release(&ctx, &act1.id, agent_id)
+            .await
+            .expect("armed lease_release")
+    );
+
+    // Offloaded blob.
+    let raw_blob = "offloaded payload body for armed PG verification";
+    let zstd_blob = zstd::stream::encode_all(raw_blob.as_bytes(), 3).expect("zstd encode");
+    let sha_blob = {
+        use sha2::{Digest as _, Sha256};
+        hex::encode(Sha256::digest(raw_blob.as_bytes()))
+    };
+    store
+        .offload_put(&OffloadPutRequest {
+            namespace: "ns-pg-full".to_string(),
+            content: raw_blob.to_string(),
+            agent_id: agent_id.to_string(),
+            ttl_seconds: Some(3600),
+            max_blob_bytes: 1024 * 1024,
+            signature_b64: String::new(),
+            stored_at: now_ts,
+            ref_id: "offload-full-1".to_string(),
+            content_sha256: sha_blob,
+            content_zstd: zstd_blob,
+            audit_payload: b"offload-full-1".to_vec(),
+        })
+        .await
+        .expect("armed offload_put");
+
+    // Entity alias registration.
+    let reg = store
+        .entity_register(
+            &ctx,
+            "Canonical Entity",
+            "ns-pg-full",
+            &["alias-one".to_string()],
+            &serde_json::json!({}),
+            None,
+        )
+        .await
+        .expect("armed entity_register");
+    assert!(!reg.aliases.is_empty());
+
+    // Agent quotas (ensure _global + per-ns rows).
+    let _ = store
+        .quota_status(agent_id)
+        .await
+        .expect("armed quota_status");
+    let _ = store
+        .quota_status_ns(agent_id, "ns-pg-quota")
+        .await
+        .expect("armed quota_status_ns");
+
+    // Pending action.
+    let pending_id = store
+        .queue_pending_action(
+            &ctx,
+            GovernedAction::Store,
+            "ns-pg-full",
+            Some(&m_std.id),
+            agent_id,
+            &serde_json::json!({"op": "store"}),
+        )
+        .await
+        .expect("armed queue_pending_action");
+    assert!(!pending_id.is_empty());
+
+    // Subscription DLQ.
+    let dlq_ok = store
+        .record_subscription_dlq(
+            &ctx,
+            "sub-full-1",
+            "corr-full-1",
+            "memory.stored",
+            "{\"ok\":true}",
+            1,
+            "timeout",
+            &now,
+            &now,
+        )
+        .await
+        .expect("armed record_subscription_dlq");
+    assert!(dlq_ok);
+
+    // Namespace standard binding.
+    store
+        .set_namespace_standard(&ctx, "ns-pg-full", &m_std.id, None)
+        .await
+        .expect("armed set_namespace_standard");
+
+    // Transcript + transcript link.
+    let transcript = store
+        .store_transcript("ns-pg-full", "full transcript text")
+        .await
+        .expect("armed store_transcript");
+    store
+        .link_memory_transcript(&m_std.id, &transcript.id, Some(0), Some(10))
+        .await
+        .expect("armed link_memory_transcript");
+
+    // Forget with archive=true (writes archived_memories + forget_tombstones + deletes memories).
+    let forgotten = store
+        .forget(&ctx, Some("ns-pg-forget"), None, None, true)
+        .await
+        .expect("armed forget");
+    assert_eq!(forgotten, 1);
+
+    // Full verification MUST return Outcome::Clean across ALL 23 PG tables!
+    let report = store
+        .verify_row_attestations(&anchor_load)
+        .await
+        .expect("verify armed full-surface PG store");
+    assert_eq!(
+        report.outcome(),
+        Outcome::Clean,
+        "expected Clean after full-surface PG writes, got defects: {:?}",
+        report.defects
+    );
+
+    // 3. Raw unattested SQL INSERT, UPDATE, DELETE, and TRUNCATE MUST ALL FAIL CLOSED!
+    let raw_ins = sqlx::query(
+        "INSERT INTO agent_api_keys (token_sha256, agent_id, bound_at) \
+         VALUES ('cafebabe', 'ai:rogue', '2026-12-27T00:00:00Z')",
+    )
+    .execute(store.pool())
+    .await
+    .expect_err("raw unattested INSERT must fail closed");
+    assert!(
+        raw_ins.to_string().contains("row attestation refused"),
+        "expected refusal on raw INSERT, got: {raw_ins}"
+    );
+
+    let raw_upd = sqlx::query("UPDATE memories SET title = 'tampered' WHERE id = $1")
+        .bind(&m_std.id)
+        .execute(store.pool())
+        .await
+        .expect_err("raw unattested UPDATE must fail closed");
+    assert!(
+        raw_upd.to_string().contains("row attestation refused"),
+        "expected refusal on raw UPDATE, got: {raw_upd}"
+    );
+
+    let raw_del = sqlx::query("DELETE FROM memories WHERE id = $1")
+        .bind(&m_std.id)
+        .execute(store.pool())
+        .await
+        .expect_err("raw unattested DELETE must fail closed");
+    assert!(
+        raw_del.to_string().contains("row attestation refused"),
+        "expected refusal on raw DELETE, got: {raw_del}"
+    );
+
+    let raw_trunc = sqlx::query("TRUNCATE memories CASCADE")
+        .execute(store.pool())
+        .await
+        .expect_err("raw unattested TRUNCATE must fail closed");
+    assert!(
+        raw_trunc.to_string().contains("row attestation refused"),
+        "expected refusal on raw TRUNCATE, got: {raw_trunc}"
+    );
+
+    // Even TRUNCATE on an empty armed table (0 rows) MUST fail closed!
+    let raw_trunc_empty = sqlx::query("TRUNCATE leases")
+        .execute(store.pool())
+        .await
+        .expect_err("raw TRUNCATE on empty armed table must fail closed");
+    assert!(
+        raw_trunc_empty
+            .to_string()
+            .contains("row attestation refused"),
+        "expected refusal on empty-table TRUNCATE, got: {raw_trunc_empty}"
+    );
+
+    // Verify Clean is preserved after all refused tamper attempts.
+    let post_refusal = store
+        .verify_row_attestations(&anchor_load)
+        .await
+        .expect("verify after refused tamper attempts");
+    assert_eq!(
+        post_refusal.outcome(),
+        Outcome::Clean,
+        "{:?}",
+        post_refusal.defects
+    );
+
+    store.pool().close().await;
+    let _ = sqlx::query(&format!("DROP SCHEMA IF EXISTS \"{schema}\" CASCADE"))
+        .execute(&admin_pool)
+        .await;
+    admin_pool.close().await;
+}

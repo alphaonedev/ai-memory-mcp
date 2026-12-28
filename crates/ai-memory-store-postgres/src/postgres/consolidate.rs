@@ -519,6 +519,26 @@ impl PostgresStore {
         // BEFORE the upsert overwrites it in place so prior content remains
         // recoverable in `archived_memories` (`archive_reason = 'consolidate'`).
         // Route through the shared #9178 snapshot helper (`pg_replace_archive_snapshot_in_tx`).
+        let pg_ra_rt = self.row_attest_runtime();
+        let (ra_old_dest_mem, ra_old_dest_arch) = if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+            let old_m =
+                row_attest_pg::read_pg_memory_pre_image_in_tx(&mut tx, &new_id, title, namespace)
+                    .await?;
+            let old_a = if let Some((dest_id, _, _)) = colliding_dest.as_ref() {
+                row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+                    &[dest_id.as_str()],
+                )
+                .await?
+            } else {
+                None
+            };
+            (old_m, old_a)
+        } else {
+            (None, None)
+        };
         if let Some((dest_id, _, _)) = colliding_dest.as_ref() {
             pg_replace_archive_snapshot_in_tx(
                 &mut tx,
@@ -527,6 +547,16 @@ impl PostgresStore {
                 "consolidate pre-overwrite dest",
             )
             .await?;
+            if let Some(ref rt) = pg_ra_rt {
+                row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    rt,
+                    &mut tx,
+                    ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES,
+                    ra_old_dest_arch,
+                    &[dest_id.as_str()],
+                )
+                .await?;
+            }
         }
         let consolidate_seal = seal_content_for_upsert(&mut tx, &candidate).await?;
         let (consolidate_content, consolidate_envelope) =
@@ -644,6 +674,16 @@ impl PostgresStore {
         reconcile_envelope_owner(&mut tx, &inserted_id, &candidate.content, &consolidate_seal)
             .await?;
         let new_id = inserted_id;
+        if let Some(ref rt) = pg_ra_rt {
+            row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                ra_old_dest_mem,
+                &[&new_id],
+            )
+            .await?;
+        }
 
         // v1.0.0 #2948 — the destination in-place content overwrite is a COW
         // SUPERSEDE distinct from the per-source CONSOLIDATE leaves below. Emit
