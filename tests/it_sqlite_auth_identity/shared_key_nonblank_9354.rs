@@ -124,7 +124,7 @@ const SRC_DIR: &str = "src";
 /// `ApiKeyState::key` are the accessor, the presence checks and unit-test
 /// asserts; the others are unrelated structs that merely name a field `key`.
 /// Number of allowlisted reads (asserted against the scan in s1).
-const ALLOWED_KEY_FIELD_READS_COUNT: usize = 67;
+const ALLOWED_KEY_FIELD_READS_COUNT: usize = 68;
 const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUNT] = [
     (
         "crates/ai-memory-http/src/transport.rs",
