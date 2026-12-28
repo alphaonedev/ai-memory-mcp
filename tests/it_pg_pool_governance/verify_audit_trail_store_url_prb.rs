@@ -209,10 +209,16 @@ async fn store_url_pg_clean_chain_verifies_exit_0() {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
-    let store = PostgresStore::connect(&url).await.expect("connect pg");
+    let scratch = crate::pg_barrier::ScratchDb::create(&url, "prb_clean_10830")
+        .await
+        .expect("create scratch db");
+    let scratch_url = scratch.url();
+    let store = PostgresStore::connect(&scratch_url)
+        .await
+        .expect("connect pg");
 
     // Window floor: captured BEFORE seeding so verification scopes to the
-    // rows this test appends (robust vs the shared persistent chain).
+    // rows this test appends inside its isolated ScratchDb.
     let t0 = chrono::Utc::now().to_rfc3339();
     let agent = uid("ai:prb-clean");
     seed_chain(&store, &agent, 2).await;
@@ -220,11 +226,20 @@ async fn store_url_pg_clean_chain_verifies_exit_0() {
     let tmp = TempDir::new().unwrap();
     let db = tmp.path().join("prb-main.db");
     ai_memory(&db)
-        .args(["verify-audit-trail", "--store-url", &url, "--since", &t0])
+        .args([
+            "verify-audit-trail",
+            "--store-url",
+            &scratch_url,
+            "--since",
+            &t0,
+        ])
         .assert()
         .success()
         .stdout(predicate::str::contains("verify-audit-trail OK"))
         .stdout(predicate::str::contains("chain intact"));
+    store.pool().close().await;
+    drop(store);
+    drop(scratch);
 }
 
 // ───────────────────────────────────────────────────────────────────
@@ -238,7 +253,13 @@ async fn store_url_pg_gap_detected_exit_1() {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
-    let store = PostgresStore::connect(&url).await.expect("connect pg");
+    let scratch = crate::pg_barrier::ScratchDb::create(&url, "prb_gap_10830")
+        .await
+        .expect("create scratch db");
+    let scratch_url = scratch.url();
+    let store = PostgresStore::connect(&scratch_url)
+        .await
+        .expect("connect pg");
 
     let t0 = chrono::Utc::now().to_rfc3339();
     let agent = uid("ai:prb-gap");
@@ -247,7 +268,7 @@ async fn store_url_pg_gap_detected_exit_1() {
     // Punch a sequence gap: raw-DELETE the MIDDLE of this test's three
     // rows. Test-only mutation of the append-only chain (H5 guard forbids
     // it in src/); scoped by the unique per-test agent_id.
-    let pool = sqlx::PgPool::connect(&url).await.expect("raw pool");
+    let pool = sqlx::PgPool::connect(&scratch_url).await.expect("raw pool");
     let middle: i64 = sqlx::query_scalar(
         "SELECT sequence FROM signed_events WHERE agent_id = $1 \
          ORDER BY sequence ASC LIMIT 1 OFFSET 1",
@@ -267,9 +288,19 @@ async fn store_url_pg_gap_detected_exit_1() {
     let tmp = TempDir::new().unwrap();
     let db = tmp.path().join("prb-main.db");
     ai_memory(&db)
-        .args(["verify-audit-trail", "--store-url", &url, "--since", &t0])
+        .args([
+            "verify-audit-trail",
+            "--store-url",
+            &scratch_url,
+            "--since",
+            &t0,
+        ])
         .assert()
         .failure()
         .code(1)
         .stdout(predicate::str::contains("verify-audit-trail FAIL"));
+    pool.close().await;
+    store.pool().close().await;
+    drop(store);
+    drop(scratch);
 }
