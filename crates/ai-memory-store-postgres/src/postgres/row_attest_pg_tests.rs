@@ -596,7 +596,6 @@ fn pg_seal_advance_locks_checks_chain_and_refuses_symlink_10830() {
 /// 3. Raw unattested SQL `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` on armed
 ///    tables ALL still fail closed with `row attestation refused`.
 #[tokio::test]
-#[ignore = "requires live PostgreSQL via AI_MEMORY_TEST_POSTGRES_URL"]
 async fn pg_row_attestations_all_tables_and_zero_row_guard_10830() {
     use ai_memory_core::models::{Action, ActionState, EdgeType};
     use ai_memory_sal::{

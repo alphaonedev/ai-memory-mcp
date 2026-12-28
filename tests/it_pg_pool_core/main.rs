@@ -255,6 +255,9 @@ mod pg_projection_column_fidelity_2585;
 #[cfg(feature = "sal-postgres")]
 #[allow(clippy::doc_markdown)]
 mod pg_read_path_perf_shapes_2578_2581_2582;
+#[cfg(feature = "sal-postgres")]
+#[allow(clippy::too_many_lines)]
+mod pg_row_attest_cov_10857;
 #[allow(clippy::doc_markdown, clippy::missing_panics_doc)]
 #[cfg(feature = "sal-postgres")]
 mod pg_schema_guard_lifetime_5035;
