@@ -43,8 +43,7 @@ on:
       - "scripts/assert-compiled-features.sh"
       - "Cargo.toml"
       - "Cargo.lock"
-      - "crates/ai-memory-store-postgres/**"
-      - "crates/ai-memory-security/**"
+      - "crates/**"
       - "src/store_url.rs"
       - "migrations/**"
   push:

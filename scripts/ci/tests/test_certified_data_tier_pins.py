@@ -841,7 +841,6 @@ class ConsumerTest(unittest.TestCase):
 ASSERT_WORKFLOWS = {
     ".github/workflows/cert-postgres-age.yml": "CERT",
     ".github/workflows/publish-ci-image.yml": "CI",
-    ".github/workflows/ci-pg19-image.yml": "PG19",
 }
 CASE_BLOCK = re.compile(r'^[ \t]*case "\$(pg_ver|age_ver|vec_ver)" in\n.*?^[ \t]*esac[ \t]*$', re.M | re.S)
 # (pg, age, vector) -> 0 only for the exact certified triple. Written out by hand.

@@ -214,9 +214,11 @@ def configure_step(text):
 PREFLIGHT_CALL = 'if ! python3 -I scripts/ci/tier_cred_preflight.py --url-file "$url_file"; then'
 CREATE_DB = 'if ! python3 -I scripts/ci/tier_credential.py run --url-file "$url_file" -- psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE \\"$CI_FED_DB\\";"; then'
 URL_FILE_LINE = 'url_file="$HOME/.ai-memory-ci-fed-url"'
-# The trailing guards are #9821 draft skip and #8174 inactive-tier skip: a skipped leg has nothing to pre-flight.
+# The trailing guards are #9821 draft skip, #8174 inactive-tier skip, and #10833 opt-in PG19 container tier:
+# a skipped leg or a leg already served by the GHCR PG19 container has no native :5445 tier to pre-flight.
 STEP_IF = ("if: needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed'"
-           " && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)")
+           " && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)"
+           " && env.CI_PG19_CONTAINER == ''")
 
 # shell compound commands: a command word that opens one, and the word that closes it
 _START = r"(?:^|[;&|(]\s*|\bthen\s+|\bdo\s+|\belse\s+|\belif\s+[^;]*;\s*then\s+)"

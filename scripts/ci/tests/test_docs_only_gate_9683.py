@@ -59,6 +59,11 @@ GATE_WITH = {
 GUARD = "steps.docs.outputs.docs_only != 'true'"
 SAME_REPO_IF = ("github.event_name != 'pull_request' || "
                 "github.event.pull_request.head.repo.full_name == github.repository")
+SAME_REPO_NO_DEPENDABOT_IF = (
+    "github.event_name != 'pull_request' || "
+    "(github.event.pull_request.head.repo.full_name == github.repository "
+    "&& github.actor != 'dependabot[bot]')"
+)
 SELF_HOSTED = "runner.environment == 'self-hosted'"
 NOT_HOSTED = "runner.environment != 'github-hosted'"
 HOSTED = "runner.environment == 'github-hosted'"
@@ -88,7 +93,7 @@ PURGE_7748_GUARD = (
 EXPECTED = {
     "postgres-ignored.yml": {
         "jobs": {"postgres-ignored": "Postgres ignored tests (sal-postgres --ignored)"},
-        "job_if": {"postgres-ignored": SAME_REPO_IF},
+        "job_if": {"postgres-ignored": SAME_REPO_NO_DEPENDABOT_IF},
         "steps": {"postgres-ignored": [
             ("Record job start (#7795)", None),
             ("actions/checkout", None),
@@ -111,7 +116,7 @@ EXPECTED = {
     "cert-postgres-age.yml": {
         "jobs": {"cert-postgres-age":
                  "Certified pg+AGE cells (live PG 18.6 + AGE 1.8.0 + pgvector 0.8.6)"},
-        "job_if": {"cert-postgres-age": SAME_REPO_IF},
+        "job_if": {"cert-postgres-age": SAME_REPO_NO_DEPENDABOT_IF},
         "steps": {"cert-postgres-age": [
             ("actions/checkout", None),
             ("Prune stale runner TMPDIR (#8634)", SELF_HOSTED),
