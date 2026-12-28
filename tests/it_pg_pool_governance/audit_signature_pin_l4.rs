@@ -31,7 +31,7 @@ use std::process::Command;
 
 use ai_memory::signed_events::{
     SignatureCheck, SignedEvent, ZERO_HASH, canonical_chain_bytes, daemon_row_signing_preimage,
-    daemon_row_signing_preimage_v2, payload_hash, verify_audit_trail,
+    payload_hash, verify_audit_trail,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use rusqlite::params;
@@ -319,7 +319,9 @@ fn recorder_unenrolled_child_l4() {
 #[tokio::test]
 #[ignore = "requires a live postgres (AI_MEMORY_TEST_POSTGRES_URL); run with --include-ignored"]
 async fn pg_daemon_row_signed_over_truncated_timestamp_verifies_l4() {
-    use ai_memory::signed_events::{LegacyCutoff, RowSignatureVerdict, classify_row_signature};
+    use ai_memory::signed_events::{
+        LegacyCutoff, RowSignatureVerdict, classify_row_signature, daemon_row_signing_preimage_v2,
+    };
 
     let url = match std::env::var("AI_MEMORY_TEST_POSTGRES_URL") {
         Ok(u) if !u.is_empty() => u,

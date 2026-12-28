@@ -383,35 +383,45 @@ leg_a_setup() {
 #        to strip it entirely (the #2991 check-#20 negative control).
 posture_env() {
   local bin="$1"
-  # Optional assignments are built as arrays so no parameter expansion sits in command position.
-  local attest_assignment=() approver_assignment=() operator_assignment=()
-  [[ -n "${2:-}" ]] && attest_assignment=("AI_MEMORY_PG_AT_REST_ATTESTED=$2")
-  [[ -n "${OPERATOR_PUBKEY_A:-}" ]] && operator_assignment=("AI_MEMORY_OPERATOR_PUBKEY=$OPERATOR_PUBKEY_A")
-  if [[ $# -ge 4 ]]; then
-    [[ -n "$4" ]] && approver_assignment=("$4")
-  else
-    approver_assignment=("AI_MEMORY_APPROVER_PUBKEYS=$APPROVER_PUBKEY_A")
-  fi
-  env \
-    AI_MEMORY_SECURITY_PROFILE=asi-hard \
-    AI_MEMORY_FED_TRUST_DOMAIN=test-fleet \
-    AI_MEMORY_FED_TRUST_BUNDLE_DIR="$TRUST_BUNDLE_A" \
-    AI_MEMORY_FED_PEER_FINGERPRINTS="$FPFILE_A" \
-    AI_MEMORY_FED_CERT_PEER_BINDING_MAP="$BINDING_MAP_A" \
-    AI_MEMORY_FED_PEER_ATTESTATION='{"peer-1":{"allowed_namespaces":["public/*"]}}' \
-    AI_MEMORY_FED_QUORUM_PEERS='https://peer-1.example.org:9077' \
-    AI_MEMORY_FED_PEER_OUTBOUND_SCOPE='{"https://peer-1.example.org:9077":{"allowed_namespaces":["public/*"]}}' \
-    AI_MEMORY_STORE_URL="$3" \
-    "${attest_assignment[@]}" \
-    AI_MEMORY_APPEND_ONLY=1 \
-    AI_MEMORY_WITNESS_PUBKEY="$WITNESS_PUBKEY_A" \
-    AI_MEMORY_STOPPER_PUBKEY="$STOPPER_PUBKEY_A" \
-    AI_MEMORY_KEY_DIR="$KEYDIR_A" \
-    AI_MEMORY_AGENT_ID="$AGENT_A" \
-    "${approver_assignment[@]}" \
-    "${operator_assignment[@]}" \
-    AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1 \
-    "$bin" doctor --posture enterprise-federation --json
+  # Use a subshell + `export` rather than `env KEY=VAL` so no DSN or key
+  # variable ever sits on an external `env` process argv (#4577 / #4869).
+  (
+    export AI_MEMORY_SECURITY_PROFILE=asi-hard
+    export AI_MEMORY_FED_TRUST_DOMAIN=test-fleet
+    export AI_MEMORY_FED_TRUST_BUNDLE_DIR="$TRUST_BUNDLE_A"
+    export AI_MEMORY_FED_PEER_FINGERPRINTS="$FPFILE_A"
+    export AI_MEMORY_FED_CERT_PEER_BINDING_MAP="$BINDING_MAP_A"
+    export AI_MEMORY_FED_PEER_ATTESTATION='{"peer-1":{"allowed_namespaces":["public/*"]}}'
+    export AI_MEMORY_FED_QUORUM_PEERS='https://peer-1.example.org:9077'
+    export AI_MEMORY_FED_PEER_OUTBOUND_SCOPE='{"https://peer-1.example.org:9077":{"allowed_namespaces":["public/*"]}}'
+    export AI_MEMORY_STORE_URL="$3"
+    if [[ -n "${2:-}" ]]; then
+      export AI_MEMORY_PG_AT_REST_ATTESTED="$2"
+    else
+      unset AI_MEMORY_PG_AT_REST_ATTESTED
+    fi
+    export AI_MEMORY_APPEND_ONLY=1
+    export AI_MEMORY_WITNESS_PUBKEY="$WITNESS_PUBKEY_A"
+    export AI_MEMORY_STOPPER_PUBKEY="$STOPPER_PUBKEY_A"
+    export AI_MEMORY_KEY_DIR="$KEYDIR_A"
+    export AI_MEMORY_AGENT_ID="$AGENT_A"
+    if [[ $# -ge 4 ]]; then
+      if [[ -n "$4" ]]; then
+        export "$4"
+      else
+        unset AI_MEMORY_APPROVER_PUBKEYS
+      fi
+    else
+      export AI_MEMORY_APPROVER_PUBKEYS="$APPROVER_PUBKEY_A"
+    fi
+    if [[ -n "${OPERATOR_PUBKEY_A:-}" ]]; then
+      export AI_MEMORY_OPERATOR_PUBKEY="$OPERATOR_PUBKEY_A"
+    else
+      unset AI_MEMORY_OPERATOR_PUBKEY
+    fi
+    export AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1
+    exec "$bin" doctor --posture enterprise-federation --json
+  )
 }
 
 RAN_A_PG=0
@@ -430,12 +440,15 @@ PG_DSN_VERIFY_FULL="${AI_MEMORY_CERT_PG_DSN_VERIFY_FULL:-${AI_MEMORY_TEST_POSTGR
 # row_attestations (ENABLE ORIGIN triggers + signed cutover watermarks) via
 # the production store boot path so Check #24 proves real live activation.
 if [[ -n "${AI_MEMORY_CERT_PG_DSN_VERIFY_FULL:-${AI_MEMORY_TEST_POSTGRES_URL:-}}" && -f "$KEYDIR_A/$AGENT_A.priv" ]]; then
-  env \
-    AI_MEMORY_STORE_URL="$PG_DSN_VERIFY_FULL" \
+  # #4577 / #4869: pass the live PG DSN through a 0600 file channel (never env argv).
+  DSN_FILE_A="$WORK_A/pg-dsn-verify-full"
+  (umask 077; printf '%s\n' "$PG_DSN_VERIFY_FULL" > "$DSN_FILE_A")
+  AI_MEMORY_STORE_URL_FILE="$DSN_FILE_A" \
     AI_MEMORY_KEY_DIR="$KEYDIR_A" \
     AI_MEMORY_AGENT_ID="$AGENT_A" \
     AI_MEMORY_MCP_SIGNING_KEY_FILE="$KEYDIR_A/$AGENT_A.priv" \
     "$BIN_PG" agents revoke-api-key --agent-id "cert-arm-row-attest-3061" --json >/dev/null
+  rm -f "$DSN_FILE_A"
 fi
 OUT_A="$EVIDENCE_DIR/pg-posture-pass.json"
 ERR_A="$EVIDENCE_DIR/pg-posture-pass.err"
