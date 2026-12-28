@@ -350,8 +350,8 @@ SHAPE_ENV: Dict[str, Spec] = {"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL":
 SHAPE_PATHS = (
     ".github/workflows/release.yml", ".github/workflows/release-shape.yml", "scripts/release-features.sh",
     "scripts/check_release_features.py", "scripts/release-shape-pg-proof.sh", "scripts/assert-compiled-features.sh",
-    "Cargo.toml", "Cargo.lock", "migrations/**", "crates/ai-memory-store-postgres/**",
-    "crates/ai-memory-security/**", "src/store_url.rs",
+    "Cargo.toml", "Cargo.lock", "crates/ai-memory-store-postgres/**",
+    "crates/ai-memory-security/**", "src/store_url.rs", "migrations/**",
 )
 SHAPE_ON: Dict[str, Spec] = {
     "pull_request": {"branches": Flow('"release/**", "rehearsal/**", "chain/**", "main"'), "paths": [Double(p) for p in SHAPE_PATHS]},
@@ -5177,7 +5177,7 @@ CASES: Dict[str, Tuple[str, List[Edit]]] = {
     "SR10 an extra job": ("fail", [_shape(SHAPE_NAME, lambda t: t.rstrip("\n") + "\n\n  other:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n")]),
     "SR10 permissions changed": ("fail", [_shape("permissions:\n  contents: read\n", "permissions:\n  contents: write\n")]),
     "SR10/P25 last path filter dropped": ("fail", [_shape('      - "migrations/**"\n', "")]),
-    "4941 SR10 middle path filter changed": ("fail", [_shape('      - "src/**"\n', '      - "docs/**"\n')]),
+    "4941 SR10 middle path filter changed": ("fail", [_shape('      - "crates/ai-memory-store-postgres/**"\n', '      - "docs/**"\n')]),
     "4941 SR10 last path filter changed": ("fail", [_shape('      - "migrations/**"\n', '      - "other/**"\n')]),
     "4941 SR10 later pull_request branch changed": ("fail", [_shape('"chain/**", "main"]', '"chain/**", "mainx"]')]),
     "4943 SR10 BASH_ENV in the env of an unpinned shape step": ("fail", [_shape(

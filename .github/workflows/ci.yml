@@ -3600,11 +3600,11 @@ jobs:
           # the environment ($GITHUB_ENV), never argv.
           iso_rc=0
           python3 -I scripts/ci/pg_isolate_serial_step.py cleanup || iso_rc=$?
-          if [ -n "${AI_MEMORY_PG_POOL_RUN_ID:-}" ] && [ -f "$HOME/.ai-memory-ci-fed-url" ] && [ -z "${CI_PG19_CONTAINER:-}" ]; then
-            python3 -I scripts/ci/pg_pool_bootstrap.py teardown --force --url-file "$HOME/.ai-memory-ci-fed-url" || iso_rc=$?
-          fi
           if [ -n "${CI_PG19_CONTAINER:-}" ]; then
             exit "$iso_rc"
+          fi
+          if [ -n "${AI_MEMORY_PG_POOL_RUN_ID:-}" ] && [ -f "$HOME/.ai-memory-ci-fed-url" ]; then
+            python3 -I scripts/ci/pg_pool_bootstrap.py teardown --force --url-file "$HOME/.ai-memory-ci-fed-url" || iso_rc=$?
           fi
           if [ -z "${CI_FED_DB:-}" ]; then
             echo "::notice::no ephemeral db to drop (CI_FED_DB unset — sqlite leg or configure never ran)"

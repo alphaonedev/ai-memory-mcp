@@ -1801,10 +1801,10 @@ class SiblingLoadFailsClosed(unittest.TestCase):
                         self.cell(rel, kind, flags)
 
     def test_failed_load_through_the_sibling_loader_fails_closed_9399(self):
-        """The 11 scripts on the #9399 loader: every kind, every flag set, the same exit code, one refusal line."""
+        """The 15 scripts on the #9399 loader: every kind, every flag set, the same exit code, one refusal line."""
         if os.geteuid() == 0:
             self.skipTest("root reads a mode-0 file")
-        self.assertEqual(len(SIBLING_LOADER_EXIT_CODES), 12)
+        self.assertEqual(len(SIBLING_LOADER_EXIT_CODES), 15)
         self.assertEqual(set(SIBLING_LOADER_REASONS), set(SIBLING_LOAD_BREAKS))
         for rel in SIBLING_LOADER_EXIT_CODES:
             for kind in SIBLING_LOAD_BREAKS:

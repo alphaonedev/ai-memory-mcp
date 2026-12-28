@@ -105,51 +105,12 @@ jobs:
 
       - name: Assert certified triple in the built image (fail-closed, pre-push)
         run: |
-          set -euo pipefail
-          trap 'docker rm -f ci-pg19-verify >/dev/null 2>&1 || true' EXIT
-          docker run -d --name ci-pg19-verify \
-            -e POSTGRES_USER=ai_memory \
-            -e POSTGRES_PASSWORD=ci_verify \
-            -e POSTGRES_DB=ci_verify \
-            pg19-age17-pgvec10:verify
-          for i in $(seq 1 60); do
-            if docker exec ci-pg19-verify pg_isready -U ai_memory -d ci_verify >/dev/null 2>&1; then
-              python3 -I scripts/ci/workflow_annotation.py notice --message "postgres up after $((i * 2))s"
-              break
-            fi
-            sleep 2
-            if [ "$i" = "60" ]; then
-              echo "::error::postgres did not become ready"
-              docker logs ci-pg19-verify || true
-              exit 1
-            fi
-          done
-          PSQL() { docker exec -e PGPASSWORD=ci_verify ci-pg19-verify psql -U ai_memory -d ci_verify -tAX "$@"; }
-          PSQL -c "CREATE EXTENSION IF NOT EXISTS vector;" >/dev/null
-          PSQL -c "CREATE EXTENSION IF NOT EXISTS age;" >/dev/null
-          pg_ver=$(PSQL -c "SELECT split_part(current_setting('server_version'), ' ', 1);" | tr -d '[:space:]')
-          age_ver=$(PSQL -c "SELECT extversion FROM pg_extension WHERE extname='age';" | tr -d '[:space:]')
-          vec_ver=$(PSQL -c "SELECT extversion FROM pg_extension WHERE extname='vector';" | tr -d '[:space:]')
-          python3 -I scripts/ci/workflow_annotation.py notice \
-            --message "built pg19-age17-pgvec10 — PostgreSQL=${pg_ver} Apache AGE=${age_ver} pgvector=${vec_ver}"
-          case "$pg_ver" in
-            "$PG19_EXPECTED_PG_VERSION") : ;;
-            *) python3 -I scripts/ci/workflow_annotation.py error --message "PostgreSQL ${pg_ver} != certified ${PG19_EXPECTED_PG_VERSION} (SSOT) — refusing to publish"; exit 1 ;;
-          esac
-          case "$age_ver" in
-            "$PG19_EXPECTED_AGE_VERSION") : ;;
-            *) python3 -I scripts/ci/workflow_annotation.py error --message "Apache AGE ${age_ver} != certified ${PG19_EXPECTED_AGE_VERSION} (SSOT) — refusing to publish"; exit 1 ;;
-          esac
-          case "$vec_ver" in
-            "$PG19_EXPECTED_PGVECTOR_VERSION") : ;;
-            *) python3 -I scripts/ci/workflow_annotation.py error --message "pgvector ${vec_ver} != certified ${PG19_EXPECTED_PGVECTOR_VERSION} (SSOT) — refusing to publish"; exit 1 ;;
-          esac
-          age_rev=$(docker inspect --type=image --format '{{ index .Config.Labels "org.opencontainers.image.revision.age" }}' pg19-age17-pgvec10:verify)
-          case "$age_rev" in
-            "$PG19_AGE_SOURCE_COMMIT") : ;;
-            *) python3 -I scripts/ci/workflow_annotation.py error --message "Apache AGE source commit ${age_rev} != certified ${PG19_AGE_SOURCE_COMMIT} (SSOT) — refusing to publish"; exit 1 ;;
-          esac
-          echo "certified triple asserted — safe to push"
+          python3 -I scripts/ci/pg19_container_tier.py verify-image \
+            --image pg19-age17-pgvec10:verify \
+            --expected-pg "$PG19_EXPECTED_PG_VERSION" \
+            --expected-age "$PG19_EXPECTED_AGE_VERSION" \
+            --expected-pgvector "$PG19_EXPECTED_PGVECTOR_VERSION" \
+            --expected-age-commit "$PG19_AGE_SOURCE_COMMIT"
 
       - name: Push pg19-age17-pgvec10 image (cache hit from verified build)
         id: push

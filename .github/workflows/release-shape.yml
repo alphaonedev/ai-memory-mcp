@@ -43,10 +43,10 @@ on:
       - "scripts/assert-compiled-features.sh"
       - "Cargo.toml"
       - "Cargo.lock"
-      - "migrations/**"
       - "crates/ai-memory-store-postgres/**"
       - "crates/ai-memory-security/**"
       - "src/store_url.rs"
+      - "migrations/**"
   push:
     branches: ["release/**"]
   workflow_dispatch:

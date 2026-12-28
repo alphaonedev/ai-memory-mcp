@@ -82,30 +82,35 @@ def _load_sibling(filename, module_name):
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow
     parts = os.path.relpath(path, here).split(os.sep)
-    fds = []
+    dir_fd = None
+    file_fd = None
     try:
         try:
-            fds.append(os.open(here, dir_flags))
-            opened = os.fstat(fds[0])
+            dir_fd = os.open(here, dir_flags)
+            opened = os.fstat(dir_fd)
             if (opened.st_dev, opened.st_ino) != here_id:
                 raise SiblingLoadError("unreadable")
             for part in parts[:-1]:
-                fds.append(os.open(part, dir_flags, dir_fd=fds[-1]))
-            fds.append(os.open(parts[-1], os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0), dir_fd=fds[-1]))
+                child_fd = os.open(part, dir_flags, dir_fd=dir_fd)
+                os.close(dir_fd)
+                dir_fd = child_fd
+            file_fd = os.open(parts[-1], os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)
         except FileNotFoundError:
             raise SiblingLoadError("absent") from None
         except OSError:
             raise SiblingLoadError("unreadable") from None
         try:
-            if not stat.S_ISREG(os.fstat(fds[-1]).st_mode):
+            if not stat.S_ISREG(os.fstat(file_fd).st_mode):
                 raise SiblingLoadError("not a regular file")
-            with os.fdopen(fds[-1], "rb", closefd=False) as handle:
+            with os.fdopen(file_fd, "rb", closefd=False) as handle:
                 source = handle.read()
         except OSError:
             raise SiblingLoadError("unreadable") from None
     finally:
-        for fd in fds:
-            os.close(fd)
+        if file_fd is not None:
+            os.close(file_fd)
+        if dir_fd is not None:
+            os.close(dir_fd)
     if not source:
         raise SiblingLoadError("empty")
     module = types.ModuleType(module_name)
@@ -232,17 +237,25 @@ def _run(cmd: Sequence[str], *, env: Optional[Dict[str, str]] = None, timeout: i
 def mint_ephemeral_tls(tls_dir: Path) -> Dict[str, Path]:
     """Generate throwaway ECDSA P-256 CA + localhost/127.0.0.1 server cert under ``tls_dir``."""
     tls_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(tls_dir, 0o700)
     ca_key = tls_dir / "ca.key"
     ca_crt = tls_dir / "ca.crt"
     srv_key = tls_dir / "server.key"
     srv_csr = tls_dir / "server.csr"
     srv_ext = tls_dir / "server.ext"
     srv_crt = tls_dir / "server.crt"
+    tls_conf = tls_dir / "pg_tls.conf"
 
     srv_ext.write_text(
         "subjectAltName=DNS:localhost,IP:127.0.0.1\n"
         "extendedKeyUsage=serverAuth\n"
         "basicConstraints=CA:FALSE\n",
+        encoding="utf-8",
+    )
+    tls_conf.write_text(
+        "ssl = on\n"
+        "ssl_cert_file = '/certs/server.crt'\n"
+        "ssl_key_file = '/certs/server.key'\n",
         encoding="utf-8",
     )
     steps: List[List[str]] = [
@@ -258,11 +271,9 @@ def mint_ephemeral_tls(tls_dir: Path) -> Dict[str, Path]:
         res = _run(cmd, timeout=30)
         if res.returncode != 0:
             raise RuntimeError("openssl TLS mint failed (%s): %s" % (cmd[1], res.stderr.strip()[:200]))
-    os.chmod(ca_crt, 0o644)
-    os.chmod(srv_crt, 0o644)
-    os.chmod(srv_key, 0o644)
-    os.chmod(ca_key, 0o600)
-    return {"ca_crt": ca_crt, "srv_crt": srv_crt, "srv_key": srv_key}
+    for path in (ca_crt, srv_crt, srv_key, ca_key, tls_conf):
+        os.chmod(path, 0o600)
+    return {"ca_crt": ca_crt, "srv_crt": srv_crt, "srv_key": srv_key, "tls_conf": tls_conf}
 
 
 def _psql_env(password: str, port: str, db_name: str, ca_crt: Path) -> Dict[str, str]:
@@ -330,15 +341,15 @@ def cmd_start(args: argparse.Namespace) -> int:
     docker_env = dict(os.environ)
     docker_env["POSTGRES_PASSWORD"] = password
     entry_cmd = (
-        "mkdir -p /certs && cp /certs-src/server.crt /certs-src/server.key /certs "
-        "&& chown postgres:postgres /certs/* && chmod 600 /certs/server.key "
+        "mkdir -p /certs && cp /certs-src/server.crt /certs-src/server.key /certs-src/pg_tls.conf /certs "
+        "&& chown postgres:postgres /certs/* && chmod 600 /certs/* "
+        "&& printf '#!/bin/sh\\ncat /certs/pg_tls.conf >> \"$PGDATA/postgresql.conf\"\\n' "
+        "> /docker-entrypoint-initdb.d/02-enable-tls.sh "
+        "&& chmod 755 /docker-entrypoint-initdb.d/02-enable-tls.sh "
         "&& exec docker-entrypoint.sh postgres "
         "-c listen_addresses=127.0.0.1 "
         "-c port=%s "
         "-c shared_preload_libraries=age "
-        "-c ssl=on "
-        "-c ssl_cert_file=/certs/server.crt "
-        "-c ssl_key_file=/certs/server.key "
         "-c max_connections=200 "
         "-c synchronous_commit=off "
         "-c fsync=off "
@@ -470,6 +481,126 @@ def cmd_stop(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_verify_image(args: argparse.Namespace) -> int:
+    """Verify a locally loaded PG19 image matches the certified SSOT triple before GHCR push."""
+    image = args.image.strip()
+    if not image or any(ch.isspace() for ch in image):
+        wa.out(wa.annotation("error", "invalid --image for verify-image"), flush=True)
+        return EXIT_USAGE
+
+    container = "ci-pg19-verify"
+    verify_db = "ci_verify"
+    password = secrets.token_hex(24)
+    _run(["docker", "rm", "-f", container], timeout=30)
+
+    docker_env = dict(os.environ)
+    docker_env["POSTGRES_PASSWORD"] = password
+    try:
+        run_res = _run(
+            [
+                "docker", "run", "-d",
+                "--name", container,
+                "-e", "POSTGRES_USER=%s" % PG_USER,
+                "-e", "POSTGRES_PASSWORD",
+                "-e", "POSTGRES_DB=%s" % verify_db,
+                image,
+            ],
+            env=docker_env,
+            timeout=120,
+        )
+        if run_res.returncode != 0:
+            wa.out(wa.annotation("error", "docker run failed during image verify: %s" % run_res.stderr.strip()[:240]), flush=True)
+            return EXIT_FAIL
+
+        ready = False
+        for idx in range(1, READY_ATTEMPTS + 1):
+            chk = _run(
+                ["docker", "exec", container, "pg_isready", "-U", PG_USER, "-d", verify_db],
+                timeout=15,
+            )
+            if chk.returncode == 0:
+                wa.out(wa.annotation("notice", "postgres up after %ds" % (idx * int(READY_SLEEP_SECS))), flush=True)
+                ready = True
+                break
+            time.sleep(READY_SLEEP_SECS)
+        if not ready:
+            wa.out(wa.annotation("error", "postgres did not become ready during image verify"), flush=True)
+            return EXIT_FAIL
+
+        exec_env = dict(os.environ)
+        exec_env["PGPASSWORD"] = password
+
+        def _exec_psql(sql: str) -> str:
+            res = _run(
+                [
+                    "docker", "exec",
+                    "-e", "PGPASSWORD",
+                    container,
+                    "psql", "-U", PG_USER, "-d", verify_db, "-v", "ON_ERROR_STOP=1", "-tAX", "-c", sql,
+                ],
+                env=exec_env,
+                timeout=30,
+            )
+            if res.returncode != 0:
+                raise RuntimeError("docker exec psql failed: %s" % res.stderr.strip()[:200])
+            return res.stdout.strip()
+
+        try:
+            _exec_psql("CREATE EXTENSION IF NOT EXISTS vector;")
+            _exec_psql("CREATE EXTENSION IF NOT EXISTS age;")
+            pg_ver = _exec_psql("SELECT split_part(current_setting('server_version'), ' ', 1);")
+            age_ver = _exec_psql("SELECT extversion FROM pg_extension WHERE extname='age';")
+            vec_ver = _exec_psql("SELECT extversion FROM pg_extension WHERE extname='vector';")
+        except RuntimeError as exc:
+            wa.out(wa.annotation("error", "image verification query failed: %s" % exc), flush=True)
+            return EXIT_FAIL
+
+        wa.out(
+            wa.annotation(
+                "notice",
+                "built pg19-age17-pgvec10 — PostgreSQL=%s Apache AGE=%s pgvector=%s" % (pg_ver, age_ver, vec_ver),
+            ),
+            flush=True,
+        )
+        checks = [
+            ("PostgreSQL", pg_ver, args.expected_pg),
+            ("Apache AGE", age_ver, args.expected_age),
+            ("pgvector", vec_ver, args.expected_pgvector),
+        ]
+        for label, got, want in checks:
+            if got != want:
+                wa.out(
+                    wa.annotation("error", "%s %s != certified %s (SSOT) — refusing to publish" % (label, got, want)),
+                    flush=True,
+                )
+                return EXIT_FAIL
+
+        insp = _run(
+            [
+                "docker", "inspect", "--type=image",
+                "--format", '{{ index .Config.Labels "org.opencontainers.image.revision.age" }}',
+                image,
+            ],
+            timeout=30,
+        )
+        age_rev = insp.stdout.strip() if insp.returncode == 0 else ""
+        if age_rev != args.expected_age_commit:
+            wa.out(
+                wa.annotation(
+                    "error",
+                    "Apache AGE source commit %s != certified %s (SSOT) — refusing to publish"
+                    % (age_rev, args.expected_age_commit),
+                ),
+                flush=True,
+            )
+            return EXIT_FAIL
+
+        wa.out("certified triple asserted — safe to push", flush=True)
+        return EXIT_OK
+    finally:
+        _run(["docker", "rm", "-f", container], timeout=30)
+
+
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -488,6 +619,13 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     p_stop.add_argument("--container", required=True)
     p_stop.add_argument("--tls-dir", default=None)
 
+    p_ver = sub.add_parser("verify-image", help="Assert certified triple on a locally loaded PG19 image")
+    p_ver.add_argument("--image", required=True)
+    p_ver.add_argument("--expected-pg", required=True)
+    p_ver.add_argument("--expected-age", required=True)
+    p_ver.add_argument("--expected-pgvector", required=True)
+    p_ver.add_argument("--expected-age-commit", required=True)
+
     return parser.parse_args(argv)
 
 
@@ -499,6 +637,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return cmd_start(args)
     if args.command == "stop":
         return cmd_stop(args)
+    if args.command == "verify-image":
+        return cmd_verify_image(args)
     return EXIT_USAGE
 
 

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
-import sys
 import unittest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -43,7 +42,7 @@ class CheckDockerfileInputsTests(unittest.TestCase):
             "Cargo.toml",
             "Cargo.lock",
             ".cargo/config.toml",
-            "src/main.rs",
+            MOD.ROOT_SRC_DIR + "/main.rs",
             "crates/ai-memory-http/src/lib.rs",
             "migrations/postgres/0001_init.sql",
             "vendor/paste/Cargo.toml",
