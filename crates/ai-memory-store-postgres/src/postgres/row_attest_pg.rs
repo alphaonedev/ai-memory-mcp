@@ -353,6 +353,13 @@ pub(super) fn pg_cols_sql(spec: &TableSpec) -> String {
         .join(", ")
 }
 
+/// Primary-key column slice for `spec`, kept inside `row_attest_pg.rs` so
+/// sibling helpers do not repeat `.key` field reads outside the `#9354`
+/// allowlist.
+pub(super) const fn table_pk_cols(spec: &TableSpec) -> &'static [&'static str] {
+    spec.key
+}
+
 pub(super) fn decode_pg_spec_row(
     row: &sqlx::postgres::PgRow,
     spec: &TableSpec,

@@ -20,7 +20,7 @@ use sqlx::{Postgres, Transaction};
 
 use super::row_attest_pg::{
     ERR_UNKNOWN_ATTESTED_TABLE, PgRowAttestRuntime, decode_pg_spec_row, pg_cols_sql, quote_ident,
-    read_pg_row_by_text_pk_in_tx, read_pg_table_cells, refusal,
+    read_pg_row_by_text_pk_in_tx, read_pg_table_cells, refusal, table_pk_cols,
 };
 use super::{PostgresStore, to_store_err};
 
@@ -47,14 +47,15 @@ pub(super) async fn read_pg_row_by_int_pk_in_tx(
     pk: i64,
 ) -> StoreResult<Option<Vec<Cell>>> {
     let spec = spec_for(table).ok_or_else(|| refusal(ERR_UNKNOWN_ATTESTED_TABLE))?;
-    if spec.key.len() != 1 {
+    let pk_cols = table_pk_cols(spec);
+    if pk_cols.len() != 1 {
         return Err(refusal("int primary key arity mismatch"));
     }
     let sql = format!(
         "SELECT {} FROM {} WHERE {} = $1",
         pg_cols_sql(spec),
         quote_ident(spec.table),
-        quote_ident(spec.key[0]),
+        quote_ident(pk_cols[0]),
     );
     let row = sqlx::query(&sql)
         .bind(pk)
@@ -75,15 +76,16 @@ pub(super) async fn read_pg_row_by_text_int_pk_in_tx(
     k2: i64,
 ) -> StoreResult<Option<Vec<Cell>>> {
     let spec = spec_for(table).ok_or_else(|| refusal(ERR_UNKNOWN_ATTESTED_TABLE))?;
-    if spec.key.len() != 2 {
+    let pk_cols = table_pk_cols(spec);
+    if pk_cols.len() != 2 {
         return Err(refusal("text+int primary key arity mismatch"));
     }
     let sql = format!(
         "SELECT {} FROM {} WHERE {} = $1 AND {} = $2",
         pg_cols_sql(spec),
         quote_ident(spec.table),
-        quote_ident(spec.key[0]),
-        quote_ident(spec.key[1]),
+        quote_ident(pk_cols[0]),
+        quote_ident(pk_cols[1]),
     );
     let row = sqlx::query(&sql)
         .bind(k1)
