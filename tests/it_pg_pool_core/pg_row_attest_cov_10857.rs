@@ -664,7 +664,10 @@ async fn pg_row_attest_cov_core_recall_gc_governance_10857() {
         .sweep_pending_action_timeouts(60)
         .await
         .expect("sweep_pending_action_timeouts");
-    assert!(swept_pa.first().is_some(), "expected swept pending action");
+    assert!(
+        swept_pa.iter().any(|(id, _)| !id.is_empty()),
+        "expected swept pending action"
+    );
 
     // Final cryptographic verification across all 23 attested PG tables!
     assert_clean(&store, &anchor_load, "core+recall+gc+governance wave").await;
@@ -1094,7 +1097,10 @@ async fn pg_row_attest_cov_coord_identity_swarm_fed_10857() {
         )
         .await
         .expect("entity_register");
-    assert!(ent.aliases.first().is_some(), "expected entity alias");
+    assert!(
+        ent.aliases.iter().any(|a| a == "cov-alias-1"),
+        "expected cov-alias-1 in entity aliases"
+    );
 
     let rec_mem = make_mem("ra-rec-turn-1", "ns-cov-cog", "recovered turn content");
     let _ = store
