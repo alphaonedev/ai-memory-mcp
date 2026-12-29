@@ -32,47 +32,8 @@ use crate::handlers::StorageBackend;
 use crate::handlers::store_err_to_response;
 
 use super::helpers::{ALLOWED_LINK_RELATIONS, parse_link_body, unknown_link_body_fields};
-
-/// #8994 / `#10830` (`PERF-P1-3`) — check that the caller can READ the
-/// PostgreSQL `create_link` source, returning `Ok(Some(source_mem))` so
-/// downstream webhook, federation-scope, and swarm-guard stages reuse the
-/// already-fetched row instead of re-fetching it across extra RTTs.
-/// Returns `Ok(None)` for the daemon principal (which skips the up-front read
-/// and falls back to a single post-commit lookup only when needed).
 #[cfg(feature = "sal")]
-async fn fetch_pg_create_link_source(
-    app: &AppState,
-    headers: &axum::http::HeaderMap,
-    caller: &str,
-    source_id: &str,
-) -> Result<Option<crate::models::Memory>, axum::response::Response> {
-    use crate::handlers::parity::{RefusedResource, not_visible_refusal};
-    if caller == sentinels::DAEMON_PRINCIPAL {
-        return Ok(None);
-    }
-    let ctx = crate::handlers::parity::http_caller_ctx_checked(headers, None)?;
-    match app.store.get(&ctx, source_id).await {
-        Ok(mem) => Ok(Some(mem)),
-        Err(crate::store::StoreError::NotFound { .. }) => Err(not_visible_refusal(
-            RefusedResource::SourceMemory(source_id),
-        )),
-        Err(e) => Err(store_err_to_response(e)),
-    }
-}
-
-/// `#10830` (`PERF-P1-3`) — test whether an already-fetched endpoint row is
-/// readable under `ctx` (matching `app.store.get(&ctx, id)` visibility without
-/// an extra round trip).
-#[cfg(feature = "sal")]
-fn pg_endpoint_readable_for_ctx(
-    mem: &crate::models::Memory,
-    ctx: &crate::store::CallerContext,
-) -> bool {
-    let principal = ctx.effective_principal();
-    ctx.bypass_visibility
-        || principal == sentinels::DAEMON_PRINCIPAL
-        || crate::visibility::is_readable_on_query(mem, Some(principal), Some(&mem.namespace))
-}
+use super::helpers::{fetch_pg_create_link_source, pg_endpoint_readable_for_ctx};
 
 pub async fn create_link(
     State(app): State<AppState>,
@@ -131,6 +92,7 @@ pub async fn create_link(
             return (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response();
         }
     };
+    let auto_close_superseded = body.auto_close_superseded.unwrap_or(false);
     // S82's wire shape uses `{from, to, rel_type}`; resolve canonical
     // (source_id, target_id, relation) from either field set.
     let (source_id, target_id, relation) = body.resolved();
@@ -301,6 +263,17 @@ pub async fn create_link(
             Ok(ctx) => ctx,
             Err(refusal) => return refusal,
         };
+        if auto_close_superseded
+            && relation_typed == crate::models::MemoryLinkRelation::Supersedes
+            && caller != sentinels::DAEMON_PRINCIPAL
+        {
+            match super::helpers::authorize_pg_auto_close_target(&app, &ctx, &caller, &target_id)
+                .await
+            {
+                Ok(tgt) => target_mem = Some(tgt),
+                Err(refusal) => return refusal,
+            }
+        }
         return match app
             .store
             .link_signed(&ctx, &link, app.active_keypair.as_ref().as_ref())
@@ -383,7 +356,21 @@ pub async fn create_link(
                 {
                     target_mem = Some(t);
                 }
-                if need_target_for_supersedes
+                if need_target_for_supersedes && auto_close_superseded {
+                    let closed_at = Utc::now().to_rfc3339();
+                    match app
+                        .store
+                        .close_superseded_memory(&ctx, &target_id, &closed_at)
+                        .await
+                    {
+                        Ok(true) => {
+                            receipt[field_names::SUPERSEDED_CLOSED] = json!(true);
+                            receipt[field_names::SUPERSEDED_VALID_UNTIL] = json!(closed_at);
+                        }
+                        Ok(false) => {}
+                        Err(e) => return store_err_to_response(e),
+                    }
+                } else if need_target_for_supersedes
                     && let Some(ref target) = target_mem
                     && pg_endpoint_readable_for_ctx(target, &ctx)
                 {
@@ -457,6 +444,7 @@ pub async fn create_link(
             link_ns: crate::federation::outbound_scope::ItemNamespaces,
             source_namespace: String,
             supersedes_target: Option<(i32, f64, Option<String>)>,
+            superseded_closed_at: Option<String>,
         },
         CreateError(anyhow::Error),
         ShortCircuit(axum::response::Response),
@@ -579,6 +567,17 @@ pub async fn create_link(
             ));
         }
 
+        if is_supersedes && auto_close_superseded {
+            match super::helpers::authorize_sqlite_auto_close_target(
+                &lock.0,
+                &caller_db,
+                &target_id_db,
+            ) {
+                Ok(target) => target_mem = Some(target),
+                Err(refusal) => return SqliteLinkDbOutcome::ShortCircuit(refusal),
+            }
+        }
+
         // #1621 — K8 link quota.
         if !caller_db.is_empty()
             && let Err(e) = crate::storage::quotas_sqlite::check_and_record(
@@ -660,7 +659,16 @@ pub async fn create_link(
                 link_ns.insert(&target_id_db, &tgt.namespace);
             }
         }
-        let supersedes_target = if is_supersedes {
+        let mut superseded_closed_at: Option<String> = None;
+        if is_supersedes && auto_close_superseded {
+            let closed_at = Utc::now().to_rfc3339();
+            match db::close_superseded_memory(&lock.0, &target_id_db, &closed_at) {
+                Ok(true) => superseded_closed_at = Some(closed_at),
+                Ok(false) => {}
+                Err(e) => return SqliteLinkDbOutcome::CreateError(e),
+            }
+        }
+        let supersedes_target = if is_supersedes && superseded_closed_at.is_none() {
             target_mem
                 .as_ref()
                 .filter(|m| {
@@ -681,6 +689,7 @@ pub async fn create_link(
             link_ns,
             source_namespace: source_mem.namespace,
             supersedes_target,
+            superseded_closed_at,
         }
     })
     .await
@@ -703,9 +712,13 @@ pub async fn create_link(
             link_ns,
             source_namespace,
             supersedes_target,
+            superseded_closed_at,
         } => {
             let mut receipt = json!({"linked": true, (field_names::ATTEST_LEVEL): attest_level});
-            if let Some((priority, confidence, expires_at)) = supersedes_target {
+            if let Some(closed_at) = superseded_closed_at {
+                receipt[field_names::SUPERSEDED_CLOSED] = json!(true);
+                receipt[field_names::SUPERSEDED_VALID_UNTIL] = json!(closed_at);
+            } else if let Some((priority, confidence, expires_at)) = supersedes_target {
                 crate::models::MemoryLinkRelation::insert_target_active_warning(
                     &mut receipt,
                     priority,
@@ -779,7 +792,8 @@ pub async fn create_link(
         SqliteLinkDbOutcome::CreateError(e) => {
             if let Some(se) = e.downcast_ref::<db::StorageError>() {
                 match se {
-                    db::StorageError::LinkReflectionCycle { .. } => {
+                    db::StorageError::LinkReflectionCycle { .. }
+                    | db::StorageError::LinkForwardTimestamp { .. } => {
                         return (StatusCode::CONFLICT, Json(json!({"error": se.to_string()})))
                             .into_response();
                     }

@@ -14,6 +14,7 @@ use super::render::render_text;
 use super::sections_config;
 use super::sections_config::section_deployment_shape_3714;
 use super::sections_federation;
+use super::sections_housekeeping;
 use super::sections_identity_governance;
 use super::sections_reachability;
 use super::sections_security;
@@ -491,11 +492,12 @@ pub(super) fn run_local_with_hooks(
     let caps_probe = sections_config::CapabilitiesLocalProbe;
     let reflection_probe = sections_config::ReflectionHealthProbe(&conn);
     let atom_probe = sections_config::AtomisationCuratorProbe(&conn);
-    // #4121 / #4122 — a refused probe appends one signed EGRESS_INFERENCE_REFUSED
-    // row to this database (proved present at the current schema above).
-    let llm_probe = sections_reachability::LlmReachabilityProbe(Some(db_path));
+    let housekeeping_probe = sections_housekeeping::SwarmGuardHousekeepingProbe(&conn);
+    // #10840 — `ai-memory doctor` is strictly read-only and NEVER appends a
+    // row to `signed_events` during a diagnostic check (`audit_db: None`).
+    let llm_probe = sections_reachability::LlmReachabilityProbe(None);
     let embed_probe = sections_reachability::EmbeddingsReachabilityProbe {
-        audit_db: Some(db_path),
+        audit_db: None,
         gpu_detected: hooks.gpu_detected,
     };
     probe::run_probes(
@@ -505,6 +507,7 @@ pub(super) fn run_local_with_hooks(
             &caps_probe,
             &reflection_probe,
             &atom_probe,
+            &housekeeping_probe,
             &llm_probe,
             &embed_probe,
         ],

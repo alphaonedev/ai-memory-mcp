@@ -210,6 +210,10 @@ pub const SWARM_REWIND_ROUTINES_FROZEN_KEY: &str = "routines_frozen";
 /// `reflects_on` edge that would close a cycle in the reflection graph.
 pub const LINK_CYCLE_ERR_PREFIX: &str = "link refused: reflection cycle";
 
+/// Error prefix emitted when Pass-0 lineage-DAG validation rejects a
+/// forward-timestamp (`older -> newer`) provenance edge (#10843).
+pub const LINK_FORWARD_TIMESTAMP_ERR_PREFIX: &str = "link refused: forward timestamp";
+
 /// Error prefix emitted when the K9 permission pipeline returns `Deny` for a
 /// link write.
 pub const LINK_PERMISSION_DENIED_ERR_PREFIX: &str = "link denied by permission rule";

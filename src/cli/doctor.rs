@@ -14,6 +14,7 @@ mod remote;
 mod render;
 mod sections_config;
 mod sections_federation;
+mod sections_housekeeping;
 mod sections_identity_governance;
 #[cfg(feature = "sal-postgres")]
 mod sections_postgres;

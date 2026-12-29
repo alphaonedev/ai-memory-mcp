@@ -156,7 +156,7 @@ impl McpTool for CheckpointQueryTool {
         crate::tool_schema::tool_names::MEMORY_CHECKPOINT_QUERY
     }
     fn description() -> &'static str {
-        "Query checkpoints by namespace/condition_type/state, newest-first (#1709)."
+        "Query checkpoints; newest-first by namespace/state."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): list a namespace's checkpoints, optionally narrowed by condition_type and state."

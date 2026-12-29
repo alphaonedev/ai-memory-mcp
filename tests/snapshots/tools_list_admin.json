@@ -269,6 +269,13 @@
               "null"
             ]
           },
+          "retracted_only": {
+            "title": "10839: query retracted/superseded claims for a topic/namespace.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "session_default": {
             "type": [
               "boolean",
@@ -862,6 +869,14 @@
             ]
           },
           "role": {
+            "enum": [
+              "user",
+              "assistant",
+              "tool_use",
+              "tool_result",
+              "system",
+              "other"
+            ],
             "type": "string"
           },
           "timestamp_iso": {
@@ -889,7 +904,7 @@
       "name": "memory_capture_turn"
     },
     {
-      "description": "Trigger garbage collection on expired memories (archives first WHEN ENABLED)",
+      "description": "GC expired memories",
       "inputSchema": {
         "properties": {
           "dry_run": {

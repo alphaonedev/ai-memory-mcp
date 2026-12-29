@@ -368,13 +368,19 @@ fn lineage_is_acyclic_guard() {
     )
     .unwrap();
 
-    // Forward (older -> newer) derived_from must be rejected.
+    // Forward (older -> newer) derived_from must be rejected with the
+    // dedicated forward-timestamp variant (#10843) carrying the actual relation.
     let err = db::create_link(&conn, old, new, "derived_from")
         .expect_err("forward lineage edge must be refused");
     assert!(
-        err.to_string().starts_with(db::LINK_CYCLE_ERR_PREFIX),
+        err.to_string()
+            .starts_with(db::LINK_FORWARD_TIMESTAMP_ERR_PREFIX),
         "expected {} prefix, got: {err}",
-        db::LINK_CYCLE_ERR_PREFIX
+        db::LINK_FORWARD_TIMESTAMP_ERR_PREFIX
+    );
+    assert!(
+        err.to_string().contains("--derived_from-->"),
+        "forward-timestamp error must carry actual relation, got: {err}"
     );
 
     // Proper child -> parent (newer -> older) is allowed.
@@ -391,7 +397,17 @@ fn lineage_is_acyclic_guard() {
     db::create_link(&conn, t2, t1, "derives_from").unwrap();
     let cycle_err = db::create_link(&conn, t1, t3, "derives_from")
         .expect_err("closing a lineage cycle must be refused");
-    assert!(cycle_err.to_string().starts_with(db::LINK_CYCLE_ERR_PREFIX));
+    assert!(
+        cycle_err
+            .to_string()
+            .starts_with(db::LINK_FORWARD_TIMESTAMP_ERR_PREFIX),
+        "expected {} prefix, got: {cycle_err}",
+        db::LINK_FORWARD_TIMESTAMP_ERR_PREFIX
+    );
+    assert!(
+        cycle_err.to_string().contains("--derives_from-->"),
+        "forward-timestamp error must carry actual relation, got: {cycle_err}"
+    );
 
     // Same-timestamp same-batch pair must NOT be false-rejected (COND 4:
     // strict chrono `>`, never a string `>=`).

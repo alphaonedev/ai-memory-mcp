@@ -241,6 +241,53 @@ pub(super) fn section_storage(conn: &rusqlite::Connection, db_path: &Path) -> Re
         facts.push(("at_rest".into(), "ENCRYPT_AT_REST".into()));
     }
 
+    // #10840 — Unix DB file permission check: flag SQLite DB files (and
+    // `-wal`/`-shm` sidecars) with group/world permission bits set
+    // (`mode & 0o077 != 0`), recommending `chmod 0600`.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let raw_path = db_path.to_string_lossy();
+        if !raw_path.is_empty() && raw_path != ":memory:" && !raw_path.starts_with("file:") {
+            if let Ok(meta) = std::fs::metadata(db_path) {
+                let mode = meta.permissions().mode() & 0o777;
+                facts.push(("db_file_mode".into(), format!("{mode:04o}")));
+                if mode & 0o077 != 0 {
+                    if severity == Severity::Info {
+                        severity = Severity::Warning;
+                    }
+                    let perm_note = format!(
+                        "SQLite database {} has lax permissions (mode {mode:04o}, group/world \
+                         bits set); tighten with `chmod 0600 {}`",
+                        crate::url_display::db_path_display(db_path),
+                        crate::url_display::db_path_display(db_path),
+                    );
+                    append_note(&mut note, &perm_note);
+                }
+            }
+            for suffix in ["-wal", "-shm"] {
+                let mut sidecar = db_path.as_os_str().to_os_string();
+                sidecar.push(suffix);
+                let sidecar_path = Path::new(&sidecar);
+                if let Ok(meta) = std::fs::metadata(sidecar_path) {
+                    let mode = meta.permissions().mode() & 0o777;
+                    if mode & 0o077 != 0 {
+                        if severity == Severity::Info {
+                            severity = Severity::Warning;
+                        }
+                        let side_note = format!(
+                            "SQLite sidecar {} has lax permissions (mode {mode:04o}); tighten \
+                             with `chmod 0600 {}`",
+                            crate::url_display::db_path_display(sidecar_path),
+                            crate::url_display::db_path_display(sidecar_path),
+                        );
+                        append_note(&mut note, &side_note);
+                    }
+                }
+            }
+        }
+    }
+
     ReportSection {
         name: "Storage".into(),
         severity,

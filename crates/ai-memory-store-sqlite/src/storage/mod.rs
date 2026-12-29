@@ -56,7 +56,10 @@ pub mod egress_audit;
 mod error;
 pub mod execute_owner_8577;
 pub mod quotas_sqlite;
-pub use error::{LINK_CYCLE_ERR_PREFIX, LINK_PERMISSION_DENIED_ERR_PREFIX, LinkEnd, StorageError};
+pub use error::{
+    LINK_CYCLE_ERR_PREFIX, LINK_FORWARD_TIMESTAMP_ERR_PREFIX, LINK_PERMISSION_DENIED_ERR_PREFIX,
+    LinkEnd, StorageError,
+};
 
 // ---------------------------------------------------------------------------
 // v0.7.0 L1-6 Deliverable E — governance pre-write hook (issue #691)
@@ -532,7 +535,11 @@ mod pending_actions;
 mod pending_execute;
 mod proactive_conflict;
 mod recall;
+mod recall_corrections;
 mod recall_hybrid;
+pub use recall_corrections::{
+    batch_recall_correction_annotations, close_superseded_memory, recall_retracted_or_superseded,
+};
 mod recall_hybrid_stages;
 mod recall_hybrid_telemetry;
 mod row_decode;

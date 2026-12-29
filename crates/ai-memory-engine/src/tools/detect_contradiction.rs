@@ -83,7 +83,7 @@ pub fn handle_detect_contradiction(
             c,
             if c { 1.0_f64 } else { 0.0_f64 },
             false,
-            crate::llm::BACKEND_OLLAMA.to_string(),
+            llm.backend_name().to_string(),
             "configured llm judgement".to_string(),
         )
     } else {

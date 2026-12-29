@@ -52,6 +52,7 @@ pub fn handle_offload(
     let content = params
         .get(param_names::CONTENT)
         .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
         .ok_or(crate::errors::msg::CONTENT_REQUIRED)?;
     let offload_config = OffloadConfig::default();
     let limit = offload_config.max_offload_blob_bytes as usize;

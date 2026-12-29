@@ -269,6 +269,13 @@
               "null"
             ]
           },
+          "retracted_only": {
+            "title": "10839: query retracted/superseded claims for a topic/namespace.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "session_default": {
             "type": [
               "boolean",
@@ -801,6 +808,12 @@
               "string",
               "null"
             ]
+          },
+          "source_uri": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -846,7 +859,7 @@
       "name": "memory_cost"
     },
     {
-      "description": "Consolidate multiple memories",
+      "description": "Merge & tombstone sources",
       "inputSchema": {
         "properties": {
           "agent_id": {
@@ -1350,7 +1363,7 @@
       "name": "memory_signal_read"
     },
     {
-      "description": "List UNACKED signals for a namespace/recipient — direct + broadcast (#1709)",
+      "description": "List unacked signals",
       "inputSchema": {
         "properties": {
           "limit": {
@@ -1516,7 +1529,7 @@
       "name": "memory_checkpoint_resolve"
     },
     {
-      "description": "Query checkpoints by namespace/condition_type/state, newest-first (#1709)",
+      "description": "Query checkpoints",
       "inputSchema": {
         "properties": {
           "condition_type": {
@@ -1585,7 +1598,7 @@
       "name": "memory_checkpoint_verify"
     },
     {
-      "description": "Create a draft routine — a parameterised action+edge template (#1709)",
+      "description": "Create draft routine",
       "inputSchema": {
         "properties": {
           "created_by": {
@@ -1652,7 +1665,7 @@
       "name": "memory_routine_run"
     },
     {
-      "description": "Fetch a routine run by id, with its state and created action ids (#1709)",
+      "description": "Fetch routine run status",
       "inputSchema": {
         "properties": {
           "id": {
@@ -1959,6 +1972,13 @@
             ]
           },
           "kind": {
+            "enum": [
+              "bash",
+              "filesystem_write",
+              "network_request",
+              "process_spawn",
+              "custom"
+            ],
             "type": "string"
           },
           "kind_inner": {

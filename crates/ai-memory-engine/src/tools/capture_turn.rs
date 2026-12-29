@@ -69,7 +69,7 @@ mod prepare;
 
 pub use prepare::{
     CAPTURE_TURN_TTL_SECS_ENV, CAPTURE_TURN_V2_DST, DEFAULT_CAPTURE_TURN_TTL_SECS,
-    MemoryCaptureTurnRequest, SignableCaptureTurnV2, ToolCallSummary,
+    MemoryCaptureTurnRequest, SignableCaptureTurnV2, ToolCallSummary, VALID_CAPTURE_TURN_ROLES,
     resolve_capture_turn_ttl_secs,
 };
 

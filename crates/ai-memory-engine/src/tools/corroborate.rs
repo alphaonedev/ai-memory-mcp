@@ -37,6 +37,10 @@ pub struct CorroborateRequest {
     #[serde(default)]
     pub source_memory_id: Option<String>,
 
+    /// Optional canonical source URI cited by this corroborator (#10840 deduplication).
+    #[serde(default)]
+    pub source_uri: Option<String>,
+
     /// Optional actor identity (bound to enforced caller when `AI_MEMORY_AGENT_ID` is set).
     #[serde(default)]
     pub agent_id: Option<String>,
@@ -203,7 +207,11 @@ pub fn handle_corroborate(
     let model_family = params[param_names::MODEL_FAMILY]
         .as_str()
         .map(str::to_string);
-    let evidence = params[param_names::EVIDENCE].as_str().map(str::to_string);
+    let source_uri = params[crate::models::field_names::SOURCE_URI].as_str();
+    let evidence = crate::corroboration::merge_source_uri_into_evidence(
+        params[param_names::EVIDENCE].as_str().map(str::to_string),
+        source_uri,
+    );
     let source_memory_id = params[param_names::SOURCE_MEMORY_ID]
         .as_str()
         .map(str::to_string);

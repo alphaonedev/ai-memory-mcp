@@ -278,6 +278,7 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[allow(dead_code)]
 pub struct CheckAgentActionRequest {
+    #[schemars(schema_with = "crate::schema_enum::check_agent_action_kind")]
     pub kind: String,
 
     /// kind=bash.

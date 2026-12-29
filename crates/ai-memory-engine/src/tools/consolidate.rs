@@ -372,7 +372,7 @@ impl McpTool for ConsolidateTool {
         crate::tool_schema::tool_names::MEMORY_CONSOLIDATE
     }
     fn description() -> &'static str {
-        "Consolidate multiple memories into one long-term summary."
+        "Merge & tombstone sources; makes long summary."
     }
     fn docs() -> &'static str {
         // #1599 — under the DELETE disposition provenance is metadata-only:

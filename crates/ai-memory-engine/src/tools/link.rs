@@ -52,6 +52,10 @@ pub struct LinkRequest {
         description = "#10803 Memory IDs from recall_id used by this link; marks matching recall_observations consumed."
     )]
     pub cited_memory_ids: Option<Vec<String>>,
+
+    #[serde(default)]
+    #[schemars(description = "Auto-close target claim when relation=supersedes.")]
+    pub auto_close_superseded: Option<bool>,
 }
 
 /// v0.7.0 #972 D1.4 (#985) — `McpTool` impl for `memory_link`.
@@ -129,6 +133,9 @@ pub fn handle_link(
         .as_str()
         .unwrap_or(crate::models::MemoryLinkRelation::RelatedTo.as_str());
     let agent_id_hint = params["agent_id"].as_str();
+    let auto_close_superseded = params[field_names::AUTO_CLOSE_SUPERSEDED]
+        .as_bool()
+        .unwrap_or(false);
 
     validate::RequestValidator::validate_link_triple(source_id, target_id, relation)
         .map_err(|e| e.to_string())?;
@@ -322,24 +329,33 @@ pub fn handle_link(
         // "unsigned" when no keypair was loaded.
         (field_names::ATTEST_LEVEL): attest_level,
     });
-    if relation == crate::models::MemoryLinkRelation::Supersedes.as_str()
-        && let Ok(Some(target)) = db::get(conn, target_id)
-        && consuming_caller.as_deref().is_none_or(|c| {
-            c == crate::models::sentinels::DAEMON_PRINCIPAL
-                || crate::visibility::is_readable_on_query(
-                    &target,
-                    Some(c),
-                    Some(&target.namespace),
-                )
-        })
-    {
-        crate::models::MemoryLinkRelation::insert_target_active_warning(
-            &mut receipt,
-            target.priority,
-            target.confidence,
-            target.expires_at.as_deref(),
-            chrono::Utc::now(),
-        );
+    if relation == crate::models::MemoryLinkRelation::Supersedes.as_str() {
+        if auto_close_superseded {
+            let closed_at = chrono::Utc::now().to_rfc3339();
+            let closed = db::close_superseded_memory(conn, target_id, &closed_at)
+                .map_err(|e| crate::error_text::mcp_foreign_err("close_superseded_memory", e))?;
+            if closed {
+                receipt[field_names::SUPERSEDED_CLOSED] = json!(true);
+                receipt[field_names::SUPERSEDED_VALID_UNTIL] = json!(closed_at);
+            }
+        } else if let Ok(Some(target)) = db::get(conn, target_id)
+            && consuming_caller.as_deref().is_none_or(|c| {
+                c == crate::models::sentinels::DAEMON_PRINCIPAL
+                    || crate::visibility::is_readable_on_query(
+                        &target,
+                        Some(c),
+                        Some(&target.namespace),
+                    )
+            })
+        {
+            crate::models::MemoryLinkRelation::insert_target_active_warning(
+                &mut receipt,
+                target.priority,
+                target.confidence,
+                target.expires_at.as_deref(),
+                chrono::Utc::now(),
+            );
+        }
     }
     Ok(receipt)
 }

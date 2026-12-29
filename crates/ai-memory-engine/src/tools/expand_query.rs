@@ -18,6 +18,8 @@ pub fn handle_expand_query(llm: Option<&OllamaClient>, params: &Value) -> Result
     let llm = llm.ok_or("query expansion requires smart or autonomous tier (Ollama LLM)")?;
     let query = params["query"]
         .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .ok_or(crate::errors::msg::QUERY_REQUIRED)?;
     // COVERAGE: LLM response variability. The call below produces a
     // String whose content depends on the underlying model. Envelope

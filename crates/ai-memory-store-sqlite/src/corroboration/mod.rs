@@ -61,9 +61,11 @@ pub use crate::store::sal_signals::{
 
 pub use crate::store::sal_signals::caller_can_read_for_corroboration;
 pub use crate::store::sal_signals::{
-    CorroborationKeyBindings, collect_corroboration_author_identities, corroboration_audit_payload,
-    corroboration_content_sha256, corroboration_status_for_memory, parse_model_family,
-    preserve_corroboration_metadata, pubkey_b64_sha256, reset_corroboration_metadata_for_mutation,
+    CorroborationKeyBindings, CorroborationSourceContext, canonicalize_source_uri,
+    collect_corroboration_author_identities, corroboration_audit_payload,
+    corroboration_content_sha256, corroboration_status_for_memory, extract_source_digests,
+    merge_source_uri_into_evidence, parse_model_family, preserve_corroboration_metadata,
+    pubkey_b64_sha256, reset_corroboration_metadata_for_mutation, source_citation_digest,
     validate_corroborate_input,
 };
 
@@ -364,8 +366,10 @@ pub fn corroborate_sqlite(
             Option<String>,
             Option<String>,
             i64,
+            Option<String>,
+            Option<String>,
         )> = match conn.query_row(
-            "SELECT namespace, metadata, lifecycle_state, title, content, valid_from, valid_until, version \
+            "SELECT namespace, metadata, lifecycle_state, title, content, valid_from, valid_until, version, source_uri, citations \
              FROM memories WHERE id = ?1",
             rusqlite::params![&input.memory_id],
             |r| {
@@ -378,6 +382,8 @@ pub fn corroborate_sqlite(
                     r.get(5)?,
                     r.get(6)?,
                     r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
                 ))
             },
         ) {
@@ -395,6 +401,8 @@ pub fn corroborate_sqlite(
             valid_from,
             valid_until,
             version,
+            target_source_uri,
+            target_citations_raw,
         )) = row
         else {
             typed_err = Some(CorroborationError::MemoryNotFound);
@@ -426,17 +434,21 @@ pub fn corroborate_sqlite(
             anyhow::bail!("corroborate target not corroboratable");
         }
 
+        let mut src_mem_source_uri: Option<String> = None;
+        let mut src_mem_citations: Option<Vec<Value>> = None;
         if let Some(ref src_id) = source_memory_id {
-            let src_row: Option<(String, String)> = match conn.query_row(
-                "SELECT namespace, metadata FROM memories WHERE id = ?1",
-                rusqlite::params![src_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            ) {
+            #[allow(clippy::type_complexity)]
+            let src_row: Option<(String, String, Option<String>, Option<String>)> = match conn
+                .query_row(
+                    "SELECT namespace, metadata, source_uri, citations FROM memories WHERE id = ?1",
+                    rusqlite::params![src_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                ) {
                 Ok(v) => Some(v),
                 Err(rusqlite::Error::QueryReturnedNoRows) => None,
                 Err(e) => return Err(e.into()),
             };
-            let Some((src_ns, src_meta_raw)) = src_row else {
+            let Some((src_ns, src_meta_raw, src_uri, src_cits_raw)) = src_row else {
                 typed_err = Some(CorroborationError::SourceMemoryNotFound);
                 anyhow::bail!("corroborate source memory not found");
             };
@@ -454,6 +466,10 @@ pub fn corroborate_sqlite(
                 typed_err = Some(CorroborationError::SourceMemoryNotFound);
                 anyhow::bail!("corroborate source memory not visible");
             }
+            src_mem_source_uri = src_uri;
+            src_mem_citations = src_cits_raw
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Vec<Value>>(raw).ok());
         }
 
         let author_id = meta_val
@@ -534,12 +550,31 @@ pub fn corroborate_sqlite(
         );
         let next_version = version.saturating_add(1);
 
-        let mut record = CorroborationRecord::from_metadata_bound(
+        let target_citations = target_citations_raw
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Vec<Value>>(raw).ok());
+        let (_target_uri, author_source_digests) = extract_source_digests(
+            target_source_uri.as_deref(),
+            target_citations.as_deref(),
+            None,
+        );
+        let (corrob_primary_uri, corrob_source_digests) = extract_source_digests(
+            src_mem_source_uri.as_deref(),
+            src_mem_citations.as_deref(),
+            evidence.as_deref(),
+        );
+        let source_ctx = CorroborationSourceContext {
+            source_uri: corrob_primary_uri,
+            source_digests: corrob_source_digests,
+        };
+
+        let mut record = CorroborationRecord::from_metadata_bound_with_sources(
             &meta_val,
             policy,
             attested_author_model.as_deref(),
             Some(&current_sha),
             has_unresolved_contradictions,
+            &author_source_digests,
         );
         let mut prior_writer_pubkeys = Vec::new();
         for prior_w in &record.distinct_writers {
@@ -559,7 +594,7 @@ pub fn corroborate_sqlite(
             author_pubkeys: &author_pubkeys,
             prior_writer_pubkeys: &prior_writer_pubkeys,
         };
-        let (previous_status, new_status) = match record.apply_with_context(
+        let (previous_status, new_status) = match record.apply_with_sources(
             author_id.as_deref(),
             &provenance_authors,
             key_bindings,
@@ -572,6 +607,7 @@ pub fn corroborate_sqlite(
             has_unresolved_contradictions,
             Some(current_sha),
             Some(next_version),
+            &source_ctx,
         ) {
             Ok(pair) => pair,
             Err(err) => {

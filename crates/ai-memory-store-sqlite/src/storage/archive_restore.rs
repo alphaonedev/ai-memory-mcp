@@ -350,6 +350,21 @@ pub(super) fn restore_archived_impl(
             .query_row(SQL_MEMORY_EXISTS_COUNT, params![id], |r| r.get(0))
             .unwrap_or(false);
         if active_exists {
+            // #10843 — when the archived row is an `in_place_edit` undo snapshot
+            // of a still-live active row, return the actionable hint pointing
+            // callers to `undo_in_place_edit` / `memory_update` (same 409 code).
+            let archive_reason: Option<String> = conn
+                .query_row(
+                    "SELECT archive_reason FROM archived_memories WHERE id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .ok();
+            if archive_reason.as_deref() == Some(field_names::ARCHIVE_REASON_IN_PLACE_EDIT) {
+                return Err(anyhow::Error::new(
+                    StorageError::ArchiveRestoreInPlaceEditCollision { id: id.to_string() },
+                ));
+            }
             // #962 typed envelope — ArchiveRestoreCollision (409).
             return Err(anyhow::Error::new(StorageError::ArchiveRestoreCollision {
                 id: id.to_string(),
@@ -624,6 +639,21 @@ pub fn restore_archived_for_caller(conn: &Connection, id: &str, caller: &str) ->
             .query_row(SQL_MEMORY_EXISTS_COUNT, params![id], |r| r.get(0))
             .unwrap_or(false);
         if active_exists {
+            // #10843 — when the archived row is an `in_place_edit` undo snapshot
+            // of a still-live active row, return the actionable hint pointing
+            // callers to `undo_in_place_edit` / `memory_update` (same 409 code).
+            let archive_reason: Option<String> = conn
+                .query_row(
+                    "SELECT archive_reason FROM archived_memories WHERE id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .ok();
+            if archive_reason.as_deref() == Some(field_names::ARCHIVE_REASON_IN_PLACE_EDIT) {
+                return Err(anyhow::Error::new(
+                    StorageError::ArchiveRestoreInPlaceEditCollision { id: id.to_string() },
+                ));
+            }
             // #962 typed envelope — ArchiveRestoreCollision (409).
             return Err(anyhow::Error::new(StorageError::ArchiveRestoreCollision {
                 id: id.to_string(),

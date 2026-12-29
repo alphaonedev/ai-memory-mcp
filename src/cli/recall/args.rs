@@ -181,5 +181,6 @@ pub fn recall_request_from_cli_args(
         // caller from the environment, never from an argument.
         agent_id: None,
         min_score: args.min_score,
+        retracted_only: None,
     }
 }

@@ -554,6 +554,10 @@ pub struct LinkBody {
     /// `rel_type` alias for `relation`.
     #[serde(default)]
     pub rel_type: Option<String>,
+    /// `#10839` — optional opt-in auto-close of the superseded target claim
+    /// (`valid_until` + `lifecycle_state`) when `relation == "supersedes"`.
+    #[serde(default)]
+    pub auto_close_superseded: Option<bool>,
 }
 
 impl LinkBody {

@@ -245,7 +245,7 @@ async fn migrate_round_trips_clock_skewed_lineage_dag_3435() {
     assert!(
         refused
             .to_string()
-            .contains(ai_memory::storage::LINK_CYCLE_ERR_PREFIX),
+            .contains(ai_memory::storage::LINK_FORWARD_TIMESTAMP_ERR_PREFIX),
         "defect reproduction: {refused}"
     );
 

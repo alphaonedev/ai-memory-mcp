@@ -175,6 +175,9 @@ pub struct RecallQuery {
     /// v1.0.1 #10741 — optional minimum relevance score floor (finite >= 0.0).
     #[serde(default)]
     pub min_score: Option<f64>,
+    /// v1.1.0 #10839 — return only retracted/superseded claims matching query.
+    #[serde(default)]
+    pub retracted_only: Option<bool>,
 }
 
 #[allow(clippy::unnecessary_wraps)]
@@ -265,6 +268,9 @@ pub struct RecallBody {
     /// v1.0.1 #10741 — optional minimum relevance score floor (finite >= 0.0).
     #[serde(default)]
     pub min_score: Option<f64>,
+    /// v1.1.0 #10839 — return only retracted/superseded claims matching query.
+    #[serde(default)]
+    pub retracted_only: Option<bool>,
 }
 
 impl RecallBody {
