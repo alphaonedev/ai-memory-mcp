@@ -494,7 +494,7 @@ class TrustedTriggerDocList(unittest.TestCase):
         self.assertIn(DOC_RULE_TEXT, paragraph)
         named = {e for e in BACKTICK_RE.findall(paragraph) if e in tb.KNOWN_EVENTS}
         self.assertEqual(named, set(tb.R2_TRUSTED_EVENTS) | set(tb.R2_UNTRUSTED_EVENTS))
-        self.assertEqual(len(tb.R2_TRUSTED_EVENTS), 8)
+        self.assertEqual(len(tb.R2_TRUSTED_EVENTS), 9)
 
 
 if __name__ == "__main__":

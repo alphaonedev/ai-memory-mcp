@@ -92,7 +92,7 @@ the cert SANs, catching a misrouted/MITM'd connection, not merely an untrusted o
   `runs-on: [self-hosted, fed]`, so one run lands on whichever node is free)
 - **Trusted triggers stay off this runner (#9455).** Every event except `pull_request`
   is a trusted trigger: `push`, `schedule`, `workflow_dispatch`, `release`,
-  `repository_dispatch`, `merge_group`, `pull_request_target` and `workflow_call`
+  `repository_dispatch`, `issues`, `merge_group`, `pull_request_target` and `workflow_call`
   (`R2_TRUSTED_EVENTS` of `scripts/ci/taint_boundary.py`). A job with a trusted
   trigger must not run on a
   persistent self-hosted label, because pull-request runs can write its cargo
