@@ -1666,19 +1666,7 @@ fn row_image(s: &StoreSnapshot, id: &str) -> (Vec<Row>, Vec<Row>) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn pg_archive_then_restore_reproduces_the_row_its_embedding_and_its_links_9944() {
-    // Isolate from sibling tests in `--test-threads=1` mode that leave the
-    // process-wide active embedding space set (which causes #2167 restore heal
-    // to drop this test's synthetic `EMBEDDING_SPACE` vector).
-    struct ClearActiveSpaceGuard(Option<String>);
-    impl Drop for ClearActiveSpaceGuard {
-        fn drop(&mut self) {
-            ai_memory::embeddings::set_active_embedding_space(self.0.take());
-        }
-    }
     let Some(admin) = admin_url() else { return };
-    let _clear_active_space =
-        ClearActiveSpaceGuard(ai_memory::embeddings::active_embedding_space());
-    ai_memory::embeddings::set_active_embedding_space(None);
     let (_db, store) = scratch_store(&admin).await;
     let corpus = seed(&store, Sealed::Present).await;
     let ctx = ctx().with_server_stamped_principal();
