@@ -181,7 +181,12 @@ fn dispatch_memory_signal_ack(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String
     coordination::signal_ack(&args(ctx))
 }
 fn dispatch_memory_checkpoint_create(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    checkpoint::handle_checkpoint_create(ctx.conn, ctx.arguments)
+    checkpoint::handle_checkpoint_create_with_signer(
+        ctx.conn,
+        ctx.arguments,
+        ctx.active_keypair,
+        ctx.authority.read_caller(),
+    )
 }
 fn dispatch_memory_checkpoint_resolve(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     checkpoint::handle_checkpoint_resolve(ctx.conn, ctx.arguments, ctx.active_keypair)
@@ -190,7 +195,11 @@ fn dispatch_memory_checkpoint_query(ctx: &ToolDispatchCtx<'_>) -> Result<Value, 
     checkpoint::handle_checkpoint_query(ctx.conn, ctx.arguments)
 }
 fn dispatch_memory_checkpoint_verify(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    checkpoint::handle_checkpoint_verify(ctx.conn, ctx.arguments)
+    checkpoint::handle_checkpoint_verify_for_caller(
+        ctx.conn,
+        ctx.arguments,
+        ctx.authority.read_caller(),
+    )
 }
 fn dispatch_memory_routine_create(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     routine::handle_routine_create(ctx.conn, ctx.arguments)

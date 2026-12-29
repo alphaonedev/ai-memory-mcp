@@ -20,7 +20,7 @@ use super::constants::{AUDIT_TRACE_TARGET, FORENSIC_FILE_PREFIX, FORENSIC_FILE_S
 /// last byte is not `\n`, one `\n` is written first: the fragment stays its
 /// own (skipped) line and the new row stays parseable. Every append-only log
 /// here opens through this one helper, so no appender can skip the rule.
-pub(super) fn open_for_append_line_aligned(path: &Path) -> std::io::Result<File> {
+pub(crate) fn open_for_append_line_aligned(path: &Path) -> std::io::Result<File> {
     let f = open_forensic_file(
         OpenOptions::new().create(true).read(true).append(true),
         path,
@@ -103,7 +103,7 @@ pub(super) fn open_forensic_file(options: &mut OpenOptions, path: &Path) -> std:
 }
 
 /// #4273 — [`open_forensic_file`] for reading.
-pub(super) fn open_forensic_file_for_read(path: &Path) -> std::io::Result<File> {
+pub(crate) fn open_forensic_file_for_read(path: &Path) -> std::io::Result<File> {
     open_forensic_file(OpenOptions::new().read(true), path)
 }
 

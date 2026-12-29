@@ -11,6 +11,7 @@ pub mod capture_turn;
 pub mod checkpoint;
 pub mod cli_output;
 pub mod cluster_gate;
+pub mod compaction_anchor;
 pub mod config_defaults;
 pub mod config_section_types;
 pub mod crdt_field_clock;

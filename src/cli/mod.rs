@@ -144,6 +144,7 @@ pub mod wake_hub;
 /// `wait_for_wake` engine behind `ai-memory inbox --wait`.
 pub mod wake_listen;
 pub mod watch;
+pub mod witness;
 pub mod wrap;
 
 #[cfg(test)]

@@ -64,6 +64,8 @@ pub struct SessionStartBody {
     pub limit: Option<u64>,
     #[serde(default)]
     pub agent_id: Option<String>,
+    #[serde(default)]
+    pub restore_anchor_id: Option<String>,
 }
 
 pub(super) fn flatten_standard_body(body: NamespaceStandardBody) -> NamespaceStandardBody {

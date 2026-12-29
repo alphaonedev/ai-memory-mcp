@@ -101,6 +101,7 @@ pub fn json_support(command: &Command) -> JsonSupport {
         | Command::Pending(..)
         | Command::Backup(..)
         | Command::Restore(..)
+        | Command::Witness(..)
         | Command::Features => JsonSupport::Global,
         // v1.0.0 #3587 U4 — `capture-turn` emits the same envelope the
         // `memory_capture_turn` MCP tool returns; the global `--json` flag

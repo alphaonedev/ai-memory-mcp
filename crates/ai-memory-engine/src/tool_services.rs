@@ -64,8 +64,8 @@ pub use crate::check_agent_action::{
 };
 pub use crate::check_duplicate::handle_check_duplicate;
 pub use crate::checkpoint::{
-    handle_checkpoint_create, handle_checkpoint_query, handle_checkpoint_resolve,
-    handle_checkpoint_verify,
+    handle_checkpoint_create, handle_checkpoint_create_with_signer, handle_checkpoint_query,
+    handle_checkpoint_resolve, handle_checkpoint_verify, handle_checkpoint_verify_for_caller,
 };
 pub use crate::consolidate::handle_consolidate;
 pub use crate::corroborate::handle_corroborate;

@@ -315,6 +315,21 @@ pub fn handle_checkpoint_verify(
     conn: &rusqlite::Connection,
     params: &Value,
 ) -> Result<Value, String> {
+    handle_checkpoint_verify_for_caller(conn, params, None)
+}
+
+/// Caller-aware MCP handler for `memory_checkpoint_verify` (`#10842`).
+/// For ordinary checkpoints, returns `{checkpoint, verified}`. When the
+/// checkpoint is a `#10842` compaction snapshot anchor, also computes and
+/// attaches the formal 4-way `continuity` verdict.
+///
+/// # Errors
+/// Returns `"id is required"` when `id` is missing/blank, or a closed storage error.
+pub fn handle_checkpoint_verify_for_caller(
+    conn: &rusqlite::Connection,
+    params: &Value,
+    caller: Option<&str>,
+) -> Result<Value, String> {
     // #3365 (#3171 residue) — `id` is schema-REQUIRED. This is the worst of
     // the family: the `""` fallback made `memory_checkpoint_verify {}` return
     // `{"checkpoint": null, "verified": false}`, which reads as "the
@@ -326,9 +341,24 @@ pub fn handle_checkpoint_verify(
         .map_err(|e| crate::error_text::mcp_foreign_err("get", e))?;
     match found {
         None => Ok(json!({ (RESP_CHECKPOINT): Value::Null, "verified": false })),
-        Some(cp) => Ok(json!({
-            (RESP_CHECKPOINT): serde_json::to_value(&cp).map_err(|e| e.to_string())?,
-            "verified": crate::checkpoints::verify(&cp),
-        })),
+        Some(cp) => {
+            let sig_ok = crate::checkpoints::verify(&cp);
+            if crate::models::compaction_anchor::is_compaction_snapshot_metadata(&cp.metadata) {
+                let continuity = crate::checkpoints::compaction::verify_compaction_anchor(
+                    conn, id, caller, None, false,
+                )
+                .map_err(|e| crate::error_text::mcp_foreign_err("compaction_anchor_verify", e))?;
+                let verified = sig_ok && !continuity.fail_closed;
+                return Ok(json!({
+                    (RESP_CHECKPOINT): serde_json::to_value(&cp).map_err(|e| e.to_string())?,
+                    "verified": verified,
+                    "continuity": serde_json::to_value(&continuity).map_err(|e| e.to_string())?,
+                }));
+            }
+            Ok(json!({
+                (RESP_CHECKPOINT): serde_json::to_value(&cp).map_err(|e| e.to_string())?,
+                "verified": sig_ok,
+            }))
+        }
     }
 }

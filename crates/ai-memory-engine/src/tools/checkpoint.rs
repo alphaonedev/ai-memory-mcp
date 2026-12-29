@@ -20,7 +20,10 @@ mod handlers;
 mod schema;
 
 use handlers::RESP_CHECKPOINT;
-pub use handlers::{handle_checkpoint_query, handle_checkpoint_resolve, handle_checkpoint_verify};
+pub use handlers::{
+    handle_checkpoint_query, handle_checkpoint_resolve, handle_checkpoint_verify,
+    handle_checkpoint_verify_for_caller,
+};
 #[allow(unused_imports)]
 pub use schema::{
     CheckpointCreateRequest, CheckpointQueryRequest, CheckpointResolveRequest,
@@ -35,12 +38,97 @@ pub use schema::{
 /// [`crate::models::CheckpointState::Pending`] state, inserts it, and returns
 /// the created checkpoint as JSON plus its id.
 ///
+/// When `compaction_snapshot` (`#10842`) is supplied, delegates to
+/// [`handle_checkpoint_create_with_signer`] using the daemon fallback signer.
+///
 /// # Errors
 /// Insert failure renders the closed storage class (driver detail stays on the operator log).
 pub fn handle_checkpoint_create(
     conn: &rusqlite::Connection,
     params: &Value,
 ) -> Result<Value, String> {
+    handle_checkpoint_create_with_signer(conn, params, None, None)
+}
+
+/// Signer- and caller-aware MCP handler for `memory_checkpoint_create`
+/// (`#10842`). When `compaction_snapshot` is present, validates, secret-screens,
+/// fingerprints referenced memories, signs with `keypair` (or daemon fallback),
+/// and persists a lossless compaction snapshot anchor.
+///
+/// # Errors
+/// Returns an exact validation or closed storage error string.
+pub fn handle_checkpoint_create_with_signer(
+    conn: &rusqlite::Connection,
+    params: &Value,
+    keypair: Option<&crate::identity::keypair::AgentKeypair>,
+    caller: Option<&str>,
+) -> Result<Value, String> {
+    if let Some(raw_snapshot) = params
+        .get(param_names::COMPACTION_SNAPSHOT)
+        .filter(|v| !v.is_null())
+    {
+        let namespace = params
+            .get(param_names::NAMESPACE)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let mut title = params
+            .get(param_names::TITLE)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let created_by = params
+            .get(param_names::CREATED_BY)
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        crate::coordination_guard::require_namespace(&namespace)?;
+        crate::coordination_guard::require_text(
+            param_names::TITLE,
+            &title,
+            crate::coordination_guard::MAX_TEXT_FIELD_BYTES,
+        )?;
+        let created_by = crate::coordination_guard::resolve_actor(created_by.as_deref())?;
+        if !crate::federation::receive_auth::inbound_checkpoint_kind_authorized(
+            crate::models::ConditionType::ConditionPredicate,
+            &namespace,
+            None,
+        ) {
+            return Err(format!(
+                "namespace '{namespace}' names a substrate-reserved checkpoint anchor and cannot be created by a caller"
+            ));
+        }
+        let mut screened_snapshot = raw_snapshot.clone();
+        crate::coordination_guard::require_payload_size(
+            param_names::COMPACTION_SNAPSHOT,
+            &screened_snapshot,
+        )?;
+        crate::secret_screen::screen_text_field_for_caller(&mut title)
+            .map_err(|r| r.to_string())?;
+        crate::secret_screen::screen_json_field_for_caller(&mut screened_snapshot)
+            .map_err(|r| r.to_string())?;
+        let parsed =
+            crate::models::compaction_anchor::CompactionSnapshotInput::parse(&screened_snapshot)?;
+        let created = crate::checkpoints::compaction::create_compaction_anchor(
+            conn,
+            &namespace,
+            &title,
+            &created_by,
+            caller,
+            &parsed,
+            keypair,
+        )
+        .map_err(|e| crate::error_text::mcp_foreign_err("compaction_anchor_create", e))?;
+        return Ok(json!({
+            (param_names::ID): created.anchor_id,
+            "anchor_id": created.anchor_id,
+            "compaction_anchor_ref": created.compaction_anchor_ref,
+            "snapshot_sha256": created.snapshot_sha256,
+            (crate::models::field_names::ATTEST_LEVEL): created.attest_level,
+            "chain_head_seq": created.chain_head_seq,
+            "fingerprinted_memories": created.fingerprinted_memories,
+            (RESP_CHECKPOINT): serde_json::to_value(&created.checkpoint).map_err(|e| e.to_string())?,
+        }));
+    }
     let namespace = params
         .get(param_names::NAMESPACE)
         .and_then(Value::as_str)

@@ -1417,6 +1417,7 @@
       "description": "Create a pending",
       "inputSchema": {
         "properties": {
+          "compaction_snapshot": {},
           "condition": {},
           "condition_type": {
             "enum": [

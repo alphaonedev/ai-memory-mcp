@@ -2135,6 +2135,7 @@
       "description": "Create a pending",
       "inputSchema": {
         "properties": {
+          "compaction_snapshot": {},
           "condition": {},
           "condition_type": {
             "enum": [
@@ -2749,6 +2750,12 @@
             ]
           },
           "namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "restore_anchor_id": {
             "type": [
               "string",
               "null"

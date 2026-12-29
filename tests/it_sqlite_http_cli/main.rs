@@ -246,3 +246,9 @@ mod swarm_rewind_http_cov_10832;
 mod tmp_leak_guard_6122;
 #[allow(clippy::doc_markdown, clippy::missing_panics_doc)]
 mod verify_chain_genesis_exit_code_9505;
+#[allow(
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines
+)]
+mod witness_and_compaction_10841_10842;

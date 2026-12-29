@@ -213,6 +213,24 @@ pub fn handle_session_start(
         response["open_checkpoints"] = json!(checkpoints);
     }
 
+    // `#10842` — deterministic compaction-anchor restoration with formal 4-way
+    // continuity verdict when `restore_anchor_id` is provided.
+    if let Some(raw_anchor_id) = params
+        .get(crate::param_names::RESTORE_ANCHOR_ID)
+        .and_then(Value::as_str)
+    {
+        let anchor_id = raw_anchor_id.trim();
+        if anchor_id.is_empty() {
+            return Err("restore_anchor_id must not be empty".to_string());
+        }
+        let report = crate::checkpoints::compaction::verify_compaction_anchor(
+            conn, anchor_id, caller, None, false,
+        )
+        .map_err(|e| crate::error_text::mcp_foreign_err("compaction_anchor_verify", e))?;
+        response["compaction_restore"] =
+            serde_json::to_value(&report).map_err(|e| e.to_string())?;
+    }
+
     Ok(response)
 }
 
@@ -242,6 +260,11 @@ pub struct SessionStartRequest {
     /// caller wins when present).
     #[serde(default)]
     pub agent_id: Option<String>,
+
+    /// Optional Compaction Anchor ID to restore deterministically with 4-way
+    /// continuity verification (`#10842`).
+    #[serde(default)]
+    pub restore_anchor_id: Option<String>,
 }
 
 /// v0.7.0 #972 D1.5 (#986) — `McpTool` impl for `memory_session_start`.

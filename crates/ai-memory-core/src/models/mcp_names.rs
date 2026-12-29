@@ -196,3 +196,5 @@ pub const WHY_TRACE: &str = crate::models::vocab::META_KEY_WHY_TRACE;
 /// #1942 / #9554 — v2 certified sub-key write attestation presentation envelope
 /// on `memory_store`.
 pub const WRITE_V2: &str = "write_v2";
+pub const COMPACTION_SNAPSHOT: &str = "compaction_snapshot";
+pub const RESTORE_ANCHOR_ID: &str = "restore_anchor_id";

@@ -2704,6 +2704,29 @@ results (#1468 / #1469); leave it unset for single-tenant trust-all reads.
 Accessing a memory extends TTL (short +1 h, mid +1 d). Access never
 changes the tier: use `ai-memory promote` to move a memory to long.
 
+## Off-box witness push & verification (`witness`)
+
+`ai-memory witness` (`#10841`) packages `signed_events` head-anchor hashes into
+Ed25519-signed, hash-chained off-box anchors for Tier 1 / Tier 2 workstations
+(SQLite and PostgreSQL 19 via `--store-url`):
+
+```bash
+# Push signed chain head to a local/mounted append-only sink (or --dry-run)
+ai-memory witness push --sink-dir /mnt/witness-ro/ws-01 --node-id ws-01 --json
+ai-memory witness push --sink-file /mnt/witness-ro/anchors.jsonl --dry-run --json
+
+# Push signed chain head to an SSRF/TLS-guarded HTTPS webhook (0600 token file)
+ai-memory witness push --sink-url https://witness.example.com/v1/anchors \
+  --bearer-token-file /etc/ai-memory/witness-bearer.token \
+  --state-file /var/lib/ai-memory/witness-state.json --json
+
+# Verify off-box witness anchors against live DB (exit 0 intact, 1 rollback/tampered/unverifiable)
+ai-memory witness verify --sink-dir /mnt/witness-ro/ws-01 --pubkey "$WITNESS_PUBKEY" --json
+```
+
+See [`docs/operations/witness-push.md`](operations/witness-push.md) for hardened
+systemd timer/service and cron deployment recipes.
+
 ## See also
 
 - `docs/QUICKSTART.md` — first memory in under 5 minutes.
