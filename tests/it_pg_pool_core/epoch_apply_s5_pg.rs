@@ -129,6 +129,7 @@ async fn pg_node_epoch_apply_reads_live_sqlite_policy() {
             enabled: true,
             signature: None,
             attest_level: "unsigned".to_string(),
+            pinned: false,
         };
         rules_store::insert_signed(&conn, &rule, &sk, "operator").unwrap();
     }

@@ -255,6 +255,7 @@ fn cli_keys_rotate_recovery_dry_run_and_execute_pqc_p1_4() {
                 host: Some("127.0.0.1".to_string()),
                 dry_run: false,
                 recovery_key_out: Some(old_priv.clone()),
+                with_operator: false,
             },
         },
         true,

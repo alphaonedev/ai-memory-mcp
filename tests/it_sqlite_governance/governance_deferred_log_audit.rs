@@ -107,6 +107,7 @@ fn seed_refuse_rule(db_path: &std::path::Path, signing: &SigningKey, rule_id: &s
         enabled: true,
         signature: None,
         attest_level: "operator_signed".to_string(),
+        pinned: false,
     };
     let canonical =
         rules_store::canonical_bytes_for_signing(&rule).expect("canonical_bytes_for_signing");
@@ -746,6 +747,7 @@ fn seed_refuse_rule_raw(
         enabled: true,
         signature: None,
         attest_level: "operator_signed".to_string(),
+        pinned: false,
     };
     let canonical =
         rules_store::canonical_bytes_for_signing(&rule).expect("canonical_bytes_for_signing");

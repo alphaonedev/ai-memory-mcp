@@ -341,6 +341,19 @@ async fn create_memory_postgres(
         &now,
     );
     let is_operator = crate::handlers::admin_role::is_admin_caller_trusted(app, headers, agent_id);
+    // v1.1.0 (#10838) — fail-closed privilege check on OperatorDirective.
+    if let Err(reason) =
+        crate::models::validate_authority_origin_write(mem.authority_origin, is_operator)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "code": crate::errors::error_codes::GOVERNANCE_REFUSED,
+                "error": reason,
+            })),
+        )
+            .into_response();
+    }
     // #10646 G-03b — non-error summary discarded; mutates `mem` caps/corroboration stamp in place.
     let _ = crate::corroboration::apply_create_corroboration_policy(
         &mut mem,
@@ -644,6 +657,21 @@ async fn create_memory_write_admitted(
             expires_at,
             &now,
         );
+        // v1.1.0 (#10838) — fail-closed privilege check on OperatorDirective.
+        if let Err(reason) =
+            crate::models::validate_authority_origin_write(mem.authority_origin, is_operator)
+        {
+            return SqliteCreateDbOutcome::ShortCircuit(
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "code": crate::errors::error_codes::GOVERNANCE_REFUSED,
+                        "error": reason,
+                    })),
+                )
+                    .into_response(),
+            );
+        }
         // #10646 G-03b — non-error summary discarded; mutates `mem` caps/corroboration stamp in place.
         let _ = crate::corroboration::apply_create_corroboration_policy(
             &mut mem,
@@ -843,6 +871,8 @@ mod tests {
             created_at: None,
             valid_from: None,
             valid_until: None,
+            authority_origin: None,
+            falsifiers: Vec::new(),
         }
     }
 

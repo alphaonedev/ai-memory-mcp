@@ -535,6 +535,12 @@ pub const MIGRATION_LADDER: &[MigrationMeta] = &[
     // Additive `ALTER TABLE ... ADD COLUMN` guarded by `PRAGMA table_info`,
     // idempotent, NoLoss. Postgres twin is `PostgresStore::migrate_v109`.
     meta(109, "PENDING_DECISION_SIG", true, true, NoLoss, Sqlite),
+    // v110 (#10835, #10837, #10838, v1.1.0, Day-1 Continuity Core): additive
+    // `authority_origin` + `falsifiers` columns on `memories` and
+    // `archived_memories`, plus `pinned` column + index on `governance_rules`.
+    // Guarded by `PRAGMA table_info`, idempotent, reversible, NoLoss.
+    // Postgres twin is `PostgresStore::migrate_v110`.
+    meta(110, "CONTINUITY_CORE", true, true, NoLoss, Sqlite),
 ];
 
 /// Look up the metadata for a target schema version.

@@ -50,6 +50,7 @@ fn insert_rule(conn: &rusqlite::Connection, id: &str) {
             enabled: true,
             signature: None,
             attest_level: "unsigned".into(),
+            pinned: false,
         },
     )
     .unwrap();

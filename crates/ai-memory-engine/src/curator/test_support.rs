@@ -43,6 +43,8 @@ pub(super) fn make_test_memory(ns: &str, title: &str, content: &str) -> Memory {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     }
 }
 
@@ -329,6 +331,8 @@ pub(super) fn make_eligible_memory(ns: &str, title: &str) -> Memory {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     }
 }
 

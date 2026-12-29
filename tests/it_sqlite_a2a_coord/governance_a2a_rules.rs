@@ -193,6 +193,7 @@ fn replication_preserves_signature_for_audit_chain() {
             enabled: true,
             signature: Some(sig.clone()),
             attest_level: "operator_signed".into(),
+            pinned: false,
         },
     )
     .unwrap();

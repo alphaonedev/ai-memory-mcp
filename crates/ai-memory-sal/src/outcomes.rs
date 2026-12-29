@@ -133,6 +133,13 @@ pub struct UpdatePatch {
     /// a terminal — surfaces as [`StoreError::InvalidTransition`] → HTTP
     /// 409). A request equal to the stored state is an idempotent no-op.
     pub lifecycle_state: Option<crate::models::LifecycleState>,
+    /// v1.1.0 (#10838) — opt-in authority origin patch. Non-operators cannot
+    /// set `OperatorDirective` or promote a tainted (`ExternalUntrusted` /
+    /// `PeerAgent`) memory upward.
+    pub authority_origin: Option<crate::models::AuthorityOrigin>,
+    /// v1.1.0 (#10835) — opt-in full-replacement falsifiers patch. `None`
+    /// leaves stored falsifiers untouched; `Some(list)` replaces them.
+    pub falsifiers: Option<Vec<crate::models::Falsifier>>,
 }
 
 /// #1727 (v0.8.0) — stable action label for the

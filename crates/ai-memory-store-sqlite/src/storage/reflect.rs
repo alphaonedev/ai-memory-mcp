@@ -531,11 +531,51 @@ fn reflect_with_source_read(
     // `claimed` (the SAL reflect gate already stamped it on its clone) and
     // structurally cannot downgrade an `agent_attested` value.
     crate::identity::attest::stamp_claimed_if_absent(&mut metadata_value);
+    // v1.1.0 (#10838 + @cape-muse) — min-confidence AND sticky AuthorityOrigin
+    // + TrustTier propagation across `memory_reflect` (full parity with
+    // `consolidate.rs:235`). A reflection can NEVER launder 0.3 hedged inputs
+    // into a 0.95 claim, nor launder `ExternalUntrusted` / `PeerAgent` taint
+    // into `VerifiedEvidence` / `OperatorDirective`.
+    let min_source_confidence = sources
+        .iter()
+        .map(|m| m.confidence)
+        .reduce(f64::min)
+        .unwrap_or(crate::models::DEFAULT_CONFIDENCE);
+    let effective_confidence = input.confidence.clamp(0.0, 1.0).min(min_source_confidence);
+    let propagated_trust = crate::trust::TrustTier::min_over(
+        sources
+            .iter()
+            .map(|m| crate::trust::TrustTier::of_metadata(&m.metadata)),
+    );
+    if let Some(obj) = metadata_value.as_object_mut() {
+        obj.insert(
+            crate::trust::PROPAGATED_TRUST_KEY.to_string(),
+            serde_json::Value::String(propagated_trust.as_str().to_string()),
+        );
+    }
+    let requested_origin = input
+        .metadata
+        .get(field_names::AUTHORITY_ORIGIN)
+        .and_then(serde_json::Value::as_str)
+        .map(str::parse::<crate::models::AuthorityOrigin>)
+        .transpose()
+        .map_err(ReflectError::Validation)?
+        .unwrap_or(crate::models::AuthorityOrigin::AgentInference);
+    let is_operator =
+        matches!(read, SourceRead::Unscoped) || crate::identity::is_admin_agent(&input.agent_id);
+    crate::models::validate_authority_origin_write(requested_origin, is_operator)
+        .map_err(ReflectError::Validation)?;
+    let effective_authority_origin = crate::models::AuthorityOrigin::propagate_derived(
+        requested_origin,
+        sources.iter().map(|m| m.authority_origin),
+    );
 
     let mut new_mem = Memory {
         cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
         valid_from: None,
         valid_until: None,
+        authority_origin: effective_authority_origin,
+        falsifiers: Vec::new(),
         id: uuid::Uuid::new_v4().to_string(),
         tier: input.tier.clone(),
         namespace: target_namespace.clone(),
@@ -543,7 +583,7 @@ fn reflect_with_source_read(
         content: input.content.clone(),
         tags: input.tags.clone(),
         priority: input.priority.clamp(1, 10),
-        confidence: input.confidence.clamp(0.0, 1.0),
+        confidence: effective_confidence,
         source: input.source.clone(),
         access_count: 0,
         created_at: now.clone(),

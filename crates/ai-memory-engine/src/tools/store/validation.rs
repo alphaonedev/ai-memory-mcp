@@ -445,6 +445,29 @@ pub(super) fn parse_and_build_memory(
         // v0.8.0 Pillar 2 (#1709) — caller-set initial lifecycle (validated
         // above); omitted → Open.
         lifecycle_state: caller_lifecycle_state,
+        // v1.1.0 (#10838) — AuthorityOrigin parsed & privilege-checked below.
+        authority_origin: {
+            let parsed_origin = validate::validate_authority_origin_str(
+                params[crate::models::field_names::AUTHORITY_ORIGIN].as_str(),
+            )
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+            let is_operator = crate::identity::is_admin_agent(&agent_id);
+            crate::models::validate_authority_origin_write(parsed_origin, is_operator)?
+        },
+        // v1.1.0 (#10835) — per-record falsifiers parsed, bounded & screened.
+        falsifiers: {
+            if let Some(raw) = params.get(crate::models::field_names::FALSIFIERS)
+                && !raw.is_null()
+            {
+                let parsed: Vec<crate::models::Falsifier> = serde_json::from_value(raw.clone())
+                    .map_err(|e| format!("invalid falsifiers: {e}"))?;
+                validate::validate_falsifiers(&parsed).map_err(|e| e.to_string())?;
+                parsed
+            } else {
+                Vec::new()
+            }
+        },
     };
 
     Ok((mem, on_conflict, agent_id, explicit_scope))

@@ -526,6 +526,8 @@ mod arch_02_03_http_and_pg_tests {
             valid_from: None,
             valid_until: None,
             cid: None,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         };
         let src_id = store
             .store(&CallerContext::for_agent(agent_a), &src_mem)

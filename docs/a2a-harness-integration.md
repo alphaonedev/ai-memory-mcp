@@ -30,7 +30,7 @@ exercising this repo's binary.
   and `src/store/postgres.rs::CURRENT_SCHEMA_VERSION`).
 - Per-message Ed25519 federation signing (`X-Memory-Sig` header).
 - Per-peer attestation via `x-peer-id` header on every push.
-- 30-field `Memory` model with `reflection_depth`, `memory_kind`,
+- 32-field `Memory` model with `reflection_depth`, `memory_kind`,
   `entity_id`, `persona_version`, `citations`, `source_uri`,
   `source_span`, `confidence_source`, `confidence_signals`,
   `confidence_decayed_at`, `version` (Gap-1 optimistic concurrency,

@@ -178,6 +178,8 @@ async fn http_lineage_private_root_refused_for_stranger_1859() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     let id = {
         let lock = state.lock().await;
@@ -273,6 +275,8 @@ async fn http_lineage_tombstoned_root_conserved_for_owner_refused_for_stranger_3
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     let owner_meta = serde_json::json!({"agent_id": "ai:owner", "scope": "private"});
     let (root, ancestor) = {
@@ -433,6 +437,8 @@ async fn http_forget_memories_with_namespace_filter_returns_count() {
                 confidence_decayed_at: None,
                 version: 1,
                 lifecycle_state: crate::models::LifecycleState::Open,
+                authority_origin: Default::default(),
+                falsifiers: Vec::new(),
             };
             db::insert(&lock.0, &mem).unwrap();
         }

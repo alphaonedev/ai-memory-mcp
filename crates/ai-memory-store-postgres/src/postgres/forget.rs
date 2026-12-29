@@ -128,7 +128,7 @@ impl PostgresStore {
                             -- #2196 - carry lifecycle_state so a non-open archived state
                             -- survives the archive->restore round-trip (restore no longer
                             -- COALESCEs a NULL to 'open'); mirrors the sqlite archive.
-                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis
+                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis, authority_origin, falsifiers
                         )
                         SELECT id, tier, namespace, title, content, tags, priority, confidence,
                                source, access_count, created_at, updated_at, last_accessed_at,
@@ -137,7 +137,7 @@ impl PostgresStore {
                                reflection_depth, atomised_into, atom_of, memory_kind,
                                entity_id, persona_version, citations, source_uri, source_span,
                                confidence_source, confidence_signals, confidence_decayed_at,
-                               mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis
+                               mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis, authority_origin, falsifiers
                         FROM memories
                         WHERE ($1::text IS NULL OR namespace = $1)
                           AND ($2::text IS NULL OR tier = $2)

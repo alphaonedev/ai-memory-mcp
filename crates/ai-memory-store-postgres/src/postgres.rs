@@ -117,6 +117,7 @@ mod federation_by_id_4447; // #9018 archive-first consolidate source (qual_10 bu
 // #9147 — the receiver lifecycle merge barrier (own module: qual_10 budget).
 mod merge_barrier_9147;
 // #8542 — v109 pending_actions at-rest decision signature (own module: qual_10 budget).
+mod continuity_core_v110;
 mod pending_decision_sig_8542;
 // #10830 — ARCH-02/03/05 PG parity & offload helpers (own modules: qual_10 budget).
 mod arch_parity;
@@ -533,6 +534,9 @@ static SQL_MERGE_INBOUND_FULL_ROW_UPDATE: std::sync::LazyLock<String> =
                 encrypted_envelope = $31,
                 -- #10830 (`STD1-P1-4`) — persist denormalized `kind_provenance`.
                 kind_provenance = $32,
+                -- v1.1.0 (#10838, #10835) — persist merged authority_origin + falsifiers.
+                authority_origin = $33,
+                falsifiers = $34,
                 -- #8907 / #8948 — the merge changed the document: the old
                 -- vector and its stamp go (sqlite twin
                 -- `overwrite_full_row_by_id`).
@@ -852,7 +856,12 @@ static SQL_MERGE_INBOUND_FULL_ROW_UPDATE: std::sync::LazyLock<String> =
 //       (at-rest daemon Ed25519 signature over stored approval decisions).
 //       Doc twin: migrations/postgres/0065_v109_pending_decision_sig.sql.
 //       CURRENT_SCHEMA_VERSION stays pinned in lockstep with sqlite.
-const CURRENT_SCHEMA_VERSION: i32 = 109;
+// v110 (#10835/#10837/#10838, v1.1.0): Day-1 Continuity Core —
+//       authority_origin + falsifiers on memories/archived_memories,
+//       governance_rules.pinned. Doc twin:
+//       migrations/postgres/0066_v110_continuity_core.sql.
+//       CURRENT_SCHEMA_VERSION stays pinned in lockstep with sqlite.
+const CURRENT_SCHEMA_VERSION: i32 = 110;
 
 /// Test-only accessor for [`CURRENT_SCHEMA_VERSION`] used by relocated schema
 /// parity integration tests (`tests/it_pg_pool_parity/postgres_cross_crate_parity_tests.rs`, #10749).

@@ -243,6 +243,26 @@ fn handle_update_inner(
     if let Some(v) = valid_until {
         validate::validate_valid_at(v).map_err(|e| e.to_string())?;
     }
+    // v1.1.0 (#10838, #10835) — optional authority_origin + falsifiers patches.
+    let requested_authority_origin = validate::validate_authority_origin_str(
+        params[ai_memory_core::models::field_names::AUTHORITY_ORIGIN].as_str(),
+    )
+    .map_err(|e| e.to_string())?;
+    let is_operator = crate::identity::is_admin_agent(&agent_id);
+    if let Some(req_origin) = requested_authority_origin {
+        crate::models::validate_authority_origin_write(req_origin, is_operator)?;
+    }
+    let requested_falsifiers: Option<Vec<crate::models::Falsifier>> = if let Some(raw) =
+        params.get(ai_memory_core::models::field_names::FALSIFIERS)
+        && !raw.is_null()
+    {
+        let parsed: Vec<crate::models::Falsifier> =
+            serde_json::from_value(raw.clone()).map_err(|e| format!("invalid falsifiers: {e}"))?;
+        validate::validate_falsifiers(&parsed).map_err(|e| e.to_string())?;
+        Some(parsed)
+    } else {
+        None
+    };
 
     let mut metadata = if params["metadata"].is_object() {
         let m = params["metadata"].clone();
@@ -503,7 +523,7 @@ fn handle_update_inner(
     // persist the patch alone (and a refused unit refunds a growth charge
     // for bytes that genuinely never landed).
     let unit = db::in_write_txn(conn, || {
-        let (found, content_changed) = db::update_with_expected_version(
+        let (found, content_changed) = db::update_with_continuity_fields(
             conn,
             &resolved_id,
             title,
@@ -519,6 +539,9 @@ fn handle_update_inner(
             expected_version,
             // v1.0.0 #1834 — opt-in valid_until patch (valid_from immutable).
             valid_until,
+            requested_authority_origin,
+            requested_falsifiers.as_deref(),
+            is_operator,
         )?;
         #[cfg(any(test, feature = "test-support"))]
         crate::recover::in_tx_fault::patched_before_lifecycle(&resolved_id);

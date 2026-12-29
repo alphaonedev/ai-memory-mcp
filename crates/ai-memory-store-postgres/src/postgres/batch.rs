@@ -217,7 +217,7 @@ impl PostgresStore {
                 entity_id, persona_version,
                 mentioned_entity_id, lifecycle_state, encrypted_envelope,
                 cid, cid_genesis, kind_provenance,
-                valid_from, valid_until
+                valid_from, valid_until, authority_origin, falsifiers
             )
             SELECT * FROM UNNEST(
                 $1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
@@ -229,7 +229,7 @@ impl PostgresStore {
                 $24::text[], $25::int4[],
                 $26::text[], $27::text[], $28::bytea[],
                 $29::text[], $30::bytea[], $31::text[],
-                $32::text[], $33::text[]
+                $32::text[], $33::text[], $34::text[], $35::text[]
             ) {conflict_target} DO UPDATE SET
                 content = EXCLUDED.content,
                 -- #8907 / #8948 — a merge that changed the document drops the old vector.
@@ -301,7 +301,9 @@ impl PostgresStore {
                                             THEN COALESCE(EXCLUDED.kind_provenance, memories.kind_provenance)
                                        WHEN memories.memory_kind IN ('reflection', 'persona')
                                             THEN memories.kind_provenance
-                                       ELSE EXCLUDED.kind_provenance END
+                                       ELSE EXCLUDED.kind_provenance END,
+                {PG_UPSERT_AUTHORITY_ORIGIN_JOIN},
+                falsifiers = CASE WHEN EXCLUDED.falsifiers = '[]' THEN memories.falsifiers ELSE EXCLUDED.falsifiers END
             {merge_backstop}
             RETURNING id, title, namespace, metadata->>'agent_id' AS retained_agent_id",
                     conflict_target = ai_memory_core::models::TITLE_SLOT_CONFLICT_TARGET,
@@ -525,6 +527,8 @@ impl PostgresStore {
         let mut col_kind_provenance: Vec<Option<&'static str>> = Vec::with_capacity(row_count);
         let mut col_valid_from: Vec<Option<String>> = Vec::with_capacity(row_count);
         let mut col_valid_until: Vec<Option<String>> = Vec::with_capacity(row_count);
+        let mut col_authority_origin: Vec<&str> = Vec::with_capacity(row_count);
+        let mut col_falsifiers: Vec<String> = Vec::with_capacity(row_count);
 
         for &idx in &keep {
             let memory = &prepared[idx];
@@ -626,6 +630,12 @@ impl PostgresStore {
             col_valid_until.push(ai_memory_core::validate::canonical_valid_time_opt(
                 memory.valid_until.as_deref(),
             ));
+            col_authority_origin.push(memory.authority_origin.as_str());
+            col_falsifiers.push(serde_json::to_string(&memory.falsifiers).map_err(|e| {
+                StoreError::IntegrityFailed {
+                    detail: serialize_err(field_names::FALSIFIERS, e),
+                }
+            })?);
         }
 
         let pg_ra_rt = self.row_attest_runtime();
@@ -680,6 +690,8 @@ impl PostgresStore {
             .bind(&col_kind_provenance)
             .bind(&col_valid_from)
             .bind(&col_valid_until)
+            .bind(&col_authority_origin)
+            .bind(&col_falsifiers)
             .fetch_all(&mut *tx)
             .await
             .map_err(|e| to_store_err("store_batch multi-row insert", e))?;

@@ -514,12 +514,14 @@ impl PostgresStore {
                 bool,
                 Option<Vec<u8>>,
                 Option<String>,
+                bool,
             );
             let rows: Vec<GovernanceRuleRow> = sqlx::query_as(
                 "SELECT id, kind, matcher, severity, reason, namespace, \
                         created_by, created_at, \
                         (enabled::text IN ('1', 'true', 't')) AS enabled_bool, \
-                        signature, attest_level \
+                        signature, attest_level, \
+                        (COALESCE(pinned::text, '0') IN ('1', 'true', 't')) AS pinned_bool \
                  FROM governance_rules \
                  WHERE enabled::text IN ('1', 'true', 't')",
             )
@@ -539,6 +541,7 @@ impl PostgresStore {
                 enabled,
                 signature,
                 attest_level,
+                pinned,
             ) in rows
             {
                 let rule = ai_memory_security::governance::rules_store::Rule {
@@ -553,6 +556,7 @@ impl PostgresStore {
                     enabled,
                     signature,
                     attest_level: attest_level.unwrap_or_default(),
+                    pinned,
                 };
                 let state = ai_memory_security::governance::rules_store::enforcement_state(
                     &rule,

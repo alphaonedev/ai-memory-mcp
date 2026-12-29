@@ -44,6 +44,8 @@ fn seed(conn: &rusqlite::Connection, title: &str, content: &str) -> String {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     db::insert(conn, &mem).unwrap()
 }

@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 /// shared with `governance install-defaults` (#1558 batch 6).
 pub const ATTEST_OPERATOR_SIGNED: &str = "operator_signed";
 
+/// v1.1.0 (#10837) — sane hard safety cap on unconditionally returned
+/// operator-signed pinned rules in `memory_session_start`. When exceeded,
+/// the response surfaces `pinned_rules_truncated: true` + an explicit warning.
+pub const PINNED_RULES_HARD_CAP: usize = 100;
+
 /// One row of `governance_rules`. Field order matches the SQL column
 /// order so projection / debugging is symmetric.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +30,11 @@ pub struct Rule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<Vec<u8>>,
     pub attest_level: String,
+    /// v1.1.0 (#10837) — when `true`, `memory_session_start` loads this active
+    /// rule unconditionally (zero semantic ranking, zero top-K cutoff) and
+    /// surfaces its cryptographic `operator_verified` status.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 /// v1.0.0 #3430 — the REAL enforcement state of one `governance_rules`

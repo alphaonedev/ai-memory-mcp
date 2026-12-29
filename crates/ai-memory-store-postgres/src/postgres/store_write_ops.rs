@@ -201,12 +201,12 @@ impl PostgresStore {
             entity_id, persona_version,
             mentioned_entity_id, lifecycle_state, encrypted_envelope,
             cid, cid_genesis, kind_provenance,
-            valid_from, valid_until
+            valid_from, valid_until, authority_origin, falsifiers
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
                   $18, $19, $20,
                   $21, $22, $23,
                   $24, $25,
-                  $26, $27, $28, $29, $30, $31, $32, $33)
+                  $26, $27, $28, $29, $30, $31, $32, $33, $34, $35)
         {conflict_target} DO UPDATE SET
             content = EXCLUDED.content,
             -- #8907 / #8948 — a merge that changed the document drops the old vector.
@@ -350,7 +350,9 @@ impl PostgresStore {
             -- immutable (stored value wins), valid_until is caller-updatable
             -- (COALESCE takes a fresh upper bound, else keeps existing).
             valid_from = memories.valid_from,
-            valid_until = COALESCE(EXCLUDED.valid_until, memories.valid_until)
+            valid_until = COALESCE(EXCLUDED.valid_until, memories.valid_until),
+            {PG_UPSERT_AUTHORITY_ORIGIN_JOIN},
+            falsifiers = CASE WHEN EXCLUDED.falsifiers = '[]' THEN memories.falsifiers ELSE EXCLUDED.falsifiers END
         {merge_backstop}
         RETURNING id",
         conflict_target = ai_memory_core::models::TITLE_SLOT_CONFLICT_TARGET,
@@ -400,6 +402,12 @@ impl PostgresStore {
     // (pre-ship 3x7) so the TEXT predicates compare instants correctly.
     .bind(ai_memory_core::validate::canonical_valid_time_opt(memory.valid_from.as_deref()))
     .bind(ai_memory_core::validate::canonical_valid_time_opt(memory.valid_until.as_deref()))
+    .bind(memory.authority_origin.as_str())
+    .bind(
+        serde_json::to_string(&memory.falsifiers).map_err(|e| StoreError::IntegrityFailed {
+            detail: serialize_err(field_names::FALSIFIERS, e),
+        })?,
+    )
     .fetch_optional(&mut **tx)
     .await
     .map_err(|e| to_store_err("insert memory", e))?
@@ -495,6 +503,17 @@ impl PostgresStore {
         memory: &Memory,
     ) -> StoreResult<String> {
         self.gate_record_stop().await?;
+        let is_operator =
+            ctx.bypass_visibility || ai_memory_security::identity::is_admin_agent(&ctx.agent_id);
+        ai_memory_core::models::validate_authority_origin_write(
+            memory.authority_origin,
+            is_operator,
+        )
+        .map_err(|reason| StoreError::PermissionDenied {
+            action: "store_authority_origin".to_string(),
+            target: memory.namespace.clone(),
+            reason,
+        })?;
         // #8890 — the preamble and the in-tx body are shared with the
         // single-transaction vertical promote; this funnel owns its tx.
         let (memory, binds) = pg_store_prepare(ctx, memory)?;

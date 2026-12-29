@@ -72,6 +72,8 @@ pub(super) fn sample_memory(id: &str, ns: &str, title: &str, content: &str) -> M
         cid: None,
         valid_from: None,
         valid_until: None,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     }
 }
 

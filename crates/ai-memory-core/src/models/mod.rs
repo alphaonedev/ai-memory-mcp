@@ -656,6 +656,8 @@ mod tests {
             cid: None,
             valid_from: None,
             valid_until: None,
+            authority_origin: AuthorityOrigin::AgentInference,
+            falsifiers: Vec::new(),
             id: "abc".into(),
             tier: Tier::Mid,
             namespace: "global".into(),

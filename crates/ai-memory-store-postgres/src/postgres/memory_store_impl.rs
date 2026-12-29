@@ -1512,6 +1512,13 @@ impl ai_memory_sal::MemoryStoreGovernance for PostgresStore {
         self.list_governance_rules_inner(kind, enabled_only).await
     }
 
+    async fn list_pinned_governance_rules(
+        &self,
+        namespaces: &[String],
+    ) -> StoreResult<Vec<ai_memory_security::governance::rules_store::Rule>> {
+        self.list_pinned_governance_rules_inner(namespaces).await
+    }
+
     async fn check_agent_action(
         &self,
         agent_id: &str,

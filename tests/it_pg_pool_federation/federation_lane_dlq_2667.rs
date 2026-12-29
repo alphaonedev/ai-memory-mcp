@@ -250,6 +250,8 @@ fn sample_memory() -> Memory {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     }
 }
 

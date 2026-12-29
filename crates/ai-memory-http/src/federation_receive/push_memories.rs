@@ -104,6 +104,22 @@ pub(super) fn apply_inbound_memories(
             skipped += 1;
             continue;
         }
+        // v1.1.0 (#10838) — fail-closed federation check: a non-operator peer
+        // memory can never smuggle `AuthorityOrigin::OperatorDirective` over sync.
+        if mem.authority_origin == crate::models::AuthorityOrigin::OperatorDirective {
+            let claimed_author = mem
+                .metadata
+                .get(crate::META_KEY_AGENT_ID)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(&body.sender_agent_id);
+            if !crate::identity::is_admin_agent(claimed_author) {
+                const M_PMM_OP_DIR: &str =
+                    "sync_push (sqlite): refusing non-operator OperatorDirective claim (#10838)";
+                tracing::warn!(target: ATTESTATION_TRACE_TARGET, memory_id = %mem.id, author = %claimed_author, "{M_PMM_OP_DIR}");
+                skipped += 1;
+                continue;
+            }
+        }
         crate::models::write_clock::advance_clock_watermark(&mut latest_seen, &mem.updated_at);
         if body.dry_run {
             noop += 1;

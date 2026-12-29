@@ -589,6 +589,7 @@ fn refusal_maps_to_http_403() {
             enabled: true,
             signature: None,
             attest_level: "operator_signed".into(),
+            pinned: false,
         };
         let canonical = ai_memory::governance::rules_store::canonical_bytes_for_signing(&rule)
             .expect("canonical_bytes_for_signing");

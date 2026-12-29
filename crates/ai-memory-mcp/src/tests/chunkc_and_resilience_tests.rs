@@ -64,6 +64,8 @@ fn chunkc_promote_governance_pending() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(&conn, &mem).unwrap()
     };
@@ -138,6 +140,8 @@ fn chunkc_promote_governance_denied() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(&conn, &mem).unwrap()
     };
@@ -777,6 +781,8 @@ fn chunkc_archive_gc_real_run_invokes_db_gc() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     db::insert(&conn, &mem).unwrap();
     let req = make_tools_call("memory_gc", json!({"dry_run": false}));
@@ -824,6 +830,8 @@ fn chunkc_archive_gc_dry_run_returns_count() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     db::insert(&conn, &mem).unwrap();
     let req = make_tools_call("memory_gc", json!({"dry_run": true}));

@@ -274,11 +274,11 @@ impl PostgresStore {
     async fn query_governance_rules_pg(&self, kind: Option<&str>) -> StoreResult<Vec<Rule>> {
         let sql_all = "SELECT id, kind, matcher, severity, reason, namespace, \
                               created_by, created_at, (enabled::text IN ('1', 'true', 't')), \
-                              signature, attest_level \
+                              signature, attest_level, COALESCE(pinned, FALSE) \
                        FROM governance_rules ORDER BY id ASC";
         let sql_kind = "SELECT id, kind, matcher, severity, reason, namespace, \
                                created_by, created_at, (enabled::text IN ('1', 'true', 't')), \
-                               signature, attest_level \
+                               signature, attest_level, COALESCE(pinned, FALSE) \
                         FROM governance_rules WHERE kind = $1 ORDER BY id ASC";
         type RowTuple = (
             String,
@@ -292,6 +292,7 @@ impl PostgresStore {
             bool,
             Option<Vec<u8>>,
             String,
+            bool,
         );
         let res: std::result::Result<Vec<RowTuple>, sqlx::Error> = if let Some(k) = kind {
             sqlx::query_as(sql_kind).bind(k).fetch_all(&self.pool).await
@@ -322,6 +323,7 @@ impl PostgresStore {
                     enabled,
                     signature,
                     attest_level,
+                    pinned,
                 )| Rule {
                     id,
                     kind,
@@ -334,8 +336,26 @@ impl PostgresStore {
                     enabled,
                     signature,
                     attest_level,
+                    pinned,
                 },
             )
+            .collect())
+    }
+
+    pub(super) async fn list_pinned_governance_rules_inner(
+        &self,
+        namespaces: &[String],
+    ) -> StoreResult<Vec<Rule>> {
+        let rules = self.query_governance_rules_pg(None).await?;
+        Ok(rules
+            .into_iter()
+            .filter(|r| {
+                r.enabled
+                    && r.pinned
+                    && (r.namespace.is_empty()
+                        || r.namespace == "*"
+                        || namespaces.iter().any(|ns| ns == &r.namespace))
+            })
             .collect())
     }
 

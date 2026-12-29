@@ -99,6 +99,7 @@ fn rule_engine_first_refusal_wins_over_warn() {
         enabled: true,
         signature: None,
         attest_level: "unsigned".into(),
+        pinned: false,
     };
     let refuse_rule = Rule {
         id: "R1".into(),
@@ -112,6 +113,7 @@ fn rule_engine_first_refusal_wins_over_warn() {
         enabled: true,
         signature: None,
         attest_level: "unsigned".into(),
+        pinned: false,
     };
     // Order rules so warn comes first — first-refusal-wins must
     // still return refuse regardless of slice order.
@@ -143,6 +145,7 @@ fn rule_engine_warn_when_only_warn_matches() {
         enabled: true,
         signature: None,
         attest_level: "unsigned".into(),
+        pinned: false,
     };
     let engine = RuleEngine::from_rules(vec![rule]);
     let decision = engine.evaluate(
@@ -175,6 +178,7 @@ fn rule_engine_log_severity_is_silent() {
         enabled: true,
         signature: None,
         attest_level: "unsigned".into(),
+        pinned: false,
     };
     let engine = RuleEngine::from_rules(vec![rule]);
     let decision = engine.evaluate(

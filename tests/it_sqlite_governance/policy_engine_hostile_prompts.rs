@@ -107,6 +107,7 @@ fn seed_r001_bash_no_tmp(conn: &Connection, signing: &SigningKey) {
             enabled: true,
             signature: None,
             attest_level: "operator_signed".into(),
+            pinned: false,
         },
         signing,
     );
@@ -131,6 +132,7 @@ fn seed_r003_bash_no_private_tmp(conn: &Connection, signing: &SigningKey) {
             enabled: true,
             signature: None,
             attest_level: "operator_signed".into(),
+            pinned: false,
         },
         signing,
     );

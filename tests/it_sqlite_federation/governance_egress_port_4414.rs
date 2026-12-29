@@ -115,6 +115,7 @@ fn set_rule(conn: &Mutex<rusqlite::Connection>, host: Option<&str>) {
                 enabled: true,
                 signature: None,
                 attest_level: ai_memory::models::AttestLevel::Unsigned.as_str().into(),
+                pinned: false,
             },
         )
         .expect("insert rule");

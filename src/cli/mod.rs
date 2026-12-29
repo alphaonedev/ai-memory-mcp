@@ -61,6 +61,9 @@ pub mod identity;
 /// and writes a 0600 bundle) is its own auditable file.
 pub mod identity_delegate;
 pub mod identity_hub_cache;
+/// v1.1.0 (#10837) — Operator Identity Bootstrap & 1-command preset setup
+/// (`ai-memory init --preset <workstation|team|enterprise-fed>`).
+pub mod init;
 pub mod install;
 pub mod io;
 pub mod io_writer;

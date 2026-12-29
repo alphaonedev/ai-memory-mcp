@@ -1536,6 +1536,8 @@ fn test_build_vector_index_populated_db_returns_built_index() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     let id = db::insert(&conn, &mem).unwrap();
     db::set_embedding(
@@ -1603,6 +1605,8 @@ async fn b3_1579_boot_loader_warms_index_off_the_startup_path() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         };
         let id = db::insert(&conn, &mem).unwrap();
         let mut v = [0.0_f32; 3];
@@ -1698,6 +1702,8 @@ async fn test_spawn_gc_loop_purges_expired_memories() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     db::insert(&conn, &mem).unwrap();
     drop(conn);
@@ -1995,6 +2001,8 @@ fn test_build_vector_index_returns_some_when_embedder_present_and_db_empty() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     let inserted_id = db::insert(&conn, &mem).unwrap();
     // Write a real-length embedding (384 dims of f32).

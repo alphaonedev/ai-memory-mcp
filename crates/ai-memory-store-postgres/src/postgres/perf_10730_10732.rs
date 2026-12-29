@@ -342,6 +342,7 @@ pub(super) struct ConsolidateSourceRow {
     pub citations: Vec<ai_memory_core::models::Citation>,
     pub metadata: serde_json::Value,
     pub lifecycle_state: ai_memory_core::models::LifecycleState,
+    pub authority_origin: ai_memory_core::models::AuthorityOrigin,
 }
 
 /// Inputs for batched tombstone + link + AGE projection in `consolidate`.
@@ -1093,7 +1094,7 @@ impl PostgresStore {
     ) -> StoreResult<HashMap<String, ConsolidateSourceRow>> {
         let rows = sqlx::query(
             "SELECT id, namespace, tags, priority, confidence, access_count, \
-                    metadata, cid, version, lifecycle_state, citations \
+                    metadata, cid, version, lifecycle_state, citations, authority_origin \
              FROM memories \
              WHERE id = ANY($1) \
              ORDER BY id COLLATE \"C\" \
@@ -1161,6 +1162,12 @@ impl PostgresStore {
                 .as_deref()
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or_default();
+            let authority_origin = row
+                .try_get::<Option<String>, _>(ai_memory_core::models::field_names::AUTHORITY_ORIGIN)
+                .map_err(|e| to_store_err("read source authority_origin", e))?
+                .as_deref()
+                .and_then(ai_memory_core::models::AuthorityOrigin::parse_str)
+                .unwrap_or_default();
             map.insert(
                 id.clone(),
                 ConsolidateSourceRow {
@@ -1175,6 +1182,7 @@ impl PostgresStore {
                     citations,
                     metadata,
                     lifecycle_state,
+                    authority_origin,
                 },
             );
         }

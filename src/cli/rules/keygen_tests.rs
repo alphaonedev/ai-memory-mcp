@@ -95,6 +95,7 @@ fn sign_seed_rules_is_idempotent() {
             enabled: false,
             signature: None,
             attest_level: "unsigned".into(),
+            pinned: false,
         },
     )
     .unwrap();
@@ -148,6 +149,7 @@ fn rules_add_command_regex_only_fires_deprecation_branch_and_lands_rule() {
             reason: "coverage: deprecated-field branch".into(),
             namespace: crate::quotas::GLOBAL_NAMESPACE.into(),
             disabled: false,
+            pinned: false,
             sign: true,
         },
     };
@@ -197,6 +199,7 @@ fn rules_add_refuses_a_kind_wrong_matcher_3031() {
             reason: "#3031 repro".into(),
             namespace: crate::quotas::GLOBAL_NAMESPACE.into(),
             disabled: false,
+            pinned: false,
             sign: true,
         },
     };
@@ -227,6 +230,7 @@ fn rules_add_refuses_a_kind_wrong_matcher_3031() {
             reason: "#3031 optional-only".into(),
             namespace: crate::quotas::GLOBAL_NAMESPACE.into(),
             disabled: false,
+            pinned: false,
             sign: true,
         },
     };
@@ -249,6 +253,7 @@ fn rules_add_refuses_a_kind_wrong_matcher_3031() {
             reason: "#3031 well-formed".into(),
             namespace: crate::quotas::GLOBAL_NAMESPACE.into(),
             disabled: false,
+            pinned: false,
             sign: true,
         },
     };
@@ -277,6 +282,7 @@ fn rules_list_json_flags_an_inert_rule_3031() {
         enabled: true,
         signature: None,
         attest_level: "operator_signed".into(),
+        pinned: false,
     };
     let mut healthy = inert.clone();
     healthy.id = "R-healthy".into();
@@ -466,6 +472,7 @@ fn sign_seed_update_signature_failure_propagates() {
             enabled: false,
             signature: None,
             attest_level: "unsigned".into(),
+            pinned: false,
         },
     )
     .unwrap();
@@ -660,6 +667,7 @@ fn parent_dir_keygen_fallback_signs_mutation_verbs() {
             reason: "layout-3 coverage".into(),
             namespace: "_global".into(),
             disabled: false,
+            pinned: false,
             sign: true,
         },
     };

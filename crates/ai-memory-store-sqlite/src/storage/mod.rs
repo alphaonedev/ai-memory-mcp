@@ -264,6 +264,7 @@ pub mod spawn_audit;
 /// L3 SQLite record-stop actuation for swarm circuit-breaker trips (#10646 / #10749).
 pub mod swarm_guard_stop;
 // #4025 — federated approval committed only after its effect landed.
+pub mod continuity_core_v110;
 mod pending_approve_execute_4025;
 pub mod pending_decision_sig_8542;
 pub use pending_approve_execute_4025::{
@@ -803,7 +804,7 @@ pub use update_delete::sever_namespace_standards;
 pub use update_delete::{
     SupersedeResult, archive_memory, canonical_contradiction_pair, conserve_contradiction, delete,
     reverse_conserve_contradiction, update, update_with_archive_on_supersede,
-    update_with_expected_version,
+    update_with_continuity_fields, update_with_expected_version,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use visibility::emit_why_trace_signal;

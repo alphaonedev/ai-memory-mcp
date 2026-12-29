@@ -68,9 +68,9 @@ const EMBEDDED_SEED: [u8; 32] = [9u8; 32];
 /// Plaintext API key whose hash is bound in the C-8 cell; it must never reach the artifact.
 const API_KEY_CANARY: &str = "pgnb-canary-10021-plaintext-api-key";
 
-/// The 50 dumped public tables, hand-written (the catalog of a migrated store minus
+/// The 51 dumped public tables, hand-written (the catalog of a migrated store minus
 /// `schema_version` and `sync_seq_counter`).
-const EXPECTED_TABLES: [&str; 50] = [
+const EXPECTED_TABLES: [&str; 51] = [
     "a2a_task_memories",
     "a2a_tasks",
     "action_edges",
@@ -93,6 +93,7 @@ const EXPECTED_TABLES: [&str; 50] = [
     "federation_nonce_claims",
     "federation_push_dlq",
     "forget_tombstones",
+    "governance_rules",
     "kg_projection_outbox",
     "leases",
     "lineage_integrity_watermark",
@@ -498,9 +499,9 @@ async fn round_trip_is_byte_exact_10021() {
     let want: BTreeSet<&str> = want.iter().map(String::as_str).collect();
     assert_eq!(
         got, want,
-        "#10021 backup must dump exactly the 50 public tables"
+        "#10021 backup must dump exactly the 51 public tables"
     );
-    assert_eq!(art.body.tables.len(), 50, "#10021 catalog table count");
+    assert_eq!(art.body.tables.len(), 51, "#10021 catalog table count");
     assert_eq!(art.body.tables[0].qualified(), FIRST_RESTORE_TABLE);
     for t in EXPECTED_TABLES {
         let rows = u64::try_from(corpus_rows(t).len()).expect("len");
@@ -534,7 +535,7 @@ async fn round_trip_is_byte_exact_10021() {
     assert_eq!(
         report,
         NativeRestoreReport {
-            tables: 50,
+            tables: 51,
             rows: corpus_row_total(),
             sequences: 8,
             leases_clamped: 0,
@@ -544,7 +545,7 @@ async fn round_trip_is_byte_exact_10021() {
 
     assert_corpus_cells(&tgt.pool).await;
     let compared = assert_tables_equal(&src.pool, &tgt.pool, &[]).await;
-    assert_eq!(compared, 50, "#10021 compared table count");
+    assert_eq!(compared, 51, "#10021 compared table count");
 
     // Generated columns are recomputed on the target, equal to the hand-written values.
     let generated: (String, String, String) = sqlx::query_as(
@@ -652,10 +653,10 @@ async fn catalog_ratchet_every_relation_dumped_or_excluded_10021() {
         accounted += 1;
     }
     assert_eq!(
-        accounted, 70,
-        "#10021 catalog relation count (50 + 8 + 12 excluded)"
+        accounted, 71,
+        "#10021 catalog relation count (51 + 8 + 12 excluded)"
     );
-    assert_eq!(dumped.len() + seqs.len(), 58);
+    assert_eq!(dumped.len() + seqs.len(), 59);
 
     let gens: Vec<String> = sqlx::query_scalar(
         "SELECT format('%s.%s.%s', n.nspname, c.relname, a.attname) FROM pg_attribute a \
@@ -1169,7 +1170,7 @@ async fn mid_restore_failure_leaves_target_empty_and_retryable_10021() {
     restore(&tgt, &art.manifest, &art.data)
         .await
         .expect("retry succeeds");
-    assert_eq!(assert_tables_equal(&src.pool, &tgt.pool, &[]).await, 50);
+    assert_eq!(assert_tables_equal(&src.pool, &tgt.pool, &[]).await, 51);
 }
 
 /// A dump taken while writers commit linked rows is one snapshot: it restores (FKs hold)
@@ -1895,8 +1896,8 @@ async fn custom_search_path_schema_isolated_round_trip_10692() {
     let art = dump(&src, "sp10692").await;
     assert_eq!(
         art.body.tables.len(),
-        50,
-        "#10692 backup must dump all 50 tables of ic_peer_1"
+        51,
+        "#10692 backup must dump all 51 tables of ic_peer_1"
     );
     assert!(
         art.body.tables.iter().all(|t| t.schema == "ic_peer_1"),
@@ -1929,7 +1930,7 @@ async fn custom_search_path_schema_isolated_round_trip_10692() {
     let report = restore(&tgt, &art.manifest, &art.data)
         .await
         .expect("#10692 restore into isolated ic_peer_1 schema must succeed");
-    assert_eq!(report.tables, 50, "#10692 restored table count");
+    assert_eq!(report.tables, 51, "#10692 restored table count");
     let restored_title: String =
         sqlx::query_scalar("SELECT title FROM ic_peer_1.memories WHERE id = 'm-10692'")
             .fetch_one(&tgt.pool)

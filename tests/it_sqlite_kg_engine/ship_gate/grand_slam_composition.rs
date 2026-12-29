@@ -143,6 +143,7 @@ fn insert_seed_rule(conn: &Connection, id: &str, glob: &str, enabled: bool) {
             enabled,
             signature: None,
             attest_level: "unsigned".into(),
+            pinned: false,
         },
     )
     .unwrap();

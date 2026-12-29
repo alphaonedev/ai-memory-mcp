@@ -131,6 +131,8 @@ pub(super) fn persist_notify(
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     // #3358 — notify is a tenant-authored memory write and must consume the
     // sender's quota exactly like `memory_store`. Charge the destination

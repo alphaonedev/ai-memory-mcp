@@ -51,6 +51,13 @@ pub(super) const PG_UPSERT_EMBEDDING_CLEAR: &str = "embedding = CASE WHEN (memor
      OR memories.encrypted_envelope IS DISTINCT FROM EXCLUDED.encrypted_envelope) THEN NULL ELSE memories.embedding END, \
      embedding_space = CASE WHEN (memories.content IS DISTINCT FROM EXCLUDED.content \
      OR memories.encrypted_envelope IS DISTINCT FROM EXCLUDED.encrypted_envelope) THEN NULL ELSE memories.embedding_space END";
+/// v1.1.0 (#10838) — sticky taint lattice join for PostgreSQL `ON CONFLICT` upserts.
+pub(super) const PG_UPSERT_AUTHORITY_ORIGIN_JOIN: &str = "authority_origin = CASE \
+     WHEN memories.authority_origin = 'external_untrusted' OR EXCLUDED.authority_origin = 'external_untrusted' THEN 'external_untrusted' \
+     WHEN memories.authority_origin = 'peer_agent' OR EXCLUDED.authority_origin = 'peer_agent' THEN 'peer_agent' \
+     WHEN memories.authority_origin = 'agent_inference' OR EXCLUDED.authority_origin = 'agent_inference' THEN 'agent_inference' \
+     WHEN memories.authority_origin = 'verified_evidence' OR EXCLUDED.authority_origin = 'verified_evidence' THEN 'verified_evidence' \
+     ELSE EXCLUDED.authority_origin END";
 pub(super) const SQL_ARCHIVE_ON_CONFLICT_LAST_WINS: &str = "ON CONFLICT (id) DO UPDATE SET \
      tier = EXCLUDED.tier, namespace = EXCLUDED.namespace, title = EXCLUDED.title, \
      content = EXCLUDED.content, tags = EXCLUDED.tags, priority = EXCLUDED.priority, \
@@ -73,7 +80,8 @@ pub(super) const SQL_ARCHIVE_ON_CONFLICT_LAST_WINS: &str = "ON CONFLICT (id) DO 
      lifecycle_state = EXCLUDED.lifecycle_state, \
      encrypted_envelope = EXCLUDED.encrypted_envelope, valid_from = EXCLUDED.valid_from, \
      valid_until = EXCLUDED.valid_until, \
-     cid = EXCLUDED.cid, cid_genesis = EXCLUDED.cid_genesis";
+     cid = EXCLUDED.cid, cid_genesis = EXCLUDED.cid_genesis, \
+     authority_origin = EXCLUDED.authority_origin, falsifiers = EXCLUDED.falsifiers";
 /// #1642 / #2503 — postgres twin of
 /// `storage::SQL_SEVER_NAMESPACE_META_BY_STANDARD_ID` (`src/storage/mod.rs`).
 ///

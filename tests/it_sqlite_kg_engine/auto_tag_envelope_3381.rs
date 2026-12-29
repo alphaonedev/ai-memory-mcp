@@ -57,6 +57,8 @@ fn seed_memory(conn: &rusqlite::Connection, tags: Vec<String>) -> String {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: ai_memory::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     db::insert(conn, &mem).expect("insert")
 }
@@ -193,6 +195,8 @@ fn seed_memory_owned(
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: ai_memory::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     db::insert(conn, &mem).expect("insert")
 }
@@ -249,6 +253,8 @@ fn install_write_approve_policy(conn: &rusqlite::Connection, ns: &str, owner: &s
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: ai_memory::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     let sid = db::insert(conn, &standard).expect("insert standard");
     db::set_namespace_standard(conn, ns, &sid, None).expect("set standard");

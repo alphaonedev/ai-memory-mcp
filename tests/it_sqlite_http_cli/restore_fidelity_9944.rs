@@ -1080,6 +1080,7 @@ fn seed_signed_spine(conn: &rusqlite::Connection, db: &Path, live: &[String], li
                 enabled: k == 0,
                 signature: Some(vec![0x33_u8; 64]),
                 attest_level: "unsigned".into(),
+                pinned: false,
             },
         )
         .expect("governance rule");

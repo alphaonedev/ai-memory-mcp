@@ -173,6 +173,8 @@ pub(crate) fn build_create_memory(
         // immutably on upsert and COALESCE `valid_until`.
         valid_from: body.valid_from.clone(),
         valid_until: body.valid_until.clone(),
+        authority_origin: body.authority_origin.unwrap_or_default(),
+        falsifiers: body.falsifiers.clone(),
     };
     // v1.0.0 (#1945, spec §4) — epistemic-typing provenance: a caller-supplied
     // `kind` is `declared`; caller silence (the system default) is

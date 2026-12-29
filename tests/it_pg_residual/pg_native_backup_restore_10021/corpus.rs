@@ -94,6 +94,18 @@ pub const CORPUS: &[(&str, &[&[Cell]])] = &[
                     Some("2027-01-01T00:00:00Z"),
                     "2027-01-01T00:00:00Z",
                 ),
+                (
+                    "authority_origin",
+                    Some("verified_evidence"),
+                    "verified_evidence",
+                ),
+                (
+                    "falsifiers",
+                    Some(
+                        "[{\"condition\":\"stale\",\"evidence_kind\":\"test\",\"status\":\"active\"}]",
+                    ),
+                    "[{\"condition\":\"stale\",\"evidence_kind\":\"test\",\"status\":\"active\"}]",
+                ),
                 ("version", Some("4"), "4"),
             ],
             &[
@@ -178,6 +190,12 @@ pub const CORPUS: &[(&str, &[&[Cell]])] = &[
                     Some("2027-01-01T00:00:00Z"),
                     "2027-01-01T00:00:00Z",
                 ),
+                (
+                    "authority_origin",
+                    Some("agent_inference"),
+                    "agent_inference",
+                ),
+                ("falsifiers", Some("[]"), "[]"),
                 ("version", Some("4"), "4"),
             ],
         ],
@@ -535,6 +553,18 @@ pub const CORPUS: &[(&str, &[&[Cell]])] = &[
                 Some("2027-01-01T00:00:00Z"),
                 "2027-01-01T00:00:00Z",
             ),
+            (
+                "authority_origin",
+                Some("verified_evidence"),
+                "verified_evidence",
+            ),
+            (
+                "falsifiers",
+                Some(
+                    "[{\"condition\":\"stale\",\"evidence_kind\":\"test\",\"status\":\"active\"}]",
+                ),
+                "[{\"condition\":\"stale\",\"evidence_kind\":\"test\",\"status\":\"active\"}]",
+            ),
             ("version", Some("4"), "4"),
         ]],
     ),
@@ -717,6 +747,33 @@ pub const CORPUS: &[(&str, &[&[Cell]])] = &[
                 "2026-01-02T03:04:05Z",
             ),
             ("namespace", Some("ns-10021"), "ns-10021"),
+            (
+                "signature",
+                Some(
+                    "\\x77777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777",
+                ),
+                "\\x77777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777",
+            ),
+        ]],
+    ),
+    (
+        "governance_rules",
+        &[&[
+            ("id", Some("rule-10021"), "rule-10021"),
+            ("attest_level", Some("operator_signed"), "operator_signed"),
+            ("created_at", Some("1767323045"), "1767323045"),
+            ("created_by", Some("operator"), "operator"),
+            ("enabled", Some("true"), "true"),
+            ("kind", Some("bash"), "bash"),
+            (
+                "matcher",
+                Some("{\"command_substring\":\"rm -rf\"}"),
+                "{\"command_substring\":\"rm -rf\"}",
+            ),
+            ("namespace", Some("ns-10021"), "ns-10021"),
+            ("pinned", Some("true"), "true"),
+            ("reason", Some("never rm -rf"), "never rm -rf"),
+            ("severity", Some("refuse"), "refuse"),
             (
                 "signature",
                 Some(

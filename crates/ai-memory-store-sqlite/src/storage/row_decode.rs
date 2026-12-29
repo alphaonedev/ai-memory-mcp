@@ -190,6 +190,22 @@ fn row_to_memory_with_policy(
         },
         None => Vec::new(),
     };
+    let falsifiers = match row.get::<_, String>(field_names::FALSIFIERS).ok() {
+        Some(s) => match serde_json::from_str::<Vec<crate::models::Falsifier>>(&s) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(
+                    row_id = %row_id,
+                    column = field_names::FALSIFIERS,
+                    error = %e,
+                    "corrupt falsifiers JSON in DB row, defaulting to []"
+                );
+                crate::metrics::record_corrupt_provenance(field_names::FALSIFIERS);
+                Vec::new()
+            }
+        },
+        None => Vec::new(),
+    };
     let source_span: Option<SourceSpan> = row
         .get::<_, Option<String>>(field_names::SOURCE_SPAN)
         .unwrap_or(None)
@@ -320,6 +336,14 @@ fn row_to_memory_with_policy(
             .get::<_, Option<String>>(field_names::VALID_UNTIL)
             .ok()
             .flatten(),
+        // v1.1.0 #10838 — schema v110 first-class AuthorityOrigin provenance.
+        authority_origin: row
+            .get::<_, String>(field_names::AUTHORITY_ORIGIN)
+            .ok()
+            .and_then(|s| crate::models::AuthorityOrigin::parse_str(&s))
+            .unwrap_or_default(),
+        // v1.1.0 #10835 — schema v110 first-class per-record falsifiers.
+        falsifiers,
     };
 
     // #228 Commit B — at-rest content decryption. The decrypt branch is

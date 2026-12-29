@@ -666,7 +666,8 @@ pub(super) fn verify_stored_seal_with(
     anchor: &AnchorLoad,
 ) -> StoredSealCheck {
     use crate::identity::attest::{
-        build_write_v2_attrs, canonical_write_temporal_fields, content_sha256,
+        build_write_v2_attrs, canonical_falsifiers_hash_opt, canonical_write_temporal_fields,
+        content_sha256,
     };
     use crate::identity::sign::{SignableWrite, canonical_user_metadata_sha256};
     use crate::identity::verify::{
@@ -702,6 +703,7 @@ pub(super) fn verify_stored_seal_with(
     let content_hash = content_sha256(&row.content);
     let user_meta_hash = canonical_user_metadata_sha256(&row.metadata);
     let (expires_at, valid_from, valid_until) = canonical_write_temporal_fields(row);
+    let falsifiers_hash = canonical_falsifiers_hash_opt(row);
     let write_v2 = build_write_v2_attrs(
         row,
         owner,
@@ -710,6 +712,7 @@ pub(super) fn verify_stored_seal_with(
         expires_at.as_deref(),
         valid_from.as_deref(),
         valid_until.as_deref(),
+        falsifiers_hash.as_ref(),
     );
     let write_v1 = SignableWrite {
         agent_id: owner,

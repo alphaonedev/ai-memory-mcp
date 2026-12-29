@@ -35,6 +35,13 @@ impl crate::store::MemoryStoreCore for SqliteStore {
 
     async fn store(&self, ctx: &CallerContext, memory: &Memory) -> StoreResult<String> {
         self.gate_record_stop()?;
+        let is_operator = ctx.bypass_visibility || crate::identity::is_admin_agent(&ctx.agent_id);
+        crate::models::validate_authority_origin_write(memory.authority_origin, is_operator)
+            .map_err(|reason| crate::store::StoreError::PermissionDenied {
+                action: "store_authority_origin".to_string(),
+                target: memory.namespace.clone(),
+                reason,
+            })?;
         self.store_impl(ctx, memory).await
     }
 
@@ -46,6 +53,13 @@ impl crate::store::MemoryStoreCore for SqliteStore {
         space: Option<&str>,
     ) -> StoreResult<String> {
         self.gate_record_stop()?;
+        let is_operator = ctx.bypass_visibility || crate::identity::is_admin_agent(&ctx.agent_id);
+        crate::models::validate_authority_origin_write(memory.authority_origin, is_operator)
+            .map_err(|reason| crate::store::StoreError::PermissionDenied {
+                action: "store_authority_origin".to_string(),
+                target: memory.namespace.clone(),
+                reason,
+            })?;
         self.store_with_embedding_no_overwrite_impl(ctx, memory, embedding, space)
             .await
     }
@@ -1423,6 +1437,13 @@ impl crate::store::MemoryStoreGovernance for SqliteStore {
         enabled_only: bool,
     ) -> StoreResult<Vec<crate::governance::rules_store::Rule>> {
         self.list_governance_rules_impl(kind, enabled_only).await
+    }
+
+    async fn list_pinned_governance_rules(
+        &self,
+        namespaces: &[String],
+    ) -> StoreResult<Vec<crate::governance::rules_store::Rule>> {
+        self.list_pinned_governance_rules_impl(namespaces).await
     }
 
     async fn check_agent_action(

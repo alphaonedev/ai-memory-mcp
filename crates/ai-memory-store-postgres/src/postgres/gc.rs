@@ -312,7 +312,7 @@ impl PostgresStore {
                             confidence_source, confidence_signals, confidence_decayed_at,
                             -- #2196 - carry lifecycle_state through the TTL archive so a
                             -- non-open state survives archive->restore (postgres parity).
-                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis
+                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis, authority_origin, falsifiers
                         )
                         SELECT id, tier, namespace, title, content, tags, priority, confidence,
                                source, access_count, created_at, updated_at, last_accessed_at,
@@ -321,7 +321,7 @@ impl PostgresStore {
                                reflection_depth, atomised_into, atom_of, memory_kind,
                                entity_id, persona_version, citations, source_uri, source_span,
                                confidence_source, confidence_signals, confidence_decayed_at,
-                               mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis
+                               mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis, authority_origin, falsifiers
                         FROM memories
                         WHERE expires_at IS NOT NULL AND expires_at < $1
                           AND id = ANY($2::text[])
@@ -683,7 +683,7 @@ impl PostgresStore {
                                 reflection_depth, atomised_into, atom_of, memory_kind,
                                 entity_id, persona_version, citations, source_uri, source_span,
                                 confidence_source, confidence_signals, confidence_decayed_at,
-                                mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis
+                                mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis, authority_origin, falsifiers
                             )
                             SELECT id, tier, namespace, title, content, tags, priority, confidence,
                                    source, access_count, created_at, updated_at, last_accessed_at,
@@ -692,7 +692,7 @@ impl PostgresStore {
                                    reflection_depth, atomised_into, atom_of, memory_kind,
                                    entity_id, persona_version, citations, source_uri, source_span,
                                    confidence_source, confidence_signals, confidence_decayed_at,
-                                   mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis
+                                   mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis, authority_origin, falsifiers
                             FROM memories
                             WHERE id = $1
                             -- #2195 - LAST-WINS re-archive parity with sqlite INSERT OR REPLACE.

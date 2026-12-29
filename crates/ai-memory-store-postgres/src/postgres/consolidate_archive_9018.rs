@@ -136,6 +136,8 @@ mod record_stop_9178_tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: LifecycleState::Open,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         }
     }
 

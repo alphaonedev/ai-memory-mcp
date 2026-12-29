@@ -302,8 +302,8 @@ pub(super) static INSERT_UPSERT_SQL: std::sync::LazyLock<String> = std::sync::La
     // sanction and the revision emission, the text lives here so
     // `prepare_cached` keys on one string. The guard reads both.
     format!(
-        "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, confidence, source, access_count, created_at, updated_at, last_accessed_at, expires_at, metadata, reflection_depth, memory_kind, entity_id, persona_version, citations, source_uri, source_span, confidence_source, confidence_signals, confidence_decayed_at, mentioned_entity_id, lifecycle_state, encrypted_envelope, cid, cid_genesis, kind_provenance, valid_from, valid_until)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)
+        "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, confidence, source, access_count, created_at, updated_at, last_accessed_at, expires_at, metadata, reflection_depth, memory_kind, entity_id, persona_version, citations, source_uri, source_span, confidence_source, confidence_signals, confidence_decayed_at, mentioned_entity_id, lifecycle_state, encrypted_envelope, cid, cid_genesis, kind_provenance, valid_from, valid_until, authority_origin, falsifiers)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35)
              {conflict_target} DO UPDATE SET
                 -- v0.9.0 G8 (#1825) — the surviving row KEEPS its own genesis
                 -- content-id + pre-image (self-assign, never the excluded
@@ -523,6 +523,16 @@ pub(super) static INSERT_UPSERT_SQL: std::sync::LazyLock<String> = std::sync::La
                 -- is kept (COALESCE, matching the Form-4/5 provenance columns).
                 valid_from = memories.valid_from,
                 valid_until = COALESCE(excluded.valid_until, memories.valid_until),
+                -- v1.1.0 (#10838) — sticky taint lattice join on upsert: a
+                -- re-store can never launder external_untrusted or peer_agent.
+                authority_origin = CASE
+                    WHEN memories.authority_origin = 'external_untrusted' OR excluded.authority_origin = 'external_untrusted' THEN 'external_untrusted'
+                    WHEN memories.authority_origin = 'peer_agent' OR excluded.authority_origin = 'peer_agent' THEN 'peer_agent'
+                    WHEN memories.authority_origin = 'agent_inference' OR excluded.authority_origin = 'agent_inference' THEN 'agent_inference'
+                    WHEN memories.authority_origin = 'verified_evidence' OR excluded.authority_origin = 'verified_evidence' THEN 'verified_evidence'
+                    ELSE excluded.authority_origin END,
+                -- v1.1.0 (#10835) — preserve existing falsifiers when omitted on re-store.
+                falsifiers = CASE WHEN excluded.falsifiers = '[]' THEN memories.falsifiers ELSE excluded.falsifiers END,
                 -- #8907 — a merge that changed the document (content or its
                 -- envelope; the title is the conflict key) drops the OLD
                 -- document's vector: absent, never stale. The caller embeds

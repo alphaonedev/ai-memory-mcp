@@ -413,6 +413,8 @@ fn seed_watermark_in_future(db_path: &std::path::Path, agent_id: &str) {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: ai_memory::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     ai_memory::storage::insert(&conn, &mem).expect("insert watermark seed");
 }

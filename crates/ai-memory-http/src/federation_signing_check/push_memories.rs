@@ -145,6 +145,21 @@ pub(super) async fn apply_memories(
             &env.body.sender_agent_id,
             local_cap,
         );
+        // v1.1.0 (#10838) — fail-closed federation check (PG parity with SQLite).
+        if to_insert.authority_origin == crate::models::AuthorityOrigin::OperatorDirective {
+            let claimed_author = to_insert
+                .metadata
+                .get(crate::META_KEY_AGENT_ID)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(&env.body.sender_agent_id);
+            if !crate::identity::is_admin_agent(claimed_author) {
+                const M_PG_OP_DIR: &str =
+                    "sync_push (postgres): refusing non-operator OperatorDirective claim (#10838)";
+                tracing::warn!(target: ATTESTATION_TRACE_TARGET, memory_id = %to_insert.id, author = %claimed_author, "{M_PG_OP_DIR}");
+                counters.skipped += 1;
+                continue;
+            }
+        }
         // #3464 — sanitize signed identity fields before claim honor and
         // attestation verification, matching the SQLite push path. Persisted
         // `agent_attested` bytes must be exactly the bytes verified here.

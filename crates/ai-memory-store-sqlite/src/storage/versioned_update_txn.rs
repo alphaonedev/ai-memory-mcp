@@ -53,6 +53,9 @@ pub(super) fn update_with_expected_version_gated(
     // the claim's valid interval. `valid_from` is IMMUTABLE — it is never in the
     // UPDATE SET list, so it is always preserved (the genesis assertion instant).
     valid_until: Option<&str>,
+    authority_origin: Option<crate::models::AuthorityOrigin>,
+    falsifiers: Option<&[crate::models::Falsifier]>,
+    is_operator: bool,
 ) -> Result<(bool, bool)> {
     // #1955 R45 — record-stop fence for the update funnel. It runs before the
     // transaction opens: a stopped store refuses without taking the write lock.
@@ -171,6 +174,19 @@ pub(super) fn update_with_expected_version_gated(
         // `STD2-NHI-P0-1` corroboration hashes, or `#3420` signed-attestation
         // reconciliation so redacted writes never preserve a stale
         // `write_signature` or hash unredacted bytes into `corroboration`.
+        let effective_authority_origin = if let Some(req_origin) = authority_origin {
+            crate::models::validate_authority_origin_update(
+                existing.authority_origin,
+                req_origin,
+                is_operator,
+            )
+            .map_err(anyhow::Error::msg)?
+        } else {
+            existing.authority_origin
+        };
+        let effective_falsifiers = falsifiers
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| existing.falsifiers.clone());
         let pre_screen_candidate = Memory {
             tier: effective_tier.clone(),
             namespace: namespace.to_string(),
@@ -189,6 +205,8 @@ pub(super) fn update_with_expected_version_gated(
             valid_until: valid_until
                 .map(str::to_string)
                 .or_else(|| existing.valid_until.clone()),
+            authority_origin: effective_authority_origin,
+            falsifiers: effective_falsifiers,
             ..existing.clone()
         };
         let screened =
@@ -199,6 +217,7 @@ pub(super) fn update_with_expected_version_gated(
         let tags = &screened.tags;
         let metadata = &screened.metadata;
         let after_source_uri = screened.source_uri.as_deref();
+        let after_falsifiers_json = serde_json::to_string(&screened.falsifiers)?;
         let content_changed = new_title != existing.title || new_content != existing.content;
 
         // #8443 — drop a caller `content_principal` the row never had (the SQL
@@ -571,12 +590,13 @@ pub(super) fn update_with_expected_version_gated(
                         )
                     ),
                     source_uri = COALESCE(?11, source_uri), encrypted_envelope=?14, valid_until = COALESCE(?15, valid_until),
+                    authority_origin = ?19, falsifiers = ?20,
                     embedding = CASE WHEN ?17 OR title IS NOT ?3 OR content IS NOT ?4 OR encrypted_envelope IS NOT ?18 THEN NULL ELSE embedding END,
                     embedding_dim = CASE WHEN ?17 OR title IS NOT ?3 OR content IS NOT ?4 OR encrypted_envelope IS NOT ?18 THEN NULL ELSE embedding_dim END,
                     embedding_space = CASE WHEN ?17 OR title IS NOT ?3 OR content IS NOT ?4 OR encrypted_envelope IS NOT ?18 THEN NULL ELSE embedding_space END,
                     version = MIN(version, 9223372036854775806) + 1
                  WHERE id=?12 AND (?13 IS NULL OR version = ?13) AND version < ?16",
-                params![effective_tier.as_str(), namespace, new_title, update_content_to_store, tags_json, priority, confidence, now, expires_at, metadata_json, source_uri, id, expected_version, update_encrypted_envelope, valid_until, i64::MAX, content_changed, pre_envelope],
+                params![effective_tier.as_str(), namespace, new_title, update_content_to_store, tags_json, priority, confidence, now, expires_at, metadata_json, source_uri, id, expected_version, update_encrypted_envelope, valid_until, i64::MAX, content_changed, pre_envelope, effective_authority_origin.as_str(), after_falsifiers_json],
             );
             match update_res {
                 Ok(0) => {

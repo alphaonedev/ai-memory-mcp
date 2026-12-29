@@ -436,6 +436,7 @@ fn installed_hook_smoke_test_invokes_check_action() {
         enabled: true,
         signature: None,
         attest_level: "operator_signed".into(),
+        pinned: false,
     };
     let canonical = rules_store::canonical_bytes_for_signing(&rule).unwrap();
     rule.signature = Some(signing.sign(&canonical).to_bytes().to_vec());

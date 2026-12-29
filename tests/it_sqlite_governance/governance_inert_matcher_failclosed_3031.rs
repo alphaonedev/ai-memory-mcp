@@ -57,6 +57,7 @@ fn rule(id: &str, kind: &str, matcher: &str, severity: &str) -> Rule {
         enabled: true,
         signature: None,
         attest_level: "operator_signed".to_string(),
+        pinned: false,
     }
 }
 

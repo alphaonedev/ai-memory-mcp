@@ -521,6 +521,8 @@ mod pg_cas_tests {
             cid: None,
             valid_from: None,
             valid_until: None,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         }
     }
 

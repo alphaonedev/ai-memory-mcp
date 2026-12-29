@@ -364,6 +364,7 @@ pub(super) fn insert_inner_with_audit(
         };
         let mut insert_stmt = conn.prepare_cached(&sql)?;
         let kind_provenance_col = extract_kind_provenance(mem);
+        let falsifiers_json = serde_json::to_string(&mem.falsifiers)?;
         let actual_id: String = match returning_drain_10607::query_returning_id_drained(
             &mut insert_stmt,
             params![
@@ -400,6 +401,8 @@ pub(super) fn insert_inner_with_audit(
                 kind_provenance_col,
                 valid_from_canon,
                 valid_until_canon,
+                mem.authority_origin.as_str(),
+                falsifiers_json,
             ],
         )? {
             Some(id) => id,

@@ -62,8 +62,10 @@ impl SqliteStore {
                 false,
                 crate::identity::owner_stamp::funnel::UPDATE,
             )?;
+            let is_operator =
+                ctx.bypass_visibility || crate::identity::is_admin_agent(&ctx.agent_id);
             let found = db::in_write_txn(conn, || {
-                let (found, _) = db::update_with_expected_version(
+                let (found, _) = db::update_with_continuity_fields(
                     conn,
                     &id,
                     patch.title.as_deref(),
@@ -78,6 +80,9 @@ impl SqliteStore {
                     patch.source_uri.as_deref(),
                     expected_version,
                     patch.valid_until.as_deref(),
+                    patch.authority_origin,
+                    patch.falsifiers.as_deref(),
+                    is_operator,
                 )?;
                 if found && let Some(target) = patch.lifecycle_state {
                     db::set_lifecycle_state(conn, &id, target)?;
@@ -360,6 +365,18 @@ impl SqliteStore {
                             ))
                 })
                 .collect())
+        })
+        .await
+    }
+
+    pub(super) async fn list_pinned_governance_rules_impl(
+        &self,
+        namespaces: &[String],
+    ) -> StoreResult<Vec<crate::governance::rules_store::Rule>> {
+        let namespaces = namespaces.to_vec();
+        self.with_read(move |conn| {
+            crate::governance::rules_store::list_pinned_for_namespaces(conn, &namespaces)
+                .map_err(box_err)
         })
         .await
     }
@@ -1141,6 +1158,8 @@ mod tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: LifecycleState::Open,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         }
     }
 

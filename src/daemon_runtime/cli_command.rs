@@ -690,4 +690,7 @@ pub enum Command {
     /// MUST assert the feature set (e.g. `sal-postgres` when certifying
     /// Postgres), not merely `--version` success.
     Features,
+    /// v1.1.0 (#10837) — Operator Identity Bootstrap & 1-command hardened preset
+    /// initialization (`ai-memory init --preset workstation|team|enterprise-fed`).
+    Init(crate::cli::init::InitArgs),
 }

@@ -305,6 +305,8 @@ fn make_memory(content: &str) -> Memory {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     }
 }
 
@@ -714,6 +716,8 @@ fn s3_p0_3_require_write_v2_rejects_v1_fallback_as_forged() {
         valid_from: None,
         valid_until: None,
         lifecycle_state: crate::models::LifecycleState::Open.as_str(),
+        authority_origin: None,
+        falsifiers_sha256: None,
     };
     let policy = EffectivePolicy::resolve(
         &AppConfig::default(),

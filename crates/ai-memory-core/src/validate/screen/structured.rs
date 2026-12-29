@@ -453,6 +453,45 @@ pub(super) fn redact_memory_noting_inner(
             .collect();
         changed.then_some(rebuilt)
     };
+    // v1.1.0 (#10835) — screen every string field of `Memory::falsifiers`
+    // (`condition`, `evidence_kind`, `check_uri`, `source_ref`) through the
+    // storage redaction funnel.
+    let falsifiers: Option<Vec<crate::models::Falsifier>> = {
+        let mut changed = false;
+        let rebuilt: Vec<crate::models::Falsifier> = mem
+            .falsifiers
+            .iter()
+            .map(|f| {
+                let red_cond = redact_str(&f.condition, residual);
+                let red_kind = f
+                    .evidence_kind
+                    .as_deref()
+                    .and_then(|s| redact_str(s, residual));
+                let red_uri = f.check_uri.as_deref().and_then(|s| redact_str(s, residual));
+                let red_ref = f
+                    .source_ref
+                    .as_deref()
+                    .and_then(|s| redact_str(s, residual));
+                if red_cond.is_some()
+                    || red_kind.is_some()
+                    || red_uri.is_some()
+                    || red_ref.is_some()
+                {
+                    changed = true;
+                    crate::models::Falsifier {
+                        condition: red_cond.unwrap_or_else(|| f.condition.clone()),
+                        evidence_kind: red_kind.or_else(|| f.evidence_kind.clone()),
+                        check_uri: red_uri.or_else(|| f.check_uri.clone()),
+                        status: f.status,
+                        source_ref: red_ref.or_else(|| f.source_ref.clone()),
+                    }
+                } else {
+                    f.clone()
+                }
+            })
+            .collect();
+        changed.then_some(rebuilt)
+    };
 
     if content.is_none()
         && title.is_none()
@@ -460,16 +499,38 @@ pub(super) fn redact_memory_noting_inner(
         && metadata.is_none()
         && source_uri.is_none()
         && citations.is_none()
+        && falsifiers.is_none()
     {
         return None;
+    }
+    // v1.1.0 (#10835) — if redaction mutated the signed falsifiers surface on a
+    // row carrying a `write_signature`, strip the now-invalid signature and
+    // reset `attest_level` to `claimed` so the row never stores a stale
+    // signature over pre-redaction bytes.
+    let mut final_metadata = metadata.unwrap_or_else(|| mem.metadata.clone());
+    if falsifiers.is_some()
+        && let Some(obj) = final_metadata.as_object_mut()
+        && obj
+            .remove(crate::models::field_names::WRITE_SIGNATURE)
+            .is_some()
+    {
+        obj.insert(
+            crate::models::field_names::ATTEST_LEVEL.to_string(),
+            serde_json::Value::String("claimed".to_string()),
+        );
+        obj.insert(
+            crate::models::field_names::ATTEST_RESET_REASON.to_string(),
+            serde_json::Value::String("falsifier_redacted".to_string()),
+        );
     }
     Some(crate::models::Memory {
         content: content.unwrap_or_else(|| mem.content.clone()),
         title: title.unwrap_or_else(|| mem.title.clone()),
         tags: tags.unwrap_or_else(|| mem.tags.clone()),
-        metadata: metadata.unwrap_or_else(|| mem.metadata.clone()),
+        metadata: final_metadata,
         source_uri: source_uri.unwrap_or_else(|| mem.source_uri.clone()),
         citations: citations.unwrap_or_else(|| mem.citations.clone()),
+        falsifiers: falsifiers.unwrap_or_else(|| mem.falsifiers.clone()),
         ..mem.clone()
     })
 }

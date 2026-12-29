@@ -747,6 +747,39 @@ pub(super) async fn session_start_pg(
                     .unwrap_or_else(|_| vec!["*".to_string(), ns.to_string()]),
                 None => vec!["*".to_string()],
             };
+            // v1.1.0 (#10837) — PostgreSQL parity for unconditional operator-signed
+            // `pinned_rules` in `memory_session_start` (zero ranking, zero top-K cutoff).
+            {
+                let pinned_raw = app
+                    .store
+                    .list_pinned_governance_rules(&chain)
+                    .await
+                    .unwrap_or_default();
+                let operator_pubkey = crate::governance::rules_store::resolve_operator_pubkey();
+                let (pinned_rendered, truncated, warning) =
+                    crate::governance::rules_store::format_pinned_rules_for_session_start(
+                        &pinned_raw,
+                        operator_pubkey.as_ref(),
+                    );
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert(
+                        crate::models::field_names::PINNED_RULES.to_string(),
+                        json!(pinned_rendered),
+                    );
+                    if truncated {
+                        obj.insert(
+                            crate::models::field_names::PINNED_RULES_TRUNCATED.to_string(),
+                            json!(true),
+                        );
+                        if let Some(msg) = warning {
+                            obj.insert(
+                                crate::models::field_names::PINNED_RULES_WARNING.to_string(),
+                                json!(msg),
+                            );
+                        }
+                    }
+                }
+            }
             let mut standards: Vec<serde_json::Value> = Vec::new();
             let mut seen_std_ids: Vec<String> = Vec::new();
             let mut withheld: usize = 0;

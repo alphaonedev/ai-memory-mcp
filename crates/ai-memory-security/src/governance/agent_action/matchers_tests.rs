@@ -206,6 +206,7 @@ fn matcher_applies_kind_mismatch_returns_false() {
         enabled: true,
         signature: None,
         attest_level: crate::models::AttestLevel::Unsigned.as_str().to_string(),
+        pinned: false,
     };
     let action = AgentAction::FilesystemWrite {
         path: "/x".into(),
@@ -372,6 +373,7 @@ fn matcher_applies_returns_false_on_kind_mismatch() {
         enabled: true,
         signature: None,
         attest_level: "unsigned".into(),
+        pinned: false,
     };
     let action = AgentAction::FilesystemWrite {
         path: "/x".into(),
@@ -394,6 +396,7 @@ fn matcher_applies_returns_false_on_malformed_matcher_json() {
         enabled: true,
         signature: None,
         attest_level: "unsigned".into(),
+        pinned: false,
     };
     let action = AgentAction::Bash {
         command: "ls".into(),
@@ -416,6 +419,7 @@ fn matcher_applies_bash_with_missing_field_returns_false() {
         enabled: true,
         signature: None,
         attest_level: "unsigned".into(),
+        pinned: false,
     };
     let action = AgentAction::Bash {
         command: "ls".into(),
@@ -438,6 +442,7 @@ fn matcher_applies_network_request_exact_host() {
         enabled: true,
         signature: None,
         attest_level: "unsigned".into(),
+        pinned: false,
     };
     let evil = AgentAction::NetworkRequest {
         host: "evil.example.com".into(),
@@ -465,6 +470,7 @@ fn matcher_applies_process_spawn_with_binary_only() {
         enabled: true,
         signature: None,
         attest_level: "unsigned".into(),
+        pinned: false,
     };
     let cargo = AgentAction::ProcessSpawn {
         binary: "cargo".into(),
@@ -492,6 +498,7 @@ fn matcher_applies_process_spawn_with_missing_binary_field() {
         enabled: true,
         signature: None,
         attest_level: "unsigned".into(),
+        pinned: false,
     };
     let action = AgentAction::ProcessSpawn {
         binary: "cargo".into(),
@@ -514,6 +521,7 @@ fn matcher_applies_filesystem_write_missing_glob_field() {
         enabled: true,
         signature: None,
         attest_level: "unsigned".into(),
+        pinned: false,
     };
     let action = AgentAction::FilesystemWrite {
         path: "/x".into(),
@@ -536,6 +544,7 @@ fn matcher_applies_custom_missing_kind_field() {
         enabled: true,
         signature: None,
         attest_level: "unsigned".into(),
+        pinned: false,
     };
     let action = AgentAction::Custom {
         custom_kind: "memory_write".into(),

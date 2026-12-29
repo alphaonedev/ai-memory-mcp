@@ -540,6 +540,18 @@ pub trait MemoryStoreGovernance: Send + Sync {
         })
     }
 
+    /// v1.1.0 (`#10837`) — unconditionally fetch ALL enabled pinned governance
+    /// rules matching `"*"` or any namespace in `namespaces`, ordered by
+    /// `id ASC` (zero semantic ranking, zero top-K cutoff).
+    async fn list_pinned_governance_rules(
+        &self,
+        _namespaces: &[String],
+    ) -> StoreResult<Vec<crate::governance::rules_store::Rule>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "LIST_PINNED_GOVERNANCE_RULES".to_string(),
+        })
+    }
+
     /// Dry-run an [`crate::governance::agent_action::AgentAction`] against
     /// `governance_rules` and append its `governance.check` audit row
     /// (`#10830` `ARCH-03` PG parity for `CHECK_AGENT_ACTION`).

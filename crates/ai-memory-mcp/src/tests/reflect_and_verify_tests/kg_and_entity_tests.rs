@@ -176,6 +176,8 @@ fn handle_kg_invalidate_orphan_link_uses_global_namespace_fallback() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     let mut tgt = src.clone();
     tgt.id = uuid::Uuid::new_v4().to_string();
@@ -338,6 +340,8 @@ fn handle_find_paths_happy_path_with_explicit_depth_and_limit() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     let a = db::insert(&conn, &mk("a")).unwrap();
     let b = db::insert(&conn, &mk("b")).unwrap();
@@ -450,6 +454,8 @@ fn handle_find_paths_include_invalidated_true_round_trip() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     let id = db::insert(&conn, &mem).unwrap();
     let req = make_tools_call(

@@ -656,6 +656,7 @@ mod tests {
             enabled,
             signature: None,
             attest_level: "unsigned".to_string(),
+            pinned: false,
         }
     }
 

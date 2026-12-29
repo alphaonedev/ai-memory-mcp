@@ -63,6 +63,7 @@ pub(super) async fn dispatch_core_command(
             | Command::Links(_)
             | Command::Agents(_)
             | Command::Keys(_)
+            | Command::Init(_)
             | Command::Identity(_)
             | Command::Tls(_)
             | Command::Capability(_)
@@ -385,6 +386,7 @@ async fn dispatch_core_inner(
                 &mut out,
             )
         }
+        Command::Init(a) => dispatch::with_cli_output(|out| cli::init::run(a, j, out)),
         Command::Identity(a) => {
             dispatch::with_cli_output(|out| cli::identity::run(&db_path, a, j, out))
         }

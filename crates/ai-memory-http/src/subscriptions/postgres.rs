@@ -215,6 +215,8 @@ pub(super) async fn subscribe(
         cid: None,
         valid_from: None,
         valid_until: None,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     let ctx = crate::store::CallerContext::for_agent(spec.caller);
     let stored_id = match app.store.store(&ctx, &mem).await {

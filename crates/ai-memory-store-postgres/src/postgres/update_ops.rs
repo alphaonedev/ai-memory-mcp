@@ -80,7 +80,7 @@ impl PostgresStore {
             // #4034 — FOR UPDATE: hold the row the merge reads until commit.
             "SELECT title, content, metadata, namespace, tier, memory_kind, \
                     priority, confidence, tags, expires_at, source_uri, valid_from, \
-                    valid_until, lifecycle_state, version \
+                    valid_until, lifecycle_state, version, authority_origin, falsifiers \
              FROM memories WHERE id = $1 FOR UPDATE",
         )
         .bind(id)
@@ -147,6 +147,36 @@ impl PostgresStore {
                     .as_str()
                     .to_string()
             });
+        let cur_authority_origin = row
+            .try_get::<String, _>(ai_memory_core::models::field_names::AUTHORITY_ORIGIN)
+            .ok()
+            .and_then(|s| ai_memory_core::models::AuthorityOrigin::parse_str(&s))
+            .unwrap_or_default();
+        let is_operator =
+            ctx.bypass_visibility || ai_memory_security::identity::is_admin_agent(&ctx.agent_id);
+        let eff_authority_origin = if let Some(req_origin) = patch.authority_origin {
+            ai_memory_core::models::validate_authority_origin_update(
+                cur_authority_origin,
+                req_origin,
+                is_operator,
+            )
+            .map_err(|reason| StoreError::PermissionDenied {
+                action: "update_authority_origin".to_string(),
+                target: id.to_string(),
+                reason,
+            })?
+        } else {
+            cur_authority_origin
+        };
+        let patch_falsifiers_json = patch
+            .falsifiers
+            .as_ref()
+            .map(|list| {
+                serde_json::to_string(list).map_err(|e| StoreError::IntegrityFailed {
+                    detail: serialize_err(field_names::FALSIFIERS, e),
+                })
+            })
+            .transpose()?;
 
         // #2060/#2103 — TRACT covenant clause 2: authorship-immutability gate
         // on the DEFAULT (non-If-Match) postgres update path. Pre-#2103 this
@@ -563,6 +593,8 @@ impl PostgresStore {
                 -- patch field the sibling funnels honor). valid_from is
                 -- IMMUTABLE (absent from this SET). TEXT RFC3339.
                 valid_until = COALESCE($12, valid_until),
+                authority_origin = $16,
+                falsifiers = COALESCE($17, falsifiers),
                 version = version + 1,
                 updated_at = NOW(),
                 -- #8907 / #8948 — the document changed ($14): the OLD
@@ -604,6 +636,8 @@ impl PostgresStore {
         .bind(upd_encrypted_envelope)
         .bind(content_changed)
         .bind(clear_expires_at)
+        .bind(eff_authority_origin.as_str())
+        .bind(patch_falsifiers_json)
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("update", e))?

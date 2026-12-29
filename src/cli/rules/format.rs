@@ -123,6 +123,7 @@ pub(super) fn rule_to_json_with_pubkey(
         (field_names::CREATED_BY): rule.created_by,
         (field_names::CREATED_AT): rule.created_at,
         "enabled": rule.enabled,
+        "pinned": rule.pinned,
         "signature_b64": sig_b64,
         (field_names::ATTEST_LEVEL): rule.attest_level,
         // v1.0.0 #3031 — `true` when this rule's matcher can never fire for

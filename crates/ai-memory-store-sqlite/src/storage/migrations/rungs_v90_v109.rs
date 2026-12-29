@@ -352,3 +352,9 @@ pub(super) fn apply_const_arm_8(conn: &Connection) -> Result<()> {
     crate::storage::pending_decision_sig_8542::migrate_v109(conn)?;
     Ok(())
 }
+
+pub(super) fn apply_v110(conn: &Connection) -> Result<()> {
+    // v110 (#10835, #10837, #10838): Day-1 Continuity Core.
+    crate::storage::continuity_core_v110::migrate_v110(conn)?;
+    Ok(())
+}

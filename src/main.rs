@@ -789,6 +789,7 @@ fn is_key_provisioning_verb(cmd: &daemon_runtime::Command) -> bool {
                 | KeysAction::RotateRecovery { .. },
             ..
         })
+        | daemon_runtime::Command::Init(_)
     )
 }
 
@@ -893,6 +894,7 @@ fn ledger_writer(cmd: &daemon_runtime::Command) -> bool {
                 | daemon_runtime::Command::Man
                 | daemon_runtime::Command::Identity(_)
                 | daemon_runtime::Command::Keys(_)
+                | daemon_runtime::Command::Init(_)
                 | daemon_runtime::Command::Tls(_)
                 | daemon_runtime::Command::Stats
                 | daemon_runtime::Command::Cost(_)

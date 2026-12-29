@@ -284,6 +284,8 @@ fn cov_m_reflect_validation_and_caller_entrypoints() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     crate::storage::insert(&conn, &src_mem).expect("insert source");
     let mut with_default_ns = base();

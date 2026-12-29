@@ -717,6 +717,7 @@ pub(super) async fn dispatch_ops_command(
         | Command::Links(_)
         | Command::Agents(_)
         | Command::Keys(_)
+        | Command::Init(_)
         | Command::Identity(_)
         | Command::Tls(_)
         | Command::Capability(_)

@@ -564,8 +564,10 @@ impl SqliteStore {
             // above (the ownership gate already ran inside it), so an illegal
             // edge, an error or a crash between them leaves the row exactly as it
             // was instead of persisting the patch alone.
+            let is_operator =
+                ctx.bypass_visibility || crate::identity::is_admin_agent(&ctx.agent_id);
             let found = db::in_write_txn(conn, || {
-                let (found, _content_changed) = db::update_with_expected_version(
+                let (found, _content_changed) = db::update_with_continuity_fields(
                     conn,
                     id,
                     patch.title.as_deref(),
@@ -585,6 +587,9 @@ impl SqliteStore {
                     None,
                     // v1.0.0 #1834 — thread the patch's valid_until (valid_from immutable).
                     patch.valid_until.as_deref(),
+                    patch.authority_origin,
+                    patch.falsifiers.as_deref(),
+                    is_operator,
                 )?;
                 #[cfg(any(test, feature = "test-support"))]
                 crate::durability::test_in_tx_fault::patched_before_lifecycle(id);

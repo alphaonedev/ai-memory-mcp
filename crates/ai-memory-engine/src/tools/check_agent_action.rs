@@ -749,6 +749,7 @@ mod tests {
                 enabled: true,
                 signature: None,
                 attest_level: "unsigned".into(),
+                pinned: false,
             },
         )
         .unwrap();
@@ -782,6 +783,7 @@ mod tests {
                 enabled: true,
                 signature: None,
                 attest_level: "unsigned".into(),
+                pinned: false,
             },
         )
         .unwrap();

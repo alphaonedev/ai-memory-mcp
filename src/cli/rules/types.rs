@@ -48,6 +48,11 @@ pub enum RulesAction {
         /// later via `ai-memory rules enable <id> --sign`).
         #[arg(long)]
         disabled: bool,
+        /// v1.1.0 (#10837) — pin this operator-signed rule so
+        /// `memory_session_start` loads it unconditionally (zero semantic
+        /// ranking, zero top-K cutoff).
+        #[arg(long)]
+        pinned: bool,
         /// Sign the rule with the operator keypair on disk. Required
         /// for non-dry-run inserts; without `--sign` the CLI refuses.
         #[arg(long)]

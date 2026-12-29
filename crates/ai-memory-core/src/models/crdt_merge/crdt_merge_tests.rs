@@ -14,6 +14,8 @@ fn base(id: &str, updated_at: &str) -> Memory {
         cid: None,
         valid_from: None,
         valid_until: None,
+        authority_origin: crate::models::AuthorityOrigin::AgentInference,
+        falsifiers: vec![],
         id: id.to_string(),
         tier: Tier::Short,
         namespace: "ns".to_string(),

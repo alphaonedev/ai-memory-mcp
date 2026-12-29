@@ -269,6 +269,8 @@ pub async fn register_agent(
             cid: None,
             valid_from: None,
             valid_until: None,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         };
         let id = match app.store.store(&ctx, &agent_mem).await {
             Ok(id) => id,

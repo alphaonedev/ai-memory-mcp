@@ -624,6 +624,8 @@ mod d1_5_986_tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(conn, &mem).unwrap()
     }

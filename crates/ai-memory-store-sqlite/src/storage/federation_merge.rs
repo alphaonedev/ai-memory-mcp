@@ -15,8 +15,8 @@ pub(super) static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::
         // federation newer-wins statement `insert_if_newer` executes; that fn
         // carries the sanction and the revision emission, the text lives here.
         format!(
-        "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, confidence, source, access_count, created_at, updated_at, last_accessed_at, expires_at, metadata, reflection_depth, memory_kind, entity_id, persona_version, citations, source_uri, source_span, confidence_source, confidence_signals, confidence_decayed_at, mentioned_entity_id, version, lifecycle_state, encrypted_envelope, cid, cid_genesis, valid_from, valid_until, kind_provenance)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34)
+        "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, confidence, source, access_count, created_at, updated_at, last_accessed_at, expires_at, metadata, reflection_depth, memory_kind, entity_id, persona_version, citations, source_uri, source_span, confidence_source, confidence_signals, confidence_decayed_at, mentioned_entity_id, version, lifecycle_state, encrypted_envelope, cid, cid_genesis, valid_from, valid_until, kind_provenance, authority_origin, falsifiers)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36)
              {conflict_target} DO UPDATE SET
                 -- v0.9.0 G8 (#1825) — a federation merge NEVER overwrites the
                 -- surviving local row's genesis content-id: keep the local
@@ -222,7 +222,15 @@ pub(super) static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::
                 -- CLOSED a claim (set the upper bound) replicates that close.
                 valid_from = memories.valid_from,
                 valid_until = CASE WHEN {newer}
-                                   THEN excluded.valid_until ELSE memories.valid_until END
+                                   THEN excluded.valid_until ELSE memories.valid_until END,
+                authority_origin = CASE
+                    WHEN memories.authority_origin = 'external_untrusted' OR excluded.authority_origin = 'external_untrusted' THEN 'external_untrusted'
+                    WHEN memories.authority_origin = 'peer_agent' OR excluded.authority_origin = 'peer_agent' THEN 'peer_agent'
+                    WHEN memories.authority_origin = 'agent_inference' OR excluded.authority_origin = 'agent_inference' THEN 'agent_inference'
+                    WHEN memories.authority_origin = 'verified_evidence' OR excluded.authority_origin = 'verified_evidence' THEN 'verified_evidence'
+                    ELSE excluded.authority_origin END,
+                falsifiers = CASE WHEN {newer}
+                                  THEN excluded.falsifiers ELSE memories.falsifiers END
              RETURNING id",
         conflict_target = crate::models::TITLE_SLOT_CONFLICT_TARGET,
         lifecycle_case = crate::models::crdt_merge::lifecycle_local_taint_wins_case(
@@ -414,6 +422,7 @@ pub fn insert_if_newer_outcome(conn: &Connection, mem: &Memory) -> Result<Inboun
         // a HIDDEN holder and the same-id-under-a-tombstone case are #3699's
         // (the by-id newer-wins vote), not this arm's.
         let mut newer_wins_stmt = conn.prepare_cached(&INSERT_IF_NEWER_SQL)?;
+        let falsifiers_json = serde_json::to_string(&mem.falsifiers)?;
         let actual_id: String = returning_drain_10607::query_returning_id_drained(
             &mut newer_wins_stmt,
             params![
@@ -460,6 +469,8 @@ pub fn insert_if_newer_outcome(conn: &Connection, mem: &Memory) -> Result<Inboun
                 // v1.0.0 #2333 (FBL-03) — denormalize the v79 kind_provenance
                 // from the metadata carrier on the federation funnel (?34).
                 extract_kind_provenance(mem),
+                mem.authority_origin.as_str(),
+                falsifiers_json,
             ],
         )?
         .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
@@ -696,6 +707,7 @@ pub(super) fn overwrite_full_row_by_id(
         .map_or(mem.content.as_str(), |(_, ph)| ph.as_str());
     let merge_encrypted_envelope: Option<&[u8]> =
         merge_sealed.as_ref().map(|(env, _)| env.as_slice());
+    let falsifiers_json = serde_json::to_string(&mem.falsifiers)?;
     conn.execute(
         "UPDATE memories SET
             tier = ?1,
@@ -729,11 +741,13 @@ pub(super) fn overwrite_full_row_by_id(
             valid_from = ?29,
             valid_until = ?30,
             kind_provenance = ?31,
+            authority_origin = ?32,
+            falsifiers = ?33,
             -- #8907 — the merge changed the document: the old vector goes.
             embedding = CASE WHEN title IS NOT ?3 OR content IS NOT ?4 OR encrypted_envelope IS NOT ?28 THEN NULL ELSE embedding END,
             embedding_dim = CASE WHEN title IS NOT ?3 OR content IS NOT ?4 OR encrypted_envelope IS NOT ?28 THEN NULL ELSE embedding_dim END,
             embedding_space = CASE WHEN title IS NOT ?3 OR content IS NOT ?4 OR encrypted_envelope IS NOT ?28 THEN NULL ELSE embedding_space END
-         WHERE id = ?32",
+         WHERE id = ?34",
         params![
             mem.tier.as_str(),
             mem.namespace,
@@ -779,6 +793,8 @@ pub(super) fn overwrite_full_row_by_id(
             // #10830 (`STD1-P1-4`) — persist denormalized `kind_provenance`
             // on the same-id federation merge path (parity with `insert_if_newer`).
             extract_kind_provenance(mem),
+            mem.authority_origin.as_str(),
+            falsifiers_json,
             mem.id,
         ],
     )?;

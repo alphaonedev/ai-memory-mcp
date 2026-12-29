@@ -127,6 +127,8 @@ impl SqliteStore {
             cid: None,
             valid_from: None,
             valid_until: None,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         };
         let target_agent = target_agent.to_string();
         let title = title.to_string();

@@ -230,6 +230,7 @@ fn preview_rule(id: &str, matcher: &str, enabled: bool) -> Rule {
         enabled,
         signature: None,
         attest_level: "unsigned".into(),
+        pinned: false,
     }
 }
 

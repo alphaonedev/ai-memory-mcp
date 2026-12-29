@@ -610,6 +610,7 @@ mod tests {
                 enabled,
                 signature: None,
                 attest_level: crate::models::AttestLevel::Unsigned.as_str().to_string(),
+                pinned: false,
             },
         )
         .unwrap();

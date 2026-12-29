@@ -583,6 +583,7 @@ const fn needs_cli_sqlite_row_attest_arm(cmd: &Command) -> bool {
         | Command::Completions(_)
         | Command::Man
         | Command::Keys(_)
+        | Command::Init(_)
         | Command::Tls(_)
         | Command::Capability(_)
         | Command::Deref(_)
@@ -790,6 +791,7 @@ fn command_explicit_pg_store_url(cmd: &Command) -> bool {
         | Command::DependentsOfInvalidated(_)
         | Command::ReflectionOrigin(_)
         | Command::QuotaStatus(_)
+        | Command::Init(_)
         | Command::Features => None,
         #[cfg(feature = "bench-cli")]
         Command::Bench(_) => None,

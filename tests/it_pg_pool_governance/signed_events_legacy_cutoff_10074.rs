@@ -2366,6 +2366,7 @@ fn rules_store_set_enabled_signed_verifies_in_verify_chain_10684() {
             enabled: false,
             signature: None,
             attest_level: "unsigned".to_string(),
+            pinned: false,
         };
         ai_memory::governance::rules_store::insert(&conn, &rule).expect("insert rule");
         let updated = ai_memory::governance::rules_store::set_enabled_signed(

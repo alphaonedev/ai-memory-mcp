@@ -346,6 +346,8 @@ fn make_memory(id: &str, title: &str, owner: &str, created_at: &str) -> Memory {
         valid_from: None,
         valid_until: None,
         cid: None,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     }
 }
 

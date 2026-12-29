@@ -285,6 +285,42 @@ impl PostgresStore {
         if ctx.bypass_visibility {
             ai_memory_core::models::sal_pure::stamp_substrate_why_trace(&mut metadata_value);
         }
+        // v1.1.0 (#10838 + @cape-muse) — min-confidence, TrustTier, and sticky
+        // AuthorityOrigin propagation across PG `memory_reflect` (full parity
+        // with SQLite `reflect.rs` and `consolidate.rs`).
+        let min_source_confidence = sources
+            .iter()
+            .map(|m| m.confidence)
+            .reduce(f64::min)
+            .unwrap_or(ai_memory_core::models::DEFAULT_CONFIDENCE);
+        let effective_confidence = input.confidence.clamp(0.0, 1.0).min(min_source_confidence);
+        let propagated_trust = ai_memory_security::trust::TrustTier::min_over(
+            sources
+                .iter()
+                .map(|m| ai_memory_security::trust::TrustTier::of_metadata(&m.metadata)),
+        );
+        if let Some(obj) = metadata_value.as_object_mut() {
+            obj.insert(
+                ai_memory_security::trust::PROPAGATED_TRUST_KEY.to_string(),
+                serde_json::Value::String(propagated_trust.as_str().to_string()),
+            );
+        }
+        let requested_origin = input
+            .metadata
+            .get(field_names::AUTHORITY_ORIGIN)
+            .and_then(serde_json::Value::as_str)
+            .map(str::parse::<ai_memory_core::models::AuthorityOrigin>)
+            .transpose()
+            .map_err(ReflectError::Validation)?
+            .unwrap_or(ai_memory_core::models::AuthorityOrigin::AgentInference);
+        let is_operator =
+            ctx.bypass_visibility || ai_memory_security::identity::is_admin_agent(&input.agent_id);
+        ai_memory_core::models::validate_authority_origin_write(requested_origin, is_operator)
+            .map_err(ReflectError::Validation)?;
+        let effective_authority_origin = ai_memory_core::models::AuthorityOrigin::propagate_derived(
+            requested_origin,
+            sources.iter().map(|m| m.authority_origin),
+        );
         validate::validate_metadata(&metadata_value)
             .map_err(|e| ReflectError::Validation(e.to_string()))?;
 
@@ -311,7 +347,7 @@ impl PostgresStore {
             content: input.content.clone(),
             tags: input.tags.clone(),
             priority: input.priority.clamp(1, 10),
-            confidence: input.confidence.clamp(0.0, 1.0),
+            confidence: effective_confidence,
             source: input.source.clone(),
             access_count: 0,
             created_at: now.clone(),
@@ -334,6 +370,8 @@ impl PostgresStore {
             cid: None,
             valid_from: None,
             valid_until: None,
+            authority_origin: effective_authority_origin,
+            falsifiers: Vec::new(),
         };
         if let Err(e) = consult_governance_pre_write_pg(&candidate) {
             // Map `StoreError::PermissionDenied` (the canonical refusal
@@ -494,9 +532,10 @@ impl PostgresStore {
                 id, tier, namespace, title, content, tags, priority, confidence,
                 source, access_count, created_at, updated_at, last_accessed_at,
                 expires_at, metadata, reflection_depth, memory_kind, mentioned_entity_id,
-                cid, cid_genesis, encrypted_envelope, kind_provenance
+                cid, cid_genesis, encrypted_envelope, kind_provenance,
+                authority_origin, falsifiers
             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, NULL, $13, $14, $15, $16,
-                      $17, $18, $19, $20)
+                      $17, $18, $19, $20, $21, $22)
             {conflict_target} DO UPDATE SET
                 content = EXCLUDED.content,
                 -- #8907 / #8948 — a merge that changed the document drops the old vector.
@@ -543,7 +582,9 @@ impl PostgresStore {
                                             THEN COALESCE(EXCLUDED.kind_provenance, memories.kind_provenance)
                                        WHEN memories.memory_kind = 'reflection'
                                             THEN memories.kind_provenance
-                                       ELSE EXCLUDED.kind_provenance END
+                                       ELSE EXCLUDED.kind_provenance END,
+                {PG_UPSERT_AUTHORITY_ORIGIN_JOIN},
+                falsifiers = CASE WHEN EXCLUDED.falsifiers = '[]' THEN memories.falsifiers ELSE EXCLUDED.falsifiers END
             {merge_backstop}
             RETURNING id",
             conflict_target = ai_memory_core::models::TITLE_SLOT_CONFLICT_TARGET,
@@ -562,7 +603,7 @@ impl PostgresStore {
         .bind(reflect_content)
         .bind(&tags_json)
         .bind(input.priority.clamp(1, 10))
-        .bind(input.confidence.clamp(0.0, 1.0))
+        .bind(effective_confidence)
         .bind(&input.source)
         .bind(0_i64)
         .bind(created_at_dt)
@@ -587,6 +628,11 @@ impl PostgresStore {
         // `storage::insert`, which binds this column, so omitting it here
         // landed NULL on postgres for every synthesized reflection.
         .bind(ai_memory_core::models::sal_pure::extract_kind_provenance(&candidate))
+        .bind(candidate.authority_origin.as_str())
+        .bind(
+            serde_json::to_string(&candidate.falsifiers)
+                .map_err(|e| ReflectError::Database(serialize_err(field_names::FALSIFIERS, e)))?,
+        )
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| ReflectError::Database(format!("insert reflection memory: {e}")))?

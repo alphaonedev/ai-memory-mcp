@@ -49,6 +49,7 @@ fn add_rule(conn: &Connection, id: &str, kind: &str, matcher: &str, severity: &s
             enabled,
             signature: None,
             attest_level: "unsigned".to_string(),
+            pinned: false,
         },
     )
     .expect("insert rule");

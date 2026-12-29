@@ -74,6 +74,8 @@ fn handle_get_happy_returns_memory() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     let id = db::insert(&conn, &mem).unwrap();
     let req = make_tools_call("memory_get", json!({"id": id}));
@@ -129,6 +131,8 @@ fn handle_link_with_active_keypair_returns_self_signed() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         };
         ids.push(db::insert(&conn, &mem).unwrap());
     }
@@ -248,6 +252,8 @@ fn handle_reflect_with_active_keypair_returns_signed_reflects_on_edges() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         };
         source_ids.push(db::insert(&conn, &mem).unwrap());
     }

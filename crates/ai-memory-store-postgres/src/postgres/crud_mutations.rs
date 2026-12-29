@@ -354,6 +354,8 @@ impl PostgresStore {
             valid_until: None,
             expires_at: format_optional_expires_at(snap_expires_at),
             lifecycle_state: None,
+            authority_origin: None,
+            falsifiers: None,
         };
         // #10830 (DATA-P1-4) — fuse the in-place update AND the
         // `memory.undo_in_place_edit` signed_events append into ONE atomic

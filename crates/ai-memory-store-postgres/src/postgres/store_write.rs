@@ -17,6 +17,17 @@ impl PostgresStore {
         dedup: Option<&notify_dedup::DedupRow<'_>>,
     ) -> StoreResult<String> {
         self.gate_record_stop().await?;
+        let is_operator =
+            ctx.bypass_visibility || ai_memory_security::identity::is_admin_agent(&ctx.agent_id);
+        ai_memory_core::models::validate_authority_origin_write(
+            memory.authority_origin,
+            is_operator,
+        )
+        .map_err(|reason| StoreError::PermissionDenied {
+            action: "store_authority_origin".to_string(),
+            target: memory.namespace.clone(),
+            reason,
+        })?;
         // v0.8.1 W1 (#1821 / gap G29) — credential REDACT backstop (postgres
         // parity); masks before the embedding + bind. No-op unless seeded.
         let screened = screen_storage_memory(memory)?;
@@ -210,13 +221,14 @@ impl PostgresStore {
                 entity_id, persona_version, embedding,
                 mentioned_entity_id, lifecycle_state,
                 cid, cid_genesis, embedding_space,
-                valid_from, valid_until, encrypted_envelope, kind_provenance
+                valid_from, valid_until, encrypted_envelope, kind_provenance,
+                authority_origin, falsifiers
             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
                       $18, $19, $20,
                       $21, $22, $23,
                       $24, $25, $26,
                       $27, $28, $29, $30, $31,
-                      $32, $33, $34, $35)
+                      $32, $33, $34, $35, $36, $37)
             {conflict_target} DO UPDATE SET
                 content = EXCLUDED.content,
                 -- #2292 — content + envelope move together on upsert so a
@@ -366,7 +378,9 @@ impl PostgresStore {
                                             THEN COALESCE(EXCLUDED.kind_provenance, memories.kind_provenance)
                                        WHEN memories.memory_kind IN ('reflection', 'persona')
                                             THEN memories.kind_provenance
-                                       ELSE EXCLUDED.kind_provenance END
+                                       ELSE EXCLUDED.kind_provenance END,
+                {PG_UPSERT_AUTHORITY_ORIGIN_JOIN},
+                falsifiers = CASE WHEN EXCLUDED.falsifiers = '[]' THEN memories.falsifiers ELSE EXCLUDED.falsifiers END
 {merge_backstop}
             RETURNING id",
             conflict_target = ai_memory_core::models::TITLE_SLOT_CONFLICT_TARGET,
@@ -499,6 +513,12 @@ impl PostgresStore {
             .bind(ai_memory_core::models::sal_pure::extract_kind_provenance(
                 memory,
             ))
+            .bind(memory.authority_origin.as_str())
+            .bind(serde_json::to_string(&memory.falsifiers).map_err(|e| {
+                StoreError::IntegrityFailed {
+                    detail: serialize_err(field_names::FALSIFIERS, e),
+                }
+            })?)
             .fetch_optional(&mut *tx)
             .await
             .map_err(|e| to_store_err("insert memory_with_embedding", e))?

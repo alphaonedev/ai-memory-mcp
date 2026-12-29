@@ -153,6 +153,33 @@ pub fn handle_session_start(
         "mode": SESSION_START_MODE,
     });
 
+    // v1.1.0 (#10837) — unconditionally load ALL active operator-signed pinned
+    // rules for `"*"` + namespace ancestor chain (zero semantic ranking, zero
+    // top-K cutoff; bounded only by PINNED_RULES_HARD_CAP with explicit
+    // `pinned_rules_truncated` + warning).
+    {
+        let pinned_chain = match namespace {
+            Some(ns) => super::namespace_standard::build_namespace_chain(conn, ns),
+            None => vec!["*".to_string()],
+        };
+        let pinned_raw =
+            crate::governance::rules_store::list_pinned_for_namespaces(conn, &pinned_chain)
+                .unwrap_or_default();
+        let operator_pubkey = crate::governance::rules_store::resolve_operator_pubkey();
+        let (pinned_rendered, truncated, warning) =
+            crate::governance::rules_store::format_pinned_rules_for_session_start(
+                &pinned_raw,
+                operator_pubkey.as_ref(),
+            );
+        response[crate::models::field_names::PINNED_RULES] = json!(pinned_rendered);
+        if truncated {
+            response[crate::models::field_names::PINNED_RULES_TRUNCATED] = json!(true);
+            if let Some(msg) = warning {
+                response[crate::models::field_names::PINNED_RULES_WARNING] = json!(msg);
+            }
+        }
+    }
+
     if let Some(llm_client) = llm
         && !results.is_empty()
     {
@@ -342,6 +369,8 @@ mod tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(conn, &mem).expect("insert")
     }
@@ -523,6 +552,8 @@ mod tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(conn, &mem).expect("insert")
     }

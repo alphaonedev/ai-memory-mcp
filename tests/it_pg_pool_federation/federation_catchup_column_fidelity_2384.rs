@@ -61,8 +61,8 @@
 //! Runs under `AI_MEMORY_NO_CONFIG=1` — no embedder, no LLM, no network.
 
 use ai_memory::models::{
-    Citation, ConfidenceSignals, ConfidenceSource, LifecycleState, Memory, MemoryKind, SourceSpan,
-    Tier,
+    AuthorityOrigin, Citation, ConfidenceSignals, ConfidenceSource, Falsifier, FalsifierStatus,
+    LifecycleState, Memory, MemoryKind, SourceSpan, Tier,
 };
 use ai_memory::storage as db;
 use rusqlite::params;
@@ -142,6 +142,16 @@ fn maximal_memory() -> Memory {
         // The #1834 claim-bitemporal window — the second headline symptom.
         valid_from: Some("2026-01-15T00:00:00.000000Z".to_string()),
         valid_until: Some("2027-01-15T00:00:00.000000Z".to_string()),
+        // v1.1.0 #10838 — non-default provenance origin.
+        authority_origin: AuthorityOrigin::VerifiedEvidence,
+        // v1.1.0 #10835 — non-empty falsifier list.
+        falsifiers: vec![Falsifier {
+            condition: "benchmark p99 exceeds 50ms".to_string(),
+            evidence_kind: Some("benchmark".to_string()),
+            check_uri: Some("https://example.invalid/bench/2384".to_string()),
+            status: FalsifierStatus::Active,
+            source_ref: Some("commit:abc1234".to_string()),
+        }],
     }
 }
 
@@ -238,6 +248,14 @@ fn assert_full_field_parity(sent: &Memory, truth: &Memory) {
     );
     assert_eq!(sent.valid_from, truth.valid_from, "#2384: valid_from");
     assert_eq!(sent.valid_until, truth.valid_until, "#2384: valid_until");
+    assert_eq!(
+        sent.authority_origin, truth.authority_origin,
+        "#2384/#10838: authority_origin"
+    );
+    assert_eq!(
+        sent.falsifiers, truth.falsifiers,
+        "#2384/#10835: falsifiers"
+    );
 }
 
 /// Guard the fixture itself: if these are defaults, the parity assertion
@@ -301,6 +319,16 @@ fn assert_fixture_is_non_default(truth: &Memory) {
     assert!(
         truth.last_accessed_at.is_some() && truth.expires_at.is_some(),
         "fixture: last_accessed_at + expires_at must be set"
+    );
+    assert_ne!(
+        truth.authority_origin,
+        AuthorityOrigin::default(),
+        "fixture: authority_origin must be non-default"
+    );
+    assert_eq!(
+        truth.falsifiers.len(),
+        1,
+        "fixture: falsifiers must be non-empty"
     );
 }
 
@@ -394,6 +422,8 @@ const PROJECTED_COLUMNS: &[&str] = &[
     "cid",
     "valid_from",
     "valid_until",
+    "authority_origin",
+    "falsifiers",
 ];
 
 /// `memories` columns DELIBERATELY absent from the catch-up SEND projection,
@@ -516,8 +546,8 @@ fn catchup_projection_names_every_projected_column_2384() {
     assert_eq!(found, 1, "#2384: projected column set must select the row");
     assert_eq!(
         PROJECTED_COLUMNS.len(),
-        31,
-        "#2384: the catch-up projection covers the 30 `Memory` fields plus \
+        33,
+        "#2384: the catch-up projection covers the 32 `Memory` fields plus \
          `encrypted_envelope` (the #2303 decrypt input)"
     );
 }
@@ -529,7 +559,7 @@ fn catchup_projection_names_every_projected_column_2384() {
 fn memory_field_count_pin_2384() {
     assert_eq!(
         Memory::FIELD_COUNT,
-        30,
+        32,
         "Memory gained/lost a field. EXTEND `maximal_memory()` + \
          `assert_full_field_parity()` in this file so the new durable field is \
          actually proven to survive the sqlite federation catch-up SEND path \

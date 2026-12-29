@@ -267,6 +267,8 @@ async fn h8b_get_inbox_unread_only_still_lists_touched_rows_3730() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         };
         let read = Memory {
             cid: None,
@@ -299,6 +301,8 @@ async fn h8b_get_inbox_unread_only_still_lists_touched_rows_3730() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(&lock.0, &unread).unwrap();
         db::insert(&lock.0, &read).unwrap();
@@ -370,6 +374,8 @@ async fn h8b_get_inbox_limit_clamps_returned_count() {
                 confidence_decayed_at: None,
                 version: 1,
                 lifecycle_state: crate::models::LifecycleState::Open,
+                authority_origin: Default::default(),
+                falsifiers: Vec::new(),
             };
             db::insert(&lock.0, &mem).unwrap();
         }
@@ -494,6 +500,8 @@ async fn h8b_session_start_namespace_filter() {
                 confidence_decayed_at: None,
                 version: 1,
                 lifecycle_state: crate::models::LifecycleState::Open,
+                authority_origin: Default::default(),
+                falsifiers: Vec::new(),
             };
             db::insert(&lock.0, &mem).unwrap();
         }
@@ -601,6 +609,8 @@ async fn h8b_session_start_preloads_recent_context() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(&lock.0, &mem).unwrap();
     }

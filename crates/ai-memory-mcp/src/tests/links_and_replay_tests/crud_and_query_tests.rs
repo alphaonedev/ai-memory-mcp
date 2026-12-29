@@ -41,6 +41,8 @@ fn handle_promote_default_tier_to_long() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     let id = db::insert(&conn, &mem).unwrap();
     let req = make_tools_call("memory_promote", json!({"id": id}));
@@ -482,6 +484,8 @@ fn handle_update_clears_expires_with_empty_string() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     let id = db::insert(&conn, &mem).unwrap();
     let req = make_tools_call("memory_update", json!({"id": id, "expires_at": ""}));
@@ -528,6 +532,8 @@ fn handle_update_change_namespace() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     let id = db::insert(&conn, &mem).unwrap();
     let req = make_tools_call(
@@ -582,6 +588,8 @@ fn handle_delete_with_prefix_id_lookup() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     let id = db::insert(&conn, &mem).unwrap();
     let req = make_tools_call("memory_delete", json!({"id": id}));

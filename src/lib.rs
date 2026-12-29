@@ -591,7 +591,7 @@ pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 102;
 /// init|import|status` listener-material verbs, bumping 96 → 97; #10410 added
 /// `Links` for `ai-memory links raise-attest`, bumping 97 → 98; #3323 (G-12)
 /// added `Cost` for `ai-memory cost`, bumping 98 → 99.)
-pub const EXPECTED_CLI_SUBCOMMANDS_DEFAULT: usize = 99;
+pub const EXPECTED_CLI_SUBCOMMANDS_DEFAULT: usize = 100;
 
 /// Variants in `pub enum Command` that COMPILE under `--features sal`
 /// (or `sal-postgres`, which implies sal in `Cargo.toml`). Equals the
@@ -623,7 +623,7 @@ pub const EXPECTED_CLI_SUBCOMMANDS_DEFAULT: usize = 99;
 /// init|import|status` listener-material verbs), bumping 98 → 99; #10410 added
 /// `Links` (`ai-memory links raise-attest`), bumping 99 → 100; #3323 (G-12)
 /// added `Cost` (`ai-memory cost`), bumping 100 → 101.
-pub const EXPECTED_CLI_SUBCOMMANDS_SAL: usize = 101;
+pub const EXPECTED_CLI_SUBCOMMANDS_SAL: usize = 102;
 
 // ARCH-10 (FX-C4-batch2, 2026-05-26) — minimal FFI self-identification
 // symbol, owned by the `ai-memory-ffi` workspace crate (#10749) and

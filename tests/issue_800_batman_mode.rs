@@ -905,6 +905,7 @@ fn rules_add_signed_signature_verifies_against_operator_pubkey() {
                 reason: "add path canonical-bytes round-trip".into(),
                 namespace: "_global".into(),
                 disabled: false,
+                pinned: false,
                 sign: true,
             },
         },

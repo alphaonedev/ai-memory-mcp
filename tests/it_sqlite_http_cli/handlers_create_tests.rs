@@ -37,6 +37,8 @@ fn make_body(title: &str) -> CreateMemory {
         created_at: None,
         valid_from: None,
         valid_until: None,
+        authority_origin: None,
+        falsifiers: Vec::new(),
     }
 }
 

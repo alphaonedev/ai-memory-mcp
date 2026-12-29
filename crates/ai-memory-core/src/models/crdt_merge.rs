@@ -905,6 +905,12 @@ pub fn merge_memory(local: &Memory, remote: &Memory) -> Memory {
         // reopen-to-`None`; #4031 — with the close's OWN clock.
         valid_from: merged_valid_from,
         valid_until,
+        // v1.1.0 (#10838) — sticky taint semilattice join (commutative,
+        // associative, idempotent): a federation merge never launders taint.
+        authority_origin: local.authority_origin.join_taint(remote.authority_origin),
+        // v1.1.0 (#10835) — per-record falsifiers resolve LWW by updated_at
+        // so status transitions (Active -> Triggered / Retired) converge.
+        falsifiers: lww(local, remote, &local.falsifiers, &remote.falsifiers),
         // `tier` — max durability (short < mid < long); never downgrade.
         tier: merge_tier(&local.tier, &remote.tier),
         // `namespace` — LWW by updated_at (tiebreak id).

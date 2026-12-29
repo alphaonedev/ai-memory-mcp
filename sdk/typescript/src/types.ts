@@ -60,13 +60,14 @@ export type Source =
 
 /**
  * A Memory row. Corresponds to `ai_memory::models::Memory`, which carries
- * **30 fields** at v1.0.0 (`Memory::FIELD_COUNT`, SSOT
- * `src/models/memory.rs`) — and all 30 are now declared here (#2834). The
- * first 15 are the v0.6.x core; the 15 declared after `metadata` are the
- * v0.7.0+ additions (`reflection_depth`, `memory_kind`, `entity_id`,
+ * **32 fields** at v1.1.0 (`Memory::FIELD_COUNT`, SSOT
+ * `src/models/memory.rs`) — and all 32 are now declared here (#2834, #10835,
+ * #10838). The first 15 are the v0.6.x core; the 17 declared after `metadata`
+ * are the v0.7.0+ additions (`reflection_depth`, `memory_kind`, `entity_id`,
  * `persona_version`, `citations`, `source_uri`, `source_span`,
  * `confidence_source`, `confidence_signals`, `confidence_decayed_at`,
- * `version`, `lifecycle_state`, `cid`, `valid_from`, `valid_until`).
+ * `version`, `lifecycle_state`, `cid`, `valid_from`, `valid_until`,
+ * `authority_origin`, `falsifiers`).
  *
  * This is a **typing-completeness** change, not a data-loss fix: TypeScript
  * interfaces are structural and do not strip at runtime, so those 15 already
@@ -135,6 +136,16 @@ export interface Memory {
   valid_from?: string | null;
   /** RFC3339 claim-validity upper bound (exclusive). */
   valid_until?: string | null;
+  /** v1.1.0 (#10838) authority origin / sticky taint provenance. */
+  authority_origin?: string | null;
+  /** v1.1.0 (#10835) structured per-record disconfirming conditions. */
+  falsifiers?: Array<{
+    condition: string;
+    evidence_kind?: string | null;
+    check_uri?: string | null;
+    status?: string;
+    source_ref?: string | null;
+  }> | null;
 }
 
 /** Envelope returned by `GET /api/v1/memories/:id`. */

@@ -51,6 +51,8 @@ fn make_mem(title: &str, state: LifecycleState) -> Memory {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: state,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     }
 }
 

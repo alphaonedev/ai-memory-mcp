@@ -69,6 +69,8 @@ fn insert_depth0_observation(conn: &Connection, namespace: &str, title: &str) ->
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: ai_memory::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     db::insert(conn, &mem).expect("insert observation")
 }

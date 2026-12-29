@@ -168,6 +168,8 @@ async fn update_memory_write(
                 .lifecycle_state
                 .as_deref()
                 .and_then(crate::models::LifecycleState::from_str),
+            authority_origin: body.authority_origin,
+            falsifiers: body.falsifiers.clone(),
         };
         // #930 + #10830 (`SEC-P2-4`): reuse the already-validated,
         // body-matched caller resolved above.
@@ -644,7 +646,7 @@ async fn update_memory_write(
     // transaction (both storage primitives join it), so an illegal edge or a
     // crash between them leaves the row exactly as it was.
     let unit = db::in_write_txn(&lock.0, || {
-        let res = db::update_with_expected_version(
+        let res = db::update_with_continuity_fields(
             &lock.0,
             &resolved_id,
             body.title.as_deref(),
@@ -660,6 +662,9 @@ async fn update_memory_write(
             if_match_version,
             // v1.0.0 #1834 — opt-in valid_until patch (valid_from immutable).
             body.valid_until.as_deref(),
+            body.authority_origin,
+            body.falsifiers.as_deref(),
+            is_operator,
         )?;
         // v0.8.0 Pillar 2 (#1726) — apply an optional lifecycle transition
         // through the self-validating storage primitive. An illegal edge

@@ -115,6 +115,8 @@ impl PostgresStore {
             cid: None,
             valid_from: None,
             valid_until: None,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         };
         // #8487 — keyed delivery: probe first (a hit or conflict charges and
         // writes nothing), then insert the inbox row and the dedup row in ONE
@@ -524,6 +526,8 @@ impl PostgresStore {
             cid: None,
             valid_from: None,
             valid_until: None,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         };
         // #8890 — the entity row and its alias rows commit in ONE
         // transaction: a failed alias insert rolls the entity row back.

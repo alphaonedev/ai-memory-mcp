@@ -96,6 +96,8 @@ async fn http_consolidate_accepts_use_llm_without_summary_l7() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         };
         let a = db::insert(&lock.0, &mk("aom101-0", "first")).unwrap();
         let b = db::insert(&lock.0, &mk("aom101-1", "second")).unwrap();
@@ -212,6 +214,8 @@ async fn http_consolidate_response_carries_summary_on_every_key_s51_reads() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: Default::default(),
+            falsifiers: Vec::new(),
         };
         let a = db::insert(
             &lock.0,
@@ -571,6 +575,8 @@ fn to_value_or_500_serialises_typed_struct() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: Default::default(),
+        falsifiers: Vec::new(),
     };
     let value = crate::handlers::to_value_or_500("test.happy", &mem)
         .expect("Memory must serialise to JSON");

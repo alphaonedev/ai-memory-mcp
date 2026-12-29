@@ -689,3 +689,12 @@ pub const LINKS_APPLIED: &str = "links_applied";
 pub const SOURCE_CID: &str = "source_cid";
 /// `target_cid` — lineage-DAG target content-id mirror column/wire field.
 pub const TARGET_CID: &str = "target_cid";
+pub const AUTHORITY_ORIGIN: &str = "authority_origin";
+pub const FALSIFIERS: &str = "falsifiers";
+pub const PINNED: &str = "pinned";
+pub const PINNED_RULES: &str = "pinned_rules";
+pub const OPERATOR_VERIFIED: &str = "operator_verified";
+pub const PINNED_RULES_TRUNCATED: &str = "pinned_rules_truncated";
+pub const PINNED_RULES_WARNING: &str = "pinned_rules_warning";
+pub const SOURCE_REF: &str = "source_ref";
+pub const NEEDS_RECHECK: &str = "needs_recheck";
