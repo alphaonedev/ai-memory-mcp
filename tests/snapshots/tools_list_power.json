@@ -10,6 +10,12 @@
               "null"
             ]
           },
+          "authority_origin": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "capability": {
             "type": [
               "string",
@@ -39,6 +45,16 @@
           "created_at": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "falsifiers": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": [
+              "array",
               "null"
             ]
           },

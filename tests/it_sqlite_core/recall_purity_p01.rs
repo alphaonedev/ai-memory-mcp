@@ -1321,7 +1321,8 @@ fn v77_migration_backfills_preexisting_rows_folded() {
     // #4371: tip pin moved 102 -> 103 with the poisoned-version repair.
     // #10040: tip pin moved 103 -> 104 with the row_attestations side table.
     // #9187: tip pin moved 107 -> 108 with federation_nonce_claims.
-    assert_eq!(db::migrations::current_schema_version_for_tests(), 109);
+    // #10835/#10837/#10838: tip pin moved 109 -> 110 with v1.1.0 continuity core.
+    assert_eq!(db::migrations::current_schema_version_for_tests(), 110);
     let version: i64 = conn
         .query_row(
             "SELECT COALESCE(MAX(version), 0) FROM schema_version",

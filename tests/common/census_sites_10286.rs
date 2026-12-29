@@ -890,8 +890,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "9cdf97cd4997bb85fd764686a70e3674",
     ]),
     ("src/cli/init.rs", &[
-        "09ec27ae81219369d3256a4790aa1e86",
-        "09ec27ae81219369d3256a4790aa1e86",
+        "730347bb468ef2de0584350cc92f3877",
     ]),
     ("src/cli/install/apply_tests.rs", &[
         "23209e694abed853b0c90e7aa8e0dad5",

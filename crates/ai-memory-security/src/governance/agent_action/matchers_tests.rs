@@ -428,12 +428,11 @@ fn matcher_applies_bash_with_missing_field_returns_false() {
     assert!(!matcher_applies(&rule, &action));
 }
 
-#[test]
-fn matcher_applies_network_request_exact_host() {
-    let rule = Rule {
+fn stub_rule(kind: &str, matcher: &str) -> Rule {
+    Rule {
         id: "R".into(),
-        kind: "network_request".into(),
-        matcher: r#"{"host":"evil.example.com"}"#.into(),
+        kind: kind.into(),
+        matcher: matcher.into(),
         severity: "refuse".into(),
         reason: "r".into(),
         namespace: "_global".into(),
@@ -443,7 +442,12 @@ fn matcher_applies_network_request_exact_host() {
         signature: None,
         attest_level: "unsigned".into(),
         pinned: false,
-    };
+    }
+}
+
+#[test]
+fn matcher_applies_network_request_exact_host() {
+    let rule = stub_rule("network_request", r#"{"host":"evil.example.com"}"#);
     let evil = AgentAction::NetworkRequest {
         host: "evil.example.com".into(),
         scheme: "https".into(),
@@ -458,20 +462,7 @@ fn matcher_applies_network_request_exact_host() {
 
 #[test]
 fn matcher_applies_process_spawn_with_binary_only() {
-    let rule = Rule {
-        id: "R".into(),
-        kind: "process_spawn".into(),
-        matcher: r#"{"binary":"cargo"}"#.into(),
-        severity: "refuse".into(),
-        reason: "r".into(),
-        namespace: "_global".into(),
-        created_by: "test".into(),
-        created_at: 0,
-        enabled: true,
-        signature: None,
-        attest_level: "unsigned".into(),
-        pinned: false,
-    };
+    let rule = stub_rule("process_spawn", r#"{"binary":"cargo"}"#);
     let cargo = AgentAction::ProcessSpawn {
         binary: "cargo".into(),
         args: vec!["build".into()],
@@ -486,20 +477,7 @@ fn matcher_applies_process_spawn_with_binary_only() {
 
 #[test]
 fn matcher_applies_process_spawn_with_missing_binary_field() {
-    let rule = Rule {
-        id: "R".into(),
-        kind: "process_spawn".into(),
-        matcher: r#"{}"#.into(),
-        severity: "refuse".into(),
-        reason: "r".into(),
-        namespace: "_global".into(),
-        created_by: "test".into(),
-        created_at: 0,
-        enabled: true,
-        signature: None,
-        attest_level: "unsigned".into(),
-        pinned: false,
-    };
+    let rule = stub_rule("process_spawn", r#"{}"#);
     let action = AgentAction::ProcessSpawn {
         binary: "cargo".into(),
         args: vec![],
@@ -509,20 +487,7 @@ fn matcher_applies_process_spawn_with_missing_binary_field() {
 
 #[test]
 fn matcher_applies_filesystem_write_missing_glob_field() {
-    let rule = Rule {
-        id: "R".into(),
-        kind: "filesystem_write".into(),
-        matcher: r#"{"other":"x"}"#.into(),
-        severity: "refuse".into(),
-        reason: "r".into(),
-        namespace: "_global".into(),
-        created_by: "test".into(),
-        created_at: 0,
-        enabled: true,
-        signature: None,
-        attest_level: "unsigned".into(),
-        pinned: false,
-    };
+    let rule = stub_rule("filesystem_write", r#"{"other":"x"}"#);
     let action = AgentAction::FilesystemWrite {
         path: "/x".into(),
         byte_estimate: None,
@@ -532,20 +497,7 @@ fn matcher_applies_filesystem_write_missing_glob_field() {
 
 #[test]
 fn matcher_applies_custom_missing_kind_field() {
-    let rule = Rule {
-        id: "R".into(),
-        kind: "custom".into(),
-        matcher: r#"{}"#.into(),
-        severity: "refuse".into(),
-        reason: "r".into(),
-        namespace: "_global".into(),
-        created_by: "test".into(),
-        created_at: 0,
-        enabled: true,
-        signature: None,
-        attest_level: "unsigned".into(),
-        pinned: false,
-    };
+    let rule = stub_rule("custom", r#"{}"#);
     let action = AgentAction::Custom {
         custom_kind: "memory_write".into(),
         payload: serde_json::json!({}),

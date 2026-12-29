@@ -175,25 +175,58 @@ pub fn ensure_operator_keypair(key_dir: &Path) -> Result<OperatorKeyBootstrap> {
 }
 
 fn write_file_mode(path: &Path, bytes: &[u8], #[allow(unused_variables)] mode: u32) -> Result<()> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(mode)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("init-file");
+    let pid = std::process::id();
+
+    let mut stage_path = None;
+    let mut stage_file = None;
+    for attempt in 0u32..32 {
+        let candidate = parent.join(format!(".{file_name}.tmp.{pid}.{attempt}"));
+        match crate::storage::snapshot_file::open_new_private_io(&candidate) {
+            Ok(f) => {
+                stage_path = Some(candidate);
+                stage_file = Some(f);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => {
+                return Err(e).with_context(|| format!("init: stage {}", path.display()));
+            }
+        }
     }
-    let mut f = opts
-        .open(path)
-        .with_context(|| format!("init: write {}", path.display()))?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    let tmp_path = stage_path.ok_or_else(|| {
+        anyhow::anyhow!(
+            "init: could not allocate staging file for {}",
+            path.display()
+        )
+    })?;
+    let mut f = stage_file.expect("stage_file is paired with stage_path");
+
+    let write_res = (|| -> Result<()> {
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(mode))?;
+        }
+        std::fs::rename(&tmp_path, path)
+            .with_context(|| format!("init: commit {}", path.display()))?;
+        let _ = crate::storage::snapshot_file::sync_parent_dir(path, "init");
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
     }
-    Ok(())
+    write_res
 }
 
 /// Build the hardened `config.toml` body for `preset` and validate that it

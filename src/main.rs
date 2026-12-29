@@ -1233,6 +1233,7 @@ mod tests {
         ("namespaces", false),
         ("namespace", false),
         ("config", false),
+        ("init", false),
         ("export", false),
         ("import", true),
         ("resolve", false),

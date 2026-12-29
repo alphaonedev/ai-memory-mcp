@@ -8385,7 +8385,10 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("tests/it_sqlite_mcp/wt1c_mcp_atomise.rs", "M"),
     ("tests/it_sqlite_mcp/wt1c_mcp_atomise.rs", "SLOT"),
     ("tests/p5_w2a_pg_live_10830.rs", "ENV_LOCK"),
-    ("tests/v110_wave1a_continuity_core.rs", "ENV_LOCK"),
+    (
+        "tests/it_pg_pool_core/v110_wave1a_continuity_core.rs",
+        "ENV_LOCK",
+    ),
 ];
 
 #[test]

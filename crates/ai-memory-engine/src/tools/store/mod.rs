@@ -302,12 +302,16 @@ pub struct StoreRequest {
     pub valid_until: Option<String>,
 
     #[serde(default)]
-    #[schemars(description = "Authority origin")]
+    #[schemars(
+        description = "Authority origin (operator_directive|verified_evidence|agent_inference|peer_agent|external_untrusted)"
+    )]
     pub authority_origin: Option<String>,
 
     #[serde(default)]
-    #[schemars(description = "Falsifiers (max 16)")]
-    pub falsifiers: Option<Vec<crate::models::Falsifier>>,
+    #[schemars(
+        description = "Disconfirming falsifiers (max 16 objects: {condition, evidence_kind?, check_uri?, status?, source_ref?})"
+    )]
+    pub falsifiers: Option<Vec<serde_json::Map<String, Value>>>,
 
     // #626 Layer-3 (C7) — detached Ed25519 agent-attestation signature,
     // standard base64, over the `SignableWrite` envelope

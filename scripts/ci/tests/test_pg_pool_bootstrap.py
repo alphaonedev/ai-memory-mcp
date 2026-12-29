@@ -220,7 +220,7 @@ class SetupAndTeardownFlowTests(unittest.TestCase):
                     cmd, 0, stdout="memories_metadata_is_object\nschema_version_bounded\n", stderr=""
                 )
             if "SELECT COALESCE(MAX(version), 0)" in (input or "") or "SELECT 0;" in (input or ""):
-                return subprocess.CompletedProcess(cmd, 0, stdout="109\n2\n1\n1\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="110\n2\n1\n1\n", stderr="")
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
         gh_env = self.root / "github_env"

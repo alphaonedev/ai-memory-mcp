@@ -95,13 +95,17 @@ pub struct UpdateRequest {
     #[serde(default)]
     pub lifecycle_state: Option<String>,
 
-    #[schemars(description = "Authority origin")]
+    #[schemars(
+        description = "Authority origin (operator_directive|verified_evidence|agent_inference|peer_agent|external_untrusted)"
+    )]
     #[serde(default)]
     pub authority_origin: Option<String>,
 
-    #[schemars(description = "Falsifiers (max 16)")]
+    #[schemars(
+        description = "Full-replacement falsifiers (max 16 objects: {condition, evidence_kind?, check_uri?, status?, source_ref?})"
+    )]
     #[serde(default)]
-    pub falsifiers: Option<Vec<crate::models::Falsifier>>,
+    pub falsifiers: Option<Vec<serde_json::Map<String, serde_json::Value>>>,
 
     // v0.9.0 G10.1 (#1827) — optional macaroon capability token. Plain `//`
     // so schemars emits only the concise attribute description.

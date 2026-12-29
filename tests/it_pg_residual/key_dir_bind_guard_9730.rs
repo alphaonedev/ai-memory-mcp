@@ -2985,6 +2985,30 @@ const ALLOWED_SITES: &[SiteRow] = &[
         op: Op::Use,
         reason: MULTI,
     },
+    SiteRow {
+        file: "src/cli/init.rs",
+        site: "mod cli::mod init::fn run",
+        op: Op::Use,
+        reason: "renders the copy-paste MCP client snippet env map for ai-memory init; never mutates the process environment",
+    },
+    SiteRow {
+        file: "tests/it_pg_pool_core/v110_wave1a_continuity_core.rs",
+        site: "mod v110_wave1a_continuity_core::impl OperatorKeyEnvGuard::fn set",
+        op: Op::Read,
+        reason: PROCESS,
+    },
+    SiteRow {
+        file: "tests/it_pg_pool_core/v110_wave1a_continuity_core.rs",
+        site: "mod v110_wave1a_continuity_core::impl OperatorKeyEnvGuard::fn set",
+        op: Op::Write,
+        reason: PROCESS,
+    },
+    SiteRow {
+        file: "tests/it_pg_pool_core/v110_wave1a_continuity_core.rs",
+        site: "mod v110_wave1a_continuity_core::impl Drop for OperatorKeyEnvGuard::fn drop",
+        op: Op::Write,
+        reason: PROCESS,
+    },
 ];
 
 /// Every literal or identifier that may hold a piece of the variable name.
@@ -6179,7 +6203,7 @@ fn every_row_has_a_reason_9730() {
 /// Wall-clock ceiling for one scan of the whole tracked tree.
 const TREE_WALL_CLOCK_CEILING: Duration = Duration::from_secs(300);
 /// Rows of `ALLOWED_SITES`; a new row changes this pin in the same commit.
-const ALLOWED_SITES_COUNT: usize = 458;
+const ALLOWED_SITES_COUNT: usize = 462;
 /// Rows of `ALLOWED_FRAGMENTS`.
 const ALLOWED_FRAGMENTS_COUNT: usize = 49;
 /// Rows of `NON_RUST`.

@@ -135,7 +135,7 @@ pub(crate) const TOKEN_ROWS: &[(&str, usize, &str)] = &[
     ("src/cli/helpers.rs", 2, R_TOK_START),
     ("src/cli/identity/recovery_tests.rs", 4, R_TOK_LIBC),
     ("src/cli/identity/succession_txn_10141_tests.rs", 2, R_TOK_START),
-    ("src/cli/init.rs", 2, R_TOK_LIBC),
+    ("src/cli/init.rs", 1, R_TOK_LIBC),
     ("src/cli/install/apply_tests.rs", 2, R_TOK_LIBC),
     ("src/cli/json_contract.rs", 107, R_TOK_NAME),
     ("src/cli/keys_not_durable_10309_tests.rs", 5, R_TOK_LIBC),

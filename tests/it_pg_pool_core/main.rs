@@ -345,6 +345,7 @@ mod store_url_fail_closed_2679;
 #[cfg(feature = "sal-postgres")]
 mod update_atomicity_3152_pg;
 mod url_allowlist_render_3667;
+mod v110_wave1a_continuity_core;
 #[allow(
     clippy::needless_update,
     clippy::doc_markdown,

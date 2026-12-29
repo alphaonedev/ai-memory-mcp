@@ -20,11 +20,6 @@
 //!   truncation warning, fail-closed `operator_verified`).
 //! - PostgreSQL 19 parity (`#[cfg(feature = "sal-postgres")]`) via `PostgresTestEnv`.
 
-#[cfg(feature = "sal-postgres")]
-#[path = "common/mod.rs"]
-#[allow(unused_imports)]
-mod common;
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -1091,7 +1086,8 @@ async fn v110_pg_continuity_core_parity_10835_10837_10838() {
     };
 
     let _env = ENV_LOCK.lock().await;
-    let Some(pg_env) = common::postgres_env::PostgresTestEnv::new("v110_w1a_parity").await else {
+    let Some(pg_env) = crate::common::postgres_env::PostgresTestEnv::new("v110_w1a_parity").await
+    else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
