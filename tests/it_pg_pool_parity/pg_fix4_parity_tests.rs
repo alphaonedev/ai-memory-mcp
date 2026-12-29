@@ -275,3 +275,195 @@ fn sqlite_insert_if_newer_persists_remote_version_1631() {
         "#1631/#4216: version merges via GREATEST(local, remote) + 1 for a data change — no rollback"
     );
 }
+
+/// `#10816` Track B — live PostgreSQL 19 parity proof for
+/// `PostgresStore::resolve_link_atomic`:
+/// - `ResolveMode::Demote` atomically inserts `supersedes`, demotes loser
+///   (`priority = 1, confidence = 0.1`, bumps `version`), and refreshes winner TTL.
+/// - `ResolveMode::Archive` atomically snapshots `memory_links` into
+///   `archived_memory_links` and deletes the live loser row.
+/// - Cross-owner and forensic (`quarantined`) endpoints fail closed without
+///   mutating the loser.
+#[tokio::test]
+async fn pg_resolve_link_atomic_demote_archive_and_guards_10816() {
+    let Some(store) = live_pg().await else {
+        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL unset");
+        return;
+    };
+    let ns = format!("resolve-10816-{}", uuid::Uuid::new_v4());
+    let alice = CallerContext::for_agent("alice-10816");
+    let bob = CallerContext::for_agent("bob-10816");
+
+    // 1. Demote mode parity
+    let w_dem = format!("w-dem-{}", uuid::Uuid::new_v4());
+    let l_dem = format!("l-dem-{}", uuid::Uuid::new_v4());
+    store
+        .store(
+            &alice,
+            &sample_memory(&w_dem, &ns, "winner-dem", Tier::Mid, "alice-10816"),
+        )
+        .await
+        .expect("store w_dem");
+    store
+        .store(
+            &alice,
+            &sample_memory(&l_dem, &ns, "loser-dem", Tier::Mid, "alice-10816"),
+        )
+        .await
+        .expect("store l_dem");
+
+    let dem = store
+        .resolve_link_atomic(
+            &alice,
+            &w_dem,
+            &l_dem,
+            ai_memory::models::ResolveMode::Demote,
+            None,
+            ai_memory::models::SHORT_TTL_EXTEND_SECS,
+            ai_memory::models::MID_TTL_EXTEND_SECS,
+        )
+        .await
+        .expect("pg resolve demote succeeds");
+    assert!(dem.loser_demoted);
+    assert!(!dem.loser_archived);
+    let loser_after = store.get(&alice, &l_dem).await.expect("get demoted loser");
+    assert_eq!(loser_after.priority, 1);
+    assert!((loser_after.confidence - 0.1).abs() < 1e-9);
+    assert!(
+        loser_after.version >= 2,
+        "pg demote must bump optimistic-concurrency version"
+    );
+    let links = store.get_links(&w_dem).await.expect("get winner links");
+    assert!(
+        links.iter().any(|l| {
+            l.source_id == w_dem
+                && l.target_id == l_dem
+                && l.relation == ai_memory::models::MemoryLinkRelation::Supersedes
+        }),
+        "winner supersedes loser link must be persisted"
+    );
+
+    // 2. Archive mode parity (preserves edges in archived_memory_links & deletes live loser)
+    let w_arch = format!("w-arch-{}", uuid::Uuid::new_v4());
+    let l_arch = format!("l-arch-{}", uuid::Uuid::new_v4());
+    store
+        .store(
+            &alice,
+            &sample_memory(&w_arch, &ns, "winner-arch", Tier::Long, "alice-10816"),
+        )
+        .await
+        .expect("store w_arch");
+    store
+        .store(
+            &alice,
+            &sample_memory(&l_arch, &ns, "loser-arch", Tier::Long, "alice-10816"),
+        )
+        .await
+        .expect("store l_arch");
+
+    let arch = store
+        .resolve_link_atomic(
+            &alice,
+            &w_arch,
+            &l_arch,
+            ai_memory::models::ResolveMode::Archive,
+            None,
+            ai_memory::models::SHORT_TTL_EXTEND_SECS,
+            ai_memory::models::MID_TTL_EXTEND_SECS,
+        )
+        .await
+        .expect("pg resolve archive succeeds");
+    assert!(!arch.loser_demoted);
+    assert!(arch.loser_archived);
+    assert!(
+        store.get(&alice, &l_arch).await.is_err(),
+        "archived loser must be absent from live memories"
+    );
+    let archived_edges: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM archived_memory_links WHERE source_id = $1 AND target_id = $2",
+    )
+    .bind(&w_arch)
+    .bind(&l_arch)
+    .fetch_one(store.pool())
+    .await
+    .expect("query archived_memory_links");
+    assert!(
+        archived_edges >= 1,
+        "Archive mode must snapshot supersedes edge into archived_memory_links"
+    );
+
+    // 3. Cross-owner fail-closed guard
+    let l_bob = format!("l-bob-{}", uuid::Uuid::new_v4());
+    store
+        .store(
+            &bob,
+            &sample_memory(&l_bob, &ns, "loser-bob", Tier::Mid, "bob-10816"),
+        )
+        .await
+        .expect("store l_bob");
+    assert!(
+        store
+            .resolve_link_atomic(
+                &alice,
+                &w_dem,
+                &l_bob,
+                ai_memory::models::ResolveMode::Demote,
+                None,
+                ai_memory::models::SHORT_TTL_EXTEND_SECS,
+                ai_memory::models::MID_TTL_EXTEND_SECS,
+            )
+            .await
+            .is_err(),
+        "cross-owner resolve must fail closed on PG"
+    );
+    assert_eq!(
+        store.get(&bob, &l_bob).await.expect("get l_bob").priority,
+        5,
+        "refused cross-owner resolve must not mutate loser"
+    );
+
+    // 4. Forensic lifecycle guard (quarantined endpoint refused)
+    let l_quar = format!("l-quar-{}", uuid::Uuid::new_v4());
+    store
+        .store(
+            &alice,
+            &sample_memory(&l_quar, &ns, "loser-quar", Tier::Long, "alice-10816"),
+        )
+        .await
+        .expect("store l_quar");
+    sqlx::query("UPDATE memories SET lifecycle_state = 'quarantined' WHERE id = $1")
+        .bind(&l_quar)
+        .execute(store.pool())
+        .await
+        .expect("quarantine l_quar");
+    assert!(
+        store
+            .resolve_link_atomic(
+                &alice,
+                &w_dem,
+                &l_quar,
+                ai_memory::models::ResolveMode::Demote,
+                None,
+                ai_memory::models::SHORT_TTL_EXTEND_SECS,
+                ai_memory::models::MID_TTL_EXTEND_SECS,
+            )
+            .await
+            .is_err(),
+        "quarantined loser must fail closed on PG"
+    );
+
+    // Cleanup test namespace rows
+    let _ = sqlx::query("DELETE FROM archived_memory_links WHERE source_id = $1 OR target_id = $2")
+        .bind(&w_arch)
+        .bind(&l_arch)
+        .execute(store.pool())
+        .await;
+    let _ = sqlx::query("DELETE FROM archived_memories WHERE namespace = $1")
+        .bind(&ns)
+        .execute(store.pool())
+        .await;
+    let _ = sqlx::query("DELETE FROM memories WHERE namespace = $1")
+        .bind(&ns)
+        .execute(store.pool())
+        .await;
+}

@@ -369,6 +369,9 @@ pub mod reflection_origin;
 #[path = "tools/replay.rs"]
 pub mod replay;
 #[doc(hidden)]
+#[path = "tools/resolve.rs"]
+pub mod resolve;
+#[doc(hidden)]
 #[path = "tools/routine.rs"]
 pub mod routine;
 #[doc(hidden)]

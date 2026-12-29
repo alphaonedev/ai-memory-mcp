@@ -53,6 +53,9 @@ pub(super) const ALLOWED_LINK_BODY_FIELDS: &[&str] = &[
     "rel_type",
 ];
 
+/// Shared structured 400 error tag for rejected unknown JSON body keys.
+pub(super) const ERR_UNKNOWN_FIELD: &str = "unknown_field";
+
 /// v0.7.0 G-PHASE-E-1 (#706) — closed set of relation values accepted
 /// by the SQL CHECK constraint on `memory_links.relation` (migration
 /// 0027). Used to surface a structured `invalid_relation` 400 from the

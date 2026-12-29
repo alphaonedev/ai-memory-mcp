@@ -58,6 +58,8 @@ mod notify_dedup;
 mod parity_3064; // #3064 L-PGP postgres SAL parity (qual_10 budget) // #3535 transactional api-key bind (qual_10 budget)
 // #8444 - durable Agent2Agent Task rows (own module: qual_10 budget).
 mod a2a_tasks;
+// #10816 — atomic resolve (link + demote/archive + TTL touch in one tx).
+mod resolve_atomic;
 // #8907 - compare-and-set vector re-embed after content updates (qual_10 budget).
 mod embed_cas;
 pub mod embed_skip;
