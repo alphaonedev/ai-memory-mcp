@@ -1147,6 +1147,7 @@ SIBLING_SCRIPTS = {
     "scripts/ci/check_dockerfile_inputs.py": (),  # #10845 Win #3 dockerfile-validate path filter
     "scripts/ci/pg19_container_tier.py": (),  # #10833 GHCR PG19 container tier driver
     "scripts/ci/preflight_fast.py": (),  # #10845 Win #4 90-second local preflight runner
+    "scripts/ci/generate_cbom.py": (),  # #10521 Phase 4 CycloneDX 1.6 CBOM generator
     "scripts/ci/prune_runner_artifacts.py": ("scripts/ci/shared_cargo_target.py",),
     "scripts/ci/sccache_env.py": ("scripts/ci/shared_cargo_target.py",),
     "scripts/ci/suite_budget.py": (),  # #9229 suite margin gate
@@ -1434,9 +1435,9 @@ class OsPlantNeverRuns(unittest.TestCase):
                     self.assertEqual(planted, clean)
 
     def test_sibling_scripts_os_plant_table_9365(self):
-        """Table over the 38 sibling scripts (31 on release/v1.0.0 + hf_home_private #9509 + prune_corrupt_profraw + check_migrated_doc_gates + 3 PgTestPool/cov-shard + layering_lint #10749/#7263): ``--help`` with an os.py plant equals the clean run."""
+        """Table over the 43 sibling scripts (+ generate_cbom #10521): ``--help`` with an os.py plant equals the clean run."""
         scripts = (*SIBLING_SCRIPTS, "scripts/test/pg_isolated_binary.py")
-        self.assertEqual(len(scripts), 42)
+        self.assertEqual(len(scripts), 43)
         layout = SiblingLoadInvariant.layout
         for rel in scripts:
             for where in OS_PLANT_PLACES:
@@ -1638,6 +1639,7 @@ SIBLING_LOADER_EXIT_CODES = {
     "scripts/ci/check_dockerfile_inputs.py": 3,
     "scripts/ci/pg19_container_tier.py": 3,
     "scripts/ci/preflight_fast.py": 3,
+    "scripts/ci/generate_cbom.py": 3,
     # 0 ok, 2 usage. BASE; a missing attribute gave rc 1
     # "AttributeError: module 'workflow_annotation' has no attribute 'log_line'"
     "scripts/ci/prune_runner_artifacts.py": 3,
@@ -1717,6 +1719,7 @@ def sibling_work_argv(rel, fx):
         "scripts/ci/check_dockerfile_inputs.py": ["--event-name", "push"],
         "scripts/ci/pg19_container_tier.py": ["validate-ref", "--image-ref", ""],
         "scripts/ci/preflight_fast.py": ["--jobs", "0"],
+        "scripts/ci/generate_cbom.py": ["--cargo-lock", str(fx / "missing-lock"), "--output", str(fx / "cbom.json")],
         "scripts/ci/prune_runner_artifacts.py": ["--work-root", str(work), "--workspace", str(work / "ws"),
                                                  "--protected-root", str(fx / "protected"), "--dry-run"],
         "scripts/test/pg_isolated_binary.py": ["setup", "--emit-env", "--db", "ai_memory_9365"],
@@ -1801,10 +1804,10 @@ class SiblingLoadFailsClosed(unittest.TestCase):
                         self.cell(rel, kind, flags)
 
     def test_failed_load_through_the_sibling_loader_fails_closed_9399(self):
-        """The 15 scripts on the #9399 loader: every kind, every flag set, the same exit code, one refusal line."""
+        """The 16 scripts on the #9399 loader: every kind, every flag set, the same exit code, one refusal line."""
         if os.geteuid() == 0:
             self.skipTest("root reads a mode-0 file")
-        self.assertEqual(len(SIBLING_LOADER_EXIT_CODES), 15)
+        self.assertEqual(len(SIBLING_LOADER_EXIT_CODES), 16)
         self.assertEqual(set(SIBLING_LOADER_REASONS), set(SIBLING_LOAD_BREAKS))
         for rel in SIBLING_LOADER_EXIT_CODES:
             for kind in SIBLING_LOAD_BREAKS:
@@ -2512,7 +2515,7 @@ STREAM_SCRIPTS = tuple(sorted(set(GATE_LOAD_EXIT_CODES) | set(NON_GATE_LOAD_EXIT
 STREAM_SHARED_CALLS = SHARED_FIELD_FUNCTIONS | {"safe_value", "render", "join", "end_group_line", "mask_line"}
 STREAM_NUMBER_CALLS = frozenset({"len", "int", "float", "round", "abs"})  # return a number for any argument
 STREAM_TRACE_DEPTH = 6
-STREAM_SCRIPT_COUNT = 63  # 60 prior + check_dockerfile_inputs + pg19_container_tier + preflight_fast (#10833/#10845)
+STREAM_SCRIPT_COUNT = 64  # 63 prior + generate_cbom (#10521 Phase 4)
 STREAM_MODULE_VARS = frozenset({"wa"})  # the name every script binds the loaded module to
 # Runs before the shared module exists, so it cannot use it; each output is fixed text pinned by its own test:
 # prune_runner_tmp's floor check (VERSION_REFUSAL_AT_0F1EC1B7 cells) and load refusal (SiblingLoadFailsClosed, P1).

@@ -29,6 +29,7 @@ vectorlite = ["ai-memory-core/vectorlite"]
 ai-memory-core = { package = "ai-memory-mcp-core", path = "../ai-memory-core", version = "1.0.5", default-features = false }
 ai-memory-test-support = { path = "../ai-memory-test-support", version = "1.0.5", optional = true }
 anyhow = "1"
+aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 axum = { version = "0.8", features = ["json"] }
 axum-server = { version = "0.8", features = ["tls-rustls"] }
 base64 = "0.22"

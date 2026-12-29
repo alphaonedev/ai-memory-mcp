@@ -7,8 +7,10 @@ use anyhow::Result;
 use ed25519_dalek::VerifyingKey;
 
 pub use super::reanchor_suite::{
-    build_signed_reanchor_checkpoint_with_signer, build_signed_reanchor_checkpoint_with_suite,
-    verify_reanchor_checkpoint_with_detached_verifier, verify_reanchor_checkpoint_with_suite,
+    build_signed_reanchor_checkpoint_with_pqc, build_signed_reanchor_checkpoint_with_signer,
+    build_signed_reanchor_checkpoint_with_suite, extract_reanchor_suite_id,
+    verify_reanchor_checkpoint_with_detached_verifier, verify_reanchor_checkpoint_with_pqc,
+    verify_reanchor_checkpoint_with_suite,
 };
 
 // ---------------------------------------------------------------------------

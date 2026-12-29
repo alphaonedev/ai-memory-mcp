@@ -75,7 +75,7 @@ pub fn run_with_db_explicit(
         AuditAction::Path => run_path(audit_dir.as_deref(), app_config, out),
         AuditAction::Show(s) => run_show(&s, db_path, out),
         AuditAction::RestoreAttest(r) => run_restore_attest(&r, db_path, db_was_explicit, out),
-        AuditAction::ReAnchor(r) => run_re_anchor(&r, db_path, out),
+        AuditAction::ReAnchor(r) => run_re_anchor(&r, db_path, db_was_explicit, out),
         AuditAction::BootstrapNode(b) => run_bootstrap_node(&b, db_path, out),
     }
 }

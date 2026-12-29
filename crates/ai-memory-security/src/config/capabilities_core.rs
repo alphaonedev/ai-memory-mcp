@@ -186,6 +186,9 @@ impl TierConfig {
             // L1-1 — always static for v0.7.0; Goal/Plan/Step/Decision
             // land in L1-6/v0.8.0.
             memory_kinds: default_memory_kinds(),
+            // #10521 Phases 3 & 4 — active signature suite, hash algorithm,
+            // PQC signature & re-anchor posture telemetry.
+            crypto_posture: Some(CapabilityCryptoPosture::current()),
         }
     }
 }
@@ -293,6 +296,64 @@ pub struct Capabilities {
     /// don't know the field from breaking.
     #[serde(default = "default_memory_kinds")]
     pub memory_kinds: Vec<String>,
+
+    /// `#10521` Phases 3 & 4 — live signature suite, hash algorithm, PQC
+    /// signature availability, re-anchor backend parity, and CBOM posture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crypto_posture: Option<CapabilityCryptoPosture>,
+}
+
+/// `#10521` Phases 3 & 4 — machine-checkable cryptographic posture for
+/// signatures, hash versioning, re-anchor ceremonies, federation multi-sig,
+/// and CBOM reporting (additive alongside `tls_profile`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CapabilityCryptoPosture {
+    /// Active signature suite (`"ed25519"`, `"mldsa87"`, or `"hybrid-ed25519-mldsa87"`).
+    pub active_signature_suite: String,
+    /// All signature suites compiled and verifiable by this binary.
+    pub supported_signature_suites: Vec<String>,
+    /// Active algorithm-tagged hash algorithm (`"sha256"`, `"sha384"`, `"sha512"`).
+    pub active_hash_algorithm: String,
+    /// All supported algorithm-tagged hash algorithms.
+    pub supported_hash_algorithms: Vec<String>,
+    /// True when FIPS 204 ML-DSA-87 post-quantum signatures are compiled in (`aws-lc-rs`).
+    pub pqc_signatures_available: bool,
+    /// Backends supporting the `re-anchor/v1` crypto-agility ceremony (`#2004`, `#2217`).
+    pub reanchor_backends: Vec<String>,
+    /// True when multi-value `X-Memory-Sig: ed25519=..., mldsa87=...` is supported.
+    pub federation_multi_sig_supported: bool,
+    /// Supported Cryptographic Bill of Materials format (`"CycloneDX-1.6"`).
+    pub cbom_format: String,
+}
+
+impl CapabilityCryptoPosture {
+    /// Snapshot the live cryptographic posture from compile-time capabilities
+    /// and active environment knobs.
+    #[must_use]
+    pub fn current() -> Self {
+        use crate::identity::hash_alg::{HashAlgorithm, active_hash_algorithm};
+        use crate::identity::suite::{SuiteId, active_signature_suite};
+        #[cfg(feature = "sal-postgres")]
+        let reanchor_backends = vec!["sqlite".to_string(), "postgres".to_string()];
+        #[cfg(not(feature = "sal-postgres"))]
+        let reanchor_backends = vec!["sqlite".to_string()];
+        Self {
+            active_signature_suite: active_signature_suite().as_str().to_string(),
+            supported_signature_suites: SuiteId::all()
+                .iter()
+                .map(|s| s.as_str().to_string())
+                .collect(),
+            active_hash_algorithm: active_hash_algorithm().as_str().to_string(),
+            supported_hash_algorithms: HashAlgorithm::ALL
+                .iter()
+                .map(|h| h.as_str().to_string())
+                .collect(),
+            pqc_signatures_available: true,
+            reanchor_backends,
+            federation_multi_sig_supported: true,
+            cbom_format: "CycloneDX-1.6".to_string(),
+        }
+    }
 }
 
 /// v0.7.0 Gap 4 (#887) — the three thresholds powering the

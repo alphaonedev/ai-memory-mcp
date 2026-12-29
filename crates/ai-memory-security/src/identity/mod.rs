@@ -78,8 +78,10 @@ use crate::validate;
 // will plumb the loaded `AgentKeypair` through `AppState` for outbound
 // link signing.
 pub mod entity_owner;
+pub mod hash_alg;
 pub mod key_inventory;
 pub mod keypair;
+pub mod mldsa87;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_key_dir;
 

@@ -53,7 +53,17 @@ fn re_anchor_readback_pass_exits_zero() {
     let db_path = env.db_path.clone();
     let code = {
         let mut out = env.output();
-        run_re_anchor(&ReAnchorArgs { json: false }, &db_path, &mut out).expect("run")
+        run_re_anchor(
+            &ReAnchorArgs {
+                store_url: None,
+                suite: None,
+                json: false,
+            },
+            &db_path,
+            false,
+            &mut out,
+        )
+        .expect("run")
     };
     assert_eq!(code, 0, "PASS read-back must exit 0: {}", env.stdout_str());
     assert!(
@@ -77,7 +87,17 @@ fn re_anchor_enrolment_drift_fails_closed_nonzero() {
     let db_path = env.db_path.clone();
     let code = {
         let mut out = env.output();
-        run_re_anchor(&ReAnchorArgs { json: true }, &db_path, &mut out).expect("run")
+        run_re_anchor(
+            &ReAnchorArgs {
+                store_url: None,
+                suite: None,
+                json: true,
+            },
+            &db_path,
+            false,
+            &mut out,
+        )
+        .expect("run")
     };
     assert_eq!(
         code,
@@ -127,7 +147,17 @@ fn re_anchor_unloadable_custody_fails_closed_nonzero() {
     let db_path = env.db_path.clone();
     let code = {
         let mut out = env.output();
-        run_re_anchor(&ReAnchorArgs { json: true }, &db_path, &mut out).expect("run")
+        run_re_anchor(
+            &ReAnchorArgs {
+                store_url: None,
+                suite: None,
+                json: true,
+            },
+            &db_path,
+            false,
+            &mut out,
+        )
+        .expect("run")
     };
     assert_eq!(
         code,
@@ -166,7 +196,17 @@ fn re_anchor_absent_custody_is_explicit_skip_not_fail() {
     let db_path = env.db_path.clone();
     let code = {
         let mut out = env.output();
-        run_re_anchor(&ReAnchorArgs { json: true }, &db_path, &mut out).expect("run")
+        run_re_anchor(
+            &ReAnchorArgs {
+                store_url: None,
+                suite: None,
+                json: true,
+            },
+            &db_path,
+            false,
+            &mut out,
+        )
+        .expect("run")
     };
     assert_eq!(
         code,

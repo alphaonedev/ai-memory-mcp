@@ -444,6 +444,232 @@ impl PostgresStore {
         Ok(())
     }
 
+    /// `#2217` / `#10521` Phase 3 — PostgreSQL `signed_events` re-anchor
+    /// ceremony twin (parity with SQLite
+    /// `ai_memory_security::signed_events::emit_reanchor_ceremony_for_suite`).
+    ///
+    /// Unthrottled, operator-invoked, disposition-returned (never
+    /// fire-and-forget):
+    /// 1. Inspects witness custody FIRST (Ed25519 envelope + ML-DSA-87 when
+    ///    `target_suite` is post-quantum) so unloadable custody is never masked
+    ///    by an empty chain.
+    /// 2. Reads the PostgreSQL `signed_events` chain head.
+    /// 3. Enforces monotonic anti-downgrade against any previously persisted
+    ///    PostgreSQL `re_anchor` checkpoint (`MlDsa87` -> `Ed25519Sha256`
+    ///    refused fail-closed).
+    /// 4. Runs full pre-countersign [`Self::verify_audit_trail`] so a tampered
+    ///    PostgreSQL chain is REFUSED (`RefusedChainDirty`), never laundered
+    ///    under a fresh anchor.
+    /// 5. Builds the FROZEN `re-anchor/v1` checkpoint via
+    ///    `build_signed_reanchor_checkpoint_with_pqc` and inserts it into
+    ///    PostgreSQL `checkpoints`.
+    ///
+    /// # Errors
+    /// Returns [`StoreError::BackendUnavailable`] on PostgreSQL query/commit
+    /// failure or [`StoreError::IntegrityFailed`] on custody-dir / signing failure.
+    pub async fn pg_emit_reanchor_ceremony(
+        &self,
+        target_suite: Option<ai_memory_security::identity::suite::SuiteId>,
+    ) -> StoreResult<ai_memory_security::signed_events::ReAnchorOutcome> {
+        use ai_memory_security::governance::audit::{
+            self as witness, WitnessCustody, WitnessMlDsa87Custody,
+        };
+        use ai_memory_security::identity::suite::{SuiteId, verify_no_downgrade};
+        use ai_memory_security::signed_events::{
+            ReAnchorOutcome, SignedEvent, canonical_chain_bytes, canonical_chain_bytes_v2,
+            chain_hash_v2_enabled, dirty_chain_summary,
+        };
+        use sha2::{Digest, Sha256};
+
+        let suite = target_suite.unwrap_or(SuiteId::Ed25519Sha256);
+        let keypair =
+            match witness::inspect_witness_custody().map_err(|e| StoreError::IntegrityFailed {
+                detail: format!("pg re-anchor: inspect witness custody: {e:#}"),
+            })? {
+                WitnessCustody::Absent => return Ok(ReAnchorOutcome::SkippedNoCustody),
+                WitnessCustody::Unloadable(detail) => {
+                    return Ok(ReAnchorOutcome::KeyUnloadable(detail));
+                }
+                WitnessCustody::Signer(kp) => kp,
+            };
+        let pq_keypair = if suite.is_post_quantum() {
+            match witness::inspect_witness_mldsa87_custody().map_err(|e| {
+                StoreError::IntegrityFailed {
+                    detail: format!("pg re-anchor: inspect ml-dsa-87 witness custody: {e:#}"),
+                }
+            })? {
+                WitnessMlDsa87Custody::Absent => {
+                    return Ok(ReAnchorOutcome::KeyUnloadable(format!(
+                        "ml-dsa-87 witness custody absent for suite {} — enrol audit-witness.mldsa87.{{pub,priv}}",
+                        suite.as_str()
+                    )));
+                }
+                WitnessMlDsa87Custody::Unloadable(detail) => {
+                    return Ok(ReAnchorOutcome::KeyUnloadable(detail));
+                }
+                WitnessMlDsa87Custody::Signer(kp) => Some(kp),
+            }
+        } else {
+            None
+        };
+
+        let head: Option<PgSignedEventWalkRow> = sqlx::query_as(
+            "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
+                    timestamp, prev_hash, sequence, cause_hash, key_id, suite_id \
+             FROM signed_events WHERE sequence IS NOT NULL \
+             ORDER BY sequence DESC LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| to_store_err("pg re-anchor read signed_events head", e))?;
+
+        let Some((
+            id,
+            agent,
+            etype,
+            ph,
+            sig,
+            attest,
+            ts,
+            prev_hash,
+            head_seq,
+            cause,
+            key_id,
+            suite_id,
+        )) = head
+        else {
+            return Ok(ReAnchorOutcome::SkippedEmptyChain);
+        };
+        if head_seq <= 0 {
+            return Ok(ReAnchorOutcome::SkippedEmptyChain);
+        }
+
+        // Anti-downgrade: inspect prior PG re-anchor checkpoints.
+        let prior_resolutions: Vec<String> = sqlx::query_scalar(
+            "SELECT resolution FROM checkpoints \
+             WHERE condition_type = $1 AND resolution IS NOT NULL",
+        )
+        .bind(ai_memory_core::models::ConditionType::ReAnchor.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| to_store_err("pg re-anchor read prior checkpoints", e))?;
+        let mut highest_prior: Option<SuiteId> = None;
+        for res in prior_resolutions {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&res)
+                && let Some(tag) = v.get("suite_id").and_then(serde_json::Value::as_u64)
+                && let Some(prior) = SuiteId::from_tag(tag)
+                && highest_prior.is_none_or(|cur| prior.security_rank() > cur.security_rank())
+            {
+                highest_prior = Some(prior);
+            }
+        }
+        if let Some(prior) = highest_prior
+            && verify_no_downgrade(prior, suite).is_err()
+        {
+            return Ok(ReAnchorOutcome::RefusedSuiteDowngrade {
+                current: prior.tag(),
+                requested: suite.tag(),
+            });
+        }
+
+        // Pre-countersign verify-before-sign (parity with SQLite #2242).
+        let report = self.verify_audit_trail(None, None).await?;
+        if !report.is_clean() {
+            return Ok(ReAnchorOutcome::RefusedChainDirty(dirty_chain_summary(
+                &report,
+            )));
+        }
+
+        let event = SignedEvent {
+            id,
+            agent_id: agent,
+            event_type: etype,
+            payload_hash: ph,
+            signature: sig,
+            attest_level: attest,
+            timestamp: ts.to_rfc3339(),
+            prev_hash,
+            sequence: head_seq,
+            cause_hash: cause,
+            key_id,
+            suite_id,
+        };
+        let mut h = Sha256::new();
+        if chain_hash_v2_enabled() {
+            h.update(canonical_chain_bytes_v2(&event));
+        } else {
+            h.update(canonical_chain_bytes(&event));
+        }
+        let head_hash = h.finalize();
+        let prior_head_sequence =
+            u64::try_from(head_seq).map_err(|e| StoreError::IntegrityFailed {
+                detail: format!("pg re-anchor: head sequence negative: {e}"),
+            })?;
+        let now_dt = chrono::Utc::now();
+        let cp = witness::build_signed_reanchor_checkpoint_with_pqc(
+            head_hash.as_slice(),
+            prior_head_sequence,
+            suite,
+            &now_dt.to_rfc3339(),
+            now_dt.timestamp(),
+            &keypair,
+            pq_keypair.as_deref(),
+        )
+        .map_err(|e| StoreError::IntegrityFailed {
+            detail: format!("pg re-anchor build checkpoint: {e:#}"),
+        })?;
+
+        sqlx::query(
+            "INSERT INTO checkpoints \
+                (id, namespace, title, condition_type, condition, state, created_by, \
+                 resolved_by, resolution, resolution_note, signature, resolver_pubkey, \
+                 created_at, deadline_at, resolved_at, metadata) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+        )
+        .bind(&cp.id)
+        .bind(&cp.namespace)
+        .bind(&cp.title)
+        .bind(cp.condition_type.as_str())
+        .bind(cp.condition.to_string())
+        .bind(cp.state.as_str())
+        .bind(&cp.created_by)
+        .bind(&cp.resolved_by)
+        .bind(&cp.resolution)
+        .bind(&cp.resolution_note)
+        .bind(&cp.signature)
+        .bind(&cp.resolver_pubkey)
+        .bind(cp.created_at)
+        .bind(cp.deadline_at)
+        .bind(cp.resolved_at)
+        .bind(cp.metadata.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(|e| to_store_err("pg re-anchor insert checkpoint", e))?;
+
+        Ok(ReAnchorOutcome::Anchored(Box::new(cp)))
+    }
+
+    /// `#2217` — reload a persisted checkpoint row by ID from PostgreSQL so
+    /// `ai-memory audit re-anchor --store-url postgres://...` runs the exact
+    /// same K1-pinned read-back verification against persisted PG state as the
+    /// SQLite ceremony.
+    ///
+    /// # Errors
+    /// Returns [`StoreError::BackendUnavailable`] on PostgreSQL query error.
+    pub async fn pg_get_checkpoint_by_id(
+        &self,
+        id: &str,
+    ) -> StoreResult<Option<ai_memory_core::models::Checkpoint>> {
+        let row = sqlx::query(row_mapping::PG_CHECKPOINT_SELECT_BY_ID)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| to_store_err("pg get checkpoint by id", e))?;
+        row.as_ref()
+            .map(row_mapping::pg_row_to_checkpoint)
+            .transpose()
+    }
+
     /// `#10830` (`STD5-P1-1`) — install a native async PostgreSQL
     /// deferred-audit drainer that writes `governance.refusal` rows into
     /// PostgreSQL `signed_events` instead of the local SQLite sidecar.

@@ -518,6 +518,25 @@ pub(super) fn section_key_posture_3717(caller_agent_id: Option<&str>) -> ReportS
         }
         .into(),
     ));
+    facts.push((
+        "crypto_signature_suites".into(),
+        format!(
+            "active={}, supported={}",
+            crate::identity::suite::active_signature_suite().as_str(),
+            crate::identity::suite::SuiteId::all()
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    ));
+    facts.push((
+        "crypto_hash_algorithm".into(),
+        format!(
+            "active={}, supported=sha256, sha384, sha512",
+            crate::identity::hash_alg::active_hash_algorithm().as_str()
+        ),
+    ));
     let mut severity = Severity::Info;
     for (r, step) in posture.roles.iter().zip(&plan.steps) {
         let word = crate::cli::keys::state_word(r);

@@ -206,9 +206,10 @@ pub use audit_trail::{
 };
 pub use canonical::{
     CHAIN_HASH_V1_COMPAT_ENV, CHAIN_HEAD_SQL, GENESIS_ROW_SQL, SignedEvent, ZERO_HASH,
-    canonical_chain_bytes, canonical_chain_bytes_v2, chain_hash_v2_enabled, compute_cause_hash,
+    canonical_chain_bytes, canonical_chain_bytes_v2, chain_digest_with_alg,
+    chain_hash_tagged_with_alg, chain_hash_v2_enabled, compute_cause_hash,
     daemon_row_signing_input, daemon_row_signing_input_v2, db_id_from_genesis_parts, genesis_db_id,
-    payload_hash, with_daemon_signature,
+    parse_chain_hash_tagged, payload_hash, with_daemon_signature,
 };
 pub use canonical::{SIGNED_EVENTS_TRACE_TARGET, hex_lower, signing_input_bytes};
 pub use chain_verify::{
@@ -600,6 +601,16 @@ pub enum ReAnchorOutcome {
     /// Carries a human-readable summary of the dirty verdicts. Nothing was
     /// persisted.
     RefusedChainDirty(String),
+    /// FAILURE (#10521 Phase 3 — anti-downgrade): a prior re-anchor ceremony
+    /// already advanced this chain to a higher-security suite (`current`), so
+    /// re-anchoring back to a weaker suite (`requested`, e.g. `MlDsa87` ->
+    /// `Ed25519Sha256`) fails closed. Nothing was persisted.
+    RefusedSuiteDowngrade {
+        /// Highest previously anchored suite tag.
+        current: u64,
+        /// Requested (weaker) suite tag.
+        requested: u64,
+    },
 }
 
 impl ReAnchorOutcome {
@@ -613,32 +624,70 @@ impl ReAnchorOutcome {
             Self::SkippedEmptyChain => Some("empty_chain"),
             Self::KeyUnloadable(_) => Some("witness_key_unloadable"),
             Self::RefusedChainDirty(_) => Some("chain_verification_failed"),
+            Self::RefusedSuiteDowngrade { .. } => Some("suite_downgrade_refused"),
         }
     }
 }
 
+/// Read the highest previously anchored [`crate::identity::suite::SuiteId`] from
+/// SQLite `checkpoints` for anti-downgrade enforcement (#10521 Phase 3).
+fn highest_anchored_suite_sqlite(
+    conn: &Connection,
+) -> Result<Option<crate::identity::suite::SuiteId>> {
+    let mut stmt = conn.prepare(
+        "SELECT resolution FROM checkpoints \
+         WHERE condition_type = ?1 AND resolution IS NOT NULL",
+    )?;
+    let rows = stmt.query_map([crate::models::ConditionType::ReAnchor.as_str()], |r| {
+        r.get::<_, String>(0)
+    })?;
+    let mut highest: Option<crate::identity::suite::SuiteId> = None;
+    for row in rows {
+        let res = row?;
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&res)
+            && let Some(tag) = v.get("suite_id").and_then(serde_json::Value::as_u64)
+            && let Some(suite) = crate::identity::suite::SuiteId::from_tag(tag)
+            && highest.is_none_or(|cur| suite.security_rank() > cur.security_rank())
+        {
+            highest = Some(suite);
+        }
+    }
+    Ok(highest)
+}
+
 /// v1.0.0 #2004 (spec §5.3) — OPERATOR-INVOKED crypto-agility re-anchor
-/// ceremony: countersign the CURRENT **sqlite** `signed_events` chain head
-/// under the enrolled suite and persist it as a signed
-/// [`crate::models::ConditionType::ReAnchor`] checkpoint (the #1822
-/// witness-anchor persistence). Unlike the witness cadence this is NOT
-/// throttled and NOT fire-and-forget — it is an explicit ceremony whose
-/// disposition the operator must see, so a typed [`ReAnchorOutcome`] is
-/// returned rather than a collapsed `Option`.
+/// ceremony over the local SQLite `signed_events` chain using the default
+/// [`crate::identity::suite::SuiteId::Ed25519Sha256`] suite.
 ///
-/// SCOPE (PR #2214 audit F2): this operates on the LOCAL sqlite chain the
-/// given connection opens. The postgres `signed_events` chain (its own
-/// witness emission lives in `store/postgres.rs`) has NO re-anchor twin yet —
-/// tracked as issue #2217; callers must surface WHICH db/chain was anchored.
-///
-/// Custody is inspected BEFORE the chain-head read (an unloadable enrolled
-/// key must not be masked by an empty chain), via the three-state
-/// [`crate::governance::audit::inspect_witness_custody`].
+/// For post-quantum (`MlDsa87` or `HybridEd25519MlDsa87`) ceremonies, use
+/// [`emit_reanchor_ceremony_for_suite`].
 ///
 /// # Errors
 /// The custody-dir resolution, head read, checkpoint build, or insert failed.
 pub fn emit_reanchor_ceremony(conn: &Connection) -> Result<ReAnchorOutcome> {
-    use crate::governance::audit::{self as witness, WitnessCustody};
+    emit_reanchor_ceremony_for_suite(conn, None)
+}
+
+/// `#10521` Phase 3 — suite-aware crypto-agility re-anchor ceremony over the
+/// local SQLite `signed_events` chain.
+///
+/// When `target_suite` is `None`, defaults to `SuiteId::Ed25519Sha256` (preserving
+/// v1.0.0 behaviour) unless a prior re-anchor already advanced the chain, in
+/// which case downgrading fails closed with [`ReAnchorOutcome::RefusedSuiteDowngrade`].
+/// When `target_suite` is `Some(SuiteId::MlDsa87)` or
+/// `Some(SuiteId::HybridEd25519MlDsa87)`, loads the ML-DSA-87 witness custody
+/// (`audit-witness.mldsa87.{pub,priv}`) with zero silent fallback.
+///
+/// # Errors
+/// The custody-dir resolution, head read, checkpoint build, or insert failed.
+pub fn emit_reanchor_ceremony_for_suite(
+    conn: &Connection,
+    target_suite: Option<crate::identity::suite::SuiteId>,
+) -> Result<ReAnchorOutcome> {
+    use crate::governance::audit::{self as witness, WitnessCustody, WitnessMlDsa87Custody};
+    use crate::identity::suite::{SuiteId, verify_no_downgrade};
+
+    let suite = target_suite.unwrap_or(SuiteId::Ed25519Sha256);
     let keypair = match witness::inspect_witness_custody()? {
         WitnessCustody::Absent => return Ok(ReAnchorOutcome::SkippedNoCustody),
         WitnessCustody::Unloadable(detail) => {
@@ -646,20 +695,34 @@ pub fn emit_reanchor_ceremony(conn: &Connection) -> Result<ReAnchorOutcome> {
         }
         WitnessCustody::Signer(kp) => kp,
     };
+    let pq_keypair = if suite.is_post_quantum() {
+        match witness::inspect_witness_mldsa87_custody()? {
+            WitnessMlDsa87Custody::Absent => {
+                return Ok(ReAnchorOutcome::KeyUnloadable(format!(
+                    "ml-dsa-87 witness custody absent for suite {} — enrol audit-witness.mldsa87.{{pub,priv}}",
+                    suite.as_str()
+                )));
+            }
+            WitnessMlDsa87Custody::Unloadable(detail) => {
+                return Ok(ReAnchorOutcome::KeyUnloadable(detail));
+            }
+            WitnessMlDsa87Custody::Signer(kp) => Some(kp),
+        }
+    } else {
+        None
+    };
     let (head_seq, head_hash) = read_chain_head(conn).context("re-anchor: read chain head")?;
     if head_seq <= 0 {
         return Ok(ReAnchorOutcome::SkippedEmptyChain);
     }
-    // v1.0.0 #2242 — VERIFY BEFORE COUNTERSIGNING (fail closed). The ceremony
-    // is exactly the moment an attacker wants a fresh countersignature over
-    // tampered history, so the FULL verifier runs first: the cross-row hash
-    // chain + sequence contiguity, the #1850 off-table truncation watermark,
-    // the #1822 witness dual-head anchor, and the #1873 head-hash anchor are
-    // all reconciled through [`verify_audit_trail`], and ANY verdict that
-    // [`AuditTrailReport::is_clean`] treats as dirty REFUSES the ceremony with
-    // the typed [`ReAnchorOutcome::RefusedChainDirty`] — the tamper is CAUGHT
-    // here, never laundered under a new signed anchor. Withheld verdicts
-    // (`Unknown` — no anchor enrolled) keep the pre-#2242 clean semantics.
+    if let Some(prior_suite) = highest_anchored_suite_sqlite(conn)?
+        && verify_no_downgrade(prior_suite, suite).is_err()
+    {
+        return Ok(ReAnchorOutcome::RefusedSuiteDowngrade {
+            current: prior_suite.tag(),
+            requested: suite.tag(),
+        });
+    }
     let report = verify_audit_trail(conn, None, None).context("re-anchor: verify audit trail")?;
     if !report.is_clean() {
         return Ok(ReAnchorOutcome::RefusedChainDirty(dirty_chain_summary(
@@ -667,17 +730,16 @@ pub fn emit_reanchor_ceremony(conn: &Connection) -> Result<ReAnchorOutcome> {
         )));
     }
     let now_dt = chrono::Utc::now();
-    // head_seq > 0 is guaranteed by the guard above; propagate rather than
-    // silently anchoring sequence 0 (a false statement) on the impossible
-    // negative-seq path (degrade-never-corrupt).
     let prior_head_sequence =
         u64::try_from(head_seq).context("re-anchor: chain head sequence is negative")?;
-    let cp = witness::build_signed_reanchor_checkpoint(
+    let cp = witness::build_signed_reanchor_checkpoint_with_pqc(
         &head_hash,
         prior_head_sequence,
+        suite,
         &now_dt.to_rfc3339(),
         now_dt.timestamp(),
         &keypair,
+        pq_keypair.as_deref(),
     )?;
     checkpoint_sql::insert_l1_gated(conn, &cp).context("re-anchor: insert checkpoint")?;
     Ok(ReAnchorOutcome::Anchored(Box::new(cp)))
@@ -689,7 +751,7 @@ pub fn emit_reanchor_ceremony(conn: &Connection) -> Result<ReAnchorOutcome> {
 /// [`AuditTrailReport::is_clean`] EXACTLY (a withheld `Unknown` / clean
 /// verdict is never listed), so the operator sees WHY the ceremony refused
 /// — which tamper class fired — not just that it did.
-fn dirty_chain_summary(report: &AuditTrailReport) -> String {
+pub fn dirty_chain_summary(report: &AuditTrailReport) -> String {
     let mut parts: Vec<String> = Vec::new();
     if !report.chain_intact {
         match report.first_break_sequence {

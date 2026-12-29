@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::capabilities_core::{
-    Capabilities, CapabilityFeatures, CapabilityHooks, CapabilityModels, CapabilityPermissions,
-    ConfidenceTierThresholds, default_memory_kinds,
+    Capabilities, CapabilityCryptoPosture, CapabilityFeatures, CapabilityHooks, CapabilityModels,
+    CapabilityPermissions, ConfidenceTierThresholds, default_memory_kinds,
 };
 use super::capabilities_subsystems::{
     CapabilityApproval, CapabilityAtomisation, CapabilityCompaction, CapabilityForensic,
@@ -334,6 +334,8 @@ impl Capabilities {
             // narrative surface. Helper does the source-tree honesty
             // check at the comment site; see the helper's docstring.
             provenance_substrate_layer: default_capability_provenance_substrate_layer(),
+            // #10521 Phases 3 & 4 — propagate cryptographic posture telemetry.
+            crypto_posture: self.crypto_posture.clone(),
         }
     }
 }
@@ -581,6 +583,11 @@ pub struct CapabilitiesV3 {
     /// do-calculus posture.
     #[serde(default = "default_capability_provenance_substrate_layer")]
     pub provenance_substrate_layer: CapabilityProvenanceSubstrateLayer,
+
+    /// `#10521` Phases 3 & 4 — live signature suite, hash algorithm, PQC
+    /// signature availability, re-anchor backend parity, and CBOM posture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crypto_posture: Option<CapabilityCryptoPosture>,
 }
 
 /// v0.7.0 #973 Item C — substrate-layer provenance posture. Lets an

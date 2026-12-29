@@ -55,6 +55,11 @@ pub const WITNESS_KEY_DIR_ENV: &str = "AI_MEMORY_WITNESS_KEY_DIR";
 /// authority — highest precedence over the custody-dir `.pub` file.
 pub const WITNESS_PUBKEY_ENV: &str = "AI_MEMORY_WITNESS_PUBKEY";
 
+/// `#10521` Phase 3 — Env carrying the OUT-OF-BAND enrolled audit-witness
+/// FIPS 204 ML-DSA-87 PUBLIC key (URL-safe-no-pad or standard base64 of the
+/// 2,592 raw verifying-key bytes) for post-quantum re-anchor read-back pins.
+pub const WITNESS_MLDSA87_PUBKEY_ENV: &str = "AI_MEMORY_WITNESS_MLDSA87_PUBKEY";
+
 /// Reserved keypair label the witness key files are stored under
 /// (`<label>.pub` / `<label>.priv`) inside the witness custody dir.
 pub const WITNESS_KEY_LABEL: &str = "audit-witness";

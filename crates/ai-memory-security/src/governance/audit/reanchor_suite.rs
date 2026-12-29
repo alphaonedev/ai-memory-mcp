@@ -32,6 +32,12 @@ pub fn build_signed_reanchor_checkpoint_with_suite(
     keypair: &crate::identity::keypair::AgentKeypair,
     new_suite: crate::identity::suite::SuiteId,
 ) -> Result<crate::models::Checkpoint> {
+    if new_suite != crate::identity::suite::SuiteId::Ed25519Sha256 {
+        anyhow::bail!(
+            "suite {} requires ML-DSA-87 key material; use build_signed_reanchor_checkpoint_with_pqc",
+            new_suite.as_str()
+        );
+    }
     use ed25519_dalek::Signer as _;
     let signing_key = keypair.private.as_ref().ok_or_else(|| {
         anyhow!("re-anchor ceremony requires a private witness key (public-only)")
@@ -45,6 +51,137 @@ pub fn build_signed_reanchor_checkpoint_with_suite(
         keypair,
         |cbor| Ok(signing_key.sign(cbor).to_bytes().to_vec()),
     )
+}
+
+/// `#10521` Phase 3 — build + sign a `re-anchor/v1` ceremony checkpoint for
+/// ANY active [`crate::identity::suite::SuiteId`] (`Ed25519Sha256`, `MlDsa87`,
+/// or `HybridEd25519MlDsa87`).
+///
+/// Zero silent fallback: requesting `MlDsa87` or `HybridEd25519MlDsa87` without
+/// a signing-capable `pq_keypair` fails closed.
+///
+/// # Errors
+/// Fails if required classical or post-quantum private keys are absent or signing fails.
+pub fn build_signed_reanchor_checkpoint_with_pqc(
+    prior_head_hash: &[u8],
+    prior_head_sequence: u64,
+    new_suite: crate::identity::suite::SuiteId,
+    anchored_at: &str,
+    now: i64,
+    envelope_keypair: &crate::identity::keypair::AgentKeypair,
+    pq_keypair: Option<&crate::identity::mldsa87::MlDsa87Keypair>,
+) -> Result<crate::models::Checkpoint> {
+    use crate::identity::suite::SuiteId;
+    use ed25519_dalek::Signer as _;
+    match new_suite {
+        SuiteId::Ed25519Sha256 => {
+            let signing_key = envelope_keypair.private.as_ref().ok_or_else(|| {
+                anyhow!("re-anchor ceremony requires a private witness key (public-only)")
+            })?;
+            build_signed_reanchor_checkpoint_with_signer(
+                prior_head_hash,
+                prior_head_sequence,
+                new_suite.tag(),
+                anchored_at,
+                now,
+                envelope_keypair,
+                |cbor| Ok(signing_key.sign(cbor).to_bytes().to_vec()),
+            )
+        }
+        SuiteId::MlDsa87 => {
+            let pq = pq_keypair.ok_or_else(|| {
+                anyhow!("re-anchor ceremony for mldsa87 requires an ML-DSA-87 witness keypair")
+            })?;
+            build_signed_reanchor_checkpoint_with_signer(
+                prior_head_hash,
+                prior_head_sequence,
+                new_suite.tag(),
+                anchored_at,
+                now,
+                envelope_keypair,
+                |cbor| pq.sign(cbor),
+            )
+        }
+        SuiteId::HybridEd25519MlDsa87 => {
+            let ed_sk = envelope_keypair.private.as_ref().ok_or_else(|| {
+                anyhow!("re-anchor ceremony for hybrid suite requires private Ed25519 witness key")
+            })?;
+            let pq = pq_keypair.ok_or_else(|| {
+                anyhow!(
+                    "re-anchor ceremony for hybrid-ed25519-mldsa87 requires an ML-DSA-87 witness keypair"
+                )
+            })?;
+            build_signed_reanchor_checkpoint_with_signer(
+                prior_head_hash,
+                prior_head_sequence,
+                new_suite.tag(),
+                anchored_at,
+                now,
+                envelope_keypair,
+                |cbor| crate::identity::mldsa87::hybrid_sign(ed_sk, pq, cbor),
+            )
+        }
+    }
+}
+
+/// `#10521` Phase 3 — verify a persisted `re-anchor/v1` checkpoint against an
+/// enrolled [`crate::identity::suite::SuiteId`] (`Ed25519Sha256`, `MlDsa87`,
+/// or `HybridEd25519MlDsa87`) and its enrolled public key(s).
+///
+/// Enforces K1 Ed25519 envelope pin, wire `suite_id` + CBOR `new_suite_tag`
+/// cross-check, and cryptographic verification strictly through the enrolled
+/// suite's [`crate::identity::suite::SuiteVerifier`].
+///
+/// # Errors
+/// Fails closed on any envelope, suite-binding, missing-PQ-key, or signature error.
+pub fn verify_reanchor_checkpoint_with_pqc(
+    cp: &crate::models::Checkpoint,
+    enrolled_witness_vk: &VerifyingKey,
+    enrolled_suite: crate::identity::suite::SuiteId,
+    enrolled_pq_pubkey: Option<&[u8]>,
+) -> Result<crate::identity::re_anchor::ReAnchorRecord, ReAnchorCheckpointError> {
+    use crate::identity::re_anchor::{ReAnchorError, verify_re_anchor_with_verifier};
+    use crate::identity::suite::{SuiteId, verifier_for_suite};
+
+    let verify_pubkey: Vec<u8> = match enrolled_suite {
+        SuiteId::Ed25519Sha256 => enrolled_witness_vk.to_bytes().to_vec(),
+        SuiteId::MlDsa87 => {
+            let pq_pk = enrolled_pq_pubkey.ok_or(ReAnchorCheckpointError::PubkeyNotEnrolled)?;
+            pq_pk.to_vec()
+        }
+        SuiteId::HybridEd25519MlDsa87 => {
+            let pq_pk = enrolled_pq_pubkey.ok_or(ReAnchorCheckpointError::PubkeyNotEnrolled)?;
+            crate::identity::mldsa87::combine_hybrid_public_key(enrolled_witness_vk, pq_pk)
+        }
+    };
+    let verifier = verifier_for_suite(enrolled_suite);
+    verify_reanchor_checkpoint_with_detached_verifier(
+        cp,
+        enrolled_witness_vk,
+        enrolled_suite.tag(),
+        |record, _cbor, sig| {
+            verify_re_anchor_with_verifier(&verify_pubkey, verifier, &record.as_signable(), sig)
+                .map_err(|e| match e {
+                    ReAnchorError::Suite(se) => ReAnchorError::Suite(se),
+                    ReAnchorError::MalformedSignature => ReAnchorError::MalformedSignature,
+                    ReAnchorError::SignatureInvalid => ReAnchorError::SignatureInvalid,
+                })
+        },
+    )
+}
+
+/// Parse the declared [`crate::identity::suite::SuiteId`] from a persisted
+/// `ReAnchor` checkpoint's resolution JSON (`None` if malformed or unknown).
+#[must_use]
+pub fn extract_reanchor_suite_id(
+    cp: &crate::models::Checkpoint,
+) -> Option<crate::identity::suite::SuiteId> {
+    if cp.condition_type != crate::models::ConditionType::ReAnchor {
+        return None;
+    }
+    let res = cp.resolution.as_deref()?;
+    let wire: ReAnchorResolutionWire = serde_json::from_str(res).ok()?;
+    crate::identity::suite::SuiteId::from_tag(wire.suite_id)
 }
 
 /// `#10830` (`SEC-P3-2` / `#10521`) — generic detached-signer builder for PQC

@@ -108,6 +108,9 @@ pub enum CredentialError {
     /// The credential's `trust_domain` does not match the domain the
     /// receiving trust bundle is scoped to (multi-tenant isolation).
     WrongTrustDomain,
+    /// `#10521` Phase 3 — the credential names an unknown or unsupported
+    /// cryptographic suite tag (fail closed).
+    UnknownSuite(u64),
 }
 
 impl CredentialError {
@@ -123,6 +126,7 @@ impl CredentialError {
             Self::BadSubjectKey => "credential_bad_subject_key",
             Self::UnknownIssuer => "credential_unknown_issuer",
             Self::WrongTrustDomain => "credential_wrong_trust_domain",
+            Self::UnknownSuite(_) => "credential_unknown_suite",
         }
     }
 }
@@ -137,6 +141,7 @@ impl std::fmt::Display for CredentialError {
                     self.tag()
                 )
             }
+            Self::UnknownSuite(tag) => write!(f, "{} (suite_tag={tag})", self.tag()),
             _ => f.write_str(self.tag()),
         }
     }

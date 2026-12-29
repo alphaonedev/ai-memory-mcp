@@ -409,6 +409,7 @@ dependencies = [
  "ai-memory-mcp-core",
  "ai-memory-test-support",
  "anyhow",
+ "aws-lc-rs",
  "axum",
  "axum-server",
  "base64 0.22.1",

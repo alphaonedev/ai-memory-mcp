@@ -22,6 +22,7 @@ pub mod outbound;
 pub mod reconcile;
 pub mod renewal;
 pub mod resolver;
+pub mod suite_credential;
 pub mod trust_bundle;
 
 pub use resolver::{FED_IDENTITY_ENV, default_hostname_identity, resolve_federation_identity};
