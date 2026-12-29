@@ -102,7 +102,7 @@ CLASSES = (CLASS_SECRET, CLASS_WRITE_TOKEN, CLASS_GATE_OUTPUT, CLASS_PERSISTENT_
 # Events whose run executes pull-request code (pull_request_target only with a head checkout).
 PR_CODE_EVENTS = frozenset({"pull_request", "merge_group"})
 PR_EVENTS = PR_CODE_EVENTS | {"pull_request_target"}
-TRUSTED_EVENTS = frozenset({"push", "schedule", "workflow_dispatch", "release", "repository_dispatch"})
+TRUSTED_EVENTS = frozenset({"push", "schedule", "workflow_dispatch", "release", "repository_dispatch", "issues"})
 CALL_EVENT = "workflow_call"
 KNOWN_EVENTS = PR_EVENTS | TRUSTED_EVENTS | {CALL_EVENT}
 # R2: a run of any of these on a persistent runner is a trusted run (fail closed).

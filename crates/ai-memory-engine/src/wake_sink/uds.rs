@@ -501,16 +501,18 @@ async fn handshake(
     let challenge = read_one(reader, cfg.handshake_timeout)
         .await
         .context("waiting for the hub's challenge")?;
-    if challenge.kind != Kind::Hello || challenge.payload.len() != HELLO_NONCE_BYTES {
-        bail!(
+    let nonce: [u8; HELLO_NONCE_BYTES] = match (
+        challenge.kind == Kind::Hello,
+        <[u8; HELLO_NONCE_BYTES]>::try_from(challenge.payload.as_ref()),
+    ) {
+        (true, Ok(nonce)) => nonce,
+        _ => bail!(
             "the hub's first frame was {} ({} payload bytes), not a {HELLO_NONCE_BYTES}-byte \
              hello challenge",
             challenge.kind,
             challenge.payload.len()
-        );
-    }
-    let mut nonce = [0u8; HELLO_NONCE_BYTES];
-    nonce.copy_from_slice(&challenge.payload);
+        ),
+    };
 
     // NO topics. A substrate wake is addressed directly to the recipient, so
     // the forwarder subscribes to nothing — there is no topic it could receive
