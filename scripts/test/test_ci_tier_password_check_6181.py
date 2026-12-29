@@ -97,7 +97,8 @@ CALL = 'if ! python3 -I ' + CHECK + ' --url-file "$url_file"; then'
 RUN = 'python3 -I ' + HELPER + ' run --url-file "$url_file"'
 STEP_IF = (
     "if: needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed' "
-    "&& env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)"
+    "&& env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier) "
+    "&& env.CI_PG19_CONTAINER == ''"
 )
 CONFIGURE = "- name: Configure enterprise-fed tier"
 CLEANUP_MARK = "no ephemeral db to drop"

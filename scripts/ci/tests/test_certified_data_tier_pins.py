@@ -797,6 +797,7 @@ class WholeTreeTest(unittest.TestCase):
 AGE_BUILDERS = (
     "deploy/docker-1461/Dockerfile.pg-age-vector",
     ".github/Dockerfile.ci",
+    "docker/ci-pg19/Dockerfile",
     "deploy/do-1461/provision/pg-age/Dockerfile",
     "deploy/do-1461/provision/20_pg_age.sh",
     "infra/do-hive/cloud-init-memory.yaml.tpl",
@@ -810,8 +811,12 @@ def consumer_patterns(ssot):
     rows = [
         (".github/Dockerfile.ci", rf'postgres={re.escape(pg)}.*age={re.escape(age)}.*pgvector={re.escape(pgv)}'),
         (".github/Dockerfile.ci", re.escape(sha)),
+        ("docker/ci-pg19/Dockerfile", rf'postgres={re.escape(pg)}.*age={re.escape(age)}.*pgvector={re.escape(pgv)}'),
+        ("docker/ci-pg19/Dockerfile", re.escape(sha)),
         (".github/workflows/publish-ci-image.yml", re.escape(sha)),
         (".github/workflows/publish-ci-image.yml", rf"pg{re.escape(pg)}-age{re.escape(age)}-pgv{re.escape(pgv)}"),
+        (".github/workflows/ci-pg19-image.yml", re.escape(sha)),
+        (".github/workflows/ci-pg19-image.yml", rf"pg{re.escape(pg)}-age{re.escape(age)}-pgv{re.escape(pgv)}"),
         (".github/workflows/cert-postgres-age.yml", rf"PostgreSQL {re.escape(pg)}"),
         (".github/workflows/cert-postgres-age.yml", rf"{re.escape(age)}"),
         ("deploy/docker-1461/provision/10_build.sh", r"AGE_SOURCE_COMMIT=\$\{?AGE_SOURCE_COMMIT"),

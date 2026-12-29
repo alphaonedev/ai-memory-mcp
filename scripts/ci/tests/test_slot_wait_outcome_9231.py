@@ -1603,6 +1603,7 @@ class NoTestPathInProduction(unittest.TestCase):
         'scripts/qc-allowlists/shared-test-db-allow.txt': 'allowlist data that lists test paths',
         'scripts/qc-allowlists/src-path-literals-baseline.txt': 'allowlist data that lists test paths',
         'scripts/ci/pg_isolate_serial_residual.txt': 'residual binary allowlist naming test paths',
+        'scripts/ci/preflight_fast.py': 'runs the local fast preflight suite including scripts/ci/tests/ unit suites',
         'scripts/qc-allowlists/docs-shell-paste-baseline-8311.txt': 'allowlist data that lists test paths',
         'scripts/test/test-ci-workflow-invariants.sh': 'a test script, not production',
         'scripts/test/test_check_shared_test_db_refs_7031.py': 'a test script, not production',

@@ -68,30 +68,35 @@ def _load_sibling(filename, module_name):
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow
     parts = os.path.relpath(path, here).split(os.sep)
-    fds = []
+    dir_fd = None
+    file_fd = None
     try:
         try:
-            fds.append(os.open(here, dir_flags))
-            opened = os.fstat(fds[0])
+            dir_fd = os.open(here, dir_flags)
+            opened = os.fstat(dir_fd)
             if (opened.st_dev, opened.st_ino) != here_id:
                 raise SiblingLoadError("unreadable")
             for part in parts[:-1]:
-                fds.append(os.open(part, dir_flags, dir_fd=fds[-1]))
-            fds.append(os.open(parts[-1], os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0), dir_fd=fds[-1]))
+                child_fd = os.open(part, dir_flags, dir_fd=dir_fd)
+                os.close(dir_fd)
+                dir_fd = child_fd
+            file_fd = os.open(parts[-1], os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)
         except FileNotFoundError:
             raise SiblingLoadError("absent") from None
         except OSError:
             raise SiblingLoadError("unreadable") from None
         try:
-            if not stat.S_ISREG(os.fstat(fds[-1]).st_mode):
+            if not stat.S_ISREG(os.fstat(file_fd).st_mode):
                 raise SiblingLoadError("not a regular file")
-            with os.fdopen(fds[-1], "rb", closefd=False) as handle:
+            with os.fdopen(file_fd, "rb", closefd=False) as handle:
                 source = handle.read()
         except OSError:
             raise SiblingLoadError("unreadable") from None
     finally:
-        for fd in fds:
-            os.close(fd)
+        if file_fd is not None:
+            os.close(file_fd)
+        if dir_fd is not None:
+            os.close(dir_fd)
     if not source:
         raise SiblingLoadError("empty")
     module = types.ModuleType(module_name)

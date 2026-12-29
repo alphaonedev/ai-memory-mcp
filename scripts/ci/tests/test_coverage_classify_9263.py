@@ -1295,7 +1295,7 @@ class CoverageJobWiring(unittest.TestCase):
 
     def test_the_job_level_gate_reads_cargo_skip(self):
         lines = [ln for ln in job_lines("per-module-thresholds") if ln.startswith("    if:")]
-        self.assertEqual(lines, ["    if: needs.classify.outputs.cargo_skip != 'true'"])
+        self.assertEqual(lines, ["    if: needs.classify.outputs.cargo_skip != 'true' && needs.classify.outputs.is_dependabot != 'true'"])
 
     def test_classify_has_no_job_level_if(self):
         self.assertEqual([ln for ln in job_lines("classify") if ln.startswith("    if:")], [])

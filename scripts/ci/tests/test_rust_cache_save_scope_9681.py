@@ -197,6 +197,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                   "sccache build cache (#7199)",
                   "Free disk before tests (hosted image only,",
                   "Prebuild t0 orchestrator (macOS e1 anti-flake,",
+                  "Start GHCR PG 19 + AGE 1.7 + pgvector 1.0 container tier (#10833)",
                   "Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)",
                   "Run the pg_isolated_binary live cells (enterprise-fed legs only)",
                   "Configure mold linker (Linux)",
@@ -213,6 +214,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                   "Red cause summary (#9709)",
                   "Redact isolated-lane per-binary logs (issue 9592)",
                   "Cleanup enterprise-fed ephemeral db",
+                  "Stop GHCR PG 19 container tier (#10833)",
                   "sccache hit-rate summary (#7199)",
                   "sccache stop CI server (#7199)",
                   "Prune stale runner artifacts (#7188)",
@@ -249,7 +251,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                                "Test (ai-memory-ml vectorlite lib)",
                                "Run config-precedence under vectorlite (#2256 feature-gated pin)",
                                "Red cause summary (#9709)"),
-        "dockerfile-validate": (),
+        "dockerfile-validate": ("Check whether Dockerfile build inputs changed (#10845)",),
         "tier-credential-pins": ("Run the tier credential pin tests",),
         "tier-credential-canary": ("Run the tier credential runtime canary",),
         "ci-gate": ("Materialise the base gate (#8240)",
@@ -263,6 +265,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                            "Stage HF model cache (#9509)",
                            "PostgreSQL package repair + preflight (#9235)",
                            "Bootstrap PgTestPool (N=6 slots, issue 10749)",
+                           "Load gate (6795/10845 f2 contention guard)",
                            "Run sharded llvm-cov nextest sweep (#10749)",
                            "Red cause summary (#9709)",
                            "Cleanup shard PG container and target (#10749)",
@@ -3768,6 +3771,7 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "Ensure python3 + node present (self-hosted;",
             "Assert rustup is provisioned (self-hosted; fail-closed",
             "Prebuild t0 orchestrator (macOS e1 anti-flake,",
+            "Start GHCR PG 19 + AGE 1.7 + pgvector 1.0 container tier (#10833)",
             "Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)",
             "Run the pg_isolated_binary live cells (enterprise-fed legs only)",
             "Scrub inherited passphrase env (self-hosted only, issue 3539 hygiene)",
@@ -3785,6 +3789,7 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "Redact isolated-lane per-binary logs (issue 9592)",
             "Trim target/debug before the cache save (hosted)",
             "Cleanup enterprise-fed ephemeral db",
+            "Stop GHCR PG 19 container tier (#10833)",
             "sccache hit-rate summary (#7199)",
             "sccache stop CI server (#7199)",
             "Prune stale runner artifacts (#7188)",
@@ -3831,13 +3836,14 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "Install pgvector + provision AGE/vector extensions",
             "PostgreSQL package repair + preflight (#9235)",
             "Bootstrap PgTestPool (N=6 slots, issue 10749)",
+            "Load gate (6795/10845 f2 contention guard)",
             "Red cause summary (#9709)",
             "Upload shard coverage JSON artifact (#10749)",
             "Cleanup shard PG container and target (#10749)",
         ),
         job_allowed={
             "name": (ANY, ANY), "needs": ("classify", None),
-            "if": ("needs.classify.outputs.cargo_skip != 'true'", None),
+            "if": ("needs.classify.outputs.cargo_skip != 'true' && needs.classify.outputs.is_dependabot != 'true'", None),
             "strategy": (ANY, None),
         },
         env_one_sided={"COV_SHARD": ONE_SIDED_PR},
@@ -4518,7 +4524,8 @@ class PairMirrorFixtures9770(unittest.TestCase):
                          (None, "steps.rust-cache.outputs.cache-hit != 'true'"))
         self.assertEqual(cov.row_for("Run sharded llvm-cov nextest sweep (#10749)").allowed["env"],
                          (None, None))
-        self.assertEqual(cov.job_allowed["if"], ("needs.classify.outputs.cargo_skip != 'true'", None))
+        self.assertEqual(cov.job_allowed["if"],
+                         ("needs.classify.outputs.cargo_skip != 'true' && needs.classify.outputs.is_dependabot != 'true'", None))
         self.assertEqual(cov.job_allowed["needs"], ("classify", None))
         self.assertEqual(cov.env_one_sided, {"COV_SHARD": "pr"})
         for table in PAIR_TABLES.values():
@@ -4599,7 +4606,8 @@ class PairMirrorFixtures9770(unittest.TestCase):
                 problems = _mutated_9770(PAIRS[1], side, lambda wf, job: _on_job_9770(
                     wf, job, _set_job_line_9770("if", "true") if side == "pr"
                     else _add_job_key_9770("if", "true")))
-                expected = "needs.classify.outputs.cargo_skip != 'true'" if side == "pr" else None
+                expected = ("needs.classify.outputs.cargo_skip != 'true' && needs.classify.outputs.is_dependabot != 'true'"
+                            if side == "pr" else None)
                 self.assertEqual(problems, [f"{wf_name}:{job_id}: job key 'if' is 'true', "
                                             f"the hand table says {expected!r}"])
             with self.subTest(pair="coverage", side=side, key="permissions"):

@@ -31,6 +31,9 @@ name: Release-shaped build + PostgreSQL TLS proof (#4480)
 on:
   pull_request:
     branches: ["release/**", "rehearsal/**", "chain/**", "main"]
+    # #10845 Win #3: trigger on release/packaging/feature/manifest/migration/
+    # PG/TLS surface changes (push to `release/**` stays unfiltered so every
+    # release qualification always runs the full release-shaped PG TLS proof).
     paths:
       - ".github/workflows/release.yml"
       - ".github/workflows/release-shape.yml"
@@ -40,8 +43,8 @@ on:
       - "scripts/assert-compiled-features.sh"
       - "Cargo.toml"
       - "Cargo.lock"
-      - "src/**"
       - "crates/**"
+      - "src/store_url.rs"
       - "migrations/**"
   push:
     branches: ["release/**"]

@@ -20,16 +20,39 @@ on:
   pull_request:
     branches: [main, develop, "release/**", "rehearsal/**", "chain/**"]
     # Bench is advisory (not in required-status-checks). Trigger-level
-    # paths-ignore is safe here and saves a full release build (~6-8 min)
-    # on every docs-only PR.
+    # paths-ignore (#10845 Win #3) saves a full release build (~8-10 min) on
+    # pure docs, CI/test scripts, SDK, Docker, deploy, infra, and coverage PRs
+    # while remaining fail-closed for any Rust or workspace crate change.
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
+      - 'sdk/**'
+      - 'clients/**'
+      - 'docker/**'
+      - 'deploy/**'
+      - 'infra/**'
+      - 'packaging/**'
+      - 'coverage/**'
+      - 'changelog.d/**'
+      - 'scripts/ci/**'
+      - 'scripts/test/**'
+      - 'scripts/qc-allowlists/**'
   push:
     branches: [main, develop]
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
+      - 'sdk/**'
+      - 'clients/**'
+      - 'docker/**'
+      - 'deploy/**'
+      - 'infra/**'
+      - 'packaging/**'
+      - 'coverage/**'
+      - 'changelog.d/**'
+      - 'scripts/ci/**'
+      - 'scripts/test/**'
+      - 'scripts/qc-allowlists/**'
   workflow_dispatch:
 
 permissions:

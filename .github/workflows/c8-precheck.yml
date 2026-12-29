@@ -404,34 +404,6 @@ jobs:
         # empty sdk scan set both fail CLOSED.
         run: bash scripts/check-sdk-tls-scheme.sh --self-test
 
-  sdk-npm-audit-gate:
-    # #7084. `cargo audit` gates the Rust tree; nothing gated the npm
-    # lockfile under `sdk/typescript`, so a new advisory surfaced as GitHub's
-    # Dependabot banner instead of a CI signal. The gate runs
-    # `npm audit --audit-level=high` and exits 1 on any high/critical finding.
-    # Under CI (CI/GITHUB_ACTIONS set) missing `npm` fails closed (exit 2);
-    # locally it prints an escaped `::notice::` and exits 0. The unit tests
-    # feed canned audit JSON / inert local registry, so they need no network.
-    name: SDK npm audit gate (#7084)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Test npm audit reports and real npm coverage (inert local registry)
-        env:
-          TMPDIR: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
-          TEMP: ${{ runner.temp }}
-        run: |
-          python3 -I scripts/test/test_check_npm_audit_sdk.py
-          python3 -I scripts/test/test_npm_audit_report_integrity_7108.py
-          python3 -I scripts/test/test_npm_audit_coverage_7118.py
-          python3 -I scripts/test/test_npm_audit_duplicate_members_7119.py
-      - name: Run npm audit gate over sdk/typescript (runtime and development dependencies)
-        run: python3 -I scripts/check-npm-audit-sdk.py --dir sdk/typescript
-
   mcp-transport-isolation-gate:
     # #3829 — MCP transport is stdio-only. The src/mcp stdio JSON-RPC loop
     # owns stdin/stdout and MUST bind no server socket and construct no
@@ -1697,25 +1669,21 @@ jobs:
       - name: Self-test the gate (regression evidence)
         run: bash scripts/check-claude-plugin.sh --self-test
 
-  docs-no-argv-secrets-gate:
-    # #4577 - a tracked doc, unit, template or script must not put a database
-    # password on the --store-url argv (visible in ps and /proc/<pid>/cmdline).
-    # The store URL has non-argv channels: AI_MEMORY_STORE_URL_FILE, then
-    # AI_MEMORY_STORE_URL, then --store-url (src/store_url.rs:137). The one
-    # allowlisted verb is schema-init, which has no non-argv channel (#4600).
-    name: No-credentials-on-argv gate (#4577)
+  c8-secret-and-cloud-init-bundle:
+    # #10845 Win #3/#4 — bundled non-required secret-hygiene + cloud-init gates
+    # (consolidates former `docs-no-argv-secrets-gate` #4577 and
+    # `cloud-init-serve-flags-gate` #4616 into one checkout, preserving 100% of
+    # every check, self-test, and regression probe).
+    name: "Secret-argv + cloud-init hygiene bundle (#4577/#4616/#10845)"
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Run no-credentials-on-argv gate
+      - name: Run no-credentials-on-argv gate (#4577)
         run: python3 -I scripts/check-docs-no-argv-secrets.py
-      - name: Self-test the gate (regression evidence)
-        # Red probes: inline, =, quoted, continuation and curator forms.
-        # Green near-misses: file form, no password, redaction tokens,
-        # shell expansion, the schema-init allowlist.
+      - name: Self-test no-credentials-on-argv gate (regression evidence)
         run: python3 -I scripts/check-docs-no-argv-secrets.py --self-test
       - name: Reinit script against stubbed binaries (#5143, #5402, #5600)
         # Runs scripts/postgres-droplet-reinit.sh with stub ssh, psql, pg_dump,
@@ -1730,61 +1698,45 @@ jobs:
         # with a stub docker that lists the build context: the context is empty,
         # and a context directory that is not empty is refused before docker runs.
         run: python3 -I scripts/test/test_hive_pg_age_build_context.py
-
-  test-env-mutation-gate:
-    # #7347 / #7355: a test binary runs its tests as threads of one process.
-    # Rust std::env reads are guarded by std's own env lock, but the bundled
-    # SQLite calls C getenv (unixTempFileInit) on the first db::open without
-    # it, so an unlocked opener racing a sibling set_var / remove_var can read
-    # a freed environ block and SIGSEGV. A test fn of a tests/*.rs that mutates
-    # the env must hold the writers' lock before it reaches such a reader.
-    # Existing violations are a per-fn ratchet baseline that may only shrink.
-    name: Test env-mutation lock gate (#7347)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Run env-mutation lock gate
-        run: python3 -I scripts/check-test-env-mutation.py
-      - name: Env-mutation lock gate unit tests
-        run: python3 -I scripts/ci/tests/test_check_test_env_mutation_7347.py
-
-  sqlite-write-txn-immediate-gate:
-    # #5084 / #5241: a rusqlite DEFERRED transaction that reads then writes
-    # fails with SQLITE_BUSY_SNAPSHOT (517), which busy_timeout never retries.
-    # Every SQLite write transaction in src/ must open via WriteTxn::begin
-    # (BEGIN IMMEDIATE). Fails closed on an unknown or unparseable open.
-    name: SQLite write-transaction IMMEDIATE gate (#5084)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Run SQLite write-transaction IMMEDIATE gate
-        run: python3 -I scripts/check-sqlite-write-txn-immediate.py
-      - name: Self-test the gate (regression evidence)
-        run: python3 -I scripts/check-sqlite-write-txn-immediate.py --self-test
-
-  cloud-init-serve-flags-gate:
-    # #4616/#4657/#4654 - the cloud-init memory templates, as a fail-closed token
-    # allowlist (5-agent vote (4d3ea1c5)), plus do-hive argv-secret and image-pin
-    # regression probes (#4604, #4866, #4678).
-    name: Cloud-init serve-flags gate (#4616)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Run cloud-init serve-flags gate
+      - name: Run cloud-init serve-flags gate (#4616)
         run: python3 -I scripts/check-cloud-init-serve-flags.py
-      - name: Self-test the gate (regression evidence)
+      - name: Self-test cloud-init serve-flags gate (regression evidence)
         run: python3 -I scripts/check-cloud-init-serve-flags.py --self-test
       - name: do-hive argv-secret and image-pin regression probes (#4604, #4866, #4678)
         run: python3 -I scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py
+
+  c8-code-and-sdk-audit-bundle:
+    # #10845 Win #3/#4 — bundled non-required code-hygiene + SDK-audit gates
+    # (consolidates former `test-env-mutation-gate` #7347,
+    # `sqlite-write-txn-immediate-gate` #5084, and `sdk-npm-audit-gate` #7084
+    # into one checkout, preserving 100% of every check and unit test).
+    name: "Code-hygiene + SDK npm audit bundle (#5084/#7084/#7347/#10845)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run SQLite write-transaction IMMEDIATE gate (#5084)
+        run: python3 -I scripts/check-sqlite-write-txn-immediate.py
+      - name: Self-test SQLite write-transaction IMMEDIATE gate (regression evidence)
+        run: python3 -I scripts/check-sqlite-write-txn-immediate.py --self-test
+      - name: Test npm audit reports and real npm coverage (inert local registry, #7084)
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: |
+          python3 -I scripts/test/test_check_npm_audit_sdk.py
+          python3 -I scripts/test/test_npm_audit_report_integrity_7108.py
+          python3 -I scripts/test/test_npm_audit_coverage_7118.py
+          python3 -I scripts/test/test_npm_audit_duplicate_members_7119.py
+      - name: Run npm audit gate over sdk/typescript (#7084)
+        run: python3 -I scripts/check-npm-audit-sdk.py --dir sdk/typescript
+      - name: Run env-mutation lock gate (#7347)
+        run: python3 -I scripts/check-test-env-mutation.py
+      - name: Env-mutation lock gate unit tests (#7347)
+        run: python3 -I scripts/ci/tests/test_check_test_env_mutation_7347.py
 
   exec-secret-argv-gate:
     # #4869 - executable files (shell scripts, workflow run steps, compose

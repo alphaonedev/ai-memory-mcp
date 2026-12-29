@@ -154,7 +154,9 @@ jobs:
     # in required-contexts-joblevel-if-allow.txt so rule (b2) is honest
     # about skip=satisfied on fork PRs. Not a matrix (rule (b1) does not
     # apply).
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # #10845 Win #2: also exclude dependabot[bot] PRs from self-hosted fed runners
+    # (Dependabot keeps hosted lint/check/audit gates without blocking f2/f1).
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

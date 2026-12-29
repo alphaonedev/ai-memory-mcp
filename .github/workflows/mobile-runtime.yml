@@ -45,6 +45,10 @@ on:
   # rehearsal/audit-wip, the head of the promotion PR).
   pull_request:
     branches: [main, "rehearsal/**", "chain/**"]
+    # #10845 Win #3: narrow PR path filter to mobile FFI / SQLite core /
+    # manifest inputs instead of broad `crates/**` (saves 9-15m macOS Simulator
+    # runs on unrelated PG/HTTP/federation/CI PRs; `push` to `release/**` stays
+    # unfiltered so release qualification always runs).
     paths:
       - ".github/workflows/mobile-runtime.yml"
       - "tests/mobile/**"

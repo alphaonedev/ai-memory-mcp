@@ -57,7 +57,8 @@ jobs:
   postgres-ignored:
     name: "Postgres ignored tests (sal-postgres --ignored)"
     runs-on: [self-hosted, fed]
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # #10845 Win #2: exclude dependabot[bot] PRs from self-hosted fed runners.
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
     # #8303: compile 24 min + soak 20 min on an idle host, 37+ min under load; 60 min had no headroom.
     timeout-minutes: 120
     env:
