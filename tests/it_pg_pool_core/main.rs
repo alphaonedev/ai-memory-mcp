@@ -224,6 +224,9 @@ mod pg_crud_mutations_cov;
 #[cfg(feature = "sal-postgres")]
 mod pg_dsn_screen_3674;
 #[cfg(feature = "sal-postgres")]
+#[allow(clippy::too_many_lines)]
+mod pg_embedding_dim_corpus_property_8259;
+#[cfg(feature = "sal-postgres")]
 #[allow(clippy::missing_panics_doc)]
 mod pg_hotpaths_p1_1;
 #[cfg(feature = "sal-postgres")]
@@ -252,6 +255,9 @@ mod pg_memories_gauge_2621;
 mod pg_migration_arm_literal_stamp_3464;
 #[cfg(feature = "sal-postgres")]
 mod pg_projection_column_fidelity_2585;
+#[cfg(feature = "sal-postgres")]
+#[allow(clippy::too_many_lines)]
+mod pg_promote_lock_order_9299;
 #[cfg(feature = "sal-postgres")]
 #[allow(clippy::doc_markdown)]
 mod pg_read_path_perf_shapes_2578_2581_2582;

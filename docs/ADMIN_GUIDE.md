@@ -760,6 +760,19 @@ CREATE EXTENSION IF NOT EXISTS age;
 ai-memory schema-init --store-url 'postgres://…?sslmode=verify-full&sslrootcert=/etc/ai-memory/pg-ca.crt'
 ```
 
+### Embedding dimension as a corpus property (#8259)
+
+On PostgreSQL, the `vector(N)` width of `memories.embedding` (and `archived_memories.embedding`) is a **fail-closed corpus property**. If an existing database already contains stored embeddings (`N`, e.g. `vector(768)`) and a daemon starts with an embedder configured for a different dimension (`M != N`, e.g. `vector(384)`), startup **refuses fail-closed** with a typed `StoreError::InvalidInput` naming both dimensions, the count of stored embeddings at risk, and the explicit opt-in — leaving 100% of live and archived vectors intact rather than silently re-typing the column and NULLing stored embeddings.
+
+- **Inspect before starting:** `ai-memory doctor` reports `embedding_dimension_stored`, `embedding_dimension_configured`, `embeddings_at_risk`, and `embedding_dimension_mismatch` under `Postgres embedding dimension (#8259)`.
+- **Keep existing vectors:** configure an embedder whose dimension matches the stored `vector(N)` column (e.g. `AI_MEMORY_EMBED_DIM=N` or `[embeddings].dim = N`).
+- **Explicit operator opt-in to re-type and re-embed:** authorize destructive conversion explicitly with both `--embedding-dim` and `--force-reembed` on the `schema-init` command, then re-embed the corpus:
+
+```bash
+ai-memory schema-init --embedding-dim 384 --force-reembed
+ai-memory reembed
+```
+
 **Acceptance gate:** AGE p95 must beat CTE p95 by ≥30% at depth=5 to ship in a given build — the bench gate (`feat/v0.7-j-8-age-bench-gate`) enforces it. If AGE isn't faster on your Postgres + hardware combination, stay on the CTE path; the substrate is happy with either. See [MIGRATION § Apache AGE acceleration](MIGRATION_v0.7.html#apache-age-acceleration-opt-in) and the [`attested-cortex` RFC § Decision 3](v0.7/rfc-attested-cortex.html#decision-3--why-age-behind-a-feature-flag-vs-hard-dependency) for why AGE ships behind a feature flag instead of as a hard dependency.
 
 ### No skills plane on Postgres (#3183)

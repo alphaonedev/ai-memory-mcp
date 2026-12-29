@@ -6,8 +6,8 @@
 use super::probe::{
     FACT_ACTION_TRANSITION_NONCES, FACT_AGE_VERSION_VERDICT, KG_BACKEND_NOTE_KEY,
     MSG_AGE_CATALOG_USAGE_MISSING, MSG_AGE_NOT_INSTALLED, MSG_PG_PROBE_PANIC, MSG_PG_PROBE_RUNTIME,
-    PG_EXT_NOT_INSTALLED, ReportSection, SECTION_POSTGRES_EXTENSIONS,
-    SECTION_TRANSITION_IDENTITIES, Severity,
+    PG_EXT_NOT_INSTALLED, ReportSection, SECTION_POSTGRES_EMBEDDING_DIM,
+    SECTION_POSTGRES_EXTENSIONS, SECTION_TRANSITION_IDENTITIES, Severity,
 };
 use anyhow::{Context, Result};
 
@@ -351,9 +351,181 @@ pub(super) async fn query_extensions_pool(
 }
 
 #[cfg(feature = "sal-postgres")]
+pub(super) async fn query_embedding_dim_pool(pool: sqlx::PgPool) -> Result<(Option<i32>, i64)> {
+    let out = crate::store::postgres::probe_embedding_dim_corpus(&pool).await;
+    pool.close().await;
+    out.map_err(anyhow::Error::from)
+}
+
+/// #8259 — render the PostgreSQL embedding-dimension corpus section (pure,
+/// exhaustively unit-tested without a database):
+///
+/// - Probe error -> `Critical` (fail-closed: never report matching when the
+///   catalog could not be inspected).
+/// - Stored `vector(N)` disagrees with configured `M` AND `at_risk > 0` ->
+///   `Critical` with `embedding_dimension_mismatch = true`, naming both
+///   dimensions, the affected stored vector count, and the explicit operator
+///   opt-in (`ai-memory schema-init --embedding-dim <M> --force-reembed`).
+/// - Stored `vector(N)` disagrees with configured `M` AND `at_risk == 0` ->
+///   `Warning` with `embedding_dimension_mismatch = true` (empty corpus).
+/// - Matching dimensions, configured unset (keyword tier), or unbootstrapped
+///   database (`stored = None`) -> `Info` with `embedding_dimension_mismatch =
+///   false`.
+#[cfg(feature = "sal-postgres")]
+#[must_use]
+pub fn assemble_postgres_embedding_dim_section_8259(
+    configured_dim: Option<u32>,
+    probed: Result<(Option<i32>, i64)>,
+) -> ReportSection {
+    let mut facts = vec![("backend".into(), "postgres".to_string())];
+    let configured_label = configured_dim.map_or_else(|| "unset".to_string(), |d| d.to_string());
+    facts.push(("embedding_dimension_configured".into(), configured_label));
+
+    let (stored_dim, at_risk) = match probed {
+        Ok(pair) => pair,
+        Err(e) => {
+            facts.push(("embedding_dimension_stored".into(), "unknown".to_string()));
+            facts.push(("embedding_dimension_mismatch".into(), "unknown".to_string()));
+            facts.push(("error".into(), format!("{e:#}")));
+            return ReportSection {
+                name: SECTION_POSTGRES_EMBEDDING_DIM.into(),
+                severity: Severity::Critical,
+                facts,
+                note: Some(
+                    "could not probe PostgreSQL memories.embedding dimension — daemon startup \
+                     cannot verify corpus embedding-dimension parity"
+                        .to_string(),
+                ),
+            };
+        }
+    };
+
+    let stored_label = stored_dim.map_or_else(|| "none".to_string(), |d| d.to_string());
+    facts.push(("embedding_dimension_stored".into(), stored_label));
+    facts.push(("embeddings_at_risk".into(), at_risk.to_string()));
+
+    let mismatch = match (stored_dim, configured_dim) {
+        (Some(live), Some(cfg)) => i64::from(live) != i64::from(cfg),
+        _ => false,
+    };
+    facts.push(("embedding_dimension_mismatch".into(), mismatch.to_string()));
+
+    let (severity, note) = match (stored_dim, configured_dim, mismatch) {
+        (Some(live), Some(cfg), true) if at_risk > 0 => (
+            Severity::Critical,
+            Some(format!(
+                "embedding_dimension_mismatch: PostgreSQL corpus is vector({live}) with \
+                 {at_risk} stored embedding(s), but configured embedder dimension is \
+                 vector({cfg}). Startup refuses fail-closed to protect stored vectors. \
+                 Configure an embedder with dimension {live} to keep them, or explicitly \
+                 authorize re-typing and re-embedding via \
+                 `ai-memory schema-init --embedding-dim {cfg} --force-reembed`."
+            )),
+        ),
+        (Some(live), Some(cfg), true) => (
+            Severity::Warning,
+            Some(format!(
+                "embedding_dimension_mismatch: PostgreSQL column is vector({live}) while \
+                 configured embedder dimension is vector({cfg}), with 0 stored embeddings; \
+                 the empty column will convert in place on next boot or `ai-memory schema-init`."
+            )),
+        ),
+        _ => (Severity::Info, None),
+    };
+
+    ReportSection {
+        name: SECTION_POSTGRES_EMBEDDING_DIM.into(),
+        severity,
+        facts,
+        note,
+    }
+}
+
+#[cfg(feature = "sal-postgres")]
 pub(super) fn resolve_pg_store_url() -> Option<String> {
     match crate::store_url::resolve_store_url(None) {
         Ok(Some(url)) if crate::store_url::is_postgres_url(&url) => Some(url),
         _ => None,
+    }
+}
+
+#[cfg(all(test, feature = "sal-postgres"))]
+mod tests_embedding_dim_8259 {
+    use super::*;
+
+    fn fact<'a>(sec: &'a ReportSection, key: &str) -> Option<&'a str> {
+        sec.facts
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn matching_dims_report_info_and_no_mismatch_8259() {
+        let sec = assemble_postgres_embedding_dim_section_8259(Some(768), Ok((Some(768), 42)));
+        assert_eq!(sec.name, SECTION_POSTGRES_EMBEDDING_DIM);
+        assert_eq!(sec.severity, Severity::Info);
+        assert_eq!(fact(&sec, "embedding_dimension_stored"), Some("768"));
+        assert_eq!(fact(&sec, "embedding_dimension_configured"), Some("768"));
+        assert_eq!(fact(&sec, "embeddings_at_risk"), Some("42"));
+        assert_eq!(fact(&sec, "embedding_dimension_mismatch"), Some("false"));
+        assert!(sec.note.is_none());
+    }
+
+    #[test]
+    fn populated_mismatch_reports_critical_with_both_dims_and_opt_in_8259() {
+        let sec = assemble_postgres_embedding_dim_section_8259(Some(384), Ok((Some(768), 5)));
+        assert_eq!(sec.severity, Severity::Critical);
+        assert_eq!(fact(&sec, "embedding_dimension_stored"), Some("768"));
+        assert_eq!(fact(&sec, "embedding_dimension_configured"), Some("384"));
+        assert_eq!(fact(&sec, "embeddings_at_risk"), Some("5"));
+        assert_eq!(fact(&sec, "embedding_dimension_mismatch"), Some("true"));
+        let note = sec.note.as_deref().expect("critical note present");
+        assert!(note.contains("embedding_dimension_mismatch"));
+        assert!(note.contains("vector(768)"));
+        assert!(note.contains("vector(384)"));
+        assert!(note.contains("5 stored embedding(s)"));
+        assert!(note.contains("ai-memory schema-init --embedding-dim 384 --force-reembed"));
+    }
+
+    #[test]
+    fn empty_mismatch_reports_warning_8259() {
+        let sec = assemble_postgres_embedding_dim_section_8259(Some(768), Ok((Some(384), 0)));
+        assert_eq!(sec.severity, Severity::Warning);
+        assert_eq!(fact(&sec, "embedding_dimension_mismatch"), Some("true"));
+        assert_eq!(fact(&sec, "embeddings_at_risk"), Some("0"));
+        assert!(
+            sec.note
+                .as_deref()
+                .is_some_and(|n| n.contains("0 stored embeddings"))
+        );
+    }
+
+    #[test]
+    fn unset_configured_or_unbootstrapped_reports_info_8259() {
+        let unset = assemble_postgres_embedding_dim_section_8259(None, Ok((Some(768), 10)));
+        assert_eq!(unset.severity, Severity::Info);
+        assert_eq!(
+            fact(&unset, "embedding_dimension_configured"),
+            Some("unset")
+        );
+        assert_eq!(fact(&unset, "embedding_dimension_mismatch"), Some("false"));
+
+        let fresh = assemble_postgres_embedding_dim_section_8259(Some(768), Ok((None, 0)));
+        assert_eq!(fresh.severity, Severity::Info);
+        assert_eq!(fact(&fresh, "embedding_dimension_stored"), Some("none"));
+        assert_eq!(fact(&fresh, "embedding_dimension_mismatch"), Some("false"));
+    }
+
+    #[test]
+    fn probe_error_fails_closed_critical_8259() {
+        let sec = assemble_postgres_embedding_dim_section_8259(
+            Some(768),
+            Err(anyhow::anyhow!("connection refused")),
+        );
+        assert_eq!(sec.severity, Severity::Critical);
+        assert_eq!(fact(&sec, "embedding_dimension_stored"), Some("unknown"));
+        assert_eq!(fact(&sec, "embedding_dimension_mismatch"), Some("unknown"));
+        assert!(fact(&sec, "error").is_some_and(|e| e.contains("connection refused")));
     }
 }

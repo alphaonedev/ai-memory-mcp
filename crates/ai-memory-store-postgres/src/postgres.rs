@@ -378,6 +378,7 @@ pub use preflight::PgvectorPreflightFacts;
 pub use preflight::RECORD_STOP_REFRESH_TTL_MS;
 pub use preflight::apply_default_statement_cache_capacity;
 pub(crate) use preflight::classify_init_sql_error;
+pub use preflight::probe_embedding_dim_corpus;
 pub use preflight::render_database_for_operator;
 pub use preflight::render_schema_sql;
 pub use sql_consts::AGE_EXTENSION_NAME;

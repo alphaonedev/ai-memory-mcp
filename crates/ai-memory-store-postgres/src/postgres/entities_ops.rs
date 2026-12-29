@@ -398,235 +398,248 @@ impl PostgresStore {
         //  AND COALESCE(json_extract(metadata,'$.kind'),'') = ?3`): one
         // index-servable probe, unbounded by any page cap, owner-agnostic
         // exactly like the reference.
-        let prior: Option<(String, serde_json::Value)> = sqlx::query_as(
-            "SELECT id, metadata FROM memories \
-             WHERE namespace = $1 AND title = $2 \
-               AND COALESCE(metadata->>'kind', '') = $3 \
-             LIMIT 1",
-        )
-        .bind(namespace)
-        .bind(canonical_name)
-        .bind(ENTITY_KIND)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| to_store_err("entity_register prior lookup", e))?;
+        // #8890 + #9299 — serialize same-(canonical_name, namespace) entity
+        // registrations inside ONE atomic transaction with deterministic
+        // ascending alias insert order and bounded 40P01/40001 retry
+        // (`tx_retry::TxRetry`). Taking `pg_advisory_lock_title_namespace`
+        // BEFORE probing `prior` eliminates the concurrent-create TOCTOU where
+        // two racers both saw `prior = None` and the second tripped the
+        // non-entity collision check, while sorting `alias_rows` prevents
+        // opposite-order unique-index lock cycles on `entity_aliases`.
+        let mut retry = tx_retry::TxRetry::new("entity_register tx");
+        let (committed_mem, written_id, aliases_out, created) = loop {
+            let attempt: StoreResult<(Memory, String, Vec<String>, bool)> = async {
+                let mut tx = self
+                    .pool
+                    .begin()
+                    .await
+                    .map_err(|e| to_store_err("begin entity_register tx", e))?;
+                pg_advisory_lock_title_namespace(&mut tx, canonical_name, namespace)
+                    .await
+                    .map_err(|e| to_store_err("entity_register lock title/namespace", e))?;
 
-        // #8557 — merging aliases into an EXISTING entity is owner-gated on
-        // the context principal (the sqlite twin's `entity_register_as`).
-        if let Some((prior_id, prior_meta)) = prior.as_ref() {
-            pg_owner_gate(
-                ctx,
-                prior_meta,
-                prior_id,
-                ai_memory_security::identity::object_owner::funnel::ENTITY_REGISTER,
-                namespace,
-            )?;
-        }
+                let prior: Option<(String, serde_json::Value)> = sqlx::query_as(
+                    "SELECT id, metadata FROM memories \
+                     WHERE namespace = $1 AND title = $2 \
+                       AND COALESCE(metadata->>'kind', '') = $3 \
+                     LIMIT 1 FOR UPDATE",
+                )
+                .bind(namespace)
+                .bind(canonical_name)
+                .bind(ENTITY_KIND)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("entity_register prior lookup", e))?;
 
-        // Detect a colliding non-entity row at (title, namespace).
-        // The list-then-filter above only finds entity rows; a
-        // non-entity collision lives in `find_by_title_namespace`.
-        if prior.is_none()
-            && let Some(existing_id) = self
-                .find_by_title_namespace(canonical_name, namespace, None)
-                .await?
-        {
-            return Err(StoreError::Conflict { id: existing_id });
-        }
-
-        // Union the alias sets: prior aliases first, then new
-        // aliases, de-duped case-sensitively to match
-        // `db::entity_register`.
-        let prior_aliases: Vec<String> = prior
-            .as_ref()
-            .and_then(|(_, meta)| {
-                meta.get("aliases").and_then(|v| v.as_array()).map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str().map(str::to_string))
-                        .collect()
-                })
-            })
-            .unwrap_or_default();
-        let mut union: Vec<String> = Vec::new();
-        for a in prior_aliases.iter().chain(aliases.iter()) {
-            if !a.trim().is_empty() && !union.iter().any(|x| x == a) {
-                union.push(a.clone());
-            }
-        }
-
-        // Build the entity memory's metadata: caller-supplied object
-        // merged, kind forced to "entity", aliases set to the union,
-        // agent_id preserved from the resolved caller.
-        let mut metadata = match extra_metadata {
-            serde_json::Value::Object(m) => serde_json::Value::Object(m.clone()),
-            _ => serde_json::json!({}),
-        };
-        // #8443: `content_principal` is server-stamped; a caller value is dropped.
-        ai_memory_security::role_grounding::strip_content_principal(&mut metadata);
-        let meta_map = metadata.as_object_mut().expect("metadata is an object");
-        meta_map.insert(
-            "kind".to_string(),
-            serde_json::Value::String(ENTITY_KIND.to_string()),
-        );
-        meta_map.insert("aliases".to_string(), serde_json::json!(union.clone()));
-        // #8497 / #3171 - the RESOLVED owner wins (`insert`, not `or_insert`),
-        // matching `db::entity_register` on sqlite.
-        meta_map.insert(
-            "agent_id".to_string(),
-            serde_json::Value::String(resolved_agent.clone()),
-        );
-
-        // #3014 — cross the attestation posture on a NEW entity row (postgres
-        // twin of the sqlite `db::entity_register` gate): refuse under
-        // global-strict attestation (no provenance-less durable row lands),
-        // else stamp `attest_level="claimed"`. Only a NEW entity mints a
-        // durable row — a re-register upserts the existing row + unions aliases.
-        if prior.is_none() {
-            ai_memory_security::identity::attest::gate_unsigned_surface_attestation(&mut metadata)
-                .map_err(|e| StoreError::InvalidInput {
-                    detail: e.to_string(),
-                })?;
-        }
-
-        let now = chrono::Utc::now().to_rfc3339();
-        let resolved_id = prior
-            .as_ref()
-            .map(|(id, _)| id.clone())
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let mem = Memory {
-            id: resolved_id.clone(),
-            tier: Tier::Long,
-            namespace: namespace.to_string(),
-            title: canonical_name.to_string(),
-            content: canonical_name.to_string(),
-            tags: vec!["entity".to_string()],
-            priority: 7,
-            confidence: 1.0,
-            source: "api".to_string(),
-            access_count: 0,
-            created_at: now.clone(),
-            updated_at: now,
-            last_accessed_at: None,
-            expires_at: None,
-            metadata,
-            reflection_depth: 0,
-            memory_kind: MemoryKind::Observation,
-            entity_id: None,
-            persona_version: None,
-            citations: Vec::new(),
-            source_uri: None,
-            source_span: None,
-            confidence_source: ConfidenceSource::CallerProvided,
-            confidence_signals: None,
-            confidence_decayed_at: None,
-            version: 1,
-            lifecycle_state: ai_memory_core::models::LifecycleState::Open,
-            cid: None,
-            valid_from: None,
-            valid_until: None,
-        };
-        // #8890 — the entity row and its alias rows commit in ONE
-        // transaction: a failed alias insert rolls the entity row back.
-        self.gate_record_stop().await?;
-        let (mem, binds) = pg_store_prepare(ctx, &mem)?;
-        let mem: &Memory = &mem;
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| to_store_err("begin entity_register tx", e))?;
-        let written_id = self
-            .pg_store_in_tx(&mut tx, ctx, mem, binds, PgVersionVectorMode::LocalDerived)
-            .await?;
-        let created = prior.is_none();
-
-        // #1654 — populate the `entity_aliases` join table. The SAL
-        // trait `entity_get_by_alias` resolves by JOINing `entity_aliases`
-        // (NOT `metadata.aliases`), so without this insert a SAL-trait-
-        // registered entity is never alias-resolvable. Idempotent:
-        // PK (entity_id, alias) + ON CONFLICT DO NOTHING, so a re-register
-        // that unions new aliases only adds the missing rows. Mirrors the
-        // kg-handler `INSERT INTO entity_aliases` path so the two SAL
-        // methods are consistent.
-        //
-        // v1.0.0 #3174 — the CANONICAL NAME is now inserted as an alias row
-        // FIRST, unconditionally, exactly as the sqlite SSOT does
-        // (`db::entity_register`: "canonical_name is always reachable via
-        // entity_get_by_alias. Without this row, registering an entity with no
-        // aliases makes it unreachable by name (NHI-P3-T2)"). Pre-#3174 the pg
-        // twin built its insert set from `prior_aliases + aliases` ONLY, so
-        // `entity_get_by_alias(canonical_name)` returned `Some` on sqlite and
-        // `None` on postgres for the identical registration — and an entity
-        // registered with NO aliases was name-unreachable on pg entirely.
-        let stored_canonical =
-            ai_memory_security::secret_screen::redact_for_storage(canonical_name)
-                .unwrap_or_else(|| canonical_name.to_string());
-        let alias_rows: Vec<String> = std::iter::once(stored_canonical)
-            .chain(union.iter().filter_map(|alias| {
-                let trimmed = alias.trim();
-                if trimmed.is_empty() || trimmed == canonical_name {
-                    // Empty aliases carry nothing; the canonical name already
-                    // has its row above (skip mirrors the sqlite loop).
-                    return None;
+                // #8557 — merging aliases into an EXISTING entity is owner-gated on
+                // the context principal (the sqlite twin's `entity_register_as`).
+                if let Some((prior_id, prior_meta)) = prior.as_ref() {
+                    pg_owner_gate(
+                        ctx,
+                        prior_meta,
+                        prior_id,
+                        ai_memory_security::identity::object_owner::funnel::ENTITY_REGISTER,
+                        namespace,
+                    )?;
                 }
-                // #2993 — persist the STORAGE form (redact mode masks a
-                // credential; refuse mode already rejected above; off =
-                // verbatim) so no raw secret lands in `entity_aliases`.
-                Some(
-                    ai_memory_security::secret_screen::redact_for_storage(trimmed)
-                        .unwrap_or_else(|| trimmed.to_string()),
-                )
-            }))
-            .collect();
-        let pg_ra_rt = self.row_attest_runtime();
-        if pg_ra_rt.is_some() {
-            Self::mark_tx_row_attest_armed(&mut tx).await?;
-        }
-        for stored in &alias_rows {
-            let ins = sqlx::query(
-                "INSERT INTO entity_aliases (entity_id, alias) VALUES ($1, $2)
-                 ON CONFLICT (entity_id, alias) DO NOTHING",
-            )
-            .bind(&written_id)
-            .bind(stored)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| to_store_err("entity_register populate entity_aliases", e))?;
-            if ins.rows_affected() > 0
-                && let Some(ref rt) = pg_ra_rt
-            {
-                row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
-                    rt,
-                    &mut tx,
-                    row_attest_pg_helpers::TABLE_ENTITY_ALIASES,
-                    None,
-                    &[&written_id, stored],
-                )
-                .await?;
-            }
-        }
 
-        // v1.0.0 #3174 — return the JOIN TABLE's own rows, the sqlite twin's
-        // `list_entity_aliases(conn, &entity_id)` shape (same
-        // `ORDER BY created_at ASC, alias ASC`). Pre-#3174 pg returned the
-        // in-memory `union`, which (a) omitted the canonical name sqlite
-        // includes and (b) echoed the RAW caller strings — so under
-        // `secret_screen` redact mode the pg response handed back a credential
-        // that sqlite had already masked. Reading the table returns the STORED
-        // (masked) forms on both backends.
-        let aliases_out: Vec<String> = sqlx::query_scalar(
-            "SELECT alias FROM entity_aliases WHERE entity_id = $1 \
-             ORDER BY created_at ASC, alias ASC",
-        )
-        .bind(&written_id)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|e| to_store_err("entity_register list aliases", e))?;
-        tx.commit()
-            .await
-            .map_err(|e| to_store_err("commit entity_register tx", e))?;
+                // Detect a colliding non-entity row at (title, namespace).
+                // The entity lookup above only finds entity rows; a non-entity
+                // collision lives in `pg_title_slot_holder`.
+                if prior.is_none()
+                    && let Some(existing_id) =
+                        pg_title_slot_holder(&mut *tx, canonical_name, namespace, None)
+                            .await
+                            .map_err(|e| to_store_err("entity_register collision probe", e))?
+                            .filter(|h| {
+                                h.admission == ai_memory_core::models::TitleSlotAdmission::Occupied
+                            })
+                            .map(|h| h.id)
+                {
+                    return Err(StoreError::Conflict { id: existing_id });
+                }
+
+                // Union the alias sets: prior aliases first, then new
+                // aliases, de-duped case-sensitively to match
+                // `db::entity_register`.
+                let prior_aliases: Vec<String> = prior
+                    .as_ref()
+                    .and_then(|(_, meta)| {
+                        meta.get("aliases").and_then(|v| v.as_array()).map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str().map(str::to_string))
+                                .collect()
+                        })
+                    })
+                    .unwrap_or_default();
+                let mut union: Vec<String> = Vec::new();
+                for a in prior_aliases.iter().chain(aliases.iter()) {
+                    if !a.trim().is_empty() && !union.iter().any(|x| x == a) {
+                        union.push(a.clone());
+                    }
+                }
+
+                // Build the entity memory's metadata: caller-supplied object
+                // merged, kind forced to "entity", aliases set to the union,
+                // agent_id preserved from the resolved caller.
+                let mut metadata = match extra_metadata {
+                    serde_json::Value::Object(m) => serde_json::Value::Object(m.clone()),
+                    _ => serde_json::json!({}),
+                };
+                // #8443: `content_principal` is server-stamped; a caller value is dropped.
+                ai_memory_security::role_grounding::strip_content_principal(&mut metadata);
+                let meta_map = metadata.as_object_mut().expect("metadata is an object");
+                meta_map.insert(
+                    "kind".to_string(),
+                    serde_json::Value::String(ENTITY_KIND.to_string()),
+                );
+                meta_map.insert("aliases".to_string(), serde_json::json!(union.clone()));
+                // #8497 / #3171 - the RESOLVED owner wins (`insert`, not `or_insert`),
+                // matching `db::entity_register` on sqlite.
+                meta_map.insert(
+                    "agent_id".to_string(),
+                    serde_json::Value::String(resolved_agent.clone()),
+                );
+
+                // #3014 — cross the attestation posture on a NEW entity row (postgres
+                // twin of the sqlite `db::entity_register` gate): refuse under
+                // global-strict attestation (no provenance-less durable row lands),
+                // else stamp `attest_level="claimed"`. Only a NEW entity mints a
+                // durable row — a re-register upserts the existing row + unions aliases.
+                if prior.is_none() {
+                    ai_memory_security::identity::attest::gate_unsigned_surface_attestation(
+                        &mut metadata,
+                    )
+                    .map_err(|e| StoreError::InvalidInput {
+                        detail: e.to_string(),
+                    })?;
+                }
+
+                let now = chrono::Utc::now().to_rfc3339();
+                let resolved_id = prior
+                    .as_ref()
+                    .map(|(id, _)| id.clone())
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                let mem = Memory {
+                    id: resolved_id,
+                    tier: Tier::Long,
+                    namespace: namespace.to_string(),
+                    title: canonical_name.to_string(),
+                    content: canonical_name.to_string(),
+                    tags: vec!["entity".to_string()],
+                    priority: 7,
+                    confidence: 1.0,
+                    source: "api".to_string(),
+                    access_count: 0,
+                    created_at: now.clone(),
+                    updated_at: now,
+                    last_accessed_at: None,
+                    expires_at: None,
+                    metadata,
+                    reflection_depth: 0,
+                    memory_kind: MemoryKind::Observation,
+                    entity_id: None,
+                    persona_version: None,
+                    citations: Vec::new(),
+                    source_uri: None,
+                    source_span: None,
+                    confidence_source: ConfidenceSource::CallerProvided,
+                    confidence_signals: None,
+                    confidence_decayed_at: None,
+                    version: 1,
+                    lifecycle_state: ai_memory_core::models::LifecycleState::Open,
+                    cid: None,
+                    valid_from: None,
+                    valid_until: None,
+                };
+                let (prepared_mem, binds) = pg_store_prepare(ctx, &mem)?;
+                let written_id = self
+                    .pg_store_in_tx(
+                        &mut tx,
+                        ctx,
+                        &prepared_mem,
+                        binds,
+                        PgVersionVectorMode::LocalDerived,
+                    )
+                    .await?;
+                let committed_mem = prepared_mem.into_owned();
+                let created = prior.is_none();
+
+                // #1654 / #3174 / #9299 — populate `entity_aliases` in
+                // deterministic bytewise ascending order (deduped) so
+                // concurrent callers with opposite alias orders never form a
+                // unique-index lock cycle on `(entity_id, alias)`.
+                let stored_canonical =
+                    ai_memory_security::secret_screen::redact_for_storage(canonical_name)
+                        .unwrap_or_else(|| canonical_name.to_string());
+                let mut alias_rows: Vec<String> = std::iter::once(stored_canonical)
+                    .chain(union.iter().filter_map(|alias| {
+                        let trimmed = alias.trim();
+                        if trimmed.is_empty() || trimmed == canonical_name {
+                            return None;
+                        }
+                        Some(
+                            ai_memory_security::secret_screen::redact_for_storage(trimmed)
+                                .unwrap_or_else(|| trimmed.to_string()),
+                        )
+                    }))
+                    .collect();
+                alias_rows.sort();
+                alias_rows.dedup();
+                let pg_ra_rt = self.row_attest_runtime();
+                if pg_ra_rt.is_some() {
+                    Self::mark_tx_row_attest_armed(&mut tx).await?;
+                }
+                for stored in &alias_rows {
+                    let ins = sqlx::query(
+                        "INSERT INTO entity_aliases (entity_id, alias) VALUES ($1, $2)
+                         ON CONFLICT (entity_id, alias) DO NOTHING",
+                    )
+                    .bind(&written_id)
+                    .bind(stored)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| to_store_err("entity_register populate entity_aliases", e))?;
+                    if ins.rows_affected() > 0
+                        && let Some(ref rt) = pg_ra_rt
+                    {
+                        row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                            rt,
+                            &mut tx,
+                            row_attest_pg_helpers::TABLE_ENTITY_ALIASES,
+                            None,
+                            &[&written_id, stored],
+                        )
+                        .await?;
+                    }
+                }
+
+                let aliases_out: Vec<String> = sqlx::query_scalar(
+                    "SELECT alias FROM entity_aliases WHERE entity_id = $1 \
+                     ORDER BY created_at ASC, alias ASC",
+                )
+                .bind(&written_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("entity_register list aliases", e))?;
+                tx.commit()
+                    .await
+                    .map_err(|e| to_store_err("commit entity_register tx", e))?;
+                Ok((committed_mem, written_id, aliases_out, created))
+            }
+            .await;
+            match attempt {
+                Ok(res) => break res,
+                Err(e) => retry.consider(e).await?,
+            }
+        };
         // #3323 — meter the committed entity row as the store funnel does.
-        ai_memory_security::cost::postgres::record_write_pg(&self.pool, mem, &written_id).await;
+        ai_memory_security::cost::postgres::record_write_pg(
+            &self.pool,
+            &committed_mem,
+            &written_id,
+        )
+        .await;
 
         Ok(EntityRegistration {
             entity_id: written_id,

@@ -104,6 +104,18 @@ pub(super) fn resolve_configured_embedding_dim(
     dim.map(|d| policy::intent_for(d, chosen))
 }
 
+/// #8259 — numeric configured embedder dimension resolved through the exact
+/// same ladder [`resolve_configured_embedding_dim`] uses at daemon startup,
+/// for `ai-memory doctor`'s PostgreSQL corpus-dimension diagnostic.
+#[cfg(feature = "sal-postgres")]
+#[must_use]
+pub(crate) fn resolve_configured_embedding_dim_value(
+    app_config: &crate::config::AppConfig,
+    tier_config: &crate::config::TierConfig,
+) -> Option<u32> {
+    resolve_configured_embedding_dim(app_config, tier_config).map(|intent| intent.dim())
+}
+
 /// v0.7.0 #1548 — resolve the curator's SAL store handle from the same
 /// URL-scheme dispatch the HTTP `serve` path uses. When `store_url` is
 /// `Some`, the adapter is bound to the URL-resolved backend (SQLite *or*
