@@ -429,7 +429,7 @@ mod d1_6_987_tests {
     /// (`tests/budget_tokens.rs`) and must be re-blessed into the five
     /// `tests/snapshots/tools_list_*.json` profiles.
     const PROPERTY_ADDITIONS: &[(&str, &[&str])] = &[
-        // #2258, #3171/#9554, #10803 — bitemporal validity, v2 write attestation envelope, and recall-consumption cite batch on the write schema.
+        // #2258, #3171/#9554, #10803, #10835, #10838 — bitemporal validity, v2 write attestation envelope, recall-consumption cite batch, authority_origin, and falsifiers.
         (
             "memory_store",
             &[
@@ -440,6 +440,8 @@ mod d1_6_987_tests {
                 "write_v2",
                 "recall_id",
                 "cited_memory_ids",
+                "authority_origin",
+                "falsifiers",
             ],
         ),
         // #3011 — optional signal TTL, wiring `signals.expires_at`.
@@ -485,7 +487,11 @@ mod d1_6_987_tests {
         ("memory_skill_get", &["agent_id"]),
         ("memory_skill_promote_from_reflection", &["agent_id"]),
         ("memory_skill_register", &["agent_id"]),
-        ("memory_update", &["agent_id"]),
+        // #3171, #10835, #10838 — caller binding + authority_origin + falsifiers on update.
+        (
+            "memory_update",
+            &["agent_id", "authority_origin", "falsifiers"],
+        ),
         // #8487 - optional sender idempotency key on memory_notify.
         ("memory_notify", &["idempotency_key"]),
         // #10646 (G-07 / #3806) — optional conservation flag on memory_detect_contradiction.
