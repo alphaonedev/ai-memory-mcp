@@ -461,12 +461,12 @@ async fn webhook_dlq_and_log_carry_no_path_token_and_no_receiver_text_3684_3697_
             mk(&dns_url),
         )
     };
-    let sink = Capture::default();
     // The dispatcher delivers on its own worker threads, which a
-    // thread-local `set_default` does not reach; this is the ONE test in
-    // the binary that installs the process-global subscriber.
-    tracing::subscriber::set_global_default(capture_subscriber(&sink))
-        .expect("first and only global subscriber in this binary");
+    // thread-local `set_default` does not reach; share the binary's single
+    // routing subscriber via `capture_all_threads` so sibling tests calling
+    // `operator_log_capture::captured` in `--test-threads=1` mode never collide
+    // on `set_global_default`.
+    let sink = crate::operator_log_capture::capture_all_threads();
     {
         let conn = Connection::open(&db).expect("open");
         dispatch_event(&conn, "memory_store", "evt-3711", "ns-3711", None, &db);

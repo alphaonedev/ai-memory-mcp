@@ -157,6 +157,7 @@ ALLOWED_DYNAMIC_ENV_WRITERS = frozenset({
     ("ci.yml", "check", ('if ! python3 -I scripts/ci/pg_pool_bootstrap.py setup --cache-template '
                          '--sync-off-db "$CI_FED_DB" --run-id "$pg_pool_run_id" --slots "$pg_pool_slots" '
                          '--url-file "$url_file" --env-file "$GITHUB_ENV"; then')),
+    ("ci-enterprise-fed-sharded.yml", "enterprise-fed-shard", _SETUP_MOLD_RUN),
     ("ci-enterprise-fed-sharded.yml", "enterprise-fed-shard", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
                                                                '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
     ("ci-enterprise-fed-sharded.yml", "enterprise-fed-shard", ('run: python3 -I scripts/ci/pg19_container_tier.py start --image-ref "$PG19_IMAGE_REF" '
@@ -167,7 +168,7 @@ ALLOWED_DYNAMIC_ENV_WRITERS = frozenset({
                                                                '--slots 6 --prefix "ai_memory" --cache-template '
                                                                '--sync-off-db "$CI_FED_DB" --env-file "$GITHUB_ENV"')),
     ("ci.yml", "check", ('run: python3 -I scripts/ci/pg19_container_tier.py start --image-ref "$PG19_IMAGE_REF" '
-                         '--run-id "${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}" --shard "linux_fed" '
+                         '--run-id "${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}" --shard "linux_fed" --pool-slots 10 '
                          '--tls-dir "${GITHUB_WORKSPACE}/.ci/pg19-tls" --env-file "$GITHUB_ENV"')),
     ("ci.yml", "check", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
                          '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
