@@ -453,3 +453,164 @@ fn sqlite_lineage_rejects_tampered_suite_id_and_roundtrips_read_lineage_since_b1
     let listed2 = db::read_lineage_since(&conn, None, 100).expect("read_lineage_since suite 2");
     assert_eq!(listed2.first().map(|w| w.suite_id), Some(2));
 }
+
+#[test]
+fn capabilities_advertises_active_tls_profile_and_config_parses_tls_section_10521() {
+    let cfg: ai_memory::config::AppConfig =
+        toml::from_str("schema_version = 2\n[tls]\nprofile = \"cnsa2\"\n")
+            .expect("parse [tls] section");
+    assert_eq!(
+        cfg.tls.as_ref().and_then(|t| t.profile.as_deref()),
+        Some("cnsa2")
+    );
+    let unknown = ai_memory::config::unknown_keys::find_unknown_keys(
+        &toml::from_str("schema_version = 2\n[tls]\nprofile = \"interop\"\n").expect("toml"),
+    );
+    assert!(
+        unknown.is_empty(),
+        "[tls].profile must be accepted: {unknown:?}"
+    );
+
+    let tier = ai_memory::config::FeatureTier::Keyword.config();
+    let caps_v2 = tier.capabilities();
+    let tls_info = caps_v2
+        .tls_profile
+        .as_ref()
+        .expect("Capabilities must advertise tls_profile");
+    assert_eq!(tls_info.provider, "aws-lc-rs");
+    assert!(!tls_info.profile.is_empty());
+    assert!(!tls_info.preferred_kx_group.is_empty());
+
+    let caps_v3 = caps_v2.to_v3(
+        "summary".to_string(),
+        "desc".to_string(),
+        Vec::new(),
+        None,
+        None,
+    );
+    assert_eq!(caps_v3.tls_profile, caps_v2.tls_profile);
+}
+
+#[tokio::test]
+async fn mtls_cnsa2_config_loader_requires_sha384_pins_and_accepts_valid_sha384_10521() {
+    use ai_memory::tls::{
+        CertPin, TlsProfile, load_mtls_rustls_config_with_profile, load_rustls_config_with_profile,
+        rustls_pki_pem_iter_certs,
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+        .expect("generate test cert");
+    let cert_path = dir.path().join("server.crt");
+    let key_path = dir.path().join("server.key");
+    let cert_pem = certified.cert.pem();
+    std::fs::write(&cert_path, &cert_pem).expect("write cert");
+    std::fs::write(&key_path, certified.signing_key.serialize_pem()).expect("write key");
+
+    // Non-mTLS cnsa2 server config loads cleanly.
+    let _ = load_rustls_config_with_profile(&cert_path, &key_path, TlsProfile::Cnsa2)
+        .await
+        .expect("cnsa2 non-mTLS server config");
+
+    let cert_der = rustls_pki_pem_iter_certs(cert_pem.as_bytes()).expect("der")[0].clone();
+    let CertPin::Sha256(fp256) = CertPin::sha256_of_der(cert_der.as_ref()) else {
+        unreachable!()
+    };
+    let CertPin::Sha384(fp384) = CertPin::sha384_of_der(cert_der.as_ref()) else {
+        unreachable!()
+    };
+    let hex256: String = fp256.iter().map(|b| format!("{b:02x}")).collect();
+    let hex384: String = fp384.iter().map(|b| format!("{b:02x}")).collect();
+
+    // SHA-256-only allowlist MUST fail closed under cnsa2!
+    let sha256_allow = dir.path().join("allow-sha256.txt");
+    std::fs::write(&sha256_allow, format!("sha256:{hex256}\n")).expect("write sha256 allowlist");
+    let err = load_mtls_rustls_config_with_profile(
+        &cert_path,
+        &key_path,
+        &sha256_allow,
+        TlsProfile::Cnsa2,
+    )
+    .await
+    .expect_err("cnsa2 mTLS loader must reject sha256-only allowlist");
+    assert!(
+        format!("{err:#}").contains("requires SHA-384"),
+        "expected SHA-384 refusal, got: {err:#}"
+    );
+
+    // Same SHA-256 allowlist loads under interop.
+    let _ = load_mtls_rustls_config_with_profile(
+        &cert_path,
+        &key_path,
+        &sha256_allow,
+        TlsProfile::Interop,
+    )
+    .await
+    .expect("interop accepts sha256 allowlist");
+
+    // SHA-384 allowlist loads cleanly under cnsa2.
+    let sha384_allow = dir.path().join("allow-sha384.txt");
+    std::fs::write(&sha384_allow, format!("sha384:{hex384}\n")).expect("write sha384 allowlist");
+    let _ = load_mtls_rustls_config_with_profile(
+        &cert_path,
+        &key_path,
+        &sha384_allow,
+        TlsProfile::Cnsa2,
+    )
+    .await
+    .expect("cnsa2 accepts sha384 allowlist");
+}
+
+#[test]
+fn envelope_v3_reseal_and_crypto_erase_end_to_end_10521() {
+    use ai_memory::encryption::{
+        ENVELOPE_V3_VERSION, EnvelopeV3Binding, EnvelopeV3Error, FileKemKeyStore, KemKeyStore as _,
+        encrypt, envelope_is_crypto_erasable, envelope_v3_error, open_content, open_content_v3_in,
+        reseal_v2_to_v3,
+    };
+    use x25519_dalek::{PublicKey, StaticSecret};
+
+    let mut b = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        b.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = b.tempdir().expect("private key dir");
+    let agent = "ai:it-pqc-v3";
+    let mem_id = "mem-it-pqc-001";
+
+    let x_sk = StaticSecret::random_from_rng(rand_core::OsRng);
+    let x_pk = PublicKey::from(&x_sk);
+    let v2_bytes = encrypt("v2 secret upgraded to ML-KEM-1024", &x_pk)
+        .expect("encrypt v2")
+        .to_bytes();
+
+    // Provision ML-KEM-1024 keypair through the KemKeyStore trait and upgrade v2 -> v3.
+    let store = FileKemKeyStore::new(dir.path());
+    let mlkem_kp = store.get_or_create_keypair(agent).expect("mlkem keypair");
+    assert!(store.public_key(agent).expect("pub").is_some());
+
+    let binding = EnvelopeV3Binding::new(agent, mem_id);
+    let v3_bytes =
+        reseal_v2_to_v3(&v2_bytes, &x_sk, &mlkem_kp.public, binding).expect("reseal v2 -> v3");
+    assert_eq!(v3_bytes[0], ENVELOPE_V3_VERSION);
+    assert!(envelope_is_crypto_erasable(&v3_bytes));
+
+    let plain = open_content_v3_in(&v3_bytes, agent, mem_id, dir.path()).expect("open v3");
+    assert_eq!(plain, "v2 secret upgraded to ML-KEM-1024");
+
+    // Unbound `open_content` fails closed with BindingRequired.
+    let unbound_err = open_content(&v3_bytes, agent).expect_err("unbound open must refuse 0x06");
+    assert_eq!(
+        envelope_v3_error(&unbound_err),
+        Some(&EnvelopeV3Error::BindingRequired)
+    );
+    // Wrong memory_id AAD fails closed with AuthenticationFailed.
+    let aad_err = open_content_v3_in(&v3_bytes, agent, "mem-wrong", dir.path())
+        .expect_err("wrong memory_id must fail closed");
+    assert_eq!(
+        envelope_v3_error(&aad_err),
+        Some(&EnvelopeV3Error::AuthenticationFailed)
+    );
+}

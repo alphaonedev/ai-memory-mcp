@@ -493,7 +493,7 @@ async fn issue_3646_postgres_routes_and_seeded_non_disclosure() {
 
 #[tokio::test]
 async fn issue_3646_real_mtls_monitor_cannot_write() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
     let dir = tempfile::tempdir().unwrap();
     let app = sqlite_app_state(&dir.path().join("test.db"));
     let (router, _) = router(app, true, false);

@@ -188,7 +188,8 @@ pub(super) fn host_from_address(address: &str) -> String {
 /// critically — NO cert-verification-skip escape hatch.
 pub(super) fn build_tls_client_config(ca_file: &Path) -> Result<rustls::ClientConfig> {
     // rustls 0.23 needs an explicit CryptoProvider; install via the central
-    // PQC-agile provider helper (#10521, PQC-P1-3).
+    // unified aws-lc-rs provider factory and enforce the active TLS profile (#10521).
+    let profile = crate::tls::resolve_tls_profile()?;
     crate::tls::install_default_tls_crypto_provider();
     let ca_pem = std::fs::read(ca_file)
         .with_context(|| format!("reading syslog TLS CA file {}", ca_file.display()))?;
@@ -205,7 +206,15 @@ pub(super) fn build_tls_client_config(ca_file: &Path) -> Result<rustls::ClientCo
             .add(der)
             .context("adding syslog TLS CA cert to the root store")?;
     }
-    Ok(rustls::ClientConfig::builder()
+    let provider = Arc::new(crate::tls::tls_crypto_provider_for_profile(profile));
+    Ok(rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(profile.protocol_versions())
+        .with_context(|| {
+            format!(
+                "configuring syslog TLS protocol versions for profile `{}`",
+                profile.as_str()
+            )
+        })?
         .with_root_certificates(roots)
         .with_no_client_auth())
 }

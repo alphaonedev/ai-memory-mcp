@@ -285,41 +285,32 @@ impl FederationConfig {
             )?;
             client_builder = client_builder.use_preconfigured_tls(pinning_config);
         } else {
-            client_builder = client_builder.use_rustls_tls();
-            // --quorum-ca-cert: trust a caller-supplied root CA for outbound
-            // federation POSTs. Required whenever peers present a cert NOT
-            // rooted in webpki-roots (Mozilla CA bundle) — e.g. a self-
-            // signed / ephemeral CA generated for an isolated test fleet.
-            // Without this, reqwest's rustls-tls feature (webpki-roots
-            // only) rejects the peer cert and every quorum write times
-            // out as quorum_not_met. See alphaonedev/ai-memory-mcp#333.
-            if let Some(ca_path) = ca_cert_path {
+            // #10521 Phase 1 — enforce the resolved TLS profile (`interop` /
+            // `cnsa2` / `classical`) on the CA-validated outbound federation leg
+            // via the unified `aws-lc-rs` provider factory (zero silent downgrade).
+            let tls_profile = crate::tls::resolve_tls_profile()?;
+            let ca_pem_bytes = if let Some(ca_path) = ca_cert_path {
                 let ca_pem = std::fs::read(ca_path)
                     .map_err(|e| anyhow::anyhow!("read --quorum-ca-cert: {e}"))?;
-                // #10777 — eagerly parse and validate PEM + X.509 DER (rejecting
-                // missing markers, corrupt base64, non-CERTIFICATE blocks, invalid
-                // DER, and trailing bytes) before reqwest's deferred rustls
-                // loader sees the bytes.
-                let ca = crate::tls::parse_validated_ca_certificate(&ca_pem).map_err(|e| {
+                // #10777 — eagerly parse and validate PEM + X.509 DER before
+                // constructing the rustls RootCertStore.
+                let _ = crate::tls::parse_validated_ca_certificate(&ca_pem).map_err(|e| {
                     anyhow::anyhow!(
                         "parse --quorum-ca-cert: input at {}: {e}",
                         ca_path.display()
                     )
                 })?;
-                client_builder = client_builder.add_root_certificate(ca);
-            }
-            if let (Some(cert), Some(key)) = (client_cert_path, client_key_path) {
-                let cert_pem =
-                    std::fs::read(cert).map_err(|e| anyhow::anyhow!("read --client-cert: {e}"))?;
-                let key_pem =
-                    std::fs::read(key).map_err(|e| anyhow::anyhow!("read --client-key: {e}"))?;
-                let mut pem = cert_pem;
-                pem.extend_from_slice(b"\n");
-                pem.extend_from_slice(&key_pem);
-                let identity = reqwest::Identity::from_pem(&pem)
-                    .map_err(|e| anyhow::anyhow!("build mTLS identity: {e}"))?;
-                client_builder = client_builder.identity(identity);
-            }
+                Some(ca_pem)
+            } else {
+                None
+            };
+            let client_config = crate::tls::build_rustls_ca_client_config_with_profile(
+                tls_profile,
+                ca_pem_bytes.as_deref(),
+                client_cert_path,
+                client_key_path,
+            )?;
+            client_builder = client_builder.use_preconfigured_tls(client_config);
         }
         let client = client_builder
             .build()

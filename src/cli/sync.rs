@@ -246,20 +246,24 @@ pub async fn build_sync_client(args: &SyncDaemonArgs) -> Result<reqwest::Client>
         }
         tls::SyncTlsMode::CaValidated => {
             // Secure default — CA-validate the peer (bundled webpki roots +
-            // optional --ca-cert). Mirrors federation/peer.rs's quorum client.
-            let mut b = builder.use_rustls_tls();
-            if let Some(ca_path) = &args.ca_cert {
+            // optional --ca-cert) enforcing the active TLS profile (#10521).
+            let tls_profile = tls::resolve_tls_profile()?;
+            let ca_pem_bytes = if let Some(ca_path) = &args.ca_cert {
                 let ca_pem = tokio::fs::read(ca_path)
                     .await
                     .map_err(|e| anyhow::anyhow!("read --ca-cert: {e}"))?;
-                b = b.add_root_certificate(parse_ca_certificate(&ca_pem, ca_path)?);
-            }
-            if let Some(id) =
-                sync_client_identity(args.client_cert.as_deref(), args.client_key.as_deref())?
-            {
-                b = b.identity(id);
-            }
-            b
+                let _ = parse_ca_certificate(&ca_pem, ca_path)?;
+                Some(ca_pem)
+            } else {
+                None
+            };
+            let client_config = tls::build_rustls_ca_client_config_with_profile(
+                tls_profile,
+                ca_pem_bytes.as_deref(),
+                args.client_cert.as_deref(),
+                args.client_key.as_deref(),
+            )?;
+            builder.use_preconfigured_tls(client_config)
         }
     };
     Ok(builder.build()?)

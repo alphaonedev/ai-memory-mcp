@@ -254,7 +254,7 @@ footer a{color:var(--ink-mid)}
             <td><code>[encryption].at_rest = true</code> OR <code>AI_MEMORY_ENCRYPT_AT_REST=1</code></td>
             <td>Seals <code>memories.encrypted_envelope</code> on SQLite &amp; PostgreSQL (default build)</td>
             <td>X25519 ECDH + HKDF-SHA256 + ChaCha20-Poly1305 AEAD with AAD header binding</td>
-            <td>Off-node recovery escrow (<code>keys init --recovery-key-out</code> &amp; <code>keys recover --recovery-key</code>); per-record crypto-erase on <code>0x03</code> and <code>0x05</code> envelopes.</td>
+            <td>Off-node recovery escrow (<code>keys init --recovery-key-out</code> &amp; <code>keys recover --recovery-key</code>); per-record crypto-erase on <code>0x03</code>, <code>0x05</code>, and <code>0x06</code> envelopes.</td>
           </tr>
           <tr>
             <td><code>Whole-DB SQLCipher</code></td>
@@ -276,6 +276,7 @@ footer a{color:var(--ink-mid)}
           <tr><td><code>0x03</code></td><td><code>RECORD_ENVELOPE_VERSION</code></td><td>Per-record random 32B DEK wrapped under <code>&lt;agent_id&gt;.x25519.priv</code> KEK: <code>[0x03][wrapped_dek_len u16][wrapped_dek][inner_nonce 12B][ct + 16B tag]</code> (inner AAD = <code>[0x03]</code>).</td><td><strong>Yes</strong> (<code>CRYPTO_ERASABLE_ENVELOPE_VERSIONS</code>). Destroying wrapped DEK rewrites column to <code>[0x04]</code>; unrecoverable even with master KEK.</td></tr>
           <tr><td><code>0x04</code></td><td><code>ERASED_ENVELOPE_VERSION</code></td><td>Single-byte tombstone <code>[0x04]</code> written by cryptographic erasure.</td><td>Already erased. Reads fail closed with explicit <code>crypto-erased</code> error (distinct from NULL plaintext).</td></tr>
           <tr><td><code>0x05</code></td><td><code>SCOPE_ENVELOPE_VERSION</code></td><td>Per-namespace E2E scope envelope bound to <code>RecordBinding</code> (memory id + namespace); opened via <code>open_content_bound</code> / <code>scope::open_content_scoped</code>. Unbound reads fail closed (<code>BindingRequired</code>).</td><td><strong>Yes</strong> (<code>CRYPTO_ERASABLE_ENVELOPE_VERSIONS</code>). Destroying wrapped key rewrites column to <code>[0x04]</code>.</td></tr>
+          <tr><td><code>0x06</code></td><td><code>ENVELOPE_V3_VERSION</code></td><td>Post-quantum Envelope v3 (<code>#10521</code> Phase 2): per-record AES-256-GCM DEK wrapped under per-agent ML-KEM-1024 + HKDF-SHA-384 with <code>(version=3, suite_id, agent_id, memory_id)</code> AAD binding; opened via <code>open_content_bound</code> / <code>open_content_v3</code>.</td><td><strong>Yes</strong> (<code>CRYPTO_ERASABLE_ENVELOPE_VERSIONS</code>). Destroying wrapped DEK rewrites column to <code>[0x04]</code>.</td></tr>
         </tbody>
       </table>
     </div>

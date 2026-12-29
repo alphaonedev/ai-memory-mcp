@@ -304,27 +304,19 @@ fn signed_events_row_signature_rejects_unsupported_suite_id_pqc_p1_3() {
 fn tls_crypto_provider_feature_switch_pqc_p1_3() {
     let provider = tls_crypto_provider();
     assert!(!provider.kx_groups.is_empty());
-    #[cfg(feature = "pqc-tls")]
-    {
-        assert_eq!(
-            active_tls_crypto_backend(),
-            TlsCryptoBackend::AwsLcRsHybridPq
-        );
-        assert!(
-            tls_hybrid_pq_kx_enabled(),
-            "pqc-tls feature must advertise X25519MLKEM768"
-        );
-        assert_eq!(
-            provider.kx_groups[0].name(),
-            rustls::NamedGroup::X25519MLKEM768,
-            "prefer-post-quantum must place X25519MLKEM768 first in kx_groups"
-        );
-    }
-    #[cfg(not(feature = "pqc-tls"))]
-    {
-        assert_eq!(active_tls_crypto_backend(), TlsCryptoBackend::Ring);
-        assert!(!tls_hybrid_pq_kx_enabled());
-    }
+    assert_eq!(
+        active_tls_crypto_backend(),
+        TlsCryptoBackend::AwsLcRsHybridPq
+    );
+    assert!(
+        tls_hybrid_pq_kx_enabled(),
+        "unified aws-lc-rs interop provider must advertise X25519MLKEM768"
+    );
+    assert_eq!(
+        provider.kx_groups[0].name(),
+        rustls::NamedGroup::X25519MLKEM768,
+        "interop profile must place X25519MLKEM768 first in kx_groups"
+    );
 }
 
 #[test]

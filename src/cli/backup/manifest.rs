@@ -78,6 +78,10 @@ pub(super) struct SignedPayload {
     pub schema_version: i64,
     /// Live `memories` row count at capture time.
     pub memory_count: i64,
+    /// `#10521` Phase 2 — lowercase hex SHA-384 of the snapshot bytes (CNSA 2.0).
+    /// Omitted when `None` so pre-v1.1.0 signed payloads retain byte-exact encoding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha384: Option<String>,
 }
 
 /// Diagnostic fingerprint of a public key: `sha256:<16 hex>`. Never used for

@@ -177,7 +177,7 @@ impl TestTls {
         // Under feature graphs where BOTH `ring` and `aws-lc-rs` are present
         // rustls cannot auto-select a CryptoProvider — pin ring, as the
         // production serve() path does. Idempotent.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        ai_memory::tls::install_default_tls_crypto_provider();
         let tls_config = ai_memory::tls::load_rustls_config(&self.cert_path, &self.key_path)
             .await
             .expect("rustls config from the minted leaf");

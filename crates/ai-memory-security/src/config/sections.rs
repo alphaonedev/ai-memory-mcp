@@ -3,6 +3,24 @@
 
 use serde::{Deserialize, Serialize};
 
+/// `#10521` Phase 1 — `[tls]` top-level block selecting the TLS cryptographic
+/// profile (`interop`, `cnsa2`, or `classical`). Env override:
+/// `AI_MEMORY_TLS_PROFILE`.
+///
+/// Wire format:
+/// ```toml
+/// [tls]
+/// profile = "interop" # interop | cnsa2 | classical
+/// ```
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct TlsSection {
+    /// Named TLS security profile: `"interop"` (default, `X25519MLKEM768`
+    /// offered first), `"cnsa2"` (strict TLS 1.3 + `MLKEM1024` +
+    /// `TLS_AES_256_GCM_SHA384` only, fail-closed), or `"classical"`.
+    #[serde(default)]
+    pub profile: Option<String>,
+}
+
 /// Wave-2 B3 — `[encryption]` top-level block. App-level ChaCha20-Poly1305
 /// content encryption opt-in (NOT SQLCipher whole-DB). Either this flag
 /// or `AI_MEMORY_ENCRYPT_AT_REST=1` engages

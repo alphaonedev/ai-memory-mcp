@@ -148,6 +148,7 @@ fn signed_payload_encoding_is_pinned_3199() {
         backend: BACKEND_SQLITE.to_owned(),
         schema_version: 98,
         memory_count: 3,
+        sha384: None,
     };
     let expected = format!(
         "{{\"dst\":\"ai-memory/backup-manifest/v1\",\"v\":1,\"snapshot\":\"{JANUARY}.db\",\
@@ -161,6 +162,7 @@ fn signed_payload_encoding_is_pinned_3199() {
     let mut m = BackupManifest {
         snapshot: payload.snapshot.clone(),
         sha256: payload.sha256.clone(),
+        sha384: None,
         bytes: payload.bytes,
         source_db: payload.source_db.clone(),
         version: payload.version.clone(),
@@ -861,4 +863,50 @@ fn backup_signing_posture_row_3199() {
         pass && actual.contains("no usable local signing key"),
         "{actual}"
     );
+}
+
+/// `#10521` Phase 2 — signed backups emit and sign a 96-hex SHA-384 digest
+/// alongside SHA-256, `restore` fails closed on a mismatched SHA-384 digest,
+/// and legacy SHA-256-only manifests (no `sha384` field) remain restorable.
+#[test]
+fn signed_backup_emits_and_verifies_sha384_and_preserves_legacy_sha256_compat_10521() {
+    let outer_env =
+        crate::enterprise_federation_posture::hardened_env_fixture_tests::EnvLockGuard::acquire();
+    let _g = lock(&outer_env);
+    let mut env = TestEnv::fresh();
+    let (db, snapshot, manifest_path) = fixture(&mut env, "sha384-10521");
+
+    let m = read_manifest(&manifest_path);
+    let sha384 = m
+        .sha384
+        .as_deref()
+        .expect("fresh backup manifest must carry a sha384 digest");
+    assert_eq!(sha384.len(), 96, "SHA-384 hex must be 96 chars");
+    assert!(sha384.chars().all(|c| c.is_ascii_hexdigit()));
+
+    // 1. Fresh signed backup with SHA-384 restores cleanly.
+    let policy = test_restore_policy(true);
+    restore(&mut env, &db, &args_for(snapshot.clone()), policy)
+        .expect("signed backup with valid sha384 must restore");
+    assert_eq!(rows(&db), 1);
+
+    // 2. Corrupting the signed sha384 (re-signed by operator key) fails closed.
+    resign_manifest(&manifest_path, |p| {
+        p.sha384 = Some("0".repeat(96));
+    });
+    let err = restore(&mut env, &db, &args_for(snapshot.clone()), policy)
+        .expect_err("mismatched sha384 must fail closed");
+    assert!(
+        format!("{err:#}").contains("sha384 mismatch"),
+        "expected sha384 mismatch refusal, got: {err:#}"
+    );
+
+    // 3. Legacy SHA-256-only manifest (`sha384: None`) still restores cleanly.
+    resign_manifest(&manifest_path, |p| {
+        p.sha384 = None;
+    });
+    let legacy_target = db.parent().unwrap().join("legacy-sha256-restore.db");
+    restore(&mut env, &legacy_target, &args_for(snapshot), policy)
+        .expect("legacy sha256-only signed manifest must remain restorable");
+    assert_eq!(rows(&legacy_target), 1);
 }

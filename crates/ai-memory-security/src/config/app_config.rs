@@ -17,7 +17,7 @@ use super::resolved_storage_limits::SecurityConfig;
 use super::runtime_modes::PermissionsMode;
 use super::sections::{
     AdminConfig, CuratorSection, EmbeddingsSection, EncryptionSection, GovernanceConfig,
-    LimitsSection, LlmSection, RerankerSection, StorageSection,
+    LimitsSection, LlmSection, RerankerSection, StorageSection, TlsSection,
 };
 use super::shape::DeploymentSection;
 use super::ttl_scoring::{RecallScoringConfig, TranscriptsConfig, TtlConfig};
@@ -447,6 +447,10 @@ pub struct AppConfig {
     /// and non-operator write caps (confidence/priority/tier).
     #[serde(default)]
     pub corroboration: Option<crate::models::config_section_types::CorroborationConfig>,
+    /// `#10521` Phase 1 — `[tls]` cryptographic profile (`interop` | `cnsa2` |
+    /// `classical`). Overridden by `AI_MEMORY_TLS_PROFILE`.
+    #[serde(default)]
+    pub tls: Option<TlsSection>,
 }
 
 // #1454 (SEC, LOW) — manual `Debug` so the `api_key` secret renders as
@@ -529,6 +533,7 @@ impl std::fmt::Debug for AppConfig {
                 crate::models::config_section_types::CORROBORATION_METADATA_KEY,
                 &self.corroboration,
             )
+            .field("tls", &self.tls)
             .finish()
     }
 }

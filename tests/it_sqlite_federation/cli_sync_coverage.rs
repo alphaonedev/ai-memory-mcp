@@ -731,7 +731,7 @@ async fn run_daemon_clamps_interval_and_batch_size() {
         ca_cert: None,
     };
     // Ensure rustls provider doesn't double-install across other tests.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
     let fut = run_daemon(&db, args, Some("alice"));
     let res = tokio::time::timeout(std::time::Duration::from_millis(900), fut).await;
     // We expect a timeout (Err) — the daemon would loop forever otherwise.
@@ -757,7 +757,7 @@ async fn run_daemon_mtls_client_path_runs_through_tls_builder() {
         insecure_skip_server_verify: false,
         ca_cert: None,
     };
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
     let fut = run_daemon(&db, args, Some("alice"));
     let res = tokio::time::timeout(std::time::Duration::from_millis(900), fut).await;
     // Either timeout (daemon entered loop) or quick-error (peer unreachable).
@@ -789,7 +789,7 @@ async fn run_daemon_mtls_with_insecure_skip_is_refused_by_default_2448() {
         insecure_skip_server_verify: true,
         ca_cert: None,
     };
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
     let err = run_daemon(&db, args, Some("alice"))
         .await
         .expect_err("insecure-skip must be refused while server verification is required");
@@ -843,7 +843,7 @@ async fn run_daemon_mtls_with_missing_cert_file_errors() {
         insecure_skip_server_verify: false,
         ca_cert: None,
     };
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
     let res = run_daemon(&db, args, Some("alice")).await;
     assert!(res.is_err(), "missing cert file should error");
 }
@@ -867,7 +867,7 @@ async fn run_daemon_ca_cert_valid_runs_1794() {
         insecure_skip_server_verify: false,
         ca_cert: Some(ca),
     };
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
     let fut = run_daemon(&db, args, Some("alice"));
     let res = tokio::time::timeout(std::time::Duration::from_millis(900), fut).await;
     let _ = res;
@@ -891,7 +891,7 @@ async fn run_daemon_ca_cert_malformed_errors_1794() {
         insecure_skip_server_verify: false,
         ca_cert: Some(not_pem),
     };
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
     let res = run_daemon(&db, args, Some("alice")).await;
     assert!(
         res.is_err(),
@@ -920,7 +920,7 @@ async fn run_daemon_no_mtls_uses_default_client() {
         insecure_skip_server_verify: false,
         ca_cert: None,
     };
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
     let fut = run_daemon(&db, args, Some("alice"));
     let res = tokio::time::timeout(std::time::Duration::from_millis(900), fut).await;
     let _ = res;

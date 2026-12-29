@@ -504,6 +504,7 @@ pub(super) fn plant_snapshot(env: &mut TestEnv, dir: &Path, id: &str, rows: usiz
         backend: BACKEND_SQLITE.to_owned(),
         schema_version: taken.schema_version.expect("backup records the schema"),
         memory_count: taken.memory_count.expect("backup records the count"),
+        sha384: taken.sha384.clone(),
     };
     let mut m = BackupManifest {
         snapshot: name,

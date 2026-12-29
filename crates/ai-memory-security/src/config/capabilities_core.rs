@@ -72,6 +72,7 @@ impl TierConfig {
             schema_version: "2".to_string(),
             federation_security: None,
             deployment_shape: None,
+            tls_profile: Some(CapabilityTlsProfile::current()),
             tier: self.tier.as_str().to_string(),
             version: crate::PKG_VERSION.to_string(),
             features: CapabilityFeatures {
@@ -220,6 +221,41 @@ impl TierConfig {
 ///   implementation exists: `permissions.rule_summary`,
 ///   `hooks.by_event`, `approval.subscribers`,
 ///   `approval.default_timeout_seconds`.
+/// `#10521` Phase 1 — live TLS cryptographic profile telemetry advertised via
+/// capabilities bootstrap (`memory_capabilities` / `/capabilities`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CapabilityTlsProfile {
+    /// Active profile name (`"interop"`, `"cnsa2"`, or `"classical"`).
+    pub profile: String,
+    /// Underlying rustls crypto provider (`"aws-lc-rs"`).
+    pub provider: String,
+    /// True when post-quantum key exchange (`X25519MLKEM768` or `MLKEM1024`)
+    /// is offered on TLS 1.3 connections.
+    pub pq_kx_enabled: bool,
+    /// First-preference key-exchange group (`"X25519MLKEM768"`, `"MLKEM1024"`,
+    /// or `"X25519"`).
+    pub preferred_kx_group: String,
+    /// True only for `"cnsa2"` (TLS 1.3 + `MLKEM1024` + `TLS_AES_256_GCM_SHA384`
+    /// transport only; X.509 certificate verification remains classical pending
+    /// upstream rustls ML-DSA cert support).
+    pub cnsa2_transport_only: bool,
+}
+
+impl CapabilityTlsProfile {
+    /// Snapshot the currently active TLS profile from [`crate::tls::active_tls_profile`].
+    #[must_use]
+    pub fn current() -> Self {
+        let profile = crate::tls::active_tls_profile();
+        Self {
+            profile: profile.as_str().to_string(),
+            provider: "aws-lc-rs".to_string(),
+            pq_kx_enabled: profile.pq_kx_enabled(),
+            preferred_kx_group: profile.preferred_kx_group_name().to_string(),
+            cnsa2_transport_only: profile.is_cnsa2(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Capabilities {
     /// #3582: daemon's own boot evaluation, shared by SQLite/PostgreSQL and
@@ -231,6 +267,9 @@ pub struct Capabilities {
     /// process has not evaluated its shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deployment_shape: Option<crate::config::shape::detector::ShapeAssessment>,
+    /// #10521 Phase 1: active TLS cryptographic profile telemetry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_profile: Option<CapabilityTlsProfile>,
     /// Schema-version discriminator. Always `"2"` since v0.6.3.
     pub schema_version: String,
     pub tier: String,

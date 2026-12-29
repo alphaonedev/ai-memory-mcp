@@ -814,7 +814,7 @@ async fn r2_blocker1_sighup_mtls_reload_preserves_client_cert_enforcement() {
     use std::collections::{HashMap, HashSet};
     use std::io::Write as _;
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
     let dir = scratch_dir("w3d_r2_mtls_reload");
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tls");
     let cert_path = fixtures.join("valid_cert.pem");

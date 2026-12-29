@@ -241,6 +241,7 @@ pub(super) fn read_and_verify_manifest(
             Ok((
                 ManifestFacts {
                     sha256: payload.sha256,
+                    sha384: payload.sha384,
                     backend: Some(payload.backend),
                     schema_version: Some(payload.schema_version),
                 },
@@ -272,6 +273,7 @@ pub(super) fn read_and_verify_manifest(
             Ok((
                 ManifestFacts {
                     sha256: plain.sha256,
+                    sha384: plain.sha384,
                     backend: plain.backend,
                     schema_version: plain.schema_version,
                 },

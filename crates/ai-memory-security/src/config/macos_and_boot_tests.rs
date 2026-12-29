@@ -732,6 +732,7 @@ fn schema_derived_accepted_keys_cover_every_appconfig_field() {
         encryption: Some(EncryptionSection::default()),
         deployment: Some(DeploymentSection::default()),
         corroboration: Some(crate::models::config_section_types::CorroborationConfig::default()),
+        tls: Some(TlsSection::default()),
     };
 
     let serialised = toml::to_string(&cfg).expect("serialise AppConfig to TOML");

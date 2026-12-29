@@ -288,6 +288,44 @@ pub(super) fn section_transit_encryption_3705(
             .map_or_else(|_| "<key_dir>".to_string(), |d| d.display().to_string()),
         crate::tls_bootstrap::TLS_SUBDIR
     );
+    let tls_profile_fact = match std::env::var_os(crate::tls::TLS_PROFILE_ENV) {
+        Some(raw_os) => match raw_os
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("non-UTF-8 value"))
+            .and_then(crate::tls::TlsProfile::parse)
+        {
+            Ok(p) => format!(
+                "{} (provider=aws-lc-rs, preferred_kx={}, source=env)",
+                p.as_str(),
+                p.preferred_kx_group_name()
+            ),
+            Err(e) => {
+                refuses.push(format!("invalid {} ({e})", crate::tls::TLS_PROFILE_ENV));
+                format!("INVALID — REFUSES at next boot ({e})")
+            }
+        },
+        None => match app_config.tls.as_ref().and_then(|t| t.profile.as_deref()) {
+            Some(raw) => match crate::tls::TlsProfile::parse(raw) {
+                Ok(p) => format!(
+                    "{} (provider=aws-lc-rs, preferred_kx={}, source=config)",
+                    p.as_str(),
+                    p.preferred_kx_group_name()
+                ),
+                Err(e) => {
+                    refuses.push(format!("invalid [tls].profile ({e})"));
+                    format!("INVALID — REFUSES at next boot ({e})")
+                }
+            },
+            None => {
+                let p = crate::tls::TlsProfile::default();
+                format!(
+                    "{} (provider=aws-lc-rs, preferred_kx={}, source=default)",
+                    p.as_str(),
+                    p.preferred_kx_group_name()
+                )
+            }
+        },
+    };
     let verdict = if refuses.is_empty() {
         "boots with in-process TLS only (a plaintext listener is refused)".to_string()
     } else {
@@ -309,6 +347,7 @@ pub(super) fn section_transit_encryption_3705(
     let mut facts = vec![
         ("mandate".into(), MANDATE.to_string()),
         ("listener_tls".into(), listener_tls),
+        ("tls_profile".into(), tls_profile_fact),
         ("local_tls_material".into(), local_tls_material),
         ("require_tls_token".into(), token),
         ("downgrade_paths_armed".into(), downgrade_paths),
