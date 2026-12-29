@@ -362,7 +362,6 @@ def cmd_start(args: argparse.Namespace) -> int:
         "-c work_mem=16MB "
         "-c checkpoint_timeout=30min "
         "-c max_wal_size=2GB "
-        "-c synchronous_commit=off "
         "-c fsync=off "
         "-c full_page_writes=off" % port
     )
