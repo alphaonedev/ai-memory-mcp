@@ -64,7 +64,7 @@ test-threads = "num-cpus"
 # (pinned by scripts/ci/tests/test_nextest_config_7259.py).
 [test-groups]
 pg-lib-serial = { max-threads = 1 }
-pg-pool = { max-threads = 6 }
+pg-pool = { max-threads = 10 }
 pg-pool-macos = { max-threads = 6 }
 g11-detector = { max-threads = 1 }
 
@@ -129,7 +129,7 @@ fail-fast = false
 slow-timeout = { period = "120s", terminate-after = 3 }
 status-level = "pass"
 final-status-level = "flaky"
-test-threads = 6
+test-threads = 10
 
 [[profile.ci-pg-pool.overrides]]
 filter = 'binary(it_pg_pool_core) | binary(it_pg_pool_federation) | binary(it_pg_pool_governance) | binary(it_pg_pool_kg_engine) | binary(it_pg_pool_parity) | binary(it_pg_pool_protocol)'

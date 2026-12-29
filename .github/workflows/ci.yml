@@ -2063,7 +2063,7 @@ jobs:
         if: needs.classify.outputs.cargo_skip != 'true' && matrix.node == 'linux-fed' && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier) && vars.CI_PG19_IMAGE_REF != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           PG19_IMAGE_REF: ${{ vars.CI_PG19_IMAGE_REF }}
-        run: python3 -I scripts/ci/pg19_container_tier.py start --image-ref "$PG19_IMAGE_REF" --run-id "${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}" --shard "linux_fed" --tls-dir "${GITHUB_WORKSPACE}/.ci/pg19-tls" --env-file "$GITHUB_ENV"
+        run: python3 -I scripts/ci/pg19_container_tier.py start --image-ref "$PG19_IMAGE_REF" --run-id "${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}" --shard "linux_fed" --pool-slots 10 --tls-dir "${GITHUB_WORKSPACE}/.ci/pg19-tls" --env-file "$GITHUB_ENV"
 
       - name: Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)
         # #9852 - its own bound, so a hung database call names this step, not the job limit.
@@ -3001,22 +3001,30 @@ jobs:
                     res_itargs+=("$bin_flag" "$bin_name")
                   fi
                 done
+                local pid_pool="" rc_pool=0
                 if [ "$pool_count" -gt 0 ]; then
                   local pool_profile="ci-pg-pool"
                   if [ "${CI_NODE:-}" = "macos-fed" ]; then
                     pool_profile="ci-pg-pool-macos"
                   fi
                   echo "[#10749 PgTestPool] running ${pool_count} poolable PG binaries across ${AI_MEMORY_PG_POOL_SLOTS:-6} slots (node=${CI_NODE:-unknown}, profile=${pool_profile})"
-                  WATCHDOG_SECS="$remaining" run_pg_pool_tests "$pool_profile" $FEAT "${pool_itargs[@]}" || rc=$?
+                  ( WATCHDOG_SECS="$remaining" run_pg_pool_tests "$pool_profile" $FEAT "${pool_itargs[@]}" ) > "$sd/serial_pool.log" 2>&1 &
+                  pid_pool=$!
                 fi
                 if [ "${#res_itargs[@]}" -gt 0 ]; then
                   remaining=$(shard_left "$t0")
                   if [ "$remaining" -lt 60 ]; then
                     echo "[#6344 shard] ${name}: ${SHARD_BUDGET}s shard budget exhausted before the residual binaries run"
                     echo "::error::[#6344 shard] shard budget exhausted before the residual binaries run"
+                    if [ -n "$pid_pool" ]; then kill "$pid_pool" 2>/dev/null || true; wait "$pid_pool" 2>/dev/null || true; fi
                     return 124
                   fi
                   AI_MEMORY_PG_POOL_PREFIX="" WATCHDOG_SECS="$remaining" run_tests "[${name}] residual binaries" $FEAT "${res_itargs[@]}" -- --test-threads="$threads" || rc=$?
+                fi
+                if [ -n "$pid_pool" ]; then
+                  wait "$pid_pool" || rc_pool=$?
+                  cat "$sd/serial_pool.log" || true
+                  if [ "$rc_pool" -ne 0 ] && [ "$rc" -eq 0 ]; then rc="$rc_pool"; fi
                 fi
               else
                 WATCHDOG_SECS="$remaining" run_tests "[${name}] test binaries" $FEAT "${itargs[@]}" -- --test-threads="$threads" || rc=$?
