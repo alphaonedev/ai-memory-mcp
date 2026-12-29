@@ -318,6 +318,13 @@ def cmd_start(args: argparse.Namespace) -> int:
         wa.out(wa.annotation("error", "invalid --shard format"), flush=True)
         return EXIT_USAGE
 
+    if args.pool_slots < 0 or args.pool_slots > 64:
+        wa.out(wa.annotation("error", "--pool-slots must be between 0 and 64"), flush=True)
+        return EXIT_USAGE
+    if args.pool_slots > 0 and not args.env_file:
+        wa.out(wa.annotation("error", "--pool-slots requires --env-file so PgTestPool vars reach later steps"), flush=True)
+        return EXIT_USAGE
+
     tls_dir = Path(args.tls_dir)
     tls_err = validate_tls_dir(tls_dir)
     if tls_err is not None:
@@ -350,9 +357,11 @@ def cmd_start(args: argparse.Namespace) -> int:
         "-c listen_addresses=127.0.0.1 "
         "-c port=%s "
         "-c shared_preload_libraries=age "
-        "-c max_connections=200 "
-        "-c synchronous_commit=off "
-        "-c fsync=off "
+        "-c max_connections=300 "
+        "-c shared_buffers=512MB "
+        "-c work_mem=16MB "
+        "-c checkpoint_timeout=30min "
+        "-c max_wal_size=2GB "
         "-c full_page_writes=off" % port
     )
     run_res = _run(
@@ -453,6 +462,42 @@ def cmd_start(args: argparse.Namespace) -> int:
         ]
         with open(args.env_file, "a", encoding="utf-8") as handle:
             handle.write("\n".join(lines) + "\n")
+
+    if args.pool_slots > 0:
+        bootstrap_script = Path(os.path.realpath(__file__)).parent / "pg_pool_bootstrap.py"
+        if not bootstrap_script.is_file():
+            _run(["docker", "rm", "-f", container], timeout=30)
+            wa.out(wa.annotation("error", "pg_pool_bootstrap.py missing next to pg19_container_tier.py"), flush=True)
+            return EXIT_FAIL
+        pool_run_id = re.sub(
+            r"[^a-z0-9_]+", "_", ("%s_%s" % (args.run_id, args.shard)).lower()
+        ).strip("_")[:24] or "pg19"
+        boot_cmd: List[str] = [
+            sys.executable, "-I", str(bootstrap_script),
+            "setup",
+            "--cache-template",
+            "--sync-off-db", db_name,
+            "--run-id", pool_run_id,
+            "--slots", str(args.pool_slots),
+            "--env-file", args.env_file,
+        ]
+        if args.pool_prefix:
+            boot_cmd.extend(["--prefix", args.pool_prefix])
+        boot_env = dict(os.environ)
+        boot_env["AI_MEMORY_TEST_POSTGRES_URL"] = dsn
+        boot_env["AI_MEMORY_TEST_AGE_URL"] = dsn
+        boot_res = _run(boot_cmd, env=boot_env, timeout=300)
+        if boot_res.returncode != 0:
+            _run(["docker", "rm", "-f", container], timeout=30)
+            err_detail = (boot_res.stderr or boot_res.stdout or "").replace(password, "<redacted>").strip()[:240]
+            wa.out(
+                wa.annotation("error", "PgTestPool bootstrap inside GHCR PG19 container failed (exit %d): %s" % (boot_res.returncode, err_detail)),
+                flush=True,
+            )
+            return EXIT_FAIL
+        for line in (boot_res.stdout or "").splitlines():
+            if line.strip():
+                wa.out(line.replace(password, "<redacted>"), flush=True)
 
     wa.out(
         wa.annotation(
@@ -614,6 +659,8 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     p_start.add_argument("--shard", default="0")
     p_start.add_argument("--tls-dir", required=True)
     p_start.add_argument("--env-file", default=None)
+    p_start.add_argument("--pool-slots", type=int, default=0, help="Bootstrap N PgTestPool slots inside container (0 = disabled)")
+    p_start.add_argument("--pool-prefix", default="", help="Optional PgTestPool database prefix")
 
     p_stop = sub.add_parser("stop", help="Stop and remove ephemeral GHCR PG19 container")
     p_stop.add_argument("--container", required=True)
