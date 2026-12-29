@@ -64,10 +64,7 @@ thread_local! {
     static ACTIVE_SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
 }
 
-static GLOBAL_SINK: Mutex<Option<Sink>> = Mutex::new(None);
-
-/// Writer of the global subscriber: append to this thread's sink and any active
-/// all-threads capture sink, else discard.
+/// Writer of the global subscriber: append to this thread's sink, else discard.
 struct RoutingWriter;
 
 impl std::io::Write for RoutingWriter {
@@ -80,16 +77,6 @@ impl std::io::Write for RoutingWriter {
                     .extend_from_slice(bytes);
             }
         });
-        if let Some(sink) = GLOBAL_SINK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .cloned()
-        {
-            sink.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .extend_from_slice(bytes);
-        }
         Ok(bytes.len())
     }
 
@@ -145,54 +132,6 @@ pub fn captured<T>(operation: impl FnOnce() -> T) -> (T, String) {
     };
     let bytes = sink.lock().unwrap_or_else(PoisonError::into_inner).clone();
     (result, String::from_utf8(bytes).expect("UTF-8 log"))
-}
-
-/// Captures tracing events across all threads (including background worker
-/// threads) while sharing this binary's single process-global routing
-/// subscriber, so sibling tests calling [`captured`] in the same process never
-/// collide on `set_global_default`.
-#[allow(dead_code)]
-pub struct AllThreadsCaptureGuard {
-    sink: Sink,
-}
-
-#[allow(dead_code)]
-impl AllThreadsCaptureGuard {
-    #[must_use]
-    pub fn text(&self) -> String {
-        let bytes = self
-            .sink
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        String::from_utf8_lossy(&bytes).into_owned()
-    }
-}
-
-impl Drop for AllThreadsCaptureGuard {
-    fn drop(&mut self) {
-        let _ = GLOBAL_SINK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-    }
-}
-
-/// Start an all-threads capture sharing the process-global routing subscriber.
-///
-/// # Panics
-/// Panics with [`NESTED_CAPTURE_PANIC`] if an all-threads capture is already active.
-#[allow(dead_code)]
-#[must_use]
-pub fn capture_all_threads() -> AllThreadsCaptureGuard {
-    install_global_subscriber();
-    let sink = Sink::default();
-    {
-        let mut slot = GLOBAL_SINK.lock().unwrap_or_else(PoisonError::into_inner);
-        assert!(slot.is_none(), "{NESTED_CAPTURE_PANIC}");
-        *slot = Some(Arc::clone(&sink));
-    }
-    AllThreadsCaptureGuard { sink }
 }
 
 /// Fail with the fixed empty-capture text when `log` holds no event, so a
