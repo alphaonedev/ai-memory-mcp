@@ -59,7 +59,7 @@ fn needs_curation_skips_internal_namespaces() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     assert!(!needs_curation(&mem, &CuratorConfig::default()));
@@ -98,7 +98,7 @@ fn needs_curation_skips_short_content() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     assert!(!needs_curation(&mem, &CuratorConfig::default()));
@@ -137,7 +137,7 @@ fn needs_curation_skips_already_tagged() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     assert!(!needs_curation(&mem, &CuratorConfig::default()));
@@ -176,7 +176,7 @@ fn needs_curation_respects_include_list() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let mut cfg = CuratorConfig {
@@ -221,7 +221,7 @@ fn needs_curation_respects_exclude_list() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let cfg = CuratorConfig {
@@ -484,7 +484,7 @@ fn run_daemon_executes_multiple_cycles_and_respects_shutdown() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         db::insert(&conn, &mem).unwrap();
@@ -582,7 +582,7 @@ fn apply_rollback_handles_storage_error() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
 
@@ -649,7 +649,7 @@ fn consolidate_pair_skips_when_namespaces_disagree() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
 
@@ -684,7 +684,7 @@ fn consolidate_pair_skips_when_namespaces_disagree() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
 

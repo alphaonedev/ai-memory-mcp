@@ -84,7 +84,7 @@ fn insert_observation(
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     crate::db::insert(conn, &mem).unwrap()
@@ -421,7 +421,7 @@ async fn verify_reflection_without_edges_errors() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let id = crate::db::insert(&conn, &m).unwrap();
@@ -636,7 +636,7 @@ async fn run_reflection_pass_depth_refusal_increments_counter() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         crate::db::insert(&conn, &m).unwrap();

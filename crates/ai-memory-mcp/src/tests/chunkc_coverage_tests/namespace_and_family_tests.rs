@@ -50,7 +50,7 @@ fn seed_family_owned(
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     db::insert(conn, &mem).unwrap()
@@ -545,7 +545,7 @@ fn chunkc_load_family_expired_rows_are_filtered_out() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     db::insert(&conn, &stale).unwrap();

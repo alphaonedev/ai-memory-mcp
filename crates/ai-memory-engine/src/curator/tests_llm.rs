@@ -541,7 +541,7 @@ fn run_once_smart_tier_consults_llm_for_clusters() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let m_b = Memory {

@@ -130,7 +130,7 @@ fn handle_get_resolves_by_prefix_and_includes_links() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let id = db::insert(&conn, &mem).unwrap();
@@ -182,7 +182,7 @@ fn handle_get_links_returns_outbound_and_inbound() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let mut tgt = src.clone();

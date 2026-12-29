@@ -41,8 +41,8 @@ use ai_memory::identity::verify::verify_write_v2;
 use ai_memory::mcp::dispatch_test_hook::handle_request_for_test;
 use ai_memory::mcp::handle_session_start;
 use ai_memory::models::{
-    AuthorityOrigin, Falsifier, FalsifierStatus, Memory, MemoryKind, Tier,
-    canonical_falsifiers_sha256, evaluate_falsifiers,
+    AuthorityOrigin, FalsifierStatus, Memory, MemoryKind, Tier, canonical_falsifiers_sha256,
+    evaluate_falsifiers,
 };
 use ed25519_dalek::{Signer as _, SigningKey};
 use rusqlite::{Connection, params};
@@ -1083,6 +1083,7 @@ async fn v110_10837_init_presets_and_keys_init_with_operator() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn v110_pg_continuity_core_parity_10835_10837_10838() {
+    use ai_memory::models::Falsifier;
     use ai_memory::store::postgres::PostgresStore;
     use ai_memory::store::{
         CallerContext, MemoryStoreArchivePortability, MemoryStoreCognition, MemoryStoreCore,

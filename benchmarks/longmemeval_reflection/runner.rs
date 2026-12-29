@@ -818,6 +818,8 @@ where
             cid: None,
             valid_from: None,
             valid_until: None,
+            authority_origin: ai_memory::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
             id: uuid::Uuid::new_v4().to_string(),
             tier: Tier::Long,
             namespace: scenario_d1.namespace.clone(),

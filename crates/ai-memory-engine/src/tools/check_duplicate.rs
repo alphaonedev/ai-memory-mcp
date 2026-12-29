@@ -228,7 +228,7 @@ mod tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         }
     }
@@ -459,7 +459,7 @@ mod authority_gate_3597_tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         let text = format!("{TITLE} {CONTENT}");

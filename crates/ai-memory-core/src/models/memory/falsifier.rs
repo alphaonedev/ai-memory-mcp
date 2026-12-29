@@ -24,18 +24,21 @@ pub const MAX_FALSIFIER_SOURCE_REF_BYTES: usize = 256;
 /// Maximum UTF-8 byte length of [`Falsifier::check_uri`].
 pub const MAX_FALSIFIER_CHECK_URI_BYTES: usize = 4_096;
 
-/// Lifecycle state of one structured [`Falsifier`] attached to a memory.
+// Lifecycle state of one structured Falsifier attached to a memory.
+// Plain `//` comments keep the derived `schemars` JSON schema compact (`enum: [...]`
+// rather than an expanded `oneOf`) to stay within the MCP per-tool token budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(description = "active|triggered|retired|needs_recheck")]
 pub enum FalsifierStatus {
-    /// Disconfirming condition is currently monitored and has not fired.
+    // Disconfirming condition is monitored and has not fired.
     #[default]
     Active,
-    /// Disconfirming evidence has been observed; the parent claim is falsified.
+    // Disconfirming evidence observed; parent claim is falsified.
     Triggered,
-    /// Condition is no longer applicable (e.g. superseded claim or obsolete check).
+    // Condition no longer applicable.
     Retired,
-    /// Bound `source_ref` changed relative to the active codebase/artifact version.
+    // Bound source_ref diverged from active codebase/artifact version.
     NeedsRecheck,
 }
 
@@ -78,26 +81,17 @@ impl std::fmt::Display for FalsifierStatus {
     }
 }
 
-/// One structured disconfirming condition attached to a [`super::Memory`].
-///
-/// Declares what observable evidence or state change would falsify the memory's
-/// claim, optionally bound to an artifact/code version via `source_ref`.
+// Structured disconfirming condition attached to a Memory (plain `//` keeps
+// schemars JSON schema concise for MCP token-budget compliance).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Falsifier {
-    /// Explicit observable condition that would disconfirm the claim.
     pub condition: String,
-    /// Optional classification of the evidence channel (e.g. `test`, `metric`, `schema`, `benchmark`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence_kind: Option<String>,
-    /// Optional URI pointer to an automated check, test, or reference artifact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_uri: Option<String>,
-    /// Current lifecycle status of this falsifier (defaults to `active`).
     #[serde(default)]
     pub status: FalsifierStatus,
-    /// Optional evidence-bound reference (commit SHA, binary version, file path+hash,
-    /// or query fingerprint). When the active reference diverges from this value,
-    /// the falsifier transitions to `needs_recheck` at read/verify time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_ref: Option<String>,
 }

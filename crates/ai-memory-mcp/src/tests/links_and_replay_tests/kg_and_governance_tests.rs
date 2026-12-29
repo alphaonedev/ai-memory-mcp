@@ -42,7 +42,7 @@ fn handle_namespace_set_standard_with_valid_governance() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let id = db::insert(&conn, &mem).unwrap();
@@ -104,7 +104,7 @@ fn handle_namespace_set_standard_with_parent() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let id = db::insert(&conn, &mem).unwrap();
@@ -162,7 +162,7 @@ fn handle_link_creates_link_between_existing_memories() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let mut tgt = src.clone();
@@ -222,7 +222,7 @@ fn handle_kg_timeline_with_seeded_link_returns_event() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let mut tgt = src.clone();
@@ -288,7 +288,7 @@ fn handle_kg_query_by_source_uri_returns_roots() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let uri = "doc:test-uplift/abc#section-1";
@@ -378,7 +378,7 @@ fn handle_kg_query_with_seeded_link_returns_node() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let mut tgt = src.clone();
@@ -441,7 +441,7 @@ fn handle_consolidate_succeeds_when_source_was_standard() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let mut mem_b = mem_a.clone();

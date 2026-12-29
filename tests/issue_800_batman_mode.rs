@@ -398,6 +398,7 @@ fn rules_enable_signed_signature_verifies_against_operator_pubkey() {
         enabled: false,
         signature: None,
         attest_level: "unsigned".into(),
+        pinned: false,
     };
     rules_store::insert(&conn, &rule).unwrap();
     drop(conn);
@@ -840,6 +841,7 @@ fn rules_disable_signed_signature_verifies_against_operator_pubkey() {
         enabled: true,
         signature: None,
         attest_level: "unsigned".into(),
+        pinned: false,
     };
     rules_store::insert(&conn, &rule).unwrap();
     drop(conn);
@@ -987,6 +989,7 @@ fn rules_enable_with_operator_key_at_parent_dir_falls_back() {
             enabled: false,
             signature: None,
             attest_level: "unsigned".into(),
+            pinned: false,
         },
     )
     .unwrap();
@@ -1046,6 +1049,7 @@ fn rules_enable_with_no_operator_key_anywhere_errors_with_both_paths() {
             enabled: false,
             signature: None,
             attest_level: "unsigned".into(),
+            pinned: false,
         },
     )
     .unwrap();
@@ -1109,6 +1113,7 @@ fn rules_enable_then_check_agent_action_refuses_matching_path() {
             enabled: false,
             signature: None,
             attest_level: "unsigned".into(),
+            pinned: false,
         },
     )
     .unwrap();

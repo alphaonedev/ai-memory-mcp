@@ -338,7 +338,7 @@ fn test_auto_register_creates_nested_hierarchy() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let std_id = db::insert(&conn, &mem).unwrap();
@@ -375,7 +375,7 @@ fn test_auto_register_creates_nested_hierarchy() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let child_id = db::insert(&conn, &child_mem).unwrap();
@@ -455,7 +455,7 @@ fn test_auto_register_skips_when_explicit_parent_set() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let parent_id = db::insert(&conn, &parent_mem).unwrap();
@@ -492,7 +492,7 @@ fn test_auto_register_skips_when_explicit_parent_set() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let child_id = db::insert(&conn, &child_mem).unwrap();

@@ -91,7 +91,7 @@ fn memory(id: &str, title: &str, priority: i32) -> Memory {
         cid: None,
         valid_from: None,
         valid_until: None,
-        authority_origin: Default::default(),
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     }
 }

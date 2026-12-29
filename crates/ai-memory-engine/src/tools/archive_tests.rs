@@ -96,7 +96,7 @@ fn seed_archived(conn: &rusqlite::Connection, ns: &str, title: &str, agent_id: &
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let id = crate::db::insert(conn, &mem).expect("insert");
@@ -445,7 +445,7 @@ fn gc_sweep_fold_error_dry_run_db_error_and_unreadable_policy_4043() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     crate::db::insert(&conn_gov, &mem).expect("insert expired row");

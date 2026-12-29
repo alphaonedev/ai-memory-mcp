@@ -200,7 +200,7 @@ fn handle_update_invalid_priority_rejected() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let id = db::insert(&conn, &mem).unwrap();
@@ -249,7 +249,7 @@ fn handle_update_with_metadata_object_accepted() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let id = db::insert(&conn, &mem).unwrap();
@@ -337,7 +337,7 @@ fn handle_promote_to_namespace_with_explicit_target() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let id = db::insert(&conn, &mem).unwrap();
@@ -390,7 +390,7 @@ fn handle_promote_invalid_to_namespace_rejected() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let id = db::insert(&conn, &mem).unwrap();
@@ -438,7 +438,7 @@ fn handle_consolidate_with_explicit_summary_no_llm() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let mut mem_b = mem_a.clone();

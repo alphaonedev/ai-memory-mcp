@@ -72,7 +72,7 @@ pub(super) fn sample_memory(id: &str, ns: &str, title: &str, content: &str) -> M
         cid: None,
         valid_from: None,
         valid_until: None,
-        authority_origin: Default::default(),
+        authority_origin: ai_memory_core::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     }
 }

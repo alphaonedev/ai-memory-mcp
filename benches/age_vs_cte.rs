@@ -551,7 +551,7 @@ async fn insert_fixture(
             // v0.8.0 Pillar 2 (#1709) — typed lifecycle state; bench
             // fixtures default to the initial `Open`.
             lifecycle_state: ai_memory::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: ai_memory::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         store.store(&ctx, &mem).await?;

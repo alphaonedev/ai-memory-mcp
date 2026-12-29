@@ -608,7 +608,7 @@ fn test_delete_governance_pending_returns_pending_status() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let standard_id = db::insert(&conn, &standard).unwrap();

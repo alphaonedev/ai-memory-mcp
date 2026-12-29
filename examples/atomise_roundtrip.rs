@@ -149,7 +149,7 @@ fn seed_parent(conn: &rusqlite::Connection, namespace: &str) -> Result<(String, 
         lifecycle_state: ai_memory::models::LifecycleState::Open,
         valid_from: None,
         valid_until: None,
-        authority_origin: Default::default(),
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let id = db::insert(conn, &parent).context("insert long parent")?;

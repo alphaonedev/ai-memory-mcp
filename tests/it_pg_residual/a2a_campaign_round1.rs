@@ -572,6 +572,7 @@ fn a2a_4_governance_rule_refuses_cross_agent() {
         enabled: true,
         signature: None,
         attest_level: "operator_signed".into(),
+        pinned: false,
     };
     // Sign canonical bytes — verifier reads back exactly these bytes.
     let canonical =

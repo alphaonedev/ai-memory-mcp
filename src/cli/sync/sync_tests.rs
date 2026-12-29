@@ -296,7 +296,7 @@ fn test_restamp_agent_id_preserves_original() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     restamp_agent_id(&mut mem, "local-agent");
@@ -340,7 +340,7 @@ fn test_restamp_same_agent_no_imported_from() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     restamp_agent_id(&mut mem, "same-agent");
@@ -636,7 +636,7 @@ fn pr9i_dry_run_classify_update_branch() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     db::insert(&conn, &mem).unwrap();
@@ -684,7 +684,7 @@ fn pr9i_restamp_no_original_agent_id() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     restamp_agent_id(&mut mem, "caller-agent");
@@ -897,7 +897,7 @@ fn attest_helpers_cover_claim_strip_tally_and_reconcile_branches() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
 

@@ -229,7 +229,7 @@ async fn http_entity_register_collision_with_non_entity_returns_409() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         db::insert(&lock.0, &mem).unwrap();
@@ -464,7 +464,7 @@ async fn http_kg_timeline_returns_empty_for_unlinked_source() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         db::insert(&lock.0, &mem).unwrap()
@@ -610,7 +610,7 @@ async fn http_kg_invalidate_marks_link_as_invalidated() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         let a = db::insert(&lock.0, &mk("source-a")).unwrap();
@@ -807,7 +807,7 @@ async fn http_kg_query_returns_empty_for_unlinked_source() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         db::insert(&lock.0, &mem).unwrap()
@@ -993,7 +993,7 @@ async fn http_get_links_returns_empty_array_for_unlinked_id() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         db::insert(&lock.0, &mem).unwrap()

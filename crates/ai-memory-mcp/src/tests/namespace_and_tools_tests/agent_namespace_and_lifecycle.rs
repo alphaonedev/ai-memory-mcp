@@ -129,7 +129,7 @@ fn handle_namespace_set_get_clear_round_trip() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let std_id = db::insert(&conn, &mem).unwrap();
@@ -251,7 +251,7 @@ fn handle_namespace_set_standard_with_invalid_governance_rejected() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let id = db::insert(&conn, &mem).unwrap();

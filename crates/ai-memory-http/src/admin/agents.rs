@@ -269,7 +269,7 @@ pub async fn register_agent(
             cid: None,
             valid_from: None,
             valid_until: None,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         let id = match app.store.store(&ctx, &agent_mem).await {

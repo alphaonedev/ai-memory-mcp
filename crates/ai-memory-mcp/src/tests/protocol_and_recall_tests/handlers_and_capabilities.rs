@@ -188,7 +188,7 @@ fn handle_delete_happy_removes_existing_memory() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let id = db::insert(&conn, &mem).unwrap();
@@ -248,7 +248,7 @@ fn handle_link_happy_returns_linked_true() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         ids.push(db::insert(&conn, &mem).unwrap());
@@ -344,7 +344,7 @@ fn issue_1315_memory_reflect_wire_layer_preserves_caller_metadata() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         source_ids.push(db::insert(&conn, &mem).unwrap());

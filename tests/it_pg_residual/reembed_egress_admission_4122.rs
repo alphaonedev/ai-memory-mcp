@@ -106,7 +106,7 @@ fn seed_embedded(conn: &rusqlite::Connection, title: &str, content: &str) -> Str
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: ai_memory::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let id = db::insert(conn, &mem).expect("seed insert must succeed");

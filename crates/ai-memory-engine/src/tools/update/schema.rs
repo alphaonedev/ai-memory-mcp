@@ -95,15 +95,11 @@ pub struct UpdateRequest {
     #[serde(default)]
     pub lifecycle_state: Option<String>,
 
-    #[schemars(
-        description = "#10838 AuthorityOrigin patch (operator_directive|verified_evidence|agent_inference|peer_agent|external_untrusted); non-operators cannot launder taint or set operator_directive."
-    )]
+    #[schemars(description = "Authority origin")]
     #[serde(default)]
     pub authority_origin: Option<String>,
 
-    #[schemars(
-        description = "#10835 Full-replacement falsifiers array (max 16) with optional source_ref."
-    )]
+    #[schemars(description = "Falsifiers (max 16)")]
     #[serde(default)]
     pub falsifiers: Option<Vec<crate::models::Falsifier>>,
 

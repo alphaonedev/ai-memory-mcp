@@ -15,8 +15,8 @@ mod responses;
 mod tier;
 
 pub use authority_origin::{
-    AuthorityOrigin, OPERATOR_DIRECTIVE_REFUSAL, validate_authority_origin_update,
-    validate_authority_origin_write,
+    ACTION_STORE_AUTHORITY_ORIGIN, ACTION_UPDATE_AUTHORITY_ORIGIN, AuthorityOrigin,
+    OPERATOR_DIRECTIVE_REFUSAL, validate_authority_origin_update, validate_authority_origin_write,
 };
 #[cfg(feature = "sal-postgres")]
 pub use confidence::EFFECTIVE_CONFIDENCE_PG_SQL;

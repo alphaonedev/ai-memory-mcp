@@ -115,7 +115,7 @@ impl PostgresStore {
             cid: None,
             valid_from: None,
             valid_until: None,
-            authority_origin: Default::default(),
+            authority_origin: ai_memory_core::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         // #8487 — keyed delivery: probe first (a hit or conflict charges and
@@ -526,7 +526,7 @@ impl PostgresStore {
             cid: None,
             valid_from: None,
             valid_until: None,
-            authority_origin: Default::default(),
+            authority_origin: ai_memory_core::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         // #8890 — the entity row and its alias rows commit in ONE

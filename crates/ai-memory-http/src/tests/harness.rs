@@ -375,7 +375,7 @@ pub(super) async fn insert_test_memory(state: &Db, namespace: &str, title: &str)
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     db::insert(&lock.0, &mem).unwrap()
@@ -419,7 +419,7 @@ pub(super) async fn seed_lineage_pair() -> (Db, String, String) {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let (a, r) = {
@@ -729,7 +729,7 @@ pub async fn seed_governance_policy(state: &Db, ns: &str, policy: serde_json::Va
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let standard_id = db::insert(&lock.0, &standard).unwrap();

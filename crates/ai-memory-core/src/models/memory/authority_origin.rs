@@ -25,10 +25,16 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Closed, totally-ordered authority-origin lattice for [`super::Memory`].
-///
-/// Declaration order IS the lattice trust order (`ExternalUntrusted` is the
-/// lowest-trust sticky floor; `OperatorDirective` is the highest-trust ceiling).
+/// Canonical SAL permission-denied action slug when a non-operator attempts to
+/// mint an [`AuthorityOrigin::OperatorDirective`] memory on store.
+pub const ACTION_STORE_AUTHORITY_ORIGIN: &str = "store_authority_origin";
+
+/// Canonical SAL permission-denied action slug when a non-operator attempts to
+/// mutate or elevate [`AuthorityOrigin::OperatorDirective`] on update.
+pub const ACTION_UPDATE_AUTHORITY_ORIGIN: &str = "update_authority_origin";
+
+// Closed, totally-ordered authority-origin lattice for Memory (plain `//` keeps
+// schemars JSON schema compact as `"enum": [...]`).
 #[derive(
     Debug,
     Clone,
@@ -44,17 +50,20 @@ use serde::{Deserialize, Serialize};
     JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "external_untrusted|peer_agent|agent_inference|verified_evidence|operator_directive"
+)]
 pub enum AuthorityOrigin {
-    /// Untrusted external text (web pages, market feeds, pasted third-party content).
+    // Untrusted external text (web pages, market feeds, pasted third-party content).
     ExternalUntrusted,
-    /// Claim or rule originated by a peer agent; sticky taint cannot escalate.
+    // Claim or rule originated by a peer agent; sticky taint cannot escalate.
     PeerAgent,
-    /// Ordinary caller/agent inference (default for pre-v1.1.0 rows).
+    // Ordinary caller/agent inference (default for pre-v1.1.0 rows).
     #[default]
     AgentInference,
-    /// Grounded empirical evidence or verified measurement.
+    // Grounded empirical evidence or verified measurement.
     VerifiedEvidence,
-    /// Privileged operator/admin directive (requires operator/admin identity or signature).
+    // Privileged operator/admin directive (requires operator/admin identity or signature).
     OperatorDirective,
 }
 

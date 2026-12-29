@@ -381,7 +381,7 @@ async fn http_forget_memories_pattern_only_deletes_matches() {
                 confidence_decayed_at: None,
                 version: 1,
                 lifecycle_state: crate::models::LifecycleState::Open,
-                authority_origin: Default::default(),
+                authority_origin: crate::models::AuthorityOrigin::default(),
                 falsifiers: Vec::new(),
             };
             db::insert(&lock.0, &mem).unwrap();
@@ -450,7 +450,7 @@ async fn http_forget_memories_by_tier_only_targets_tier() {
                 confidence_decayed_at: None,
                 version: 1,
                 lifecycle_state: crate::models::LifecycleState::Open,
-                authority_origin: Default::default(),
+                authority_origin: crate::models::AuthorityOrigin::default(),
                 falsifiers: Vec::new(),
             };
             db::insert(&lock.0, &mem).unwrap();
@@ -526,7 +526,7 @@ async fn http_forget_memories_combined_filters_intersect() {
                 confidence_decayed_at: None,
                 version: 1,
                 lifecycle_state: crate::models::LifecycleState::Open,
-                authority_origin: Default::default(),
+                authority_origin: crate::models::AuthorityOrigin::default(),
                 falsifiers: Vec::new(),
             };
             db::insert(&lock.0, &mem).unwrap();

@@ -1696,8 +1696,10 @@ CREATE TABLE IF NOT EXISTS governance_rules (
     attest_level TEXT NOT NULL DEFAULT 'unsigned',
     pinned       BOOLEAN NOT NULL DEFAULT FALSE
 );
-CREATE INDEX IF NOT EXISTS idx_governance_rules_pinned
-    ON governance_rules(pinned, enabled, namespace, id);
+-- Note (guardrail-D RULE (f)): `idx_governance_rules_pinned` is created ONLY in
+-- `migrations/postgres/0066_v110_continuity_core.sql` (after `ALTER TABLE ...
+-- ADD COLUMN IF NOT EXISTS pinned`) so legacy PG DBs with an older
+-- `governance_rules` table never hit a bootstrap forward-reference error.
 
 -- #3493 — the function + memories trigger are ladder-owned at v96. Bootstrap
 -- runs before the ladder on every connect, including against pre-v96 table

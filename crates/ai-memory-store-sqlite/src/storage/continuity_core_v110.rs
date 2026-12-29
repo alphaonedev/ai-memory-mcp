@@ -49,7 +49,7 @@ pub(super) fn migrate_v110(conn: &Connection) -> Result<()> {
         }
     }
 
-    let arch_cols = table_columns(conn, "archived_memories")?;
+    let arch_cols = table_columns(conn, super::TABLE_ARCHIVED_MEMORIES)?;
     if !arch_cols.is_empty() {
         if !arch_cols.iter().any(|c| c == field_names::AUTHORITY_ORIGIN) {
             conn.execute(
@@ -65,7 +65,7 @@ pub(super) fn migrate_v110(conn: &Connection) -> Result<()> {
         }
     }
 
-    let rule_cols = table_columns(conn, "governance_rules")?;
+    let rule_cols = table_columns(conn, super::schema_integrity::TABLE_GOVERNANCE_RULES)?;
     if !rule_cols.is_empty() {
         if !rule_cols.iter().any(|c| c == field_names::PINNED) {
             conn.execute(

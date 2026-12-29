@@ -526,7 +526,7 @@ mod arch_02_03_http_and_pg_tests {
             valid_from: None,
             valid_until: None,
             cid: None,
-            authority_origin: Default::default(),
+            authority_origin: ai_memory::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         let src_id = store

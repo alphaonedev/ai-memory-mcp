@@ -609,7 +609,7 @@ fn l1_1_memories_by_kind_returns_correct_subset() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let ref_mem = Memory {
@@ -643,7 +643,7 @@ fn l1_1_memories_by_kind_returns_correct_subset() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
 
@@ -718,7 +718,7 @@ fn l1_1_memory_kind_roundtrips_through_insert_get() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let id = insert(&conn, &mem).unwrap();
@@ -773,7 +773,7 @@ fn l1_1_upsert_preserves_reflection_kind() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     insert(&conn, &mem_reflection).unwrap();
@@ -810,7 +810,7 @@ fn l1_1_upsert_preserves_reflection_kind() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     insert(&conn, &mem_obs).unwrap();

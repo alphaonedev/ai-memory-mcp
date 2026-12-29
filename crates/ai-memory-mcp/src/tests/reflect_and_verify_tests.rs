@@ -111,7 +111,7 @@ fn handle_verify_missing_link_returns_not_found_error() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let mut tgt = src.clone();
@@ -173,7 +173,7 @@ fn handle_verify_unsigned_link_reports_unsigned_and_null_fields() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let mut tgt = src.clone();
@@ -247,7 +247,7 @@ fn handle_verify_link_id_composite_form_resolves_same_row() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let mut tgt = src.clone();
@@ -334,7 +334,7 @@ fn handle_verify_signed_link_without_local_pubkey_reports_stored_attest_and_unve
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let mut tgt = src.clone();
@@ -432,7 +432,7 @@ fn handle_verify_self_signed_link_verifies_and_populates_signed_fields() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let mut tgt = src.clone();
@@ -533,7 +533,7 @@ fn handle_verify_tampered_signature_returns_false_and_keeps_stored_level_3021() 
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let mut tgt = src.clone();

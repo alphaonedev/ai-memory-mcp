@@ -127,7 +127,7 @@ impl SqliteStore {
             cid: None,
             valid_from: None,
             valid_until: None,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         let target_agent = target_agent.to_string();

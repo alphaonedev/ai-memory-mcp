@@ -48,7 +48,7 @@ fn insert_one(conn: &rusqlite::Connection, ns: &str, title: &str) -> String {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     db::insert(conn, &mem).expect("insert")
@@ -87,7 +87,7 @@ fn insert_owned(conn: &rusqlite::Connection, ns: &str, title: &str, owner: &str)
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     db::insert(conn, &mem).expect("insert")
@@ -283,7 +283,7 @@ fn set_standard_unowned_bind_does_not_claim_rewrite_2541() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let id = db::insert(&conn, &mem).expect("insert");

@@ -1159,7 +1159,7 @@ fn ga2_memory(id: &str) -> ai_memory::models::Memory {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: ai_memory::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     }
 }

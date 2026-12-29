@@ -236,7 +236,7 @@ pub(super) fn seed_rollback_entry(db_path: &std::path::Path, content: &str) -> S
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     db::insert(&conn, &mem).expect("db::insert")
@@ -291,7 +291,7 @@ async fn pr9i_curator_rollback_priority_adjust_applies() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         db::insert(&conn, &mem).unwrap()
@@ -373,7 +373,7 @@ async fn pr9i_curator_rollback_last_processes_multiple() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         let m2 = crate::models::Memory {
@@ -407,7 +407,7 @@ async fn pr9i_curator_rollback_last_processes_multiple() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         t1 = db::insert(&conn, &m1).unwrap();
@@ -487,7 +487,7 @@ async fn pr9i_curator_rollback_last_skips_already_reversed() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         target = db::insert(&conn, &mem).unwrap();
@@ -537,7 +537,7 @@ async fn pr9i_curator_rollback_last_skips_already_reversed() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         entry_id = db::insert(&conn, &mem).unwrap();

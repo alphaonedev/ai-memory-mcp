@@ -47,7 +47,7 @@ fn reflect_test_seed_source(
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     db::insert(conn, &mem).unwrap()
@@ -94,7 +94,7 @@ fn reflect_test_seed_governance(conn: &rusqlite::Connection, namespace: &str, go
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let std_id = db::insert(conn, &standard).unwrap();

@@ -85,7 +85,7 @@ fn pg_mem(id: &str, ns: &str, title: &str, agent_id: &str, why_trace: Option<&st
         valid_from: None,
         valid_until: None,
         cid: None,
-        authority_origin: Default::default(),
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     }
 }

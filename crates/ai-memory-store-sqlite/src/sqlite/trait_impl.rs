@@ -38,7 +38,7 @@ impl crate::store::MemoryStoreCore for SqliteStore {
         let is_operator = ctx.bypass_visibility || crate::identity::is_admin_agent(&ctx.agent_id);
         crate::models::validate_authority_origin_write(memory.authority_origin, is_operator)
             .map_err(|reason| crate::store::StoreError::PermissionDenied {
-                action: "store_authority_origin".to_string(),
+                action: crate::models::ACTION_STORE_AUTHORITY_ORIGIN.to_string(),
                 target: memory.namespace.clone(),
                 reason,
             })?;
@@ -56,7 +56,7 @@ impl crate::store::MemoryStoreCore for SqliteStore {
         let is_operator = ctx.bypass_visibility || crate::identity::is_admin_agent(&ctx.agent_id);
         crate::models::validate_authority_origin_write(memory.authority_origin, is_operator)
             .map_err(|reason| crate::store::StoreError::PermissionDenied {
-                action: "store_authority_origin".to_string(),
+                action: crate::models::ACTION_STORE_AUTHORITY_ORIGIN.to_string(),
                 target: memory.namespace.clone(),
                 reason,
             })?;

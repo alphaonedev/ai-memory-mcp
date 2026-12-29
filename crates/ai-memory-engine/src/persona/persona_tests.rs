@@ -71,7 +71,7 @@ fn seed_reflection(conn: &Connection, namespace: &str, title: &str, body: &str) 
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     db::insert(conn, &mem).unwrap()
@@ -276,7 +276,7 @@ fn next_version_starts_at_one_then_increments() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     db::insert(&conn, &mem).unwrap();
@@ -421,7 +421,7 @@ fn seed_two_alice_reflections(conn: &Connection, namespace: &str) -> Vec<String>
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         ids.push(db::insert(conn, &mem).unwrap());

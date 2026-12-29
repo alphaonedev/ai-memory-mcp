@@ -615,7 +615,7 @@ async fn http_consolidate_two_into_one_happy_path() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         let a = db::insert(&lock.0, &mk("draft-a")).unwrap();
@@ -705,7 +705,7 @@ async fn http_consolidate_fans_out_to_peer_1552() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         let a = db::insert(&lock.0, &mk("fed-draft-a")).unwrap();
@@ -792,7 +792,7 @@ async fn http_consolidate_under_replicated_returns_created_id_2856() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         let a = db::insert(&lock.0, &mk("fed-skip-draft-a")).unwrap();
@@ -905,7 +905,7 @@ async fn http_reflect_fans_out_to_peer_1552() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         db::insert(&lock.0, &base).unwrap()

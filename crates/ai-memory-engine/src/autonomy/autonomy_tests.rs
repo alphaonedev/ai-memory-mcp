@@ -93,7 +93,7 @@ pub(super) fn sample_mem(id: &str, ns: &str, title: &str, content: &str, tier: T
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     }
 }

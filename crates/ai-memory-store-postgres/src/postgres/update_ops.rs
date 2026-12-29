@@ -161,7 +161,7 @@ impl PostgresStore {
                 is_operator,
             )
             .map_err(|reason| StoreError::PermissionDenied {
-                action: "update_authority_origin".to_string(),
+                action: ai_memory_core::models::ACTION_UPDATE_AUTHORITY_ORIGIN.to_string(),
                 target: id.to_string(),
                 reason,
             })?

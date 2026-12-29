@@ -157,7 +157,7 @@ fn inbox_title_is_the_subject_for_pre_and_post_3639_rows() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     let legacy_id = db::insert(&conn, &legacy).unwrap();

@@ -1047,7 +1047,7 @@ mod tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         }
     }

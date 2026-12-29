@@ -295,7 +295,7 @@ fn seed_observation(db_path: &std::path::Path, namespace: &str, title: &str) -> 
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: ai_memory::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     db::insert(&conn, &mem).expect("insert observation")

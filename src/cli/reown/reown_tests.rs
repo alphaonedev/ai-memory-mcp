@@ -57,7 +57,7 @@ fn seed_with(path: &Path, title: &str, ns: &str, metadata: serde_json::Value) {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
     crate::storage::insert(&conn, &mem).expect("insert");

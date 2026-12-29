@@ -24,7 +24,7 @@ impl PostgresStore {
             is_operator,
         )
         .map_err(|reason| StoreError::PermissionDenied {
-            action: "store_authority_origin".to_string(),
+            action: ai_memory_core::models::ACTION_STORE_AUTHORITY_ORIGIN.to_string(),
             target: memory.namespace.clone(),
             reason,
         })?;

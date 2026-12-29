@@ -2953,3 +2953,10 @@ ruling, ratified under adversarial review.
 - path: crates/ai-memory-sal/src/federation_dlq.rs
 - path: crates/ai-memory-sal/src/sal_reflect/fed_helpers.rs
 - path: crates/ai-memory-store-sqlite/src/checkpoints/reserved_kind.rs
+
+### Amendment 2026-12-29
+
+- path: crates/ai-memory-federation/src/reflection_bookkeeping.rs
+- path: crates/ai-memory-federation/src/tests/mod.rs
+- path: crates/ai-memory-http/src/federation_receive/push_memories.rs
+- path: crates/ai-memory-http/src/federation_signing_check/push_memories.rs

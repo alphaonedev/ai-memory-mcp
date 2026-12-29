@@ -208,6 +208,7 @@ fn agent_controlled_matcher_string_does_not_redirect_rule_lookup() {
         enabled: true,
         signature: None,
         attest_level: "operator_signed".into(),
+        pinned: false,
     };
     let canonical =
         rules_store::canonical_bytes_for_signing(&rule).expect("canonical_bytes_for_signing");

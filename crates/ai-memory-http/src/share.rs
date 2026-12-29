@@ -287,7 +287,7 @@ async fn share_memory_via_store(
         confidence_decayed_at: source.confidence_decayed_at.clone(),
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: Default::default(),
+        authority_origin: crate::models::AuthorityOrigin::default(),
         falsifiers: Vec::new(),
     };
 

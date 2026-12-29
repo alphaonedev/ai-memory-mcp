@@ -1037,7 +1037,7 @@ async fn http_promote_target_tier_mid_stops_at_mid_keeps_expiry_1623() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         db::insert(&lock.0, &mem).unwrap()
@@ -1122,7 +1122,7 @@ async fn http_promote_memory_happy_path_clears_expires_at() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         db::insert(&lock.0, &mem).unwrap()
@@ -1287,7 +1287,7 @@ async fn http_create_link_refuses_cycle() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
-            authority_origin: Default::default(),
+            authority_origin: crate::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         let b = db::insert(

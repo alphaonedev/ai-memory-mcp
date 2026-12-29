@@ -399,7 +399,7 @@ impl PostgresStore {
             cid: None,
             valid_from: None,
             valid_until: None,
-            authority_origin: Default::default(),
+            authority_origin: ai_memory_core::models::AuthorityOrigin::default(),
             falsifiers: Vec::new(),
         };
         // STD2-P1-6 (#10830) — run origin-blind storage redaction on the
