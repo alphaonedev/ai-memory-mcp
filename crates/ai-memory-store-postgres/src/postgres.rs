@@ -163,6 +163,8 @@ mod lease_audit_7098;
 mod link_audit_7095;
 // #9945 — the archive purge funnel, typed bound (qual_10 budget).
 mod archive_purge_9945;
+// #10521 / H-7 — transactional PG re-seal with record-stop & row attestation.
+pub mod reseal_ops;
 // #9946 — full-row paged reader and idempotent writer for `archived_memories` migration.
 mod archive_migrate_9946;
 // #9466 — PostgreSQL `delete_link` owner-read gate helper (`qual_10` budget).

@@ -711,6 +711,18 @@ pub(super) async fn dispatch_ops_command(
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::cost::cmd_cost(&db_path, &a, j, &mut out).await
         }
+        Command::ReSeal(a) => {
+            let stdout = std::io::stdout();
+            let stderr = std::io::stderr();
+            let mut so = stdout;
+            let mut se = stderr;
+            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
+            let code = cli::reseal::run(&db_path, &a, j, &mut out).await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         Command::Serve(_)
         | Command::Mcp { .. }
         | Command::Store(_)

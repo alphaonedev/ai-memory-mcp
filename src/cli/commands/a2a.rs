@@ -110,10 +110,19 @@ pub struct A2aWatchArgs {
     /// Replay from this `Last-Event-ID` monotonic sequence cursor.
     #[arg(long = "since-seq", value_name = "SEQ", default_value_t = 0)]
     pub since_seq: i64,
+    /// Optional persistent cursor file storing the last delivered `seq`
+    /// across restarts (written `0600` after each real delivery event).
+    #[arg(long = "cursor-file", value_name = "PATH")]
+    pub cursor_file: Option<PathBuf>,
+    /// Maximum reconnect attempts using `Last-Event-ID` on transient EOF
+    /// (`0` disables reconnect).
+    #[arg(long = "max-reconnects", value_name = "N", default_value_t = 5)]
+    pub max_reconnects: u32,
     /// Optional namespace filter.
     #[arg(long, value_name = "NS")]
     pub namespace: Option<String>,
-    /// Stop after printing the first SSE event frame.
+    /// Stop after printing the first real delivery SSE event frame (synthetic
+    /// `event: lagged` frames advance the cursor without triggering exit).
     #[arg(long)]
     pub once: bool,
     /// Daemon base URL (default: `http://127.0.0.1:8787`).
@@ -341,7 +350,10 @@ fn cmd_send(args: &A2aSendArgs, out: &mut CliOutput<'_>) -> Result<i32> {
         message["taskId"] = Value::String(task_id.clone());
     }
     if let Some(to) = &args.to {
-        message["metadata"] = json!({ "recipient_hint": to });
+        message["metadata"] = json!({
+            "recipient": to,
+            "recipient_hint": to,
+        });
     }
     let payload = json!({
         "jsonrpc": "2.0",
@@ -428,10 +440,126 @@ fn cmd_inbox(
     Ok(0)
 }
 
+fn load_persisted_cursor(path: &Path) -> Result<Option<i64>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("read cursor file {}", path.display()))?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let seq = trimmed
+        .parse::<i64>()
+        .with_context(|| format!("invalid cursor value in {}", path.display()))?;
+    if seq < 0 {
+        bail!("negative cursor value in {}", path.display());
+    }
+    Ok(Some(seq))
+}
+
+fn save_persisted_cursor(path: &Path, seq: i64) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create cursor dir {}", parent.display()))?;
+    }
+    let sibling = path.with_extension("cursor.tmp");
+    std::fs::write(&sibling, format!("{seq}\n"))
+        .with_context(|| format!("write cursor temp file {}", sibling.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&sibling, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&sibling, path)
+        .with_context(|| format!("commit cursor file {}", path.display()))?;
+    Ok(())
+}
+
+/// Process a single decoded SSE frame from `/api/v1/a2a/stream`.
+///
+/// Synthetic `event: lagged` frames advance `cursor` to `min_retained_seq`,
+/// emit a warning to `stderr`, and NEVER count as a delivered message (so
+/// `--once` continues waiting for a real delivery).
+fn handle_sse_frame(
+    event_name: Option<&str>,
+    event_id: Option<&str>,
+    data_lines: &[String],
+    cursor: &mut i64,
+    cursor_file: Option<&Path>,
+    out: &mut CliOutput<'_>,
+) -> Result<bool> {
+    if data_lines.is_empty() {
+        return Ok(false);
+    }
+    let payload = data_lines.join("\n");
+    if event_name == Some("lagged") {
+        if let Ok(v) = serde_json::from_str::<Value>(&payload)
+            && let Some(floor) = v.get("min_retained_seq").and_then(Value::as_i64)
+            && floor > *cursor
+        {
+            *cursor = floor;
+            if let Some(path) = cursor_file {
+                save_persisted_cursor(path, *cursor)?;
+            }
+        }
+        writeln!(
+            out.stderr,
+            "warning: A2A stream lagged (cursor advanced to {}): {payload}",
+            *cursor
+        )?;
+        return Ok(false);
+    }
+    writeln!(out.stdout, "{payload}")?;
+    if let Some(parsed_id) = event_id
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .or_else(|| {
+            serde_json::from_str::<Value>(&payload)
+                .ok()
+                .and_then(|v| v.get("seq").and_then(Value::as_i64))
+        })
+        && parsed_id > *cursor
+    {
+        *cursor = parsed_id;
+        if let Some(path) = cursor_file {
+            save_persisted_cursor(path, *cursor)?;
+        }
+    }
+    Ok(true)
+}
+
 fn cmd_watch(args: &A2aWatchArgs, out: &mut CliOutput<'_>) -> Result<i32> {
-    let base = resolve_base_url(args.url.as_deref())?;
-    let key = load_api_key(args.api_key_file.as_deref())?
-        .context("an API key is required via --api-key-file or AI_MEMORY_API_KEY")?;
+    let base = match resolve_base_url(args.url.as_deref()) {
+        Ok(b) => b,
+        Err(e) => {
+            writeln!(out.stderr, "error: {e}")?;
+            return Ok(2);
+        }
+    };
+    let key = match load_api_key(args.api_key_file.as_deref()) {
+        Ok(Some(k)) => k,
+        Ok(None) => {
+            writeln!(
+                out.stderr,
+                "error: an API key is required via --api-key-file or AI_MEMORY_API_KEY"
+            )?;
+            return Ok(2);
+        }
+        Err(e) => {
+            writeln!(out.stderr, "error: {e}")?;
+            return Ok(2);
+        }
+    };
+    let mut cursor = args.since_seq;
+    if cursor == 0
+        && let Some(ref cpath) = args.cursor_file
+        && let Some(saved) = load_persisted_cursor(cpath)?
+    {
+        cursor = saved;
+    }
     let mut url = format!("{base}{}", crate::handlers::routes::A2A_STREAM);
     if let Some(ns) = &args.namespace {
         let encoded = percent_encode_query_value(ns);
@@ -439,31 +567,94 @@ fn cmd_watch(args: &A2aWatchArgs, out: &mut CliOutput<'_>) -> Result<i32> {
     }
     // SSE streams are long-lived: omit total `.timeout()` (connect_timeout only).
     let client = http_client(None)?;
-    let resp = client
-        .get(&url)
-        .header(crate::HEADER_API_KEY, key)
-        .header("last-event-id", args.since_seq.to_string())
-        .send()
-        .context("A2A stream connection failed")?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let (_, raw) = read_bounded_body(resp, MAX_CARD_BYTES).unwrap_or((status, Vec::new()));
-        let text = String::from_utf8_lossy(&raw);
-        bail!("A2A stream refused ({status}): {text}");
-    }
-    let mut reader = BufReader::new(resp);
     let mut emitted = false;
-    while let Some(line) = read_bounded_sse_line(&mut reader, MAX_SSE_LINE_BYTES)? {
-        if line.starts_with("data:") {
-            let payload = line.trim_start_matches("data:").trim();
-            writeln!(out.stdout, "{payload}")?;
-            emitted = true;
-            if args.once {
-                break;
+    let mut attempt: u32 = 0;
+
+    loop {
+        let resp = match client
+            .get(&url)
+            .header(crate::HEADER_API_KEY, &key)
+            .header("last-event-id", cursor.to_string())
+            .send()
+        {
+            Ok(r) => r,
+            Err(e) => {
+                if attempt >= args.max_reconnects {
+                    return Err(anyhow::Error::new(e).context("A2A stream connection failed"));
+                }
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(100 * u64::from(attempt)));
+                continue;
+            }
+        };
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let (_, raw) = read_bounded_body(resp, MAX_CARD_BYTES).unwrap_or((status, Vec::new()));
+            let text = String::from_utf8_lossy(&raw);
+            bail!("A2A stream refused ({status}): {text}");
+        }
+        let mut reader = BufReader::new(resp);
+        let mut cur_event: Option<String> = None;
+        let mut cur_id: Option<String> = None;
+        let mut cur_data: Vec<String> = Vec::new();
+
+        while let Some(line) = read_bounded_sse_line(&mut reader, MAX_SSE_LINE_BYTES)? {
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed.is_empty() {
+                let delivered = handle_sse_frame(
+                    cur_event.as_deref(),
+                    cur_id.as_deref(),
+                    &cur_data,
+                    &mut cursor,
+                    args.cursor_file.as_deref(),
+                    out,
+                )?;
+                cur_event = None;
+                cur_id = None;
+                cur_data.clear();
+                if delivered {
+                    emitted = true;
+                    if args.once {
+                        return Ok(0);
+                    }
+                }
+                continue;
+            }
+            if trimmed.starts_with(':') {
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("event:") {
+                cur_event = Some(rest.trim().to_string());
+            } else if let Some(rest) = trimmed.strip_prefix("id:") {
+                cur_id = Some(rest.trim().to_string());
+            } else if let Some(rest) = trimmed.strip_prefix("data:") {
+                cur_data.push(rest.trim_start().to_string());
             }
         }
+        // Flush any trailing frame not followed by a blank line on EOF.
+        let delivered = handle_sse_frame(
+            cur_event.as_deref(),
+            cur_id.as_deref(),
+            &cur_data,
+            &mut cursor,
+            args.cursor_file.as_deref(),
+            out,
+        )?;
+        if delivered {
+            emitted = true;
+            if args.once {
+                return Ok(0);
+            }
+        }
+        if attempt >= args.max_reconnects {
+            break;
+        }
+        attempt += 1;
+        std::thread::sleep(Duration::from_millis(100 * u64::from(attempt)));
     }
-    let _ = emitted;
+    if args.once && !emitted {
+        return Ok(1);
+    }
     Ok(0)
 }
 
@@ -476,10 +667,17 @@ fn cmd_ack(
     let conn = crate::db::open(db_path)?;
     let agent = crate::identity::resolve_agent_id(cli_agent_id, None)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let owned = crate::storage::a2a_tasks::a2a_task_get(&conn, &agent, &args.id)?
-        .filter(|row| row.agent_id == agent);
-    if owned.is_none() {
-        bail!("task '{}' not found for agent '{agent}'", args.id);
+    // M-5 (#10813): check recipient ownership via `a2a_delivery_events.recipient_agent_id`
+    // rather than `a2a_tasks.agent_id` (which holds the sender on cross-agent
+    // sends) so recipients can acknowledge delivered messages and senders /
+    // third parties cannot spoof recipient acknowledgements.
+    if !crate::storage::a2a_delivery_events::a2a_delivery_has_recipient_task(
+        &conn, &agent, &args.id,
+    )? {
+        bail!(
+            "task '{}' not found in delivery log for recipient '{agent}'",
+            args.id
+        );
     }
     let evt = crate::storage::a2a_delivery_events::a2a_delivery_append(
         &conn,
@@ -621,9 +819,100 @@ mod tests {
             Wrapper::try_parse_from(["test", "send", "--stdin", "--body-file", "msg.txt"]).is_err()
         );
         assert!(Wrapper::try_parse_from(["test", "inbox", "--unread-only", "--json"]).is_ok());
-        assert!(Wrapper::try_parse_from(["test", "watch", "--since-seq", "7", "--once"]).is_ok());
+        assert!(
+            Wrapper::try_parse_from([
+                "test",
+                "watch",
+                "--since-seq",
+                "7",
+                "--once",
+                "--cursor-file",
+                "cursor.seq",
+                "--max-reconnects",
+                "3",
+            ])
+            .is_ok()
+        );
         assert!(Wrapper::try_parse_from(["test", "ack", "--id", "task-1"]).is_ok());
         assert!(Wrapper::try_parse_from(["test", "card", "--extended"]).is_ok());
+    }
+
+    #[test]
+    fn handle_sse_frame_ignores_lagged_for_once_and_persists_cursor() {
+        let scratch = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(".local-runs/cli-a2a-cursor-test");
+        std::fs::create_dir_all(&scratch).expect("scratch dir");
+        let dir = tempfile::tempdir_in(&scratch).expect("tempdir");
+        let cursor_path = dir.path().join("watch.cursor");
+
+        let mut cursor = 5_i64;
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        // Synthetic `event: lagged` frame MUST advance cursor to `min_retained_seq`,
+        // persist it, warn on stderr, emit NOTHING to stdout, and return `false`
+        // so `--once` keeps waiting for a real delivery.
+        let lagged_delivered = {
+            let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+            handle_sse_frame(
+                Some("lagged"),
+                None,
+                &[r#"{"lagged":true,"min_retained_seq":42}"#.to_string()],
+                &mut cursor,
+                Some(&cursor_path),
+                &mut out,
+            )
+            .expect("handle lagged")
+        };
+        assert!(
+            !lagged_delivered,
+            "event: lagged must NOT satisfy --once exit"
+        );
+        assert_eq!(cursor, 42);
+        assert!(stdout.is_empty(), "lagged must not print to stdout");
+        assert!(
+            String::from_utf8_lossy(&stderr).contains("lagged"),
+            "lagged must warn on stderr"
+        );
+        assert_eq!(
+            load_persisted_cursor(&cursor_path).expect("reload"),
+            Some(42)
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&cursor_path)
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "cursor file must be 0600");
+        }
+
+        // Real delivery event MUST return `true`, emit payload to stdout,
+        // and advance + persist the cursor for Last-Event-ID reconnect.
+        let delivered = {
+            let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+            handle_sse_frame(
+                Some("message"),
+                Some("43"),
+                &[
+                    r#"{"seq":43,"message_id":"m-43","event_kind":"message_delivered"}"#
+                        .to_string(),
+                ],
+                &mut cursor,
+                Some(&cursor_path),
+                &mut out,
+            )
+            .expect("handle delivery")
+        };
+        assert!(delivered, "real delivery must satisfy --once");
+        assert_eq!(cursor, 43);
+        assert!(String::from_utf8_lossy(&stdout).contains("m-43"));
+        assert_eq!(
+            load_persisted_cursor(&cursor_path).expect("reload 43"),
+            Some(43)
+        );
     }
 
     #[test]
@@ -747,5 +1036,89 @@ mod tests {
         .expect("inbox unread");
         let val3: Value = serde_json::from_slice(&stdout3).expect("json");
         assert!(val3["events"].as_array().unwrap().is_empty());
+    }
+
+    /// M-5 (#10813): cross-agent delivery `alice -> bob`: `a2a_tasks.agent_id`
+    /// is `alice` (sender) while `a2a_delivery_events.recipient_agent_id` is
+    /// `bob` (recipient). `bob` MUST be allowed to `a2a ack`, while `alice`
+    /// (sender) and `eve` (unrelated bystander) MUST be refused.
+    #[test]
+    fn cross_agent_alice_to_bob_ack_enforces_recipient_ownership_m5() {
+        let _guard = crate::identity::agent_id_env_unset_guard();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("a2a_cross_ack.db");
+        let conn = crate::db::open(&db_path).expect("open db");
+        let now = now_timestamp();
+        let alice = crate::identity::resolve_agent_id(Some("alice"), None).expect("alice");
+        let bob = crate::identity::resolve_agent_id(Some("bob"), None).expect("bob");
+
+        // Task created by sender `alice`.
+        crate::storage::a2a_tasks::a2a_task_insert(
+            &conn,
+            &crate::storage::a2a_tasks::A2aTaskRow {
+                id: "t-cross-m5".to_string(),
+                context_id: "ctx-m5".to_string(),
+                agent_id: alice,
+                state: "TASK_STATE_COMPLETED".to_string(),
+                status_timestamp: now.clone(),
+                history: json!([]),
+                artifacts: json!([]),
+                metadata: json!({}),
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            },
+        )
+        .expect("insert cross-agent task");
+        // Delivery event addressed to recipient `bob`.
+        crate::storage::a2a_delivery_events::a2a_delivery_append(
+            &conn,
+            &NewA2aDeliveryEvent {
+                message_id: "m-cross-m5".to_string(),
+                task_id: "t-cross-m5".to_string(),
+                recipient_agent_id: bob.clone(),
+                namespace: "_inbox/bob".to_string(),
+                event_kind: A2aDeliveryEventKind::MessageDelivered,
+                created_at: now,
+            },
+        )
+        .expect("append bob delivery event");
+        drop(conn);
+
+        let ack_args = || A2aArgs {
+            action: A2aAction::Ack(A2aAckArgs {
+                id: "t-cross-m5".to_string(),
+                message_id: Some("m-cross-m5".to_string()),
+                namespace: Some("_inbox/bob".to_string()),
+                json: true,
+            }),
+        };
+
+        // Sender `alice` MUST NOT be allowed to ack Bob's delivery.
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+        let err_alice = cmd_a2a(&db_path, &ack_args(), Some("alice"), &mut out)
+            .expect_err("sender alice must not ack bob's delivery");
+        assert!(
+            err_alice.to_string().contains("delivery log"),
+            "{err_alice}"
+        );
+
+        // Bystander `eve` MUST NOT be allowed to ack Bob's delivery.
+        let err_eve = cmd_a2a(&db_path, &ack_args(), Some("eve"), &mut out)
+            .expect_err("bystander eve must not ack bob's delivery");
+        assert!(err_eve.to_string().contains("delivery log"), "{err_eve}");
+
+        // Recipient `bob` MUST succeed and record `message_acknowledged` for `bob`.
+        let mut stdout_bob = Vec::new();
+        let mut stderr_bob = Vec::new();
+        let mut out_bob = CliOutput::from_std(&mut stdout_bob, &mut stderr_bob);
+        let rc = cmd_a2a(&db_path, &ack_args(), Some("bob"), &mut out_bob)
+            .expect("recipient bob must be able to ack cross-agent delivery");
+        assert_eq!(rc, 0);
+        let body: Value = serde_json::from_slice(&stdout_bob).expect("ack json");
+        assert_eq!(body["task_id"], "t-cross-m5");
+        assert_eq!(body["recipient_agent_id"], bob);
+        assert_eq!(body["event_kind"], "message_acknowledged");
     }
 }

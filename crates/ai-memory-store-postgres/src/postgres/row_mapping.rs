@@ -717,8 +717,15 @@ impl PostgresStore {
                     // #3718 — an ABSENT key renders as its class, never as a
                     // wrong-recipient "decrypt failed", never with a path.
                     Some(
-                        ai_memory_security::encryption::open_content(&bytes, agent_id)
-                            .map_err(|e| ai_memory_security::encryption::read_failure_detail(&e)),
+                        ai_memory_security::encryption::open_content_bound(
+                            &bytes,
+                            agent_id,
+                            ai_memory_security::encryption::RecordBinding::new(
+                                &memory.id,
+                                &memory.namespace,
+                            ),
+                        )
+                        .map_err(|e| ai_memory_security::encryption::read_failure_detail(&e)),
                     )
                 }
                 Err(_) => Some(Err(

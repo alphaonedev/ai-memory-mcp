@@ -609,7 +609,7 @@ pub(super) fn insert_with_conflict_inner(
                 // existing-wins overlay here and therefore no identity to
                 // reconcile against — adding the pre-read would be a pure cost.
                 let agent_id = memory_agent_id(mem);
-                let sealed = seal_content_guarded(conn, &mem.content, agent_id)?;
+                let sealed = seal_content_guarded_bound(conn, &mem.content, agent_id, &mem.id)?;
                 let content_to_store = sealed
                     .as_ref()
                     .map_or(mem.content.as_str(), |(_, ph)| ph.as_str());

@@ -628,4 +628,35 @@ impl AppConfig {
     pub fn effective_public_agent_card(&self) -> bool {
         self.a2a.as_ref().is_none_or(|c| c.public_agent_card)
     }
+
+    /// v1.1.0 #10813 — optional `host:port` bind address for the Tier 2 A2A
+    /// gRPC mTLS listener (`AI_MEMORY_A2A_GRPC_BIND` overrides `[a2a].grpc_bind`).
+    #[must_use]
+    pub fn effective_a2a_grpc_bind(&self) -> Option<String> {
+        if let Ok(raw) = std::env::var("AI_MEMORY_A2A_GRPC_BIND") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        self.a2a
+            .as_ref()
+            .and_then(|c| c.grpc_bind.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    }
+
+    /// v1.1.0 #10813 — optional PEM CA bundle path for verifying gRPC mTLS
+    /// client certificates (`AI_MEMORY_A2A_GRPC_CLIENT_CA` overrides `[a2a].grpc_client_ca`).
+    #[must_use]
+    pub fn effective_a2a_grpc_client_ca(&self) -> Option<std::path::PathBuf> {
+        if let Ok(raw) = std::env::var("AI_MEMORY_A2A_GRPC_CLIENT_CA") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(std::path::PathBuf::from(trimmed));
+            }
+        }
+        self.a2a.as_ref().and_then(|c| c.grpc_client_ca.clone())
+    }
 }

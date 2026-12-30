@@ -779,7 +779,7 @@ pub use row_decode::{ENV_STRICT_DECRYPT_READS, insert, strict_decrypt_reads_enab
 pub use row_decode::{
     EnvelopeColumn, extract_kind_provenance, extract_mentioned_entity_id,
     malformed_envelope_detail, memory_agent_id, read_envelope_column, row_to_memory,
-    row_to_memory_scan, seal_content_guarded,
+    row_to_memory_scan, seal_content_guarded, seal_content_guarded_bound,
 };
 use row_decode::{
     memory_row_columns, metadata_agent_id_slot, reconcile_envelope_owner, seal_content_for_upsert,

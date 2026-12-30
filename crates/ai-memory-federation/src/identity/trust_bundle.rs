@@ -190,6 +190,49 @@ impl TrustBundle {
         Ok(cred.clone())
     }
 
+    /// `#10521` Phase 3 — verify a suite-tagged `v2=` credential against the
+    /// ENROLLED issuer suite authority in this trust bundle.
+    ///
+    /// Anti-downgrade rule: when an issuer has an enrolled `.mldsa87.pub` key
+    /// in this bundle, a `v2=` credential claiming classical `Ed25519Sha256`
+    /// is refused with [`CredentialError::UnknownSuite`]; `MlDsa87` and
+    /// `HybridEd25519MlDsa87` are verified strictly against the enrolled
+    /// issuer key(s).
+    ///
+    /// # Errors
+    /// Propagates [`Self::verify_suite_credential`] errors or
+    /// [`CredentialError::UnknownIssuer`] / [`CredentialError::UnknownSuite`].
+    pub fn verify_suite_credential_for_enrolled(
+        &self,
+        signed: &super::suite_credential::SignedSuiteCredential,
+        now_unix: i64,
+    ) -> Result<super::suite_credential::SuiteTaggedCredential, CredentialError> {
+        use ai_memory_security::identity::suite::SuiteId;
+        let cred = signed.credential();
+        let has_ed = self.issuers.contains_key(&cred.issuer_id);
+        let has_pq = self.mldsa87_issuers.contains_key(&cred.issuer_id);
+        if !has_ed && !has_pq {
+            return Err(CredentialError::UnknownIssuer);
+        }
+        let expected_suite = match (has_ed, has_pq, cred.issuer_suite) {
+            (true, true, SuiteId::HybridEd25519MlDsa87) => SuiteId::HybridEd25519MlDsa87,
+            (_, true, SuiteId::MlDsa87) => SuiteId::MlDsa87,
+            // Enrolled PQ issuer refuses classical-only downgrade!
+            (_, true, other) => return Err(CredentialError::UnknownSuite(other.tag())),
+            (true, false, SuiteId::Ed25519Sha256) => SuiteId::Ed25519Sha256,
+            (_, false, other) => return Err(CredentialError::UnknownSuite(other.tag())),
+        };
+        self.verify_suite_credential(signed, expected_suite, now_unix)
+    }
+
+    /// Whether this bundle has an enrolled FIPS 204 ML-DSA-87 public key for
+    /// `issuer_id` (`<issuer_id>.mldsa87.pub`). Used by the inbound federation
+    /// verifier (H-6) to block classical v1 `X-Memory-Cred` downgrade attacks.
+    #[must_use]
+    pub fn issuer_has_mldsa87(&self, issuer_id: &str) -> bool {
+        self.mldsa87_issuers.contains_key(issuer_id)
+    }
+
     /// The trust domain this bundle is scoped to, if any.
     #[must_use]
     pub fn trust_domain(&self) -> Option<&str> {

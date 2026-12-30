@@ -216,13 +216,74 @@ pub(super) async fn store_delivery_min_retained_seq(app: &AppState) -> A2aResult
     .map_err(|e| sqlite_failure(&e))
 }
 
-/// Store the message in the authenticated caller's inbox through the native
-/// notify path (quota, TTL, wake bus, webhooks, federation fan-out), with the
-/// system stamp applied at memory formation. Returns the stored memory id and
-/// whether its federation fan-out is still pending (quorum not met).
+/// Append a content-free delivery event to `a2a_delivery_events` and publish it
+/// to all live `/api/v1/a2a/stream` SSE subscribers. Best-effort: storage
+/// failures are logged at WARN and never abort the already-committed inbox or
+/// signal write.
+///
+/// Native `memory_notify` (`notify:<id>`) and directed `memory_signal_*`
+/// (`signal:<id>`) deliveries first register a lightweight content-free
+/// completed row in `a2a_tasks` owned by `recipient_agent_id` so the
+/// `a2a_delivery_events(task_id) REFERENCES a2a_tasks(id)` foreign key is
+/// satisfied and `ai-memory a2a ack` can acknowledge them.
+pub(crate) async fn record_and_publish_delivery_event(
+    app: &AppState,
+    event: &crate::a2a::NewA2aDeliveryEvent,
+) {
+    if let Some(source) = event
+        .task_id
+        .starts_with("notify:")
+        .then_some("memory_notify")
+        .or_else(|| {
+            event
+                .task_id
+                .starts_with("signal:")
+                .then_some("memory_signal")
+        })
+    {
+        let bridge_row = A2aTaskRow {
+            id: event.task_id.clone(),
+            context_id: event.namespace.clone(),
+            agent_id: event.recipient_agent_id.clone(),
+            state: a2a::state::COMPLETED.to_string(),
+            status_timestamp: event.created_at.clone(),
+            history: json!([]),
+            artifacts: json!([]),
+            metadata: json!({ "source": source }),
+            created_at: event.created_at.clone(),
+            updated_at: event.created_at.clone(),
+        };
+        if let Err(e) = store_insert(app, &bridge_row).await {
+            tracing::warn!(
+                target: "a2a",
+                task_id = %event.task_id,
+                recipient = %event.recipient_agent_id,
+                "a2a bridge task insert failed (continuing to delivery append): {}",
+                e.message
+            );
+        }
+    }
+    match store_delivery_append(app, event).await {
+        Ok(evt) => super::publish_delivery_event(&evt),
+        Err(e) => tracing::warn!(
+            target: "a2a",
+            task_id = %event.task_id,
+            recipient = %event.recipient_agent_id,
+            "a2a delivery event append failed (SSE push skipped): {}",
+            e.message
+        ),
+    }
+}
+
+/// Store the message in `recipient`'s inbox (`_inbox/<recipient>`) through the
+/// native notify path (quota, TTL, wake bus, webhooks, federation fan-out) as
+/// authenticated `sender`, with the system stamp applied at memory formation.
+/// Returns the stored memory id and whether its federation fan-out is still
+/// pending (quorum not met).
 pub(super) async fn store_message(
     app: &AppState,
-    agent: &str,
+    sender: &str,
+    recipient: &str,
     text: &str,
     stamp: &serde_json::Map<String, Value>,
 ) -> A2aResult<(String, bool)> {
@@ -239,12 +300,12 @@ pub(super) async fn store_message(
     crate::write_events::ensure_store_notify_hooks_installed();
     #[cfg(feature = "sal")]
     if is_postgres(app) {
-        let ctx = crate::store::CallerContext::for_agent(agent);
+        let ctx = crate::store::CallerContext::for_agent(sender);
         let id = app
             .store
             .notify_stamped(
                 &ctx,
-                agent,
+                recipient,
                 a2a::A2A_INBOX_SUBJECT,
                 text,
                 None,
@@ -257,10 +318,10 @@ pub(super) async fn store_message(
         crate::handlers::subscriptions::postgres::dispatch_agent_notified_postgres(
             app,
             &crate::write_events::AgentNotified {
-                recipient_agent_id: agent,
-                sender_agent_id: agent,
+                recipient_agent_id: recipient,
+                sender_agent_id: sender,
                 inbox_row_id: &id,
-                namespace: &crate::inbox_namespace(agent),
+                namespace: &crate::inbox_namespace(recipient),
                 content: text,
             },
         )
@@ -278,11 +339,11 @@ pub(super) async fn store_message(
         return Ok((id, pending));
     }
     let params = json!({
-        (field_names::TARGET_AGENT_ID): agent,
+        (field_names::TARGET_AGENT_ID): recipient,
         "title": a2a::A2A_INBOX_SUBJECT,
         "payload": text,
     });
-    let agent_owned = agent.to_string();
+    let sender_owned = sender.to_string();
     let stamp_owned = stamp.clone();
     let (result, fanout_mem) = super::super::transport::db_op(app.db.clone(), move |lock| {
         let ttl = lock.2.clone();
@@ -292,7 +353,7 @@ pub(super) async fn store_message(
             &path,
             &params,
             &ttl,
-            &agent_owned,
+            &sender_owned,
             &stamp_owned,
         );
         let mem = result

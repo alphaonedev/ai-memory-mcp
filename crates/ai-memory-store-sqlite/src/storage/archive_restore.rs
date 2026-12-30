@@ -914,7 +914,12 @@ pub(super) fn restored_cid_stamp(
     // `open_content_bound` and refuses instead of falling back to the stored
     // content; E1 writes no 0x05 rows, so this fallback never sees one.
     let plaintext = match envelope {
-        Some(env) => crate::encryption::open_content(&env, &agent_id).unwrap_or(raw_content),
+        Some(env) => crate::encryption::open_content_bound(
+            &env,
+            &agent_id,
+            crate::encryption::RecordBinding::new(&candidate.id, &candidate.namespace),
+        )
+        .unwrap_or(raw_content),
         None => raw_content,
     };
     Ok(crate::identity::cid::stamp_cid(

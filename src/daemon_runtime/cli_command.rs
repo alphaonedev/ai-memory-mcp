@@ -699,4 +699,8 @@ pub enum Command {
     /// v1.1.0 #10841 — off-box scheduled witness push & verification
     /// (`witness push` / `witness verify`) for Tier 1 / Tier 2 workstations.
     Witness(WitnessArgs),
+    /// v1.1.0 #10521 Phase 2 — migrate at-rest classical `0x02`/`0x03`
+    /// envelopes to post-quantum Envelope v3 (`0x06`: ML-KEM-1024 + AES-256-GCM).
+    #[command(name = "re-seal")]
+    ReSeal(crate::cli::reseal::ReSealArgs),
 }

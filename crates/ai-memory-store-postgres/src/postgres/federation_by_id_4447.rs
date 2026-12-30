@@ -950,8 +950,15 @@ impl PostgresStore {
                     // `open_content_bound` and refuses instead of falling back to
                     // the stored content; E1 writes no 0x05 rows.
                     let plaintext = match envelope {
-                        Some(env) => ai_memory_security::encryption::open_content(&env, &agent_id)
-                            .unwrap_or(raw_content),
+                        Some(env) => ai_memory_security::encryption::open_content_bound(
+                            &env,
+                            &agent_id,
+                            ai_memory_security::encryption::RecordBinding::new(
+                                &candidate.id,
+                                &candidate.namespace,
+                            ),
+                        )
+                        .unwrap_or(raw_content),
                         None => raw_content,
                     };
                     ai_memory_security::identity::cid::stamp_cid(

@@ -701,7 +701,7 @@ pub(super) fn overwrite_full_row_by_id(
         .get("agent_id")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let merge_sealed = seal_content_guarded(conn, &mem.content, merge_agent_id)?;
+    let merge_sealed = seal_content_guarded_bound(conn, &mem.content, merge_agent_id, &mem.id)?;
     let merge_content_to_store = merge_sealed
         .as_ref()
         .map_or(mem.content.as_str(), |(_, ph)| ph.as_str());

@@ -34,9 +34,11 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 
 use crate::cli::CliOutput;
+#[cfg(test)]
+use crate::governance::capability::mint_with_secret;
 use crate::governance::capability::{
     CapRequest, CapabilityToken, Caveat, OWNER_ISSUER, OpLevel, attenuate, caveats_have_expiry,
-    mint_with_secret, read_root_secret, verify, write_root_secret,
+    mint_with_secret_and_alg, read_root_secret, verify_with_min_mac_alg, write_root_secret,
 };
 use crate::identity::keypair;
 pub(crate) use crate::keys::owner_custody::init_owner;
@@ -300,7 +302,15 @@ pub fn run(
             };
             let secret = read_root_secret(&dir, &issuer)?;
             let root_id = uuid::Uuid::new_v4().to_string();
-            let tok = mint_with_secret(&private, &secret, &issuer, &root_id, root_caveats)?;
+            let mac_alg = crate::identity::hash_alg::active_hash_algorithm();
+            let tok = mint_with_secret_and_alg(
+                &private,
+                &secret,
+                &issuer,
+                &root_id,
+                root_caveats,
+                mac_alg,
+            )?;
             let wire = tok.to_wire()?;
             if json_out {
                 writeln!(
@@ -360,7 +370,8 @@ pub fn run(
                 agent_id: agent,
                 now: now.unwrap_or_else(|| chrono::Utc::now().timestamp()),
             };
-            match verify(&tok, &cfg, &req) {
+            let min_alg = crate::identity::hash_alg::active_hash_algorithm();
+            match verify_with_min_mac_alg(&tok, &cfg, &req, min_alg) {
                 Ok(grant) => {
                     if json_out {
                         writeln!(

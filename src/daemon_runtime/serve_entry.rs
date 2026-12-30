@@ -236,6 +236,22 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
             key_path: tls_material.key_path.clone(),
             mtls_allowlist: args.mtls_allowlist.clone(),
         });
+        #[cfg(feature = "a2a-grpc")]
+        if let Some((_, grpc_handle)) = serve_helpers::spawn_a2a_grpc_listener(
+            app_state.clone(),
+            &tls_material.cert_path,
+            &tls_material.key_path,
+            app_config.effective_a2a_grpc_bind().as_deref(),
+            app_config.effective_a2a_grpc_client_ca().as_deref(),
+            app_state.runtime.shutdown_token.clone(),
+        )
+        .await?
+        {
+            server_aux_tasks_for_run
+                .lock()
+                .expect(SERVER_AUX_TASK_REGISTRY_POISONED)
+                .push(grpc_handle);
+        }
         let app = crate::build_router_with_timeout(api_key_state, app_state, request_timeout);
         let grace = std::time::Duration::from_secs(args.shutdown_grace_secs);
         let handle = axum_server::Handle::new();

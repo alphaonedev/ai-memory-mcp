@@ -601,8 +601,9 @@ pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 104;
 /// `Init` for `ai-memory init`, bumping 99 → 100; v1.1.0 #10841 added
 /// `Witness` for `ai-memory witness push|verify`, bumping 100 → 101; #10813
 /// (v1.1.0 Wave 2) added `A2a` for `ai-memory a2a send|inbox|watch|ack|card`,
-/// bumping 101 → 102.)
-pub const EXPECTED_CLI_SUBCOMMANDS_DEFAULT: usize = 102;
+/// bumping 101 → 102; #10521 Phase 2 added `ReSeal` for `ai-memory re-seal`,
+/// bumping 102 → 103.)
+pub const EXPECTED_CLI_SUBCOMMANDS_DEFAULT: usize = 103;
 
 /// Variants in `pub enum Command` that COMPILE under `--features sal`
 /// (or `sal-postgres`, which implies sal in `Cargo.toml`). Equals the
@@ -637,8 +638,9 @@ pub const EXPECTED_CLI_SUBCOMMANDS_DEFAULT: usize = 102;
 /// `Init` (`ai-memory init`), bumping 101 → 102; v1.1.0 #10841 added
 /// `Witness` (`ai-memory witness push|verify`), bumping 102 → 103; #10813
 /// (v1.1.0 Wave 2) added `A2a` (`ai-memory a2a send|inbox|watch|ack|card`),
-/// bumping 103 → 104.
-pub const EXPECTED_CLI_SUBCOMMANDS_SAL: usize = 104;
+/// bumping 103 → 104; #10521 Phase 2 added `ReSeal` (`ai-memory re-seal`),
+/// bumping 104 → 105.
+pub const EXPECTED_CLI_SUBCOMMANDS_SAL: usize = 105;
 
 // ARCH-10 (FX-C4-batch2, 2026-05-26) — minimal FFI self-identification
 // symbol, owned by the `ai-memory-ffi` workspace crate (#10749) and

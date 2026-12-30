@@ -344,7 +344,7 @@ pub struct Capabilities {
 
 /// `#10521` Phases 3 & 4 — machine-checkable cryptographic posture for
 /// signatures, hash versioning, re-anchor ceremonies, federation multi-sig,
-/// and CBOM reporting (additive alongside `tls_profile`).
+/// at-rest Envelope v3, and CBOM reporting (additive alongside `tls_profile`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CapabilityCryptoPosture {
     /// Active signature suite (`"ed25519"`, `"mldsa87"`, or `"hybrid-ed25519-mldsa87"`).
@@ -355,19 +355,36 @@ pub struct CapabilityCryptoPosture {
     pub active_hash_algorithm: String,
     /// All supported algorithm-tagged hash algorithms.
     pub supported_hash_algorithms: Vec<String>,
-    /// True when FIPS 204 ML-DSA-87 post-quantum signatures are compiled in (`aws-lc-rs`).
+    /// True when FIPS 204 ML-DSA-87 post-quantum signatures are compiled in and
+    /// verified runnable (`aws-lc-rs`).
     pub pqc_signatures_available: bool,
     /// Backends supporting the `re-anchor/v1` crypto-agility ceremony (`#2004`, `#2217`).
     pub reanchor_backends: Vec<String>,
-    /// True when multi-value `X-Memory-Sig: ed25519=..., mldsa87=...` is supported.
+    /// True when multi-value `X-Memory-Sig: ed25519=..., mldsa87=...` is wired
+    /// into live federation send/receive verification.
     pub federation_multi_sig_supported: bool,
+    /// True when the active `AI_MEMORY_SIGNATURE_SUITE` knob enables PQ or
+    /// hybrid multi-value federation signatures at runtime.
+    #[serde(default)]
+    pub federation_multi_sig_active: bool,
+    /// True when at-rest encryption AND post-quantum Envelope v3 (`0x06`,
+    /// ML-KEM-1024 + AES-256-GCM) are BOTH active for new writes right now.
+    #[serde(default)]
+    pub envelope_v3_active: bool,
+    /// True when the compiled TLS provider (`aws-lc-rs`) exposes post-quantum
+    /// key exchange (`MLKEM1024` / `X25519MLKEM768`).
+    #[serde(default)]
+    pub pqc_tls_compiled: bool,
+    /// Runtime surfaces currently enforcing `active_hash_algorithm`.
+    #[serde(default)]
+    pub hash_algorithm_enforced_surfaces: Vec<String>,
     /// Supported Cryptographic Bill of Materials format (`"CycloneDX-1.6"`).
     pub cbom_format: String,
 }
 
 impl CapabilityCryptoPosture {
     /// Snapshot the live cryptographic posture from compile-time capabilities
-    /// and active environment knobs.
+    /// and active runtime config/state (zero hardcoded claims for inactive knobs).
     #[must_use]
     pub fn current() -> Self {
         use crate::identity::hash_alg::{HashAlgorithm, active_hash_algorithm};
@@ -376,20 +393,43 @@ impl CapabilityCryptoPosture {
         let reanchor_backends = vec!["sqlite".to_string(), "postgres".to_string()];
         #[cfg(not(feature = "sal-postgres"))]
         let reanchor_backends = vec!["sqlite".to_string()];
-        Self {
-            active_signature_suite: active_signature_suite().as_str().to_string(),
-            supported_signature_suites: SuiteId::all()
+        let active_suite = active_signature_suite();
+        let supported_suites: Vec<String> = SuiteId::all()
+            .iter()
+            .map(|s| s.as_str().to_string())
+            .collect();
+        let pqc_signatures_available = SuiteId::all().contains(&SuiteId::MlDsa87);
+        let federation_multi_sig_supported = pqc_signatures_available;
+        let federation_multi_sig_active =
+            federation_multi_sig_supported && active_suite != SuiteId::Ed25519Sha256;
+        let envelope_v3_active = crate::encryption::encryption_enabled(None)
+            && crate::encryption::active_envelope_v3_enabled();
+        let pqc_tls_compiled =
+            crate::tls::tls_crypto_provider_for_profile(crate::tls::TlsProfile::Cnsa2)
+                .kx_groups
                 .iter()
-                .map(|s| s.as_str().to_string())
-                .collect(),
+                .any(|g| g.name() == rustls::NamedGroup::MLKEM1024);
+        let hash_algorithm_enforced_surfaces = vec![
+            "webhooks".to_string(),
+            "approvals".to_string(),
+            "capabilities".to_string(),
+            "backup_manifests".to_string(),
+        ];
+        Self {
+            active_signature_suite: active_suite.as_str().to_string(),
+            supported_signature_suites: supported_suites,
             active_hash_algorithm: active_hash_algorithm().as_str().to_string(),
             supported_hash_algorithms: HashAlgorithm::ALL
                 .iter()
                 .map(|h| h.as_str().to_string())
                 .collect(),
-            pqc_signatures_available: true,
+            pqc_signatures_available,
             reanchor_backends,
-            federation_multi_sig_supported: true,
+            federation_multi_sig_supported,
+            federation_multi_sig_active,
+            envelope_v3_active,
+            pqc_tls_compiled,
+            hash_algorithm_enforced_surfaces,
             cbom_format: "CycloneDX-1.6".to_string(),
         }
     }

@@ -500,3 +500,162 @@ fn mtls_configs_honor_cnsa2_tls_profile() {
         "cnsa2 A2A gRPC mTLS server must reject classical-only client fail-closed"
     );
 }
+
+#[tokio::test]
+async fn grpc_send_message_routes_to_target_recipient_inbox_and_delivery_bus() {
+    let (app, alice_key, _bob_key) = test_app();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let server = A2aGrpcServer::new(app.clone(), false, format!("http://{addr}"));
+    let server_task = tokio::spawn(async move {
+        let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+        configured_grpc_server_builder()
+            .add_service(server.into_service())
+            .serve_with_incoming_shutdown(incoming, async move {
+                let _ = shutdown_rx.await;
+            })
+            .await
+    });
+
+    let mut bob_stream = super::super::subscribe_delivery_events();
+    let mut alice_client = A2aGrpcClient::connect(format!("http://{addr}"), alice_key)
+        .await
+        .expect("connect alice");
+
+    // 1. Alice sends with metadata.recipient = "bob": MUST land in _inbox/bob
+    // (NOT _inbox/alice) and wake Bob's delivery bus.
+    let mut req = text_req("grpc-cross-1", "hello bob via grpc recipient");
+    if let Some(ref mut msg) = req.message {
+        let mut fields = std::collections::BTreeMap::new();
+        fields.insert(
+            "recipient".to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue("bob".to_string())),
+            },
+        );
+        msg.metadata = Some(prost_types::Struct { fields });
+    }
+    alice_client
+        .send_message(req, None)
+        .await
+        .expect("cross-agent grpc send");
+
+    let delivered = loop {
+        let evt = tokio::time::timeout(Duration::from_secs(2), bob_stream.recv())
+            .await
+            .expect("bob wake timeout")
+            .expect("bob event");
+        if evt.message_id == "grpc-cross-1" {
+            break evt;
+        }
+    };
+    assert_eq!(delivered.recipient_agent_id, "bob");
+    assert_eq!(delivered.namespace, crate::inbox_namespace("bob"));
+
+    {
+        let lock = app.db.lock().await;
+        let bob_inbox = crate::db::list(
+            &lock.0,
+            Some(&crate::inbox_namespace("bob")),
+            None,
+            20,
+            0,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("list bob inbox");
+        assert!(
+            bob_inbox
+                .iter()
+                .any(|m| m.content.contains("hello bob via grpc recipient")),
+            "message must land in _inbox/bob, got {bob_inbox:?}"
+        );
+        let alice_inbox = crate::db::list(
+            &lock.0,
+            Some(&crate::inbox_namespace("alice")),
+            None,
+            20,
+            0,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("list alice inbox");
+        assert!(
+            !alice_inbox
+                .iter()
+                .any(|m| m.content.contains("hello bob via grpc recipient")),
+            "cross-agent message must NOT land in sender _inbox/alice"
+        );
+        let bob_events = crate::storage::a2a_delivery_events::a2a_delivery_query_since(
+            &lock.0, "bob", 0, None, 20,
+        )
+        .expect("query bob delivery events");
+        assert!(
+            bob_events
+                .events
+                .iter()
+                .any(|e| e.message_id == "grpc-cross-1"),
+            "bob a2a_delivery_events must persist grpc-cross-1"
+        );
+    }
+
+    // 2. metadata.recipient_hint fallback also routes to bob.
+    let mut hint_req = text_req("grpc-cross-2", "hello bob via recipient_hint");
+    if let Some(ref mut msg) = hint_req.message {
+        let mut fields = std::collections::BTreeMap::new();
+        fields.insert(
+            "recipient_hint".to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue("bob".to_string())),
+            },
+        );
+        msg.metadata = Some(prost_types::Struct { fields });
+    }
+    alice_client
+        .send_message(hint_req, None)
+        .await
+        .expect("recipient_hint grpc send");
+    let delivered2 = loop {
+        let evt = tokio::time::timeout(Duration::from_secs(2), bob_stream.recv())
+            .await
+            .expect("bob wake 2 timeout")
+            .expect("bob event 2");
+        if evt.message_id == "grpc-cross-2" {
+            break evt;
+        }
+    };
+    assert_eq!(delivered2.recipient_agent_id, "bob");
+
+    // 3. Invalid recipient fails closed with InvalidArgument.
+    let mut bad_req = text_req("grpc-cross-bad", "bad target");
+    if let Some(ref mut msg) = bad_req.message {
+        let mut fields = std::collections::BTreeMap::new();
+        fields.insert(
+            "recipient".to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue(
+                    "../evil-target".to_string(),
+                )),
+            },
+        );
+        msg.metadata = Some(prost_types::Struct { fields });
+    }
+    let err = alice_client
+        .send_message(bad_req, None)
+        .await
+        .expect_err("invalid recipient must fail closed");
+    assert_eq!(err.code(), tonic::Code::InvalidArgument);
+
+    let _ = shutdown_tx.send(());
+    let _ = tokio::time::timeout(Duration::from_secs(5), server_task).await;
+}

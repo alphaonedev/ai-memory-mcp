@@ -111,11 +111,22 @@ pub(super) fn build_governed_peer_post(
     if let Some(key) = api_key {
         req = req.header(crate::HEADER_API_KEY, key);
     }
-    // v0.7.0 #791 + #922 — Ed25519 signature header + nonce header
-    // bound into signature input so byte-for-byte replays are refused.
+    // v0.7.0 #791 + #922 + #10521 Phase 3 — signature header (`ed25519=`,
+    // `mldsa87=`, or dual `ed25519=..., mldsa87=...` per active suite) +
+    // nonce header bound into signature input so byte-for-byte replays are refused.
+    let sender_peer_id = body
+        .get(field_names::SENDER_AGENT_ID)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
     if let Some(sk) = signing_key {
         let nonce = uuid::Uuid::new_v4().to_string();
-        let sig_header = crate::signing::sign_body_with_nonce_header(sk, &body_bytes, &nonce);
+        let sig_header = crate::signing::sign_body_with_nonce_for_active_suite(
+            sk,
+            sender_peer_id,
+            &body_bytes,
+            &nonce,
+        )
+        .map_err(|e| e.to_string())?;
         req = req
             .header(crate::signing::SIGNATURE_HEADER, sig_header)
             .header(crate::signing::NONCE_HEADER, nonce);

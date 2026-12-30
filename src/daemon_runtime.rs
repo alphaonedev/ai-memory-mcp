@@ -66,6 +66,8 @@ mod governance_hooks;
 mod maintenance_tick_10009;
 mod security_gates;
 mod serve;
+#[cfg(feature = "a2a-grpc")]
+pub use serve::spawn_a2a_grpc_listener;
 pub use serve::{TlsReloadTarget, reload_tls_config_target};
 mod serve_entry;
 mod store_binding;
@@ -624,6 +626,9 @@ const fn needs_cli_sqlite_row_attest_arm(cmd: &Command) -> bool {
         | Command::Witness(_)
         | Command::A2a(_)
         | Command::Features => false,
+        // H-7: mutating `ai-memory re-seal` updates `memories`/`archived_memories`
+        // and MUST arm SQLite row_attestations when `!dry_run`.
+        Command::ReSeal(a) => !a.dry_run,
         #[cfg(feature = "sal")]
         Command::Migrate(_) | Command::SchemaInit(_) => false,
         #[cfg(feature = "bench-cli")]
@@ -668,6 +673,7 @@ fn command_explicit_pg_store_url(cmd: &Command) -> bool {
         Command::Restore(a) => a.store_url.as_deref(),
         Command::Keys(a) => a.store_url.as_deref(),
         Command::Cost(a) => a.store_url.as_deref(),
+        Command::ReSeal(a) => a.store_url.as_deref(),
         Command::VerifyAuditTrail(a) => a.store_url.as_deref(),
         Command::VerifySignedEventsChain(a) => a.store_url.as_deref(),
         Command::Witness(a) => match &a.action {
@@ -1150,5 +1156,33 @@ mod command_explicit_pg_store_url_10830_tests {
             action: Some(crate::cli::agents::AgentsAction::List),
         });
         assert!(!command_explicit_pg_store_url(&list_agents));
+    }
+
+    #[test]
+    fn reseal_arms_cli_sqlite_row_attest_when_not_dry_run_h7() {
+        let mutating = Command::ReSeal(crate::cli::reseal::ReSealArgs {
+            target_version: "v3".to_string(),
+            agent_id: None,
+            key_dir: None,
+            store_url: None,
+            dry_run: false,
+            json: false,
+        });
+        assert!(
+            needs_cli_sqlite_row_attest_arm(&mutating),
+            "H-7: mutating re-seal must arm SQLite row_attestations"
+        );
+        let dry = Command::ReSeal(crate::cli::reseal::ReSealArgs {
+            target_version: "v3".to_string(),
+            agent_id: None,
+            key_dir: None,
+            store_url: None,
+            dry_run: true,
+            json: false,
+        });
+        assert!(
+            !needs_cli_sqlite_row_attest_arm(&dry),
+            "H-7: dry-run re-seal must remain read-only without arming"
+        );
     }
 }

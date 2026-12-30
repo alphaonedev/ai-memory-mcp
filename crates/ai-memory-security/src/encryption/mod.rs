@@ -33,8 +33,9 @@ pub use envelope_v3::{
     ENVELOPE_V3_LOGICAL_VERSION, ENVELOPE_V3_VERSION, EnvelopeV3, EnvelopeV3Binding,
     EnvelopeV3Error, SUITE_MLKEM1024_HKDF_SHA384_AES256GCM, V3_KEY_LEN, V3_NONCE_LEN, V3_TAG_LEN,
     V3_WRAPPED_DEK_LEN, decrypt_v3, encrypt_v3, envelope_v3_error, open_content_v3,
-    open_content_v3_from_disk, open_content_v3_in, reseal_agent_envelope_to_v3_in, reseal_v2_to_v3,
-    seal_content_v3,
+    open_content_v3_from_disk, open_content_v3_in, open_content_v3_with_store,
+    reseal_agent_envelope_to_v3_in, reseal_agent_envelope_to_v3_with_store, reseal_v2_to_v3,
+    seal_content_v3, seal_content_v3_with_store,
 };
 pub use keypair::{
     ISSUE_TAG, KeyAbsent, KeyGenerationGap, Keypair, SealRefusedSealedRowsExist, TRACING_TARGET,
@@ -58,8 +59,9 @@ pub use mlkem_keypair::{
 pub use scope::{RecordBinding, SCOPE_ENVELOPE_VERSION};
 use seal::RECORD_DEK_LEN;
 pub use seal::{
-    ENV_ENCRYPT_AT_REST, crypto_erasable_envelope_version_codes, encryption_enabled,
-    envelope_is_erased, seal_content_per_record, seal_would_mint,
+    ENV_ENCRYPT_AT_REST, ENV_ENVELOPE_VERSION, active_envelope_v3_enabled,
+    crypto_erasable_envelope_version_codes, encryption_enabled, envelope_is_erased,
+    seal_content_bound, seal_content_per_record, seal_would_mint,
 };
 pub use seal::{open_content, seal_content};
 

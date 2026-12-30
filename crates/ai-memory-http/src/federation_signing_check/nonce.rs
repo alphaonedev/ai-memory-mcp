@@ -8,7 +8,6 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use ed25519_dalek::VerifyingKey;
 use serde_json::json;
 
 use crate::federation::signing as fed_signing;
@@ -135,7 +134,7 @@ fn nonce_store_unavailable_response() -> Response {
 pub(super) async fn nonce_freshness_gate(
     route: &str,
     nonce_header: Option<&str>,
-    pk: &VerifyingKey,
+    pk_bytes: &[u8; 32],
     peer_id: Option<&str>,
     authority: &NonceAuthority<'_>,
 ) -> Option<Response> {
@@ -168,7 +167,7 @@ pub(super) async fn nonce_freshness_gate(
         );
         return None;
     };
-    let Ok(key) = NonceClaimKey::for_verifying_key(pk.as_bytes(), pid, nonce) else {
+    let Ok(key) = NonceClaimKey::for_verifying_key(pk_bytes, pid, nonce) else {
         // Unreachable after `nonce_oversize_refusal` and the empty filter;
         // refuse rather than admit if the bounds ever drift apart.
         return nonce_oversize_refusal(route, Some(nonce), peer_id)

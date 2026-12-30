@@ -513,7 +513,7 @@ pub(super) fn update_with_expected_version_gated(
         // sealed to. Pre-#2383 this read the patch's metadata, so an omitting
         // patch sealed to `""` (a hard fail-closed error on an encrypted
         // deployment) and a differing one produced the #2383 unreadable row.
-        let update_sealed = seal_content_guarded(conn, new_content, update_agent_id)?;
+        let update_sealed = seal_content_guarded_bound(conn, new_content, update_agent_id, id)?;
         let update_content_to_store = update_sealed
             .as_ref()
             .map_or(new_content, |(_, ph)| ph.as_str());

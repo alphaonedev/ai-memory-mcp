@@ -218,10 +218,14 @@ impl PostgresStore {
             .unwrap_or("");
         let live_content = match live_env {
             None => live_content_raw,
-            Some(bytes) => ai_memory_security::encryption::open_content(&bytes, live_owner)
-                .map_err(|e| StoreError::IntegrityFailed {
-                    detail: format!("undo: decrypt failed for live memory {id}: {e}"),
-                })?,
+            Some(bytes) => ai_memory_security::encryption::open_content_bound(
+                &bytes,
+                live_owner,
+                ai_memory_security::encryption::RecordBinding::new(id, ""),
+            )
+            .map_err(|e| StoreError::IntegrityFailed {
+                detail: format!("undo: decrypt failed for live memory {id}: {e}"),
+            })?,
         };
 
         // (b) Read the in_place_edit snapshot, if any (content decrypted).
@@ -314,10 +318,14 @@ impl PostgresStore {
             .unwrap_or("");
         let snap_content = match snap_env {
             None => snap_content_raw,
-            Some(bytes) => ai_memory_security::encryption::open_content(&bytes, snap_owner)
-                .map_err(|e| StoreError::IntegrityFailed {
-                    detail: format!("undo: decrypt failed for snapshot of memory {id}: {e}"),
-                })?,
+            Some(bytes) => ai_memory_security::encryption::open_content_bound(
+                &bytes,
+                snap_owner,
+                ai_memory_security::encryption::RecordBinding::new(id, ""),
+            )
+            .map_err(|e| StoreError::IntegrityFailed {
+                detail: format!("undo: decrypt failed for snapshot of memory {id}: {e}"),
+            })?,
         };
 
         // (e) Dry-run: return the diff, write NOTHING.

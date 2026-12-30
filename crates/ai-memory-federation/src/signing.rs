@@ -137,6 +137,107 @@ fn body_with_nonce_bytes(body: &[u8], nonce: &str) -> Vec<u8> {
     input
 }
 
+/// `#10521` Phase 3 / H-6 — sign `body || 0x00 || nonce` honoring the active
+/// `AI_MEMORY_SIGNATURE_SUITE` runtime knob:
+/// - `Ed25519Sha256` (default): classical `ed25519=<b64>` (byte-identical).
+/// - `HybridEd25519MlDsa87`: multi-value `ed25519=<b64>, mldsa87=<b64>` using
+///   `agent_id`'s ML-DSA-87 keypair in `AI_MEMORY_KEY_DIR`.
+/// - `MlDsa87`: `mldsa87=<b64>` using `agent_id`'s ML-DSA-87 keypair in
+///   `AI_MEMORY_KEY_DIR`.
+///
+/// **Fail-closed anti-downgrade (H-6):** When `AI_MEMORY_SIGNATURE_SUITE` is
+/// `mldsa87` or `hybrid-ed25519-mldsa87`, this function NEVER downgrades to
+/// classical `ed25519=<b64>`. A missing/empty `agent_id`, unreadable key
+/// directory, absent or public-only ML-DSA-87 keypair, or PQ signing error
+/// returns `Err(...)`.
+///
+/// # Errors
+/// Fails closed if a PQ/hybrid suite is active and the local ML-DSA-87 signing
+/// key cannot be loaded or signing fails.
+pub fn sign_body_with_nonce_for_active_suite(
+    ed_key: &SigningKey,
+    agent_id: Option<&str>,
+    body: &[u8],
+    nonce: &str,
+) -> anyhow::Result<String> {
+    use ai_memory_security::identity::suite::active_signature_suite;
+    sign_body_with_nonce_for_suite(active_signature_suite(), ed_key, agent_id, body, nonce)
+}
+
+/// Suite-parameterized core of [`sign_body_with_nonce_for_active_suite`],
+/// enabling deterministic unit testing without mutating global env vars.
+///
+/// # Errors
+/// Fails closed when `suite` requires ML-DSA-87 and the local ML-DSA-87
+/// private key is missing, public-only, or signing fails.
+pub fn sign_body_with_nonce_for_suite(
+    suite: ai_memory_security::identity::suite::SuiteId,
+    ed_key: &SigningKey,
+    agent_id: Option<&str>,
+    body: &[u8],
+    nonce: &str,
+) -> anyhow::Result<String> {
+    use ai_memory_security::identity::mldsa87;
+    use ai_memory_security::identity::suite::SuiteId;
+
+    if suite == SuiteId::Ed25519Sha256 {
+        return Ok(sign_body_with_nonce_header(ed_key, body, nonce));
+    }
+    let Some(aid) = agent_id.filter(|s| !s.is_empty()) else {
+        tracing::error!(
+            target: crate::constants::SIGNING_TRACE_TARGET,
+            suite = %suite.as_str(),
+            "H-6: active signature suite requires ML-DSA-87 but sender agent_id is missing; refusing classical downgrade"
+        );
+        anyhow::bail!(
+            "active signature suite '{}' requires a sender agent_id for ML-DSA-87 signing; refusing classical downgrade",
+            suite.as_str()
+        );
+    };
+    let key_dir = crate::identity::keypair::default_key_dir().map_err(|e| {
+        tracing::error!(
+            target: crate::constants::SIGNING_TRACE_TARGET,
+            agent_id = %aid,
+            suite = %suite.as_str(),
+            error = %e,
+            "H-6: cannot resolve AI_MEMORY_KEY_DIR for ML-DSA-87 signing; refusing classical downgrade"
+        );
+        anyhow::anyhow!(
+            "active signature suite '{}' cannot resolve key directory for '{}': {e}; refusing classical downgrade",
+            suite.as_str(),
+            aid
+        )
+    })?;
+    let pq_kp = mldsa87::load(aid, &key_dir)
+        .ok()
+        .filter(mldsa87::MlDsa87Keypair::can_sign)
+        .ok_or_else(|| {
+            tracing::error!(
+                target: crate::constants::SIGNING_TRACE_TARGET,
+                agent_id = %aid,
+                suite = %suite.as_str(),
+                "H-6: active signature suite requires ML-DSA-87 private key but keypair is absent or public-only; refusing classical downgrade"
+            );
+            anyhow::anyhow!(
+                "active signature suite '{}' requires local ML-DSA-87 signing key for '{}'; refusing classical downgrade",
+                suite.as_str(),
+                aid
+            )
+        })?;
+    match suite {
+        SuiteId::MlDsa87 => sign_body_with_nonce_header_mldsa87(&pq_kp, body, nonce)
+            .map_err(|e| anyhow::anyhow!("ML-DSA-87 federation sign failed: {e}")),
+        SuiteId::HybridEd25519MlDsa87 => {
+            sign_body_with_nonce_header_dual(ed_key, &pq_kp, body, nonce)
+                .map_err(|e| anyhow::anyhow!("Hybrid ML-DSA-87 federation sign failed: {e}"))
+        }
+        other => anyhow::bail!(
+            "unsupported active signature suite '{}'; refusing classical downgrade",
+            other.as_str()
+        ),
+    }
+}
+
 /// v0.7.0 #1031 / v1.0.0 #2290 — canonical byte stream a federation GET
 /// request is signed over: `method || '\n' || path || '\n' || query`.
 ///
@@ -715,5 +816,58 @@ mod tests {
         assert_eq!(parse_sig_header(&dup), Err(VerifyError::Malformed));
         let oversize = format!("{ED25519_PREFIX}{}", "A".repeat(MAX_SIG_HEADER_BYTES + 1));
         assert_eq!(parse_sig_header(&oversize), Err(VerifyError::Malformed));
+    }
+
+    /// H-6 (outbound PQC downgrade refusal): requesting `MlDsa87` or
+    /// `HybridEd25519MlDsa87` MUST fail closed (never emit classical
+    /// `ed25519=`) when `agent_id` is absent or no ML-DSA-87 signing key is
+    /// provisioned on disk.
+    #[test]
+    fn outbound_pqc_suite_refuses_classical_downgrade_when_pq_key_missing_h6() {
+        use ai_memory_security::identity::suite::SuiteId;
+
+        let ed_sk = SigningKey::from_bytes(&[0x5Au8; 32]);
+        let body = br#"{"memories":[]}"#;
+        let nonce = "nonce-h6-outbound";
+        let nonexistent_agent = format!("ai:missing-pq-key-{}", uuid::Uuid::new_v4());
+
+        // Classical suite still succeeds cleanly.
+        let ed_sig = sign_body_with_nonce_for_suite(
+            SuiteId::Ed25519Sha256,
+            &ed_sk,
+            Some(&nonexistent_agent),
+            body,
+            nonce,
+        )
+        .expect("classical suite signs");
+        assert!(ed_sig.starts_with(ED25519_PREFIX));
+
+        // PQ and Hybrid suites MUST refuse fail-closed when PQ key or agent_id is missing.
+        for suite in [SuiteId::MlDsa87, SuiteId::HybridEd25519MlDsa87] {
+            let err_missing_agent =
+                sign_body_with_nonce_for_suite(suite, &ed_sk, None, body, nonce)
+                    .expect_err("missing agent_id must refuse PQ downgrade");
+            assert!(
+                err_missing_agent
+                    .to_string()
+                    .contains("refusing classical downgrade"),
+                "suite={suite:?} err={err_missing_agent}"
+            );
+
+            let err_missing_key = sign_body_with_nonce_for_suite(
+                suite,
+                &ed_sk,
+                Some(&nonexistent_agent),
+                body,
+                nonce,
+            )
+            .expect_err("missing PQ keypair must refuse classical downgrade");
+            assert!(
+                err_missing_key
+                    .to_string()
+                    .contains("refusing classical downgrade"),
+                "suite={suite:?} err={err_missing_key}"
+            );
+        }
     }
 }

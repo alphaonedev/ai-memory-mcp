@@ -91,6 +91,32 @@ pub fn a2a_delivery_append(
     })
 }
 
+/// `#10813` (M-5) — Returns `true` when `a2a_delivery_events` contains at least
+/// one event for `(task_id, recipient_agent_id)`, proving the caller is the
+/// intended delivery recipient (distinct from `a2a_tasks.agent_id`, which
+/// records the sender on cross-agent sends).
+///
+/// # Errors
+///
+/// Propagates any SQL failure.
+pub fn a2a_delivery_has_recipient_task(
+    conn: &Connection,
+    recipient_agent_id: &str,
+    task_id: &str,
+) -> Result<bool> {
+    use rusqlite::OptionalExtension as _;
+    let present: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM a2a_delivery_events \
+             WHERE task_id = ?1 AND recipient_agent_id = ?2 \
+             LIMIT 1",
+            params![task_id, recipient_agent_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(present.is_some())
+}
+
 /// Read the current bounded-retention watermark `min_retained_seq` (`0` when
 /// no events have been evicted yet).
 ///
