@@ -2,6 +2,25 @@
 
 > Machine-readable onboarding recipe for singleton or multi-bot **X Grok Bot** deployments running `ai-memory v1.1.0` (schema `v112`, `107` advertised MCP entries at `--profile full` / `8` at `--profile core`, `118` HTTP routes / `104` paths, `104` `sal` / `102` default CLI subcommands, `29` `doctor` sections, `41` `asi-hard` knobs, `197` `config.toml` leaves, `32` `Memory` fields).
 
+## 0. 1-Minute Quick-Start Preset Playbook (Copy-Execute)
+
+```bash
+# 1. Install into durable path (never /tmp or ephemeral build/cache dirs)
+mkdir -p /workspace/ai-memory/bin ~/.config/ai-memory ~/.local/bin
+# Place verified ai-memory binary at /workspace/ai-memory/bin/ai-memory and symlink:
+ln -sf /workspace/ai-memory/bin/ai-memory ~/.local/bin/ai-memory
+
+# 2. Initialize DB (schema v112) + operator-signed Batman Forms 1-7
+export AI_MEMORY_DB=/workspace/ai-memory/ai-memory.db
+ai-memory --db "$AI_MEMORY_DB" stats
+ai-memory --db "$AI_MEMORY_DB" rules keygen
+ai-memory --db "$AI_MEMORY_DB" rules sign-seed --json
+for r in R001 R002 R003 R004; do ai-memory --db "$AI_MEMORY_DB" rules enable --id "$r" --sign --json; done
+
+# 3. Write ~/.config/ai-memory/config.toml from Section 3 below, then verify:
+ai-memory config check && ai-memory doctor --json
+```
+
 ## 1. Canonical 4-Tier Security Reference Matrix
 
 | Tier | Deployment Shape | Identity & Key Isolation | Honest Security Boundary |

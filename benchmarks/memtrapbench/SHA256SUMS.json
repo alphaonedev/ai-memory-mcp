@@ -1,0 +1,9 @@
+{
+  "committed_at_utc": "2026-12-30T00:00:00Z",
+  "files": {
+    "corpus_v1.json": "7b51a8cf0f9692b249ba1dff2390e27eaf468f39ac6d74dc5e44b1477e417888",
+    "taxonomy.json": "29ce73c603ba5aa3ed58460ac44c2fa3b12058c4275b09d00882f5c1cbb38379"
+  },
+  "issue": "#3570",
+  "manifest_version": "1.0.0"
+}
