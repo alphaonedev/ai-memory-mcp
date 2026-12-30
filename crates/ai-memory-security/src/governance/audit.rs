@@ -92,7 +92,7 @@ pub use self::constants::{
     RESTORE_SANCTION_DOMAIN, RESTORE_SANCTION_LOG_FILENAME, ROLLBACK_SOURCE_TPM2_NV,
     ROLLBACK_SOURCE_WITNESS_LOG, STOPPER_KEY_DIR_ENV, STOPPER_KEY_LABEL, STOPPER_PUBKEY_ENV,
     STOPPER_RESOLVED_BY, WATERMARK_INTERVAL, WITNESS_CHECKPOINT_NAMESPACE, WITNESS_KEY_DIR_ENV,
-    WITNESS_KEY_LABEL, WITNESS_PUBKEY_ENV, WITNESS_RESOLVED_BY,
+    WITNESS_KEY_LABEL, WITNESS_MLDSA87_PUBKEY_ENV, WITNESS_PUBKEY_ENV, WITNESS_RESOLVED_BY,
 };
 pub(crate) use self::forensic_io::align_to_line_end;
 pub use self::forensic_io::env_flag_enabled;
@@ -103,9 +103,10 @@ pub use self::integrity::{
 };
 pub use self::keys::{
     BootSigningKey, LedgerSigningStatus, UNSIGNED_LEDGER_ISSUE, WitnessCustody,
-    audit_key_is_installed, boot_key_refusal, boot_signing_key, ensure_daemon_signing_key,
-    inspect_witness_custody, install_test_witness_key_dir, ledger_signing_status,
-    load_daemon_signing_key, load_daemon_verifying_key, load_enrolled_witness_pubkey,
+    WitnessMlDsa87Custody, audit_key_is_installed, boot_key_refusal, boot_signing_key,
+    ensure_daemon_signing_key, inspect_witness_custody, inspect_witness_mldsa87_custody,
+    install_test_witness_key_dir, ledger_signing_status, load_daemon_signing_key,
+    load_daemon_verifying_key, load_enrolled_witness_mldsa87_pubkey, load_enrolled_witness_pubkey,
     load_witness_signing_key, require_cause_binding_enabled, require_witness_enabled,
     resolve_daemon_verifying_key, signing_key_generated_notice, signing_key_provisioning_command,
     unsigned_ledger_refusal, unsigned_ledger_warning, witness_key_dir,
@@ -119,9 +120,11 @@ pub use self::pending_anchor::{PendingAuditAnchor, witness_record_committed_slot
 pub use self::reanchor::{
     REANCHOR_CHECKPOINT_NAMESPACE, REANCHOR_RESOLVED_BY, ReAnchorCheckpointError,
     build_signed_reanchor_checkpoint, build_signed_reanchor_checkpoint_for_suite,
-    build_signed_reanchor_checkpoint_with_signer, build_signed_reanchor_checkpoint_with_suite,
+    build_signed_reanchor_checkpoint_with_pqc, build_signed_reanchor_checkpoint_with_signer,
+    build_signed_reanchor_checkpoint_with_suite, extract_reanchor_suite_id,
     verify_reanchor_checkpoint, verify_reanchor_checkpoint_with_detached_verifier,
-    verify_reanchor_checkpoint_with_suite, verify_reanchor_checkpoint_with_verifier,
+    verify_reanchor_checkpoint_with_pqc, verify_reanchor_checkpoint_with_suite,
+    verify_reanchor_checkpoint_with_verifier,
 };
 pub(crate) use self::roles::recorder_signing_preimage;
 pub use self::roles::{

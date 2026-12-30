@@ -38,11 +38,17 @@ use crate::identity::cbor_array::SUITE_ED25519_SHA256;
 /// Canonical wire/storage tag for Ed25519 + SHA-256 (`0`).
 pub const SUITE_TAG_ED25519_SHA256: u64 = SUITE_ED25519_SHA256;
 /// #10521 (`PQC-P1-1`/`PQC-P1-3`) — reserved wire/storage tag for FIPS 204
-/// ML-DSA-65 + SHA-256 (1,952-byte pubkey -> 2,603 base64url chars; v1.1.0).
+/// ML-DSA-65 + SHA-256 (1,952-byte pubkey -> 2,603 base64url chars; reserved).
 pub const SUITE_TAG_MLDSA65_SHA256_RESERVED: u64 = 1;
 /// #10521 (`PQC-P1-1`/`PQC-P1-3`) — reserved wire/storage tag for Hybrid
-/// Ed25519 + ML-DSA-65 + SHA-256 (1,984-byte pubkey -> 2,646 base64url chars; v1.1.0).
+/// Ed25519 + ML-DSA-65 + SHA-256 (1,984-byte pubkey -> 2,646 base64url chars; reserved).
 pub const SUITE_TAG_HYBRID_ED25519_MLDSA65_SHA256_RESERVED: u64 = 2;
+/// #10521 Phase 3 — active CNSA 2.0 wire/storage tag for FIPS 204 ML-DSA-87 +
+/// SHA-384 (2,592-byte pubkey -> 3,456 base64url chars; 4,627-byte signature).
+pub const SUITE_TAG_MLDSA87_SHA384: u64 = 3;
+/// #10521 Phase 3 — active wire/storage tag for Hybrid Ed25519 + ML-DSA-87 +
+/// SHA-384 dual-signing (2,624-byte pubkey -> 3,499 base64url chars; 4,691-byte sig).
+pub const SUITE_TAG_HYBRID_ED25519_MLDSA87_SHA384: u64 = 4;
 
 /// Canonical base64url-no-pad length of a 32-byte Ed25519 public key.
 pub const PUBKEY_B64_LEN_ED25519: usize = 43;
@@ -50,6 +56,14 @@ pub const PUBKEY_B64_LEN_ED25519: usize = 43;
 pub const PUBKEY_B64_LEN_MLDSA65: usize = 2603;
 /// Canonical base64url-no-pad length of a 1,984-byte Hybrid Ed25519+ML-DSA-65 public key.
 pub const PUBKEY_B64_LEN_HYBRID_ED25519_MLDSA65: usize = 2646;
+/// Canonical base64url-no-pad length of a 2,592-byte ML-DSA-87 public key.
+pub const PUBKEY_B64_LEN_MLDSA87: usize = 3456;
+/// Canonical base64url-no-pad length of a 2,624-byte Hybrid Ed25519+ML-DSA-87 public key.
+pub const PUBKEY_B64_LEN_HYBRID_ED25519_MLDSA87: usize = 3499;
+
+/// Environment variable advertising the deployment's active signature suite
+/// (`ed25519`, `mldsa87`, `hybrid-ed25519-mldsa87`).
+pub const ACTIVE_SIGNATURE_SUITE_ENV: &str = "AI_MEMORY_SIGNATURE_SUITE";
 
 /// The enrolled algorithm suite — the SOLE authority on the acceptable
 /// verify path for a key/epoch (spec §2.4).
@@ -64,6 +78,10 @@ pub const PUBKEY_B64_LEN_HYBRID_ED25519_MLDSA65: usize = 2646;
 pub enum SuiteId {
     /// Ed25519 signatures over SHA2-256 content digests — wire tag 0.
     Ed25519Sha256,
+    /// FIPS 204 ML-DSA-87 (CNSA 2.0) signatures + SHA-384 — wire tag 3.
+    MlDsa87,
+    /// Dual Ed25519 + FIPS 204 ML-DSA-87 signatures + SHA-384 — wire tag 4.
+    HybridEd25519MlDsa87,
 }
 
 impl SuiteId {
@@ -72,7 +90,48 @@ impl SuiteId {
     pub const fn tag(self) -> u64 {
         match self {
             Self::Ed25519Sha256 => SUITE_ED25519_SHA256,
+            Self::MlDsa87 => SUITE_TAG_MLDSA87_SHA384,
+            Self::HybridEd25519MlDsa87 => SUITE_TAG_HYBRID_ED25519_MLDSA87_SHA384,
         }
+    }
+
+    /// Canonical CLI/wire/capabilities name for this suite.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ed25519Sha256 => "ed25519",
+            Self::MlDsa87 => "mldsa87",
+            Self::HybridEd25519MlDsa87 => "hybrid-ed25519-mldsa87",
+        }
+    }
+
+    /// Parse a canonical suite name (`ed25519`, `mldsa87`, `hybrid-ed25519-mldsa87`).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "ed25519" | "ed25519-sha256" => Some(Self::Ed25519Sha256),
+            "mldsa87" | "ml-dsa-87" | "mldsa87-sha384" => Some(Self::MlDsa87),
+            "hybrid-ed25519-mldsa87" | "ed25519+mldsa87" => Some(Self::HybridEd25519MlDsa87),
+            _ => None,
+        }
+    }
+
+    /// Monotonic anti-downgrade security rank: classical (`0`) < PQ hybrid (`1`)
+    /// <= CNSA 2.0 pure ML-DSA-87 (`2`). Once an anchor or enrolled peer
+    /// advances to a higher rank, downgrading to a lower rank fails closed.
+    #[must_use]
+    pub const fn security_rank(self) -> u8 {
+        match self {
+            Self::Ed25519Sha256 => 0,
+            Self::HybridEd25519MlDsa87 => 1,
+            Self::MlDsa87 => 2,
+        }
+    }
+
+    /// True when this suite provides post-quantum signature resistance (ML-DSA-87).
+    #[must_use]
+    pub const fn is_post_quantum(self) -> bool {
+        matches!(self, Self::MlDsa87 | Self::HybridEd25519MlDsa87)
     }
 
     /// Map a wire tag to a known [`SuiteId`], or `None` for an unknown
@@ -84,6 +143,8 @@ impl SuiteId {
     pub fn from_tag(tag: u64) -> Option<Self> {
         match tag {
             SUITE_ED25519_SHA256 => Some(Self::Ed25519Sha256),
+            SUITE_TAG_MLDSA87_SHA384 => Some(Self::MlDsa87),
+            SUITE_TAG_HYBRID_ED25519_MLDSA87_SHA384 => Some(Self::HybridEd25519MlDsa87),
             _ => None,
         }
     }
@@ -91,7 +152,11 @@ impl SuiteId {
     /// Every suite this binary understands, in tag order.
     #[must_use]
     pub fn all() -> &'static [Self] {
-        &[Self::Ed25519Sha256]
+        &[
+            Self::Ed25519Sha256,
+            Self::MlDsa87,
+            Self::HybridEd25519MlDsa87,
+        ]
     }
 
     /// Parse a stored SQL `INTEGER` `suite_id` into an active [`SuiteId`],
@@ -117,7 +182,8 @@ impl SuiteId {
     }
 
     /// Expected canonical base64url-no-pad public-key length for known and
-    /// reserved suite tags (`0` -> 43, `1` -> 2603, `2` -> 2646).
+    /// reserved suite tags (`0` -> 43, `1` -> 2603, `2` -> 2646, `3` -> 3456,
+    /// `4` -> 3499).
     #[must_use]
     pub const fn expected_pubkey_b64_len(tag: u64) -> Option<usize> {
         match tag {
@@ -126,9 +192,38 @@ impl SuiteId {
             SUITE_TAG_HYBRID_ED25519_MLDSA65_SHA256_RESERVED => {
                 Some(PUBKEY_B64_LEN_HYBRID_ED25519_MLDSA65)
             }
+            SUITE_TAG_MLDSA87_SHA384 => Some(PUBKEY_B64_LEN_MLDSA87),
+            SUITE_TAG_HYBRID_ED25519_MLDSA87_SHA384 => Some(PUBKEY_B64_LEN_HYBRID_ED25519_MLDSA87),
             _ => None,
         }
     }
+}
+
+/// Resolve the active signature suite advertised by `AI_MEMORY_SIGNATURE_SUITE`.
+/// Defaults to [`SuiteId::Ed25519Sha256`] when unset.
+#[must_use]
+pub fn active_signature_suite() -> SuiteId {
+    match std::env::var(ACTIVE_SIGNATURE_SUITE_ENV) {
+        Ok(raw) if !raw.trim().is_empty() => SuiteId::from_name(&raw).unwrap_or(SuiteId::MlDsa87),
+        _ => SuiteId::Ed25519Sha256,
+    }
+}
+
+/// Anti-downgrade guard for suite transitions (re-anchor ceremonies, peer
+/// enrollment upgrades): once an anchor or enrolled suite advances to a
+/// post-quantum suite (`HybridEd25519MlDsa87` or `MlDsa87`), any attempt to
+/// move back to a lower security rank (e.g. `Ed25519Sha256`) fails closed.
+///
+/// # Errors
+/// [`SuiteError::TagMismatch`] when `candidate.security_rank() < enrolled_floor.security_rank()`.
+pub fn verify_no_downgrade(enrolled_floor: SuiteId, candidate: SuiteId) -> Result<(), SuiteError> {
+    if candidate.security_rank() < enrolled_floor.security_rank() {
+        return Err(SuiteError::TagMismatch {
+            enrolled: enrolled_floor.tag(),
+            wire: candidate.tag(),
+        });
+    }
+    Ok(())
 }
 
 /// Errors from the suite-binding cross-check (spec §2.4).
@@ -319,11 +414,64 @@ impl SuiteVerifier for Ed25519SuiteVerifier {
 /// `'static` on borrow without registering a process-global `static`).
 pub const ED25519_SUITE_VERIFIER: Ed25519SuiteVerifier = Ed25519SuiteVerifier;
 
+/// [`SuiteVerifier`] implementation for [`SuiteId::MlDsa87`] backed by real
+/// `aws-lc-rs` FIPS 204 ML-DSA-87 verification (#10521 Phase 3).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MlDsa87SuiteVerifier;
+
+impl SuiteVerifier for MlDsa87SuiteVerifier {
+    fn suite_id(&self) -> SuiteId {
+        SuiteId::MlDsa87
+    }
+
+    fn verify(
+        &self,
+        wire_suite_tag: u64,
+        pubkey_bytes: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<(), SuiteVerifyError> {
+        verify_suite_binding(self.suite_id(), wire_suite_tag)?;
+        crate::identity::mldsa87::verify_mldsa87(pubkey_bytes, message, signature)
+    }
+}
+
+/// Constant singleton [`MlDsa87SuiteVerifier`].
+pub const MLDSA87_SUITE_VERIFIER: MlDsa87SuiteVerifier = MlDsa87SuiteVerifier;
+
+/// [`SuiteVerifier`] implementation for [`SuiteId::HybridEd25519MlDsa87`]
+/// enforcing strict AND verification over Ed25519 + FIPS 204 ML-DSA-87.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HybridEd25519MlDsa87SuiteVerifier;
+
+impl SuiteVerifier for HybridEd25519MlDsa87SuiteVerifier {
+    fn suite_id(&self) -> SuiteId {
+        SuiteId::HybridEd25519MlDsa87
+    }
+
+    fn verify(
+        &self,
+        wire_suite_tag: u64,
+        pubkey_bytes: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<(), SuiteVerifyError> {
+        verify_suite_binding(self.suite_id(), wire_suite_tag)?;
+        crate::identity::mldsa87::hybrid_verify(pubkey_bytes, message, signature)
+    }
+}
+
+/// Constant singleton [`HybridEd25519MlDsa87SuiteVerifier`].
+pub const HYBRID_ED25519_MLDSA87_SUITE_VERIFIER: HybridEd25519MlDsa87SuiteVerifier =
+    HybridEd25519MlDsa87SuiteVerifier;
+
 /// Resolve the static [`SuiteVerifier`] for an ENROLLED [`SuiteId`].
 #[must_use]
 pub fn verifier_for_suite(enrolled: SuiteId) -> &'static dyn SuiteVerifier {
     match enrolled {
         SuiteId::Ed25519Sha256 => &ED25519_SUITE_VERIFIER,
+        SuiteId::MlDsa87 => &MLDSA87_SUITE_VERIFIER,
+        SuiteId::HybridEd25519MlDsa87 => &HYBRID_ED25519_MLDSA87_SUITE_VERIFIER,
     }
 }
 

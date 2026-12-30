@@ -140,6 +140,48 @@ pub fn hmac_sha256_hex(key_hex: &str, body: &str) -> String {
     format!("{:x}", outer.finalize())
 }
 
+/// `#10521` Phase 3 — compute a webhook HMAC hex digest under an explicit
+/// [`crate::identity::hash_alg::HashAlgorithm`] (`Sha256`, `Sha384`, or
+/// `Sha512`), decoding `key_hex` identically to [`hmac_sha256_hex`].
+#[must_use]
+pub fn hmac_with_alg_hex(
+    alg: crate::identity::hash_alg::HashAlgorithm,
+    key_hex: &str,
+    body: &str,
+) -> String {
+    let key = hex_decode(key_hex).unwrap_or_else(|| key_hex.as_bytes().to_vec());
+    alg.hmac_hex(&key, body.as_bytes())
+}
+
+/// `#10521` Phase 3 — format an algorithm-tagged `X-Ai-Memory-Signature`
+/// header value (`sha256=<hex>`, `sha384=<hex>`, or `sha512=<hex>`).
+#[must_use]
+pub fn format_webhook_signature(
+    alg: crate::identity::hash_alg::HashAlgorithm,
+    key_hex: &str,
+    body: &str,
+) -> String {
+    let key = hex_decode(key_hex).unwrap_or_else(|| key_hex.as_bytes().to_vec());
+    alg.hmac_header_value(&key, body.as_bytes())
+}
+
+/// `#10521` Phase 3 — verify a received `X-Ai-Memory-Signature` header value
+/// (`sha256=<hex>`, `sha384=<hex>`, or `sha512=<hex>`) in constant time,
+/// refusing any algorithm weaker than `min_alg` (anti-downgrade).
+///
+/// # Errors
+/// Returns [`crate::identity::hash_alg::HashTagError`] fail-closed on
+/// malformed header, unknown algorithm, downgrade below `min_alg`, or MAC mismatch.
+pub fn verify_webhook_signature(
+    header: &str,
+    key_hex: &str,
+    body: &str,
+    min_alg: crate::identity::hash_alg::HashAlgorithm,
+) -> Result<crate::identity::hash_alg::HashAlgorithm, crate::identity::hash_alg::HashTagError> {
+    let key = hex_decode(key_hex).unwrap_or_else(|| key_hex.as_bytes().to_vec());
+    crate::identity::hash_alg::verify_hmac_header(header, &key, body.as_bytes(), min_alg)
+}
+
 pub(super) fn hex_decode(s: &str) -> Option<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
         return None;

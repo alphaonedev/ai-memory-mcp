@@ -2956,8 +2956,13 @@ ruling, ratified under adversarial review.
 
 ### Amendment 2026-12-29
 
+- path: crates/ai-memory-federation/src/identity/credential.rs
+- path: crates/ai-memory-federation/src/identity/mod.rs
+- path: crates/ai-memory-federation/src/identity/suite_credential.rs
+- path: crates/ai-memory-federation/src/identity/trust_bundle.rs
 - path: crates/ai-memory-federation/src/peer.rs
 - path: crates/ai-memory-federation/src/reflection_bookkeeping.rs
+- path: crates/ai-memory-federation/src/signing.rs
 - path: crates/ai-memory-federation/src/tests/mod.rs
 - path: crates/ai-memory-http/src/federation_receive/push_memories.rs
 - path: crates/ai-memory-http/src/federation_signing_check/push_memories.rs

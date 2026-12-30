@@ -36,6 +36,7 @@ fn caller_context_with_capability_attaches_and_detaches() {
         root_sig: vec![0u8; 64],
         ext_caveats: Vec::new(),
         tag: vec![0u8; 32],
+        mac_alg: None,
     };
     let ctx = CallerContext::for_agent("alice").with_capability(Some(tok.clone()));
     assert_eq!(ctx.capability.as_ref(), Some(&tok));

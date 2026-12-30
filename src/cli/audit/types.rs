@@ -174,9 +174,20 @@ pub struct RestoreAttestArgs {
     pub json: bool,
 }
 
-/// v1.0.0 #2004 — arguments for `ai-memory audit re-anchor`.
+/// v1.0.0 #2004 / #2217 / #10521 — arguments for `ai-memory audit re-anchor`.
 #[derive(Args)]
 pub struct ReAnchorArgs {
+    /// Store URL (`postgres://...` or `sqlite:///path`), matching `serve` and
+    /// `restore-attest` (`AI_MEMORY_STORE_URL_FILE` > `AI_MEMORY_STORE_URL` >
+    /// this flag). When set to a PostgreSQL DSN, dispatches to the PostgreSQL
+    /// `signed_events` re-anchor twin (#2217) instead of opening a local SQLite DB.
+    #[arg(long, value_name = "URL")]
+    pub store_url: Option<String>,
+    /// Target signature suite for the re-anchor countersignature (#10521 Phase 3):
+    /// `ed25519` (default), `mldsa87` (CNSA 2.0 FIPS 204), or
+    /// `hybrid-ed25519-mldsa87`. Downgrading below a prior anchor fails closed.
+    #[arg(long, value_name = "SUITE")]
+    pub suite: Option<String>,
     /// Emit a JSON summary instead of the human-readable line.
     #[arg(long)]
     pub json: bool,

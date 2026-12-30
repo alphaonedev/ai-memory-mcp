@@ -702,6 +702,52 @@ pub fn payload_hash(bytes: &[u8]) -> Vec<u8> {
     hasher.finalize().to_vec()
 }
 
+/// `#10521` Phase 3 — compute a `signed_events` row's chain-link digest under
+/// an explicit [`crate::identity::hash_alg::HashAlgorithm`] (`Sha256`,
+/// `Sha384`, or `Sha512`) over either transitive v2 (`v2 == true`) or legacy
+/// v1 canonical chain bytes.
+#[must_use]
+pub fn chain_digest_with_alg(
+    event: &SignedEvent,
+    alg: crate::identity::hash_alg::HashAlgorithm,
+    v2: bool,
+) -> Vec<u8> {
+    let bytes = if v2 {
+        canonical_chain_bytes_v2(event)
+    } else {
+        canonical_chain_bytes(event)
+    };
+    alg.digest(&bytes)
+}
+
+/// `#10521` Phase 3 — compute an algorithm-tagged audit chain link digest
+/// (`sha256:<hex>`, `sha384:<hex>`, or `sha512:<hex>`).
+#[must_use]
+pub fn chain_hash_tagged_with_alg(
+    event: &SignedEvent,
+    alg: crate::identity::hash_alg::HashAlgorithm,
+    v2: bool,
+) -> String {
+    let digest = chain_digest_with_alg(event, alg, v2);
+    format!("{}{}", alg.tag_prefix(), hex_lower(&digest))
+}
+
+/// `#10521` Phase 3 — parse an algorithm-tagged audit chain link digest
+/// (`sha256:<hex>`, `sha384:<hex>`, `sha512:<hex>`) OR a legacy untagged
+/// 64-hex SHA-256 chain link digest.
+///
+/// # Errors
+/// Returns [`crate::identity::hash_alg::HashTagError`] fail-closed on unknown
+/// algorithm prefixes, non-hex characters, or wrong digest lengths.
+pub fn parse_chain_hash_tagged(
+    raw: &str,
+) -> Result<
+    (crate::identity::hash_alg::HashAlgorithm, Vec<u8>),
+    crate::identity::hash_alg::HashTagError,
+> {
+    crate::identity::hash_alg::parse_tagged_hex(raw)
+}
+
 /// Lowercase-hex encode a byte slice. Centralised so the #1850 watermark
 /// hash and any future hex producer share one stable rendering.
 pub fn hex_lower(bytes: &[u8]) -> String {

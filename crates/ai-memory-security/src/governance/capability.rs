@@ -69,7 +69,8 @@ pub use gate::{
 };
 pub use token::{
     CapReject, CapRequest, CapabilityToken, Caveat, RootBlock, VerifiedGrant, attenuate,
-    caveats_have_expiry, mint_with_secret, verify,
+    caveats_have_expiry, mint_with_secret, mint_with_secret_and_alg, verify,
+    verify_with_min_mac_alg,
 };
 
 /// Wire/version of the token envelope. `verify` fails closed on anything else.

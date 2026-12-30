@@ -105,6 +105,8 @@ SITES = (
      (("workflow_annotation.py", "workflow_annotation"),), ("-I",)),
     ("ci/preflight_fast.py", "preflight_fast", EXIT_REFUSED_DEFAULT,
      (("workflow_annotation.py", "workflow_annotation"),), ("-I",)),
+    ("ci/generate_cbom.py", "generate_cbom", EXIT_REFUSED_DEFAULT,
+     (("workflow_annotation.py", "workflow_annotation"),), ("-I",)),
     ("ci/prune_runner_artifacts.py", "prune_runner_artifacts", EXIT_REFUSED_DEFAULT,
      (("workflow_annotation.py", "workflow_annotation"), ("shared_cargo_target.py", "shared_cargo_target")), ()),
     ("ci/sccache_env.py", "sccache_env", EXIT_REFUSED_SCCACHE,
