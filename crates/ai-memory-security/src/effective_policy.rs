@@ -36,11 +36,16 @@ use std::sync::Arc;
 
 use crate::runtime_context::RuntimeContext;
 
+pub mod env_allowlist;
 pub(crate) mod env_knobs;
 mod env_snapshot;
 mod policy;
 pub mod synchronous_level;
 
+pub use self::env_allowlist::{
+    AI_MEMORY_ENV_PREFIX, ENV_ALLOW_UNKNOWN_ENV, KNOWN_AI_MEMORY_ENV_VARS, UnknownEnvFinding,
+    check_unknown_ai_memory_env_vars, find_unknown_ai_memory_env_vars,
+};
 pub use self::env_snapshot::EnvSnapshot;
 pub use self::policy::RetainedEnv;
 pub use self::policy::{EffectivePolicy, governance_fail_open_on_error};

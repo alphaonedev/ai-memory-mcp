@@ -559,7 +559,10 @@ fn handle_update_inner(
                 Ok(delta) => Some((owner, eff_ns, delta)),
                 Err(crate::quotas::QuotaCheckError::Quota(qe)) => return Err(qe.to_string()),
                 Err(crate::quotas::QuotaCheckError::Sql(se)) => {
-                    return Err(format!("quota check failed: {se}"));
+                    return Err(crate::error_text::mcp_foreign_err(
+                        "charge_update_growth",
+                        se,
+                    ));
                 }
             }
         }

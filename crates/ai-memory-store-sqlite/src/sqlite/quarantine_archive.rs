@@ -39,18 +39,6 @@ impl SqliteStore {
         .await
     }
 
-    /// v1.0.0 R19/A3 (#1948) — route-OUT dequarantine (delegates to the raw
-    /// [`crate::storage::dequarantine`] primitive).
-    pub(super) async fn dequarantine_impl(&self, id: &str) -> StoreResult<bool> {
-        // Wave-2 B5 — route-OUT dequarantine is a record-plane mutation.
-        let id = id.to_string();
-        self.with_write(move |conn| {
-            let id = id.as_str();
-            db::dequarantine(conn, id).map_err(box_err)
-        })
-        .await
-    }
-
     /// #4208 — evidence-bound route-OUT (see the trait doc).
     pub(super) async fn dequarantine_verified_impl(
         &self,

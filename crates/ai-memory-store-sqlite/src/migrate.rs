@@ -278,6 +278,39 @@ async fn run(
                 continue;
             }
         };
+        // #8932 / #8968 — cross-owner (title, namespace) owner_guard during
+        // cross-backend migrate: when `mem.id` is not already present at the
+        // destination, verify no different-owner row owns `(title, namespace)`.
+        if before.is_none()
+            && let Some(incoming_owner) = mem
+                .metadata
+                .get(crate::META_KEY_AGENT_ID)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            let mut title_filter = crate::store::Filter::default();
+            title_filter.namespace = Some(mem.namespace.clone());
+            title_filter.limit = 1000;
+            if let Ok(existing_rows) = to.list(&ctx, &title_filter).await
+                && let Some(clash) = existing_rows
+                    .iter()
+                    .find(|r| r.id != mem.id && r.title == mem.title)
+                && let Some(existing_owner) = clash
+                    .metadata
+                    .get(crate::META_KEY_AGENT_ID)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                && existing_owner != incoming_owner
+            {
+                report.errors.push(format!(
+                    "owner_guard: refusing cross-owner (title, namespace) overwrite of {} by {} (#8932/#8968)",
+                    clash.id, mem.id
+                ));
+                continue;
+            }
+        }
         match to.store(&ctx, mem).await {
             Ok(stored_id) => {
                 report.memories_written += 1;
@@ -526,7 +559,58 @@ async fn run(
     )
     .await;
 
+    // ─────────────────────────────────────────────────────────────────
+    // Phase 5 — `governance_rules` (#2807).
+    //
+    // Copies all governance rule rows (preserving raw `enabled`, `signature`,
+    // `attest_level`, and `pinned` columns) idempotently into the destination
+    // via `import_governance_rules` (`ON CONFLICT (id) DO NOTHING`).
+    phase_governance_rules(from, to, namespace_filter.as_deref(), &mut report).await;
+
     report
+}
+
+/// Phase 5 of [`run`] — migrate `governance_rules` across backends (`#2807`).
+async fn phase_governance_rules(
+    from: &dyn MemoryStore,
+    to: Option<&dyn MemoryStore>,
+    namespace_filter: Option<&str>,
+    report: &mut MigrationReport,
+) {
+    let rules = match from.list_governance_rules(None, false).await {
+        Ok(r) => r,
+        Err(crate::store::StoreError::UnsupportedCapability { .. }) => return,
+        Err(e) => {
+            report
+                .errors
+                .push(format!("source list_governance_rules failed: {e}"));
+            return;
+        }
+    };
+    let filtered: Vec<_> = match namespace_filter {
+        Some(ns) => rules.into_iter().filter(|r| r.namespace == ns).collect(),
+        None => rules,
+    };
+    report.governance_rules_read = filtered.len();
+    if filtered.is_empty() {
+        return;
+    }
+    report.batches += 1;
+    if let Some(dst) = to {
+        match dst.import_governance_rules(&filtered).await {
+            Ok((written, skipped)) => {
+                report.governance_rules_written = written;
+                report.governance_rules_skipped = skipped;
+            }
+            Err(crate::store::StoreError::UnsupportedCapability { .. }) => {}
+            Err(e) => {
+                report.errors.push(format!(
+                    "write governance_rules batch ({} rows) failed: {e}",
+                    filtered.len()
+                ));
+            }
+        }
+    }
 }
 
 /// Phase 4 of [`run`] — copy `archived_memories` in deterministic pages of

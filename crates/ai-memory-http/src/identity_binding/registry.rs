@@ -309,7 +309,9 @@ impl EnrolledAgentKeys {
     /// publish a stale read. It bumps the epoch, which supersedes every load
     /// whose ticket predates it. Returns `true` when the contents actually
     /// CHANGED, so callers can log a real transition.
-    pub fn mutate(
+    /// Internal mutation helper for the authoritative admin enroll/revoke path
+    /// inside `ai-memory-http` (`#9336`).
+    pub(crate) fn mutate_internal(
         &self,
         transform: impl FnOnce(&mut std::collections::HashMap<String, String>),
     ) -> bool {
@@ -317,6 +319,15 @@ impl EnrolledAgentKeys {
         let mut next = (*guard.map).clone();
         transform(&mut next);
         self.publish_mutation(guard, next)
+    }
+
+    /// Test-only mutation seam (sealed in production builds per `#9336`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn mutate(
+        &self,
+        transform: impl FnOnce(&mut std::collections::HashMap<String, String>),
+    ) -> bool {
+        self.mutate_internal(transform)
     }
 
     /// [`Self::mutate`], but only when no mutation has been published since
@@ -441,7 +452,14 @@ impl EnrolledAgentKeys {
 /// ticket mint, the ticket type and the install are not public. Every
 /// refresh path (the background loop on both backends, the admin handlers
 /// and the tests) goes through here.
-pub async fn refresh_agent_keys<E, F, Fut>(registry: &EnrolledAgentKeys, load: F) -> AgentKeyRefresh
+/// Internal ordered refresh funnel (`#4066` / `#9336`): takes a load ticket,
+/// runs the authoritative backend query, and publishes through the single
+/// staleness-checked state transition. Not `pub` outside `ai-memory-http` in
+/// production so external callers cannot supply stale pre-read rows (`#9336`).
+pub(crate) async fn refresh_agent_keys_internal<E, F, Fut>(
+    registry: &EnrolledAgentKeys,
+    load: F,
+) -> AgentKeyRefresh
 where
     E: std::fmt::Display,
     F: FnOnce() -> Fut,
@@ -450,6 +468,46 @@ where
     let ticket = registry.begin_load();
     let loaded = load().await;
     apply_agent_key_refresh(registry, ticket, loaded)
+}
+
+/// `#9336` — Sealed production refresh from SQLite `agent_api_keys`: acquires
+/// the load ticket FIRST and reads directly from `db` inside the ticket window,
+/// making stale pre-read row injection unrepresentable at the API boundary.
+pub async fn refresh_agent_keys_from_sqlite(
+    registry: &EnrolledAgentKeys,
+    db: &crate::Db,
+) -> AgentKeyRefresh {
+    refresh_agent_keys_internal(registry, || async {
+        let guard = db.lock().await;
+        crate::db::list_agent_api_keys(&guard.0).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// `#9336` — Sealed production refresh from SAL [`crate::store::MemoryStore`]:
+/// acquires the load ticket FIRST and reads directly from `store` inside the
+/// ticket window, making stale pre-read row injection unrepresentable.
+#[cfg(feature = "sal")]
+pub async fn refresh_agent_keys_from_store(
+    registry: &EnrolledAgentKeys,
+    store: &dyn crate::store::MemoryStore,
+) -> AgentKeyRefresh {
+    refresh_agent_keys_internal(registry, || async {
+        store.list_agent_api_keys().await.map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// Test-only closure-taking refresh seam retained for `#4066` interleaving
+/// tests (sealed in production builds per `#9336`).
+#[cfg(any(test, feature = "test-support"))]
+pub async fn refresh_agent_keys<E, F, Fut>(registry: &EnrolledAgentKeys, load: F) -> AgentKeyRefresh
+where
+    E: std::fmt::Display,
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<(String, String)>, E>>,
+{
+    refresh_agent_keys_internal(registry, load).await
 }
 
 /// Env var resolving how often the daemon re-reads `agent_api_keys`.

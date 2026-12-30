@@ -1141,8 +1141,10 @@ fn scratch_db() -> std::path::PathBuf {
     path
 }
 
-/// b1 — the boot precedent (pinned, unchanged): `bootstrap_serve` turns a blank
-/// configured `api_key` into no shared key, and a real key is kept verbatim.
+/// b1 — the boot precedent (#9354 + #2046): `bootstrap_serve` NEVER installs a
+/// blank configured `api_key` verbatim (under v1.1.0 `#2046` default-on loopback
+/// auth, blank collapses to `None` and adopts `<key_dir>/loopback-api-key`, a
+/// non-blank >= 32-char secret), and a real key is kept verbatim.
 #[tokio::test]
 async fn b1_boot_blank_key_is_no_shared_key_9354() {
     for (label, blank) in BLANK_KEYS.iter().copied().chain([("real", REAL_KEY)]) {
@@ -1156,11 +1158,24 @@ async fn b1_boot_blank_key_is_no_shared_key_9354() {
         let bs = ai_memory::daemon_runtime::bootstrap_serve(&path, &args, &cfg)
             .await
             .unwrap_or_else(|e| panic!("{label}: loopback boot: {e:#}"));
-        let expected = (label == "real").then_some(REAL_KEY);
-        assert!(
-            bs.api_key_state.key.as_deref() == expected,
-            "{label}: the booted shared key is not the expected one"
-        );
+        if label == "real" {
+            assert_eq!(
+                bs.api_key_state.key.as_deref(),
+                Some(REAL_KEY),
+                "real key must be kept verbatim"
+            );
+        } else {
+            let adopted = bs.api_key_state.key.as_deref();
+            assert_ne!(
+                adopted,
+                Some(blank),
+                "{label}: blank api_key must NEVER be installed verbatim"
+            );
+            assert!(
+                adopted.is_some_and(|k| !k.trim().is_empty() && k.len() >= 32),
+                "{label}: #2046 loopback boot must adopt a >= 32-char non-blank bootstrap key, got {adopted:?}"
+            );
+        }
         for h in bs.task_handles {
             h.abort();
         }

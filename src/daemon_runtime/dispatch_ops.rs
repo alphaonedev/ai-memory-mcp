@@ -155,6 +155,10 @@ pub(super) async fn dispatch_ops_command(
                 json: a.json || j,
                 fail_on_warn: a.fail_on_warn,
                 agent_id: cli_agent_id.clone(),
+                #[cfg(feature = "sal")]
+                store_url: a.store_url,
+                #[cfg(not(feature = "sal"))]
+                store_url: None,
                 // #2815 — transport-auth knobs for the `--remote` fleet path.
                 // Inert (and byte-identical to the pre-#2815 client) when the
                 // operator passes none of them.

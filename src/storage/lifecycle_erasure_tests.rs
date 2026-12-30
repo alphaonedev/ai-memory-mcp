@@ -231,12 +231,15 @@ fn lifecycle_lineage_deliberately_keeps_tombstoned_ancestor() {
 fn dequarantine_clears_only_quarantined_rows() {
     let conn = test_db();
     let (open_id, tomb, quar) = seed_lifecycle_corpus(&conn, "ns/deq");
-    // Unattested quarantined row stays held (#9147 merge barrier).
+    let mut verified = get(&conn, &quar).unwrap().expect("quarantined row");
+    verified.metadata["attest_level"] =
+        serde_json::json!(crate::identity::verify::AttestLevel::AgentAttested.as_str());
+    // Unattested quarantined row stays held (#9147 merge barrier + #6224).
     assert!(
-        !dequarantine(&conn, &quar).unwrap(),
+        !dequarantine_if_verified_unit(&conn, &quar, &verified).unwrap(),
         "unattested quarantined row must stay held"
     );
-    // Mark the quarantined row agent_attested so dequarantine admits it.
+    // Mark the quarantined row agent_attested so dequarantine_if_verified_unit admits it.
     conn.execute(
         "UPDATE memories SET metadata = json_set(metadata, '$.attest_level', ?1) WHERE id = ?2",
         rusqlite::params![
@@ -247,11 +250,11 @@ fn dequarantine_clears_only_quarantined_rows() {
     .unwrap();
     // Quarantined → Open, idempotent, and returns true once.
     assert!(
-        dequarantine(&conn, &quar).unwrap(),
+        dequarantine_if_verified_unit(&conn, &quar, &verified).unwrap(),
         "should clear a quarantined row"
     );
     assert!(
-        !dequarantine(&conn, &quar).unwrap(),
+        !dequarantine_if_verified_unit(&conn, &quar, &verified).unwrap(),
         "second call is a no-op"
     );
     let now_open: String = conn
@@ -263,8 +266,10 @@ fn dequarantine_clears_only_quarantined_rows() {
         .unwrap();
     assert_eq!(now_open, "open");
     // No-op on Open + Tombstoned rows (only clears quarantine).
-    assert!(!dequarantine(&conn, &open_id).unwrap());
-    assert!(!dequarantine(&conn, &tomb).unwrap());
+    let open_row = get(&conn, &open_id).unwrap().expect("open row");
+    let tomb_row = get(&conn, &tomb).unwrap().expect("tomb row");
+    assert!(!dequarantine_if_verified_unit(&conn, &open_id, &open_row).unwrap());
+    assert!(!dequarantine_if_verified_unit(&conn, &tomb, &tomb_row).unwrap());
     let tomb_state: String = conn
         .query_row(
             "SELECT lifecycle_state FROM memories WHERE id = ?1",

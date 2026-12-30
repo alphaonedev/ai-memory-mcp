@@ -498,6 +498,34 @@ pub async fn import_memories(
         // from the rows before and after the write (the postgres branch
         // decides from the same two `get` reads).
         match crate::portability::atom_columns::in_row_savepoint(&lock.0, || {
+            // #8932 / #8968 — cross-owner (title, namespace) owner_guard:
+            // never allow an imported memory to silently overwrite an existing
+            // row with a different id owned by another agent.
+            if let Some(existing_id) =
+                db::find_by_title_namespace(&lock.0, &mem.title, &mem.namespace, None)?
+                && existing_id != mem.id
+                && let Some(existing) = db::get(&lock.0, &existing_id)?
+            {
+                let existing_owner = existing
+                    .metadata
+                    .get(crate::META_KEY_AGENT_ID)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let incoming_owner = mem
+                    .metadata
+                    .get(crate::META_KEY_AGENT_ID)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let (Some(eo), Some(io)) = (existing_owner, incoming_owner)
+                    && eo != io
+                {
+                    anyhow::bail!(
+                        "owner_guard: refusing cross-owner (title, namespace) overwrite of {existing_id} (#8932/#8968)"
+                    );
+                }
+            }
             let before = match db::get(&lock.0, &mem.id)? {
                 None => None,
                 Some(existing) => Some((

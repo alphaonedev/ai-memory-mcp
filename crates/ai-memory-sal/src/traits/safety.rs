@@ -132,28 +132,16 @@ pub trait MemoryStoreSafety: Send + Sync {
     /// v1.0.0 R19/A3 (#1948, decision `560c8007`) — system-only RAW
     /// dequarantine: clear a [`crate::models::LifecycleState::Quarantined`]
     /// row back to [`crate::models::LifecycleState::Open`] via a raw UPDATE
-    /// that bypasses the `can_transition_to` gate (`Quarantined` is terminal +
-    /// system-only). The adapter guards on `lifecycle_state = 'quarantined'`
-    /// so it is idempotent and a no-op on any non-quarantined row. This is the
-    /// shared route-OUT surface for both dequarantine-on-attest (federation
-    /// receive-attestation upgrade) and operator dequarantine.
-    ///
-    /// Returns `true` when a quarantined row was cleared.
-    ///
-    /// # Errors
-    ///
-    /// Adapter-specific backend error. The default is a no-op `Ok(false)`
-    /// (in-memory / test adapters that hold no quarantine state).
-    async fn dequarantine(&self, _id: &str) -> StoreResult<bool> {
-        Ok(false)
-    }
-
     /// #4208 — the evidence-bound SYSTEM route-OUT used by the federation
     /// receive funnels: clear `id`'s quarantine ONLY when the row the adapter
     /// PERSISTED shows the signed content this node verified
     /// ([`crate::models::persisted_is_verified_unit`]), read and released
     /// under one row lock. A verified unit that lost the newer-wins merge
     /// leaves never-attested content on the row, so it releases nothing.
+    ///
+    /// Note (`#6224`): the raw unverified `dequarantine(id)` method has been
+    /// retired so every system release must carry verified evidence and every
+    /// human release must go through [`Self::operator_dequarantine`].
     ///
     /// # Errors
     ///
@@ -172,7 +160,7 @@ pub trait MemoryStoreSafety: Send + Sync {
     /// append a `memory.dequarantined` signed event in the SAME transaction.
     ///
     /// This is the sanctioned route OUT that #1948 advertised and never
-    /// exposed. It differs from [`Self::dequarantine`] — the SYSTEM
+    /// exposed. It differs from [`Self::dequarantine_verified`] — the SYSTEM
     /// dequarantine-on-attest path, where the substrate re-decides on new
     /// cryptographic evidence — in exactly the way that matters for an audit:
     /// a human is OVERRIDING a containment decision, so WHO released WHAT

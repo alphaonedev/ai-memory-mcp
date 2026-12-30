@@ -64,27 +64,27 @@ pub fn run(db_path: &Path, args: &DoctorArgs, out: &mut CliOutput<'_>) -> Result
 }
 
 #[cfg(feature = "sal-postgres")]
-fn collect_postgres_sections() -> Vec<ReportSection> {
+fn collect_postgres_sections(cli_store_url: Option<&str>) -> Vec<ReportSection> {
     let mut out = Vec::new();
-    if let Some(pg) = section_postgres_extensions_3264() {
+    if let Some(pg) = section_postgres_extensions_3264(cli_store_url) {
         out.push(pg);
     }
-    if let Some(pg) = section_postgres_unstamped_owners_3124() {
+    if let Some(pg) = section_postgres_unstamped_owners_3124(cli_store_url) {
         out.push(pg);
     }
-    if let Some(pg) = section_postgres_corrupt_governance_4285() {
+    if let Some(pg) = section_postgres_corrupt_governance_4285(cli_store_url) {
         out.push(pg);
     }
     if let Some(pg) = over_depth_4715::section_postgres() {
         out.push(pg);
     }
-    if let Some(pg) = section_postgres_transition_identities_4024() {
+    if let Some(pg) = section_postgres_transition_identities_4024(cli_store_url) {
         out.push(pg);
     }
     if let Some(pg) = crate::cli::doctor_effect_marker_4345::postgres_section() {
         out.push(pg);
     }
-    if let Some(pg) = section_postgres_embedding_dim_8259() {
+    if let Some(pg) = section_postgres_embedding_dim_8259(cli_store_url) {
         out.push(pg);
     }
     out
@@ -306,8 +306,8 @@ pub(crate) fn snapshot_before_repair(
 }
 
 #[cfg(feature = "sal-postgres")]
-fn section_postgres_unstamped_owners_3124() -> Option<ReportSection> {
-    let url = resolve_pg_store_url()?;
+fn section_postgres_unstamped_owners_3124(cli_store_url: Option<&str>) -> Option<ReportSection> {
+    let url = resolve_pg_store_url(cli_store_url)?;
     let census = match crate::store::postgres::dsn::floored_connect_options(&url) {
         Err(refused) => Err(anyhow::Error::new(refused)),
         Ok(options) => run_pg_probe(move || async move {
@@ -333,8 +333,8 @@ fn section_postgres_unstamped_owners_3124() -> Option<ReportSection> {
 }
 
 #[cfg(feature = "sal-postgres")]
-fn section_postgres_corrupt_governance_4285() -> Option<ReportSection> {
-    let url = resolve_pg_store_url()?;
+fn section_postgres_corrupt_governance_4285(cli_store_url: Option<&str>) -> Option<ReportSection> {
+    let url = resolve_pg_store_url(cli_store_url)?;
     let options = match crate::store::postgres::dsn::floored_connect_options(&url) {
         Ok(o) => o,
         Err(refused) => {
@@ -369,8 +369,10 @@ fn section_postgres_corrupt_governance_4285() -> Option<ReportSection> {
 }
 
 #[cfg(feature = "sal-postgres")]
-fn section_postgres_transition_identities_4024() -> Option<ReportSection> {
-    let url = resolve_pg_store_url()?;
+fn section_postgres_transition_identities_4024(
+    cli_store_url: Option<&str>,
+) -> Option<ReportSection> {
+    let url = resolve_pg_store_url(cli_store_url)?;
     let options = match crate::store::postgres::dsn::floored_connect_options(&url) {
         Ok(o) => o,
         Err(refused) => {
@@ -400,8 +402,8 @@ fn section_postgres_transition_identities_4024() -> Option<ReportSection> {
 }
 
 #[cfg(feature = "sal-postgres")]
-fn section_postgres_embedding_dim_8259() -> Option<ReportSection> {
-    let url = resolve_pg_store_url()?;
+fn section_postgres_embedding_dim_8259(cli_store_url: Option<&str>) -> Option<ReportSection> {
+    let url = resolve_pg_store_url(cli_store_url)?;
     let options = match crate::store::postgres::dsn::floored_connect_options(&url) {
         Ok(o) => o,
         Err(refused) => {
@@ -437,8 +439,8 @@ fn section_postgres_embedding_dim_8259() -> Option<ReportSection> {
 }
 
 #[cfg(feature = "sal-postgres")]
-fn section_postgres_extensions_3264() -> Option<ReportSection> {
-    let url = match crate::store_url::resolve_store_url(None) {
+fn section_postgres_extensions_3264(cli_store_url: Option<&str>) -> Option<ReportSection> {
+    let url = match crate::store_url::resolve_store_url(cli_store_url) {
         Ok(Some(url)) => url,
         Ok(None) => return None,
         Err(e) => {

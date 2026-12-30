@@ -166,12 +166,26 @@ fn serve_health_endpoint_returns_200() {
     assert_eq!(body["service"], "ai-memory");
 }
 
+/// Attach the `#2046` auto-adopted loopback API key header when present.
+fn with_loopback_key(
+    req: reqwest::blocking::RequestBuilder,
+    serve: &ServeChild,
+) -> reqwest::blocking::RequestBuilder {
+    if let Some(key) = serve.loopback_api_key() {
+        req.header("x-api-key", key)
+    } else {
+        req
+    }
+}
+
 #[test]
 fn serve_metrics_endpoint_at_root_path() {
     let tmp = TempDir::new().unwrap();
     let db = tmp.path().join("ai-memory.db");
     let serve = spawn_serve(&db, &[], &[]);
-    let resp = send_first_request(|| http_client(&serve).get(serve.url("/metrics")));
+    let resp = send_first_request(|| {
+        with_loopback_key(http_client(&serve).get(serve.url("/metrics")), &serve)
+    });
     assert!(resp.status().is_success());
     let ct = resp
         .headers()
@@ -196,7 +210,12 @@ fn serve_metrics_endpoint_at_v1_path() {
     let tmp = TempDir::new().unwrap();
     let db = tmp.path().join("ai-memory.db");
     let serve = spawn_serve(&db, &[], &[]);
-    let resp = send_first_request(|| http_client(&serve).get(serve.url("/api/v1/metrics")));
+    let resp = send_first_request(|| {
+        with_loopback_key(
+            http_client(&serve).get(serve.url("/api/v1/metrics")),
+            &serve,
+        )
+    });
     assert!(resp.status().is_success());
     let body = resp.text().unwrap();
     assert!(body.contains("# HELP") || body.contains("# TYPE"));
@@ -225,10 +244,13 @@ fn serve_create_then_get_memory() {
         "content": "serve roundtrip body"
     });
     let resp = send_first_request(|| {
-        client
-            .post(serve.url("/api/v1/memories"))
-            .header("X-Agent-Id", AGENT)
-            .json(&create_body)
+        with_loopback_key(
+            client
+                .post(serve.url("/api/v1/memories"))
+                .header("X-Agent-Id", AGENT)
+                .json(&create_body),
+            &serve,
+        )
     });
     assert!(
         resp.status().is_success(),
@@ -240,16 +262,86 @@ fn serve_create_then_get_memory() {
     let id = created["id"].as_str().expect("id in response").to_string();
 
     // GET /api/v1/memories/{id}
-    let resp = client
-        .get(serve.url(&format!("/api/v1/memories/{id}")))
-        .header("X-Agent-Id", AGENT)
-        .send()
-        .unwrap();
+    let resp = with_loopback_key(
+        client
+            .get(serve.url(&format!("/api/v1/memories/{id}")))
+            .header("X-Agent-Id", AGENT),
+        &serve,
+    )
+    .send()
+    .unwrap();
     assert!(resp.status().is_success());
     let got: serde_json::Value = resp.json().unwrap();
     // Response wraps the memory in {"memory": …, "links": […]}.
     assert_eq!(got["memory"]["id"], id);
     assert_eq!(got["memory"]["title"], "serve-roundtrip");
+}
+
+/// `#2046` — v1.1.0 default-on API key enforcement on loopback:
+/// 1. Unauthenticated requests to `/api/v1/memories` return 401 Unauthorized.
+/// 2. Presenting `<key_dir>/loopback-api-key` in `x-api-key` succeeds (201).
+/// 3. Explicit `AI_MEMORY_REQUIRE_API_KEY=0` opts back into keyless loopback.
+#[test]
+fn serve_loopback_adopts_key_and_rejects_unauthenticated_2046() {
+    const AGENT: &str = "ai:serve-2046";
+    let tmp = TempDir::new().unwrap();
+    let db = tmp.path().join("ai-memory.db");
+    let serve = spawn_serve(&db, &[], &[]);
+    let client = http_client(&serve);
+    let body = serde_json::json!({
+        "tier": "mid",
+        "namespace": "ns-2046",
+        "title": "loopback-auth-2046",
+        "content": "must require adopted loopback key by default"
+    });
+
+    // 1. Unauthenticated request MUST be rejected with 401.
+    let unauth = send_first_request(|| {
+        client
+            .post(serve.url("/api/v1/memories"))
+            .header("X-Agent-Id", AGENT)
+            .json(&body)
+    });
+    assert_eq!(
+        unauth.status(),
+        reqwest::StatusCode::UNAUTHORIZED,
+        "#2046: unauthenticated loopback POST must return 401"
+    );
+
+    // 2. Request with the auto-adopted `<key_dir>/loopback-api-key` MUST succeed.
+    let key = serve
+        .loopback_api_key()
+        .expect("#2046: loopback-api-key must be minted on keyless loopback boot");
+    let auth = client
+        .post(serve.url("/api/v1/memories"))
+        .header("X-Agent-Id", AGENT)
+        .header("x-api-key", &key)
+        .json(&body)
+        .send()
+        .unwrap();
+    assert!(
+        auth.status().is_success(),
+        "#2046: authenticated request with loopback-api-key must succeed, got {}",
+        auth.status()
+    );
+    drop(serve);
+
+    // 3. Explicit opt-out (`AI_MEMORY_REQUIRE_API_KEY=0`) restores keyless loopback.
+    let tmp_optout = TempDir::new().unwrap();
+    let db_optout = tmp_optout.path().join("ai-memory.db");
+    let serve_optout = spawn_serve(&db_optout, &[], &[("AI_MEMORY_REQUIRE_API_KEY", "0")]);
+    let client_optout = http_client(&serve_optout);
+    let optout_resp = send_first_request(|| {
+        client_optout
+            .post(serve_optout.url("/api/v1/memories"))
+            .header("X-Agent-Id", AGENT)
+            .json(&body)
+    });
+    assert!(
+        optout_resp.status().is_success(),
+        "#2046: AI_MEMORY_REQUIRE_API_KEY=0 opt-out must allow keyless loopback, got {}",
+        optout_resp.status()
+    );
 }
 
 #[test]
@@ -529,15 +621,18 @@ fn serve_stop_signals_drain_in_order_and_exit_success_6236() {
         );
         let client = http_client(&serve);
         let resp = send_first_request(|| {
-            client
-                .post(serve.url("/api/v1/memories"))
-                .header("X-Agent-Id", "ai:serve-6236")
-                .json(&serde_json::json!({
-                    "tier": "mid",
-                    "namespace": "sig-6236",
-                    "title": format!("before-{name}"),
-                    "content": "written before the stop signal"
-                }))
+            with_loopback_key(
+                client
+                    .post(serve.url("/api/v1/memories"))
+                    .header("X-Agent-Id", "ai:serve-6236")
+                    .json(&serde_json::json!({
+                        "tier": "mid",
+                        "namespace": "sig-6236",
+                        "title": format!("before-{name}"),
+                        "content": "written before the stop signal"
+                    })),
+                &serve,
+            )
         });
         assert!(
             resp.status().is_success(),
@@ -567,14 +662,16 @@ fn serve_stop_signals_drain_in_order_and_exit_success_6236() {
         });
         let slow_client = serve.tls.client_with_timeout(HELD_BODY_LIMIT);
         let slow_request = serve.url("/api/v1/memories");
+        let slow_key = serve.loopback_api_key();
         let in_flight = std::thread::spawn(move || {
-            slow_client
+            let mut req = slow_client
                 .post(slow_request)
                 .header("X-Agent-Id", "ai:serve-6236")
-                .header("Content-Type", "application/json")
-                .body(body)
-                .send()
-                .map(|r| r.status())
+                .header("Content-Type", "application/json");
+            if let Some(k) = slow_key {
+                req = req.header("x-api-key", k);
+            }
+            req.body(body).send().map(|r| r.status())
         });
         std::thread::sleep(INFLIGHT_SETTLE);
 
@@ -668,14 +765,16 @@ fn serve_sigterm_past_grace_logs_grace_expired_not_drained_8193() {
     });
     let slow_client = serve.tls.client_with_timeout(HELD_BODY_LIMIT);
     let slow_request = serve.url("/api/v1/memories");
+    let slow_key = serve.loopback_api_key();
     let in_flight = std::thread::spawn(move || {
-        slow_client
+        let mut req = slow_client
             .post(slow_request)
             .header("X-Agent-Id", "ai:serve-8193")
-            .header("Content-Type", "application/json")
-            .body(body)
-            .send()
-            .map(|r| r.status())
+            .header("Content-Type", "application/json");
+        if let Some(k) = slow_key {
+            req = req.header("x-api-key", k);
+        }
+        req.body(body).send().map(|r| r.status())
     });
     std::thread::sleep(INFLIGHT_SETTLE);
 

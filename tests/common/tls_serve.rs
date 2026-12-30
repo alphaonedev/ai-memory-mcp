@@ -29,6 +29,7 @@ pub struct ServeChild {
     pub child: Option<Child>,
     pub port: u16,
     pub tls: TestTls,
+    keys_dir: std::path::PathBuf,
     stderr: Arc<Mutex<String>>,
     stderr_reader: Option<JoinHandle<()>>,
     stdout_reader: Option<JoinHandle<()>>,
@@ -42,6 +43,19 @@ impl ServeChild {
 
     pub fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base_url())
+    }
+
+    /// `#2046` — path to the auto-minted `<key_dir>/loopback-api-key` file.
+    pub fn loopback_api_key_path(&self) -> std::path::PathBuf {
+        self.keys_dir.join("loopback-api-key")
+    }
+
+    /// `#2046` — read the auto-adopted loopback API key minted on boot (if present).
+    pub fn loopback_api_key(&self) -> Option<String> {
+        std::fs::read_to_string(self.loopback_api_key_path())
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
     }
 
     pub fn stderr(&self) -> String {
@@ -193,6 +207,7 @@ fn try_spawn_serve_once(
         child: Some(child),
         port,
         tls,
+        keys_dir: keys,
         stderr: Arc::new(Mutex::new(String::new())),
         stderr_reader: None,
         stdout_reader: None,

@@ -725,13 +725,13 @@ ceiling (§10.2). PgBouncer is the middleman that decouples the two.
 
 #### 5.6.3 Minimal `pgbouncer.ini`
 
-> **Copy-deployable templates (v0.8.0 Pillar-4 4.B, #1736):**
+> **Copy-deployable templates (v0.8.0 Pillar-4 4.B, #1736; #4667/#5355):**
 > [`infra/pgbouncer/`](../infra/pgbouncer/) materializes this section into
 > runnable artifacts — `pgbouncer.ini`, `userlist.txt`, `role-defaults.sql`,
 > a `docker-compose.yml`, and a `smoke-test.sh` that proves an AGE cypher
-> transaction + the role-default timeouts survive transaction-mode pooling.
+> transaction + the role-default timeouts survive session-mode pooling.
 
-`transaction` pooling mode is **REQUIRED** (rationale in §5.6.4):
+`session` pooling mode is **REQUIRED** (rationale in §5.6.6):
 
 ```ini
 [databases]
@@ -742,10 +742,11 @@ listen_addr = 0.0.0.0
 listen_port = 6432
 auth_type = scram-sha-256
 auth_file = /etc/pgbouncer/userlist.txt
-pool_mode = transaction          ; REQUIRED — see 5.6.4
+pool_mode = session              ; REQUIRED (#4667/#5355) — see 5.6.6
+max_prepared_statements = 256    ; optional PgBouncer >= 1.21 compatibility
 max_client_conn = 1000           ; client-facing admission ceiling
-default_pool_size = 25           ; server conns per (user,db) pair
-reserve_pool_size = 5            ; burst headroom above default_pool_size
+default_pool_size = 16           ; server conns per (user,db) pair
+reserve_pool_size = 4            ; burst headroom above default_pool_size
 server_tls_sslmode = verify-full ; mTLS to the primary (§14)
 client_tls_sslmode = verify-full ; mTLS from the daemons (§14)
 ```
@@ -797,60 +798,34 @@ superuser_reserved_connections`. Violating the first starves daemons at
 connect time; violating the second makes Postgres itself refuse
 PgBouncer.
 
-#### 5.6.6 Why `transaction` mode is the only correct choice
+#### 5.6.6 Why `session` mode is the only supported choice (#4667, #5355)
 
-- **`session` mode** pins one server connection per client for the
-  client's whole session — that forfeits the entire fan-in benefit
-  (you get a 1:1 passthrough with extra latency). Pointless here.
-- **`statement` mode** forbids any multi-statement transaction — it
-  would break the daemon's few multi-statement reads (e.g. the AGE
-  Cypher projection consistency dance in §5.5 and the bulk-ingest
-  transaction in `src/store/postgres.rs`). It WILL produce runtime
-  errors. Never use it.
-- **`transaction` mode** returns the server connection to the pool at
-  each `COMMIT`/`ROLLBACK`. The daemon's transactions are short and
-  self-contained, so this is the correct, lossless mode. Confirm with
-  `SHOW POOLS;` on the PgBouncer admin console (`psql -p 6432
-  pgbouncer`) that `pool_mode` reads `transaction` after any config
-  reload.
+- **`session` mode (REQUIRED)** pins one server connection per client
+  session for the full lifetime of that client connection. This preserves
+  every session-scoped invariant the PostgreSQL adapter relies on:
+  `set_config('search_path', $1, false)`, session-level `SET
+  statement_timeout` and `SET lock_timeout`, `sqlx` per-connection named
+  prepared statements, and session-level migration advisory locks
+  (`pg_advisory_lock`). Confirm with `SHOW CONFIG;` on the PgBouncer
+  admin console (`psql -p 6432 pgbouncer`) that `pool_mode` reads
+  `session` after any config reload.
+- **`transaction` mode (UNSUPPORTED — #4667, #5355)** returns the server
+  connection to the pool at each `COMMIT`/`ROLLBACK` and multiplexes
+  different clients onto the same backend. Even on PgBouncer >= 1.21
+  with `max_prepared_statements > 0`, prepared-statement tracking does
+  **not** protect session-scoped `search_path`, session timeouts, or
+  session-scoped migration advisory locks — #4667 measured session-state
+  leakage across clients under `pool_mode = transaction`. Do **not** run
+  ai-memory behind `pool_mode = transaction`.
+- **`statement` mode (FORBIDDEN)** forbids any multi-statement
+  transaction and breaks AGE Cypher projection consistency (§5.5) and
+  bulk-ingest transactions. Never use it.
 
-> **Caveat — server-side prepared statements.** `transaction` mode
-> shares server connections across clients, so session-scoped
-> server-side prepared statements are not guaranteed to survive across
-> transactions. ai-memory's `sqlx` layer uses named prepared statements
-> (cached per connection by `sqlx` under names `sqlx_s_<n>`), so
-> PgBouncer >= 1.21 with `max_prepared_statements > 0` is required
-> (`infra/pgbouncer/pgbouncer.ini` sets `256`). With tracking disabled
-> (`max_prepared_statements = 0`, or PgBouncer < 1.21), a statement
-> prepared on one server connection is missing on the next one
-> PgBouncer assigns, and queries fail with "prepared statement does not
-> exist" errors. That is not the only outcome: `sqlx` names its
-> statements `sqlx_s_<n>` from a counter that starts at the same value
-> on every client connection, so two clients that share one server
-> connection also reuse the same names. Without tracking this can fail
-> with "prepared statement ... already exists", or run a same-named
-> statement that another client prepared, so a different query executes
-> instead of the request failing. Treat `max_prepared_statements > 0`
-> as mandatory wherever server connections are shared between clients,
-> not as tuning. If you add a custom query path, do not assume a named
-> prepared statement persists beyond its transaction under PgBouncer.
-
-> **Caveat — `statement_timeout` / `lock_timeout` under transaction
-> mode (REQUIRED ops step).** The daemon installs its query-safety
-> envelope through an `sqlx` `after_connect` hook
-> (`src/store/postgres.rs`) that issues a session-level `SET
-> statement_timeout = …; SET lock_timeout = …;` the moment a
-> connection is established (sized from `postgres_statement_timeout_secs`
-> / `DEFAULT_STATEMENT_TIMEOUT_SECS` + `DEFAULT_LOCK_TIMEOUT_SECS`).
-> That `SET` is correct for a **direct** Postgres connection and for
-> PgBouncer **session** mode. Under **transaction** mode it does NOT
-> persist — PgBouncer runs the standalone `SET` on whatever server
-> connection it assigns for that one statement, then returns the
-> connection to the pool, so the envelope is lost before the next
-> transaction. **Therefore, when you front the primary with a
-> transaction-mode PgBouncer, you MUST also pin the envelope at the
-> Postgres role level so every backend inherits it as its server
-> default:**
+> **Role-level timeout defaults (defense-in-depth ops step).** Even in
+> `session` mode, pinning `statement_timeout` and `lock_timeout` at the
+> Postgres role level ensures every backend connection starts with the
+> exact same safety envelope as `after_connect` (`DEFAULT_STATEMENT_TIMEOUT_SECS`
+> / `DEFAULT_LOCK_TIMEOUT_SECS`):
 
 ```sql
 ALTER ROLE aimemory SET statement_timeout = '30s';   -- match DEFAULT_STATEMENT_TIMEOUT_SECS
@@ -859,11 +834,7 @@ ALTER ROLE aimemory SET lock_timeout      = '5s';    -- match DEFAULT_LOCK_TIMEO
 
 > Keep the two values in lockstep with the compiled
 > `DEFAULT_STATEMENT_TIMEOUT_SECS` / `DEFAULT_LOCK_TIMEOUT_SECS` (or
-> your `postgres_statement_timeout_secs` override) so the direct-connect
-> path and the pooled path enforce the same ceiling. The role-level
-> setting is version-independent; do NOT rely on the libpq `options`
-> startup parameter for this — PgBouncer releases older than 1.21
-> reject it and the daemon would fail to connect. Set
+> your `postgres_statement_timeout_secs` override). Set
 > `postgres_statement_timeout_secs = 0` only if you are deliberately
 > disabling the envelope on BOTH layers.
 
@@ -1546,10 +1517,11 @@ v0.7.0 reference: the `PoolConfig` carrier + `DEFAULT_MIN_CONNECTIONS` /
 `AI_MEMORY_PG_POOL_MAX` / `AI_MEMORY_PG_ACQUIRE_TIMEOUT_SECS` (or the
 matching `postgres_pool_*` config fields). This is the **per-daemon**
 `sqlx` pool. For T4+ multi-daemon deployments, front the primary with a
-**server-side** PgBouncer pool (`pool_mode = transaction`, REQUIRED) so
-the summed daemon connections fan into a bounded server-connection set.
-Full config — `pgbouncer.ini`, `userlist.txt`, the two-pool
-reconciliation table, and the transaction-mode rationale — is in §5.6.
+**server-side** PgBouncer pool (`pool_mode = session`, REQUIRED per
+#4667/#5355) so the summed daemon connections are admitted cleanly while
+preserving session-scoped state. Full config — `pgbouncer.ini`,
+`userlist.txt`, the two-pool reconciliation table, and the session-mode
+rationale — is in §5.6.
 
 ### 10.5 Backup strategy
 
@@ -2048,7 +2020,7 @@ it, and flip it back.
 ### 14.8 Backup + tooling discipline
 
 - [ ] Backup cadence per §13.1; quarterly restore drill against a scratch host (§13.2).
-- [ ] Daemon binary version pinned per-host (no auto-update); AGE pinned to its source commit (v1.0.0 reference: 1.7.0 extversion at commit c6b043d plus the pinned upstream fix 06ce678d; upgrade procedure §10.6); PgBouncer version pinned with `pool_mode = transaction`.
+- [ ] Daemon binary version pinned per-host (no auto-update); AGE pinned to its source commit (v1.0.0 reference: 1.7.0 extversion at commit c6b043d plus the pinned upstream fix 06ce678d; upgrade procedure §10.6); PgBouncer version pinned with `pool_mode = session` (#4667/#5355).
 
 ### 14.9 One-command hardened posture + the certified-posture gate
 

@@ -37,6 +37,13 @@ pub trait MemoryStoreIntrospectionKg: Send + Sync {
         })
     }
 
+    /// `#8259` — Inspect the stored corpus embedding dimension (`None` when
+    /// no embedded rows exist yet). Used by `/api/v1/capabilities` to expose
+    /// additive `embedding.dimension_stored`.
+    async fn stored_embedding_dim(&self) -> StoreResult<Option<i32>> {
+        Ok(None)
+    }
+
     /// Hierarchical namespace taxonomy. Closes `db::get_taxonomy`
     /// (handler reach at `power.rs:620`).
     ///

@@ -398,7 +398,7 @@ pub(super) async fn refresh_registry(app: &AppState, change: RegistryChange<'_>)
     let registry = &app.enrolled_agent_keys;
     match change {
         RegistryChange::RevokeAgent(agent) => {
-            registry.mutate(|map| map.retain(|_, bound| bound != agent));
+            registry.mutate_internal(|map| map.retain(|_, bound| bound != agent));
         }
         RegistryChange::Bind {
             ticket,
@@ -414,8 +414,10 @@ pub(super) async fn refresh_registry(app: &AppState, change: RegistryChange<'_>)
     }
     for _ in 0..REFRESH_ATTEMPTS {
         let outcome =
-            crate::handlers::identity_binding::refresh_agent_keys(registry, || load_enrolled(app))
-                .await;
+            crate::handlers::identity_binding::refresh_agent_keys_internal(registry, || {
+                load_enrolled(app)
+            })
+            .await;
         if !matches!(
             outcome,
             crate::handlers::identity_binding::AgentKeyRefresh::Superseded(_)

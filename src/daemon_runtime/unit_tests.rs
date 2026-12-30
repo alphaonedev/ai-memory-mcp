@@ -579,10 +579,9 @@ fn api_key_bind_guard_strict_refuses_keyless_loopback_1458() {
 /// transient value (this was the SOLE writer of that var in the crate).
 #[test]
 fn require_api_key_strict_env_parse_1458() {
-    // #3200 — REQUIRE_API_KEY is a HARDENING knob: the house truthy grammar
-    // (1/true/yes/on, trimmed, case-insensitive) applies, so `=yes`/`=on`
-    // now REQUIRE the key (more secure), no longer silently inert.
-    assert!(!require_api_key_strict_value(None));
+    // #3200 + #2046 (v1.1.0) — REQUIRE_API_KEY defaults ON when unset (`None`);
+    // explicit falsy values (`0`/`no`/`""`) opt out on loopback.
+    assert!(require_api_key_strict_value(None));
     assert!(require_api_key_strict_value(Some("1")));
     assert!(require_api_key_strict_value(Some("TRUE")));
     assert!(require_api_key_strict_value(Some("true")));

@@ -165,6 +165,15 @@ pub struct MigrationReport {
     /// plus one final "more" entry.
     #[serde(default)]
     pub atom_parents_absent_warnings: Vec<String>,
+    /// `#2807` — `governance_rules` rows read from source during Phase 5.
+    #[serde(default)]
+    pub governance_rules_read: usize,
+    /// `#2807` — `governance_rules` rows written to destination during Phase 5.
+    #[serde(default)]
+    pub governance_rules_written: usize,
+    /// `#2807` — `governance_rules` rows skipped (`ON CONFLICT (id) DO NOTHING`).
+    #[serde(default)]
+    pub governance_rules_skipped: usize,
     pub batches: usize,
     pub errors: Vec<String>,
     pub dry_run: bool,
@@ -205,6 +214,9 @@ pub fn render_report_json(
         "archived_read": report.archived_read,
         "archived_written": report.archived_written,
         "archived_skipped": report.archived_skipped,
+        "governance_rules_read": report.governance_rules_read,
+        "governance_rules_written": report.governance_rules_written,
+        "governance_rules_skipped": report.governance_rules_skipped,
         "atom_parents_absent": report.atom_parents_absent,
         "atom_parents_absent_warnings": report.atom_parents_absent_warnings,
         "batches": report.batches,
@@ -240,6 +252,21 @@ pub fn render_report_text(
     let _ = writeln!(out, "  archived_read:     {}", report.archived_read);
     let _ = writeln!(out, "  archived_written:  {}", report.archived_written);
     let _ = writeln!(out, "  archived_skipped:  {}", report.archived_skipped);
+    let _ = writeln!(
+        out,
+        "  governance_rules_read:    {}",
+        report.governance_rules_read
+    );
+    let _ = writeln!(
+        out,
+        "  governance_rules_written: {}",
+        report.governance_rules_written
+    );
+    let _ = writeln!(
+        out,
+        "  governance_rules_skipped: {}",
+        report.governance_rules_skipped
+    );
     let _ = writeln!(out, "{}", report.atom_parents_absent_text());
     let _ = writeln!(out, "  batches:           {}", report.batches);
     let _ = writeln!(out, "  dry_run:           {}", report.dry_run);

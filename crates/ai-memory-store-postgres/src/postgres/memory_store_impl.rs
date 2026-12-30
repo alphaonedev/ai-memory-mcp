@@ -399,14 +399,6 @@ impl ai_memory_sal::MemoryStoreBatchEmbed for PostgresStore {
 
 #[async_trait]
 impl ai_memory_sal::MemoryStoreSafety for PostgresStore {
-    /// v1.0.0 R19/A3 (#1948) — route-OUT dequarantine (delegates to the
-    /// inherent [`PostgresStore::dequarantine_raw`]).
-    async fn dequarantine(&self, id: &str) -> StoreResult<bool> {
-        // Wave-2 B8 — sqlite twin gates at the trait method (ERRORS-09).
-        self.gate_record_stop().await?;
-        self.dequarantine_raw(id).await
-    }
-
     async fn dequarantine_verified(
         &self,
         id: &str,
@@ -1580,6 +1572,13 @@ impl ai_memory_sal::MemoryStoreGovernance for PostgresStore {
         self.list_pinned_governance_rules_inner(namespaces).await
     }
 
+    async fn import_governance_rules(
+        &self,
+        rules: &[ai_memory_security::governance::rules_store::Rule],
+    ) -> StoreResult<(usize, usize)> {
+        self.import_governance_rules_inner(rules).await
+    }
+
     async fn check_agent_action(
         &self,
         agent_id: &str,
@@ -1932,6 +1931,10 @@ impl ai_memory_sal::MemoryStoreIntrospectionKg for PostgresStore {
 
     async fn list_namespaces(&self) -> StoreResult<Vec<ai_memory_core::models::NamespaceCount>> {
         self.list_namespaces_inner().await
+    }
+
+    async fn stored_embedding_dim(&self) -> StoreResult<Option<i32>> {
+        self.current_embedding_dim().await
     }
 
     async fn get_taxonomy(

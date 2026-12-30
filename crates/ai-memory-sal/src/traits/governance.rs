@@ -552,6 +552,19 @@ pub trait MemoryStoreGovernance: Send + Sync {
         })
     }
 
+    /// `#2807` — Idempotently import `governance_rules` rows during cross-
+    /// backend migration (`ON CONFLICT (id) DO NOTHING`), preserving raw
+    /// `enabled`, `signature`, `attest_level`, and `pinned` fields.
+    /// Returns `(written, skipped)`.
+    async fn import_governance_rules(
+        &self,
+        _rules: &[crate::governance::rules_store::Rule],
+    ) -> StoreResult<(usize, usize)> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "IMPORT_GOVERNANCE_RULES".to_string(),
+        })
+    }
+
     /// Dry-run an [`crate::governance::agent_action::AgentAction`] against
     /// `governance_rules` and append its `governance.check` audit row
     /// (`#10830` `ARCH-03` PG parity for `CHECK_AGENT_ACTION`).

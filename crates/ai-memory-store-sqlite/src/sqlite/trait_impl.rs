@@ -369,11 +369,6 @@ impl crate::store::MemoryStoreBatchEmbed for SqliteStore {
 
 #[async_trait::async_trait]
 impl crate::store::MemoryStoreSafety for SqliteStore {
-    async fn dequarantine(&self, id: &str) -> StoreResult<bool> {
-        self.gate_record_stop()?;
-        self.dequarantine_impl(id).await
-    }
-
     async fn dequarantine_verified(
         &self,
         id: &str,
@@ -1509,6 +1504,51 @@ impl crate::store::MemoryStoreGovernance for SqliteStore {
         self.list_pinned_governance_rules_impl(namespaces).await
     }
 
+    async fn import_governance_rules(
+        &self,
+        rules: &[crate::governance::rules_store::Rule],
+    ) -> StoreResult<(usize, usize)> {
+        self.gate_record_stop()?;
+        let rules = rules.to_vec();
+        self.with_write(move |conn| {
+            let tx = conn.unchecked_transaction().map_err(box_err)?;
+            let mut written = 0usize;
+            let mut skipped = 0usize;
+            for r in &rules {
+                let n = tx
+                    .execute(
+                        "INSERT OR IGNORE INTO governance_rules \
+                            (id, kind, matcher, severity, reason, namespace, created_by, \
+                             created_at, enabled, signature, attest_level, pinned) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                        rusqlite::params![
+                            r.id,
+                            r.kind,
+                            r.matcher,
+                            r.severity,
+                            r.reason,
+                            r.namespace,
+                            r.created_by,
+                            r.created_at,
+                            i64::from(r.enabled),
+                            r.signature,
+                            r.attest_level,
+                            i64::from(r.pinned),
+                        ],
+                    )
+                    .map_err(box_err)?;
+                if n > 0 {
+                    written += 1;
+                } else {
+                    skipped += 1;
+                }
+            }
+            tx.commit().map_err(box_err)?;
+            Ok((written, skipped))
+        })
+        .await
+    }
+
     async fn check_agent_action(
         &self,
         agent_id: &str,
@@ -1843,6 +1883,24 @@ impl crate::store::MemoryStoreIntrospectionKg for SqliteStore {
 
     async fn list_namespaces(&self) -> StoreResult<Vec<crate::models::NamespaceCount>> {
         self.list_namespaces_impl().await
+    }
+
+    async fn stored_embedding_dim(&self) -> StoreResult<Option<i32>> {
+        self.with_read(|conn| {
+            use rusqlite::OptionalExtension as _;
+            let dim: Option<i32> = conn
+                .query_row(
+                    "SELECT embedding_dim FROM memories \
+                     WHERE embedding IS NOT NULL AND embedding_dim IS NOT NULL \
+                     GROUP BY embedding_dim ORDER BY COUNT(*) DESC, embedding_dim ASC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(box_err)?;
+            Ok(dim)
+        })
+        .await
     }
 
     async fn get_taxonomy(

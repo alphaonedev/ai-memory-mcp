@@ -210,9 +210,12 @@ pub(crate) use crate::config::admin_ids::resolve_admin_agent_ids_from_raw;
 /// `require_api_key_strict`), causing a spurious #1458 API-key refusal in
 /// `serve_bootstrap_failure_returns_typed_fatal_shutdown`.
 pub(super) fn require_api_key_strict_value(value: Option<&str>) -> bool {
+    // #2046 (v1.1.0) — API-key authentication is ON by default (including on
+    // loopback, backed by automatic `<key_dir>/loopback-api-key` adoption).
+    // Only an explicit falsy value (`0`/`false`/`no`/`off`) opts out.
     value
         .map(crate::security_profile::is_truthy)
-        .unwrap_or(false)
+        .unwrap_or(true)
 }
 
 /// #2032 M2 (class-a, 5-agent vote `4d3ea1c5`) — env name for the
@@ -246,16 +249,6 @@ pub(super) fn api_key_bind_guard(
     if api_key_present {
         return Ok(None);
     }
-    if strict {
-        return Err(format!(
-            "refusing to start without an API key: AI_MEMORY_REQUIRE_API_KEY is set, which \
-             mandates `api_key` on every bind (requested host {host:?}). A reverse proxy, \
-             --network=host container, or socat forward can present loopback to the daemon \
-             while exposing it off-host, so the loopback guard alone is insufficient. \
-             Set top-level `api_key = \"...\"` in config (or --api-key on the CLI), or unset \
-             AI_MEMORY_REQUIRE_API_KEY to fall back to the loopback-only default. (#1458)"
-        ));
-    }
     if !host_is_loopback(host) {
         return Err(format!(
             "refusing to bind to non-loopback address {host:?} without an API key: \
@@ -265,6 +258,16 @@ pub(super) fn api_key_bind_guard(
              or rebind to 127.0.0.1 / ::1 / localhost for a single-tenant deployment. \
              (v0.7.0 fix campaign S5-C1, 2026-05-13. Note: api_key is a TOP-LEVEL \
              AppConfig field per src/config.rs:2283; [api] subsection is silently ignored by serde.)"
+        ));
+    }
+    if strict {
+        return Err(format!(
+            "refusing to start without an API key: AI_MEMORY_REQUIRE_API_KEY is active (v1.1.0 default, #2046), which \
+             mandates `api_key` on every bind (requested host {host:?}). A reverse proxy, \
+             --network=host container, or socat forward can present loopback to the daemon \
+             while exposing it off-host, so the loopback guard alone is insufficient. \
+             Set top-level `api_key = \"...\"` in config (or --api-key on the CLI), or set \
+             AI_MEMORY_REQUIRE_API_KEY=0 to explicitly opt out on loopback. (#1458, #2046)"
         ));
     }
     Ok(Some(format!(

@@ -38,7 +38,7 @@ pub(super) struct LocalRunHooks {
     pub(super) run_remote: fn(&str, &Path, &RemoteAuth) -> Report,
     pub(super) fail_closed_fact: fn(bool, bool) -> &'static str,
     #[cfg(feature = "sal-postgres")]
-    pub(super) pg_sections: fn() -> Vec<ReportSection>,
+    pub(super) pg_sections: fn(Option<&str>) -> Vec<ReportSection>,
 }
 
 /// #2815 / #1927 — resolve the api-key WITHOUT putting it on argv when the
@@ -120,7 +120,12 @@ pub(super) fn run_with_hooks(
         };
         (hooks.run_remote)(url, db_path, &auth)
     } else {
-        run_local_with_hooks(db_path, args.agent_id.as_deref(), hooks)
+        run_local_with_hooks_and_store_url(
+            db_path,
+            args.agent_id.as_deref(),
+            args.store_url.as_deref(),
+            hooks,
+        )
     };
     report.compute_overall();
 
@@ -240,9 +245,23 @@ pub(super) fn render_posture_output(
     Ok(if overall_pass { 0 } else { 2 })
 }
 
+#[cfg(test)]
 pub(super) fn run_local_with_hooks(
     db_path: &Path,
     caller_agent_id: Option<&str>,
+    hooks: LocalRunHooks,
+) -> Report {
+    run_local_with_hooks_and_store_url(db_path, caller_agent_id, None, hooks)
+}
+
+/// `#2810` — Local `ai-memory doctor` health pass with optional CLI
+/// `--store-url` threaded into all PostgreSQL probes and local-SQLite
+/// fallback handling (when targeting PostgreSQL with no local SQLite file,
+/// emits an `Info` Storage section instead of a false `Critical`).
+pub(super) fn run_local_with_hooks_and_store_url(
+    db_path: &Path,
+    caller_agent_id: Option<&str>,
+    cli_store_url: Option<&str>,
     hooks: LocalRunHooks,
 ) -> Report {
     let mut sections = Vec::with_capacity(7);
@@ -297,17 +316,57 @@ pub(super) fn run_local_with_hooks(
     // `sal-postgres` feature, which already refuses a `postgres://` store
     // URL outright).
     #[cfg(feature = "sal-postgres")]
-    sections.extend((hooks.pg_sections)());
+    let pg_store_active = crate::store_url::resolve_store_url(cli_store_url)
+        .ok()
+        .flatten()
+        .as_deref()
+        .is_some_and(crate::store_url::is_postgres_url);
+    #[cfg(not(feature = "sal-postgres"))]
+    let pg_store_active = {
+        let _ = cli_store_url;
+        false
+    };
+    #[cfg(feature = "sal-postgres")]
+    sections.extend((hooks.pg_sections)(cli_store_url));
 
     // Open the connection once, READ-ONLY. A missing path is a refusal,
     // never a create-and-migrate (#3434 — clap advertises "never changes a
     // memory, the schema or the file set"; the one write is the #4121
     // refused-probe audit row, through its own existing-file open).
-    // Failures bubble into a single Critical section and the rest of the
-    // report is N/A. Identity still renders (the keystore is independent
-    // of the database).
+    // On a pure PostgreSQL deployment invoked with `--store-url postgres://...`
+    // (#2810), a missing local SQLite file is expected and reported as `Info`
+    // rather than aborting the report with a false `Critical`.
     let conn = match db::open_existing_read_only(db_path) {
         Ok(c) => c,
+        Err(_e) if pg_store_active && !db_path.exists() => {
+            sections.push(section_identity_3147_hook(
+                None,
+                db_path,
+                caller_agent_id,
+                (hooks.euid)(),
+            ));
+            sections.push(section_key_posture_3717(caller_agent_id));
+            sections.push(ReportSection {
+                name: "Storage".into(),
+                severity: Severity::Info,
+                facts: vec![
+                    ("backend".into(), "postgres".into()),
+                    (
+                        "local_sqlite".into(),
+                        "not_present (postgres store active via --store-url / AI_MEMORY_STORE_URL)"
+                            .into(),
+                    ),
+                ],
+                note: None,
+            });
+            return Report {
+                mode: "local".into(),
+                source: crate::url_display::db_path_display(db_path),
+                generated_at: chrono::Utc::now().to_rfc3339(),
+                sections,
+                overall: Severity::Info,
+            };
+        }
         Err(e) => {
             // v1.0.0 #2445 — name the schema-AHEAD refusal explicitly. `doctor`
             // is the other verb (with `boot`) an operator reaches for when a

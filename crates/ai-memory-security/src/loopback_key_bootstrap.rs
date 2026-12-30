@@ -198,6 +198,46 @@ pub fn ensure_loopback_bootstrap_api_key_with(
     Ok(LoopbackKeyOutcome::Minted { path, key })
 }
 
+/// `#2046` — Read and validate an existing `<key_dir>/loopback-api-key` file
+/// for live adoption into `ApiKeyState`. Re-checks that the path is a regular
+/// non-symlink file with owner-only (`0600`) permissions on Unix and contains
+/// a non-blank key.
+///
+/// # Errors
+/// Fails closed if the file is missing, a symlink, group/world-accessible,
+/// unreadable, or blank.
+pub fn read_loopback_bootstrap_api_key(path: &Path) -> Result<Zeroizing<String>> {
+    let meta = fs::symlink_metadata(path)
+        .with_context(|| format!("inspecting loopback bootstrap key {}", path.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        anyhow::bail!(
+            "refusing loopback bootstrap key {}: must be a regular non-symlink file",
+            path.display()
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = meta.permissions().mode() & 0o7777;
+        if mode & 0o077 != 0 {
+            anyhow::bail!(
+                "refusing loopback bootstrap key {}: mode {:04o} is group- or world-accessible (chmod 0600 required)",
+                path.display(),
+                mode
+            );
+        }
+    }
+    let raw = Zeroizing::new(
+        fs::read_to_string(path)
+            .with_context(|| format!("reading loopback bootstrap key {}", path.display()))?,
+    );
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("refusing blank loopback bootstrap key {}", path.display());
+    }
+    Ok(Zeroizing::new(trimmed.to_string()))
+}
+
 /// First-boot keyless loopback UX (#7251): ensures the `0600` bootstrap API
 /// key exists under `key_dir` via `open_new_private`, prints it ONCE to `out`
 /// on first mint only, and emits a WARN announcing that v1.1.0 (#2046) flips

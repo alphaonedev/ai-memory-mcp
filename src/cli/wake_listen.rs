@@ -636,16 +636,26 @@ async fn emit(
                 "wake[{}] {} message(s) for {}{}",
                 signal.reason.label(),
                 count,
-                resolved.agent_id,
+                sanitize_terminal_text(&resolved.agent_id),
                 meta.map_or_else(String::new, |m| format!(
                     "  from={} ns={} row={}",
-                    m.sender, m.namespace, m.inbox_row_id
+                    sanitize_terminal_text(&m.sender),
+                    sanitize_terminal_text(&m.namespace),
+                    sanitize_terminal_text(&m.inbox_row_id),
                 ))
             )?;
         }
         out.stdout.flush()?;
     }
     Ok(())
+}
+
+/// `#9640` — defense-in-depth terminal control-character sanitizer for peer-
+/// supplied wake metadata printed to stdout.
+pub(crate) fn sanitize_terminal_text(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
 }
 
 /// The listener's own normative bound, re-exported so the CLI reference and
@@ -988,5 +998,13 @@ mod tests_9641 {
         )
         .await
         .expect("stop wins");
+    }
+
+    #[test]
+    fn sanitize_terminal_text_strips_ansi_and_control_chars_9640() {
+        let sanitized = sanitize_terminal_text("ai:alice\x1b[31m\r\n\0ok");
+        assert!(!sanitized.chars().any(char::is_control));
+        assert_eq!(sanitized, "ai:alice?[31m???ok");
+        assert_eq!(sanitize_terminal_text("team/ops-123"), "team/ops-123");
     }
 }

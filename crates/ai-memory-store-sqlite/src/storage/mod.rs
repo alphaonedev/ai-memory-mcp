@@ -176,11 +176,12 @@ mod fold_accesses; // #10646 G-06 (#3930) per-distinct-reader fold + TTL cap (qu
 // #9147 / #9149 / #9150 — the receiver lifecycle merge barrier + the
 // archive-purging federated deletion (qual_10 split).
 mod merge_barrier_9147;
+pub(crate) use merge_barrier_9147::dequarantine;
 pub use merge_barrier_9147::{
     InboundMergeOutcome, MERGE_BARRIER_TRACE_TARGET, ReceiverMergeBarrier,
-    barrier_yields_to_verified_release, cross_id_verified_slot_holder, dequarantine,
-    federated_delete, insert_if_newer, is_cross_id_yield_holder, receiver_merge_barrier,
-    trace_merge_barrier_drop, verified_release_candidate,
+    barrier_yields_to_verified_release, cross_id_verified_slot_holder, federated_delete,
+    insert_if_newer, is_cross_id_yield_holder, receiver_merge_barrier, trace_merge_barrier_drop,
+    verified_release_candidate,
 };
 // #4206 — the title-slot pre-merge archive snapshot helpers (qual_10 split).
 mod consolidate_dest;
