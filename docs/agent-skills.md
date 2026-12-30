@@ -134,7 +134,7 @@ Markdown body follows the closing fence.
 ```
 
 Validation rules (per the agentskills.io spec, enforced in
-[`src/parsing/skill_md.rs`](../src/parsing/skill_md.rs)):
+[`src/parsing/skill_md.rs`](../crates/ai-memory-core/src/parsing/skill_md.rs)):
 
 | Field | Constraint |
 |---|---|
@@ -252,7 +252,7 @@ before `SKILL.md` is written. The response still echoes the caller's
 ## Cross-node interchange (export-folder round-trip)
 
 At v0.7.0 the federation receive pipeline
-([`src/federation/receive.rs`](../src/federation/receive.rs)) ferries
+([`src/federation/receive.rs`](../crates/ai-memory-federation/src/receive/mod.rs)) ferries
 `memories` and `memory_links` between peers — it does **not** carry
 the `skills` / `skill_resources` tables. The canonical cross-node
 interchange shape for a skill is the **export folder**:
@@ -262,7 +262,7 @@ the operator ships the folder (e.g. `tar | curl | tar -x`), and
 content-addressed over the canonical serialisation, node B's
 registered row carries the **identical SHA-256 digest** — pinned
 end-to-end by
-[`tests/cov_17_skills_federation_roundtrip.rs`](../tests/cov_17_skills_federation_roundtrip.rs).
+[`tests/cov_17_skills_federation_roundtrip.rs`](../tests/it_sqlite_federation/cov_17_skills_federation_roundtrip.rs).
 
 That guarantee is for an unbound skill. A **promoted** skill carries
 the promoting principal's scope binding (see *Round-trip semantics*),
@@ -276,7 +276,7 @@ promoting principal), and the refusal never echoes the other
 principal's id. Both outcomes and the
 unbound cross-principal digest are pinned by
 `exported_promoted_skill_is_principal_bound_on_reregister_8832` in
-[`tests/skill_scope_integrity_8832_8834.rs`](../tests/skill_scope_integrity_8832_8834.rs).
+[`tests/skill_scope_integrity_8832_8834.rs`](../tests/it_pg_pool_kg_engine/skill_scope_integrity_8832_8834.rs).
 
 On the receiving node:
 
@@ -299,7 +299,7 @@ Every `skills` row is **signable**. When the daemon has a signing
 keypair on disk (under the key directory —
 `AI_MEMORY_KEY_DIR`, default platform config dir +
 `/ai-memory/keys`, layout `<key_dir>/<agent_id>.{pub,priv}` —
-[`src/identity/keypair.rs`](../src/identity/keypair.rs)), the
+[`src/identity/keypair.rs`](../crates/ai-memory-security/src/identity/keypair.rs)), the
 registrar:
 
 1. Computes the canonical-byte digest of the manifest + resources.
@@ -389,15 +389,15 @@ bundle itself is verifiable end-to-end.
 
 ## Operator references
 
-- **MCP tool definitions:** [`src/mcp/registry.rs`](../src/mcp/registry.rs)
+- **MCP tool definitions:** [`src/mcp/registry.rs`](../crates/ai-memory-engine/src/registry.rs)
   (search for `memory_skill_`)
-- **Parser + validator:** [`src/parsing/skill_md.rs`](../src/parsing/skill_md.rs)
-- **Model:** [`src/models/skill.rs`](../src/models/skill.rs)
-- **Tool implementations:** [`src/mcp/tools/skill_*.rs`](../src/mcp/tools/)
+- **Parser + validator:** [`src/parsing/skill_md.rs`](../crates/ai-memory-core/src/parsing/skill_md.rs)
+- **Model:** [`src/models/skill.rs`](../crates/ai-memory-core/src/models/skill.rs)
+- **Tool implementations:** [`src/mcp/tools/skill_*.rs`](../crates/ai-memory-engine/src/tools/)
 - **Integration tests:**
-  - [`tests/skill_test.rs`](../tests/skill_test.rs) — register / list / get / resource / export round-trip
-  - [`tests/skill_promote_test.rs`](../tests/skill_promote_test.rs) — reflection-to-skill promotion
-  - [`tests/skill_composition_test.rs`](../tests/skill_composition_test.rs) — `composes_with_reflections`
+  - [`tests/skill_test.rs`](../tests/it_sqlite_kg_engine/skill_test.rs) — register / list / get / resource / export round-trip
+  - [`tests/skill_promote_test.rs`](../tests/it_pg_residual/skill_promote_test.rs) — reflection-to-skill promotion
+  - [`tests/skill_composition_test.rs`](../tests/it_sqlite_kg_engine/skill_composition_test.rs) — `composes_with_reflections`
 - **Forensic-bundle integration:** [`forensic-export.md`](forensic-export.html)
 - **Recursive-learning bridge:** [`RECURSIVE_LEARNING.md` §Reflection-as-skill](RECURSIVE_LEARNING.html#reflection-as-skill-l2-6-closing-the-loop)
 - **Issues:**

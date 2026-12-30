@@ -1,7 +1,7 @@
 ---
 layout: doc
 ---
-# ai-memory v1.0.0 — install quickstart (Path A: super simple)
+# ai-memory v1.1.0 — install quickstart (Path A: super simple)
 
 A friendly, no-jargon install guide. If you can use a terminal, you can
 get ai-memory running in under five minutes. No software engineering

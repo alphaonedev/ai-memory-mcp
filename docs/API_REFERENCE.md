@@ -977,8 +977,9 @@ finite values `> 1.0` are valid and yield an empty set or boosted
 matches; omitting `min_score` preserves 100% backwards-compatible
 `v1.0.0` behavior), `format` (`json` default | `toon` | `toon_compact` —
 v0.7.0 #1579 B4; the TOON variants return `text/plain` rendered by the
-same encoder the MCP tools use, `toon_compact` ≈ 79% smaller than the
-JSON envelope; an unrecognised value is a 400).
+same encoder the MCP tools use; `toon_compact` eliminates repeated JSON
+keys and is mechanically held `< 65%` of JSON bytes on the pinned 5-memory
+fixture in `crates/ai-memory-core/src/toon/tests.rs`; an unrecognised value is a 400).
 
 ```json
 {
@@ -1944,10 +1945,19 @@ authoritative for HTTP.
 
 **TOON on HTTP is worth taking.** The `toon` / `toon_compact` variants
 return `text/plain` rendered by the same encoder the MCP tools use;
-`toon_compact` runs roughly 79% smaller than the JSON envelope on the
-same result set. If you are paying for tokens on recall or search
+`toon_compact` eliminates repeated JSON field names and is mechanically
+held `< 65%` of JSON bytes on the pinned 5-memory fixture
+(`test_toon_size_invariant_5_memories_under_threshold`; actual savings
+vary with payload shape and optional `AI_MEMORY_APPLICABILITY_COLUMNS`).
+If you are paying for tokens on recall or search
 results, request it explicitly — HTTP defaults to `json` purely for
 backwards compatibility, not because it is the better wire.
+
+> **Capabilities semantics (`#10836`):** On `GET /api/v1/capabilities` and
+> MCP `memory_capabilities`, `{planned: false, enabled: false}` means the
+> subsystem is **already shipped** and currently idle/unconfigured (for
+> example `transcripts` before any rows land in `memory_transcripts`), not
+> unbuilt or unplanned.
 
 The single remaining gap (`memory_list` `format`) is a transport-level
 surface-area difference captured here so operators don't re-derive it.

@@ -168,12 +168,12 @@ the entire primitive.
 
 | Surface | Where | Notes |
 |---|---|---|
-| `memories.reflection_depth INTEGER NOT NULL DEFAULT 0` | SQLite schema v29 (`src/storage/migrations.rs`; pre-#961 was `src/db.rs`); Postgres schema v31 ([`src/store/postgres_schema.sql`](../src/store/postgres_schema.sql), [`migrations/postgres/0013_v0700_reflection_depth.sql`](../migrations/postgres/0013_v0700_reflection_depth.sql)) | Caller-minted rows are 0; reflections are `max(source_depths) + 1`. UPSERT clauses take `MAX(old, new)` so federation merges preserve the higher-depth signal. |
-| `Memory::reflection_depth: i32` | [`src/models/memory.rs`](../src/models/memory.rs) | `#[serde(default)]` keeps wire-compat with pre-v0.7.0 federation peers. `impl Default for Memory` ships in the same commit so future struct-field adds stop fanning out to ~50 test fixtures. |
-| `CorePolicy::max_reflection_depth: Option<u32>` (read via `GovernancePolicy`) | [`src/models/namespace.rs`](../src/models/namespace.rs) | Per-namespace cap. `None` → compiled default 3. `Some(0)` → kill-switch. |
-| `GovernancePolicy::effective_max_reflection_depth(&self) -> u32` | [`src/models/namespace.rs`](../src/models/namespace.rs) | Flat accessor. Does NOT walk ancestors — call `resolve_governance_policy` first, then this accessor on the result. |
-| `reflects_on` relation | [`src/validate.rs`](../src/validate.rs) (`VALID_RELATIONS`); MCP relation handling in [`src/mcp/tools/link.rs`](../src/mcp/tools/link.rs) (post-#1066 split; was `src/mcp.rs` pre-split — there is no separate unlink tool/module); `claude_help` prompt pipe-list | No schema migration required. `memory_links.relation` has no `CHECK (relation IN ...)` clause on either adapter — adding a label is a pure validator + documentation change. |
-| `memory_reflect` MCP tool | [`src/mcp/tools/reflect.rs`](../src/mcp/tools/reflect.rs) (post-#1066 + #987 D1.6 split); substrate impl `reflect` in [`src/storage/reflect.rs`](../src/storage/reflect.rs) (post-#961 SAL boundary cleanup; `db::reflect` is the back-compat alias); postgres parity `PostgresStore::reflect` in [`src/store/postgres.rs`](../src/store/postgres.rs) | `Family::Power`. Tool count 51 → 52. Atomic insert + N `reflects_on` link writes inside a single `BEGIN IMMEDIATE` / `COMMIT` block (SQLite) or `sqlx::Transaction` (Postgres). |
+| `memories.reflection_depth INTEGER NOT NULL DEFAULT 0` | SQLite schema v29 (`src/storage/migrations.rs`; pre-#961 was `src/db.rs`); Postgres schema v31 ([`src/store/postgres_schema.sql`](../crates/ai-memory-store-postgres/src/postgres_schema.sql), [`migrations/postgres/0013_v0700_reflection_depth.sql`](../migrations/postgres/0013_v0700_reflection_depth.sql)) | Caller-minted rows are 0; reflections are `max(source_depths) + 1`. UPSERT clauses take `MAX(old, new)` so federation merges preserve the higher-depth signal. |
+| `Memory::reflection_depth: i32` | [`src/models/memory.rs`](../crates/ai-memory-core/src/models/memory.rs) | `#[serde(default)]` keeps wire-compat with pre-v0.7.0 federation peers. `impl Default for Memory` ships in the same commit so future struct-field adds stop fanning out to ~50 test fixtures. |
+| `CorePolicy::max_reflection_depth: Option<u32>` (read via `GovernancePolicy`) | [`src/models/namespace.rs`](../crates/ai-memory-core/src/models/namespace.rs) | Per-namespace cap. `None` → compiled default 3. `Some(0)` → kill-switch. |
+| `GovernancePolicy::effective_max_reflection_depth(&self) -> u32` | [`src/models/namespace.rs`](../crates/ai-memory-core/src/models/namespace.rs) | Flat accessor. Does NOT walk ancestors — call `resolve_governance_policy` first, then this accessor on the result. |
+| `reflects_on` relation | [`src/validate.rs`](../src/validate.rs) (`VALID_RELATIONS`); MCP relation handling in [`src/mcp/tools/link.rs`](../crates/ai-memory-engine/src/tools/link.rs) (post-#1066 split; was `src/mcp.rs` pre-split — there is no separate unlink tool/module); `claude_help` prompt pipe-list | No schema migration required. `memory_links.relation` has no `CHECK (relation IN ...)` clause on either adapter — adding a label is a pure validator + documentation change. |
+| `memory_reflect` MCP tool | [`src/mcp/tools/reflect.rs`](../crates/ai-memory-engine/src/tools/reflect.rs) (post-#1066 + #987 D1.6 split); substrate impl `reflect` in [`src/storage/reflect.rs`](../crates/ai-memory-store-sqlite/src/storage/reflect.rs) (post-#961 SAL boundary cleanup; `db::reflect` is the back-compat alias); postgres parity `PostgresStore::reflect` in [`src/store/postgres.rs`](../crates/ai-memory-store-postgres/src/postgres.rs) | `Family::Power`. Tool count 51 → 52. Atomic insert + N `reflects_on` link writes inside a single `BEGIN IMMEDIATE` / `COMMIT` block (SQLite) or `sqlx::Transaction` (Postgres). |
 | `MemoryError::ReflectionDepthExceeded { attempted: u32, cap: u32, namespace: String }` | [`src/errors.rs`](../src/errors.rs) | HTTP `409 CONFLICT`, code `REFLECTION_DEPTH_EXCEEDED`. The structured triple is what downstream auditors and hook emitters need without parsing error strings. |
 
 ## Directionality contract for `reflects_on`
@@ -281,14 +281,14 @@ observing a different error.
 The Track-G hook pipeline grows from 21 to 23 events with two new
 `HookEvent` variants for the reflection primitive:
 
-- **`PreReflect`** — decision-class hook, [`crate::hooks::EventClass::Write`](../src/hooks/timeouts.rs),
+- **`PreReflect`** — decision-class hook, [`crate::hooks::EventClass::Write`](../crates/ai-memory-engine/src/hooks/timeouts.rs),
   5-second deadline budget (same as the other `Write`-class hooks
   `pre_store`, `pre_delete`, `pre_promote`, …). Fires inside
   `db::reflect_with_hooks` at **step 4** — after sources are loaded
   and the proposed depth is computed, **before step 5** runs the
   cap check, and well before the write transaction opens.
 - **`PostReflect`** — notify-class hook,
-  [`crate::hooks::EventClass::Write`](../src/hooks/timeouts.rs), 5-second
+  [`crate::hooks::EventClass::Write`](../crates/ai-memory-engine/src/hooks/timeouts.rs), 5-second
   deadline budget. Fires inside `db::reflect_with_hooks` at **step 7**
   — after `COMMIT` succeeds. Post-handlers read the fully-durable
   reflection memory + its `reflects_on` links via the same
@@ -339,12 +339,12 @@ asynchronous orchestrator that walks the namespace, clusters
 recall co-occurrence proxy, asks the configured LLM to summarise the
 pattern, and persists each summary as a typed
 `MemoryKind::Reflection` through the same substrate path
-([`storage::reflect_with_hooks`](../src/storage/reflect.rs)). One
+([`storage::reflect_with_hooks`](../crates/ai-memory-store-sqlite/src/storage/reflect.rs)). One
 level of reflection per pass; multi-level chains form naturally over
 repeated passes when the namespace governance `max_reflection_depth`
 permits.
 
-Key contracts ([`src/curator/reflection_pass.rs`](../src/curator/reflection_pass.rs)):
+Key contracts ([`src/curator/reflection_pass.rs`](../crates/ai-memory-engine/src/curator/reflection_pass.rs)):
 
 - **Opt-in per namespace.** `ReflectionPassConfig.enabled` defaults
   to `false`. The curator skips a namespace entirely unless an
@@ -385,7 +385,7 @@ Reflection-row federation is governed by **local territorial
 sovereignty over depth**. A peer cannot launder depth across hosts
 by syncing a depth-N reflection into a stricter receiver.
 
-[`src/federation/reflection_bookkeeping.rs`](../src/federation/reflection_bookkeeping.rs)
+[`src/federation/reflection_bookkeeping.rs`](../crates/ai-memory-federation/src/reflection_bookkeeping.rs)
 guarantees three behaviours on the receive path:
 
 1. **Origin stamping.** Every inbound reflection memory gets
@@ -419,7 +419,7 @@ write-time decisions about derived rows, not on import.
 When a `Reflection`-kind memory is superseded by another reflection
 (i.e. a `Reflection → Reflection` `supersedes` edge lands via
 `memory_link`), the substrate fires
-[`propagate_reflection_invalidation`](../src/notification/invalidation.rs).
+[`propagate_reflection_invalidation`](../crates/ai-memory-engine/src/notification/invalidation.rs).
 For every memory whose `reflects_on` edge points at the now-superseded
 reflection, the substrate writes one **notification memory** under
 `<dependent.namespace>/_invalidations` carrying:
@@ -606,8 +606,8 @@ reproducible in under 3 minutes).
 
 v0.7.0 ships **Option B** of the substrate-authority programme:
 the L1-6 substrate rules-enforcement engine
-([`src/governance/rules_store.rs`](../src/governance/rules_store.rs),
-[`src/governance/agent_action.rs`](../src/governance/agent_action.rs),
+([`src/governance/rules_store.rs`](../crates/ai-memory-security/src/governance/rules_store.rs),
+[`src/governance/agent_action.rs`](../crates/ai-memory-security/src/governance/agent_action.rs),
 issue [#693](https://github.com/alphaonedev/ai-memory-mcp/issues/693))
 ships **un-wired** to the live write path by default — it is the
 operator-keypair-signed rule store, the bypass-impossibility test
@@ -624,13 +624,13 @@ full bypass-impossibility surface.
 
 - Operator-signed Ed25519 attestation on every seed rule, verified
   on load (`verify_rule_signature` in
-  [`src/governance/rules_store.rs`](../src/governance/rules_store.rs)).
+  [`src/governance/rules_store.rs`](../crates/ai-memory-security/src/governance/rules_store.rs)).
 - Bypass-impossibility integration tests covering the
   `storage::insert` pre-write hook, the `check_agent_action`
   helper, and the operator-keypair gating on rule mutations
-  ([`tests/governance_storage_insert_hook.rs`](../tests/governance_storage_insert_hook.rs),
-  [`tests/governance_agent_action.rs`](../tests/governance_agent_action.rs),
-  [`tests/governance_l16_activation.rs`](../tests/governance_l16_activation.rs)).
+  ([`tests/governance_storage_insert_hook.rs`](../tests/it_sqlite_a2a_coord/governance_storage_insert_hook.rs),
+  [`tests/governance_agent_action.rs`](../tests/it_sqlite_a2a_coord/governance_agent_action.rs),
+  [`tests/governance_l16_activation.rs`](../tests/it_sqlite_governance/governance_l16_activation.rs)).
 - MCP read-only inspection of the rule corpus
   (`memory_rule_list`, `memory_check_agent_action`); rule
   mutation is operator-only via CLI/HTTP with the signed operator
@@ -638,7 +638,7 @@ full bypass-impossibility surface.
   design revision 2026-05-13.
 - The reflection-depth cap (`db::reflect`), reflection-derived
   caps in federation receive
-  ([`src/federation/reflection_bookkeeping.rs`](../src/federation/reflection_bookkeeping.rs)),
+  ([`src/federation/reflection_bookkeeping.rs`](../crates/ai-memory-federation/src/reflection_bookkeeping.rs)),
   and the substrate `MemoryError::ReflectionDepthExceeded`
   refusal continue to enforce reflection-specific authority
   without depending on the rule engine wiring.

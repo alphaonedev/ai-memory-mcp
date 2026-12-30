@@ -213,7 +213,7 @@ The posture floor comes from the DECLARED shape — `[deployment] shape`
 (#3714; `ai-memory config show` renders the derivation table, and
 `production` / `federated` / `hive` pin `asi-hard` as a floor). What #3700
 adds is the detector that keeps that declaration honest
-([`src/config/shape/detector.rs`](../src/config/shape/detector.rs)): the machinery
+([`src/config/shape/detector.rs`](../crates/ai-memory-security/src/config/shape/detector.rs)): the machinery
 that stops one agent's wrong conclusion from becoming a swarm's shared
 truth must not sit OFF on a node whose configuration is plainly a fleet
 while its declaration still says `singleton`.
@@ -306,7 +306,7 @@ PostgreSQL DSN. The listener needs no preparation: see the next subsection.
 #### Zero-config first boot (#3709 item 1) — SINGLETON shape only
 
 TLS is required; on a **singleton** (no fleet signal per
-[`src/config/shape/detector.rs`](../src/config/shape/detector.rs)) the flags are
+[`src/config/shape/detector.rs`](../crates/ai-memory-security/src/config/shape/detector.rs)) the flags are
 optional. A singleton `serve` with no `--tls-cert`/`--tls-key` generates an
 installation-local CA and a server certificate
 ([`src/tls_bootstrap.rs`](../src/tls_bootstrap.rs)) under

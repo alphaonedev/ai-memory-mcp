@@ -1,0 +1,209 @@
+<!--
+  Copyright 2026 AlphaOne LLC
+  SPDX-License-Identifier: Apache-2.0
+
+  What's New in v1.1.0 — Flagship release overview correlated against the
+  v1.1.0 consolidated codebase (schema v112 lockstep SQLite + PostgreSQL 19.0,
+  107 advertised MCP entries at --profile full / 8 at --profile core,
+  118 HTTP route registrations / 104 unique URL paths,
+  104 sal / 102 default CLI subcommands, 29 doctor sections,
+  25 Enterprise Federation posture checks, 41 asi-hard pinned knobs,
+  197 config.toml leaves, 32 Memory struct fields, 9 link relations,
+  22 HookEvent variants, >=90.0% global coverage floor,
+  PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0).
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#0c0b08">
+<title>What's New in v1.1.0 &middot; ai-memory</title>
+<meta name="description" content="ai-memory v1.1.0 release overview: PQC Phases 1-4 (ML-KEM-1024, ML-DSA-87, CNSA 2.0 TLS, CBOM), Native A2A 1.0 (SSE push plane, JCS+JWS AgentCard, gRPC), Continuity Core (#10835-#10843, #10816, #10817), BLOB/Arrow/Evolution &amp; M-13 anti-echo quorum (#10765/#10806), schema v112, 107 MCP tools, 118 HTTP routes / 104 paths, 104/102 CLI subcommands, 29 doctor sections, 41 asi-hard knobs, 197 config leaves, and 32 Memory fields.">
+<link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/whats-new-v11.html">
+<link rel="stylesheet" href="assets/site-theme.css">
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth;scroll-padding-top:5rem}
+body{font-family:var(--sans);background:var(--bg);color:var(--ink);line-height:1.65;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+a{color:var(--accent-ink);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:3px}
+code{font-family:var(--mono);font-size:.86em;background:var(--bg2);border:1px solid var(--line-soft);padding:.1em .38em;border-radius:5px;color:var(--ink)}
+pre{font-family:var(--mono);font-size:.83rem;background:var(--bg2);border:1px solid var(--line);border-radius:11px;padding:1.05rem 1.2rem;overflow-x:auto;margin:1rem 0;line-height:1.55;color:var(--ink)}
+pre code{background:none;border:none;padding:0;font-size:inherit}
+.container{max-width:1120px;margin:0 auto;padding:0 1.5rem}
+h1,h2,h3,h4{font-family:var(--disp);font-weight:800;letter-spacing:-.025em;color:var(--ink)}
+h2{font-size:clamp(1.45rem,2.7vw,2rem);line-height:1.15;margin-bottom:.75rem}
+h3{font-size:1.12rem;line-height:1.25;margin-bottom:.5rem}
+p{color:var(--ink-mid);margin-bottom:.95rem}
+strong{color:var(--ink)}
+.topnav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.topnav .inner{display:flex;align-items:center;justify-content:space-between;gap:1rem;max-width:1120px;margin:0 auto;padding:.82rem 1.5rem;font-size:.88rem;flex-wrap:wrap}
+.topnav .home-link{font-family:var(--disp);font-weight:800;font-size:1rem;color:var(--ink);letter-spacing:-.02em}
+.topnav .links{display:flex;gap:1.1rem;align-items:center;flex-wrap:wrap}
+.topnav .links a{color:var(--ink-mid);font-weight:500}
+.topnav .links a:hover,.topnav .links a.active{color:var(--accent-ink);text-decoration:none}
+.hero{padding:4.2rem 1.5rem 3rem;text-align:center;background:radial-gradient(ellipse at 25% 0%,var(--accent-soft),transparent 58%),radial-gradient(ellipse at 78% 88%,var(--teal-soft),transparent 55%);border-bottom:1px solid var(--line)}
+.hero h1{font-size:clamp(2.15rem,5vw,3.45rem);line-height:1.05;letter-spacing:-.035em;margin:.7rem auto 1rem;max-width:22ch}
+.hero h1 .a{color:var(--accent)}
+.hero .tagline{color:var(--ink-mid);font-size:1.06rem;max-width:74ch;margin:0 auto 1.4rem}
+.pills{display:flex;flex-wrap:wrap;justify-content:center;gap:.55rem;margin-top:1.1rem}
+.pill{font-family:var(--mono);font-size:.76rem;padding:.28rem .72rem;border-radius:999px;background:var(--panel);border:1px solid var(--line);color:var(--ink-mid)}
+.pill.hi{border-color:var(--accent);color:var(--accent-ink);background:var(--accent-soft);font-weight:600}
+.eyebrow{display:inline-block;font-family:var(--mono);font-size:.72rem;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--accent-ink);background:var(--accent-soft);padding:.22rem .68rem;border:1px solid var(--line);border-radius:999px;margin-bottom:.6rem}
+.eyebrow.teal{color:var(--teal-ink);background:var(--teal-soft)}
+section{padding:3.4rem 0;border-bottom:1px solid var(--line)}
+section.alt{background:var(--bg2)}
+.lede{color:var(--ink-mid);font-size:1rem;max-width:76ch;margin-bottom:1.5rem}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:.85rem;margin:1.2rem 0 1.6rem}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem 1.05rem;text-align:center}
+.stat .n{font-family:var(--disp);font-size:1.7rem;font-weight:800;color:var(--accent);line-height:1.1;display:block}
+.stat .l{font-family:var(--mono);font-size:.72rem;color:var(--ink-soft);margin-top:.3rem;display:block}
+.grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:1.1rem}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:1.3rem 1.35rem}
+.card.accent{border-top:3px solid var(--accent)}
+.card.teal{border-top:3px solid var(--teal)}
+.card.vital{border-top:3px solid var(--vital)}
+.card .tag{font-family:var(--mono);font-size:.69rem;letter-spacing:.11em;text-transform:uppercase;color:var(--accent-ink);font-weight:600;display:block;margin-bottom:.4rem}
+.card.teal .tag{color:var(--teal-ink)}
+.card.vital .tag{color:var(--vital-ink)}
+.card p{font-size:.92rem;margin-bottom:.65rem}
+.card ul{margin:.4rem 0 0 1.15rem;color:var(--ink-mid);font-size:.9rem}
+.card li{margin:.3rem 0}
+.table-wrap{overflow-x:auto;margin:1rem 0 1.4rem;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+table{width:100%;border-collapse:collapse;font-size:.88rem}
+th,td{text-align:left;padding:.62rem .85rem;border-bottom:1px solid var(--line-soft);vertical-align:top}
+th{background:var(--raise);color:var(--ink);font-family:var(--mono);font-size:.75rem;text-transform:uppercase;letter-spacing:.05em;font-weight:600}
+td{color:var(--ink-mid)}
+tr:last-child td{border-bottom:none}
+footer{padding:2.4rem 1.5rem;text-align:center;color:var(--ink-soft);font-size:.84rem;font-family:var(--mono)}
+</style>
+</head>
+<body>
+<nav class="topnav">
+  <div class="inner">
+    <a class="home-link" href="./">ai-memory <span style="opacity:.5">&#x25B8; What's New in v1.1.0</span></a>
+    <div class="links">
+      <a href="./">Home</a>
+      <a href="whats-new-v11.html" class="active">What's New (v1.1.0)</a>
+      <a href="whats-new-v10.html">v1.0.x History</a>
+      <a href="feature-matrix.html">Feature Matrix</a>
+      <a href="encryption.html">PQC &amp; Encryption</a>
+      <a href="a2a/v1.1.0-architecture.html">Native A2A 1.0</a>
+      <a href="v110-asi-moonshot-architecture.html">Evolution &amp; M-13</a>
+      <a href="configuration.html">config.toml</a>
+      <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub &rarr;</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="container">
+    <span class="eyebrow">Release Overview &middot; ai-memory v1.1.0 &middot; Schema v112</span>
+    <h1>What's New in <span class="a">ai-memory v1.1.0</span></h1>
+    <p class="tagline"><strong>v1.1.0 (Epic <code>#10846</code>)</strong> advances the substrate from schema <code>v109</code> to lockstep <strong>schema <code>v112</code></strong> across SQLite and PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 — delivering <strong>Post-Quantum Cryptography Phases 1&ndash;4</strong> (<code>#10521</code>), <strong>Native A2A 1.0 push-plane &amp; JCS+JWS AgentCard</strong> (<code>#10813</code>), <strong>Day-1 Continuity Core</strong> (<code>#10835</code>&ndash;<code>#10843</code>, <code>#10816</code>, <code>#10817</code>), and <strong>BLOB/Arrow/Evolution with M-13 anti-echo quorum</strong> (<code>#10765</code>, <code>#10806</code>).</p>
+    <div class="pills">
+      <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+      <span class="pill hi">Schema v112 (SQLite + PG 19.0 Lockstep)</span>
+      <span class="pill hi">PQC Phases 1&ndash;4: ML-KEM-1024 &middot; ML-DSA-87 &middot; CNSA 2.0</span>
+      <span class="pill hi">Native A2A 1.0: SSE Push &middot; JCS+JWS Card &middot; gRPC</span>
+      <span class="pill">107 MCP Tools (--profile full) / 8 (--profile core)</span>
+      <span class="pill">118 HTTP Routes / 104 Unique Paths</span>
+      <span class="pill">104 sal / 102 default CLI Subcommands</span>
+      <span class="pill">29 Doctor Sections &middot; 25 Enterprise-Fed Checks</span>
+      <span class="pill">41 asi-hard Knobs &middot; 197 config.toml Leaves &middot; 32 Memory Fields</span>
+    </div>
+  </div>
+</header>
+
+<section>
+  <div class="container">
+    <span class="eyebrow">Surface Snapshot</span>
+    <h2>v1.1.0 Verified Single Source of Truth</h2>
+    <p class="lede">Every surface count below is mechanically pinned by CI ratchets on <code>ai-memory v1.1.0</code>. Global line coverage is held at the <strong>&ge;90.0% floor</strong> in <code>coverage/thresholds.toml</code>.</p>
+    <div class="stats">
+      <div class="stat"><span class="n">v112</span><span class="l">Lockstep Schema (SQLite + PG)</span></div>
+      <div class="stat"><span class="n">107</span><span class="l">MCP Tools (--profile full)</span></div>
+      <div class="stat"><span class="n">118 / 104</span><span class="l">HTTP Routes / Unique Paths</span></div>
+      <div class="stat"><span class="n">104 / 102</span><span class="l">CLI Subcommands (sal / def)</span></div>
+      <div class="stat"><span class="n">29 / 25</span><span class="l">Doctor Sections / EF Checks</span></div>
+      <div class="stat"><span class="n">41</span><span class="l">asi-hard Pinned Knobs</span></div>
+      <div class="stat"><span class="n">197</span><span class="l">config.toml Leaf Keys</span></div>
+      <div class="stat"><span class="n">32</span><span class="l">Memory Struct Fields</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="alt">
+  <div class="container">
+    <span class="eyebrow teal">Four Shipped Pillars</span>
+    <h2>What Landed Across Waves 1&ndash;3</h2>
+    <div class="grid-2">
+      <div class="card accent">
+        <span class="tag">Wave 3A + 3B &middot; #10521 &amp; #2217</span>
+        <h3>Post-Quantum Cryptography (Phases 1&ndash;4)</h3>
+        <p>End-to-end post-quantum cryptographic readiness across transport, at-rest envelopes, federation signatures, and cryptographic inventory:</p>
+        <ul>
+          <li><strong>Phase 1 (PQ TLS Profiles):</strong> <code>aws-lc-rs</code> backend, <code>[tls].profile = "cnsa2"</code>, and SHA-384 pin discipline.</li>
+          <li><strong>Phase 2 (Envelope v3):</strong> Hybrid/PQ at-rest content sealing with <strong>ML-KEM-1024 + AES-256-GCM</strong>.</li>
+          <li><strong>Phases 3&ndash;4 (ML-DSA-87 &amp; CBOM):</strong> Post-quantum federation signatures, Cryptographic Bill of Materials (CBOM) reporting, and PG 19 re-anchor twin (<code>#2217</code>).</li>
+        </ul>
+      </div>
+      <div class="card teal">
+        <span class="tag">Wave 2B-1 &middot; #10813 &middot; Schema v111</span>
+        <h3>Native A2A 1.0 Push Plane &amp; Signed AgentCard</h3>
+        <p>Millisecond agent-to-agent wakeups replacing polling scripts, backed by strict cryptographic card identity:</p>
+        <ul>
+          <li><strong>SSE Push Plane:</strong> Authenticated <code>GET /api/v1/a2a/stream</code> with <code>Last-Event-ID</code> / <code>?since_seq=</code> cursor replay, content-free delivery events, and <code>lagged</code> recovery.</li>
+          <li><strong>Leak-Free Signed AgentCard:</strong> <code>GET /.well-known/agent-card.json</code> (gated by <code>[a2a].public_agent_card</code>) signed via RFC 8785 integer-only JCS + detached RFC 7515/7797 <code>EdDSA</code> JWS.</li>
+          <li><strong>gRPC Transport:</strong> Dedicated <code>ai-memory-a2a-grpc</code> crate with mTLS bindings.</li>
+        </ul>
+      </div>
+      <div class="card vital">
+        <span class="tag">Waves 1A, 1B &amp; 2A &middot; #10835&ndash;#10843, #10816, #10817</span>
+        <h3>Continuity Core &amp; Active Hygiene (Schema v110)</h3>
+        <p>First-class epistemic durability and multi-epoch hygiene for long-running autonomous agents:</p>
+        <ul>
+          <li><strong>32-Field <code>Memory</code> Record:</strong> Adds first-class <code>falsifiers</code> (<code>#10835</code>) and <code>authority_origin</code> (<code>#10838</code>) with HTTP-attested operator origin checks.</li>
+          <li><strong>Atomic Supersession &amp; Parked Review:</strong> New <code>memory_resolve</code> MCP tool + HTTP/PG parity (<code>#10816</code>) and proactive <code>review_due_at</code> / <code>parked_review</code> surfacing in <code>session_start</code> (<code>#10817</code>).</li>
+          <li><strong>Witness &amp; Anchors:</strong> Off-box witness push CLI (<code>#10841</code>), lossless chat-compaction snapshot anchors (<code>#10842</code>), corroboration URI deduplication (<code>#10840</code>), and <code>[security].require_agent_attestation</code> in <code>config.toml</code> (<code>#10836</code>).</li>
+        </ul>
+      </div>
+      <div class="card accent">
+        <span class="tag">Wave 2B-2 &amp; Wave 3C &middot; #10765, #10806, #2514, #8259, #9299</span>
+        <h3>BLOB / Arrow / Evolution &amp; M-13 Anti-Echo Quorum</h3>
+        <p>Outer-loop verification and anti-Sybil governance built into the storage and security core (schema <code>v112</code>):</p>
+        <ul>
+          <li><strong>M-13 Anti-Echo / Sybil Quorum:</strong> Closed <code>VerifierKind</code> (<code>0x01..=0x04</code>), global <code>verifier_pubkey</code> deduplication across kinds, unconditional same-<code>canonical_model_family</code> collapse to <code>1</code>, zero weight for blank families, and hard enforcement under <code>asi-hard</code> / federated profiles.</li>
+          <li><strong>Outer-Loop Storage &amp; Sovereign Gates:</strong> Schema <code>v112</code> BLOB/Arrow/evolution persistence (<code>CV-B2</code>/<code>B5</code>/<code>B6</code>) and outcome-gated skill promotion/rollback.</li>
+          <li><strong>PG Hardening:</strong> Federation <code>GREATEST</code> expiry invariants (<code>#2514</code>), corpus embedding dimension doctor proofs (<code>#8259</code>), and global promote lock ordering (<code>#9299</code>).</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="container">
+    <span class="eyebrow">Upgrading from v1.0.x</span>
+    <h2>Migration Ladder &amp; Compatibility</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Schema Step</th><th>Migration</th><th>Summary</th></tr></thead>
+        <tbody>
+          <tr><td><code>v109 &rarr; v110</code></td><td><code>0066_v110_continuity_core.sql</code></td><td>Adds <code>falsifiers</code>, <code>authority_origin</code>, <code>review_due_at</code>, and continuity indexes in lockstep across SQLite &amp; PostgreSQL 19.0.</td></tr>
+          <tr><td><code>v110 &rarr; v111</code></td><td><code>0094 / 0067_v111_a2a_delivery_events.sql</code></td><td>Adds <code>a2a_delivery_events</code> and <code>a2a_delivery_meta</code> bounded-retention watermark for <code>GET /api/v1/a2a/stream</code>.</td></tr>
+          <tr><td><code>v111 &rarr; v112</code></td><td><code>0095 / 0068_v112_cv_b2_b5_b6_storage.sql</code></td><td>Adds Wave 2B-2 BLOB, Arrow, and outer-loop evolution storage tables (<code>#10765</code>, <code>#10806</code>).</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Previous release history remains preserved at <a href="whats-new-v10.html">What's New in v1.0.x</a>. Run <code>ai-memory config check</code> and <code>ai-memory doctor --json</code> (29 sections) after upgrading.</p>
+  </div>
+</section>
+
+<footer>
+  <p>ai-memory v1.1.0 &middot; Open Source &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">Apache License 2.0</a> &middot; &copy; 2026 AlphaOne LLC &middot; <a href="./">Home</a> &middot; <a href="feature-matrix.html">Feature Matrix</a> &middot; <a href="whats-new-v10.html">v1.0.x Archive</a></p>
+</footer>
+</body>
+</html>

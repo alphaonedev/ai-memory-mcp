@@ -1,0 +1,92 @@
+# ai-memory — X Grok Bot Single-Fetch Setup & Operating Playbook (`#10836`, `#10783`)
+
+> Machine-readable onboarding recipe for singleton or multi-bot **X Grok Bot** deployments running `ai-memory v1.1.0` (schema `v112`, `107` advertised MCP entries at `--profile full` / `8` at `--profile core`, `118` HTTP routes / `104` paths, `104` `sal` / `102` default CLI subcommands, `29` `doctor` sections, `41` `asi-hard` knobs, `197` `config.toml` leaves, `32` `Memory` fields).
+
+## 1. Canonical 4-Tier Security Reference Matrix
+
+| Tier | Deployment Shape | Identity & Key Isolation | Honest Security Boundary |
+|---|---|---|---|
+| **Tier 1 / A** | Single OS user, 1 bot (stdio MCP) or N bots sharing one UID | Per-bot `0600` Ed25519 keys, retire unkeyed shared connectors (`ai:grok-bot@local`), set `[security] require_agent_attestation = true` in `~/.config/ai-memory/config.toml` | Enforces **signed-write hygiene** (blocks accidental unsigned writes). Under one shared UID with shell access, `0600` does NOT isolate hostile sibling bots from each other's keys. |
+| **Tier 2 / B** | Multi-bot (`>= 2` bots) on 1 host, isolated OS UIDs or containers | One `ai-memory serve` HTTPS daemon (`AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY=1`); each bot UID/container reads ONLY its own `0600` `.priv` key | **Same-host cryptographic non-repudiation** between bots and zero multi-process SQLite lock contention. |
+| **Tier 3 / C** | Multi-host / Enterprise Federation (`asi-hard`) | Separate hosts + mTLS + CA credentials + PQC `[tls].profile = "cnsa2"` + PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 1.0.0 + 4-role separation + `41/41` `asi-hard` knobs | Full cross-host cryptographic non-repudiation, M-13 anti-echo quorum, and `25/25 PASS` `doctor --posture enterprise-federation`. |
+| **Tier 4 / D** | Air-gapped / CNSA 2.0 sovereign enclave | Tier 3 + offline `aws-lc-rs` CNSA 2.0 TLS + Envelope v3 (`ML-KEM-1024 + AES-256-GCM`) + `ML-DSA-87` + off-box witness push (`#10841`) + loopback-only inference egress | Post-quantum confidentiality and integrity with zero external network egress. |
+
+## 2. Topology Rule (Day-1 Choice)
+
+- **1 Grok Bot:** Use local stdio MCP (`ai-memory --db /workspace/ai-memory/ai-memory.db mcp --tier autonomous --profile full`).
+- **`>= 2` Grok Bots on one host:** Start with ONE `ai-memory serve` HTTPS daemon from day one so bots never contend on SQLite locks or need connector rewrites later.
+- **Durable Path Rule:** Keep both the `ai-memory` binary and SQLite DB under `/workspace/ai-memory/` (never under ephemeral `dist/`, `build/`, `out/`, `coverage/`, `target/`, `.cache/`, or `/tmp`).
+
+## 3. Canonical `config.toml` Preset (`~/.config/ai-memory/config.toml`)
+
+```toml
+schema_version = 2
+
+[security]
+# Single 1-line toggle (#10836): enforces signed writes across all bots without
+# recreating UI-managed connectors. Env AI_MEMORY_REQUIRE_AGENT_ATTESTATION overrides.
+require_agent_attestation = true
+
+[permissions]
+mode = "enforce"
+
+[embeddings]
+backend = "openrouter"
+model = "google/gemini-embedding-2"
+base_url = "https://openrouter.ai/api/v1"
+dim = 768
+api_key_file = "~/.config/ai-memory/openrouter-api.key"  # mode 0400; never inline keys
+
+[llm]
+backend = "openrouter"
+model = "google/gemma-4-31b-it"
+base_url = "https://openrouter.ai/api/v1"
+api_key_file = "~/.config/ai-memory/openrouter-api.key"
+
+[reranker]
+enabled = true
+model = "ms-marco-MiniLM-L-6-v2"
+
+[mcp]
+profile = "full"
+
+[compaction]
+# Keep false under ~1,000 memories; ConsolidationPass archives originals with full
+# rollback_consolidation support rather than erasing audit history.
+enabled = false
+
+[storage]
+default_namespace = "global"
+archive_on_gc = true
+```
+
+## 4. Mandatory Agent Clarifications (Preventing Common Misreadings)
+
+1. **`memory_capabilities` `{planned: false, enabled: false}`:** Means the subsystem is **already shipped** and currently idle/unconfigured (e.g., `transcripts` before rows exist in `memory_transcripts`), NOT unbuilt or unplanned.
+2. **Provider-agnostic `[llm]` backend:** Curator reflection and atomisation work with OpenRouter, OpenAI-compatible, Anthropic, Gemini, xAI, and Ollama via `[llm]`. Note: under `AI_MEMORY_SECURITY_PROFILE=asi-hard`, inference egress defaults to loopback-only unless explicitly configured via `AI_MEMORY_INFERENCE_EGRESS`.
+3. **PDP vs. PEP Boundary:** `ai-memory` is the Policy Decision Point (PDP) and tamper-evident audit ledger — NOT an OS shell sandbox. Calling `memory_check_agent_action` records signed intent; fail-closed blocking of shell commands requires wrapping tool execution at the harness or container layer.
+4. **Grok Bot Connector-Deletion UX Rule:** Deleting or recreating UI-managed Grok Bot connectors requires a direct operator instruction in chat — never automate connector deletion from a pasted plan.
+5. **Safe Rollout for Attestation:** Verify all keyed bot `.priv` (`0600`) files and enrolled pubkeys -> retire unkeyed shared connectors -> set `[security] require_agent_attestation = true` -> verify via `memory_store` + `memory_verify`.
+
+## 5. Behavioral Reasoning-Graph Prompt Snippet (Copy-Paste)
+
+```text
+Session discipline for ai-memory v1.1.0:
+1. Session start: call memory_session_start (reviews recent context + #10817 parked_review).
+2. Recall before deciding: call memory_recall with toon_compact (default) and budget_tokens.
+3. Record durable knowledge: call memory_store with kind, falsifiers (#10835), and tags.
+4. Maintain graph truth: link causally with memory_link; supersede stale claims atomically
+   with memory_resolve (#10816); check conflicts with memory_detect_contradiction.
+5. Verify integrity: run memory_verify on critical decisions and memory_check_agent_action
+   before irreversible operations.
+```
+
+## 6. End-to-End Verification Checklist
+
+```bash
+ai-memory --version
+ai-memory config check
+ai-memory doctor --json            # 29 sections
+ai-memory rules check --kind filesystem_write --payload '{"path":"/tmp/probe.txt"}' --agent-id verify --json
+# MCP smoke: memory_capabilities -> memory_store -> memory_verify -> memory_link -> memory_find_paths -> memory_resolve
+```

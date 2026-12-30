@@ -40,7 +40,7 @@ insert long memory  →  curator (resolved LLM + tiktoken-rs)  →  N atoms
 
 1. **Insert.** A normal `memory_store` write lands in the substrate.
 2. **Curator.** The `LlmCurator` in
-   [`src/atomisation/curator.rs`](../src/atomisation/curator.rs)
+   [`src/atomisation/curator.rs`](../crates/ai-memory-engine/src/atomisation/curator.rs)
    issues a Gemma 4 prompt and validates the response per the
    `tiktoken-rs` `cl100k_base` token budget (default
    `DEFAULT_ATOM_TOKENS = 200` per atom; callers may pass
@@ -73,12 +73,12 @@ different latency / consent profiles.
 ### Namespace policy (auto)
 
 The `auto_atomise` field on
-[`crate::models::GovernancePolicy`](../src/models/namespace.rs)
+[`crate::models::GovernancePolicy`](../crates/ai-memory-core/src/models/namespace.rs)
 enables the WT-1-D pre_store hook
-([`src/hooks/pre_store/auto_atomise.rs`](../src/hooks/pre_store/auto_atomise.rs)).
+([`src/hooks/pre_store/auto_atomise.rs`](../crates/ai-memory-engine/src/hooks/pre_store/auto_atomise.rs)).
 On sqlite, when the namespace policy resolves to `Deferred`, eligible
 writes enqueue a curator pass on a **bounded, single-consumer background
-worker** ([`src/background/atomise_worker.rs`](../src/background/atomise_worker.rs)).
+worker** ([`src/background/atomise_worker.rs`](../crates/ai-memory-engine/src/background/atomise_worker.rs)).
 That path returns before the curator finishes; worker failures are logged
 rather than propagated as write failures. `Synchronous` on MCP stdio runs
 the curator inline. HTTP + sqlite uses the deferred path even when the
@@ -175,7 +175,7 @@ keeps the relationship verifiable offline.
 ## LlmCurator
 
 The production curator is `LlmCurator<OllamaClient>` in
-[`src/atomisation/curator.rs`](../src/atomisation/curator.rs):
+[`src/atomisation/curator.rs`](../crates/ai-memory-engine/src/atomisation/curator.rs):
 
 - **Model.** Gemma 4 (E2B at smart tier). The prompt is pinned in
   `CURATOR_SYSTEM_PROMPT` and surfaces the
@@ -352,7 +352,7 @@ bounded background worker rather than inside the operator's call.
 ## See also
 
 - [Cookbook recipe — basic flow](../cookbook/atomisation/01-basic-flow.sh) — hermetic end-to-end reproduction (no LLM).
-- [`tests/atomisation/`](../tests/atomisation) — acceptance suite pinning curator + engine semantics.
-- [`tests/auto_atomise/`](../tests/auto_atomise) — pre_store hook coverage (WT-1-D).
-- [`tests/form_2_synchronous_atomise.rs`](../tests/form_2_synchronous_atomise.rs) — Form 2 synchronous-mode acceptance tests (#755).
-- [`tests/wt1c_mcp_atomise.rs`](../tests/wt1c_mcp_atomise.rs) — MCP tool wire shape.
+- [`tests/atomisation/`](../tests/it_sqlite_kg_engine/atomisation) — acceptance suite pinning curator + engine semantics.
+- [`tests/auto_atomise/`](../tests/it_pg_residual/auto_atomise) — pre_store hook coverage (WT-1-D).
+- [`tests/form_2_synchronous_atomise.rs`](../tests/it_sqlite_kg_engine/form_2_synchronous_atomise.rs) — Form 2 synchronous-mode acceptance tests (#755).
+- [`tests/wt1c_mcp_atomise.rs`](../tests/it_sqlite_mcp/wt1c_mcp_atomise.rs) — MCP tool wire shape.

@@ -99,8 +99,8 @@ curl -s http://127.0.0.1:9077/api/v1/capabilities | jq .memory_kind_vocab
 ## New MCP tools
 
 v0.7.0 adds the following tools relative to v0.6.4. Every tool ships
-in [`src/mcp/registry.rs`](../src/mcp/registry.rs) and is grouped into
-a `Family` (see [`src/profile.rs`](../src/profile.rs)). Full
+in [`src/mcp/registry.rs`](../crates/ai-memory-engine/src/registry.rs) and is grouped into
+a `Family` (see [`src/profile.rs`](../crates/ai-memory-core/src/profile.rs)). Full
 post-grand-slam inventory: [`docs/internal/v070-feature-inventory.md`](internal/v070-feature-inventory.html).
 
 | Tool | Family | Track / form | One-line description |
@@ -156,7 +156,7 @@ To preserve the v0.6.x per-pair behavior on a specific namespace, set on the nam
 ```
 
 The shipped code path is `src/synthesis/mod.rs`. Tests:
-[`tests/form_1_synthesis.rs`](../tests/form_1_synthesis.rs).
+[`tests/form_1_synthesis.rs`](../tests/it_sqlite_kg_engine/form_1_synthesis.rs).
 
 ### Form 2 — synchronous atomise-before-embed ([#755](https://github.com/alphaonedev/ai-memory-mcp/issues/755))
 
@@ -191,7 +191,7 @@ Operator doc: [`docs/provenance.md`](provenance.html).
 - `AI_MEMORY_CONFIDENCE_SHADOW_SAMPLE_RATE` — shadow-mode sample rate (default 0.1).
 - `AI_MEMORY_CONFIDENCE_DECAY` — enable per-memory freshness decay.
 
-Schema migration `0033_v07_form5_confidence_calibration.sql`. Capability registry entry: [`CapabilityConfidenceCalibration`](../src/config/capabilities_schema.rs).
+Schema migration `0033_v07_form5_confidence_calibration.sql`. Capability registry entry: [`CapabilityConfidenceCalibration`](../crates/ai-memory-security/src/config/capabilities_schema.rs).
 
 Operator doc: [`docs/confidence-calibration.md`](confidence-calibration.html).
 
@@ -641,7 +641,7 @@ sig+nonce, permissions enforce, SSRF DNS-fail-CLOSED, governance
 fail-CLOSED, passphrase strict-perms) with their staged-rollout
 opt-out env vars.
 
-Schema migrations (sqlite v20 → v57, postgres v15 → v57 logical) run automatically on first start of a sqlite-backed daemon and are idempotent. Postgres schema bootstrap is via `ai-memory schema-init` per [`docs/migration-v0.7.0-postgres.md`](migration-v0.7.0-postgres.html). Canonical anchors: `CURRENT_SCHEMA_VERSION = 57` in both [`src/storage/migrations.rs`](../src/storage/migrations.rs) (sqlite) and [`src/store/postgres.rs`](../src/store/postgres.rs) (postgres); the highest on-disk migration file is [`migrations/sqlite/0047_v56_list_composite_indexes.sql`](../migrations/sqlite/0047_v56_list_composite_indexes.sql) (sqlite splits per-bump, file-name counter ≠ logical version; v54 is an in-code backfill arm with no new .sql file, while v55/v56 add their indexes via their own .sql files, and v57 is a sqlite no-op version stamp) and the postgres in-process `migrate_v57()` arm (postgres runs a single greenfield+upgrade pair, with v34 → v57 deltas applied through in-process `migrate_v34()` … `migrate_v57()` async functions; `migrate_v55()` and `migrate_v56()` are version-stamp no-ops on postgres — `memories_updated_at_idx (updated_at DESC)` already serves the federation-catchup range scan, and the #1579 v56 composite list/archive indexes are sqlite-side fixes paired with the sargable `storage::list` rewrite — while `migrate_v57()` (#1579 B2) adds the stored generated `tsv` tsvector column + `memories_tsv_gin` GIN index and drops the legacy `memories_content_fts` expression index, so the search/recall shapes match AND rank on a write-time-precomputed column; the `ADD COLUMN` takes an ACCESS EXCLUSIVE table rewrite, sub-second at ~8k rows).
+Schema migrations (sqlite v20 → v57, postgres v15 → v57 logical) run automatically on first start of a sqlite-backed daemon and are idempotent. Postgres schema bootstrap is via `ai-memory schema-init` per [`docs/migration-v0.7.0-postgres.md`](migration-v0.7.0-postgres.html). Canonical anchors: `CURRENT_SCHEMA_VERSION = 57` in both [`src/storage/migrations.rs`](../crates/ai-memory-store-sqlite/src/storage/migrations.rs) (sqlite) and [`src/store/postgres.rs`](../crates/ai-memory-store-postgres/src/postgres.rs) (postgres); the highest on-disk migration file is [`migrations/sqlite/0047_v56_list_composite_indexes.sql`](../migrations/sqlite/0047_v56_list_composite_indexes.sql) (sqlite splits per-bump, file-name counter ≠ logical version; v54 is an in-code backfill arm with no new .sql file, while v55/v56 add their indexes via their own .sql files, and v57 is a sqlite no-op version stamp) and the postgres in-process `migrate_v57()` arm (postgres runs a single greenfield+upgrade pair, with v34 → v57 deltas applied through in-process `migrate_v34()` … `migrate_v57()` async functions; `migrate_v55()` and `migrate_v56()` are version-stamp no-ops on postgres — `memories_updated_at_idx (updated_at DESC)` already serves the federation-catchup range scan, and the #1579 v56 composite list/archive indexes are sqlite-side fixes paired with the sargable `storage::list` rewrite — while `migrate_v57()` (#1579 B2) adds the stored generated `tsv` tsvector column + `memories_tsv_gin` GIN index and drops the legacy `memories_content_fts` expression index, so the search/recall shapes match AND rank on a write-time-precomputed column; the `ADD COLUMN` takes an ACCESS EXCLUSIVE table rewrite, sub-second at ~8k rows).
 
 **Per-bump narrative for the post-v34 sqlite ladder (every operator SHOULD back up to a sibling `.bak` before `ai-memory serve` first-touches the DB — the migrator also writes its own automatic `<db>.pre-migration-v<from>-to-v<to>-<token>.bak` `VACUUM INTO` snapshot before any schema-mutating upgrade — because the daemon will traverse all 24 of these bumps on first open):**
 

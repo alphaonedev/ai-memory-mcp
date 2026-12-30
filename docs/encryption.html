@@ -9,7 +9,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ai-memory · Encryption — at-rest, in-transit, integrity</title>
-<meta name="description" content="ai-memory v1.0.0 cryptographic surface. SQLCipher at-rest (PRAGMA key) plus opt-in #228 per-memory content envelope (ChaCha20-Poly1305 / X25519 / HKDF) on both backends, mTLS federation peer auth + fingerprint allowlist, HMAC-SHA256 webhook signing, GPG-signed git tags + a CycloneDX SBOM per release (#1973), Ed25519 attested identity (shipped v0.7.0) + per-write content attestation (#1464, v0.8.0).">
+<meta name="description" content="ai-memory v1.1.0 cryptographic surface: PQC Phases 1-4 (aws-lc-rs &amp; CNSA 2.0 TLS profiles, Envelope v3 ML-KEM-1024 + AES-256-GCM, ML-DSA-87 federation signatures, CBOM), SQLCipher at-rest, #228 ChaCha20-Poly1305/X25519/HKDF content envelope, mTLS + fingerprint allowlist, HMAC-SHA256 webhooks, Ed25519 + JCS+JWS AgentCard signing, and 41 asi-hard pinned knobs.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/encryption.html">
 <style>
 :root{--bg:#000;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:#6ee7ff;--p2:#ffb86b;--p3:#c8a2ff;--good:#6ee7ff;--bad:#ff6b9d;--gold:#ffd700;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
@@ -464,6 +464,18 @@ X-AI-Memory-Signature: <span class="val">sha256=a1b2c3d4…</span>
     <div class="feature future">
       <div class="feature-head"><span class="feature-name">CRDT merge tiebreak via attested identity</span><span class="feature-tag future">v0.8 Pillar 3</span></div>
       <div class="feature-desc">Concurrent edits across federation peers get merged via CRDT semantics; when two edits tie on vector clock + timestamp, the Ed25519 signature determines precedence. Deterministic conflict resolution with cryptographic provenance.</div>
+    </div>
+  </div>
+</section>
+
+<section id="pqc-v110">
+  <div class="container">
+    <span class="eyebrow">v1.1.0 Post-Quantum Cryptography (#10521 Phases 1&ndash;4)</span>
+    <h2 style="font-family:var(--font-sans);font-size:1.75rem">Post-quantum readiness across transport, envelopes, and federation.</h2>
+    <div class="snip" style="font-family:var(--font-sans);white-space:normal;line-height:1.7">
+      <div><strong style="color:var(--p1)">Phase 1 — PQ TLS Profiles (<code>[tls].profile</code>):</strong> Built on <code>aws-lc-rs</code> with selectable <code>standard</code> and <code>cnsa2</code> TLS profiles and SHA-384 pin discipline across daemon HTTPS, PostgreSQL 19.0 <code>verify-full</code>, and mTLS federation links.</div>
+      <div style="margin-top:.7rem"><strong style="color:var(--p1)">Phase 2 — Envelope v3 (ML-KEM-1024 + AES-256-GCM):</strong> Post-quantum hybrid at-rest content sealing alongside existing <code>#228</code> ChaCha20-Poly1305/X25519/HKDF envelopes and SQLCipher whole-DB encryption.</div>
+      <div style="margin-top:.7rem"><strong style="color:var(--p1)">Phases 3 &amp; 4 — ML-DSA-87 Signatures, Federation &amp; CBOM:</strong> Post-quantum <code>ML-DSA-87</code> signing for federation/attestation artifacts, Cryptographic Bill of Materials (CBOM) posture reporting, PG 19 re-anchor twin (<code>#2217</code>), detached RFC 8785 JCS + RFC 7515/7797 <code>EdDSA</code> JWS AgentCard signing (<code>#10813</code>), and <strong>41 pinned <code>asi-hard</code> security knobs</strong>.</div>
     </div>
   </div>
 </section>

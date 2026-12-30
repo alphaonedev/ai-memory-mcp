@@ -2,7 +2,7 @@ Source: ai-memory
 Section: utils
 Priority: optional
 Maintainer: Justin Jessup <Justin@alpha-one.mobi>
-Build-Depends: debhelper-compat (= 13), cargo, rustc (>= 1.75), pkg-config, libssl-dev, build-essential
+Build-Depends: debhelper-compat (= 13), cargo, rustc (>= 1.98), pkg-config, libssl-dev, build-essential
 Standards-Version: 4.6.2
 Homepage: https://alphaonedev.github.io/ai-memory-mcp/
 Vcs-Git: https://github.com/alphaonedev/ai-memory-mcp.git
@@ -13,8 +13,10 @@ Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}
 Description: AI-agnostic persistent memory system
  Persistent memory for any AI assistant with zero token cost until recall.
- MCP server (17 tools), HTTP API (20 endpoints), and CLI (25 commands).
- Hybrid recall with FTS5 keyword + semantic embedding search, TOON compact
- format (79% smaller than JSON), 4 feature tiers from keyword to autonomous
- with local LLMs via Ollama. Works with Claude, ChatGPT, Grok, Cursor,
+ MCP server (107 tools at --profile full, 8 at --profile core), HTTP API (118 routes / 104 paths), and CLI (104 sal / 102 default commands).
+ Hybrid recall with FTS5 keyword + semantic embedding search, compact
+ pipe-delimited TOON default output, 4 feature tiers from keyword to autonomous
+ with provider-agnostic LLM backends (OpenRouter, OpenAI-compatible, Anthropic,
+ Gemini, xAI, Ollama), PQC Phases 1-4 (ML-KEM-1024/ML-DSA-87/CNSA 2.0), and
+ Native A2A 1.0 SSE push. Works with Claude, ChatGPT, Grok, Cursor,
  Windsurf, Continue.dev, OpenClaw, Llama, and any MCP client.

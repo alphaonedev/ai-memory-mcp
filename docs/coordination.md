@@ -25,22 +25,22 @@ layout: doc
   (`src/storage/migrations.rs` for sqlite; `src/store/postgres.rs::migrate_v59…migrate_v64`
   for postgres). The advertised tool count grows; no existing surface
   changes shape.
-- **Models:** [`src/models/action.rs`](../src/models/action.rs),
-  [`src/models/signal.rs`](../src/models/signal.rs),
-  [`src/models/checkpoint.rs`](../src/models/checkpoint.rs),
-  [`src/models/routine.rs`](../src/models/routine.rs),
-  [`src/models/link.rs`](../src/models/link.rs),
-  [`src/models/memory.rs`](../src/models/memory.rs).
+- **Models:** [`src/models/action.rs`](../crates/ai-memory-core/src/models/action.rs),
+  [`src/models/signal.rs`](../crates/ai-memory-core/src/models/signal.rs),
+  [`src/models/checkpoint.rs`](../crates/ai-memory-core/src/models/checkpoint.rs),
+  [`src/models/routine.rs`](../crates/ai-memory-core/src/models/routine.rs),
+  [`src/models/link.rs`](../crates/ai-memory-core/src/models/link.rs),
+  [`src/models/memory.rs`](../crates/ai-memory-core/src/models/memory.rs).
 
 Every tool below is verified against the registry
-([`src/mcp/registry.rs`](../src/mcp/registry.rs)).
+([`src/mcp/registry.rs`](../crates/ai-memory-engine/src/registry.rs)).
 
 ## Actions — the dependency DAG
 
 Schema **v59** (`actions` + `action_edges` tables). Source:
-[`src/mcp/tools/action.rs`](../src/mcp/tools/action.rs) (MCP surface),
-[`src/actions/mod.rs`](../src/actions/mod.rs) (sqlite store layer),
-[`src/models/action.rs`](../src/models/action.rs) (model + state machine).
+[`src/mcp/tools/action.rs`](../crates/ai-memory-engine/src/tools/action.rs) (MCP surface),
+[`src/actions/mod.rs`](../crates/ai-memory-store-sqlite/src/actions/mod.rs) (sqlite store layer),
+[`src/models/action.rs`](../crates/ai-memory-core/src/models/action.rs) (model + state machine).
 
 An **action** is one node of work — created, claimed by a holder, worked,
 then finished. Actions are wired into a typed directed dependency DAG via
@@ -81,8 +81,8 @@ in_progress → done | failed | abandoned
 
 Schema **v59** (`leases` table; PRIMARY KEY on `action_id`, so a single
 holder at a time). Source:
-[`src/mcp/tools/action.rs`](../src/mcp/tools/action.rs) (the `Lease*`
-requests) + [`src/actions/mod.rs`](../src/actions/mod.rs).
+[`src/mcp/tools/action.rs`](../crates/ai-memory-engine/src/tools/action.rs) (the `Lease*`
+requests) + [`src/actions/mod.rs`](../crates/ai-memory-store-sqlite/src/actions/mod.rs).
 
 A lease is a heartbeat-renewed, expiry-swept claim on an action so two
 agents don't both work the same node. Acquisition is compare-and-swap:
@@ -98,8 +98,8 @@ the second acquirer of a still-live lease loses.
 ## Signals — typed, Ed25519-signed inter-agent messages
 
 Schema **v60** (`signals` table). Source:
-[`src/mcp/tools/signal.rs`](../src/mcp/tools/signal.rs) +
-[`src/models/signal.rs`](../src/models/signal.rs).
+[`src/mcp/tools/signal.rs`](../crates/ai-memory-engine/src/tools/signal.rs) +
+[`src/models/signal.rs`](../crates/ai-memory-core/src/models/signal.rs).
 
 Signals are the typed messaging lane between agents. Each carries an
 Ed25519 `signature` + sender `signer_pubkey`, and threads via
@@ -119,8 +119,8 @@ Ed25519 `signature` + sender `signer_pubkey`, and threads via
 ## Checkpoints — attested conditional gates
 
 Schema **v61** (`checkpoints` table). Source:
-[`src/mcp/tools/checkpoint.rs`](../src/mcp/tools/checkpoint.rs) +
-[`src/models/checkpoint.rs`](../src/models/checkpoint.rs).
+[`src/mcp/tools/checkpoint.rs`](../crates/ai-memory-engine/src/tools/checkpoint.rs) +
+[`src/models/checkpoint.rs`](../crates/ai-memory-core/src/models/checkpoint.rs).
 
 A checkpoint is a coordination gate that blocks until a condition is
 resolved. Resolution is **self-signed in place** with the dispatch
@@ -142,9 +142,9 @@ that attested-resolution signature.
 ## Routines — parameterised, frozen, replayable plans
 
 Schema **v62** (`routines` + `routine_runs` tables). Source:
-[`src/mcp/tools/routine.rs`](../src/mcp/tools/routine.rs) +
-[`src/routines/mod.rs`](../src/routines/mod.rs) +
-[`src/models/routine.rs`](../src/models/routine.rs).
+[`src/mcp/tools/routine.rs`](../crates/ai-memory-engine/src/tools/routine.rs) +
+[`src/routines/mod.rs`](../crates/ai-memory-store-sqlite/src/routines/mod.rs) +
+[`src/models/routine.rs`](../crates/ai-memory-core/src/models/routine.rs).
 
 A routine is a reusable coordination template. It is authored as a
 `draft`, then **frozen** (immutable, self-signed with an Ed25519
@@ -169,7 +169,7 @@ into a `routine_runs` record.
 The two authority-granting coordination writes are mirrored onto the HTTP
 daemon so Postgres-backed / MCP-over-HTTP deployments can drive them
 (`src/handlers/coordination.rs`, route consts in
-[`src/handlers/routes.rs`](../src/handlers/routes.rs)):
+[`src/handlers/routes.rs`](../crates/ai-memory-http/src/routes.rs)):
 
 - `POST /api/v1/actions/{id}/transition` — local CAS transition + W-of-N
   federation fan-out.
@@ -184,7 +184,7 @@ daemon so Postgres-backed / MCP-over-HTTP deployments can drive them
   non-enrolled one is refused; set a falsy value
   (`0`/`false`/`no`/`off`) for a heterogeneous-rollout window. A *forged*
   signature is rejected unconditionally regardless of the knob. Source:
-  [`src/federation/receive_auth.rs`](../src/federation/receive_auth.rs)
+  [`src/federation/receive_auth.rs`](../crates/ai-memory-federation/src/receive_auth/mod.rs)
   (`require_transition_sig_enabled`). **Verified-only identity contract (#4024):**
   a transition's durable operation identity is recorded ONLY when its
   signature verified against the actor's enrolled key. An unsigned op (or
@@ -217,7 +217,7 @@ Pillar-2 gives ordinary memories the shape of a plan so the coordination
 DAG above has a cognitive counterpart in the memory store itself.
 
 - **`memory_kind` vocabulary** (`MemoryKind`,
-  [`src/models/memory.rs`](../src/models/memory.rs)) — the Form-6 Batman
+  [`src/models/memory.rs`](../crates/ai-memory-core/src/models/memory.rs)) — the Form-6 Batman
   vocabulary is extended with the typed-cognition kinds: `goal`, `plan`,
   `step`, alongside `decision`, `event`, `observation`, `reflection`,
   `persona`, `concept`, `entity`, `claim`, `relation`, `conversation`.
@@ -236,7 +236,7 @@ DAG above has a cognitive counterpart in the memory store itself.
   `done` / `abandoned` are terminal. New + legacy rows default to `open`.
 
 - **Typed structural links** (schema **v63**; `MemoryLinkRelation`,
-  [`src/models/link.rs`](../src/models/link.rs)) — the closed link
+  [`src/models/link.rs`](../crates/ai-memory-core/src/models/link.rs)) — the closed link
   taxonomy is extended from 6 → 9 relations with the Goal/Plan/Step
   wiring: `decomposes_into` (a Goal decomposes into Plans; a Plan into
   Steps), `depends_on` (a prerequisite edge between siblings), and

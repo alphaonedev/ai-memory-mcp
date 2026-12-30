@@ -248,8 +248,8 @@ The legitimate non-determinism is `manifest.generated_at`. That
 field is explicitly documented as *expected to vary across rebuilds*
 and is positioned in the manifest so a downstream diff tool can
 ignore it exactly (see the integration test fleet at
-[`tests/forensic/`](../tests/forensic/) and
-[`tests/forensic.rs`](../tests/forensic.rs)).
+[`tests/forensic/`](../tests/it_sqlite_governance/forensic/) and
+[`tests/forensic.rs`](../tests/it_sqlite_governance/forensic.rs)).
 
 ### Signature semantics
 
@@ -358,11 +358,11 @@ diff <(jq 'del(.generated_at)' a.json) <(jq 'del(.generated_at)' b.json)
 - **CLI implementations:**
   - [`src/cli/verify.rs`](../src/cli/verify.rs) — `verify-reflection-chain`
   - [`src/cli/export.rs`](../src/cli/export.rs) — `export-forensic-bundle` + `verify-forensic-bundle`
-- **Bundle builder:** [`src/forensic/bundle.rs`](../src/forensic/bundle.rs)
-- **Integration tests:** [`tests/forensic.rs`](../tests/forensic.rs), [`tests/forensic/`](../tests/forensic/)
+- **Bundle builder:** [`src/forensic/bundle.rs`](../crates/ai-memory-engine/src/forensic/bundle.rs)
+- **Integration tests:** [`tests/forensic.rs`](../tests/it_sqlite_governance/forensic.rs), [`tests/forensic/`](../tests/it_sqlite_governance/forensic/)
 - **Substrate cross-references:**
   - Reflection chain contract: [`RECURSIVE_LEARNING.md`](RECURSIVE_LEARNING.html)
   - Skill bundle integration: [`agent-skills.md` §Cross-node interchange](agent-skills.html#cross-node-interchange-export-folder-round-trip)
-  - Transcript replay union (L2-4): [`src/transcripts/`](../src/transcripts/)
+  - Transcript replay union (L2-4): [`src/transcripts/`](../crates/ai-memory-engine/src/transcripts/)
 - **Issue tracker:** [#670](https://github.com/alphaonedev/ai-memory-mcp/issues/670)
 - **Commits:** L2-5 merge [`bb870b3`](https://github.com/alphaonedev/ai-memory-mcp/commit/bb870b3); L2-4 transcript-union merge [`a50b34c`](https://github.com/alphaonedev/ai-memory-mcp/commit/a50b34c)

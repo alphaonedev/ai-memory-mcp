@@ -177,7 +177,7 @@ protocol design — a length-capped manual `read_until(b'\n')` reader
 (post-#1249 DoS guard, `MCP_MAX_LINE_BYTES`; the pre-#1249 form was
 `for line in stdin.lock().lines()`) in `src/mcp/mod.rs` — so there is
 no concurrent dispatch and no mutex is required. The HTTP daemon uses `Arc<Mutex<Connection>>`
-(the [`Db`](../src/federation/db_handle.rs) alias) protecting a single SQLite connection;
+(the [`Db`](../crates/ai-memory-federation/src/db_handle.rs) alias) protecting a single SQLite connection;
 lock contention is the bottleneck under concurrent HTTP load but at
 T1 scale (1 agent, single-host) the contention is unobservable.
 
@@ -229,10 +229,10 @@ Even a singleton should establish per-agent Ed25519 keypairs on the
 first session: `ai-memory identity generate --agent-id "alice@laptop"`.
 The `signed_events` per-row signature column is filled when the
 daemon resolves an `agent_id` with a `*.priv` keypair on disk
-([`load_daemon_signing_key`](../src/governance/audit/keys.rs)). Since #3354 a
+([`load_daemon_signing_key`](../crates/ai-memory-security/src/governance/audit/keys.rs)). Since #3354 a
 ledger-writing command generates that key at boot when it is absent
-([`ensure_daemon_signing_key`](../src/governance/audit/keys.rs)) and refuses to
-start ([`unsigned_ledger_refusal`](../src/governance/audit/keys.rs)) when it can
+([`ensure_daemon_signing_key`](../crates/ai-memory-security/src/governance/audit/keys.rs)) and refuses to
+start ([`unsigned_ledger_refusal`](../crates/ai-memory-security/src/governance/audit/keys.rs)) when it can
 neither load nor generate one, so a writer never runs keyless
 (a writer is every command outside the egress, remediation and read-only
 verbs enumerated by `ledger_writer` in `src/main.rs`; serve, mcp and
@@ -366,7 +366,7 @@ host — federation attestation is not in play.
 | Concurrent writers | Effectively 1 (mutex on daemon's `Connection`) |
 | Sustained write throughput (p95 <100 ms) | 15–25 stores/sec |
 | Sustained read throughput | 200–500 recalls/sec |
-| Lock-contention hotspot | [`Db`](../src/federation/db_handle.rs) `= Arc<Mutex<(Connection, …)>>` |
+| Lock-contention hotspot | [`Db`](../crates/ai-memory-federation/src/db_handle.rs) `= Arc<Mutex<(Connection, …)>>` |
 
 If you observe sustained write queues longer than 50 ms, graduate to
 T3. The Postgres path removes the mutex bottleneck via MVCC.
@@ -581,7 +581,7 @@ Operator overrides:
 
 The vector-clock merge handles concurrent writes via standard
 CRDT-lite semantics (`src/federation/vector_clock.rs`). The
-[`enforce_local_cap_on_derived`](../src/models/federation_store_dto.rs)
+[`enforce_local_cap_on_derived`](../crates/ai-memory-core/src/models/federation_store_dto.rs)
 function is the additional
 v0.7.0 guard against depth-cap laundering across peers — even if a
 sending peer's `max_reflection_depth` is higher, the receiving peer
@@ -936,13 +936,13 @@ x-peer-id: <peer-id>
 ```
 
 Receivers verify the signature against the enrolled peer key
-([`verify_header`](../src/federation/signing.rs)) and check the nonce
+([`verify_header`](../crates/ai-memory-federation/src/signing.rs)) and check the nonce
 freshness against a per-peer bounded LRU. Replay of a valid
 `(body, sig)` pair under a stale nonce produces
 `401 x_memory_nonce_replay`.
 
 The signature is bound to the nonce by `body || 0x00 || nonce`
-([`NONCE_DOMAIN_SEP`](../src/federation/signing.rs)` = 0x00`), so a
+([`NONCE_DOMAIN_SEP`](../crates/ai-memory-federation/src/signing.rs)` = 0x00`), so a
 captured signed body cannot be replayed under a fresh nonce without
 the private key.
 
@@ -974,7 +974,7 @@ writes. Three options:
 3. **Move to three DCs.** Three-of-three or three-of-five quorum;
    single-DC failure becomes tolerable.
 
-The [`FederationConfig`](../src/federation/mod.rs) `policy` field
+The [`FederationConfig`](../crates/ai-memory-federation/src/lib.rs) `policy` field
 ([`QuorumPolicy`](../src/replication.rs), its `w` member) carries the
 quorum width; the operator chooses it explicitly.
 
@@ -997,7 +997,7 @@ Federation peers exchange data via two endpoints:
   archive and restore lanes (#1934 / #2447), so data-residency scope is
   enforced in both directions rather than on reads alone.
 
-The catchup loop ([`spawn_catchup_loop`](../src/federation/receive.rs))
+The catchup loop ([`spawn_catchup_loop`](../crates/ai-memory-federation/src/receive/mod.rs))
 drives the periodic pull; default
 cadence is operator-set via `FederationConfig`. For T5 deployments:
 60–120 s catchup cadence is the practical sweet-spot (small enough
@@ -1009,7 +1009,7 @@ cost stays predictable).
 A push to a peer that fails (network error, peer down, peer-side
 refusal) is **durably queued** — it lands in the `federation_push_dlq`
 table (added schema v48; written through
-[`FederationDlqSink`](../src/federation/push_dlq.rs)). A
+[`FederationDlqSink`](../crates/ai-memory-federation/src/push_dlq/mod.rs)). A
 
 > ⚠️ **The queued payload can be replayed to the WRONG peer.** The
 > durable DLQ key is a **positional index**: peers are identified as
@@ -1124,7 +1124,7 @@ is where data-residency policy is enforced:
 Namespace globs are the load-bearing primitive — they let the operator
 constrain which regions can pull which rows. A pull of `shared/eu/**`
 from outside `eu-west-1` is refused at the `namespace_allowed` gate
-([`namespace_allowed`](../src/federation/peer_attestation.rs)), before any row crosses
+([`namespace_allowed`](../crates/ai-memory-federation/src/peer_attestation.rs)), before any row crosses
 the wire.
 
 ### 7.4 GDPR + data-residency callouts
@@ -1205,7 +1205,7 @@ write locally, and accept that cross-region peers see the write
 
 Every region runs its own Prometheus + Grafana + alert manager. The
 `/api/v1/metrics` endpoint exports the standard substrate metrics
-([`prometheus_metrics`](../src/handlers/transport.rs)). Region-local dashboards; per-region on-call.
+([`prometheus_metrics`](../crates/ai-memory-http/src/transport.rs)). Region-local dashboards; per-region on-call.
 
 Cross-region SLO monitoring lands at a higher layer — typically a
 central monitoring system that scrapes each region's `/metrics` over
@@ -1783,7 +1783,7 @@ Six surfaces, each load-bearing for different ops scenarios:
    credentials.
 2. **`GET /api/v1/metrics`** (and the bare `/metrics` at the community
    convention path; both routes dispatch to
-   [`prometheus_metrics`](../src/handlers/transport.rs)) — Prometheus scrape
+   [`prometheus_metrics`](../crates/ai-memory-http/src/transport.rs)) — Prometheus scrape
    endpoint. Exports the substrate's metrics
    (`src/metrics.rs`).
 3. **Tracing on stderr** — an MCP `tools/call` request that reaches the
@@ -1794,7 +1794,7 @@ Six surfaces, each load-bearing for different ops scenarios:
    the span. Non-object `arguments`, an unresolvable caller authority, the
    record-stop gate, an unknown tool and an unrecognised wire format return
    inside the span without an `ok` or `err` event. Governance decisions are not tracing spans:
-   [`record_decision`](../src/governance/audit/sink_lifecycle.rs) records them as forensic
+   [`record_decision`](../crates/ai-memory-security/src/governance/audit/sink_lifecycle.rs) records them as forensic
    audit rows when the forensic audit sink is running and does nothing when
    it is not. Federation emits `tracing::info!` events on the push,
    DLQ-replay, receive and sync paths, not a span per event. The default
@@ -1928,7 +1928,7 @@ Restore-time chain workflow:
 ### 13.4 Federation re-sync after restore
 
 A restored peer in a federation cluster needs to catch up. The
-catchup loop ([`spawn_catchup_loop`](../src/federation/receive.rs))
+catchup loop ([`spawn_catchup_loop`](../crates/ai-memory-federation/src/receive/mod.rs))
 handles this automatically — the restored peer's `/sync/since`
 watermark is behind the live peers', and the next pull cycle fills
 in the gap.
@@ -1967,7 +1967,7 @@ for the single-instance baseline.
 - [ ] Every agent has its own Ed25519 keypair (`ai-memory identity generate`); private keys mode 0600 under the canonical key directory.
 - [ ] No keypair shared across agents.
 - [ ] Key rotation playbook documented; old keys preserved under `<id>.key.rotated-<timestamp>` for historical signature verification ([`signed-events-v4.md`](signed-events-v4.html)).
-- [ ] Daemon `agent_id` has a keypair on disk; a ledger writer that cannot load or generate the key refuses to start ([`unsigned_ledger_refusal`](../src/governance/audit/keys.rs)), so the T3-graduation check is that the `doctor` identity facts report `daemon_signing` as `ready` and `signing` as `ready (<agent id>)`; any other value is a graduation blocker.
+- [ ] Daemon `agent_id` has a keypair on disk; a ledger writer that cannot load or generate the key refuses to start ([`unsigned_ledger_refusal`](../crates/ai-memory-security/src/governance/audit/keys.rs)), so the T3-graduation check is that the `doctor` identity facts report `daemon_signing` as `ready` and `signing` as `ready (<agent id>)`; any other value is a graduation blocker.
 
 ### 14.2 Transport — mTLS + API key (T3+)
 
