@@ -30,14 +30,18 @@ When pushed periodically to an **append-only or off-box read-only sink** that lo
 
 ### 1. Push to an Append-Only File / Mounted Directory Sink (Air-Gapped or Read-Only Mount)
 
+Append to `<DIR>/witness-anchors.jsonl` (creates `0700` dir / `0600` file, fsynced):
+
 ```bash
-# Append to <DIR>/witness-anchors.jsonl (creates 0700 dir / 0600 file, fsynced)
 ai-memory --db /var/lib/ai-memory/ai-memory.db witness push \
   --sink-dir /mnt/witness-ro-append/workstation-01 \
   --node-id workstation-01 \
   --json
+```
 
-# Dry-run: build, sign, and validate without writing or sending
+Dry-run (build, sign, and validate without writing or sending):
+
+```bash
 ai-memory --db /var/lib/ai-memory/ai-memory.db witness push \
   --sink-file /mnt/witness-ro-append/anchors.jsonl \
   --dry-run --json
@@ -45,12 +49,13 @@ ai-memory --db /var/lib/ai-memory/ai-memory.db witness push \
 
 ### 2. Push to an Off-Box HTTPS Webhook Sink (SSRF/TLS Guarded)
 
-Secrets are **never** accepted on CLI `argv`. Provide bearer credentials via a `0600` file (`--bearer-token-file`) or the `AI_MEMORY_WITNESS_BEARER_TOKEN` environment variable.
+Secrets are **never** accepted on CLI `argv`. Provide bearer credentials via a `0600` file (`--bearer-token-file`) or the `AI_MEMORY_WITNESS_BEARER_TOKEN` environment variable. Create the token file with mode `0600`, populate it with your operator bearer token (single line), and push:
 
 ```bash
 install -m 0600 /dev/null /etc/ai-memory/witness-bearer.token
-# Populate /etc/ai-memory/witness-bearer.token with your operator bearer token (single line)
+```
 
+```bash
 ai-memory --db /var/lib/ai-memory/ai-memory.db witness push \
   --sink-url https://witness.example.com/v1/anchors \
   --bearer-token-file /etc/ai-memory/witness-bearer.token \

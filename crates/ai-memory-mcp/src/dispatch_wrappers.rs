@@ -189,6 +189,7 @@ fn dispatch_memory_checkpoint_create(ctx: &ToolDispatchCtx<'_>) -> Result<Value,
         ctx.active_keypair,
         ctx.authority.read_caller(),
     )
+    .map_err(checkpoint::CheckpointToolError::into_wire_message)
 }
 fn dispatch_memory_checkpoint_resolve(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     checkpoint::handle_checkpoint_resolve(ctx.conn, ctx.arguments, ctx.active_keypair)
@@ -202,6 +203,7 @@ fn dispatch_memory_checkpoint_verify(ctx: &ToolDispatchCtx<'_>) -> Result<Value,
         ctx.arguments,
         ctx.authority.read_caller(),
     )
+    .map_err(checkpoint::CheckpointToolError::into_wire_message)
 }
 fn dispatch_memory_routine_create(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     routine::handle_routine_create(ctx.conn, ctx.arguments)
@@ -321,6 +323,7 @@ fn dispatch_memory_resolve(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
         ctx.authority.read_caller(),
         ctx.vector_index,
     )
+    .map_err(resolve::ResolveToolError::into_wire_message)
 }
 fn dispatch_memory_consolidate(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     // #1885 / #2390 (N9) — pre-event enforcement gate across target + sources.

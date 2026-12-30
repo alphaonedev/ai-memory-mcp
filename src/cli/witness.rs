@@ -489,6 +489,7 @@ fn push_to_https_sink(
     let (resolved_host, validated_addrs) = validate_witness_https_url(url, allow_loopback)?;
 
     let mut builder = reqwest::blocking::Client::builder()
+        .https_only(true)
         .timeout(WITNESS_PUSH_HTTP_TIMEOUT)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none());
@@ -562,14 +563,9 @@ fn write_remote_state_file(path: &Path, state: &RemotePushTipState) -> Result<()
             .with_context(|| format!("create state dir {}", parent.display()))?;
     }
     let data = serde_json::to_string_pretty(state).context("serialize witness state")?;
-    std::fs::write(path, data)
-        .with_context(|| format!("write witness state file {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("chmod 0600 {}", path.display()))?;
-    }
+    let _ =
+        crate::storage::snapshot_file::write_replacing(path, "witness push state", data.as_bytes())
+            .with_context(|| format!("write witness state file {}", path.display()))?;
     Ok(())
 }
 
@@ -906,13 +902,24 @@ mod tests {
         std::fs::create_dir_all(&root).expect("mkdir");
         let dir = tempfile::tempdir_in(&root).expect("tempdir");
 
+        let write_fixture = |p: &Path, bytes: &[u8]| {
+            use std::io::Write as _;
+            let mut f = std::fs::File::options()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(p)
+                .expect("open fixture");
+            f.write_all(bytes).expect("write fixture");
+        };
+
         // Missing file -> error
         let missing = dir.path().join("nope.tok");
         assert!(load_bearer_token(Some(&missing)).is_err());
 
         // Empty file (0600) -> error
         let empty = dir.path().join("empty.tok");
-        std::fs::write(&empty, "   \n").expect("write");
+        write_fixture(&empty, b"   \n");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -931,7 +938,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt as _;
             let leaky = dir.path().join("leaky.tok");
-            std::fs::write(&leaky, "canary-secret-token-10841\n").expect("write");
+            write_fixture(&leaky, b"canary-secret-token-10841\n");
             std::fs::set_permissions(&leaky, std::fs::Permissions::from_mode(0o644))
                 .expect("chmod");
             let err = load_bearer_token(Some(&leaky)).unwrap_err().to_string();
@@ -944,7 +951,7 @@ mod tests {
 
         // Valid 0600 file -> succeeds
         let good = dir.path().join("good.tok");
-        std::fs::write(&good, "valid-bearer-token-10841\n").expect("write");
+        write_fixture(&good, b"valid-bearer-token-10841\n");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -981,10 +988,13 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err_http.contains("SSRF guard refused"), "got: {err_http}");
-        assert!(!err_http.contains(canary), "token leaked: {err_http}");
+        assert!(
+            !err_http.contains(canary),
+            "witness HTTPS refusal must not expose bearer token"
+        );
         assert!(
             !err_http.contains("token=secret"),
-            "query leaked: {err_http}"
+            "witness HTTPS refusal must not expose query string"
         );
 
         let err_priv = push_to_https_sink(
@@ -997,6 +1007,9 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err_priv.contains("SSRF guard refused"), "got: {err_priv}");
-        assert!(!err_priv.contains(canary), "token leaked: {err_priv}");
+        assert!(
+            !err_priv.contains(canary),
+            "witness private-IP refusal must not expose bearer token"
+        );
     }
 }

@@ -6,8 +6,8 @@
 //!
 //! Zero `build.rs`, zero `protoc-bin-vendored`, zero `a2a-pb`, zero
 //! `a2a-server-lf`, zero `a2a-client-lf`, zero `a2a-grpc`, and zero `reqwest`.
-//! Regenerate checked-in bindings with `scripts/ci/regen-a2a-proto.sh` and
-//! verify integrity with `scripts/ci/check-a2a-proto-drift.sh`.
+//! Regenerate checked-in bindings with `scripts/ci/regen_a2a_proto.py` and
+//! verify integrity with `scripts/ci/check_a2a_proto_drift.py`.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::disallowed_methods)]

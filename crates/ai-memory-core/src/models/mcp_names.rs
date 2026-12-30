@@ -102,11 +102,15 @@ pub const LIMIT: &str = "limit";
 /// v1.0.0 #3323 (G-12) — `memory_cost` lineage root memory id selector.
 pub const LINEAGE_ID: &str = "lineage_id";
 pub const LINK_ID: &str = "link_id";
+/// v1.1.0 #10816 — losing (superseded) memory id on `memory_resolve`.
+pub const LOSER_ID: &str = "loser_id";
 pub const MAX_ATOM_TOKENS: &str = "max_atom_tokens";
 pub const MAX_DEPTH: &str = "max_depth";
 pub const MAX_RESULTS: &str = "max_results";
 pub const MEMORY_ID: &str = "memory_id";
 pub const METADATA: &str = "metadata";
+/// v1.1.0 #10816 — loser disposition mode (`demote` | `archive`) on `memory_resolve`.
+pub const MODE: &str = "mode";
 pub const NAME: &str = "name";
 pub const NAMESPACE: &str = "namespace";
 pub const NAMESPACE_FILTER: &str = crate::models::field_names::NAMESPACE_FILTER;
@@ -193,6 +197,8 @@ pub const VALID_UNTIL: &str = crate::models::field_names::VALID_UNTIL;
 /// metadata key so the tool param and the gated metadata key can never
 /// drift.
 pub const WHY_TRACE: &str = crate::models::vocab::META_KEY_WHY_TRACE;
+/// v1.1.0 #10816 — winning (authoritative) memory id on `memory_resolve`.
+pub const WINNER_ID: &str = "winner_id";
 /// #1942 / #9554 — v2 certified sub-key write attestation presentation envelope
 /// on `memory_store`.
 pub const WRITE_V2: &str = "write_v2";

@@ -613,10 +613,11 @@ mod tests {
     fn multi_value_x_memory_sig_dual_and_enrolled_mldsa87_anti_downgrade() {
         let ed_sk = fresh_key();
         let ed_vk = ed_sk.verifying_key();
-        let pq_kp = crate::identity::mldsa87::MlDsa87Keypair::from_seed("peer-pqc", &[0x61u8; 32])
-            .expect("pq keygen");
+        let pq_kp =
+            crate::identity::mldsa87::MlDsa87Keypair::generate("peer-pqc").expect("pq keygen");
         let body = br#"{"memories":[{"id":"m-pqc-1"}]}"#;
-        let nonce = "nonce-pqc-42";
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let wrong_nonce = uuid::Uuid::new_v4().to_string();
 
         // 1. Dual header: `ed25519=<b64>, mldsa87=<b64>`.
         let dual_header = sign_body_header_dual(&ed_sk, &pq_kp, body).expect("dual sign");
@@ -688,11 +689,11 @@ mod tests {
 
         // 4. Nonce-bound dual signing & verification + tamper refusal.
         let dual_nonce =
-            sign_body_with_nonce_header_dual(&ed_sk, &pq_kp, body, nonce).expect("dual nonce");
+            sign_body_with_nonce_header_dual(&ed_sk, &pq_kp, body, &nonce).expect("dual nonce");
         verify_header_with_nonce_for_enrolled(
             Some(&dual_nonce),
             body,
-            nonce,
+            &nonce,
             PeerVerifyingKey::Hybrid {
                 ed25519: &ed_vk,
                 mldsa87: pq_kp.public_bytes(),
@@ -703,7 +704,7 @@ mod tests {
             verify_header_with_nonce_for_enrolled(
                 Some(&dual_nonce),
                 body,
-                "wrong-nonce",
+                &wrong_nonce,
                 PeerVerifyingKey::MlDsa87(pq_kp.public_bytes()),
             ),
             Err(VerifyError::BadSignature)

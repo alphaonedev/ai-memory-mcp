@@ -479,8 +479,8 @@ fn capabilities_advertises_active_tls_profile_and_config_parses_tls_section_1052
         .as_ref()
         .expect("Capabilities must advertise tls_profile");
     assert_eq!(tls_info.provider, "aws-lc-rs");
-    assert!(!tls_info.profile.is_empty());
-    assert!(!tls_info.preferred_kx_group.is_empty());
+    assert_ne!(tls_info.profile, "");
+    assert_ne!(tls_info.preferred_kx_group, "");
 
     let caps_v3 = caps_v2.to_v3(
         "summary".to_string(),
@@ -520,8 +520,16 @@ async fn mtls_cnsa2_config_loader_requires_sha384_pins_and_accepts_valid_sha384_
     let CertPin::Sha384(fp384) = CertPin::sha384_of_der(cert_der.as_ref()) else {
         unreachable!()
     };
-    let hex256: String = fp256.iter().map(|b| format!("{b:02x}")).collect();
-    let hex384: String = fp384.iter().map(|b| format!("{b:02x}")).collect();
+    let hex256 = fp256.iter().fold(String::with_capacity(64), |mut acc, b| {
+        use std::fmt::Write as _;
+        let _ = write!(acc, "{b:02x}");
+        acc
+    });
+    let hex384 = fp384.iter().fold(String::with_capacity(96), |mut acc, b| {
+        use std::fmt::Write as _;
+        let _ = write!(acc, "{b:02x}");
+        acc
+    });
 
     // SHA-256-only allowlist MUST fail closed under cnsa2!
     let sha256_allow = dir.path().join("allow-sha256.txt");
@@ -564,9 +572,10 @@ async fn mtls_cnsa2_config_loader_requires_sha384_pins_and_accepts_valid_sha384_
 
 #[test]
 fn envelope_v3_reseal_and_crypto_erase_end_to_end_10521() {
+    use ai_memory::encryption::keystore::{FileKemKeyStore, KemKeyStore as _};
     use ai_memory::encryption::{
-        ENVELOPE_V3_VERSION, EnvelopeV3Binding, EnvelopeV3Error, FileKemKeyStore, KemKeyStore as _,
-        encrypt, envelope_is_crypto_erasable, envelope_v3_error, open_content, open_content_v3_in,
+        ENVELOPE_V3_VERSION, EnvelopeV3Binding, EnvelopeV3Error, encrypt,
+        envelope_is_crypto_erasable, envelope_v3_error, open_content, open_content_v3_in,
         reseal_v2_to_v3,
     };
     use x25519_dalek::{PublicKey, StaticSecret};
@@ -581,9 +590,9 @@ fn envelope_v3_reseal_and_crypto_erase_end_to_end_10521() {
     let agent = "ai:it-pqc-v3";
     let mem_id = "mem-it-pqc-001";
 
-    let x_sk = StaticSecret::random_from_rng(rand_core::OsRng);
-    let x_pk = PublicKey::from(&x_sk);
-    let v2_bytes = encrypt("v2 secret upgraded to ML-KEM-1024", &x_pk)
+    let x25519_secret = StaticSecret::random_from_rng(rand_core::OsRng);
+    let x25519_public = PublicKey::from(&x25519_secret);
+    let v2_bytes = encrypt("v2 secret upgraded to ML-KEM-1024", &x25519_public)
         .expect("encrypt v2")
         .to_bytes();
 
@@ -593,8 +602,8 @@ fn envelope_v3_reseal_and_crypto_erase_end_to_end_10521() {
     assert!(store.public_key(agent).expect("pub").is_some());
 
     let binding = EnvelopeV3Binding::new(agent, mem_id);
-    let v3_bytes =
-        reseal_v2_to_v3(&v2_bytes, &x_sk, &mlkem_kp.public, binding).expect("reseal v2 -> v3");
+    let v3_bytes = reseal_v2_to_v3(&v2_bytes, &x25519_secret, &mlkem_kp.public, binding)
+        .expect("reseal v2 -> v3");
     assert_eq!(v3_bytes[0], ENVELOPE_V3_VERSION);
     assert!(envelope_is_crypto_erasable(&v3_bytes));
 

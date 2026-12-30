@@ -659,12 +659,24 @@ mod tests {
         let pq_ca = MlDsa87Keypair::from_seed("root-ca", &[0x71u8; 32]).expect("pq ca");
         let subj_pq = MlDsa87Keypair::from_seed("node-9", &[0x72u8; 32]).expect("subj pq");
 
-        fs::write(
-            tmp.path().join("root-ca.pub"),
-            ed_ca.verifying_key().to_bytes(),
-        )
-        .expect("ed");
-        fs::write(tmp.path().join("root-ca.mldsa87.pub"), pq_ca.public_bytes()).expect("pq");
+        {
+            use std::io::Write as _;
+            let mut f_ed = fs::File::options()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(tmp.path().join("root-ca.pub"))
+                .expect("open ed");
+            f_ed.write_all(&ed_ca.verifying_key().to_bytes())
+                .expect("ed");
+            let mut f_pq = fs::File::options()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(tmp.path().join("root-ca.mldsa87.pub"))
+                .expect("open pq");
+            f_pq.write_all(pq_ca.public_bytes()).expect("pq");
+        }
 
         let bundle = TrustBundle::from_dir_strict(tmp.path())
             .expect("strict load")

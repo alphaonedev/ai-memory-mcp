@@ -61,6 +61,7 @@ mod constants;
 pub(crate) mod forensic_io;
 mod integrity;
 mod keys;
+mod keys_pqc;
 mod payload;
 mod pending_anchor;
 mod reanchor;
@@ -113,13 +114,15 @@ pub use self::integrity::{
 };
 pub use self::keys::{
     BootSigningKey, LedgerSigningStatus, UNSIGNED_LEDGER_ISSUE, WitnessCustody,
-    WitnessMlDsa87Custody, audit_key_is_installed, boot_key_refusal, boot_signing_key,
-    ensure_daemon_signing_key, inspect_witness_custody, inspect_witness_mldsa87_custody,
-    install_test_witness_key_dir, ledger_signing_status, load_daemon_signing_key,
-    load_daemon_verifying_key, load_enrolled_witness_mldsa87_pubkey, load_enrolled_witness_pubkey,
+    audit_key_is_installed, boot_key_refusal, boot_signing_key, ensure_daemon_signing_key,
+    inspect_witness_custody, install_test_witness_key_dir, ledger_signing_status,
+    load_daemon_signing_key, load_daemon_verifying_key, load_enrolled_witness_pubkey,
     load_witness_signing_key, require_cause_binding_enabled, require_witness_enabled,
     resolve_daemon_verifying_key, signing_key_generated_notice, signing_key_provisioning_command,
     unsigned_ledger_refusal, unsigned_ledger_warning, witness_key_dir,
+};
+pub use self::keys_pqc::{
+    WitnessMlDsa87Custody, inspect_witness_mldsa87_custody, load_enrolled_witness_mldsa87_pubkey,
 };
 pub use self::payload::{
     FORENSIC_CLAIMED_CUT_MARKER, FORENSIC_COMMITMENT_PREFIX, FORENSIC_COMMITMENT_WITHHELD,

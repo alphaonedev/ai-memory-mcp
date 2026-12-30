@@ -97,7 +97,7 @@ pub struct Client {
     api_key: Option<SecretString>,
     bearer_token: Option<SecretString>,
     agent_id: Option<String>,
-    timeout: Duration,
+    request_timeout: Duration,
     default_headers: HeaderMap,
 }
 
@@ -108,7 +108,7 @@ impl fmt::Debug for Client {
             .field("has_api_key", &self.api_key.is_some())
             .field("has_bearer_token", &self.bearer_token.is_some())
             .field("agent_id", &self.agent_id)
-            .field("timeout", &self.timeout)
+            .field("timeout", &self.request_timeout)
             .finish_non_exhaustive()
     }
 }
@@ -202,7 +202,7 @@ impl Client {
     /// Returns [`SdkError::RedirectRefused`] for any 3xx response and
     /// [`SdkError::Api`] for any other non-2xx status.
     pub(crate) async fn send_checked(&self, req: RequestBuilder) -> Result<Response, SdkError> {
-        self.send_checked_inner(req.timeout(self.timeout)).await
+        self.send_checked_inner(req.timeout(self.request_timeout)).await
     }
 
     /// Send a streaming request (e.g., SSE) without imposing the per-request read
@@ -325,7 +325,7 @@ pub struct ClientBuilder {
     agent_id: Option<String>,
     ca_cert_pem: Option<Vec<u8>>,
     client_identity_pem: Option<SecretBytes>,
-    timeout: Duration,
+    request_timeout: Duration,
     allow_http_loopback: bool,
     default_headers: HeaderMap,
 }
@@ -339,7 +339,7 @@ impl fmt::Debug for ClientBuilder {
             .field("agent_id", &self.agent_id)
             .field("has_ca_cert", &self.ca_cert_pem.is_some())
             .field("has_client_identity", &self.client_identity_pem.is_some())
-            .field("timeout", &self.timeout)
+            .field("timeout", &self.request_timeout)
             .field("allow_http_loopback", &self.allow_http_loopback)
             .finish_non_exhaustive()
     }
@@ -356,7 +356,7 @@ impl ClientBuilder {
             agent_id: None,
             ca_cert_pem: None,
             client_identity_pem: None,
-            timeout: DEFAULT_TIMEOUT,
+            request_timeout: DEFAULT_TIMEOUT,
             allow_http_loopback: false,
             default_headers: HeaderMap::new(),
         }
@@ -402,7 +402,7 @@ impl ClientBuilder {
     /// (defaults to 30 s). Does not cap long-lived SSE stream lifetimes (`SDK-S6`).
     #[must_use]
     pub const fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
+        self.request_timeout = timeout;
         self
     }
 
@@ -521,7 +521,7 @@ impl ClientBuilder {
             .use_rustls_tls()
             .no_proxy()
             .redirect(Policy::none())
-            .connect_timeout(self.timeout);
+            .connect_timeout(self.request_timeout);
 
         if let Some(ca_pem) = self.ca_cert_pem {
             let certs = Certificate::from_pem_bundle(&ca_pem)
@@ -552,7 +552,7 @@ impl ClientBuilder {
             api_key: self.api_key,
             bearer_token: self.bearer_token,
             agent_id: self.agent_id,
-            timeout: self.timeout,
+            request_timeout: self.request_timeout,
             default_headers: self.default_headers,
         })
     }

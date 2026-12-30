@@ -107,6 +107,10 @@ SITES = (
      (("workflow_annotation.py", "workflow_annotation"),), ("-I",)),
     ("ci/generate_cbom.py", "generate_cbom", EXIT_REFUSED_DEFAULT,
      (("workflow_annotation.py", "workflow_annotation"),), ("-I",)),
+    ("ci/check_a2a_proto_drift.py", "check_a2a_proto_drift", EXIT_REFUSED_DEFAULT,
+     (("workflow_annotation.py", "workflow_annotation"),), ("-I",)),
+    ("ci/regen_a2a_proto.py", "regen_a2a_proto", EXIT_REFUSED_DEFAULT,
+     (("workflow_annotation.py", "workflow_annotation"),), ("-I",)),
     ("ci/prune_runner_artifacts.py", "prune_runner_artifacts", EXIT_REFUSED_DEFAULT,
      (("workflow_annotation.py", "workflow_annotation"), ("shared_cargo_target.py", "shared_cargo_target")), ()),
     ("ci/sccache_env.py", "sccache_env", EXIT_REFUSED_SCCACHE,
@@ -958,6 +962,7 @@ CENSUS_FORMS = (
     ("import json\nimport os\nimport sys\nprint(sys.path)\n", []),
 )
 CENSUS_ALLOWLIST = {
+    'bench/a2a_push_latency.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
     'bench/wake_latency.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
     'check-npm-audit-sdk.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'check_external_pr_approval.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),

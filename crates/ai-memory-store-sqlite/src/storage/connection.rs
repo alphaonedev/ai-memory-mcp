@@ -562,16 +562,11 @@ const SQLITE_PRIVATE_FILE_MODE: u32 = 0o600;
 /// eliminating any brief `0o644` creation race window.
 #[cfg(unix)]
 fn precreate_sqlite_file_0600(path: &Path) {
-    use std::os::unix::fs::OpenOptionsExt as _;
     let raw = path.to_string_lossy();
     if raw.is_empty() || raw == ":memory:" || raw.starts_with("file:") {
         return;
     }
-    let _ = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(SQLITE_PRIVATE_FILE_MODE)
-        .open(path);
+    let _ = ai_memory_security::models::fs_durability::open_new_private_io(path);
 }
 
 #[cfg(not(unix))]

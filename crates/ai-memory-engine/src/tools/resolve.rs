@@ -11,6 +11,7 @@
 use crate::models::{
     MID_TTL_EXTEND_SECS, MemoryLinkRelation, ResolveMode, SHORT_TTL_EXTEND_SECS, field_names,
 };
+use crate::param_names;
 use crate::tool_schema::McpTool;
 use crate::{db, validate};
 use schemars::JsonSchema;
@@ -64,6 +65,40 @@ const SUPERSEDES_REL: &str = MemoryLinkRelation::Supersedes.as_str();
 const SOURCE_LOOKUP_FAILED: &str = "memory_resolve winner lookup failed";
 const LOSER_LOOKUP_FAILED: &str = "memory_resolve loser lookup failed";
 
+/// Typed error returned by [`handle_resolve`] (`QUAL-6` / `#3688`).
+/// Every storage failure is already closed-vocabulary sanitized via
+/// `crate::error_text::mcp_foreign_err` before construction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolveToolError(String);
+
+impl ResolveToolError {
+    /// Convert into the caller-facing MCP error string.
+    #[must_use]
+    pub fn into_wire_message(self) -> String {
+        self.0
+    }
+}
+
+impl std::fmt::Display for ResolveToolError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ResolveToolError {}
+
+impl From<String> for ResolveToolError {
+    fn from(s: String) -> Self {
+        Self(s)
+    }
+}
+
+impl From<&str> for ResolveToolError {
+    fn from(s: &str) -> Self {
+        Self(s.to_string())
+    }
+}
+
 pub fn handle_resolve(
     conn: &rusqlite::Connection,
     db_path: &Path,
@@ -71,35 +106,41 @@ pub fn handle_resolve(
     active_keypair: Option<&crate::identity::keypair::AgentKeypair>,
     read_caller: Option<&str>,
     vector_index: Option<&dyn crate::hnsw::VectorSearchIndex>,
-) -> Result<Value, String> {
-    let winner_id = params["winner_id"]
+) -> Result<Value, ResolveToolError> {
+    let winner_id = params[param_names::WINNER_ID]
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or("winner_id is required")?;
-    let loser_id = params["loser_id"]
+    let loser_id = params[param_names::LOSER_ID]
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or("loser_id is required")?;
-    let mode = match params.get("mode") {
+    let mode = match params.get(param_names::MODE) {
         None | Some(Value::Null) => ResolveMode::Demote,
         Some(Value::String(s)) if s == ResolveMode::Demote.as_str() => ResolveMode::Demote,
         Some(Value::String(s)) if s == ResolveMode::Archive.as_str() => ResolveMode::Archive,
         Some(Value::String(s)) => {
-            return Err(format!(
+            return Err(ResolveToolError(format!(
                 "invalid mode '{s}': expected 'demote' or 'archive'"
+            )));
+        }
+        Some(_) => {
+            return Err(ResolveToolError::from(
+                "mode must be a string ('demote' or 'archive')",
             ));
         }
-        Some(_) => return Err("mode must be a string ('demote' or 'archive')".into()),
     };
-    let agent_id_hint = params["agent_id"].as_str();
+    let agent_id_hint = params[param_names::AGENT_ID].as_str();
 
     validate::RequestValidator::validate_link_triple(winner_id, loser_id, SUPERSEDES_REL)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| ResolveToolError(e.to_string()))?;
 
-    let winner_mem = db::get(conn, winner_id)
-        .map_err(|e| crate::error_text::mcp_foreign_err(SOURCE_LOOKUP_FAILED, e))?;
-    let loser_mem = db::get(conn, loser_id)
-        .map_err(|e| crate::error_text::mcp_foreign_err(LOSER_LOOKUP_FAILED, e))?;
+    let winner_mem = db::get(conn, winner_id).map_err(|e| {
+        ResolveToolError(crate::error_text::mcp_foreign_err(SOURCE_LOOKUP_FAILED, e))
+    })?;
+    let loser_mem = db::get(conn, loser_id).map_err(|e| {
+        ResolveToolError(crate::error_text::mcp_foreign_err(LOSER_LOOKUP_FAILED, e))
+    })?;
     let link_namespace = winner_mem.as_ref().map_or_else(
         || crate::quotas::GLOBAL_NAMESPACE.to_string(),
         |mem| mem.namespace.clone(),
@@ -120,15 +161,19 @@ pub fn handle_resolve(
     }
 
     // Charge QuotaOp::Link to the authenticated caller (not the winner row's stored owner).
-    if let Some(ref aid) = caller_owned
-        && let Err(e) = crate::storage::quotas_sqlite::check_and_record(
+    #[allow(clippy::collapsible_if)]
+    if let Some(ref aid) = caller_owned {
+        if let Err(e) = crate::storage::quotas_sqlite::check_and_record(
             conn,
             aid,
             &link_namespace,
             crate::quotas::QuotaOp::Link,
-        )
-    {
-        return Err(crate::error_text::mcp_foreign_err("handle_resolve", e));
+        ) {
+            return Err(ResolveToolError(crate::error_text::mcp_foreign_err(
+                "handle_resolve",
+                e,
+            )));
+        }
     }
 
     // #10816 (TB-R2-S1) — capture `reflects_on` dependents and downstream
@@ -169,7 +214,10 @@ pub fn handle_resolve(
             {
                 crate::quotas::log_refund_op_failed(aid, &re);
             }
-            return Err(crate::error_text::mcp_foreign_err("handle_resolve", e));
+            return Err(ResolveToolError(crate::error_text::mcp_foreign_err(
+                "handle_resolve",
+                e,
+            )));
         }
     };
 

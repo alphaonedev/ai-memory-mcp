@@ -55,10 +55,11 @@ AI_MEMORY_WITNESS_KEY_DIR=/etc/ai-memory/witness-keys \
   ai-memory audit re-anchor --suite mldsa87 --json
 ```
 
-Or pass `--store-url` explicitly (refuses ambiguous `--db` conflicts fail-closed):
+Or pass `AI_MEMORY_STORE_URL_FILE` explicitly (refuses ambiguous `--db` conflicts fail-closed; never pass credentials on argv):
 
 ```bash
-ai-memory audit re-anchor --store-url "postgres://..." --suite mldsa87 --json
+AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/pg-url \
+  ai-memory audit re-anchor --suite mldsa87 --json
 ```
 
 ### Anti-Downgrade & Fail-Closed Guarantees

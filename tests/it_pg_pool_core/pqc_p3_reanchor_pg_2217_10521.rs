@@ -41,15 +41,15 @@ async fn pg_2217_reanchor_ceremony_ed25519_to_mldsa87_anti_downgrade_and_tamper(
             .expect("chmod 0700");
     }
 
-    let ed_kp = generate_ed(WITNESS_KEY_LABEL).expect("gen ed25519 witness");
-    save_ed(&ed_kp, custody_dir.path()).expect("save ed25519 witness");
-    let pq_kp =
+    let classical_keypair = generate_ed(WITNESS_KEY_LABEL).expect("gen ed25519 witness");
+    save_ed(&classical_keypair, custody_dir.path()).expect("save ed25519 witness");
+    let mldsa_keypair =
         MlDsa87Keypair::from_seed(WITNESS_KEY_LABEL, &[0xA5u8; 32]).expect("gen mldsa87 witness");
-    save_mldsa87(&pq_kp, custody_dir.path()).expect("save mldsa87 witness");
+    save_mldsa87(&mldsa_keypair, custody_dir.path()).expect("save mldsa87 witness");
 
     let dir_str = custody_dir.path().to_str().expect("utf8 custody path");
-    let ed_pub_b64 = ed_kp.public_base64();
-    let pq_pub_b64 = pq_kp.public_base64();
+    let ed_pub_b64 = classical_keypair.public_base64();
+    let pq_pub_b64 = mldsa_keypair.public_base64();
     let _env_guard = common::MultiEnvVarGuard::apply(&[
         (WITNESS_KEY_DIR_ENV, Some(dir_str)),
         (WITNESS_PUBKEY_ENV, Some(ed_pub_b64.as_str())),
@@ -122,12 +122,12 @@ async fn pg_2217_reanchor_ceremony_ed25519_to_mldsa87_anti_downgrade_and_tamper(
         .pg_emit_reanchor_ceremony(Some(SuiteId::Ed25519Sha256))
         .await
         .expect("pg ed25519 reanchor");
-    let ed_cp = match ed_outcome {
+    let classical_checkpoint = match ed_outcome {
         ReAnchorOutcome::Anchored(cp) => *cp,
         other => panic!("expected Anchored for Ed25519 on PG, got {other:?}"),
     };
     let ed_reloaded = store
-        .pg_get_checkpoint_by_id(&ed_cp.id)
+        .pg_get_checkpoint_by_id(&classical_checkpoint.id)
         .await
         .expect("reload ed cp")
         .expect("ed cp persisted in PG");
@@ -137,7 +137,7 @@ async fn pg_2217_reanchor_ceremony_ed25519_to_mldsa87_anti_downgrade_and_tamper(
     );
     let ed_rec = verify_reanchor_checkpoint_with_pqc(
         &ed_reloaded,
-        &ed_kp.public,
+        &classical_keypair.public,
         SuiteId::Ed25519Sha256,
         None,
     )
@@ -151,12 +151,12 @@ async fn pg_2217_reanchor_ceremony_ed25519_to_mldsa87_anti_downgrade_and_tamper(
         .pg_emit_reanchor_ceremony(Some(SuiteId::MlDsa87))
         .await
         .expect("pg mldsa87 reanchor");
-    let pq_cp = match pq_outcome {
+    let mldsa_checkpoint = match pq_outcome {
         ReAnchorOutcome::Anchored(cp) => *cp,
         other => panic!("expected Anchored for MlDsa87 on PG, got {other:?}"),
     };
     let pq_reloaded = store
-        .pg_get_checkpoint_by_id(&pq_cp.id)
+        .pg_get_checkpoint_by_id(&mldsa_checkpoint.id)
         .await
         .expect("reload pq cp")
         .expect("pq cp persisted in PG");
@@ -166,9 +166,9 @@ async fn pg_2217_reanchor_ceremony_ed25519_to_mldsa87_anti_downgrade_and_tamper(
     );
     let pq_rec = verify_reanchor_checkpoint_with_pqc(
         &pq_reloaded,
-        &ed_kp.public,
+        &classical_keypair.public,
         SuiteId::MlDsa87,
-        Some(pq_kp.public_bytes()),
+        Some(mldsa_keypair.public_bytes()),
     )
     .expect("PG ML-DSA-87 re-anchor read-back verifies end-to-end");
     assert_eq!(pq_rec.prior_head_sequence, ed_rec.prior_head_sequence);

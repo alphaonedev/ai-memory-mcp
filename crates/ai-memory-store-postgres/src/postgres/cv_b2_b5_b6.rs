@@ -108,6 +108,8 @@ impl super::PostgresStore {
                 .map_err(|e| super::to_store_err("clear stale memory_payloads row", e))?;
         }
 
+        // APPEND-ONLY-SANCTIONED (#1823 G6 / #10765) — attaches typed
+        // `memory_payloads` sidecar + projection columns to an existing row.
         let res = sqlx::query(
             "UPDATE memories SET \
                  content = $1, \

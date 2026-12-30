@@ -316,6 +316,7 @@ pub fn handle_checkpoint_verify(
     params: &Value,
 ) -> Result<Value, String> {
     handle_checkpoint_verify_for_caller(conn, params, None)
+        .map_err(super::CheckpointToolError::into_wire_message)
 }
 
 /// Caller-aware MCP handler for `memory_checkpoint_verify` (`#10842`).
@@ -329,7 +330,7 @@ pub fn handle_checkpoint_verify_for_caller(
     conn: &rusqlite::Connection,
     params: &Value,
     caller: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<Value, super::CheckpointToolError> {
     // #3365 (#3171 residue) — `id` is schema-REQUIRED. This is the worst of
     // the family: the `""` fallback made `memory_checkpoint_verify {}` return
     // `{"checkpoint": null, "verified": false}`, which reads as "the
@@ -337,8 +338,9 @@ pub fn handle_checkpoint_verify_for_caller(
     // checkpoint". Refuse instead — a verification verdict must never be
     // manufactured from a malformed request.
     let id = crate::param_guard::require_str(params, param_names::ID)?;
-    let found = crate::checkpoints::get(conn, id)
-        .map_err(|e| crate::error_text::mcp_foreign_err("get", e))?;
+    let found = crate::checkpoints::get(conn, id).map_err(|e| {
+        super::CheckpointToolError::from(crate::error_text::mcp_foreign_err("get", e))
+    })?;
     match found {
         None => Ok(json!({ (RESP_CHECKPOINT): Value::Null, "verified": false })),
         Some(cp) => {
@@ -347,16 +349,24 @@ pub fn handle_checkpoint_verify_for_caller(
                 let continuity = crate::checkpoints::compaction::verify_compaction_anchor(
                     conn, id, caller, None, false,
                 )
-                .map_err(|e| crate::error_text::mcp_foreign_err("compaction_anchor_verify", e))?;
+                .map_err(|e| {
+                    super::CheckpointToolError::from(crate::error_text::mcp_foreign_err(
+                        "compaction_anchor_verify",
+                        e,
+                    ))
+                })?;
                 let verified = sig_ok && !continuity.fail_closed;
                 return Ok(json!({
-                    (RESP_CHECKPOINT): serde_json::to_value(&cp).map_err(|e| e.to_string())?,
+                    (RESP_CHECKPOINT): serde_json::to_value(&cp)
+                        .map_err(|e| super::CheckpointToolError::from(e.to_string()))?,
                     "verified": verified,
-                    "continuity": serde_json::to_value(&continuity).map_err(|e| e.to_string())?,
+                    "continuity": serde_json::to_value(&continuity)
+                        .map_err(|e| super::CheckpointToolError::from(e.to_string()))?,
                 }));
             }
             Ok(json!({
-                (RESP_CHECKPOINT): serde_json::to_value(&cp).map_err(|e| e.to_string())?,
+                (RESP_CHECKPOINT): serde_json::to_value(&cp)
+                    .map_err(|e| super::CheckpointToolError::from(e.to_string()))?,
                 "verified": sig_ok,
             }))
         }

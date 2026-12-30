@@ -170,25 +170,16 @@ pub const STOPPER_RESOLVED_BY: &str = "governance:stopper";
 /// reader that parses a legacy tuple.
 pub(super) const ROLE_RESOLUTION_VERSION: i64 = 2;
 
-/// v1.0.0 #1946 A — OSS default rollback-counter source: the witness-signed
-/// off-table head-anchor log on the [`WITNESS_KEY_DIR_ENV`] mount. This is the
-/// only source the OSS build emits.
+/// v1.0.0 #1946 A — OSS default rollback-counter source (witness-signed off-table log).
 pub const ROLLBACK_SOURCE_WITNESS_LOG: &str = "witness-head-anchor-log";
 
-/// v1.0.0 #1946 A — RESERVED-when-present rollback-counter source (format
-/// only): a hardware-monotonic TPM2 NV counter. The OSS build never emits or
-/// trusts this value; it is frozen in the wire vocab so a future commercial
-/// build can populate it without a format break.
+/// v1.0.0 #1946 A — reserved TPM2 NV rollback-counter source (format only).
 pub const ROLLBACK_SOURCE_TPM2_NV: &str = "tpm2-nv";
 
-/// File name of the off-table, append-only, witness-signed head-anchor log
-/// (one serialised [`crate::models::ConditionType::AuditHeadWitness`]
-/// checkpoint per line) on the [`WITNESS_KEY_DIR_ENV`] mount.
+/// Off-table append-only witness head-anchor log under [`WITNESS_KEY_DIR_ENV`].
 pub const HEAD_ANCHOR_LOG_FILENAME: &str = "head-anchor.log";
 
-/// File name of the off-table, append-only, OPERATOR-signed sanctioned-restore
-/// log on the [`WITNESS_KEY_DIR_ENV`] mount (one [`SanctionedRestoreWire`]
-/// record per line — the DR-vs-attack discriminator).
+/// Off-table append-only operator sanctioned-restore log under [`WITNESS_KEY_DIR_ENV`].
 pub const RESTORE_SANCTION_LOG_FILENAME: &str = "restore-sanctions.log";
 
 /// Env that flips the open-time rollback check to FAIL-CLOSED (require-mode):

@@ -142,6 +142,18 @@ const LOADER_SITES: &[(&str, &str)] = &[
         "federation push request signing split out of daemon_runtime.rs (same wire format)",
     ),
     (
+        "crates/ai-memory-store-postgres/src/postgres/compaction_anchor.rs",
+        "v1.1.0 #10842 compaction-anchor fallback signing when no caller keypair is provided; signs under domain-separated compaction-anchor/v1 payload",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/checkpoints/compaction.rs",
+        "v1.1.0 #10842 compaction-anchor fallback signing when no caller keypair is provided; signs under domain-separated compaction-anchor/v1 payload",
+    ),
+    (
+        "src/cli/witness.rs",
+        "v1.1.0 #10841 witness-push fallback signing when no dedicated witness custody key is enrolled; signs under domain-separated witness-push/v1 payload",
+    ),
+    (
         "tests/it_pg_pool_protocol/wake_hub_readonly_modes_9562.rs",
         "string inventory of key-loading symbols a read-only mode must not reach",
     ),

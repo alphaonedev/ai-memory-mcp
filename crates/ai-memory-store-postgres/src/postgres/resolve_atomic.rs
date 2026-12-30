@@ -13,39 +13,42 @@ use ai_memory_core::models::{
 
 const RESOLVE_LINK_FUNNEL: &str = "resolve_link_atomic";
 
-/// Atomically check and increment `agent_quotas.current_links_today` inside
-/// `tx` with UTC midnight day-roll parity to SQLite `quotas::check_and_record`.
-async fn check_and_record_link_quota_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    agent_id: &str,
-    namespace: &str,
-) -> StoreResult<()> {
-    if agent_id.is_empty() {
-        return Ok(());
-    }
-    let now = Utc::now();
-    let defaults = quota_defaults();
-    sqlx::query(
-        "INSERT INTO agent_quotas (
+impl PostgresStore {
+    /// Atomically check and increment `agent_quotas.current_links_today` inside
+    /// `tx` with UTC midnight day-roll parity to SQLite `quotas::check_and_record`.
+    async fn check_and_record_link_quota_in_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        agent_id: &str,
+        namespace: &str,
+    ) -> StoreResult<()> {
+        self.gate_record_stop().await?;
+        if agent_id.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now();
+        let defaults = quota_defaults();
+        sqlx::query(
+            "INSERT INTO agent_quotas (
              agent_id, namespace,
              max_memories_per_day, max_storage_bytes, max_links_per_day,
              current_memories_today, current_storage_bytes, current_links_today,
              day_started_at, created_at, updated_at
          ) VALUES ($1, $2, $3, $4, $5, 0, 0, 0, $6, $6, $6)
          ON CONFLICT (agent_id, namespace) DO NOTHING",
-    )
-    .bind(agent_id)
-    .bind(namespace)
-    .bind(defaults.max_memories_per_day)
-    .bind(defaults.max_storage_bytes)
-    .bind(defaults.max_links_per_day)
-    .bind(now)
-    .execute(&mut **tx)
-    .await
-    .map_err(|e| to_store_err("ensure agent_quotas row for resolve link", e))?;
+        )
+        .bind(agent_id)
+        .bind(namespace)
+        .bind(defaults.max_memories_per_day)
+        .bind(defaults.max_storage_bytes)
+        .bind(defaults.max_links_per_day)
+        .bind(now)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| to_store_err("ensure agent_quotas row for resolve link", e))?;
 
-    let updated = sqlx::query(
-        "UPDATE agent_quotas SET
+        let updated = sqlx::query(
+            "UPDATE agent_quotas SET
              current_links_today = CASE
                  WHEN date_trunc('day', day_started_at) = date_trunc('day', $3)
                      THEN current_links_today + 1
@@ -67,37 +70,38 @@ async fn check_and_record_link_quota_in_tx(
                CASE WHEN date_trunc('day', day_started_at) = date_trunc('day', $3)
                    THEN current_links_today ELSE 0 END
            ) + 1 <= max_links_per_day",
-    )
-    .bind(agent_id)
-    .bind(namespace)
-    .bind(now)
-    .execute(&mut **tx)
-    .await
-    .map_err(|e| to_store_err("check and record resolve link quota", e))?;
-
-    if updated.rows_affected() == 0 {
-        let (current, max): (i64, i64) = sqlx::query_as(
-            "SELECT
-                 CASE WHEN date_trunc('day', day_started_at) = date_trunc('day', $3)
-                     THEN current_links_today ELSE 0 END,
-                 max_links_per_day
-             FROM agent_quotas WHERE agent_id = $1 AND namespace = $2",
         )
         .bind(agent_id)
         .bind(namespace)
         .bind(now)
-        .fetch_one(&mut **tx)
+        .execute(&mut **tx)
         .await
-        .map_err(|e| to_store_err("read link quota ceiling", e))?;
-        return Err(StoreError::QuotaExceeded {
-            agent_id: agent_id.to_string(),
-            namespace: namespace.to_string(),
-            limit: "links_per_day".to_string(),
-            current: current.saturating_add(1),
-            max,
-        });
+        .map_err(|e| to_store_err("check and record resolve link quota", e))?;
+
+        if updated.rows_affected() == 0 {
+            let (current, max): (i64, i64) = sqlx::query_as(
+                "SELECT
+                 CASE WHEN date_trunc('day', day_started_at) = date_trunc('day', $3)
+                     THEN current_links_today ELSE 0 END,
+                 max_links_per_day
+             FROM agent_quotas WHERE agent_id = $1 AND namespace = $2",
+            )
+            .bind(agent_id)
+            .bind(namespace)
+            .bind(now)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|e| to_store_err("read link quota ceiling", e))?;
+            return Err(StoreError::QuotaExceeded {
+                agent_id: agent_id.to_string(),
+                namespace: namespace.to_string(),
+                limit: "links_per_day".to_string(),
+                current: current.saturating_add(1),
+                max,
+            });
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 impl PostgresStore {
@@ -251,7 +255,8 @@ impl PostgresStore {
         }
 
         // Enforce per-agent daily link quota inside the same transaction.
-        check_and_record_link_quota_in_tx(&mut tx, ctx.effective_principal(), &winner_ns).await?;
+        self.check_and_record_link_quota_in_tx(&mut tx, ctx.effective_principal(), &winner_ns)
+            .await?;
 
         // #7101 — preserve configured schema search_path across `link_internal_in_tx`
         // in case its tail AGE projection calls `SET LOCAL search_path`.
@@ -380,6 +385,8 @@ impl PostgresStore {
                     .map_err(|e| to_store_err("resolve_link_atomic archive leaf", e))?;
                 }
 
+                // APPEND-ONLY-SANCTIONED (#1823 G6) — identity-only RecordKind::Archive
+                // revision leaf emitted above in this same transaction before DELETE.
                 let del = sqlx::query("DELETE FROM memories WHERE id = $1")
                     .bind(loser_id)
                     .execute(&mut *tx)
@@ -389,6 +396,15 @@ impl PostgresStore {
                     return Err(StoreError::NotFound {
                         id: loser_id.to_string(),
                     });
+                }
+                if matches!(self.kg_backend, KgBackend::Age) {
+                    unproject_memory_from_age_for(
+                        &mut tx,
+                        loser_id,
+                        &self.age_graph_name,
+                        self.age_session_ready,
+                    )
+                    .await?;
                 }
                 (false, true)
             }

@@ -49,7 +49,6 @@ pub(crate) use keypair::{
     X25519_PRIVATE_WHAT, X25519_PUBLIC_WHAT, get_or_create_keypair_in, load_keypair_in,
     x25519_key_paths,
 };
-pub use keystore::{FileKemKeyStore, KemKeyStore};
 pub use mlkem_keypair::{
     MLKEM1024_CT_LEN, MLKEM1024_PRIV_LEN, MLKEM1024_PRIV_SUFFIX, MLKEM1024_PUB_LEN,
     MLKEM1024_PUB_SUFFIX, MLKEM1024_SS_LEN, MlKemKeypair, MlKemPublicKey, MlKemSecretKey,
@@ -151,7 +150,7 @@ pub fn envelope_is_crypto_erasable(envelope_bytes: &[u8]) -> bool {
 pub const CRYPTO_ERASABLE_ENVELOPE_VERSIONS: [u8; 3] = [
     RECORD_ENVELOPE_VERSION,
     SCOPE_ENVELOPE_VERSION,
-    ENVELOPE_V3_VERSION,
+    HYBRID_RECORD_ENVELOPE_VERSION,
 ];
 
 /// #10521 (`PQC-P1-4` -> Phase 2) — wire version byte (`0x06`) for post-quantum

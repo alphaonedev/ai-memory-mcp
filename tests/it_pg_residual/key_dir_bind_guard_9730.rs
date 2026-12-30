@@ -3009,6 +3009,24 @@ const ALLOWED_SITES: &[SiteRow] = &[
         op: Op::Write,
         reason: PROCESS,
     },
+    SiteRow {
+        file: "crates/ai-memory-security/src/encryption/pqc_v3_tests.rs",
+        site: "mod encryption::#[cfg(test)] mod pqc_v3_tests::fn private_0700_tempdir",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "tests/it_pg_pool_core/witness_and_compaction_pg_10841_10842.rs",
+        site: "#[cfg(feature = \"sal-postgres\")] mod witness_and_compaction_pg_10841_10842::fn ensure_pg_daemon_keypair",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "tests/it_sqlite_http_cli/witness_and_compaction_10841_10842.rs",
+        site: "mod witness_and_compaction_10841_10842::fn ensure_daemon_keypair",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
 ];
 
 /// Every literal or identifier that may hold a piece of the variable name.
@@ -3621,7 +3639,7 @@ mod scan {
     /// Deepest delimiter nesting the lexer follows.
     pub const MAX_NESTING: usize = 256;
     /// Longest impl header the site path takes.
-    pub const MAX_HEADER_CHARS: usize = 256;
+    pub const MAX_HEADER_CHARS: usize = 512;
     /// Lexer steps allowed per source byte.
     pub const STEPS_PER_BYTE: u64 = 4;
     /// Lexer steps allowed on top of the per-byte budget.
@@ -6203,7 +6221,7 @@ fn every_row_has_a_reason_9730() {
 /// Wall-clock ceiling for one scan of the whole tracked tree.
 const TREE_WALL_CLOCK_CEILING: Duration = Duration::from_secs(300);
 /// Rows of `ALLOWED_SITES`; a new row changes this pin in the same commit.
-const ALLOWED_SITES_COUNT: usize = 462;
+const ALLOWED_SITES_COUNT: usize = 465;
 /// Rows of `ALLOWED_FRAGMENTS`.
 const ALLOWED_FRAGMENTS_COUNT: usize = 49;
 /// Rows of `NON_RUST`.

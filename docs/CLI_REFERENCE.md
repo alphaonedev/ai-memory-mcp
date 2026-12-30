@@ -2717,17 +2717,24 @@ changes the tier: use `ai-memory promote` to move a memory to long.
 Ed25519-signed, hash-chained off-box anchors for Tier 1 / Tier 2 workstations
 (SQLite and PostgreSQL 19 via `--store-url`):
 
+Push signed chain head to a local/mounted append-only sink (or `--dry-run`):
+
 ```bash
-# Push signed chain head to a local/mounted append-only sink (or --dry-run)
 ai-memory witness push --sink-dir /mnt/witness-ro/ws-01 --node-id ws-01 --json
 ai-memory witness push --sink-file /mnt/witness-ro/anchors.jsonl --dry-run --json
+```
 
-# Push signed chain head to an SSRF/TLS-guarded HTTPS webhook (0600 token file)
+Push signed chain head to an SSRF/TLS-guarded HTTPS webhook (`0600` token file):
+
+```bash
 ai-memory witness push --sink-url https://witness.example.com/v1/anchors \
   --bearer-token-file /etc/ai-memory/witness-bearer.token \
   --state-file /var/lib/ai-memory/witness-state.json --json
+```
 
-# Verify off-box witness anchors against live DB (exit 0 intact, 1 rollback/tampered/unverifiable)
+Verify off-box witness anchors against live DB (exit `0` intact, `1` rollback/tampered/unverifiable):
+
+```bash
 ai-memory witness verify --sink-dir /mnt/witness-ro/ws-01 --pubkey "$WITNESS_PUBKEY" --json
 ```
 

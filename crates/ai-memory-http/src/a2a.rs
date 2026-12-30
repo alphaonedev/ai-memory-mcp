@@ -138,10 +138,8 @@ fn lookup_attestation_key(agent_id: &str, kid: &str) -> Option<ed25519_dalek::Ve
 #[must_use]
 pub fn resolve_runtime_attestation_policy() -> A2aAttestationPolicy {
     let asi_hard = ai_memory_security::security_profile::is_asi_hard();
-    let cross_org = std::env::var(ENV_A2A_CROSS_ORG_SOVEREIGN).is_ok_and(|v| {
-        let trimmed = v.trim();
-        trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
-    });
+    let cross_org = std::env::var(ENV_A2A_CROSS_ORG_SOVEREIGN)
+        .is_ok_and(|v| ai_memory_security::security_profile::is_truthy(&v));
     A2aAttestationPolicy::resolve(asi_hard, cross_org)
 }
 

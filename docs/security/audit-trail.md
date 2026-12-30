@@ -609,7 +609,8 @@ ai-memory audit re-anchor --suite mldsa87 --json
 PostgreSQL 19 re-anchor twin (`#2217`):
 
 ```bash
-ai-memory audit re-anchor --store-url "$AI_MEMORY_STORE_URL" --suite mldsa87 --json
+AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/pg-url \
+  ai-memory audit re-anchor --suite mldsa87 --json
 ```
 
 ### `ai-memory logs tail [--follow]`

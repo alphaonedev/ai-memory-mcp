@@ -392,10 +392,11 @@ pub(super) async fn fanout_and_assemble_create_response(
     if let Some(fed) = app.federation.as_ref() {
         let mut mem_echo = mem.clone();
         mem_echo.id = actual_id.to_string();
-        match crate::federation::broadcast_store_quorum_with_embedding(
+        match crate::federation::broadcast_store_quorum_with_sovereign_context(
             fed,
             &mem_echo,
             shipped.as_ref(),
+            None,
         )
         .await
         {

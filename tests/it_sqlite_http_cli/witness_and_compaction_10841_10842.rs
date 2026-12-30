@@ -156,12 +156,7 @@ async fn witness_push_and_verify_detects_silent_rollback_and_tamper_sqlite_10841
         assert_eq!(parsed["pushed"], false);
         assert_eq!(parsed["anchor"]["prev_anchor_hash"], GENESIS_ANCHOR_HASH);
         assert_eq!(parsed["anchor"]["node_id"], "ws-tier1b");
-        assert!(
-            !parsed["anchor"]["ed25519_sig"]
-                .as_str()
-                .unwrap_or("")
-                .is_empty()
-        );
+        assert_ne!(parsed["anchor"]["ed25519_sig"].as_str().unwrap_or(""), "");
     }
 
     // 2. Real push #1 writes anchor 0 with prev_anchor_hash == GENESIS_ANCHOR_HASH.

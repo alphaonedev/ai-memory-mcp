@@ -154,6 +154,8 @@ pub fn store_memory_payload(
         )?;
     }
 
+    // APPEND-ONLY-SANCTIONED (#1823 G6 / #10765) — attaches typed
+    // `memory_payloads` sidecar + projection columns to an existing row.
     let updated = c.execute(
         "UPDATE memories SET \
              content = ?1, \

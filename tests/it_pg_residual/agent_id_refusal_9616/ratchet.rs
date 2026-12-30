@@ -534,6 +534,12 @@ const ALLOW: &[Allow] = &[
         Exactly(1),
         "message text",
     ),
+    allow(
+        "crates/ai-memory-http/src/v110_surfaces/tests.rs",
+        HeaderName,
+        AnyNonZero,
+        "cfg(test) request header builders for v1.1.0 HTTP surfaces",
+    ),
 ];
 
 /// The explicit source roots the ratchet walks: tracked `.rs` files under
@@ -556,6 +562,10 @@ const LEFT_OUT: &[(&str, &str)] = &[
         "tests",
         "integration tests are HTTP clients of the daemon: they write the header on \
          requests, and no file there is compiled into the served binary",
+    ),
+    (
+        "sdk",
+        "standalone client SDK crates (HTTP clients that send X-Agent-Id); never compiled into the served daemon",
     ),
     (
         "vendor",

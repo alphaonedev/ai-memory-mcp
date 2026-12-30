@@ -204,16 +204,9 @@ async fn update_memory_write(
         // corroboration to `Asserted` on any title/content/valid_until mutation.
         let is_operator =
             crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &ctx.agent_id);
-        // v1.1.0 (#10838) — bind the storage `FOR UPDATE` transaction to the
-        // HTTP-attested operator verdict (`is_admin_caller_trusted`), never raw
-        // `ctx.agent_id`, closing both TOCTOU and non-recall-visible row paths.
+        // #10838 — bind storage FOR UPDATE to is_admin_caller_trusted; fail closed
+        // on None (Quarantined/Contaminated) as worst-case ExternalUntrusted.
         patch.authority_origin_operator_verified = Some(is_operator);
-        // v1.1.0 (#10838) — fail-closed privilege & sticky-taint check bound to
-        // `is_admin_caller_trusted` (never raw `X-Agent-Id` / `ctx.agent_id`),
-        // mirroring the SQLite branch and `POST /api/v1/memories`. When the
-        // scoped lookup returned `None` (absent or non-recall-visible such as
-        // `Quarantined`/`Contaminated`), assume worst-case sticky taint
-        // (`ExternalUntrusted`) so non-operators cannot launder hidden rows.
         if let Some(req_origin) = patch.authority_origin {
             let existing_origin = existing_for_quota
                 .as_ref()

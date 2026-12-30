@@ -156,7 +156,7 @@ const REASON_CLASSES: [&str; 3] = ["non-inference:", "policy-routed:", "tracked 
 /// verdict; its test-only entries (`daemon_runtime.rs` serve test,
 /// `test_support.rs`, `url_display.rs` test) are skipped by the scanner as
 /// `cfg(test)` code, so listing them would be a stale entry.
-const ALLOWLIST: [Allowed; 11] = [
+const ALLOWLIST: [Allowed; 13] = [
     Allowed {
         file: "crates/ai-memory-ml/src/llm/egress_policy.rs",
         func: "inference_client_builder",
@@ -253,6 +253,24 @@ const ALLOWLIST: [Allowed; 11] = [
         count: 1,
         reason: "policy-routed: calibrated [decision] provider client; enforces #1963 admit_inference_target, DNS-pinned resolve_to_addrs, Policy::none(), and no_proxy on restricted postures (#10646 G-07)",
         credential: "prompts and claim content (no bearer token)",
+        redirect: Redirect::Refused,
+        proxy: Proxy::Disabled,
+    },
+    Allowed {
+        file: "src/cli/commands/a2a.rs",
+        func: "http_client",
+        count: 1,
+        reason: "non-inference: v1.1.0 #10813 A2A CLI client (no LLM endpoint); Policy::none() and no_proxy enforced",
+        credential: "x-api-key (from --api-key-file or AI_MEMORY_API_KEY) + A2A JSON-RPC message payloads",
+        redirect: Redirect::Refused,
+        proxy: Proxy::Disabled,
+    },
+    Allowed {
+        file: "src/cli/witness.rs",
+        func: "push_to_https_sink",
+        count: 1,
+        reason: "non-inference: v1.1.0 #10841 SSRF-guarded HTTPS-only remote witness anchor sink; enforces https_only(true), Policy::none(), and no_proxy",
+        credential: "optional bearer token (from 0600 file) + signed audit chain-head anchor metadata",
         redirect: Redirect::Refused,
         proxy: Proxy::Disabled,
     },

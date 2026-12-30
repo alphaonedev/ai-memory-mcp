@@ -43,11 +43,45 @@ pub use schema::{
 ///
 /// # Errors
 /// Insert failure renders the closed storage class (driver detail stays on the operator log).
+/// Typed error returned by signer-/caller-aware checkpoint handlers (`QUAL-6` / `#3688`).
+/// Storage failures are sanitized via `crate::error_text::mcp_foreign_err` prior to wrapping.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckpointToolError(String);
+
+impl CheckpointToolError {
+    /// Convert into the caller-facing MCP error string.
+    #[must_use]
+    pub fn into_wire_message(self) -> String {
+        self.0
+    }
+}
+
+impl std::fmt::Display for CheckpointToolError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CheckpointToolError {}
+
+impl From<String> for CheckpointToolError {
+    fn from(s: String) -> Self {
+        Self(s)
+    }
+}
+
+impl From<&str> for CheckpointToolError {
+    fn from(s: &str) -> Self {
+        Self(s.to_string())
+    }
+}
+
 pub fn handle_checkpoint_create(
     conn: &rusqlite::Connection,
     params: &Value,
 ) -> Result<Value, String> {
     handle_checkpoint_create_with_signer(conn, params, None, None)
+        .map_err(CheckpointToolError::into_wire_message)
 }
 
 /// Signer- and caller-aware MCP handler for `memory_checkpoint_create`
@@ -56,13 +90,13 @@ pub fn handle_checkpoint_create(
 /// and persists a lossless compaction snapshot anchor.
 ///
 /// # Errors
-/// Returns an exact validation or closed storage error string.
+/// Returns an exact validation or closed storage error.
 pub fn handle_checkpoint_create_with_signer(
     conn: &rusqlite::Connection,
     params: &Value,
     keypair: Option<&crate::identity::keypair::AgentKeypair>,
     caller: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<Value, CheckpointToolError> {
     if let Some(raw_snapshot) = params
         .get(param_names::COMPACTION_SNAPSHOT)
         .filter(|v| !v.is_null())
@@ -93,9 +127,9 @@ pub fn handle_checkpoint_create_with_signer(
             &namespace,
             None,
         ) {
-            return Err(format!(
+            return Err(CheckpointToolError(format!(
                 "namespace '{namespace}' names a substrate-reserved checkpoint anchor and cannot be created by a caller"
-            ));
+            )));
         }
         let mut screened_snapshot = raw_snapshot.clone();
         crate::coordination_guard::require_payload_size(
@@ -103,9 +137,9 @@ pub fn handle_checkpoint_create_with_signer(
             &screened_snapshot,
         )?;
         crate::secret_screen::screen_text_field_for_caller(&mut title)
-            .map_err(|r| r.to_string())?;
+            .map_err(|r| CheckpointToolError(r.to_string()))?;
         crate::secret_screen::screen_json_field_for_caller(&mut screened_snapshot)
-            .map_err(|r| r.to_string())?;
+            .map_err(|r| CheckpointToolError(r.to_string()))?;
         let parsed =
             crate::models::compaction_anchor::CompactionSnapshotInput::parse(&screened_snapshot)?;
         let created = crate::checkpoints::compaction::create_compaction_anchor(
@@ -117,7 +151,12 @@ pub fn handle_checkpoint_create_with_signer(
             &parsed,
             keypair,
         )
-        .map_err(|e| crate::error_text::mcp_foreign_err("compaction_anchor_create", e))?;
+        .map_err(|e| {
+            CheckpointToolError(crate::error_text::mcp_foreign_err(
+                "compaction_anchor_create",
+                e,
+            ))
+        })?;
         return Ok(json!({
             (param_names::ID): created.anchor_id,
             "anchor_id": created.anchor_id,
@@ -126,7 +165,8 @@ pub fn handle_checkpoint_create_with_signer(
             (crate::models::field_names::ATTEST_LEVEL): created.attest_level,
             "chain_head_seq": created.chain_head_seq,
             "fingerprinted_memories": created.fingerprinted_memories,
-            (RESP_CHECKPOINT): serde_json::to_value(&created.checkpoint).map_err(|e| e.to_string())?,
+            (RESP_CHECKPOINT): serde_json::to_value(&created.checkpoint)
+                .map_err(|e| CheckpointToolError(e.to_string()))?,
         }));
     }
     let namespace = params
@@ -156,7 +196,7 @@ pub fn handle_checkpoint_create_with_signer(
         .and_then(Value::as_str)
     {
         Some(s) => crate::models::ConditionType::from_str(s)
-            .ok_or_else(|| format!("invalid condition_type: {s}"))?,
+            .ok_or_else(|| CheckpointToolError(format!("invalid condition_type: {s}")))?,
         None => crate::models::ConditionType::default(),
     };
     let mut condition = params
@@ -184,12 +224,13 @@ pub fn handle_checkpoint_create_with_signer(
     )?;
     crate::coordination_guard::require_payload_size(param_names::CONDITION, &condition)?;
     let created_by = crate::coordination_guard::resolve_actor(created_by.as_deref())?;
-    crate::secret_screen::screen_text_field_for_caller(&mut title).map_err(|r| r.to_string())?;
+    crate::secret_screen::screen_text_field_for_caller(&mut title)
+        .map_err(|r| CheckpointToolError(r.to_string()))?;
     crate::secret_screen::screen_json_field_for_caller(&mut condition)
-        .map_err(|r| r.to_string())?;
+        .map_err(|r| CheckpointToolError(r.to_string()))?;
     if !metadata.is_null() {
         crate::secret_screen::screen_json_field_for_caller(&mut metadata)
-            .map_err(|r| r.to_string())?;
+            .map_err(|r| CheckpointToolError(r.to_string()))?;
     }
 
     let cp = crate::models::Checkpoint {
@@ -219,7 +260,8 @@ pub fn handle_checkpoint_create_with_signer(
     // metadata object was supplied. T-exempt precedent-copy; 5-agent review
     // (memory `4d3ea1c5`) deemed #1807 legitimate.
     if !cp.metadata.is_null() {
-        crate::validate::validate_metadata(&cp.metadata).map_err(|e| e.to_string())?;
+        crate::validate::validate_metadata(&cp.metadata)
+            .map_err(|e| CheckpointToolError(e.to_string()))?;
     }
     if !cp.created_by.is_empty() {
         let bytes =
@@ -230,7 +272,12 @@ pub fn handle_checkpoint_create_with_signer(
             &cp.namespace,
             bytes,
         )
-        .map_err(|e| crate::error_text::mcp_foreign_err("check_and_record_storage_only", e))?;
+        .map_err(|e| {
+            CheckpointToolError(crate::error_text::mcp_foreign_err(
+                "check_and_record_storage_only",
+                e,
+            ))
+        })?;
     }
 
     // PR-1 / L5 (#2708-sibling, CWE-284) — close the LOCAL creation path too: a
@@ -248,20 +295,22 @@ pub fn handle_checkpoint_create_with_signer(
         &cp.namespace,
         None,
     ) {
-        return Err(format!(
+        return Err(CheckpointToolError(format!(
             "condition_type '{}' / namespace '{}' names a substrate-reserved checkpoint \
              anchor and cannot be created by a caller",
             cp.condition_type.as_str(),
             cp.namespace
-        ));
+        )));
     }
 
-    crate::checkpoints::insert(conn, &cp)
-        .map_err(|e| crate::error_text::mcp_foreign_err("checkpoint_create", e))?;
+    crate::checkpoints::insert(conn, &cp).map_err(|e| {
+        CheckpointToolError(crate::error_text::mcp_foreign_err("checkpoint_create", e))
+    })?;
 
     Ok(json!({
         (param_names::ID): cp.id,
-        (RESP_CHECKPOINT): serde_json::to_value(&cp).map_err(|e| e.to_string())?,
+        (RESP_CHECKPOINT): serde_json::to_value(&cp)
+            .map_err(|e| CheckpointToolError(e.to_string()))?,
     }))
 }
 

@@ -399,11 +399,15 @@ export function canonicalJcsBytes(value: unknown): Buffer {
 }
 
 function encodeB64UrlNoPad(data: Uint8Array): string {
-  return Buffer.from(data)
+  const b64 = Buffer.from(data)
     .toString("base64")
     .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "");
+    .replace(/\//g, "_");
+  let end = b64.length;
+  while (end > 0 && b64.charCodeAt(end - 1) === 61) {
+    end--;
+  }
+  return b64.slice(0, end);
 }
 
 export function decodeBase64UrlStrict(raw: string, field: string): Buffer {

@@ -9,6 +9,7 @@
 
 use x25519_dalek::{PublicKey, StaticSecret};
 
+use super::keystore::{FileKemKeyStore, KemKeyStore as _};
 use super::*;
 
 fn private_0700_tempdir() -> tempfile::TempDir {

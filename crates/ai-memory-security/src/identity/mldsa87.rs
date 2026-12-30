@@ -682,7 +682,16 @@ mod tests {
             // Symlink private key refused via O_NOFOLLOW.
             fs::remove_file(&priv_path).expect("rm priv");
             let real_target = dir.path().join("target.priv");
-            fs::write(&real_target, b"not-a-key").expect("write target");
+            {
+                use std::io::Write as _;
+                let mut f = fs::File::options()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(&real_target)
+                    .expect("open target");
+                f.write_all(b"not-a-key").expect("write target");
+            }
             fs::set_permissions(&real_target, fs::Permissions::from_mode(0o600))
                 .expect("chmod target");
             std::os::unix::fs::symlink(&real_target, &priv_path).expect("symlink");

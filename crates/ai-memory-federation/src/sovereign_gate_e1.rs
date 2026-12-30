@@ -78,10 +78,7 @@ impl<'a> E1ExportContext<'a> {
 /// Parse the `AI_MEMORY_SOVEREIGN_E1_SHADOW_MODE` env flag value cleanly.
 #[must_use]
 pub fn parse_shadow_mode(raw: Option<&str>) -> bool {
-    raw.is_some_and(|v| {
-        let t = v.trim();
-        t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes")
-    })
+    raw.is_some_and(ai_memory_security::security_profile::is_truthy)
 }
 
 /// Read the active `E1` shadow-mode setting from the process environment.

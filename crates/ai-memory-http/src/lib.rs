@@ -77,7 +77,7 @@
 // Shared L0/L1/L2/L3 constants re-exported under crate::.
 pub(crate) const HEADER_API_KEY: &str = "x-api-key";
 pub(crate) const SCORE_DISPLAY_ROUND_FACTOR: f64 = 1000.0;
-#[cfg(any(test, feature = "sal"))]
+#[cfg(feature = "sal")]
 pub(crate) const META_KEY_FAMILY: &str = "family";
 #[cfg(any(test, feature = "sal"))]
 pub(crate) use ai_memory_core::META_KEY_GOVERNANCE;
@@ -184,7 +184,7 @@ pub(crate) mod a2a {
     pub use ai_memory_a2a::*;
 }
 pub(crate) use ai_memory_engine::background;
-#[cfg(any(test, feature = "sal"))]
+#[cfg(feature = "sal")]
 pub(crate) use ai_memory_engine::boot_cluster;
 pub(crate) use ai_memory_engine::decision;
 pub(crate) use ai_memory_engine::hooks;
@@ -192,14 +192,14 @@ pub(crate) use ai_memory_engine::inbox_wake;
 pub(crate) use ai_memory_engine::portability;
 pub(crate) use ai_memory_engine::reload;
 pub(crate) use ai_memory_engine::subscriptions;
-#[cfg(any(test, feature = "sal"))]
+#[cfg(feature = "sal")]
 pub(crate) use ai_memory_engine::transcripts;
 pub(crate) use ai_memory_engine::write_events;
 pub(crate) mod federation {
     pub use ai_memory_federation::identity_fed as identity;
     pub use ai_memory_federation::*;
 }
-#[cfg(any(test, feature = "sal"))]
+#[cfg(feature = "sal")]
 pub(crate) use ai_memory_engine::param_guard;
 pub(crate) use ai_memory_engine::tool_services as mcp;
 
@@ -636,11 +636,13 @@ pub(crate) mod handlers {
     pub use crate::errors_http as errors;
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) use crate::fed_env_test_lock;
+    #[cfg(any(test, feature = "sal"))]
+    pub use crate::http;
     #[cfg(any(test, feature = "test-support"))]
     pub use crate::links::*;
     #[cfg(feature = "sal")]
     pub use crate::postgres_gate::*;
-    #[cfg(any(test, feature = "sal"))]
+    #[cfg(feature = "sal")]
     pub use crate::subscriptions_http as subscriptions;
     #[cfg(any(test, feature = "sal"))]
     pub use crate::subscriptions_http::*;
@@ -662,6 +664,6 @@ pub(crate) mod handlers {
         power::*, power_consolidation::*, recall::*, route_1111::*, system::*,
     };
     pub use crate::{approvals_http::*, errors_http::*, http::*, parity::*, transport::*};
-    #[cfg(any(test, feature = "sal"))]
-    pub use crate::{federation_receive, http, postgres_gate, power_consolidation};
+    #[cfg(feature = "sal")]
+    pub use crate::{federation_receive, postgres_gate, power_consolidation};
 }

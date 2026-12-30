@@ -1343,21 +1343,21 @@ async fn v110_pg_continuity_core_parity_10835_10837_10838() {
 /// Scoped env helper for `/sync/push` + HTTP authn tests (serialized via `ENV_LOCK`).
 /// Uses literal env var names so `census_rows_10286` sees every name statically.
 struct SyncPushSecEnvGuard {
-    prev_admins: Option<std::ffi::OsString>,
-    prev_unenrolled: Option<std::ffi::OsString>,
-    prev_ns_scope: Option<std::ffi::OsString>,
-    prev_write_sig: Option<std::ffi::OsString>,
-    prev_peer_attest: Option<std::ffi::OsString>,
+    admins: Option<std::ffi::OsString>,
+    unenrolled: Option<std::ffi::OsString>,
+    ns_scope: Option<std::ffi::OsString>,
+    write_sig: Option<std::ffi::OsString>,
+    peer_attest: Option<std::ffi::OsString>,
 }
 
 impl SyncPushSecEnvGuard {
     fn set(admin_id: &str) -> Self {
         let guard = Self {
-            prev_admins: std::env::var_os("AI_MEMORY_ADMIN_AGENT_IDS"),
-            prev_unenrolled: std::env::var_os("AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS"),
-            prev_ns_scope: std::env::var_os("AI_MEMORY_FED_REQUIRE_PUSH_NAMESPACE_SCOPE"),
-            prev_write_sig: std::env::var_os("AI_MEMORY_FED_REQUIRE_WRITE_SIG"),
-            prev_peer_attest: std::env::var_os("AI_MEMORY_FED_PEER_ATTESTATION"),
+            admins: std::env::var_os("AI_MEMORY_ADMIN_AGENT_IDS"),
+            unenrolled: std::env::var_os("AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS"),
+            ns_scope: std::env::var_os("AI_MEMORY_FED_REQUIRE_PUSH_NAMESPACE_SCOPE"),
+            write_sig: std::env::var_os("AI_MEMORY_FED_REQUIRE_WRITE_SIG"),
+            peer_attest: std::env::var_os("AI_MEMORY_FED_PEER_ATTESTATION"),
         };
         // SAFETY: serialized by `ENV_LOCK` across all tests in this binary.
         #[allow(unsafe_code)]
@@ -1380,23 +1380,23 @@ impl Drop for SyncPushSecEnvGuard {
         // SAFETY: serialized by `ENV_LOCK` across all tests in this binary.
         #[allow(unsafe_code)]
         unsafe {
-            match &self.prev_peer_attest {
+            match &self.peer_attest {
                 Some(v) => std::env::set_var("AI_MEMORY_FED_PEER_ATTESTATION", v),
                 None => std::env::remove_var("AI_MEMORY_FED_PEER_ATTESTATION"),
             }
-            match &self.prev_write_sig {
+            match &self.write_sig {
                 Some(v) => std::env::set_var("AI_MEMORY_FED_REQUIRE_WRITE_SIG", v),
                 None => std::env::remove_var("AI_MEMORY_FED_REQUIRE_WRITE_SIG"),
             }
-            match &self.prev_ns_scope {
+            match &self.ns_scope {
                 Some(v) => std::env::set_var("AI_MEMORY_FED_REQUIRE_PUSH_NAMESPACE_SCOPE", v),
                 None => std::env::remove_var("AI_MEMORY_FED_REQUIRE_PUSH_NAMESPACE_SCOPE"),
             }
-            match &self.prev_unenrolled {
+            match &self.unenrolled {
                 Some(v) => std::env::set_var("AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS", v),
                 None => std::env::remove_var("AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS"),
             }
-            match &self.prev_admins {
+            match &self.admins {
                 Some(v) => std::env::set_var("AI_MEMORY_ADMIN_AGENT_IDS", v),
                 None => std::env::remove_var("AI_MEMORY_ADMIN_AGENT_IDS"),
             }

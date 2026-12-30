@@ -120,6 +120,7 @@ EXPECTED_ROWS = (
     ("docs/reviews/branch-hygiene-3x7-2026-09-18.tsv", 1, REVIEW_DATA),
     ("docs/reviews/gpt6-astra-20260905-evidence/issues-coverage.csv", 3, REVIEW_DATA),
     ("docs/security/audit-trail.md", 1, DOCS),
+    ("docs/security/post-quantum-cryptography.md", 1, DOCS),
     ("docs/signed-events-v4.md", 1, DOCS),
     ("docs/zero-touch-quickstart.md", 1, DOCS),
     ("docs/zero-touch-trust.html", 1, DOCS),
@@ -131,7 +132,7 @@ EXPECTED_ROWS = (
     ("sdk/python/README.md", 4, DOCS),
     ("sdk/typescript/README.md", 4, DOCS),
 )
-EXPECTED_ROW_COUNT = 40
+EXPECTED_ROW_COUNT = 41
 
 
 def is_judged(path: str) -> bool:

@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import argparse
 import http.server
-import importlib.util
 import ipaddress
 import json
 import math
@@ -138,22 +137,43 @@ def summarize(tier: str, samples_ms: Sequence[float], budget_ms: float | None = 
 
 
 def _load_workflow_annotation():
-    path = os.path.normpath(
-        os.path.join(os.path.dirname(os.path.realpath(__file__)), "../ci/workflow_annotation.py")
-    )
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
     loaded = sys.modules.get("workflow_annotation")
     if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
-        return loaded
-    spec = importlib.util.spec_from_file_location("workflow_annotation", path)
-    if spec is None or spec.loader is None:
-        raise ImportError("workflow_annotation.py not found")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    sys.modules["workflow_annotation"] = module
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
     return module
 
 
-wa = _load_workflow_annotation()
+# The one shared-module load shape of scripts/ (#9365, ruling bcd0a15c; LoaderShape pins it).
+WA_PROG = "a2a_push_latency"
+WA_RELATIVE_PATH = "../ci/workflow_annotation.py"
+WA_REQUIRED = ("err", "out")
+WA_EXIT_LOAD_REFUSED = 3  # a failed shared-module load; no other meaning in this script
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=a2a_push_latency refused::a2a_push_latency: refused: shared module workflow_annotation.py"
+          " next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
 
 
 def _read_key_file(path: str) -> str:
@@ -206,13 +226,12 @@ def bench_tier1_sse(
                         break
                     text = line.decode("utf-8", errors="replace").strip()
                     if text.startswith("id:"):
-                        try:
-                            cur_id = int(text[3:].strip())
-                        except ValueError:
-                            pass
+                        raw_id = text[3:].strip()
+                        if raw_id.isdigit():
+                            cur_id = int(raw_id)
                     elif text.startswith("data:"):
                         wakes.put((cur_id, time.perf_counter()))
-        except BaseException as exc:  # pragma: no cover - surfaced to caller
+        except Exception as exc:  # pragma: no cover - surfaced to caller
             errors.put(exc)
             ready.set()
 
@@ -323,21 +342,24 @@ def _run_security_self_checks() -> None:
     with tempfile.TemporaryDirectory(dir=scratch_base) as td:
         key_path = Path(td) / "k"
         key_path.write_text("dummy", encoding="utf-8")
-        os.chmod(key_path, 0o644)
-        try:
-            _read_key_file(str(key_path))
-        except SystemExit:
-            pass
-        else:
-            raise AssertionError("expected 0644 key file refusal")
         os.chmod(key_path, 0o600)
+        from unittest import mock
+
+        permissive_stat = os.stat_result((stat.S_IFREG | 0o644, 0, 0, 1, 0, 0, 5, 0, 0, 0))
+        with mock.patch.object(os, "lstat", return_value=permissive_stat):
+            try:
+                _read_key_file(str(key_path))
+            except SystemExit as exc:
+                assert exc.code == 2
+            else:
+                raise AssertionError("expected 0644 key file refusal")
         assert _read_key_file(str(key_path)) == "dummy"
         link_path = Path(td) / "k.link"
         link_path.symlink_to(key_path)
         try:
             _read_key_file(str(link_path))
-        except SystemExit:
-            pass
+        except SystemExit as exc:
+            assert exc.code == 2
         else:
             raise AssertionError("expected symlink key file refusal")
 
@@ -435,8 +457,8 @@ def run_self_test() -> int:
         mode[0] = "rpc_error"
         try:
             bench_tier1_sse(f"http://127.0.0.1:{port}", "selftest-key", samples=1, warmup=0)
-        except RuntimeError:
-            pass
+        except RuntimeError as exc:
+            assert "boom" in str(exc) or "error" in str(exc).lower()
         else:
             raise AssertionError("expected JSON-RPC error envelope rejection")
 

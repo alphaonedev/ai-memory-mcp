@@ -10,7 +10,7 @@ description = "Optional Tier 2 gRPC bindings generated offline from SHA-256-pinn
 
 # Intentionally ZERO build.rs, ZERO protoc-bin-vendored, ZERO a2a-pb,
 # ZERO a2a-server-lf, ZERO a2a-client-lf, ZERO a2a-grpc, ZERO reqwest,
-# ZERO native-tls / openssl. Regenerate offline with scripts/ci/regen-a2a-proto.sh.
+# ZERO native-tls / openssl. Regenerate offline with scripts/ci/regen_a2a_proto.py.
 
 [dependencies]
 prost = "=0.14.6"

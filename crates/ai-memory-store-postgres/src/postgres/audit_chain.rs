@@ -481,6 +481,7 @@ impl PostgresStore {
         };
         use sha2::{Digest, Sha256};
 
+        self.gate_record_stop().await?;
         let suite = target_suite.unwrap_or(SuiteId::Ed25519Sha256);
         let keypair =
             match witness::inspect_witness_custody().map_err(|e| StoreError::IntegrityFailed {

@@ -475,6 +475,31 @@ const DERIVED_OR_INTERNAL_COLUMNS: &[(&str, &str)] = &[
          its own counter, so carrying a peer's value would corrupt the \
          receiver's walk; it never leaves the node except as `next_seq`.",
     ),
+    (
+        "payload_blake3_digest",
+        "v1.1.0 #10765 BLOB/Arrow content-addressed payload digest; storage-level \
+         sidecar column, not a `Memory` struct field.",
+    ),
+    (
+        "payload_encoding",
+        "v1.1.0 #10765 BLOB/Arrow payload encoding discriminant; storage-level \
+         column, not a `Memory` struct field.",
+    ),
+    (
+        "sovereign_class",
+        "v1.1.0 #10765 local sovereign data-classification tag; storage-level \
+         governance column, not a `Memory` struct field.",
+    ),
+    (
+        "verifier_kind",
+        "v1.1.0 #10806 local verifier kind bookkeeping column; not a `Memory` \
+         struct field.",
+    ),
+    (
+        "verifier_model_family",
+        "v1.1.0 #10806 local verifier model-family bookkeeping column; not a \
+         `Memory` struct field.",
+    ),
 ];
 
 /// #2384 STRUCTURAL drift blocker. The catch-up SEND path names its columns

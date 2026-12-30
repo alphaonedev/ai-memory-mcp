@@ -692,7 +692,7 @@ def use_tokens(text):
 
 
 # The legitimate `use` bindings of split encryption modules: the pinned unaliased re-exports.
-REEXPORT_PATH_ROOTS = ("envelope", "keypair", "scope", "seal")
+REEXPORT_PATH_ROOTS = ("envelope", "envelope_v3", "keypair", "mlkem_keypair", "scope", "seal")
 
 
 def use_tree(tokens, pos, prefix, where=RUST_SRC):
@@ -1368,22 +1368,30 @@ def close_call_graph(clean):
 # attributes included), so `#[cfg_attr(test, path = ...)]` or a `#[cfg(not(test))]` on one is a changed header.
 MODULE_SET = (
     ("envelope", 0, ";"),
+    ("envelope_v3", 0, ";"),
     ("escrow", 0, ";"),
     ("keypair", 0, ";"),
+    ("keystore", 0, ";"),
+    ("mlkem_keypair", 0, ";"),
     ("scope", 0, ";"),
     ("seal", 0, ";"),
     ("pqc_prep_tests", 0, ";"),
+    ("pqc_v3_tests", 0, ";"),
     ("tests", 0, "{"),
     ("unit_tests", 1, ";"),
     ("docs_census_8350_tests", 1, ";"),
 )
 MODULE_HEADERS = (
     "modenvelope;",
+    "pubmodenvelope_v3;",
     "pubmodescrow;",
     "modkeypair;",
+    "pubmodkeystore;",
+    "pubmodmlkem_keypair;",
     "pubmodscope;",
     "modseal;",
     "#[cfg(test)]modpqc_prep_tests;",
+    "#[cfg(test)]modpqc_v3_tests;",
     "#[cfg(test)]modtests{",
     "modunit_tests;",
     "moddocs_census_8350_tests;",
@@ -1398,7 +1406,7 @@ LIB_KNOWN_MACROS = {
 LIB_MOD = "pubmodencryption;"
 # The names the census region resolves outside itself are DERIVED from the region text (`derive_external_names`);
 # only their count is pinned, so a region edit that adds or drops one is reviewed against the item names of mod.rs.
-EXTERNAL_NAMES_COUNT = 149 + len(("clippy", "disallowed_methods", "docs_census_8350_tests", "workspace_paths", "workspace_root"))
+EXTERNAL_NAMES_COUNT = 182 + len(("clippy", "disallowed_methods", "docs_census_8350_tests", "workspace_paths", "workspace_root"))
 # The one external name that is legitimately declared outside the region: the const the census reads.
 OUTSIDE_RESOLVED = ("CRYPTO_ERASABLE_ENVELOPE_VERSIONS",)
 # Attribute words that change how a name resolves or where a module's code comes from, in any spelling.
@@ -1421,10 +1429,12 @@ USE_SURFACE = (
     'usestd::sync::atomic::{AtomicBool,Ordering};',
     'pubuseenvelope::{AEAD_KEY_LEN,ENVELOPE_VERSION,Envelope,NONCE_LEN,PUBKEY_LEN,TAG_LEN,decrypt,encrypt,};',
     'pub(crate)useenvelope::{decrypt_bytes,encrypt_bytes};',
+    'pubuseenvelope_v3::{ENVELOPE_V3_LOGICAL_VERSION,ENVELOPE_V3_VERSION,EnvelopeV3,EnvelopeV3Binding,EnvelopeV3Error,SUITE_MLKEM1024_HKDF_SHA384_AES256GCM,V3_KEY_LEN,V3_NONCE_LEN,V3_TAG_LEN,V3_WRAPPED_DEK_LEN,decrypt_v3,encrypt_v3,envelope_v3_error,open_content_v3,open_content_v3_from_disk,open_content_v3_in,reseal_agent_envelope_to_v3_in,reseal_v2_to_v3,seal_content_v3,};',
     'pubusekeypair::{ISSUE_TAG,KeyAbsent,KeyGenerationGap,Keypair,SealRefusedSealedRowsExist,TRACING_TARGET,agent_encryption_key_fingerprint,evict_cached_keypair,get_or_create_keypair,key_absent,key_generation_gap,load_keypair,read_failure_detail,seal_refusal_for_sealed_rows,seal_refused_sealed_rows_exist,};',
     'usekeypair::{X25519_KEY_LEN,fingerprint_public_bytes,key_absent_error,keypair_persist_dir};',
     'usekeypair::{X25519_PRIV_SUFFIX,X25519_PUB_SUFFIX};',
     'pub(crate)usekeypair::{X25519_PRIVATE_WHAT,X25519_PUBLIC_WHAT,get_or_create_keypair_in,load_keypair_in,x25519_key_paths,};',
+    'pubusemlkem_keypair::{MLKEM1024_CT_LEN,MLKEM1024_PRIV_LEN,MLKEM1024_PRIV_SUFFIX,MLKEM1024_PUB_LEN,MLKEM1024_PUB_SUFFIX,MLKEM1024_SS_LEN,MlKemKeypair,MlKemPublicKey,MlKemSecretKey,get_or_create_mlkem_keypair,get_or_create_mlkem_keypair_in,load_mlkem_keypair,load_mlkem_keypair_in,mlkem_key_paths,};',
     'pubusescope::{RecordBinding,SCOPE_ENVELOPE_VERSION};',
     'useseal::RECORD_DEK_LEN;',
     'pubuseseal::{ENV_ENCRYPT_AT_REST,crypto_erasable_envelope_version_codes,encryption_enabled,envelope_is_erased,seal_content_per_record,seal_would_mint,};',
@@ -2213,7 +2223,7 @@ LIVE_DEPENDENCIES = {
 # Exact pinned [dependencies] of crates/ai-memory-security/Cargo.toml (which owns ENCRYPTION_DIR
 # after #10749 Wave 2a / #10830 ARCH-13 removed unused transitive duplicates from root Cargo.toml).
 LIVE_SECURITY_DEPENDENCIES = frozenset("""
-    ai-memory-core ai-memory-test-support anyhow axum axum-server base64 blake3 chacha20poly1305 chrono ciborium dirs ed25519-dalek fs2 gethostname hex hkdf hmac pem prometheus rand_core rcgen reqwest rusqlite rustls same-file schemars serde serde_json serde_yaml_ng sha2 sqlx subtle tempfile time tokio tokio-util toml tower-service tracing tracing-appender tracing-subscriber uuid x25519-dalek x509-parser zeroize
+    ai-memory-core ai-memory-test-support anyhow aws-lc-rs axum axum-server base64 blake3 chacha20poly1305 chrono ciborium dirs ed25519-dalek fs2 gethostname hex hkdf hmac pem prometheus rand_core rcgen reqwest rusqlite rustls same-file schemars serde serde_json serde_yaml_ng sha2 sqlx subtle tempfile time tokio tokio-util toml tower-service tracing tracing-appender tracing-subscriber uuid x25519-dalek x509-parser zeroize
 """.split())
 # The dependencies with a `path` source: the package itself and the internal workspace crates.
 LIVE_PATH_DEPENDENCIES = {
@@ -2265,7 +2275,7 @@ ALLOWED_WORKSPACE_RESOLVER = "3"
 ANY_SOURCE_FIELDS = ("path", "git", "workspace", "registry", "registry-index")
 LIB_KEYS = ("name", "crate-type")
 PACKAGE_EDITION = "2024"
-PINNED_CRATES_COUNT = 8
+PINNED_CRATES_COUNT = 9
 # Cargo config keys that change the compiler, the runner or the environment of the test process (L4).
 CARGO_CONFIG_DENIED = ("env", "runner", "rustc-wrapper", "rustc-workspace-wrapper", "rustc", "rustflags",
                        "linker", "include", "patch", "source")
@@ -3249,6 +3259,40 @@ IMPORT_KINDS = {
     "seal_content": "fn",
     "seal_content_per_record": "fn",
     "seal_would_mint": "fn",
+    # v1.1.0 #10521 Phase 2 — Envelope v3 (0x06), KemKeyStore, ML-KEM-1024 keypairs.
+    "ENVELOPE_V3_LOGICAL_VERSION": "const",
+    "ENVELOPE_V3_VERSION": "const",
+    "EnvelopeV3": "struct",
+    "EnvelopeV3Binding": "struct",
+    "EnvelopeV3Error": "enum",
+    "SUITE_MLKEM1024_HKDF_SHA384_AES256GCM": "const",
+    "V3_KEY_LEN": "const",
+    "V3_NONCE_LEN": "const",
+    "V3_TAG_LEN": "const",
+    "V3_WRAPPED_DEK_LEN": "const",
+    "decrypt_v3": "fn",
+    "encrypt_v3": "fn",
+    "envelope_v3_error": "fn",
+    "open_content_v3": "fn",
+    "open_content_v3_from_disk": "fn",
+    "open_content_v3_in": "fn",
+    "reseal_agent_envelope_to_v3_in": "fn",
+    "reseal_v2_to_v3": "fn",
+    "seal_content_v3": "fn",
+    "MLKEM1024_CT_LEN": "const",
+    "MLKEM1024_PRIV_LEN": "const",
+    "MLKEM1024_PRIV_SUFFIX": "const",
+    "MLKEM1024_PUB_LEN": "const",
+    "MLKEM1024_PUB_SUFFIX": "const",
+    "MLKEM1024_SS_LEN": "const",
+    "MlKemKeypair": "struct",
+    "MlKemPublicKey": "struct",
+    "MlKemSecretKey": "struct",
+    "get_or_create_mlkem_keypair": "fn",
+    "get_or_create_mlkem_keypair_in": "fn",
+    "load_mlkem_keypair": "fn",
+    "load_mlkem_keypair_in": "fn",
+    "mlkem_key_paths": "fn",
 }
 # Attribute heads a top-level item of a use-target file may carry: they do not change what a name means or where a
 # module reads from. Anything else (`path`, `macro_use`, `cfg_attr`, a path-qualified `tokio::test`) fails closed.
@@ -3269,7 +3313,10 @@ TARGET_ALLOWED_PATH_DECLS = {
     ),
 }
 # The only traits and top-level macro invocations below src/encryption: pinned per file, none anywhere else.
-TREE_TRAITS = {"crates/ai-memory-security/src/encryption/scope/store.rs": ("ScopeKeyStore",)}
+TREE_TRAITS = {
+    "crates/ai-memory-security/src/encryption/scope/store.rs": ("ScopeKeyStore",),
+    "crates/ai-memory-security/src/encryption/keystore.rs": ("KemKeyStore",),
+}
 TREE_TOP_MACROS = {"crates/ai-memory-security/src/encryption/scope/tests.rs": ("proptest::proptest",)}
 
 # The item kinds of the Rust Reference (Items chapter), audited r14 (code LOW-1: `trait` was missing from the brace list).
@@ -3864,7 +3911,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
 
     def test_census_constants_were_parsed(self):
         self.assertEqual(self.census.erase_doc, "docs/security/crypto-erase.md")
-        self.assertEqual(self.census.bytes, ["0x03", "0x05"])
+        self.assertEqual(self.census.bytes, ["0x03", "0x05", "0x06"])
         self.assertGreaterEqual(len(self.census.phrases), 4)
         self.assertEqual(self.census.dated, ["docs/reviews/", "docs/audit/"])
         self.assertEqual(self.census.suffixes, (".md", ".html"))
@@ -4227,9 +4274,9 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
 
     def test_decoy_static_array_above_the_const_is_rejected(self):
         """security r6 L2: a disabled `static` copy above the real array must fail loudly."""
-        live = "pub const CRYPTO_ERASABLE_ENVELOPE_VERSIONS: [u8; 2] ="
-        decoy = ("#[cfg(any())]\nstatic CRYPTO_ERASABLE_ENVELOPE_VERSIONS: [u8; 2] = "
-                 "[RECORD_ENVELOPE_VERSION, RECORD_ENVELOPE_VERSION];\n")
+        live = "pub const CRYPTO_ERASABLE_ENVELOPE_VERSIONS: [u8; 3] ="
+        decoy = ("#[cfg(any())]\nstatic CRYPTO_ERASABLE_ENVELOPE_VERSIONS: [u8; 3] = "
+                 "[RECORD_ENVELOPE_VERSION, RECORD_ENVELOPE_VERSION, HYBRID_RECORD_ENVELOPE_VERSION];\n")
         with self.assertRaisesRegex(AssertionError, r"CRYPTO_ERASABLE_ENVELOPE_VERSIONS exactly once"):
             Census(self.mutated(live, decoy + live))
         with self.assertRaisesRegex(AssertionError, r"CRYPTO_ERASABLE_ENVELOPE_VERSIONS exactly once"):
@@ -4248,9 +4295,9 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
 
     def test_a_reordered_array_gives_the_same_bytes(self):
         """code r6 I2 / security r6 I3: the Rust census is order-independent, so is the mirror."""
-        swapped = Census(self.array_mutated("SCOPE_ENVELOPE_VERSION, RECORD_ENVELOPE_VERSION"))
+        swapped = Census(self.array_mutated("HYBRID_RECORD_ENVELOPE_VERSION, SCOPE_ENVELOPE_VERSION, RECORD_ENVELOPE_VERSION"))
         self.assertEqual(swapped.bytes, self.census.bytes)
-        once_more = Census(self.array_mutated("RECORD_ENVELOPE_VERSION, SCOPE_ENVELOPE_VERSION"))
+        once_more = Census(self.array_mutated("RECORD_ENVELOPE_VERSION, HYBRID_RECORD_ENVELOPE_VERSION, SCOPE_ENVELOPE_VERSION"))
         self.assertEqual(once_more.bytes, self.census.bytes)
 
     def test_pinned_table_names_every_pinned_item_and_each_fn_is_declared_once(self):
@@ -4780,24 +4827,29 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
         """security r9 L1 (D1-D5): a decoy literal of a declaration, plain or raw, never feeds a value reader."""
         decoys = ('const DECOY_8346: &str = "%s";\n', 'const DECOY_8346: &str = r#"%s"#;\n')
         base = (read(RUST_SRC), read(SCOPE_SRC))
-        array = ("pub const CRYPTO_ERASABLE_ENVELOPE_VERSIONS: [u8; 2] =\n"
-                 "    [RECORD_ENVELOPE_VERSION, SCOPE_ENVELOPE_VERSION];")
+        array = ("pub const CRYPTO_ERASABLE_ENVELOPE_VERSIONS: [u8; 3] = [\n"
+                 "    RECORD_ENVELOPE_VERSION,\n"
+                 "    SCOPE_ENVELOPE_VERSION,\n"
+                 "    HYBRID_RECORD_ENVELOPE_VERSION,\n"
+                 "];")
         self.assertIn(array, base[0])
         for decoy in decoys:
-            # D1: the real array gains a third byte and a two-element decoy comes first
-            real = array.replace("[u8; 2]", "[u8; 3]").replace("SCOPE_ENVELOPE_VERSION];",
-                                                              "SCOPE_ENVELOPE_VERSION, ERASED_ENVELOPE_VERSION];")
+            # D1: the real array gains a fourth byte and a three-element decoy comes first
+            real = array.replace("[u8; 3]", "[u8; 4]").replace(
+                "    HYBRID_RECORD_ENVELOPE_VERSION,\n];",
+                "    HYBRID_RECORD_ENVELOPE_VERSION,\n    ERASED_ENVELOPE_VERSION,\n];",
+            )
             text = base[0].replace(array, (decoy % array.replace("\n", " ").replace('"', "'")) + real, 1)
             with self.subTest(case="D1", decoy=decoy):
                 self.assertEqual(erasable_bytes(strip_comments(text), strip_comments(base[1])),
-                                 ["0x03", "0x04", "0x05"])
+                                 ["0x03", "0x04", "0x05", "0x06"])
             # D3: RECORD_ENVELOPE_VERSION moves to 0x07 and a scope.rs literal keeps the old declaration
             old = "pub const RECORD_ENVELOPE_VERSION: u8 = 0x03;"
             self.assertIn(old, base[0])
             scope = base[1] + "\n" + (decoy % "const RECORD_ENVELOPE_VERSION: u8 = 0x03;")
             with self.subTest(case="D3", decoy=decoy):
                 self.assertEqual(erasable_bytes(strip_comments(base[0].replace(old, old.replace("0x03", "0x07"), 1)),
-                                                strip_comments(scope)), ["0x05", "0x07"])
+                                                strip_comments(scope)), ["0x05", "0x06", "0x07"])
         for decoy in decoys:
             # D2: five phrases against a decoy of four, D5: one dated record against a decoy of two,
             # D4: another erase doc against a decoy of the old one (the decoy comes first in each)

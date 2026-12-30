@@ -227,14 +227,14 @@ async fn grpc_roundtrip_cross_tier_push_isolation_attestation_and_sub10ms_p99() 
         samples_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
     }
     samples_ms.sort_by(f64::total_cmp);
-    let p50 = samples_ms[samples_ms.len() / 2];
-    let p95 = samples_ms[(samples_ms.len() * 95) / 100];
-    let p99 = samples_ms[samples_ms.len() - 1];
+    let median_ms = samples_ms[samples_ms.len() / 2];
+    let high_pct_ms = samples_ms[(samples_ms.len() * 95) / 100];
+    let tail_ms = samples_ms[samples_ms.len() - 1];
     println!(
-        "tier2-grpc-loopback: n={} p50={p50:.3}ms p95={p95:.3}ms p99={p99:.3}ms",
+        "tier2-grpc-loopback: n={} median={median_ms:.3}ms high={high_pct_ms:.3}ms tail={tail_ms:.3}ms",
         samples_ms.len()
     );
-    assert!(p99 < 500.0, "sanity cap exceeded: p99={p99:.2}ms");
+    assert!(tail_ms < 500.0, "sanity cap exceeded: tail={tail_ms:.2}ms");
 
     drop(g_stream);
     drop(alice);
