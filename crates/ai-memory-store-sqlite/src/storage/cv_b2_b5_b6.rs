@@ -40,6 +40,15 @@ pub const MIGRATION_V112_SQLITE: &str = include_str!(concat!(
     "/migrations/sqlite/0095_v112_cv_b2_b5_b6_storage.sql"
 ));
 
+/// Canonical SQLite `v113` DDL twin (`migrations/sqlite/0096_v113_review_due_at.sql`).
+pub const MIGRATION_V113_SQLITE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/migrations/sqlite/0096_v113_review_due_at.sql"
+));
+
+/// Column name for `#10817` proactive parked-note review timestamp.
+pub const COL_REVIEW_DUE_AT: &str = "review_due_at";
+
 fn existing_columns(conn: &Connection, table: &str) -> Result<HashSet<String>> {
     let mut cols = HashSet::new();
     let mut stmt = conn.prepare("SELECT name FROM pragma_table_info(?1)")?;
@@ -108,6 +117,27 @@ pub(super) fn migrate_v112(conn: &Connection) -> Result<()> {
     }
 
     conn.execute_batch(MIGRATION_V112_SQLITE)?;
+    Ok(())
+}
+
+/// Apply schema migration `v113` on SQLite (`#10817` `memories.review_due_at`
+/// + partial index + lockstep sync triggers + `raw_f32_le` trigger update).
+///
+/// # Errors
+/// Propagates any SQLite pragma, `ALTER TABLE`, backfill, or trigger error.
+pub(super) fn migrate_v113(conn: &Connection) -> Result<()> {
+    let mem_cols = existing_columns(conn, "memories")?;
+    if !mem_cols.contains(COL_REVIEW_DUE_AT) {
+        conn.execute("ALTER TABLE memories ADD COLUMN review_due_at TEXT", [])?;
+    }
+    let arch_cols = existing_columns(conn, "archived_memories")?;
+    if !arch_cols.is_empty() && !arch_cols.contains(COL_REVIEW_DUE_AT) {
+        conn.execute(
+            "ALTER TABLE archived_memories ADD COLUMN review_due_at TEXT",
+            [],
+        )?;
+    }
+    conn.execute_batch(MIGRATION_V113_SQLITE)?;
     Ok(())
 }
 
@@ -268,9 +298,18 @@ pub fn load_memory_payload(
             })?;
             MemoryPayload::BinaryBlob(bytes)
         }
+        other if other.is_tensor_encoding() => {
+            let bytes = sidecar_opt.clone().ok_or_else(|| {
+                anyhow!(
+                    "{}",
+                    ai_memory_sal::sal_v110::missing_sidecar_error(memory_id)
+                )
+            })?;
+            MemoryPayload::from_tensor_bytes(other, bytes)?
+        }
         other => {
             return Err(anyhow!(
-                "sidecar decode not wired for encoding {} in Wave 2",
+                "unsupported sidecar payload encoding: {}",
                 other.as_str()
             ));
         }
@@ -443,6 +482,34 @@ pub fn memory_owner_agent_id(conn: &Connection, memory_id: &str) -> Result<Optio
     )
     .optional()
     .map_err(Into::into)
+}
+
+/// Look up persisted `(sovereign_class, persisted_explicit)` for `memory_id` (`CV-B5`).
+///
+/// `persisted_explicit` is `true` whenever a sidecar payload digest was stored
+/// via `CV-B2` or `sovereign_class` differs from the v112 default (`restricted`).
+/// Missing rows fail closed to `(ClassificationLevel::Restricted, false)`.
+///
+/// # Errors
+/// Propagates SQLite query errors.
+pub fn memory_sovereign_classification(
+    conn: &Connection,
+    memory_id: &str,
+) -> Result<(ClassificationLevel, bool)> {
+    let row: Option<(String, bool)> = conn
+        .query_row(
+            "SELECT sovereign_class, payload_blake3_digest IS NOT NULL \
+             FROM memories WHERE id = ?1",
+            params![memory_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+        )
+        .optional()?;
+    let Some((raw_class, has_digest)) = row else {
+        return Ok((ClassificationLevel::Restricted, false));
+    };
+    let class = ClassificationLevel::from_str_fail_closed(&raw_class);
+    let explicit = has_digest || class != ClassificationLevel::Restricted;
+    Ok((class, explicit))
 }
 
 /// Look up `memories.lifecycle_state` so callers refuse `CV-B2` overwrites on

@@ -216,6 +216,7 @@ fn invalid_source_uri_rejected_by_validator() {
         lifecycle_state: None,
         authority_origin: None,
         falsifiers: None,
+        review_due_at: None,
     };
     let via_update = validate::validate_update(&bad_update);
     assert!(

@@ -392,11 +392,38 @@ pub(super) async fn fanout_and_assemble_create_response(
     if let Some(fed) = app.federation.as_ref() {
         let mut mem_echo = mem.clone();
         mem_echo.id = actual_id.to_string();
+        // v1.1.0 CV-B5 (#10765): load persisted `memories.sovereign_class` and
+        // construct a real `E1ExportContext` whenever sovereign mode is active
+        // or the row carries sovereign classification.
+        let actual_id_for_e1 = actual_id.to_string();
+        let (db_class, persisted_explicit) =
+            match crate::handlers::transport::db_op(app.db.clone(), move |lock| {
+                ai_memory_store_sqlite::storage::cv_b2_b5_b6::memory_sovereign_classification(
+                    &lock.0,
+                    &actual_id_for_e1,
+                )
+            })
+            .await
+            {
+                Ok(Ok(pair)) => pair,
+                _ => (
+                    ai_memory_core::models::sovereign_class::ClassificationLevel::Restricted,
+                    false,
+                ),
+            };
+        let owned_e1 = crate::federation::sovereign_gate_e1::build_e1_export_context_if_applicable(
+            &mem_echo,
+            &fed.sender_agent_id,
+            db_class,
+            persisted_explicit,
+        );
+        let mut peer_buf = Vec::new();
+        let borrowed_e1 = owned_e1.as_ref().map(|o| o.borrow_into(&mut peer_buf));
         match crate::federation::broadcast_store_quorum_with_sovereign_context(
             fed,
             &mem_echo,
             shipped.as_ref(),
-            None,
+            borrowed_e1.as_ref(),
         )
         .await
         {

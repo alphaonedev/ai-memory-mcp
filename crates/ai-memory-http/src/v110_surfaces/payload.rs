@@ -17,10 +17,10 @@ use ai_memory_sal::sal_v110::{
     ERR_INVALID_MEMORY_ID, ERR_INVALID_SOVEREIGN_CLASS, ERR_INVALID_VERIFIER_KIND,
     ERR_MEMORY_NOT_FOUND, ERR_MISSING_BYTES_HEX, ERR_MISSING_JSON, ERR_MISSING_TEXT,
     ERR_PAYLOAD_STORE_REFUSED, ERR_PAYLOAD_TOO_LARGE, ERR_STORAGE_INTEGRITY,
-    ERR_UNSUPPORTED_ENCODING, MAX_V110_PAYLOAD_BYTES, MSG_FORBIDDEN_OWNER, MSG_FROZEN_FORENSIC_ROW,
-    MSG_INVALID_BYTES_HEX, MSG_INVALID_CBOR, MSG_INVALID_ENCODING, MSG_INVALID_MEMORY_ID,
-    MSG_INVALID_SOVEREIGN_CLASS, MSG_INVALID_VERIFIER_KIND, MSG_MEMORY_NOT_FOUND,
-    MSG_MISSING_BYTES_HEX, MSG_PAYLOAD_STORE_REFUSED, MSG_PAYLOAD_TOO_LARGE, MSG_STORAGE_INTEGRITY,
+    MAX_V110_PAYLOAD_BYTES, MSG_FORBIDDEN_OWNER, MSG_FROZEN_FORENSIC_ROW, MSG_INVALID_BYTES_HEX,
+    MSG_INVALID_CBOR, MSG_INVALID_ENCODING, MSG_INVALID_MEMORY_ID, MSG_INVALID_SOVEREIGN_CLASS,
+    MSG_INVALID_VERIFIER_KIND, MSG_MEMORY_NOT_FOUND, MSG_MISSING_BYTES_HEX,
+    MSG_PAYLOAD_STORE_REFUSED, MSG_PAYLOAD_TOO_LARGE, MSG_STORAGE_INTEGRITY,
     check_memory_owner_access, check_payload_byte_cap, decode_hex_capped,
     is_frozen_forensic_lifecycle, validate_structured_cbor,
 };
@@ -126,15 +126,38 @@ fn decode_payload_request(req: &MemoryPayloadPutRequest) -> Result<MemoryPayload
         }
         PayloadEncoding::ArrowIpc
         | PayloadEncoding::FlatbufTensor
+        | PayloadEncoding::RawF32Le
         | PayloadEncoding::RawF16Le
         | PayloadEncoding::RawBf16Le
         | PayloadEncoding::RawF8E4m3
         | PayloadEncoding::RawI8Quant
-        | PayloadEncoding::RawBitPacked => Err((
-            StatusCode::BAD_REQUEST,
-            ERR_UNSUPPORTED_ENCODING,
-            "encoding reserved for a later wave",
-        )),
+        | PayloadEncoding::RawBitPacked => {
+            let h = req.bytes_hex.as_deref().ok_or((
+                StatusCode::BAD_REQUEST,
+                ERR_MISSING_BYTES_HEX,
+                MSG_MISSING_BYTES_HEX,
+            ))?;
+            let bytes = decode_hex_capped(h, MAX_V110_PAYLOAD_BYTES).map_err(|code| {
+                let status = if code == ERR_PAYLOAD_TOO_LARGE {
+                    StatusCode::PAYLOAD_TOO_LARGE
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                let msg = if code == ERR_PAYLOAD_TOO_LARGE {
+                    MSG_PAYLOAD_TOO_LARGE
+                } else {
+                    MSG_INVALID_BYTES_HEX
+                };
+                (status, code, msg)
+            })?;
+            MemoryPayload::from_tensor_bytes(enc, bytes).map_err(|_| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    ERR_INVALID_ENCODING,
+                    "tensor payload bytes failed alignment or framing validation",
+                )
+            })
+        }
     }
 }
 
@@ -380,7 +403,7 @@ pub async fn store_memory_payload_http(
         {
             return err_resp(
                 StatusCode::NOT_IMPLEMENTED,
-                ERR_UNSUPPORTED_ENCODING,
+                ai_memory_sal::sal_v110::ERR_UNSUPPORTED_ENCODING,
                 ai_memory_sal::sal_v110::MSG_PG_FEATURE_DISABLED,
             );
         }
@@ -468,7 +491,7 @@ pub async fn get_memory_payload_http(
         {
             return err_resp(
                 StatusCode::NOT_IMPLEMENTED,
-                ERR_UNSUPPORTED_ENCODING,
+                ai_memory_sal::sal_v110::ERR_UNSUPPORTED_ENCODING,
                 ai_memory_sal::sal_v110::MSG_PG_FEATURE_DISABLED,
             );
         }

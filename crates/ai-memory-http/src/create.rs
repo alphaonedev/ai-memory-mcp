@@ -137,6 +137,53 @@ pub(crate) fn resolve_create_metadata(
             obj.insert("scope".to_string(), serde_json::Value::String(s.clone()));
         }
     }
+    // #10817 — validate top-level `review_due_at` or inline `metadata.review_due_at`
+    // via WriteClock and canonicalize into `metadata.review_due_at`.
+    if let Some(ref raw_due) = body.review_due_at {
+        let canon = crate::models::review_due::validate_review_due_at(raw_due).map_err(|e| {
+            CreateFieldError {
+                status: StatusCode::BAD_REQUEST,
+                code: crate::errors::error_codes::VALIDATION_FAILED,
+                field: crate::models::review_due::META_REVIEW_DUE_AT,
+                message: e.to_string(),
+            }
+        })?;
+        if let Some(obj) = metadata.as_object_mut() {
+            obj.insert(
+                crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
+                serde_json::Value::String(canon),
+            );
+        }
+    } else {
+        match crate::models::review_due::read_review_due_at_strict(&metadata) {
+            Ok(Some(inline_due)) => {
+                let canon =
+                    crate::models::review_due::validate_review_due_at(inline_due).map_err(|e| {
+                        CreateFieldError {
+                            status: StatusCode::BAD_REQUEST,
+                            code: crate::errors::error_codes::VALIDATION_FAILED,
+                            field: crate::models::review_due::META_REVIEW_DUE_AT,
+                            message: e.to_string(),
+                        }
+                    })?;
+                if let Some(obj) = metadata.as_object_mut() {
+                    obj.insert(
+                        crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
+                        serde_json::Value::String(canon),
+                    );
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                return Err(CreateFieldError {
+                    status: StatusCode::BAD_REQUEST,
+                    code: crate::errors::error_codes::VALIDATION_FAILED,
+                    field: crate::models::review_due::META_REVIEW_DUE_AT,
+                    message: e.to_string(),
+                });
+            }
+        }
+    }
     Ok(metadata)
 }
 
@@ -873,6 +920,7 @@ mod tests {
             valid_until: None,
             authority_origin: None,
             falsifiers: Vec::new(),
+            review_due_at: None,
         }
     }
 

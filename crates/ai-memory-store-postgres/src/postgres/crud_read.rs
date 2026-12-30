@@ -504,10 +504,11 @@ impl PostgresStore {
         // so `{"family": 123}` / `null` / `["core"]` / a NESTED
         // `{"a":{"family":"core"}}` all correctly fail to match, identically
         // to `metadata.get(k).and_then(Value::as_str) == Some(v)`.
-        // #1876 — `$9` is the always-present OFFSET bind (below), so the
-        // conditional metadata-equality axis shifts to `$10`/`$11`.
+        // #1876 — `$9` is the always-present OFFSET bind and `$10` is the
+        // always-present `#10817` `review_due_before` bind (below), so the
+        // conditional metadata-equality axis shifts to `$11`/`$12`.
         let metadata_eq_predicate = if filter.metadata_eq.is_some() {
-            "AND metadata @> jsonb_build_object($10::text, $11::text)"
+            "AND metadata @> jsonb_build_object($11::text, $12::text)"
         } else {
             ""
         };
@@ -555,6 +556,10 @@ impl PostgresStore {
                    OR ((valid_from IS NULL OR valid_from <= $8)
                        AND (valid_until IS NULL OR valid_until > $8))
                )
+               AND (
+                   $10::text IS NULL
+                   OR (review_due_at IS NOT NULL AND review_due_at <= $10)
+               )
                {metadata_eq_predicate}
                {lifecycle_vis}
              ORDER BY priority DESC, updated_at DESC, id COLLATE \"C\" ASC
@@ -587,8 +592,13 @@ impl PostgresStore {
                 filter.valid_at.as_deref(),
             ))
             // #1876 — OFFSET ($9), always bound so the placeholder number is
-            // fixed; the conditional metadata-equality binds follow as $10/$11.
-            .bind(offset);
+            // fixed; `#10817` `review_due_before` ($10) always bound; the
+            // conditional metadata-equality binds follow as $11/$12.
+            .bind(offset)
+            .bind(filter.review_due_before.as_deref().map(|raw| {
+                ai_memory_core::models::review_due::validate_review_due_at(raw)
+                    .unwrap_or_else(|_| raw.to_string())
+            }));
         let rows = match metadata_eq_binds {
             Some((k, v)) => rows.bind(k).bind(v),
             None => rows,

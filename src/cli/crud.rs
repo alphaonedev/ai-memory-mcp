@@ -49,6 +49,9 @@ pub struct ListArgs {
     /// Filter by `metadata.agent_id` (exact match)
     #[arg(long)]
     pub agent_id: Option<String>,
+    /// v1.1.0 #10817 — filter live memories with `review_due_at <= RFC3339`.
+    #[arg(long)]
+    pub review_due_before: Option<String>,
 }
 
 #[derive(Args)]
@@ -145,6 +148,13 @@ pub fn cmd_list(
     if let Some(ref v) = args.valid_at {
         validate::validate_valid_at(v)?;
     }
+    let review_due_before_canon = match args.review_due_before.as_deref() {
+        None => None,
+        Some(raw) => Some(
+            crate::models::review_due::validate_review_due_at(raw)
+                .map_err(|e| anyhow::anyhow!("invalid --review-due-before: {e}"))?,
+        ),
+    };
     // #3413 — same #3366 parse-or-refuse for `--since`/`--until` that
     // `search` already applies. Without this, a malformed bound is bound
     // as TEXT (`canonical_valid_time_opt` keeps raw bytes) and SQLite
@@ -169,7 +179,7 @@ pub fn cmd_list(
     let db_path = db_path.as_path();
     let conn = db::open(db_path)?;
     crate::cli::helpers::opportunistic_gc(&conn, app_config.effective_archive_on_gc());
-    let results = db::list(
+    let results = db::list_with_review_due_before(
         &conn,
         args.namespace.as_deref(),
         tier.as_ref(),
@@ -182,6 +192,8 @@ pub fn cmd_list(
         args.agent_id.as_deref(),
         // v1.0.0 #1834 — claim-bitemporal AS-OF.
         args.valid_at.as_deref(),
+        None,
+        review_due_before_canon.as_deref(),
     )?;
     if json_out {
         writeln!(

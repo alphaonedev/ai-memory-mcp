@@ -482,7 +482,11 @@ pub const META_KEY_FAMILY: &str = "family";
 // (`handlers::resolve_memory`), atomic supersede+demote/archive+TTL touch; one new PATH.
 // 2026-12-22 (#10813, v1.1.0 Wave 2) - bumped 117 -> 118: `GET /api/v1/a2a/stream`
 // (`handlers::a2a::a2a_stream_sse`), authenticated SSE push plane; one new PATH.
-pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 118;
+// 2026-12-30 (#10765/#10806, v1.1.0 P0-6) - bumped 118 -> 124 (+6 routes, +5 unique paths):
+// `POST`/`GET /api/v1/memories/{id}/payload`, `POST /api/v1/skills/{id}/outcomes`,
+// `POST /api/v1/skills/{id}/rollback`, `POST /api/v1/sovereign/agreements/verify`,
+// `POST /api/v1/sovereign/erase-receipts/verify`.
+pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 124;
 // 2026-06-22 (#1718 Commit C) — bumped 89 → 90: the coordination
 // action-transition write surface `POST /api/v1/actions/{id}/transition`
 // (`handlers::transition_action`) — local CAS write + W-of-N federation fanout.
@@ -536,7 +540,11 @@ pub const EXPECTED_TEST_ROUTES_COUNT: usize = 3;
 // `/api/v1/leases`, `/api/v1/leases/renew`, `/api/v1/leases/release`, `/api/v1/leases/{action_id}`.
 // 2026-12-22 (#10816 Track B) - bumped 102 -> 103: `/api/v1/memories/resolve`.
 // 2026-12-22 (#10813, v1.1.0 Wave 2) - bumped 103 -> 104: `/api/v1/a2a/stream`.
-pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 104;
+// 2026-12-30 (#10765/#10806, v1.1.0 P0-6) - bumped 104 -> 109 (+5 unique paths):
+// `/api/v1/memories/{id}/payload`, `/api/v1/skills/{id}/outcomes`,
+// `/api/v1/skills/{id}/rollback`, `/api/v1/sovereign/agreements/verify`,
+// `/api/v1/sovereign/erase-receipts/verify`.
+pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 109;
 
 // ---------------------------------------------------------------------------
 // v0.7.0 multi-agent literal-sweep (scanner A, finding F-A3.1) —

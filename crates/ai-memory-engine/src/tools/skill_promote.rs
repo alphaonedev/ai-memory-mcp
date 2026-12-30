@@ -161,8 +161,13 @@ where
     B: FnOnce(&Connection) -> anyhow::Result<()>,
 {
     let args = parse_promote_args(params)?;
-    let inputs =
-        load_verified_promotion_inputs(conn, args.reflection_id, read_caller, read_rechecked)?;
+    let inputs = load_verified_promotion_inputs(
+        conn,
+        args.reflection_id,
+        args.skill_name,
+        read_caller,
+        read_rechecked,
+    )?;
     let artifacts =
         build_verified_skill_artifacts(&inputs.reflection, &inputs.sources, &args, caller)?;
 

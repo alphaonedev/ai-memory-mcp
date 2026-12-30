@@ -39,6 +39,10 @@ pub struct ListRequest {
     /// omitted this got TOON where it expected JSON.
     #[serde(default)]
     pub format: Option<String>,
+
+    #[serde(default)]
+    #[schemars(description = "#10817 Filter notes with review_due_at <= RFC3339.")]
+    pub review_due_before: Option<String>,
 }
 
 /// v0.7.0 #972 D1.4 (#985) — `McpTool` impl for `memory_list`.
@@ -135,13 +139,20 @@ fn handle_list_capped(
     if let Some(v) = valid_at {
         validate::validate_valid_at(v).map_err(|e| e.to_string())?;
     }
+    let review_due_before_canon = match params.get("review_due_before") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            Some(crate::models::review_due::validate_review_due_at(s).map_err(|e| e.to_string())?)
+        }
+        Some(_) => return Err("invalid review_due_before: must be an RFC 3339 string".into()),
+    };
 
     // #3040 — cap the page size at the SMALLER of the historical MCP 200-row
     // ceiling and the operator-resolved `max_page_size`, so MCP never exceeds
     // the OOM guard (and never loosens its own tighter default when the cap is
     // larger than 200).
     let effective_limit = limit.min(200).min(page_cap);
-    let results = db::list(
+    let results = db::list_with_review_due_before(
         conn,
         namespace,
         tier.as_ref(),
@@ -153,6 +164,8 @@ fn handle_list_capped(
         None,
         agent_id,
         valid_at,
+        None,
+        review_due_before_canon.as_deref(),
     )
     .map_err(|e| crate::error_text::mcp_foreign_err("handle_list_capped", e))?;
     // v1.0.0 #3348 — the visibility SSOT, not a caller-conditional filter. See

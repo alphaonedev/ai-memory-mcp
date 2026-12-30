@@ -879,6 +879,26 @@ pub(super) async fn session_start_pg(
                     Err(e) => return store_err_to_response(e),
                 }
             }
+            // v1.1.0 (#10817) — surface parked-note overdue / stalled-blocked
+            // counts on PostgreSQL `session_start_pg` for parity with SQLite.
+            {
+                let mut parked_filter = crate::store::Filter::default();
+                parked_filter.namespace = Some(effective_ns.to_string());
+                parked_filter.limit = 200;
+                if let Ok(ns_rows) = app.store.list(&ctx, &parked_filter).await {
+                    let parked = ai_memory_engine::curator::review_due::summarize_parked_notes(
+                        &ns_rows,
+                        chrono::Utc::now(),
+                        ai_memory_core::models::review_due::DEFAULT_STALLED_BLOCKED_AFTER_SECS,
+                    );
+                    if parked.overdue_count > 0
+                        || parked.stalled_blocked_count > 0
+                        || parked.invalid_due_at > 0
+                    {
+                        v["parked_review"] = json!(parked);
+                    }
+                }
+            }
             (StatusCode::OK, Json(v)).into_response()
         }
         Err(e) => store_err_to_response(e),

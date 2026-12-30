@@ -602,8 +602,11 @@ impl PostgresStore {
         if current_version < 111 {
             self.migrate_v111().await?;
         }
-        if current_version < CURRENT_SCHEMA_VERSION {
+        if current_version < 112 {
             self.migrate_v112().await?;
+        }
+        if current_version < CURRENT_SCHEMA_VERSION {
+            self.migrate_v113().await?;
         }
 
         self.ensure_w2e_schema_upgrades().await?;

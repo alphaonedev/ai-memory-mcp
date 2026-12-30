@@ -876,8 +876,11 @@ static SQL_MERGE_INBOUND_FULL_ROW_UPDATE: std::sync::LazyLock<String> =
 //       columns, CV-B5 `sovereign_clearance_grants` + monotonic trigger,
 //       CV-B6 parity `skills` rollback columns + append-only `skill_outcomes`.
 //       Doc twin: migrations/postgres/0068_v112_cv_b2_b5_b6_storage.sql.
+//       v113 (#10817, #10765): additive memories.review_due_at + index + sync
+//       triggers + raw_f32_le payload_encoding validation.
+//       Doc twin: migrations/postgres/0069_v113_review_due_at.sql.
 //       CURRENT_SCHEMA_VERSION stays pinned in lockstep with sqlite.
-const CURRENT_SCHEMA_VERSION: i32 = 112;
+const CURRENT_SCHEMA_VERSION: i32 = 113;
 
 /// Test-only accessor for [`CURRENT_SCHEMA_VERSION`] used by relocated schema
 /// parity integration tests (`tests/it_pg_pool_parity/postgres_cross_crate_parity_tests.rs`, #10749).

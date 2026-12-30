@@ -86,6 +86,45 @@ async fn update_memory_write(
         )
             .into_response();
     }
+    // #10817 — validate optional `review_due_at` (or inline `metadata.review_due_at`)
+    // via WriteClock before backend dispatch so both PG and SQLite reject invalid timestamps with 400.
+    let validated_review_due_at: Option<Option<String>> = match body.review_due_at.as_deref() {
+        None => None,
+        Some(raw) if raw.trim().is_empty() => Some(None),
+        Some(raw) => match crate::models::review_due::validate_review_due_at(raw) {
+            Ok(canon) => Some(Some(canon)),
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": e.to_string()})),
+                )
+                    .into_response();
+            }
+        },
+    };
+    if validated_review_due_at.is_none()
+        && let Some(ref meta) = body.metadata
+    {
+        match crate::models::review_due::read_review_due_at_strict(meta) {
+            Ok(Some(inline_due)) => {
+                if let Err(e) = crate::models::review_due::validate_review_due_at(inline_due) {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error": e.to_string()})),
+                    )
+                        .into_response();
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": e.to_string()})),
+                )
+                    .into_response();
+            }
+        }
+    }
     // v0.7.0 Provenance Gap 1 (#884) — `If-Match: <version>` opt-in
     // optimistic-concurrency gate. When the header is supplied with
     // a parseable integer, the storage::update_with_expected_version
@@ -199,6 +238,41 @@ async fn update_memory_write(
                 );
             }
         };
+        // #10817 — apply validated `review_due_at` patch onto PG `patch.metadata`
+        // (preserving existing metadata when caller omitted `body.metadata`).
+        if let Some(ref due_action) = validated_review_due_at {
+            let mut target_meta = patch.metadata.take().unwrap_or_else(|| {
+                existing_for_quota
+                    .as_ref()
+                    .map_or_else(|| json!({}), |m| m.metadata.clone())
+            });
+            match due_action {
+                Some(canon) => {
+                    if let Some(obj) = target_meta.as_object_mut() {
+                        obj.insert(
+                            crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
+                            serde_json::Value::String(canon.clone()),
+                        );
+                    }
+                }
+                None => {
+                    if let Some(obj) = target_meta.as_object_mut() {
+                        obj.remove(crate::models::review_due::META_REVIEW_DUE_AT);
+                    }
+                    crate::models::review_due::clear_review_notified(&mut target_meta);
+                }
+            }
+            patch.metadata = Some(target_meta);
+        } else if let Some(ref mut meta) = patch.metadata
+            && let Ok(Some(inline_due)) = crate::models::review_due::read_review_due_at_strict(meta)
+            && let Ok(canon) = crate::models::review_due::validate_review_due_at(inline_due)
+            && let Some(obj) = meta.as_object_mut()
+        {
+            obj.insert(
+                crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
+                serde_json::Value::String(canon),
+            );
+        }
         // #10646 G-03b + #10830 (`STD2-NHI-P0-1`) — enforce non-operator update
         // caps, preserve corroboration on metadata-only patches, and reset
         // corroboration to `Asserted` on any title/content/valid_until mutation.
@@ -571,6 +645,40 @@ async fn update_memory_write(
         );
         crate::identity::preserve_update_provenance_keys(&existing_meta, new_meta)
     });
+    // #10817 — apply validated `review_due_at` patch onto SQLite `preserved_metadata`.
+    if let Some(ref due_action) = validated_review_due_at {
+        let mut target_meta = preserved_metadata.take().unwrap_or_else(|| {
+            existing_for_authz
+                .as_ref()
+                .map_or_else(|| json!({}), |m| m.metadata.clone())
+        });
+        match due_action {
+            Some(canon) => {
+                if let Some(obj) = target_meta.as_object_mut() {
+                    obj.insert(
+                        crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
+                        serde_json::Value::String(canon.clone()),
+                    );
+                }
+            }
+            None => {
+                if let Some(obj) = target_meta.as_object_mut() {
+                    obj.remove(crate::models::review_due::META_REVIEW_DUE_AT);
+                }
+                crate::models::review_due::clear_review_notified(&mut target_meta);
+            }
+        }
+        preserved_metadata = Some(target_meta);
+    } else if let Some(ref mut meta) = preserved_metadata
+        && let Ok(Some(inline_due)) = crate::models::review_due::read_review_due_at_strict(meta)
+        && let Ok(canon) = crate::models::review_due::validate_review_due_at(inline_due)
+        && let Some(obj) = meta.as_object_mut()
+    {
+        obj.insert(
+            crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
+            serde_json::Value::String(canon),
+        );
+    }
     // #10646 G-03b + #10830 (`STD2-NHI-P0-1`) — enforce non-operator update
     // caps, preserve corroboration on metadata-only patches, and reset
     // corroboration to `Asserted` on any title/content/valid_until mutation.

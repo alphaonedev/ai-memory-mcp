@@ -229,6 +229,49 @@ pub(super) fn section_swarm_guard_housekeeping_10840(conn: &rusqlite::Connection
         }
     }
 
+    // 4. #10817 — Parked-note review trigger & stalled-blocked telemetry (read-only).
+    let parked_sql = format!(
+        "SELECT {cols} FROM memories \
+         WHERE review_due_at IS NOT NULL OR lifecycle_state = 'blocked' \
+         LIMIT 1000",
+        cols = crate::models::Memory::READ_COLUMNS
+    );
+    let parked_rows: Vec<crate::models::Memory> = conn
+        .prepare(&parked_sql)
+        .and_then(|mut stmt| {
+            let rows = stmt.query_map([], crate::storage::row_to_memory_scan)?;
+            Ok(rows
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .flatten()
+                .collect())
+        })
+        .unwrap_or_default();
+    let parked = crate::curator::review_due::summarize_parked_notes(
+        &parked_rows,
+        now,
+        crate::models::review_due::DEFAULT_STALLED_BLOCKED_AFTER_SECS,
+    );
+    facts.push((
+        "parked_review_overdue_count".into(),
+        parked.overdue_count.to_string(),
+    ));
+    facts.push((
+        "parked_stalled_blocked_count".into(),
+        parked.stalled_blocked_count.to_string(),
+    ));
+    facts.push((
+        "parked_review_invalid_due_at".into(),
+        parked.invalid_due_at.to_string(),
+    ));
+    if parked.overdue_count > 0 {
+        severity = severity_max(severity, Severity::Warning);
+        notes.push(format!(
+            "{} parked note(s) overdue for review (review_due_at <= now)",
+            parked.overdue_count
+        ));
+    }
+
     let note = if notes.is_empty() {
         None
     } else {

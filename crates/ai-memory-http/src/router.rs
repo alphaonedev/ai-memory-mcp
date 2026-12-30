@@ -173,6 +173,33 @@ pub fn build_router_with_timeout(
             handlers::routes::MEMORIES_ID_CORROBORATE,
             post(handlers::corroborate_memory),
         )
+        // v1.1.0 (#10765, #10806) — CV-B2 typed/tensor payload sidecar,
+        // D7 skill outcome recording, CV-B6 forward-only v3 skill rollback,
+        // and D11/D12 sovereign verification surfaces.
+        .route(
+            handlers::routes::MEMORIES_ID_PAYLOAD,
+            post(handlers::v110_surfaces::store_memory_payload_http),
+        )
+        .route(
+            handlers::routes::MEMORIES_ID_PAYLOAD,
+            get(handlers::v110_surfaces::get_memory_payload_http),
+        )
+        .route(
+            handlers::routes::SKILLS_ID_OUTCOMES,
+            post(handlers::v110_surfaces::record_skill_outcome_http),
+        )
+        .route(
+            handlers::routes::SKILLS_ID_ROLLBACK,
+            post(handlers::v110_surfaces::rollback_skill_v3_http),
+        )
+        .route(
+            handlers::routes::SOVEREIGN_AGREEMENTS_VERIFY,
+            post(handlers::v110_surfaces::verify_d11_agreement_http),
+        )
+        .route(
+            handlers::routes::SOVEREIGN_ERASE_RECEIPTS_VERIFY,
+            post(handlers::v110_surfaces::verify_d12_receipt_http),
+        )
         .route(handlers::routes::CAPTURE_TURN, post(handlers::capture_turn))
         .route(handlers::routes::SEARCH, get(handlers::search_memories))
         .route(handlers::routes::RECALL, get(handlers::recall_memories_get))

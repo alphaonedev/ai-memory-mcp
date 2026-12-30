@@ -355,6 +355,15 @@ pub(super) fn spawn_gc_loop_with_shadow_retention_tracked(
                 // #10009 — fold, gc and the archive retention purge are one
                 // tick function the cells drive directly; same order as before.
                 sqlite_gc_tick(&lock.0, &lock.2, lock.3, archive_max_days);
+                // v1.1.0 (#10817) — zero-LLM parked-note review trigger sweep.
+                if let Err(e) = crate::curator::review_due::execute_review_due_sweep_sqlite(
+                    &lock.0,
+                    &lock.1,
+                    chrono::Utc::now(),
+                    &crate::curator::review_due::ReviewDueSweepConfig::default(),
+                ) {
+                    tracing::warn!("gc: review_due sweep failed: {e}");
+                }
                 // #2064 — under-lock erasure arm survives ONLY for non-file-backed
                 // databases; file-backed DBs run detached below.
                 let erasure_res = if run_erasure_under_lock {

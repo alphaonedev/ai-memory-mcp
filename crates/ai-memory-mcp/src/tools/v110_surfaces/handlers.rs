@@ -22,21 +22,21 @@ use ai_memory_sal::sal_v110::{
     ERR_MISSING_TEXT, ERR_NO_ROLLBACK_TARGET, ERR_NOT_MAJORITY_NEGATIVE, ERR_OUTCOME_RECORD_FAILED,
     ERR_PAYLOAD_STORE_REFUSED, ERR_PAYLOAD_TOO_LARGE, ERR_PROTECTED_CONSTITUTIONAL,
     ERR_ROLLBACK_STORAGE, ERR_SKILL_MISMATCH, ERR_STORAGE_INTEGRITY, ERR_UNENROLLED_PEER,
-    ERR_UNENROLLED_VERIFIER, ERR_UNEXPECTED_ROLLBACK, ERR_UNSUPPORTED_ENCODING,
-    KEY_ATTESTATION_FOLD_HEX, KEY_AUDIT_EVENT_TYPE, KEY_FAMILY_ATTESTED, KEY_INDEPENDENT_COUNT,
-    KEY_NEGATIVE_COUNT, KEY_NET_DELTA_FIXED, KEY_NEW_SKILL_ID, KEY_OUTCOME_ID,
-    KEY_PAYLOAD_DIGEST_HEX, KEY_PENDING_UNRESOLVED, KEY_PRIOR_HEAD_ID, KEY_QUARANTINED_UNTIL,
-    KEY_ROLLBACK_OF, KEY_SCORE_DELTA_FIXED, KEY_SKILL_VERSION, KEY_VERIFIER_MODEL_FAMILY,
-    MAX_KEY_OR_SIG_BYTES, MAX_V110_PAYLOAD_BYTES, MSG_FORBIDDEN_OWNER, MSG_FROZEN_FORENSIC_ROW,
-    MSG_INVALID_BYTES_HEX, MSG_INVALID_CBOR, MSG_INVALID_ENCODING, MSG_INVALID_MAX_CLASS,
-    MSG_INVALID_MEMORY_ID, MSG_INVALID_OUTCOME_INPUT, MSG_INVALID_SIGNATURE, MSG_INVALID_SKILL_ID,
+    ERR_UNENROLLED_VERIFIER, ERR_UNEXPECTED_ROLLBACK, KEY_ATTESTATION_FOLD_HEX,
+    KEY_AUDIT_EVENT_TYPE, KEY_FAMILY_ATTESTED, KEY_INDEPENDENT_COUNT, KEY_NEGATIVE_COUNT,
+    KEY_NET_DELTA_FIXED, KEY_NEW_SKILL_ID, KEY_OUTCOME_ID, KEY_PAYLOAD_DIGEST_HEX,
+    KEY_PENDING_UNRESOLVED, KEY_PRIOR_HEAD_ID, KEY_QUARANTINED_UNTIL, KEY_ROLLBACK_OF,
+    KEY_SCORE_DELTA_FIXED, KEY_SKILL_VERSION, KEY_VERIFIER_MODEL_FAMILY, MAX_KEY_OR_SIG_BYTES,
+    MAX_V110_PAYLOAD_BYTES, MSG_FORBIDDEN_OWNER, MSG_FROZEN_FORENSIC_ROW, MSG_INVALID_BYTES_HEX,
+    MSG_INVALID_CBOR, MSG_INVALID_ENCODING, MSG_INVALID_MAX_CLASS, MSG_INVALID_MEMORY_ID,
+    MSG_INVALID_OUTCOME_INPUT, MSG_INVALID_SIGNATURE, MSG_INVALID_SKILL_ID,
     MSG_INVALID_SKILL_TARGET, MSG_INVALID_SOVEREIGN_CLASS, MSG_INVALID_VERIFIER_KIND,
     MSG_MEMORY_NOT_FOUND, MSG_MISSING_BYTES_HEX, MSG_MISSING_EXPECTED_ROOT, MSG_MISSING_SIGNATURE,
     MSG_OUTCOME_RECORD_FAILED, MSG_PAYLOAD_STORE_REFUSED, MSG_PAYLOAD_TOO_LARGE,
     MSG_PROTECTED_CONSTITUTIONAL, MSG_ROLLBACK_STORAGE, MSG_SKILL_MISMATCH, MSG_STORAGE_INTEGRITY,
-    MSG_UNENROLLED_PEER, MSG_UNENROLLED_VERIFIER, MSG_UNEXPECTED_ROLLBACK,
-    MSG_UNSUPPORTED_ENCODING, RollbackDecision, ServerV110TrustContext, SkillOutcomeSample,
-    SkillRollbackPersistence, check_memory_owner_access, check_payload_byte_cap, decode_hex_capped,
+    MSG_UNENROLLED_PEER, MSG_UNENROLLED_VERIFIER, MSG_UNEXPECTED_ROLLBACK, RollbackDecision,
+    ServerV110TrustContext, SkillOutcomeSample, SkillRollbackPersistence,
+    check_memory_owner_access, check_payload_byte_cap, decode_hex_capped,
     is_frozen_forensic_lifecycle, server_now_epoch_secs, validate_structured_cbor,
     verify_d7_outcome_signature,
 };
@@ -147,12 +147,25 @@ pub fn handle_memory_payload_put(
         },
         PayloadEncoding::ArrowIpc
         | PayloadEncoding::FlatbufTensor
+        | PayloadEncoding::RawF32Le
         | PayloadEncoding::RawF16Le
         | PayloadEncoding::RawBf16Le
         | PayloadEncoding::RawF8E4m3
         | PayloadEncoding::RawI8Quant
         | PayloadEncoding::RawBitPacked => {
-            return closed_err(ERR_UNSUPPORTED_ENCODING, MSG_UNSUPPORTED_ENCODING);
+            let bytes = match decode_capped_payload_hex(params.bytes_hex.as_deref()) {
+                Ok(b) => b,
+                Err(e) => return e,
+            };
+            match MemoryPayload::from_tensor_bytes(enc, bytes) {
+                Ok(p) => p,
+                Err(_) => {
+                    return closed_err(
+                        ERR_INVALID_ENCODING,
+                        "tensor payload bytes failed alignment or framing validation",
+                    );
+                }
+            }
         }
     };
     let Ok(class) = ClassificationLevel::from_str_canonical(&params.sovereign_class) else {

@@ -289,6 +289,53 @@ fn handle_update_inner(
         None
     };
 
+    // #10817 — optional top-level `review_due_at` patch (or inline metadata validation).
+    // Empty string / JSON null clears `review_due_at` and stale notification markers;
+    // non-empty string is WriteClock-validated and canonicalized into `metadata`.
+    if let Some(raw_due_val) = params.get(crate::models::review_due::META_REVIEW_DUE_AT) {
+        let mut target_meta = if let Some(m) = metadata.take() {
+            m
+        } else {
+            db::get(conn, &resolved_id)
+                .map_err(|e| crate::error_text::mcp_foreign_err("get", e))?
+                .map_or_else(|| serde_json::json!({}), |m| m.metadata)
+        };
+        if raw_due_val.is_null() || raw_due_val.as_str().is_some_and(|s| s.trim().is_empty()) {
+            if let Some(obj) = target_meta.as_object_mut() {
+                obj.remove(crate::models::review_due::META_REVIEW_DUE_AT);
+            }
+            crate::models::review_due::clear_review_notified(&mut target_meta);
+        } else {
+            let raw_str = raw_due_val.as_str().ok_or_else(|| {
+                format!(
+                    "invalid {}: must be an RFC 3339 string or empty to clear",
+                    crate::models::review_due::META_REVIEW_DUE_AT
+                )
+            })?;
+            let canon = crate::models::review_due::validate_review_due_at(raw_str)
+                .map_err(|e| e.to_string())?;
+            if let Some(obj) = target_meta.as_object_mut() {
+                obj.insert(
+                    crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
+                    serde_json::Value::String(canon),
+                );
+            }
+        }
+        metadata = Some(target_meta);
+    } else if let Some(ref mut m) = metadata
+        && let Some(inline_due) =
+            crate::models::review_due::read_review_due_at_strict(m).map_err(|e| e.to_string())?
+    {
+        let canon = crate::models::review_due::validate_review_due_at(inline_due)
+            .map_err(|e| e.to_string())?;
+        if let Some(obj) = m.as_object_mut() {
+            obj.insert(
+                crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
+                serde_json::Value::String(canon),
+            );
+        }
+    }
+
     // v0.7.0 H1 (HIGH) — write-gate parity for the mutating `update`
     // verb. Pre-fix, `memory_update` mutated stored rows WITHOUT
     // passing through the K9 permission gate or the K3/Task-1.9

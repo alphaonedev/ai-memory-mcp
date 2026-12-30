@@ -135,6 +135,14 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         ("GET", p) if memory_lineage_path(p) => true,
         // #10646 G-03b — multi-writer corroboration rides `MemoryStore::corroborate_memory`.
         ("POST", p) if memory_corroborate_path(p) => true,
+        // #10765 / #10806 (v1.1.0 P0-6) — CV-B2 typed/tensor payload sidecar,
+        // D7 skill outcome recording, CV-B6 forward-only v3 skill rollback,
+        // and D11/D12 sovereign verification surfaces (all PG-backed).
+        ("POST" | "GET", p) if memory_payload_path(p) => true,
+        ("POST", p) if skills_outcomes_path(p) => true,
+        ("POST", p) if skills_rollback_path(p) => true,
+        ("POST", crate::handlers::routes::SOVEREIGN_AGREEMENTS_VERIFY) => true,
+        ("POST", crate::handlers::routes::SOVEREIGN_ERASE_RECEIPTS_VERIFY) => true,
         ("GET", crate::handlers::routes::SEARCH) => true,
         ("POST", crate::handlers::routes::LINKS) => true,
         ("POST", crate::handlers::routes::MEMORIES_RESOLVE) => true,
@@ -471,6 +479,36 @@ pub(super) fn memory_corroborate_path(p: &str) -> bool {
     rest.ends_with("/corroborate") && rest.split('/').count() == 2
 }
 
+/// `#10765` `CV-B2` — path matcher for `/api/v1/memories/{id}/payload`.
+#[cfg(feature = "sal")]
+pub(super) fn memory_payload_path(p: &str) -> bool {
+    let Some(rest) = p.strip_prefix(MEMORIES_ID_PREFIX) else {
+        return false;
+    };
+    rest.strip_suffix("/payload")
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
+
+/// `#10806` `D7` — path matcher for `/api/v1/skills/{id}/outcomes`.
+#[cfg(feature = "sal")]
+pub(super) fn skills_outcomes_path(p: &str) -> bool {
+    let Some(rest) = p.strip_prefix("/api/v1/skills/") else {
+        return false;
+    };
+    rest.strip_suffix("/outcomes")
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
+
+/// `#10806` `CV-B6` — path matcher for `/api/v1/skills/{id}/rollback`.
+#[cfg(feature = "sal")]
+pub(super) fn skills_rollback_path(p: &str) -> bool {
+    let Some(rest) = p.strip_prefix("/api/v1/skills/") else {
+        return false;
+    };
+    rest.strip_suffix("/rollback")
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
+
 /// v1.0.0 #3474 — the ONE spelling of the agents collection prefix every
 /// `/api/v1/agents/{id}/...` matcher below strips. Four matchers shared the
 /// literal; a fifth would have made a typo in one of them a silent
@@ -747,6 +785,8 @@ pub fn path_is_registered_route(method: &axum::http::Method, path: &str) -> bool
         // path-parameter route, matched in the parameterised table below).
         ("GET", crate::handlers::routes::ADMIN_QUARANTINE) => true,
         ("GET" | "POST", crate::handlers::routes::ADMIN_RECORD_STOP) => true,
+        ("POST", crate::handlers::routes::SOVEREIGN_AGREEMENTS_VERIFY) => true,
+        ("POST", crate::handlers::routes::SOVEREIGN_ERASE_RECEIPTS_VERIFY) => true,
         _ => false,
     };
 
@@ -766,6 +806,11 @@ pub fn path_is_registered_route(method: &axum::http::Method, path: &str) -> bool
         ("GET", p) if memory_lineage_path(p) => true,
         // /api/v1/memories/{id}/corroborate (#10646 G-03b)
         ("POST", p) if memory_corroborate_path(p) => true,
+        // /api/v1/memories/{id}/payload (#10765 CV-B2)
+        ("POST" | "GET", p) if memory_payload_path(p) => true,
+        // /api/v1/skills/{id}/outcomes & /rollback (#10806 D7 / CV-B6)
+        ("POST", p) if skills_outcomes_path(p) => true,
+        ("POST", p) if skills_rollback_path(p) => true,
         // /api/v1/links/{id}
         ("GET", p) if links_id_path(p) => true,
         // /api/v1/namespaces/{ns}/standard (GET/POST/DELETE all registered)

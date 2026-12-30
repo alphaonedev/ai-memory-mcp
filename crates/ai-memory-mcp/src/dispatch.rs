@@ -22,7 +22,7 @@ use crate::toon::WireFormat;
 
 use super::atomise;
 use super::audit_bridge::{audit_emit_for_mcp_dispatch, observe_capture_nag};
-use super::dispatch_wrappers::{ToolDispatchCtx, lookup_dispatch};
+use super::dispatch_wrappers::{DispatchFn, ToolDispatchCtx, lookup_dispatch};
 use super::ingest_multistep;
 use super::jsonrpc;
 use super::protocol::{
@@ -32,6 +32,149 @@ use super::protocol::{
 use super::read_only_tools::mcp_tool_is_read_only;
 use super::registry_wire::tool_definitions_for_profile;
 use super::server_identity;
+use crate::v110_surfaces;
+
+/// v1.1.0 (#10765, #10806) — profile gate for `v110_surfaces` MCP tools,
+/// wired directly through the `#3549` authority + record-stop + panic-isolation
+/// chokepoint without inflating `tools/list` past the 8,450-token ceiling.
+fn v110_surface_profile_allows(profile: &crate::profile::Profile, tool_name: &str) -> bool {
+    match tool_name {
+        "memory_payload_put" | "memory_payload_get" => profile.loads("memory_store"),
+        "skill_record_outcome" | "skill_rollback_v3" => profile.loads("memory_skill_register"),
+        "sovereign_d11_verify" | "sovereign_d12_verify" => profile.loads("memory_capabilities"),
+        _ => false,
+    }
+}
+
+/// Read-only classification for `v110_surfaces` MCP tools so record-stop
+/// gating keeps reads live unless `freeze_reads` is engaged.
+fn v110_surface_is_read_only(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "memory_payload_get" | "sovereign_d11_verify" | "sovereign_d12_verify"
+    )
+}
+
+fn mcp_v110_trust_context(
+    ctx: &ToolDispatchCtx<'_>,
+) -> ai_memory_sal::sal_v110::ServerV110TrustContext {
+    ai_memory_sal::sal_v110::ServerV110TrustContext {
+        is_asi_hard: ai_memory_security::security_profile::is_asi_hard(),
+        is_federated: ctx.federation_forward_url.is_some(),
+        ..ai_memory_sal::sal_v110::ServerV110TrustContext::default()
+    }
+}
+
+fn dispatch_v110_memory_payload_put(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
+    let params: v110_surfaces::MemoryPayloadPutParams =
+        serde_json::from_value(ctx.arguments.clone())
+            .map_err(|e| format!("invalid memory_payload_put arguments: {e}"))?;
+    let caller = ctx.authority.read_caller().or(ctx.mcp_client).unwrap_or("");
+    let val = v110_surfaces::handle_memory_payload_put(ctx.conn, caller, false, &params);
+    if val["ok"].as_bool() == Some(true) {
+        Ok(val)
+    } else {
+        Err(val["error"]
+            .as_str()
+            .unwrap_or("memory_payload_put refused")
+            .to_string())
+    }
+}
+
+fn dispatch_v110_memory_payload_get(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
+    let params: v110_surfaces::MemoryPayloadGetParams =
+        serde_json::from_value(ctx.arguments.clone())
+            .map_err(|e| format!("invalid memory_payload_get arguments: {e}"))?;
+    let caller = ctx.authority.read_caller().or(ctx.mcp_client).unwrap_or("");
+    let val = v110_surfaces::handle_memory_payload_get(ctx.conn, caller, false, &params);
+    if val["ok"].as_bool() == Some(true) {
+        Ok(val)
+    } else {
+        Err(val["error"]
+            .as_str()
+            .unwrap_or("memory_payload_get refused")
+            .to_string())
+    }
+}
+
+fn dispatch_v110_skill_record_outcome(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
+    let params: v110_surfaces::SkillRecordOutcomeParams =
+        serde_json::from_value(ctx.arguments.clone())
+            .map_err(|e| format!("invalid skill_record_outcome arguments: {e}"))?;
+    let trust = mcp_v110_trust_context(ctx);
+    let val = v110_surfaces::handle_skill_record_outcome(ctx.conn, &params, &trust);
+    if val["ok"].as_bool() == Some(true) {
+        Ok(val)
+    } else {
+        Err(val["error"]
+            .as_str()
+            .unwrap_or("skill_record_outcome refused")
+            .to_string())
+    }
+}
+
+fn dispatch_v110_skill_rollback_v3(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
+    let params: v110_surfaces::SkillRollbackV3Params =
+        serde_json::from_value(ctx.arguments.clone())
+            .map_err(|e| format!("invalid skill_rollback_v3 arguments: {e}"))?;
+    let trust = mcp_v110_trust_context(ctx);
+    let val = v110_surfaces::handle_skill_rollback_v3(ctx.conn, &params, &trust);
+    if val["ok"].as_bool() == Some(true) {
+        Ok(val)
+    } else {
+        Err(val["error"]
+            .as_str()
+            .or_else(|| val["code"].as_str())
+            .unwrap_or("skill_rollback_v3 refused")
+            .to_string())
+    }
+}
+
+fn dispatch_v110_sovereign_d11_verify(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
+    let params: v110_surfaces::SovereignD11VerifyParams =
+        serde_json::from_value(ctx.arguments.clone())
+            .map_err(|e| format!("invalid sovereign_d11_verify arguments: {e}"))?;
+    let trust = mcp_v110_trust_context(ctx);
+    let val = v110_surfaces::handle_sovereign_d11_verify(&params, &trust);
+    if val["ok"].as_bool() == Some(true) {
+        Ok(val)
+    } else {
+        Err(val["error"]
+            .as_str()
+            .or_else(|| val["code"].as_str())
+            .unwrap_or("sovereign_d11_verify refused")
+            .to_string())
+    }
+}
+
+fn dispatch_v110_sovereign_d12_verify(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
+    let params: v110_surfaces::SovereignD12VerifyParams =
+        serde_json::from_value(ctx.arguments.clone())
+            .map_err(|e| format!("invalid sovereign_d12_verify arguments: {e}"))?;
+    let trust = mcp_v110_trust_context(ctx);
+    let val = v110_surfaces::handle_sovereign_d12_verify(&params, &trust);
+    if val["ok"].as_bool() == Some(true) {
+        Ok(val)
+    } else {
+        Err(val["reason_tag"]
+            .as_str()
+            .or_else(|| val["error"].as_str())
+            .unwrap_or("sovereign_d12_verify refused")
+            .to_string())
+    }
+}
+
+fn lookup_v110_surface_dispatch(tool_name: &str) -> Option<DispatchFn> {
+    match tool_name {
+        "memory_payload_put" => Some(dispatch_v110_memory_payload_put),
+        "memory_payload_get" => Some(dispatch_v110_memory_payload_get),
+        "skill_record_outcome" => Some(dispatch_v110_skill_record_outcome),
+        "skill_rollback_v3" => Some(dispatch_v110_skill_rollback_v3),
+        "sovereign_d11_verify" => Some(dispatch_v110_sovereign_d11_verify),
+        "sovereign_d12_verify" => Some(dispatch_v110_sovereign_d12_verify),
+        _ => None,
+    }
+}
 
 /// Set after the first `initialize` protocolVersion downgrade diagnostic is
 /// written, so the advisory stderr line is emitted once per process (#6157).
@@ -260,7 +403,7 @@ pub(super) fn handle_request(
             // `profile_hint_in_errors` McpConfig field (default
             // `false`); operators flip it on for single-tenant dev
             // posture where every caller sees the full surface anyway.
-            if !profile.loads(tool_name) {
+            if !profile.loads(tool_name) && !v110_surface_profile_allows(profile, tool_name) {
                 let hint_enabled = mcp_config.is_some_and(|c| c.profile_hint_in_errors);
                 let hint = if hint_enabled {
                     let owning_family = crate::profile::Family::for_tool(tool_name);
@@ -404,7 +547,7 @@ pub(super) fn handle_request(
             // record-stop is engaged; read-only tools stay live under normal
             // record-stop (`freeze_reads == false`) and fail closed when
             // `freeze_reads == true`.
-            if mcp_tool_is_read_only(tool_name) {
+            if mcp_tool_is_read_only(tool_name) || v110_surface_is_read_only(tool_name) {
                 if let Err(e) = crate::storage::record_stop::gate_read_conn(conn) {
                     tracing::warn!(code = e.code(), detail = %e, "record-stop read-freeze gate refused an MCP read tool call");
                     return err_response(
@@ -423,7 +566,9 @@ pub(super) fn handle_request(
                     crate::storage::record_stop::caller_message(&e),
                 );
             }
-            let Some(dispatch) = lookup_dispatch(tool_name) else {
+            let Some(dispatch) =
+                lookup_dispatch(tool_name).or_else(|| lookup_v110_surface_dispatch(tool_name))
+            else {
                 // Ultrareview #349: unknown tool is a JSON-RPC 2.0
                 // "method not found" condition — return -32601, not
                 // an ok_response with `isError: true`. Clients that

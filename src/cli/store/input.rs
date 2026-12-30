@@ -108,6 +108,16 @@ pub(super) fn prepare_store(
             obj.insert("scope".to_string(), serde_json::Value::String(s.clone()));
         }
     }
+    if let Some(ref raw_due) = args.review_due_at {
+        let canon = crate::models::review_due::validate_review_due_at(raw_due)
+            .map_err(|e| anyhow::anyhow!("invalid --review-due-at: {e}"))?;
+        if let Some(obj) = metadata.as_object_mut() {
+            obj.insert(
+                crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
+                serde_json::Value::String(canon),
+            );
+        }
+    }
 
     // v0.7.0 F2.3 (#1427) — Form-4 + Form-6 caller-supplied fields.
     // Validate each before constructing the Memory; clap-side validation

@@ -722,8 +722,8 @@ pub use list_search::hierarchy_in_clause;
 use list_search::{EFFECTIVE_CONFIDENCE_SQL, created_at_instant_window};
 pub use list_search::{HIERARCHY_CACHE_MAX, hierarchy_cache, memories_by_kind};
 pub use list_search::{
-    build_list_query, list, list_by_source_uri, list_filtered, proximity_boost, search,
-    search_with_source_uri,
+    build_list_query, build_list_query_with_review_due, list, list_by_source_uri, list_filtered,
+    list_with_review_due_before, proximity_boost, search, search_with_source_uri,
 };
 pub use namespace_standards::auto_detect_parent;
 pub use namespace_standards::build_namespace_governance_chain;

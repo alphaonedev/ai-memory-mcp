@@ -45,6 +45,9 @@ pub struct UpdateArgs {
     /// Expiry timestamp (RFC3339), or empty string to clear
     #[arg(long)]
     pub expires_at: Option<String>,
+    /// v1.1.0 #10817 — RFC 3339 parked-note review trigger timestamp (empty string clears).
+    #[arg(long)]
+    pub review_due_at: Option<String>,
     /// v0.7.0 F2.4 (#1428) — JSON metadata object. REPLACES the existing
     /// `metadata` blob, but PRESERVES the immutable provenance keys
     /// (`agent_id` / `derived_from` / `consolidated_from_agents`) and the
@@ -188,7 +191,7 @@ pub fn run(
     }
     // v0.7.0 F2.4 (#1428) — validate the new metadata / source_uri /
     // expected_version flags before issuing the update.
-    let metadata_patch: Option<serde_json::Value> = match args.metadata.as_deref() {
+    let mut metadata_patch: Option<serde_json::Value> = match args.metadata.as_deref() {
         None => None,
         Some(s) => {
             let v: serde_json::Value = serde_json::from_str(s)
@@ -212,6 +215,29 @@ pub fn run(
             ))
         }
     };
+    if let Some(ref raw_due) = args.review_due_at {
+        let mut target_meta = if let Some(m) = metadata_patch.take() {
+            m
+        } else {
+            db::get(&conn, &resolved_id)?.map_or_else(|| serde_json::json!({}), |m| m.metadata)
+        };
+        if raw_due.trim().is_empty() {
+            if let Some(obj) = target_meta.as_object_mut() {
+                obj.remove(crate::models::review_due::META_REVIEW_DUE_AT);
+            }
+            crate::models::review_due::clear_review_notified(&mut target_meta);
+        } else {
+            let canon = crate::models::review_due::validate_review_due_at(raw_due)
+                .map_err(|e| anyhow::anyhow!("invalid --review-due-at: {e}"))?;
+            if let Some(obj) = target_meta.as_object_mut() {
+                obj.insert(
+                    crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
+                    serde_json::Value::String(canon),
+                );
+            }
+        }
+        metadata_patch = Some(target_meta);
+    }
     if let Some(ref s) = args.source_uri {
         validate::validate_source_uri(s)
             .map_err(|e| anyhow::anyhow!("invalid --source-uri: {e}"))?;

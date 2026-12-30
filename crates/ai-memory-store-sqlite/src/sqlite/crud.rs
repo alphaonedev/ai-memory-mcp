@@ -694,7 +694,7 @@ impl SqliteStore {
                 .metadata_eq
                 .as_ref()
                 .map(|m| (m.key.as_str(), m.value.as_str()));
-            let rows = db::list_filtered(
+            let rows = db::list_with_review_due_before(
                 conn,
                 filter.namespace.as_deref(),
                 filter.tier.as_ref(),
@@ -722,6 +722,7 @@ impl SqliteStore {
                 // v1.0.0 #1834 — claim-bitemporal AS-OF from the SAL Filter.
                 filter.valid_at.as_deref(),
                 metadata_eq,
+                filter.review_due_before.as_deref(),
             )
             .map_err(box_err)?;
             // #910 SAL-level scope=private gate (see `is_visible_to_caller`

@@ -269,4 +269,8 @@ impl PostgresStore {
     pub(super) async fn migrate_v112(&self) -> StoreResult<()> {
         cv_b2_b5_b6::migrate_v112(&self.pool).await
     }
+
+    pub(super) async fn migrate_v113(&self) -> StoreResult<()> {
+        cv_b2_b5_b6::migrate_v113(&self.pool).await
+    }
 }

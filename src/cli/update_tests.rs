@@ -21,6 +21,7 @@ fn empty_args(id: &str) -> UpdateArgs {
         priority: None,
         confidence: None,
         expires_at: None,
+        review_due_at: None,
         // v0.7.0 F2.4 (#1428) — new CLI flags
         metadata: None,
         source_uri: None,
