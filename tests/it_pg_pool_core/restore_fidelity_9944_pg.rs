@@ -265,6 +265,7 @@ static EXPORT_IMPORT: Classification = Classification {
         ),
         ("federation_push_dlq", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("forget_tombstones", Carry::NotCarried(NOT_EXPORT_CLASS)),
+        ("governance_rules", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("kg_projection_outbox", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("leases", Carry::NotCarried(NOT_EXPORT_CLASS)),
         (

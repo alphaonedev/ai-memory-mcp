@@ -1346,10 +1346,11 @@ async fn restored_state_has_no_side_effect_and_signatures_verify_10021() {
         assert_eq!(&got, expected, "#10021 memories.{col} of m2-10021");
     }
 
-    // Chains and every other table are byte-identical; leases differ only by the clamp.
+    // Chains and every other table are byte-identical; leases differ only by the clamp
+    // (51 public tables minus 1 excluded = 50).
     assert_eq!(
         assert_tables_equal(&src.pool, &tgt.pool, &["leases"]).await,
-        49
+        50
     );
     for t in ["audit_log", "attested_write_ledger", "memory_links"] {
         let q = format!("public.{t}");
