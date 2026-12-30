@@ -27,15 +27,11 @@ What this gate enforces (and nothing more):
      manifest and prints the changed sections. This is tamper-evidence, not authority:
      an agent that edits a rule can also run --update, so the two reviews and the sole
      merger remain the enforcement.
-  7. The pull_request_target workflow .github/workflows/claude-md-rule-compare.yml equals
-     its pinned canonical form. That job runs the BASE guard and BASE manifest over the head
-     (read from git objects, never executed) via scripts/claude-md-rule-compare.py, prints
-     every changed, added or removed rule section with its diff ("RULE TEXT CHANGED", or
-     "COUNT CHANGED" for digit-only edits) and fails a rule change unless a commit in the
-     range carries a `Rule-Change-Approved-By: <who>` trailer. TAMPER-EVIDENCE, not
-     authority: an agent can write the trailer; the two reviews and the sole merger enforce.
-     Bootstrap: it runs only once the workflow is on the base branch, so PR #4508 itself is
-     judged by review.
+  7. The guard workflow .github/workflows/claude-md-guard.yml equals its pinned
+     canonical form (workflow_errors). The legacy pull_request_target workflow
+     claude-md-rule-compare.yml was retired because GitHub blocks pull_request_target
+     on public repositories by default (startup_failure); scripts/claude-md-rule-compare.py
+     remains available for local/manual audit runs.
 It does NOT prove that moved text is unchanged; that needs review. Heading, size and ceiling constants
 are pinned: ceilings only fall, floors only rise, and a change to any of them is
 an explicit decision.
@@ -2236,95 +2232,6 @@ def workflow_errors(path: Path, label: str = WORKFLOW_PATH) -> list:
     return errors
 
 
-COMPARE_WORKFLOW_PATH = ".github/workflows/claude-md-rule-compare.yml"
-COMPARE_CHECKOUT = "uses: actions/checkout@"
-# R3-F3: the pull_request_target workflow runs with the BASE checkout and treats the head as data. It is
-# pinned to this canonical form (comments and blank lines dropped), so a changed trigger, a wider permission,
-# a head checkout, an extra step or a `run:` that is not the comparison script fails the guard.
-COMPARE_WORKFLOW_LINES = (
-    "name: CLAUDE.md rule-change comparison",
-    "on:",
-    "pull_request_target:",
-    'branches: [main, develop, "release/**", "rehearsal/**", "chain/**"]',
-    "types: [opened, synchronize, reopened, edited]",
-    "permissions:",
-    "contents: read",
-    "concurrency:",
-    "group: claude-md-rule-compare-${{ github.event.pull_request.number }}",
-    "cancel-in-progress: ${{ github.event.action != 'edited' }}",
-    "jobs:",
-    "compare:",
-    "name: CLAUDE.md rule-change comparison",
-    "runs-on: ubuntu-latest",
-    "timeout-minutes: 10",
-    "steps:",
-    "- name: Check out the BASE commit only",
-    COMPARE_CHECKOUT,
-    "with:",
-    "ref: ${{ github.event.pull_request.base.sha }}",
-    "fetch-depth: 0",
-    "persist-credentials: false",
-    "- name: Comparison self-test (base code)",
-    "run: python3 -I scripts/claude-md-rule-compare.py --self-test",
-    "- name: Comparison security regressions (base code)",
-    "run: python3 -I -m unittest discover -s scripts/ci/tests -p test_codeql_6163.py",
-    "- name: Compare the head rule sections with the base manifest",
-    'run: python3 -I scripts/claude-md-rule-compare.py --base-root . --event "$GITHUB_EVENT_PATH" '
-    '--scratch "$RUNNER_TEMP/rule-compare" --summary "$GITHUB_STEP_SUMMARY"',
-)
-# Every indentation level remains independently pinned.
-COMPARE_WORKFLOW_INDENTS = (0, 0, 2, 4, 4, 0, 2, 0, 2, 2, 0, 2, 4, 4, 4, 4, 6, 8, 8, 10, 10, 10, 6, 8, 6, 8, 6, 8)
-COMPARE_DANGER = (
-    ("if:", "a condition can skip the comparison"),
-    ("paths:", "a paths filter can skip the comparison"),
-    ("paths-ignore:", "a paths filter can skip the comparison"),
-    ("continue-on-error:", "it can swallow a failure"),
-    ("shell:", "it can swallow a failure"),
-    ("head.ref", "the head branch name must never reach the job"),
-    ("head.repo", "the head repository must never be checked out"),
-    ("head_ref", "the head branch name must never reach the job"),
-    ("/merge", "the merge ref contains head content"),
-    ("secrets.", "no secret may be exposed to a pull_request_target job"),
-)
-
-
-def compare_workflow_errors(path: Path, label: str = COMPARE_WORKFLOW_PATH) -> list:
-    """R3-F3: the pull_request_target comparison workflow must equal its pinned canonical form."""
-    errors = []
-    if regular_size(path, label, errors) is None:
-        return errors
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        return [f"FAIL: cannot read {label} as UTF-8: {exc}"]
-    lines = []
-    indents = []
-    for raw in split_lines(text):
-        stripped = re.sub(r"(^|\s)#.*$", "", raw).rstrip()
-        if stripped.strip():
-            lines.append(stripped.strip())
-            indents.append(len(stripped) - len(stripped.lstrip(" ")))
-    if tuple(indents) != COMPARE_WORKFLOW_INDENTS:
-        errors.append(f"FAIL: {label} indentation differs from the pinned form (COMPARE_WORKFLOW_INDENTS) (#4507 R4)")
-    for token, why in COMPARE_DANGER:
-        if any(token in line for line in lines):
-            errors.append(f"FAIL: {label} contains `{token}`: {why} (#4507 R3-F3)")
-    for line in lines:
-        if line.startswith(("- uses:", "uses:")) and not re.search(r"uses:\s*\S+@[0-9a-f]{40}$", line):
-            errors.append(f"FAIL: {label} action is not pinned to a 40-hex commit sha: {line[:100]} (#4507 R3-F3)")
-    expected = list(COMPARE_WORKFLOW_LINES)
-    if len(lines) != len(expected):
-        errors.append(f"FAIL: {label} has {len(lines)} meaningful lines, the pinned form has {len(expected)} (#4507 R3-F3)")
-    for number, (got, want) in enumerate(zip(lines, expected), 1):
-        if want == COMPARE_CHECKOUT:
-            if got != f"uses: actions/checkout@{CHECKOUT_SHA}":
-                errors.append(f"FAIL: {label} meaningful line {number} must be the pinned checkout action, got {got[:100]} (#4507 R3-F3)")
-        elif got != want:
-            errors.append(f"FAIL: {label} meaningful line {number} differs from the pinned form: {got[:100]} (#4507 R3-F3)")
-            break
-    return errors
-
-
 def scratch_base_error(repo_root: Path):
     """Return a failure message when `<repo_root>/.local-runs` is a symlink (or not a directory), else None.
 
@@ -2488,95 +2395,6 @@ def run_workflow_cases(repo_root: Path, base: Path) -> bool:
     if not any("cannot stat" in line for line in workflow_errors(missing, "absent")):
         print("FAIL: self-test - a missing workflow file was NOT rejected", file=sys.stderr)
         ok = False
-    ok &= run_compare_workflow_cases(repo_root, base)
-    return ok
-
-
-def run_compare_workflow_cases(repo_root: Path, base: Path) -> bool:
-    """R3-F3: the pull_request_target comparison workflow is pinned; each unsafe edit is refused."""
-    ok = True
-    real = repo_root / COMPARE_WORKFLOW_PATH
-    if compare_workflow_errors(real):
-        print(f"FAIL: self-test - the comparison workflow was rejected: {compare_workflow_errors(real)[0]}",
-              file=sys.stderr)
-        return False
-    good = real.read_text(encoding="utf-8")
-    wf = base / "cwf"
-    wf.mkdir()
-
-    def case(label: str, text: str, needle: str) -> bool:
-        target = wf / "w.yml"
-        target.write_text(text, encoding="utf-8")
-        if not any(needle in line for line in compare_workflow_errors(target, label)):
-            print(f"FAIL: self-test - compare workflow case {label!r} was NOT rejected (wanted {needle!r})",
-                  file=sys.stderr)
-            return False
-        return True
-
-    checkout = "        with:\n          ref: ${{ github.event.pull_request.base.sha }}\n"
-    ok &= case("R3-F3 head checked out", good.replace(
-        "ref: ${{ github.event.pull_request.base.sha }}\n          fetch", "ref: ${{ github.event.pull_request.head.sha }}\n          fetch", 1),
-        "differs from the pinned form")
-    ok &= case("R3-F3 head repo checked out", good.replace(
-        checkout, checkout + "          repository: ${{ github.event.pull_request.head.repo.full_name }}\n", 1), "head.repo")
-    ok &= case("R3-F3 merge ref", good.replace('--event "$GITHUB_EVENT_PATH"', '--repo refs/pull/1/merge', 1), "/merge")
-    ok &= case("R3-F3 write permission", good.replace("  contents: read", "  contents: write", 1), "differs from the pinned form")
-    ok &= case("R3-F3 extra permission", good.replace("  contents: read", "  contents: read\n  pull-requests: write", 1),
-               "meaningful lines")
-    ok &= case("R3-F3 job-level if", good.replace("    timeout-minutes: 10", "    timeout-minutes: 10\n    if: false", 1), "`if:`")
-    ok &= case("R3-F3 paths filter", good.replace("    branches:", "    paths: [\"src/**\"]\n    branches:", 1), "`paths:`")
-    ok &= case("R3-F3 branch removed", good.replace(', "rehearsal/**", "chain/**"]', ', "chain/**"]', 1), "differs from the pinned form")
-    ok &= case("R3-F3 unpinned action", good.replace(
-        "@11d5960a326750d5838078e36cf38b85af677262", "@v4", 1), "action is not pinned")  # #5177: exact refusal
-    ok &= case("R3-F3 step removed", good.replace(
-        "      - name: Comparison self-test (base code)\n        run: python3 -I scripts/claude-md-rule-compare.py --self-test\n", "", 1),
-        "meaningful lines")
-    ok &= case("R3-F3 extra step", good + "      - run: python3 CLAUDE.md\n", "meaningful lines")
-    ok &= case("R3-F3 swallowed failure", good.replace(
-        "--self-test\n", "--self-test\n        continue-on-error: true\n", 1), "continue-on-error")
-    ok &= case("R3-F3 secret exposed", good.replace(
-        '        run: python3 -I scripts/claude-md-rule-compare.py --base-root', '        env:\n          TOKEN: ${{ secrets.GITHUB_TOKEN }}\n        run: python3 -I scripts/claude-md-rule-compare.py --base-root', 1), "secrets.")
-    ok &= case("R5 edited type removed (a PR edit would not re-run the comparison)", good.replace(
-        "types: [opened, synchronize, reopened, edited]", "types: [opened, synchronize, reopened]", 1),
-        "differs from the pinned form")
-    ok &= case("R5 types narrowed to synchronize only", good.replace(
-        "types: [opened, synchronize, reopened, edited]", "types: [synchronize]", 1), "differs from the pinned form")
-    ok &= case("R5 types line removed (default types skip edited)", good.replace(
-        "    types: [opened, synchronize, reopened, edited]\n", "", 1), "meaningful lines")
-    ok &= case("R5 compare run without -I (a sibling module could shadow the standard library, #5163)", good.replace(
-        "python3 -I scripts/claude-md-rule-compare.py --base-root", "python3 scripts/claude-md-rule-compare.py --base-root", 1),
-        "differs from the pinned form")
-    ok &= case("R5 compare self-test run without -I (#5163)", good.replace(
-        "python3 -I scripts/claude-md-rule-compare.py --self-test", "python3 scripts/claude-md-rule-compare.py --self-test", 1),
-        "differs from the pinned form")
-    ok &= case("R4 checkout impostor sha", good.replace(
-        "@11d5960a326750d5838078e36cf38b85af677262", "@" + "1" * 40, 1), "pinned checkout action")
-    ok &= case("R4 persist-credentials moved out of with:", good.replace(
-        "          persist-credentials: false", "        persist-credentials: false", 1), "indentation")
-    ok &= case("R5 checkout re-pointed to another action pinned by sha", good.replace(
-        "actions/checkout@", "someone-else/checkout@", 1), "pinned checkout action")
-    ok &= case("R5 a step indented one level deeper", good.replace(
-        "      - name: Comparison self-test (base code)", "        - name: Comparison self-test (base code)", 1),
-        "indentation")
-    ok &= case("R5 ref moved out of with:", good.replace(
-        "          ref: ${{ github.event.pull_request.base.sha }}", "        ref: ${{ github.event.pull_request.base.sha }}", 1),
-        "indentation")
-    ok &= case("R5 tab-indented line", good.replace(
-        "    runs-on: ubuntu-latest", "\truns-on: ubuntu-latest", 1), "indentation")
-    ok &= case("R3-F3 pull_request trigger instead", good.replace("  pull_request_target:\n", "  pull_request:\n", 1),
-               "differs from the pinned form")
-    (wf / "bad.yml").write_bytes(good.encode("utf-8") + b"# \xff\n")
-    if not any("cannot read" in line for line in compare_workflow_errors(wf / "bad.yml", "bad")):
-        print("FAIL: self-test - a comparison workflow that is not UTF-8 was NOT rejected", file=sys.stderr)
-        ok = False
-    (wf / "empty.yml").write_text("", encoding="utf-8")
-    if not compare_workflow_errors(wf / "empty.yml", "empty"):
-        print("FAIL: self-test - an empty comparison workflow file was NOT rejected", file=sys.stderr)
-        ok = False
-    missing = wf / "absent.yml"
-    if not any("cannot stat" in line for line in compare_workflow_errors(missing, "absent")):
-        print("FAIL: self-test - a missing comparison workflow was NOT rejected", file=sys.stderr)
-        ok = False
     return ok
 
 
@@ -2646,7 +2464,7 @@ def run_main_wiring_case(repo_root: Path, base: Path) -> bool:
     root = base / "wiring"
     root.mkdir()
     build_fixture(root)
-    for rel in (WORKFLOW_PATH, COMPARE_WORKFLOW_PATH):
+    for rel in (WORKFLOW_PATH,):
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(repo_root / rel, root / rel)
     update_manifest_quiet(root)
@@ -2658,7 +2476,6 @@ def run_main_wiring_case(repo_root: Path, base: Path) -> bool:
     edits = (
         (WORKFLOW_PATH, '  push:\n    branches: [main, develop, "release/**"]',
          "  push:\n    branches: [main]", "push"),
-        (COMPARE_WORKFLOW_PATH, "    timeout-minutes: 10", "    timeout-minutes: 10\n    if: false", "`if:`"),
     )
     for rel, old, new, needle in edits:
         target = root / rel
@@ -2669,7 +2486,7 @@ def run_main_wiring_case(repo_root: Path, base: Path) -> bool:
             ok = False
         target.write_text(good, encoding="utf-8")
     live = base / "wiring-main"
-    for rel in ("CLAUDE.md", MANIFEST_PATH, WORKFLOW_PATH, COMPARE_WORKFLOW_PATH, *REFERENCE_PATHS):
+    for rel in ("CLAUDE.md", MANIFEST_PATH, WORKFLOW_PATH, *REFERENCE_PATHS):
         (live / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(repo_root / rel, live / rel)
     runs = ((WORKFLOW_PATH, "", "", 0, "PASS: CLAUDE.md is a regular file"),)
@@ -2694,10 +2511,9 @@ def run_main_wiring_case(repo_root: Path, base: Path) -> bool:
 
 
 def all_errors(root: Path, index_pins=None) -> list:
-    """Every refusal main() reports: the tree checks plus both workflow pins."""
+    """Every refusal main() reports: the tree checks plus the guard workflow pin."""
     errors = check(root, index_pins)
     errors += workflow_errors(root / WORKFLOW_PATH)
-    errors += compare_workflow_errors(root / COMPARE_WORKFLOW_PATH)
     return errors
 
 

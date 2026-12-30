@@ -70,8 +70,8 @@ WF = ROOT / ".github" / "workflows"
 NO_EDITED = ("ci.yml", "coverage.yml")
 # The first inline `types: [...]` list under the `pull_request:` trigger (group 2 = its members).
 PR_TYPES_LIST = re.compile(r"(^  pull_request:\n(?:    [^\n]*\n)*?    types: \[)([^\]\n]*)\]", re.M)
-EDITED_ALLOW = {"claude-md-rule-compare.yml"}
-TARGET_ALLOW = {"claude-md-rule-compare.yml"}
+EDITED_ALLOW: set[str] = set()
+TARGET_ALLOW: set[str] = set()
 ACCEPTED_GUARDS = (
     "github.event_name == 'pull_request'",
     "github.event.action != 'edited'",
@@ -723,19 +723,20 @@ class BodyOnlyEditNeverCancels8332(unittest.TestCase):
             self.assertTrue(types, f"{name}: pull_request.types not found")
             self.assertNotIn("edited", types, name)
 
-    def test_only_one_pull_request_target_workflow(self):
+    def test_no_pull_request_target_workflow(self):
         texts = _all()
         self.assertEqual(target_extras(texts), [])
-        self.assertTrue(has_trigger(texts["claude-md-rule-compare.yml"], "pull_request_target"))
+        self.assertFalse((WF / "claude-md-rule-compare.yml").exists())
+        for name, text in texts.items():
+            self.assertFalse(has_trigger(text, "pull_request_target"), name)
 
     def test_retarget_workflow_is_gone(self):
         self.assertFalse((WF / "pr-retarget.yml").exists())
         self.assertTrue((ROOT / "scripts" / "ci" / "pr_retarget_check.py").is_file())
 
-    def test_rule_compare_keeps_edited_with_guard(self):
-        text = (WF / "claude-md-rule-compare.yml").read_text(encoding="utf-8")
-        self.assertIn("edited", pr_types(text))
-        self.assertEqual(cancel_violations("claude-md-rule-compare.yml", text), [])
+    def test_no_workflow_lists_edited_in_repo(self):
+        for name, text in _all().items():
+            self.assertNotIn("edited", pr_types(text), name)
 
     # ---- mutation self-tests: each shape must be caught ----
     def test_mutation_job_level_key_true(self):

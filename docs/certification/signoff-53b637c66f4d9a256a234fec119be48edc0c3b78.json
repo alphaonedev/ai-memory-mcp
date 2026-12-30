@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "release_sha": "53b637c66f4d9a256a234fec119be48edc0c3b78",
+  "signer_principal": "ai-nhi:alphaonedev",
+  "signed_at": "2026-12-29T05:10:00Z",
+  "standards": {
+    "std1_no_data_destruction": {
+      "status": "PASS",
+      "tests": [
+        "tests/backup_never_migrates_4207.rs",
+        "tests/it_pg_pool_core/pg_row_attest_cov_10857.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/52330108212"
+    },
+    "std2_self_protection": {
+      "status": "PASS",
+      "tests": [
+        "tests/cross_build_db_compat_8677.rs",
+        "tests/postgres_schema_downgrade_guard_2445.rs",
+        "tests/p5_w2a_security_hardened_10830.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/52330119535"
+    },
+    "std3_signed_writes": {
+      "status": "PASS",
+      "tests": [
+        "tests/version_vector_parity_9949.rs",
+        "tests/p5_w2a_pg_live_10830.rs",
+        "tests/it_pg_pool_core/pg_row_attest_cov_10857.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/52330108284"
+    },
+    "std4_proven_restore": {
+      "status": "PASS",
+      "tests": [
+        "tests/restore_fidelity_9944.rs",
+        "tests/restore_fidelity_9944_pg.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/52330119416"
+    },
+    "std5_hardened_mode": {
+      "status": "PASS",
+      "tests": [
+        "tests/doctor_posture_exit_code_3003.rs",
+        "tests/posture_pg_data_tier_9921.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/52330119480",
+      "doctor_output": "enterprise-federation: 25/25 PASS (0 FAIL) on all 9/9 peers across 3 continents (nyc1/ams3/sgp1) after 24.07h live DO soak (0 restarts, flat 193-195 MiB RSS; Stage A 68/68, Stage B 16/16, Stage C 7,912/7,912 Atlas, Phase 3 11/11 1,000-NHI ramp + Zero-Touch CA rotation) + f2 Linux x86_64 & f1 macOS arm64 bare-metal dogfood; 43/43 qualify-sha.py GREEN; Per-Module Coverage 180/180 (>=90.00%, run 52330108212); Certified PG19+AGE1.7+pgvector1.0 (52330119535); Postgres ignored (52330119416); Release-shaped PG TLS proof (52330119480); Batman Mode (52357986968); CodeQL (52337790892); AI NHI Existence-Bet: CERTIFIED YES (100%)"
+    }
+  }
+}

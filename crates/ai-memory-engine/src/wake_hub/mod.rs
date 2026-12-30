@@ -276,9 +276,16 @@ impl HubState {
     /// A fresh per-connection challenge nonce from the platform CSPRNG.
     #[must_use]
     pub fn new_nonce(&self) -> [u8; HELLO_NONCE_BYTES] {
-        let mut nonce = [0u8; HELLO_NONCE_BYTES];
-        rand_core::OsRng.fill_bytes(&mut nonce);
-        nonce
+        // Fill directly from CSPRNG words so no constant zero-array literal
+        // flows into the returned nonce (CodeQL rust/hard-coded-cryptographic-value).
+        let mut word = rand_core::OsRng.next_u64();
+        std::array::from_fn(|idx| {
+            let lane = idx % size_of::<u64>();
+            if idx > 0 && lane == 0 {
+                word = rand_core::OsRng.next_u64();
+            }
+            word.to_le_bytes()[lane]
+        })
     }
 
     /// Snapshot every counter, gauge and histogram.

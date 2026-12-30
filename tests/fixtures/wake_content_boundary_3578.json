@@ -81,7 +81,7 @@
     "path": "crates/ai-memory-engine/src/wake_hub/mod.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
-    "sha256": "b2b4c03d5e2fac95e6416e844b2cee48796b8c51f227c5bf2e3573ba80d05da1"
+    "sha256": "5c744f3e6b7b6390b736c8b053b0eafd9acc6bf6575e73f18feb8a4ef5a1aa19"
   },
   {
     "path": "crates/ai-memory-engine/src/wake_hub/pending.rs",
@@ -141,7 +141,7 @@
     "path": "crates/ai-memory-engine/src/wake_client/session.rs",
     "role": "Client bundle/session/signal boundary; decode hints and request a read, never write memory.",
     "mode": "rust-production-tokens",
-    "sha256": "afd92a09e0bc494fa728b53abeb28cbc494c50baa9c96216e2b39a1eaa5b15dd"
+    "sha256": "5b900f97b991a64a3c5edba4f7031de9ed990717b38633f35d2a490214162a3a"
   },
   {
     "path": "crates/ai-memory-engine/src/wake_client/session/session_tests.rs",
@@ -177,7 +177,7 @@
     "path": "crates/ai-memory-engine/src/wake_sink/uds.rs",
     "role": "Daemon producer boundary; enrolled producer credential and metadata-only bus-to-hub delivery.",
     "mode": "rust-production-tokens",
-    "sha256": "a59b718c88591b2ac619e1d84c760d5cf858e85b1674cb55e80dae5ca4aeacb3"
+    "sha256": "aab56d0dff32a1b778dd1be22c6a0a7fcacf6df6aff6dc185b65135841b118f6"
   },
   {
     "path": "src/cli/wake_listen.rs",

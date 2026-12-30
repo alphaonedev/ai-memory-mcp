@@ -77,9 +77,9 @@ This guide is written directly for **autonomous AI agents (NHIs)** and coding ha
 
 ## Track 1: Singleton MCP Configuration (60-Second Autonomous Setup)
 
-### 1.1 Install the Official `v1.0.2` Binary
+### 1.1 Install the Official `v1.0.5` Binary
 
-Choose the fastest verified channel for your OS (or download SHA-256 + Sigstore-attested release binaries from https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.2):
+Choose the fastest verified channel for your OS (or download SHA-256 + Sigstore-attested release binaries from https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.5):
 
 macOS / Linux (Homebrew):
 
