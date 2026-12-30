@@ -217,6 +217,9 @@ pub fn verify_skill_outcome_v1(
     r: &SkillOutcomeV1<'_>,
     signature: &[u8],
 ) -> Result<(), SkillOutcomeError> {
+    // Fail closed if caller passes a post-quantum or hybrid enrolled suite
+    // to this Ed25519-only verifier (prevents silent suite downgrade).
+    verify_suite_binding(SuiteId::Ed25519Sha256, enrolled.tag())?;
     verify_suite_binding(enrolled, r.suite_tag)?;
     let sig_arr: [u8; ed25519_dalek::SIGNATURE_LENGTH] = signature
         .try_into()
@@ -352,5 +355,26 @@ mod tests {
             decode_skill_outcome_v1(&big_vk),
             Err(EnvelopeDecodeError::UnknownVerifierKind(300))
         );
+    }
+
+    #[test]
+    fn ed25519_verifier_fails_closed_for_pqc_and_hybrid_enrolled_suites() {
+        let sk = SigningKey::from_bytes(&[0x33; 32]);
+        let vk = sk.verifying_key();
+        for pqc_suite in [SuiteId::MlDsa87, SuiteId::HybridEd25519MlDsa87] {
+            let rec = SkillOutcomeV1 {
+                suite_tag: pqc_suite.tag(),
+                ..sample()
+            };
+            let ed_sig = sign_skill_outcome_v1(&sk, &rec);
+            assert_eq!(
+                verify_skill_outcome_v1(&vk, pqc_suite, &rec, &ed_sig),
+                Err(SkillOutcomeError::Suite(SuiteError::TagMismatch {
+                    enrolled: SuiteId::Ed25519Sha256.tag(),
+                    wire: pqc_suite.tag(),
+                })),
+                "D7 Ed25519 helper must refuse enrolled suite {pqc_suite:?} even with valid Ed25519 sig"
+            );
+        }
     }
 }

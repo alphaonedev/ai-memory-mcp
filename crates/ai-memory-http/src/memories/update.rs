@@ -203,6 +203,29 @@ async fn update_memory_write(
         // corroboration to `Asserted` on any title/content/valid_until mutation.
         let is_operator =
             crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &ctx.agent_id);
+        // v1.1.0 (#10838) — fail-closed privilege & sticky-taint check bound to
+        // `is_admin_caller_trusted` (never raw `X-Agent-Id` / `ctx.agent_id`),
+        // mirroring the SQLite branch and `POST /api/v1/memories`.
+        if let Some(req_origin) = patch.authority_origin {
+            let origin_check = match existing_for_quota.as_ref() {
+                Some(existing) => crate::models::validate_authority_origin_update(
+                    existing.authority_origin,
+                    req_origin,
+                    is_operator,
+                ),
+                None => crate::models::validate_authority_origin_write(req_origin, is_operator),
+            };
+            if let Err(reason) = origin_check {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "code": crate::errors::error_codes::GOVERNANCE_REFUSED,
+                        "error": reason,
+                    })),
+                )
+                    .into_response();
+            }
+        }
         let (substantive_change, eff_sha, next_ver) = match existing_for_quota.as_ref() {
             Some(existing) => {
                 let eff_title = patch.title.as_deref().unwrap_or(existing.title.as_str());

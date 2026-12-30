@@ -185,6 +185,9 @@ pub fn verify_quorum_attest_v1(
     r: &QuorumAttestV1<'_>,
     signature: &[u8],
 ) -> Result<(), QuorumAttestError> {
+    // Fail closed if caller passes a post-quantum or hybrid enrolled suite
+    // to this Ed25519-only verifier (prevents silent suite downgrade).
+    verify_suite_binding(SuiteId::Ed25519Sha256, enrolled.tag())?;
     verify_suite_binding(enrolled, r.suite_tag)?;
     let sig_arr: [u8; ed25519_dalek::SIGNATURE_LENGTH] = signature
         .try_into()
@@ -284,5 +287,21 @@ mod tests {
             verify_quorum_attest_v1(&vk, SuiteId::Ed25519Sha256, &tampered, &sig),
             Err(QuorumAttestError::SignatureInvalid)
         );
+
+        for pqc_suite in [SuiteId::MlDsa87, SuiteId::HybridEd25519MlDsa87] {
+            let pqc_rec = QuorumAttestV1 {
+                suite_tag: pqc_suite.tag(),
+                ..rec.clone()
+            };
+            let ed_sig = sign_quorum_attest_v1(&sk, &pqc_rec);
+            assert_eq!(
+                verify_quorum_attest_v1(&vk, pqc_suite, &pqc_rec, &ed_sig),
+                Err(QuorumAttestError::Suite(SuiteError::TagMismatch {
+                    enrolled: SuiteId::Ed25519Sha256.tag(),
+                    wire: pqc_suite.tag(),
+                })),
+                "D10 Ed25519 helper must refuse enrolled suite {pqc_suite:?} even with valid Ed25519 sig"
+            );
+        }
     }
 }

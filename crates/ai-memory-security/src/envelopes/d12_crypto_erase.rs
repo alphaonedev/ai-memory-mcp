@@ -362,4 +362,87 @@ mod tests {
             Err(CryptoEraseReceiptError::SignatureInvalid)
         );
     }
+
+    #[test]
+    fn verifies_mldsa87_and_hybrid_erase_receipts_and_rejects_tamper() {
+        use crate::identity::mldsa87::{MlDsa87Keypair, hybrid_sign};
+
+        // 1. Pure FIPS 204 ML-DSA-87 receipt.
+        let pq = MlDsa87Keypair::from_seed("peer-pq-erase", &[0x71; 32]).expect("pq");
+        let rec_pq = CryptoEraseReceiptV1 {
+            suite_tag: SuiteId::MlDsa87.tag(),
+            ..sample()
+        };
+        let pre_pq = canonical_cbor_crypto_erase_receipt_v1(&rec_pq);
+        let sig_pq = pq.sign(&pre_pq).expect("sign pq");
+        verify_crypto_erase_receipt_v1(
+            SuiteId::MlDsa87,
+            pq.public_bytes(),
+            &rec_pq,
+            &ROOT,
+            &sig_pq,
+        )
+        .expect("valid ML-DSA-87 crypto-erase receipt must verify");
+
+        let mut bad_sig_pq = sig_pq.clone();
+        bad_sig_pq[0] ^= 0xff;
+        assert_eq!(
+            verify_crypto_erase_receipt_v1(
+                SuiteId::MlDsa87,
+                pq.public_bytes(),
+                &rec_pq,
+                &ROOT,
+                &bad_sig_pq,
+            ),
+            Err(CryptoEraseReceiptError::SignatureInvalid)
+        );
+
+        // 2. Hybrid Ed25519 + ML-DSA-87 receipt.
+        let ed = SigningKey::from_bytes(&[0x72; 32]);
+        let mut hyb_pk = ed.verifying_key().to_bytes().to_vec();
+        hyb_pk.extend_from_slice(pq.public_bytes());
+        let rec_hyb = CryptoEraseReceiptV1 {
+            suite_tag: SuiteId::HybridEd25519MlDsa87.tag(),
+            ..sample()
+        };
+        let pre_hyb = canonical_cbor_crypto_erase_receipt_v1(&rec_hyb);
+        let sig_hyb = hybrid_sign(&ed, &pq, &pre_hyb).expect("hybrid sign");
+        verify_crypto_erase_receipt_v1(
+            SuiteId::HybridEd25519MlDsa87,
+            &hyb_pk,
+            &rec_hyb,
+            &ROOT,
+            &sig_hyb,
+        )
+        .expect("valid Hybrid Ed25519+ML-DSA-87 crypto-erase receipt must verify");
+
+        // Tamper Ed25519 half -> fails closed.
+        let mut bad_ed = sig_hyb.clone();
+        bad_ed[0] ^= 0x01;
+        assert_eq!(
+            verify_crypto_erase_receipt_v1(
+                SuiteId::HybridEd25519MlDsa87,
+                &hyb_pk,
+                &rec_hyb,
+                &ROOT,
+                &bad_ed,
+            ),
+            Err(CryptoEraseReceiptError::SignatureInvalid)
+        );
+
+        // Tamper ML-DSA-87 half -> fails closed.
+        let mut bad_pq = sig_hyb.clone();
+        let last = bad_pq.len() - 1;
+        bad_pq[last] ^= 0x01;
+        assert_eq!(
+            verify_crypto_erase_receipt_v1(
+                SuiteId::HybridEd25519MlDsa87,
+                &hyb_pk,
+                &rec_hyb,
+                &ROOT,
+                &bad_pq,
+            ),
+            Err(CryptoEraseReceiptError::SignatureInvalid)
+        );
+    }
 }

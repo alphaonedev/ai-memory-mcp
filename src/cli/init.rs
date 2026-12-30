@@ -132,17 +132,18 @@ pub fn ensure_operator_keypair(key_dir: &Path) -> Result<OperatorKeyBootstrap> {
     crate::storage::snapshot_file::refuse_symlink(&pub_path)?;
 
     if key_path.exists() {
-        let raw = std::fs::read(&key_path)
-            .with_context(|| format!("init: read existing {}", key_path.display()))?;
-        if raw.len() != 32 {
-            bail!(
+        let raw = zeroize::Zeroizing::new(
+            std::fs::read(&key_path)
+                .with_context(|| format!("init: read existing {}", key_path.display()))?,
+        );
+        let seed_arr: [u8; 32] = raw.as_slice().try_into().map_err(|_| {
+            anyhow::anyhow!(
                 "init: existing operator key {} has invalid length {} (expected 32 bytes)",
                 key_path.display(),
                 raw.len()
-            );
-        }
-        let mut seed = [0u8; 32];
-        seed.copy_from_slice(&raw);
+            )
+        })?;
+        let seed = zeroize::Zeroizing::new(seed_arr);
         let verifying = SigningKey::from_bytes(&seed).verifying_key();
         let pubkey_b64 =
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(verifying.to_bytes());

@@ -368,3 +368,135 @@ async fn client_refuses_non_loopback_plaintext_and_guards_depth_and_framing() {
         .expect_err("missing peer cert must fail closed");
     assert_eq!(err.code(), tonic::Code::Unauthenticated);
 }
+
+#[test]
+fn mtls_configs_honor_cnsa2_tls_profile() {
+    use super::mtls::{
+        build_mtls_client_config_with_profile, build_mtls_server_config_with_profile,
+    };
+    use crate::tls::{TlsProfile, resolve_tls_profile_from};
+    use std::ffi::OsStr;
+
+    // Verify fail-closed env resolution selects Cnsa2 for AI_MEMORY_TLS_PROFILE=cnsa2
+    // without mutating process-global state across parallel unit tests.
+    let cnsa2 =
+        resolve_tls_profile_from(Some(OsStr::new("cnsa2")), None).expect("resolve cnsa2 profile");
+    assert_eq!(cnsa2, TlsProfile::Cnsa2);
+    let classical = resolve_tls_profile_from(Some(OsStr::new("classical")), None)
+        .expect("resolve classical profile");
+    assert_eq!(classical, TlsProfile::Classical);
+    assert!(
+        resolve_tls_profile_from(Some(OsStr::new("invalid-profile")), None).is_err(),
+        "unknown TLS profile token must fail closed"
+    );
+
+    let ca_key = KeyPair::generate().expect("ca key");
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("ca params");
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params
+        .distinguished_name
+        .push(DnType::CommonName, "test-cnsa2-a2a-ca");
+    let ca_cert = ca_params.self_signed(&ca_key).expect("self-sign ca");
+    let ca_issuer = Issuer::new(ca_params, ca_key);
+
+    let (srv_certs, srv_key) = make_cert_pair(&ca_issuer, "localhost");
+    let (cli_certs, cli_key) = make_cert_pair(&ca_issuer, "cnsa2-client");
+    let (classical_certs, classical_key) = make_cert_pair(&ca_issuer, "classical-client");
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(ca_cert.der().clone()).expect("add ca");
+    let roots = Arc::new(roots);
+
+    // 1. Under TlsProfile::Cnsa2, both server & client configs must
+    //    enforce TLS 1.3 + MLKEM1024 + TLS_AES_256_GCM_SHA384.
+    let cnsa2_server = Arc::new(
+        build_mtls_server_config_with_profile(srv_certs, srv_key, Arc::clone(&roots), cnsa2)
+            .expect("cnsa2 server cfg"),
+    );
+    let cnsa2_client = Arc::new(
+        build_mtls_client_config_with_profile(cli_certs, cli_key, Arc::clone(&roots), cnsa2)
+            .expect("cnsa2 client cfg"),
+    );
+
+    // Drive real in-memory mTLS handshake between cnsa2 client and cnsa2 server.
+    let mut client = rustls::ClientConnection::new(
+        Arc::clone(&cnsa2_client),
+        ServerName::try_from("localhost".to_string()).expect("server name"),
+    )
+    .expect("client conn");
+    let mut server = rustls::ServerConnection::new(Arc::clone(&cnsa2_server)).expect("server conn");
+    let mut c2s = Vec::new();
+    let mut s2c = Vec::new();
+    for _ in 0..32 {
+        c2s.clear();
+        let _ = client.write_tls(&mut c2s);
+        if !c2s.is_empty() {
+            let mut rd = c2s.as_slice();
+            server.read_tls(&mut rd).expect("server read_tls");
+            server.process_new_packets().expect("server process");
+        }
+        s2c.clear();
+        let _ = server.write_tls(&mut s2c);
+        if !s2c.is_empty() {
+            let mut rd = s2c.as_slice();
+            client.read_tls(&mut rd).expect("client read_tls");
+            client.process_new_packets().expect("client process");
+        }
+        if !client.is_handshaking() && !server.is_handshaking() {
+            break;
+        }
+    }
+    assert!(!client.is_handshaking() && !server.is_handshaking());
+    assert_eq!(
+        client.protocol_version(),
+        Some(rustls::ProtocolVersion::TLSv1_3)
+    );
+    assert_eq!(
+        client.negotiated_key_exchange_group().map(|g| g.name()),
+        Some(rustls::NamedGroup::MLKEM1024)
+    );
+    assert_eq!(
+        client.negotiated_cipher_suite().map(|cs| cs.suite()),
+        Some(rustls::CipherSuite::TLS13_AES_256_GCM_SHA384)
+    );
+
+    // 2. A classical-only client must be rejected fail-closed by the cnsa2 server.
+    let classical_client = Arc::new(
+        build_mtls_client_config_with_profile(classical_certs, classical_key, roots, classical)
+            .expect("classical client cfg"),
+    );
+    let mut c_cls = rustls::ClientConnection::new(
+        classical_client,
+        ServerName::try_from("localhost".to_string()).expect("server name"),
+    )
+    .expect("classical client conn");
+    let mut s_pq = rustls::ServerConnection::new(cnsa2_server).expect("cnsa2 server conn");
+    let mut handshake_failed = false;
+    for _ in 0..16 {
+        c2s.clear();
+        let _ = c_cls.write_tls(&mut c2s);
+        if !c2s.is_empty() {
+            let mut rd = c2s.as_slice();
+            if s_pq.read_tls(&mut rd).is_err() || s_pq.process_new_packets().is_err() {
+                handshake_failed = true;
+                break;
+            }
+        }
+        s2c.clear();
+        let _ = s_pq.write_tls(&mut s2c);
+        if !s2c.is_empty() {
+            let mut rd = s2c.as_slice();
+            if c_cls.read_tls(&mut rd).is_err() || c_cls.process_new_packets().is_err() {
+                handshake_failed = true;
+                break;
+            }
+        }
+        if !c_cls.is_handshaking() && !s_pq.is_handshaking() {
+            break;
+        }
+    }
+    assert!(
+        handshake_failed,
+        "cnsa2 A2A gRPC mTLS server must reject classical-only client fail-closed"
+    );
+}

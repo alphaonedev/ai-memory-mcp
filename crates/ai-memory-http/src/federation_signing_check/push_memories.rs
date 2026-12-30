@@ -145,21 +145,6 @@ pub(super) async fn apply_memories(
             &env.body.sender_agent_id,
             local_cap,
         );
-        // v1.1.0 (#10838) — fail-closed federation check (PG parity with SQLite).
-        if to_insert.authority_origin == crate::models::AuthorityOrigin::OperatorDirective {
-            let claimed_author = to_insert
-                .metadata
-                .get(crate::META_KEY_AGENT_ID)
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or(&env.body.sender_agent_id);
-            if !crate::identity::is_admin_agent(claimed_author) {
-                const M_PG_OP_DIR: &str =
-                    "sync_push (postgres): refusing non-operator OperatorDirective claim (#10838)";
-                tracing::warn!(target: ATTESTATION_TRACE_TARGET, memory_id = %to_insert.id, author = %claimed_author, "{M_PG_OP_DIR}");
-                counters.skipped += 1;
-                continue;
-            }
-        }
         // #3464 — sanitize signed identity fields before claim honor and
         // attestation verification, matching the SQLite push path. Persisted
         // `agent_attested` bytes must be exactly the bytes verified here.
@@ -307,6 +292,25 @@ pub(super) async fn apply_memories(
         let inbound_is_admin =
             crate::handlers::admin_role::is_admin_caller(env.app, &attribute_agent)
                 || crate::identity::is_admin_agent(&attribute_agent);
+        // v1.1.0 (#10838) — fail-closed federation check AFTER attribution and
+        // cryptographic write attestation (PG twin of SQLite push_memories):
+        // an inbound `OperatorDirective` must be BOTH admin-attributed AND
+        // cryptographically write-attested (`row_is_agent_attested`).
+        if to_insert.authority_origin == crate::models::AuthorityOrigin::OperatorDirective
+            && (!inbound_is_admin
+                || !crate::handlers::federation_receive::row_is_agent_attested(&to_insert))
+        {
+            const M_PG_OP_DIR: &str = "sync_push (postgres): refusing unattested or non-operator OperatorDirective claim (#10838)";
+            tracing::warn!(
+                target: ATTESTATION_TRACE_TARGET,
+                memory_id = %to_insert.id,
+                author = %attribute_agent,
+                attested = crate::handlers::federation_receive::row_is_agent_attested(&to_insert),
+                "{M_PG_OP_DIR}"
+            );
+            counters.skipped += 1;
+            continue;
+        }
         crate::federation::inbound_attest::apply_inbound_corroboration_caps(
             &mut to_insert,
             &attribute_agent,

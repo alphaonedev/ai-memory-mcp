@@ -104,22 +104,6 @@ pub(super) fn apply_inbound_memories(
             skipped += 1;
             continue;
         }
-        // v1.1.0 (#10838) — fail-closed federation check: a non-operator peer
-        // memory can never smuggle `AuthorityOrigin::OperatorDirective` over sync.
-        if mem.authority_origin == crate::models::AuthorityOrigin::OperatorDirective {
-            let claimed_author = mem
-                .metadata
-                .get(crate::META_KEY_AGENT_ID)
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or(&body.sender_agent_id);
-            if !crate::identity::is_admin_agent(claimed_author) {
-                const M_PMM_OP_DIR: &str =
-                    "sync_push (sqlite): refusing non-operator OperatorDirective claim (#10838)";
-                tracing::warn!(target: ATTESTATION_TRACE_TARGET, memory_id = %mem.id, author = %claimed_author, "{M_PMM_OP_DIR}");
-                skipped += 1;
-                continue;
-            }
-        }
         crate::models::write_clock::advance_clock_watermark(&mut latest_seen, &mem.updated_at);
         if body.dry_run {
             noop += 1;
@@ -328,6 +312,24 @@ pub(super) fn apply_inbound_memories(
         // `cap_non_operator_writes` for non-operator inbound authors.
         let inbound_is_admin = crate::handlers::admin_role::is_admin_caller(app, &attribute_agent)
             || crate::identity::is_admin_agent(&attribute_agent);
+        // v1.1.0 (#10838) — fail-closed federation check AFTER attribution and
+        // cryptographic write attestation: an inbound `OperatorDirective` must
+        // be BOTH attributed to an admin AND cryptographically write-attested
+        // (`row_is_agent_attested`). Never trust raw wire `metadata.agent_id`.
+        if to_insert.authority_origin == crate::models::AuthorityOrigin::OperatorDirective
+            && (!inbound_is_admin || !row_is_agent_attested(&to_insert))
+        {
+            const M_PMM_OP_DIR: &str = "sync_push (sqlite): refusing unattested or non-operator OperatorDirective claim (#10838)";
+            tracing::warn!(
+                target: ATTESTATION_TRACE_TARGET,
+                memory_id = %to_insert.id,
+                author = %attribute_agent,
+                attested = row_is_agent_attested(&to_insert),
+                "{M_PMM_OP_DIR}"
+            );
+            skipped += 1;
+            continue;
+        }
         crate::federation::inbound_attest::apply_inbound_corroboration_caps(
             &mut to_insert,
             &attribute_agent,

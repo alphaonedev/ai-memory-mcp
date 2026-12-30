@@ -4,10 +4,13 @@
 //! #10813 (v1.1.0, Wave 3B) — rustls mTLS transport helpers for Tier 2 gRPC.
 //!
 //! Security contract:
-//! * Explicitly installs `rustls::crypto::aws_lc_rs::default_provider()` on
-//!   both [`WebPkiClientVerifier`] and `rustls::ServerConfig` /
-//!   `rustls::ClientConfig` so no call site can panic when no process-global
-//!   default `CryptoProvider` is installed.
+//! * Explicitly resolves the active [`crate::tls::TlsProfile`]
+//!   (`AI_MEMORY_TLS_PROFILE` / `[tls].profile`) and installs
+//!   `crate::tls::tls_crypto_provider_for_profile(profile)` +
+//!   `profile.protocol_versions()` on both [`WebPkiClientVerifier`] and
+//!   `rustls::ServerConfig` / `rustls::ClientConfig` so Tier 2 gRPC mTLS
+//!   strictly honors `cnsa2` (TLS 1.3 + `MLKEM1024` + `TLS_AES_256_GCM_SHA384`),
+//!   `interop`, and `classical`, and never panics without a global provider.
 //! * [`MtlsIncoming`] drives TLS handshakes concurrently inside a bounded
 //!   `tokio::task::JoinSet` (`MAX_CONCURRENT_TLS_HANDSHAKES = 64`) with a strict
 //!   per-handshake timeout (`TLS_HANDSHAKE_TIMEOUT = 10s`), absorbing and
@@ -101,18 +104,37 @@ impl AsyncWrite for MtlsIo {
 }
 
 /// Build a strict rustls mTLS [`rustls::ServerConfig`] requiring client
-/// certificates signed by `client_ca_roots` (ALPN `h2`) using the explicit
-/// `aws-lc-rs` crypto provider (never panics without a global provider).
+/// certificates signed by `client_ca_roots` (ALPN `h2`) using the active
+/// [`crate::tls::TlsProfile`] resolved fail-closed via
+/// [`crate::tls::resolve_tls_profile`] (never panics without a global provider).
 ///
 /// # Errors
 ///
-/// Returns an error if the client verifier or certificate/key chain is invalid.
+/// Returns an error if TLS profile resolution, protocol selection, the client
+/// verifier, or certificate/key chain is invalid.
 pub fn build_mtls_server_config(
     server_certs: Vec<rustls::pki_types::CertificateDer<'static>>,
     server_key: rustls::pki_types::PrivateKeyDer<'static>,
     client_ca_roots: Arc<rustls::RootCertStore>,
 ) -> anyhow::Result<rustls::ServerConfig> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let profile = crate::tls::resolve_tls_profile()?;
+    build_mtls_server_config_with_profile(server_certs, server_key, client_ca_roots, profile)
+}
+
+/// Build a strict rustls mTLS [`rustls::ServerConfig`] pinned to an explicit
+/// [`crate::tls::TlsProfile`] (ALPN `h2`).
+///
+/// # Errors
+///
+/// Returns an error if protocol selection, the client verifier, or the
+/// certificate/key chain is invalid.
+pub fn build_mtls_server_config_with_profile(
+    server_certs: Vec<rustls::pki_types::CertificateDer<'static>>,
+    server_key: rustls::pki_types::PrivateKeyDer<'static>,
+    client_ca_roots: Arc<rustls::RootCertStore>,
+    profile: crate::tls::TlsProfile,
+) -> anyhow::Result<rustls::ServerConfig> {
+    let provider = Arc::new(crate::tls::tls_crypto_provider_for_profile(profile));
     let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
         client_ca_roots,
         provider.clone(),
@@ -120,7 +142,7 @@ pub fn build_mtls_server_config(
     .build()
     .map_err(|e| anyhow::anyhow!("build mTLS client verifier: {e}"))?;
     let mut cfg = rustls::ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(profile.protocol_versions())
         .map_err(|e| anyhow::anyhow!("select TLS protocol versions: {e}"))?
         .with_client_cert_verifier(verifier)
         .with_single_cert(server_certs, server_key)
@@ -130,19 +152,38 @@ pub fn build_mtls_server_config(
 }
 
 /// Build a strict rustls mTLS [`rustls::ClientConfig`] verifying the server
-/// against `server_ca_roots` and presenting `(client_certs, client_key)` (ALPN `h2`).
+/// against `server_ca_roots` and presenting `(client_certs, client_key)`
+/// (ALPN `h2`), honoring the active [`crate::tls::TlsProfile`].
 ///
 /// # Errors
 ///
-/// Returns an error if protocol selection or client cert/key material is invalid.
+/// Returns an error if TLS profile resolution, protocol selection, or client
+/// cert/key material is invalid.
 pub fn build_mtls_client_config(
     client_certs: Vec<rustls::pki_types::CertificateDer<'static>>,
     client_key: rustls::pki_types::PrivateKeyDer<'static>,
     server_ca_roots: Arc<rustls::RootCertStore>,
 ) -> anyhow::Result<rustls::ClientConfig> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let profile = crate::tls::resolve_tls_profile()?;
+    build_mtls_client_config_with_profile(client_certs, client_key, server_ca_roots, profile)
+}
+
+/// Build a strict rustls mTLS [`rustls::ClientConfig`] pinned to an explicit
+/// [`crate::tls::TlsProfile`] (ALPN `h2`).
+///
+/// # Errors
+///
+/// Returns an error if protocol selection or client cert/key material is
+/// invalid.
+pub fn build_mtls_client_config_with_profile(
+    client_certs: Vec<rustls::pki_types::CertificateDer<'static>>,
+    client_key: rustls::pki_types::PrivateKeyDer<'static>,
+    server_ca_roots: Arc<rustls::RootCertStore>,
+    profile: crate::tls::TlsProfile,
+) -> anyhow::Result<rustls::ClientConfig> {
+    let provider = Arc::new(crate::tls::tls_crypto_provider_for_profile(profile));
     let mut cfg = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(profile.protocol_versions())
         .map_err(|e| anyhow::anyhow!("select TLS protocol versions: {e}"))?
         .with_root_certificates(server_ca_roots)
         .with_client_auth_cert(client_certs, client_key)

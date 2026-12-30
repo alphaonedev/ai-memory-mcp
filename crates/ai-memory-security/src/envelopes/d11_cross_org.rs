@@ -433,4 +433,114 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn verifies_mldsa87_and_hybrid_dual_operators_and_rejects_tamper() {
+        use crate::identity::mldsa87::{MlDsa87Keypair, hybrid_sign};
+
+        // 1. Pure FIPS 204 ML-DSA-87 dual operators.
+        let pq1 = MlDsa87Keypair::from_seed("op-pq-1", &[0x51; 32]).expect("pq1");
+        let pq2 = MlDsa87Keypair::from_seed("op-pq-2", &[0x52; 32]).expect("pq2");
+        let rec_pq = CrossOrgAgreementV1 {
+            suite_tag: SuiteId::MlDsa87.tag(),
+            ..sample()
+        };
+        let pre_pq = canonical_cbor_cross_org_agreement_v1(&rec_pq);
+        let sig_pq1 = pq1.sign(&pre_pq).expect("sign pq1");
+        let sig_pq2 = pq2.sign(&pre_pq).expect("sign pq2");
+        let op1 = OperatorSignature {
+            pubkey: pq1.public_bytes(),
+            suite_tag: SuiteId::MlDsa87.tag(),
+            signature: &sig_pq1,
+        };
+        let op2 = OperatorSignature {
+            pubkey: pq2.public_bytes(),
+            suite_tag: SuiteId::MlDsa87.tag(),
+            signature: &sig_pq2,
+        };
+        let enrolled_pq = [
+            EnrolledOperator {
+                pubkey: pq1.public_bytes(),
+                enrolled_suite: SuiteId::MlDsa87,
+            },
+            EnrolledOperator {
+                pubkey: pq2.public_bytes(),
+                enrolled_suite: SuiteId::MlDsa87,
+            },
+        ];
+        verify_cross_org_agreement_v1(&rec_pq, &op1, &op2, &enrolled_pq, 1_800_000_000)
+            .expect("valid ML-DSA-87 dual-operator agreement must verify");
+
+        // Tampered ML-DSA-87 signature fails closed.
+        let mut bad_sig_pq2 = sig_pq2.clone();
+        bad_sig_pq2[0] ^= 0xff;
+        let bad_op2 = OperatorSignature {
+            signature: &bad_sig_pq2,
+            ..op2.clone()
+        };
+        assert_eq!(
+            verify_cross_org_agreement_v1(&rec_pq, &op1, &bad_op2, &enrolled_pq, 1_800_000_000),
+            Err(CrossOrgAgreementError::SignatureInvalid)
+        );
+
+        // 2. Hybrid Ed25519 + ML-DSA-87 dual operators.
+        let ed1 = SigningKey::from_bytes(&[0x61; 32]);
+        let ed2 = SigningKey::from_bytes(&[0x62; 32]);
+        let mut hyb_pk1 = ed1.verifying_key().to_bytes().to_vec();
+        hyb_pk1.extend_from_slice(pq1.public_bytes());
+        let mut hyb_pk2 = ed2.verifying_key().to_bytes().to_vec();
+        hyb_pk2.extend_from_slice(pq2.public_bytes());
+        let rec_hyb = CrossOrgAgreementV1 {
+            suite_tag: SuiteId::HybridEd25519MlDsa87.tag(),
+            ..sample()
+        };
+        let pre_hyb = canonical_cbor_cross_org_agreement_v1(&rec_hyb);
+        let sig_h1 = hybrid_sign(&ed1, &pq1, &pre_hyb).expect("hybrid sign 1");
+        let sig_h2 = hybrid_sign(&ed2, &pq2, &pre_hyb).expect("hybrid sign 2");
+        let hop1 = OperatorSignature {
+            pubkey: &hyb_pk1,
+            suite_tag: SuiteId::HybridEd25519MlDsa87.tag(),
+            signature: &sig_h1,
+        };
+        let hop2 = OperatorSignature {
+            pubkey: &hyb_pk2,
+            suite_tag: SuiteId::HybridEd25519MlDsa87.tag(),
+            signature: &sig_h2,
+        };
+        let enrolled_hyb = [
+            EnrolledOperator {
+                pubkey: &hyb_pk1,
+                enrolled_suite: SuiteId::HybridEd25519MlDsa87,
+            },
+            EnrolledOperator {
+                pubkey: &hyb_pk2,
+                enrolled_suite: SuiteId::HybridEd25519MlDsa87,
+            },
+        ];
+        verify_cross_org_agreement_v1(&rec_hyb, &hop1, &hop2, &enrolled_hyb, 1_800_000_000)
+            .expect("valid Hybrid Ed25519+ML-DSA-87 dual-operator agreement must verify");
+
+        // Tampering either Ed25519 or ML-DSA-87 half fails closed (strict AND).
+        let mut bad_ed_half = sig_h1.clone();
+        bad_ed_half[0] ^= 0x01;
+        let bad_hop1 = OperatorSignature {
+            signature: &bad_ed_half,
+            ..hop1.clone()
+        };
+        assert_eq!(
+            verify_cross_org_agreement_v1(&rec_hyb, &bad_hop1, &hop2, &enrolled_hyb, 1_800_000_000),
+            Err(CrossOrgAgreementError::SignatureInvalid)
+        );
+        let mut bad_pq_half = sig_h2.clone();
+        let last = bad_pq_half.len() - 1;
+        bad_pq_half[last] ^= 0x01;
+        let bad_hop2 = OperatorSignature {
+            signature: &bad_pq_half,
+            ..hop2.clone()
+        };
+        assert_eq!(
+            verify_cross_org_agreement_v1(&rec_hyb, &hop1, &bad_hop2, &enrolled_hyb, 1_800_000_000),
+            Err(CrossOrgAgreementError::SignatureInvalid)
+        );
+    }
 }
