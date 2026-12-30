@@ -353,52 +353,91 @@ impl PostgresStore {
                 detail: e.to_string(),
             },
         )?;
-        let clone =
-            ai_memory_sal::sal_workflows::build_promotion_clone(&source, to_namespace, promoted_by);
         self.gate_record_stop().await?;
-        let (clone, binds) = pg_store_prepare(ctx, &clone)?;
-        let clone: &Memory = &clone;
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| to_store_err("begin promote tx", e))?;
-        let clone_id = self
-            .pg_store_in_tx(
-                &mut tx,
-                ctx,
-                clone,
-                binds,
-                PgVersionVectorMode::LocalDerived,
-            )
-            .await?;
-        // Clone → source: derived_from. Distinct ids (fresh uuid), so the link
-        // layer's self-link short-circuit can never fire.
-        let (_attest, _outcome, audit_anchor) = self
-            .link_internal_in_tx(
-                &mut tx,
-                ctx,
-                &MemoryLink {
-                    source_id: clone_id.clone(),
-                    target_id: source_id.to_string(),
-                    relation: ai_memory_core::models::MemoryLinkRelation::DerivedFrom,
-                    created_at: Utc::now().to_rfc3339(),
-                    signature: None,
-                    observed_by: None,
-                    valid_from: None,
-                    valid_until: None,
-                    attest_level: None,
-                    source_cid: None,
-                    target_cid: None,
-                },
-                PgLinkWrite::Sign(None),
-            )
-            .await?;
-        pg_commit_and_emit(tx, audit_anchor)
-            .await
-            .map_err(|e| to_store_err("commit promote tx", e))?;
+        // #9299 — global canonical lock order (CONCURRENCY-04) + bounded
+        // transient 40P01/40001 retry funnel (`tx_retry::TxRetry`).
+        // Pre-fix, `pg_store_in_tx` took `FOR UPDATE` on any existing
+        // destination `(title, namespace)` row BEFORE `link_internal_in_tx`
+        // locked the source row, violating the ascending bytewise `id` lock
+        // order of `lock_order_4209` and deadlocking (40P01) against any
+        // canonical ascending-order writer or opposite-order promote.
+        let mut retry = tx_retry::TxRetry::new("promote tx");
+        let (clone, clone_id) = loop {
+            let raw_clone = ai_memory_sal::sal_workflows::build_promotion_clone(
+                &source,
+                to_namespace,
+                promoted_by,
+            );
+            let (prepared_clone, binds) = pg_store_prepare(ctx, &raw_clone)?;
+            let attempt: StoreResult<String> = async {
+                let mut tx = self
+                    .pool
+                    .begin()
+                    .await
+                    .map_err(|e| to_store_err("begin promote tx", e))?;
+                // Probe any existing live occupant of `(clone.title, clone.namespace)`
+                // without locking, then lock both `source_id` (`FOR KEY SHARE`) and
+                // any existing destination row (`FOR UPDATE`) in ONE canonical
+                // ascending bytewise `id` order before any mutation.
+                let existing_dest_id: Option<String> = sqlx::query_scalar(&format!(
+                    "SELECT id FROM memories WHERE title = $1 AND namespace = $2 AND {} LIMIT 1",
+                    ai_memory_core::models::TITLE_SLOT_INDEX_PREDICATE
+                ))
+                .bind(&prepared_clone.title)
+                .bind(&prepared_clone.namespace)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("promote probe destination slot", e))?;
+                let lock_targets =
+                    lock_order_4209::promote_lock_targets(source_id, existing_dest_id.as_deref());
+                lock_order_4209::lock_memories_in_id_order(&mut tx, &lock_targets)
+                    .await
+                    .map_err(|e| to_store_err("lock promote rows in id order", e))?;
+                let clone_id = self
+                    .pg_store_in_tx(
+                        &mut tx,
+                        ctx,
+                        &prepared_clone,
+                        binds,
+                        PgVersionVectorMode::LocalDerived,
+                    )
+                    .await?;
+                // Clone → source: derived_from. Distinct ids (fresh uuid or
+                // distinct ancestor row), so the link layer's self-link
+                // short-circuit can never fire.
+                let (_attest, _outcome, audit_anchor) = self
+                    .link_internal_in_tx(
+                        &mut tx,
+                        ctx,
+                        &MemoryLink {
+                            source_id: clone_id.clone(),
+                            target_id: source_id.to_string(),
+                            relation: ai_memory_core::models::MemoryLinkRelation::DerivedFrom,
+                            created_at: Utc::now().to_rfc3339(),
+                            signature: None,
+                            observed_by: None,
+                            valid_from: None,
+                            valid_until: None,
+                            attest_level: None,
+                            source_cid: None,
+                            target_cid: None,
+                        },
+                        PgLinkWrite::Sign(None),
+                    )
+                    .await?;
+                pg_commit_and_emit(tx, audit_anchor)
+                    .await
+                    .map_err(|e| to_store_err("commit promote tx", e))?;
+                Ok(clone_id)
+            }
+            .await;
+            match attempt {
+                Ok(clone_id) => break (prepared_clone.into_owned(), clone_id),
+                Err(e) => retry.consider(e).await?,
+            }
+        };
         // #3323 — meter the committed clone exactly as the store funnel does.
-        ai_memory_security::cost::postgres::record_write_pg(&self.pool, clone, &clone_id).await;
+        ai_memory_security::cost::postgres::record_write_pg(&self.pool, &clone, &clone_id).await;
         Ok(clone_id)
     }
     /// #4025 — the side-effecting half of

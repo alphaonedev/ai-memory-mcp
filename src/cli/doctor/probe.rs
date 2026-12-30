@@ -141,6 +141,11 @@ pub(super) const SECTION_CORRUPT_GOVERNANCE: &str = "Corrupt governance standard
 #[cfg(feature = "sal-postgres")]
 pub(super) const SECTION_TRANSITION_IDENTITIES: &str = "Action transition identities (#4024)";
 
+/// #8259 — operator-visible PostgreSQL embedding dimension corpus check.
+/// Rendered only when the resolved store is a `postgres://` DSN.
+#[cfg(feature = "sal-postgres")]
+pub const SECTION_POSTGRES_EMBEDDING_DIM: &str = "Postgres embedding dimension (#8259)";
+
 /// #3264 — anyhow context when the ephemeral probe runtime cannot be built.
 #[cfg(feature = "sal-postgres")]
 pub(super) const MSG_PG_PROBE_RUNTIME: &str =

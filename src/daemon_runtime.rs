@@ -854,6 +854,8 @@ use std::path::Path;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(feature = "sal-postgres")]
+pub(crate) use store_factory::resolve_configured_embedding_dim_value;
 #[cfg(all(test, feature = "sal"))]
 use store_factory::{Edi, build_store_handle, resolve_configured_embedding_dim};
 #[cfg(test)]

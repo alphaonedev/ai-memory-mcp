@@ -84,6 +84,9 @@ fn collect_postgres_sections() -> Vec<ReportSection> {
     if let Some(pg) = crate::cli::doctor_effect_marker_4345::postgres_section() {
         out.push(pg);
     }
+    if let Some(pg) = section_postgres_embedding_dim_8259() {
+        out.push(pg);
+    }
     out
 }
 
@@ -113,6 +116,8 @@ fn section_embeddings_reachability_1598(audit_db: Option<&Path>) -> ReportSectio
     sections_reachability::section_embeddings_reachability_1598(audit_db, nvidia_gpu_detected)
 }
 pub(crate) use probe::RemoteAuth;
+#[cfg(feature = "sal-postgres")]
+pub use probe::SECTION_POSTGRES_EMBEDDING_DIM;
 use probe::append_note;
 pub use probe::{
     DoctorArgs, HooksReportArgs, Report, ReportSection, SECTION_DEPLOYMENT_SHAPE_DETECTOR,
@@ -121,6 +126,8 @@ pub use probe::{
 #[cfg(feature = "sal-postgres")]
 pub(crate) use probe::{MSG_PG_PROBE_TIMEOUT, PG_PROBE_TIMEOUT};
 pub use render::{run_hooks, run_tokens};
+#[cfg(feature = "sal-postgres")]
+pub use sections_postgres::assemble_postgres_embedding_dim_section_8259;
 #[cfg(feature = "sal-postgres")]
 pub(crate) use sections_postgres::run_pg_probe;
 
@@ -134,9 +141,9 @@ use probe::{
 };
 #[cfg(feature = "sal-postgres")]
 use sections_postgres::{
-    dsn_floor_refusal_section, query_corrupt_governance_pool, query_extensions_pool,
-    query_transition_identities_pool, query_unstamped_owners_pool, resolve_pg_store_url,
-    transition_identities_section_4024,
+    dsn_floor_refusal_section, query_corrupt_governance_pool, query_embedding_dim_pool,
+    query_extensions_pool, query_transition_identities_pool, query_unstamped_owners_pool,
+    resolve_pg_store_url, transition_identities_section_4024,
 };
 #[cfg(feature = "sal-postgres")]
 use sections_security::{section_corrupt_governance_4285, section_unstamped_owners_3124};
@@ -390,6 +397,43 @@ fn section_postgres_transition_identities_4024() -> Option<ReportSection> {
     })
     .and_then(|inner| inner);
     Some(transition_identities_section_4024(count))
+}
+
+#[cfg(feature = "sal-postgres")]
+fn section_postgres_embedding_dim_8259() -> Option<ReportSection> {
+    let url = resolve_pg_store_url()?;
+    let options = match crate::store::postgres::dsn::floored_connect_options(&url) {
+        Ok(o) => o,
+        Err(refused) => {
+            return Some(dsn_floor_refusal_section(
+                SECTION_POSTGRES_EMBEDDING_DIM,
+                ("backend", "postgres".to_string()),
+                &refused,
+            ));
+        }
+    };
+    let app_config = crate::config::AppConfig::load();
+    let tier_config = app_config.effective_tier(None).config();
+    let configured_dim =
+        crate::daemon_runtime::resolve_configured_embedding_dim_value(&app_config, &tier_config);
+    let probed = run_pg_probe(move || async move {
+        let probe = async {
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(PG_PROBE_TIMEOUT)
+                .connect_with(options)
+                .await?;
+            query_embedding_dim_pool(pool).await
+        };
+        tokio::time::timeout(PG_PROBE_TIMEOUT, probe)
+            .await
+            .map_err(|_elapsed| anyhow::anyhow!(MSG_PG_PROBE_TIMEOUT))?
+    })
+    .and_then(|inner| inner);
+    Some(assemble_postgres_embedding_dim_section_8259(
+        configured_dim,
+        probed,
+    ))
 }
 
 #[cfg(feature = "sal-postgres")]
