@@ -477,35 +477,26 @@ pub enum SkillRollbackPersistence {
     Refused(RollbackDecision),
 }
 
-/// Evaluate whether `target` qualifies for a forward-only append rollback `v3`
-/// cloning `v1` (`CV-B6`, ratified `3-0`).
+/// Anti-echo folded summary of `D7` [`SkillOutcomeSample`] rows (`CV-B6`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SkillOutcomeFoldSummary {
+    /// Effective independent outcome count after anti-echo collapsing.
+    pub independent_count: usize,
+    /// Number of independent outcomes with `pass == false`.
+    pub negative_count: usize,
+    /// Saturating sum of clamped fixed-point deltas.
+    pub net_delta_fixed: i64,
+}
+
+/// Fold [`SkillOutcomeSample`] rows with unconditional anti-echo deduplication
+/// (`CV-B1` / `CV-B6`). Shared by [`evaluate_skill_rollback`] and the
+/// `memory_skill_promote_from_reflection` promotion gate (`#10765`, `#10806`).
 #[must_use]
-pub fn evaluate_skill_rollback(
-    target: &SkillEvolutionTarget,
+pub fn fold_skill_outcomes(
     samples: &[SkillOutcomeSample],
     profile: QuorumProfile,
-    now_epoch_secs: u64,
-    cooldown_secs: u64,
     clamp_abs_fixed: i64,
-) -> RollbackDecision {
-    if target.operator_signed {
-        return RollbackDecision::ProtectedConstitutional;
-    }
-    if let Some(until) = target.quarantined_until_epoch_secs
-        && now_epoch_secs < until
-    {
-        return RollbackDecision::InCooldown {
-            quarantined_until_epoch_secs: until,
-        };
-    }
-    let Some(ref rollback_of) = target.rollback_target_id else {
-        return RollbackDecision::NoRollbackTarget;
-    };
-    let rb_trimmed = rollback_of.trim();
-    if rb_trimmed.is_empty() || rb_trimmed == target.current_skill_id.trim() {
-        return RollbackDecision::NoRollbackTarget;
-    }
-
+) -> SkillOutcomeFoldSummary {
     let bound = clamp_abs_fixed.saturating_abs();
     let mut seen_pubkeys: BTreeSet<Vec<u8>> = BTreeSet::new();
     let mut seen_families: BTreeSet<String> = BTreeSet::new();
@@ -548,6 +539,47 @@ pub fn evaluate_skill_rollback(
         let clamped = sample.score_delta_fixed.clamp(-bound, bound);
         net_delta_fixed = net_delta_fixed.saturating_add(clamped);
     }
+    SkillOutcomeFoldSummary {
+        independent_count,
+        negative_count,
+        net_delta_fixed,
+    }
+}
+
+/// Evaluate whether `target` qualifies for a forward-only append rollback `v3`
+/// cloning `v1` (`CV-B6`, ratified `3-0`).
+#[must_use]
+pub fn evaluate_skill_rollback(
+    target: &SkillEvolutionTarget,
+    samples: &[SkillOutcomeSample],
+    profile: QuorumProfile,
+    now_epoch_secs: u64,
+    cooldown_secs: u64,
+    clamp_abs_fixed: i64,
+) -> RollbackDecision {
+    if target.operator_signed {
+        return RollbackDecision::ProtectedConstitutional;
+    }
+    if let Some(until) = target.quarantined_until_epoch_secs
+        && now_epoch_secs < until
+    {
+        return RollbackDecision::InCooldown {
+            quarantined_until_epoch_secs: until,
+        };
+    }
+    let Some(ref rollback_of) = target.rollback_target_id else {
+        return RollbackDecision::NoRollbackTarget;
+    };
+    let rb_trimmed = rollback_of.trim();
+    if rb_trimmed.is_empty() || rb_trimmed == target.current_skill_id.trim() {
+        return RollbackDecision::NoRollbackTarget;
+    }
+
+    let SkillOutcomeFoldSummary {
+        independent_count,
+        negative_count,
+        net_delta_fixed,
+    } = fold_skill_outcomes(samples, profile, clamp_abs_fixed);
 
     if independent_count < MIN_INDEPENDENT_OUTCOMES {
         return RollbackDecision::InsufficientIndependentEvidence {

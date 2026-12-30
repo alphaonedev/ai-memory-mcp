@@ -383,6 +383,10 @@ pub struct StoreRequest {
         description = "#10803 Memory IDs from recall_id used by this store; marks matching recall_observations consumed."
     )]
     pub cited_memory_ids: Option<Vec<String>>,
+
+    #[serde(default)]
+    #[schemars(description = "#10817 RFC3339 parked-note review trigger timestamp.")]
+    pub review_due_at: Option<String>,
 }
 
 /// v0.7.0 #972 D1.3 (#984) — `McpTool` impl for `memory_store`.

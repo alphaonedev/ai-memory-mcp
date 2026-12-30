@@ -201,6 +201,122 @@ fn clock_field_mismatch(
     )
 }
 
+/// v1.1.0 `CV-B5` (#10765): collect the set of memory IDs in `rows` denied by
+/// the shared `E1` sovereign export gate, reading persisted `memories.sovereign_class`
+/// from the active backend (SQLite or PostgreSQL).
+async fn denied_sync_since_e1_ids_async(
+    app: &AppState,
+    rows: &[Memory],
+    pulling_peer_id: &str,
+) -> std::collections::HashSet<String> {
+    let fallback_origin = app
+        .federation
+        .as_ref()
+        .as_ref()
+        .map_or("local", |f| f.sender_agent_id.as_str());
+    let env_active = crate::federation::sovereign_gate_e1::sovereign_e1_env_configured();
+    #[cfg(feature = "sal-postgres")]
+    if matches!(app.storage_backend, StorageBackend::Postgres)
+        && let Some(pg) = app
+            .store
+            .as_any()
+            .downcast_ref::<crate::store::postgres::PostgresStore>()
+    {
+        let mut denied = std::collections::HashSet::new();
+        for mem in rows {
+            let (db_class, persisted_explicit) = pg
+                .memory_sovereign_classification(&mem.id)
+                .await
+                .unwrap_or((
+                    ai_memory_core::models::sovereign_class::ClassificationLevel::Restricted,
+                    false,
+                ));
+            if !crate::federation::sovereign_gate_e1::sync_since_row_e1_allowed(
+                mem,
+                pulling_peer_id,
+                fallback_origin,
+                db_class,
+                persisted_explicit,
+            ) {
+                denied.insert(mem.id.clone());
+            }
+        }
+        return denied;
+    }
+    let ids: Vec<String> = rows.iter().map(|m| m.id.clone()).collect();
+    let classes = crate::handlers::transport::db_op(app.db.clone(), move |lock| {
+        ids.into_iter()
+            .map(|id| {
+                let pair =
+                    ai_memory_store_sqlite::storage::cv_b2_b5_b6::memory_sovereign_classification(
+                        &lock.0, &id,
+                    )
+                    .unwrap_or((
+                        ai_memory_core::models::sovereign_class::ClassificationLevel::Restricted,
+                        false,
+                    ));
+                (id, pair)
+            })
+            .collect::<std::collections::HashMap<_, _>>()
+    })
+    .await
+    .unwrap_or_default();
+    if !env_active
+        && !rows
+            .iter()
+            .any(crate::federation::sovereign_gate_e1::has_explicit_sovereign_classification)
+        && classes.values().all(|(_, explicit)| !*explicit)
+    {
+        return std::collections::HashSet::new();
+    }
+    rows.iter()
+        .filter(|mem| {
+            let (db_class, persisted_explicit) = classes.get(&mem.id).copied().unwrap_or((
+                ai_memory_core::models::sovereign_class::ClassificationLevel::Restricted,
+                false,
+            ));
+            !crate::federation::sovereign_gate_e1::sync_since_row_e1_allowed(
+                mem,
+                pulling_peer_id,
+                fallback_origin,
+                db_class,
+                persisted_explicit,
+            )
+        })
+        .map(|m| m.id.clone())
+        .collect()
+}
+
+/// Synchronous SQLite predicate evaluating [`sync_since_row_e1_allowed`] when
+/// the caller already holds the SQLite connection lock.
+fn sync_since_row_e1_allowed_sqlite(
+    conn: &rusqlite::Connection,
+    app: &AppState,
+    mem: &Memory,
+    pulling_peer_id: &str,
+) -> bool {
+    let fallback_origin = app
+        .federation
+        .as_ref()
+        .as_ref()
+        .map_or("local", |f| f.sender_agent_id.as_str());
+    let (db_class, persisted_explicit) =
+        ai_memory_store_sqlite::storage::cv_b2_b5_b6::memory_sovereign_classification(
+            conn, &mem.id,
+        )
+        .unwrap_or((
+            ai_memory_core::models::sovereign_class::ClassificationLevel::Restricted,
+            false,
+        ));
+    crate::federation::sovereign_gate_e1::sync_since_row_e1_allowed(
+        mem,
+        pulling_peer_id,
+        fallback_origin,
+        db_class,
+        persisted_explicit,
+    )
+}
+
 /// The `scope_status` value of a `/sync/since` response: `legacy_bypass`
 /// when the trust-peer bypass served the rows, else `scoped`.
 fn scope_status(allow_all_legacy: bool) -> &'static str {
@@ -712,8 +828,13 @@ pub async fn sync_since(
             .collect();
         let after_ns = ns_filtered.len();
         let excluded = total.saturating_sub(after_ns);
-        let filtered: Vec<Memory> = ns_filtered.into_iter().filter(visibility_ok).collect();
+        let mut filtered: Vec<Memory> = ns_filtered.into_iter().filter(visibility_ok).collect();
         let excluded_for_scope_private = after_ns.saturating_sub(filtered.len());
+        let pulling_peer = peer_header.as_deref().unwrap_or(&federation_caller);
+        let e1_denied = denied_sync_since_e1_ids_async(&app, &filtered, pulling_peer).await;
+        if !e1_denied.is_empty() {
+            filtered.retain(|m| !e1_denied.contains(&m.id));
+        }
         let earliest_updated_at = filtered.first().map(|m| m.updated_at.clone());
         let latest_updated_at = filtered.last().map(|m| m.updated_at.clone());
         let (scoped_intents, fleet_stops) = load_scoped_fleet_control(
@@ -796,6 +917,12 @@ pub async fn sync_since(
         // semantics change once and land everywhere.
         filtered.retain(visibility_ok);
         let excluded_for_scope_private = after_ns.saturating_sub(filtered.len());
+        let pulling_peer = peer_header.as_deref().unwrap_or(&federation_caller);
+        let e1_denied =
+            denied_sync_since_e1_ids_async(&app, filtered.as_slice(), pulling_peer).await;
+        if !e1_denied.is_empty() {
+            filtered.retain(|m| !e1_denied.contains(&m.id));
+        }
         let earliest_updated_at = filtered.first().map(|m| m.updated_at.clone());
         let latest_updated_at = filtered.last().map(|m| m.updated_at.clone());
         let (scoped_intents, fleet_stops) = load_scoped_fleet_control(
@@ -881,6 +1008,8 @@ pub async fn sync_since(
     let after_ns = mems.len();
     mems.retain(visibility_ok);
     let excluded_for_scope_private = after_ns.saturating_sub(mems.len());
+    let pulling_peer = peer_header.as_deref().unwrap_or(&federation_caller);
+    mems.retain(|m| sync_since_row_e1_allowed_sqlite(&lock.0, &app, m, pulling_peer));
 
     // Record the puller as a peer so subsequent incremental push/pull
     // pairs have a durable clock entry. Best-effort; don't fail the

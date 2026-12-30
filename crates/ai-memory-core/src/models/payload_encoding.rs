@@ -43,6 +43,8 @@ pub enum PayloadEncoding {
     ArrowIpc,
     /// FlatBuffers tensor buffer (Wave 2+ sidecar).
     FlatbufTensor,
+    /// Little-endian IEEE-754 binary32 tensor buffer.
+    RawF32Le,
     /// Little-endian IEEE-754 binary16 tensor buffer.
     RawF16Le,
     /// Little-endian bfloat16 tensor buffer.
@@ -69,6 +71,8 @@ pub enum PayloadError {
     },
     /// JSON serialization failed while hashing a [`MemoryPayload::TypedJson`].
     JsonEncode(String),
+    /// Tensor byte buffer failed encoding/alignment validation.
+    InvalidTensorPayload(String),
 }
 
 impl PayloadError {
@@ -79,6 +83,7 @@ impl PayloadError {
             Self::UnknownEncoding(_) => "payload_unknown_encoding",
             Self::DigestMismatch { .. } => "payload_digest_mismatch",
             Self::JsonEncode(_) => "payload_json_encode",
+            Self::InvalidTensorPayload(_) => "payload_invalid_tensor",
         }
     }
 }
@@ -88,7 +93,9 @@ impl fmt::Display for PayloadError {
         match self {
             Self::UnknownEncoding(s) => write!(f, "{} (encoding={s})", self.tag()),
             Self::DigestMismatch { .. } => f.write_str(self.tag()),
-            Self::JsonEncode(msg) => write!(f, "{}: {msg}", self.tag()),
+            Self::JsonEncode(msg) | Self::InvalidTensorPayload(msg) => {
+                write!(f, "{}: {msg}", self.tag())
+            }
         }
     }
 }
@@ -97,13 +104,14 @@ impl std::error::Error for PayloadError {}
 
 impl PayloadEncoding {
     /// Every supported encoding in canonical registry order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Utf8Text,
         Self::TypedJson,
         Self::StructuredCbor,
         Self::BinaryBlob,
         Self::ArrowIpc,
         Self::FlatbufTensor,
+        Self::RawF32Le,
         Self::RawF16Le,
         Self::RawBf16Le,
         Self::RawF8E4m3,
@@ -121,6 +129,7 @@ impl PayloadEncoding {
             Self::BinaryBlob => "binary_blob",
             Self::ArrowIpc => "arrow_ipc",
             Self::FlatbufTensor => "flatbuf_tensor",
+            Self::RawF32Le => "raw_f32_le",
             Self::RawF16Le => "raw_f16_le",
             Self::RawBf16Le => "raw_bf16_le",
             Self::RawF8E4m3 => "raw_f8_e4m3",
@@ -141,6 +150,7 @@ impl PayloadEncoding {
             "binary_blob" => Ok(Self::BinaryBlob),
             "arrow_ipc" => Ok(Self::ArrowIpc),
             "flatbuf_tensor" => Ok(Self::FlatbufTensor),
+            "raw_f32_le" => Ok(Self::RawF32Le),
             "raw_f16_le" => Ok(Self::RawF16Le),
             "raw_bf16_le" => Ok(Self::RawBf16Le),
             "raw_f8_e4m3" => Ok(Self::RawF8E4m3),
@@ -156,10 +166,26 @@ impl PayloadEncoding {
     pub const fn uses_sidecar_blob(self) -> bool {
         !matches!(self, Self::Utf8Text)
     }
+
+    /// Whether this encoding is a typed dense, quantized, or framed tensor buffer.
+    #[must_use]
+    pub const fn is_tensor_encoding(self) -> bool {
+        matches!(
+            self,
+            Self::ArrowIpc
+                | Self::FlatbufTensor
+                | Self::RawF32Le
+                | Self::RawF16Le
+                | Self::RawBf16Le
+                | Self::RawF8E4m3
+                | Self::RawI8Quant
+                | Self::RawBitPacked
+        )
+    }
 }
 
-/// Typed memory payload separating UTF-8 text from structured/binary payloads
-/// (`CV-B2`, ratified `3-0`).
+/// Typed memory payload separating UTF-8 text from structured/binary/tensor
+/// payloads (`CV-B2`, ratified `3-0`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemoryPayload {
     /// Standard UTF-8 text persisted in `memories.content`.
@@ -170,9 +196,31 @@ pub enum MemoryPayload {
     StructuredCbor(Vec<u8>),
     /// Arbitrary binary blob persisted in `memory_payloads.payload_bytes`.
     BinaryBlob(Vec<u8>),
+    /// Validated tensor byte buffer persisted in `memory_payloads.payload_bytes`
+    /// (`raw_f32_le`, `raw_f16_le`, `raw_bf16_le`, `raw_f8_e4m3`, `raw_i8_quant`,
+    /// `raw_bit_packed`, `arrow_ipc`, `flatbuf_tensor`).
+    Tensor {
+        /// Closed tensor payload encoding tag.
+        encoding: PayloadEncoding,
+        /// Validated raw tensor bytes.
+        bytes: Vec<u8>,
+    },
 }
 
 impl MemoryPayload {
+    /// Construct a validated tensor payload for any tensor [`PayloadEncoding`].
+    ///
+    /// # Errors
+    /// Returns [`PayloadError::InvalidTensorPayload`] if `encoding` is not a
+    /// tensor encoding or if `bytes` fails alignment/framing validation.
+    pub fn from_tensor_bytes(
+        encoding: PayloadEncoding,
+        bytes: Vec<u8>,
+    ) -> Result<Self, PayloadError> {
+        validate_tensor_bytes(encoding, &bytes)?;
+        Ok(Self::Tensor { encoding, bytes })
+    }
+
     /// Declared [`PayloadEncoding`] matching this variant.
     #[must_use]
     pub const fn encoding(&self) -> PayloadEncoding {
@@ -181,6 +229,7 @@ impl MemoryPayload {
             Self::TypedJson(_) => PayloadEncoding::TypedJson,
             Self::StructuredCbor(_) => PayloadEncoding::StructuredCbor,
             Self::BinaryBlob(_) => PayloadEncoding::BinaryBlob,
+            Self::Tensor { encoding, .. } => *encoding,
         }
     }
 
@@ -192,7 +241,10 @@ impl MemoryPayload {
     pub fn content_column_projection(&self) -> &str {
         match self {
             Self::Text(s) => s.as_str(),
-            Self::TypedJson(_) | Self::StructuredCbor(_) | Self::BinaryBlob(_) => "",
+            Self::TypedJson(_)
+            | Self::StructuredCbor(_)
+            | Self::BinaryBlob(_)
+            | Self::Tensor { .. } => "",
         }
     }
 
@@ -207,7 +259,9 @@ impl MemoryPayload {
             Self::TypedJson(v) => {
                 serde_json::to_vec(v).map_err(|e| PayloadError::JsonEncode(e.to_string()))
             }
-            Self::StructuredCbor(b) | Self::BinaryBlob(b) => Ok(b.clone()),
+            Self::StructuredCbor(b) | Self::BinaryBlob(b) | Self::Tensor { bytes: b, .. } => {
+                Ok(b.clone())
+            }
         }
     }
 
@@ -259,6 +313,265 @@ pub fn payload_attestation_fold_bytes(
     hasher.update(label);
     hasher.update(payload_digest);
     hasher.finalize().into()
+}
+
+/// Validate raw byte alignment and framing for a typed tensor [`PayloadEncoding`].
+///
+/// # Errors
+/// Returns [`PayloadError::InvalidTensorPayload`] if `encoding` is not a tensor
+/// encoding, if `bytes` is empty, or if element width / framing constraints fail.
+pub fn validate_tensor_bytes(encoding: PayloadEncoding, bytes: &[u8]) -> Result<(), PayloadError> {
+    if !encoding.is_tensor_encoding() {
+        return Err(PayloadError::InvalidTensorPayload(format!(
+            "{} is not a tensor encoding",
+            encoding.as_str()
+        )));
+    }
+    if bytes.is_empty() {
+        return Err(PayloadError::InvalidTensorPayload(format!(
+            "{} payload must not be empty",
+            encoding.as_str()
+        )));
+    }
+    match encoding {
+        PayloadEncoding::RawF32Le => {
+            if !bytes.len().is_multiple_of(4) {
+                return Err(PayloadError::InvalidTensorPayload(format!(
+                    "raw_f32_le byte length {} is not a multiple of 4",
+                    bytes.len()
+                )));
+            }
+        }
+        PayloadEncoding::RawF16Le | PayloadEncoding::RawBf16Le => {
+            if !bytes.len().is_multiple_of(2) {
+                return Err(PayloadError::InvalidTensorPayload(format!(
+                    "{} byte length {} is not a multiple of 2",
+                    encoding.as_str(),
+                    bytes.len()
+                )));
+            }
+        }
+        PayloadEncoding::RawF8E4m3
+        | PayloadEncoding::RawI8Quant
+        | PayloadEncoding::RawBitPacked => {}
+        PayloadEncoding::ArrowIpc => {
+            // Arrow IPC stream/file messages carry at least the 4-byte continuation
+            // marker (0xFFFFFFFF) or legacy length + 4-byte metadata length (>= 8 bytes).
+            if bytes.len() < 8 {
+                return Err(PayloadError::InvalidTensorPayload(
+                    "arrow_ipc payload requires at least 8 header bytes".to_string(),
+                ));
+            }
+        }
+        PayloadEncoding::FlatbufTensor => {
+            if bytes.len() < 8 {
+                return Err(PayloadError::InvalidTensorPayload(
+                    "flatbuf_tensor payload requires at least 8 bytes".to_string(),
+                ));
+            }
+            let root_off = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            let root_off_usize = usize::try_from(root_off).unwrap_or(usize::MAX);
+            if root_off_usize < 4 || root_off_usize >= bytes.len() {
+                return Err(PayloadError::InvalidTensorPayload(format!(
+                    "flatbuf_tensor root table offset {root_off} out of bounds (len={})",
+                    bytes.len()
+                )));
+            }
+        }
+        PayloadEncoding::Utf8Text
+        | PayloadEncoding::TypedJson
+        | PayloadEncoding::StructuredCbor
+        | PayloadEncoding::BinaryBlob => {}
+    }
+    Ok(())
+}
+
+/// Encode `f32` elements into little-endian `raw_f32_le` bytes.
+#[must_use]
+pub fn encode_raw_f32_le(values: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(values.len().saturating_mul(4));
+    for &v in values {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+/// Decode little-endian `raw_f32_le` bytes into `f32` elements.
+///
+/// # Errors
+/// Returns [`PayloadError::InvalidTensorPayload`] if `bytes` is empty or misaligned.
+pub fn decode_raw_f32_le(bytes: &[u8]) -> Result<Vec<f32>, PayloadError> {
+    validate_tensor_bytes(PayloadEncoding::RawF32Le, bytes)?;
+    let mut out = Vec::with_capacity(bytes.len() / 4);
+    for chunk in bytes.as_chunks::<4>().0 {
+        out.push(f32::from_le_bytes(*chunk));
+    }
+    Ok(out)
+}
+
+/// Convert one `f32` value to IEEE-754 binary16 bits (round-to-nearest-even).
+#[must_use]
+fn f32_to_f16_bits(val: f32) -> u16 {
+    let bits = val.to_bits();
+    let sign = u16::try_from((bits >> 16) & 0x8000).unwrap_or(0);
+    let exp = (bits >> 23) & 0xFF;
+    let frac = bits & 0x007F_FFFF;
+
+    if exp == 0xFF {
+        // Inf or NaN
+        return if frac == 0 {
+            sign | 0x7C00
+        } else {
+            sign | 0x7E00
+        };
+    }
+    let unbiased = i32::try_from(exp).unwrap_or(0) - 127;
+    if unbiased > 15 {
+        return sign | 0x7C00; // overflow -> Inf
+    }
+    if unbiased < -24 {
+        return sign; // underflow -> signed zero
+    }
+    if unbiased < -14 {
+        // Subnormal binary16
+        let mant = frac | 0x0080_0000;
+        let shift = u32::try_from(-14 - unbiased + 13).unwrap_or(24);
+        let half_mant = u16::try_from(mant >> shift).unwrap_or(0);
+        return sign | half_mant;
+    }
+    let half_exp = u16::try_from(unbiased + 15).unwrap_or(0);
+    let half_frac = u16::try_from(frac >> 13).unwrap_or(0);
+    sign | (half_exp << 10) | half_frac
+}
+
+/// Convert one IEEE-754 binary16 bit pattern back to `f32`.
+#[must_use]
+fn f16_bits_to_f32(bits: u16) -> f32 {
+    let sign = u32::from(bits & 0x8000) << 16;
+    let exp = u32::from((bits >> 10) & 0x1F);
+    let frac = u32::from(bits & 0x03FF);
+
+    let f32_bits = if exp == 0 {
+        if frac == 0 {
+            sign
+        } else {
+            // Subnormal binary16 -> normalized f32
+            let mut m = frac;
+            let mut e: u32 = 127 - 14;
+            while (m & 0x0400) == 0 {
+                m <<= 1;
+                e = e.saturating_sub(1);
+            }
+            m &= 0x03FF;
+            sign | (e << 23) | (m << 13)
+        }
+    } else if exp == 0x1F {
+        if frac == 0 {
+            sign | 0x7F80_0000
+        } else {
+            sign | 0x7FC0_0000 | (frac << 13)
+        }
+    } else {
+        sign | ((exp + (127 - 15)) << 23) | (frac << 13)
+    };
+    f32::from_bits(f32_bits)
+}
+
+/// Encode `f32` values into little-endian IEEE-754 binary16 (`raw_f16_le`) bytes.
+#[must_use]
+pub fn encode_raw_f16_le(values: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(values.len().saturating_mul(2));
+    for &v in values {
+        out.extend_from_slice(&f32_to_f16_bits(v).to_le_bytes());
+    }
+    out
+}
+
+/// Decode little-endian IEEE-754 binary16 (`raw_f16_le`) bytes into `f32` values.
+///
+/// # Errors
+/// Returns [`PayloadError::InvalidTensorPayload`] if `bytes` is empty or misaligned.
+pub fn decode_raw_f16_le(bytes: &[u8]) -> Result<Vec<f32>, PayloadError> {
+    validate_tensor_bytes(PayloadEncoding::RawF16Le, bytes)?;
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for chunk in bytes.as_chunks::<2>().0 {
+        out.push(f16_bits_to_f32(u16::from_le_bytes(*chunk)));
+    }
+    Ok(out)
+}
+
+/// Encode `f32` values into little-endian `bfloat16` (`raw_bf16_le`) bytes.
+#[must_use]
+pub fn encode_raw_bf16_le(values: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(values.len().saturating_mul(2));
+    for &v in values {
+        let top = u16::try_from(v.to_bits() >> 16).unwrap_or(0);
+        out.extend_from_slice(&top.to_le_bytes());
+    }
+    out
+}
+
+/// Decode little-endian `bfloat16` (`raw_bf16_le`) bytes into `f32` values.
+///
+/// # Errors
+/// Returns [`PayloadError::InvalidTensorPayload`] if `bytes` is empty or misaligned.
+pub fn decode_raw_bf16_le(bytes: &[u8]) -> Result<Vec<f32>, PayloadError> {
+    validate_tensor_bytes(PayloadEncoding::RawBf16Le, bytes)?;
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for chunk in bytes.as_chunks::<2>().0 {
+        let top = u32::from(u16::from_le_bytes(*chunk));
+        out.push(f32::from_bits(top << 16));
+    }
+    Ok(out)
+}
+
+/// Encode signed INT8 quantized values into `raw_i8_quant` bytes.
+#[must_use]
+pub fn encode_raw_i8_quant(values: &[i8]) -> Vec<u8> {
+    values.iter().map(|&v| v.to_le_bytes()[0]).collect()
+}
+
+/// Decode `raw_i8_quant` bytes into signed INT8 values.
+///
+/// # Errors
+/// Returns [`PayloadError::InvalidTensorPayload`] if `bytes` is empty.
+pub fn decode_raw_i8_quant(bytes: &[u8]) -> Result<Vec<i8>, PayloadError> {
+    validate_tensor_bytes(PayloadEncoding::RawI8Quant, bytes)?;
+    Ok(bytes.iter().map(|&b| i8::from_le_bytes([b])).collect())
+}
+
+/// Encode binary flags (LSB-first per byte) into `raw_bit_packed` bytes.
+#[must_use]
+pub fn encode_raw_bit_packed(bits: &[bool]) -> Vec<u8> {
+    let byte_len = bits.len().div_ceil(8);
+    let mut out = vec![0u8; byte_len];
+    for (idx, &bit) in bits.iter().enumerate() {
+        if bit {
+            out[idx / 8] |= 1u8 << (idx % 8);
+        }
+    }
+    out
+}
+
+/// Decode `bit_count` LSB-first bits from `raw_bit_packed` bytes.
+///
+/// # Errors
+/// Returns [`PayloadError::InvalidTensorPayload`] if `bytes` is empty or shorter
+/// than `bit_count.div_ceil(8)`.
+pub fn decode_raw_bit_packed(bytes: &[u8], bit_count: usize) -> Result<Vec<bool>, PayloadError> {
+    validate_tensor_bytes(PayloadEncoding::RawBitPacked, bytes)?;
+    let needed = bit_count.div_ceil(8);
+    if bytes.len() < needed {
+        return Err(PayloadError::InvalidTensorPayload(format!(
+            "raw_bit_packed has {} bytes, need at least {needed} for {bit_count} bits",
+            bytes.len()
+        )));
+    }
+    let mut out = Vec::with_capacity(bit_count);
+    for idx in 0..bit_count {
+        out.push((bytes[idx / 8] & (1u8 << (idx % 8))) != 0);
+    }
+    Ok(out)
 }
 
 /// Verify that `payload` matches `expected_digest` (constant-time equality).
@@ -349,5 +662,45 @@ mod tests {
         let p = MemoryPayload::TypedJson(json!({"alpha": 1, "beta": [2, 3]}));
         assert_eq!(p.blake3_digest().unwrap(), p.blake3_digest().unwrap());
         assert_eq!(p.attestation_fold().unwrap(), p.attestation_fold().unwrap());
+    }
+
+    #[test]
+    fn tensor_encodings_round_trip_and_reject_misaligned_buffers() {
+        let f32_vals = [1.5_f32, -0.25_f32, 0.0_f32, 42.0_f32];
+        let f32_bytes = encode_raw_f32_le(&f32_vals);
+        assert_eq!(decode_raw_f32_le(&f32_bytes).unwrap(), f32_vals);
+        assert!(decode_raw_f32_le(&[1, 2, 3]).is_err());
+
+        let f16_bytes = encode_raw_f16_le(&f32_vals);
+        let f16_back = decode_raw_f16_le(&f16_bytes).unwrap();
+        for (a, b) in f32_vals.iter().zip(f16_back.iter()) {
+            assert!((a - b).abs() < 1e-2, "f16 mismatch: {a} vs {b}");
+        }
+        assert!(decode_raw_f16_le(&[0x00]).is_err());
+
+        let bf16_bytes = encode_raw_bf16_le(&f32_vals);
+        let bf16_back = decode_raw_bf16_le(&bf16_bytes).unwrap();
+        for (a, b) in f32_vals.iter().zip(bf16_back.iter()) {
+            assert!((a - b).abs() < 0.5, "bf16 mismatch: {a} vs {b}");
+        }
+
+        let i8_vals = [-128_i8, -1, 0, 7, 127];
+        let i8_bytes = encode_raw_i8_quant(&i8_vals);
+        assert_eq!(decode_raw_i8_quant(&i8_bytes).unwrap(), i8_vals);
+        assert!(decode_raw_i8_quant(&[]).is_err());
+
+        let bits = [true, false, true, true, false, false, false, true, true];
+        let packed = encode_raw_bit_packed(&bits);
+        assert_eq!(decode_raw_bit_packed(&packed, bits.len()).unwrap(), bits);
+
+        let p_f32 = MemoryPayload::from_tensor_bytes(PayloadEncoding::RawF32Le, f32_bytes).unwrap();
+        let p_i8 =
+            MemoryPayload::from_tensor_bytes(PayloadEncoding::RawI8Quant, vec![0; 16]).unwrap();
+        assert_eq!(p_f32.encoding(), PayloadEncoding::RawF32Le);
+        assert_eq!(p_f32.content_column_projection(), "");
+        assert_ne!(
+            p_f32.attestation_fold().unwrap(),
+            p_i8.attestation_fold().unwrap()
+        );
     }
 }

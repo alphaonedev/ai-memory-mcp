@@ -151,6 +151,11 @@ pub struct CreateMemory {
     /// conditions (`falsifiers`) with optional evidence-bound `source_ref`.
     #[serde(default)]
     pub falsifiers: Vec<Falsifier>,
+    /// v1.1.0 (#10817) — optional RFC 3339 parked-note review trigger timestamp
+    /// (`WriteClock`-validated, mirrored into `metadata.review_due_at` and indexed
+    /// `memories.review_due_at`).
+    #[serde(default)]
+    pub review_due_at: Option<String>,
 }
 
 /// Lowest semantic `priority` a memory row may carry.
@@ -286,4 +291,8 @@ pub struct UpdateMemory {
     /// leaves stored falsifiers unchanged; `Some(list)` validates and replaces.
     #[serde(default)]
     pub falsifiers: Option<Vec<Falsifier>>,
+    /// v1.1.0 (#10817) — optional RFC 3339 parked-note review trigger timestamp
+    /// (`Some("")` clears `review_due_at`; non-empty value is `WriteClock`-validated).
+    #[serde(default)]
+    pub review_due_at: Option<String>,
 }

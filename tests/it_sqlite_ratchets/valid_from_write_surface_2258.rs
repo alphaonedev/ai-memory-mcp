@@ -280,6 +280,7 @@ fn cli_store_args(title: &str, ns: &str) -> ai_memory::cli::store::StoreArgs {
         confidence: None,
         source: "cli".to_string(),
         expires_at: None,
+        review_due_at: None,
         ttl_secs: None,
         scope: None,
         kind: None,

@@ -7,8 +7,13 @@
 //! and `register_core` error classification.
 
 use anyhow::Context as _;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension as _};
 use serde_json::{Value, json};
+
+use ai_memory_core::models::verifier_kind::{QuorumProfile, VerifierKind};
+use ai_memory_sal::sal_v110::{
+    DEFAULT_DELTA_CLAMP_FIXED, SkillOutcomeSample, fold_skill_outcomes, server_now_epoch_secs,
+};
 
 use crate::export_reflection::row_version_mismatch_msg;
 use crate::export_reflection::sealed_recheck::{RecheckedRow, classify_member_for_recheck};
@@ -70,6 +75,104 @@ struct PromoteOutcome {
     version: i64,
 }
 
+/// v1.1.0 (#10765, #10806) — gate `memory_skill_promote_from_reflection` on
+/// persisted `skill_outcomes` and active rollback quarantine (`CV-B6`).
+///
+/// Refuses promotion fail-closed when the live head skill for `(namespace, name)`
+/// is in active quarantine cooldown (`quarantined_until > now`) or when
+/// independent anti-echo `skill_outcomes` evidence shows a failing majority or
+/// net negative score delta. Brand-new skills (no prior head) or skills with
+/// zero recorded outcomes pass cleanly.
+pub(super) fn enforce_skill_outcomes_promotion_gate(
+    conn: &Connection,
+    namespace: &str,
+    skill_name: &str,
+) -> anyhow::Result<()> {
+    let head: Option<(String, Option<i64>)> = conn
+        .query_row(
+            "SELECT id, quarantined_until \
+             FROM skills \
+             WHERE namespace = ?1 AND name = ?2 AND superseded_by IS NULL \
+             ORDER BY created_at DESC, id DESC \
+             LIMIT 1",
+            rusqlite::params![namespace, skill_name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .context("checking live skill head for skill_outcomes promotion gate")?;
+
+    let Some((head_id, quarantined_until_opt)) = head else {
+        return Ok(());
+    };
+
+    if let Some(q_until) = quarantined_until_opt.and_then(|v| u64::try_from(v).ok()) {
+        let now = server_now_epoch_secs();
+        if now < q_until {
+            return Err(crate::errors::refusal(format!(
+                "skill '{namespace}/{skill_name}' (head '{head_id}') is in active rollback \
+                 quarantine until epoch {q_until}; promotion refused by skill_outcomes gate"
+            )));
+        }
+    }
+
+    let mut samples = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT verifier_kind, model_family, verifier_pubkey, family_attested, \
+                        pass, score_delta_fixed \
+                 FROM skill_outcomes \
+                 WHERE skill_id = ?1 \
+                 ORDER BY created_at ASC, id ASC",
+            )
+            .context("preparing skill_outcomes query for promotion gate")?;
+        let rows = stmt.query_map(rusqlite::params![&head_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+                r.get::<_, i64>(3)? != 0,
+                r.get::<_, i64>(4)? != 0,
+                r.get::<_, i64>(5)?,
+            ))
+        })?;
+        for row in rows {
+            let (vk_i64, model_family, verifier_pubkey, family_attested, pass, score_delta_fixed) =
+                row?;
+            let vk_byte = u8::try_from(vk_i64).context("skill_outcomes.verifier_kind range")?;
+            let verifier_kind = VerifierKind::from_byte(vk_byte)?;
+            samples.push(SkillOutcomeSample {
+                verifier_kind,
+                model_family,
+                verifier_pubkey,
+                family_attested,
+                pass,
+                score_delta_fixed,
+            });
+        }
+    }
+
+    if samples.is_empty() {
+        return Ok(());
+    }
+
+    let profile =
+        QuorumProfile::for_deployment(ai_memory_security::security_profile::is_asi_hard(), false);
+    let folded = fold_skill_outcomes(&samples, profile, DEFAULT_DELTA_CLAMP_FIXED);
+    if folded.independent_count > 0
+        && (folded.negative_count.saturating_mul(2) > folded.independent_count
+            || folded.net_delta_fixed < 0)
+    {
+        return Err(crate::errors::refusal(format!(
+            "skill '{namespace}/{skill_name}' blocked from reflection promotion by \
+             skill_outcomes gate: independent_count={}, negative_count={}, \
+             net_delta_fixed={}",
+            folded.independent_count, folded.negative_count, folded.net_delta_fixed,
+        )));
+    }
+    Ok(())
+}
+
 /// Fetch + recheck the reflection and every `reflects_on` source inside ONE
 /// SQLite read snapshot (`with_read_snapshot`), proving every member via
 /// [`RecheckedRow`] BEFORE any skill artifact is rendered or registered
@@ -77,6 +180,7 @@ struct PromoteOutcome {
 pub(super) fn load_verified_promotion_inputs<R>(
     conn: &Connection,
     reflection_id: &str,
+    skill_name: &str,
     read_caller: Option<&str>,
     mut read_rechecked: R,
 ) -> anyhow::Result<VerifiedPromotionInputs>
@@ -119,6 +223,12 @@ where
                     min_depth,
                 )));
             }
+
+            enforce_skill_outcomes_promotion_gate(
+                snap_conn,
+                &reflection.as_memory().namespace,
+                skill_name,
+            )?;
 
             let source_ids = collect_sorted_source_ids(snap_conn, reflection_id)?;
 
@@ -220,6 +330,11 @@ pub(super) fn register_and_format_outcome(
                     args.reflection_id,
                 )));
             }
+            enforce_skill_outcomes_promotion_gate(
+                tx_conn,
+                &reflection_mem.namespace,
+                args.skill_name,
+            )?;
             for src in &inputs.sources {
                 src.verify_unchanged_unsealed(tx_conn, args.reflection_id, read_caller)?;
             }

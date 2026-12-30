@@ -121,6 +121,10 @@ pub struct UpdateRequest {
     /// posture (`AI_MEMORY_AGENT_ID` set) it is BOUND to the caller.
     #[serde(default)]
     pub agent_id: Option<String>,
+
+    #[serde(default)]
+    #[schemars(description = "#10817 RFC3339 parked-note review timestamp (empty clears).")]
+    pub review_due_at: Option<String>,
 }
 
 /// v0.7.0 #972 D1.6 (#987) — `McpTool` impl for `memory_update`.

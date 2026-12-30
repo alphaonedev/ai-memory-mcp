@@ -252,6 +252,37 @@ pub(super) fn parse_and_build_memory(
             obj.insert("scope".to_string(), serde_json::Value::String(s.clone()));
         }
     }
+    // #10817 — validate top-level `review_due_at` or inline `metadata.review_due_at`
+    // via WriteClock and store the canonical UTC RFC3339 string in metadata.
+    if let Some(raw_due) = params.get(crate::models::review_due::META_REVIEW_DUE_AT)
+        && !raw_due.is_null()
+    {
+        let raw_str = raw_due.as_str().ok_or_else(|| {
+            format!(
+                "invalid {}: must be an RFC 3339 string",
+                crate::models::review_due::META_REVIEW_DUE_AT
+            )
+        })?;
+        let canon = crate::models::review_due::validate_review_due_at(raw_str)
+            .map_err(|e| e.to_string())?;
+        if let Some(obj) = metadata.as_object_mut() {
+            obj.insert(
+                crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
+                serde_json::Value::String(canon),
+            );
+        }
+    } else if let Some(inline_due) = crate::models::review_due::read_review_due_at_strict(&metadata)
+        .map_err(|e| e.to_string())?
+    {
+        let canon = crate::models::review_due::validate_review_due_at(inline_due)
+            .map_err(|e| e.to_string())?;
+        if let Some(obj) = metadata.as_object_mut() {
+            obj.insert(
+                crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
+                serde_json::Value::String(canon),
+            );
+        }
+    }
     validate::validate_metadata(&metadata).map_err(|e| e.to_string())?;
 
     let now = chrono::Utc::now();

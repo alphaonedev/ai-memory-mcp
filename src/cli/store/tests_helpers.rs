@@ -26,6 +26,7 @@ pub(super) fn default_args() -> StoreArgs {
         confidence: None,
         source: "cli".to_string(),
         expires_at: None,
+        review_due_at: None,
         ttl_secs: None,
         scope: None,
         // v0.7.0 F2.3 (#1427) — Form-4 + Form-6 CLI flag additions.

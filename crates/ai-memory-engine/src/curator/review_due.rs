@@ -258,6 +258,220 @@ pub fn run_review_due_sweep<E>(
     report
 }
 
+/// Build the content-free webhook details JSON for a [`ReviewDueEvent`].
+#[must_use]
+pub fn review_due_event_details(ev: &ReviewDueEvent) -> serde_json::Value {
+    serde_json::json!({
+        "review_due_at": ev.review_due_at,
+        "lifecycle_state": ev.lifecycle_state,
+        "notified_at": ev.notified_at,
+        "scope": ev.scope.as_str(),
+        "is_private": ev.is_private,
+    })
+}
+
+/// Deterministic A2A task id used for `#10813` delivery-event emission on a
+/// parked-note review trigger (`review_due:{memory_id}`).
+#[must_use]
+pub fn review_due_a2a_task_id(memory_id: &str) -> String {
+    format!("review_due:{memory_id}")
+}
+
+/// Best-effort SQLite append of a content-free `#10813` `a2a_delivery_events`
+/// row for an emitted [`ReviewDueEvent`]. Creates the parent `a2a_tasks` row
+/// idempotently (`INSERT OR IGNORE`) so FK integrity holds.
+fn emit_review_due_a2a_sqlite(conn: &rusqlite::Connection, ev: &ReviewDueEvent) {
+    let Some(ref owner) = ev.owner_agent_id else {
+        return;
+    };
+    let task_id = review_due_a2a_task_id(&ev.memory_id);
+    let context_id = format!("review_due:{}", ev.namespace);
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO a2a_tasks \
+             (id, context_id, agent_id, state, status_timestamp, history_json, \
+              artifacts_json, metadata_json, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, 'working', ?4, '[]', '[]', '{}', ?4, ?4)",
+        rusqlite::params![task_id, context_id, owner, ev.notified_at],
+    );
+    let msg_id = format!("review-due:{}:{}", ev.memory_id, ev.review_due_at);
+    let delivery = ai_memory_sal::sal_a2a::NewA2aDeliveryEvent {
+        message_id: msg_id,
+        task_id,
+        recipient_agent_id: owner.clone(),
+        namespace: ev.namespace.clone(),
+        event_kind: ai_memory_sal::sal_a2a::A2aDeliveryEventKind::TaskUpdated,
+        created_at: ev.notified_at.clone(),
+    };
+    if let Err(e) =
+        ai_memory_store_sqlite::storage::a2a_delivery_events::a2a_delivery_append(conn, &delivery)
+    {
+        tracing::debug!(
+            memory_id = %ev.memory_id,
+            error = %e,
+            "review_due: sqlite a2a_delivery_append skipped"
+        );
+    }
+}
+
+/// Execute a full SQLite parked-note review sweep (`#10817`):
+/// 1. Loads candidate rows carrying `review_due_at IS NOT NULL` or `lifecycle_state = 'blocked'`.
+/// 2. Runs [`run_review_due_sweep`], emitting real `memory_review_due` webhook
+///    deliveries via [`crate::subscriptions::dispatch_event_with_details`] and
+///    content-free `#10813` `a2a_delivery_events` push rows for each due note.
+/// 3. Persists updated `metadata` (`review_notified_at` / `review_notified_for`
+///    or cleared stale markers) back into SQLite when `!config.dry_run`.
+///
+/// # Errors
+/// Propagates SQLite read or metadata persistence errors.
+pub fn execute_review_due_sweep_sqlite(
+    conn: &rusqlite::Connection,
+    db_path: &std::path::Path,
+    now: DateTime<Utc>,
+    config: &ReviewDueSweepConfig,
+) -> anyhow::Result<ReviewDueSweepReport> {
+    let scan_limit =
+        i64::try_from(config.max_per_cycle.saturating_mul(10).max(500)).unwrap_or(i64::MAX);
+    let sql = format!(
+        "SELECT {cols} FROM memories \
+         WHERE review_due_at IS NOT NULL OR lifecycle_state = 'blocked' \
+         ORDER BY review_due_at ASC, updated_at ASC \
+         LIMIT ?1",
+        cols = Memory::READ_COLUMNS
+    );
+    let mut candidates: Vec<Memory> = {
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(
+            rusqlite::params![scan_limit],
+            ai_memory_store_sqlite::storage::row_to_memory_scan,
+        )?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect()
+    };
+
+    let report = run_review_due_sweep(&mut candidates, now, config, |ev| -> Result<(), String> {
+        let details = review_due_event_details(ev);
+        crate::subscriptions::dispatch_event_with_details(
+            conn,
+            &ev.event_type,
+            &ev.memory_id,
+            &ev.namespace,
+            ev.owner_agent_id.as_deref(),
+            db_path,
+            Some(details),
+        );
+        emit_review_due_a2a_sqlite(conn, ev);
+        Ok(())
+    });
+
+    if !config.dry_run {
+        let mut mutated_ids: std::collections::HashSet<&str> =
+            report.events.iter().map(|e| e.memory_id.as_str()).collect();
+        for id in &report.cleared_memory_ids {
+            mutated_ids.insert(id.as_str());
+        }
+        for mem in &candidates {
+            if mutated_ids.contains(mem.id.as_str()) {
+                let meta_json = serde_json::to_string(&mem.metadata)?;
+                conn.execute(
+                    "UPDATE memories SET metadata = ?1 WHERE id = ?2",
+                    rusqlite::params![meta_json, mem.id],
+                )?;
+            }
+        }
+    }
+    Ok(report)
+}
+
+/// Execute a SAL-backed (PostgreSQL or SQLite) parked-note review sweep (`#10817`):
+/// loads overdue candidates via `Filter::review_due_before`, runs
+/// [`run_review_due_sweep`], appends content-free `#10813` `a2a_delivery_events`
+/// push rows via `MemoryStore::a2a_delivery_append`, and persists updated
+/// `metadata` via `MemoryStore::update`.
+///
+/// Callers with HTTP webhook dispatch state (e.g. `daemon_runtime`) can iterate
+/// `report.events` to fire `dispatch_event_postgres`.
+///
+/// # Errors
+/// Propagates `MemoryStore` read/update errors.
+#[cfg(feature = "sal")]
+pub async fn execute_review_due_sweep_sal(
+    store: &dyn ai_memory_sal::MemoryStore,
+    now: DateTime<Utc>,
+    config: &ReviewDueSweepConfig,
+) -> anyhow::Result<ReviewDueSweepReport> {
+    let admin =
+        ai_memory_sal::CallerContext::for_admin(crate::identity::sentinels::DAEMON_PRINCIPAL);
+    let now_canon = canonical_notified_at(now).unwrap_or_else(|_| now.to_rfc3339());
+    let mut filter = ai_memory_sal::Filter::default();
+    filter.review_due_before = Some(now_canon);
+    filter.limit = config.max_per_cycle.saturating_mul(4).max(200);
+    let mut candidates = store
+        .list(&admin, &filter)
+        .await
+        .map_err(|e| anyhow::anyhow!("review_due SAL list failed: {e}"))?;
+
+    let report = run_review_due_sweep(&mut candidates, now, config, |_ev| -> Result<(), String> {
+        Ok(())
+    });
+
+    if !config.dry_run {
+        for ev in &report.events {
+            if let Some(ref owner) = ev.owner_agent_id {
+                let task_id = review_due_a2a_task_id(&ev.memory_id);
+                let task_row = ai_memory_sal::sal_a2a::A2aTaskRow {
+                    id: task_id.clone(),
+                    context_id: format!("review_due:{}", ev.namespace),
+                    agent_id: owner.clone(),
+                    state: "working".to_string(),
+                    status_timestamp: ev.notified_at.clone(),
+                    history: serde_json::Value::Array(Vec::new()),
+                    artifacts: serde_json::Value::Array(Vec::new()),
+                    metadata: serde_json::json!({}),
+                    created_at: ev.notified_at.clone(),
+                    updated_at: ev.notified_at.clone(),
+                };
+                // Ignore duplicate-key when task already exists for this memory.
+                let _ = store.a2a_task_insert(&task_row).await;
+                let delivery = ai_memory_sal::sal_a2a::NewA2aDeliveryEvent {
+                    message_id: format!("review-due:{}:{}", ev.memory_id, ev.review_due_at),
+                    task_id,
+                    recipient_agent_id: owner.clone(),
+                    namespace: ev.namespace.clone(),
+                    event_kind: ai_memory_sal::sal_a2a::A2aDeliveryEventKind::TaskUpdated,
+                    created_at: ev.notified_at.clone(),
+                };
+                if let Err(e) = store.a2a_delivery_append(&delivery).await {
+                    tracing::debug!(
+                        memory_id = %ev.memory_id,
+                        error = %e,
+                        "review_due: SAL a2a_delivery_append skipped"
+                    );
+                }
+            }
+        }
+        let mut mutated_ids: std::collections::HashSet<&str> =
+            report.events.iter().map(|e| e.memory_id.as_str()).collect();
+        for id in &report.cleared_memory_ids {
+            mutated_ids.insert(id.as_str());
+        }
+        for mem in &candidates {
+            if mutated_ids.contains(mem.id.as_str()) {
+                let patch = ai_memory_sal::UpdatePatch {
+                    metadata: Some(mem.metadata.clone()),
+                    ..ai_memory_sal::UpdatePatch::default()
+                };
+                store
+                    .update(&admin, &mem.id, patch)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("review_due SAL metadata persist failed: {e}"))?;
+            }
+        }
+    }
+    Ok(report)
+}
+
 #[cfg(test)]
 #[path = "review_due_tests.rs"]
 mod tests;

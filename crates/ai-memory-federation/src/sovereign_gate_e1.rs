@@ -22,6 +22,14 @@ use ai_memory_security::sovereign_export::{
 /// Env toggle for `E1` rolling-upgrade shadow mode (default: disabled / fail-closed).
 pub const ENV_E1_SHADOW_MODE: &str = "AI_MEMORY_SOVEREIGN_E1_SHADOW_MODE";
 
+/// Env var specifying the local node's sovereign trust domain (e.g. `org:acme`).
+pub const ENV_SOVEREIGN_ORIGIN_DOMAIN: &str = "AI_MEMORY_SOVEREIGN_ORIGIN_DOMAIN";
+
+/// Env var specifying per-peer sovereign trust targets as comma-separated
+/// `peer_id=target_domain:clearance` entries (e.g. `peer-a=org:acme:restricted`).
+/// Unlisted or malformed entries fail closed to `Public` clearance.
+pub const ENV_SOVEREIGN_PEER_TARGETS: &str = "AI_MEMORY_SOVEREIGN_PEER_TARGETS";
+
 /// Metadata key storing classification level on federated memory JSON.
 const META_SOVEREIGN_CLASS: &str = "sovereign_class";
 /// Metadata key storing jurisdiction / trust domain on federated memory JSON.
@@ -86,6 +94,224 @@ pub fn parse_shadow_mode(raw: Option<&str>) -> bool {
 pub fn e1_shadow_mode_enabled() -> bool {
     let val = std::env::var(ENV_E1_SHADOW_MODE).ok();
     parse_shadow_mode(val.as_deref())
+}
+
+/// Owned per-peer sovereign target parsed from operator environment configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedPeerSovereignTarget {
+    /// Federation peer id.
+    pub peer_id: String,
+    /// Verified destination trust domain.
+    pub target_domain: String,
+    /// Cleared maximum classification level.
+    pub target_clearance: ClassificationLevel,
+}
+
+/// Owned [`E1ExportContext`] container for async HTTP/federation call sites.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedE1ExportContext {
+    /// Real local node trust domain.
+    pub origin_domain: String,
+    /// Effective persisted `memories.sovereign_class` value.
+    pub persisted_sovereign_class: ClassificationLevel,
+    /// Evaluation timestamp in Unix epoch seconds.
+    pub now_epoch_secs: u64,
+    /// Parsed per-peer sovereign target list.
+    pub peer_targets: Vec<OwnedPeerSovereignTarget>,
+}
+
+impl OwnedE1ExportContext {
+    /// Borrow per-peer targets into `buf` and return a borrowed [`E1ExportContext`].
+    pub fn borrow_into<'a>(
+        &'a self,
+        buf: &'a mut Vec<PeerSovereignTarget<'a>>,
+    ) -> E1ExportContext<'a> {
+        buf.clear();
+        buf.extend(self.peer_targets.iter().map(|t| PeerSovereignTarget {
+            peer_id: t.peer_id.as_str(),
+            target_domain: t.target_domain.as_str(),
+            target_clearance: t.target_clearance,
+            verified_d11_grant: None,
+        }));
+        E1ExportContext {
+            origin_domain: self.origin_domain.as_str(),
+            persisted_sovereign_class: self.persisted_sovereign_class,
+            now_epoch_secs: self.now_epoch_secs,
+            peer_targets: buf.as_slice(),
+        }
+    }
+}
+
+/// Parse `AI_MEMORY_SOVEREIGN_PEER_TARGETS` (`peer_id=target_domain:clearance,...`).
+/// Malformed entries are ignored (fail-closed to `Public` via `E1ExportContext::target_for`).
+#[must_use]
+pub fn parse_peer_sovereign_targets(raw: Option<&str>) -> Vec<OwnedPeerSovereignTarget> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some((peer_id, rhs)) = entry.split_once('=') else {
+            continue;
+        };
+        let Some((target_domain, clearance_raw)) = rhs.rsplit_once(':') else {
+            continue;
+        };
+        let peer_id = peer_id.trim();
+        let target_domain = target_domain.trim();
+        if peer_id.is_empty() || target_domain.is_empty() {
+            continue;
+        }
+        let Ok(target_clearance) = ClassificationLevel::from_str_canonical(clearance_raw.trim())
+        else {
+            continue;
+        };
+        out.push(OwnedPeerSovereignTarget {
+            peer_id: peer_id.to_string(),
+            target_domain: target_domain.to_string(),
+            target_clearance,
+        });
+    }
+    out
+}
+
+/// Returns `true` when operator sovereign E1 env vars are configured on this node.
+#[must_use]
+pub fn sovereign_e1_env_configured() -> bool {
+    std::env::var(ENV_SOVEREIGN_ORIGIN_DOMAIN)
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty())
+        || std::env::var(ENV_SOVEREIGN_PEER_TARGETS)
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+}
+
+/// Resolve the effective persisted `ClassificationLevel` for a memory row:
+/// - If `persisted_explicit` is true (e.g., sidecar payload persisted via `CV-B2`
+///   or non-default DB column), always honor `db_class` (so metadata cannot downgrade).
+/// - Else if `mem.metadata` carries an explicit `sovereign_class`, parse it fail-closed.
+/// - Else fall back to `db_class` (default `Restricted`).
+#[must_use]
+pub fn effective_persisted_sovereign_class(
+    mem: &Memory,
+    db_class: ClassificationLevel,
+    persisted_explicit: bool,
+) -> ClassificationLevel {
+    if persisted_explicit {
+        return db_class;
+    }
+    if let Some(meta_raw) = mem
+        .metadata
+        .get(META_SOVEREIGN_CLASS)
+        .and_then(serde_json::Value::as_str)
+    {
+        return ClassificationLevel::from_str_fail_closed(meta_raw);
+    }
+    db_class
+}
+
+/// Build an [`OwnedE1ExportContext`] for outbound push or `/sync/since` pull
+/// whenever sovereign mode is configured, the memory explicitly carries
+/// sovereign metadata, or the persisted DB row was explicitly classified (`CV-B5`).
+///
+/// Returns `None` ONLY for legacy unclassified deployments/rows (zero sovereign
+/// env vars, no `sovereign_class`/`jurisdiction` metadata, and untouched default
+/// DB column) so pre-v1.1.0 federation flows remain backwards compatible.
+#[must_use]
+pub fn build_e1_export_context_if_applicable(
+    mem: &Memory,
+    fallback_origin_domain: &str,
+    db_class: ClassificationLevel,
+    persisted_explicit: bool,
+) -> Option<OwnedE1ExportContext> {
+    if !sovereign_e1_env_configured()
+        && !has_explicit_sovereign_classification(mem)
+        && !persisted_explicit
+    {
+        return None;
+    }
+    let env_origin = std::env::var(ENV_SOVEREIGN_ORIGIN_DOMAIN)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let meta_origin = mem
+        .metadata
+        .get(META_JURISDICTION)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(LOCAL_ONLY_JURISDICTION))
+        .map(ToString::to_string);
+    let origin_domain = env_origin
+        .or(meta_origin)
+        .unwrap_or_else(|| fallback_origin_domain.to_string());
+    let peer_targets_raw = std::env::var(ENV_SOVEREIGN_PEER_TARGETS).ok();
+    let peer_targets = parse_peer_sovereign_targets(peer_targets_raw.as_deref());
+    let persisted_sovereign_class =
+        effective_persisted_sovereign_class(mem, db_class, persisted_explicit);
+    let now_epoch_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    Some(OwnedE1ExportContext {
+        origin_domain,
+        persisted_sovereign_class,
+        now_epoch_secs,
+        peer_targets,
+    })
+}
+
+/// Evaluate whether `mem` may be projected to `pulling_peer_id` on `/sync/since`
+/// through the single shared `E1` sovereign export gate (`CV-B5`).
+#[must_use]
+pub fn sync_since_row_e1_allowed(
+    mem: &Memory,
+    pulling_peer_id: &str,
+    fallback_origin_domain: &str,
+    db_class: ClassificationLevel,
+    persisted_explicit: bool,
+) -> bool {
+    let Some(owned) = build_e1_export_context_if_applicable(
+        mem,
+        fallback_origin_domain,
+        db_class,
+        persisted_explicit,
+    ) else {
+        return true;
+    };
+    let mut buf = Vec::with_capacity(owned.peer_targets.len());
+    let ctx = owned.borrow_into(&mut buf);
+    let target = ctx.target_for(pulling_peer_id);
+    let shadow_mode = e1_shadow_mode_enabled();
+    match evaluate_e1_memory_export_for_peer(
+        mem,
+        Some(ctx.persisted_sovereign_class),
+        ctx.origin_domain,
+        &target,
+        ctx.now_epoch_secs,
+        shadow_mode,
+    ) {
+        Ok(permit) => {
+            if permit.shadow_would_deny {
+                tracing::warn!(
+                    target: crate::constants::SYNC_TRACE_TARGET,
+                    memory_id = %mem.id,
+                    peer_id = pulling_peer_id,
+                    "sync_since: E1 sovereign export shadow mode would deny pull (CV-B5)"
+                );
+            }
+            true
+        }
+        Err(refusal) => {
+            tracing::warn!(
+                target: crate::constants::SYNC_TRACE_TARGET,
+                memory_id = %mem.id,
+                peer_id = pulling_peer_id,
+                reason = refusal.tag(),
+                "sync_since: E1 sovereign export refused row projection (CV-B5)"
+            );
+            false
+        }
+    }
 }
 
 /// Extract the [`ClassificationTuple`] carried by `mem.metadata`, falling back

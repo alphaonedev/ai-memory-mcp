@@ -250,6 +250,12 @@ impl AdmittedRows {
     pub fn last(&self) -> Option<&Memory> {
         self.0.last()
     }
+
+    /// Borrow the admitted rows as a read-only slice (never widens admission).
+    #[must_use]
+    pub fn as_slice(&self) -> &[Memory] {
+        &self.0
+    }
 }
 
 /// Admit the rows `scope` and `inbound_allowed` both admit by namespace,

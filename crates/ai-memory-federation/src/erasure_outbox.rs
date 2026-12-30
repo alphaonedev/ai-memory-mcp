@@ -96,6 +96,13 @@
 //! *propagation* record, never the erasure itself.
 
 use rusqlite::Connection;
+use rusqlite::OptionalExtension as _;
+
+use crate::erasure_receipt_d12::{D12ReceiptDisposition, verify_and_classify_d12_receipt};
+use ai_memory_security::envelopes::d12_crypto_erase::{
+    CryptoEraseReceiptV1, ERASE_MERKLE_ROOT_LEN,
+};
+use ai_memory_security::identity::suite::SuiteId;
 
 /// Tracing target for the erasure-outbox write side. #1558
 /// tracing-target SSOT.
@@ -464,6 +471,126 @@ fn enqueue_unchecked(conn: &Connection, memory_id: &str, namespace: &str, surfac
             false
         }
     }
+}
+
+/// Verify a peer-signed `D12` crypto-erase receipt and apply its disposition
+/// to a pending `federation_push_dlq` erasure outbox row (`CV-B4`, `#10765`).
+///
+/// - On [`D12ReceiptDisposition::Verified`] (matching row id/memory id + peer id,
+///   enrolled suite, 32-byte Merkle root, `key_destroyed = true`, valid Ed25519
+///   signature): stamps `replayed_at` on the pending outbox row and records the
+///   canonical [`EVENT_CRYPTO_ERASE_RECEIPT`] governance audit event.
+/// - On [`D12ReceiptDisposition::PendingUnresolved`] (missing/mismatched row,
+///   wrong suite/Merkle root, `key_destroyed = false`, or forged signature):
+///   leaves `replayed_at IS NULL` untouched so the row is NEVER silently resolved.
+///
+/// # Errors
+/// Propagates SQLite query/update errors.
+pub fn resolve_erasure_with_d12_receipt(
+    conn: &Connection,
+    outbox_row_id: i64,
+    enrolled_suite: SuiteId,
+    peer_pubkey: &[u8],
+    receipt: &CryptoEraseReceiptV1<'_>,
+    expected_merkle_root: &[u8; ERASE_MERKLE_ROOT_LEN],
+    signature: &[u8],
+) -> rusqlite::Result<D12ReceiptDisposition> {
+    let pending: Option<(String, String)> = conn
+        .query_row(
+            "SELECT memory_id, peer_id \
+             FROM federation_push_dlq \
+             WHERE id = ?1 AND replayed_at IS NULL",
+            rusqlite::params![outbox_row_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+
+    let Some((memory_id, row_peer_id)) = pending else {
+        return Ok(D12ReceiptDisposition::PendingUnresolved {
+            reason_tag: "crypto_erase_outbox_row_not_pending",
+            outbox_id: receipt.outbox_id.to_string(),
+        });
+    };
+
+    let expected_row_id_str = outbox_row_id.to_string();
+    if (receipt.outbox_id != expected_row_id_str && receipt.outbox_id != memory_id)
+        || (row_peer_id != ALL_PEERS_SENTINEL_PEER_ID && receipt.peer_id != row_peer_id)
+    {
+        return Ok(D12ReceiptDisposition::PendingUnresolved {
+            reason_tag: "crypto_erase_outbox_binding_mismatch",
+            outbox_id: receipt.outbox_id.to_string(),
+        });
+    }
+
+    let disposition = verify_and_classify_d12_receipt(
+        enrolled_suite,
+        peer_pubkey,
+        receipt,
+        expected_merkle_root,
+        signature,
+    );
+    match &disposition {
+        D12ReceiptDisposition::Verified {
+            audit_event_type,
+            receipt_id,
+            outbox_id,
+            peer_id,
+        } => {
+            let now = chrono::Utc::now().to_rfc3339();
+            conn.execute(
+                "UPDATE federation_push_dlq \
+                 SET replayed_at = ?1, \
+                     last_error = ?2 \
+                 WHERE id = ?3 AND replayed_at IS NULL",
+                rusqlite::params![
+                    now,
+                    format!("resolved by verified D12 receipt {receipt_id}"),
+                    outbox_row_id,
+                ],
+            )?;
+            ai_memory_security::governance::audit::record_decision(
+                peer_id,
+                "allow",
+                audit_event_type,
+                "",
+                ai_memory_security::governance::audit::ForensicPayload::new()
+                    .ident("receipt_id", receipt_id)
+                    .ident("outbox_id", outbox_id)
+                    .ident("memory_id", &memory_id),
+            );
+            tracing::info!(
+                target: ERASURE_OUTBOX_TRACE_TARGET,
+                audit_event_type,
+                receipt_id,
+                outbox_id,
+                peer_id,
+                memory_id,
+                "erasure outbox: D12 crypto-erase receipt verified and outbox row resolved"
+            );
+        }
+        D12ReceiptDisposition::PendingUnresolved {
+            reason_tag,
+            outbox_id,
+        } => {
+            conn.execute(
+                "UPDATE federation_push_dlq \
+                 SET last_error = ?1 \
+                 WHERE id = ?2 AND replayed_at IS NULL",
+                rusqlite::params![
+                    format!("d12_pending_unresolved: {reason_tag}"),
+                    outbox_row_id,
+                ],
+            )?;
+            tracing::warn!(
+                target: ERASURE_OUTBOX_TRACE_TARGET,
+                reason_tag,
+                outbox_id,
+                outbox_row_id,
+                "erasure outbox: D12 receipt refused; keeping outbox row pending_unresolved"
+            );
+        }
+    }
+    Ok(disposition)
 }
 
 #[cfg(test)]

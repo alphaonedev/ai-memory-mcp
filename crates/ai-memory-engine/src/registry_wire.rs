@@ -742,6 +742,15 @@ fn strip_description_recursively(value: &mut Value) {
     match value {
         Value::Object(map) => {
             map.remove("description");
+            // Strip schemars doc-comment `title` prose on schema nodes (never
+            // inside a `properties` map where `"title"` may be a param name).
+            if map.contains_key("type")
+                || map.contains_key("anyOf")
+                || map.contains_key("oneOf")
+                || map.contains_key("$ref")
+            {
+                map.remove("title");
+            }
             // v0.7.0 #1058 — drop `default: null` (schemars-only noise).
             if let Some(Value::Null) = map.get("default") {
                 map.remove("default");

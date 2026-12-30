@@ -101,6 +101,19 @@ pub async fn list_memories(
         )
             .into_response();
     }
+    let review_due_before_canon = match p.review_due_before.as_deref() {
+        None => None,
+        Some(raw) => match crate::models::review_due::validate_review_due_at(raw) {
+            Ok(canon) => Some(canon),
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": crate::errors::msg::invalid("review_due_before", e)})),
+                )
+                    .into_response();
+            }
+        },
+    };
 
     // v0.7.0 Wave-3 — Postgres-backed daemons dispatch through the
     // SAL trait. The trait's `Filter` shape carries
@@ -152,6 +165,7 @@ pub async fn list_memories(
         // v1.0.0 #1834 — claim-bitemporal AS-OF from the list DTO (RFC3339
         // validated at the entry guard above).
         filter.valid_at = p.valid_at.clone();
+        filter.review_due_before = review_due_before_canon.clone();
         filter.limit = limit;
         // #1876 — list DTO paging: this surface serves the first window
         // (no offset param wired yet); the migrate paginator is the
@@ -202,7 +216,7 @@ pub async fn list_memories(
     // outside the pool connection.
     let listed = super::transport::flatten_db_op(
         super::read_pool::db_read_op(app.db.clone(), move |conn| {
-            db::list(
+            db::list_with_review_due_before(
                 conn,
                 p.namespace.as_deref(),
                 p.tier.as_ref(),
@@ -215,6 +229,8 @@ pub async fn list_memories(
                 p.agent_id.as_deref(),
                 // v1.0.0 #1834 — claim-bitemporal AS-OF (validated at entry).
                 p.valid_at.as_deref(),
+                None,
+                review_due_before_canon.as_deref(),
             )
         })
         .await,

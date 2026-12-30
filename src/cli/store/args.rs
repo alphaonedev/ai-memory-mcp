@@ -38,6 +38,9 @@ pub struct StoreArgs {
     /// Explicit expiry timestamp (RFC3339). Overrides tier default.
     #[arg(long)]
     pub expires_at: Option<String>,
+    /// v1.1.0 #10817 — RFC 3339 parked-note proactive review trigger timestamp.
+    #[arg(long)]
+    pub review_due_at: Option<String>,
     /// TTL in seconds. Overrides tier default.
     #[arg(long)]
     pub ttl_secs: Option<i64>,

@@ -141,6 +141,7 @@ fn all_registered_paths() -> Vec<&'static str> {
         routes::MEMORIES_ID,
         routes::MEMORIES_ID_CORROBORATE,
         routes::MEMORIES_ID_LINEAGE,
+        routes::MEMORIES_ID_PAYLOAD,
         routes::MEMORIES_ID_PROMOTE,
         routes::MEMORIES_RESOLVE,
         routes::MEMORY_ATOMISE,
@@ -182,6 +183,10 @@ fn all_registered_paths() -> Vec<&'static str> {
         routes::SKILL_ID_RETIRE,
         routes::SKILL_LIST,
         routes::SKILL_REGISTER,
+        routes::SKILLS_ID_OUTCOMES,
+        routes::SKILLS_ID_ROLLBACK,
+        routes::SOVEREIGN_AGREEMENTS_VERIFY,
+        routes::SOVEREIGN_ERASE_RECEIPTS_VERIFY,
         routes::STATS,
         routes::SUBSCRIPTIONS,
         routes::SYNC_PUSH,
@@ -425,9 +430,14 @@ fn expected_fully_501_paths() -> BTreeSet<&'static str> {
 // (`PostgresStore` impl in `store::postgres::resolve_atomic`), never `app.db.lock()`.
 // 2026-12-22 (#10813, v1.1.0 Wave 2) — +1 pg-supported / +1 total (501 count UNCHANGED):
 // `GET /api/v1/a2a/stream` (authenticated SSE push plane over `a2a_delivery_events`).
-const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 96;
+// 2026-12-30 (#10765, #10806, v1.1.0 P0-6) — +5 pg-supported / +5 total (501 count UNCHANGED):
+// mounted `v110_surfaces` HTTP routes (`POST/GET /api/v1/memories/{id}/payload`,
+// `POST /api/v1/skills/{id}/outcomes`, `POST /api/v1/skills/{id}/rollback`,
+// `POST /api/v1/sovereign/agreements/verify`, `POST /api/v1/sovereign/erase-receipts/verify`),
+// all backed by `PostgresStore` / `ServerV110TrustContext`.
+const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 101;
 const EXPECTED_FULLY_501_PATHS: usize = 8;
-const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 104;
+const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 109;
 
 /// Source-level membership freeze: the exact route-const + path-matcher
 /// names the allow-list body references. A silent match-arm add/remove
@@ -519,6 +529,8 @@ const EXPECTED_ALLOWLIST_CONSTS: &[&str] = &[
     "SESSION_START",
     "SHARE",
     "SIGNALS",
+    "SOVEREIGN_AGREEMENTS_VERIFY",
+    "SOVEREIGN_ERASE_RECEIPTS_VERIFY",
     "STATS",
     "SUBSCRIPTIONS",
     "SYNC_PUSH",
@@ -547,7 +559,10 @@ const EXPECTED_ALLOWLIST_HELPERS: &[&str] = &[
     "memory_corroborate_path",
     "memory_id_path",
     "memory_lineage_path",
+    "memory_payload_path",
     "memory_promote_path",
+    "skills_outcomes_path",
+    "skills_rollback_path",
     "namespace_standard_delete_path",
     "namespace_standard_post_path",
     "pending_decide_path",

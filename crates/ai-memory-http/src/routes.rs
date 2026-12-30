@@ -161,3 +161,14 @@ pub const METRICS_BARE: &str = "/metrics";
 pub const MONITORING_STATUS: &str = "/api/v1/monitoring/status";
 /// Authenticated metadata-only Prometheus exposition (#3646).
 pub const MONITORING_METRICS: &str = "/api/v1/monitoring/metrics";
+
+/// v1.1.0 (#10765, CV-B2) — typed binary/tensor payload sidecar PUT/GET surface.
+pub const MEMORIES_ID_PAYLOAD: &str = "/api/v1/memories/{id}/payload";
+/// v1.1.0 (#10806, D7) — signed skill outcome evidence recording surface.
+pub const SKILLS_ID_OUTCOMES: &str = "/api/v1/skills/{id}/outcomes";
+/// v1.1.0 (#10806, CV-B6) — forward-only v3 skill rollback surface.
+pub const SKILLS_ID_ROLLBACK: &str = "/api/v1/skills/{id}/rollback";
+/// v1.1.0 (#10765, D11) — dual-operator cross-org agreement verification surface.
+pub const SOVEREIGN_AGREEMENTS_VERIFY: &str = "/api/v1/sovereign/agreements/verify";
+/// v1.1.0 (#10765, D12) — peer-signed crypto-erase receipt verification surface.
+pub const SOVEREIGN_ERASE_RECEIPTS_VERIFY: &str = "/api/v1/sovereign/erase-receipts/verify";

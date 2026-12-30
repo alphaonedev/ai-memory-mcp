@@ -33,6 +33,12 @@ pub const MIGRATION_V112_POSTGRES: &str = include_str!(concat!(
     "/migrations/postgres/0068_v112_cv_b2_b5_b6_storage.sql"
 ));
 
+/// Canonical PostgreSQL `v113` DDL twin (`migrations/postgres/0069_v113_review_due_at.sql`).
+pub const MIGRATION_V113_POSTGRES: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/migrations/postgres/0069_v113_review_due_at.sql"
+));
+
 pub(super) const SQL_SELECT_MEMORY_OWNER_AGENT_ID: &str =
     "SELECT metadata->>'agent_id' FROM memories WHERE id = $1";
 
@@ -62,6 +68,35 @@ pub(super) async fn migrate_v112(pool: &sqlx::PgPool) -> StoreResult<()> {
     tracing::info!(
         target: super::TRACE_TARGET,
         "schema migration v112 applied (CV-B2 memory_payloads, CV-B5 sovereign_class trigger, CV-B6 skills/skill_outcomes)"
+    );
+    Ok(())
+}
+
+/// Apply schema migration `v113` on PostgreSQL (`#10817` `memories.review_due_at`
+/// + partial index + lockstep sync triggers + `raw_f32_le` trigger update).
+///
+/// # Errors
+/// Propagates any `sqlx` transaction or DDL error.
+pub(super) async fn migrate_v113(pool: &sqlx::PgPool) -> StoreResult<()> {
+    debug_assert!(MIGRATION_V113_POSTGRES.contains("review_due_at"));
+    debug_assert!(MIGRATION_V113_POSTGRES.contains("idx_memories_review_due_at"));
+    debug_assert!(MIGRATION_V113_POSTGRES.contains("raw_f32_le"));
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| super::to_store_err("begin v113 review_due_at migration tx", e))?;
+    sqlx::raw_sql(MIGRATION_V113_POSTGRES)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| super::to_store_err("apply v113 review_due_at migration", e))?;
+    super::record_schema_version(&mut tx, 113).await?;
+    tx.commit()
+        .await
+        .map_err(|e| super::to_store_err("commit v113 migration", e))?;
+    tracing::info!(
+        target: super::TRACE_TARGET,
+        "schema migration v113 applied (#10817 memories.review_due_at + #10765 raw_f32_le)"
     );
     Ok(())
 }
@@ -508,6 +543,30 @@ impl super::PostgresStore {
         load_memory_payload(&self.pool, memory_id).await
     }
 
+    /// Look up persisted `(sovereign_class, persisted_explicit)` for `memory_id` (`CV-B5`).
+    ///
+    /// # Errors
+    /// Propagates `sqlx` query errors.
+    pub async fn memory_sovereign_classification(
+        &self,
+        memory_id: &str,
+    ) -> StoreResult<(ClassificationLevel, bool)> {
+        let row: Option<(String, bool)> = sqlx::query_as(
+            "SELECT sovereign_class, payload_blake3_digest IS NOT NULL \
+             FROM memories WHERE id = $1",
+        )
+        .bind(memory_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| super::to_store_err("select memory sovereign_class", e))?;
+        let Some((raw_class, has_digest)) = row else {
+            return Ok((ClassificationLevel::Restricted, false));
+        };
+        let class = ClassificationLevel::from_str_fail_closed(&raw_class);
+        let explicit = has_digest || class != ClassificationLevel::Restricted;
+        Ok((class, explicit))
+    }
+
     /// Look up `metadata->>'agent_id'` for fail-closed `CV-B2` owner checks.
     /// Returns `Ok(None)` when the memory row does not exist.
     ///
@@ -674,12 +733,21 @@ pub async fn load_memory_payload(
                 })?;
             MemoryPayload::BinaryBlob(bytes)
         }
+        other if other.is_tensor_encoding() => {
+            let bytes = sidecar_opt
+                .clone()
+                .ok_or_else(|| StoreError::IntegrityFailed {
+                    detail: ai_memory_sal::sal_v110::missing_sidecar_error(memory_id),
+                })?;
+            MemoryPayload::from_tensor_bytes(other, bytes).map_err(|e| {
+                StoreError::IntegrityFailed {
+                    detail: e.to_string(),
+                }
+            })?
+        }
         other => {
             return Err(StoreError::IntegrityFailed {
-                detail: format!(
-                    "sidecar decode not wired for encoding {} in Wave 2",
-                    other.as_str()
-                ),
+                detail: format!("unsupported sidecar payload encoding: {}", other.as_str()),
             });
         }
     };
@@ -775,7 +843,7 @@ mod tests {
 
     #[test]
     fn pg_and_sqlite_share_identical_v112_schema_version_and_evaluator() {
-        assert_eq!(super::super::CURRENT_SCHEMA_VERSION, 112);
+        assert_eq!(super::super::CURRENT_SCHEMA_VERSION, 113);
         let locked = SkillEvolutionTarget {
             current_skill_id: "sk-v2".to_string(),
             rollback_target_id: Some("sk-v1".to_string()),

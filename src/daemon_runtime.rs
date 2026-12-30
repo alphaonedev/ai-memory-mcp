@@ -64,6 +64,8 @@ pub mod enterprise_posture;
 mod governance_hooks;
 #[path = "daemon_runtime_maintenance_tick_10009.rs"]
 mod maintenance_tick_10009;
+#[cfg(feature = "sal")]
+pub use maintenance_tick_10009::run_pg_review_due_sweep_tick;
 mod security_gates;
 mod serve;
 pub use serve::{TlsReloadTarget, reload_tls_config_target};

@@ -16,6 +16,7 @@ fn list_args() -> ListArgs {
         tags: None,
         offset: 0,
         agent_id: None,
+        review_due_before: None,
     }
 }
 

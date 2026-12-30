@@ -2980,3 +2980,12 @@ ruling, ratified under adversarial review.
 ### Amendment 2026-12-30
 
 - path: crates/ai-memory-federation/src/tests/config_and_mtls.rs
+
+### Amendment 2026-12-30
+
+v1.1.0 P0-6 (#10765/#10806) sovereign E1 export context wiring (`sovereign_gate_e1.rs`, `federation_sync_since.rs`, `outbound_scope_serve.rs`) and D12 crypto-erase receipt outbox verification (`erasure_outbox.rs`):
+
+- path: crates/ai-memory-federation/src/erasure_outbox.rs
+- path: crates/ai-memory-federation/src/outbound_scope_serve.rs
+- path: crates/ai-memory-federation/src/sovereign_gate_e1.rs
+- path: crates/ai-memory-http/src/federation_sync_since.rs

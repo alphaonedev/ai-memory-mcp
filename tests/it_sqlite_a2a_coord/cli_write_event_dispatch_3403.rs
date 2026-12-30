@@ -154,6 +154,7 @@ fn store_args(namespace: &str, title: &str, content: &str) -> ai_memory::cli::st
         confidence: None,
         source: "cli".to_string(),
         expires_at: None,
+        review_due_at: None,
         ttl_secs: None,
         scope: None,
         kind: None,
