@@ -106,6 +106,13 @@ pub const ARCHIVE_REASON_FEDERATION_MERGE: &str = "federation_merge";
 /// (plus its links) under this reason in the consolidate tx, so
 /// `archive restore` can bring it back. One spelling for both backends.
 pub const ARCHIVE_REASON_CONSOLIDATE: &str = "consolidate";
+/// #10816 — `archive_reason` for a superseded loser archived atomically via
+/// `resolve_link_atomic` (`ResolveMode::Archive`) on both SQLite and Postgres.
+pub const ARCHIVE_REASON_SUPERSEDED: &str = "superseded";
+/// #10816 — wire receipt field indicating the loser row was demoted in place.
+pub const LOSER_DEMOTED: &str = "loser_demoted";
+/// #10816 — wire receipt field indicating the loser row was archived.
+pub const LOSER_ARCHIVED: &str = "loser_archived";
 /// `atomisation_archived_at` — wire/row field name.
 pub const ATOMISATION_ARCHIVED_AT: &str = "atomisation_archived_at";
 /// `atom_count` — wire/row field name.

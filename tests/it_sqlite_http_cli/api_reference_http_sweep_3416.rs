@@ -67,16 +67,18 @@ fn api_reference_cites_ssot_route_and_tool_counts_3416() {
     // 2026-12-25 (#10830 ARCH-03) — 111/97/106 -> 116/102/106:
     // 5 HTTP coordination routes (`/api/v1/actions/frontier`, `/api/v1/leases`,
     // `/api/v1/leases/renew`, `/api/v1/leases/release`, `/api/v1/leases/{action_id}`).
+    // 2026-12-22 (#10816 Track B) — 116/102/106 -> 117/103/107:
+    // `POST /api/v1/memories/resolve` and `memory_resolve`.
     assert_eq!(
-        routes, 116,
+        routes, 117,
         "SSOT moved; update this pin and the doc together"
     );
     assert_eq!(
-        paths, 102,
+        paths, 103,
         "SSOT moved; update this pin and the doc together"
     );
     assert_eq!(
-        tools, 106,
+        tools, 107,
         "SSOT moved; update this pin and the doc together"
     );
 
@@ -97,8 +99,8 @@ fn api_reference_cites_ssot_route_and_tool_counts_3416() {
         "API_REFERENCE must pin ROUTES const to {routes}"
     );
     assert!(
-        doc.contains("106 advertised entries at `--profile full`"),
-        "API_REFERENCE must cite the full-profile advertised-entry SSOT (106)"
+        doc.contains("107 advertised entries at `--profile full`"),
+        "API_REFERENCE must cite the full-profile advertised-entry SSOT (107)"
     );
 
     // Denied: the three stale counts the sweep found.

@@ -827,9 +827,25 @@ impl PostgresStore {
         self.gate_record_stop().await?;
         // #3946: a safety decision reads the relational source of truth;
         // healthy AGE may still be missing edges queued for projection.
-        let mut descendants = self.lineage_cte(root_id, max_depth, false).await?;
+        let ids: Vec<String> = self
+            .lineage_cte(root_id, max_depth, false)
+            .await?
+            .into_iter()
+            .map(|n| n.id)
+            .collect();
+        self.stamp_contaminated_ids_pg_as(root_id, ids, authority)
+            .await
+    }
+
+    async fn stamp_contaminated_ids_pg_as(
+        &self,
+        root_id: &str,
+        mut ids: Vec<String>,
+        authority: StampAuthority<'_>,
+    ) -> StoreResult<ai_memory_sal::sal_types::ContaminationStampReport> {
+        self.gate_record_stop().await?;
         // CONCURRENCY-04: one global row-lock order (by id) across sweeps.
-        descendants.sort_by(|a, b| a.id.cmp(&b.id));
+        ids.sort();
         let now = chrono::Utc::now().to_rfc3339();
         let mut report = ai_memory_sal::sal_types::ContaminationStampReport {
             root_id: root_id.to_string(),
@@ -840,9 +856,9 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("contaminated stamp begin", e))?;
-        for node in &descendants {
+        for id in &ids {
             match self
-                .contaminate_row_pg(&mut tx, &node.id, root_id, &now, &[], authority)
+                .contaminate_row_pg(&mut tx, id, root_id, &now, &[], authority)
                 .await?
             {
                 Stamp::Stamped => report.stamped += 1,
@@ -930,9 +946,6 @@ impl PostgresStore {
         if policy == ai_memory_sal::sal_quarantine::AutoContaminatePolicy::Off {
             return;
         }
-        let is_reflection = |m: Option<&ai_memory_core::models::Memory>| {
-            m.is_some_and(|m| m.memory_kind == ai_memory_core::models::MemoryKind::Reflection)
-        };
         let (src, tgt) = match (
             self.get_any(&link.source_id).await,
             self.get_any(&link.target_id).await,
@@ -948,10 +961,53 @@ impl PostgresStore {
                 return;
             }
         };
+        self.stamp_on_reflection_supersedes_with_rows_pg(ctx, link, src.as_ref(), tgt.as_ref())
+            .await;
+    }
+
+    /// `#10816` — variant accepting pre-captured endpoint rows so
+    /// `ResolveMode::Archive` still evaluates reflection kind & ownership
+    /// after deleting the live loser row.
+    pub(super) async fn stamp_on_reflection_supersedes_with_rows_pg(
+        &self,
+        ctx: &CallerContext,
+        link: &ai_memory_core::models::MemoryLink,
+        src: Option<&ai_memory_core::models::Memory>,
+        tgt: Option<&ai_memory_core::models::Memory>,
+    ) {
+        self.stamp_on_reflection_supersedes_with_descendants_pg(ctx, link, src, tgt, None)
+            .await;
+    }
+
+    /// `#10816` (`TB-R2-S1`) — variant accepting pre-captured descendant IDs so
+    /// `ResolveMode::Archive` still stamps downstream rows after deleting
+    /// `target_id` and cascading live `memory_links`.
+    pub(super) async fn stamp_on_reflection_supersedes_with_descendants_pg(
+        &self,
+        ctx: &CallerContext,
+        link: &ai_memory_core::models::MemoryLink,
+        src: Option<&ai_memory_core::models::Memory>,
+        tgt: Option<&ai_memory_core::models::Memory>,
+        pre_descendants: Option<&[String]>,
+    ) {
+        if !matches!(
+            link.relation,
+            ai_memory_core::models::MemoryLinkRelation::Supersedes
+                | ai_memory_core::models::MemoryLinkRelation::Contradicts
+        ) {
+            return;
+        }
+        let policy = ai_memory_sal::sal_quarantine::AutoContaminatePolicy::from_env();
+        if policy == ai_memory_sal::sal_quarantine::AutoContaminatePolicy::Off {
+            return;
+        }
+        let is_reflection = |m: Option<&ai_memory_core::models::Memory>| {
+            m.is_some_and(|m| m.memory_kind == ai_memory_core::models::MemoryKind::Reflection)
+        };
         if !policy.should_stamp(
             link.relation.as_str(),
-            is_reflection(src.as_ref()),
-            is_reflection(tgt.as_ref()),
+            is_reflection(src),
+            is_reflection(tgt),
         ) {
             return;
         }
@@ -962,17 +1018,27 @@ impl PostgresStore {
         };
         let max_depth = ai_memory_core::models::vocab::LINEAGE_MAX_DEPTH;
         if tgt.is_some_and(|t| !authority.admits(&t.metadata, &t.id, STAMP_SITE)) {
-            let skipped = self
-                .lineage_cte(&link.target_id, max_depth, false)
-                .await
-                .map_or(0, |d| d.len());
+            let skipped = match pre_descendants {
+                Some(ids) => ids.len(),
+                None => self
+                    .lineage_cte(&link.target_id, max_depth, false)
+                    .await
+                    .map_or(0, |d| d.len()),
+            };
             ai_memory_sal::sal_quarantine::warn_skipped_unauthorized(&link.target_id, skipped);
             return;
         }
-        if let Err(e) = self
-            .stamp_contaminated_descendants_pg_as(&link.target_id, max_depth, authority)
-            .await
-        {
+        let res = match pre_descendants {
+            Some(ids) => {
+                self.stamp_contaminated_ids_pg_as(&link.target_id, ids.to_vec(), authority)
+                    .await
+            }
+            None => {
+                self.stamp_contaminated_descendants_pg_as(&link.target_id, max_depth, authority)
+                    .await
+            }
+        };
+        if let Err(e) = res {
             tracing::warn!(
                 target: ai_memory_core::models::layer_consts::INVALIDATION_TRACE_TARGET,
                 invalidated_id = %link.target_id,

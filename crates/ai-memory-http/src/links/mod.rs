@@ -10,11 +10,13 @@ mod create;
 mod helpers;
 mod mutate;
 mod query;
+mod resolve;
 mod verify;
 
 pub use create::create_link;
 pub use mutate::{RaiseLinkAttestHttpRequest, delete_link, raise_link_attest_handler};
 pub use query::{LineageQuery, get_lineage, get_links};
+pub use resolve::resolve_memory;
 pub use verify::{
     VerifyLinkBody, verify_link_handler, verify_require_nonce_flip_notice,
     warn_verify_require_nonce_default_once,

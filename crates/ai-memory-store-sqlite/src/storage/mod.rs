@@ -52,6 +52,10 @@ use crate::models::{
 pub mod cli_queries;
 pub mod cost_sqlite;
 pub mod cycle_check;
+mod doctor_supersession_10816;
+pub use doctor_supersession_10816::{
+    SupersessionDriftRow, count_supersession_drift, list_supersession_drift_sample,
+};
 pub mod egress_audit;
 mod error;
 pub mod execute_owner_8577;
@@ -696,7 +700,7 @@ pub use lineage_rewind::{
 use lineage_rewind::{ContaminateOutcome, SELECT_LIFECYCLE_META_BY_ID_SQL, contaminate_row};
 pub use lineage_rewind::{
     SWARM_REWIND_MARKER_KEY, SWARM_REWIND_ROUTINES_FROZEN_KEY, SWARM_REWIND_TARGET_KIND_KEY,
-    stamp_contaminated_descendants_as, swarm_rewind_audit_payload,
+    stamp_contaminated_descendants_as, stamp_contaminated_ids_as, swarm_rewind_audit_payload,
 };
 // Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::store::sal_workflows`.
 #[cfg(feature = "sal-postgres")]
@@ -707,7 +711,7 @@ pub use link_validate::{StoredMemoryCid, read_memory_cid, read_memory_cid_presen
 pub use links::{
     LinkClaimWindow, LinkVerifyRecord, create_link, create_link_inbound, create_link_signed,
     create_link_signed_with_window, delete_link, get_link_for_verify, get_links,
-    resolve_link_atomic, strongest_attest_level_for_source,
+    resolve_link_atomic, resolve_link_atomic_signed, strongest_attest_level_for_source,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use list_search::hierarchy_cache_clear_for_tests;

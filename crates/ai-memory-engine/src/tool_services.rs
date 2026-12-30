@@ -131,6 +131,7 @@ pub use crate::reflect::{handle_reflect, handle_reflect_caller};
 pub use crate::reflect::{map_reflect_error_to_wire_string, parse_reflect_input};
 pub use crate::reflection_origin::handle_reflection_origin;
 pub use crate::replay::handle_replay;
+pub use crate::resolve::handle_resolve;
 pub use crate::routine::{
     handle_routine_create, handle_routine_freeze, handle_routine_list, handle_routine_run,
     handle_routine_status,

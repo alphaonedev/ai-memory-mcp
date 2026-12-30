@@ -240,6 +240,17 @@ pub fn handle_session_start(
         response["open_checkpoints"] = json!(checkpoints);
     }
 
+    // #10817 — surface overdue / stalled-blocked parked-note counts over the
+    // already visibility-filtered results (omitted when all counts are zero).
+    let parked = crate::curator::review_due::summarize_parked_notes(
+        &results,
+        chrono::Utc::now(),
+        crate::models::review_due::DEFAULT_STALLED_BLOCKED_AFTER_SECS,
+    );
+    if parked.overdue_count > 0 || parked.stalled_blocked_count > 0 || parked.invalid_due_at > 0 {
+        response["parked_review"] = json!(parked);
+    }
+
     Ok(response)
 }
 

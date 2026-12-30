@@ -34,7 +34,7 @@ const TARGET_LOOKUP_FAILED: &str = "memory_link target lookup failed";
 /// the QUAL-7 ceiling while preserving `Result<_, String>` propagation
 /// for Gate 7 derived `MCP_FNS` tracking).
 #[must_use]
-pub(super) struct GatePassed;
+pub(crate) struct GatePassed;
 
 /// v0.7.0 L1-2 (#659) — anti-cycle guard for `reflects_on` edges.
 ///
@@ -138,7 +138,7 @@ pub(super) fn check_reflection_cycle(
 /// left to `db::create_link_signed`'s FK error (more actionable).
 /// #9466 sibling — a FAILED target read refuses; it is never "no
 /// target row" (which skipped this gate).
-pub(super) fn check_link_owner_and_target_gates(
+pub(crate) fn check_link_owner_and_target_gates(
     conn: &rusqlite::Connection,
     target_id: &str,
     relation: &str,
@@ -200,7 +200,7 @@ pub(super) fn check_link_owner_and_target_gates(
 /// logs and continues so a single malformed dependent row can't
 /// block the rest of the fan-out. Test coverage lives in
 /// `tests/notification.rs` and the module's `#[cfg(test)]`.
-pub(super) fn run_post_link_hooks(
+pub(crate) fn run_post_link_hooks(
     conn: &rusqlite::Connection,
     source_id: &str,
     target_id: &str,
@@ -209,14 +209,76 @@ pub(super) fn run_post_link_hooks(
     event_agent_id: Option<&str>,
     resolve_stamp_caller: impl FnOnce() -> Option<String>,
 ) -> (Vec<String>, usize) {
+    let src_mem = db::get(conn, source_id).ok().flatten();
+    let tgt_mem = db::get(conn, target_id).ok().flatten();
+    run_post_link_hooks_with_endpoints(
+        conn,
+        source_id,
+        target_id,
+        relation,
+        agent_id_hint,
+        event_agent_id,
+        src_mem.as_ref(),
+        tgt_mem.as_ref(),
+        resolve_stamp_caller,
+    )
+}
+
+/// `#10816` — variant of [`run_post_link_hooks`] accepting pre-captured
+/// endpoint rows so `ResolveMode::Archive` still runs `#668` invalidation and
+/// `#3324`/`#10646` contamination hooks after deleting the live loser row.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_post_link_hooks_with_endpoints(
+    conn: &rusqlite::Connection,
+    source_id: &str,
+    target_id: &str,
+    relation: &str,
+    agent_id_hint: Option<&str>,
+    event_agent_id: Option<&str>,
+    src_mem: Option<&Memory>,
+    tgt_mem: Option<&Memory>,
+    resolve_stamp_caller: impl FnOnce() -> Option<String>,
+) -> (Vec<String>, usize) {
+    run_post_link_hooks_with_snapshot(
+        conn,
+        source_id,
+        target_id,
+        relation,
+        agent_id_hint,
+        event_agent_id,
+        src_mem,
+        tgt_mem,
+        None,
+        None,
+        resolve_stamp_caller,
+    )
+}
+
+/// `#10816` (`TB-R2-S1`) — variant of [`run_post_link_hooks_with_endpoints`]
+/// accepting pre-captured `reflects_on` dependents and downstream lineage
+/// descendant IDs so `ResolveMode::Archive` still emits `#668` invalidation
+/// notifications and `#3324`/`#10646` contamination stamps after `ON DELETE
+/// CASCADE` removes live edges anchored at `target_id`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_post_link_hooks_with_snapshot(
+    conn: &rusqlite::Connection,
+    source_id: &str,
+    target_id: &str,
+    relation: &str,
+    agent_id_hint: Option<&str>,
+    event_agent_id: Option<&str>,
+    src_mem: Option<&Memory>,
+    tgt_mem: Option<&Memory>,
+    pre_dependents: Option<Vec<(String, String)>>,
+    pre_descendants: Option<&[String]>,
+    resolve_stamp_caller: impl FnOnce() -> Option<String>,
+) -> (Vec<String>, usize) {
     let mut invalidation_notified: Vec<String> = Vec::new();
     let mut contaminated_stamped: usize = 0;
     if relation != SUPERSEDES && relation != crate::models::MemoryLinkRelation::Contradicts.as_str()
     {
         return (invalidation_notified, contaminated_stamped);
     }
-    let src_mem = db::get(conn, source_id).ok().flatten();
-    let tgt_mem = db::get(conn, target_id).ok().flatten();
     if relation == crate::models::MemoryLinkRelation::Contradicts.as_str() {
         let ns = src_mem.as_ref().map_or("default", |m| m.namespace.as_str());
         if let Some(snap) =
@@ -237,12 +299,24 @@ pub(super) fn run_post_link_hooks(
         let signing_agent_id = agent_id_hint
             .unwrap_or(event_agent_id.unwrap_or("system"))
             .to_string();
-        match crate::notification::invalidation::propagate_reflection_invalidation(
-            conn,
-            target_id,
-            source_id,
-            &signing_agent_id,
-        ) {
+        let inv_res = match pre_dependents {
+            Some(deps) => {
+                crate::notification::invalidation::propagate_reflection_invalidation_for_dependents(
+                    conn,
+                    target_id,
+                    source_id,
+                    &signing_agent_id,
+                    deps,
+                )
+            }
+            None => crate::notification::invalidation::propagate_reflection_invalidation(
+                conn,
+                target_id,
+                source_id,
+                &signing_agent_id,
+            ),
+        };
+        match inv_res {
             Ok(ids) => invalidation_notified = ids,
             Err(e) => {
                 tracing::warn!(
@@ -256,12 +330,7 @@ pub(super) fn run_post_link_hooks(
     }
 
     // v1.0.0 #3324 (#3266 MVG) + G-09b (#10646) — AUTO-PROPAGATE the
-    // `contaminated` lifecycle taint downstream of `target_id` according
-    // to `AI_MEMORY_AUTO_CONTAMINATE_LINKS` (default: reflection-to-
-    // reflection `supersedes`; configurable to `supersedes`, `all`, or
-    // `off`). Runs under the CALLER's authority (f1-review F1): trust-all
-    // (no `AI_MEMORY_AGENT_ID`) is Admin, else only descendants the caller
-    // owns (and only when the caller also owns `target_id`).
+    // `contaminated` lifecycle taint downstream of `target_id`.
     if crate::storage::contamination_marker::AutoContaminatePolicy::from_env().should_stamp(
         relation,
         source_is_reflection,
@@ -283,12 +352,18 @@ pub(super) fn run_post_link_hooks(
                 )
             });
         if target_admitted {
-            match crate::storage::stamp_contaminated_descendants_as(
-                conn,
-                target_id,
-                crate::db::LINEAGE_MAX_DEPTH,
-                authority,
-            ) {
+            let stamp_res = match pre_descendants {
+                Some(ids) => {
+                    crate::storage::stamp_contaminated_ids_as(conn, target_id, ids, authority)
+                }
+                None => crate::storage::stamp_contaminated_descendants_as(
+                    conn,
+                    target_id,
+                    crate::db::LINEAGE_MAX_DEPTH,
+                    authority,
+                ),
+            };
+            match stamp_res {
                 Ok(report) => contaminated_stamped = report.stamped,
                 Err(e) => {
                     tracing::warn!(

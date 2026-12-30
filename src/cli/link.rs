@@ -24,6 +24,9 @@ pub struct ResolveArgs {
     pub winner_id: String,
     /// ID of the memory that loses (superseded)
     pub loser_id: String,
+    /// Archive the superseded loser (preserving links in archived_memory_links) instead of demoting in place
+    #[arg(long)]
+    pub archive: bool,
 }
 
 /// #3036 — resolve the active edge-signing keypair for the CLI `link`
@@ -206,6 +209,7 @@ pub fn cmd_resolve(
     db_path: &Path,
     args: &ResolveArgs,
     json_out: bool,
+    cli_agent_id: Option<&str>,
     out: &mut CliOutput<'_>,
 ) -> Result<()> {
     // v1.0.0 #2572 — REFUSE this write on a Postgres store (see `refuse_pg_store`).
@@ -217,12 +221,31 @@ pub fn cmd_resolve(
         &args.loser_id,
         crate::models::MemoryLinkRelation::Supersedes.as_str(),
     )?;
-    // #10816 / #8913 — run supersedes link + loser demote + winner TTL touch
+    let mode = if args.archive {
+        models::ResolveMode::Archive
+    } else {
+        models::ResolveMode::Demote
+    };
+    let winner_row = db::get(&conn, &args.winner_id).ok().flatten();
+    let loser_row = db::get(&conn, &args.loser_id).ok().flatten();
+    // #10816 (TB-R2-S1) — capture downstream lineage IDs BEFORE `--archive`
+    // deletes `loser_id` and cascades live `memory_links`.
+    let pre_descendants = if mode == models::ResolveMode::Archive {
+        crate::storage::lineage_descendants(&conn, &args.loser_id, db::LINEAGE_MAX_DEPTH)
+            .ok()
+            .map(|nodes| nodes.into_iter().map(|n| n.id).collect::<Vec<_>>())
+    } else {
+        None
+    };
+    let keypair = resolve_active_link_keypair(cli_agent_id, out);
+    // #10816 / #8913 — run supersedes link + loser demote/archive + winner TTL touch
     // inside one BEGIN IMMEDIATE transaction BEFORE post-commit hooks fire.
-    db::resolve_link_atomic(
+    let outcome = db::resolve_link_atomic_signed(
         &conn,
         &args.winner_id,
         &args.loser_id,
+        mode,
+        keypair.as_ref(),
         models::SHORT_TTL_EXTEND_SECS,
         models::MID_TTL_EXTEND_SECS,
     )?;
@@ -249,31 +272,47 @@ pub fn cmd_resolve(
         );
     }
     // #10646 (G-09a) / #3324 — `resolve` writes a `supersedes` edge; apply the
-    // same reflection-supersedes auto-contamination parity as `cmd_link` / MCP.
+    // same reflection-supersedes auto-contamination parity as `cmd_link` / MCP,
+    // using pre-captured endpoint rows and descendant IDs so `--archive` still
+    // triggers the stamp.
     {
-        let stamp_caller = crate::identity::resolve_read_visibility_caller();
+        let stamp_caller = cli_agent_id
+            .map(str::to_string)
+            .or_else(crate::identity::resolve_read_visibility_caller);
         let authority = stamp_caller.as_deref().map_or(
             crate::storage::StampAuthority::Admin,
             crate::storage::StampAuthority::Caller,
         );
-        let _ = crate::storage::contamination_marker::stamp_on_reflection_supersedes_sqlite(
+        let _ = crate::storage::contamination_marker::stamp_on_reflection_supersedes_with_descendants_sqlite(
             &conn,
             &args.winner_id,
             &args.loser_id,
             crate::models::MemoryLinkRelation::Supersedes.as_str(),
             authority,
+            winner_row.as_ref(),
+            loser_row.as_ref(),
+            pre_descendants.as_deref(),
         );
     }
     if json_out {
         writeln!(
             out.stdout,
             "{}",
-            serde_json::json!({"resolved": true, "winner": args.winner_id, "loser": args.loser_id})
+            serde_json::json!({
+                "resolved": true,
+                "winner": args.winner_id,
+                "loser": args.loser_id,
+                "mode": outcome.mode.as_str(),
+                (models::field_names::LOSER_DEMOTED): outcome.loser_demoted,
+                (models::field_names::LOSER_ARCHIVED): outcome.loser_archived,
+                (models::field_names::ATTEST_LEVEL): outcome.attest_level,
+            })
         )?;
     } else {
         writeln!(
             out.stdout,
-            "resolved: {} supersedes {}",
+            "resolved ({}): {} supersedes {}",
+            outcome.mode.as_str(),
             color::long(&args.winner_id),
             color::dim(&args.loser_id)
         )?;
