@@ -68,7 +68,7 @@
     "typescript": "^5.5.4"
   },
   "overrides": {
-    "glob": "^14.0.9",
+    "glob": "^15.0.20",
     "minimatch": "^11.0.31",
     "unrs-resolver": "1.12.2"
   },
