@@ -464,7 +464,7 @@ async fn load_postgres_db_snapshot(
 fn validate_witness_https_url(
     url: &str,
     allow_loopback: bool,
-) -> Result<(String, Vec<std::net::SocketAddr>)> {
+) -> Result<(reqwest::Url, String, Vec<std::net::SocketAddr>)> {
     let target = crate::url_display::url_origin(url);
     let parsed = reqwest::Url::parse(url)
         .map_err(|_| anyhow!("witness HTTPS sink SSRF guard refused {target}: invalid URL"))?;
@@ -474,8 +474,10 @@ fn validate_witness_https_url(
         );
     }
     let effective_loopback = allow_loopback || crate::config::allow_loopback_webhooks();
-    crate::subscriptions::validate_url_dns_resolved(url, effective_loopback)
-        .map_err(|e| anyhow!("witness HTTPS sink SSRF guard refused {target}: {e}"))
+    let (resolved_host, validated_addrs) =
+        crate::subscriptions::validate_url_dns_resolved(url, effective_loopback)
+            .map_err(|e| anyhow!("witness HTTPS sink SSRF guard refused {target}: {e}"))?;
+    Ok((parsed, resolved_host, validated_addrs))
 }
 
 fn push_to_https_sink(
@@ -486,7 +488,8 @@ fn push_to_https_sink(
     allow_loopback: bool,
 ) -> Result<()> {
     let target = crate::url_display::url_origin(url);
-    let (resolved_host, validated_addrs) = validate_witness_https_url(url, allow_loopback)?;
+    let (https_url, resolved_host, validated_addrs) =
+        validate_witness_https_url(url, allow_loopback)?;
 
     let mut builder = reqwest::blocking::Client::builder()
         .https_only(true)
@@ -512,7 +515,7 @@ fn push_to_https_sink(
 
     let body = serde_json::to_string(anchor).context("serialize witness push anchor")?;
     let mut req = client
-        .post(url)
+        .post(https_url)
         .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
         .header("user-agent", format!("ai-memory/{}", crate::PKG_VERSION))
         .header(HEADER_WITNESS_SEQ, anchor.chain_head_seq.to_string())
@@ -978,15 +981,9 @@ mod tests {
         .expect("sign");
         let canary = "SUPER_SECRET_WITNESS_CANARY_10841";
 
-        let err_http = push_to_https_sink(
-            "http://example.com/witness?token=secret",
-            &anchor,
-            Some(canary),
-            None,
-            false,
-        )
-        .unwrap_err()
-        .to_string();
+        let err_http = validate_witness_https_url("http://example.com/witness?token=secret", false)
+            .unwrap_err()
+            .to_string();
         assert!(err_http.contains("SSRF guard refused"), "got: {err_http}");
         assert!(
             !err_http.contains(canary),

@@ -1664,7 +1664,7 @@ fn the_walk_opens_only_the_listed_source_roots_9616() {
         ]
     );
     let left_out: Vec<&str> = LEFT_OUT.iter().map(|(root, _)| *root).collect();
-    assert_eq!(left_out, ["tests", "vendor"]);
+    assert_eq!(left_out, ["tests", "sdk", "vendor"]);
     let inside = [
         "src/a.rs",
         "crates/a/src/lib.rs",
@@ -1675,7 +1675,7 @@ fn the_walk_opens_only_the_listed_source_roots_9616() {
         "loadtest/src/main.rs",
         "tools/t/src/main.rs",
     ];
-    let skipped = ["tests/a.rs", "vendor/v/src/lib.rs"];
+    let skipped = ["tests/a.rs", "sdk/rust/src/lib.rs", "vendor/v/src/lib.rs"];
     let outside = [
         "benchmarks/notes.rs",
         "benchmarks/other/src/main.rs",

@@ -287,7 +287,7 @@ fn scope_envelope_truncated_fails_closed_8278() {
 fn scope_envelope_unknown_version_fails_closed_8278() {
     let key = test_key(NS, 1);
     let mut sealed = seal_scoped("future", &key, row("mem-u", NS)).expect("seal");
-    let future = SCOPE_ENVELOPE_VERSION.wrapping_add(1);
+    let future = crate::encryption::HYBRID_RECORD_ENVELOPE_VERSION.wrapping_add(1);
     sealed[0] = future;
     let err = parse_scope_header(&sealed).expect_err("the next version is not a scope envelope");
     assert_eq!(

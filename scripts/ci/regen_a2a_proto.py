@@ -134,7 +134,8 @@ except (Exception, SystemExit) as exc:
     sys.exit(SIBLING_EXIT_LOAD_REFUSED)
 
 
-GEN_REL = "crates/ai-memory-a2a-grpc/src/gen/lf.a2a.v1.rs"
+GEN_PARTS = ("crates", "ai-memory-a2a-grpc", "src", "gen", "lf.a2a.v1.rs")
+GEN_REL = "/".join(GEN_PARTS)
 HEADER = (
     "// Copyright 2026 AlphaOne LLC\n"
     "// SPDX-License-Identifier: Apache-2.0\n"
@@ -197,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
             'edition = "2024"\npublish = false\n\n[dependencies]\ntonic-prost-build = "=0.14.11"\n',
             encoding="utf-8",
         )
-        (work / "src/main.rs").write_text(
+        (work / "src" / "main.rs").write_text(
             'fn main() {\n'
             '    let out_dir = std::env::var("A2A_OUT_DIR").expect("A2A_OUT_DIR");\n'
             '    let proto_dir = std::env::var("A2A_PROTO_DIR").expect("A2A_PROTO_DIR");\n'

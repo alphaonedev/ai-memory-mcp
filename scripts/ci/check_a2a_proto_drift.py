@@ -136,7 +136,8 @@ except (Exception, SystemExit) as exc:
 
 
 CRATE_REL = "crates/ai-memory-a2a-grpc"
-GEN_REL = f"{CRATE_REL}/src/gen/lf.a2a.v1.rs"
+GEN_PARTS = ("crates", "ai-memory-a2a-grpc", "src", "gen", "lf.a2a.v1.rs")
+GEN_REL = "/".join(GEN_PARTS)
 BANNED_CRATE_DEPS = (
     "protoc-bin-vendored",
     "tonic-build",
@@ -219,7 +220,7 @@ def main(argv: list[str] | None = None) -> int:
     if (crate_dir / "build.rs").exists():
         _fail(f"build.rs forbidden in {CRATE_REL} (checked-in bindings only)")
 
-    # 1. Refuse symlinks anywhere under proto/ or src/.
+    # 1. Refuse symlinks anywhere under the proto or crate source directories.
     for root in (proto_dir, src_dir):
         for p in sorted(root.rglob("*")):
             if p.is_symlink():
