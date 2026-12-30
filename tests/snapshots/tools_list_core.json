@@ -285,6 +285,13 @@
               "null"
             ]
           },
+          "retracted_only": {
+            "title": "10839: query retracted/superseded claims for a topic/namespace.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "session_default": {
             "type": [
               "boolean",

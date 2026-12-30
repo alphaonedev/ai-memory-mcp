@@ -45,6 +45,9 @@ pub struct CorroborateHttpRequest {
     /// Optional corroborating source memory id (validated & linked as `related_to`).
     #[serde(default)]
     pub source_memory_id: Option<String>,
+    /// Optional canonical source URI cited by this corroborator (#10840 deduplication).
+    #[serde(default)]
+    pub source_uri: Option<String>,
 }
 
 /// `POST /api/v1/memories/{id}/corroborate`.
@@ -196,11 +199,15 @@ async fn corroborate_memory_write(
         && crate::handlers::admin_role::is_admin_caller_trusted(app, headers, &caller);
     let policy = active_corroboration_config();
 
+    let evidence = crate::corroboration::merge_source_uri_into_evidence(
+        body.evidence.clone(),
+        body.source_uri.as_deref(),
+    );
     let input = CorroborateInput {
         memory_id: id.to_string(),
         writer_id: caller.clone(),
         model_family: body.model_family.clone(),
-        evidence: body.evidence.clone(),
+        evidence,
         source_memory_id: body.source_memory_id.clone(),
         operator_endorsed,
     };

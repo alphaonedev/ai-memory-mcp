@@ -637,32 +637,26 @@ impl SqliteStore {
             // FIRST, through the scalar probe (never the full-row `get`, whose
             // mapper is pinned fail-closed on an unopenable at-rest envelope — the
             // #2488 lesson), because the gate below is DERIVED from it.
-            let retains = db::namespace_by_id(conn, id)
+            let inbox_retains = db::namespace_by_id(conn, id)
                 .map_err(box_err)?
                 .as_deref()
                 .is_some_and(crate::visibility::inbox_delete_retains);
-            // Parity finding #4 — SAL-level caller-owns gate (postgres parity;
-            // pg enforces the same gate in its trait `delete`).
-            // Inbox carve-out for delete: the addressed recipient may delete a
-            // message sent to it, mirroring HTTP `delete_memory` / MCP
-            // `memory_delete` — but ONLY on the path that archives. Passing a
-            // bare `true` here admitted the recipient for every delete while the
-            // routing below retained only inbox rows, so a non-owner who merely
-            // had a row addressed to it could erase that row — sever, tombstone,
-            // crypto-erase — in any other namespace (pre-dates #3730 on this
-            // adapter; measured 2026-09-15, pinned by
-            // recipient_gate_derived_from_namespace_3730). One predicate governs
-            // both the admission and the disposition.
+            // #10843 — recipient ownership carve-out stays strictly bound to
+            // `inbox_delete_retains`, while `AI_MEMORY_APPEND_ONLY=1` also
+            // routes `delete` through `delete_archive_first` so active rows
+            // never hard-vanish via `memory_delete` (GDPR crypto-erase stays
+            // explicit via `memory_forget`).
             assert_caller_owns_for_mutation(
                 conn,
                 ctx,
                 id,
                 "delete",
-                retains,
+                inbox_retains,
                 crate::identity::owner_stamp::funnel::DELETE,
             )?;
             owner_gate_test_hook(id);
-            let removed = if retains {
+            let archive_first = inbox_retains || crate::config::append_only_enabled();
+            let removed = if archive_first {
                 db::delete_archive_first(conn, id).map_err(box_err)?
             } else {
                 db::delete(conn, id).map_err(box_err)?

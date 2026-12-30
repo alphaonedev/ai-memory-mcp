@@ -103,3 +103,23 @@ pub fn checkpoint_state_optional(_gen: &mut SchemaGenerator) -> Schema {
 pub fn routine_state_optional(_gen: &mut SchemaGenerator) -> Schema {
     closed_string_enum(wire_names(&RoutineState::ALL, RoutineState::as_str), true)
 }
+
+/// #10843 — `memory_check_agent_action.kind` closed action-kind vocabulary.
+pub fn check_agent_action_kind(_gen: &mut SchemaGenerator) -> Schema {
+    use crate::governance::agent_action::action_kinds as ak;
+    closed_string_enum(
+        [
+            ak::BASH,
+            ak::FILESYSTEM_WRITE,
+            ak::NETWORK_REQUEST,
+            ak::PROCESS_SPAWN,
+            ak::CUSTOM,
+        ],
+        false,
+    )
+}
+
+/// #10843 — `memory_capture_turn.role` closed speaker-role vocabulary.
+pub fn capture_turn_role(_gen: &mut SchemaGenerator) -> Schema {
+    closed_string_enum(crate::capture_turn::VALID_CAPTURE_TURN_ROLES, false)
+}

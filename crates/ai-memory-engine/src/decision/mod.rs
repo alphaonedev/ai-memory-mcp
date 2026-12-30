@@ -252,12 +252,60 @@ fn tokenize_raw(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// #10839 — operational/memory boilerplate tokens excluded from heuristic
+/// subject overlap so unrelated memories sharing generic meta-phrasing (e.g.
+/// `"re-stored"`, `"memory"`, `"status"`, `"bridge"`) never trigger false-
+/// positive contradiction alerts.
+const BOILERPLATE_TOKENS: &[&str] = &[
+    "re-stored",
+    "restored",
+    "stored",
+    "memory",
+    "memories",
+    "recorded",
+    "logged",
+    "noted",
+    "note",
+    "notes",
+    "entry",
+    "entries",
+    "claim",
+    "claims",
+    "update",
+    "updated",
+    "status",
+    "report",
+    "reported",
+    "confirmed",
+    "verified",
+    "check",
+    "checked",
+    "system",
+    "agent",
+    "session",
+    "data",
+    "state",
+    "info",
+    "item",
+    "items",
+    "record",
+    "records",
+];
+
+/// Minimum subject Jaccard overlap for a multi-token contradiction verdict.
+const MIN_CONTRADICTION_OVERLAP: f64 = 0.20;
+/// Minimum subject Jaccard overlap required when only 1 subject token overlaps
+/// (guards short statements like `"TLS is enabled"` vs `"TLS is disabled"` while
+/// rejecting incidental single-word collisions across longer unrelated claims).
+const MIN_SINGLE_TOKEN_OVERLAP: f64 = 0.35;
+
 fn content_tokens(tokens: &[String]) -> HashSet<String> {
     tokens
         .iter()
         .filter(|t| {
             t.len() >= 2
                 && !STOP_WORDS.contains(&t.as_str())
+                && !BOILERPLATE_TOKENS.contains(&t.as_str())
                 && !NEGATION_TOKENS.contains(&t.as_str())
                 && !is_numeric_token(t)
         })
@@ -327,7 +375,10 @@ impl HeuristicDecisionProvider {
         let shared = subj_a.intersection(&subj_b).count();
         let overlap = jaccard(&subj_a, &subj_b);
 
-        if shared == 0 || overlap < 0.15 {
+        let insufficient_subject = shared == 0
+            || overlap < MIN_CONTRADICTION_OVERLAP
+            || (shared == 1 && overlap < MIN_SINGLE_TOKEN_OVERLAP);
+        if insufficient_subject {
             return DecisionOutcome::abstain(
                 (0.25 + overlap).clamp(0.0, 0.45),
                 format!(

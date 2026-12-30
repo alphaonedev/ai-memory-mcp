@@ -2030,6 +2030,42 @@ impl ai_memory_sal::MemoryStoreIntrospectionKg for PostgresStore {
         .await;
         Ok(())
     }
+
+    async fn batch_recall_correction_annotations(
+        &self,
+        ctx: &CallerContext,
+        ids: &[&str],
+        namespace: Option<&str>,
+        as_agent: Option<&str>,
+    ) -> StoreResult<std::collections::HashMap<String, ai_memory_core::models::RecallAnnotations>>
+    {
+        self.gate_read_freeze().await?;
+        self.batch_recall_correction_annotations_pg(ctx, ids, namespace, as_agent)
+            .await
+    }
+
+    async fn close_superseded_memory(
+        &self,
+        ctx: &CallerContext,
+        target_id: &str,
+        closed_at: &str,
+    ) -> StoreResult<bool> {
+        self.close_superseded_memory_pg(ctx, target_id, closed_at)
+            .await
+    }
+
+    async fn recall_retracted_or_superseded(
+        &self,
+        ctx: &CallerContext,
+        context: &str,
+        namespace: Option<&str>,
+        limit: usize,
+        as_agent: Option<&str>,
+    ) -> StoreResult<Vec<(Memory, f64)>> {
+        self.gate_read_freeze().await?;
+        self.recall_retracted_or_superseded_pg(ctx, context, namespace, limit, as_agent)
+            .await
+    }
 }
 
 #[async_trait]

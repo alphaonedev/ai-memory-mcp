@@ -123,7 +123,7 @@ impl TurnRole {
     /// recovered-memory tags/metadata AND the #1573 normalized
     /// dedup hash, so the two can never drift.
     #[must_use]
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::User => "user",
             Self::Assistant => "assistant",

@@ -221,6 +221,8 @@ mod store_parity_gaps;
 #[cfg(feature = "sal")]
 #[allow(clippy::too_many_lines)]
 mod unit_escape_4356_4357_4285;
+#[cfg(feature = "sal-postgres")]
+mod v110_w1b1_pg_parity_10839_10840_10843;
 #[cfg(feature = "sal")]
 #[allow(clippy::missing_panics_doc)]
 mod version_vector_parity_9949;

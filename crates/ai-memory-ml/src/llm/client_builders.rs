@@ -35,6 +35,7 @@ impl OllamaClient {
     pub fn with_model(&self, model: impl Into<String>) -> Self {
         Self {
             provider: self.provider.clone(),
+            backend_name: self.backend_name.clone(),
             base_url: self.base_url.clone(),
             model: model.into(),
             client: self.client.clone(),
@@ -59,6 +60,7 @@ impl OllamaClient {
     pub fn new_for_testing(model: &str) -> Self {
         Self {
             provider: LlmProvider::Ollama,
+            backend_name: BACKEND_OLLAMA.to_string(),
             base_url: DEFAULT_OLLAMA_URL.trim_end_matches('/').to_string(),
             model: model.to_string(),
             client: egress_policy::inference_client_builder()
@@ -167,7 +169,9 @@ impl OllamaClient {
             ));
         };
 
-        Self::new_openai_compatible(&resolved.base_url, &resolved.model, api_key).map(Some)
+        Self::new_openai_compatible(&resolved.base_url, &resolved.model, api_key)
+            .map(|c| c.with_backend_name(resolved.backend.clone()))
+            .map(Some)
     }
 
     /// FX-D1 (v0.7.0, 2026-05-27) — async sibling of
@@ -229,7 +233,9 @@ impl OllamaClient {
             ));
         };
 
-        Self::new_openai_compatible(&resolved.base_url, &resolved.model, api_key).map(Some)
+        Self::new_openai_compatible(&resolved.base_url, &resolved.model, api_key)
+            .map(|c| c.with_backend_name(resolved.backend.clone()))
+            .map(Some)
     }
 
     /// #1143 — Wire-shape introspection for embed-client fallback.
@@ -263,6 +269,7 @@ impl OllamaClient {
             provider: LlmProvider::OpenAiCompatible {
                 api_key: api_key.to_string(),
             },
+            backend_name: super::BACKEND_OPENAI_COMPATIBLE.to_string(),
             base_url: base_url.trim_end_matches('/').to_string(),
             model: model.to_string(),
             client,
@@ -331,6 +338,7 @@ impl OllamaClient {
 
         Ok(Self {
             provider: LlmProvider::Ollama,
+            backend_name: BACKEND_OLLAMA.to_string(),
             base_url: base_url.trim_end_matches('/').to_string(),
             model: model.to_string(),
             client,
@@ -370,6 +378,7 @@ impl OllamaClient {
             provider: LlmProvider::OpenAiCompatible {
                 api_key: api_key.to_string(),
             },
+            backend_name: super::BACKEND_OPENAI_COMPATIBLE.to_string(),
             base_url: base_url.trim_end_matches('/').to_string(),
             model: model.to_string(),
             client,
@@ -394,6 +403,7 @@ impl OllamaClient {
                 .context("Failed to build pinned HTTP client (internal-only egress)")?;
         Ok(Self {
             provider: LlmProvider::Ollama,
+            backend_name: BACKEND_OLLAMA.to_string(),
             base_url: base_url.trim_end_matches('/').to_string(),
             model: model.to_string(),
             client,
@@ -457,6 +467,7 @@ impl OllamaClient {
             &pin.host,
             &pin.addrs,
         )
+        .map(|c| c.with_backend_name(resolved.backend.clone()))
         .map(Some)
     }
 
@@ -498,6 +509,7 @@ impl OllamaClient {
             &pin.host,
             &pin.addrs,
         )
+        .map(|c| c.with_backend_name(resolved.backend.clone()))
         .map(Some)
     }
 }

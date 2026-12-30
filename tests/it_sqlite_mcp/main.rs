@@ -77,6 +77,7 @@ mod row_attest_recall_cost_10144;
 #[cfg(feature = "sal")]
 #[allow(clippy::doc_markdown)]
 mod s75_capabilities_db_schema_version;
+mod v110_w1b1_continuity_audit_10839_10840_10843;
 mod write_receipts_cli_mcp_3555;
 #[allow(clippy::needless_update)]
 #[allow(

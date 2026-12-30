@@ -39,6 +39,7 @@ pub mod peer_posture;
 pub mod protocol_names;
 pub mod pubkey;
 pub mod pubkey_history;
+pub mod recall_coverage;
 pub mod recall_filters;
 pub mod recall_request;
 pub mod record_stop_consts;
@@ -84,6 +85,8 @@ pub use crdt_primitives::{OrSet, PnCounter};
 pub use link::*;
 pub use memory::*;
 pub use namespace::*;
+#[allow(unused_imports)]
+pub use recall_coverage::*;
 #[allow(unused_imports)]
 pub use recall_request::*;
 #[allow(unused_imports)]

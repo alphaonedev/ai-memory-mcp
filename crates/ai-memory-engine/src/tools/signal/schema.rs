@@ -160,7 +160,7 @@ impl McpTool for SignalInboxTool {
         crate::tool_schema::tool_names::MEMORY_SIGNAL_INBOX
     }
     fn description() -> &'static str {
-        "List UNACKED signals for a namespace/recipient — direct + broadcast (#1709)."
+        "List unacked signals; direct + broadcast."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): the recipient inbox — direct messages plus namespace broadcasts, \

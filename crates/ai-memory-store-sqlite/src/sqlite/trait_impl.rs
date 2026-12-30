@@ -1929,6 +1929,86 @@ impl crate::store::MemoryStoreIntrospectionKg for SqliteStore {
     ) -> StoreResult<()> {
         self.refresh_cost_metrics_impl(metrics, now_unix).await
     }
+
+    async fn batch_recall_correction_annotations(
+        &self,
+        ctx: &CallerContext,
+        ids: &[&str],
+        namespace: Option<&str>,
+        as_agent: Option<&str>,
+    ) -> StoreResult<std::collections::HashMap<String, crate::models::RecallAnnotations>> {
+        self.gate_read_freeze()?;
+        let id_vec: Vec<String> = ids.iter().map(|s| (*s).to_string()).collect();
+        let caller = (!ctx.bypass_visibility).then(|| ctx.effective_principal().to_string());
+        let ns = namespace.map(str::to_string);
+        let scope = as_agent.map(str::to_string);
+        self.with_read(move |conn| {
+            let id_refs: Vec<&str> = id_vec.iter().map(String::as_str).collect();
+            db::batch_recall_correction_annotations(
+                conn,
+                &id_refs,
+                caller.as_deref(),
+                ns.as_deref(),
+                scope.as_deref(),
+            )
+            .map_err(box_err)
+        })
+        .await
+    }
+
+    async fn close_superseded_memory(
+        &self,
+        ctx: &CallerContext,
+        target_id: &str,
+        closed_at: &str,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        let ctx = ctx.clone();
+        let target = target_id.to_string();
+        let closed = closed_at.to_string();
+        self.with_write(move |conn| {
+            crate::sqlite::owner_gate::assert_caller_owns_for_mutation(
+                conn,
+                &ctx,
+                &target,
+                "supersede_close",
+                false,
+                crate::identity::owner_stamp::funnel::UPDATE,
+            )?;
+            db::close_superseded_memory(conn, &target, &closed).map_err(box_err)
+        })
+        .await
+    }
+
+    async fn recall_retracted_or_superseded(
+        &self,
+        ctx: &CallerContext,
+        context: &str,
+        namespace: Option<&str>,
+        limit: usize,
+        as_agent: Option<&str>,
+    ) -> StoreResult<Vec<(Memory, f64)>> {
+        self.gate_read_freeze()?;
+        let ctx_str = context.to_string();
+        let ns = namespace.map(str::to_string);
+        let scope = as_agent.map(str::to_string);
+        let caller = (!ctx.bypass_visibility).then(|| ctx.effective_principal().to_string());
+        self.with_read(move |conn| {
+            db::recall_retracted_or_superseded(
+                conn,
+                &ctx_str,
+                ns.as_deref(),
+                limit,
+                None,
+                None,
+                None,
+                scope.as_deref(),
+                caller.as_deref(),
+            )
+            .map_err(box_err)
+        })
+        .await
+    }
 }
 
 #[async_trait::async_trait]

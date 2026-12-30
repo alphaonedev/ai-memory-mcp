@@ -285,6 +285,13 @@
               "null"
             ]
           },
+          "retracted_only": {
+            "title": "10839: query retracted/superseded claims for a topic/namespace.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "session_default": {
             "type": [
               "boolean",
@@ -837,6 +844,12 @@
             "title": "3171 — operator-as-actor: the id recorded as the ACTOR of this",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "auto_close_superseded": {
+            "type": [
+              "boolean",
               "null"
             ]
           },

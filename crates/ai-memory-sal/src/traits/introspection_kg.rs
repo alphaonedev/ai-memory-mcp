@@ -533,6 +533,48 @@ pub trait MemoryStoreIntrospectionKg: Send + Sync {
     ) -> StoreResult<()> {
         Ok(())
     }
+
+    /// `#10839` — Fetch active `supersedes` (`superseded_by`) and `contradicts`
+    /// (`contradicted_by`) summary annotations for a batch of recalled memory
+    /// IDs in a single batched query (zero N+1).
+    async fn batch_recall_correction_annotations(
+        &self,
+        _ctx: &CallerContext,
+        _ids: &[&str],
+        _namespace: Option<&str>,
+        _as_agent: Option<&str>,
+    ) -> StoreResult<std::collections::HashMap<String, crate::models::RecallAnnotations>> {
+        Ok(std::collections::HashMap::new())
+    }
+
+    /// `#10839` — Close a superseded target claim (`valid_until` +
+    /// `lifecycle_state = 'abandoned'`) when `memory_link(relation = "supersedes",
+    /// auto_close_superseded = true)` is requested by an authorized caller.
+    async fn close_superseded_memory(
+        &self,
+        _ctx: &CallerContext,
+        _target_id: &str,
+        _closed_at: &str,
+    ) -> StoreResult<bool> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "CLOSE_SUPERSEDED_MEMORY".to_string(),
+        })
+    }
+
+    /// `#10839` — Query retracted or superseded claims matching `context` /
+    /// `namespace` for `memory_recall(retracted_only = true)`.
+    async fn recall_retracted_or_superseded(
+        &self,
+        _ctx: &CallerContext,
+        _context: &str,
+        _namespace: Option<&str>,
+        _limit: usize,
+        _as_agent: Option<&str>,
+    ) -> StoreResult<Vec<(Memory, f64)>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "RECALL_RETRACTED".to_string(),
+        })
+    }
 }
 
 const CAP_COST_LINEAGE_ROLLUP: &str = "COST_LINEAGE_ROLLUP";

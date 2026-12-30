@@ -585,7 +585,7 @@ impl McpTool for GcTool {
         crate::tool_schema::tool_names::MEMORY_GC
     }
     fn description() -> &'static str {
-        "Trigger garbage collection on expired memories (archives first WHEN ENABLED)."
+        "GC expired memories; archives first when enabled."
     }
     fn docs() -> &'static str {
         "GC expired memories. Archives first when archive_on_gc is on (default); with it OFF \

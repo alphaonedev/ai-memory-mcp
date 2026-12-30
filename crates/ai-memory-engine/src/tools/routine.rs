@@ -436,7 +436,7 @@ impl McpTool for RoutineCreateTool {
         crate::tool_schema::tool_names::MEMORY_ROUTINE_CREATE
     }
     fn description() -> &'static str {
-        "Create a draft routine — a parameterised action+edge template (#1709)."
+        "Create draft routine; parameterised action+edge template."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): create a routine in the draft state from a JSON template with `{{parameter}}` placeholders; freeze it before it can be run."
@@ -502,7 +502,7 @@ impl McpTool for RoutineStatusTool {
         crate::tool_schema::tool_names::MEMORY_ROUTINE_STATUS
     }
     fn description() -> &'static str {
-        "Fetch a routine run by id, with its state and created action ids (#1709)."
+        "Fetch routine run status; state + created actions."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): fetch a routine run by id; the run field is null when no row matches."

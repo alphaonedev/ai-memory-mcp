@@ -118,6 +118,16 @@ pub const ATOM_OF: &str = "atom_of";
 pub const MENTIONED_ENTITY_ID: &str = "mentioned_entity_id";
 /// `attest_level` — wire/row field name.
 pub const ATTEST_LEVEL: &str = "attest_level";
+/// `recall_coverage` — `#10839` additive recall blind-spot envelope key.
+pub const RECALL_COVERAGE: &str = "recall_coverage";
+/// `auto_close_superseded` — `#10839` opt-in `supersedes` target closure flag.
+pub const AUTO_CLOSE_SUPERSEDED: &str = "auto_close_superseded";
+/// `superseded_closed` — `#10839` link receipt key indicating target closure.
+pub const SUPERSEDED_CLOSED: &str = "superseded_closed";
+/// `superseded_valid_until` — `#10839` link receipt key carrying closure timestamp.
+pub const SUPERSEDED_VALID_UNTIL: &str = "superseded_valid_until";
+/// SQLite UTC fractional-second datetime parse format (`YYYY-MM-DD HH:MM:SS.fff`).
+pub const SQLITE_DATETIME_FRAC_FMT: &str = "%Y-%m-%d %H:%M:%S%.f";
 /// `shared_from` — id of the source row a `memory_share` copy was cloned from
 /// (#8513 re-owned-row provenance).
 pub const SHARED_FROM: &str = "shared_from";

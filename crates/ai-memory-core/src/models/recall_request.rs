@@ -56,6 +56,10 @@ pub const RECALL_MODE_HYBRID: &str = "hybrid";
 /// a different string and is left untouched.
 pub const RECALL_MODE_KEYWORD: &str = "keyword";
 
+/// `#10839` — canonical `mode` label when `retracted_only=true` queries
+/// retracted/superseded claims.
+pub const RECALL_MODE_RETRACTED_ONLY: &str = "retracted_only";
+
 /// v0.7.0 #972 D1.3 (#984) — `kinds` filter shape for `memory_recall`.
 ///
 /// The legacy hand-coded schema declares this field as a `oneOf` union
@@ -217,6 +221,9 @@ pub struct RecallRequest {
     /// #10741: drop rows with score below this finite >= 0.0 floor.
     #[serde(default)]
     pub min_score: Option<f64>,
+    /// #10839: query retracted/superseded claims for a topic/namespace.
+    #[serde(default)]
+    pub retracted_only: Option<bool>,
 }
 
 impl RecallRequest {
@@ -326,6 +333,7 @@ impl RecallRequest {
             // resolves its caller from `X-Agent-Id`, never from the query.
             agent_id: None,
             min_score: q.min_score,
+            retracted_only: q.retracted_only,
         }
     }
 
@@ -376,6 +384,7 @@ impl RecallRequest {
             // resolves its caller from `X-Agent-Id`, never from the body.
             agent_id: None,
             min_score: body.min_score,
+            retracted_only: body.retracted_only,
         }
     }
 
@@ -649,6 +658,7 @@ mod tests {
             verbose_provenance: None,
             format: None,
             min_score: None,
+            retracted_only: None,
         };
         let req = RecallRequest::from_http_query(&q);
         assert_eq!(req.context, "hello");
@@ -682,6 +692,7 @@ mod tests {
             verbose_provenance: None,
             format: None,
             min_score: None,
+            retracted_only: None,
         };
         let req = RecallRequest::from_http_query(&q);
         assert_eq!(req.context, "via-q");
@@ -743,6 +754,7 @@ mod tests {
             verbose_provenance: None,
             format: None,
             min_score: None,
+            retracted_only: None,
         };
         let req = RecallRequest::from_http_query(&q);
         assert_eq!(

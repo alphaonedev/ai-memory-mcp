@@ -98,7 +98,22 @@ pub fn read_memory_cid(conn: &Connection, id: &str) -> Result<Option<String>> {
 /// check ([`lineage_would_close_cycle`]): the edge is "forward" (rejected) iff
 /// it would close a cycle, and a clean non-cycle same-instant edge is still
 /// admitted, so legitimate same-batch DAG construction is preserved.
-fn lineage_edge_is_forward(conn: &Connection, source_id: &str, target_id: &str) -> Result<bool> {
+/// Outcome of Pass-0 lineage-DAG timestamp/cycle direction check (CBC-02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineageDirection {
+    /// Proper child (newer) -> parent (older) or acyclic equal-instant edge.
+    Valid,
+    /// Strict `target.created_at > source.created_at` (older -> newer).
+    ForwardTimestamp,
+    /// Equal-instant edge that would close a cycle in the provenance clique.
+    EqualInstantCycle,
+}
+
+fn check_lineage_direction(
+    conn: &Connection,
+    source_id: &str,
+    target_id: &str,
+) -> Result<LineageDirection> {
     use rusqlite::OptionalExtension;
     // #9435 — a query / decode error is an `Err` (the link is stopped), never
     // "not forward" (which would ADMIT the edge); only an absent row is `None`.
@@ -114,7 +129,7 @@ fn lineage_edge_is_forward(conn: &Connection, source_id: &str, target_id: &str) 
     let (Some(source_at), Some(target_at)) =
         (read_created_at(source_id)?, read_created_at(target_id)?)
     else {
-        return Ok(false);
+        return Ok(LineageDirection::Valid);
     };
     // #9484 — an unparsable stamp is an `Err` that stops the link: "cannot
     // prove forwardness" must not ADMIT the edge (invariant A). The raw value
@@ -131,14 +146,21 @@ fn lineage_edge_is_forward(conn: &Connection, source_id: &str, target_id: &str) 
     let target_t = parse(target_id, &target_at)?;
     Ok(match target_t.cmp(&source_t) {
         // Target genuinely newer than source: the forward (older -> newer)
-        // direction that would let the graph cycle. Reject.
-        std::cmp::Ordering::Greater => true,
+        // direction that would let the graph cycle. Reject with the dedicated
+        // forward-timestamp variant carrying the actual relation (#10843).
+        std::cmp::Ordering::Greater => LineageDirection::ForwardTimestamp,
         // Proper child -> parent (target older): a legitimate DAG edge.
-        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Less => LineageDirection::Valid,
         // #3041 — EQUAL instants: wall-clock cannot order the pair, so the
         // strict `>` fast path would admit BOTH directions. Refuse only the
         // cycle-closing edge; a clean non-cycle same-instant edge is allowed.
-        std::cmp::Ordering::Equal => lineage_would_close_cycle(conn, source_id, target_id),
+        std::cmp::Ordering::Equal => {
+            if lineage_would_close_cycle(conn, source_id, target_id) {
+                LineageDirection::EqualInstantCycle
+            } else {
+                LineageDirection::Valid
+            }
+        }
     })
 }
 
@@ -335,13 +357,25 @@ pub fn validate_link_pre_create(
         && crate::config::lineage_dag_enabled()
         && crate::models::MemoryLinkRelation::from_str(relation)
             .is_some_and(crate::models::MemoryLinkRelation::is_lineage)
-        && lineage_edge_is_forward(conn, source_id, target_id)?
     {
-        // Reuse the LINK_CYCLE_ERR_PREFIX envelope (HTTP 409 CONFLICT).
-        return Err(anyhow::Error::new(StorageError::LinkReflectionCycle {
-            source_id: source_id.to_string(),
-            target_id: target_id.to_string(),
-        }));
+        match check_lineage_direction(conn, source_id, target_id)? {
+            LineageDirection::Valid => {}
+            LineageDirection::ForwardTimestamp => {
+                // #10843 — dedicated Pass-0 forward-timestamp error carrying
+                // the actual relation name while keeping HTTP 409 CONFLICT.
+                return Err(anyhow::Error::new(StorageError::LinkForwardTimestamp {
+                    source_id: source_id.to_string(),
+                    target_id: target_id.to_string(),
+                    relation: relation.to_string(),
+                }));
+            }
+            LineageDirection::EqualInstantCycle => {
+                return Err(anyhow::Error::new(StorageError::LinkReflectionCycle {
+                    source_id: source_id.to_string(),
+                    target_id: target_id.to_string(),
+                }));
+            }
+        }
     }
 
     // Pass 1: cycle check. Only `reflects_on` participates in the

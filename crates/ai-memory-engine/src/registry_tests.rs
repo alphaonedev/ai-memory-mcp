@@ -468,10 +468,15 @@ mod d1_6_987_tests {
         ("memory_get", &["agent_id"]),
         ("memory_kg_invalidate", &["agent_id", "cascade"]),
         ("memory_kg_query", &["as_agent"]),
-        // #3171, #10803 — caller binding + recall-consumption cite batch.
+        // #3171, #10803, #10839 — caller binding, recall-consumption cite batch, and opt-in auto_close_superseded.
         (
             "memory_link",
-            &["agent_id", "recall_id", "cited_memory_ids"],
+            &[
+                "agent_id",
+                "recall_id",
+                "cited_memory_ids",
+                "auto_close_superseded",
+            ],
         ),
         ("memory_namespace_clear_standard", &["agent_id"]),
         ("memory_namespace_set_standard", &["agent_id"]),
@@ -479,7 +484,11 @@ mod d1_6_987_tests {
         ("memory_pending_approve", &["agent_id"]),
         ("memory_pending_reject", &["agent_id"]),
         ("memory_promote", &["agent_id"]),
-        ("memory_recall", &["agent_id", "min_score"]),
+        // #3171, #10839 — caller binding, min_score, and retracted_only recall filter.
+        (
+            "memory_recall",
+            &["agent_id", "min_score", "retracted_only"],
+        ),
         ("memory_routine_run", &["id"]),
         ("memory_routine_status", &["id"]),
         ("memory_search", &["source_uri"]),
@@ -652,6 +661,12 @@ mod d1_6_987_tests {
         "memory_quota_status",
         // Returned UNACKED signals only; the description promised the inbox.
         "memory_signal_inbox",
+        // #10843 — tightened opening <=32-char description for wire token budget
+        // and explicit destructive source-tombstone warning on memory_consolidate.
+        "memory_checkpoint_query",
+        "memory_consolidate",
+        "memory_routine_create",
+        "memory_routine_status",
     ];
 
     /// Look up a tool's allowed-diff row, defaulting to "no exception".

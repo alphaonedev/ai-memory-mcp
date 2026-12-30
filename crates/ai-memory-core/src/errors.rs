@@ -93,6 +93,7 @@ pub mod error_codes {
     pub const PENDING_ACTION_STATE_INVALID: &str = "PENDING_ACTION_STATE_INVALID";
     pub const LINK_PERMISSION_DENIED: &str = "LINK_PERMISSION_DENIED";
     pub const LINK_REFLECTION_CYCLE: &str = "LINK_REFLECTION_CYCLE";
+    pub const LINK_FORWARD_TIMESTAMP: &str = "LINK_FORWARD_TIMESTAMP";
     pub const APPROVER_LAUNDERING: &str = "APPROVER_LAUNDERING";
     pub const UNIQUE_CONFLICT: &str = "UNIQUE_CONFLICT";
     pub const ARCHIVE_RESTORE_COLLISION: &str = "ARCHIVE_RESTORE_COLLISION";
@@ -694,7 +695,9 @@ impl From<anyhow::Error> for MemoryError {
                 SE::PendingActionStateInvalid { .. }
                 | SE::UniqueConflict { .. }
                 | SE::ArchiveRestoreCollision { .. }
-                | SE::LinkReflectionCycle { .. } => Self::Conflict(se.to_string()),
+                | SE::ArchiveRestoreInPlaceEditCollision { .. }
+                | SE::LinkReflectionCycle { .. }
+                | SE::LinkForwardTimestamp { .. } => Self::Conflict(se.to_string()),
                 SE::LinkPermissionDenied { .. }
                 | SE::ApproverLaundering { .. }
                 | SE::PendingReplayAdmissionDenied { .. }
