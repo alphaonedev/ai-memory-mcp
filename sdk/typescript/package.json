@@ -65,7 +65,7 @@
   },
   "overrides": {
     "glob": "^14.0.9",
-    "minimatch": "^11.0.12",
+    "minimatch": "^11.0.31",
     "unrs-resolver": "1.12.2"
   },
   "engines": {
