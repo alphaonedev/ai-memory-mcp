@@ -840,7 +840,7 @@ mod tests {
             CardJwsError::InvalidPublicUrl,
         ];
         for e in &errs {
-            assert!(!e.to_string().is_empty());
+            assert_ne!(e.to_string(), "");
         }
         assert!(public_agent_card("not-a-url").is_err());
         assert!(extended_agent_card("not-a-url", Vec::new()).is_err());

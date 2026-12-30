@@ -10,6 +10,8 @@
 //! - `v110_surfaces` (`payload.rs`, `skills.rs`, `sovereign.rs`) on BOTH SQLite & PG HTTP
 //! - `PostgresStore` `compaction_anchor.rs`, `recall_corrections.rs`, and `a2a_delivery_events.rs`
 
+#![allow(clippy::similar_names, clippy::assert_is_empty)]
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -571,7 +573,7 @@ async fn cov_pg_cv_b2_b5_b6_full_surface() {
                 &sample,
                 "bench/accuracy",
                 "gen-2026",
-                SuiteId::Ed25519Sha256.tag() as i64,
+                SuiteId::Ed25519Sha256.tag().cast_signed(),
                 None,
             )
             .await
@@ -584,7 +586,7 @@ async fn cov_pg_cv_b2_b5_b6_full_surface() {
                 &sample,
                 "bench/accuracy",
                 "gen-2026",
-                SuiteId::Ed25519Sha256.tag() as i64,
+                SuiteId::Ed25519Sha256.tag().cast_signed(),
                 Some(&[0x11u8; 64]),
                 Some("2026-12-28T00:00:00Z"),
             )
@@ -1250,7 +1252,7 @@ async fn cov_http_v110_surfaces_pg_and_sqlite_full_surface() {
         model_family: Some("claude".into()),
         verifier_pubkey_hex: pk_hex.clone(),
         model_generation: "gen1".into(),
-        suite_tag: SuiteId::Ed25519Sha256.tag() as i64,
+        suite_tag: SuiteId::Ed25519Sha256.tag().cast_signed(),
         created_at: "2026-12-28T00:00:00Z".into(),
         signature_hex: d7_sig,
     };
@@ -1300,7 +1302,7 @@ async fn cov_http_v110_surfaces_pg_and_sqlite_full_surface() {
         (
             sk_id.as_str(),
             SkillOutcomeHttpRequest {
-                outcome_id: "".into(),
+                outcome_id: String::new(),
                 skill_version: 1,
                 verifier_kind: 1,
                 pass: true,
@@ -1397,7 +1399,7 @@ async fn cov_http_v110_surfaces_pg_and_sqlite_full_surface() {
             alice_hdrs.clone(),
             AxumPath(sk_id.clone()),
             JsonOrBadRequest(SkillRollbackHttpRequest {
-                namespace: "".into(),
+                namespace: String::new(),
                 name: "http-skill".into(),
             }),
         )
@@ -1916,36 +1918,36 @@ async fn cov_pg_forensic_a2a_delivery_age_and_embedding_dim() {
         .expect("pg link");
     }
     let kg_rows = pg.kg_query(&m1, 3).await.expect("kg_query");
-    assert!(kg_rows.first().is_some());
+    assert!(!kg_rows.is_empty());
     let kg_hist = pg
         .kg_query_with_history(&m1, 3, true)
         .await
         .expect("kg_query_with_history");
-    assert!(kg_hist.first().is_some());
+    assert!(!kg_hist.is_empty());
     let kg_cte = pg.kg_query_cte(&m1, 3).await.expect("kg_query_cte");
-    assert!(kg_cte.first().is_some());
+    assert!(!kg_cte.is_empty());
     let tl = pg
         .kg_timeline(&m1, None, None, None)
         .await
         .expect("kg_timeline");
-    assert!(tl.first().is_some());
+    assert!(!tl.is_empty());
     let paths = pg
         .find_paths(&m1, &m3, Some(4), None)
         .await
         .expect("find_paths");
-    assert!(paths.first().is_some());
+    assert!(!paths.is_empty());
     let lin_anc = pg
         .lineage_traverse(&m1, 4, true)
         .await
         .expect("lineage ancestors");
-    assert!(lin_anc.first().is_some());
+    assert!(!lin_anc.is_empty());
     let lin_desc = pg
         .lineage_traverse(&m3, 4, false)
         .await
         .expect("lineage descendants");
-    assert!(lin_desc.first().is_some());
+    assert!(!lin_desc.is_empty());
     let lin_cte = pg.lineage_cte(&m3, 4, false).await.expect("lineage_cte");
-    assert!(lin_cte.first().is_some());
+    assert!(!lin_cte.is_empty());
     let _ = pg
         .lineage_descendants_deep_pg(&m3, 4, true, 3600)
         .await
@@ -2333,7 +2335,7 @@ async fn cov_http_power_bulk_and_pg_swarm_rewind_full_surface() {
         )
         .await
         .expect("pg swarm rewind");
-        assert_ne!(so, "");
+        assert_ne!(so, b"");
     }
 
     pg.close().await;
@@ -2607,7 +2609,7 @@ async fn cov_v110_wave3_surfaces_maint_pending_and_links_full() {
                 &g.0,
                 &sk_v2,
                 &SkillRollbackHttpRequest {
-                    namespace: "".into(),
+                    namespace: String::new(),
                     name: "x".into()
                 },
                 &trust
@@ -4014,14 +4016,14 @@ async fn cov_pg_wave6_connect_boot_maint_ticks_gc_lineage_and_signals() {
         .expect("link chain");
     }
     let anc = pg.lineage_ancestors(&n3, 5).await.expect("ancestors");
-    assert!(anc.first().is_some());
+    assert!(!anc.is_empty());
     let desc = pg.lineage_descendants(&n1, 5).await.expect("descendants");
-    assert!(desc.first().is_some());
+    assert!(!desc.is_empty());
     let kg_rows =
         ai_memory::store::MemoryStoreIntrospectionKg::kg_query(pg.as_ref(), &n3, 3, false)
             .await
             .expect("kg_query");
-    assert!(kg_rows.first().is_some());
+    assert!(!kg_rows.is_empty());
     let _ = ai_memory::store::MemoryStoreIntrospectionKg::kg_query(pg.as_ref(), &n3, 3, true)
         .await
         .expect("kg_query incl inv");
@@ -4033,7 +4035,7 @@ async fn cov_pg_wave6_connect_boot_maint_ticks_gc_lineage_and_signals() {
         .find_paths(&n3, &n1, Some(5), Some(5))
         .await
         .expect("find_paths");
-    assert!(paths.first().is_some());
+    assert!(!paths.is_empty());
     let inv = pg
         .invalidate_link(
             &n3,

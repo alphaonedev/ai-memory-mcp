@@ -12,6 +12,7 @@
 //! - `cli::audit/ceremony.rs` (`audit re-anchor` validation, sqlite empty/no-custody, ambiguous target)
 //! - `ai_memory_mcp::tools/v110_surfaces/handlers.rs` (exhaustive error & happy arms)
 
+use http_body_util::BodyExt as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -1737,7 +1738,7 @@ async fn cov_sqlite_resolve_atomic_compaction_quarantine_stop_rewind_and_stream(
             &mut out,
         )
         .expect("quarantine list");
-        assert_ne!(stdout, "");
+        assert_ne!(stdout, b"");
     }
     // Quarantine release with wrong --expected-content-hash -> fails closed (#9150)
     {
@@ -1809,7 +1810,7 @@ async fn cov_sqlite_resolve_atomic_compaction_quarantine_stop_rewind_and_stream(
             &mut out,
         )
         .expect("cmd_swarm_rewind");
-        assert_ne!(stdout, "");
+        assert_ne!(stdout, b"");
     }
     assert!(
         rewind_dispatch(
@@ -1855,7 +1856,7 @@ async fn cov_sqlite_resolve_atomic_compaction_quarantine_stop_rewind_and_stream(
             &mut out,
         )
         .expect("quarantine release subtree");
-        assert_ne!(stdout, "");
+        assert_ne!(stdout, b"");
     }
 
     // 4. CLI `stop` (`cli::stop.rs` — status/engage/freeze_reads/resume, human & JSON)
@@ -1893,7 +1894,7 @@ async fn cov_sqlite_resolve_atomic_compaction_quarantine_stop_rewind_and_stream(
         .await
         .expect("cmd_stop");
         assert_eq!(rc, 0);
-        assert_ne!(stdout, "");
+        assert_ne!(stdout, b"");
     }
 
     // 5. A2A SSE stream via HTTP router (`ai_memory_http::a2a/stream.rs`)
@@ -2076,7 +2077,7 @@ async fn cov_cli_undo_edit_and_tls_full_surface() {
         .await
         .expect("cmd_undo_edit");
         assert_eq!(rc, 0);
-        assert_ne!(stdout, "");
+        assert_ne!(stdout, b"");
     }
     // Missing memory -> Err
     {
@@ -2126,7 +2127,7 @@ async fn cov_cli_undo_edit_and_tls_full_surface() {
             &mut out,
         )
         .expect("tls status absent");
-        assert_ne!(stdout, "");
+        assert_ne!(stdout, b"");
     }
     for json_out in [false, true] {
         stdout.clear();
@@ -2158,7 +2159,7 @@ async fn cov_cli_undo_edit_and_tls_full_surface() {
             &mut out,
         )
         .expect("tls status after init");
-        assert_ne!(stdout, "");
+        assert_ne!(stdout, b"");
     }
 
     // Generate operator CA + leaf cert via rcgen and exercise `tls import` + bad cert refusal!
@@ -2231,7 +2232,7 @@ async fn cov_cli_undo_edit_and_tls_full_surface() {
             &mut out,
         )
         .expect("tls import ok");
-        assert_ne!(stdout, "");
+        assert_ne!(stdout, b"");
     }
     for json_out in [false, true] {
         stdout.clear();
@@ -2247,7 +2248,7 @@ async fn cov_cli_undo_edit_and_tls_full_surface() {
             &mut out,
         )
         .expect("tls status imported");
-        assert_ne!(stdout, "");
+        assert_ne!(stdout, b"");
     }
 }
 
@@ -2358,7 +2359,7 @@ async fn cov_cli_wave5_model_attest_stop_witness_a2a_stream_and_quarantine() {
             &mut out,
         )
         .expect("model-attest list populated");
-        assert_ne!(stdout, "");
+        assert_ne!(stdout, b"");
     }
 
     // 2. `cli::stop.rs` (50% -> ~92%): engage + already-engaged + status + --fleet + resume + already-resumed
@@ -2721,7 +2722,7 @@ async fn cov_cli_wave6_agents_links_signals_and_ticks() {
             &mut out,
         )
         .expect("list populated");
-        assert_ne!(stdout, "");
+        assert_ne!(stdout, b"");
     }
     let kp = ai_memory::identity::keypair::generate("ai:w6-a1").expect("gen kp");
     let pk_b64 = URL_SAFE_NO_PAD.encode(kp.public.to_bytes());
