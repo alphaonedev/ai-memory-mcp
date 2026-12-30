@@ -41,6 +41,8 @@ pub(super) fn default_args() -> StoreArgs {
         write_v2: None,
         capability: None,
         capability_file: None,
+        authority_origin: None,
+        falsifiers: None,
     }
 }
 

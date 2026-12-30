@@ -343,6 +343,8 @@ fn envelope<'a>(namespace: &'a str, title: &'a str, content: &'a str) -> SignedE
         valid_from: None,
         valid_until: None,
         lifecycle_state: "open",
+        authority_origin: crate::models::AuthorityOrigin::AgentInference.as_str(),
+        falsifiers_sha256: None,
     }
 }
 
@@ -429,6 +431,20 @@ fn s3_p0_3_entitled_update_attestation_invalidates_on_any_covered_attribute() {
             "lifecycle_state",
             SignedEnvelopeFields {
                 lifecycle_state: "quarantined",
+                ..base.clone()
+            },
+        ),
+        (
+            "authority_origin",
+            SignedEnvelopeFields {
+                authority_origin: crate::models::AuthorityOrigin::ExternalUntrusted.as_str(),
+                ..base.clone()
+            },
+        ),
+        (
+            "falsifiers",
+            SignedEnvelopeFields {
+                falsifiers_sha256: Some([0x42_u8; 32]),
                 ..base.clone()
             },
         ),

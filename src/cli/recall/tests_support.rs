@@ -36,6 +36,7 @@ pub(super) fn default_args() -> RecallArgs {
         // their pre-#1257 semantics (no in-session boost).
         session_id: None,
         min_score: None,
+        retracted_only: false,
     }
 }
 

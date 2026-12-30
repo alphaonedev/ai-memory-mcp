@@ -20,6 +20,17 @@
           }
         ]
       }
+    ],
+    "PreCompact": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 scripts/harness/pre_compact_anchor.py"
+          }
+        ]
+      }
     ]
   }
 }

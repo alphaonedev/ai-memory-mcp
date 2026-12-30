@@ -136,6 +136,7 @@ fn from_cli_args_round_trips_all_fields() {
         // v0.7.0 #1257 — CLI parity for session_id (DTO C2 #967).
         session_id: Some("sess-1".to_string()),
         min_score: Some(0.35),
+        retracted_only: true,
     };
     let req = ai_memory::cli::recall_request_from_cli_args(&cli_args);
     assert_eq!(req.context, "hello");

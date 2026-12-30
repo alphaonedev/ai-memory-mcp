@@ -442,21 +442,11 @@ pub fn decorate_memory_many(
             obj.insert("link_attestation".to_string(), json!(link_attestation));
             obj.insert("provenance_tier".to_string(), json!(link_attestation));
             // v1.1.0 (#10835) — surface triggered / needs_recheck falsifier
-            // signals clearly during recall and session_start.
+            // signals using live resolved `source_ref` values during recall
+            // and session_start.
             if !mem.falsifiers.is_empty() {
-                let summary = crate::models::evaluate_falsifiers(
-                    &mem.falsifiers,
-                    &std::collections::BTreeMap::new(),
-                );
-                if summary.triggered > 0 {
-                    obj.insert("falsifiers_triggered".to_string(), json!(summary.triggered));
-                }
-                if summary.needs_recheck > 0 {
-                    obj.insert(
-                        crate::models::field_names::NEEDS_RECHECK.to_string(),
-                        json!(true),
-                    );
-                }
+                let live_refs = crate::models::resolve_live_source_refs(&mem.falsifiers);
+                crate::models::attach_falsifier_signals(obj, &mem.falsifiers, &live_refs);
             }
             // #3548 Part A (rework) — `content_attestation` is the row's OWN write
             // attestation: a VERBATIM pass-through of the memory's top-level

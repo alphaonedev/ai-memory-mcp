@@ -26,6 +26,8 @@ fn empty_args(id: &str) -> UpdateArgs {
         source_uri: None,
         valid_until: None,
         expected_version: None,
+        authority_origin: None,
+        falsifiers: None,
     }
 }
 

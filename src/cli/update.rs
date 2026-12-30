@@ -69,6 +69,13 @@ pub struct UpdateArgs {
     /// Unset (legacy CLI behaviour) skips the gate.
     #[arg(long)]
     pub expected_version: Option<i64>,
+    /// v1.1.0 (`#10838`) — optional authority origin update (fail-closed
+    /// against non-operator taint laundering or `operator_directive` escalation).
+    #[arg(long = "authority-origin", value_name = "ORIGIN")]
+    pub authority_origin: Option<String>,
+    /// v1.1.0 (`#10835`) — replacement JSON array of structured falsifiers.
+    #[arg(long = "falsifiers", value_name = "JSON")]
+    pub falsifiers: Option<String>,
 }
 
 /// `update` handler.
@@ -209,11 +216,34 @@ pub fn run(
         validate::validate_source_uri(s)
             .map_err(|e| anyhow::anyhow!("invalid --source-uri: {e}"))?;
     }
-    // Route through `db::update_with_expected_version` so the #884
-    // optimistic-concurrency gate is reachable from CLI when the
-    // operator passes `--expected-version`. Legacy behaviour (no
-    // expected_version) preserved by passing `None`.
-    let (found, content_changed) = db::update_with_expected_version(
+    let authority_origin_patch = match args.authority_origin.as_deref() {
+        None => None,
+        Some(raw) => Some(
+            crate::models::AuthorityOrigin::parse_str(raw.trim()).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "invalid --authority-origin '{raw}': expected one of operator_directive, \
+                     verified_evidence, agent_inference, peer_agent, external_untrusted"
+                )
+            })?,
+        ),
+    };
+    let falsifiers_patch: Option<Vec<crate::models::Falsifier>> = match args.falsifiers.as_deref() {
+        None => None,
+        Some(raw) => {
+            let parsed: Vec<crate::models::Falsifier> = serde_json::from_str(raw)
+                .map_err(|e| anyhow::anyhow!("invalid --falsifiers JSON: {e}"))?;
+            validate::validate_falsifiers(&parsed)
+                .map_err(|e| anyhow::anyhow!("invalid --falsifiers: {e}"))?;
+            Some(parsed)
+        }
+    };
+    let is_operator = crate::identity::resolve_read_visibility_caller()
+        .as_deref()
+        .is_some_and(crate::identity::is_admin_agent);
+    // Route through `db::update_with_continuity_fields` so `#884` optimistic
+    // concurrency AND v1.1.0 `#10835`/`#10838` falsifiers/authority_origin
+    // patches are reachable from CLI.
+    let (found, content_changed) = db::update_with_continuity_fields(
         &conn,
         &resolved_id,
         args.title.as_deref(),
@@ -229,6 +259,9 @@ pub fn run(
         expected_version,
         // v1.0.0 #1834 — opt-in valid_until patch (valid_from immutable).
         args.valid_until.as_deref(),
+        authority_origin_patch,
+        falsifiers_patch.as_deref(),
+        is_operator,
     )?;
     if !found {
         writeln!(out.stderr, "{}", crate::errors::msg::not_found(&args.id))?;

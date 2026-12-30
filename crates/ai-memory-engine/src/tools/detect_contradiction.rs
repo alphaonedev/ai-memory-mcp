@@ -128,7 +128,27 @@ pub fn handle_detect_contradiction(
         loser_id = Some(loser.id.clone());
     }
 
-    Ok(json!({
+    let mut mem_a_json = json!({"id": id_a, "title": mem_a.title});
+    let mut mem_b_json = json!({"id": id_b, "title": mem_b.title});
+    let mut total_triggered = 0_usize;
+    let mut any_recheck = false;
+    if !mem_a.falsifiers.is_empty()
+        && let Some(obj) = mem_a_json.as_object_mut()
+    {
+        let refs_a = crate::models::resolve_live_source_refs(&mem_a.falsifiers);
+        let sum_a = crate::models::attach_falsifier_signals(obj, &mem_a.falsifiers, &refs_a);
+        total_triggered += sum_a.triggered;
+        any_recheck |= sum_a.needs_recheck > 0;
+    }
+    if !mem_b.falsifiers.is_empty()
+        && let Some(obj) = mem_b_json.as_object_mut()
+    {
+        let refs_b = crate::models::resolve_live_source_refs(&mem_b.falsifiers);
+        let sum_b = crate::models::attach_falsifier_signals(obj, &mem_b.falsifiers, &refs_b);
+        total_triggered += sum_b.triggered;
+        any_recheck |= sum_b.needs_recheck > 0;
+    }
+    let mut resp = json!({
         (crate::models::link::REL_CONTRADICTS): contradicts,
         (crate::models::field_names::CONFIDENCE): confidence,
         "abstained": abstained,
@@ -137,9 +157,21 @@ pub fn handle_detect_contradiction(
         "conserved": conserved,
         "winner_id": winner_id,
         "loser_id": loser_id,
-        "memory_a": {"id": id_a, "title": mem_a.title},
-        "memory_b": {"id": id_b, "title": mem_b.title}
-    }))
+        "memory_a": mem_a_json,
+        "memory_b": mem_b_json
+    });
+    if let Some(obj) = resp.as_object_mut() {
+        if total_triggered > 0 {
+            obj.insert("falsifiers_triggered".to_string(), json!(total_triggered));
+        }
+        if any_recheck {
+            obj.insert(
+                crate::models::field_names::NEEDS_RECHECK.to_string(),
+                json!(true),
+            );
+        }
+    }
+    Ok(resp)
 }
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_detect_contradiction ---

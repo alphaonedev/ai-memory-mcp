@@ -367,6 +367,11 @@ pub fn update_with_archive_on_supersede(
                         .as_deref()
                         .map(std::borrow::Cow::Borrowed),
                     lifecycle_state: existing.lifecycle_state.as_str(),
+                    authority_origin: existing.authority_origin.as_str(),
+                    falsifiers_sha256:
+                        crate::identity::attest::SignedEnvelopeFields::falsifiers_sha256_for(
+                            &existing.falsifiers,
+                        ),
                 },
             );
             if let Some(reconciled) =

@@ -192,6 +192,13 @@ pub(super) async fn execute_postgres_recall(
                 min_score,
             );
             let post_filter_dropped = fetched_visible.saturating_sub(scored_pairs.len());
+            // #10839 / P0-5 — apply `budget_tokens` on the PostgreSQL HTTP
+            // recall path using the shared token-budget funnel so `budget_dropped`,
+            // `tokens_used`, and `meta` match SQLite/MCP parity instead of
+            // hardcoding `0`.
+            let (scored_pairs, budget_outcome) =
+                crate::db::apply_token_budget(scored_pairs, budget_tokens);
+            let budget_dropped = budget_outcome.memories_dropped;
             // #869 — `serde_json::to_value(m).unwrap_or_default()`
             // would have surfaced a `Value::Null` row in the recall
             // payload on a Memory-serialise failure, which the
@@ -287,6 +294,15 @@ pub(super) async fn execute_postgres_recall(
                             if let Some(level) = attest_map.get(&m.id) {
                                 obj.insert("latest_link_attest_level".to_string(), json!(level));
                             }
+                            if !m.falsifiers.is_empty() {
+                                let live_refs =
+                                    crate::models::resolve_live_source_refs(&m.falsifiers);
+                                crate::models::attach_falsifier_signals(
+                                    obj,
+                                    &m.falsifiers,
+                                    &live_refs,
+                                );
+                            }
                         }
                         Some(v)
                     }
@@ -307,11 +323,13 @@ pub(super) async fn execute_postgres_recall(
                     returned: scored.len(),
                     effective_limit: limit.min(50),
                     fetched_pre_filter: fetched_visible,
-                    budget_dropped: 0,
+                    budget_dropped,
                     post_filter_dropped,
                     budget_tokens,
                     contradictions_attached,
                     superseded_annotated,
+                    hit_candidate_cap: false,
+                    hit_time_budget: false,
                 });
             // v1.0.0 (#1953) — recall is now UNCONDITIONALLY pure: the
             // deprecated `AI_MEMORY_RECALL_TOUCH_SYNC` synchronous-touch
@@ -371,13 +389,19 @@ pub(super) async fn execute_postgres_recall(
                 "memories": scored,
                 "count": scored.len(),
                 "recall_id": recall_id,
-                (field_names::TOKENS_USED): 0,
+                (field_names::TOKENS_USED): budget_outcome.tokens_used,
                 "mode": mode,
                 (field_names::STORAGE_BACKEND): "postgres",
                 (field_names::RECALL_COVERAGE): coverage,
             });
             if let Some(b) = budget_tokens {
                 resp[field_names::BUDGET_TOKENS] = json!(b);
+                resp["meta"] = json!({
+                    (field_names::BUDGET_TOKENS_USED): budget_outcome.tokens_used,
+                    (field_names::BUDGET_TOKENS_REMAINING): budget_outcome.tokens_remaining.unwrap_or(0),
+                    (field_names::MEMORIES_DROPPED): budget_outcome.memories_dropped,
+                    (field_names::BUDGET_OVERFLOW): budget_outcome.budget_overflow,
+                });
             }
             // F-L8a — the postgres SAL `recall_hybrid` excludes foreign
             // / unverified-space rows in SQL (`AND embedding_space=$fp`)

@@ -152,15 +152,19 @@ pub fn handle_verify(
     // verifiable before #3601 and stays verifiable for a caller who may read
     // the row — the gate decides scope, never lifecycle disclosure.
     let link_not_found = || format!("link not found: ({source_id}, {relation}, {target_id})");
+    let mut endpoint_mems: Vec<crate::models::Memory> = Vec::with_capacity(2);
     for id in [source_id.as_str(), target_id.as_str()] {
-        let readable = match db::get_any(conn, id) {
-            Ok(Some(mem)) => {
-                crate::visibility::is_readable_on_query(&mem, caller, Some(mem.namespace.as_str()))
+        match db::get_any(conn, id) {
+            Ok(Some(mem))
+                if crate::visibility::is_readable_on_query(
+                    &mem,
+                    caller,
+                    Some(mem.namespace.as_str()),
+                ) =>
+            {
+                endpoint_mems.push(mem);
             }
-            Ok(None) | Err(_) => false,
-        };
-        if !readable {
-            return Err(link_not_found());
+            _ => return Err(link_not_found()),
         }
     }
 
@@ -281,12 +285,27 @@ pub fn handle_verify(
         Value::Null
     };
 
-    Ok(json!({
+    let mut out = json!({
         (field_names::SIGNATURE_VERIFIED): verified,
         (field_names::ATTEST_LEVEL): attest_out.as_str(),
         "signed_by": signed_by,
         "signed_at": signed_at,
-    }))
+    });
+    // v1.1.0 (#10835) — surface triggered / stale falsifier signals on the
+    // verified link's readable endpoints (strictly additive: omitted when 0).
+    if let (Some(src_mem), Some(dst_mem)) = (endpoint_mems.first(), endpoint_mems.get(1)) {
+        let mut combined_falsifiers =
+            Vec::with_capacity(src_mem.falsifiers.len() + dst_mem.falsifiers.len());
+        combined_falsifiers.extend_from_slice(&src_mem.falsifiers);
+        combined_falsifiers.extend_from_slice(&dst_mem.falsifiers);
+        if !combined_falsifiers.is_empty()
+            && let Some(obj) = out.as_object_mut()
+        {
+            let live_refs = crate::models::resolve_live_source_refs(&combined_falsifiers);
+            crate::models::attach_falsifier_signals(obj, &combined_falsifiers, &live_refs);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

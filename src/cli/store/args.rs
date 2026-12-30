@@ -126,4 +126,13 @@ pub struct StoreArgs {
     /// Conflicts with `--capability`.
     #[arg(long, conflicts_with = "capability")]
     pub capability_file: Option<std::path::PathBuf>,
+    /// v1.1.0 (`#10838`) — first-class authority origin & sticky taint provenance:
+    /// `operator_directive`, `verified_evidence`, `agent_inference` (default),
+    /// `peer_agent`, or `external_untrusted`.
+    #[arg(long = "authority-origin", value_name = "ORIGIN")]
+    pub authority_origin: Option<String>,
+    /// v1.1.0 (`#10835`) — JSON array of structured falsifier objects
+    /// `[{condition, evidence_kind?, check_uri?, status?, source_ref?}]`.
+    #[arg(long = "falsifiers", value_name = "JSON")]
+    pub falsifiers: Option<String>,
 }

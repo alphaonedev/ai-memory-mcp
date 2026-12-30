@@ -613,6 +613,44 @@ fn issue_10840_sqlite_0600_and_doctor_housekeeping_readonly() {
         storage["note"]
     );
 
+    // Text-mode (`json: false`) rendering must also surface Swarm Guard & Housekeeping.
+    let mut text_buf = Vec::new();
+    let mut text_err = Vec::new();
+    let text_args = DoctorArgs {
+        json: false,
+        ..DoctorArgs::default()
+    };
+    let mut text_out = CliOutput::from_std(&mut text_buf, &mut text_err);
+    let _ = doctor::run(&db_path, &text_args, &mut text_out).expect("doctor text run");
+    let text_rendered = String::from_utf8(text_buf).expect("doctor text utf8");
+    assert!(
+        text_rendered.contains("Swarm Guard & Housekeeping")
+            && text_rendered.contains("swarm_guard_enabled"),
+        "doctor text mode must render Swarm Guard & Housekeeping section, got:\n{text_rendered}"
+    );
+
+    // Enabling AI_MEMORY_CONFIDENCE_DECAY=1 with no decay run recorded must raise a Warning.
+    {
+        let _decay_guard =
+            crate::common::MultiEnvVarGuard::apply(&[("AI_MEMORY_CONFIDENCE_DECAY", Some("1"))]);
+        let mut decay_buf = Vec::new();
+        let mut decay_err = Vec::new();
+        let mut decay_out = CliOutput::from_std(&mut decay_buf, &mut decay_err);
+        let _ = doctor::run(&db_path, &args, &mut decay_out).expect("doctor decay warn run");
+        let decay_report: Value = serde_json::from_slice(&decay_buf).expect("decay json");
+        let decay_hk = decay_report["sections"]
+            .as_array()
+            .expect("sections")
+            .iter()
+            .find(|s| s["name"].as_str() == Some("Swarm Guard & Housekeeping"))
+            .expect("Swarm Guard & Housekeeping section");
+        assert_eq!(
+            decay_hk["severity"].as_str(),
+            Some("warning"),
+            "enabled confidence decay with no prior run must warn in doctor: {decay_hk}"
+        );
+    }
+
     // Non-existent DB path must NOT be created by doctor.
     let missing_path = dir.path().join("never_created.db");
     let mut missing_buf = Vec::new();
@@ -685,7 +723,8 @@ fn issue_10843_stdio_fold_schema_enums_backend_and_input_validations() {
         "opportunistic fold must bump access_count"
     );
 
-    // (2) Archive-first delete preserves recoverable copy while forget(archive=false) erases.
+    // (2) Under AI_MEMORY_APPEND_ONLY=1, MCP handle_delete routes through
+    // archive-first (preserving recoverable copy) while forget(archive=false) erases.
     let del_id = "00000000-0000-0000-0000-000000050844";
     db::insert(
         &conn,
@@ -700,7 +739,15 @@ fn issue_10843_stdio_fold_schema_enums_backend_and_input_validations() {
         ),
     )
     .expect("insert del_id");
-    assert!(db::delete_archive_first(&conn, del_id).expect("archive_first"));
+    {
+        let prev = ai_memory::config::append_only_enabled();
+        ai_memory::config::set_append_only(true);
+        let del_res =
+            ai_memory::mcp::handle_delete(&conn, &db_path, &json!({"id": del_id}), None, None);
+        ai_memory::config::set_append_only(prev);
+        let del_val = del_res.expect("MCP handle_delete under append_only=1");
+        assert_eq!(del_val["deleted"], true);
+    }
     assert!(db::get(&conn, del_id).expect("get").is_none());
     db::restore_archived(&conn, del_id).expect("restore archive-first deleted row");
     assert!(db::get(&conn, del_id).expect("get restored").is_some());
@@ -779,8 +826,20 @@ fn issue_10843_stdio_fold_schema_enums_backend_and_input_validations() {
     assert_eq!(cloned_llm.backend_name(), "openrouter");
 
     // (6) Input validation gaps + in_place_edit archive collision hint.
-    assert!(handle_expand_query(None, &json!({"query": ""})).is_err());
-    assert!(handle_expand_query(None, &json!({"query": "   \t\n "})).is_err());
+    // Pass `Some(&custom_llm)` so the test exercises the trim/empty guard in
+    // `expand_query.rs:19-23` rather than short-circuiting on `llm = None`.
+    let empty_q_err = handle_expand_query(Some(&custom_llm), &json!({"query": ""}))
+        .expect_err("empty query must be refused");
+    assert!(
+        !empty_q_err.contains("requires smart or autonomous tier"),
+        "empty query must hit query validation, not llm-none: {empty_q_err}"
+    );
+    let ws_q_err = handle_expand_query(Some(&custom_llm), &json!({"query": "   \t\n "}))
+        .expect_err("whitespace-only query must be refused");
+    assert!(
+        !ws_q_err.contains("requires smart or autonomous tier"),
+        "whitespace query must hit query validation, not llm-none: {ws_q_err}"
+    );
     assert!(
         handle_capture_turn(
             &conn,
@@ -823,5 +882,274 @@ fn issue_10843_stdio_fold_schema_enums_backend_and_input_validations() {
     assert!(
         msg.contains("undo_in_place_edit") && msg.contains("memory_update"),
         "collision must guide caller to undo_in_place_edit / memory_update, got: {msg}"
+    );
+}
+
+#[test]
+fn v110_p0_4_p0_5_p0_13_live_source_ref_verify_contradiction_and_cli_parity() {
+    use ai_memory::cli::{recall as cli_recall, store as cli_store, update as cli_update};
+    use ai_memory::config::AppConfig;
+    use ai_memory::mcp::{handle_detect_contradiction, handle_verify};
+    use ai_memory::models::{AuthorityOrigin, Falsifier, FalsifierStatus};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("p0_4_5_13.db");
+    let cfg = AppConfig::default();
+
+    // P0-13: CLI `store` accepts `--authority-origin` and `--falsifiers`.
+    let store_args = cli_store::StoreArgs {
+        tier: "long".to_string(),
+        namespace: Some("ns-p0".to_string()),
+        title: "Stale latency claim".to_string(),
+        content: "Query latency is always under 1ms on git commit aaa1111".to_string(),
+        tags: "perf".to_string(),
+        priority: 7,
+        confidence: Some(0.9),
+        source: "cli".to_string(),
+        expires_at: None,
+        ttl_secs: None,
+        scope: Some("collective".to_string()),
+        kind: None,
+        citations: None,
+        source_uri: None,
+        source_span: None,
+        valid_from: None,
+        valid_until: None,
+        entity_id: None,
+        sign: false,
+        allow_claimed: false,
+        write_v2: None,
+        capability: None,
+        capability_file: None,
+        authority_origin: Some("verified_evidence".to_string()),
+        falsifiers: Some(
+            json!([{
+                "condition": "HEAD moved past aaa1111",
+                "evidence_kind": "git",
+                "status": "active",
+                "source_ref": "git:aaa1111"
+            }])
+            .to_string(),
+        ),
+    };
+    let (mut so, mut se) = (Vec::new(), Vec::new());
+    {
+        let mut out = CliOutput::from_std(&mut so, &mut se);
+        cli_store::run(&db_path, store_args, true, &cfg, None, &mut out).expect("cli store p0-13");
+    }
+    let stored_json: Value = serde_json::from_slice(&so).expect("parse store json");
+    let mem_a_id = stored_json["id"].as_str().expect("stored id").to_string();
+
+    // Store a second memory with a triggered falsifier and supersede mem_a.
+    let store_args_2 = cli_store::StoreArgs {
+        tier: "long".to_string(),
+        namespace: Some("ns-p0".to_string()),
+        title: "Updated latency claim".to_string(),
+        content: "Query latency is NOT always under 1ms after refactor".to_string(),
+        tags: "perf".to_string(),
+        priority: 7,
+        confidence: Some(0.9),
+        source: "cli".to_string(),
+        expires_at: None,
+        ttl_secs: None,
+        scope: Some("collective".to_string()),
+        kind: None,
+        citations: None,
+        source_uri: None,
+        source_span: None,
+        valid_from: None,
+        valid_until: None,
+        entity_id: None,
+        sign: false,
+        allow_claimed: false,
+        write_v2: None,
+        capability: None,
+        capability_file: None,
+        authority_origin: Some("peer_agent".to_string()),
+        falsifiers: Some(
+            json!([{
+                "condition": "Regression observed in load test",
+                "status": "triggered"
+            }])
+            .to_string(),
+        ),
+    };
+    let (mut so2, mut se2) = (Vec::new(), Vec::new());
+    {
+        let mut out = CliOutput::from_std(&mut so2, &mut se2);
+        cli_store::run(&db_path, store_args_2, true, &cfg, None, &mut out).expect("cli store 2");
+    }
+    let stored_json2: Value = serde_json::from_slice(&so2).expect("parse store 2 json");
+    let mem_b_id = stored_json2["id"]
+        .as_str()
+        .expect("stored id 2")
+        .to_string();
+
+    // P0-13: CLI `update` accepts `--falsifiers` and preserves non-laundering on `--authority-origin`.
+    let upd_args = cli_update::UpdateArgs {
+        id: mem_b_id.clone(),
+        title: None,
+        content: None,
+        content_append: None,
+        content_replace_from: None,
+        content_replace_to: None,
+        tier: None,
+        namespace: None,
+        tags: None,
+        priority: None,
+        confidence: None,
+        expires_at: None,
+        metadata: None,
+        source_uri: None,
+        valid_until: None,
+        expected_version: None,
+        authority_origin: None,
+        falsifiers: Some(
+            json!([{
+                "condition": "Regression observed in load test v2",
+                "status": "triggered"
+            }])
+            .to_string(),
+        ),
+    };
+    let (mut uo, mut ue) = (Vec::new(), Vec::new());
+    {
+        let mut out = CliOutput::from_std(&mut uo, &mut ue);
+        cli_update::run(&db_path, &upd_args, true, &mut out).expect("cli update falsifiers");
+    }
+
+    let conn = db::open(&db_path).expect("open db");
+    let mem_a = db::get(&conn, &mem_a_id).expect("get a").expect("a exists");
+    let mem_b = db::get(&conn, &mem_b_id).expect("get b").expect("b exists");
+    assert_eq!(mem_a.authority_origin, AuthorityOrigin::VerifiedEvidence);
+    assert_eq!(mem_b.authority_origin, AuthorityOrigin::PeerAgent);
+    assert_eq!(
+        mem_b.falsifiers,
+        vec![Falsifier {
+            condition: "Regression observed in load test v2".to_string(),
+            evidence_kind: None,
+            check_uri: None,
+            status: FalsifierStatus::Triggered,
+            source_ref: None,
+        }]
+    );
+
+    // P0-4: Set AI_MEMORY_ACTIVE_SOURCE_REFS to a diverged git SHA so live
+    // `source_ref` resolution automatically flags `needs_recheck: true` on
+    // MCP recall, memory_verify, memory_detect_contradiction, and CLI recall!
+    let _src_ref_guard = crate::common::MultiEnvVarGuard::apply(&[(
+        ai_memory::models::ACTIVE_SOURCE_REFS_ENV,
+        Some("git:bbb2222"),
+    )]);
+
+    // 1. MCP memory_detect_contradiction (before auto-close supersedes mem_a)
+    //    surfaces falsifiers_triggered + needs_recheck on endpoints & top-level.
+    let contra_val = handle_detect_contradiction(
+        &conn,
+        None,
+        &json!({"id_a": mem_a_id, "id_b": mem_b_id}),
+        None,
+    )
+    .expect("memory_detect_contradiction");
+    assert_eq!(contra_val["memory_a"]["needs_recheck"], json!(true));
+    assert_eq!(contra_val["memory_b"]["falsifiers_triggered"], json!(1));
+    assert_eq!(contra_val["needs_recheck"], json!(true));
+    assert_eq!(contra_val["falsifiers_triggered"], json!(1));
+
+    // Link mem_b supersedes mem_a (with auto_close_superseded=true).
+    handle_link(
+        &conn,
+        &db_path,
+        &json!({
+            "source_id": mem_b_id,
+            "target_id": mem_a_id,
+            "relation": "supersedes",
+            "auto_close_superseded": true
+        }),
+        None,
+    )
+    .expect("link supersedes");
+
+    // 2. MCP recall_decorate resolves live source_ref -> falsifiers_triggered on mem_b
+    let mcp_rec = handle_recall_caller(
+        &conn,
+        &json!({"context": "latency claim", "namespace": "ns-p0", "limit": 5}),
+        None,
+        None,
+        None,
+        false,
+        &ResolvedTtl::default(),
+        &ResolvedScoring::default(),
+        None,
+        None,
+    )
+    .expect("mcp recall");
+    let mcp_mems = mcp_rec["memories"].as_array().expect("mcp memories");
+    let b_hit = mcp_mems
+        .iter()
+        .find(|m| m["id"].as_str() == Some(mem_b_id.as_str()))
+        .expect("mem_b recalled");
+    assert_eq!(b_hit["falsifiers_triggered"], json!(1));
+
+    // 3. MCP memory_verify surfaces falsifiers_triggered + needs_recheck on endpoints.
+    let verify_val = handle_verify(
+        &conn,
+        &json!({
+            "source_id": mem_b_id,
+            "target_id": mem_a_id,
+            "relation": "supersedes"
+        }),
+        None,
+    )
+    .expect("memory_verify");
+    assert_eq!(verify_val["falsifiers_triggered"], json!(1));
+    assert_eq!(verify_val["needs_recheck"], json!(true));
+
+    // 4. P0-5: CLI `recall --retracted-only` returns superseded mem_a with
+    //    `superseded_by`, `recall_coverage`, and `needs_recheck: true`!
+    let cli_rec_args = cli_recall::RecallArgs {
+        context: "latency".to_string(),
+        namespace: Some("ns-p0".to_string()),
+        limit: 5,
+        tags: None,
+        since: None,
+        until: None,
+        valid_at: None,
+        tier: Some("keyword".to_string()),
+        as_agent: None,
+        budget_tokens: None,
+        context_tokens: None,
+        session_default: false,
+        include_archived: false,
+        has_citations: false,
+        source_uri_prefix: None,
+        kind: None,
+        confidence_tier: None,
+        verbose_provenance: false,
+        format: "json".to_string(),
+        session_id: None,
+        min_score: None,
+        retracted_only: true,
+    };
+    let (mut ro, mut re) = (Vec::new(), Vec::new());
+    {
+        let mut out = CliOutput::from_std(&mut ro, &mut re);
+        cli_recall::run(&db_path, &cli_rec_args, true, &cfg, &mut out)
+            .expect("cli recall --retracted-only");
+    }
+    let rec_json: Value = serde_json::from_slice(&ro).expect("parse cli recall json");
+    assert_eq!(rec_json["mode"], "retracted_only");
+    assert!(rec_json["recall_coverage"].is_object());
+    let cli_mems = rec_json["memories"].as_array().expect("cli memories");
+    let cli_a = cli_mems
+        .iter()
+        .find(|m| m["id"].as_str() == Some(mem_a_id.as_str()))
+        .expect("superseded mem_a returned by --retracted-only");
+    assert_eq!(cli_a["needs_recheck"], json!(true));
+    assert!(
+        cli_a["superseded_by"].as_array().is_some_and(|arr| arr
+            .iter()
+            .any(|r| r["id"].as_str() == Some(mem_b_id.as_str()))),
+        "CLI recall must attach superseded_by annotations: {cli_a}"
     );
 }

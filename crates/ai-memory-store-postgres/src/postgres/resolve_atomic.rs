@@ -26,6 +26,17 @@ impl PostgresStore {
         if agent_id.is_empty() {
             return Ok(());
         }
+        let pg_ra_rt = self.row_attest_runtime();
+        let old_quota = if pg_ra_rt.is_some() {
+            row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                tx,
+                ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                &[agent_id, namespace],
+            )
+            .await?
+        } else {
+            None
+        };
         let now = Utc::now();
         let defaults = quota_defaults();
         sqlx::query(
@@ -100,6 +111,16 @@ impl PostgresStore {
                 max,
             });
         }
+        if let Some(rt) = pg_ra_rt.as_ref() {
+            row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                tx,
+                ai_memory_sal::row_attest::TABLE_AGENT_QUOTAS,
+                old_quota,
+                &[agent_id, namespace],
+            )
+            .await?;
+        }
         Ok(())
     }
 }
@@ -150,6 +171,13 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin resolve_link_atomic tx", e))?;
+
+        // #10040 — arm transaction row-attestation BEFORE any mutation
+        // (`agent_quotas`, `memory_links`, `memories`, `archived_memories`).
+        let pg_ra_rt = self.row_attest_runtime();
+        if pg_ra_rt.is_some() {
+            Self::mark_tx_row_attest_armed(&mut tx).await?;
+        }
 
         // #4210 — lock both endpoints in ascending ID order before any gate,
         // mutation, or FK key-share to prevent deadlock with concurrent writes.
@@ -278,6 +306,16 @@ impl PostgresStore {
         let mut pre_descendants: Option<Vec<String>> = None;
         let (loser_demoted, loser_archived) = match mode {
             ResolveMode::Demote => {
+                let old_loser = if pg_ra_rt.is_some() {
+                    row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORIES,
+                        &[loser_id],
+                    )
+                    .await?
+                } else {
+                    None
+                };
                 // TB-C5 — bump version on Demote to preserve optimistic concurrency.
                 let res = sqlx::query(
                     "UPDATE memories
@@ -295,9 +333,31 @@ impl PostgresStore {
                         id: loser_id.to_string(),
                     });
                 }
+                if let Some(rt) = pg_ra_rt.as_ref() {
+                    row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                        rt,
+                        &mut tx,
+                        ai_memory_sal::row_attest::TABLE_MEMORIES,
+                        old_loser,
+                        &[loser_id],
+                    )
+                    .await?;
+                }
                 (true, false)
             }
             ResolveMode::Archive => {
+                let ra_loser_ids = [loser_id.to_string()];
+                let ra_snap = if pg_ra_rt.is_some() {
+                    Some(
+                        row_attest_pg_helpers::PgMemoryReapSnapshot::capture(
+                            &mut tx,
+                            &ra_loser_ids,
+                        )
+                        .await?,
+                    )
+                } else {
+                    None
+                };
                 // TB-R2-S1 — capture downstream lineage descendant IDs inside the
                 // locked transaction BEFORE deleting `loser_id` cascades live
                 // `memory_links` edges.
@@ -397,20 +457,24 @@ impl PostgresStore {
                         id: loser_id.to_string(),
                     });
                 }
-                if matches!(self.kg_backend, KgBackend::Age) {
-                    unproject_memory_from_age_for(
-                        &mut tx,
-                        loser_id,
-                        &self.age_graph_name,
-                        self.age_session_ready,
-                    )
-                    .await?;
+                if let (Some(rt), Some(snap)) = (pg_ra_rt.as_ref(), ra_snap) {
+                    snap.attest_after(rt, &mut tx, &ra_loser_ids).await?;
                 }
                 (false, true)
             }
         };
 
         // Refresh winner's TTL floor (never pulls expiry earlier).
+        let old_winner = if pg_ra_rt.is_some() {
+            row_attest_pg::read_pg_row_by_text_pk_in_tx(
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                &[winner_id],
+            )
+            .await?
+        } else {
+            None
+        };
         let touch = sqlx::query(
             "UPDATE memories SET
                 access_count = LEAST(LEAST(access_count, 1000000) + 1, 1000000),
@@ -435,6 +499,28 @@ impl PostgresStore {
             return Err(StoreError::NotFound {
                 id: winner_id.to_string(),
             });
+        }
+        if let Some(rt) = pg_ra_rt.as_ref() {
+            row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                rt,
+                &mut tx,
+                ai_memory_sal::row_attest::TABLE_MEMORIES,
+                old_winner,
+                &[winner_id],
+            )
+            .await?;
+        }
+        // Run AGE unprojection last (after all relational writes & row
+        // attestations) because `unproject_memory_from_age_for` issues
+        // transaction-scoped `SET LOCAL search_path = ag_catalog, ...` (#925).
+        if loser_archived && matches!(self.kg_backend, KgBackend::Age) {
+            unproject_memory_from_age_for(
+                &mut tx,
+                loser_id,
+                &self.age_graph_name,
+                self.age_session_ready,
+            )
+            .await?;
         }
 
         pg_commit_and_emit(tx, audit_anchor)

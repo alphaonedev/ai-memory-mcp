@@ -194,6 +194,205 @@ pub fn evaluate_falsifiers(
     summary
 }
 
+/// Optional comma-separated list of active `source_ref` entries used by
+/// [`resolve_live_source_refs`] (for example:
+/// `git:abc1234,binary:v1.1.0,file:src/lib.rs@sha256:...,*:override`).
+pub const ACTIVE_SOURCE_REFS_ENV: &str = "AI_MEMORY_ACTIVE_SOURCE_REFS";
+
+/// Maximum file size hashed by [`resolve_live_source_refs`] for `file:<path>@sha256:<hex>`.
+const MAX_SOURCE_REF_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Maximum parent directories ascended when locating `.git/HEAD` for `git:<sha>` refs.
+const MAX_GIT_HEAD_ASCENT_DEPTH: usize = 8;
+
+/// Resolve live active `source_ref` values for a slice of falsifiers without
+/// spawning subprocesses or risking unbounded I/O.
+///
+/// Sources consulted (in increasing precedence, so explicit env overrides win):
+/// 1. Current binary version (`"binary"` -> `"binary:v<CARGO_PKG_VERSION>"`).
+/// 2. Current repo `HEAD` commit SHA from `.git/HEAD` (pure file read) when any
+///    `Active` falsifier binds a `git:<sha>` ref.
+/// 3. Relative workspace file SHA-256 (bounded to 4 MiB, rejecting absolute
+///    paths and `..` segments) when any `Active` falsifier binds a
+///    `file:<rel>@sha256:<hex>` ref; a missing file resolves to
+///    `file:<rel>@missing` so staleness triggers `NeedsRecheck`.
+/// 4. Explicit entries in `AI_MEMORY_ACTIVE_SOURCE_REFS`.
+#[must_use]
+pub fn resolve_live_source_refs(falsifiers: &[Falsifier]) -> BTreeMap<String, String> {
+    let mut refs = BTreeMap::new();
+    refs.insert(
+        "binary".to_string(),
+        format!("binary:v{}", env!("CARGO_PKG_VERSION")),
+    );
+
+    if let Ok(raw) = std::env::var(ACTIVE_SOURCE_REFS_ENV) {
+        for entry in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some((prefix, _)) = entry.split_once('@') {
+                refs.insert(prefix.to_string(), entry.to_string());
+            } else if let Some((scheme, _)) = entry.split_once(':') {
+                refs.insert(scheme.to_string(), entry.to_string());
+            } else {
+                refs.insert("*".to_string(), entry.to_string());
+            }
+        }
+    }
+
+    let mut need_git_len: Option<usize> = None;
+    for f in falsifiers {
+        if f.status != FalsifierStatus::Active {
+            continue;
+        }
+        let Some(bound) = f.source_ref.as_deref() else {
+            continue;
+        };
+        if let Some(sha_part) = bound.strip_prefix("git:")
+            && !refs.contains_key("git")
+            && !sha_part.is_empty()
+        {
+            need_git_len = Some(need_git_len.map_or(sha_part.len(), |n| n.max(sha_part.len())));
+        } else if let Some((prefix, rest)) = bound.split_once('@')
+            && let Some(rel_path) = prefix.strip_prefix("file:")
+            && let Some(bound_hex) = rest.strip_prefix("sha256:")
+            && !refs.contains_key(prefix)
+            && let Some(resolved) = hash_safe_relative_file(rel_path, bound_hex.len())
+        {
+            refs.insert(prefix.to_string(), format!("{prefix}@{resolved}"));
+        }
+    }
+
+    if let Some(sha_len) = need_git_len
+        && let Some(head_sha) = read_cwd_git_head_sha()
+    {
+        let cut = sha_len.min(head_sha.len());
+        refs.insert("git".to_string(), format!("git:{}", &head_sha[..cut]));
+    }
+
+    refs
+}
+
+fn read_cwd_git_head_sha() -> Option<String> {
+    let mut dir = std::env::current_dir().ok()?;
+    for _ in 0..=MAX_GIT_HEAD_ASCENT_DEPTH {
+        let dot_git = dir.join(".git");
+        let git_dir = if dot_git.is_dir() {
+            Some(dot_git)
+        } else if dot_git.is_file() {
+            std::fs::read_to_string(&dot_git)
+                .ok()
+                .and_then(|s| {
+                    s.trim()
+                        .strip_prefix("gitdir:")
+                        .map(str::trim)
+                        .map(str::to_string)
+                })
+                .map(|p| {
+                    let pb = std::path::PathBuf::from(p);
+                    if pb.is_absolute() { pb } else { dir.join(pb) }
+                })
+        } else {
+            None
+        };
+        if let Some(gd) = git_dir {
+            let head = std::fs::read_to_string(gd.join("HEAD")).ok()?;
+            let trimmed = head.trim();
+            if let Some(ref_name) = trimmed.strip_prefix("ref:") {
+                let ref_rel = ref_name.trim();
+                if let Ok(sha) = std::fs::read_to_string(gd.join(ref_rel)) {
+                    let s = sha.trim();
+                    if s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return Some(s.to_ascii_lowercase());
+                    }
+                }
+                if let Ok(packed) = std::fs::read_to_string(gd.join("packed-refs")) {
+                    for line in packed.lines() {
+                        if let Some((sha, name)) = line.split_once(' ')
+                            && name.trim() == ref_rel
+                            && sha.len() >= 7
+                            && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                        {
+                            return Some(sha.to_ascii_lowercase());
+                        }
+                    }
+                }
+                return None;
+            }
+            if trimmed.len() >= 7 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Some(trimmed.to_ascii_lowercase());
+            }
+            return None;
+        }
+        if !dir.pop() {
+            break;
+        }
+    }
+    None
+}
+
+fn hash_safe_relative_file(rel_path: &str, hex_len: usize) -> Option<String> {
+    use std::path::{Component, Path};
+    if rel_path.is_empty() {
+        return None;
+    }
+    let path = Path::new(rel_path);
+    if path.is_absolute()
+        || path.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return None;
+    }
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some("missing".to_string()),
+        Err(_) => return None,
+    };
+    if !meta.is_file() || meta.len() > MAX_SOURCE_REF_FILE_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+    let mut full_hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut full_hex, "{byte:02x}");
+    }
+    let cut = if hex_len == 0 {
+        full_hex.len()
+    } else {
+        hex_len.min(full_hex.len())
+    };
+    Some(format!("sha256:{}", &full_hex[..cut]))
+}
+
+/// Attach additive `falsifiers_triggered` and `needs_recheck` fields onto a
+/// serialized memory JSON object whenever any falsifier is triggered or stale.
+pub fn attach_falsifier_signals(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    falsifiers: &[Falsifier],
+    current_refs: &BTreeMap<String, String>,
+) -> FalsifierSummary {
+    if falsifiers.is_empty() {
+        return FalsifierSummary::default();
+    }
+    let summary = evaluate_falsifiers(falsifiers, current_refs);
+    if summary.triggered > 0 {
+        obj.insert(
+            "falsifiers_triggered".to_string(),
+            serde_json::json!(summary.triggered),
+        );
+    }
+    if summary.needs_recheck > 0 {
+        obj.insert(
+            crate::models::field_names::NEEDS_RECHECK.to_string(),
+            serde_json::json!(true),
+        );
+    }
+    summary
+}
+
 /// Deterministic SHA-256 digest of a memory's `falsifiers` slice for inclusion
 /// in cryptographic write envelopes (`SignableWriteV2Attrs`).
 #[must_use]

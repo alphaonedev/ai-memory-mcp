@@ -25,10 +25,11 @@ pub use confidence::{
     SourceSpan, default_metadata,
 };
 pub use falsifier::{
-    Falsifier, FalsifierStatus, FalsifierSummary, MAX_FALSIFIER_CHECK_URI_BYTES,
-    MAX_FALSIFIER_CONDITION_BYTES, MAX_FALSIFIER_EVIDENCE_KIND_BYTES,
-    MAX_FALSIFIER_SOURCE_REF_BYTES, MAX_FALSIFIERS_PER_MEMORY, canonical_falsifiers_sha256,
-    evaluate_falsifiers,
+    ACTIVE_SOURCE_REFS_ENV, Falsifier, FalsifierStatus, FalsifierSummary,
+    MAX_FALSIFIER_CHECK_URI_BYTES, MAX_FALSIFIER_CONDITION_BYTES,
+    MAX_FALSIFIER_EVIDENCE_KIND_BYTES, MAX_FALSIFIER_SOURCE_REF_BYTES, MAX_FALSIFIERS_PER_MEMORY,
+    attach_falsifier_signals, canonical_falsifiers_sha256, evaluate_falsifiers,
+    resolve_live_source_refs,
 };
 pub use kinds::{KindProvenance, METADATA_KIND_PROVENANCE_KEY, MemoryKind};
 pub use lifecycle::{

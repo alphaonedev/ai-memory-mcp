@@ -541,6 +541,15 @@ pub(super) async fn execute_sqlite_recall(
                                             / crate::SCORE_DISPLAY_ROUND_FACTOR
                                     ),
                                 );
+                                if !m.falsifiers.is_empty() {
+                                    let live_refs =
+                                        crate::models::resolve_live_source_refs(&m.falsifiers);
+                                    crate::models::attach_falsifier_signals(
+                                        obj,
+                                        &m.falsifiers,
+                                        &live_refs,
+                                    );
+                                }
                             }
                             Some(v)
                         }
@@ -593,6 +602,8 @@ pub(super) async fn execute_sqlite_recall(
                     budget_tokens,
                     contradictions_attached,
                     superseded_annotated,
+                    hit_candidate_cap: false,
+                    hit_time_budget: false,
                 });
             let mut resp = json!({
                 "memories": scored,
