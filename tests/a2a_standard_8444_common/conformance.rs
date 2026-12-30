@@ -226,15 +226,13 @@ pub async fn version_header_rule_on_every_response(router: &Router) {
     // The shared authentication layer answers before the A2A handler runs, so
     // its 401 carries no A2A header; only handler-produced responses do.
     assert_eq!(anon.status, StatusCode::UNAUTHORIZED);
-    let card = send(
-        router,
-        "GET",
-        AGENT_CARD_PATH,
-        &[(ai_memory::HEADER_API_KEY, ALICE_KEY)],
-        Vec::new(),
-    )
-    .await;
+    let card = send(router, "GET", AGENT_CARD_PATH, &[], Vec::new()).await;
+    assert_eq!(card.status, StatusCode::OK);
     assert_eq!(card.version.as_deref(), Some("1.0"));
+    ai_memory::handlers::a2a::set_public_agent_card_enabled(false);
+    let disabled = send(router, "GET", AGENT_CARD_PATH, &[], Vec::new()).await;
+    ai_memory::handlers::a2a::set_public_agent_card_enabled(true);
+    assert_eq!(disabled.status, StatusCode::NOT_FOUND);
 }
 
 /// 272
@@ -520,17 +518,19 @@ pub async fn only_declared_capabilities_are_served(router: &Router) {
     assert_eq!(caps["streaming"], false);
     assert_eq!(caps["pushNotifications"], false);
     assert_eq!(caps["extendedAgentCard"], false);
-    for m in [
-        "SendStreamingMessage",
-        "SubscribeToTask",
-        "GetExtendedAgentCard",
-    ] {
+    for m in ["SendStreamingMessage", "SubscribeToTask"] {
         assert_eq!(
             error_code(&rpc(router, ALICE_KEY, m, &json!({})).await),
             -32004,
             "{m}"
         );
     }
+    let ext = rpc(router, ALICE_KEY, "GetExtendedAgentCard", &json!({})).await;
+    assert_eq!(ext.status, StatusCode::OK, "{}", ext.json());
+    assert_eq!(
+        ext.json()["result"]["card"]["capabilities"]["extendedAgentCard"],
+        true
+    );
 }
 
 /// 195

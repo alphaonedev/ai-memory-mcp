@@ -641,6 +641,10 @@ const OTHER_CRATES: &[(&str, &str)] = &[
         "publish=false Wave-0 A2A protocol workspace crate; linted and tested separately under -p ai-memory-a2a and --workspace (#10749)",
     ),
     (
+        "crates/ai-memory-a2a-grpc",
+        "publish=false optional A2A v1.0.1 gRPC wire bindings crate; generated offline with zero build.rs and linted under -p ai-memory-a2a-grpc (#10813)",
+    ),
+    (
         "crates/ai-memory-core",
         "publish=false Wave-1 L0 domain core workspace crate; linted and tested separately under -p ai-memory-core and --workspace (#10749)",
     ),

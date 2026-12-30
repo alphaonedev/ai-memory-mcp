@@ -79,14 +79,14 @@ pub(crate) const HEADER_API_KEY: &str = "x-api-key";
 pub(crate) const SCORE_DISPLAY_ROUND_FACTOR: f64 = 1000.0;
 #[cfg(any(test, feature = "sal"))]
 pub(crate) const META_KEY_FAMILY: &str = "family";
+#[cfg(any(test, feature = "sal"))]
+pub(crate) use ai_memory_core::META_KEY_GOVERNANCE;
 #[cfg(test)]
 pub(crate) use ai_memory_core::SECS_PER_HOUR;
 pub(crate) use ai_memory_core::{
     DEFAULT_NAMESPACE, HEADER_AI_MEMORY_SIGNATURE, HEADER_AI_MEMORY_TIMESTAMP, META_KEY_AGENT_ID,
-    OP_CLEAR_NAMESPACE_STANDARD, OP_KG_TIMELINE,
+    OP_CLEAR_NAMESPACE_STANDARD, OP_KG_TIMELINE, inbox_namespace,
 };
-#[cfg(any(test, feature = "sal"))]
-pub(crate) use ai_memory_core::{META_KEY_GOVERNANCE, inbox_namespace};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use ai_memory_ml::HEADER_CONTENT_TYPE;
 pub(crate) use ai_memory_ml::MIME_JSON;
@@ -364,6 +364,8 @@ pub mod subscriptions_http;
 pub mod swarm_rewind_http;
 pub mod system;
 pub mod transport;
+/// v1.1.0 (#10765, #10806) — outer-loop HTTP surfaces (CV-B2, D7, CV-B6, D11, D12).
+pub mod v110_surfaces;
 #[path = "write_receipt.rs"]
 pub mod write_receipt_http;
 // #1579 B4 — HTTP response-format negotiation (json | toon |

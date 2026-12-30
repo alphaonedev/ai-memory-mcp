@@ -180,10 +180,11 @@ fn local_run_on_empty_db_produces_nineteen_sections_3582_3124() {
     // (a sqlite census right after "Governance"; a postgres twin is added
     // only on a `postgres://` deployment), so the sqlite count is 26.
     // #10840 note: "Swarm Guard & Housekeeping" is UNCONDITIONAL (a read-only
-    // sqlite + config telemetry section right after "Atomisation Curator"), and
+    // sqlite + config telemetry section right after "Atomisation Curator"),
     // #10816 added the unconditional "Supersession Drift (#10816)" lint right
-    // after Corpus Lifecycle, so the sqlite count is 28.
-    assert_eq!(report.sections.len(), 28);
+    // after Corpus Lifecycle, and v1.1.0 M-13 added "Anti-echo corroboration (M-13)"
+    // unconditionally after wake hub, so the sqlite count is 29.
+    assert_eq!(report.sections.len(), 29);
     let names: Vec<&str> = report.sections.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
         names,
@@ -216,6 +217,7 @@ fn local_run_on_empty_db_produces_nineteen_sections_3582_3124() {
             "LLM Reachability (#1146)",
             "Embeddings Reachability (#1598)",
             crate::cli::doctor_wake_hub::SECTION_WAKE_HUB,
+            crate::cli::doctor::probe::SECTION_M13_ANTI_ECHO,
         ]
     );
     let identity = find(&report, SECTION_IDENTITY);

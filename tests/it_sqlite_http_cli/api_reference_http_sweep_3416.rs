@@ -69,12 +69,14 @@ fn api_reference_cites_ssot_route_and_tool_counts_3416() {
     // `/api/v1/leases/renew`, `/api/v1/leases/release`, `/api/v1/leases/{action_id}`).
     // 2026-12-22 (#10816 Track B) — 116/102/106 -> 117/103/107:
     // `POST /api/v1/memories/resolve` and `memory_resolve`.
+    // 2026-12-29 (#10813 v1.1.0 Wave 2) — 117/103/107 -> 118/104/107:
+    // `GET /api/v1/a2a/stream` (authenticated SSE push plane).
     assert_eq!(
-        routes, 117,
+        routes, 118,
         "SSOT moved; update this pin and the doc together"
     );
     assert_eq!(
-        paths, 103,
+        paths, 104,
         "SSOT moved; update this pin and the doc together"
     );
     assert_eq!(

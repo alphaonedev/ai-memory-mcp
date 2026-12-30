@@ -231,6 +231,8 @@ pub use approval_depth::{
     ApprovalDepthLevel, ApprovalDepthLevelState, ApprovalDepthWalk, approval_depth_level_decision,
     approval_depth_level_state, resolve_require_approval_above_depth,
 };
+/// #10813 (v1.1.0, CV-A3) - content-free A2A SSE delivery event log (v110).
+pub mod a2a_delivery_events;
 /// #8444 - durable Agent2Agent Task rows (SQLite SSOT; postgres twin in the store).
 pub mod a2a_tasks;
 /// #8341 - the `_agents` public-key projection every write funnel carries (v102).
@@ -272,6 +274,7 @@ pub mod spawn_audit;
 pub mod swarm_guard_stop;
 // #4025 — federated approval committed only after its effect landed.
 pub mod continuity_core_v110;
+pub mod cv_b2_b5_b6;
 mod pending_approve_execute_4025;
 pub mod pending_decision_sig_8542;
 pub use pending_approve_execute_4025::{

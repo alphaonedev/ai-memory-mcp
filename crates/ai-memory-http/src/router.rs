@@ -342,6 +342,7 @@ pub fn build_router_with_timeout(
         )
         .route(handlers::routes::NOTIFY, post(handlers::notify))
         .route(handlers::routes::A2A, post(handlers::a2a_rpc))
+        .route(handlers::routes::A2A_STREAM, get(handlers::a2a_stream_sse))
         .route(handlers::routes::AGENT_CARD, get(handlers::agent_card))
         .route(handlers::routes::INBOX, get(handlers::get_inbox))
         .route(handlers::routes::INBOX_STREAM, get(handlers::inbox_sse))

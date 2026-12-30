@@ -1830,7 +1830,7 @@ const MIN_REASON_CHARS: usize = 10;
 
 /// #10251: the number of rows of [`STATICS_TABLE`], pinned exactly, so a
 /// row cannot be swapped or added without a change to this file.
-const STATICS_TABLE_ROWS: usize = 775;
+const STATICS_TABLE_ROWS: usize = 781;
 
 /// #10251: the closed vocabulary a row's reason starts with, as
 /// `<category>: <reason>`.
@@ -4847,6 +4847,13 @@ const DEFAULT_NAMESPACE_RS: &str = "crates/ai-memory-core/src/models/default_nam
 
 const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
+        "crates/ai-memory-http/src/a2a/stream.rs",
+        "A2A_DELIVERY_TX",
+        "type=59005bff",
+        r#"Foreign { root: "ai_memory_sal", name: "A2aDeliveryEvent" }"#,
+        "a tokio broadcast Sender of content-free A2aDeliveryEvent: a channel handle, never acquired as a lock",
+    ),
+    (
         "crates/ai-memory-security/src/approvals.rs",
         "APPROVAL_BUS",
         "type=54574677 crates/ai-memory-security/src::approvals::ApprovalEvent=551a13b1",
@@ -5113,6 +5120,12 @@ const COUNTED_IDENTS: [&str; 1] = ["include"];
 /// #10276: `(path, identifier, count, reason)` for each walked file that
 /// holds an identifier of [`COUNTED_IDENTS`]; every other file holds none.
 const INCLUDE_ROWS: &[(&str, &str, usize, &str)] = &[
+    (
+        "crates/ai-memory-a2a-grpc/src/lib.rs",
+        "include",
+        1,
+        "include! of the walked crates/ai-memory-a2a-grpc/src/gen/lf.a2a.v1.rs, judged by part 5",
+    ),
     (
         "crates/ai-memory-store-postgres/src/postgres.rs",
         "include",
@@ -7244,6 +7257,10 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "crates/ai-memory-security/src/governance/mod.rs",
         "ACTIVE_PERMISSION_RULES",
     ),
+    ("crates/ai-memory-http/src/a2a.rs", "ATTEST_KEYS"),
+    ("crates/ai-memory-http/src/a2a.rs", "CARD_CACHE"),
+    ("crates/ai-memory-http/src/a2a.rs", "CARD_RATE_LIMITER"),
+    ("crates/ai-memory-http/src/a2a.rs", "CARD_SIGNING_KEY"),
     (
         "crates/ai-memory-http/src/advisory_identity_report.rs",
         "ADVISORY_UNPROVEN_SEEN",
@@ -8400,7 +8417,7 @@ fn lock_rows_are_the_hand_written_set_10251() {
         .map(|r| (r.path.as_str(), r.name.as_str()))
         .collect();
     let want: BTreeSet<(&str, &str)> = LOCK_ROWS.iter().copied().collect();
-    assert_eq!(want.len(), 384, "LOCK_ROWS holds a duplicate");
+    assert_eq!(want.len(), 388, "LOCK_ROWS holds a duplicate");
     let extra: Vec<_> = got.difference(&want).collect();
     let lost: Vec<_> = want.difference(&got).collect();
     assert_eq!((extra, lost), (Vec::new(), Vec::new()));

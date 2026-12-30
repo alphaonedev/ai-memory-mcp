@@ -521,6 +521,24 @@ pub(super) fn run_local_with_hooks(
     sections.push(crate::cli::doctor_wake_hub::section_wake_hub_3471(
         &crate::config::AppConfig::load(),
     ));
+    // v1.1.0 M-13 (CV-B1, #10765) — anti-echo corroboration quorum posture:
+    // hard-on under asi-hard or federated/multi-node; loud Warning notice on
+    // local singleton SQLite.
+    let m13_asi_hard = crate::security_profile::is_asi_hard();
+    let m13_pg_multi_node = crate::store_url::resolve_store_url(None)
+        .ok()
+        .flatten()
+        .is_some_and(|u| crate::store_url::is_postgres_url(&u));
+    let m13_federated =
+        crate::enterprise_federation_posture::enterprise_federation_posture_required()
+            || m13_pg_multi_node
+            || peer_report.outbound_peers == crate::federation::peer_posture::Observation::Present
+            || peer_report.inbound_bindings
+                == crate::federation::peer_posture::Observation::Present;
+    sections.push(sections_security::section_m13_anti_echo_posture(
+        m13_asi_hard,
+        m13_federated,
+    ));
 
     Report {
         mode: "local".into(),

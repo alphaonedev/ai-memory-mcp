@@ -679,6 +679,7 @@ fn schema_derived_accepted_keys_cover_every_appconfig_field() {
     // default placeholder sub-structs are fine.
     let cfg = AppConfig {
         wake_hub: Some(WakeHubConfig::default()),
+        a2a: Some(A2aConfig::default()),
         tier: Some("keyword".into()),
         db: Some(String::new()),
         ollama_url: Some(String::new()),

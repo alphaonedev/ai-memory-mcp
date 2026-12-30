@@ -459,8 +459,18 @@ mod tests {
         // timeout_ms, endpoint, model -> 189); #10646 G-03b added
         // `[corroboration]` (5 leaves -> 194); #10836 added
         // `[security].require_agent_attestation` (195); #10521 Phase 1 added
-        // `[tls].profile` (196).
-        assert_eq!(accepted_leaf_count(), 196, "{:#?}", accepted_leaf_keys());
+        // `[tls].profile` (196); #10813 CV-A4 added `a2a.public_agent_card`
+        // (1 leaf -> 197).
+        let leaves = accepted_leaf_keys();
+        assert!(
+            leaves.iter().any(|k| k == "a2a.public_agent_card"),
+            "missing a2a.public_agent_card in accepted schema leaves"
+        );
+        assert!(
+            leaves.iter().any(|k| k == "tls.profile"),
+            "missing tls.profile in accepted schema leaves"
+        );
+        assert_eq!(accepted_leaf_count(), 197, "{leaves:#?}");
     }
 
     #[test]

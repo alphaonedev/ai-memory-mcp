@@ -22,6 +22,16 @@
 
 #[path = "a2a/store_ops.rs"]
 mod store_ops;
+#[path = "a2a/stream.rs"]
+pub mod stream;
+pub use stream::{a2a_stream_sse, publish_delivery_event, subscribe_delivery_events};
+#[cfg(feature = "a2a-grpc")]
+#[path = "a2a/grpc/mod.rs"]
+pub mod grpc;
+
+use std::sync::atomic::Ordering;
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 use axum::{
     Json,
@@ -34,11 +44,12 @@ use serde_json::{Value, json};
 
 use super::AppState;
 use crate::a2a::wire::{
-    CancelTaskRequest, GetTaskRequest, JsonRpcId, ListTasksRequest, ListTasksResponse,
+    AgentSkill, CancelTaskRequest, GetTaskRequest, JsonRpcId, ListTasksRequest, ListTasksResponse,
     SendMessageResponse, TaskState,
 };
 use crate::a2a::{
-    self, A2aError, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, Method, RpcRequest, SendInput, state,
+    self, A2aAttestationError, A2aAttestationOutcome, A2aAttestationPolicy, A2aError,
+    DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, Method, RpcRequest, SendInput, state,
 };
 use crate::storage::a2a_tasks::{A2aHistoryEntry, A2aTaskFilter, A2aTaskRow, A2aTaskUpdate};
 #[cfg(feature = "sal")]
@@ -46,6 +57,131 @@ use store_ops::{is_postgres, store_failure};
 use store_ops::{sqlite_failure, store_cas, store_get, store_insert, store_list, store_message};
 
 type A2aResult<T> = Result<T, A2aError>;
+
+/// Env flag forcing `required = true` for cross-org sovereign A2A attestation.
+pub const ENV_A2A_CROSS_ORG_SOVEREIGN: &str = "AI_MEMORY_A2A_CROSS_ORG_SOVEREIGN";
+/// Default per-second per-IP rate cap on the public `/.well-known/agent-card.json` route.
+pub const PUBLIC_CARD_RATE_LIMIT_PER_SEC: u32 = 60;
+/// Hard upper bound on tracked per-IP rate-limiter buckets to prevent memory exhaustion.
+const MAX_CARD_RATE_BUCKETS: usize = 4096;
+
+static PUBLIC_AGENT_CARD_ENABLED: ::std::sync::atomic::AtomicBool =
+    ::std::sync::atomic::AtomicBool::new(true);
+
+struct CardSigningState {
+    kid: String,
+    signing_key: ed25519_dalek::SigningKey,
+}
+
+static CARD_SIGNING_KEY: OnceLock<RwLock<Option<CardSigningState>>> = OnceLock::new();
+static CARD_CACHE: OnceLock<RwLock<Option<(String, Option<String>, Value)>>> = OnceLock::new();
+static CARD_RATE_LIMITER: OnceLock<Mutex<std::collections::HashMap<String, (Instant, u32)>>> =
+    OnceLock::new();
+static ATTEST_KEYS: OnceLock<
+    RwLock<std::collections::HashMap<(String, String), ed25519_dalek::VerifyingKey>>,
+> = OnceLock::new();
+
+fn card_signing_slot() -> &'static RwLock<Option<CardSigningState>> {
+    CARD_SIGNING_KEY.get_or_init(|| RwLock::new(None))
+}
+
+fn card_cache_slot() -> &'static RwLock<Option<(String, Option<String>, Value)>> {
+    CARD_CACHE.get_or_init(|| RwLock::new(None))
+}
+
+fn attest_keys_slot()
+-> &'static RwLock<std::collections::HashMap<(String, String), ed25519_dalek::VerifyingKey>> {
+    ATTEST_KEYS.get_or_init(|| RwLock::new(std::collections::HashMap::new()))
+}
+
+/// Toggle public `GET /.well-known/agent-card.json` (`[a2a].public_agent_card`).
+/// When `false`, the route returns `404 Not Found`.
+pub fn set_public_agent_card_enabled(enabled: bool) {
+    PUBLIC_AGENT_CARD_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+/// Whether public `GET /.well-known/agent-card.json` is enabled (default `true`).
+#[must_use]
+pub fn public_agent_card_enabled() -> bool {
+    PUBLIC_AGENT_CARD_ENABLED.load(Ordering::Relaxed)
+}
+
+/// Install the enrolled daemon Ed25519 key used to JCS+JWS sign the public Agent Card.
+pub fn set_agent_card_signing_key(kid: String, signing_key: ed25519_dalek::SigningKey) {
+    if let Ok(mut guard) = card_signing_slot().write() {
+        *guard = Some(CardSigningState { kid, signing_key });
+    }
+    if let Ok(mut cache) = card_cache_slot().write() {
+        *cache = None;
+    }
+}
+
+/// Enroll a verifying key id bound strictly to `agent_id` for CV-A2 A2A attestation.
+pub fn enroll_attestation_verifying_key(
+    agent_id: String,
+    kid: String,
+    vk: ed25519_dalek::VerifyingKey,
+) {
+    if let Ok(mut guard) = attest_keys_slot().write() {
+        guard.insert((agent_id, kid), vk);
+    }
+}
+
+fn lookup_attestation_key(agent_id: &str, kid: &str) -> Option<ed25519_dalek::VerifyingKey> {
+    attest_keys_slot()
+        .read()
+        .ok()
+        .and_then(|g| g.get(&(agent_id.to_string(), kid.to_string())).copied())
+}
+
+/// Resolve the active CV-A2 attestation policy from `asi-hard` and cross-org flags.
+#[must_use]
+pub fn resolve_runtime_attestation_policy() -> A2aAttestationPolicy {
+    let asi_hard = ai_memory_security::security_profile::is_asi_hard();
+    let cross_org = std::env::var(ENV_A2A_CROSS_ORG_SOVEREIGN).is_ok_and(|v| {
+        let trimmed = v.trim();
+        trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+    });
+    A2aAttestationPolicy::resolve(asi_hard, cross_org)
+}
+
+/// Fail-closed boot check for CV-A2 A2A attestation policy.
+///
+/// # Errors
+///
+/// Returns [`A2aAttestationError::MissingVerifyingKeys`] under `asi-hard` or
+/// cross-org sovereign mode when no verifying keys are enrolled.
+pub fn validate_a2a_attestation_startup() -> Result<(), A2aAttestationError> {
+    let policy = resolve_runtime_attestation_policy();
+    let has_keys = attest_keys_slot().read().is_ok_and(|g| !g.is_empty());
+    a2a::validate_startup_policy(policy, has_keys)
+}
+
+fn check_public_card_rate_limit(bucket: &str, limit_per_sec: u32) -> bool {
+    let limiter = CARD_RATE_LIMITER.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let Ok(mut state) = limiter.lock() else {
+        return false;
+    };
+    let now = Instant::now();
+    let window = Duration::from_secs(1);
+    if state.len() >= MAX_CARD_RATE_BUCKETS && !state.contains_key(bucket) {
+        state.retain(|_, (started, _)| now.duration_since(*started) < window);
+        if state.len() >= MAX_CARD_RATE_BUCKETS {
+            // Bounded fail-closed cap when all buckets are active in the current 1s window.
+            return false;
+        }
+    }
+    let entry = state.entry(bucket.to_string()).or_insert((now, 0));
+    if now.duration_since(entry.0) >= window {
+        *entry = (now, 1);
+        return true;
+    }
+    if entry.1 >= limit_per_sec {
+        return false;
+    }
+    entry.1 = entry.1.saturating_add(1);
+    true
+}
 
 fn version_header() -> (HeaderName, HeaderValue) {
     (
@@ -64,9 +200,13 @@ fn error_response(id: &JsonRpcId, err: &A2aError) -> Response {
     with_version(status, a2a::error_envelope(id, err))
 }
 
+fn attestation_forbidden_response(err: &A2aAttestationError) -> Response {
+    with_version(StatusCode::FORBIDDEN, json!({ "error": err.to_string() }))
+}
+
 /// The credential-bound principal of this request: the agent id enrolled for
 /// the presented `x-api-key`. `None` for a shared-key or keyless caller.
-fn authenticated_agent(app: &AppState, headers: &HeaderMap) -> Option<String> {
+pub(super) fn authenticated_agent(app: &AppState, headers: &HeaderMap) -> Option<String> {
     let token = headers.get(crate::HEADER_API_KEY)?.to_str().ok()?;
     let digest = super::identity_binding::api_key_sha256_hex(token);
     app.enrolled_agent_keys.snapshot().get(&digest).cloned()
@@ -79,18 +219,95 @@ fn unauthenticated_response() -> Response {
     )
 }
 
-/// `GET /.well-known/agent-card.json` - the Agent Card, served to any caller
-/// that passed `api_key_auth` (the card is NOT public).
+fn build_public_card_json(base_url: &str) -> A2aResult<Value> {
+    let sig_guard = card_signing_slot().read().ok();
+    let current_kid = sig_guard
+        .as_ref()
+        .and_then(|g| g.as_ref().map(|s| s.kid.clone()));
+
+    if let Ok(cache) = card_cache_slot().read()
+        && let Some((cached_base, cached_kid, cached_val)) = cache.as_ref()
+        && cached_base == base_url
+        && cached_kid == &current_kid
+    {
+        return Ok(cached_val.clone());
+    }
+
+    let mut card = a2a::public_agent_card(base_url).map_err(|e| {
+        tracing::warn!(target: "a2a", "public agent card build failed: {e:?}");
+        A2aError::internal()
+    })?;
+    if let Some(sign_state) = sig_guard.as_deref().and_then(Option::as_ref) {
+        a2a::attach_agent_card_signature(&mut card, &sign_state.kid, &sign_state.signing_key)
+            .map_err(|e| {
+                tracing::warn!(target: "a2a", "public agent card signing failed: {e}");
+                A2aError::internal()
+            })?;
+    }
+    let val = a2a::to_value(&card)?;
+    if let Ok(mut cache) = card_cache_slot().write() {
+        *cache = Some((base_url.to_string(), current_kid, val.clone()));
+    }
+    Ok(val)
+}
+
+/// `GET /.well-known/agent-card.json` — leak-free public Agent Card (CV-A4 Option B).
 ///
-/// The advertised URL comes from configuration (`AI_MEMORY_PUBLIC_URL`) or the
-/// daemon's own scheme and bind address; the request's `Host` and
-/// `X-Forwarded-Proto` headers are never consulted.
-pub async fn agent_card(State(_app): State<AppState>) -> Response {
-    let card = a2a::agent_card(a2a::card_base_url());
-    match a2a::to_value(&card) {
-        Ok(body) => with_version(StatusCode::OK, body),
+/// * Returns `404` when `[a2a].public_agent_card = false`.
+/// * Rate-limited (`429`) and cached in-memory.
+/// * Signed with RFC 8785 JCS + detached JWS (`EdDSA`) when a daemon card
+///   signing key is enrolled.
+/// * Never consults `Host` or `X-Forwarded-Proto`.
+pub async fn agent_card(State(_app): State<AppState>, req: axum::extract::Request) -> Response {
+    if !public_agent_card_enabled() {
+        return with_version(
+            StatusCode::NOT_FOUND,
+            json!({ "error": "public agent card disabled" }),
+        );
+    }
+    let bucket = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map_or_else(|| "global".to_string(), |ci| ci.0.ip().to_string());
+    if !check_public_card_rate_limit(&bucket, PUBLIC_CARD_RATE_LIMIT_PER_SEC) {
+        return with_version(
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({ "error": "agent card rate limit exceeded" }),
+        );
+    }
+    match build_public_card_json(a2a::card_base_url()) {
+        Ok(body) => {
+            let mut resp = with_version(StatusCode::OK, body);
+            resp.headers_mut().insert(
+                axum::http::header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=60"),
+            );
+            resp
+        }
         Err(e) => error_response(&JsonRpcId::Null, &e),
     }
+}
+
+fn delivery_stream_skill() -> AgentSkill {
+    AgentSkill {
+        id: "delivery-stream".to_string(),
+        name: "A2A delivery stream".to_string(),
+        description: "Authenticated SSE push plane with Last-Event-ID cursor replay.".to_string(),
+        tags: vec!["a2a".to_string(), "sse".to_string(), "stream".to_string()],
+        examples: None,
+        input_modes: None,
+        output_modes: None,
+        security_requirements: None,
+    }
+}
+
+fn get_extended_agent_card() -> A2aResult<Value> {
+    let card = a2a::extended_agent_card(a2a::card_base_url(), vec![delivery_stream_skill()])
+        .map_err(|e| {
+            tracing::warn!(target: "a2a", "extended agent card build failed: {e:?}");
+            A2aError::internal()
+        })?;
+    a2a::to_value(&a2a::ExtendedAgentCardResponse { card })
 }
 
 /// `POST /api/v1/a2a` - the JSON-RPC 2.0 endpoint.
@@ -115,7 +332,33 @@ pub async fn a2a_rpc(State(app): State<AppState>, headers: HeaderMap, body: Byte
         Ok(m) => m,
         Err(e) => return error_response(&req.id, &e),
     };
-    match dispatch(&app, &agent, method, &req).await {
+    let attestation = if method == Method::SendMessage {
+        let raw_hdr = match headers.get(a2a::HEADER_A2A_ATTESTATION) {
+            None => None,
+            Some(v) => match v.to_str() {
+                Ok(s) => Some(s),
+                Err(_) => return attestation_forbidden_response(&A2aAttestationError::Malformed),
+            },
+        };
+        let env = match a2a::parse_attestation_header(raw_hdr) {
+            Ok(parsed) => parsed,
+            Err(e) => return attestation_forbidden_response(&e),
+        };
+        let policy = resolve_runtime_attestation_policy();
+        match a2a::verify_request_attestation(
+            policy,
+            &agent,
+            env.as_ref(),
+            &body,
+            lookup_attestation_key,
+        ) {
+            Ok(outcome) => Some(outcome),
+            Err(e) => return attestation_forbidden_response(&e),
+        }
+    } else {
+        None
+    };
+    match dispatch(&app, &agent, method, &req, attestation.as_ref()).await {
         Ok(result) => with_version(StatusCode::OK, a2a::result_envelope(&req.id, result)),
         Err(e) => error_response(&req.id, &e),
     }
@@ -144,12 +387,14 @@ async fn dispatch(
     agent: &str,
     method: Method,
     req: &RpcRequest,
+    attestation: Option<&A2aAttestationOutcome>,
 ) -> A2aResult<Value> {
     match method {
-        Method::SendMessage => send_message(app, agent, &req.params).await,
+        Method::SendMessage => send_message(app, agent, &req.params, attestation).await,
         Method::GetTask => get_task(app, agent, &req.params).await,
         Method::ListTasks => list_tasks(app, agent, &req.params).await,
         Method::CancelTask => cancel_task(app, agent, &req.params).await,
+        Method::GetExtendedAgentCard => get_extended_agent_card(),
     }
 }
 
@@ -323,7 +568,12 @@ async fn list_tasks(app: &AppState, agent: &str, params: &Value) -> A2aResult<Va
     })
 }
 
-async fn send_message(app: &AppState, agent: &str, params: &Value) -> A2aResult<Value> {
+async fn send_message(
+    app: &AppState,
+    agent: &str,
+    params: &Value,
+    attestation: Option<&A2aAttestationOutcome>,
+) -> A2aResult<Value> {
     let input = a2a::parse_send_message(params)?;
     crate::validate::validate_content(&input.text)
         .map_err(|_| A2aError::invalid_params("message text is invalid or too large"))?;
@@ -347,7 +597,20 @@ async fn send_message(app: &AppState, agent: &str, params: &Value) -> A2aResult<
     if !started {
         start_lost(app, agent, &task_id).await?;
     }
-    let stamp = a2a::system_stamp(agent, &input.role);
+    let mut stamp = a2a::system_stamp(agent, &input.role);
+    if let Some(outcome) = attestation {
+        stamp.insert(
+            a2a::META_A2A_ATTESTATION.to_string(),
+            json!(outcome.label()),
+        );
+        stamp.insert(
+            a2a::META_A2A_M13_WEIGHT.to_string(),
+            json!(outcome.m13_weight()),
+        );
+        if let Some(kid) = outcome.kid() {
+            stamp.insert(a2a::META_A2A_ATTEST_KID.to_string(), json!(kid));
+        }
+    }
     let (memory_id, pending) = match store_message(app, agent, &input.text, &stamp).await {
         Ok(stored) => stored,
         Err(e) => {
@@ -395,6 +658,24 @@ async fn send_message(app: &AppState, agent: &str, params: &Value) -> A2aResult<
         memory_id,
     };
     a2a_complete_message(app, agent, &task_id, entry).await?;
+    // #10813 (v1.1.0, CV-A3 Option B): append content-free delivery event and
+    // wake live SSE subscribers on `/api/v1/a2a/stream`.
+    let delivery = a2a::NewA2aDeliveryEvent {
+        message_id: input.message.message_id.clone(),
+        task_id: task_id.clone(),
+        recipient_agent_id: agent.to_string(),
+        namespace: crate::inbox_namespace(agent),
+        event_kind: a2a::A2aDeliveryEventKind::MessageDelivered,
+        created_at: a2a::now_timestamp(),
+    };
+    match store_ops::store_delivery_append(app, &delivery).await {
+        Ok(evt) => publish_delivery_event(&evt),
+        Err(e) => tracing::warn!(
+            target: "a2a",
+            "a2a task {task_id}: delivery event append failed (SSE push skipped): {}",
+            e.message
+        ),
+    }
     current_task(app, agent, &task_id, pending).await
 }
 
@@ -625,3 +906,7 @@ async fn open_task(app: &AppState, agent: &str, input: &SendInput) -> A2aResult<
         context_id,
     })
 }
+
+#[cfg(test)]
+#[path = "a2a/w2_tests.rs"]
+mod w2_tests;

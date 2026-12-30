@@ -381,6 +381,8 @@ impl SeedShape {
 static BACKUP_RESTORE: Classification = Classification {
     path: "sqlite backup/restore",
     tables: &[
+        ("a2a_delivery_events", Carry::Exact),
+        ("a2a_delivery_meta", Carry::Exact),
         ("a2a_task_memories", Carry::Exact),
         ("a2a_tasks", Carry::Exact),
         ("action_edges", Carry::Exact),
@@ -414,6 +416,7 @@ static BACKUP_RESTORE: Classification = Classification {
         ("memories_fts_docsize", Carry::Exact),
         ("memories_fts_idx", Carry::Exact),
         ("memory_links", Carry::Exact),
+        ("memory_payloads", Carry::Exact),
         ("memory_revisions", Carry::Exact),
         ("memory_transcript_links", Carry::Exact),
         ("memory_transcripts", Carry::Exact),
@@ -430,8 +433,11 @@ static BACKUP_RESTORE: Classification = Classification {
         ("signals", Carry::Exact),
         ("signed_events", Carry::Exact),
         ("signed_events_dlq", Carry::Exact),
+        ("skill_outcomes", Carry::Exact),
         ("skill_resources", Carry::Exact),
         ("skills", Carry::Exact),
+        ("sovereign_clearance_consumptions", Carry::Exact),
+        ("sovereign_clearance_grants", Carry::Exact),
         ("subscription_dlq", Carry::Exact),
         ("subscription_events", Carry::Exact),
         ("subscriptions", Carry::Exact),
@@ -457,14 +463,56 @@ static BACKUP_RESTORE: Classification = Classification {
             "sync_seq_counter",
             "by design: one singleton row (id = 1) holding this node's sync_seq counter and epoch (#9082)",
         ),
+        (
+            "a2a_delivery_meta",
+            "by design: one singleton row (singleton = 1) holding the bounded-retention watermark (#10813 v111)",
+        ),
+        (
+            "a2a_delivery_events",
+            "v111 #10813 SSE delivery log; unpopulated by the pre-v1.1.0 corpus",
+        ),
+        (
+            "memory_payloads",
+            "v112 #10765/#10806 CV-B2 binary payload sidecar; unpopulated by plain utf8_text corpus rows",
+        ),
+        (
+            "skill_outcomes",
+            "v112 #10765/#10806 CV-B6 skill outcome evidence table; unpopulated by pre-v1.1.0 corpus",
+        ),
+        (
+            "sovereign_clearance_consumptions",
+            "v112 #10765/#10806 CV-B5 single-use grant consumption ledger; unpopulated by pre-v1.1.0 corpus",
+        ),
+        (
+            "sovereign_clearance_grants",
+            "v112 #10765/#10806 CV-B5 dual-operator downgrade grant ledger; unpopulated by pre-v1.1.0 corpus",
+        ),
     ],
-    null_columns: &[],
+    null_columns: &[
+        (
+            "memories",
+            "payload_blake3_digest",
+            "v112 CV-B2 optional binary-sidecar digest (#10765/#10806); NULL for plain utf8_text corpus rows",
+        ),
+        (
+            "memories",
+            "verifier_kind",
+            "v112 CV-B1 optional verifier provenance (#10765); NULL on unverified corpus rows",
+        ),
+        (
+            "memories",
+            "verifier_model_family",
+            "v112 CV-B1 optional verifier model family (#10765); NULL on unverified corpus rows",
+        ),
+    ],
     schema: SchemaBaseline::Source,
 };
 
 static EXPORT_FULL_IMPORT: Classification = Classification {
     path: "sqlite export --full/import",
     tables: &[
+        ("a2a_delivery_events", Carry::NotCarried(NOT_V2_CLASS)),
+        ("a2a_delivery_meta", Carry::NotCarried(NOT_V2_CLASS)),
         ("a2a_task_memories", Carry::NotCarried(NOT_V2_CLASS)),
         ("a2a_tasks", Carry::NotCarried(NOT_V2_CLASS)),
         ("action_edges", Carry::NotCarried(NOT_V2_CLASS)),
@@ -504,6 +552,7 @@ static EXPORT_FULL_IMPORT: Classification = Classification {
         ("memories_fts_docsize", Carry::NotCarried(FTS_DERIVED)),
         ("memories_fts_idx", Carry::NotCarried(FTS_DERIVED)),
         ("memory_links", Carry::Exact),
+        ("memory_payloads", Carry::NotCarried(NOT_V2_CLASS)),
         ("memory_revisions", Carry::Exact),
         ("memory_transcript_links", Carry::NotCarried(NOT_V2_CLASS)),
         ("memory_transcripts", Carry::NotCarried(NOT_V2_CLASS)),
@@ -520,8 +569,17 @@ static EXPORT_FULL_IMPORT: Classification = Classification {
         ("signals", Carry::NotCarried(NOT_V2_CLASS)),
         ("signed_events", Carry::Exact),
         ("signed_events_dlq", Carry::NotCarried(NOT_V2_CLASS)),
+        ("skill_outcomes", Carry::NotCarried(NOT_V2_CLASS)),
         ("skill_resources", Carry::NotCarried(NOT_V2_CLASS)),
         ("skills", Carry::NotCarried(NOT_V2_CLASS)),
+        (
+            "sovereign_clearance_consumptions",
+            Carry::NotCarried(NOT_V2_CLASS),
+        ),
+        (
+            "sovereign_clearance_grants",
+            Carry::NotCarried(NOT_V2_CLASS),
+        ),
         ("subscription_dlq", Carry::NotCarried(NOT_V2_CLASS)),
         ("subscription_events", Carry::NotCarried(NOT_V2_CLASS)),
         ("subscriptions", Carry::NotCarried(NOT_V2_CLASS)),
@@ -557,6 +615,21 @@ static EXPORT_FULL_IMPORT: Classification = Classification {
     null_columns: &[
         ("memories", "encrypted_envelope", FULL_SEALED_ROW_UNSEALED),
         (
+            "memories",
+            "payload_blake3_digest",
+            "v112 CV-B2 optional binary-sidecar digest (#10765/#10806); NULL for plain utf8_text corpus rows",
+        ),
+        (
+            "memories",
+            "verifier_kind",
+            "v112 CV-B1 optional verifier provenance (#10765); NULL on unverified corpus rows",
+        ),
+        (
+            "memories",
+            "verifier_model_family",
+            "v112 CV-B1 optional verifier model family (#10765); NULL on unverified corpus rows",
+        ),
+        (
             "archived_memories",
             "encrypted_envelope",
             FULL_SEALED_ROW_UNSEALED,
@@ -568,6 +641,14 @@ static EXPORT_FULL_IMPORT: Classification = Classification {
 static EXPORT_IMPORT: Classification = Classification {
     path: "sqlite export/import",
     tables: &[
+        (
+            "a2a_delivery_events",
+            Carry::NotCarried(NOT_CONVENIENCE_CLASS),
+        ),
+        (
+            "a2a_delivery_meta",
+            Carry::NotCarried(NOT_CONVENIENCE_CLASS),
+        ),
         (
             "a2a_task_memories",
             Carry::NotCarried(NOT_CONVENIENCE_CLASS),
@@ -643,6 +724,7 @@ static EXPORT_IMPORT: Classification = Classification {
         ("memories_fts_docsize", Carry::NotCarried(FTS_DERIVED)),
         ("memories_fts_idx", Carry::NotCarried(FTS_DERIVED)),
         ("memory_links", Carry::Exact),
+        ("memory_payloads", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
         ("memory_revisions", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
         (
             "memory_transcript_links",
@@ -674,8 +756,17 @@ static EXPORT_IMPORT: Classification = Classification {
             "signed_events_dlq",
             Carry::NotCarried(NOT_CONVENIENCE_CLASS),
         ),
+        ("skill_outcomes", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
         ("skill_resources", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
         ("skills", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
+        (
+            "sovereign_clearance_consumptions",
+            Carry::NotCarried(NOT_CONVENIENCE_CLASS),
+        ),
+        (
+            "sovereign_clearance_grants",
+            Carry::NotCarried(NOT_CONVENIENCE_CLASS),
+        ),
         ("subscription_dlq", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
         (
             "subscription_events",
@@ -710,7 +801,24 @@ static EXPORT_IMPORT: Classification = Classification {
         expect: Expect::PositiveInteger,
     }],
     sparse: &[],
-    null_columns: &[("memories", "encrypted_envelope", SEALED_ROW_UNSEALED)],
+    null_columns: &[
+        ("memories", "encrypted_envelope", SEALED_ROW_UNSEALED),
+        (
+            "memories",
+            "payload_blake3_digest",
+            "v112 CV-B2 optional binary-sidecar digest (#10765/#10806); NULL for plain utf8_text corpus rows",
+        ),
+        (
+            "memories",
+            "verifier_kind",
+            "v112 CV-B1 optional verifier provenance (#10765); NULL on unverified corpus rows",
+        ),
+        (
+            "memories",
+            "verifier_model_family",
+            "v112 CV-B1 optional verifier model family (#10765); NULL on unverified corpus rows",
+        ),
+    ],
     schema: SchemaBaseline::Destination,
 };
 
