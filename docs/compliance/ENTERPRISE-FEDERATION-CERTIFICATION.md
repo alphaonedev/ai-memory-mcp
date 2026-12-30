@@ -2976,3 +2976,7 @@ ruling, ratified under adversarial review.
 - path: crates/ai-memory-federation/src/sync/broadcast_memory.rs
 - path: crates/ai-memory-federation/src/sync/mod.rs
 - path: crates/ai-memory-federation/src/tests/quorum_broadcast.rs
+
+### Amendment 2026-12-30
+
+- path: crates/ai-memory-federation/src/tests/config_and_mtls.rs

@@ -591,7 +591,7 @@ impl McpTool for GcTool {
         "GC expired memories substrate-wide. Archives first (snapshotting edges into \
          archived_memory_links, #3161) when archive_on_gc is on (default); otherwise irreversible \
          hard-delete + crypto-erase (response `archived` reports disposition, #3171). Live sweeps \
-         enforce K9 + delete-governance + forensic log (#3204); dry_run previews ungated. Also \
+         are GATED by K9 + delete-governance + forensic log (#3204); dry_run previews ungated. Also \
          prunes recall_observations and expired signals."
     }
     fn input_schema() -> Value {

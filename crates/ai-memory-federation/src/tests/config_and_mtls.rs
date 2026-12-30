@@ -271,6 +271,7 @@ fn config_build_rejects_missing_client_cert_path() {
         Err(e) => e,
     };
     let msg = format!("{err}");
+    // #10521 unified aws-lc-rs mTLS client builder surfaces "read client cert".
     assert!(
         msg.contains("read client cert"),
         "expected client-cert read error, got {msg:?}"
